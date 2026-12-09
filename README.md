@@ -281,7 +281,7 @@ yet: macOS (awl is Linux only; run it in a Linux container or VM).
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
 | `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` that commands may still reach (every other one is hidden) |
 | `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
-| `AWL_STATUS` | `model,ctx,tokens,mode,branch,agents` | items of the status line under the prompt, in order: `model`, `ctx`, `tokens` (input ↑ and output ↓ tokens since awl started; `~` when part is estimated), `mode`, `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
+| `AWL_STATUS` | `model,ctx,mode,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |

@@ -1198,7 +1198,7 @@ fn cut(s: []const u8, w: usize) []const u8 {
 
 /// The end-of-turn line: model, time, steps, files changed, context use, token use, awl's memory.
 /// Items drop from the end until it fits `w` columns; the model and time always stay.
-/// `toks`: the run's token use, as agent.usageShort gives it ("" for none).
+/// `toks`: this run's token use, as agent.usageShort gives it ("" for none).
 fn statusLine(out: []u8, model: []const u8, secs: f64, steps: usize, changed: usize, ctx: u64, limit: u64, toks: []const u8, kb: u64, w: usize) []const u8 {
     var ib: [5][48]u8 = undefined;
     var lb: [16]u8 = undefined;
