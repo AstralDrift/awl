@@ -357,8 +357,8 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, branch, dir, session, agents (default "model,ctx,mode,branch,agents"); "off" hides it.
-var status_items: []const u8 = "model,ctx,mode,branch,agents";
+/// model, ctx, tokens, mode, branch, dir, session, agents (default "model,ctx,tokens,mode,branch,agents"); "off" hides it.
+var status_items: []const u8 = "model,ctx,tokens,mode,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -388,6 +388,7 @@ fn footer(b: *Buf, w: usize) void {
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
             else if (eq(u8, name, "session")) std.fs.path.basename(session.path) //
+            else if (eq(u8, name, "tokens")) agent.usageShort(&item_b) //
             else if (eq(u8, name, "agents")) blk: {
                 if (agent_sum.waiting > 0) {
                     color = ui.yellow();
@@ -1011,6 +1012,7 @@ fn command(text: []const u8) ?bool {
         o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctx_tokens)) / 1000});
         if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctx_tokens * 100 / agent.ctx_limit });
         o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, @tagName(tools.mode) });
+        agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
             for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", tools.files_changed.buf[i][0..tools.files_changed.len[i]] });
