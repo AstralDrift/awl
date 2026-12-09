@@ -24,8 +24,23 @@ pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
 /// Tokens this awl process has used, over every model request (steps, compaction summaries, final reports,
 /// retries that streamed something). The server's usage counts when it sends them; a reply without one
-/// (interrupted, or a server that reports none) counts at bytes / 4 and marks the totals estimated.
-pub const Usage = struct { input: u64 = 0, output: u64 = 0, cached: u64 = 0, requests: u64 = 0, estimated: bool = false };
+/// (interrupted, or a server that reports none) counts at bytes / 4, and its tokens go into `estimated` too.
+pub const Usage = struct {
+    input: u64 = 0,
+    output: u64 = 0,
+    cached: u64 = 0,
+    requests: u64 = 0,
+    estimated: u64 = 0, // of input + output
+
+    /// What was used after `before`, a snapshot of the same totals.
+    pub fn since(u: Usage, before: Usage) Usage {
+        return .{ .input = u.input - before.input, .output = u.output - before.output, .cached = u.cached - before.cached, .requests = u.requests - before.requests, .estimated = u.estimated - before.estimated };
+    }
+    /// More than 5% of it is an estimate: shown with "~". One interrupted reply among many measured ones is not.
+    fn rough(u: Usage) bool {
+        return u.estimated * 20 > u.input + u.output;
+    }
+};
 pub var token_use: Usage = .{};
 pub var n_msgs: usize = 0;
 pub var n_agents_md: usize = 0; // AGENTS.md files loaded (for the welcome screen)
@@ -408,6 +423,7 @@ pub var run_secs: f64 = 0;
 
 pub fn run() Outcome {
     const run_t0 = sys.nowNs();
+    const use0 = token_use;
     const changed0 = tools.files_changed.n;
     defer run_secs = @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9;
     var step: usize = 0;
@@ -476,7 +492,7 @@ pub fn run() Outcome {
         if (turn.n == 0) {
             _ = secs;
             var ub: [48]u8 = undefined;
-            ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(&ub));
+            ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
         for (turn.calls[0..turn.n], 0..) |*c, i| {
@@ -735,23 +751,24 @@ fn countUsage(sent: usize) void {
     for (turn.calls[0..turn.n]) |*c| out_bytes += c.name.n + c.args.len;
     token_use.input += sent / 4;
     token_use.output += out_bytes / 4;
-    token_use.estimated = true;
+    token_use.estimated += sent / 4 + out_bytes / 4;
 }
 
-/// A token count in at most 6 columns: 950, 34.1k, 182k, 1.24M.
+/// A token count for people, in at most 6 columns below 100 billion: 950, 34.1k, 182k, 1.24M, 12.4M, 182M.
+/// (`tokens` above is the terser form the model reads in the budget line.)
 pub fn fmtTokens(n: u64, b: []u8) []const u8 {
     const f: f64 = @floatFromInt(n);
-    const r = if (n < 1000) std.fmt.bufPrint(b, "{d}", .{n}) else if (n < 100_000) std.fmt.bufPrint(b, "{d:.1}k", .{f / 1000}) else if (n < 1_000_000) std.fmt.bufPrint(b, "{d}k", .{n / 1000}) else std.fmt.bufPrint(b, "{d:.2}M", .{f / 1e6});
+    const r = if (n < 1000) std.fmt.bufPrint(b, "{d}", .{n}) else if (n < 100_000) std.fmt.bufPrint(b, "{d:.1}k", .{f / 1000}) else if (n < 1_000_000) std.fmt.bufPrint(b, "{d}k", .{n / 1000}) else if (n < 10_000_000) std.fmt.bufPrint(b, "{d:.2}M", .{f / 1e6}) else if (n < 100_000_000) std.fmt.bufPrint(b, "{d:.1}M", .{f / 1e6}) else std.fmt.bufPrint(b, "{d}M", .{n / 1_000_000});
     return r catch "";
 }
 
-/// The status line's token item: "↑1.24M ↓34.1k" (input, output), "~" in front when part of it is
-/// estimated, "" before the first reply.
-pub fn usageShort(b: []u8) []const u8 {
-    if (token_use.requests == 0) return "";
+/// A status line's token item: "↑1.24M ↓34.1k" (input, output), "~" in front when much of it is
+/// estimated, "" when no request was made.
+pub fn usageShort(u: Usage, b: []u8) []const u8 {
+    if (u.requests == 0) return "";
     var ib: [16]u8 = undefined;
     var ob: [16]u8 = undefined;
-    return std.fmt.bufPrint(b, "{s}↑{s} ↓{s}", .{ if (token_use.estimated) "~" else "", fmtTokens(token_use.input, &ib), fmtTokens(token_use.output, &ob) }) catch "";
+    return std.fmt.bufPrint(b, "{s}↑{s} ↓{s}", .{ if (u.rough()) "~" else "", fmtTokens(u.input, &ib), fmtTokens(u.output, &ob) }) catch "";
 }
 
 /// /context's token lines: input and output as bars on one scale (▒ the input the server served
@@ -763,7 +780,7 @@ pub fn usageReport(o: *Buf) void {
     }
     var b: [16]u8 = undefined;
     const max = @max(token_use.input, token_use.output);
-    o.print("\ntokens{s} · {d} request{s} since awl started", .{ if (token_use.estimated) " (some estimated)" else "", token_use.requests, if (token_use.requests == 1) "" else "s" });
+    o.print("\ntokens{s} · {d} request{s} since awl started", .{ if (token_use.rough()) " (partly estimated)" else "", token_use.requests, if (token_use.requests == 1) "" else "s" });
     o.add("\n  ↑ in   ");
     padded(o, fmtTokens(token_use.input, &b), 6);
     o.add("  ");
@@ -798,7 +815,7 @@ test "token usage: counted from the server, else estimated; shown short and as b
     defer token_use = saved;
     token_use = .{};
     var b: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("", usageShort(&b));
+    try std.testing.expectEqualStrings("", usageShort(token_use, &b));
     turn.reset();
     turn.prompt_tokens = 1_000;
     turn.completion_tokens = 40;
@@ -808,12 +825,18 @@ test "token usage: counted from the server, else estimated; shown short and as b
     turn.reset();
     turn.content.add("x" ** 40);
     countUsage(4_000); // no usage report: 1000 in, 10 out, estimated
-    try std.testing.expectEqual(Usage{ .input = 2_000, .output = 50, .cached = 1_000, .requests = 2, .estimated = true }, token_use);
-    try std.testing.expectEqualStrings("~↑2.0k ↓50", usageShort(&b));
+    try std.testing.expectEqual(Usage{ .input = 2_000, .output = 50, .cached = 1_000, .requests = 2, .estimated = 1_010 }, token_use);
+    try std.testing.expectEqualStrings("~↑2.0k ↓50", usageShort(token_use, &b));
     turn.reset();
+    // one estimated reply among many measured ones: no "~"; a run's share is the difference of two snapshots
+    const before = token_use;
+    token_use.input += 100_000;
+    token_use.requests += 30;
+    try std.testing.expectEqualStrings("↑102k ↓50", usageShort(token_use, &b));
+    try std.testing.expectEqualStrings("↑100k ↓0", usageShort(token_use.since(before), &b));
 
     token_use = .{ .input = 1_240_000, .output = 34_100, .cached = 980_000, .requests = 41 };
-    try std.testing.expectEqualStrings("↑1.24M ↓34.1k", usageShort(&b));
+    try std.testing.expectEqualStrings("↑1.24M ↓34.1k", usageShort(token_use, &b));
     var o = Buf.init(4096);
     defer o.free();
     usageReport(&o);
@@ -821,6 +844,8 @@ test "token usage: counted from the server, else estimated; shown short and as b
     try std.testing.expectEqualStrings(want, o.items());
     try std.testing.expectEqualStrings("950", fmtTokens(950, &b));
     try std.testing.expectEqualStrings("182k", fmtTokens(182_400, &b));
+    try std.testing.expectEqualStrings("12.4M", fmtTokens(12_400_000, &b));
+    try std.testing.expectEqualStrings("123M", fmtTokens(123_456_789, &b));
 }
 
 /// The server rejected the request for its length (wording differs per server).

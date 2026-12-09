@@ -357,8 +357,9 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, tokens, mode, branch, dir, session, agents (default "model,ctx,tokens,mode,branch,agents"); "off" hides it.
-var status_items: []const u8 = "model,ctx,tokens,mode,branch,agents";
+/// model, ctx, mode, tokens, branch, dir, session, agents (default "model,ctx,mode,tokens,branch,agents"); "off" hides it.
+/// An item that does not fit is left out and the ones after it still get their turn.
+var status_items: []const u8 = "model,ctx,mode,tokens,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -388,7 +389,7 @@ fn footer(b: *Buf, w: usize) void {
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
             else if (eq(u8, name, "session")) std.fs.path.basename(session.path) //
-            else if (eq(u8, name, "tokens")) agent.usageShort(&item_b) //
+            else if (eq(u8, name, "tokens")) agent.usageShort(agent.token_use, &item_b) //
             else if (eq(u8, name, "agents")) blk: {
                 if (agent_sum.waiting > 0) {
                     color = ui.yellow();
@@ -411,7 +412,7 @@ fn footer(b: *Buf, w: usize) void {
         if (text.len == 0) continue;
         const sep: usize = if (first) 0 else 3;
         const tw = std.unicode.utf8CountCodepoints(text) catch text.len;
-        if (cols + sep + tw > w) break;
+        if (cols + sep + tw > w) continue;
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
         b.add(text);
