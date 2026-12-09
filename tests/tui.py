@@ -114,7 +114,7 @@ except (OSError, IndexError):
 send("hello\r")
 check("first reply", read_until("first answer"), buf[-300:])
 check("status line", read_until(" step"), buf[-300:])
-check("status line: model, time, steps, context", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx 0\.1k · \d+ KB".encode(), buf) is not None, buf[-200:])
+check("status line: model, time, steps, context, tokens", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx 0\.1k · ↑\d+ ↓\d+ · \d+ KB".encode(), buf) is not None, buf[-200:])
 
 send("again\r")
 check("second reply", read_until("second answer"), buf[-300:])
@@ -596,6 +596,7 @@ def inputs():
     os.write(f4, b"/context\r")
     check("held /command shown while waiting", until(f4, "then /context"), out[0][-200:])
     check("held /command runs after the turn", until(f4, "slow-seen") and until(f4, "context: ") and len(reqs()) == n_before + 1, out[0][-200:])
+    check("/context shows token use: in and out as bars", until(f4, "since awl started") and until(f4, "↓ out") and b"\xe2\x86\x91 in" in out[0], out[0][-400:])
     os.kill(p4, signal.SIGKILL)
     os.waitpid(p4, 0)
     out[0] = b""
