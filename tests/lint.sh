@@ -43,6 +43,58 @@ for got in \
 done
 [ $v = 1 ] || ok "Zig $want everywhere"
 
+# Std lib only, no libc: no package dependency and nothing linked in.
+if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|linkLibC|linkSystemLibrary|linkFramework' build.zig; then
+  fail "a dependency or libc (awl is std lib only, static, no libc)"
+else ok "std lib only, no libc"; fi
+
+# Never in the repository: gateway keys, sessions, raw arena transcripts (.gitignore names them
+# and keeps them out of `git add .`; this catches `git add -f`), or anything shaped like a live
+# credential.
+s=0
+if git ls-files -ci --exclude-from=.gitignore | grep .; then
+  fail "tracked files that .gitignore names (keys, sessions, raw transcripts): git rm --cached them"
+  s=1
+fi
+# shellcheck disable=SC2046
+if grep -nIE 'sk-or-v1-[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' $(git ls-files ':!arena/tasks'); then
+  fail "a credential-shaped string is tracked (a test value: build it from pieces)"
+  s=1
+fi
+[ $s = 1 ] || ok "no keys, sessions, raw transcripts or credentials tracked"
+
+# skills/: the folder is the skill's name, the description fits awl's index (skills.zig max_desc
+# cuts at 160 for skills the model may load), and every relative link leads somewhere (three
+# pointed at pstack skills that were never copied).
+if python3 - <<'PY'
+import glob, os, re, sys
+bad = []
+for f in sorted(glob.glob("skills/*/SKILL.md")):
+    t = open(f, encoding="utf-8").read()
+    m = re.match(r"---\n(.*?)\n---\n", t, re.S)
+    if not m:
+        bad.append("  %s: no frontmatter" % f)
+        continue
+    fm = dict(re.findall(r'^([\w-]+):\s*"?(.*?)"?\s*$', m.group(1), re.M))
+    d = os.path.basename(os.path.dirname(f))
+    if fm.get("name") != d:
+        bad.append("  %s: name '%s' is not the folder name" % (f, fm.get("name")))
+    if not fm.get("description"):
+        bad.append("  %s: no description" % f)
+    elif fm.get("disable-model-invocation") != "true" and len(fm["description"]) > 160:
+        bad.append("  %s: description is %d bytes; the index cuts at 160" % (f, len(fm["description"])))
+    for link in re.findall(r"\]\(([^)#]+)\)", t):
+        if "://" not in link and not os.path.exists(os.path.join(os.path.dirname(f), link)):
+            bad.append("  %s: link to %s, which does not exist" % (f, link))
+    for name in re.findall(r"\*\*([a-z][a-z-]+)\*\* (?:principle )?skill", t):
+        if not glob.glob("skills/*%s/SKILL.md" % name):
+            bad.append("  %s: names the %s skill, which is not in skills/" % (f, name))
+if bad:
+    print("skills/:\n" + "\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+then ok "skills: names, descriptions and links"; else fail "skills/ (see above)"; fi
+
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
 import sys
@@ -67,6 +119,18 @@ if gone or n == 0:
 sys.exit(1 if gone or n == 0 else 0)
 PY
 then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sandbox promise without a check (tests/claims.txt)"; fi
+
+# README "Safety" is where awl makes its promises: a change to it comes with a line in
+# tests/claims.txt naming the check (3 of 9 agent runs on 2026-12-09 added a promise and no claim).
+# Against the commit this branch left main at, so a later change on main is not held against it.
+cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
+[ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
+safety() { sed -n '/^## Safety/,/^## /p'; }
+if [ -z "$cbase" ]; then
+  echo "skip README Safety vs claims (no main ref)"
+elif [ "$(git show "$cbase:README.md" | safety)" != "$(safety <README.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
+  fail "README's Safety section changed but tests/claims.txt did not: name the check that proves the new promise"
+else ok "README Safety and tests/claims.txt move together"; fi
 
 # arena/LOG.md: a decision that says "next: X" is a promise (the row is a Keep on condition that X
 # gets measured). Four October promises were never followed up. After 14 days the row fails lint:
