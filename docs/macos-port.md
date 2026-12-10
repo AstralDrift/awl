@@ -36,7 +36,7 @@ undo 16, dns 12, buf 7, summary 7, dash 6, ui 4, prompts 3, skills 3, main 2, tl
 Three things the task brief assumed that the code does not do:
 
 - **There is no epoll.** awl waits with `poll(2)` (6 call sites). `poll` exists on Darwin, so the
-  event loop needs no kqueue rewrite. (`PLAN.md` line 8 still says "epoll".)
+  event loop needs no kqueue rewrite.
 - **There is no timerfd.** Timeouts are `poll` timeouts and `clock_gettime`.
 - **`sys.zig` is not a seam today.** Only 43 of the 459 uses are in it; the other 416 call
   `std.os.linux` directly from 16 modules.
@@ -120,8 +120,8 @@ What that means against the two asserted ceilings:
   The ceiling holds; the margin is smaller than on Linux.
 - **Peak RSS: the floor is about 1.7 MB** (16 KB pages, dyld's shared-cache mappings), against
   8 MB. awl's own buffers are the same size on both systems. The ceiling holds. The old "idle
-  RSS ≤ 1.5 MB" figure in `PLAN.md` cannot be met on macOS by any program; AGENTS.md already
-  says idle RSS is reported, not asserted.
+  RSS ≤ 1.5 MB" figure of the first plan cannot be met on macOS by any program; `zig build check`
+  reports idle RSS and does not assert it.
 - **Size: about 53 KB more** than the Linux binary for the same source (734 KB against 681 KB),
   from Mach-O layout and 16 KB segment alignment. There is no size limit.
 
@@ -481,34 +481,22 @@ Sizes are changed lines (added + removed), from the inventory. Each phase starts
 | 0. Seam (Linux only, after thread A lands) | Every `std.os.linux` use moves behind `sys.zig` into `src/sys/linux.zig`; `sandbox.zig` splits into shared rules and `sandbox/linux.zig`; one `Dir` iterator and one `stat`. No behaviour change. | New lint rule; Linux release bytes within 1% of before; `check`, `e2e`, `sandbox` green on both Linux arches. | ~1,100 (net +150) |
 | 1. Darwin OS layer | `src/sys/darwin.zig` (~400 lines); `build.zig` (~25); `rg`/`fd` lookup, OS name, notifications, `/private/tmp` (~60); test scripts de-GNU'd (~40). | `zig build test` and `zig build e2e` on `macos-15` with `AWL_SANDBOX=off`; `zig build check` reports startup and RSS on macOS. | ~550 |
 | 2. Sandbox | `src/sandbox/darwin.zig`: profile writer and holder (~450); in-process rule changes (~40); environment scrub (~20); `tests/sandbox_macos.sh` (~220). | `tests/sandbox_macos.sh`, starting from `spike/macos/probes.sh`; the four ship gates. | ~750 |
-| 3. TUI, CI, release, docs | `tests/tui.py` on macOS; `ci.yml` matrix and weekly newest-image job (~40); `release.yml` and `scripts/release.sh` for `awl-macos-{aarch64,x86_64}` (~40); README Safety paragraph, settings rows, `docs/embedding.md` socket note, the three edits below. Delete `spike/macos/`. | Release smoke test on both macOS runners; arena `t0` on the Mac against the same model as Linux, one LOG row. | ~250 |
+| 3. TUI, CI, release, docs | `tests/tui.py` on macOS; `ci.yml` matrix and weekly newest-image job (~40); `release.yml` and `scripts/release.sh` for `awl-macos-{aarch64,x86_64}` (~40); README Safety paragraph, settings rows, `docs/embedding.md` socket note, the two edits below. Delete `spike/macos/`. | Release smoke test on both macOS runners; arena `t0` on the Mac against the same model as Linux, one LOG row. | ~250 |
 | | | | **~2,650** |
 
 ### The doc edits a "go" implies
 
-`AGENTS.md` line 4, now:
-
-    - Zig 0.16.0 via `mise`. Targets x86_64-linux-none and aarch64-linux-none (static, no libc). Std lib only.
-
-becomes:
-
-    - Zig 0.16.0 via `mise`. Targets x86_64-linux-none and aarch64-linux-none (static, no libc), and aarch64-macos and x86_64-macos (libSystem only: macOS has no stable syscall ABI). Std lib only. `std.os.linux` only in `src/sys/linux.zig` and `src/sandbox/linux.zig`.
-
-`PLAN.md` line 8, the clause:
-
-    Linux only (epoll and raw syscalls, no libc)
-
-becomes (the code has never used epoll):
-
-    Linux first (`poll` and raw syscalls, no libc), and macOS through libSystem since v1.x ([docs/macos-port.md](docs/macos-port.md))
+`tests/lint.sh`, the "std lib only, no libc" check: it fails on `link_libc = true` today. It
+allows libSystem for the macOS targets only (macOS has no stable syscall ABI), and gains the rule
+from phase 0: `std.os.linux` only in `src/sys/linux.zig` and `src/sandbox/linux.zig`.
 
 `README.md` line 61, now:
 
-    Spec and history: [PLAN.md](PLAN.md). Sibling project for macOS: `nib`.
+    Open work: [PLAN.md](PLAN.md). Sibling project for macOS: `nib`.
 
 becomes:
 
-    Spec and history: [PLAN.md](PLAN.md). Runs on Linux and macOS; the macOS sandbox differs in a few places: see [Safety](#safety).
+    Open work: [PLAN.md](PLAN.md). Runs on Linux and macOS; the macOS sandbox differs in a few places: see [Safety](#safety).
 
 The same change also needs, in the README: a "macOS" paragraph at the end of Safety (the
 "change shape" and "cannot be met" rows of 3.3), `/tmp` -> "`/tmp` and the per-user temp dir"

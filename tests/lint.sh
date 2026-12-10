@@ -44,7 +44,7 @@ done
 [ $v = 1 ] || ok "Zig $want everywhere"
 
 # Std lib only, no libc: no package dependency and nothing linked in.
-if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|linkLibC|linkSystemLibrary|linkFramework' build.zig; then
+if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|linkLibC|linkSystemLibrary|linkFramework|linkLibrary|addCSourceFile|addObjectFile' build.zig; then
   fail "a dependency or libc (awl is std lib only, static, no libc)"
 else ok "std lib only, no libc"; fi
 
@@ -76,14 +76,17 @@ for f in sorted(glob.glob("skills/*/SKILL.md")):
         bad.append("  %s: no frontmatter" % f)
         continue
     fm = dict(re.findall(r'^([\w-]+):\s*"?(.*?)"?\s*$', m.group(1), re.M))
+    if fm.get("description") in (">", ">-", "|", "|-"):  # folded: the indented lines, joined as skills.zig joins them
+        blk = re.search(r"^description:.*\n((?:[ \t]+.*\n?)+)", m.group(1) + "\n", re.M)
+        fm["description"] = " ".join(x.strip() for x in blk.group(1).splitlines()) if blk else ""
     d = os.path.basename(os.path.dirname(f))
     if fm.get("name") != d:
         bad.append("  %s: name '%s' is not the folder name" % (f, fm.get("name")))
     if not fm.get("description"):
         bad.append("  %s: no description" % f)
-    elif fm.get("disable-model-invocation") != "true" and len(fm["description"]) > 160:
-        bad.append("  %s: description is %d bytes; the index cuts at 160" % (f, len(fm["description"])))
-    for link in re.findall(r"\]\(([^)#]+)\)", t):
+    elif fm.get("disable-model-invocation") != "true" and len(fm["description"].encode()) > 160:
+        bad.append("  %s: description is %d bytes; the index cuts at 160" % (f, len(fm["description"].encode())))
+    for link in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", t):
         if "://" not in link and not os.path.exists(os.path.join(os.path.dirname(f), link)):
             bad.append("  %s: link to %s, which does not exist" % (f, link))
     for name in re.findall(r"\*\*([a-z][a-z-]+)\*\* (?:principle )?skill", t):
@@ -126,7 +129,9 @@ then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sa
 cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
 safety() { sed -n '/^## Safety/,/^## /p'; }
-if [ -z "$cbase" ]; then
+if [ -z "$(safety <README.md)" ]; then
+  fail "README has no '## Safety' section (tests/lint.sh compares it with tests/claims.txt)"
+elif [ -z "$cbase" ]; then
   echo "skip README Safety vs claims (no main ref)"
 elif [ "$(git show "$cbase:README.md" | safety)" != "$(safety <README.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
   fail "README's Safety section changed but tests/claims.txt did not: name the check that proves the new promise"
@@ -155,7 +160,7 @@ sys.exit(1 if stale else 0)
 PY
 then ok "no arena/LOG.md promise older than 14 days"; else fail "stale promise in arena/LOG.md"; fi
 
-# A commit that touches src/ or build.zig says what it cost (AGENTS.md): a size, RSS or startup
+# A commit that touches src/ or build.zig says what it cost: a size, RSS or startup
 # figure. Checked on the commits this branch adds over main; skipped when no main ref is known
 # (a shallow clone: CI's lint job fetches the whole history for this).
 base=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
