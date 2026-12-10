@@ -4,8 +4,9 @@
 
 A coding agent for the terminal, built to beat the popular ones on results, speed and cost with
 the smallest possible footprint. One static Zig binary (no libc, no runtime, ~720 KB with its own
-TLS and DNS) that talks to any OpenAI-compatible server: Omarchy Local AI on your GPU, or OpenRouter
-in the cloud.
+TLS and DNS) that talks to any OpenAI-compatible server: Omarchy Local AI on your GPU, OpenRouter
+in the cloud, or Gemini Enterprise on Google Cloud, where it can stand in for Google's `agy`
+([docs/gemini.md](docs/gemini.md)).
 
 The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
@@ -57,6 +58,8 @@ noise. Method, per-task tables and every run are in [arena/LOG.md](arena/LOG.md)
     ./zig-out/bin/awl     # TUI, on the Local AI model
     ./zig-out/bin/awl -p "fix the failing test"
     arena/awl-or.sh       # same, on an OpenRouter model (key in ~/.local/state/awl-arena/openrouter.key)
+    AWL_URL=gemini GOOGLE_CLOUD_PROJECT=my-project ./zig-out/bin/awl --model gemini-3.5-flash
+                          # Gemini Enterprise (gcloud auth application-default login first)
 
 Spec and history: [PLAN.md](PLAN.md). Sibling project for macOS: `nib`.
 Running awl from another program (`awl -p`, exit status, session file, tool results): [docs/embedding.md](docs/embedding.md).
@@ -171,11 +174,11 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - **Sandbox** (bubblewrap, required by default): the model's commands (bash, background jobs, grep, find)
   run in one sandbox per session. They see the filesystem read-only and can write only to the project
   (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: `~/.ssh`,
-  `~/.gnupg`, cloud/gh credentials, keyrings, the Local AI key, awl's session files (all but this run's
+  `~/.gnupg`, cloud/gh credentials (`~/.aws`, `~/.config/gcloud`, `~/.gemini`, `~/.config/gh`), keyrings, the Local AI key, awl's session files (all but this run's
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
   sockets), sockets under `/tmp` (two levels deep; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), the docker socket, other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
-  namespaces. The project's `.git/config`, `.git/hooks`, `AGENTS.md` and `.agents/` are read-only to them,
+  namespaces. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md` and `.agents/` are read-only to them,
   since git runs hooks and fsmonitor outside the sandbox and the next session reads those instructions.
   One of these that does not exist yet cannot be made read-only, so if a command creates it awl moves it
   to `<name>.awl-refused` after that tool call and says so. Limits: an `AGENTS.md` in a subfolder is guarded
@@ -189,7 +192,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   every command the network without asking. `AWL_NETWORK=off` refuses every such call without asking
   and overrides `AWL_SANDBOX_NET=on` (for sandboxes and CI where nobody should be asked).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
-  `AGENTS.md` or `.agents/`; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
+  `AGENTS.md`, `GEMINI.md` or `.agents/`; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
   are refused (install bubblewrap); `AWL_SANDBOX=off` turns all of it off. Your own `!cmd` is never
   sandboxed.
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
@@ -236,7 +239,8 @@ yet: macOS (awl is Linux only; run it in a Linux container or VM).
 
 - `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
   down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
-  repository; outside one, only the working directory's file. `AWL_AGENTS=off` loads none.
+  repository; outside one, only the working directory's file. A folder with no `AGENTS.md` gives its
+  `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none.
 - Skills in the Agent Skills format from `~/.agents/skills/` and `<project>/.agents/skills/`:
   only each skill's name and description go in the prompt; the model reads a `SKILL.md` when a task
   matches. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
@@ -262,10 +266,12 @@ yet: macOS (awl is Linux only; run it in a Linux container or VM).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AWL_URL` | `http://127.0.0.1:12434` | OpenAI-compatible server: `http://` or `https://`, an address or a host name (resolved through /etc/hosts and the resolv.conf nameservers), with an optional path prefix (`https://openrouter.ai/api`) |
+| `AWL_URL` | `http://127.0.0.1:12434` (`gemini` when run as `agy`) | OpenAI-compatible server: `http://` or `https://`, an address or a host name (resolved through /etc/hosts and the resolv.conf nameservers), with an optional path (`https://openrouter.ai/api`; a path ending in `/v1`, `/openai` or `/openapi` is used as it is, any other gets `/v1` added). `gemini`: Gemini Enterprise from `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION`, or the Gemini API with `GEMINI_API_KEY` ([docs/gemini.md](docs/gemini.md)) |
 | `AWL_CA_FILE` | system bundle | PEM file of trusted CAs for `https://` (default: the first of /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, /etc/ssl/cert.pem) |
 | `AWL_MODEL` | first model the server lists | model id |
-| `AWL_KEY` | Local AI gateway key | bearer token |
+| `AWL_KEY` | Local AI gateway key | bearer token (on Google: `GEMINI_API_KEY`, or a Google Cloud token, below) |
+| `AWL_KEY_CMD` | unset | shell command that prints a bearer token; run at start, again before 30 minutes are up and when the server answers 401 (e.g. `gcloud auth print-access-token`) |
+| `AWL_AUTH` | from the host | `google`: Google Cloud tokens for a server that is not `*aiplatform.googleapis.com` (Private Service Connect, a gateway in front of Agent Platform) |
 | `AWL_MAX_STEPS` | 200 | model calls per prompt (at least 1) |
 | `AWL_RETRIES` | 5 | retries for transient model errors |
 | `AWL_CTX_MODE` | fresh | when the context fills: `fresh` (fresh context + session view) or `compact` (model-written summary; kept until the full Terminal-Bench run confirms fresh) |

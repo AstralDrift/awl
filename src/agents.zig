@@ -140,18 +140,33 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
     var ob: [32]u8 = undefined;
     const model_e = std.fmt.bufPrintZ(&mb, "AWL_MODEL={s}", .{model}) catch return false;
     const mode_e = std.fmt.bufPrintZ(&ob, "AWL_MODE={s}", .{mode}) catch return false;
+    // The endpoint AWL_URL=gemini found (or running as agy chose), and --effort: the agent starts as `awl`.
+    const url_e = @import("auth.zig").url_env;
+    var eb: [64]u8 = undefined;
+    const effort_e: ?[:0]const u8 = if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&eb, "AWL_REASONING={s}", .{e}) catch null else null;
     var env: [1024]?[*:0]const u8 = undefined;
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
         if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
-        if (n + 3 >= env.len) break;
+        if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
+        if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
+        if (n + 5 >= env.len) break;
         env[n] = e;
         n += 1;
     }
     env[n] = model_e.ptr;
     env[n + 1] = mode_e.ptr;
-    env[n + 2] = null;
+    n += 2;
+    if (url_e) |u| {
+        env[n] = u.ptr;
+        n += 1;
+    }
+    if (effort_e) |e| {
+        env[n] = e.ptr;
+        n += 1;
+    }
+    env[n] = null;
     var argv: [7:null]?[*:0]const u8 = .{ "awl", "--bg", "-p", @ptrCast(pb.items().ptr), null, null, null };
     if (resume_path) |r| {
         argv[4] = "-r";
