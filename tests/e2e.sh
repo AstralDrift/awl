@@ -122,11 +122,11 @@ EOF2
 serve "$W/slow.json"
 t0=$(date +%s)
 out=$(cd "$W/slowp" && "$AWL" -p go 2>/dev/null)
-python3 - "$LOG" "$out" "$W/slowp" <<'EOF2' && ok "a command past its timeout continues as a background job" || bad "timeout to background" "$out"
-import json, re, sys
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/slowp" <<'EOF2' && ok "a command past its timeout continues as a background job" || bad "timeout to background" "$out"
+import budget, json, re, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "bg done", sys.argv[2]
-t = [re.sub(r"\n?\[time [^]]*\]$", "", x["content"]) for x in r[3]["messages"] if x["role"] == "tool"]  # without fresh's budget line
+t = [budget.strip(x["content"]) for x in r[3]["messages"] if x["role"] == "tool"]
 assert t[0].startswith("begun\n") and "still running after 1 s" in t[0] and "background job 1" in t[0] and "killed" not in t[0], t[0]
 assert "finished" not in t[0], t[0]
 log = re.search(r"(/tmp/awl-\d+-\d+\.log)", t[0]).group(1)

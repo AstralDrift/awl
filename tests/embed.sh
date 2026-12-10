@@ -41,12 +41,12 @@ run() {
 }
 # py CODE: run a python check with LOG and SESSION as argv[1], argv[2]
 # results: tool results without the budget line fresh mode (the default) ends each one with; raw keeps it.
-py() { python3 -c "import json, re, sys
+py() { PYTHONPATH=$HERE python3 -c "import budget, json, re, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
 lines = [json.loads(l) for l in open(sys.argv[2])] if sys.argv[2] else []
 msgs = [m for m in lines if 'role' in m]
 raw = [m['content'] for m in msgs if m['role'] == 'tool']
-results = [re.sub(r'\n?\[time [^]]*\]\Z', '', r) for r in raw]
+results = [budget.strip(r) for r in raw]
 $1" "$LOG" "${SESSION:-}"; }
 
 # 1. A -p run: exit 0, empty AWL_KEY sent as is (no key file fallback), the session file in
