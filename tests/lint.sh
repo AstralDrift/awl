@@ -43,6 +43,12 @@ for got in \
 done
 [ $v = 1 ] || ok "Zig $want everywhere"
 
+# One way to start the fake model server: serve in tests/lib.sh. Each script had its own copy,
+# and a log named by $RANDOM (two servers sharing one log) was fixed in one copy at a time.
+if grep -n 'fake_sse\.py"\|\$RANDOM' tests/*.sh | grep -v '^tests/lib\.sh:\|^tests/lint\.sh:'; then
+  fail "start the fake server with \`serve\` from tests/lib.sh, and name scratch files with mktemp, not \$RANDOM"
+else ok "the fake server starts only through tests/lib.sh; no \$RANDOM names"; fi
+
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
 import sys

@@ -25,22 +25,19 @@ mkdir -p "$HOME/.ssh" "$W/proj"
 echo SECRETKEY >"$HOME/.ssh/id_probe"
 git -C "$W/proj" init -q
 echo "needle here" >"$W/proj/file.txt"
+. "$HERE/lib.sh"
 
 # tool_run [VAR=val...] [-- wrapper...]: one awl -p run of $CALLS in the project; prints the tool results
-tool_run() {
+tool_run() (
   local envs=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   [ $# -gt 0 ] && shift
   printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$CALLS" >"$W/tool.json"
-  python3 "$HERE/fake_sse.py" "$W/tool.json" --log "$W/tool.jsonl" >"$W/tport" &
-  local tpid=$!
-  for _ in $(seq 50); do [ -s "$W/tport" ] && break; sleep 0.02; done
-  (cd "$W/proj" && env AWL_URL="http://127.0.0.1:$(cat "$W/tport")" "${envs[@]}" "$@" "$AWL" -p tools >"$W/out" 2>&1)
-  kill $tpid; wait $tpid 2>/dev/null
-  : >"$W/tport"
-  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$W/tool.jsonl" 2>/dev/null
-  rm -f "$W/tool.jsonl"
-}
+  serve "$W/tool.json"
+  (cd "$W/proj" && env "${envs[@]}" "$@" "$AWL" -p tools >"$W/out" 2>&1)
+  stop
+  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG" 2>/dev/null
+)
 CALLS='{"name":"bash","arguments":{"command":"echo ran >'"$W"'/ran.txt; echo BASH-ran; env | grep -c PROBE_SECRET_TOKEN"}},
 {"name":"bash","arguments":{"command":"echo bg >'"$W"'/bg.txt","background":true}},
 {"name":"grep","arguments":{"pattern":"needle","path":"."}},
