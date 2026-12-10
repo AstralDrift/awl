@@ -71,10 +71,12 @@ then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sa
 # arena/LOG.md: a decision that says "next: X" is a promise (the row is a Keep on condition that X
 # gets measured). Four October promises were never followed up. After 14 days the row fails lint:
 # edit its decision cell to say what happened (done: the row that measured it; dropped: why).
+# From day 10 it is named here without failing: twice the deadline passed on main with no
+# commit and main's CI went red; the warning lands in whatever branch runs lint that week.
 if python3 - <<'PY'
 import datetime, re, sys
 today = datetime.date.today()
-stale = []
+stale, soon = [], []
 for n, line in enumerate(open("arena/LOG.md"), 1):
     if not line.startswith("| 20"):
         continue
@@ -83,8 +85,11 @@ for n, line in enumerate(open("arena/LOG.md"), 1):
         day = datetime.date.fromisoformat(cells[0].strip()[:10])
     except ValueError:
         continue
-    if re.search(r"\bnext:", cells[-1], re.I) and (today - day).days > 14:
-        stale.append("  line %d (%s, %d days): %s" % (n, day, (today - day).days, cells[-1].strip()[:100]))
+    age = (today - day).days
+    if re.search(r"\bnext:", cells[-1], re.I) and age >= 10:
+        (stale if age > 14 else soon).append("  line %d (%s, %d days): %s" % (n, day, age, cells[-1].strip()[:100]))
+if soon:
+    print("WARN arena/LOG.md promises that fail lint after day 14 (measure it, or edit the decision cell now):\n" + "\n".join(soon))
 if stale:
     print("arena/LOG.md promises older than 14 days (edit the decision cell: what happened?):\n" + "\n".join(stale))
 sys.exit(1 if stale else 0)
