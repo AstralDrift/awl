@@ -7,7 +7,8 @@ W=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
 export XDG_STATE_HOME=$W/state
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE
+unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_AUTH AWL_REASONING
+unset GOOGLE_CLOUD_PROJECT CLOUDSDK_CORE_PROJECT GOOGLE_CLOUD_LOCATION GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
 fail=0
@@ -210,6 +211,90 @@ import sys
 assert "-RULE" not in sys.argv[1], sys.argv[1][-300:]
 EOF2
 stop
+
+# 2c2. GEMINI.md (Gemini CLI's and agy's name) where a folder has no AGENTS.md; AGENTS.md wins where both are
+mkdir -p "$W/gem/both"
+echo "GEMINI-RULE" >"$W/gem/GEMINI.md"
+echo "BOTH-AGENTS" >"$W/gem/both/AGENTS.md"
+echo "BOTH-GEMINI" >"$W/gem/both/GEMINI.md"
+serve "$W/ag.json"
+(cd "$W/gem" && "$AWL" -p hi >/dev/null 2>&1)
+python3 - "$(sysmsg)" "$W" <<'EOF2' && ok "GEMINI.md is loaded where there is no AGENTS.md" || bad "GEMINI.md" "see above"
+import sys
+m = sys.argv[1]
+assert f"# GEMINI.md from {sys.argv[2]}/gem\nGEMINI-RULE" in m, m[-300:]
+EOF2
+stop
+serve "$W/ag.json"
+(cd "$W/gem/both" && "$AWL" -p hi >/dev/null 2>&1)
+python3 - "$(sysmsg)" <<'EOF2' && ok "AGENTS.md wins over GEMINI.md in the same folder" || bad "AGENTS.md over GEMINI.md" "see above"
+import sys
+m = sys.argv[1]
+assert "BOTH-AGENTS" in m and "BOTH-GEMINI" not in m, m[-300:]
+EOF2
+stop
+
+# 2c3. Gemini Enterprise (docs/gemini.md): Google Cloud OAuth from an ADC file, agy's model slug and
+# flags, thought signatures sent back with their calls, a 401 fetches a new token once
+cat >"$W/gem.json" <<'EOF2'
+[{"status":401,"content":"token expired"},
+ {"gemini":true,"content":"looking","tool_calls":[{"name":"find","arguments":{"pattern":"zzz"},"sig":"U0lHLTE="},{"name":"grep","arguments":{"pattern":"zzz"}}]},
+ {"gemini":true,"tool_calls":[{"name":"find","arguments":{"pattern":"yyy"}}]},
+ {"content":"all done"}]
+EOF2
+serve "$W/gem.json"
+cat >"$W/adc.json" <<EOF2
+{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rtok","quota_project_id":"acme","token_uri":"http://127.0.0.1:$PORT/token"}
+EOF2
+out=$(cd "$W" && AWL_URL=http://127.0.0.1:$PORT/v1/projects/acme/locations/global/endpoints/openapi AWL_AUTH=google \
+  GOOGLE_APPLICATION_CREDENTIALS=$W/adc.json "$AWL" --print hi --model gemini-3.8-flash-high --output-format json 2>"$W/gem.err")
+rc=$?
+python3 - "$LOG" "$out" "$rc" <<'EOF2' && ok "Gemini Enterprise: ADC token, refresh on 401, agy slug + json, thought signatures" || bad "Gemini Enterprise" "$(cat "$W/gem.err"); $out"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+tok = [r for r in rows if r["_path"] == "/token"]
+chat = [r for r in rows if r["_path"] != "/token"]
+assert sys.argv[3] == "0", sys.argv[3]
+assert len(tok) == 2 and tok[0] == {"grant_type": "refresh_token", "client_id": "cid", "client_secret": "csec", "refresh_token": "rtok", "_path": "/token"}, tok
+assert [r["_auth"] for r in chat] == ["Bearer tok-1", "Bearer tok-2", "Bearer tok-2", "Bearer tok-2"], [r["_auth"] for r in chat]
+assert all(r["_path"] == "/v1/projects/acme/locations/global/endpoints/openapi/chat/completions" for r in chat), chat[0]["_path"]
+assert chat[0]["model"] == "google/gemini-3.8-flash" and chat[0]["reasoning_effort"] == "high", (chat[0]["model"], chat[0].get("reasoning_effort"))
+calls = [m for m in chat[2]["messages"] if m.get("tool_calls")][-1]["tool_calls"]
+assert [c["function"]["name"] for c in calls] == ["find", "grep"], calls
+assert calls[0]["extra_content"] == {"google": {"thought_signature": "U0lHLTE="}} and "extra_content" not in calls[1], calls
+assert calls[0]["id"] and calls[1]["id"] and calls[0]["id"] != calls[1]["id"], calls
+calls = [m for m in chat[3]["messages"] if m.get("tool_calls")][-1]["tool_calls"]
+assert calls[0]["extra_content"]["google"]["thought_signature"] == "skip_thought_signature_validator", calls
+r = json.loads(sys.argv[2])
+assert r["status"] == "SUCCESS" and r["response"] == "all done" and r["usage"]["input_tokens"] > 0, r
+assert r["conversation_id"].endswith(".jsonl"), r
+EOF2
+stop
+
+# 2c4. AWL_KEY_CMD: a token from a command, fetched again when the server answers 401; a URL path
+# ending in /openai (the Gemini API) is kept as the base
+echo '[{"status":401,"content":"expired"},{"content":"fine"}]' >"$W/kc.json"
+serve "$W/kc.json"
+out=$(cd "$W" && AWL_URL=http://127.0.0.1:$PORT/v1beta/openai AWL_KEY_CMD="n=\$(cat $W/kn 2>/dev/null || echo 0); n=\$((n+1)); echo \$n >$W/kn; echo cmd-\$n" "$AWL" -p hi 2>&1)
+python3 - "$LOG" "$out" <<'EOF2' && ok "AWL_KEY_CMD: fetched at start and again after a 401" || bad "AWL_KEY_CMD" "$out"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert [r["_auth"] for r in rows] == ["Bearer cmd-1", "Bearer cmd-2"], [r["_auth"] for r in rows]
+assert rows[0]["_path"] == "/v1beta/openai/chat/completions", rows[0]["_path"]
+assert sys.argv[2] == "fine", sys.argv[2]
+EOF2
+stop
+
+# 2c5. run as agy: Gemini by default, and a clear message without a project (no gcloud on this PATH)
+ln -sf "$AWL" "$W/agy"
+out=$(cd "$W" && env -u AWL_URL PATH=/usr/bin:/bin HOME=$W/nohome "$W/agy" -p hi 2>&1)
+rc=$?
+case "$out" in *GOOGLE_CLOUD_PROJECT*) [ $rc -eq 2 ] && ok "agy without a Google Cloud project: exit 2, says what to set" || bad "agy no project: exit $rc" "$out" ;; *) bad "agy no project" "$out" ;; esac
+out=$(cd "$W" && env -u AWL_URL GOOGLE_CLOUD_PROJECT=acme AWL_KEY=k "$W/agy" -p hi 2>&1)
+rc=$?
+case "$out" in *"--model or AWL_MODEL"*) [ $rc -eq 2 ] && ok "agy without a model: exit 2, says how to pick one" || bad "agy no model: exit $rc" "$out" ;; *) bad "agy no model" "$out" ;; esac
+out=$(cd "$W" && "$AWL" -p hi --output-format stream-json 2>&1)
+[ $? -eq 2 ] && ok "--output-format stream-json is refused (exit 2)" || bad "stream-json" "$out"
 
 # 2d. project skills: name + description listed, body left for the model to read
 mkdir -p "$W/skp/.git" "$W/skp/sub" "$W/skp/.agents/skills/demo"

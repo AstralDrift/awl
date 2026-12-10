@@ -28,10 +28,13 @@ pub fn on() bool {
     return path != null;
 }
 
-/// The last error awl reported (ui.err), kept for "error".
+/// The last error awl reported (ui.err), kept for "error" (and --output-format json's).
 pub fn noteError(comptime f: []const u8, a: anytype) void {
-    if (!on()) return;
     err_n = if (std.fmt.bufPrint(&err_b, f, a)) |m| m.len else |_| err_b.len;
+}
+
+pub fn lastError() []const u8 {
+    return err_b[0..err_n];
 }
 
 /// One tool call and its result, as the model got it.

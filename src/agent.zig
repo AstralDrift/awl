@@ -11,10 +11,16 @@ const ui = @import("ui.zig");
 const session = @import("session.zig");
 const skills = @import("skills.zig");
 const undo = @import("undo.zig");
+const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 
 pub var cfg: llm.Cfg = undefined;
+/// Tokens over the whole run, as the server counted them (agy's --output-format json "usage").
+/// --effort (agy's flag, or a Gemini model slug's suffix): reasoning_effort, before AWL_REASONING.
+pub var effort: ?[]const u8 = null;
+pub var tokens_in: u64 = 0;
+pub var tokens_out: u64 = 0;
 pub var max_steps: usize = 200;
 var head = Buf.init(1 << 20); // {"model":…,"tools":[…],"messages":[{system}
 var msgs = Buf.init(1 << 30); // ,{msg},{msg}…
@@ -49,10 +55,10 @@ pub fn init(cwd: []const u8) void {
     const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
     ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
     session.view_on = ctx_mode != .compact; // compact never points the model at the session
-    const effort = sys.getenv("AWL_REASONING") orelse "medium";
-    if (effort.len > 0 and !std.mem.eql(u8, effort, "off")) {
+    const re = effort orelse sys.getenv("AWL_REASONING") orelse "medium";
+    if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
         head.add(",\"reasoning_effort\":");
-        bufm.str(&head, effort);
+        bufm.str(&head, re);
     }
     // Output cap per reply (AWL_MAX_TOKENS, 0 = none). Generous on purpose: heavy
     // thinkers (Nanbeige4.3 ran past pi's 16384 on one reply) must not be cut off, and the
@@ -121,8 +127,11 @@ var model_b: [256]u8 = undefined;
 
 /// Switch models for the next request (the conversation is kept).
 pub fn setModel(name: []const u8) void {
-    const k = @min(name.len, model_b.len);
-    @memcpy(model_b[0..k], name[0..k]);
+    // Agent Platform names Google's models "google/…" (as --model does at start).
+    const pre: []const u8 = if (auth.platform and std.mem.indexOfScalar(u8, name, '/') == null) "google/" else "";
+    const k = @min(pre.len + name.len, model_b.len);
+    @memcpy(model_b[0..pre.len], pre);
+    @memcpy(model_b[pre.len..k], name[0 .. k - pre.len]);
     cfg.model = model_b[0..k];
     const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse return;
     var tail = Buf.init(head.len);
@@ -156,7 +165,8 @@ pub fn projectRoot(cwd: []const u8) []const u8 {
 
 /// AGENTS.md files, outermost first so the nearest comes last and wins conflicts:
 /// the user's own file ($XDG_CONFIG_HOME/awl/AGENTS.md, else ~/.config/awl/AGENTS.md),
-/// then the git root down to the cwd (outside a repository, the cwd only). Nothing
+/// then the git root down to the cwd (outside a repository, the cwd only); a folder without
+/// one gives its GEMINI.md (Gemini CLI's and agy's name) instead. Nothing
 /// above the repository: a parent folder's rules belong to other projects or tools.
 /// AWL_AGENTS=off loads none. At most 24 KB in total.
 fn addAgentsMd(cwd: []const u8) void {
@@ -187,15 +197,20 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
     var fb: [32768]u8 = undefined;
     var pb: [4200]u8 = undefined;
     const sep: []const u8 = if (dir.len > 0 and dir[dir.len - 1] == '/') "" else "/";
-    const t = sys.readFile(std.fmt.bufPrint(&pb, "{s}{s}AGENTS.md", .{ dir, sep }) catch return, &fb) catch return;
+    // A folder without AGENTS.md may have Gemini CLI's / agy's GEMINI.md instead.
+    var name: []const u8 = "AGENTS.md";
+    const t = sys.readFile(std.fmt.bufPrint(&pb, "{s}{s}AGENTS.md", .{ dir, sep }) catch return, &fb) catch blk: {
+        name = "GEMINI.md";
+        break :blk sys.readFile(std.fmt.bufPrint(&pb, "{s}{s}GEMINI.md", .{ dir, sep }) catch return, &fb) catch return;
+    };
     var hb: [4300]u8 = undefined;
     if (used.* + t.len > 24 * 1024) {
-        bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s}{s}AGENTS.md skipped (over the 24 KB AGENTS.md budget)\n", .{ dir, sep }) catch "");
+        bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s}{s}{s} skipped (over the 24 KB AGENTS.md budget)\n", .{ dir, sep, name }) catch "");
         return;
     }
     used.* += t.len;
     n_agents_md += 1;
-    bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# AGENTS.md from {s}\n", .{dir}) catch "\n\n# AGENTS.md\n");
+    bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
     bufm.escape(&head, t);
 }
 
@@ -448,6 +463,8 @@ pub fn run() Outcome {
         // The server's count when it sends usage; else bytes / 4 (older llama.cpp, some proxies send
         // none, and 0 would turn elision and compaction off for the whole run).
         ctx_tokens = if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else (head.len + msgs.len + turn.content.len + turn.reasoning.len) / 4;
+        tokens_in += turn.prompt_tokens;
+        tokens_out += turn.completion_tokens;
         pushAssistant(step);
         elide();
         no_think = false;
@@ -680,10 +697,19 @@ fn dropReasoning() bool {
 fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
     var attempt: u32 = 0;
     var shrunk = false;
+    var reauth = false;
     fitCap(head.len + mid.len + tail.len);
     while (true) : (attempt += 1) {
         turn.reset();
+        // A token about to expire (Gemini Enterprise's last an hour) is fetched again first.
+        if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
         llm.stream(cfg, &.{ head.items(), mid, tail }, &turn) catch |e| {
+            if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
+                reauth = true; // refused: the token expired early or was revoked; one fresh one
+                if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
+                attempt -|= 1;
+                continue;
+            }
             const transient = switch (e) {
                 error.Status => switch (llm.last_status) {
                     408, 425, 429, 500, 502, 503, 504 => true,
@@ -1094,7 +1120,17 @@ fn pushAssistant(step: usize) void {
             m.add(",\"arguments\":");
             const args = if (jsonObject(c.args.items())) c.args.items() else "{}";
             bufm.str(&m, args);
-            m.add("}}");
+            m.byte('}');
+            // Gemini: each step's first call goes back with its thought signature, or the request is
+            // refused. A call that came without one (a server that drops it) gets the documented
+            // stand-in, which Google says costs some quality but is accepted.
+            const sig = if (c.sig.len > 0) c.sig.items() else if (i == 0 and auth.google) "skip_thought_signature_validator" else "";
+            if (sig.len > 0) {
+                m.add(",\"extra_content\":{\"google\":{\"thought_signature\":");
+                bufm.str(&m, sig);
+                m.add("}}");
+            }
+            m.byte('}');
             calls[i] = .{ .name = c.name.get(), .args = args };
         }
         m.byte(']');

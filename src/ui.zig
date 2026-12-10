@@ -7,6 +7,7 @@ pub var quiet = false; // tests
 pub var color = false; // stdout is a terminal
 pub var no_color = false; // NO_COLOR is set: bold and dim stay, hues go
 pub var oneshot = false;
+pub var json_out = false; // -p --output-format json: the reply goes into the result object, not out as text
 
 // Theme: SGR sequences built from Omarchy's colors.toml.
 const Sgr = struct { b: [24]u8 = undefined, n: usize = 0 };
@@ -507,7 +508,7 @@ pub fn content(s0: []const u8) void {
     started = true;
     endThinking();
     if (oneshot) {
-        if (!quiet) sys.writeAll(sys.stdout, s) catch {};
+        if (!quiet and !json_out) sys.writeAll(sys.stdout, s) catch {};
         bol = s[s.len - 1] == '\n';
         return;
     }
@@ -1034,7 +1035,7 @@ pub fn endMessage() void {
     }
     if (!bol) {
         if (oneshot) {
-            if (!quiet) sys.writeAll(sys.stdout, "\n") catch {};
+            if (!quiet and !json_out) sys.writeAll(sys.stdout, "\n") catch {};
         } else put("\n");
         bol = true;
     }

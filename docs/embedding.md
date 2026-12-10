@@ -183,7 +183,7 @@ A call that did not run has one of these results instead. Each opening is stable
 | `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…`. |
 | `[not run: ` | The reply was cut off by the token limit inside this call. |
 | `[skipped: ` | An earlier call in the same reply was interrupted. |
-| `not written: ` | `write`/`edit` outside the sandbox's writable paths, or to a guarded file (`.git/config`, `.git/hooks`, `AGENTS.md`, `.agents`) with nobody to approve. |
+| `not written: ` | `write`/`edit` outside the sandbox's writable paths, or to a guarded file (`.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md`, `.agents`) with nobody to approve. |
 | `invalid arguments for ` | Arguments were not JSON, or a field was missing or of the wrong type. |
 | `Plan mode: ` | `AWL_MODE=plan` and the call would change a file. A plan-mode bash command that writes to the project gets the shell's own `Read-only file system` error instead. |
 | `too many background jobs` | 16 already run. |
