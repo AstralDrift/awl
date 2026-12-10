@@ -43,6 +43,14 @@ for got in \
 done
 [ $v = 1 ] || ok "Zig $want everywhere"
 
+# Std lib only: no package dependencies.
+if grep -n '\.dependencies' build.zig.zon; then fail "build.zig.zon has dependencies: awl uses the std lib only"; else ok "no dependencies"; fi
+
+# Keys, sessions and raw arena transcripts are named in .gitignore; none may be tracked.
+if git ls-files -ci --exclude-from=.gitignore | grep .; then
+  fail "tracked files that .gitignore names (keys, sessions, raw transcripts): git rm --cached them"
+else ok "no tracked file that .gitignore names"; fi
+
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
 import sys
