@@ -422,6 +422,35 @@ fn footer(b: *Buf, w: usize) void {
     if (b.len > start) b.add(ui.plain());
 }
 
+/// /usage's last part: the background agents started in this folder, and the tokens each has used
+/// (from their status files; an agent started before this awl had token counts shows none).
+fn bgUsage(o: *Buf) void {
+    const cap = 64;
+    var row_mem = Buf.init(cap * @sizeOf(agents.Row));
+    defer row_mem.free();
+    const all = @as([*]agents.Row, @ptrCast(@alignCast(row_mem.extend(cap * @sizeOf(agents.Row)).ptr)))[0..cap];
+    var n_bg: usize = 0;
+    var sum = [2]u64{ 0, 0 };
+    var ib: [16]u8 = undefined;
+    var ob: [16]u8 = undefined;
+    for (agents.scan(session.start_cwd, all)) |*r| {
+        const l = &r.live;
+        if (!r.has_live or l.kind != .bg or l.tin + l.tout == 0) continue;
+        if (n_bg == 0) o.add("\n\nbackground agents in this folder");
+        const st = @tagName(l.state);
+        o.print("\n  {s}", .{st});
+        for (st.len..9) |_| o.byte(' ');
+        const t = cutCols(r.title(), 34);
+        o.add(t);
+        for ((std.unicode.utf8CountCodepoints(t) catch t.len)..34) |_| o.byte(' ');
+        o.print("  ↑{s} ↓{s}", .{ agent.fmtTokens(l.tin, &ib), agent.fmtTokens(l.tout, &ob) });
+        sum[0] += l.tin;
+        sum[1] += l.tout;
+        n_bg += 1;
+    }
+    if (n_bg > 1) o.print("\n  all {d}: ↑{s} ↓{s}", .{ n_bg, agent.fmtTokens(sum[0], &ib), agent.fmtTokens(sum[1], &ob) });
+}
+
 /// Run the agent with type-ahead on; then send whatever was queued, and leave any
 /// unsent draft in the editor.
 fn runAgent(ed: *Editor) void {
@@ -1007,6 +1036,12 @@ fn command(text: []const u8) ?bool {
         if (arg.len > 0) switchModel(arg, 0) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
     } else if (eq(u8, text, "/compact")) {
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
+    } else if (eq(u8, text, "/usage")) {
+        var o = Buf.init(256 << 10);
+        defer o.free();
+        agent.usagePanel(&o, sys.termCols());
+        bgUsage(&o);
+        ui.note("{s}", .{o.items()});
     } else if (eq(u8, text, "/context")) {
         var o = Buf.init(64 << 10);
         defer o.free();
@@ -1068,7 +1103,7 @@ fn command(text: []const u8) ?bool {
             \\  @file attaches a file · !cmd runs a command (the model sees it too)
             \\commands
             \\  /new  /resume  /rewind  /diff  /agents  /bg TASK  /model  /mode auto|ask|plan  /undo
-            \\  /compact  /context  /copy  /copy code  /expand  /full  /theme  /quit
+            \\  /compact  /context  /usage  /copy  /copy code  /expand  /full  /theme  /quit
             \\prompts (~/.config/awl/prompts/NAME.md, .agents/prompts/NAME.md; $ARGUMENTS fills in)
             \\  {s}
             \\session {s}
@@ -1459,7 +1494,7 @@ test "picker ranking" {
 }
 
 const commands = [_][]const u8{
-    "/help", "/new", "/resume", "/rewind", "/diff", "/agents", "/bg", "/model", "/mode", "/undo", "/copy", "/copy code", "/expand", "/context", "/compact", "/full", "/theme", "/quit",
+    "/help", "/new", "/resume", "/rewind", "/diff", "/agents", "/bg", "/model", "/mode", "/undo", "/copy", "/copy code", "/expand", "/context", "/usage", "/compact", "/full", "/theme", "/quit",
 };
 
 /// Piped stdin: one prompt per line.
