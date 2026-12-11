@@ -91,6 +91,16 @@ pub fn set(s: State) void {
     write();
 }
 
+var tok_in: u64 = 0;
+var tok_out: u64 = 0;
+
+/// This awl's token totals after a model request (agent.zig), for /usage in another awl.
+pub fn tokens(input: u64, output_: u64) void {
+    tok_in = input;
+    tok_out = output_;
+    writeSoon();
+}
+
 /// A new model request in the turn.
 pub fn progress(n: usize) void {
     cur_step = n;
@@ -114,9 +124,9 @@ fn write() void {
     if (live_fd < 0) return;
     var b = Buf.init(4096);
     defer b.free();
-    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"secs\":{d},\"changed\":{d},\"doing\":", .{
+    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"doing\":", .{
         linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,
-        if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n,
+        if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,
     });
     bufm.str(&b, now_doing);
     b.add(",\"ask\":");
@@ -276,6 +286,8 @@ pub const Info = struct {
     since: i64 = 0,
     secs: u32 = 0,
     changed: u32 = 0,
+    tin: u64 = 0, // tokens in and out so far
+    tout: u64 = 0,
     doing_b: [160]u8 = undefined,
     doing_n: usize = 0,
     ask_b: [400]u8 = undefined,
@@ -311,6 +323,8 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.since = num(j, "since");
     out.secs = @intCast(@max(num(j, "secs"), 0));
     out.changed = @intCast(@max(num(j, "changed"), 0));
+    out.tin = @intCast(@max(num(j, "tin"), 0));
+    out.tout = @intCast(@max(num(j, "tout"), 0));
     out.ask_n = field(j, "ask", &out.ask_b).len;
     out.doing_n = field(j, "doing", &out.doing_b).len;
     return true;

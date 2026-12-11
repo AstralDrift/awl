@@ -139,8 +139,11 @@ ghostty, alacritty, and over ssh).
 - The terminal title shows the folder, with `⋯` while awl works and `?` while it waits for you;
   the old title comes back on exit (`AWL_TITLE=off` leaves it alone).
 - `/model NAME` switches model, `/compact` starts a fresh context now that points at the session view (a summary with `AWL_CTX_MODE=compact`), `/context` shows the
-  window use and the files read and changed. A `/command` typed while the model works runs when
-  the turn ends.
+  window use, the tokens used so far (input and output, with the share the server served from its
+  prompt cache) and the files read and changed. `/usage` shows more of the tokens: a chart of the
+  input per request (cached and new; the context growing, and falling where it was compacted), a
+  table of the last turns, and the background agents started in this folder with what each used.
+  A `/command` typed while the model works runs when the turn ends.
 
 ## Agents and sessions (←)
 
@@ -292,7 +295,7 @@ yet: macOS (awl is Linux only; run it in a Linux container or VM).
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
 | `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` that commands may still reach (every other one is hidden) |
 | `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
-| `AWL_STATUS` | `model,ctx,mode,branch,agents` | items of the status line under the prompt, in order: `model`, `ctx`, `mode`, `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
+| `AWL_STATUS` | `model,ctx,mode,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |

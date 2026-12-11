@@ -20,17 +20,7 @@ rc=$?
 [[ $rc -eq 0 && $out =~ ^awl\ ${ver//./\\.}\ \(([0-9a-f]{7}|unknown)\)$ && $(printf '%s\n' "$out" | wc -l) -eq 1 && ! -s $W/err ]] &&
   ok "--version: '$out'" || bad "--version" "rc=$rc out='$out' want 'awl $ver (<commit>)' err=$(cat "$W/err")"
 
-# serve SCRIPT -> PORT, LOG (as in e2e.sh)
-serve() {
-  serve_n=$((${serve_n:-0} + 1)) # never $RANDOM: a repeated name appends to an older log
-  LOG=$W/req-$serve_n.jsonl
-  python3 "$HERE/fake_sse.py" "$1" --log "$LOG" >"$W/port" &
-  SPID=$!
-  for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.02; done
-  PORT=$(cat "$W/port")
-  : >"$W/port"
-}
-stop() { kill $SPID 2>/dev/null; wait $SPID 2>/dev/null; }
+. "$HERE/lib.sh"
 
 # run [VAR=value...] -- TASK: awl -p TASK the way an embedder runs it: no terminal, a cleared
 # environment, AWL_KEY always set (empty here), a scratch HOME and state dir. A key file
@@ -165,10 +155,9 @@ rm -rf "$H/.config"
 
 # 6. AWL_NETWORK=off: a command that asks for the network is refused without asking, and the
 #    result says why; it also beats AWL_SANDBOX_NET=on, so no command shares the host network.
-python3 "$HERE/fake_sse.py" "$W/hi.json" >"$W/tport" & # a host port for commands to try
-TPID=$!
-for _ in $(seq 50); do [ -s "$W/tport" ] && break; sleep 0.02; done
-TPORT=$(cat "$W/tport")
+serve "$W/hi.json" # a host port for commands to try; it stays up beside the next two servers
+TPID=$SPID TPORT=$PORT
+keep
 cat >"$W/net.json" <<EOF
 [{"tool_calls":[{"name":"bash","arguments":{"command":"curl -sI https://example.com","network":true}},{"name":"bash","arguments":{"command":"(exec 3<>/dev/tcp/127.0.0.1/$TPORT) 2>/dev/null && echo reached || echo blocked"}}]},
  {"content":"ok"}]
