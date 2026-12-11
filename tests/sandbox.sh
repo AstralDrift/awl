@@ -184,8 +184,7 @@ sock_run() (
   serve "$W/sock.json"
   "$@" "$AWL" -p sockets >/dev/null 2>&1
   stop
-  # the probe's output without fresh mode's trailing "[time …, context …]" line
-  python3 -c 'import json,re,sys; print(re.sub(r"\n\[time [^]]*\]$", "", [json.loads(l) for l in open(sys.argv[1])][-1]["messages"][-1]["content"]))' "$LOG"
+  PYTHONPATH=$HERE python3 -c 'import budget,json,sys; print(budget.strip([json.loads(l) for l in open(sys.argv[1])][-1]["messages"][-1]["content"]))' "$LOG"
 )
 got=$(sock_run env)
 want="hidden $S.sock
