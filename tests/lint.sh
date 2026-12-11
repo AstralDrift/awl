@@ -49,6 +49,12 @@ if grep -n 'fake_sse\.py"\|\$RANDOM' tests/*.sh | grep -v '^tests/lib\.sh:\|^tes
   fail "start the fake server with \`serve\` from tests/lib.sh, and name scratch files with mktemp, not \$RANDOM"
 else ok "the fake server starts only through tests/lib.sh; no \$RANDOM names"; fi
 
+# One place strips the budget line from a tool result: tests/budget.py. Three scripts each grew
+# their own regex for it, one failing CI run at a time, when the line became the default.
+if grep -n 're\.sub(.*\\\[time ' tests/*.sh tests/*.py | grep -v '^tests/budget\.py:'; then
+  fail "strip the budget line with budget.strip (PYTHONPATH=\$HERE, tests/budget.py), not a local regex"
+else ok "the budget line is stripped only by tests/budget.py"; fi
+
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
 import sys
