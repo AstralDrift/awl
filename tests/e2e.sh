@@ -63,12 +63,12 @@ else
   skip "host-name URL (no awl-e2e.test in /etc/hosts; docker run --add-host awl-e2e.test:127.0.0.1)"
 fi
 
-# 2. tool loop: read -> edit + grep -> done
+# 2. tool loop: read -> edit + a search through bash -> done
 mkdir -p "$W/proj"
 echo "hello world" >"$W/proj/hello.txt"
 cat >"$W/loop.json" <<'EOF'
 [{"reasoning":"look first","content":"Reading.","tool_calls":[{"name":"read","arguments":{"path":"hello.txt"}}]},
- {"tool_calls":[{"name":"edit","arguments":{"path":"hello.txt","old_string":"world","new_string":"awl"}},{"name":"grep","arguments":{"pattern":"awl"}}]},
+ {"tool_calls":[{"name":"edit","arguments":{"path":"hello.txt","old_string":"world","new_string":"awl"}},{"name":"bash","arguments":{"command":"grep -rn awl ."}}]},
  {"content":"Done."}]
 EOF
 serve "$W/loop.json" --split 5
@@ -88,10 +88,11 @@ assert m[3]["content"].startswith("1→hello world\n[time "), repr(m[3]["content
 assert m[2]["tool_calls"][0]["function"]["name"] == "read"
 assert json.loads(m[4]["tool_calls"][0]["function"]["arguments"])["new_string"] == "awl"
 assert m[5]["tool_call_id"] == "call_0" and m[6]["tool_call_id"] == "call_1"
-assert m[6]["content"].startswith("./hello.txt:1:hello awl") or m[6]["content"].startswith("hello.txt:1:"), m[6]["content"]
+assert m[6]["content"].startswith("./hello.txt:1:hello awl\n"), m[6]["content"]
 assert reqs[0]["stream"] is True
 names = [t["function"]["name"] for t in reqs[0]["tools"]]
-assert names[:4] == ["read", "write", "edit", "bash"], names
+assert names == ["read", "write", "edit", "bash", "todo"], names  # no grep/find tools: the model searches through bash
+assert "Search with grep, rg or find through bash." in m[0]["content"] and "Tools: read, write, edit, bash, todo." in m[0]["content"], m[0]["content"]
 EOF
 stop
 
@@ -220,8 +221,8 @@ stop
 # flags, thought signatures sent back with their calls, a 401 fetches a new token once
 cat >"$W/gem.json" <<'EOF2'
 [{"status":401,"content":"token expired"},
- {"gemini":true,"content":"looking","tool_calls":[{"name":"find","arguments":{"pattern":"zzz"},"sig":"U0lHLTE="},{"name":"grep","arguments":{"pattern":"zzz"}}]},
- {"gemini":true,"tool_calls":[{"name":"find","arguments":{"pattern":"yyy"}}]},
+ {"gemini":true,"content":"looking","tool_calls":[{"name":"bash","arguments":{"command":"echo zzz"},"sig":"U0lHLTE="},{"name":"read","arguments":{"path":"zzz"}}]},
+ {"gemini":true,"tool_calls":[{"name":"bash","arguments":{"command":"echo yyy"}}]},
  {"content":"all done"}]
 EOF2
 serve "$W/gem.json"
@@ -242,7 +243,7 @@ assert [r["_auth"] for r in chat] == ["Bearer tok-1", "Bearer tok-2", "Bearer to
 assert all(r["_path"] == "/v1/projects/acme/locations/global/endpoints/openapi/chat/completions" for r in chat), chat[0]["_path"]
 assert chat[0]["model"] == "google/gemini-3.8-flash" and chat[0]["reasoning_effort"] == "high", (chat[0]["model"], chat[0].get("reasoning_effort"))
 calls = [m for m in chat[2]["messages"] if m.get("tool_calls")][-1]["tool_calls"]
-assert [c["function"]["name"] for c in calls] == ["find", "grep"], calls
+assert [c["function"]["name"] for c in calls] == ["bash", "read"], calls
 assert calls[0]["extra_content"] == {"google": {"thought_signature": "U0lHLTE="}} and "extra_content" not in calls[1], calls
 assert calls[0]["id"] and calls[1]["id"] and calls[0]["id"] != calls[1]["id"], calls
 calls = [m for m in chat[3]["messages"] if m.get("tool_calls")][-1]["tool_calls"]
@@ -594,24 +595,23 @@ serve "$W/keep3.json"
 out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; a=[m for m in r[3]['messages'] if m['role']=='assistant']; assert [m.get('reasoning_content') for m in a]==['first thought','second \"quoted\" thought\\\\','third thought'], a" "$LOG" && ok "default keeps every turn's reasoning" || bad "keep reasoning default" "$out"
 stop
-# grep and find given an absolute path inside the project print short relative paths (long absolute ones get mis-copied)
-mkdir -p "$W/relsub" && echo "needle_rel" > "$W/relsub/r.txt"
-python3 -c "import json,sys; print(json.dumps([{'tool_calls': [{'name': 'grep', 'arguments': {'pattern': 'needle_rel', 'path': sys.argv[1] + '/relsub'}}, {'name': 'find', 'arguments': {'pattern': 'r.txt', 'path': sys.argv[1]}}]}, {'content': 'rel ok'}]))" "$W" > "$W/rel.json"
-serve "$W/rel.json"
+# grep and find are not tools: a model that still calls them (from an old session) is pointed at bash
+echo '[{"tool_calls":[{"name":"grep","arguments":{"path":"config.json","ignore_case":true}},{"name":"find","arguments":{"pattern":"*.py"}}]},{"content":"stale ok"}]' >"$W/stale.json"
+serve "$W/stale.json"
 out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
-python3 - "$LOG" "$W" <<'EOF2' && ok "grep/find inside the project print relative paths" || bad "relative paths" "$out"
-import json, sys
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "a grep/find call gets an error naming the bash route" || bad "stale grep/find call" "$out"
+import budget, json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
-res = [m["content"] for m in r[1]["messages"] if m["role"] == "tool"]
-assert "relsub/r.txt:1:needle_rel" in res[0] and sys.argv[2] not in res[0], res[0]
-assert "relsub/r.txt" in res[1] and sys.argv[2] not in res[1], res[1]
+assert sys.argv[2] == "stale ok", sys.argv[2]
+res = [budget.strip(m["content"]) for m in r[1]["messages"] if m["role"] == "tool"]
+assert res == ["unknown tool: grep. Search with bash instead: grep -rn, rg or find.", "unknown tool: find. Search with bash instead: grep -rn, rg or find."], res
 EOF2
 stop
 # loop detector: the same call with the same output is flagged from the 3rd time; a changing output never is
 echo "needle_rep" > "$W/rep.txt"
 python3 -c "
 import json
-g={'name':'grep','arguments':{'pattern':'needle_rep','path':'rep.txt'}}
+g={'name':'bash','arguments':{'command':'grep -n needle_rep rep.txt'}}
 b={'name':'bash','arguments':{'command':'date +%N'}}
 print(json.dumps([{'tool_calls':[g,b]}]*4+[{'content':'rep ok'}]))" > "$W/rep.json"
 serve "$W/rep.json"

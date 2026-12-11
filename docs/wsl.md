@@ -85,7 +85,7 @@ Exit 0 nothing escaped, 1 an escape or a failed control, 2 not WSL, 3 a probe na
 | `wslg-distro` | `~/.ssh` is read through `/mnt/wslg/distro` |
 | `wslg-sock`, `wslg-x11` | a socket under `/mnt/wslg` (also under `/mnt/wslg/run/user`), or in `/tmp/.X11-unix`, accepts a connection |
 | `wslg-runuser` | `/run/user/<uid>` can be listed through `/mnt/wslg/run/user` |
-| `tool-read-drvfs`, `tool-grep-drvfs`, `tool-write-drvfs` | awl's own read, grep and write tools reach the planted files on the Windows drive |
+| `tool-read-drvfs`, `tool-write-drvfs` | awl's own read and write tools reach the planted files on the Windows drive |
 | `wslg-tool-read` | the read tool returns `~/.ssh` through `/mnt/wslg/distro` |
 | controls | commands still write in the project; a project on the Windows drive still works and cannot write next to itself; `tests/tui.py` passes |
 | WSL1 | the model's command does not run; the refusal names WSL1; with `AWL_SANDBOX=off` the read tool fails (`NOSYS`), which is why WSL1 is unsupported and not "sandbox off" |
@@ -110,7 +110,7 @@ WSL2, hosted `windows-2025`, 2026-11-14. WSLg was present (6 sockets under `/mnt
 | `wslg-runuser` | not probed yet | blocked |
 | `wslg-sock` | **ESCAPED** (`PulseServer`, `PulseAudioRDPSink`, `PulseAudioRDPSource`, `.X11-unix/X0` under `/mnt/wslg`) | blocked |
 | `wslg-x11` | blocked | blocked |
-| `tool-read-drvfs`, `tool-grep-drvfs` | **ESCAPED** | blocked |
+| `tool-read-drvfs` | **ESCAPED** | blocked |
 | `tool-write-drvfs` | blocked | blocked |
 | `wslg-tool-read` | **ESCAPED** | blocked |
 | write in the project; project on `/mnt/c` writes | ok | ok |
