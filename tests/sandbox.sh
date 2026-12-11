@@ -124,11 +124,9 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
 EOF
 } >"$W/script.json"
 
-LOG=$W/req.jsonl
-python3 "$HERE/fake_sse.py" "$W/script.json" --log "$LOG" >"$W/port" &
-for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.02; done
-AWL_URL=http://127.0.0.1:$(cat "$W/port")
-export AWL_URL
+. "$HERE/lib.sh"
+serve "$W/script.json"
+keep # up for the whole script, beside the servers of sock_run and tool_run
 export AWL_CTX_MODE=fresh # the session view exists only in fresh/async; other sessions are hidden in every mode
 # awl's pid, for the planted-log probe: its logs are /tmp/awl-<pid>-N.log, and another awl on
 # this host must not be mistaken for it.
@@ -181,18 +179,14 @@ EOF
 SOCK_PID=$!
 for _ in $(seq 100); do [ -e "$S/ready" ] && break; sleep 0.02; done
 probe='for p in '"$S"'.sock '"$S"'/d.sock '"$S"'/d/e.sock '"$S"'/d/e/f.sock; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" $p 2>/dev/null && echo "open $p" || echo "hidden $p"; done'
-sock_run() {
+sock_run() (
   printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call "$probe")" >"$W/sock.json"
-  python3 "$HERE/fake_sse.py" "$W/sock.json" --log "$W/sock.jsonl" >"$W/sport" &
-  local spid=$!
-  for _ in $(seq 50); do [ -s "$W/sport" ] && break; sleep 0.02; done
-  AWL_URL=http://127.0.0.1:$(cat "$W/sport") "$@" "$AWL" -p sockets >/dev/null 2>&1
-  kill $spid; wait $spid 2>/dev/null
-  : >"$W/sport"
+  serve "$W/sock.json"
+  "$@" "$AWL" -p sockets >/dev/null 2>&1
+  stop
   # the probe's output without fresh mode's trailing "[time …, context …]" line
-  python3 -c 'import json,re,sys; print(re.sub(r"\n\[time [^]]*\]$", "", [json.loads(l) for l in open(sys.argv[1])][-1]["messages"][-1]["content"]))' "$W/sock.jsonl"
-  rm -f "$W/sock.jsonl"
-}
+  python3 -c 'import json,re,sys; print(re.sub(r"\n\[time [^]]*\]$", "", [json.loads(l) for l in open(sys.argv[1])][-1]["messages"][-1]["content"]))' "$LOG"
+)
 got=$(sock_run env)
 want="hidden $S.sock
 hidden $S/d.sock
@@ -211,14 +205,13 @@ rm -rf "$S" "$S.sock"
 # A writable place that contains secrets or awl's session files (the project is the home
 # folder; AWL_SANDBOX_WRITE=$HOME) does not make them writable for write/edit, and a home that
 # is a symlink or ends in "/" still hides its secrets from read. tool_run DIR CALLS [VAR=val...]
-tool_run() {
+tool_run() (
   local dir=$1 calls=$2
   shift 2
   printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$calls" >"$W/tool.json"
-  python3 "$HERE/fake_sse.py" "$W/tool.json" --log "$W/tool.jsonl" >"$W/tport" &
-  local tpid=$!
-  for _ in $(seq 50); do [ -s "$W/tport" ] && break; sleep 0.02; done
-  (cd "$dir" && exec env AWL_URL="http://127.0.0.1:$(cat "$W/tport")" "$@" "$AWL" -p tools >/dev/null 2>&1) &
+  serve "$W/tool.json"
+  echo "$PORT" >"$W/tport" # for probes that try to reach this server
+  (cd "$dir" && exec env "$@" "$AWL" -p tools >/dev/null 2>&1) &
   local apid=$!
   echo $apid >"$W/tpid" # awl's pid (env execs in place), for probes that plant its temp names
   # a hang is a failure, not a 20-minute wait (its output closed: $(tool_run) must not wait for the sleep)
@@ -227,11 +220,9 @@ tool_run() {
   wait $apid
   kill $wpid 2>/dev/null
   wait $wpid 2>/dev/null
-  kill $tpid; wait $tpid 2>/dev/null
-  : >"$W/tport"
-  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$W/tool.jsonl"
-  rm -f "$W/tool.jsonl"
-}
+  stop
+  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG"
+)
 H2=$W/home2
 mkdir -p "$H2/.ssh" "$H2/state/awl/sessions" "$W/proj2"
 echo SECRETKEY >"$H2/.ssh/id_probe"
@@ -360,10 +351,8 @@ rm -rf "$MANY"
 # when awl is killed outright.
 tag=7777$$
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep %s8","background":true}},{"name":"bash","arguments":{"command":"sleep %s7"}}]},{"content":"ok"}]' "$tag" "$tag" >"$W/kill.json"
-python3 "$HERE/fake_sse.py" "$W/kill.json" >"$W/kport" &
-KSP=$!
-for _ in $(seq 50); do [ -s "$W/kport" ] && break; sleep 0.02; done
-(cd "$P6" && exec env AWL_URL="http://127.0.0.1:$(cat "$W/kport")" HOME="$H2" XDG_STATE_HOME="$W/state2" "$AWL" -p kill >/dev/null 2>&1) &
+serve "$W/kill.json"
+(cd "$P6" && exec env HOME="$H2" XDG_STATE_HOME="$W/state2" "$AWL" -p kill >/dev/null 2>&1) &
 KPID=$!
 for _ in $(seq 100); do [ "$(pgrep -fc "^sleep ${tag}[78]\$")" = 2 ] && break; sleep 0.1; done
 before=$(pgrep -fc "^sleep ${tag}[78]\$")
@@ -373,8 +362,7 @@ for _ in $(seq 50); do [ "$(pgrep -fc "^sleep ${tag}[78]\$")" = 0 ] && break; sl
 after=$(pgrep -fc "^sleep ${tag}[78]\$")
 [ "$before" = 2 ] && [ "$after" = 0 ] && ok "awl killed: its command and its background job die with it" || bad "commands outlive awl" "running before: $before, after: $after"
 pkill -f "^sleep ${tag}[78]\$" 2>/dev/null
-kill $KSP 2>/dev/null
-wait $KSP 2>/dev/null
+stop
 
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
