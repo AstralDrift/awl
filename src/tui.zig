@@ -357,8 +357,9 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, branch, dir, session, agents (default "model,ctx,mode,branch,agents"); "off" hides it.
-var status_items: []const u8 = "model,ctx,mode,branch,agents";
+/// model, ctx, mode, tokens, branch, dir, session, agents (default "model,ctx,mode,tokens,branch,agents"); "off" hides it.
+/// An item that does not fit is left out and the ones after it still get their turn.
+var status_items: []const u8 = "model,ctx,mode,tokens,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -388,6 +389,7 @@ fn footer(b: *Buf, w: usize) void {
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
             else if (eq(u8, name, "session")) std.fs.path.basename(session.path) //
+            else if (eq(u8, name, "tokens")) agent.usageShort(agent.token_use, &item_b) //
             else if (eq(u8, name, "agents")) blk: {
                 if (agent_sum.waiting > 0) {
                     color = ui.yellow();
@@ -410,7 +412,7 @@ fn footer(b: *Buf, w: usize) void {
         if (text.len == 0) continue;
         const sep: usize = if (first) 0 else 3;
         const tw = std.unicode.utf8CountCodepoints(text) catch text.len;
-        if (cols + sep + tw > w) break;
+        if (cols + sep + tw > w) continue;
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
         b.add(text);
@@ -418,6 +420,35 @@ fn footer(b: *Buf, w: usize) void {
         first = false;
     }
     if (b.len > start) b.add(ui.plain());
+}
+
+/// /usage's last part: the background agents started in this folder, and the tokens each has used
+/// (from their status files; an agent started before this awl had token counts shows none).
+fn bgUsage(o: *Buf) void {
+    const cap = 64;
+    var row_mem = Buf.init(cap * @sizeOf(agents.Row));
+    defer row_mem.free();
+    const all = @as([*]agents.Row, @ptrCast(@alignCast(row_mem.extend(cap * @sizeOf(agents.Row)).ptr)))[0..cap];
+    var n_bg: usize = 0;
+    var sum = [2]u64{ 0, 0 };
+    var ib: [16]u8 = undefined;
+    var ob: [16]u8 = undefined;
+    for (agents.scan(session.start_cwd, all)) |*r| {
+        const l = &r.live;
+        if (!r.has_live or l.kind != .bg or l.tin + l.tout == 0) continue;
+        if (n_bg == 0) o.add("\n\nbackground agents in this folder");
+        const st = @tagName(l.state);
+        o.print("\n  {s}", .{st});
+        for (st.len..9) |_| o.byte(' ');
+        const t = cutCols(r.title(), 34);
+        o.add(t);
+        for ((std.unicode.utf8CountCodepoints(t) catch t.len)..34) |_| o.byte(' ');
+        o.print("  ↑{s} ↓{s}", .{ agent.fmtTokens(l.tin, &ib), agent.fmtTokens(l.tout, &ob) });
+        sum[0] += l.tin;
+        sum[1] += l.tout;
+        n_bg += 1;
+    }
+    if (n_bg > 1) o.print("\n  all {d}: ↑{s} ↓{s}", .{ n_bg, agent.fmtTokens(sum[0], &ib), agent.fmtTokens(sum[1], &ob) });
 }
 
 /// Run the agent with type-ahead on; then send whatever was queued, and leave any
@@ -895,6 +926,7 @@ fn shell(cmd: []const u8) void {
     defer o.free();
     ui.tool("!", c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
+    agent.withhold(&o);
     ui.toolOutput(o.items(), ok);
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.print("[The user ran `{s}` in the shell:\n{s}\n]", .{ c, std.mem.trimEnd(u8, o.items()[0..@min(o.len, 16 << 10)], "\n") });
@@ -913,7 +945,12 @@ fn attach(text: []const u8, msg: *Buf) void {
             ui.note("@{s}: too large or binary to attach; the model can read it", .{w});
             continue;
         }
-        msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ w, body, if (body.len > 0 and body[body.len - 1] != '\n') "\n" else "" });
+        var kept = Buf.init(body.len + 512);
+        defer kept.free();
+        kept.add(body);
+        agent.withhold(&kept);
+        const k = kept.items();
+        msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ w, k, if (k.len > 0 and k[k.len - 1] != '\n') "\n" else "" });
         tools.files_read.note(w);
         ui.note("attached {s} ({d} lines)", .{ w, std.mem.count(u8, body, "\n") });
         n += 1;
@@ -1005,12 +1042,19 @@ fn command(text: []const u8) ?bool {
         if (arg.len > 0) switchModel(arg, 0) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
     } else if (eq(u8, text, "/compact")) {
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
+    } else if (eq(u8, text, "/usage")) {
+        var o = Buf.init(256 << 10);
+        defer o.free();
+        agent.usagePanel(&o, sys.termCols());
+        bgUsage(&o);
+        ui.note("{s}", .{o.items()});
     } else if (eq(u8, text, "/context")) {
         var o = Buf.init(64 << 10);
         defer o.free();
         o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctx_tokens)) / 1000});
         if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctx_tokens * 100 / agent.ctx_limit });
         o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, @tagName(tools.mode) });
+        agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
             for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", tools.files_changed.buf[i][0..tools.files_changed.len[i]] });
@@ -1065,7 +1109,7 @@ fn command(text: []const u8) ?bool {
             \\  @file attaches a file · !cmd runs a command (the model sees it too)
             \\commands
             \\  /new  /resume  /rewind  /diff  /agents  /bg TASK  /model  /mode auto|ask|plan  /undo
-            \\  /compact  /context  /copy  /copy code  /expand  /full  /theme  /quit
+            \\  /compact  /context  /usage  /copy  /copy code  /expand  /full  /theme  /quit
             \\prompts (~/.config/awl/prompts/NAME.md, .agents/prompts/NAME.md; $ARGUMENTS fills in)
             \\  {s}
             \\session {s}
@@ -1456,7 +1500,7 @@ test "picker ranking" {
 }
 
 const commands = [_][]const u8{
-    "/help", "/new", "/resume", "/rewind", "/diff", "/agents", "/bg", "/model", "/mode", "/undo", "/copy", "/copy code", "/expand", "/context", "/compact", "/full", "/theme", "/quit",
+    "/help", "/new", "/resume", "/rewind", "/diff", "/agents", "/bg", "/model", "/mode", "/undo", "/copy", "/copy code", "/expand", "/context", "/usage", "/compact", "/full", "/theme", "/quit",
 };
 
 /// Piped stdin: one prompt per line.

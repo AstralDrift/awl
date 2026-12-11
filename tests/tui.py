@@ -114,7 +114,7 @@ except (OSError, IndexError):
 send("hello\r")
 check("first reply", read_until("first answer"), buf[-300:])
 check("status line", read_until(" step"), buf[-300:])
-check("status line: model, time, steps, context", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx 0\.1k · \d+ KB".encode(), buf) is not None, buf[-200:])
+check("status line: model, time, steps, context, tokens", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx 0\.1k · ↑\d+ ↓\d+ · \d+ KB".encode(), buf) is not None, buf[-200:])
 
 send("again\r")
 check("second reply", read_until("second answer"), buf[-300:])
@@ -596,6 +596,10 @@ def inputs():
     os.write(f4, b"/context\r")
     check("held /command shown while waiting", until(f4, "then /context"), out[0][-200:])
     check("held /command runs after the turn", until(f4, "slow-seen") and until(f4, "context: ") and len(reqs()) == n_before + 1, out[0][-200:])
+    check("/context shows token use: in and out as bars", until(f4, "since awl started") and until(f4, "↓ out") and b"\xe2\x86\x91 in" in out[0], out[0][-400:])
+    out[0] = b""
+    os.write(f4, b"/usage\r")
+    check("/usage: chart of input per request and a table by turn", until(f4, "input per request, last") and until(f4, "req      in     out  cached") and until(f4, "after resume"), out[0][-600:])
     os.kill(p4, signal.SIGKILL)
     os.waitpid(p4, 0)
     out[0] = b""
@@ -1188,6 +1192,9 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     out[0] = b""
     os.write(f, b"/bg tell me a joke\r")
     check("/bg starts an agent; a note says when it finished", until("background agent started") and until("finished · ← to see it", 8), plain()[-400:])
+    out[0] = b""
+    os.write(f, b"/usage\r")
+    check("/usage lists the background agent with its tokens", until("background agents in this folder") and until("tell me a joke") and re.search(r"tell me a joke +↑\d", plain()) is not None, plain()[-400:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
 
