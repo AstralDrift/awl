@@ -33,6 +33,10 @@ pub const Call = struct {
     id: Small = .{},
     name: Small = .{},
     args: Buf = Buf.init(32 << 20),
+    // Gemini's thought signature (tool_calls[i].extra_content.google.thought_signature): sent back
+    // with the call exactly as it came, or the next request is refused (400). Virtual space only
+    // until a Gemini server sends one.
+    sig: Buf = Buf.init(1 << 20),
 };
 
 pub const Turn = struct {
@@ -56,6 +60,7 @@ pub const Turn = struct {
         self.reasoning.reset();
         for (self.calls[0..self.n]) |*c| {
             c.args.reset();
+            c.sig.reset();
             c.id.n = 0;
             c.name.n = 0;
         }
@@ -83,6 +88,7 @@ const Chunk = struct {
                     name: ?Str = null,
                     arguments: ?Str = null,
                 } = null,
+                extra_content: ?struct { google: ?struct { thought_signature: ?Str = null } = null } = null,
             } = null,
         } = .{},
         finish_reason: ?Str = null,
@@ -115,7 +121,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     const fd = try http.connect(cfg.url);
     var r = http.Response{ .fd = fd, .tls = cfg.url.tls };
     defer r.deinit();
-    try http.send(fd, cfg.url, "POST", "/v1/chat/completions", cfg.key, body);
+    try http.send(fd, cfg.url, "POST", "/chat/completions", cfg.key, body);
     try r.readHead();
     if (r.status != 200) {
         var eb = Buf.init(4096);
@@ -192,9 +198,13 @@ fn event(data: []const u8, t: *Turn) Error!void {
             ui.content(s);
         };
         if (d.tool_calls) |tcs| for (tcs) |tc| {
-            // No index (some servers): a delta with a new id opens the next call, the rest continue the last one.
+            // No index (Gemini, some others): a delta with a new id, or a name when the last call has one
+            // already (Gemini sends each call whole, its id sometimes empty), opens the next call; the
+            // rest continue the last one.
             const new_id = tc.id != null and tc.id.?.v.len > 0 and (t.n == 0 or !std.mem.eql(u8, t.calls[t.n - 1].id.get(), tc.id.?.v));
-            const i = if (tc.index) |x| x.v else if (t.n == 0) 0 else if (new_id) t.n else t.n - 1;
+            const named = if (tc.function) |f| f.name != null and f.name.?.v.len > 0 else false;
+            const new_name = named and t.n > 0 and t.calls[t.n - 1].name.n > 0;
+            const i = if (tc.index) |x| x.v else if (t.n == 0) 0 else if (new_id or new_name) t.n else t.n - 1;
             if (i >= max_calls) {
                 t.overflow = true;
                 return;
@@ -202,6 +212,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
             if (i >= t.n) t.n = i + 1;
             const call = &t.calls[i];
             if (tc.id) |id| if (call.id.n == 0) call.id.add(id.v);
+            if (tc.extra_content) |x| if (x.google) |g| if (g.thought_signature) |sg| call.sig.add(sg.v);
             if (tc.function) |f| {
                 if (f.name) |n| call.name.add(n.v);
                 if (f.arguments) |a| call.args.add(a.v);
@@ -243,7 +254,7 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
     const fd = try http.connect(cfg.url);
     var r = http.Response{ .fd = fd, .tls = cfg.url.tls };
     defer r.deinit();
-    try http.send(fd, cfg.url, "GET", "/v1/models", cfg.key, &.{});
+    try http.send(fd, cfg.url, "GET", "/models", cfg.key, &.{});
     try r.readHead();
     var b = Buf.init(16 << 20); // OpenRouter lists hundreds, with descriptions
     defer b.free();
@@ -256,7 +267,8 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
     const k = @min(out.len, m.data.len);
     for (m.data[0..k], 0..) |d, i| {
         const start = ids.len;
-        ids.add(d.id.v);
+        // The Gemini API lists "models/gemini-…" and takes the bare name.
+        ids.add(if (std.mem.startsWith(u8, d.id.v, "models/")) d.id.v[7..] else d.id.v);
         out[i] = .{ .id = ids.items()[start..ids.len], .ctx = if (d.max_model_len orelse d.context_length) |c| c.v else 0 };
     }
     return out[0..k];
@@ -288,6 +300,14 @@ test "event accumulates content and split tool calls" {
     try std.testing.expectEqual(@as(u64, 64), t.cached_tokens);
     try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":4,\"prompt_tokens_details\":null,\"prompt_cache_hit_tokens\":80}}", &t);
     try std.testing.expectEqual(@as(u64, 80), t.cached_tokens);
+    // Gemini: whole calls without an index, ids empty, the signature on the first one
+    try event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"},\"extra_content\":{\"google\":{\"thought_signature\":\"c2ln\"}}},{\"id\":\"\",\"function\":{\"name\":\"grep\",\"arguments\":\"{}\"}}]}}]}", &t);
+    try std.testing.expectEqual(@as(usize, 4), t.n);
+    try std.testing.expectEqualStrings("read", t.calls[2].name.get());
+    try std.testing.expectEqualStrings("c2ln", t.calls[2].sig.items());
+    try std.testing.expectEqualStrings("grep", t.calls[3].name.get());
+    try std.testing.expectEqual(@as(usize, 0), t.calls[3].sig.len);
     t.reset();
+    try std.testing.expectEqual(@as(usize, 0), t.calls[2].sig.len);
     try std.testing.expectEqual(@as(usize, 0), t.n);
 }

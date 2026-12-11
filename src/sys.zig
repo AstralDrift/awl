@@ -46,10 +46,11 @@ pub fn close(fd: fd_t) void {
     _ = linux.close(fd);
 }
 
-/// Zero-terminate `s` into `buf` for syscalls that need a C path.
+/// Zero-terminate `s` into `buf` for syscalls that need a C path. `s` may already be in `buf`
+/// (formatted there): then it is terminated in place (@memcpy must not copy onto itself).
 pub fn z(buf: []u8, s: []const u8) [:0]const u8 {
     const n = @min(s.len, buf.len - 1);
-    @memcpy(buf[0..n], s[0..n]);
+    if (s.ptr != buf.ptr) @memcpy(buf[0..n], s[0..n]);
     buf[n] = 0;
     return buf[0..n :0];
 }

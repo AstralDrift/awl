@@ -33,12 +33,12 @@ var sessions: []const u8 = ""; // awl's session files: hidden, except this run's
 var keep_sockets: []const u8 = "";
 
 /// Paths hidden from the model (empty tmpfs in the sandbox; read refuses them).
-const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube" };
+const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube" };
 const sockets = [_][]const u8{ "/run/docker.sock", "/var/run/docker.sock", "/run/dbus/system_bus_socket", "/run/libvirt/libvirt-sock", "/run/snapd.socket", "/run/podman/podman.sock" };
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
 /// Project paths that shape what runs outside the sandbox or what the next session is told:
 /// read-only to commands; write/edit need the user's approval every time.
-pub const guarded = [_][]const u8{ "/.git/config", "/.git/hooks", "/AGENTS.md", "/.agents" };
+pub const guarded = [_][]const u8{ "/.git/config", "/.git/hooks", "/AGENTS.md", "/GEMINI.md", "/.agents" };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
 /// create one: sweepGuarded moves it aside after every tool call.
@@ -682,16 +682,16 @@ pub fn writable(abs: []const u8) bool {
     return false;
 }
 
-/// write/edit to this path needs the user's yes every time: the project's .git, AGENTS.md, .agents.
+/// write/edit to this path needs the user's yes every time: the project's .git, AGENTS.md (or GEMINI.md), .agents.
 pub fn guardedPath(abs: []const u8) bool {
     if (!enforce or root.len == 0) return false;
     var rb: [4096]u8 = undefined;
     const p = resolve(abs, &rb);
     var pb: [4200]u8 = undefined;
-    for ([_][]const u8{ "/.git", "/AGENTS.md", "/.agents" }) |g|
+    for ([_][]const u8{ "/.git", "/AGENTS.md", "/GEMINI.md", "/.agents" }) |g|
         if (under(p, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, g }) catch continue)) return true;
-    // a nested AGENTS.md is loaded by every session started in or below its folder
-    return under(p, root) and std.mem.endsWith(u8, p, "/AGENTS.md");
+    // a nested AGENTS.md (or GEMINI.md) is loaded by every session started in or below its folder
+    return under(p, root) and (std.mem.endsWith(u8, p, "/AGENTS.md") or std.mem.endsWith(u8, p, "/GEMINI.md"));
 }
 
 /// read: hidden from the model? Secrets, other processes (/proc), the user's sockets (/run/user),
@@ -786,6 +786,10 @@ test "sandbox: write rule and path normalization" {
     try t.expect(guardedPath("/home/u/proj/AGENTS.md"));
     try t.expect(guardedPath("/home/u/proj/.agents/skills/x/SKILL.md"));
     try t.expect(!guardedPath("/home/u/proj/src/AGENTS.md.bak"));
+    try t.expect(guardedPath("/home/u/proj/GEMINI.md"));
+    try t.expect(guardedPath("/home/u/proj/src/GEMINI.md"));
+    try t.expect(hidden("/home/u/.config/gcloud/application_default_credentials.json"));
+    try t.expect(hidden("/home/u/.gemini/oauth_creds.json"));
     try t.expect(hidden("/home/u/.ssh/id_ed25519"));
     try t.expect(hidden("/proc/1/environ"));
     try t.expect(!hidden("/home/u/proj/a"));
