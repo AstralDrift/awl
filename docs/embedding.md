@@ -148,8 +148,9 @@ the model (`[old tool output elided …]`), never in the file.
 
 ## Tool results
 
-The tools are `read`, `write`, `edit`, `bash`, `grep`, `find` and `todo`. A `bash` call's arguments are
-`command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
+The tools are `read`, `write`, `edit`, `bash` and `todo`; the model searches through `bash`. A call
+to any other name gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
+2026-12, it goes on to point at bash). A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
 
 A `bash` result is the command's output (stdout and stderr together, the tail kept if it is long),
 then:

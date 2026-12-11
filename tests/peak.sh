@@ -15,7 +15,7 @@ turns = []
 for i in range(49):
     call = [{"name": "read", "arguments": {"path": "data.txt"}},
             {"name": "bash", "arguments": {"command": "seq 1 300"}},
-            {"name": "grep", "arguments": {"pattern": "number 1"}}][i % 3]
+            {"name": "bash", "arguments": {"command": "grep -n 'number 1' data.txt"}}][i % 3]
     turns.append({"reasoning": "thinking " * 40, "content": "step %d " % i + "x" * 400, "tool_calls": [call]})
 turns.append({"content": "finished"})
 json.dump(turns, open(sys.argv[1], "w"))

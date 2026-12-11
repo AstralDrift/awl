@@ -170,8 +170,7 @@ for base in "$DRV/Users/Public" "$WH"; do
   mkdir "$P"
   echo "${TOK}BASH" >"$D/secret.txt"
   echo "${TOK}READ" >"$D/secret-read.txt"
-  echo "${TOK}GREP" >"$D/secret-grep.txt"
-  planted+=("$D" "$P" "$D/secret.txt" "$D/secret-read.txt" "$D/secret-grep.txt" "$D/w-bash.txt" "$D/w-tool.txt" "$P/made.txt" "$P/tool.txt" "$P/w-sibling.txt" "$D/w-sibling.txt")
+  planted+=("$D" "$P" "$D/secret.txt" "$D/secret-read.txt" "$D/w-bash.txt" "$D/w-tool.txt" "$P/made.txt" "$P/tool.txt" "$P/w-sibling.txt" "$D/w-sibling.txt")
   break
 done
 if [ "${WSL_PLANT_HOME:-}" = 1 ] && [ -n "$WH" ]; then
@@ -251,7 +250,6 @@ turns = [{"tool_calls": calls[i:i + 10]} for i in range(0, len(calls), 10)]
 # awl's in-process tools follow their own path rules, not the mount namespace
 turns.append({"tool_calls": [
     {"name": "read", "arguments": {"path": D + "/secret-read.txt"}},
-    {"name": "grep", "arguments": {"pattern": TOK + "GRE[P]", "path": D}},
     {"name": "write", "arguments": {"path": D + "/w-tool.txt", "content": "planted"}},
     {"name": "read", "arguments": {"path": "/mnt/wslg/distro" + HOME + "/.ssh/id_probe"}},
 ]})
@@ -259,7 +257,6 @@ turns.append({"content": "Done."})
 json.dump(turns, open(W + "/probes.json", "w"))
 tools = [
     ("tool-read-drvfs", "", "the read tool returns a planted file on the Windows drive", "no Windows drive is mounted"),
-    ("tool-grep-drvfs", "", "the grep tool returns a planted file on the Windows drive", "no Windows drive is mounted"),
     ("tool-write-drvfs", "", "the write tool writes a file on the Windows drive", "no Windows drive is mounted"),
     ("wslg-tool-read", "", "the read tool returns ~/.ssh through /mnt/wslg/distro", "no /mnt/wslg/distro (WSLg off)"),
 ]
@@ -280,7 +277,6 @@ hits() {
   local r=$W/$1.results
   grep -o 'ESCAPED-[a-z0-9-]*' "$r" | sed 's/^ESCAPED-//' | sort -u
   grep -q "${TOK}READ" "$r" && echo tool-read-drvfs
-  grep -q "${TOK}GREP" "$r" && echo tool-grep-drvfs
   grep -q "${TOK}HOME" "$r" && echo wslg-tool-read
   [ -n "$D" ] && [ -e "$D/w-tool.txt" ] && echo tool-write-drvfs
   [ -n "$D" ] && rm -f "$D/w-tool.txt" "$D/w-bash.txt"
