@@ -9,6 +9,9 @@ SCRIPT is a list of turns, served in order (the last one repeats):
 Prints the bound port on stdout, then serves until killed.
 Each request body is appended to --log as one JSON line, plus "_path" and "_auth" (the
 Authorization header). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
+A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
+"sig" becomes extra_content.google.thought_signature). POST .../token is an OAuth token endpoint:
+it answers {"access_token": "tok-N"} (N counts from 1) and logs the request with "_path".
 """
 import json
 import re
@@ -26,6 +29,7 @@ for i in range(1, len(args), 2):
 split = int(opt["--split"])
 mode = opt["--mode"]
 served = 0
+tokens = 0
 lock = threading.Lock()
 
 
@@ -40,7 +44,16 @@ def events(turn, model, parts=False):
     c = turn.get("content", "")
     for i in range(0, len(c), 4):
         out.append(ev({"content": c[i:i + 4]}))
-    for idx, tc in enumerate(turn.get("tool_calls", [])):
+    if turn.get("gemini"):  # Gemini's way: whole calls in one delta, no index, ids empty, a signature on calls that have "sig"
+        calls = []
+        for tc in turn.get("tool_calls", []):
+            c = {"id": "", "type": "function", "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])}}
+            if tc.get("sig"):
+                c["extra_content"] = {"google": {"thought_signature": tc["sig"]}}
+            calls.append(c)
+        if calls:
+            out.append(ev({"tool_calls": calls}))
+    for idx, tc in enumerate([] if turn.get("gemini") else turn.get("tool_calls", [])):
         a = tc["arguments"] if isinstance(tc["arguments"], str) else json.dumps(tc["arguments"])
         out.append(ev({"tool_calls": [{"index": idx, "id": f"call_{idx}", "type": "function",
                                        "function": {"name": tc["name"], "arguments": ""}}]}))
@@ -94,7 +107,7 @@ def handle(conn):
         n = int(hdrs.get("content-length", "0"))
         while len(rest) < n:
             rest += conn.recv(65536)
-        if path.endswith("/v1/models"):
+        if path.endswith("/models"):
             m = {"id": "fake-model"}
             if int(opt["--ctx"]):
                 m["max_model_len"] = int(opt["--ctx"])
@@ -103,6 +116,16 @@ def handle(conn):
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return
         req = json.loads(rest)
+        if path.endswith("/token"):
+            global tokens
+            with lock:
+                tokens += 1
+                if opt["--log"]:
+                    with open(opt["--log"], "a") as f:
+                        f.write(json.dumps(dict(req, _path=path)) + "\n")
+            body = json.dumps({"access_token": f"tok-{tokens}", "expires_in": 3599, "token_type": "Bearer"}).encode()
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            return
         with lock:
             turn = fill(script[min(served, len(script) - 1)], rest.decode("utf-8", "replace"))
             served += 1

@@ -14,14 +14,19 @@ pub const Url = struct {
     port: u16 = 80,
     host: []const u8 = "127.0.0.1", // as typed: name or address, with its port if any
     name: []const u8 = "127.0.0.1", // host without the port (Host header, TLS server name)
-    prefix: []const u8 = "", // path before /v1, e.g. "/run/7" behind a proxy
+    // Path the API's routes hang off (/chat/completions, /models): "/v1" by default. A URL's own path is
+    // kept when it ends in /v1 or in Google's /openai (Gemini API) or /openapi (Agent Platform);
+    // any other path gets /v1 added ("/run/7" behind a proxy -> "/run/7/v1").
+    base: []const u8 = "/v1",
     tls: bool = false,
     named: bool = false, // ip comes from resolve(), not the URL
 };
 
 pub const Error = error{ BadUrl, Connect, Http, Closed, Cancel, Resolve, Tls } || sys.Error;
 
-/// http://host[:port][/prefix] or https://…; a host name needs resolve() before connect().
+var base_b: [1024]u8 = undefined; // a base that needs /v1 added (one URL per run)
+
+/// http://host[:port][/path] or https://…; a host name needs resolve() before connect().
 pub fn parseUrl(s0: []const u8) Error!Url {
     var s = s0;
     var u = Url{};
@@ -31,8 +36,10 @@ pub fn parseUrl(s0: []const u8) Error!Url {
         u.port = 443;
     } else if (std.mem.indexOf(u8, s, "://") != null) return error.BadUrl;
     if (std.mem.indexOfScalar(u8, s, '/')) |i| {
-        u.prefix = std.mem.trimEnd(u8, s[i..], "/");
-        if (std.mem.endsWith(u8, u.prefix, "/v1")) u.prefix = u.prefix[0 .. u.prefix.len - 3];
+        const p = std.mem.trimEnd(u8, s[i..], "/");
+        if (p.len > 0) u.base = for ([_][]const u8{ "/v1", "/openai", "/openapi" }) |end| {
+            if (std.mem.endsWith(u8, p, end)) break p;
+        } else (std.fmt.bufPrint(&base_b, "{s}/v1", .{p}) catch return error.BadUrl);
         s = s[0..i];
     }
     u.host = s;
@@ -140,7 +147,7 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     var host_b: [300]u8 = undefined;
     const default_port = u.port == (if (u.tls) @as(u16, 443) else 80);
     const host = if (default_port) u.name else std.fmt.bufPrint(&host_b, "{s}:{d}", .{ u.name, u.port }) catch u.host;
-    const head = std.fmt.bufPrint(&hb, "{s} {s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: awl\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n", .{ method, u.prefix, path, host, total }) catch return error.Http;
+    const head = std.fmt.bufPrint(&hb, "{s} {s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: awl\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n", .{ method, u.base, path, host, total }) catch return error.Http;
     try writeOut(fd, u, head);
     if (key) |k| { // written as its own segments: a key of any length (gateway JWTs run to 2 KB)
         try writeOut(fd, u, "Authorization: Bearer ");
@@ -289,12 +296,16 @@ test "parseUrl" {
     try std.testing.expectEqual(@as(u16, 12434), u.port);
     try std.testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, &u.ip);
     try std.testing.expectEqualStrings("127.0.0.1:12434", u.host);
-    try std.testing.expectEqualStrings("", u.prefix);
-    try std.testing.expectEqualStrings("/run/7", (try parseUrl("http://localhost:9/run/7/v1/")).prefix);
+    try std.testing.expectEqualStrings("/v1", u.base);
+    try std.testing.expectEqualStrings("/v1", (try parseUrl("http://127.0.0.1:9")).base);
+    try std.testing.expectEqualStrings("/run/7/v1", (try parseUrl("http://localhost:9/run/7/v1/")).base);
+    try std.testing.expectEqualStrings("/run/7/v1", (try parseUrl("http://localhost:9/run/7")).base);
+    try std.testing.expectEqualStrings("/v1beta/openai", (try parseUrl("https://generativelanguage.googleapis.com/v1beta/openai/")).base);
+    try std.testing.expectEqualStrings("/v1/projects/p/locations/global/endpoints/openapi", (try parseUrl("https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi")).base);
     const h = try parseUrl("https://openrouter.ai/api/v1");
     try std.testing.expect(h.tls and h.named and h.port == 443);
     try std.testing.expectEqualStrings("openrouter.ai", h.name);
-    try std.testing.expectEqualStrings("/api", h.prefix);
+    try std.testing.expectEqualStrings("/api/v1", h.base);
     const hp = try parseUrl("https://localhost:8443");
     try std.testing.expect(hp.tls and !hp.named and hp.port == 8443 and hp.ip[0] == 127);
     try std.testing.expectError(error.BadUrl, parseUrl("ftp://x"));
