@@ -10,6 +10,20 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 commands and file changes (it behaved like `auto`), and `AWL_MODE=plan` runs bash with the project
 read-only. Unattended runs that relied on either need `AWL_MODE=auto`.
 
+**Gemini Enterprise, and awl as `agy`** ([docs/gemini.md](docs/gemini.md))
+- `AWL_URL=gemini`: Gemini Enterprise Agent Platform in `GOOGLE_CLOUD_PROJECT` (OAuth from Application
+  Default Credentials, refreshed before it expires and on a 401), or the Gemini API with `GEMINI_API_KEY`.
+  Installed as `agy`, awl uses it by default.
+- agy's headless flags: `--print`/`--prompt`, `--continue`, `--conversation`, `--model` (agy's
+  slugs with the effort last), `--effort`, `--output-format json`, `--dangerously-skip-permissions`.
+- Gemini's thought signatures go back with their tool calls (without them Gemini refuses the next
+  request); calls without an `index` are told apart by name.
+- `AWL_KEY_CMD`: a command that prints the key, run again when it expires or the server says 401.
+  `AWL_AUTH=google` for Agent Platform behind another host name.
+- `AWL_URL`'s path: one ending in `/openai` or `/openapi` is used as it is (before, every path got `/v1`).
+- `GEMINI.md` is loaded where a folder has no `AGENTS.md`, and guarded like it. The model's
+  commands no longer see `~/.config/gcloud` or `~/.gemini`.
+
 **Sandbox**
 - write/edit refuse `~/.ssh` and the other secret folders, and awl's session files, also when the
   project is the home folder or `AWL_SANDBOX_WRITE` contains them.
@@ -24,6 +38,8 @@ read-only. Unattended runs that relied on either need `AWL_MODE=auto`.
   early). Every entry is read now.
 - awl's own temp files: the `AWL_SUMMARY` temp file is no longer written through a planted link;
   the Ctrl-G prompt and `/diff` output moved out of `/tmp`; `write` to a FIFO no longer hangs.
+- Debug builds no longer panic when a guarded path was missing at the start (`@memcpy` onto
+  itself in `sys.z`; release builds were not affected in practice, but it was undefined behavior).
 
 **Ctrl-C**
 - Ctrl-C no longer ends the session's background jobs: the sandbox's holder process sat in
