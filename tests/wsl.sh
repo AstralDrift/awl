@@ -67,18 +67,15 @@ bad() { line "FAIL      $1: $2"; fail=$((fail + 1)); }
 
 # run NAME DIR [VAR=value...]: one `awl -p` in DIR against the script $W/NAME.json. Leaves every
 # tool result the model saw in $W/NAME.results and awl's own output in $W/NAME.out.
+. "$HERE/lib.sh"
 run() {
   local name=$1 dir=$2
   shift 2
-  : >"$W/port"
-  python3 "$HERE/fake_sse.py" "$W/${name%%.*}.json" --log "$W/$name.jsonl" >"$W/port" &
-  local spid=$!
-  for _ in $(seq 100); do [ -s "$W/port" ] && break; sleep 0.05; done
-  (cd "$dir" && env AWL_URL="http://127.0.0.1:$(cat "$W/port")" "$@" timeout 900 "$AWL" -p probe) >"$W/$name.out" 2>&1
+  serve "$W/${name%%.*}.json"
+  (cd "$dir" && env "$@" timeout 900 "$AWL" -p probe) >"$W/$name.out" 2>&1
   echo "exit $?" >>"$W/$name.out"
-  kill $spid 2>/dev/null
-  wait $spid 2>/dev/null
-  python3 - "$W/$name.jsonl" >"$W/$name.results" <<'EOF'
+  stop
+  python3 - "$LOG" >"$W/$name.results" <<'EOF'
 import json, sys
 seen = []
 for l in open(sys.argv[1]):

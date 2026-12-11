@@ -20,9 +20,9 @@ for i in range(49):
 turns.append({"content": "finished"})
 json.dump(turns, open(sys.argv[1], "w"))
 PY
-python3 "$HERE/fake_sse.py" "$W/s.json" --split 0 >"$W/port" &
-for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.02; done
+. "$HERE/lib.sh"
+serve "$W/s.json" --split 0
 cd "$W"
-AWL_RSS=1 XDG_STATE_HOME=$W/state AWL_URL=http://127.0.0.1:$(cat "$W/port") AWL_MAX_STEPS=60 \
+AWL_RSS=1 XDG_STATE_HOME=$W/state AWL_MAX_STEPS=60 \
   "$AWL" -p "go" 2>"$W/err" >/dev/null
 grep -o 'peak_rss_kb [0-9]*' "$W/err" | awk '{print $2}'
