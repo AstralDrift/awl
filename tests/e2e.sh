@@ -16,25 +16,7 @@ bad() { echo "FAIL $1: $2"; fail=$((fail + 1)); }
 skips=0
 skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run under CI=true
 
-# serve SCRIPT [args...] -> sets PORT, LOG
-serve() {
-  local script=$1
-  shift
-  # a new name every time: $RANDOM repeated within a run about once in ten runs, and the
-  # second server then appended to the first one's log (one check failed "at random")
-  serve_n=$((${serve_n:-0} + 1))
-  LOG=$W/req-$serve_n.jsonl
-  python3 "$HERE/fake_sse.py" "$script" --log "$LOG" "$@" >"$W/port" &
-  SPID=$!
-  for _ in $(seq 100); do [ -s "$W/port" ] && break; sleep 0.02; done
-  PORT=$(cat "$W/port")
-  [ -n "$PORT" ] || { echo "FAIL fake server did not start for $script"; kill "$SPID" 2>/dev/null; exit 1; }
-  : >"$W/port"
-  export AWL_URL=http://127.0.0.1:$PORT
-}
-# Stops this server only, by pid: a bare `wait` would block on any older server a missed stop
-# left behind (a merge once dropped one and CI hung until its 30-minute limit).
-stop() { kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; }
+. "$HERE/lib.sh"
 
 # 1. streaming in every transfer mode and split size
 echo '[{"content":"héllo ✓ there"}]' >"$W/hi.json"
