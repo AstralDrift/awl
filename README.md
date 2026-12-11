@@ -136,8 +136,11 @@ ghostty, alacritty, and over ssh).
 - The terminal title shows the folder, with `⋯` while awl works and `?` while it waits for you;
   the old title comes back on exit (`AWL_TITLE=off` leaves it alone).
 - `/model NAME` switches model, `/compact` starts a fresh context now that points at the session view (a summary with `AWL_CTX_MODE=compact`), `/context` shows the
-  window use and the files read and changed. A `/command` typed while the model works runs when
-  the turn ends.
+  window use, the tokens used so far (input and output, with the share the server served from its
+  prompt cache) and the files read and changed. `/usage` shows more of the tokens: a chart of the
+  input per request (cached and new; the context growing, and falling where it was compacted), a
+  table of the last turns, and the background agents started in this folder with what each used.
+  A `/command` typed while the model works runs when the turn ends.
 
 ## Agents and sessions (←)
 
@@ -188,6 +191,11 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   mode, for that call only. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on` gives
   every command the network without asking. `AWL_NETWORK=off` refuses every such call without asking
   and overrides `AWL_SANDBOX_NET=on` (for sandboxes and CI where nobody should be asked).
+- **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
+  session file, awl replaces private key blocks, AWS key ids, GitHub tokens, `sk-` API keys, Slack tokens
+  and JWTs with `[REDACTED]` and tells the model and you how many it withheld; files keep the real values.
+  This holds for every `AWL_URL` (a localhost URL can be a proxy to a cloud model) and for a resumed
+  session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
   `AGENTS.md` or `.agents/`; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
   are refused (install bubblewrap); `AWL_SANDBOX=off` turns all of it off. Your own `!cmd` is never
@@ -275,12 +283,13 @@ yet: macOS (awl is Linux only; run it in a Linux container or VM).
 | `AWL_SYSTEM` | built in | file with a replacement system prompt |
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
 | `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See Safety |
+| `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are. See Safety |
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking |
 | `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` is ignored (CI, sandboxes) |
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
 | `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` that commands may still reach (every other one is hidden) |
 | `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
-| `AWL_STATUS` | `model,ctx,mode,branch,agents` | items of the status line under the prompt, in order: `model`, `ctx`, `mode`, `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
+| `AWL_STATUS` | `model,ctx,mode,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |
