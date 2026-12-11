@@ -357,8 +357,9 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, branch, dir, session, agents (default "model,ctx,mode,branch,agents"); "off" hides it.
-var status_items: []const u8 = "model,ctx,mode,branch,agents";
+/// model, ctx, mode, tokens, branch, dir, session, agents (default "model,ctx,mode,tokens,branch,agents"); "off" hides it.
+/// An item that does not fit is left out and the ones after it still get their turn.
+var status_items: []const u8 = "model,ctx,mode,tokens,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -388,6 +389,7 @@ fn footer(b: *Buf, w: usize) void {
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
             else if (eq(u8, name, "session")) std.fs.path.basename(session.path) //
+            else if (eq(u8, name, "tokens")) agent.usageShort(agent.token_use, &item_b) //
             else if (eq(u8, name, "agents")) blk: {
                 if (agent_sum.waiting > 0) {
                     color = ui.yellow();
@@ -410,7 +412,7 @@ fn footer(b: *Buf, w: usize) void {
         if (text.len == 0) continue;
         const sep: usize = if (first) 0 else 3;
         const tw = std.unicode.utf8CountCodepoints(text) catch text.len;
-        if (cols + sep + tw > w) break;
+        if (cols + sep + tw > w) continue;
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
         b.add(text);
@@ -895,6 +897,7 @@ fn shell(cmd: []const u8) void {
     defer o.free();
     ui.tool("!", c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
+    agent.withhold(&o);
     ui.toolOutput(o.items(), ok);
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.print("[The user ran `{s}` in the shell:\n{s}\n]", .{ c, std.mem.trimEnd(u8, o.items()[0..@min(o.len, 16 << 10)], "\n") });
@@ -913,7 +916,12 @@ fn attach(text: []const u8, msg: *Buf) void {
             ui.note("@{s}: too large or binary to attach; the model can read it", .{w});
             continue;
         }
-        msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ w, body, if (body.len > 0 and body[body.len - 1] != '\n') "\n" else "" });
+        var kept = Buf.init(body.len + 512);
+        defer kept.free();
+        kept.add(body);
+        agent.withhold(&kept);
+        const k = kept.items();
+        msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ w, k, if (k.len > 0 and k[k.len - 1] != '\n') "\n" else "" });
         tools.files_read.note(w);
         ui.note("attached {s} ({d} lines)", .{ w, std.mem.count(u8, body, "\n") });
         n += 1;
@@ -1011,6 +1019,7 @@ fn command(text: []const u8) ?bool {
         o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctx_tokens)) / 1000});
         if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctx_tokens * 100 / agent.ctx_limit });
         o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, @tagName(tools.mode) });
+        agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
             for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", tools.files_changed.buf[i][0..tools.files_changed.len[i]] });
