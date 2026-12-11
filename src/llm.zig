@@ -42,6 +42,7 @@ pub const Turn = struct {
     n: usize = 0,
     prompt_tokens: u64 = 0,
     completion_tokens: u64 = 0,
+    cached_tokens: u64 = 0, // of prompt_tokens, served from the server's prompt cache (0 when it does not say)
     reasoning_bytes: usize = 0,
     length_cut: bool = false,
     // The reply started a call past max_calls: the stream was stopped there (a model stuck repeating near-identical
@@ -61,6 +62,7 @@ pub const Turn = struct {
         self.n = 0;
         self.prompt_tokens = 0;
         self.completion_tokens = 0;
+        self.cached_tokens = 0;
         self.reasoning_bytes = 0;
         self.length_cut = false;
         self.overflow = false;
@@ -88,6 +90,8 @@ const Chunk = struct {
     usage: ?struct {
         prompt_tokens: Int(u64) = .{ .v = 0 },
         completion_tokens: Int(u64) = .{ .v = 0 },
+        prompt_tokens_details: ?struct { cached_tokens: ?Int(u64) = null } = null, // OpenAI, OpenRouter, vLLM
+        prompt_cache_hit_tokens: ?Int(u64) = null, // DeepSeek
     } = null,
     @"error": ?struct { message: ?Str = null } = null,
 };
@@ -165,6 +169,10 @@ fn event(data: []const u8, t: *Turn) Error!void {
     if (c.usage) |u| {
         t.prompt_tokens = u.prompt_tokens.v;
         t.completion_tokens = u.completion_tokens.v;
+        if (u.prompt_tokens_details) |d| {
+            if (d.cached_tokens) |x| t.cached_tokens = x.v;
+        }
+        if (u.prompt_cache_hit_tokens) |x| t.cached_tokens = x.v;
     }
     for (c.choices) |ch| {
         const d = ch.delta;
@@ -275,6 +283,11 @@ test "event accumulates content and split tool calls" {
     try std.testing.expectEqualStrings("read", t.calls[0].name.get());
     try std.testing.expectEqualStrings("{\"path\":\"a\"}", t.calls[0].args.items());
     try std.testing.expectEqual(@as(u64, 7), t.prompt_tokens);
+    try std.testing.expectEqual(@as(u64, 0), t.cached_tokens);
+    try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":4,\"prompt_tokens_details\":{\"cached_tokens\":64}}}", &t);
+    try std.testing.expectEqual(@as(u64, 64), t.cached_tokens);
+    try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":4,\"prompt_tokens_details\":null,\"prompt_cache_hit_tokens\":80}}", &t);
+    try std.testing.expectEqual(@as(u64, 80), t.cached_tokens);
     t.reset();
     try std.testing.expectEqual(@as(usize, 0), t.n);
 }

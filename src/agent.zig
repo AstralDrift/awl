@@ -23,6 +23,26 @@ var turn = llm.Turn{};
 var out = Buf.init(tools.out_cap + 4096);
 pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
+/// Tokens this awl process has used, over every model request (steps, compaction summaries, final reports,
+/// retries that streamed something). The server's usage counts when it sends them; a reply without one
+/// (interrupted, or a server that reports none) counts at bytes / 4, and its tokens go into `estimated` too.
+pub const Usage = struct {
+    input: u64 = 0,
+    output: u64 = 0,
+    cached: u64 = 0,
+    requests: u64 = 0,
+    estimated: u64 = 0, // of input + output
+
+    /// What was used after `before`, a snapshot of the same totals.
+    pub fn since(u: Usage, before: Usage) Usage {
+        return .{ .input = u.input - before.input, .output = u.output - before.output, .cached = u.cached - before.cached, .requests = u.requests - before.requests, .estimated = u.estimated - before.estimated };
+    }
+    /// More than 5% of it is an estimate: shown with "~". One interrupted reply among many measured ones is not.
+    fn rough(u: Usage) bool {
+        return u.estimated * 20 > u.input + u.output;
+    }
+};
+pub var token_use: Usage = .{};
 pub var n_msgs: usize = 0;
 pub var n_agents_md: usize = 0; // AGENTS.md files loaded (for the welcome screen)
 pub var n_skills: usize = 0;
@@ -405,6 +425,7 @@ pub var run_secs: f64 = 0;
 
 pub fn run() Outcome {
     const run_t0 = sys.nowNs();
+    const use0 = token_use;
     const changed0 = tools.files_changed.n;
     defer run_secs = @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9;
     var step: usize = 0;
@@ -472,7 +493,8 @@ pub fn run() Outcome {
         }
         if (turn.n == 0) {
             _ = secs;
-            ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit);
+            var ub: [48]u8 = undefined;
+            ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
         for (turn.calls[0..turn.n], 0..) |*c, i| {
@@ -688,10 +710,13 @@ fn dropReasoning() bool {
 fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
     var attempt: u32 = 0;
     var shrunk = false;
-    fitCap(head.len + mid.len + tail.len);
+    const sent = head.len + mid.len + tail.len;
+    fitCap(sent);
     while (true) : (attempt += 1) {
         turn.reset();
         llm.stream(cfg, &.{ head.items(), mid, tail }, &turn) catch |e| {
+            // a reply that streamed something was generated (and billed) even though it failed
+            if (turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0) countUsage(sent);
             const transient = switch (e) {
                 error.Status => switch (llm.last_status) {
                     408, 425, 429, 500, 502, 503, 504 => true,
@@ -716,8 +741,119 @@ fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
             if (try http.wait(sys.sigfd, @intCast(secs * 1000))) return error.Cancel;
             continue;
         };
+        countUsage(sent);
         return;
     }
+}
+
+/// Add the reply in `turn` to `token_use`. `sent`: the request's size in bytes, for the estimate.
+fn countUsage(sent: usize) void {
+    token_use.requests += 1;
+    if (turn.prompt_tokens > 0) {
+        token_use.input += turn.prompt_tokens;
+        token_use.output += turn.completion_tokens;
+        token_use.cached += @min(turn.cached_tokens, turn.prompt_tokens);
+        return;
+    }
+    var out_bytes = turn.content.len + turn.reasoning.len;
+    for (turn.calls[0..turn.n]) |*c| out_bytes += c.name.n + c.args.len;
+    token_use.input += sent / 4;
+    token_use.output += out_bytes / 4;
+    token_use.estimated += sent / 4 + out_bytes / 4;
+}
+
+/// A token count for people, in at most 6 columns below 100 billion: 950, 34.1k, 182k, 1.24M, 12.4M, 182M.
+/// (`tokens` above is the terser form the model reads in the budget line.)
+pub fn fmtTokens(n: u64, b: []u8) []const u8 {
+    const f: f64 = @floatFromInt(n);
+    const r = if (n < 1000) std.fmt.bufPrint(b, "{d}", .{n}) else if (n < 100_000) std.fmt.bufPrint(b, "{d:.1}k", .{f / 1000}) else if (n < 1_000_000) std.fmt.bufPrint(b, "{d}k", .{n / 1000}) else if (n < 10_000_000) std.fmt.bufPrint(b, "{d:.2}M", .{f / 1e6}) else if (n < 100_000_000) std.fmt.bufPrint(b, "{d:.1}M", .{f / 1e6}) else std.fmt.bufPrint(b, "{d}M", .{n / 1_000_000});
+    return r catch "";
+}
+
+/// A status line's token item: "↑1.24M ↓34.1k" (input, output), "~" in front when much of it is
+/// estimated, "" when no request was made.
+pub fn usageShort(u: Usage, b: []u8) []const u8 {
+    if (u.requests == 0) return "";
+    var ib: [16]u8 = undefined;
+    var ob: [16]u8 = undefined;
+    return std.fmt.bufPrint(b, "{s}↑{s} ↓{s}", .{ if (u.rough()) "~" else "", fmtTokens(u.input, &ib), fmtTokens(u.output, &ob) }) catch "";
+}
+
+/// /context's token lines: input and output as bars on one scale (▒ the input the server served
+/// from its prompt cache, █ the rest), the cached share, and the average per request.
+pub fn usageReport(o: *Buf) void {
+    if (token_use.requests == 0) {
+        o.add("\ntokens: no requests yet");
+        return;
+    }
+    var b: [16]u8 = undefined;
+    const max = @max(token_use.input, token_use.output);
+    o.print("\ntokens{s} · {d} request{s} since awl started", .{ if (token_use.rough()) " (partly estimated)" else "", token_use.requests, if (token_use.requests == 1) "" else "s" });
+    o.add("\n  ↑ in   ");
+    padded(o, fmtTokens(token_use.input, &b), 6);
+    o.add("  ");
+    bar(o, token_use.input, token_use.cached, max, 24);
+    if (token_use.cached > 0) o.print("  ▒ {d}% cached", .{token_use.cached * 100 / token_use.input});
+    o.add("\n  ↓ out  ");
+    padded(o, fmtTokens(token_use.output, &b), 6);
+    o.add("  ");
+    bar(o, token_use.output, 0, max, 24);
+    o.print("\n  per request {s} in", .{fmtTokens(token_use.input / token_use.requests, &b)});
+    o.print(" · {s} out", .{fmtTokens(token_use.output / token_use.requests, &b)});
+}
+
+fn padded(o: *Buf, s: []const u8, w: usize) void {
+    if (s.len < w) for (s.len..w) |_| o.byte(' ');
+    o.add(s);
+}
+
+/// n of max as a bar `w` cells wide: █ per whole cell, an eighth block for the rest (at least ▏ when
+/// n > 0), the cells of the first `light` tokens drawn ▒.
+fn bar(o: *Buf, n: u64, light: u64, max: u64, w: u64) void {
+    if (n == 0 or max == 0) return;
+    const eighths = @max(1, n * w * 8 / max);
+    const shaded = light * w / max;
+    var i: u64 = 0;
+    while (i < eighths / 8) : (i += 1) o.add(if (i < shaded) "▒" else "█");
+    o.add(([_][]const u8{ "", "▏", "▎", "▍", "▌", "▋", "▊", "▉" })[eighths % 8]);
+}
+
+test "token usage: counted from the server, else estimated; shown short and as bars" {
+    const saved = token_use;
+    defer token_use = saved;
+    token_use = .{};
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("", usageShort(token_use, &b));
+    turn.reset();
+    turn.prompt_tokens = 1_000;
+    turn.completion_tokens = 40;
+    turn.cached_tokens = 2_000; // more than the prompt (a confused server): capped
+    countUsage(99);
+    try std.testing.expectEqual(@as(u64, 1_000), token_use.cached);
+    turn.reset();
+    turn.content.add("x" ** 40);
+    countUsage(4_000); // no usage report: 1000 in, 10 out, estimated
+    try std.testing.expectEqual(Usage{ .input = 2_000, .output = 50, .cached = 1_000, .requests = 2, .estimated = 1_010 }, token_use);
+    try std.testing.expectEqualStrings("~↑2.0k ↓50", usageShort(token_use, &b));
+    turn.reset();
+    // one estimated reply among many measured ones: no "~"; a run's share is the difference of two snapshots
+    const before = token_use;
+    token_use.input += 100_000;
+    token_use.requests += 30;
+    try std.testing.expectEqualStrings("↑102k ↓50", usageShort(token_use, &b));
+    try std.testing.expectEqualStrings("↑100k ↓0", usageShort(token_use.since(before), &b));
+
+    token_use = .{ .input = 1_240_000, .output = 34_100, .cached = 980_000, .requests = 41 };
+    try std.testing.expectEqualStrings("↑1.24M ↓34.1k", usageShort(token_use, &b));
+    var o = Buf.init(4096);
+    defer o.free();
+    usageReport(&o);
+    const want = "\ntokens · 41 requests since awl started\n  ↑ in    1.24M  " ++ "▒" ** 18 ++ "█" ** 6 ++ "  ▒ 79% cached\n  ↓ out   34.1k  ▋\n  per request 30.2k in · 831 out";
+    try std.testing.expectEqualStrings(want, o.items());
+    try std.testing.expectEqualStrings("950", fmtTokens(950, &b));
+    try std.testing.expectEqualStrings("182k", fmtTokens(182_400, &b));
+    try std.testing.expectEqualStrings("12.4M", fmtTokens(12_400_000, &b));
+    try std.testing.expectEqualStrings("123M", fmtTokens(123_456_789, &b));
 }
 
 /// The server rejected the request for its length (wording differs per server).
