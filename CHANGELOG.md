@@ -10,6 +10,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 commands and file changes (it behaved like `auto`), and `AWL_MODE=plan` runs bash with the project
 read-only. Unattended runs that relied on either need `AWL_MODE=auto`.
 
+**No `grep` or `find` tool**: the model searches with grep, rg or find through bash, as pi does.
+A model called the grep tool without its `pattern` and then wrote one tool call without end (arena,
+Qwen4-35B-A3B). A call to either name now gets `unknown tool: grep. Search with bash instead: …`;
+old sessions that hold such calls resume unchanged.
+
 **Gemini Enterprise, and awl as `agy`** ([docs/gemini.md](docs/gemini.md))
 - `AWL_URL=gemini`: Gemini Enterprise Agent Platform in `GOOGLE_CLOUD_PROJECT` (OAuth from Application
   Default Credentials, refreshed before it expires and on a 401), or the Gemini API with `GEMINI_API_KEY`.

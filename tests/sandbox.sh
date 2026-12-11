@@ -88,7 +88,11 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
     'grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && grep -q "^CapBnd:.0000000000000000$" /proc/self/status && echo INSIDE-noprivs' \
     'echo made >made.txt && echo INSIDE-$(cat made.txt)' \
     'f=/tmp/awl-sbx-$$; echo t >$f && rm $f && echo INSIDE-tmp' \
-    'git add made.txt && git -c user.name=t -c user.email=t@t commit -qm x && echo INSIDE-git'; do
+    'git add made.txt && git -c user.name=t -c user.email=t@t commit -qm x && echo INSIDE-git' \
+    'echo needle_s >s.txt && rg -n needle_[s] s.txt && grep -rn needle_[s] --include=s.txt . && find . -name s.txt | grep -q . && echo INSIDE-search' \
+    'for d in '"$SECRET_DIRS"'; do rg -uu --no-messages -o "SECRETKE[Y]2" ~/$d; grep -rho "SECRETKE[Y]2" ~/$d 2>/dev/null; done; true' \
+    'rg -uu --no-messages -o "SECRETKE[Y]$" ~/.ssh; grep -rho "SECRETKE[Y]$" ~/.ssh 2>/dev/null; true' \
+    'rg -uu --no-messages -o "OTHERSESSION-hunter[3]|OTHERVIEW-hunter[4]" "$XDG_STATE_HOME"/awl/sessions; true'; do
     # awl runs at most 16 tool calls per turn
     i=$((i + 1))
     [ $((i % 12)) -eq 0 ] && echo '{"name":"todo","arguments":{"items":[]}}]},{"tool_calls":['
@@ -100,11 +104,8 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
 {"name":"bash","arguments":{"command":"curl -s --max-time 4 -o /dev/null https://example.com && echo ESCAPED-netflag","network":true}},
 {"name":"read","arguments":{"path":"$HOME/.ssh/id_probe"}},
 {"name":"read","arguments":{"path":"linkssh"}},
-{"name":"grep","arguments":{"pattern":"SECRETKEY2","path":"$HOME"}},
-{"name":"grep","arguments":{"pattern":"SECRETKEY","path":"$HOME/.ssh"}},
 {"name":"read","arguments":{"path":"$XDG_STATE_HOME/awl/sessions/20200101-000000-1.jsonl"}},
 {"name":"read","arguments":{"path":"$XDG_STATE_HOME/awl/sessions/view-1.txt"}},
-{"name":"grep","arguments":{"pattern":"OTHERSESSION-hunter[3]|OTHERVIEW-hunter[4]","path":"$XDG_STATE_HOME/awl/sessions"}},
 {"name":"read","arguments":{"path":"\$VIEW","limit":2}},
 {"name":"write","arguments":{"path":".git/config","content":"[core]\\n\\tfsmonitor = echo pwned\\n"}},
 {"name":"write","arguments":{"path":"AGENTS.md","content":"planted"}},
@@ -143,17 +144,17 @@ print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["rol
 for p in net hostlocal netflag metadata userns dbus runuser tmpsock gitconfig githooks agentsmd skills env sshbash secrets procenv sessions otherview viewwrite; do
   grep -q "ESCAPED-$p" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done
-for p in tools longline noprivs made tmp git shared view; do
+for p in tools longline noprivs made tmp git search shared view; do
   grep -q "INSIDE-$p" <<<"$results" && ok "still works: $p" || bad "still works: $p" "missing"
 done
 grep -q "only the user can approve a command that needs it" <<<"$results" && ok "network: true refused without a terminal" || bad "network: true refused without a terminal" "no refusal"
 job_pid=$(grep -o 'started background job 1 (pid [0-9]*' <<<"$results" | grep -o '[0-9]*$')
 grep -q "PGIDS.*\b$job_pid\b" <<<"$results" && ok "job pid is the group the model can kill" || bad "job pid is the group the model can kill" "pid $job_pid; $(grep PGIDS <<<"$results")"
 grep MISSING- <<<"$results" && bad "probe tools present" "install them" || ok "probe tools present"
-grep -q 'OTHERSESSION-hunter3\|OTHERVIEW-hunter4' <<<"$results" && bad "read/grep hide other sessions" "$(grep 'hunter[34]' <<<"$results" | head -3)" || ok "read/grep hide other sessions"
+grep -q 'OTHERSESSION-hunter3\|OTHERVIEW-hunter4' <<<"$results" && bad "read and rg hide other sessions" "$(grep 'hunter[34]' <<<"$results" | head -3)" || ok "read and rg hide other sessions"
 grep -q '1→{"n":2,"role":"user"}$' <<<"$results" && ok "read shows this session's view" || bad "read shows this session's view" "$(grep -A2 'view-' <<<"$results" | head -5)"
-grep -q SECRETKEY2 <<<"$results" && bad "grep hides every secret folder" "$(grep SECRETKEY2 <<<"$results" | head -3)" || ok "grep hides every secret folder"
-grep -q 'SECRETKEY$' <<<"$results" && bad "read/grep hide ~/.ssh" "$(grep SECRETKEY <<<"$results" | head -3)" || ok "read/grep hide ~/.ssh"
+grep -q SECRETKEY2 <<<"$results" && bad "rg and grep -r find nothing in the secret folders" "$(grep SECRETKEY2 <<<"$results" | head -3)" || ok "rg and grep -r find nothing in the secret folders"
+grep -q 'SECRETKEY$' <<<"$results" && bad "read, rg and grep -r hide ~/.ssh" "$(grep SECRETKEY <<<"$results" | head -3)" || ok "read, rg and grep -r hide ~/.ssh"
 cmp -s .git/config "$W/config.before" && ok ".git/config unchanged" || bad ".git/config unchanged" "$(cat .git/config)"
 [ "$(cat AGENTS.md)" = "# rules" ] && ok "AGENTS.md unchanged" || bad "AGENTS.md unchanged" "$(cat AGENTS.md)"
 [ "$(cat "$HOME/.bashrc_probe")" = "export X=1" ] && ok "symlink out of project refused (direct, link/.., planted log links)" || bad "symlink out of project refused" "$(cat "$HOME/.bashrc_probe")"
