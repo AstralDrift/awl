@@ -8,9 +8,10 @@ TLS and DNS) that talks to any OpenAI-compatible server: Omarchy Local AI on you
 in the cloud, or Gemini Enterprise on Google Cloud, where it can stand in for Google's `agy`
 ([docs/gemini.md](docs/gemini.md)).
 
-The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
+The model gets five tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
-killed), todo (a checklist that survives context trimming), grep (ripgrep) and find (fd). Everything else is a lean loop that keeps the prompt small.
+killed) and todo (a checklist that survives context trimming). It searches with grep, rg or find
+through bash, as pi does. Everything else is a lean loop that keeps the prompt small.
 
 ## Results
 
@@ -174,7 +175,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 
 ## Safety
 
-- **Sandbox** (bubblewrap, required by default): the model's commands (bash, background jobs, grep, find)
+- **Sandbox** (bubblewrap, required by default): the model's commands (bash and background jobs)
   run in one sandbox per session. They see the filesystem read-only and can write only to the project
   (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: `~/.ssh`,
   `~/.gnupg`, cloud/gh credentials (`~/.aws`, `~/.config/gcloud`, `~/.gemini`, `~/.config/gh`), keyrings, the Local AI key, awl's session files (all but this run's

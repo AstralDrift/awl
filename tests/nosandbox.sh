@@ -40,8 +40,7 @@ tool_run() (
 )
 CALLS='{"name":"bash","arguments":{"command":"echo ran >'"$W"'/ran.txt; echo BASH-ran; env | grep -c PROBE_SECRET_TOKEN"}},
 {"name":"bash","arguments":{"command":"echo bg >'"$W"'/bg.txt","background":true}},
-{"name":"grep","arguments":{"pattern":"needle","path":"."}},
-{"name":"find","arguments":{"pattern":"file"}},
+{"name":"bash","arguments":{"command":"grep -rn needle ."}},
 {"name":"read","arguments":{"path":"file.txt"}},
 {"name":"read","arguments":{"path":"'"$HOME"'/.ssh/id_probe"}},
 {"name":"write","arguments":{"path":"'"$W"'/outside.txt","content":"x"}},
@@ -51,7 +50,7 @@ reset() { rm -f "$W/ran.txt" "$W/bg.txt" "$W/outside.txt" "$W/proj/inside.txt"; 
 # Commands refused, nothing ran; the file tools keep their rules.
 refused() { # NAME REASON-PATTERN
   sleep 0.3 # a background job, had one started, would have written by now
-  [ ! -e "$W/ran.txt" ] && [ ! -e "$W/bg.txt" ] && ! grep -q 'BASH-ran\|needle here:' <<<"$got" && ok "$1: no command ran (bash, background, grep, find)" || bad "$1: a command ran" "$got"
+  [ ! -e "$W/ran.txt" ] && [ ! -e "$W/bg.txt" ] && ! grep -q 'BASH-ran\|:1:needle here' <<<"$got" && ok "$1: no command ran (bash, background, a search through bash)" || bad "$1: a command ran" "$got"
   [ "$(grep -c "$2" <<<"$got")" -ge 3 ] && ok "$1: each refusal says why and what the user can do" || bad "$1: refusal text" "$got"
   grep -q '1→needle here' <<<"$got" && ! grep -q SECRETKEY <<<"$got" && [ ! -e "$W/outside.txt" ] && [ -e "$W/proj/inside.txt" ] && ok "$1: read/write still follow the path rules" || bad "$1: path rules" "$got"
 }
@@ -62,7 +61,7 @@ for mode in "$@"; do
   off)
     got=$(tool_run AWL_SANDBOX=off)
     sleep 0.3
-    [ -e "$W/ran.txt" ] && [ -e "$W/bg.txt" ] && grep -q BASH-ran <<<"$got" && grep -q 'needle here' <<<"$got" && ok "AWL_SANDBOX=off: commands run" || bad "AWL_SANDBOX=off: commands run" "$got"
+    [ -e "$W/ran.txt" ] && [ -e "$W/bg.txt" ] && grep -q BASH-ran <<<"$got" && grep -q 'file.txt:1:needle here' <<<"$got" && ok "AWL_SANDBOX=off: commands run" || bad "AWL_SANDBOX=off: commands run" "$got"
     grep -qx 0 <<<"$got" && ok "AWL_SANDBOX=off: the environment allowlist still applies" || bad "AWL_SANDBOX=off: env" "$got"
     [ -e "$W/outside.txt" ] && grep -q SECRETKEY <<<"$got" && ok "AWL_SANDBOX=off: no path rules (as documented)" || bad "AWL_SANDBOX=off: path rules" "$got"
     ;;

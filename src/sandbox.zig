@@ -1,4 +1,4 @@
-//! Sandbox for the commands the model runs (bash, background jobs, grep, find).
+//! Sandbox for the commands the model runs (bash and background jobs).
 //! One bubblewrap sandbox per session (the holder); every command joins its namespaces, so
 //! commands share localhost and see each other's processes but nothing of the host's.
 //! Inside: the filesystem read-only except the project (git root or cwd), /tmp, build caches

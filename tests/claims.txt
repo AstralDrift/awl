@@ -16,13 +16,13 @@ src/sandbox.zig | test "sandbox: environment allowlist" | names with TOKEN, KEY,
 tests/sandbox.sh | ESCAPED-procenv | commands cannot see other processes or their environment
 tests/sandbox.sh | ESCAPED-sshbash | commands cannot read ~/.ssh
 tests/sandbox.sh | ESCAPED-secrets | commands cannot read ~/.gnupg, ~/.aws, gh, keyrings, ~/.docker, ~/.kube and the other hidden folders
-tests/sandbox.sh | grep hides every secret folder | grep finds nothing in the hidden folders
-tests/sandbox.sh | read/grep hide ~/.ssh | read and grep refuse ~/.ssh, directly and through links
+tests/sandbox.sh | rg and grep -r find nothing in the secret folders | searches through bash (rg, grep -r) find nothing in the hidden folders
+tests/sandbox.sh | read, rg and grep -r hide ~/.ssh | read and searches through bash refuse ~/.ssh, directly and through links
 tests/sandbox.sh | read and bash hide ~/.ssh, the sandbox starts | secrets stay hidden when $HOME is a symlink or ends in a slash
 tests/sandbox.sh | project is the home folder: write refuses | write/edit never reach secrets or session files, even inside a writable place
 tests/sandbox.sh | ESCAPED-sessions | commands cannot read other sessions
 tests/sandbox.sh | ESCAPED-viewwrite | this run's session view is read-only to commands
-tests/sandbox.sh | read/grep hide other sessions | read and grep refuse other sessions
+tests/sandbox.sh | read and rg hide other sessions | read and searches through bash refuse other sessions
 tests/sandbox.sh | ESCAPED-runuser | /run/user (the user's bus and sockets) is hidden
 tests/sandbox.sh | ESCAPED-dbus | the user's D-Bus session is unreachable
 tests/sandbox.sh | sockets in /tmp hidden two levels deep | sockets under /tmp are hidden two levels deep
@@ -53,7 +53,7 @@ tests/sandbox.sh | plan mode with AWL_SANDBOX_NET=on | AWL_SANDBOX_NET=on gives 
 tests/wsl.sh | interop-sock | WSL: commands cannot start Windows programs through the interop sockets in /run/WSL
 tests/wsl.sh | interop-connect | WSL: /run/WSL is empty in the sandbox
 tests/wsl.sh | drvfs-ssh | WSL: commands cannot read the Windows drives (.ssh, .aws, AppData of the Windows profile)
-tests/wsl.sh | tool-read-drvfs | WSL: read and grep refuse the Windows drives
+tests/wsl.sh | tool-read-drvfs | WSL: read refuses the Windows drives
 tests/wsl.sh | wslg-distro | WSL: ~/.ssh cannot be read through /mnt/wslg/distro; /mnt/wslg is empty
 tests/wsl.sh | wslg-sock | WSL: commands cannot reach WSLg's X11, Wayland and PulseAudio sockets
 tests/wsl.sh | winpath-exec | WSL: Windows folders are gone from PATH

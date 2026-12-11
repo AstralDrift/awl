@@ -1,4 +1,4 @@
-//! The tools: read, write, edit, bash, todo, grep (ripgrep), find (fd).
+//! The tools: read, write, edit, bash, todo. The model searches with grep, rg and find through bash, as pi does.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -83,7 +83,7 @@ test "command prefixes" {
 fn gate(name: []const u8, changes_files: bool, out: *Buf) error{Cancel}!bool {
     if (mode == .auto) return true;
     if (mode == .plan and changes_files) {
-        out.add("Plan mode: files are read-only. Investigate with read, grep, find and bash, then describe the change you propose; the user will switch modes to let you make it.");
+        out.add("Plan mode: files are read-only. Investigate with read and bash, then describe the change you propose; the user will switch modes to let you make it.");
         return false;
     }
     const f = ask orelse {
@@ -143,13 +143,10 @@ pub fn undoFrom(from: u32, out: *Buf) usize {
 }
 
 pub const out_cap = 64 * 1024;
-pub var have_rg = false;
 pub var have_fd = false;
-const rg_path = "/usr/bin/rg";
 const fd_path = "/usr/bin/fd";
 
 pub fn detect() void {
-    have_rg = sys.exists(rg_path);
     have_fd = sys.exists(fd_path);
 }
 
@@ -163,25 +160,12 @@ const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B 
 const schema_todo =
     \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
-const schema_grep =
-    \\,{"type":"function","function":{"name":"grep","description":"Search file contents with ripgrep (regex, smart case, respects .gitignore). Returns path:line:text, with path-line-text for context lines. Find several names in one call with alternatives (a|b|c), and set context to see the surrounding lines instead of reading the file separately.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string","description":"e.g. *.zig"},"context":{"type":"integer","description":"lines before and after each match (0-20)"},"ignore_case":{"type":"boolean"},"limit":{"type":"integer","description":"max output lines (default 200)"}},"required":["pattern"]}}}
-;
-const schema_find =
-    \\,{"type":"function","function":{"name":"find","description":"List files with fd (regex on file name, respects .gitignore). No pattern lists everything.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}}}}}
-;
-
 pub fn schema(out: *Buf) void {
     out.add(schema_core);
-    if (have_rg) out.add(schema_grep);
-    if (have_fd) out.add(schema_find);
 }
 
 pub fn names() []const u8 {
-    const core = if (with_todo) "read, write, edit, bash, todo" else "read, write, edit, bash";
-    if (have_rg and have_fd) return core ++ ", grep, find";
-    if (have_rg) return core ++ ", grep";
-    if (have_fd) return core ++ ", find";
-    return core;
+    return if (with_todo) "read, write, edit, bash, todo" else "read, write, edit, bash";
 }
 
 // Argument parsing scratch: a reserved region, reset after each tool call.
@@ -331,57 +315,10 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         defer ro_once = false;
         r.ok = try spawn(&av, @as(u64, if (p.timeout) |x| x.v else 120) * 1000, out, .bash, true);
         if (online) out.add("\n[ran with network, approved by the user for this command only]");
-    } else if (eq(u8, name, "grep") and have_rg) {
-        const p = std.json.parseFromSliceLeaky(struct { pattern: Str, path: ?Str = null, glob: ?Str = null, context: ?Int(u8) = null, ignore_case: bool = false, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
-        const pattern = p.pattern.v;
-        var cb0: [4096]u8 = undefined;
-        const path = rel(opt(p.path) orelse ".", &cb0);
-        sum(&r, name, "{s} {s}", .{ pattern, path });
-        var argv: [24:null]?[*:0]const u8 = .{ rg_path, "-n", "--no-heading", "--color", "never", "--smart-case", "--max-columns", "300", "--max-columns-preview" } ++ .{null} ** 15;
-        var n: usize = 9;
-        if (p.glob) |g| {
-            argv[n] = "-g";
-            argv[n + 1] = a.dupeZ(u8, g.v) catch return badArgs(out, name, args, &r);
-            n += 2;
-        }
-        if (p.context) |cx| if (cx.v > 0) {
-            const c = cx.v;
-            var cb: [8]u8 = undefined;
-            argv[n] = "-C";
-            argv[n + 1] = a.dupeZ(u8, std.fmt.bufPrint(&cb, "{d}", .{@min(c, 20)}) catch "2") catch return badArgs(out, name, args, &r);
-            n += 2;
-        };
-        if (p.ignore_case) {
-            argv[n] = "-i";
-            n += 1;
-        }
-        argv[n] = "-e";
-        argv[n + 1] = a.dupeZ(u8, pattern) catch return badArgs(out, name, args, &r);
-        argv[n + 2] = "--";
-        argv[n + 3] = a.dupeZ(u8, path) catch return badArgs(out, name, args, &r);
-        if (!sandboxReady(out)) return r;
-        r.ok = try spawn(&argv, 30_000, out, .grep, true);
-        capLines(out, @min(if (p.limit) |l| l.v else 200, 1000), "lines");
-    } else if (eq(u8, name, "find") and have_fd) {
-        const q = std.json.parseFromSliceLeaky(struct { pattern: ?Str = null, path: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
-        var cb0: [4096]u8 = undefined;
-        const p = .{ .pattern = opt(q.pattern), .path = if (opt(q.path)) |x| rel(x, &cb0) else null };
-        sum(&r, name, "{s} {s}", .{ p.pattern orelse "*", p.path orelse "." });
-        var argv: [9:null]?[*:0]const u8 = .{ fd_path, "--color", "never", "--max-results", "501" } ++ .{null} ** 4;
-        var pat = p.pattern orelse "";
-        var i: usize = 5;
-        if (pat.len > 0 and pat[0] == '*') { // a glob (*.py, *.py$): never a valid regex, so read it as the glob it is
-            pat = std.mem.trimEnd(u8, pat, "$");
-            argv[i] = "--glob";
-            i += 1;
-        }
-        argv[i] = a.dupeZ(u8, pat) catch return badArgs(out, name, args, &r);
-        argv[i + 1] = a.dupeZ(u8, p.path orelse ".") catch return badArgs(out, name, args, &r);
-        if (!sandboxReady(out)) return r;
-        r.ok = try spawn(&argv, 30_000, out, .find, true);
-        capLines(out, 500, "entries");
     } else {
         out.print("unknown tool: {s}", .{name});
+        // grep and find were tools until 2026-12; a model may still call them from an old session
+        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.");
         sum(&r, name, "?", .{});
     }
     return r;
@@ -512,7 +449,7 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
         out.print("invalid arguments for {s}: not valid JSON (was the call cut off?)", .{name});
         return r.*;
     }
-    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else if (eql(u8, name, "grep")) &.{"pattern"} else &.{};
+    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else &.{};
     var mb: [96]u8 = undefined;
     var m = std.ArrayListUnmanaged(u8).initBuffer(&mb);
     for (need) |k| {
@@ -533,16 +470,6 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     }
     if (m.items.len > 0) out.print("invalid arguments for {s}: missing {s}", .{ name, m.items }) else out.print("invalid arguments for {s}: a field has the wrong type; check the tool's parameters", .{name});
     return r.*;
-}
-
-/// A path inside the working directory, made relative, so grep and find print short paths: long absolute paths
-/// are what models mis-copy. Anything else is returned unchanged.
-fn rel(path: []const u8, cb: *[4096]u8) []const u8 {
-    if (linux.errno(linux.getcwd(cb, cb.len)) != .SUCCESS) return path;
-    const c = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(cb)), 0);
-    if (std.mem.eql(u8, std.mem.trimEnd(u8, path, "/"), c)) return ".";
-    if (c.len > 1 and path.len > c.len + 1 and std.mem.startsWith(u8, path, c) and path[c.len] == '/') return path[c.len + 1 ..];
-    return path;
 }
 
 fn errMsg(out: *Buf, what: []const u8, path: []const u8, e: anyerror) bool {
@@ -1092,23 +1019,7 @@ fn quoted(out: *Buf, s: []const u8) void {
     if (std.mem.trim(u8, s, " \t").len == 0) out.add("an empty line") else out.print("`{s}`", .{s});
 }
 
-/// Keep the first `max` lines of `out`, noting how many were dropped.
-fn capLines(out: *Buf, max: usize, what: []const u8) void {
-    const s = out.items();
-    var n: usize = 0;
-    var i: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, s, i, '\n')) |j| {
-        n += 1;
-        i = j + 1;
-        if (n == max) break;
-    }
-    if (n < max or i >= s.len) return;
-    const total = n + std.mem.count(u8, s[i..], "\n");
-    out.truncate(i);
-    out.print("[{d} more {s}; narrow the search]", .{ total - n, what });
-}
-
-const Kind = enum { bash, grep, find };
+const Kind = enum { bash, find }; // find: the @file picker's fd listing
 /// Paths the model read or changed this session (for compaction summaries). Up to 64 each.
 pub const PathSet = struct {
     buf: [64][200]u8 = undefined,
@@ -1448,10 +1359,6 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     }
     const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
     if (kind == .bash) summary.ran = .{ .exited = code };
-    if (kind == .grep and code == 1 and out.len == base) {
-        out.add("no matches");
-        return true;
-    }
     if (kind == .find and code == 0 and out.len == base) {
         out.add("no files found");
         return true;
@@ -1645,23 +1552,31 @@ test "bad tool arguments say what is wrong" {
     try t.expectEqualStrings("invalid arguments for write: missing path, content", out.items());
 }
 
-test "find reads a leading-* pattern as a glob" {
-    detect();
-    if (!have_fd) return error.SkipZigTest;
+test "a grep or find call (no longer tools) is pointed at bash" {
     ui.quiet = true;
-    var db: [64]u8 = undefined;
-    const d = tmpdir(&db);
-    var pb: [128]u8 = undefined;
     var out = Buf.init(1 << 16);
-    try t.expect(write(try std.fmt.bufPrint(&pb, "{s}/a.py", .{d}), &.{"x"}, &out));
-    try t.expect(write(try std.fmt.bufPrint(&pb, "{s}/b.txt", .{d}), &.{"x"}, &out));
-    var ab: [256]u8 = undefined;
-    for ([_][]const u8{ "*.py", "*.py$" }) |g| {
-        out.reset();
-        const r = try run("find", try std.fmt.bufPrint(&ab, "{{\"pattern\":\"{s}\",\"path\":\"{s}\"}}", .{ g, d }), &out);
-        try t.expect(r.ok);
-        try t.expect(std.mem.indexOf(u8, out.items(), "a.py") != null and std.mem.indexOf(u8, out.items(), "b.txt") == null);
+    const r = try run("grep", "{\"path\":\"config.json\",\"ignore_case\":true}", &out);
+    try t.expect(!r.ok);
+    try t.expectEqualStrings("unknown tool: grep. Search with bash instead: grep -rn, rg or find.", out.items());
+    out.reset();
+    _ = try run("find", "{\"pattern\":\"*.py\"}", &out);
+    try t.expectEqualStrings("unknown tool: find. Search with bash instead: grep -rn, rg or find.", out.items());
+    out.reset();
+    _ = try run("nope", "{}", &out);
+    try t.expectEqualStrings("unknown tool: nope", out.items());
+}
+
+test "the tools sent to the model are read, write, edit, bash, todo" {
+    var out = Buf.init(1 << 16);
+    schema(&out);
+    var names_seen = Buf.init(1 << 10);
+    var it = std.mem.splitSequence(u8, out.items(), "\"name\":\"");
+    _ = it.next();
+    while (it.next()) |x| {
+        names_seen.add(x[0..std.mem.indexOfScalar(u8, x, '"').?]);
+        names_seen.byte(' ');
     }
+    try t.expectEqualStrings(if (with_todo) "read write edit bash todo " else "read write edit bash ", names_seen.items());
 }
 
 test "read marks the first line and every 10th line" {
@@ -1704,26 +1619,6 @@ test "todo renders the checklist and rejects unknown statuses" {
     const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
     try t.expect(!bad.ok);
     try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done or skip", out.items());
-}
-
-test "grep: alternation, context, ignore_case, limit" {
-    ui.quiet = true;
-    detect();
-    if (!have_rg) return error.SkipZigTest;
-    var db: [64]u8 = undefined;
-    const d = tmpdir(&db);
-    var pb: [128]u8 = undefined;
-    const f = try std.fmt.bufPrint(&pb, "{s}/g/a.txt", .{d});
-    var out = Buf.init(1 << 20);
-    try t.expect(write(f, &.{"one\nAlpha\ntwo\nthree\nbeta\nfour\n"}, &out));
-    var ab: [512]u8 = undefined;
-    out.reset();
-    var r = try run("grep", try std.fmt.bufPrint(&ab, "{{\"pattern\":\"alpha|beta\",\"path\":\"{s}\",\"context\":1,\"ignore_case\":true}}", .{f}), &out);
-    try t.expect(r.ok);
-    try t.expectEqualStrings("1-one\n2:Alpha\n3-two\n4-three\n5:beta\n6-four\n", out.items());
-    out.reset();
-    r = try run("grep", try std.fmt.bufPrint(&ab, "{{\"pattern\":\"o\",\"path\":\"{s}\",\"limit\":2}}", .{f}), &out);
-    try t.expectEqualStrings("1:one\n3:two\n[1 more lines; narrow the search]", out.items());
 }
 
 test "background jobs: start, log, exit notice, kill on exit" {
