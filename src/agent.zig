@@ -41,8 +41,37 @@ pub const Usage = struct {
     fn rough(u: Usage) bool {
         return u.estimated * 20 > u.input + u.output;
     }
+    fn add(u: *Usage, r: Usage) void {
+        u.input += r.input;
+        u.output += r.output;
+        u.cached += r.cached;
+        u.requests += r.requests;
+        u.estimated += r.estimated;
+    }
 };
 pub var token_use: Usage = .{};
+// /usage history: the last requests (for the chart) and the last turns, each a prompt you sent (for the
+// table). About 7 KB, untouched until the first request.
+const Req = struct { input: u32, cached: u32 };
+const max_reqs = 256;
+var hist_req: [max_reqs]Req = undefined;
+var n_reqs: usize = 0; // every request counted; the last min(n_reqs, max_reqs) are in hist_req
+const TurnUse = struct { label_b: [48]u8 = undefined, label_n: u8 = 0, use: Usage = .{} };
+const max_turns = 64;
+var hist_turn: [max_turns]TurnUse = undefined;
+var n_turns: usize = 0;
+
+/// A prompt you sent starts a turn in the /usage table, labelled with its first line.
+fn startTurnUse(text: []const u8) void {
+    const t = &hist_turn[n_turns % max_turns];
+    t.* = .{};
+    const line = std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], " \t\r");
+    var n = @min(line.len, t.label_b.len);
+    while (n > 0 and n < line.len and line[n] & 0xC0 == 0x80) n -= 1; // whole code points
+    @memcpy(t.label_b[0..n], line[0..n]);
+    t.label_n = @intCast(n);
+    n_turns += 1;
+}
 pub var n_msgs: usize = 0;
 pub var n_agents_md: usize = 0; // AGENTS.md files loaded (for the welcome screen)
 pub var n_skills: usize = 0;
@@ -328,6 +357,7 @@ pub var pending_note = Buf.init(64 << 10);
 pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 
 pub fn user(text: []const u8) void {
+    startTurnUse(text);
     undo.newTurn();
     if (n_starts < starts.len) {
         starts[n_starts] = .{ .msg = n_msgs, .turn = undo.current() };
@@ -748,18 +778,25 @@ fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
 
 /// Add the reply in `turn` to `token_use`. `sent`: the request's size in bytes, for the estimate.
 fn countUsage(sent: usize) void {
-    token_use.requests += 1;
+    var r: Usage = .{ .requests = 1 };
     if (turn.prompt_tokens > 0) {
-        token_use.input += turn.prompt_tokens;
-        token_use.output += turn.completion_tokens;
-        token_use.cached += @min(turn.cached_tokens, turn.prompt_tokens);
-        return;
+        r.input = turn.prompt_tokens;
+        r.output = turn.completion_tokens;
+        r.cached = @min(turn.cached_tokens, turn.prompt_tokens);
+    } else {
+        var out_bytes = turn.content.len + turn.reasoning.len;
+        for (turn.calls[0..turn.n]) |*c| out_bytes += c.name.n + c.args.len;
+        r.input = sent / 4;
+        r.output = out_bytes / 4;
+        r.estimated = r.input + r.output;
     }
-    var out_bytes = turn.content.len + turn.reasoning.len;
-    for (turn.calls[0..turn.n]) |*c| out_bytes += c.name.n + c.args.len;
-    token_use.input += sent / 4;
-    token_use.output += out_bytes / 4;
-    token_use.estimated += sent / 4 + out_bytes / 4;
+    token_use.add(r);
+    const max32: u64 = std.math.maxInt(u32);
+    hist_req[n_reqs % max_reqs] = .{ .input = @intCast(@min(r.input, max32)), .cached = @intCast(@min(r.cached, max32)) };
+    n_reqs += 1;
+    if (n_turns == 0) startTurnUse(""); // a request before any prompt (a resumed session compacting)
+    hist_turn[(n_turns - 1) % max_turns].use.add(r);
+    @import("agents.zig").tokens(token_use.input, token_use.output);
 }
 
 /// A token count for people, in at most 6 columns below 100 billion: 950, 34.1k, 182k, 1.24M, 12.4M, 182M.
@@ -802,6 +839,73 @@ pub fn usageReport(o: *Buf) void {
     o.print(" · {s} out", .{fmtTokens(token_use.output / token_use.requests, &b)});
 }
 
+/// The /usage panel, `cols` wide: the totals (as in /context), a chart of input per request (▒ cached,
+/// █ new; context growing step by step, falling where it was compacted), and a table of the last turns.
+pub fn usagePanel(o: *Buf, cols: usize) void {
+    usageReport(o);
+    if (n_reqs == 0) return;
+    // chart: one column per request, the newest on the right, 6 rows of 8 levels each
+    const h = 6;
+    const n = @min(n_reqs, max_reqs, @max(cols, 12) - 4);
+    const first = n_reqs - n;
+    var peak: u64 = 1;
+    for (first..n_reqs) |i| peak = @max(peak, hist_req[i % max_reqs].input);
+    var b: [16]u8 = undefined;
+    o.print("\n\ninput per request, last {d} (▒ cached, █ new; tallest {s})", .{ n, fmtTokens(peak, &b) });
+    var row: u64 = h;
+    while (row > 0) {
+        row -= 1;
+        o.add("\n  ");
+        for (first..n_reqs) |i| {
+            const q = hist_req[i % max_reqs];
+            const total = @max(@as(u64, if (q.input > 0) 1 else 0), @as(u64, q.input) * h * 8 / peak); // in eighths of a row
+            const cached = @as(u64, q.cached) * h * 8 / peak;
+            const lo = row * 8;
+            if (total >= lo + 8) {
+                o.add(if (cached >= lo + 4) "▒" else "█"); // a whole cell: the part that fills most of it
+            } else if (total > lo) {
+                o.add(([_][]const u8{ "▁", "▂", "▃", "▄", "▅", "▆", "▇" })[total - lo - 1]);
+            } else o.byte(' ');
+        }
+    }
+    o.add("\n  ");
+    for (0..n) |_| o.add("─");
+
+    // table: the last turns, newest at the bottom
+    const shown = @min(n_turns, max_turns, 12);
+    var top: u64 = 1;
+    for (n_turns - shown..n_turns) |i| top = @max(top, hist_turn[i % max_turns].use.input);
+    o.add("\n\nby turn");
+    if (n_turns > shown) o.print(" (last {d} of {d})", .{ shown, n_turns });
+    o.add("\n    #  prompt                      req      in     out  cached");
+    for (n_turns - shown..n_turns) |i| {
+        const t = &hist_turn[i % max_turns];
+        const u = t.use;
+        o.print("\n  {d: >3}  ", .{i + 1});
+        const label = if (t.label_n == 0) "(before the first prompt)" else t.label_b[0..t.label_n];
+        const lw = 26;
+        const cut = cutCols(label, lw);
+        o.add(cut);
+        const used_cols = std.unicode.utf8CountCodepoints(cut) catch cut.len;
+        if (cut.len < label.len) o.add("…") else o.byte(' ');
+        for (used_cols..lw) |_| o.byte(' ');
+        o.print(" {d: >3}  ", .{u.requests});
+        padded(o, fmtTokens(u.input, &b), 6);
+        o.add("  ");
+        padded(o, fmtTokens(u.output, &b), 6);
+        if (u.input > 0) o.print("  {d: >5}%  ", .{u.cached * 100 / u.input}) else o.add("          ");
+        bar(o, u.input, u.cached, top, 16);
+    }
+}
+
+/// `s` cut to at most `w` code points (each taken as one column).
+fn cutCols(s: []const u8, w: usize) []const u8 {
+    var cols: usize = 0;
+    var i: usize = 0;
+    while (i < s.len and cols < w) : (cols += 1) i += std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+    return s[0..@min(i, s.len)];
+}
+
 fn padded(o: *Buf, s: []const u8, w: usize) void {
     if (s.len < w) for (s.len..w) |_| o.byte(' ');
     o.add(s);
@@ -816,6 +920,49 @@ fn bar(o: *Buf, n: u64, light: u64, max: u64, w: u64) void {
     var i: u64 = 0;
     while (i < eighths / 8) : (i += 1) o.add(if (i < shaded) "▒" else "█");
     o.add(([_][]const u8{ "", "▏", "▎", "▍", "▌", "▋", "▊", "▉" })[eighths % 8]);
+}
+
+test "/usage panel: totals, a chart of input per request, a table by turn" {
+    const saved = .{ token_use, n_reqs, n_turns };
+    defer {
+        token_use = saved[0];
+        n_reqs = saved[1];
+        n_turns = saved[2];
+    }
+    token_use = .{};
+    n_reqs = 0;
+    n_turns = 0;
+    const steps = [_][3]u64{ .{ 800, 20, 0 }, .{ 1600, 30, 800 }, .{ 400, 10, 0 } }; // in, out, cached
+    for (steps, 0..) |q, i| {
+        if (i == 0) startTurnUse("fix the parser\nand its tests");
+        if (i == 2) startTurnUse("ünïcode label that is far too long to fit");
+        turn.reset();
+        turn.prompt_tokens = q[0];
+        turn.completion_tokens = q[1];
+        turn.cached_tokens = q[2];
+        countUsage(0);
+    }
+    turn.reset();
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    usagePanel(&o, 80);
+    const want = "\ntokens · 3 requests since awl started" ++
+        "\n  ↑ in     2.8k  " ++ "▒" ** 6 ++ "█" ** 18 ++ "  ▒ 28% cached" ++
+        "\n  ↓ out      60  ▌" ++
+        "\n  per request 933 in · 20 out" ++
+        "\n\ninput per request, last 3 (▒ cached, █ new; tallest 1.6k)" ++
+        "\n   █ " ++
+        "\n   █ " ++
+        "\n   █ " ++
+        "\n  █▒ " ++
+        "\n  █▒▄" ++
+        "\n  █▒█" ++
+        "\n  ───" ++
+        "\n\nby turn" ++
+        "\n    #  prompt                      req      in     out  cached" ++
+        "\n    1  fix the parser                2    2.4k      50     33%  " ++ "▒" ** 5 ++ "█" ** 11 ++
+        "\n    2  ünïcode label that is far …   1     400      10      0%  ██▋";
+    try std.testing.expectEqualStrings(want, o.items());
 }
 
 test "token usage: counted from the server, else estimated; shown short and as bars" {

@@ -137,8 +137,10 @@ ghostty, alacritty, and over ssh).
   the old title comes back on exit (`AWL_TITLE=off` leaves it alone).
 - `/model NAME` switches model, `/compact` starts a fresh context now that points at the session view (a summary with `AWL_CTX_MODE=compact`), `/context` shows the
   window use, the tokens used so far (input and output, with the share the server served from its
-  prompt cache) and the files read and changed. A `/command` typed while the model works runs when
-  the turn ends.
+  prompt cache) and the files read and changed. `/usage` shows more of the tokens: a chart of the
+  input per request (cached and new; the context growing, and falling where it was compacted), a
+  table of the last turns, and the background agents started in this folder with what each used.
+  A `/command` typed while the model works runs when the turn ends.
 
 ## Agents and sessions (←)
 
