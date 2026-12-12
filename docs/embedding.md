@@ -181,7 +181,8 @@ They follow the result openings in [Tool results](#tool-results), without parsin
 
 `awl log SESSION --json` prints the same file as one object per event, a message joined with its
 record (`type`, `t`, the record's fields, then `text`, `reasoning`, `calls`, `arguments`, `output`);
-`awl log --json` prints one object per session. See [log.md](log.md).
+`awl log --json` prints one object per session. A call with no result in the file (awl was stopped
+while it ran) is an event with `"status":"unfinished"` and `"t":null`. See [log.md](log.md).
 
 ## Tool results
 

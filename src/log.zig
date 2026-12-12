@@ -39,6 +39,7 @@ const usage =
 pub const Rec = struct {
     raw: []const u8 = "",
     mem: ?*std.heap.FixedBufferAllocator = null,
+    clean: bool = false, // for text: a control character in a string (a line break in a model's name) reads as a space
 
     /// The value of `key` as written: a string's body (still escaped) or a bare number / true.
     fn val(r: Rec, key: []const u8) ?[]const u8 {
@@ -73,7 +74,11 @@ pub const Rec = struct {
         if (std.mem.indexOfScalar(u8, v, '\\') == null) return v;
         const m = r.mem orelse return v;
         const buf = m.allocator().alloc(u8, v.len) catch return v;
-        return @import("agents.zig").unquote(v, buf);
+        const out = @import("agents.zig").unquote(v, buf);
+        if (r.clean) for (buf[0..out.len]) |*c| if (c.* < 0x20 or c.* == 0x7f) {
+            c.* = ' ';
+        };
+        return out;
     }
     pub fn str(r: Rec, key: []const u8) []const u8 {
         return r.opt(key) orelse "";
@@ -118,6 +123,7 @@ pub const Reader = struct {
     calls: []Call = &.{},
     next_call: usize = 0,
     first: bool = true,
+    clean: bool = false, // the caller prints text, not JSON: names come back on one line (see Rec.clean)
 
     /// The reader must stay where it is afterwards: records point back at its allocator.
     pub fn init(r: *Reader, text: []const u8) void {
@@ -132,19 +138,24 @@ pub const Reader = struct {
     pub fn next(r: *Reader) ?Event {
         const eq = std.mem.eql;
         while (true) {
-            const line = r.redo orelse r.it.next() orelse return r.takeRequest();
+            const line = r.redo orelse r.it.next() orelse return r.unanswered() orelse r.takeRequest();
             r.redo = null;
             const was_first = r.first;
             r.first = false;
             if (line.len < 2 or line[0] != '{' or line[line.len - 1] != '}') continue; // torn by a crash
             if (std.mem.startsWith(u8, line, "{\"awl\":")) {
-                const l = Rec{ .raw = line, .mem = &r.fba };
+                const l = Rec{ .raw = line, .mem = &r.fba, .clean = r.clean };
                 const k = l.str("awl");
                 if (!l.has("t")) { // the meta line
                     if (was_first or l.has("cwd")) return .{ .kind = .session, .rec = l };
                     continue;
                 }
                 const is_request = eq(u8, k, "request");
+                // a new process, prompt, request or the run's end: calls still waiting never got a result
+                if (is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
+                    r.redo = line;
+                    return e;
+                };
                 // a request with no reply after it (it failed, or was a summary's) stands alone
                 if (!eq(u8, k, "approval")) if (r.takeRequest()) |e| {
                     r.redo = line;
@@ -161,6 +172,10 @@ pub const Reader = struct {
             const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch continue;
             const role = l.role.v;
             const want: []const u8 = if (eq(u8, role, "user")) "prompt" else if (eq(u8, role, "assistant")) "request" else if (eq(u8, role, "tool")) "tool" else continue;
+            if (want[0] != 't') if (r.unanswered()) |e| {
+                r.redo = line;
+                return e;
+            };
             var e = Event{ .kind = .prompt, .text = sv(l.content) };
             if (eq(u8, r.pending.str("awl"), want)) {
                 e.rec = r.pending;
@@ -175,7 +190,7 @@ pub const Reader = struct {
                 e.reasoning = sv(l.reasoning_content);
                 const tc = l.tool_calls orelse &.{};
                 r.calls = r.fba.allocator().alloc(Call, tc.len) catch &.{};
-                for (r.calls, 0..) |*c, i| c.* = .{ .name = tc[i].function.name.v, .args = tc[i].function.arguments.v };
+                for (r.calls, 0..) |*c, i| c.* = .{ .name = r.oneLine(tc[i].function.name.v), .args = tc[i].function.arguments.v };
                 r.next_call = 0;
                 e.calls = r.calls;
             } else if (want[0] == 't') {
@@ -195,8 +210,36 @@ pub const Reader = struct {
         }
     }
 
+    /// A tool's name as the model wrote it, on one line when the caller prints text.
+    fn oneLine(r: *Reader, name: []const u8) []const u8 {
+        if (!r.clean) return name;
+        const out = r.fba.allocator().dupe(u8, name) catch return "";
+        for (out) |*c| if (c.* < 0x20 or c.* == 0x7f) {
+            c.* = ' ';
+        };
+        return out;
+    }
+
+    /// The next call of the last reply that has no result in the file: awl was stopped (killed, its
+    /// terminal closed, the disk full) while the call ran or waited, or is still running it. Its
+    /// record, when that much was written, says how it went; else its status is "unfinished".
+    fn unanswered(r: *Reader) ?Event {
+        const rec: Rec = if (std.mem.eql(u8, r.pending.str("awl"), "tool")) r.pending else .{};
+        if (r.next_call >= r.calls.len and rec.raw.len == 0) return null;
+        r.pending = .{};
+        var e = Event{ .kind = .tool, .rec = rec, .t = parseStamp(rec.str("t")), .status = rec.opt("status") orelse "unfinished" };
+        if (r.next_call < r.calls.len) {
+            e.name = r.calls[r.next_call].name;
+            e.args = r.calls[r.next_call].args;
+            r.next_call += 1;
+        }
+        if (rec.opt("tool")) |n| e.name = n;
+        if (rec.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
+        return e;
+    }
+
     /// The waiting record, if it is a request: an event of its own. Any other is dropped (a prompt
-    /// or tool record whose message never came).
+    /// record whose message never came).
     fn takeRequest(r: *Reader) ?Event {
         const p = r.pending;
         r.pending = .{};
@@ -242,6 +285,9 @@ pub const Stats = struct {
     interrupted: usize = 0,
     refused: usize = 0,
     declined: usize = 0,
+    unfinished: usize = 0, // calls with no result
+    no_end: usize = 0, // runs with no end record: awl was stopped mid-run (or the last one is still going)
+    was_open: bool = false, // this start record came while a run was open: the process before was stopped
     yes: usize = 0,
     no: usize = 0,
     net_yes: usize = 0,
@@ -253,6 +299,12 @@ pub const Stats = struct {
     cwd: []const u8 = "",
     ui: []const u8 = "",
     first_prompt: []const u8 = "",
+
+    fn openRun(st: *Stats) void {
+        st.run_open = true;
+        st.run_in = 0;
+        st.run_out = 0;
+    }
 
     pub fn add(st: *Stats, e: *const Event, a: std.mem.Allocator) void {
         const eq = std.mem.eql;
@@ -266,23 +318,23 @@ pub const Stats = struct {
                 st.model = e.rec.str("model");
             },
             .start => {
+                st.was_open = st.run_open;
+                if (st.run_open) st.no_end += 1;
+                st.run_open = false;
                 if (st.ui.len == 0) st.ui = e.rec.str("ui");
                 if (e.rec.opt("model")) |m| st.model = m;
             },
             .prompt => {
                 const note = if (e.rec.opt("by")) |by| eq(u8, by, "awl") else awlNote(e.text);
                 if (note) return;
+                if (e.rec.raw.len > 0 and !st.run_open) st.openRun();
                 st.prompts += 1;
                 if (st.first_prompt.len == 0) st.first_prompt = afterNotes(e.text);
             },
             .reply, .request => {
                 if (e.rec.raw.len == 0) return;
                 st.requests += 1;
-                if (!st.run_open) {
-                    st.run_open = true;
-                    st.run_in = 0;
-                    st.run_out = 0;
-                }
+                if (!st.run_open) st.openRun();
                 st.in += e.rec.num("in") orelse 0;
                 st.out += e.rec.num("out") orelse 0;
                 st.run_in += e.rec.num("in") orelse 0;
@@ -294,7 +346,8 @@ pub const Stats = struct {
             .tool => {
                 st.tools += 1;
                 const z = e.status;
-                const not_run = eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "invalid") or eq(u8, z, "cut") or eq(u8, z, "skipped") or eq(u8, z, "unknown");
+                const not_run = eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "invalid") or eq(u8, z, "cut") or eq(u8, z, "skipped") or eq(u8, z, "unknown") or eq(u8, z, "unfinished");
+                if (eq(u8, z, "unfinished")) st.unfinished += 1;
                 if (eq(u8, z, "refused")) st.refused += 1;
                 if (eq(u8, z, "declined")) st.declined += 1;
                 if (eq(u8, e.name, "bash") and !not_run) {
@@ -662,16 +715,41 @@ fn block(o: *Buf, opts: Opts, text0: []const u8, keep: usize, label: []const u8)
         if (n == 0) o.add(label);
         const cut = if (opts.full) line.len else cutAt(line, 400);
         if (opts.color and label.len > 0) o.add(dim);
-        addClean(o, line[0..cut]);
+        o.add(line[0..cut]);
         if (cut < line.len) o.add("…");
         if (opts.color and label.len > 0) o.add(plain);
         o.byte('\n');
     }
 }
 
-/// Text for a terminal: control characters (an escape sequence in a tool's output) shown as "?".
-fn addClean(o: *Buf, t: []const u8) void {
-    for (t) |c| o.byte(if ((c < 0x20 and c != '\t') or c == 0x7f) '?' else c);
+/// What a session holds is whatever a model wrote and a command printed. Before it reaches the
+/// reader's terminal, every control byte in `b` except a line break and a tab becomes "?", and so
+/// does a C1 control character (U+0080 to U+009F: some terminals obey U+009B like ESC [). With
+/// `color`, the four codes awl writes itself stay. `after_c2`: the bytes before `b` ended in 0xC2.
+fn scrub(b: []u8, color: bool, after_c2: bool) void {
+    if (after_c2 and b.len > 0 and b[0] >= 0x80 and b[0] < 0xA0) b[0] = '?';
+    var i: usize = 0;
+    while (i < b.len) : (i += 1) {
+        const c = b[i];
+        if (c == 0x1b and color and i + 3 < b.len and b[i + 1] == '[') {
+            const n: usize = if (b[i + 2] == '3' and b[i + 3] == '1') 4 else 3; // dim, bold, plain: one digit; red: 31
+            if ((n == 4 or (b[i + 2] >= '0' and b[i + 2] <= '2')) and i + n < b.len and b[i + n] == 'm') {
+                i += n;
+                continue;
+            }
+        }
+        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) {
+            b[i] = '?';
+        } else if (c == 0xC2 and i + 1 < b.len and b[i + 1] >= 0x80 and b[i + 1] < 0xA0) {
+            b[i] = '?';
+            b[i + 1] = '?';
+        }
+    }
+}
+
+/// A command of several lines, whole: the later lines indented under the first.
+fn addLines(o: *Buf, t: []const u8) void {
+    for (t) |c| if (c == '\n') o.add("\n            ") else o.byte(c);
 }
 
 /// At most `max` bytes of `t`, whole UTF-8 characters.
@@ -725,11 +803,12 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
     switch (e.kind) {
         .session => return,
         .start => {
+            if (st.was_open) noEnd(o, opts);
             clock(o, opts, e.t, day);
             const how = r.str("how");
             o.print("awl {s} ({s}) {s} · {s} · mode {s} · sandbox {s} · network {s}", .{ r.str("version"), r.str("commit"), if (eq(u8, how, "new")) "started" else if (eq(u8, how, "resume")) "resumed the session" else "rewound the session", r.str("ui"), r.str("mode"), r.str("sandbox"), r.str("network") });
             o.print("\n          model {s} at {s}", .{ r.str("model"), r.str("endpoint") });
-            if (r.opt("git_commit")) |c| o.print("\n          git {s} {s}", .{ if (r.str("git_branch").len > 0) r.str("git_branch") else "detached", c });
+            if (r.opt("git_commit")) |c| o.print("\n          git {s}{s}{s}", .{ if (r.str("git_branch").len > 0) r.str("git_branch") else "detached", if (c.len > 0) " " else "", c });
             o.byte('\n');
         },
         .prompt => {
@@ -752,8 +831,10 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .request => {
             clock(o, opts, e.t, day);
             if (r.opt("error")) |err| {
-                paint(o, opts, red, "model request failed");
-                o.print(": {s}", .{err});
+                if (eq(u8, err, "Cancel")) o.add("model request stopped by the user") else {
+                    paint(o, opts, red, "model request failed");
+                    o.print(": {s}", .{err});
+                }
                 if (r.num("http")) |h| o.print(" {d}", .{h});
                 if (r.opt("detail")) |d| {
                     o.add(" (");
@@ -770,12 +851,13 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             o.byte(' ');
             const is_bash = eq(u8, e.name, "bash");
             if (arg(e.args, if (is_bash) "command" else "path", a)) |v| {
-                if (opts.full and is_bash) addClean(o, v) else if (opts.full) addClean(o, e.args) else oneLine(o, v, 200);
+                if (opts.full and is_bash) addLines(o, v) else if (opts.full) o.add(e.args) else oneLine(o, v, 200);
                 if (is_bash and (std.mem.indexOf(u8, e.args, "\"background\": true") != null or std.mem.indexOf(u8, e.args, "\"background\":true") != null)) o.add(" (background)");
-            } else if (opts.full) addClean(o, e.args) else oneLine(o, e.args, 200);
+            } else if (opts.full) o.add(e.args) else oneLine(o, e.args, 200);
             o.add(" · ");
             const z = e.status;
-            const bad = eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "failed") or eq(u8, z, "timeout") or eq(u8, z, "interrupted");
+            const ran = eq(u8, z, "ok") or eq(u8, z, "failed") or eq(u8, z, "timeout") or eq(u8, z, "background") or eq(u8, z, "interrupted");
+            const bad = (ran and z[0] != 'o' and z[0] != 'b') or eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "unfinished");
             var sb: [96]u8 = undefined;
             const job = r.num("job");
             const word = if (z.len == 0)
@@ -798,6 +880,8 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
                 "not run (the reply was cut off)"
             else if (eq(u8, z, "skipped"))
                 "skipped (interrupted before it)"
+            else if (eq(u8, z, "unfinished"))
+                "NO RESULT: awl was stopped before this finished, or is still running it"
             else if (eq(u8, z, "invalid"))
                 "invalid arguments"
             else if (eq(u8, z, "unknown"))
@@ -807,7 +891,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             paint(o, opts, if (bad) red else "", word);
             if (r.flag("net")) o.add(" · with network");
             if (r.num("ms")) |m| o.print(" · {s}", .{fmtDur(m, &db)});
-            if (r.opt("by")) |by| if (!eq(u8, z, "refused") and !eq(u8, z, "declined") and !eq(u8, by, "awl")) o.print(" · allowed by {s}", .{byWord(by)});
+            if (r.opt("by")) |by| if (ran and !eq(u8, by, "awl")) o.print(" · allowed by {s}", .{byWord(by)});
             o.byte('\n');
             block(o, opts, e.text, 12, "");
         },
@@ -853,6 +937,13 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
     o.byte('\n');
 }
 
+/// A run with no `end` record: the line that says so.
+fn noEnd(o: *Buf, opts: Opts) void {
+    o.add("          ");
+    paint(o, opts, red, "no end recorded for this run: awl was stopped here (killed, its terminal closed), or is still running");
+    o.add("\n\n");
+}
+
 fn requestTail(o: *Buf, r: Rec) void {
     var db: [24]u8 = undefined;
     var ib: [16]u8 = undefined;
@@ -883,6 +974,7 @@ pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
         o.byte(')');
     }
     o.print("\n  refused: {d} · declined by the user: {d}", .{ st.refused, st.declined });
+    if (st.unfinished + st.no_end > 0) o.print("\n  stopped mid-run: {d} run{s} with no end recorded, {d} call{s} with no result", .{ st.no_end, if (st.no_end == 1) "" else "s", st.unfinished, if (st.unfinished == 1) "" else "s" });
     o.print("\n  approvals: {d} yes, {d} no · network approvals: {d}", .{ st.yes, st.no, st.net_yes });
     o.print("\n  files written: {d}", .{st.n_files + st.more_files});
     for (st.files[0..st.n_files], 0..) |f, i| {
@@ -1068,8 +1160,17 @@ const Filter = struct {
     json: bool = false,
 };
 
+/// How `flush` scrubs: always, except JSON into a pipe or a file (a program reads that as written).
+var out_scrub = true;
+var out_color = false;
+var out_c2 = false;
+
 fn flush(o: *Buf, force: bool) void {
     if (!force and o.len < (1 << 16)) return;
+    if (out_scrub and o.len > 0) {
+        scrub(o.items(), out_color, out_c2);
+        out_c2 = o.items()[o.len - 1] == 0xC2;
+    }
     sys.writeAll(sys.stdout, o.items()) catch sys.exit(0); // the reader went away (| head)
     o.reset();
 }
@@ -1142,6 +1243,8 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             return 2;
         }
     }
+    out_color = opts.color;
+    out_scrub = !f.json or sys.isatty(sys.stdout);
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
     var all = Buf.init(64 << 20);
@@ -1214,6 +1317,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         if (!file.read(p)) continue;
         var rd: Reader = undefined;
         rd.init(file.text.items());
+        rd.clean = !f.json;
         defer rd.deinit();
         var st = Stats{};
         var hits = Buf.init(64 << 10);
@@ -1236,6 +1340,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
                 else => {},
             }
         }
+        if (st.run_open) st.no_end += 1;
         if (needle.len > 0 and n_hits == 0) continue;
         if (st.prompts == 0 and st.tools == 0 and st.requests == 0) continue; // opened and closed with nothing said
         if (shown == 0 and !f.json) {
@@ -1265,6 +1370,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
 fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: bool) u8 {
     var rd: Reader = undefined;
     rd.init(file.text.items());
+    rd.clean = !json;
     var st = Stats{};
     var day: i64 = std.math.minInt(i64);
     var header = false;
@@ -1301,8 +1407,12 @@ fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: b
         }
         flush(o, false);
     }
+    if (st.run_open) st.no_end += 1;
     if (!json) {
-        if (!header) o.print("{s}: no session lines\n", .{p}) else footer(o, &st, opts);
+        if (!header) o.print("{s}: no session lines\n", .{p}) else {
+            if (st.run_open) noEnd(o, opts);
+            footer(o, &st, opts);
+        }
     }
     flush(o, true);
     return 0;
@@ -1349,11 +1459,16 @@ pub fn row(o: *Buf, opts: Opts, index: usize, st: *const Stats, t0: ?i64, t1: ?i
     o.add("  ");
     if (std.mem.eql(u8, st.ui, "bg")) o.add("[agent] ");
     oneLine(o, std.mem.trim(u8, st.first_prompt, " \t\r\n"), 72);
-    if (st.refused + st.declined > 0) {
-        o.add("  ");
-        var nb: [64]u8 = undefined;
-        paint(o, opts, red, std.fmt.bufPrint(&nb, "[{d} refused, {d} declined]", .{ st.refused, st.declined }) catch "");
-    }
+    // what went wrong, each kind that happened: [2 failed, 1 refused, stopped mid-run]
+    var sep: []const u8 = "  [";
+    for ([_]struct { n: usize, w: []const u8 }{ .{ .n = st.failed, .w = " failed" }, .{ .n = st.timed_out, .w = " timed out" }, .{ .n = st.refused, .w = " refused" }, .{ .n = st.declined, .w = " declined" }, .{ .n = st.no_end + st.unfinished, .w = "" } }) |x| if (x.n > 0) {
+        o.add(sep);
+        if (opts.color) o.add(red);
+        if (x.w.len > 0) o.print("{d}{s}", .{ x.n, x.w }) else o.add("stopped mid-run");
+        if (opts.color) o.add(plain);
+        sep = ", ";
+    };
+    if (sep.len == 2) o.byte(']');
     o.byte('\n');
 }
 
@@ -1371,7 +1486,7 @@ fn jsonRow(o: *Buf, nm: []const u8, p: []const u8, st: *const Stats, t0: ?i64, t
     bufm.str(o, st.model);
     o.add(",\"ui\":");
     bufm.str(o, st.ui);
-    o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.requests, st.in, st.out, st.cached, st.worked_ms });
+    o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"unfinished\":{d},\"no_end\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.requests, st.in, st.out, st.cached, st.worked_ms, st.unfinished, st.no_end });
     for (st.files[0..st.n_files], 0..) |f, i| {
         if (i > 0) o.byte(',');
         bufm.str(o, f);
@@ -1532,7 +1647,70 @@ test "reader and timeline: a recorded session, as text" {
     // the list's line for it
     o.reset();
     row(&o, opts, 7, &st, st.start, st.last);
-    try tst.expectEqualStrings("   7  2026-12-11 23:59  9.3s    proj              m2                      1     3     1    1.5k  fix the tests  [0 refused, 1 declined]\n", o.items());
+    try tst.expectEqualStrings("   7  2026-12-11 23:59  9.3s    proj              m2                      1     3     1    1.5k  fix the tests  [1 failed, 1 declined]\n", o.items());
+}
+
+test "reader: awl stopped mid-run: the calls without a result are shown, and that no end was recorded" {
+    // killed while the first of two calls ran; resumed later; killed again after a call's record, before its result
+    const text =
+        \\{"awl":"0.1.0","model":"m","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":1,"ui":"tui","endpoint":"http://h","model":"m","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:01.000Z","by":"user"}
+        \\{"role":"user","content":"deploy"}
+        \\{"awl":"request","t":"2026-12-12T10:00:01.000Z","ms":500,"model":"m","in":10,"out":2,"cached":0}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make deploy\"}"}},{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo after\"}"}}]}
+        \\{"awl":"start","t":"2026-12-12T11:00:00.000Z","how":"resume","version":"0.1.0","commit":"abc","pid":2,"ui":"print","endpoint":"http://h","model":"m","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"awl":"prompt","t":"2026-12-12T11:00:00.000Z","by":"user"}
+        \\{"role":"user","content":"again"}
+        \\{"awl":"request","t":"2026-12-12T11:00:00.000Z","ms":500,"model":"m","in":10,"out":2,"cached":0}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make deploy\"}"}}]}
+        \\{"awl":"tool","t":"2026-12-12T11:00:01.000Z","ms":900,"tool":"bash","status":"failed","exit":2,"by":"mode"}
+        \\{"role":"tool","tool_call_id":"a","content":"torn by a cra
+    ;
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(text);
+    defer rd.deinit();
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    const opts = Opts{ .zone = &z };
+    var js = Buf.init(1 << 20);
+    defer js.free();
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        if (e.kind == .tool) jsonEvent(&js, &e);
+        if (e.kind == .tool or (e.kind == .start and st.was_open)) timeline(&o, &e, &st, opts, &day, rd.fba.allocator());
+    }
+    try tst.expect(st.run_open);
+    try tst.expectEqualStrings(
+        \\--:--:--  bash make deploy · NO RESULT: awl was stopped before this finished, or is still running it
+        \\
+        \\--:--:--  bash echo after · NO RESULT: awl was stopped before this finished, or is still running it
+        \\
+        \\          no end recorded for this run: awl was stopped here (killed, its terminal closed), or is still running
+        \\
+        \\11:00:00  awl 0.1.0 (abc) resumed the session · print · mode auto · sandbox on · network ask
+        \\          model m at http://h
+        \\
+        \\11:00:01  bash make deploy · FAILED exit 2 · 900ms · allowed by the mode
+        \\
+        \\
+    , o.items());
+    try tst.expectEqualStrings(
+        \\{"type":"tool","t":null,"tool":"bash","status":"unfinished","arguments":"{\"command\":\"make deploy\"}","output":""}
+        \\{"type":"tool","t":null,"tool":"bash","status":"unfinished","arguments":"{\"command\":\"echo after\"}","output":""}
+        \\{"type":"tool","t":"2026-12-12T11:00:01.000Z","ms":900,"tool":"bash","status":"failed","exit":2,"by":"mode","arguments":"{\"command\":\"make deploy\"}","output":""}
+        \\
+    , js.items());
+    try tst.expectEqual(@as(usize, 2), st.unfinished);
+    try tst.expectEqual(@as(usize, 1), st.no_end); // the first run; the last one is still open, and counted by the caller
+    try tst.expectEqual(@as(usize, 1), st.commands);
+    o.reset();
+    st.no_end += 1;
+    row(&o, opts, 1, &st, st.start, st.last);
+    try tst.expectEqualStrings("   1  2026-12-12 10:00  1h00m   p                 m                       2     3     0      24  deploy  [1 failed, stopped mid-run]\n", o.items());
 }
 
 test "reader: a session from before records reads the same, with no times and statuses read off the results" {
@@ -1640,6 +1818,20 @@ test "record fields: strings with escapes, numbers, flags, a torn record" {
     try tst.expectEqualStrings("tool", torn.str("awl"));
     try tst.expect(!torn.has("tool") and !torn.has("status"));
     try tst.expectEqual(@as(?i64, null), parseStamp("-001-12-12T00:00:06.000Z"));
+}
+
+test "scrub: control bytes from a session never reach the terminal; awl's own colors do" {
+    var b = "a\x1b]0;title\x07b\x1b[2Jc\x9b31m \xc2\x9b1m\r\x00\x7f\t\n\x1b[31mred\x1b[0m\x1b[1m\x1b[2m\x1b[8m\x1b[31".*;
+    scrub(&b, false, false);
+    try tst.expectEqualStrings("a?]0;title?b?[2Jc\x9b31m ??1m???\t\n?[31mred?[0m?[1m?[2m?[8m?[31", &b);
+    var c = "\x9bK\x1b[31mred\x1b[0m\x1b[1m\x1b[2m \x1b[8m\x1b[3m\x1b[31;5m\x1b[2J\x1b[31".*;
+    scrub(&c, true, true); // the chunk before ended in 0xC2: with this one's first byte, a C1 control
+    try tst.expectEqualStrings("?K\x1b[31mred\x1b[0m\x1b[1m\x1b[2m ?[8m?[3m?[31;5m?[2J?[31", &c);
+    // a record's strings, for text: on one line
+    var fb: [256]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fb);
+    const r = Rec{ .raw = "{\"awl\":\"tool\",\"t\":\"x\",\"tool\":\"wr\\u001b[2Jite\\nFORGED\"}", .mem = &fba, .clean = true };
+    try tst.expectEqualStrings("wr [2Jite FORGED", r.str("tool"));
 }
 
 test "search: letter case ignored, the matching line shown" {

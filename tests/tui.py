@@ -1599,6 +1599,50 @@ def interrupts():
     subprocess.run(["pkill", "-f", "^sleep %s3$" % tag])
 
 
+def log_on_a_terminal():
+    """`awl log` on a terminal: awl's own colors, and no other control byte, whatever the session holds."""
+    d = tempfile.mkdtemp()
+    sess = os.path.join(d, "state", "awl", "sessions")
+    os.makedirs(sess)
+    E = "\x1b]0;PWNED\x07\x1b[2J\x1b[41m\u009b2J\x08\r\nFORGED "
+    lines = [
+        {"awl": "0.1.0", "model": "m" + E, "cwd": "/p" + E},
+        {"awl": "start", "t": "2026-12-12T10:00:00.000Z", "how": "new", "version": "0.1.0", "commit": "abc", "pid": 1, "ui": "tui", "endpoint": "http://h" + E,
+         "model": "m" + E, "mode": "auto", "sandbox": "on", "network": "ask", "git_branch": E, "git_commit": "abc"},
+        {"awl": "prompt", "t": "2026-12-12T10:00:01.000Z", "by": "user"},
+        {"role": "user", "content": "go" + E},
+        {"awl": "request", "t": "2026-12-12T10:00:01.000Z", "ms": 5, "model": "m" + E, "in": 1, "out": 1, "cached": 0},
+        {"role": "assistant", "content": "say" + E, "reasoning_content": "think" + E,
+         "tool_calls": [{"id": "c", "type": "function", "function": {"name": "x" + E, "arguments": json.dumps({"command": "echo" + E})}}]},
+        {"awl": "approval", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "for": "command", "answer": "prefix", "by": "user", "prefix": "echo" + E},
+        {"awl": "tool", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "tool": "x" + E, "status": "refused", "by": "sandbox"},
+        {"role": "tool", "tool_call_id": "c", "content": "out" + E},
+        {"awl": "end", "t": "2026-12-12T10:00:05.000Z", "outcome": "failed", "ms": 5, "error": "e" + E},
+    ]
+    open(os.path.join(sess, "20261212-100000-7.jsonl"), "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines))
+    for args in (["log"], ["log", "1"], ["log", "1", "--full"], ["log", "-g", "pwned"], ["log", "1", "--json"]):
+        p, f = pty.fork()
+        if p == 0:
+            os.execve(AWL, [AWL] + args, dict(env, XDG_STATE_HOME=os.path.join(d, "state"), TZ="UTC"))
+        out = b""
+        while True:
+            try:
+                got = os.read(f, 65536)
+            except OSError:
+                break
+            if not got:
+                break
+            out += got
+        os.waitpid(p, 0)
+        os.close(f)
+        own = len(re.findall(rb"\x1b\[(?:0|1|2|31)m", out))
+        rest = re.findall(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\xc2[\x80-\x9f]", re.sub(rb"\x1b\[(?:0|1|2|31)m", b"", out))
+        js = args[-1] == "--json"
+        check("awl %s on a terminal: %s, no control byte from the session" % (" ".join(args), "no colors" if js else "awl's colors"),
+              b"PWNED" in out and not rest and (own == 0 if js else own >= 2) and not re.search(rb"^FORGED", out, re.M), (own, rest[:6], out[:200]))
+
+
+log_on_a_terminal()
 interrupts()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

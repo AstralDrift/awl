@@ -895,7 +895,7 @@ mask() {
 }
 got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1 | mask)
 want='   #  started           took    project           model               turns tools files  tokens  first prompt
-   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 refused, 1 declined]'
+   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]'
 [ "$got" = "$want" ] && ok "awl log: the list, one line per session" || bad "awl log list" "$(diff <(echo "$want") <(echo "$got"))"
 got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | mask)
 want='session SESSION
@@ -986,7 +986,7 @@ assert row["tokens_in"] == 203 and row["tokens_out"] == 20 and row["ui"] == "bg"
 EOF
 # filters: a day, this folder, text
 out=$(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log today --here -g "RM -RF" | mask | tail -n +2)
-want='   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 refused, 1 declined]
+want='   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]
        HH:MM:SS  bash: {"command": "rm -rf build"}'
 [ "$out" = "$want" ] && ok "awl log today --here -g TEXT: the session and the line that matched" || bad "awl log filters" "$out"
 out=$(cd "$W" && XDG_STATE_HOME=$W/lg/state "$AWL" log --here; XDG_STATE_HOME=$W/lg/state "$AWL" log yesterday; XDG_STATE_HOME=$W/lg/state "$AWL" log -g nosuchtext; XDG_STATE_HOME=$W/lg/state "$AWL" log 2020-01-01)
@@ -1014,7 +1014,7 @@ EOF
 touch -d '2026-11-01 12:05:00 UTC' "$OLD"
 got=$(XDG_STATE_HOME=$W/old/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1; XDG_STATE_HOME=$W/old/state TZ=UTC NO_COLOR=1 "$AWL" log 20261101 2>&1 | sed "s#$W#W#g")
 want='   #  started           took    project           model               turns tools files  tokens  first prompt
-   1  2026-11-01 12:00  5m00s   proj              old-model               1     2     0       -  fix the build  [1 refused, 0 declined]
+   1  2026-11-01 12:00  5m00s   proj              old-model               1     2     0       -  fix the build  [1 failed, 1 refused]
 session 20261101-120000-4242
 file    W/old/state/awl/sessions/20261101-120000-4242.jsonl
 folder  W/old/proj
@@ -1063,6 +1063,81 @@ assert [a.get("awl") or a["role"] for a in added] == ["start", "prompt", "user",
 assert added[0]["how"] == "resume", added[0]
 EOF
 stop
+
+# 8e5e. awl killed while a command runs (kill -9, a closed terminal, a power cut): the file has the
+# call and no result. `awl log` shows the command that was running and says the run has no end.
+mkdir -p "$W/kl/proj"
+echo '[{"content":"Deploying.","tool_calls":[{"name":"bash","arguments":{"command":"echo begun; sleep 31.7"}},{"name":"bash","arguments":{"command":"echo next"}}]},{"content":"never"}]' >"$W/kl.json"
+serve "$W/kl.json"
+(cd "$W/kl/proj" && XDG_STATE_HOME=$W/kl/state AWL_SANDBOX=off exec "$AWL" -p "deploy it" >/dev/null 2>&1 </dev/null) &
+klpid=$!
+for _ in $(seq 100); do grep -qs '"tool_calls"' "$W"/kl/state/awl/sessions/*.jsonl && break; sleep 0.05; done
+sleep 0.2
+kill -9 "$klpid"
+wait "$klpid" 2>/dev/null
+pkill -f '^sleep 31\.7$'
+stop
+got=$(XDG_STATE_HOME=$W/kl/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | sed -n '/^--:--:--/,$p')
+want='--:--:--  bash echo begun; sleep 31.7 · NO RESULT: awl was stopped before this finished, or is still running it
+
+--:--:--  bash echo next · NO RESULT: awl was stopped before this finished, or is still running it
+
+          no end recorded for this run: awl was stopped here (killed, its terminal closed), or is still running
+
+summary
+  commands run: 0
+  refused: 0 · declined by the user: 0
+  stopped mid-run: 1 run with no end recorded, 2 calls with no result
+  approvals: 0 yes, 0 no · network approvals: 0
+  files written: 0
+  totals: 1 prompt, 2 tool calls, 1 model request, ↑101 ↓10 tokens, worked 0ms'
+[ "$got" = "$want" ] && ok "awl log: a session killed mid-command shows the command and that the run has no end" || bad "awl log after kill -9" "$(diff <(echo "$want") <(echo "$got"))"
+out=$(XDG_STATE_HOME=$W/kl/state TZ=UTC NO_COLOR=1 "$AWL" log | tail -1; XDG_STATE_HOME=$W/kl/state "$AWL" log 1 --json | grep -c '"status":"unfinished"'; XDG_STATE_HOME=$W/kl/state "$AWL" log --json | grep -c '"unfinished":2,"no_end":1')
+case "$out" in *"deploy it  [stopped mid-run]"$'\n2\n1') ok "awl log: the list marks it; --json has status unfinished and the counts" ;; *) bad "awl log list after kill -9" "$out" ;; esac
+
+# 8e5f. nothing in a session can drive the reader's terminal: escape sequences, C1 controls and line
+# breaks planted in every string a model, a command or a folder name can put there come out of
+# `awl log` as text (the same check on a terminal, with colors: tests/tui.py)
+mkdir -p "$W/inj/state/awl/sessions"
+python3 - "$W/inj/state/awl/sessions/20261212-100000-7.jsonl" <<'EOF'
+import json, sys
+E = "\x1b]0;PWNED\x07\x1b[2J\x1b[31m\u009b2J\x08\x00\r\nFORGED "
+call = lambda n, a: {"id": "c", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+lines = [
+    {"awl": "0.1.0", "model": "m" + E, "cwd": "/p" + E},
+    {"awl": "start", "t": "2026-12-12T10:00:00.000Z", "how": "new" + E, "version": E, "commit": E, "pid": 1, "ui": "tui" + E, "endpoint": "http://h" + E,
+     "model": "m" + E, "mode": E, "sandbox": E, "network": E, "git_branch": E, "git_commit": E},
+    {"awl": "prompt", "t": "2026-12-12T10:00:01.000Z", "by": "user"},
+    {"role": "user", "content": "go" + E},
+    {"awl": "request", "t": "2026-12-12T10:00:01.000Z", "ms": 5, "model": "m" + E, "in": 1, "out": 1, "cached": 0},
+    {"role": "assistant", "content": "say" + E, "reasoning_content": "think" + E,
+     "tool_calls": [call("bash", {"command": "echo" + E}), call("write" + E, {"path": "a" + E}), call("x" + E, {})]},
+    {"awl": "approval", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "for": "command" + E, "answer": "prefix" + E, "by": "user", "prefix": "echo" + E},
+    {"awl": "tool", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "tool": "bash", "status": "ok", "exit": 0, "by": "user" + E},
+    {"role": "tool", "tool_call_id": "c", "content": "out" + E},
+    {"awl": "tool", "t": "2026-12-12T10:00:03.000Z", "ms": 5, "tool": "write" + E, "status": "refused", "by": "sandbox" + E},
+    {"role": "tool", "tool_call_id": "c", "content": "not written" + E},
+    {"awl": "tool", "t": "2026-12-12T10:00:03.000Z", "ms": 5, "tool": "x" + E, "status": "odd" + E},
+    {"role": "tool", "tool_call_id": "c", "content": E},
+    {"awl": "mode", "t": "2026-12-12T10:00:03.000Z", "mode": "auto" + E, "by": "who" + E},
+    {"awl": "context", "t": "2026-12-12T10:00:03.000Z", "action": "act" + E, "dropped": 1, "tokens": 5},
+    {"awl": "request", "t": "2026-12-12T10:00:04.000Z", "ms": 5, "model": "m", "purpose": "p" + E, "error": "Status" + E, "http": 500, "detail": "d" + E},
+    {"awl": "end", "t": "2026-12-12T10:00:05.000Z", "outcome": "failed", "ms": 5, "error": "e" + E},
+    {"role": "assistant", "content": "", "tool_calls": [call("lost" + E, {"path": "b" + E})]},
+]
+open(sys.argv[1], "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines) + "raw \x1b[2J \x9b line\n")
+EOF
+for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0"; do
+  # shellcheck disable=SC2086
+  XDG_STATE_HOME=$W/inj/state TZ=UTC "$AWL" log $a >"$W/inj/out" 2>&1
+  python3 - "$W/inj/out" <<'EOF' && ok "awl log $a: no control bytes and no forged line from a session's text" || bad "awl log $a prints a session's control bytes" "$(head -c 300 "$W/inj/out" | od -c | head -5)"
+import re, sys
+b = open(sys.argv[1], "rb").read()
+assert b.count(b"PWNED") >= 1, "the planted text is not shown at all"
+assert not re.search(rb"[\x00-\x08\x0b-\x1f\x7f]|\xc2[\x80-\x9f]", b), re.findall(rb"[\x00-\x08\x0b-\x1f\x7f]|\xc2[\x80-\x9f]", b)[:5]
+assert not re.search(rb"^FORGED", b, re.M), "a line break in a name starts a line of its own"
+EOF
+done
 
 # 8e6. an 11 MB session: resumed, reset at once, and its middle found with grep in the view (from the
 # sandboxed bash: the view is the one session file the model's commands can see)

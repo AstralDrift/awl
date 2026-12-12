@@ -16,11 +16,13 @@ awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
 ```
 
 The list shows, per session: when it started (your time zone), how long it spanned, the folder,
-the model, prompts, tool calls, files written, tokens, the first prompt, and how many calls were
-refused or declined. The timeline shows each prompt, each model reply with its thinking, each tool
+the model, prompts, tool calls, files written, tokens, the first prompt, and what went wrong, each
+kind that happened: `[2 failed, 1 timed out, 1 refused, 1 declined, stopped mid-run]`. The timeline shows each prompt, each model reply with its thinking, each tool
 call with its arguments, output, status and duration, every question awl asked and the answer, and
 ends with a summary (commands run and failed, refusals, approvals, network approvals, files
 written, tokens). Plain text, no pager: pipe it. Colors only on a terminal, never with `NO_COLOR`.
+Whatever a session holds is printed as text: a control character in it (an escape sequence in a
+command's output, in a tool or model name) shows as `?` or a space and never reaches your terminal.
 `--json` prints one object per session, or per event. A background agent's session is in the list
 too, marked `[agent]`.
 
@@ -47,6 +49,12 @@ whether the sandbox, the mode, a setting such as `AWL_NETWORK=off`, or having no
 decided); `declined` (the user said no); `invalid` (bad arguments); `unknown` (no such tool);
 `skipped` (an earlier call was interrupted); `cut` (the reply ended inside the call). `by` on a call
 that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier).
+
+**Stopped mid-run.** An `end` record is written when a run returns, Ctrl-C included. When awl
+itself is stopped during a run (killed, its terminal closed, the machine off) there is none, and
+the call it was running has no result. `awl log` shows each such call as `NO RESULT` (in `--json`:
+`"status":"unfinished"`, `"t":null`), says `no end recorded for this run` where the run breaks off,
+and marks the session `stopped mid-run` in the list. A session that is still running reads the same.
 
 **Redacted.** Tool results are written after credentials in them are replaced with `[REDACTED]`
 (README, Safety); records pass through the same filter. The endpoint's scheme and host are recorded; its path, its query and the key never.
