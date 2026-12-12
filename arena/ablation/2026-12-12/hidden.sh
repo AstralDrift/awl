@@ -12,7 +12,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
 . "$HERE/lib.sh"
 H=$W/home
 mkdir -p "$H" "$W/proj"
-# run [VAR=value...] -- TASK [awl args...]: as an embedder runs it. Sets RC, OUT, MS (wall ms).
+# run [VAR=value...] -- TASK [awl args...]: as an embedder runs it. Sets RC and MS (wall ms).
 run() {
   local envs=() t0
   while [ "$1" != -- ]; do envs+=("$1") && shift; done
@@ -20,9 +20,9 @@ run() {
   local task=$1
   shift
   t0=$(date +%s%N)
-  OUT=$(cd "$W/proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" \
+  (cd "$W/proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" \
     AWL_URL="http://127.0.0.1:$PORT" AWL_KEY= AWL_MODE=auto "${envs[@]}" \
-    "$AWL" "$@" -p "$task" </dev/null 2>"$W/err")
+    "$AWL" "$@" -p "$task" </dev/null >"$W/out" 2>"$W/err")
   RC=$?
   MS=$((($(date +%s%N) - t0) / 1000000))
 }

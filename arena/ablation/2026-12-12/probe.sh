@@ -9,6 +9,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$1 ID=$2
 R=$ROOT/runs/$ID
 W=$R/awl
+base='' cond='' task='' # set by the run's meta file
 # shellcheck disable=SC1091
 . "$R/meta"
 out=$R/probes.txt
