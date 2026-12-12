@@ -1,0 +1,143 @@
+#!/bin/bash
+# tests/lint.sh fires on what it says it does: each case plants one mistake in a scratch copy of
+# this tree and the lint must fail with that rule's message. A rule without a case here fails too.
+# Usage: tests/lint_test.sh [path/to/zig]   (about a minute)
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+ZIG=${1:-zig}
+T=$(mktemp -d)
+F=$(mktemp) # every LINT FAIL line the cases produce
+trap 'rm -rf "$T" "$F"' EXIT
+rc=0
+cd "$HERE/.." || exit 2
+# The scratch copy is this working tree as one commit, and that commit is its origin/main: the
+# rules that look at "what this branch changed over main" then see the planted mistake only.
+git ls-files -co --exclude-standard -z | xargs -0 cp --parents -t "$T" 2>/dev/null
+cd "$T" && git init -q . || exit 2
+git config user.name AstralDrift
+git config user.email "$(sed -n "s/^OWN='AstralDrift <\(.*\)>'$/\1/p" tests/attribution.sh)"
+git add -A && git -c core.hooksPath=/dev/null commit -qm "tree" && tests/attribution.sh --install >/dev/null || exit 2
+git update-ref refs/remotes/origin/main HEAD
+base=$(git rev-parse HEAD)
+lint() { AWL_LINT_TEST=1 sh tests/lint.sh "$ZIG" 2>&1; }
+# fires NAME TEXT: after a mistake was planted, lint fails and says TEXT; then the tree is put back.
+fires() {
+  local out
+  out=$(lint)
+  if [ $? != 0 ] && case "$out" in *"LINT FAIL: "*"$2"*) true ;; *) false ;; esac; then
+    echo "ok  $1"
+  else
+    echo "FAIL $1: lint did not say '$2'"
+    echo "$out" | grep 'LINT FAIL' | sed 's/^/     /'
+    rc=1
+  fi
+  echo "$out" | grep 'LINT FAIL' >>"$F"
+  git reset -q --hard "$base" && git clean -fdq
+}
+commit() { git add -A && git -c core.hooksPath=/dev/null commit -q "$@"; }
+
+out=$(lint) || { echo "FAIL the scratch copy does not pass lint before any mistake is planted:"; echo "$out" | grep 'LINT FAIL'; exit 1; }
+echo "ok  the unchanged copy passes"
+
+echo 'const  x = 1;' >>src/jint.zig
+fires "unformatted Zig" "zig fmt"
+
+echo '// return f() == {};' >>src/jint.zig
+fires "'== {}'" "'== {}' in src"
+
+sed -i '/_ = @import("jint.zig");/d' src/main.zig
+fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
+
+sed -i 's/^zig = ".*"$/zig = "0.0.1"/' mise.toml
+fires "a Zig version pin that differs" "Zig version: mise.toml says 0.0.1"
+
+# shellcheck disable=SC2016 # the text, not its value
+echo 'x=$RAN''DOM' >>tests/embed.sh
+fires "a scratch file named by a random number" "start the fake server with"
+
+echo ': re.s''ub(r"\[time .*", "", s)' >>tests/embed.sh
+fires "a local regex for the budget line" "strip the budget line with budget.strip"
+
+echo '// link_libc = true' >>build.zig
+fires "libc" "a dependency or libc"
+
+echo "token = gh""p_$(printf 'aB3dE5fG7h%.0s' 1 2 3 4)" >notes.txt
+git add notes.txt
+fires "a credential-shaped string" "a credential-shaped string is tracked"
+
+sed -i 's/^name: tdd$/name: tdd-renamed/' skills/tdd/SKILL.md
+fires "a skill whose name is not its folder" "skills/ (see above)"
+
+echo 'README.md | a check that exists nowhere zz | a promise' >>tests/claims.txt
+fires "a sandbox promise whose check is gone" "sandbox promise without a check"
+
+sed -i 's/^## Safety$/## Safety\n\nCommands can never read anything.\n/' README.md
+fires "a Safety promise with no claim" "Safety section changed but tests/claims.txt did not"
+
+echo '| 2020-01-01 | x | y | Kept. next: measure it |' >>arena/LOG.md
+fires "an arena/LOG.md promise past 14 days" "stale promise in arena/LOG.md"
+
+echo '// a change' >>src/jint.zig
+commit -m "A src change that says nothing of what it cost"
+fires "a src commit without a figure" "names no size, RSS or startup figure"
+
+commit --allow-empty -m "feat" --author "Someone Else <someone@example.com>"
+fires "another author" "attribution (tests/attribution.sh)"
+
+echo '// sys.getenv("AWL_NOT_DOCUMENTED")' >>src/jint.zig
+fires "an undocumented setting" "AWL_NOT_DOCUMENTED is read by src/ but has no row"
+
+echo '// sys.getenv("AWL_NOT_IN_HELP")' >>src/jint.zig
+echo '| `AWL_NOT_IN_HELP` | a row, but nothing in awl -h |' >>README.md
+fires "a setting awl -h does not mention" "AWL_NOT_IN_HELP is read by src/ but \`awl -h\`"
+
+sed -i 's/^## Safety$/## Security/' README.md
+fires "no Safety section" "README has no '## Safety' section"
+
+mkdir -p arena/results && echo x >arena/results/planted.jsonl
+git add -f arena/results/planted.jsonl
+fires "a tracked file that .gitignore names" "tracked files that .gitignore names"
+
+printf '#!/bin/sh\nunused=1\n' >tests/planted.sh
+git add tests/planted.sh
+fires "a shell warning" "shellcheck"
+
+printf 'import os\n' >tests/planted.py
+git add tests/planted.py
+fires "an unused Python import" "ruff"
+
+echo 'nonsense: true' >>.github/workflows/ci.yml
+fires "a broken workflow" "actionlint"
+
+sed -i '/\.name = "\/theme"/d' src/tui.zig
+fires "a command that runs but is not listed" "slash commands: the table and command() in tui.zig disagree"
+
+sed -i 's|} else if (eq(u8, text, "/theme")) {|} else if (eq(u8, text, "/thme")) {|' src/tui.zig
+fires "a command that is listed but does not run" "slash commands: the table and command() in tui.zig disagree"
+
+printf 'test "nothing" {\n    const x = 1;\n    _ = x;\n}\n' >>src/jint.zig
+fires "a unit test without an expectation" "a unit test that cannot fail"
+
+for f in sandbox redact auth tls; do
+  echo '// a change' >>src/$f.zig
+  fires "src/$f.zig changed with no test" "src/$f.zig changed over main with no test"
+done
+
+# Every rule has a case: each `fail "..."` in lint.sh must have been printed by a case above
+# (its variables stand for anything). Not rules: a missing tool, and the two self-tests' own lines.
+python3 - "$HERE/lint.sh" "$F" <<'PY' || rc=1
+import re, sys
+fired = open(sys.argv[2], encoding="utf-8").read().splitlines()
+bad = 0
+for msg in re.findall(r'(?:^|[ ;{])fail "((?:[^"\\]|\\.)*)"', open(sys.argv[1], encoding="utf-8").read(), re.M):
+    if re.match(r"\$1 not installed|git ls-files found no scripts|tests/lint_test\.sh|tests/attribution_test\.sh", msg):
+        continue
+    parts = re.split(r"\$\([^)]*\)[^ ]*|\$\(.*|\$\w+|\\`[^`]*`", msg.replace("\\$", "$"))
+    pat = ".*".join(re.escape(x) for x in parts)
+    if not any(re.search(pat, line) for line in fired):
+        print("FAIL no case plants a mistake for the rule that says: " + msg)
+        bad = 1
+sys.exit(bad)
+PY
+[ $rc = 0 ] && echo "LINT TEST PASS"
+exit $rc
