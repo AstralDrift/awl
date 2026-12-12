@@ -26,12 +26,21 @@ def check(name, cond, detail=""):
     fails += 0 if cond else 1
 
 
+# The command Ctrl-C must end. Its length is this run's own: "sleep 100" matched (and a pkill here
+# ended) every such process on the machine, another checkout's test run included.
+SLEEP = "sleep 1%d.5" % os.getpid()
+
+
+def sleeping():
+    return subprocess.run(["pgrep", "-fc", "^%s$" % SLEEP.replace(".", r"\.")], capture_output=True, text=True).stdout.strip()
+
+
 script = [
     {"content": "first answer"},
     {"content": "second answer"},
     {"content": "multi ok"},
     {"delay": 5, "content": "too late"},
-    {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 100"}}]},
+    {"tool_calls": [{"name": "bash", "arguments": {"command": SLEEP}}]},
     {"content": "after cancel"},
     {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 1.5"}}]},
     {"content": "steered ok"},
@@ -47,7 +56,6 @@ script = [
 sp = os.path.join(W, "s.json")
 json.dump(script, open(sp, "w"))
 log = os.path.join(W, "req.jsonl")
-subprocess.run(["pkill", "-x", "-f", "sleep 100"])
 srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
 port = srv.stdout.readline().decode().strip()
 
@@ -152,8 +160,12 @@ check("prompt back", read_until(IDLE, 4), buf[-200:])
 
 # Ctrl-C while a tool runs
 send("run it\r")
-read_until("sleep 100", 3)
-time.sleep(0.3)
+read_until(SLEEP, 3)
+for _ in range(30):
+    if sleeping() == "1":
+        break
+    time.sleep(0.1)
+was = sleeping()
 buf = b""
 t0 = time.time()
 send("\x03")
@@ -161,7 +173,7 @@ got = read_until("interrupted", 2)
 dt = (time.time() - t0) * 1000
 check(f"ctrl-c during tool ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 time.sleep(0.2)
-check("tool group killed", subprocess.run(["pgrep", "-f", "sleep 100"], capture_output=True).returncode != 0)
+check("tool group killed", (was, sleeping()) == ("1", "0"), f"the command's sleep: {was} running before Ctrl-C (want 1), {sleeping()} after (want 0)")
 m = requests()[-1]["messages"] if requests() else []
 send("next\r")
 check("loop continues after cancel", read_until("after cancel", 3), buf[-300:])

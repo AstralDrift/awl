@@ -1,7 +1,7 @@
 # awl: plan
 
 v1 (the first build order, 2026-10) is done and lives in the code, its tests and `git log -- PLAN.md`.
-What the code does is in README.md; what it promises is in `tests/claims.txt` and `zig build check`.
+What the code does is in README.md and docs/; what it promises is in `tests/claims.txt` and `zig build check`.
 This file holds only what is not built yet and why.
 
 ## North star (2026-10-27)
