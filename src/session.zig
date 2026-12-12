@@ -316,6 +316,7 @@ fn defuse(w: *Buf, s: []const u8) void {
 pub const Json = struct {
     role: Str,
     content: ?Str = null,
+    reasoning_content: ?Str = null,
     tool_call_id: ?Str = null,
     tool_calls: ?[]const struct { id: Str = .{ .v = "" }, function: struct { name: Str = .{ .v = "" }, arguments: Str = .{ .v = "" } } = .{} } = null,
 };

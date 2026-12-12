@@ -86,6 +86,25 @@ assert results[4] == "unknown tool: nope", repr(results[4])
 assert results[5].startswith("invalid arguments for bash: missing command"), repr(results[5])
 assert results[6] == "invalid arguments for bash: not valid JSON (was the call cut off?)", repr(results[6])
 ' && ok "bash results: output, [exit N] last line, (no output); refusals: unknown tool:, invalid arguments for; budget line last" || bad "result endings" "see above"
+py '
+recs = [l for l in lines[1:] if "awl" in l]
+assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", r["t"]) for r in recs), [r.get("t") for r in recs]
+assert [r["awl"] for r in recs] == ["start", "prompt", "request", "tool", "tool", "tool", "request", "tool", "tool", "tool", "tool", "request", "end"], [r["awl"] for r in recs]
+# each record about a message is the line before it
+for i, l in enumerate(lines):
+    if l.get("awl") in ("prompt", "request", "tool"):
+        assert lines[i + 1].get("role") == {"prompt": "user", "request": "assistant", "tool": "tool"}[l["awl"]], (l, lines[i + 1])
+st = recs[0]
+assert st["how"] == "new" and st["ui"] == "print" and st["model"] == "m" and st["mode"] == "auto" and st["endpoint"].startswith("http://127.0.0.1:") and st["endpoint"].endswith("/v1"), st
+assert st["version"] == lines[0]["awl"] and re.fullmatch(r"[0-9a-f]{7}|unknown", st["commit"]) and st["pid"] > 0 and st["sandbox"] in ("on", "off", "missing"), st
+assert recs[1]["by"] == "user", recs[1]
+rq = recs[2]
+assert rq["model"] == "m" and rq["in"] > 0 and rq["out"] > 0 and rq["cached"] == 0 and rq["ms"] >= 0, rq
+tools = [(r["tool"], r["status"], r.get("exit")) for r in recs if r["awl"] == "tool"]
+assert tools == [("bash", "ok", 0), ("bash", "failed", 3), ("bash", "ok", 0), ("write", "ok", None), ("nope", "unknown", None), ("bash", "invalid", None), ("bash", "invalid", None)], tools
+assert all(r["ms"] >= 0 for r in recs if r["awl"] == "tool"), recs
+assert recs[-1]["outcome"] == "done" and recs[-1]["ms"] >= 0, recs[-1]
+' && ok "session records: start, prompt, request, tool and end, each with its time; a message record is the line before its message" || bad "session records" "see above"
 stop
 
 # 2. Without AWL_KEY the key file is the fallback (what embedders avoid by always setting it).

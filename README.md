@@ -109,6 +109,7 @@ ghostty, alacritty, and over ssh).
 
 - Every conversation is saved under `~/.local/state/awl/sessions/`. `/resume` lists the ones
   started in this folder, `/resume N` opens one, `awl -c` continues the newest; `/new` starts over.
+  `awl log` shows what any of them did ([What awl records](#what-awl-records-and-how-to-read-it)).
 - On start, awl shows the model and its window, the mode, the folder and git branch, how many
   AGENTS.md files and skills it loaded, and the last conversation held in this folder.
 - A status line under the prompt shows the model, context use (amber from 60%, when old tool
@@ -172,6 +173,14 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - How it works: every running awl keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
+
+## What awl records and how to read it
+
+Every session is an append-only file under `~/.local/state/awl/sessions/`: the messages, and
+between them records of when each prompt, model request and tool call happened, how long it took,
+how it ended, who allowed or refused it, and the tokens used. `awl log` lists the sessions of every
+project (`awl log yesterday`, `--here`, `-g TEXT`); `awl log SESSION` prints one as a timeline with a
+summary (`--full`, `--json`). Fields, what is redacted and what is not recorded: [docs/log.md](docs/log.md).
 
 ## Safety
 

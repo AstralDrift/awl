@@ -132,8 +132,8 @@ the run's own exit status stands. Without the variable nothing is written. Field
 One file per run, `$XDG_STATE_HOME/awl/sessions/<YYYYMMDD-HHMMSS>-<pid>.jsonl` (`_1`, `_2` appended
 when the same process starts two in one second: `/new`, a rewind). The newest name sorts last. One JSON object per line:
 
-1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`. Skip any line that has an `"awl"` key.
-2. Then OpenAI chat messages, in order, as sent to the model:
+1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`.
+2. OpenAI chat messages, in order, as sent to the model:
    - `{"role":"user","content":"…"}`
    - `{"role":"assistant","content":"…","tool_calls":[{"id":"…","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}`.
      `content` and `tool_calls` may each be missing. `arguments` is a JSON string, as the model wrote
@@ -141,10 +141,47 @@ when the same process starts two in one second: `/new`, a rewind). The newest na
    - `{"role":"tool","tool_call_id":"…","content":"…"}`: one per call, after its assistant message, in
      call order. Ids are the model server's and can repeat across turns, so match each call to the
      first unused tool message after it.
+3. Between them, records: `{"awl":"<kind>","t":"2026-12-12T16:14:35.815Z",…}`, what awl knows about
+   the messages (when, how long, how a call ended, who allowed or refused it, the tokens a request
+   used). **Skip any line that has an `"awl"` key** to read the messages alone: that rule has held
+   since before records existed, and a reader that follows it needs no change.
 
 Lines are only appended. When a long run compacts its context, awl appends the summary it now
 sends in place of older messages; the older lines stay. Old tool output is cut in what is sent to
 the model (`[old tool output elided …]`), never in the file.
+
+### Records
+
+A record is one flat JSON object on one line; `t` is the UTC wall-clock time with milliseconds.
+A record about a message is the line right before it: `prompt` before a user message, `request`
+before the assistant message it produced, `tool` before a tool result. New fields and new kinds
+may appear; a changed or removed one is a breaking change.
+
+| `awl` | Fields |
+|---|---|
+| `start` | Once per process that writes to the file. `how`: `new`, `resume` (`-c`, `-r`) or `rewind`. `version`, `commit` (7 digits or `unknown`), `pid`, `ui` (`print` for `-p`, `tui`, `bg`), `endpoint` (the base URL, never the key), `model`, `mode`, `sandbox` (`on`, `off`, `missing`), `network` (`ask`, `on`, `off`), `context` (`fresh`, `compact`), `window` (tokens, 0 unknown), `system_bytes`, and in a git repository `git_branch` (empty when detached) and `git_commit`. |
+| `prompt` | `by`: `user`, `steer`, or `awl` (a note awl wrote to the model). |
+| `request` | One model request; a retry is its own record. `t` is when it was sent, `ms` how long it took, `model` the model asked. `in`, `out`, `cached`: tokens as the server counted them, or bytes / 4 with `estimated: true`. `purpose`: `summary` or `report` when it was not a step. On failure: `error` (awl's error name), and for a server's answer `http` and `detail`; no assistant message follows. |
+| `tool` | `t` when the call started, `ms` until its result (a wait for approval included), `tool`, `status`, and where they apply `exit` (bash exit code), `job` (the background job it became), `net: true` (ran with the host network), `by` (who decided: `user`, `mode`, `prefix`, `env`, `no_terminal`, `sandbox`, `awl`). |
+| `approval` | A question to the user and the answer (never under `-p`): `for` (`command`, `file`, `guarded`, `network`), `answer` (`yes`, `no`, `always`, `prefix`, `stop`), `prefix`, `ms` waited, `by`. |
+| `mode` | `mode` (`auto`, `ask`, `plan`), `by` (`user`, `approval`). |
+| `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
+| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`), `ms`, `error` when it failed. |
+
+`status`: `ok`, `failed` (a bash exit code ≠ 0 is in `exit`; another tool's error is in its result),
+`timeout`, `background`, `interrupted`, `refused`, `declined`, `invalid`, `unknown`, `skipped`, `cut`.
+They follow the result openings in [Tool results](#tool-results), without parsing text.
+
+```json
+{"awl":"request","t":"2026-12-12T16:14:35.815Z","ms":1840,"model":"m","in":4210,"out":96,"cached":4096}
+{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pytest -q\"}"}}]}
+{"awl":"tool","t":"2026-12-12T16:14:37.660Z","ms":912,"tool":"bash","status":"failed","exit":1,"by":"mode"}
+{"role":"tool","tool_call_id":"call_0","content":"1 failed\n[exit 1]"}
+```
+
+`awl log SESSION --json` prints the same file as one object per event, a message joined with its
+record (`type`, `t`, the record's fields, then `text`, `reasoning`, `calls`, `arguments`, `output`);
+`awl log --json` prints one object per session. See [log.md](log.md).
 
 ## Tool results
 

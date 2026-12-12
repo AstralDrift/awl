@@ -6,6 +6,22 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**`awl log`, and sessions that record what happened** ([docs/log.md](docs/log.md))
+- A session file now holds records between its messages: when each prompt, model request and tool
+  call happened (UTC, ms), how long each took, how each call ended (`ok`, `failed` with the exit
+  code, `timeout`, `refused`, `declined`, …) and who decided, every approval question and its
+  answer, mode changes, context resets, the tokens each request used and the model it asked, and
+  per process the awl version and commit, the endpoint (never the key), mode, sandbox, and the
+  project's git branch and commit.
+- `awl log` lists the sessions of every project; `awl log yesterday`, `--since DAY`, `--here`,
+  `-g TEXT` narrow it. `awl log SESSION` prints one as a timeline with a summary; `--full` unfolds
+  it; `--json` gives one object per event.
+- Messages are unchanged and records are never sent to the model. Records are lines with an
+  `"awl"` key, which docs/embedding.md has always said to skip: an embedder that does needs no
+  change, and an older awl resumes a newer file. Sessions from before still list, show and resume.
+- A `/new` after `/model` names the model in use in the new file's first line (it named the one awl
+  started with).
+
 **Breaks the embedding contract** (docs/embedding.md): under `awl -p`, `AWL_MODE=ask` now refuses
 commands and file changes (it behaved like `auto`), and `AWL_MODE=plan` runs bash with the project
 read-only. Unattended runs that relied on either need `AWL_MODE=auto`.

@@ -365,7 +365,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         }
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
-        verdict.network = online or !sandbox.on or sandbox.net;
+        verdict.network = online; // the host network, for this command, by the user's yes
         ro_once = ro;
         defer net_once = false;
         defer ro_once = false;

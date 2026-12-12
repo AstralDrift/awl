@@ -343,7 +343,7 @@ def safety():
     pid3, fd3 = pty.fork()
     if pid3 == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port3}"))
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port3}", XDG_STATE_HOME=os.path.join(d, "state")))
     out = [b""]
 
     def until(pat, t=3.0):
@@ -398,6 +398,18 @@ def safety():
     until("sleep 1.2")
     os.write(fd3, b"and k too\r")
     check("steered turn finishes", until("both done", 5) and os.path.exists(os.path.join(d, "k.txt")), out[0][-200:])
+    # the session's records: who decided what, and when the mode changed
+    sdir = os.path.join(d, "state", "awl", "sessions")
+    recs = [json.loads(l) for f in sorted(os.listdir(sdir)) if f.endswith(".jsonl") for l in open(os.path.join(sdir, f)) if l.startswith('{"awl":"') and '"t":' in l]
+    got = [(r["mode"], r["by"]) for r in recs if r["awl"] == "mode"]
+    check("records: each /mode change, by the user", got == [("ask", "user"), ("plan", "user"), ("auto", "user")], got)
+    got = [(r["for"], r["answer"], r["by"]) for r in recs if r["awl"] == "approval"]
+    check("records: the question declined and the one allowed", got == [("file", "no", "user"), ("file", "yes", "user")], got)
+    got = [(r["tool"], r["status"], r.get("by")) for r in recs if r["awl"] == "tool"]
+    check("records: declined by the user, allowed by the user, refused by plan mode, then run by auto mode",
+          got == [("edit", "declined", "user"), ("edit", "ok", "user"), ("write", "refused", "mode"), ("edit", "ok", "mode"), ("bash", "ok", "mode"), ("write", "ok", "mode")], got)
+    got = [r["by"] for r in recs if r["awl"] == "prompt"]
+    check("records: a message typed while the agent worked is a steer", got == ["user", "user", "user", "user", "user", "steer"], got)
     time.sleep(0.3)
     out[0] = b""
     os.write(fd3, b"/undo\r")
@@ -1475,6 +1487,12 @@ def prefix_diff_title():
         check("a chained command with that prefix still asks", until("allow?"), out[0][-300:])
         os.write(f, b"n")
         until("third ok")
+        sdir = os.path.join(d, "state", "awl", "sessions")
+        recs = [json.loads(l) for x in sorted(os.listdir(sdir)) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"') and '"t":' in l]
+        got = [(r["for"], r["answer"], r.get("prefix")) for r in recs if r["awl"] == "approval"]
+        check("records: p is a yes that allows the prefix; n a no", got == [("command", "prefix", "echo"), ("command", "no", None)], got)
+        got = [(r["status"], r.get("exit"), r["by"]) for r in recs if r["awl"] == "tool"]
+        check("records: run by the user's yes, then by the allowed prefix, then declined", got == [("ok", 0, "user"), ("ok", 0, "prefix"), ("declined", None, "user")], got)
         out[0] = b""
         os.write(f, b"/diff\r")
         plain_ok = until("2 files changed")

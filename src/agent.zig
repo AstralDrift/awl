@@ -218,11 +218,10 @@ pub fn sessionStart(how: []const u8) void {
     var bb: [128]u8 = undefined;
     var cb: [64]u8 = undefined;
     if (gitHead(projectRoot(session.start_cwd), &bb, &cb)) |g| {
-        w.add(",\"git\":{\"branch\":");
+        w.add(",\"git_branch\":");
         bufm.str(w, g.branch);
-        w.add(",\"commit\":");
+        w.add(",\"git_commit\":");
         bufm.str(w, g.commit);
-        w.byte('}');
     }
     session.eventEnd();
 }
@@ -1001,7 +1000,7 @@ fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
     if (err) |e| {
         w.print(",\"error\":\"{s}\"", .{@errorName(e)});
         if (e == error.Status or e == error.Server) {
-            if (e == error.Status) w.print(",\"status\":{d}", .{llm.last_status});
+            if (e == error.Status) w.print(",\"http\":{d}", .{llm.last_status});
             w.add(",\"detail\":");
             bufm.str(w, llm.detail[0..@min(llm.detail_len, 300)]);
         }
@@ -1707,7 +1706,7 @@ const ToolEv = struct {
         w.print(",\"status\":\"{s}\"", .{@tagName(e.status)});
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
-        if (e.network) w.add(",\"network\":true");
+        if (e.network) w.add(",\"net\":true");
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
         session.eventEnd();
     }

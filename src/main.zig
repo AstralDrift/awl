@@ -31,6 +31,7 @@ fn shortPanic(msg: []const u8, _: ?usize) noreturn {
 
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--full]
+    \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
@@ -83,6 +84,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
     const argv = init.args.vector;
+
+    // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return @import("log.zig").main(argv[2..]);
 
     var prompt: ?[]const u8 = null;
     var resume_path: ?[]const u8 = null;
@@ -373,4 +377,5 @@ test {
     _ = @import("tls.zig");
     _ = @import("summary.zig");
     _ = @import("auth.zig");
+    _ = @import("log.zig");
 }

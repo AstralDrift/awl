@@ -852,6 +852,218 @@ assert stripped[0].startswith('{"awl":"0.') and stripped[1] == '{"role":"user","
 EOF
 stop
 
+# 8e5c. `awl log`: what a session did, read back. A background agent in ask mode runs one command of
+# each kind: allowed, failed (exit 3), declined by the user, refused (AWL_NETWORK=off), timed out;
+# then a file change answered "all from now on". The list and the timeline are compared whole, with
+# only what differs per run masked (times, durations, pids, ports, the scratch folder, the commit).
+mkdir -p "$W/lg/proj"
+cat >"$W/lg.json" <<'EOF'
+[{"reasoning":"plan:\ncheck the tree\nrun the tests\nclean up\nfetch the docs\nwrite notes","content":"Starting.","tool_calls":[
+   {"name":"bash","arguments":{"command":"echo ok"}},
+   {"name":"bash","arguments":{"command":"echo tests failed; exit 3"}},
+   {"name":"bash","arguments":{"command":"rm -rf build"}},
+   {"name":"bash","arguments":{"command":"curl https://example.com","network":true}},
+   {"name":"bash","arguments":{"command":"echo begun; sleep 30","timeout":1}},
+   {"name":"write","arguments":{"path":"notes.txt","content":"done\n"}}]},
+ {"content":"All done."}]
+EOF
+serve "$W/lg.json"
+(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state AWL_MODE=ask AWL_SANDBOX=off AWL_NETWORK=off AWL_CTX_MODE=compact "$AWL" --bg -p "tidy the project" >/dev/null 2>&1 </dev/null) &
+lgpid=$!
+LG=
+for _ in $(seq 100); do LG=$(ls "$W"/lg/state/awl/sessions/*.jsonl 2>/dev/null | head -1); [ -n "$LG" ] && break; sleep 0.05; done
+# answer WHAT CHAR: wait until the agent asks about WHAT, then answer
+answer() {
+  for _ in $(seq 200); do
+    [ ! -e "${LG%.jsonl}.answer" ] && grep -q "\"state\":\"waiting\".*$1" "${LG%.jsonl}.live" 2>/dev/null && break
+    sleep 0.05
+  done
+  printf %s "$2" >"${LG%.jsonl}.answer"
+}
+answer "echo ok" y
+answer "tests failed" y
+answer "rm -rf build" n
+answer "sleep 30" y
+answer "change a file" a
+wait "$lgpid"
+stop
+mask() {
+  sed -E -e "s#$W#W#g" -e 's/[0-9]{8}-[0-9]{6}-[0-9]+/SESSION/g' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})?/DATE TIME/g' \
+    -e 's/^([ ]*)[0-9]{2}:[0-9]{2}:[0-9]{2}  /\1HH:MM:SS  /' -e 's/[0-9]+(\.[0-9])?(ms|s)\b/DUR/g' -e 's/DUR +proj/DUR proj/' \
+    -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:PORT/' -e 's/\(pid [0-9]+\)/(pid P)/' -e 's#/tmp/awl-[0-9]+-[0-9a-z]+\.log#/tmp/awl-P-N.log#' -e 's/kill -- -[0-9]+/kill -- -P/' \
+    -e 's/^(HH:MM:SS  awl [0-9.]+) \(([0-9a-f]+|unknown)\)/\1 (COMMIT)/'
+}
+got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1 | mask)
+want='   #  started           took    project           model               turns tools files  tokens  first prompt
+   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 refused, 1 declined]'
+[ "$got" = "$want" ] && ok "awl log: the list, one line per session" || bad "awl log list" "$(diff <(echo "$want") <(echo "$got"))"
+got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | mask)
+want='session SESSION
+file    W/lg/state/awl/sessions/SESSION.jsonl
+folder  W/lg/proj
+started DATE TIME UTC
+
+HH:MM:SS  awl 0.1.0 (COMMIT) started · bg · mode ask · sandbox off · network off
+          model fake-model at http://127.0.0.1:PORT/v1
+
+HH:MM:SS  you
+    tidy the project
+
+HH:MM:SS  fake-model · DUR · ↑101 ↓10
+    thinking: plan:
+    check the tree
+    run the tests
+    … 3 more lines (--full)
+    Starting.
+
+HH:MM:SS  asked the user: run this command? yes · after DUR
+
+HH:MM:SS  bash echo ok · ok · DUR · allowed by the user
+    ok
+
+HH:MM:SS  asked the user: run this command? yes · after DUR
+
+HH:MM:SS  bash echo tests failed; exit 3 · FAILED exit 3 · DUR · allowed by the user
+    tests failed
+
+    [exit 3]
+
+HH:MM:SS  asked the user: run this command? NO · after DUR
+
+HH:MM:SS  bash rm -rf build · DECLINED by the user · DUR
+    The user declined this bash call. Ask what they want, or try another way.
+
+HH:MM:SS  bash curl https://example.com · REFUSED by a setting · DUR
+    not run: AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it. Do without it: use what is installed and in the project.
+
+HH:MM:SS  asked the user: run this command? yes · after DUR
+
+HH:MM:SS  bash echo begun; sleep 30 · TIMED OUT, continues as job 1 · DUR · allowed by the user
+    begun
+
+    [still running after 1 s: it continues as background job 1 (pid P); its output goes on in /tmp/awl-P-N.log. Read or tail that file when you need the rest; stop it with: kill -- -P]
+
+HH:MM:SS  asked the user: change this file? yes, and all from now on · after DUR
+
+HH:MM:SS  mode is now auto (changed by the answer above)
+
+HH:MM:SS  write notes.txt · ok · DUR · allowed by the user
+    wrote 5 bytes to notes.txt
+
+HH:MM:SS  fake-model · DUR · ↑102 ↓10
+    All done.
+
+HH:MM:SS  run finished · DUR · ↑203 ↓20
+
+summary
+  commands run: 3 (1 failed, 1 timed out)
+  refused: 1 · declined by the user: 1
+  approvals: 4 yes, 1 no · network approvals: 0
+  files written: 1 (notes.txt)
+  totals: 1 prompt, 6 tool calls, 2 model requests, ↑203 ↓20 tokens, worked DUR'
+[ "$got" = "$want" ] && ok "awl log SESSION: the timeline (allowed, failed, declined, refused, timed out; approvals; totals)" || bad "awl log timeline" "$(diff <(echo "$want") <(echo "$got"))"
+XDG_STATE_HOME=$W/lg/state "$AWL" log 1 --json >"$W/lg/events.json" 2>&1
+XDG_STATE_HOME=$W/lg/state "$AWL" log --json >"$W/lg/list.json" 2>&1
+python3 - "$W/lg/events.json" "$W/lg/list.json" "$LG" <<'EOF' && ok "awl log --json: one object per event, one per session" || bad "awl log --json" "$(head -c 600 "$W/lg/events.json")"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+assert [e["type"] for e in ev] == ["session", "start", "prompt", "reply", "approval", "tool", "approval", "tool", "approval", "tool", "tool",
+                                   "approval", "tool", "approval", "mode", "tool", "reply", "end"], [e["type"] for e in ev]
+tools = [e for e in ev if e["type"] == "tool"]
+assert [(e["tool"], e["status"], e.get("exit"), e.get("by")) for e in tools] == [
+    ("bash", "ok", 0, "user"), ("bash", "failed", 3, "user"), ("bash", "declined", None, "user"),
+    ("bash", "refused", None, "env"), ("bash", "timeout", None, "user"), ("write", "ok", None, "user")], tools
+assert tools[4]["job"] == 1 and 900 <= tools[4]["ms"] < 5000, tools[4]
+assert json.loads(tools[1]["arguments"]) == {"command": "echo tests failed; exit 3"} and tools[1]["output"] == "tests failed\n\n[exit 3]", tools[1]
+assert [(e["for"], e["answer"]) for e in ev if e["type"] == "approval"] == [("command", "yes"), ("command", "yes"), ("command", "no"), ("command", "yes"), ("file", "always")]
+assert ev[3]["reasoning"].startswith("plan:\ncheck the tree") and ev[3]["in"] == 101 and ev[3]["model"] == "fake-model" and len(ev[3]["calls"]) == 6, ev[3]
+assert all(e["t"].endswith("Z") and len(e["t"]) == 24 for e in ev[1:]), [e.get("t") for e in ev]
+assert ev[-1]["outcome"] == "done", ev[-1]
+(row,) = [json.loads(l) for l in open(sys.argv[2])]
+assert row["file"] == sys.argv[3] and row["prompts"] == 1 and row["tool_calls"] == 6 and row["commands"] == 3 and row["failed"] == 1, row
+assert row["timed_out"] == 1 and row["refused"] == 1 and row["declined"] == 1 and row["files_written"] == ["notes.txt"], row
+assert row["tokens_in"] == 203 and row["tokens_out"] == 20 and row["ui"] == "bg" and row["first_prompt"] == "tidy the project", row
+EOF
+# filters: a day, this folder, text
+out=$(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log today --here -g "RM -RF" | mask | tail -n +2)
+want='   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 refused, 1 declined]
+       HH:MM:SS  bash: {"command": "rm -rf build"}'
+[ "$out" = "$want" ] && ok "awl log today --here -g TEXT: the session and the line that matched" || bad "awl log filters" "$out"
+out=$(cd "$W" && XDG_STATE_HOME=$W/lg/state "$AWL" log --here; XDG_STATE_HOME=$W/lg/state "$AWL" log yesterday; XDG_STATE_HOME=$W/lg/state "$AWL" log -g nosuchtext; XDG_STATE_HOME=$W/lg/state "$AWL" log 2020-01-01)
+[ "$(grep -c '^no sessions match in ' <<<"$out")" = 4 ] && ok "awl log: another folder, another day, other text: no sessions match" || bad "awl log filters (none)" "$out"
+XDG_STATE_HOME=$W/lg/state "$AWL" log nosuch >/dev/null 2>"$W/lg/err"
+[ $? = 2 ] && grep -q '^awl log: no session named nosuch in ' "$W/lg/err" && ok "awl log NOSUCH: exit 2 and a reason" || bad "awl log nosuch" "$(cat "$W/lg/err")"
+
+# 8e5d. a session file from before records still lists, shows (times unknown) and resumes
+mkdir -p "$W/old/state/awl/sessions" "$W/old/proj"
+OLD=$W/old/state/awl/sessions/20261101-120000-4242.jsonl
+python3 - "$OLD" "$W/old/proj" <<'EOF'
+import json, sys
+lines = [
+    {"awl": "0.1.0", "model": "old-model", "cwd": sys.argv[2]},
+    {"role": "user", "content": "fix the build"},
+    {"role": "assistant", "content": "Looking.", "reasoning_content": "start with make",
+     "tool_calls": [{"id": "call_0", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": "make"})}},
+                    {"id": "call_1", "type": "function", "function": {"name": "write", "arguments": json.dumps({"path": "/etc/passwd", "content": "x"})}}]},
+    {"role": "tool", "tool_call_id": "call_0", "content": "cc: error\n[exit 2]"},
+    {"role": "tool", "tool_call_id": "call_1", "content": "not written: /etc/passwd is outside the sandbox"},
+    {"role": "assistant", "content": "It fails in cc."},
+]
+open(sys.argv[1], "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines))
+EOF
+touch -d '2026-11-01 12:05:00 UTC' "$OLD"
+got=$(XDG_STATE_HOME=$W/old/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1; XDG_STATE_HOME=$W/old/state TZ=UTC NO_COLOR=1 "$AWL" log 20261101 2>&1 | sed "s#$W#W#g")
+want='   #  started           took    project           model               turns tools files  tokens  first prompt
+   1  2026-11-01 12:00  5m00s   proj              old-model               1     2     0       -  fix the build  [1 refused, 0 declined]
+session 20261101-120000-4242
+file    W/old/state/awl/sessions/20261101-120000-4242.jsonl
+folder  W/old/proj
+started 2026-11-01 12:00:00 UTC
+note    time unknown below: this session is from before awl recorded times, durations and tokens
+
+--:--:--  you
+    fix the build
+
+--:--:--  model
+    thinking: start with make
+    Looking.
+
+--:--:--  bash make · FAILED exit 2
+    cc: error
+    [exit 2]
+
+--:--:--  write /etc/passwd · REFUSED by awl
+    not written: /etc/passwd is outside the sandbox
+
+--:--:--  model
+    It fails in cc.
+
+summary
+  commands run: 1 (1 failed)
+  refused: 1 · declined by the user: 0
+  approvals: 0 yes, 0 no · network approvals: 0
+  files written: 0
+  totals: 1 prompt, 2 tool calls (times, tokens and approvals were not recorded: this session is from before awl kept them)'
+[ "$got" = "$want" ] && ok "a session from before records: listed and shown, times unknown" || bad "awl log on an old session" "$(diff <(echo "$want") <(echo "$got"))"
+cp "$OLD" "$W/old/before.jsonl"
+echo '[{"content":"resumed fine"}]' >"$W/oldr.json"
+serve "$W/oldr.json"
+out=$(cd "$W/old/proj" && XDG_STATE_HOME=$W/old/state "$AWL" -c -p "and now?" 2>"$W/old/err")
+python3 - "$LOG" "$out" "$OLD" "$W/old/before.jsonl" <<'EOF' && ok "a session from before records: -c resumes it, its messages sent as they were, new lines recorded" || bad "old session resume" "$out $(tail -3 "$W/old/err")"
+import json, sys
+(req,) = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "resumed fine", sys.argv[2]
+before = open(sys.argv[4]).read()
+now = open(sys.argv[3]).read()
+assert now.startswith(before), "the old lines changed"
+old_msgs = [json.loads(l) for l in before.split("\n")[1:] if l]
+assert req["messages"][1:] == old_msgs + [{"role": "user", "content": "and now?"}], req["messages"][1:]
+added = [json.loads(l) for l in now[len(before):].split("\n") if l]
+assert [a.get("awl") or a["role"] for a in added] == ["start", "prompt", "user", "request", "assistant", "end"], added
+assert added[0]["how"] == "resume", added[0]
+EOF
+stop
+
 # 8e6. an 11 MB session: resumed, reset at once, and its middle found with grep in the view (from the
 # sandboxed bash: the view is the one session file the model's commands can see)
 python3 - "$W/huge.jsonl" <<'EOF'
