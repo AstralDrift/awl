@@ -770,13 +770,15 @@ fn queueDraft() void {
 fn showDiff() void {
     // The output file is where commands cannot reach it, and noclobber (set -C) creates it
     // O_EXCL: a link planted at its name is not written through.
+    // --ignore-submodules: git would run `git status` inside a repository a command made in the
+    // project and added (a gitlink), with that repository's own config: its fsmonitor, out here.
     var pb: [600]u8 = undefined;
     var path: []const u8 = sandbox.scratch(&pb, "diff.txt") orelse return;
     if (std.mem.indexOfScalar(u8, path, '\'') != null) path = std.fmt.bufPrintZ(&pb, "/tmp/.awl-diff-{d}", .{linux.getpid()}) catch return;
     var zb: [600]u8 = undefined;
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, path), 0);
     var cb: [1200]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "set -C; {{ git --no-pager diff HEAD 2>/dev/null || git --no-pager diff; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >'{s}' 2>&1", .{path}) catch return;
+    const cmd = std.fmt.bufPrintZ(&cb, "set -C; {{ git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >'{s}' 2>&1", .{path}) catch return;
     var o = Buf.init(64 << 10);
     defer o.free();
     _ = tools.userShell(cmd, &o) catch {};

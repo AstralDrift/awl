@@ -180,12 +180,13 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: `~/.ssh`,
   `~/.gnupg`, cloud/gh credentials (`~/.aws`, `~/.config/gcloud`, `~/.gemini`, `~/.config/gh`), keyrings, the Local AI key, awl's session files (all but this run's
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
-  sockets), sockets under `/tmp` (two levels deep; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), the docker socket, other processes, and any environment variable not on
+  sockets), sockets under `/tmp` (two levels deep), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
   namespaces. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md` and `.agents/` are read-only to them,
   since git runs hooks and fsmonitor outside the sandbox and the next session reads those instructions.
+  `.git` itself cannot be moved or replaced with another repository (one that is a symbolic link can: nothing can be mounted on a link), and a `.git` file (a linked worktree, a submodule) is read-only.
   One of these that does not exist yet cannot be made read-only, so if a command creates it awl moves it
-  to `<name>.awl-refused` after that tool call and says so. Limits: an `AGENTS.md` in a subfolder is guarded
+  to `<name>.awl-refused` after that tool call and says so (`.git/commondir` too, which would point git at another config). Limits: only the project's own `.git/config` and `.git/hooks` are guarded. A submodule's (under `.git/modules`), and those of a repository a command creates inside the project and adds, are writable, and `git status` or `git diff` at the top then runs that config's programs outside the sandbox, so look for one before you run git there (`git status --ignore-submodules=all` is safe; awl's own `/diff` runs git that way); the files `.git` keeps for other linked worktrees (`.git/worktrees/NAME/commondir`) are writable too, so git run in such a worktree can be pointed at another config; a command can still break `.git` (remove `.git/HEAD`) and lay out a bare repository in the project folder itself, whose config git then reads there (`git status` fails with "must be run in a work tree": do not run an alias or a paged command before you have looked); an `AGENTS.md` in a subfolder is guarded
   for write/edit only (a command can still create or change one); a guarded file you approve mid-session is
   not read-only to commands until the next session; and in a folder with no `.git`, a repository the model
   creates with `git init` is its own, hooks and config included: look at them before you use git there.
@@ -294,7 +295,7 @@ yet: macOS (awl is Linux only; run it in a Linux container or VM).
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking |
 | `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` is ignored (CI, sandboxes) |
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
-| `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` that commands may still reach (every other one is hidden) |
+| `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` or `/run` that commands may still reach (every other one is hidden) |
 | `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
 | `AWL_STATUS` | `model,ctx,mode,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
