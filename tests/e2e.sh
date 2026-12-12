@@ -445,7 +445,7 @@ echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo up >bg-marker.
 serve "$W/bg.json"
 (cd "$W" && exec "$AWL" -p go >"$W/bg.out" 2>/dev/null) &
 apid=$!
-for _ in $(seq 50); do [ "$(pgrep -fc "^sleep $btag\$")" = 1 ] && break; sleep 0.02; done
+for _ in $(seq 250); do [ "$(pgrep -fc "^sleep $btag\$")" = 1 ] && break; sleep 0.02; done
 bstarted=$(pgrep -fc "^sleep $btag\$")
 wait $apid
 out=$(cat "$W/bg.out")

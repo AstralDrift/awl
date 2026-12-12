@@ -66,5 +66,5 @@ That setting applies to every program on the machine, not only awl. WSL2 needs n
 bubblewrap works there as installed. Inside the sandbox on WSL the Windows drives (`/mnt/c`),
 `/run/WSL` and `/mnt/wslg` are empty and Windows folders are gone from `PATH`, so the model's
 commands cannot read Windows files or start Windows programs; a project on a Windows drive still
-works. WSL1 is not supported (convert the distro: `wsl.exe --set-version <distro> 2`). Not tested
-yet: macOS (awl is Linux only; run it in a Linux container or VM).
+works. WSL1 is not supported (convert the distro: `wsl.exe --set-version <distro> 2`). awl runs
+on Linux only.

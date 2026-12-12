@@ -79,7 +79,7 @@ old sessions that hold such calls resume unchanged.
 
 **Docs**
 - README is a short introduction (134 lines, from 367): install, first run, what you do every
-  day, what is sandboxed and what is not, what is saved. The reference moved, unchanged, to
+  day, what is sandboxed and what is not, what is saved. The reference moved to
   [docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md) and
   [docs/settings.md](docs/settings.md); lint checks the settings table and the safety text there.
 - The benchmark tables left the README. How to run the benchmarks is in

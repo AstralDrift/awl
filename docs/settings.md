@@ -14,12 +14,12 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_RETRIES` | 5 | retries for transient model errors |
 | `AWL_TIMEOUT` | 600 | seconds without data from the model before a request is given up (`0`: never) |
 | `AWL_CTX` | from the server | context window in tokens, when the server does not report it or reports it for another model |
-| `AWL_CTX_MODE` | fresh | when the context fills: `fresh` (fresh context + session view) or `compact` (model-written summary) |
+| `AWL_CTX_MODE` | fresh | when the context fills: `fresh` (fresh context + session view) or `compact` (model-written summary; kept until the full Terminal-Bench run confirms fresh) |
 | `AWL_REASONING` | `medium` | `reasoning_effort` to send (`minimal`, `low`, `medium`, `high`, `xhigh`, ...; `off` sends none); `--effort` sets it for one run. Local AI's Qwen defaults to xhigh, about twice the tokens per turn; dropped automatically if a server rejects it |
 | `AWL_MAX_TOKENS` | `65536` | output cap per reply (`max_tokens`; `0` sends none). Generous so heavy thinkers are not cut off. A reply cut off before any tool call gets a note asking the model to continue; one cut off inside a tool call runs nothing and asks for the call again |
 | `AWL_SUMMARY` | unset | with `-p`: a file awl writes one JSON object to when the run ends (status, exit, steps, tool calls, each command's outcome, files written; [docs/embedding.md](embedding.md#run-summary)) |
 | `AWL_SYSTEM` | built in | file with a replacement system prompt |
-| `AWL_AGENTS` | on | `off` loads no AGENTS.md files |
+| `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
 | `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
 | `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are. See [safety.md](safety.md) |
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking |
@@ -31,11 +31,11 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |
-| `AWL_THINK_MAX` | unset | `N`: a reply that has thought past N tokens is stopped, its reasoning so far stays in the history, and the next request asks the model to act without thinking |
+| `AWL_THINK_MAX` | unset | `N`: a reply that has thought past N tokens is stopped, its reasoning so far stays in the history, and the next request asks the model to act without thinking (opt-in; cut one first think from ~16 min to ~3 min on a 33B model) |
 | `AWL_THINKING` | on | `off`: every request sends `chat_template_kwargs: {enable_thinking: false}` (Nanbeige4.3, Qwen3.x templates); faster, less deliberate |
 | `AWL_KEEP_REASONING` | on | send each turn's reasoning back as `reasoning_content`, so the model sees its own plan. Qwen3-style templates re-render every tool-call turn's reasoning into the prompt, so a long run carries all of it (two thirds of each request at medium effort). `N`: only the newest N turns' reasoning goes back (the older turns are rewritten, one short re-prefill per step); `0`: none |
 | `AWL_THINK_ROWS` | `6` | rows of the model's newest reasoning shown live (word-wrapped, above the timer); they fold into one `∴ thought Ns` line when it answers. `0`: timer only |
-| `AWL_ROOTCAUSE` | on | `0`: leave out the system prompt line asking the model to fix root causes and check for other places and causes with the same flaw |
+| `AWL_ROOTCAUSE` | on | `0`: leave out the system prompt line asking the model to fix root causes and check for other places and causes with the same flaw (on by default since 2026-11-03: Qwen t3 x3 30/30 vs 28/30 without it) |
 | `AWL_DEBUG_KEYS` | unset | file to append every raw input chunk to, escaped (`\e` = Esc): shows exactly what the terminal sends on a keypress or paste |
 | `AWL_TITLE` | on | `off`: leave the terminal's title alone |
 | `AWL_FULL` | unset | `1` starts in full-screen mode (same as `--full`) |

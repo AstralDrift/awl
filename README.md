@@ -6,7 +6,7 @@ awl is a small coding agent for the Linux terminal. You describe a task. A langu
 your files, edits them and runs commands until the task is done. You can watch, steer or stop it
 at any time.
 
-It is one static binary under 1 MB with nothing to install beside it. It works with any
+It is one static binary under 1 MB. It works with any
 OpenAI-compatible server: a model on your own GPU, a hosted API such as OpenRouter, or Gemini.
 The commands the model runs are sandboxed.
 
@@ -20,7 +20,7 @@ Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
 
     git clone https://github.com/AstralDrift/awl && cd awl
     mise install
-    zig build
+    mise exec -- zig build
     cp zig-out/bin/awl ~/.local/bin/
 
 Or download a binary from [Releases](https://github.com/AstralDrift/awl/releases). This README
@@ -58,7 +58,8 @@ To run one task without the TUI, for a script or CI:
 - **Esc** stops the turn. What you typed comes back in the prompt.
 - **`@path`** attaches a file to your message. **`!command`** runs a shell command yourself and
   shows the model its output.
-- **`/undo`** puts back the files the last turn changed. **`/diff`** shows every uncommitted change.
+- **`/undo`** puts back the files the last turn wrote or edited (not what its commands changed).
+  **`/diff`** shows every uncommitted change.
 - **`awl -c`** continues the last conversation in this folder. **`/resume`** picks an older one.
 - **`/mode ask`** makes awl ask before each edit and command. **`/mode plan`** keeps files
   read-only, so the model only investigates and proposes. The default, `auto`, runs edits and
@@ -102,7 +103,7 @@ every rule and its limits, and where each one is tested are in [docs/safety.md](
 - Each conversation is a file in `~/.local/state/awl/sessions/`, readable only by you. Nothing
   deletes them but you (← then Backspace).
 - The prompts you typed are in `~/.local/state/awl/history`.
-- awl connects to the server in `AWL_URL` and nowhere else. There is no telemetry.
+- Your conversation goes to the server in `AWL_URL` and to no one else. There is no telemetry.
 
 ## Settings
 
