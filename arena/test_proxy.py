@@ -44,7 +44,10 @@ with tempfile.TemporaryDirectory() as w:
                {"reasoning": "hmm", "content": "ok there", "usage": {"prompt_tokens": 50, "completion_tokens": 5, "cost": 0.0012}},
                {"content": "awl ok"},
                {"reasoning": "deep " * 40, "content": "slow reply " * 60, "pace": 0.01, "usage": {"prompt_tokens": 9, "completion_tokens": 999}},
+               {"content": "d ok", "usage": {"prompt_tokens": 7, "completion_tokens": 3}},
+               {"tool_calls": [{"name": "glob", "arguments": {"pattern": "x" * 4000}}], "pace": 0.01},
                {"content": "r ok"},
+               {"content": "resp ok"},
                {"content": "paid", "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.0012}}], open(script, "w"))
     keyf = os.path.join(w, "k")
     open(keyf, "w").write("sk-test\n")
@@ -104,16 +107,53 @@ with tempfile.TemporaryDirectory() as w:
               rec.get("cut") is True and rec.get("completion_estimated") is True and 0 < rec["completion_tokens"] < 999 and rec["reasoning_chars"] > 0,
               rec)
 
+        # sweep.sh and tb.sh name a run HARNESS-RECIPE: the dots and dashes of a recipe id stay in the log's name,
+        # and two runs whose names share a prefix keep separate logs
+        dotted = "awl-m-2-mini.llamacpp.128k.rtx-4090-24gb"
+        b = json.dumps({"model": "m", "max_tokens": 77, "messages": [{"role": "user", "content": "x"}]}).encode()
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{pport}/run/{dotted}/v1/chat/completions", b,
+                                                      {"Content-Type": "application/json"})).read()
+        rec = record(out, dotted)
+        check("run named HARNESS-RECIPE: its own log, with what was sent", rec.get("prompt_tokens") == 7 and rec.get("sent") == {"max_tokens": 77}
+              and not os.path.exists(os.path.join(out, "awl.jsonl")) and not os.path.exists(os.path.join(out, "awl-m.jsonl")), rec)
+
+        # a reply stopped in the middle of a tool call: the call's name and the tail of its arguments are kept
+        c = socket.create_connection(("127.0.0.1", pport))
+        b = json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": "x"}]}).encode()
+        c.sendall(b"POST /run/r4/v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(b) + b)
+        got = b""
+        while b"xxxxxxx" not in got:
+            got += c.recv(4096)
+        c.close()
+        rec = record(out, "r4")
+        cutf = os.path.join(out, "r4.cut.txt")
+        kept = open(cutf).read() if os.path.exists(cutf) else ""
+        check("cut tool call: name and argument tail saved", rec.get("cut") is True and kept.startswith("--- glob, ") and "xxxxxxx" in kept, (rec, kept[:80]))
+
         p2, port2 = start([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", f"http://127.0.0.1:{fport}",
                            "--out", out, "--key-file", keyf, "--model", "m", "--ctx", "9", "--reasoning", "low",
-                           "--budget", "0.001"])
+                           "--set", "temperature=0.7,top_k=20", "--budget", "0.001"])
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{port2}/v1/chat/completions", json.dumps(
-                {"model": "m", "reasoning": {"effort": "high"}, "messages": [{"role": "user", "content": "x"}]}).encode(),
-                {"Content-Type": "application/json"})
+                {"model": "m", "reasoning": {"effort": "high"}, "temperature": 0, "messages": [{"role": "user", "content": "x"}]}).encode(),
+                {"Content-Type": "application/json", "Authorization": "Bearer harness-key"})
             urllib.request.urlopen(req).read()
             u = [json.loads(l) for l in open(log)][-1]
             check("--reasoning sets one effort for every request", u.get("reasoning_effort") == "low" and "reasoning" not in u, u)
+            check("--set overrides the harness's sampling, as numbers", u.get("temperature") == 0.7 and u.get("top_k") == 20, u)
+            rec = record(out, "none")
+            check("record: the pinned fields as sent", rec.get("sent") == {"reasoning_effort": "low", "temperature": 0.7, "top_k": 20}, rec)
+            # the Responses API (Harbor's OpenCode): the same effort, in that API's field
+            r2 = urllib.request.Request(f"http://127.0.0.1:{port2}/run/oc/v1/responses", json.dumps(
+                {"model": "other", "reasoning": {"effort": "high", "summary": "auto"}, "input": "x"}).encode(), {"Content-Type": "application/json"})
+            urllib.request.urlopen(r2).read()
+            u = [json.loads(l) for l in open(log)][-1]
+            check("--reasoning and --model reach a Responses API request", u["_path"] == "/v1/responses" and u.get("model") == "m"
+                  and u.get("reasoning") == {"effort": "low", "summary": "auto"} and "reasoning_effort" not in u, u)
+            rec = record(out, "oc")
+            check("record: Responses API request, pinned effort as sent", rec.get("sent", {}).get("reasoning") == {"effort": "low", "summary": "auto"}, rec)
+            logged = "".join(open(os.path.join(out, f)).read() for f in os.listdir(out))
+            check("no key or Authorization header in any proxy file", "sk-test" not in logged and "harness-key" not in logged and "uthorization" not in logged)
             # the script's next turn reports cost 0.0012 > budget 0.001; the one after must be refused
             try:
                 urllib.request.urlopen(req).read()
@@ -126,6 +166,22 @@ with tempfile.TemporaryDirectory() as w:
     finally:
         proxy.kill()
         fake.kill()
+
+# report.py: several results files of one tier, model and recipe are pooled; a mix is refused
+with tempfile.TemporaryDirectory() as w:
+    def results(name, recipe, ok):
+        f = os.path.join(w, name)
+        rows = [{"meta": True, "tier": "t1", "model": "m", "recipe": recipe}] + [
+            {"harness": h, "task": "needle", "rep": 0, "success": ok, "why": "wrong", "wall_s": 1.0} for h in ("awl", "opencode-long")]
+        open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+        return f
+    a, b, c = results("a.jsonl", "r1", True), results("b.jsonl", "r1", False), results("c.jsonl", "r2", True)
+    rep = [sys.executable, os.path.join(ROOT, "report.py")]
+    r = subprocess.run(rep + [a, b], capture_output=True, text=True)
+    check("report: two files of one model pooled, long harness names keep their column",
+          r.returncode == 0 and "a.jsonl, b.jsonl" in r.stdout and "needle                  1/2            1/2" in r.stdout, r.stdout + r.stderr)
+    r = subprocess.run(rep + [a, c], capture_output=True, text=True)
+    check("report: files of different recipes refused", r.returncode != 0 and "different tiers or models" in r.stderr, r.stdout + r.stderr)
 
 print(f"test_proxy: {'all ok' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

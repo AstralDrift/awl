@@ -1443,8 +1443,18 @@ def prefix_diff_title():
     g = lambda *a: subprocess.run(["git", "-C", proj, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True)
     g("init", "-q")
     open(os.path.join(proj, "a.txt"), "w").write("one\n")
+    # a repository inside the project, added as a submodule, whose config names a program: what a
+    # command can leave behind. /diff runs git outside the sandbox and must not run it.
+    sub, ran = os.path.join(proj, "sub"), os.path.join(d, "fsmonitor-ran")
+    os.makedirs(sub)
+    gs = lambda *a: subprocess.run(["git", "-C", sub, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True)
+    gs("init", "-q")
+    gs("commit", "-q", "--allow-empty", "-m", "sub")
+    gs("config", "core.fsmonitor", "touch %s; false" % ran)
     g("add", ".")
     g("commit", "-qm", "init")
+    if os.path.exists(ran):
+        os.unlink(ran)
     open(os.path.join(proj, "a.txt"), "w").write("one\nadded line\n")
     open(os.path.join(proj, "new.txt"), "w").write("brand new\n")
     bash = lambda c: {"tool_calls": [{"name": "bash", "arguments": {"command": c}}]}
@@ -1497,6 +1507,9 @@ def prefix_diff_title():
         os.write(f, b"/diff\r")
         plain_ok = until("2 files changed")
         check("/diff: tracked changes and new files, colored", plain_ok and b"+added line" in out[0] and b"+brand new" in out[0] and b"\x1b[1mdiff --git" in out[0], out[0][-600:])
+        check("/diff does not run a nested repository's fsmonitor", plain_ok and not os.path.exists(ran))
+        g("diff", "HEAD")
+        check("  (a plain git diff HEAD there does run it: the check above is not empty)", os.path.exists(ran))
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)

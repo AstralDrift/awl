@@ -56,6 +56,22 @@ old sessions that hold such calls resume unchanged.
 - The welcome hint line says what each key does, and that `/` then Tab lists the commands.
 
 **Sandbox**
+- Found by an audit, each with a probe in `tests/sandbox.sh`: a command could move `.git` aside and put
+  a repository with its own config and hooks in its place, write `.git/commondir`, or rewrite a
+  worktree's `.git` file, and git then ran its fsmonitor and hooks outside the sandbox: `.git` is now a
+  mount point (it cannot be moved), `.git/commondir` is guarded and a `.git` file is read-only. A
+  command with no network could resolve names (and so send data out) through systemd-resolved's socket
+  under `/run`, and reach tailscaled, cups and the other services there: every socket under `/run` the
+  user could connect to is hidden (`AWL_SANDBOX_SOCKETS` keeps named ones; a host database reached
+  through `/run/...` needs that now, and name-service daemons there, such as nscd and systemd's
+  userdb, are no longer asked: glibc falls back to the files). `write` made the folders for a new file before it checked the
+  path it had opened, so a background job swapping a folder for a link got empty folders made
+  outside the project. `/diff` ran git in a way that runs the config of a repository a command made inside the
+  project and added as a submodule; it now passes `--ignore-submodules=all`.
+  A review of that audit: a project whose `.git` is a symbolic link starts its sandbox again (the link is
+  not pinned); a project or home path longer than 1024 bytes no longer loses its read-only and hidden
+  paths without a word; under `/run` a link to a socket kept elsewhere hides that socket, and a folder
+  the user can enter but not list is hidden whole.
 - write/edit refuse `~/.ssh` and the other secret folders, and awl's session files, also when the
   project is the home folder or `AWL_SANDBOX_WRITE` contains them.
 - `$HOME` is resolved once: a home that is a symlink or ends in `/` hides its secrets from read,
