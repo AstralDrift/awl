@@ -256,7 +256,7 @@ pub fn bgSteer() ?[]const u8 {
 
 /// A desktop notification from a background agent, naming its task.
 pub fn notify(what: []const u8) void {
-    var tb: [200]u8 = undefined;
+    var tb: [title_head]u8 = undefined;
     var title_b: [120]u8 = undefined;
     const title = titleOf(session.path, &title_b, &tb);
     var mb: [400]u8 = undefined;
@@ -390,6 +390,22 @@ pub fn unquote(s: []const u8, out: []u8) []const u8 {
     return out[0..n];
 }
 
+test "a session's title: the first prompt, found behind the start and prompt records" {
+    var pb: [64]u8 = undefined;
+    const p = std.fmt.bufPrint(&pb, "/tmp/awl-title-{d}.jsonl", .{linux.getpid()}) catch unreachable;
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    try sys.writeAll(f, "{\"awl\":\"0.1.0\",\"model\":\"qwen3.6-35b-a3b\",\"cwd\":\"/home/someone/Work/a-project\"}\n" ++
+        "{\"awl\":\"start\",\"t\":\"2026-12-12T16:14:35.815Z\",\"how\":\"new\",\"version\":\"0.1.0\",\"commit\":\"dfe3092\",\"pid\":2108035,\"ui\":\"bg\",\"endpoint\":\"http://127.0.0.1:12434\",\"model\":\"qwen3.6-35b-a3b\",\"mode\":\"auto\",\"sandbox\":\"on\",\"network\":\"ask\",\"context\":\"fresh\",\"window\":262144,\"system_bytes\":3754,\"git_branch\":\"main\",\"git_commit\":\"16c56bf\"}\n" ++
+        "{\"awl\":\"prompt\",\"t\":\"2026-12-12T16:14:35.815Z\",\"by\":\"user\"}\n" ++
+        "{\"role\":\"user\",\"content\":\"port the parser\\nthen run the tests\"}\n");
+    sys.close(f);
+    var tb: [title_head]u8 = undefined; // what notify reads
+    var out: [120]u8 = undefined;
+    try std.testing.expectEqualStrings("port the parser then run the tests", titleOf(p, &out, &tb));
+}
+
 test "unquote and fields" {
     var b: [64]u8 = undefined;
     try std.testing.expectEqualStrings("a\"b\nc é", unquote("a\\\"b\\nc \\u00e9\" tail", &b));
@@ -401,6 +417,10 @@ test "unquote and fields" {
     try std.testing.expectEqualStrings("sleep 3", field("{\"command\": \"sleep 3\"}", "command", &b)); // models put spaces in
 
 }
+
+/// How much of a session file holds its first prompt's start: the meta line (model, folder), the
+/// `start` record (endpoint, model, git branch) and the `prompt` record come before it.
+pub const title_head = 4096;
 
 /// The name a session goes by: its title file, else its first prompt (one line).
 pub fn titleOf(jsonl: []const u8, out: []u8, scratch: []u8) []const u8 {
