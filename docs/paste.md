@@ -1,0 +1,46 @@
+# Pasting into the prompt
+
+awl does not read the clipboard. The terminal does, and sends the text as input. awl asks for
+*bracketed paste* (`ESC[?2004h`), so the terminal wraps it: `ESC[200~` text `ESC[201~`.
+
+## What awl does with it
+
+- Everything between the markers is text. A pasted newline (CR, LF or CRLF) is a newline of the
+  prompt and never sends; a tab is a tab; other control bytes (Ctrl-C, Ctrl-D, backspace, …) are
+  dropped; an escape sequence in the text loses its Esc and stays as characters. A line that starts
+  with `/` or `!` is not run. Only Enter, pressed after the paste, sends.
+- The same holds while the model works (the text goes to the draft under the output), at an
+  `allow? y/n` question (no pasted `y` answers it; the text waits in the draft), in a picker (the
+  text filters, nothing is picked) and in the agents view (no letter of it is a key).
+- The markers may arrive cut anywhere across reads, any time apart. A paste that is still arriving
+  when a turn ends continues in the prompt.
+- Up to 4 MiB; more is dropped with a notice. A paste taller than the screen shows as a window
+  around the cursor; Ctrl-O prints it whole.
+- Without markers (a terminal with no bracketed paste, tmux `paste-buffer` without `-p`): Enter or
+  Tab with more input right behind it (same read, or within 8 ms) is taken as pasted, so the lines
+  stay one text. The **last** newline of such a paste cannot be told from Enter and sends.
+
+## What it cannot do
+
+- **Middle click in `awl --full`.** Full screen asks for mouse reports (the wheel scrolls), so the
+  terminal hands the click to awl instead of pasting. Hold Shift while clicking (kitty:
+  `paste_selection_grabbed shift+middle`), or paste with the keyboard. awl says so when it sees the click.
+- **Ctrl-C (byte 0x03) inside text pasted while the model works.** The kernel turns it into the
+  interrupt before awl reads it, and drops the rest of the paste. kitty asks before pasting text
+  with control codes (`paste_actions confirm`, its default).
+- **Esc arriving more than 30 ms before the `[200~` of its own marker** (a stalled connection):
+  the Esc is taken as the key, and `[200~` shows up as text.
+- No keyboard protocol is switched on (no `CSI > u`, no modifyOtherKeys), so Ctrl-Shift-V never
+  reaches awl as a key when the terminal binds it to paste.
+
+## If pasting does not work: capture what the terminal sends
+
+1. In the terminal where it fails (and inside tmux, if that is where it fails):
+   `AWL_DEBUG_KEYS=/tmp/awl-keys.log awl` (add `--full` if that is how you run it).
+2. At the empty prompt, type `a` and wait a second.
+3. Paste once, the way that fails (Ctrl-Shift-V, Shift-Insert, Super-V or middle click). Use a short
+   text of two lines with nothing private in it. Wait a second.
+4. Type `z`, then Ctrl-U, then Ctrl-D to quit. Nothing was sent to a model.
+5. `scripts/paste-diagnose.py /tmp/awl-keys.log` prints which sequences arrived (paste markers,
+   keyboard-protocol keys, mouse and focus reports) and what that means. Attach its output and the
+   log to the issue; the log holds exactly what was typed and pasted, escaped (`\e` is Esc).

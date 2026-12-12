@@ -99,7 +99,8 @@ Each turn ends with one line: model, time, steps, files changed, context use and
 memory. A turn of 15 s or more that ends while the terminal is not focused rings the bell and
 sends a desktop notification (`notify-send`).
 
-A paste or dictation taller than the screen is shown as a window around the cursor; Ctrl-O
+Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
+([docs/paste.md](docs/paste.md)). A paste or dictation taller than the screen is shown as a window around the cursor; Ctrl-O
 prints all of it so you can scroll up and read it, and sending prints it once. At an empty
 prompt Ctrl-O (or `/expand`) prints the last tool output in full. `/copy` puts the last reply on
 the clipboard, `/copy code` its last code block (through the terminal, OSC 52: kitty, foot,
