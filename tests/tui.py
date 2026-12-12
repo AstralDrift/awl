@@ -558,6 +558,14 @@ def inputs():
     check("the picker filters on command names, not descriptions", until(f4, "commands \u00b7 4 of ") and b"/review" not in out[0], out[0][-400:])
     os.write(f4, b"\x1b")
     time.sleep(0.2)
+    out[0] = b""
+    os.write(f4, b"\x15/\t")
+    check("a picker with more rows than it shows says how many are below", until(f4, "Esc \u00b7 ") and until(f4, " more below"), out[0][-300:])
+    os.write(f4, b"\x1b")
+    time.sleep(0.2)
+    out[0] = b""
+    os.write(f4, b"\x15/hlep\r")
+    check("a mistyped command names the one meant", until(f4, "unknown command /hlep \u00b7 did you mean /help?"), out[0][-200:])
     os.write(f4, b"\x15!echo hi-from-shell\r")
     check("!cmd output shown", until(f4, "hi-from-shell\r\n"), out[0][-120:])
     os.write(f4, b"/model other-model\r")
