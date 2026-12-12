@@ -239,21 +239,24 @@ pub fn bgSteer() ?[]const u8 {
     const tp = sidecar(session.path, ".inbox.taking", &tb);
     var z1: [600]u8 = undefined;
     var z2: [600]u8 = undefined;
-    if (linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&z1, ip), linux.AT.FDCWD, sys.z(&z2, tp))) != .SUCCESS) return null;
+    // A taken file still there was never read to its end (this agent was killed mid-take, or the
+    // take below gave up): it is read first, and the newer inbox waits for the next take. Only
+    // the session's one agent takes, so nothing else makes this file between the check and the rename.
+    if (!sys.exists(tp)) _ = linux.renameat(linux.AT.FDCWD, sys.z(&z1, ip), linux.AT.FDCWD, sys.z(&z2, tp));
     inbox_mem.reset();
     const f = sys.open(tp, .{ .CLOEXEC = true }, 0) catch return null;
+    defer sys.close(f);
     // A sender that opened the file before the rename may still be writing: it holds this lock
     // while it does. The file is removed before the lock is let go, so a sender that gets the
     // lock next sees a file with no name (inboxPut) and starts a new inbox.
-    _ = linux.flock(f, LOCK_EX);
+    if (!inboxLock(f)) return null; // the taken file stays: the next take reads it
     while (true) {
         const dst = inbox_mem.extend(1 << 16);
-        const got = sys.read(f, dst) catch 0;
+        const got = sys.read(f, dst) catch return null; // not read to its end: it stays too
         inbox_mem.truncate(inbox_mem.len - (dst.len - got));
         if (got == 0) break;
     }
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tp), 0);
-    sys.close(f);
     const t = std.mem.trim(u8, inbox_mem.items(), " \n");
     return if (t.len > 0) t else null;
 }
@@ -658,6 +661,23 @@ pub fn sendInbox(jsonl: []const u8, text: []const u8) bool {
     return false;
 }
 
+/// Lock an inbox file, waiting a quarter of a second at most: the holder writes or reads a few
+/// lines, and a holder that is stopped must not stop the dashboard's keys or the agent's next
+/// step with it. False when someone else still holds it. A filesystem that cannot lock counts
+/// as locked: the send and the take go on as they did before there was a lock.
+fn inboxLock(f: sys.fd_t) bool {
+    for (0..50) |_| {
+        switch (linux.errno(linux.flock(f, LOCK_EX | LOCK_NB))) {
+            .AGAIN => {},
+            .INTR => continue,
+            else => return true,
+        }
+        const ts = linux.timespec{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+    }
+    return false;
+}
+
 fn inboxOpen(p: []const u8) ?sys.fd_t {
     return sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch null;
 }
@@ -665,7 +685,7 @@ fn inboxOpen(p: []const u8) ?sys.fd_t {
 /// Append a message to an open inbox. Null when the agent took and removed the file after it
 /// was opened: the bytes would land where nobody reads them and the send would still say "sent".
 fn inboxPut(f: sys.fd_t, text: []const u8) ?bool {
-    _ = linux.flock(f, LOCK_EX);
+    if (!inboxLock(f)) return false;
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .NLINK = true }, &st)) != .SUCCESS or st.nlink == 0) return null;
     sys.writeAll(f, text) catch return false;
@@ -696,10 +716,106 @@ test "inbox: a message sent while the agent takes its inbox is not lost" {
     try t.expect(!sys.exists(inbox));
 }
 
+test "inbox: what a take left behind is read first, and a held lock is waited for only so long" {
+    const t = std.testing;
+    var jb: [64]u8 = undefined;
+    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-inbox-held-{d}.jsonl", .{linux.getpid()});
+    const saved = session.path;
+    defer session.path = saved;
+    session.path = jsonl;
+    var pb: [64]u8 = undefined;
+    var tb: [64]u8 = undefined;
+    const inbox = sidecar(jsonl, ".inbox", &pb);
+    const taking = sidecar(jsonl, ".inbox.taking", &tb);
+    // an agent killed between taking its inbox and reading it leaves the taken file: the next
+    // take reads that first and keeps the newer inbox for the take after
+    const o = inboxOpen(taking).?;
+    try sys.writeAll(o, "old\n\n");
+    sys.close(o);
+    try t.expect(sendInbox(jsonl, "new"));
+    try t.expectEqualStrings("old", bgSteer().?);
+    try t.expectEqualStrings("new", bgSteer().?);
+    try t.expect(bgSteer() == null);
+    // a stopped process holds the lock: the sender says it could not send and the agent goes on
+    // with its step, both within a second; the message is taken once the lock is let go
+    const h = inboxOpen(inbox).?;
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(h, LOCK_EX)));
+    try sys.writeAll(h, "held\n\n");
+    const t0 = sys.nowNs();
+    try t.expect(!sendInbox(jsonl, "refused"));
+    try t.expect(bgSteer() == null);
+    try t.expect(sys.nowNs() - t0 < std.time.ns_per_s);
+    sys.close(h);
+    try t.expectEqualStrings("held", bgSteer().?);
+    try t.expect(bgSteer() == null);
+    try t.expect(!sys.exists(inbox) and !sys.exists(taking));
+}
+
+test "inbox: many senders against the agent taking it: every message arrives once" {
+    const t = std.testing;
+    var jb: [64]u8 = undefined;
+    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-inbox-stress-{d}.jsonl", .{linux.getpid()});
+    const saved = session.path;
+    defer session.path = saved;
+    session.path = jsonl;
+    const senders = 6;
+    const each = stress_each;
+    var pids: [senders]i32 = undefined;
+    for (0..senders) |s| {
+        const pid = linux.fork();
+        if (pid == 0) {
+            // "could not send" is not a loss: the sender is told, and sends again
+            for (0..each) |k| {
+                var mb: [32]u8 = undefined;
+                const m = std.fmt.bufPrint(&mb, "m {d} {d}", .{ s, k }) catch unreachable;
+                var tries: usize = 0;
+                while (!sendInbox(jsonl, m)) : (tries += 1) if (tries == 1000) linux.exit(1);
+            }
+            linux.exit(0);
+        }
+        pids[s] = @intCast(pid);
+    }
+    var seen = [_][each]u8{[_]u8{0} ** each} ** senders;
+    var left: usize = senders;
+    var all_sent = true;
+    var quiet: usize = 0;
+    while (quiet < 2) { // twice empty after the last sender is gone
+        if (bgSteer()) |text| {
+            quiet = 0;
+            var it = std.mem.splitSequence(u8, text, "\n\n");
+            while (it.next()) |m| {
+                var w = std.mem.tokenizeScalar(u8, m, ' ');
+                try t.expectEqualStrings("m", w.next().?);
+                const s = try std.fmt.parseInt(usize, w.next().?, 10);
+                const k = try std.fmt.parseInt(usize, w.next().?, 10);
+                seen[s][k] += 1;
+            }
+        } else if (left == 0) quiet += 1;
+        for (&pids) |*pid| if (pid.* != 0) {
+            var st: u32 = 0;
+            if (linux.wait4(pid.*, &st, linux.W.NOHANG, null) == @as(usize, @intCast(pid.*))) {
+                all_sent = all_sent and st == 0;
+                pid.* = 0;
+                left -= 1;
+            }
+        };
+    }
+    try t.expect(all_sent);
+    var lost: usize = 0;
+    var twice: usize = 0;
+    for (seen) |row| for (row) |n| {
+        lost += @intFromBool(n == 0);
+        twice += @intFromBool(n > 1);
+    };
+    try t.expectEqual(@as(usize, 0), lost);
+    try t.expectEqual(@as(usize, 0), twice);
+}
+const stress_each = 300;
+
 /// Remove a session and its sidecars.
 pub fn remove(jsonl: []const u8) void {
     var zb: [600]u8 = undefined;
-    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".answer" }) |ext| {
+    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".inbox.taking", ".answer" }) |ext| {
         var pb: [600]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, sidecar(jsonl, ext, &pb)), 0);
     }
