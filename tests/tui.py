@@ -1638,6 +1638,7 @@ def pastes():
         at_prompt(tag + "unbracketed CRLF and tabs", [b"one\r\n\ttwo\r\nthree"], "one\n\ttwo\nthree", args=args)
         at_prompt(tag + "unbracketed 81 KB", [big.replace("\n", "\r").encode()], big, args=args)
         at_prompt(tag + "an end marker inside the pasted text does not send what follows it", [P0 + b"one\r" + P1 + b"two\rthree" + P1], "one\ntwo\nthree", args=args)
+        at_prompt(tag + "nor does a newline right before a stray end marker", [P0 + b"one\r" + P1 + b"two\r" + P1], "one\ntwo", args=args)
         # kitty's keyboard protocol and xterm's modifyOtherKeys are never switched on, and their keys are not text if they come
         s, screen = at_prompt(tag + "CSI u / modifyOtherKeys keys insert nothing", [b"a\x1b[118;6u\x1b[13;2u\x1b[27;6;86~\x1b[2;5~b"], "ab", args=args)
     # --full takes the mouse (wheel reports), so the terminal no longer pastes on a middle click: say how
@@ -1737,6 +1738,7 @@ def pastes():
         ran = busy(tag + "unbracketed lines queue as one message", [b"one\r/new\r\n!touch pwned\rthree"], ["one\n/new\n!touch pwned\nthree"], args=args)
         ran = busy(tag + "unbracketed, a /command first", [b"/new\rtwo"], ["/new\ntwo"], args=args) or ran
         check(tag + "no pasted command ran", not ran)
+        busy(tag + "a newline right before a stray end marker does not queue", [P0 + b"one\r" + P1 + b"two\r" + P1], ["(not sent)", "one\ntwo"], enter=False, args=args)
         busy(tag + "a paste still arriving when the turn ends is one text, unsent", [P0 + b"one\rtwo\r", b"three\r/new\rfour" + P1], ["(not sent)", "one\ntwo\nthree\n/new\nfour"], gap=1.5, enter=False, args=args)
     big = "\n".join("line %05d of a large paste" % i for i in range(12000))
     busy("busy paste: 324 KB with CRLF, longer than the turn", [P0 + big.replace("\n", "\r\n").encode() + P1], [big])

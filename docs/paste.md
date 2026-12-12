@@ -26,8 +26,13 @@ awl does not read the clipboard. The terminal does, and sends the text as input.
   terminal hands the click to awl instead of pasting. Hold Shift while clicking (kitty:
   `paste_selection_grabbed shift+middle`), or paste with the keyboard. awl says so when it sees the click.
 - **Ctrl-C (byte 0x03) inside text pasted while the model works.** The kernel turns it into the
-  interrupt before awl reads it, and drops the rest of the paste. kitty asks before pasting text
-  with control codes (`paste_actions confirm`, its default).
+  interrupt before awl reads it: the turn stops, the text before it is lost, and what follows
+  arrives as if typed (its lines stay one text, its last newline sends). kitty asks before pasting
+  text with control codes (`paste_actions confirm`, its default).
+- **Text without markers in a picker or the agents view** is keys there, as if typed (only its
+  newlines are held back, all but the last).
+- **Input from before awl's first prompt.** For a moment at startup the terminal is not yet raw,
+  and the kernel turns an Enter typed then into a newline.
 - **Esc arriving more than 30 ms before the `[200~` of its own marker** (a stalled connection):
   the Esc is taken as the key, and `[200~` shows up as text.
 - No keyboard protocol is switched on (no `CSI > u`, no modifyOtherKeys), so Ctrl-Shift-V never

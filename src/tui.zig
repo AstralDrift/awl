@@ -199,6 +199,7 @@ pub fn repl() u8 {
     out("\x1b[?2004h\x1b[?1004h"); // bracketed paste; focus in/out reports
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
+    setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
     if (start_full) enterFull();
     welcome();
     var ed = Editor{ .text = text_mem };
@@ -743,7 +744,7 @@ fn feedKeys(b: []const u8) void {
 /// of the text; only the last one of the burst is a key.
 const burst_ms = 8;
 fn inBurst(rest: []const u8, ms: i32) bool {
-    if (rest.len > 0) return rest[0] != 27;
+    if (rest.len > 0) return rest[0] != 27 or std.mem.startsWith(u8, rest, Paste.end);
     var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
     return (sys.check(linux.poll(&p, 1, ms)) catch 0) > 0;
 }
