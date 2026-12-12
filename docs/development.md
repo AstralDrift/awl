@@ -1,0 +1,65 @@
+# Developing awl
+
+## Setup
+
+    mise install                  # Zig 0.16.0, hyperfine, shellcheck, ruff, actionlint (mise.toml)
+    tests/attribution.sh --install   # once per clone: the commit-msg and pre-push hooks
+    zig build                     # zig-out/bin/awl, ReleaseSmall
+
+The tests also need `python3`, `bubblewrap` (`/usr/bin/bwrap`), `git`, `openssl` and `file`.
+None of them needs a model or a GPU: every suite talks to `tests/fake_sse.py`, a scripted
+OpenAI-compatible server on a local port.
+
+## Running the tests
+
+    zig build lint && zig build test    # before every push (AGENTS.md): about 5 s
+    tests/all.sh                        # everything below, one suite after another: about 3 minutes
+
+`tests/all.sh` prints one line per suite and every check that was skipped. Run the suites one at
+a time, as it does: several check how fast Ctrl-C and startup are, and fail on a loaded machine.
+
+| Command | What it covers | Time here | Needs |
+|---|---|---|---|
+| `zig build lint` | `zig fmt`; project rules (`tests/lint.sh`): every `AWL_*` setting is in [settings.md](settings.md) and `awl -h`, [safety.md](safety.md) and `tests/claims.txt` change together, commit messages, no credentials tracked; shellcheck, ruff, actionlint | 2 s | the mise tools (a missing one is skipped, and fails under `CI=true`) |
+| `zig build test` | the unit tests in `src/*.zig`, built in Debug so overflow and bounds checks are on | 3 s | |
+| `zig build check` | the binary is static, starts in under 3 ms and peaks under 8 MB over a scripted 50-turn session; reports size and idle memory | 1 s | `hyperfine` (startup is skipped without it) |
+| `zig build e2e` | `tests/e2e.sh`: `awl -p` against the fake server (streaming, https, the tool loop, retries, Ctrl-C, sessions, context trimming, redaction), then `tests/tui.py`: the TUI driven through a pseudo-terminal (57 s of it); then `tests/embed.sh`: the contract in [embedding.md](embedding.md) (68 s) | 141 s | `openssl`; one check needs the `/etc/hosts` line below |
+| `zig build sandbox` | `tests/sandbox.sh`: a fake model tries each way out of the sandbox through awl's real tools; `tests/nosandbox.sh`: `AWL_SANDBOX=off`, and a sandbox that cannot start | 6 s | bubblewrap that can start (not stock Ubuntu 24.04, see [safety.md](safety.md)) |
+| `python3 arena/test_proxy.py zig-out/bin/awl` | the benchmark proxy, offline | 3 s | |
+
+One suite alone, against any binary:
+
+    bash tests/e2e.sh zig-out/bin/awl
+    python3 tests/tui.py zig-out/bin/awl
+    bash tests/sandbox.sh zig-out/bin/awl
+
+### The one check that skips
+
+`e2e` skips "host-name URL" unless `awl-e2e.test` resolves, because awl reads `/etc/hosts` itself
+and the test must not depend on outside DNS. To run it:
+
+    echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
+
+CI adds that line, and under `CI=true` any skipped check is a failure. `tests/wsl.sh` runs only on
+WSL (`wsl.yml`).
+
+## Writing a test
+
+- A check prints `ok   name` or `FAIL name: detail`; the suite exits 1 if any failed.
+- Start the fake server with `serve SCRIPT.json` from `tests/lib.sh`. The script is a JSON list
+  of the replies the model gives in order; `$LOG` then holds every request awl sent, one JSON
+  object per line. Assert on those requests and on files, not on awl's progress output.
+- Assert a literal result. For "X did not happen", also assert something that proves the code
+  ran (the sandbox suite's `INSIDE-` controls): a check that passes when awl does nothing is
+  not a check.
+- A sandbox promise in [safety.md](safety.md) gets a line in `tests/claims.txt` naming the
+  check that proves it.
+
+## Commits
+
+- One identity: commits carry the repository's configured author and no co-author,
+  generated-by or session line (`tests/attribution.sh`, in lint and two hooks).
+- A commit that touches `src/` or `build.zig` names a size, RSS or startup figure in its
+  message (`zig build check` prints them).
+
+Measuring a change on real tasks: [benchmarks.md](benchmarks.md). Releases: [releasing.md](releasing.md).

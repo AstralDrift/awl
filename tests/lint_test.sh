@@ -71,8 +71,8 @@ fires "a skill whose name is not its folder" "skills/ (see above)"
 echo 'README.md | a check that exists nowhere zz | a promise' >>tests/claims.txt
 fires "a sandbox promise whose check is gone" "sandbox promise without a check"
 
-sed -i 's/^## Safety$/## Safety\n\nCommands can never read anything.\n/' README.md
-fires "a Safety promise with no claim" "Safety section changed but tests/claims.txt did not"
+sed -i 's/^# Safety$/# Safety\n\nCommands can never read anything.\n/' docs/safety.md
+fires "a Safety promise with no claim" "docs/safety.md changed but tests/claims.txt did not"
 
 echo '| 2020-01-01 | x | y | Kept. next: measure it |' >>arena/LOG.md
 fires "an arena/LOG.md promise past 14 days" "stale promise in arena/LOG.md"
@@ -88,11 +88,14 @@ echo '// sys.getenv("AWL_NOT_DOCUMENTED")' >>src/jint.zig
 fires "an undocumented setting" "AWL_NOT_DOCUMENTED is read by src/ but has no row"
 
 echo '// sys.getenv("AWL_NOT_IN_HELP")' >>src/jint.zig
-echo '| `AWL_NOT_IN_HELP` | a row, but nothing in awl -h |' >>README.md
+echo '| `AWL_NOT_IN_HELP` | a row, but nothing in awl -h |' >>docs/settings.md
 fires "a setting awl -h does not mention" "AWL_NOT_IN_HELP is read by src/ but \`awl -h\`"
 
-sed -i 's/^## Safety$/## Security/' README.md
-fires "no Safety section" "README has no '## Safety' section"
+rm docs/safety.md
+fires "no docs/safety.md" "no docs/safety.md"
+
+sed -i 's|](docs/safety.md)|](docs/missing.md)|g' README.md
+fires "README does not link docs/safety.md" "README does not link docs/safety.md"
 
 mkdir -p arena/results && echo x >arena/results/planted.jsonl
 git add -f arena/results/planted.jsonl

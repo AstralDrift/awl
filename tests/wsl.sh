@@ -126,14 +126,14 @@ if [ $kind = 1 ]; then
   fi
   # Why "not supported" and not "set AWL_SANDBOX=off": the read tool needs statx (Linux 4.11),
   # which WSL1 does not have. This check documents the limit; if it fails because read works,
-  # someone added a fallback: then README, docs/wsl.md and the WSL1 refusal need another look.
+  # someone added a fallback: then docs/safety.md, docs/wsl.md and the WSL1 refusal need another look.
   echo probe-content >"$W/proj/file.txt"
   echo '[{"tool_calls":[{"name":"read","arguments":{"path":"file.txt"}}]},{"content":"Done."}]' >"$W/wsl1off.json"
   run wsl1off "$W/proj" AWL_SANDBOX=off
   if grep -q 'NOSYS' "$W/wsl1off.results"; then
     ok "WSL1: not supported even with AWL_SANDBOX=off (the read tool fails: NOSYS)"
   elif grep -q 'probe-content' "$W/wsl1off.results"; then
-    bad "WSL1: not supported even with AWL_SANDBOX=off" "the read tool works on WSL1 now: update README, docs/wsl.md and the WSL1 refusal"
+    bad "WSL1: not supported even with AWL_SANDBOX=off" "the read tool works on WSL1 now: update docs/safety.md, docs/wsl.md and the WSL1 refusal"
   else
     bad "WSL1: not supported even with AWL_SANDBOX=off" "neither NOSYS nor the file: $(head -3 "$W/wsl1off.results" "$W/wsl1off.out" | cut -c1-300)"
   fi
