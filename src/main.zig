@@ -29,6 +29,11 @@ fn shortPanic(msg: []const u8, _: ?usize) noreturn {
     sys.exit(134);
 }
 
+fn notSaved() void {
+    var db: [400]u8 = undefined;
+    ui.note("this conversation is not being saved: awl cannot write its session file in {s} (no permission, or the disk is full); awl log and -c will not have it", .{session.dirPath(&db) orelse "$HOME/.local/state/awl/sessions (no HOME)"});
+}
+
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--full]
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
@@ -226,6 +231,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 
     session.setMeta(agent.cfg.model, cwd);
     session.on_start = &agent.sessionStart;
+    session.on_lost = &notSaved;
     var latest_b: [512]u8 = undefined;
     if (cont) { // the newest session started in this directory
         var one: [1]session.Entry = undefined;

@@ -68,10 +68,27 @@ pub fn create(meta: []const u8) void {
     if (on_start) |f| f("new");
 }
 
+/// Said once per session file when it cannot be made or a line cannot be written (no permission, a
+/// full disk): awl goes on, and the user knows this conversation is not being saved. Set by main.
+pub var on_lost: ?*const fn () void = null;
+var lost = false;
+var torn = false; // the last write stopped inside a line
+
+fn notSaved() void {
+    if (lost) return;
+    lost = true;
+    if (on_lost) |f| f();
+}
+
 fn open_(meta: []const u8) bool {
     lines = 0;
+    lost = false;
+    torn = false;
     viewReset();
-    fd = newFile(&path_b, &path) orelse return false;
+    fd = newFile(&path_b, &path) orelse {
+        notSaved();
+        return false;
+    };
     append(meta);
     @import("agents.zig").begin();
     return true;
@@ -89,7 +106,7 @@ fn open_(meta: []const u8) bool {
 /// that opens no session writes nothing. `how`: new, resume or rewind.
 pub var on_start: ?*const fn (how: []const u8) void = null;
 
-var rec = Buf.init(8192);
+var rec = Buf.init(1 << 16);
 
 /// "2026-12-12T18:03:11.482Z" for `ms` (milliseconds since 1970, UTC).
 pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
@@ -111,9 +128,11 @@ pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
 }
 
 /// Close the record begun by `event` and append it: one write, like a message. Credentials in it
-/// (an error text from the server) are replaced as in tool results.
+/// (an error text from the server) are replaced as in tool results. A record that does not fit
+/// the buffer (a model name of many kilobytes) is left out: a line cut short is not JSON.
 pub fn eventEnd() void {
     rec.byte('}');
+    if (rec.full()) return;
     if (redact.on) rec.truncate(redact.scan(rec.items()).len);
     append(rec.items());
 }
@@ -147,13 +166,20 @@ pub var lines: u32 = 0;
 /// One write per record, newline included: a crash can tear only the last line, never glue two.
 pub fn append(json: []const u8) void {
     if (fd < 0) return;
+    if (torn) { // end the line a full disk cut, so this one stands alone
+        sys.writeAll(fd, "\n") catch return;
+        torn = false;
+    }
     const iov = [_]std.posix.iovec_const{ .{ .base = json.ptr, .len = json.len }, .{ .base = "\n", .len = 1 } };
     const want = json.len + 1;
     const rc = linux.writev(fd, &iov, 2);
-    if (linux.errno(rc) != .SUCCESS) return; // not written (disk full, I/O error): later line numbers must not count it
+    if (linux.errno(rc) != .SUCCESS) return notSaved(); // not written (disk full, I/O error): later line numbers must not count it
     if (rc < want) { // short write (disk full, signal): finish it
-        if (rc < json.len) sys.writeAll(fd, json[rc..]) catch {};
-        sys.writeAll(fd, "\n") catch {};
+        const rest: []const u8 = if (rc < json.len) json[rc..] else "";
+        if (sys.writeAll(fd, rest)) |_| sys.writeAll(fd, "\n") catch {
+            torn = true;
+        } else |_| torn = true;
+        if (torn) notSaved();
     }
     lines += 1;
 }

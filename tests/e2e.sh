@@ -1139,6 +1139,65 @@ assert not re.search(rb"^FORGED", b, re.M), "a line break in a name starts a lin
 EOF
 done
 
+# 8e5g. the session file cannot be written: awl goes on and says the conversation is not saved.
+# A sessions folder without write permission, then a disk that fills mid-session (a 64 KB tmpfs,
+# when user namespaces allow one): the lines that fit stay whole, and a line after a torn one
+# starts on its own line.
+mkdir -p "$W/ro/proj" "$W/ro/state/awl/sessions"
+chmod 500 "$W/ro/state/awl/sessions"
+serve "$W/hi.json"
+out=$(cd "$W/ro/proj" && XDG_STATE_HOME=$W/ro/state "$AWL" -p hi 2>"$W/ro/err")
+chmod 700 "$W/ro/state/awl/sessions"
+[ "$out" = "héllo ✓ there" ] && grep -q "not being saved" "$W/ro/err" && ok "sessions folder not writable: the reply comes, and awl says the conversation is not saved" || bad "read-only sessions folder" "$out / $(cat "$W/ro/err")"
+stop
+if unshare -Urm true 2>/dev/null; then
+  mkdir -p "$W/full/proj" "$W/full/state"
+  python3 - "$W/full.json" "$W/full/state/filler" <<'EOF'
+import json, sys
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"seq 1 3000 | sed s/^/o{i}-/"}}]} for i in range(4)]
+t.append({"tool_calls": [{"name": "bash", "arguments": {"command": f"rm {sys.argv[2]}; echo freed"}}]})  # room again
+t.append({"content": "all done"})
+json.dump(t, open(sys.argv[1], "w"))
+EOF
+  serve "$W/full.json"
+  : >"$W/full/state/filler"
+  out=$(unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/full/state' && head -c 20000 /dev/zero >'$W/full/state/filler' && cd '$W/full/proj' && XDG_STATE_HOME='$W/full/state' AWL_SANDBOX=off '$AWL' -p 'fill the disk' 2>'$W/full/err'; cp '$W'/full/state/awl/sessions/*.jsonl '$W/full/copy.jsonl'")
+  python3 - "$W/full/copy.jsonl" "$out" "$W/full/err" <<'EOF' && ok "disk full mid-session: the run goes on, awl says once that it is not saved, later lines stand alone" || bad "disk full" "$out / $(grep -v '^▸' "$W/full/err" | head -3)"
+import json, sys
+assert sys.argv[2] == "all done", sys.argv[2]
+err = open(sys.argv[3]).read()
+assert err.count("not being saved") == 1, err
+lines = open(sys.argv[1], "rb").read().split(b"\n")
+assert lines[-1] == b"", "the file does not end with a line break"
+bad = []
+for i, l in enumerate(lines[:-1]):
+    try:
+        json.loads(l)
+    except ValueError:
+        bad.append(i)
+assert len(bad) == 1, bad  # the one line the disk tore
+assert any(b'"all done"' in l for l in lines[bad[0] + 1:]), "nothing was written after room came back"
+EOF
+  stop
+else
+  skip "disk full (no user namespaces for a small tmpfs)"
+fi
+
+# 8e5h. a record is one JSON line whatever goes into it: a model name of 9,000 bytes fits, and one
+# of 70,000 does not cut the start and request records short (they are left out; the messages stay)
+mkdir -p "$W/long/proj"
+serve "$W/hi.json"
+for n in 9000 70000; do
+  (cd "$W/long/proj" && XDG_STATE_HOME=$W/long/state$n AWL_MODEL=$(head -c $n /dev/zero | tr '\0' m) "$AWL" -p hi >/dev/null 2>&1)
+  python3 - $n "$W"/long/state$n/awl/sessions/*.jsonl <<'EOF' && ok "a model name of $n bytes: every record is whole, or left out" || bad "over-long record ($n)" "$(cut -c1-80 "$W"/long/state$n/awl/sessions/*.jsonl)"
+import json, sys
+lines = open(sys.argv[2]).read().split("\n")[1:-1]  # line 1, the meta line, is cut at 8 KB as it always was
+kinds = [r.get("awl") or r["role"] for r in map(json.loads, lines)]
+assert kinds == (["start", "prompt", "user", "request", "assistant", "end"] if sys.argv[1] == "9000" else ["prompt", "user", "assistant", "end"]), kinds
+EOF
+done
+stop
+
 # 8e6. an 11 MB session: resumed, reset at once, and its middle found with grep in the view (from the
 # sandboxed bash: the view is the one session file the model's commands can see)
 python3 - "$W/huge.jsonl" <<'EOF'
