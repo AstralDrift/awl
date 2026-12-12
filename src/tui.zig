@@ -185,6 +185,8 @@ fn scrollKey(s: []const u8) bool {
     } else if (s.len > 0 and s[0] == '<') { // mouse: wheel up 64, down 65; clicks ignored
         if (std.mem.startsWith(u8, s, "<64;")) screen.scrollBy(3);
         if (std.mem.startsWith(u8, s, "<65;")) screen.scrollBy(-3);
+        // the wheel reports take the mouse from the terminal, so a middle click arrives here instead of pasting
+        if (std.mem.startsWith(u8, s, "<1;") and s[s.len - 1] == 'M') ui.note("middle click pastes with Shift held (awl --full has the mouse, for the wheel)", .{});
     } else return false;
     ui.drawNow();
     return true;
@@ -197,6 +199,7 @@ pub fn repl() u8 {
     out("\x1b[?2004h\x1b[?1004h"); // bracketed paste; focus in/out reports
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
+    setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
     if (start_full) enterFull();
     welcome();
     var ed = Editor{ .text = text_mem };
@@ -506,9 +509,10 @@ fn runAgent(ed: *Editor) void {
         }
     }
     @memcpy(ed.in[0..replay_n], replay[0..replay_n]);
-    ed.in_n = replay_n;
+    ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
     ed.in_i = 0;
-    ed.pasting = ta_paste;
+    ed.pasting = ta_paste and o != .cancelled; // Ctrl-C makes the kernel drop the rest of a paste, end marker included
+    if (!ed.pasting) paste = .{};
     replay_n = 0;
     q_n = 0;
     q_count = 0;
@@ -516,6 +520,51 @@ fn runAgent(ed: *Editor) void {
     esc = .none;
     ta_paste = false;
 }
+
+/// Text inside a bracketed paste (ESC[200~ … ESC[201~) is data, never keys: a pasted Ctrl-C, Ctrl-D,
+/// backspace or escape sequence must not edit, run or quit anything. Only the end marker is read.
+const Paste = struct {
+    const end = "\x1b[201~";
+    m: u8 = 0, // bytes of the end marker seen so far (it may arrive split across reads)
+    cr: bool = false, // the last byte was '\r': "\r\n" is one newline
+    b: [8]u8 = undefined,
+
+    /// One pasted byte in; the text to add (often nothing) out, or null when the paste ended.
+    fn feed(p: *Paste, c: u8) ?[]const u8 {
+        if (c == end[p.m]) {
+            p.m += 1;
+            if (p.m < end.len) return "";
+            p.* = .{};
+            return null;
+        }
+        // not the marker after all: what looked like it was text (without the ESC)
+        var n: usize = p.m -| 1;
+        @memcpy(p.b[0..n], end[1..][0..n]);
+        p.m = @intFromBool(c == 27);
+        const after_cr = p.cr;
+        p.cr = c == '\r';
+        if (c == '\r' or (c == '\n' and !after_cr)) {
+            p.b[n] = '\n';
+            n += 1;
+        } else if (c == '\t' or (c >= 32 and c != 127)) {
+            p.b[n] = c;
+            n += 1;
+        }
+        return p.b[0..n];
+    }
+};
+test "pasted bytes are text: only the end marker, whole or in pieces, ends a paste" {
+    var p = Paste{};
+    var got = Buf.init(4096);
+    defer got.free();
+    const in = "a\rb\r\nc\n\td\x03\x04\x7f\x1b[A\x1b\x1b[20x\x1b[201";
+    for (in) |c| got.add(p.feed(c).?);
+    try std.testing.expectEqualStrings("a\nb\nc\n\td[A[20x", got.items());
+    try std.testing.expectEqual(null, p.feed('~'));
+    try std.testing.expectEqual(@as(u8, 0), p.m);
+}
+
+var paste = Paste{}; // one paste at a time: it carries over when a turn ends in the middle of one
 
 var replay: [256]u8 = undefined;
 var replay_n: usize = 0;
@@ -577,7 +626,7 @@ var esc: enum { none, esc, seq } = .none;
 var ta_seq: [16]u8 = undefined;
 var seq_n: usize = 0;
 var ta_paste = false;
-var ta_last_cr = false; // the previous type-ahead byte was a pasted '\r' (CRLF counts once)
+var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in the same read
 
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
@@ -602,12 +651,27 @@ fn askUser() tools.Answer {
             ui.answered("stopped");
             return .cancel;
         }
-        var b: [16]u8 = undefined;
-        const n = sys.read(sys.stdin, &b) catch 0;
+        var b: [256]u8 = undefined;
+        var n = sys.read(sys.stdin, &b) catch 0;
         if (n == 0) return .cancel;
+        keylog(b[0..n]);
         if (b[0] == 27 and n == 1) {
             ui.answered("stopped");
             return .cancel;
+        }
+        // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
+        // an arrow): pasted text is type-ahead for the draft, and no letter or newline in it allows anything.
+        if (n > 1 or ta_paste or esc != .none) {
+            while (n > 0) {
+                for (b[0..n]) |c| {
+                    ta_rest = " "; // no Enter in here sends
+                    key(c);
+                }
+                if (!inBurst("", 60)) break;
+                n = sys.read(sys.stdin, &b) catch 0;
+                keylog(b[0..n]);
+            }
+            continue;
         }
         switch (b[0]) {
             'y', 'Y', '\r' => {
@@ -656,7 +720,7 @@ fn pump() void {
         if (n == 0) break;
         keylog(b[0..n]);
         got_any = true;
-        for (b[0..n]) |c| key(c);
+        feedKeys(b[0..n]);
     }
     // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
     if (!got_any and esc == .esc) {
@@ -668,7 +732,28 @@ fn pump() void {
     ui.tick();
 }
 
+fn feedKeys(b: []const u8) void {
+    for (b, 1..) |c, i| {
+        ta_rest = b[i..];
+        key(c);
+    }
+}
+
+/// Enter or Tab with more input right behind it was not pressed: it came in a paste the terminal did
+/// not bracket (or after an end marker that was itself in the pasted text). It is a newline or a tab
+/// of the text; only the last one of the burst is a key.
+const burst_ms = 8;
+fn inBurst(rest: []const u8, ms: i32) bool {
+    if (rest.len > 0) return rest[0] != 27 or std.mem.startsWith(u8, rest, Paste.end);
+    var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
+    return (sys.check(linux.poll(&p, 1, ms)) catch 0) > 0;
+}
+
 fn key(c: u8) void {
+    if (ta_paste) {
+        if (paste.feed(c)) |t| addDraft(t) else ta_paste = false;
+        return;
+    }
     switch (esc) {
         .esc => {
             esc = if (c == '[' or c == 'O') .seq else .none;
@@ -699,13 +784,16 @@ fn key(c: u8) void {
         },
         .none => {},
     }
-    const ta_after_cr = ta_last_cr;
-    ta_last_cr = c == '\r' and ta_paste;
+    const after_cr = paste.cr; // "\r\n" in a burst is one newline
+    paste.cr = false;
     switch (c) {
         27 => esc = .esc,
-        '\r' => if (ta_paste) addDraft("\n") else queueDraft(),
-        '\t' => if (ta_paste) addDraft("\t") else replayAdd("\t"), // completion runs in the editor
-        '\n' => if (!ta_after_cr) addDraft("\n"),
+        '\r' => if (inBurst(ta_rest, burst_ms)) {
+            addDraft("\n");
+            paste.cr = true;
+        } else queueDraft(),
+        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replayAdd("\t"), // completion runs in the editor
+        '\n' => if (!after_cr) addDraft("\n"),
         127, 8 => {
             while (draft_n > 0) {
                 draft_n -= 1;
@@ -1192,6 +1280,13 @@ fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
     if (ed.in_i == ed.in_n and !(http.wait(sys.stdin, ms) catch return .eof)) return .none;
     const c = ed.byte() orelse return .eof;
+    if (ed.pasting) {
+        const t = paste.feed(c) orelse {
+            ed.pasting = false;
+            return .paste_end;
+        };
+        return if (t.len == 0) .none else if (t[0] == '\n') .enter else .{ .char = t[0] };
+    }
     switch (c) {
         27 => {
             const c2 = ed.peekSoon() orelse return .esc;
@@ -1218,12 +1313,14 @@ fn dashKey(ms: i32) dash.Key {
             if (eq(u8, sq, "5~")) return .pgup;
             if (eq(u8, sq, "6~")) return .pgdn;
             if (eq(u8, sq, "3~")) return .del;
-            if (eq(u8, sq, "200~")) return .paste_start;
-            if (eq(u8, sq, "201~")) return .paste_end;
+            if (eq(u8, sq, "200~")) {
+                ed.pasting = true;
+                return .paste_start;
+            }
             if (eq(u8, sq, "I") or eq(u8, sq, "O")) focused = sq[0] == 'I';
             return .none;
         },
-        '\r' => return .enter,
+        '\r' => return if (ed.burst()) .none else .enter,
         '\t' => return .tab,
         127, 8 => return .back,
         else => return if (c < 32) .{ .ctrl = c } else .{ .char = c },
@@ -1341,8 +1438,19 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         const c = ed.byte() orelse 3;
         var pick_it = false;
         var cancel = false;
+        if (ed.pasting) { // pasted text filters; nothing in it picks or cancels
+            if (paste.feed(c)) |t| {
+                for (t) |x| if (x >= 32 and qn < q.len) {
+                    q[qn] = x;
+                    qn += 1;
+                };
+            } else ed.pasting = false;
+            sel = 0;
+            top = 0;
+            continue;
+        }
         switch (c) {
-            '\r' => pick_it = true,
+            '\r' => pick_it = !ed.burst(),
             3, 7 => cancel = true, // Ctrl-C, Ctrl-G
             '\t', 14 => sel += 1, // Tab, Ctrl-N
             16 => sel -|= 1, // Ctrl-P
@@ -1364,7 +1472,8 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
                         if (x >= 0x40 and x <= 0x7e) break;
                     }
                     const sq = seq[0..@min(k, seq.len)];
-                    if (std.mem.eql(u8, sq, "A")) sel -|= 1 //
+                    if (std.mem.eql(u8, sq, "200~")) ed.pasting = true //
+                    else if (std.mem.eql(u8, sq, "A")) sel -|= 1 //
                     else if (std.mem.eql(u8, sq, "B")) sel += 1 //
                     else if (std.mem.eql(u8, sq, "5~")) sel -|= vis //
                     else if (std.mem.eql(u8, sq, "6~")) sel += vis;
@@ -1791,6 +1900,15 @@ const Editor = struct {
         return self.in[self.in_i - 1];
     }
 
+    /// See inBurst: more input is right behind the byte just read.
+    fn burst(self: *Editor) bool {
+        if (self.in_i == self.in_n and inBurst("", burst_ms)) {
+            _ = self.byte() orelse return false;
+            self.in_i -= 1;
+        }
+        return inBurst(self.in[self.in_i..self.in_n], 0);
+    }
+
     /// Next byte if one is already buffered or arrives within 30 ms (to split ESC from Alt-x).
     fn peekSoon(self: *Editor) ?u8 {
         if (self.in_i == self.in_n) {
@@ -1806,7 +1924,6 @@ const Editor = struct {
         self.preset = 0;
         self.row = 0;
         self.hpos = null;
-        self.pasting = false; // a paste cut short by Ctrl-C (the kernel flushed its end marker) must not stick
         self.foot = true;
         ui.themeTick();
         branch = gitBranch(&branch_b);
@@ -1816,15 +1933,22 @@ const Editor = struct {
         self.render();
         while (true) {
             const c = self.byte() orelse return null;
+            if (self.pasting and !(c == 3 and self.in_n == 1)) { // (Ctrl-C on its own: a key, the way out of a paste whose end never came)
+                if (paste.feed(c)) |t| self.insert(t) else self.pasteEnd();
+                if (self.in_i == self.in_n) self.render();
+                continue;
+            }
+            self.pasting = false;
             if (c != 3) self.ctrl_c = false;
             if (c != 18) self.search_n = null;
             if (c != 27) esc_armed = 0;
-            const after_cr = self.last_cr; // "\r\n" in a paste (Windows text through WSL, PuTTY) is one newline
-            self.last_cr = c == '\r' and self.pasting;
+            const after_cr = self.last_cr; // "\r\n" in an unbracketed paste is one newline
+            self.last_cr = false;
             switch (c) {
                 '\r' => {
-                    if (self.pasting) {
+                    if (self.burst()) { // pasted, not pressed
                         self.insert("\n");
+                        self.last_cr = true;
                         continue;
                     }
                     self.cur = self.len;
@@ -1883,7 +2007,7 @@ const Editor = struct {
                     self.aside();
                     cycleModel();
                 },
-                '\t' => if (self.pasting) self.insert("\t") else self.complete(),
+                '\t' => if (self.burst()) self.insert("\t") else self.complete(),
                 15 => if (self.len == 0) { // Ctrl-O: the whole draft, or the last tool output
                     out("\r\x1b[J");
                     ui.expand();
@@ -1931,7 +2055,6 @@ const Editor = struct {
             self.pasting = true;
             self.dropped = 0;
         } //
-        else if (eq(u8, s, "201~")) self.pasteEnd() //
         else if (eq(u8, s, "D")) (if (self.len == 0) self.dashboard() else {
             self.cur = self.prev(self.cur);
         }) //

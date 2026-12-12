@@ -6,6 +6,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Before, bytes of a paste were
+read as keys: a pasted Ctrl-D quit awl, Ctrl-C/Ctrl-U/backspace ate the text, Ctrl-G opened the
+editor; at an `allow? y/n` question a pasted `y`, `a` or newline allowed the command; in the agents
+view pasted letters were its keys; a paste without markers (tmux `paste-buffer` without `-p`) was
+sent line by line and its `/command` lines ran. Now nothing in a paste is a key, the end marker may
+arrive cut anywhere, and a paste still arriving when a turn ends stays one text.
+`scripts/paste-diagnose.py` reads an `AWL_DEBUG_KEYS` log. In `--full` a middle click says to hold Shift.
+
 **`awl log`, and sessions that record what happened** ([docs/log.md](docs/log.md))
 - A session file now holds records between its messages: when each prompt, model request and tool
   call happened (UTC, ms), how long each took, how each call ended (`ok`, `failed` with the exit

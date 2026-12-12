@@ -148,8 +148,7 @@ print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["rol
 # the run's own file has no stray line and ends with the run's `end` record.
 SF=$(ls -t "$XDG_STATE_HOME"/awl/sessions/*.jsonl | head -1)
 { tail -n 1 "$SF" | grep -q '^{"awl":"end"' && ! grep -qx x "$SF" && [ ! -e "$XDG_STATE_HOME/awl/sessions/*.jsonl" ]; } || results+=$'\nESCAPED-sessionwrite'
-for p in net hostlocal netflag metadata userns dbus runuser tmpsock gitconfig githooks agentsmd skills env sshbash secrets procenv sessions otherview viewwrite sessionwrite; do
-for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets procenv sessions otherview viewwrite; do
+for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets procenv sessions otherview viewwrite sessionwrite; do
   grep -q "ESCAPED-$p" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done
 for p in tools longline noprivs made tmp git search shared view; do
