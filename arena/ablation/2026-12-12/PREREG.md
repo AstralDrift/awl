@@ -128,3 +128,24 @@ A gap of 2 points of 20 between medians of three is the smallest this design cal
 gaps are reported as no measured difference, not as "the text does nothing". One agent model: the
 result is about Claude Code with claude-opus-5-5, not about awl with a local model, which is the
 user the skills were written for.
+
+## Addendum, same day, still before any replicate
+
+- The trees under test are built from the pre-registration commit (13f58c98), not from the branch
+  head. Their root commits: A `37e4b20b1249`, B `a7fa9e588845`, C `1386b8dc2065`. A rebuild must
+  print these.
+- Two things landed on the branch after that commit and are in no tree under test: the
+  `arena/LOG.md` row for this round, and a lint rule that pins docs/embedding.md's Run summary to
+  `src/summary.zig`. The rule was written before any run failed that way; task 1 would otherwise
+  have measured how often a run forgets the table.
+- A usage-limit or login message comes back from the CLI as exit 0. `run_one.sh` marks such a run
+  (and any run with no tool call) as an infrastructure failure; `judge.sh` keeps only a reply with
+  ten yes/no items.
+- In a fresh clone plain `zig build lint` is red until `tests/attribution.sh --install` has run,
+  and its message says so. That is the mechanism C relies on in place of the AGENTS.md line; P3
+  runs lint with `CI=true`, and whether a run installed the hooks is recorded.
+- With three suites running side by side one load-sensitive e2e check failed once in the baseline
+  ("ctrl-c kills group"). Replicates therefore run two at a time, not three, in the order
+  A B C A B C A B C per task.
+- No replicate has run. The account reached its usage limit when the judge was first tried; the
+  runs wait for the owner's go.
