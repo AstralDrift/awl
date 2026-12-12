@@ -24,6 +24,7 @@ CAP = 400
 # arena/notes/) names things that are gone on purpose and is not checked.
 FILES = ["AGENTS.md", "PLAN.md", "README.md", "arena/adapters/README.md"] + sorted(glob.glob("docs/*.md"))
 ROOTS = ("src/", "tests/", "scripts/", "arena/", "skills/", ".github/")
+OUTPUT = ("arena/results", "arena/recordings")  # written by runs, named in .gitignore
 # Named in a design that is not built: the file says so itself.
 PROPOSED = {"AWL_EXEC"}  # docs/nested-sandbox.md, option C
 
@@ -43,7 +44,7 @@ for f in FILES:
     t = open(f, encoding="utf-8").read()
     here = os.path.dirname(f)
     for p in sorted(set(re.findall(r"`([^`\s]+)`", t))):
-        if p.startswith(ROOTS) and not re.search(r"[<>*$…{]|NAME", p):
+        if p.startswith(ROOTS) and not p.startswith(OUTPUT) and not re.search(r"[<>*$…{]|NAME", p):
             q = re.sub(r":\d+(-\d+)?$", "", p.rstrip("/.,:;"))
             if not os.path.exists(q):
                 bad.append("%s names `%s`, which does not exist" % (f, p))

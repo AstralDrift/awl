@@ -22,4 +22,11 @@ clean_env "$R/home" CLAUDE_CONFIG_DIR="$R/home/.claude" CLAUDE_CODE_OAUTH_TOKEN=
   --max-turns "${RUN_TURNS:-200}" --disallowedTools WebFetch WebSearch \
   </dev/null >"$R/transcript.jsonl" 2>"$R/stderr.txt"
 printf 'rc=%s\nend=%s\n' "$?" "$(date +%s)" >>"$R/meta"
+# A run that never worked is not a replicate: the CLI answers a usage limit or a login error with
+# exit 0 and the message as its result. No tool call, or that message, marks it for one repeat.
+if ! grep -q '"type":"tool_use"' "$R/transcript.jsonl" || grep -qiE 'hit your [0-9a-z-]+ limit|usage limit|invalid api key|please run /login' "$R/transcript.jsonl"; then
+  echo "infra=yes" >>"$R/meta"
+  echo "$id $COND task$TASK rep$REP INFRASTRUCTURE FAILURE (discard and repeat once): $(tail -c 300 "$R/transcript.jsonl" | tr '\n' ' ')"
+  exit 3
+fi
 echo "$id $COND task$TASK rep$REP done"

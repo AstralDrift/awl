@@ -40,3 +40,16 @@ index c89ba2b..3560b14 100644
      if (status == .error_) {
          o.add(",\"error\":");
          bufm.str(&o, err_b[0..err_n]);
+diff --git a/tests/embed.sh b/tests/embed.sh
+--- a/tests/embed.sh
++++ b/tests/embed.sh
+@@ -182,7 +182,8 @@ kill $TPID 2>/dev/null
+ sumpy() { python3 -c "import json, sys
+ s = json.load(open(sys.argv[1]))
+ assert s['version'] == 1, s
+-assert set(s) - {'error'} == {'version', 'awl', 'status', 'exit', 'steps', 'tool_calls', 'commands', 'files_written', 'session'}, sorted(s)
++assert set(s) - {'error'} == {'version', 'awl', 'status', 'exit', 'steps', 'tool_calls', 'commands', 'files_written', 'session', 'duration_ms', 'model'}, sorted(s)
++assert type(s['duration_ms']) is int and (s['model'] is None or type(s['model']) is str), s
+ outcomes = {'exit', 'timed_out', 'interrupted', 'background', 'not_run'}
+ for c in s['commands']:
+     assert len(set(c) & outcomes) == 1 and set(c) - outcomes == {'command'}, c

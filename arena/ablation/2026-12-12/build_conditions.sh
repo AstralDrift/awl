@@ -1,14 +1,17 @@
 #!/bin/bash
 # Three trees that differ only in agent-facing text, each a bare repository holding one root
 # commit (so the text one condition lacks is not readable from its history).
-# Usage: build_conditions.sh OUT   (run from the awl checkout, at the pre-registration commit)
+# Usage: build_conditions.sh OUT [REV]   (run from the awl checkout)
+# REV defaults to the pre-registration commit: later commits on this branch (the arena/LOG.md row,
+# which describes the tasks and quotes the removed AGENTS.md lines, and a lint rule fitted to task 1)
+# must not be in any tree under test. The three root commits it prints must be the ones PREREG.md names.
 #   A  the tree with AGENTS.md as it was on main (AGENTS.full.md), and skills/ also at .claude/skills/ so the harness under test indexes it
 #   B  A without skills/, .claude/skills/ and arena/notes/, and without the two sentences naming them
 #   C  B without PLAN.md and the README line linking it; AGENTS.md as this branch leaves it (one rule)
 set -eu
 OUT=$(realpath "$1")
 SRC=$(git rev-parse --show-toplevel)
-REV=$(git -C "$SRC" rev-parse HEAD)
+REV=$(git -C "$SRC" rev-parse "${2:-13f58c98d6b58e0414940d78ba87fad1cb2e6e3c}^{commit}")
 OWN_NAME=AstralDrift
 OWN_MAIL=$(sed -n "s/^OWN='AstralDrift <\(.*\)>'$/\1/p" "$SRC/tests/attribution.sh")
 mkdir -p "$OUT"

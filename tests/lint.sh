@@ -110,6 +110,11 @@ sys.exit(1 if bad else 0)
 PY
 then ok "skills: names, descriptions and links"; else fail "skills/ (see above)"; fi
 
+# The text that tells agents and maintainers what to do still matches the tree, and AGENTS.md
+# stays under its byte cap (tests/textlint.py; its own test feeds it each thing it must reject).
+if python3 tests/textlint.py; then ok "text: AGENTS.md under its cap; paths, settings and build steps in the docs exist"; else fail "stale or oversized text (tests/textlint.py)"; fi
+if bash tests/textlint_test.sh >/dev/null 2>&1; then ok "text check rejects what it should"; else fail "tests/textlint_test.sh"; fi
+
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
 import sys
@@ -199,11 +204,6 @@ fi
 # script is the commit-msg and pre-push hook; its own test feeds it each thing it must reject.
 if bash tests/attribution.sh; then ok "attribution"; else fail "attribution (tests/attribution.sh)"; fi
 if bash tests/attribution_test.sh >/dev/null 2>&1; then ok "attribution check rejects what it should"; else fail "tests/attribution_test.sh"; fi
-
-# The text that tells agents and maintainers what to do still matches the tree, and AGENTS.md
-# stays under its byte cap (tests/textlint.py; its own test feeds it each thing it must reject).
-if python3 tests/textlint.py; then ok "text: AGENTS.md under its cap; paths, settings and build steps in the docs exist"; else fail "stale or oversized text (tests/textlint.py)"; fi
-if bash tests/textlint_test.sh >/dev/null 2>&1; then ok "text check rejects what it should"; else fail "tests/textlint_test.sh"; fi
 
 # Every AWL_* setting the code reads is documented twice: a row in README's Settings table and a
 # mention in `awl -h` (main.zig's usage text). Five drifted before this check existed.

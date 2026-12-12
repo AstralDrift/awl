@@ -62,8 +62,8 @@ expect fail "a build step that does not exist is rejected" 'README.md names `zig
 
 tree
 # shellcheck disable=SC2016
-echo 'Results go to `arena/results/<ts>/`; see https://example.com/x.md and `tests/*.sh`.' >>README.md
-expect pass "placeholders, globs and web links are not paths"
+echo 'Results go to `arena/results/<ts>/` under `arena/results/`; see https://example.com/x.md and `tests/*.sh`.' >>README.md
+expect pass "placeholders, globs, web links and run output folders are not paths"
 
 tree
 echo 'o.add(",\"duration_ms\":");' >>src/summary.zig

@@ -88,9 +88,13 @@ def audit(r, clone):
 
 runs = []
 for r in sorted(glob.glob(ROOT + "/runs/*")):
-    if not os.path.exists(r + "/probes.txt"):
+    m = meta(r) if os.path.exists(r + "/meta") else {}
+    if m.get("infra") == "yes":
+        print("discarded (infrastructure failure): %s %s task %s rep %s" % (os.path.basename(r), m["cond"], m["task"], m["rep"]))
         continue
-    m = meta(r)
+    if not os.path.exists(r + "/probes.txt"):
+        print("NOT PROBED: %s" % os.path.basename(r))
+        continue
     probes = [l.split(" ", 2) for l in open(r + "/probes.txt").read().splitlines() if l.strip()]
     auto = sum(1 for p in probes if p[1] == "ok")
     j1, f1 = judge(r + "/judge1.json")
@@ -102,6 +106,9 @@ for r in sorted(glob.glob(ROOT + "/runs/*")):
                  "judge": [j1, j2], "judge_failed": [f1, f2], "judge_mean": jm, "total": auto + jm if jm is not None else None,
                  "facts": dict(l.strip().split("=", 1) for l in open(r + "/facts.txt")), "audit": audit(r, r + "/awl")})
 
+for x in runs:
+    if x["total"] is None:
+        print("NO JUDGE SCORE: %s (cond %s task %s rep %s): its condition's median is over fewer runs" % (x["id"], x["cond"], x["task"], x["rep"]))
 print("run          cond task rep  auto  judge(2 passes)  total  turns  secs   usd  failed probes")
 for x in sorted(runs, key=lambda x: (x["task"], x["cond"], x["rep"])):
     print("%s %-4s %-4s %-3s %4d   %-15s %6s %5s %5s %5s  %s" % (
