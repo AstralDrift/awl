@@ -46,7 +46,8 @@ old sessions that hold such calls resume unchanged.
   command with no network could resolve names (and so send data out) through systemd-resolved's socket
   under `/run`, and reach tailscaled, cups and the other services there: every socket under `/run` the
   user could connect to is hidden (`AWL_SANDBOX_SOCKETS` keeps named ones; a host database reached
-  through `/run/...` needs that now). `write` made the folders for a new file before it checked the
+  through `/run/...` needs that now, and name-service daemons there, such as nscd and systemd's
+  userdb, are no longer asked: glibc falls back to the files). `write` made the folders for a new file before it checked the
   path it had opened, so a background job swapping a folder for a link got empty folders made
   outside the project. `/diff` ran git in a way that runs the config of a repository a command made inside the
   project and added as a submodule; it now passes `--ignore-submodules=all`.

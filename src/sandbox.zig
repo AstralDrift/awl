@@ -303,7 +303,7 @@ fn maskTmpSockets(a: *Args) void {
 }
 
 /// `mine`: only sockets this user may connect to (write permission), and not this user's
-/// folder in /run/user.
+/// folder in /run/user or a WSL mask (/run/WSL), which are hidden whole.
 fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
     var ub: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
@@ -337,7 +337,7 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
                 var nb: [256]u8 = undefined;
                 if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
-            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and std.mem.eql(u8, p, run_user))) scanSockets(a, p, depth - 1, mine);
+            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine);
         }
     }
 }
