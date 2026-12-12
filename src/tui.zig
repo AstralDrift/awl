@@ -222,7 +222,9 @@ pub fn repl() u8 {
             from_file = true;
         } else if (text[0] == '/' and looksLikeCommand(text)) {
             const word = text[0 .. std.mem.indexOfScalar(u8, text, ' ') orelse text.len];
-            ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
+            if (nearCommand(word)) |c| {
+                ui.note("unknown command {s} · did you mean {s}? (/help lists them all)", .{ word, c });
+            } else ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
             continue;
         }
         if (!from_file and text[0] == '!') {
@@ -315,7 +317,10 @@ fn welcome() void {
         }
     }
     b.reset();
-    b.print("{s}Enter send · Esc stop · @file · !cmd · /help", .{m});
+    const f = ui.fg(); // what to press in the text color, what it does muted
+    if (sys.termCols() > 74) {
+        b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file{s} attach · {s}!cmd{s} shell · {s}/ Tab{s} commands · {s}/help", .{ f, m, f, m, f, m, f, m, f, m, f });
+    } else b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file · !cmd · /help", .{ f, m, f, m, f });
     ui.raw(b.items());
 }
 
@@ -1090,30 +1095,16 @@ fn command(text: []const u8) ?bool {
         ui.note("theme reloaded", .{});
     } else if (eq(u8, text, "/help")) {
         var pb: [4096]u8 = undefined;
-        var pn: [2048]u8 = undefined;
         const home = sys.getenv("HOME") orelse "";
         const sp = session.path;
         const spath = if (home.len > 1 and std.mem.startsWith(u8, sp, home)) std.fmt.bufPrint(&pb, "~{s}", .{sp[home.len..]}) catch sp else sp;
-        ui.note(
-            \\keys
-            \\  Enter send · Alt-Enter or Ctrl-J newline · ↑↓ history · Ctrl-R search
-            \\  Tab completes; after @ or / it opens a picker · Ctrl-P switch model
-            \\  Ctrl-O shows a long draft, or the last tool output · Ctrl-L clears
-            \\  Ctrl-T shows or hides the task checklist (also while it works)
-            \\  ← at an empty prompt: agents & sessions (background agents, resume, fork)
-            \\  Esc Esc at an empty prompt: rewind to an earlier prompt · Ctrl-G: write it in $EDITOR
-            \\  Ctrl-C clears the line (twice quits) · Ctrl-D quits
-            \\while it works
-            \\  type and Enter to queue a message · Esc or Ctrl-C stops
-            \\in a message
-            \\  @file attaches a file · !cmd runs a command (the model sees it too)
-            \\commands
-            \\  /new  /resume  /rewind  /diff  /agents  /bg TASK  /model  /mode auto|ask|plan  /undo
-            \\  /compact  /context  /usage  /copy  /copy code  /expand  /full  /theme  /quit
-            \\prompts (~/.config/awl/prompts/NAME.md, .agents/prompts/NAME.md; $ARGUMENTS fills in)
-            \\  {s}
-            \\session {s}
-        , .{ promptNames(&pn), spath });
+        var pl = Buf.init(1 << 16);
+        defer pl.free();
+        prompts.list(agent.projectRoot(session.start_cwd), &pl);
+        var o = Buf.init(64 << 10);
+        defer o.free();
+        helpText(&o, sys.termCols(), pl.items(), spath);
+        ui.raw(o.items());
     } else return null;
     return false;
 }
@@ -1237,26 +1228,6 @@ fn dashKey(ms: i32) dash.Key {
     }
 }
 
-/// "/review  /init  …" for /help.
-fn promptNames(into: []u8) []const u8 {
-    var pl = Buf.init(1 << 16);
-    defer pl.free();
-    prompts.list(agent.projectRoot(session.start_cwd), &pl);
-    var n: usize = 0;
-    var it = std.mem.splitScalar(u8, pl.items(), '\n');
-    while (it.next()) |l| {
-        const name = l[0 .. std.mem.indexOfScalar(u8, l, '\t') orelse continue];
-        if (n + name.len + 2 > into.len) break;
-        if (n > 0) {
-            @memcpy(into[n .. n + 2], "  ");
-            n += 2;
-        }
-        @memcpy(into[n .. n + name.len], name);
-        n += name.len;
-    }
-    return into[0..n];
-}
-
 // ---- pickers: a filtered list chosen with the arrow keys ----
 
 var editor: ?*Editor = null; // set in the interactive prompt; pickers read keys through it
@@ -1286,7 +1257,8 @@ fn score(s: []const u8, q: []const u8) u3 {
 /// Esc or Ctrl-C cancels. Returns the index into `items`. Draws where the cursor is and
 /// erases itself before returning. `start`: the item selected first (with no query);
 /// `paths`: among equal matches, shorter paths first.
-const PickOpts = struct { start: usize = 0, paths: bool = false };
+/// `match`: what typing filters on, when that is not the whole row (a command's name, not its description).
+const PickOpts = struct { start: usize = 0, paths: bool = false, match: ?[]const []const u8 = null };
 
 fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: PickOpts) ?usize {
     const ed = editor orelse return null;
@@ -1315,7 +1287,7 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         // filter: name matches first, then path matches, then in-order letter matches
         var n: usize = 0;
         const all = items[0..@min(items.len, max_items)];
-        for (all, 0..) |it, i| sc[i] = score(it, q[0..qn]);
+        for (opts.match orelse all, 0..) |it, i| sc[i] = score(it, q[0..qn]);
         for ([_]u3{ 4, 3, 2, 1 }) |want| {
             const tier = n;
             for (all, 0..) |_, i| if (sc[i] == want) {
@@ -1339,7 +1311,13 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         b.reset();
         if (drawn and cur_row > 0) b.print("\x1b[{d}A", .{cur_row});
         b.add("\r\x1b[J");
-        b.print("{s}{s} · {d} of {d} · ↑↓ Enter · Esc{s}\r\n", .{ ui.muted(), title, n, items.len, ui.plain() });
+        // the title stays on one row (the redraw counts on it): cut to the width
+        var tb: [512]u8 = undefined;
+        var more_b: [32]u8 = undefined;
+        const more = if (n > top + vis) std.fmt.bufPrint(&more_b, " · {d} more below", .{n - top - vis}) catch "" else "";
+        var head = std.fmt.bufPrint(&tb, "{s} · {d} of {d} · ↑↓ Enter · Esc{s}", .{ title, n, items.len, more }) catch title;
+        if (colsOf(head) > w + 2) head = std.fmt.bufPrint(&tb, "{s} · {d} of {d}{s}", .{ title, n, items.len, more }) catch title; // narrow: the count before the keys
+        b.print("{s}{s}{s}\r\n", .{ ui.muted(), cutCols(head, w + 2), ui.plain() });
         b.print("{s}› {s}{s}", .{ ui.accent(), ui.plain(), q[0..qn] });
         var row: usize = 1;
         for (shown[top..@min(n, top + vis)], top..) |ix, k| {
@@ -1499,9 +1477,204 @@ test "picker ranking" {
     try std.testing.expectEqual(@as(u3, 4), score("anything", ""));
 }
 
-const commands = [_][]const u8{
-    "/help", "/new", "/resume", "/rewind", "/diff", "/agents", "/bg", "/model", "/mode", "/undo", "/copy", "/copy code", "/expand", "/context", "/usage", "/compact", "/full", "/theme", "/quit",
+/// The built-in commands, in the order /help and the Tab picker show them. `arg` in [] is optional.
+const Cmd = struct { name: []const u8, arg: []const u8 = "", desc: []const u8 };
+const commands = [_]Cmd{
+    .{ .name = "/help", .desc = "this list" },
+    .{ .name = "/new", .desc = "new conversation (also /clear)" },
+    .{ .name = "/resume", .arg = "[N]", .desc = "open a saved conversation" },
+    .{ .name = "/rewind", .desc = "go back to an earlier prompt" },
+    .{ .name = "/diff", .desc = "show the uncommitted changes" },
+    .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
+    .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
+    .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
+    .{ .name = "/mode", .arg = "[MODE]", .desc = "auto, ask first, plan: read-only" },
+    .{ .name = "/undo", .desc = "undo the last turn's file edits" },
+    .{ .name = "/copy", .desc = "copy the last reply" },
+    .{ .name = "/copy code", .desc = "copy its last code block" },
+    .{ .name = "/expand", .desc = "the last tool output in full" },
+    .{ .name = "/context", .desc = "context use and files touched" },
+    .{ .name = "/usage", .desc = "tokens by request and by turn" },
+    .{ .name = "/compact", .desc = "summarize to free up context" },
+    .{ .name = "/full", .desc = "full-screen mode on or off" },
+    .{ .name = "/theme", .desc = "reload the theme colours" },
+    .{ .name = "/quit", .desc = "leave awl (also /exit, Ctrl-D)" },
 };
+
+/// The built-in command a mistyped `word` most likely meant: one it begins, or one a letter or
+/// two away ("/hlep", "/contxt"); null when nothing is close.
+fn nearCommand(word: []const u8) ?[]const u8 {
+    if (word.len < 3 or word.len > 16) return null;
+    for (commands) |c| if (std.mem.startsWith(u8, c.name, word)) return c.name;
+    var best: ?[]const u8 = null;
+    var best_d: usize = 3;
+    for (commands) |c| {
+        // edit distance, one row at a time
+        var row: [17]usize = undefined;
+        for (0..word.len + 1) |j| row[j] = j;
+        for (c.name, 1..) |ch, i| {
+            var diag = row[0];
+            row[0] = i;
+            for (word, 1..) |wc, j| {
+                const up = row[j];
+                row[j] = @min(@min(up, row[j - 1]) + 1, diag + @intFromBool(ch != wc));
+                diag = up;
+            }
+        }
+        const d = row[word.len];
+        if (d < best_d and d * 2 < c.name.len) {
+            best = c.name;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+test "nearCommand: a typo finds its command, other words find none" {
+    try std.testing.expectEqualStrings("/help", nearCommand("/hlep").?);
+    try std.testing.expectEqualStrings("/context", nearCommand("/contxt").?);
+    try std.testing.expectEqualStrings("/resume", nearCommand("/res").?);
+    try std.testing.expectEqualStrings("/model", nearCommand("/models").?);
+    try std.testing.expect(nearCommand("/frobnicate") == null);
+    try std.testing.expect(nearCommand("/x") == null);
+    try std.testing.expect(nearCommand("/bar") == null);
+}
+
+/// The keys /help lists: what to press, what it does.
+const help_keys = [_][2][]const u8{
+    .{ "Enter", "send; while it works, queue a message for its next step" },
+    .{ "Alt-Enter, Ctrl-J", "new line" },
+    .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
+    .{ "Tab", "complete; after / or @, pick a command or a file" },
+    .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
+    .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
+    .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
+    .{ "←", "at an empty prompt: agents & sessions (resume, fork)" },
+    .{ "Ctrl-P", "switch model" },
+    .{ "Ctrl-O", "show a long draft in full, or the last tool output" },
+    .{ "Ctrl-T", "show or hide the task checklist" },
+    .{ "Ctrl-G", "write the prompt in $EDITOR" },
+    .{ "Ctrl-L", "clear the screen" },
+    .{ "@file", "attach a file to the message" },
+    .{ "!cmd", "run a shell command; the model sees its output" },
+};
+
+fn pad(b: *Buf, n: usize) void {
+    for (0..n) |_| b.byte(' ');
+}
+
+fn colsOf(s: []const u8) usize {
+    return std.unicode.utf8CountCodepoints(s) catch s.len;
+}
+
+/// `text` in muted, word-wrapped to `room` columns; later lines start after `hang` spaces.
+fn helpWrap(b: *Buf, text: []const u8, hang: usize, room: usize) void {
+    var used: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, text, ' ');
+    b.add(ui.muted());
+    while (it.next()) |word| {
+        const wc = colsOf(word);
+        if (used > 0 and used + 1 + wc > room) {
+            b.byte('\n');
+            pad(b, hang);
+            b.add(ui.muted());
+            used = 0;
+        }
+        if (used > 0) {
+            b.byte(' ');
+            used += 1;
+        }
+        b.add(word);
+        used += wc;
+    }
+}
+
+/// One /help row: `left` (and `arg`) in the text color, padded to `lw` columns, then `desc`.
+fn helpCell(b: *Buf, left: []const u8, arg: []const u8, lw: usize, desc: []const u8, room: usize) void {
+    b.add(ui.fg());
+    b.add(left);
+    var used = colsOf(left);
+    if (arg.len > 0) {
+        b.print(" {s}{s}", .{ ui.muted(), arg });
+        used += 1 + colsOf(arg);
+    }
+    pad(b, lw -| used);
+    helpWrap(b, desc, 2 + lw, room);
+}
+
+fn helpHead(b: *Buf, title: []const u8) void {
+    if (b.len > 0) b.byte('\n');
+    b.print("{s}{s}{s}{s}\n", .{ ui.accent(), if (ui.color) "\x1b[1m" else "", title, ui.plain() });
+}
+
+/// /help: keys and commands, each on its own row with what it does, laid out for `w` columns.
+/// `prompt_list`: "/name\tdescription" lines (prompts.list); `spath`: the session file (a path to
+/// copy: it is left whole, on the last row).
+fn helpText(b: *Buf, w: usize, prompt_list: []const u8, spath: []const u8) void {
+    const kw = 19;
+    const room = @max(w -| (2 + kw + 1), 20);
+    helpHead(b, "keys");
+    for (help_keys) |k| {
+        b.add("  ");
+        helpCell(b, k[0], "", kw, k[1], room);
+        b.byte('\n');
+    }
+    helpHead(b, "commands");
+    const cw = 15;
+    var dw: usize = 0;
+    for (commands) |c| dw = @max(dw, colsOf(c.desc));
+    if (w > 2 + 2 * (cw + dw) + 3) { // two columns, read downwards
+        const half = (commands.len + 1) / 2;
+        for (0..half) |i| {
+            b.add("  ");
+            helpCell(b, commands[i].name, commands[i].arg, cw, commands[i].desc, dw);
+            if (i + half < commands.len) {
+                const c = commands[i + half];
+                pad(b, dw - colsOf(commands[i].desc) + 3);
+                helpCell(b, c.name, c.arg, cw, c.desc, dw);
+            }
+            b.byte('\n');
+        }
+    } else for (commands) |c| {
+        b.add("  ");
+        helpCell(b, c.name, c.arg, cw, c.desc, @max(w -| (2 + cw + 1), 20));
+        b.byte('\n');
+    }
+    helpHead(b, "prompt commands");
+    var pw: usize = cw;
+    var it = std.mem.splitScalar(u8, prompt_list, '\n');
+    while (it.next()) |l| pw = @max(pw, @min(colsOf(l[0 .. std.mem.indexOfScalar(u8, l, '\t') orelse 0]) + 2, 30));
+    it.reset();
+    while (it.next()) |l| {
+        const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+        b.add("  ");
+        helpCell(b, l[0..tab], "", pw, l[tab + 1 ..], @max(w -| (2 + pw + 1), 20));
+        b.byte('\n');
+    }
+    b.add("  ");
+    helpWrap(b, "your own: ~/.config/awl/prompts/NAME.md or .agents/prompts/NAME.md ($ARGUMENTS fills in)", 2, @max(w -| 3, 20));
+    b.print("\n\n{s}session {s}", .{ ui.muted(), spath });
+}
+
+test "/help: every command described, nothing wider than the terminal" {
+    for (commands) |c| try std.testing.expect(c.desc.len > 0 and c.name[0] == '/');
+    for ([_]usize{ 60, 80, 99, 100, 160 }) |w| {
+        var b = Buf.init(64 << 10);
+        defer b.free();
+        helpText(&b, w, "/review\treview the uncommitted changes (reads only)\n/init\twrite an AGENTS.md for this project\n", "~/.local/state/awl/sessions/20261212-055535-64096.jsonl");
+        var it = std.mem.splitScalar(u8, b.items(), '\n');
+        var rows: usize = 0;
+        while (it.next()) |l| : (rows += 1) try std.testing.expect(colsOf(l) < w or std.mem.startsWith(u8, l, "session "));
+        for (commands) |c| try std.testing.expect(std.mem.indexOf(u8, b.items(), c.desc) != null or w < 80); // under 80 a description may wrap
+        for (help_keys) |k| try std.testing.expect(std.mem.indexOf(u8, b.items(), k[0]) != null);
+        try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /init          write an AGENTS.md") != null);
+        const help_row = b.items()[std.mem.indexOf(u8, b.items(), "  /help ").?..];
+        const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
+        try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
+        if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 36) else 46);
+    }
+}
 
 /// Piped stdin: one prompt per line.
 fn plain() u8 {
@@ -2077,26 +2250,26 @@ const Editor = struct {
         var lb = Buf.init(1 << 16);
         defer lb.free();
         var n: usize = 0;
+        var ends: [commands.len + 128]usize = undefined;
         for (commands) |c| {
-            names[n] = c;
-            labels[n] = c;
+            names[n] = c.name;
+            lb.print("{s:<12} {s}", .{ c.name, c.desc });
+            ends[n] = lb.len;
             n += 1;
         }
-        var ends: [128]usize = undefined;
         var it = std.mem.splitScalar(u8, pl.items(), '\n');
-        const first_prompt = n;
         while (it.next()) |l| {
             const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
             if (n == names.len) break;
             names[n] = l[0..tab];
             lb.print("{s:<12} {s}", .{ l[0..tab], l[tab + 1 ..] });
-            ends[n - first_prompt] = lb.len;
+            ends[n] = lb.len;
             n += 1;
         }
         var start: usize = 0;
-        for (first_prompt..n) |k| {
-            labels[k] = lb.items()[start..ends[k - first_prompt]];
-            start = ends[k - first_prompt];
+        for (0..n) |k| {
+            labels[k] = lb.items()[start..ends[k]];
+            start = ends[k];
         }
         var only: ?[]const u8 = null;
         var count: usize = 0;
@@ -2109,15 +2282,13 @@ const Editor = struct {
             const qn = @min(word.len, q.len);
             @memcpy(q[0..qn], word[0..qn]);
             self.aside();
-            const k = pick("commands", labels[0..n], q[0..qn], .{}) orelse return;
+            const k = pick("commands", labels[0..n], q[0..qn], .{ .match = names[0..n] }) orelse return;
             break :blk names[k];
         };
         self.cut(0, self.cur);
         self.insert(choice);
-        const takes_arg = for ([_][]const u8{ "/resume", "/model", "/mode", "/bg" }) |a| {
-            if (std.mem.eql(u8, a, choice)) break true;
-        } else for (commands) |c| {
-            if (std.mem.eql(u8, c, choice)) break false;
+        const takes_arg = for (commands) |c| {
+            if (std.mem.eql(u8, c.name, choice)) break c.arg.len > 0;
         } else true; // prompt commands take arguments
         if (takes_arg) self.insert(" ");
     }
