@@ -2,7 +2,7 @@
 """What the instruction and maintainer text says about the tree is still true, and AGENTS.md stays small.
 
 Run from the repository root (tests/lint.sh does). tests/textlint_test.sh feeds it each thing it
-must reject. Four rules, each one a failure agents and people met as stale prose:
+must reject. Five rules, each one a failure agents and people met as stale prose:
 
   budget   AGENTS.md is at most CAP bytes. Every byte of it is in every agent's context on every
            turn; an ablation (arena/LOG.md 2026-12-09) found no gain from more.
@@ -10,6 +10,9 @@ must reject. Four rules, each one a failure agents and people met as stale prose
   paths    a repository path in backticks, or a relative markdown link, leads to a file.
   settings an AWL_* name is one src/ reads (a setting that was renamed or removed).
   steps    `zig build X` names a step build.zig defines.
+  summary  docs/embedding.md's "Run summary" names every key src/summary.zig writes, and no other
+           field: the table is the contract embedders read, and a field added in one place only
+           is a silent break.
 """
 import glob
 import os
@@ -51,6 +54,19 @@ for f in FILES:
         bad.append("%s names %s, which src/ does not read" % (f, v))
     for s in sorted(set(re.findall(r"zig build ([a-z0-9_]+)", t)) - steps):
         bad.append("%s names `zig build %s`, which build.zig does not define" % (f, s))
+
+doc, code = "docs/embedding.md", "src/summary.zig"
+if os.path.exists(doc) and os.path.exists(code):
+    m = re.search(r"(?ms)^## Run summary\n(.*?)(?=^## |\Z)", open(doc, encoding="utf-8").read())
+    sec = m.group(1) if m else ""
+    keys = set(re.findall(r'\\"([a-z_]+)\\":', open(code, encoding="utf-8").read()))
+    if not sec:
+        bad.append('%s has no "## Run summary" section (the fields of %s are checked against it)' % (doc, code))
+    for k in sorted(keys):
+        if sec and not re.search(r"`%s\b" % k, sec):  # `exit`, or `timed_out: true`
+            bad.append("%s writes \"%s\", which %s's Run summary does not name" % (code, k, doc))
+    for k in sorted(set(re.findall(r"(?m)^\| `([a-z_]+)` \|", sec)) - keys):
+        bad.append("%s's Run summary lists `%s`, which %s does not write" % (doc, k, code))
 
 for b in bad:
     print("textlint: " + b)

@@ -14,6 +14,9 @@ tree() { # a small tree every rule passes on, cwd inside it
   # shellcheck disable=SC2016 # the backticks are markdown
   printf 'Set `AWL_URL` and `AWL_CTX`, run `zig build test`. See `src/main.zig:1` and [the guide](docs/guide.md).\n' >README.md
   echo 'Back to [the README](../README.md#top).' >docs/guide.md
+  printf 'o.add("{\\"version\\":1,\\"steps\\":");\n' >src/summary.zig
+  # shellcheck disable=SC2016
+  printf '# Embedding\n\n## Run summary\n\n| Field | Meaning |\n|---|---|\n| `version` | 1 |\n| `steps` | replies |\n\n## Next\n\n`other`\n' >docs/embedding.md
 }
 expect() { # expect pass|fail NAME [TEXT the output must hold]
   local out got
@@ -61,5 +64,14 @@ tree
 # shellcheck disable=SC2016
 echo 'Results go to `arena/results/<ts>/`; see https://example.com/x.md and `tests/*.sh`.' >>README.md
 expect pass "placeholders, globs and web links are not paths"
+
+tree
+echo 'o.add(",\"duration_ms\":");' >>src/summary.zig
+expect fail "a summary field the contract does not name is rejected" 'src/summary.zig writes "duration_ms", which docs/embedding.md'"'"'s Run summary does not name'
+
+tree
+# shellcheck disable=SC2016
+sed -i 's/^## Next/| `model` | the model |\n\n## Next/' docs/embedding.md
+expect fail "a documented summary field the code does not write is rejected" 'lists `model`, which src/summary.zig does not write'
 
 exit $rc
