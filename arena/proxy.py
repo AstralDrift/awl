@@ -19,7 +19,8 @@ reasoning_effort/reasoning/include_reasoning so every harness gets the model's d
 before any byte reaches the harness, so rate limits never count against one harness.
 
 --reasoning LEVEL sets reasoning_effort=LEVEL on every chat request (after the drop
-above), so every harness runs the model at the same effort. --set k=v,k=v sets those
+above) and reasoning.effort=LEVEL on every Responses API request (Harbor's OpenCode
+speaks that one), so every harness runs the model at the same effort. --set k=v,k=v sets those
 request fields (numbers where they parse) on every chat request the same way, e.g.
 --set temperature=1.0,top_p=0.95,top_k=20 for a server that decodes greedily by default. --host ADDR binds there
 instead of 127.0.0.1 (e.g. 0.0.0.0 inside a container on the gateway's network).
@@ -67,7 +68,7 @@ def _num(v):
 
 SET = {k: _num(v) for k, v in (kv.split("=", 1) for kv in opt["--set"].split(",") if "=" in kv)}
 RETRY = {429, 502, 503}
-PINNED = ("reasoning_effort", "reasoning", "max_tokens", "max_completion_tokens", "temperature", "top_p", "top_k")
+PINNED = ("reasoning_effort", "reasoning", "max_tokens", "max_completion_tokens", "max_output_tokens", "temperature", "top_p", "top_k")
 OUT = opt["--out"]
 os.makedirs(OUT, exist_ok=True)
 lock = threading.Lock()
@@ -188,6 +189,17 @@ class H(BaseHTTPRequestHandler):
         req.update(SET)  # --set: the same sampling on every request, whatever each harness sends
         return req
 
+    def rewrite_responses(self, req):
+        """The Responses API: the model, effort and sampling pins of rewrite(), in that API's field names."""
+        if HOSTED and opt["--model"]:
+            req["model"] = opt["--model"]
+        if opt["--reasoning"]:
+            req.pop("reasoning_effort", None)
+            had = req.get("reasoning")
+            req["reasoning"] = dict(had if isinstance(had, dict) else {}, effort=opt["--reasoning"])
+        req.update(SET)
+        return req
+
     def forward(self):
         global spent
         run, path = "none", self.path
@@ -211,9 +223,9 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(msg)
             return
         sent = {}  # the fields that decide how hard and how long the model works, as they went upstream
-        if path.endswith("/chat/completions") and body:
+        if path.endswith(("/chat/completions", "/responses")) and body:
             try:
-                req = self.rewrite(json.loads(body))
+                req = (self.rewrite if path.endswith("/chat/completions") else self.rewrite_responses)(json.loads(body))
                 body = json.dumps(req).encode()
                 sent = {k: req[k] for k in PINNED if k in req}
             except ValueError:
