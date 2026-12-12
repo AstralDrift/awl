@@ -667,6 +667,7 @@ def screens():
     until(f5, "of 32k · auto", 2)  # the footer is drawn after the prompt; "auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
     check("welcome: model, window, mode", b"awl 0.1.0 \xc2\xb7 fake-model \xc2\xb7 32k context \xc2\xb7 mode auto" in plain, plain[:300])
+    check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !cmd shell \xc2\xb7 / Tab commands \xc2\xb7 /help\r\n" in plain, plain[:400])
     check("welcome: branch and AGENTS.md", b"\xe2\x8e\x87 feat-x \xc2\xb7 1 AGENTS.md" in plain, plain[:300])
     check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
@@ -848,6 +849,54 @@ class Screen:
 
     def tail(self, n):
         return [l.rstrip() for l in self.lines[-n:]]
+
+
+def narrow_picker():
+    """A picker's title line stays on one row in a narrow terminal (its redraw moves up by rows), and still says how many rows are below."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "hi"}], open(sp, "w"))
+    srv_n = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_n.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_URL=url))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
+    out = [b""]
+
+    def until(pat, t=4.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 1 << 20)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    try:
+        until("› ")
+        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        check("welcome at 50 columns: no row wider than the terminal", max(len(l) for l in plain.split("\r\n")) <= 50, plain)
+        time.sleep(0.3)
+        out[0] = b""
+        os.write(f, b"/\t")
+        until("/undo")
+        os.write(f, b"\x1b[B\x1b[B")
+        until("\u25b8 /resume")
+        scr = Screen(24, 50)
+        scr.overflow = False
+        scr.feed(out[0])
+        titles = [l for l in scr.lines if l.startswith("commands")]
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 21 of 21 \u00b7 11 more below"], scr.lines)
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_n.kill()
+
+
+narrow_picker()
 
 
 def think_view():

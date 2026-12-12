@@ -318,7 +318,9 @@ fn welcome() void {
     }
     b.reset();
     const f = ui.fg(); // what to press in the text color, what it does muted
-    b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file{s} attach · {s}!cmd{s} shell · {s}/ Tab{s} commands · {s}/help", .{ f, m, f, m, f, m, f, m, f, m, f });
+    if (sys.termCols() > 74) {
+        b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file{s} attach · {s}!cmd{s} shell · {s}/ Tab{s} commands · {s}/help", .{ f, m, f, m, f, m, f, m, f, m, f });
+    } else b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file · !cmd · /help", .{ f, m, f, m, f });
     ui.raw(b.items());
 }
 
@@ -1309,9 +1311,13 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         b.reset();
         if (drawn and cur_row > 0) b.print("\x1b[{d}A", .{cur_row});
         b.add("\r\x1b[J");
-        b.print("{s}{s} · {d} of {d} · ↑↓ Enter · Esc", .{ ui.muted(), title, n, items.len });
-        if (n > top + vis) b.print(" · {d} more below", .{n - top - vis});
-        b.print("{s}\r\n", .{ui.plain()});
+        // the title stays on one row (the redraw counts on it): cut to the width
+        var tb: [512]u8 = undefined;
+        var more_b: [32]u8 = undefined;
+        const more = if (n > top + vis) std.fmt.bufPrint(&more_b, " · {d} more below", .{n - top - vis}) catch "" else "";
+        var head = std.fmt.bufPrint(&tb, "{s} · {d} of {d} · ↑↓ Enter · Esc{s}", .{ title, n, items.len, more }) catch title;
+        if (colsOf(head) > w + 2) head = std.fmt.bufPrint(&tb, "{s} · {d} of {d}{s}", .{ title, n, items.len, more }) catch title; // narrow: the count before the keys
+        b.print("{s}{s}{s}\r\n", .{ ui.muted(), cutCols(head, w + 2), ui.plain() });
         b.print("{s}› {s}{s}", .{ ui.accent(), ui.plain(), q[0..qn] });
         var row: usize = 1;
         for (shown[top..@min(n, top + vis)], top..) |ix, k| {
@@ -1602,7 +1608,8 @@ fn helpHead(b: *Buf, title: []const u8) void {
 }
 
 /// /help: keys and commands, each on its own row with what it does, laid out for `w` columns.
-/// `prompt_list`: "/name\tdescription" lines (prompts.list); `spath`: the session file.
+/// `prompt_list`: "/name\tdescription" lines (prompts.list); `spath`: the session file (a path to
+/// copy: it is left whole, on the last row).
 fn helpText(b: *Buf, w: usize, prompt_list: []const u8, spath: []const u8) void {
     const kw = 19;
     const room = @max(w -| (2 + kw + 1), 20);
@@ -1645,7 +1652,7 @@ fn helpText(b: *Buf, w: usize, prompt_list: []const u8, spath: []const u8) void 
         b.byte('\n');
     }
     b.add("  ");
-    helpWrap(b, "your own: ~/.config/awl/prompts/NAME.md or .agents/prompts/NAME.md, run as /NAME args ($ARGUMENTS, $1..$9)", 2, @max(w -| 3, 20));
+    helpWrap(b, "your own: ~/.config/awl/prompts/NAME.md or .agents/prompts/NAME.md ($ARGUMENTS fills in)", 2, @max(w -| 3, 20));
     b.print("\n\n{s}session {s}", .{ ui.muted(), spath });
 }
 
@@ -1654,10 +1661,10 @@ test "/help: every command described, nothing wider than the terminal" {
     for ([_]usize{ 60, 80, 99, 100, 160 }) |w| {
         var b = Buf.init(64 << 10);
         defer b.free();
-        helpText(&b, w, "/review\treview the uncommitted changes (reads only)\n/init\twrite an AGENTS.md for this project\n", "~/s.jsonl");
+        helpText(&b, w, "/review\treview the uncommitted changes (reads only)\n/init\twrite an AGENTS.md for this project\n", "~/.local/state/awl/sessions/20261212-055535-64096.jsonl");
         var it = std.mem.splitScalar(u8, b.items(), '\n');
         var rows: usize = 0;
-        while (it.next()) |l| : (rows += 1) try std.testing.expect(colsOf(l) < w);
+        while (it.next()) |l| : (rows += 1) try std.testing.expect(colsOf(l) < w or std.mem.startsWith(u8, l, "session "));
         for (commands) |c| try std.testing.expect(std.mem.indexOf(u8, b.items(), c.desc) != null or w < 80); // under 80 a description may wrap
         for (help_keys) |k| try std.testing.expect(std.mem.indexOf(u8, b.items(), k[0]) != null);
         try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /init          write an AGENTS.md") != null);
