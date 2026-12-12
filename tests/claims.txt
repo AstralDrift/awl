@@ -82,4 +82,4 @@ tests/sandbox.sh | write makes no folder outside the project | write makes no fo
 tests/tui.py | /diff does not run a nested repository's fsmonitor | /diff does not run the config of a repository a command made inside the project
 tests/sandbox.sh | sockets in a /run of our own | under /run: hidden three folders deep, in a folder that cannot be listed and behind a link, reachable deeper
 tests/sandbox.sh | a .git that is a link to a folder | a project whose .git is a symbolic link: the sandbox starts and git works
-tests/sandbox.sh | paths over 1024 bytes | guarded files and secrets are masked whatever the length of the project and home paths
+tests/sandbox.sh | paths over 1024 bytes | guarded files and secrets are masked when the project and home paths are longer than 1024 bytes

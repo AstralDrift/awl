@@ -335,8 +335,13 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
             const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
             off += e.reclen;
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.eql(u8, name, ".X11-unix") or std.mem.eql(u8, name, ".ICE-unix")) continue;
-            var pb: [1024]u8 = undefined;
-            var p: []const u8 = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch continue;
+            // /run/A/B/C/NAME is at most 1028 bytes; a path that does not fit (a /var/run of its
+            // own behind a long one) is a refusal, never a socket left reachable
+            var pb: [1280]u8 = undefined;
+            var p: []const u8 = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch {
+                a.overflow = true;
+                continue;
+            };
             var kind = e.type;
             var lb: [4096]u8 = undefined;
             if (kind == linux.DT.LNK and mine and !kept(p)) {

@@ -338,7 +338,8 @@ grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hardlink <<<"$got" && [ "$(cat
 # The /run rules on a /run of this test's own, so they are checked without root and whatever
 # this host runs: awl inside an outer bubblewrap whose /run is an empty tmpfs, with a socket at
 # /run/NAME, three and four folders deep, in a folder that can be entered but not listed, one
-# kept elsewhere behind a link (as /run/docker.sock can be), and one AWL_SANDBOX_SOCKETS names.
+# kept elsewhere behind a link (as /run/docker.sock can be), one whose path is as long as a
+# path three folders deep can be (1028 bytes), and one AWL_SANDBOX_SOCKETS names.
 if bwrap --dev-bind / / --tmpfs /run true 2>/dev/null; then
   fake_run='mkdir -p /run/a/b/c/d /run/x
 python3 -c "
@@ -347,19 +348,24 @@ held = []
 for p in sys.argv[2:]:
     os.chdir(os.path.dirname(p)); s = socket.socket(socket.AF_UNIX); s.bind(os.path.basename(p)); s.listen(); held.append(s)
 os.symlink(sys.argv[2], \"/run/link.sock\")
+n = \"n\" * 255  # a path of 1028 bytes: bound under a short name, renamed, reached through a link
+d = \"/run/%s/%s/%s\" % (n, n, n)
+os.makedirs(d); os.chdir(d); s = socket.socket(socket.AF_UNIX); s.bind(\"s\"); s.listen(); held.append(s)
+os.rename(\"s\", n); os.symlink(d + \"/\" + n, \"/run/a/long.sock\")
 os.chmod(\"/run/x\", 0o311)
 open(sys.argv[1], \"w\").close()
 time.sleep(120)" "$FAKE_READY" "$FAKE_OUT" /run/top.sock /run/a/b/c/three.sock /run/a/b/c/d/four.sock /run/x/unlisted.sock /run/keep.sock &
 for _ in $(seq 200); do [ -e "$FAKE_READY" ] && break; sleep 0.05; done
 "$@"; rc=$?; kill $! 2>/dev/null; exit $rc'
-  got=$(tool_run "$P6" "$(bash_call 'for p in /run/top.sock /run/a/b/c/three.sock /run/a/b/c/d/four.sock /run/x/unlisted.sock /run/link.sock /run/keep.sock; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" $p 2>/dev/null && echo "open $p" || echo "hidden $p"; done')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_SOCKETS=/run/keep.sock FAKE_READY="$W/fakerun.ready" FAKE_OUT="$W/elsewhere.sock" bwrap --die-with-parent --dev-bind / / --tmpfs /run bash -c "$fake_run" sh)
+  got=$(tool_run "$P6" "$(bash_call 'for p in /run/top.sock /run/a/b/c/three.sock /run/a/b/c/d/four.sock /run/x/unlisted.sock /run/link.sock /run/a/long.sock /run/keep.sock; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" $p 2>/dev/null && echo "open $p" || echo "hidden $p"; done')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_SOCKETS=/run/keep.sock FAKE_READY="$W/fakerun.ready" FAKE_OUT="$W/elsewhere.sock" bwrap --die-with-parent --dev-bind / / --tmpfs /run bash -c "$fake_run" sh)
   want="hidden /run/top.sock
 hidden /run/a/b/c/three.sock
 open /run/a/b/c/d/four.sock
 hidden /run/x/unlisted.sock
 hidden /run/link.sock
+hidden /run/a/long.sock
 open /run/keep.sock"
-  [ "$(grep -v '^\[time' <<<"$got")" = "$want" ] && ok "sockets in a /run of our own: hidden three folders deep, in an unlistable folder and behind a link; a named one kept" || bad "sockets in a /run of our own" "$got"
+  [ "$(grep -v '^\[time' <<<"$got")" = "$want" ] && ok "sockets in a /run of our own: hidden three folders deep, in an unlistable folder, behind a link and at the longest path; a named one kept" || bad "sockets in a /run of our own" "$got"
 else
   skip "sockets in a /run of our own: bubblewrap cannot start inside bubblewrap here"
 fi
