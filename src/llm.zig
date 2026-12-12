@@ -13,16 +13,21 @@ pub const Cfg = struct {
     model: []const u8 = "",
 };
 
+/// A tool call's id or name, whole at any length the wire can carry (virtual space until used).
+/// It was 128 bytes, cut silently: a longer id went back changed and no longer matched itself.
 pub const Small = struct {
-    b: [128]u8 = undefined,
-    n: usize = 0,
+    m: Buf = Buf.init(1 << 20),
+    n: usize = 0, // m.len, for the callers that read it as a field
     pub fn get(self: *const Small) []const u8 {
-        return self.b[0..self.n];
+        return self.m.items();
     }
     pub fn add(self: *Small, s: []const u8) void {
-        const k = @min(s.len, self.b.len - self.n);
-        @memcpy(self.b[self.n .. self.n + k], s[0..k]);
-        self.n += k;
+        self.m.add(s);
+        self.n = self.m.len;
+    }
+    pub fn clear(self: *Small) void {
+        self.m.reset();
+        self.n = 0;
     }
 };
 
@@ -61,8 +66,8 @@ pub const Turn = struct {
         for (self.calls[0..self.n]) |*c| {
             c.args.reset();
             c.sig.reset();
-            c.id.n = 0;
-            c.name.n = 0;
+            c.id.clear();
+            c.name.clear();
         }
         self.n = 0;
         self.prompt_tokens = 0;
@@ -310,4 +315,19 @@ test "event accumulates content and split tool calls" {
     t.reset();
     try std.testing.expectEqual(@as(usize, 0), t.calls[2].sig.len);
     try std.testing.expectEqual(@as(usize, 0), t.n);
+}
+
+test "a tool call id of any length comes back whole and still names one call" {
+    // Kept to 128 bytes, a longer id was not the one received, and each delta that repeated the
+    // id without an index opened a new call.
+    var t = Turn{};
+    ui.quiet = true;
+    const id = "call_" ++ "x" ** 300;
+    try event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"" ++ id ++ "\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"co\"}}]}}]}", &t);
+    try event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"" ++ id ++ "\",\"function\":{\"arguments\":\"mmand\\\":\\\"ls\\\"}\"}}]}}]}", &t);
+    try std.testing.expectEqual(@as(usize, 1), t.n);
+    try std.testing.expectEqualStrings(id, t.calls[0].id.get());
+    try std.testing.expectEqualStrings("{\"command\":\"ls\"}", t.calls[0].args.items());
+    t.reset();
+    try std.testing.expectEqual(@as(usize, 0), t.calls[0].id.n);
 }
