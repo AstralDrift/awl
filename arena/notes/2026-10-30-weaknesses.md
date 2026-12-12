@@ -5,7 +5,7 @@ arena/LOG.md rows by date), the source, and runs made today.
 
 Where this was done: a macOS laptop with no GPU, no reachable Omarchy desktop and no OpenRouter
 key. awl cross-compiles here (`zig build -Dtarget=x86_64-linux`, 356,480 B) and the offline suite
-runs in an x86_64 Debian container (`arena/notes/linux-rig.md`). So every item below gets its
+runs in an x86_64 Debian container. So every item below gets its
 check and its offline numbers here; the live A/Bs (Qwen3.8-27B on the desktop, one cloud model)
 are listed as pending with the exact commands.
 

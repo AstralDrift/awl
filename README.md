@@ -62,7 +62,7 @@ noise. Method, per-task tables and every run are in [arena/LOG.md](arena/LOG.md)
     AWL_URL=gemini GOOGLE_CLOUD_PROJECT=my-project ./zig-out/bin/awl --model gemini-3.5-flash
                           # Gemini Enterprise (gcloud auth application-default login first)
 
-Open work: [PLAN.md](PLAN.md). Sibling project for macOS: `nib`.
+Open work: [PLAN.md](PLAN.md).
 Running awl from another program (`awl -p`, exit status, session file, tool results): [docs/embedding.md](docs/embedding.md).
 
 ## Building a release
