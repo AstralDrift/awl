@@ -993,6 +993,24 @@ out=$(cd "$W" && XDG_STATE_HOME=$W/lg/state "$AWL" log --here; XDG_STATE_HOME=$W
 [ "$(grep -c '^no sessions match in ' <<<"$out")" = 4 ] && ok "awl log: another folder, another day, other text: no sessions match" || bad "awl log filters (none)" "$out"
 XDG_STATE_HOME=$W/lg/state "$AWL" log nosuch >/dev/null 2>"$W/lg/err"
 [ $? = 2 ] && grep -q '^awl log: no session named nosuch in ' "$W/lg/err" && ok "awl log NOSUCH: exit 2 and a reason" || bad "awl log nosuch" "$(cat "$W/lg/err")"
+# wrong usage: one line saying what is wrong, exit 2, nothing on stdout
+u=0
+while IFS='|' read -r args want; do
+  # shellcheck disable=SC2086
+  got=$(XDG_STATE_HOME=$W/lg/state "$AWL" log $args 2>&1 >"$W/lg/uout")
+  [ $? = 2 ] && [ "$got" = "awl log: $want" ] && [ ! -s "$W/lg/uout" ] || { u=1; echo "  awl log $args -> $got"; }
+done <<'EOF'
+-n|-n takes a value (awl log -h)
+--since|--since takes a value (awl log -h)
+-g|-g takes a value (awl log -h)
+-n x|-n takes a number, not "x"
+--bogus|unknown option --bogus (awl log -h)
+1 2|one session at a time: "1", then "2"
+--since soon|--since takes today, yesterday or YYYY-MM-DD, not "soon"
+2026-02-31|2026-02-31 is not a day of the calendar
+2026-13-01|2026-13-01 is not a day of the calendar
+EOF
+[ $u = 0 ] && ok "awl log, used wrongly: one line that says what is wrong, exit 2" || bad "awl log usage errors" "see above"
 
 # 8e5d. a session file from before records still lists, shows (times unknown) and resumes
 mkdir -p "$W/old/state/awl/sessions" "$W/old/proj"

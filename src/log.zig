@@ -310,7 +310,7 @@ pub const Stats = struct {
         const eq = std.mem.eql;
         if (e.t) |t| {
             if (st.start == null) st.start = t;
-            st.last = t + @as(i64, @intCast(if (e.kind == .end) 0 else e.rec.num("ms") orelse 0)); // an end record is stamped at the end
+            st.last = t + @as(i64, @intCast(if (e.kind == .end) 0 else @min(e.rec.num("ms") orelse 0, 1 << 40))); // an end record is stamped at the end
         }
         switch (e.kind) {
             .session => {
@@ -1191,7 +1191,8 @@ fn dayRange(z: *const Zone, w: []const u8, now: i64) ?[2]i64 {
         c.y = std.fmt.parseInt(i64, w[0..4], 10) catch return null;
         c.mo = std.fmt.parseInt(i64, w[5..7], 10) catch return null;
         c.d = std.fmt.parseInt(i64, w[8..10], 10) catch return null;
-        if (c.mo < 1 or c.mo > 12 or c.d < 1 or c.d > 31) return null;
+        const back = civil(daysFromCivil(c.y, c.mo, c.d) * 86400); // 02-31 is no day: it would read as March 3
+        if (back.mo != c.mo or back.d != c.d) return null;
     }
     const next = civil((daysFromCivil(c.y, c.mo, c.d) + 1) * 86400);
     return .{ z.dayStart(c.y, c.mo, c.d), z.dayStart(next.y, next.mo, next.d) };
@@ -1220,28 +1221,28 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         } else if (eq(u8, a, "--here")) {
             const rc = linux.getcwd(&cwd_b, cwd_b.len);
             f.here = if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
-        } else if (eq(u8, a, "--since") and value) {
+        } else if ((eq(u8, a, "--since") or eq(u8, a, "-g") or eq(u8, a, "-n")) and !value) {
+            return fail("{s} takes a value (awl log -h)", .{a});
+        } else if (eq(u8, a, "--since")) {
             i += 1;
             const w = std.mem.span(argv[i]);
             f.from = (dayRange(&zone, w, now) orelse return fail("--since takes today, yesterday or YYYY-MM-DD, not \"{s}\"", .{w}))[0];
-        } else if (eq(u8, a, "-g") and value) {
+        } else if (eq(u8, a, "-g")) {
             i += 1;
             f.grep = std.mem.span(argv[i]);
-        } else if (eq(u8, a, "-n") and value) {
+        } else if (eq(u8, a, "-n")) {
             i += 1;
-            f.limit = std.fmt.parseInt(usize, std.mem.span(argv[i]), 10) catch return fail("-n takes a number", .{});
+            f.limit = std.fmt.parseInt(usize, std.mem.span(argv[i]), 10) catch return fail("-n takes a number, not \"{s}\"", .{std.mem.span(argv[i])});
         } else if (a.len > 0 and a[0] == '-') {
-            sys.writeAll(sys.stderr, usage) catch {};
-            return 2;
+            return fail("unknown option {s} (awl log -h)", .{a});
         } else if (dayRange(&zone, a, now)) |r| {
             f.from = r[0];
             f.to = r[1];
-        } else if (which == null) {
-            which = a;
-        } else {
-            sys.writeAll(sys.stderr, usage) catch {};
-            return 2;
-        }
+        } else if (a.len == 10 and a[4] == '-' and a[7] == '-') {
+            return fail("{s} is not a day of the calendar", .{a});
+        } else if (which) |w| {
+            return fail("one session at a time: \"{s}\", then \"{s}\"", .{ w, a });
+        } else which = a;
     }
     out_color = opts.color;
     out_scrub = !f.json or sys.isatty(sys.stdout);
