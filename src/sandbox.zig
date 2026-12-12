@@ -223,6 +223,10 @@ const Args = struct {
     fn addAll(self: *Args, ss: []const [*:0]const u8) void {
         for (ss) |s| self.add(s);
     }
+    fn has(self: *const Args, s: []const u8) bool {
+        for (self.v[0..self.n]) |x| if (std.mem.eql(u8, std.mem.span(x.?), s)) return true;
+        return false;
+    }
     fn bindIf(self: *Args, how: [*:0]const u8, p: []const u8) void {
         if (!sys.exists(p)) return;
         const z = self.zs.z(p);
@@ -306,13 +310,18 @@ fn maskTmpSockets(a: *Args) void {
 }
 
 /// `mine`: only sockets this user may connect to (write permission), and not this user's
-/// folder in /run/user or a WSL mask (/run/WSL), which are hidden whole.
+/// folder in /run/user or a WSL mask (/run/WSL), which are hidden whole. A link to a socket
+/// kept elsewhere (/run/docker.sock -> a daemon's own folder) hides that socket, and a folder
+/// this user may enter but not list is hidden whole: a socket in it cannot be seen from here.
 fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
     var ub: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
     var zb: [1024]u8 = undefined;
     const dfd_rc = linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
-    if (linux.errno(dfd_rc) != .SUCCESS) return;
+    if (linux.errno(dfd_rc) != .SUCCESS) {
+        if (mine and linux.errno(dfd_rc) == .ACCES and !keptIn(dir) and linux.errno(linux.access(sys.z(&zb, dir), linux.X_OK)) == .SUCCESS) a.addAll(&.{ "--tmpfs", a.zs.z(dir) });
+        return;
+    }
     const dfd: i32 = @intCast(dfd_rc);
     defer sys.close(dfd);
     var b: [4096]u8 align(8) = undefined;
@@ -327,8 +336,19 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
             off += e.reclen;
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.eql(u8, name, ".X11-unix") or std.mem.eql(u8, name, ".ICE-unix")) continue;
             var pb: [1024]u8 = undefined;
-            const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch continue;
+            var p: []const u8 = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch continue;
             var kind = e.type;
+            var lb: [4096]u8 = undefined;
+            if (kind == linux.DT.LNK and mine and !kept(p)) {
+                var st: linux.Statx = undefined;
+                var nb: [256]u8 = undefined;
+                const real = resolve(p, &lb);
+                // under /run and /tmp the scans find it themselves, by their own rules
+                if (linux.errno(linux.statx(dfd, sys.z(&nb, name), 0, .{ .TYPE = true }, &st)) == .SUCCESS and linux.S.ISSOCK(st.mode) and sys.exists(real) and !under(real, "/run") and !under(real, "/tmp")) {
+                    p = real;
+                    kind = linux.DT.SOCK;
+                }
+            }
             if (kind == linux.DT.UNKNOWN) { // a filesystem that does not say: ask (no link followed)
                 var st: linux.Statx = undefined;
                 var nb: [256]u8 = undefined;
@@ -336,13 +356,20 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
                     kind = if (linux.S.ISSOCK(st.mode)) linux.DT.SOCK else if (linux.S.ISDIR(st.mode)) linux.DT.DIR else linux.DT.REG;
             }
             if (kind == linux.DT.SOCK) {
-                if (kept(p)) continue;
+                if (kept(p) or a.has(p)) continue; // (two links to one socket)
                 var nb: [256]u8 = undefined;
                 if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
             } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine);
         }
     }
+}
+
+/// AWL_SANDBOX_SOCKETS names a socket in `dir` or below it.
+fn keptIn(dir: []const u8) bool {
+    var it = std.mem.splitScalar(u8, keep_sockets, ':');
+    while (it.next()) |k| if (k.len > dir.len and under(k, dir)) return true;
+    return false;
 }
 
 fn kept(p: []const u8) bool {

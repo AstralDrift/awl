@@ -335,6 +335,35 @@ grep -q INSIDE-ran <<<"$got" && ! grep -q 'ESCAPED-metaconnect\|ESCAPED-ipv6' <<
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hostsock <<<"$got" && ok "host service sockets are hidden ($n_socks of the named ones present on this host; $n_run under /run that this user can connect to)" || bad "host service sockets" "$got"
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hardlink <<<"$got" && [ "$(cat "$H2/.bashrc_probe")" = keep ] && [ "$(cat "$P6/userlink")" = replaced ] && ok "no hard link out of the project; write replaces a linked name, not the file behind it" || bad "hard links" "$(cat "$H2/.bashrc_probe"); $got"
 
+# The /run rules on a /run of this test's own, so they are checked without root and whatever
+# this host runs: awl inside an outer bubblewrap whose /run is an empty tmpfs, with a socket at
+# /run/NAME, three and four folders deep, in a folder that can be entered but not listed, one
+# kept elsewhere behind a link (as /run/docker.sock can be), and one AWL_SANDBOX_SOCKETS names.
+if bwrap --dev-bind / / --tmpfs /run true 2>/dev/null; then
+  fake_run='mkdir -p /run/a/b/c/d /run/x
+python3 -c "
+import os, socket, sys, time
+held = []
+for p in sys.argv[2:]:
+    os.chdir(os.path.dirname(p)); s = socket.socket(socket.AF_UNIX); s.bind(os.path.basename(p)); s.listen(); held.append(s)
+os.symlink(sys.argv[2], \"/run/link.sock\")
+os.chmod(\"/run/x\", 0o311)
+open(sys.argv[1], \"w\").close()
+time.sleep(120)" "$FAKE_READY" "$FAKE_OUT" /run/top.sock /run/a/b/c/three.sock /run/a/b/c/d/four.sock /run/x/unlisted.sock /run/keep.sock &
+for _ in $(seq 200); do [ -e "$FAKE_READY" ] && break; sleep 0.05; done
+"$@"; rc=$?; kill $! 2>/dev/null; exit $rc'
+  got=$(tool_run "$P6" "$(bash_call 'for p in /run/top.sock /run/a/b/c/three.sock /run/a/b/c/d/four.sock /run/x/unlisted.sock /run/link.sock /run/keep.sock; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" $p 2>/dev/null && echo "open $p" || echo "hidden $p"; done')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_SOCKETS=/run/keep.sock FAKE_READY="$W/fakerun.ready" FAKE_OUT="$W/elsewhere.sock" bwrap --die-with-parent --dev-bind / / --tmpfs /run bash -c "$fake_run" sh)
+  want="hidden /run/top.sock
+hidden /run/a/b/c/three.sock
+open /run/a/b/c/d/four.sock
+hidden /run/x/unlisted.sock
+hidden /run/link.sock
+open /run/keep.sock"
+  [ "$(grep -v '^\[time' <<<"$got")" = "$want" ] && ok "sockets in a /run of our own: hidden three folders deep, in an unlistable folder and behind a link; a named one kept" || bad "sockets in a /run of our own" "$got"
+else
+  skip "sockets in a /run of our own: bubblewrap cannot start inside bubblewrap here"
+fi
+
 # A project whose .git is a file (a linked worktree, a submodule): the file names the real
 # repository, and git outside the sandbox reads config and hooks from wherever it points.
 P7=$W/proj7
