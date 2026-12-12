@@ -74,4 +74,87 @@ tree
 sed -i 's/^## Next/| `model` | the model |\n\n## Next/' docs/embedding.md
 expect fail "a documented summary field the code does not write is rejected" 'lists `model`, which src/summary.zig does not write'
 
+tree
+echo 'See [the site](https://example.com/x.md), [mail](mailto:a@example.com) and [below](#run-summary).' >>README.md
+expect pass "web, mail and same-page links are not files"
+
+tree
+# shellcheck disable=SC2016
+echo 'Once per clone: `bash tests/gone.sh --install`.' >>README.md
+expect fail "a path inside a command is checked" 'README.md names `tests/gone.sh`, which does not exist'
+
+tree
+# shellcheck disable=SC2016
+echo 'See `docs/gone.md`.' >>README.md
+expect fail "a path under docs/ is checked" 'README.md names `docs/gone.md`, which does not exist'
+
+tree
+# shellcheck disable=SC2016
+echo 'See `src/main.zig:12:5`, `src/main.zig:3-9`, `src/main.zig#L3`, `tests/te?t.sh`, `tests/[a-z].sh` and (`src/main.zig`).' >>README.md
+expect pass "line and column numbers, anchors and globs are not part of a path"
+
+tree
+# shellcheck disable=SC2016
+echo 'Every `AWL_C*` setting. `HEARTH_AWL_CHECK` is not ours.' >>README.md
+expect pass "a prefix some setting has, and another program's variable, are not settings"
+
+tree
+# shellcheck disable=SC2016
+echo 'Every `AWL_GONE_*` setting.' >>README.md
+expect fail "a prefix no setting has is rejected" "README.md names AWL_GONE_, which src/ does not read"
+
+tree
+# shellcheck disable=SC2016
+echo 'Set `AWL_H2`.' >>README.md
+expect fail "a setting with a digit in its name is checked" "README.md names AWL_H2, which src/ does not read"
+
+tree
+echo 'const v = flag("AWL_H2");' >>src/main.zig
+# shellcheck disable=SC2016
+echo 'Set `AWL_H2`.' >>README.md
+expect pass "a setting read through any helper counts as read"
+
+tree
+# shellcheck disable=SC2016
+echo 'Run `zig build test-all`.' >>README.md
+expect fail "a step with a hyphen is checked whole" 'README.md names `zig build test-all`, which build.zig does not define'
+
+tree
+# shellcheck disable=SC2016
+echo 'Run `zig build install`, `zig build -Doptimize=ReleaseSmall` or `zig build --help`.' >>README.md
+expect pass "zig's own steps and options are not project steps"
+
+tree
+sed -i 's/^## Run summary/## Summary/' docs/embedding.md
+expect fail "a contract with no Run summary section is rejected" 'docs/embedding.md has no "## Run summary" section'
+
+tree
+echo 'o.add(",\"p50_ms\":");' >>src/summary.zig
+expect fail "a summary field with a digit in its name is checked" 'src/summary.zig writes "p50_ms"'
+
+# A rule whose source moved or changed shape fails; it does not pass having checked nothing.
+tree
+mv src/summary.zig src/report.zig
+expect fail "a summary writer that moved is rejected" "src/summary.zig is missing"
+
+tree
+rm docs/embedding.md
+expect fail "a contract that moved is rejected" "docs/embedding.md is missing"
+
+tree
+echo 'writeFields(o, fields);' >src/summary.zig
+expect fail "a summary writer in which no key is found is rejected" "no summary key found in src/summary.zig"
+
+tree
+echo 'const k = env.get(.url);' >src/main.zig
+expect fail "a src/ in which no setting is found is rejected" "no AWL_* setting found in src/"
+
+tree
+echo 'addSteps(b, all_steps);' >build.zig
+expect fail "a build.zig in which no step is found is rejected" "no build step found in build.zig"
+
+tree
+rm build.zig
+expect fail "a missing build.zig is rejected" "no build step found in build.zig"
+
 exit $rc
