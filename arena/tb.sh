@@ -9,8 +9,10 @@
 # - Tasks: arena/results/tb/tb2/terminal-bench (harbor dataset download terminal-bench@2.0).
 # - Every agent talks to the model through one proxy container (awl-tbproxy) on the
 #   gateway's Docker network: it adds the gateway key (agents only see "local"), logs
-#   tokens per agent to results/tb/proxy/AGENT.jsonl, and sets reasoning_effort=medium
-#   on every request so all agents run the model the same way.
+#   tokens per run to results/tb/proxy/RUN.jsonl, and sets the reasoning effort TB_REASONING
+#   (default medium) on every request so all agents run the model the same way.
+# - RUN, which also starts the job's name (RUN-MMDD-HHMMSS), is AGENT[-AWL_CTX_MODE][-TB_TAG]:
+#   sweep.sh sets TB_TAG to the recipe id. TB_CTX: the window every agent is told (default: the server's).
 # - Task containers join that network through a compose overlay (ufw blocks container ->
 #   host); terminus-2 runs on the host and uses the proxy's 127.0.0.1 port.
 # - TB_N: concurrent trials (default 2; one GPU). Keep the total across agents run at once
@@ -75,12 +77,22 @@ fi
 CTX=${TB_CTX:-$CTX} # the window every agent is told: sweep.sh pins one for all models
 # a proxy left from another model sits on that model's network: replace it
 docker inspect "$PROXY" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | grep -qw -- "$NET" ||
-  docker rm -f "$PROXY" >/dev/null 2>&1
+  docker rm -f "$PROXY" >/dev/null 2>&1 || true
+PARGS=(-u /proxy.py "${UPARGS[@]}" --out /out --port "$PORT" --host 0.0.0.0
+  --key-file /key --model "$MODEL" --ctx "$CTX" --reasoning "${TB_REASONING:-medium}")
+# a proxy left by a run that was killed may pin another model, window or effort: replace it, unless a job is using it
+have=$(docker inspect "$PROXY" --format '{{join .Args " "}}' 2>/dev/null || true)
+if [ -n "$have" ] && [ "$have" != "${PARGS[*]}" ]; then
+  if pgrep -f "bin/harbor run" >/dev/null; then
+    echo "tb: the proxy of a running job has other settings ($have); wait for that job or use the same settings"
+    exit 2
+  fi
+  docker rm -f "$PROXY" >/dev/null 2>&1 || true
+fi
 if ! docker ps --format '{{.Names}}' | grep -qx "$PROXY"; then
   docker run -d --rm --name "$PROXY" --network "$NET" -p 127.0.0.1:$PORT:$PORT --user "$(id -u):$(id -g)" \
     -v "$HERE/proxy.py:/proxy.py:ro" -v "$KEYF:/key:ro" -v "$TB/proxy:/out" python:3.13-alpine \
-    python3 -u /proxy.py "${UPARGS[@]}" --out /out --port $PORT --host 0.0.0.0 \
-    --key-file /key --model "$MODEL" --ctx "$CTX" --reasoning "${TB_REASONING:-medium}" >/dev/null
+    python3 "${PARGS[@]}" >/dev/null
   sleep 2
 fi
 PIP=$(docker inspect "$PROXY" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")

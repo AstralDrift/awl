@@ -1,20 +1,23 @@
 #!/bin/bash
-# Overnight model comparison: awl on the same Terminal-Bench tasks, on each Local AI recipe, in rounds.
+# Overnight comparison: each harness on the same Terminal-Bench tasks, on each Local AI recipe, in rounds.
 #
 #   arena/overnight.sh --check     preflight only: prints the plan, starts nothing
 #   arena/overnight.sh             run it (detaches nothing itself: start it with setsid nohup, see below)
 #
-# One round = every model once, one attempt per task (sweep.sh tb, TB_K=1). Rounds interleave the models, so
-# a night cut short still leaves the same number of attempts per model. Settings are the same for every model:
-# one awl build, reasoning TB_REASONING (default xhigh: the model's maximum, sent as-is by the proxy), window 131072.
+# One round = every harness on every model once, one attempt per task (sweep.sh tb, TB_K=1). Rounds interleave
+# the arms, so a night cut short still leaves about the same number of attempts per arm. Settings are the same for
+# every arm: one awl build, reasoning TB_REASONING (default xhigh; the proxy sets it on every request), window 131072.
 #   ROUNDS (default 3)   MODELS (recipe ids)   TASKS (task names; default: the hard 10 of 2026-12-11)
 #   HARNESSES (default "awl"; e.g. "awl pi opencode"): each harness runs every model in every round, and the
 #   order rotates by one each round so no harness always gets the same hour of the night.
-#   STALL_MIN (default 20): no model request and no new file in the job for this long stops that model's
-#   round; a model whose round ends with no scored trial is dropped from later rounds.
+#   STALL_MIN (default 20): no model traffic and no new file in the job for this long stops that arm's run
+#   (only the Harbor process of that job is interrupted). An arm (harness on model) whose run ends with no
+#   scored trial or no answered model request is dropped from later rounds; one whose model did not start is not.
+#   The report at the end (also printed when the script is stopped) lists every job of the night.
 # Start:  cd arena && setsid nohup systemd-inhibit --what=sleep:idle --why="awl overnight" ./overnight.sh \
 #           > results/overnight-$(date +%m%d-%H%M).log 2>&1 < /dev/null &
-# Stop:   pkill -INT -f 'bin/harbor run'; pkill -f 'arena/overnight.sh|\./overnight.sh'   (sweep.sh stops the model)
+# Stop:   pkill -f 'arena/overnight.sh|\./overnight.sh'; pkill -INT -f 'bin/harbor run'   (sweep.sh stops the model;
+#         in this order, or the script starts the next arm when Harbor ends)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE" || exit 2
@@ -28,9 +31,12 @@ JOBS=$HERE/results/tb/jobs
 PROXYLOG=$HERE/results/tb/proxy
 RECIPES=$HOME/.config/omarchy/plugins/sero.local-ai/recipes.json
 DEPLOY=$HOME/.local/state/omarchy/local-ai/deploy
+STAMP='[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' # tb.sh names a job RUN-MMDD-HHMMSS
 
 preflight() {
   local bad=0 r n
+  # tb.sh would name the jobs awl-MODE-RECIPE, and the watchdog and the dead-arm test would look elsewhere
+  [ -z "${AWL_CTX_MODE:-}" ] || { echo "preflight: AWL_CTX_MODE is set ($AWL_CTX_MODE); unset it"; bad=1; }
   for r in "${MODELS[@]}"; do
     jq -e --arg r "$r" '.hardware[]?.recipes[]? | select(.id == $r)' "$RECIPES" >/dev/null ||
       { echo "preflight: recipe not in recipes.json: $r"; bad=1; }
@@ -62,19 +68,52 @@ print(n)
 PY
 }
 
+answered() { # model requests in proxy log $1 that got HTTP 200 at or after time $2
+  python3 -I - "$1" "$2" <<'PY'
+import json, sys
+n = 0
+try:
+    for l in open(sys.argv[1]):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        n += r.get("status") == 200 and r.get("t0", 0) >= float(sys.argv[2])
+except OSError:
+    pass
+print(n)
+PY
+}
+
 newest() { find "$@" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1; }
 
-watchdog() { # $1 = HARNESS-RECIPE: stop harbor when neither the proxy log nor the job dir has changed for STALL_MIN
-  local r=$1 start j last
+jobs_of() { # the job dirs of exactly HARNESS-RECIPE $1, one per line: never those of a longer harness or recipe name
+  local d
+  for d in "$JOBS/$1"-$STAMP; do
+    [ -d "$d" ] && echo "$d"
+  done
+  return 0
+}
+
+# pgrep/pkill pattern for the Harbor process of this arm's job only (tb.sh passes --job-name RUN-MMDD-HHMMSS)
+harbor_of() { printf '%s' "[b]in/harbor run .*--job-name $1-[0-9]{4}-[0-9]{6}( |\$)"; }
+
+watchdog() { # $1 = HARNESS-RECIPE: stop its harbor when neither the proxy log nor the job dir has changed for STALL_MIN
+  local r=$1 start j last s=""
+  trap '[ -z "$s" ] || kill "$s" 2>/dev/null; exit 0' TERM
   start=$(date +%s)
-  while sleep 60; do
-    pgrep -f '[b]in/harbor run' >/dev/null || continue
-    j=$(ls -td "$JOBS/$r-"* 2>/dev/null | head -1)
-    last=$(newest "$PROXYLOG/$r.jsonl" ${j:+"$j"})
+  while :; do
+    sleep 60 &
+    s=$!
+    wait "$s"
+    # no harbor yet (model load, warm-up, awl build) or any more: the clock starts when harbor does
+    pgrep -f "$(harbor_of "$r")" >/dev/null || { start=$(date +%s); continue; }
+    j=$(jobs_of "$r" | xargs -r -d '\n' ls -td | head -1)
+    last=$(newest "$PROXYLOG/$r.jsonl" "$PROXYLOG/$r.active" ${j:+"$j"})
     [ -n "$last" ] && [ "$last" -gt "$start" ] || last=$start
     if [ $(($(date +%s) - last)) -gt $((STALL_MIN * 60)) ]; then
-      echo "STALL $(date '+%F %T'): $r quiet for $STALL_MIN min; stopping this round's run"
-      pkill -INT -f '[b]in/harbor run'
+      echo "STALL $(date '+%F %T'): $r quiet for $STALL_MIN min; stopping this arm's run"
+      pkill -INT -f "$(harbor_of "$r")"
       start=$(date +%s)
     fi
   done
@@ -83,36 +122,48 @@ watchdog() { # $1 = HARNESS-RECIPE: stop harbor when neither the proxy log nor t
 n_tasks=$(wc -w <<<"$TASKS")
 echo "overnight: $ROUNDS rounds x ${#HARNESSES[@]} harnesses (${HARNESSES[*]}) x ${#MODELS[@]} models x $n_tasks tasks, awl $(git -C "$HERE/.." rev-parse --short HEAD), reasoning $TB_REASONING"
 printf '  %s\n' "${MODELS[@]}"
-echo "  about $((ROUNDS * ${#HARNESSES[@]} * ${#MODELS[@]} * n_tasks * 47 / 10)) min at the 47 min per 10 tasks measured on 2026-12-11 (that was at medium; xhigh will run longer)"
+echo "  about $((ROUNDS * ${#HARNESSES[@]} * ${#MODELS[@]} * n_tasks * 47 / 10)) min at the 47 min per 10 tasks measured on 2026-12-11 (awl at medium; other harnesses and a higher effort differ)"
 preflight || { echo "overnight: preflight failed; nothing started"; exit 2; }
 [ "${1:-}" = --check ] && { echo "preflight ok; nothing started"; exit 0; }
 
 dead=" "
 mine=()
-trap 'kill $wd 2>/dev/null' EXIT
+wd=""
+finish() { # also when the script is stopped: no watchdog left behind, and the report of what did run
+  [ -z "$wd" ] || kill "$wd" 2>/dev/null
+  echo "=== report $(date '+%F %T')"
+  [ ${#mine[@]} -eq 0 ] || python3 ./tb_report.py "${mine[@]}"
+  echo "OVERNIGHT ${1:-STOPPED} $(date '+%F %T')"
+}
+trap finish EXIT
 for round in $(seq "$ROUNDS"); do
   for i in $(seq 0 $((${#HARNESSES[@]} - 1))); do
     h=${HARNESSES[$(((i + round - 1) % ${#HARNESSES[@]}))]}
     for r in "${MODELS[@]}"; do
       [[ $dead == *" $h-$r "* ]] && continue
       echo "=== round $round/$ROUNDS  $h  $r  $(date '+%F %T')"
-      before=$(ls -d "$JOBS/$h-$r-"* 2>/dev/null | wc -l)
+      before=$(jobs_of "$h-$r")
+      t0=$(date +%s)
       watchdog "$h-$r" &
       wd=$!
-      TB_K=1 TB_ONLY="$TASKS" ./sweep.sh tb "$h" "$r" </dev/null || echo "sweep.sh exited $?"
-      kill $wd 2>/dev/null
-      wait $wd 2>/dev/null
-      j=$(ls -td "$JOBS/$h-$r-"* 2>/dev/null | head -1)
-      if [ "$(ls -d "$JOBS/$h-$r-"* 2>/dev/null | wc -l)" -gt "$before" ] && [ "$(scored "$j")" -gt 0 ]; then
-        mine+=("$(basename "$j")")
+      rc=0
+      TB_K=1 TB_ONLY="$TASKS" ./sweep.sh tb "$h" "$r" </dev/null || rc=$?
+      [ $rc = 0 ] || echo "sweep.sh exited $rc"
+      kill "$wd" 2>/dev/null
+      wait "$wd" 2>/dev/null
+      wd=""
+      j=$(comm -13 <(sort <<<"$before") <(jobs_of "$h-$r" | sort) | tail -1) # the job this run made, if any
+      [ -z "$j" ] || mine+=("$(basename "$j")")
+      if [ -z "$j" ] && { [ $rc = 2 ] || [ $rc = 3 ]; }; then # sweep.sh: refused, or the model did not start
+        echo "SKIP $(date '+%F %T'): $h on $r did not run in round $round (the model did not start); kept for later rounds"
+      elif [ -n "$j" ] && [ "$(scored "$j")" -gt 0 ] && [ "$(answered "$PROXYLOG/$h-$r.jsonl" "$t0")" -gt 0 ]; then
         echo "    $(basename "$j"): $(scored "$j")/$n_tasks trials scored"
       else
-        echo "DEAD $(date '+%F %T'): $h on $r produced no scored trial in round $round; dropped from later rounds"
+        echo "DEAD $(date '+%F %T'): $h on $r produced no scored trial or no model reply in round $round; dropped from later rounds"
         dead+="$h-$r "
       fi
     done
   done
 done
-echo "=== report $(date '+%F %T')"
-[ ${#mine[@]} -gt 0 ] && python3 ./tb_report.py "${mine[@]}"
-echo "OVERNIGHT DONE $(date '+%F %T')"
+trap - EXIT
+finish DONE

@@ -10,7 +10,10 @@
 # Each recipe is started, answers one warm-up request, runs `run.py TIER` with the same pinned request
 # fields, and is stopped. Every run is told the same window (ARENA_CTX, default 131072: what every
 # 24 GB recipe serves), so a recipe's larger window does not change what the harnesses do. The recipe
-# id goes into each results file. Refuses to start while a model is running; stops only what it started.
+# id goes into each results file. Refuses to start while a model is running; stops only what it started,
+# on every way out (a signal is acted on once the run in progress has returned).
+# Exit status: 0 every run finished; 1 a harness run failed (the sweep goes on); 2 nothing was started (usage,
+# a model already running); 3 a recipe did not start or could not be stopped.
 # Extra run.py flags: ARENA_ARGS (default: --repeat 3 --reasoning medium; no output cap, each harness sends its own).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,14 +32,43 @@ running=$(ls -A "$DEPLOY" 2>/dev/null || true)
 read -r -a extra <<<"${ARENA_ARGS:---repeat 3 --reasoning medium}"
 export ARENA_CTX=${ARENA_CTX:-131072}
 
+fail=0
+worse() { [ "$fail" -ge "$1" ] || fail=$1; }
+startlog=$(mktemp)
 current=""
-cleanup() { [ -z "$current" ] || "$LAI" stop "$current" >/dev/null 2>&1 || true; }
-trap cleanup EXIT INT TERM
+cleanup() { # stop the model this sweep started; a stop that fails is said, not swallowed
+  [ -n "$current" ] || return 0
+  local n
+  for n in 1 2 3; do
+    if "$LAI" stop "$current" >/dev/null 2>&1 && [ ! -e "$DEPLOY/$current" ]; then
+      current=""
+      return 0
+    fi
+    [ "$n" = 3 ] || sleep 5
+  done
+  echo "sweep: could not stop $current: stop it by hand, nothing else starts while it runs"
+  current=""
+  worse 3
+}
+trap 'cleanup; rm -f "$startlog"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 for r in "${recipes[@]}"; do
   echo "== $r"
+  running=$(ls -A "$DEPLOY" 2>/dev/null || true)
+  if [ -n "$running" ]; then # a model this sweep did not start: leave it alone
+    echo "   skipped: a model is running ($running)"
+    worse 3
+    continue
+  fi
   current=$r
-  "$LAI" run "$r" "$GPU" >/dev/null 2>&1 || true
+  if ! "$LAI" run "$r" "$GPU" >"$startlog" 2>&1; then # refused (card in use, unknown recipe): nothing to wait for
+    echo "   skipped: $(tail -n 1 "$startlog")"
+    current=""
+    worse 3
+    continue
+  fi
   state=""
   for _ in $(seq 900); do # weights already on disk load in seconds; a first download can take a while
     state=$(jq -r .state "$DEPLOY/$r/status.json" 2>/dev/null || true)
@@ -46,7 +78,7 @@ for r in "${recipes[@]}"; do
   if [[ $state != ready ]]; then
     echo "   skipped: $(jq -r '.error // .state' "$DEPLOY/$r/status.json" 2>/dev/null || echo "did not start")"
     cleanup
-    current=""
+    worse 3
     continue
   fi
   port=$(jq -r .port "$DEPLOY/$r/config.json")
@@ -62,11 +94,18 @@ for r in "${recipes[@]}"; do
       read -r -a subset <<<"$("$HERE/tb.sh" --subset)"
     fi
     for h in $harnesses; do
-      TB_TAG=$r TB_CTX=$ARENA_CTX "$HERE/tb.sh" "$h" "${subset[@]}" -k "${TB_K:-2}" || echo "   tb.sh $h exited $?"
+      # TB_UPSTREAM=local: a cloud upstream left in the environment must not turn a model sweep into a paid run
+      TB_UPSTREAM=local TB_TAG=$r TB_CTX=$ARENA_CTX "$HERE/tb.sh" "$h" "${subset[@]}" -k "${TB_K:-2}" || {
+        echo "   tb.sh $h exited $?"
+        worse 1
+      }
     done
   else
-    python3 "$HERE/run.py" "$tier" --h "$harnesses" --recipe "$r" --upstream "http://127.0.0.1:$port" "${extra[@]}" || echo "   run.py exited $?"
+    python3 "$HERE/run.py" "$tier" --h "$harnesses" --recipe "$r" --upstream "http://127.0.0.1:$port" "${extra[@]}" || {
+      echo "   run.py exited $?"
+      worse 1
+    }
   fi
   cleanup
-  current=""
 done
+exit "$fail"
