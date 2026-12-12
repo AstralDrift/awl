@@ -37,7 +37,7 @@ Omarchy Local AI serves one. If none answers, awl says so and exits. For any oth
 where it is first:
 
     export AWL_URL=https://api.example.com
-    export AWL_KEY=your-api-key          # if the server wants one
+    export AWL_KEY=your-api-key
     export AWL_MODEL=your-model-name     # if not set: the first model the server lists
     awl
 
@@ -69,7 +69,7 @@ To run one task and exit, for a script or CI:
   them, and your saved conversations.
 - **Ctrl-D** quits.
 
-`/help` lists every key and command. The full guide is [docs/using.md](docs/using.md).
+`/help` lists the keys and commands. The full guide is [docs/using.md](docs/using.md).
 
 ## What is sandboxed
 

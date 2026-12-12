@@ -77,8 +77,8 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
 
 After Harness2's propose / probe / compose. The model under test reads its own failed or slow runs on six tune tasks and proposes one general
 edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
-runs the tune tasks; if it passes at least as many and takes 5% less time, both prompts run again,
-and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
+runs the tune tasks; if it passes more of them, or as many in at least 5% less time, both prompts
+run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
 `lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
 the proposer. State: `arena/evolve/NAME/`.
 
