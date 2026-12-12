@@ -28,7 +28,8 @@ no model.
 - `--h` names the harnesses to run on the same tasks (default `"awl pi"`; `all` adds `omp` and
   `grok`). A second harness is there as a reference point: it shows whether a task or the model
   got harder, as opposed to awl getting worse. Each must be installed; adapters are in
-  `arena/adapters/`.
+  `arena/adapters/`. A harness that sends no model request for 300 s (120 s for its first) is
+  stopped as stalled.
 - Other options: `--repeat N`, `--timeout SECONDS`, `--model ID`, `--provider NAME`.
 - A task is `arena/tasks/<id>/`: `prompt.txt`, `setup/`, `check.sh`, hidden tests, `solve.sh`.
   `arena/verify_tasks.sh` proves each check fails on the untouched setup and passes after
@@ -57,14 +58,15 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
 
 - The first argument is the agent: `awl`, `pi`, `opencode`, `terminus-2`, `mini-swe-agent` or
   `hermes`. `arena/harbor/awl_agent.py` is awl's Harbor adapter; it uploads the static binary into
-  each task container.
+  each task container, and holds fixes for Harbor's mini-swe-agent and Hermes installs.
 - Every agent reaches the model through one proxy container that adds the key, logs tokens and
   cost per agent and sends the same `reasoning_effort` for all (`TB_REASONING`, default `medium`).
   Task containers get no `AGENTS.md`.
-- Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory,
-  `TB_UPSTREAM=openrouter` for OpenRouter in place of Local AI, with `TB_MODEL`
-  (default `deepseek/deepseek-v4.1-flash-1017`), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
-  (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the rest.
+- Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
+  (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
+  Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
+  (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the
+  rest, and the default model.
 
 ## Tuning the system prompt (`arena/evolve.py`)
 
@@ -73,7 +75,7 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
     python3 arena/evolve.py heldout NAME --upstream URL        # held-out tier t5: best prompt against the start
     python3 arena/evolve.py show NAME
 
-The model under test reads its own failed or slow runs on six tune tasks and proposes one general
+After Harness2's propose / probe / compose. The model under test reads its own failed or slow runs on six tune tasks and proposes one general
 edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
 runs the tune tasks; if it passes at least as many and takes 5% less time, both prompts run again,
 and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to

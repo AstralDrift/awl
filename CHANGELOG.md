@@ -76,9 +76,11 @@ old sessions that hold such calls resume unchanged.
 - The Ctrl-C and background-job checks look for their own process, seen running first. They
   matched any `sleep 100` on the machine, and passed when the command never started.
 - lint finds settings read through `num()` too: `AWL_TIMEOUT` and `AWL_CTX` were not in the settings table.
+  It checks `awl -h` against the usage text alone (all of `main.zig` also holds the line that reads
+  a setting, so that half always passed there), and a row for a setting nothing reads fails.
 
 **Docs**
-- README is a short introduction (134 lines, from 367): install, first run, what you do every
+- README is a short introduction (135 lines, from 367): install, first run, what you do every
   day, what is sandboxed and what is not, what is saved. The reference moved to
   [docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md) and
   [docs/settings.md](docs/settings.md); lint checks the settings table and the safety text there.

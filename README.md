@@ -6,9 +6,8 @@ awl is a small coding agent for the Linux terminal. You describe a task. A langu
 your files, edits them and runs commands until the task is done. You can watch, steer or stop it
 at any time.
 
-It is one static binary under 1 MB. It works with any
-OpenAI-compatible server: a model on your own GPU, a hosted API such as OpenRouter, or Gemini.
-The commands the model runs are sandboxed.
+It is one static binary under 1 MB. It works with any OpenAI-compatible server: a model on your
+own GPU, a hosted API such as OpenRouter, or Gemini. The commands the model runs are sandboxed.
 
 ## Install
 
@@ -21,7 +20,7 @@ Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
     git clone https://github.com/AstralDrift/awl && cd awl
     mise install
     mise exec -- zig build
-    cp zig-out/bin/awl ~/.local/bin/
+    cp zig-out/bin/awl ~/.local/bin/    # or any folder on your PATH
 
 Or download a binary from [Releases](https://github.com/AstralDrift/awl/releases). This README
 describes `main`, which is ahead of the last release ([CHANGELOG.md](CHANGELOG.md)).
@@ -33,12 +32,13 @@ Start awl in the project you want to work on:
     cd my-project
     awl
 
-With no settings, awl talks to Omarchy Local AI on this machine. For any other server, set three
-variables first:
+With no settings, awl looks for a model server on this machine at `http://127.0.0.1:12434`, where
+Omarchy Local AI serves one. If none answers, awl says so and exits. For any other server, say
+where it is first:
 
     export AWL_URL=https://api.example.com
-    export AWL_KEY=your-api-key
-    export AWL_MODEL=your-model-name
+    export AWL_KEY=your-api-key          # if the server wants one
+    export AWL_MODEL=your-model-name     # if not set: the first model the server lists
     awl
 
 Gemini on Google Cloud has its own page: [docs/gemini.md](docs/gemini.md).
@@ -47,7 +47,7 @@ Then type what you want and press Enter:
 
     › the tests in tests/test_api.py fail, find out why and fix it
 
-To run one task without the TUI, for a script or CI:
+To run one task and exit, for a script or CI:
 
     awl -p "fix the failing test"
 
