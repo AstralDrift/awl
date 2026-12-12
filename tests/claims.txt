@@ -79,3 +79,4 @@ tests/sandbox.sh | ESCAPED-dns | a command with no network cannot resolve names 
 tests/sandbox.sh | under /run that this user can connect to | every socket under /run that the user could connect to is hidden
 tests/sandbox.sh | AWL_SANDBOX_SOCKETS keeps a named socket under /run | AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable
 tests/sandbox.sh | write makes no folder outside the project | write makes no folder through a link swapped in while it runs
+tests/tui.py | /diff does not run a nested repository's fsmonitor | /diff does not run the config of a repository a command made inside the project

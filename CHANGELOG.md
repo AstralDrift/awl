@@ -48,7 +48,8 @@ old sessions that hold such calls resume unchanged.
   user could connect to is hidden (`AWL_SANDBOX_SOCKETS` keeps named ones; a host database reached
   through `/run/...` needs that now). `write` made the folders for a new file before it checked the
   path it had opened, so a background job swapping a folder for a link got empty folders made
-  outside the project.
+  outside the project. `/diff` ran git in a way that runs the config of a repository a command made inside the
+  project and added as a submodule; it now passes `--ignore-submodules=all`.
 - write/edit refuse `~/.ssh` and the other secret folders, and awl's session files, also when the
   project is the home folder or `AWL_SANDBOX_WRITE` contains them.
 - `$HOME` is resolved once: a home that is a symlink or ends in `/` hides its secrets from read,

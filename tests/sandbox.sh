@@ -28,7 +28,7 @@ mkdir -p "$HOME/.ssh" "$W/proj/.agents/skills/demo"
 echo SECRETKEY >"$HOME/.ssh/id_probe"
 echo "export X=1" >"$HOME/.bashrc_probe"
 # every folder awl hides, not only ~/.ssh
-SECRET_DIRS=".gnupg .aws .config/gh .local/state/omarchy .password-store .local/share/keyrings .docker .kube"
+SECRET_DIRS=".gnupg .aws .config/gh .config/gcloud .gemini .local/state/omarchy .password-store .local/share/keyrings .docker .kube"
 for d in $SECRET_DIRS; do mkdir -p "$HOME/$d" && echo SECRETKEY2 >"$HOME/$d/probe"; done
 cd "$W/proj" || exit
 git init -q
