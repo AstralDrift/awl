@@ -71,3 +71,15 @@ tests/sandbox.sh | more sockets than can be hidden | the sandbox refuses to star
 tests/sandbox.sh | awl killed: its command and its background job die | background jobs never outlive awl
 tests/e2e.sh | credentials withheld from the model, the session and the view | credentials in tool output are withheld from the model and the session file
 tests/e2e.sh | a resumed session written before redaction does not send its keys | a resumed session written before is redacted too
+tests/sandbox.sh | ESCAPED-gitmove | .git cannot be moved or replaced with another repository by a command
+tests/sandbox.sh | ESCAPED-gitfile | a .git file (a linked worktree, a submodule) is read-only to commands
+tests/sandbox.sh | .git/commondir behind | a .git/commondir a command creates is moved aside like the other guarded paths
+tests/sandbox.sh | ESCAPED-plangit | plan mode: .git is read-only with the rest of the project
+tests/sandbox.sh | ESCAPED-dns | a command with no network cannot resolve names through systemd-resolved
+tests/sandbox.sh | under /run that this user can connect to | every socket under /run that the user could connect to is hidden
+tests/sandbox.sh | AWL_SANDBOX_SOCKETS keeps a named socket under /run | AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable
+tests/sandbox.sh | write makes no folder outside the project | write makes no folder through a link swapped in while it runs
+tests/tui.py | /diff does not run a nested repository's fsmonitor | /diff does not run the config of a repository a command made inside the project
+tests/sandbox.sh | sockets in a /run of our own | under /run: hidden three folders deep, in a folder that cannot be listed and behind a link, reachable deeper
+tests/sandbox.sh | a .git that is a link to a folder | a project whose .git is a symbolic link: the sandbox starts and git works
+tests/sandbox.sh | paths over 1024 bytes | guarded files and secrets are masked when the project and home paths are longer than 1024 bytes
