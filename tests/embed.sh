@@ -62,6 +62,7 @@ run -- "do it"
 [ "$OUT" = $'Working.\nAll done.' ] && ok "-p: stdout is the model's text, one reply per line, the final reply last" || bad "-p stdout" "$OUT"
 [[ $SESSION == "$W"/state/awl/sessions/*.jsonl ]] && ok "session file in \$XDG_STATE_HOME/awl/sessions/" || bad "session path" "'$SESSION' $(find "$W/state" "$H/.local/state" -name '*.jsonl')"
 py '
+assert len(reqs) == 3, len(reqs)  # with no request at all, "never sent the key" would hold too
 assert all(r["_auth"].strip() == "Bearer" for r in reqs), [r["_auth"] for r in reqs]  # the server trims the space
 ' && ok "AWL_KEY set but empty: sent as is, the key file is never read" || bad "empty AWL_KEY" "see above"
 py '
@@ -110,6 +111,38 @@ run -- "x"
 [ $RC -eq 1 ] && ok "model unreachable: exit 1" || bad "unreachable exit" "rc=$RC"
 run AWL_MODE=yolo -- "x"
 [ $RC -eq 2 ] && ok "bad setting (AWL_MODE=yolo): exit 2" || bad "bad setting exit" "rc=$RC"
+
+# 3b. Exit 2 means nothing ran: bad arguments print the usage on stderr, a bad numeric setting
+#     names itself, and neither sends a request. -h is the usage on stdout, exit 0.
+echo '[{"content":"asked"}]' >"$W/never.json"
+serve "$W/never.json"
+# cli [VAR=value...] -- ARGS...: awl ARGS in the embedder's environment. Sets RC, OUT (stdout), ERR (stderr).
+cli() {
+  local envs=()
+  while [ "$1" != -- ]; do envs+=("$1") && shift; done
+  shift
+  OUT=$(cd "$W/proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" \
+    AWL_URL="http://127.0.0.1:$PORT" AWL_KEY= AWL_MODE=auto AWL_MODEL=m "${envs[@]}" "$AWL" "$@" </dev/null 2>"$W/err")
+  RC=$?
+  ERR=$(cat "$W/err")
+}
+cli -- -h
+[[ $RC -eq 0 && $OUT == "usage: awl "* && $OUT == *AWL_URL* && -z $ERR ]] && ok "-h: usage on stdout, exit 0" || bad "-h" "rc=$RC out='${OUT:0:80}' err='${ERR:0:80}'"
+cli -- --no-such-flag -p x
+[[ $RC -eq 2 && -z $OUT && $ERR == "usage: awl "* ]] && ok "unknown flag: usage on stderr, exit 2" || bad "unknown flag" "rc=$RC out='${OUT:0:80}' err='${ERR:0:80}'"
+cli -- -p ""
+[[ $RC -eq 2 && -z $OUT && $ERR == "usage: awl "* ]] && ok "empty -p: usage on stderr, exit 2" || bad "empty -p" "rc=$RC out='${OUT:0:80}' err='${ERR:0:80}'"
+cli -- -c -r "$W/any.jsonl" -p x
+[[ $RC -eq 2 && -z $OUT && $ERR == "usage: awl "* ]] && ok "-c with -r: usage on stderr, exit 2" || bad "-c with -r" "rc=$RC out='${OUT:0:80}' err='${ERR:0:80}'"
+cli AWL_MAX_STEPS=many -- -p x
+[[ $RC -eq 2 && -z $OUT && $ERR == *'AWL_MAX_STEPS must be a whole number, not "many"'* ]] && ok "AWL_MAX_STEPS=many: exit 2, the setting named" || bad "bad numeric setting" "rc=$RC out='${OUT:0:80}' err='${ERR:0:120}'"
+cli AWL_MAX_STEPS=0 -- -p x
+[[ $RC -eq 2 && $ERR == *"AWL_MAX_STEPS must be at least 1"* ]] && ok "AWL_MAX_STEPS=0: exit 2" || bad "AWL_MAX_STEPS=0" "rc=$RC err='${ERR:0:120}'"
+[ ! -s "$LOG" ] && ok "none of the exit 2 runs sent a request" || bad "exit 2 runs sent a request" "$(head -c 300 "$LOG")"
+# control: the same call with nothing wrong does run
+cli -- -p x
+[[ $RC -eq 0 && $OUT == "asked" && $(wc -l <"$LOG") -eq 1 ]] && ok "control: the same call without the mistake runs (1 request)" || bad "exit 2 control" "rc=$RC out='$OUT' err='${ERR:0:120}'"
+stop
 
 # 4. Plan mode, timeouts, background jobs and their limit, and the no-terminal network refusal.
 cat >"$W/more.json" <<'EOF'
@@ -230,9 +263,9 @@ sumpy "assert s['status'] == 'error' and s['exit'] == 2 and s['steps'] == 0 and 
 serve "$W/hi.json"
 rm -f "$W/sum.json"
 run -- "hi"
-[ ! -e "$W/sum.json" ] && ok "no AWL_SUMMARY: no summary file" || bad "summary without AWL_SUMMARY" "file written"
+[ $RC -eq 0 ] && [ "$OUT" = ok ] && [ ! -e "$W/sum.json" ] && ok "no AWL_SUMMARY: no summary file" || bad "summary without AWL_SUMMARY" "file written"
 run AWL_SUMMARY=/nonexistent/dir/sum.json -- "hi"
-[ $RC -eq 0 ] && ok "AWL_SUMMARY in a missing directory: the run still exits 0" || bad "unwritable AWL_SUMMARY" "rc=$RC"
+[ $RC -eq 0 ] && [ "$OUT" = ok ] && ok "AWL_SUMMARY in a missing directory: the run still exits 0" || bad "unwritable AWL_SUMMARY" "rc=$RC out=$OUT"
 stop
 
 echo "embed: $pass passed, $fail failed"

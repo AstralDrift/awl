@@ -191,6 +191,7 @@ serve "$W/ag.json"
 (cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AWL_AGENTS=off loads none" || bad "AWL_AGENTS=off" "see above"
 import sys
+assert sys.argv[1].startswith("You are awl, a coding agent"), sys.argv[1][:200]  # a request was sent: an empty prompt has no rules either
 assert "-RULE" not in sys.argv[1], sys.argv[1][-300:]
 EOF2
 stop
@@ -277,7 +278,9 @@ out=$(cd "$W" && env -u AWL_URL GOOGLE_CLOUD_PROJECT=acme AWL_KEY=k "$W/agy" -p 
 rc=$?
 case "$out" in *"--model or AWL_MODEL"*) [ $rc -eq 2 ] && ok "agy without a model: exit 2, says how to pick one" || bad "agy no model: exit $rc" "$out" ;; *) bad "agy no model" "$out" ;; esac
 out=$(cd "$W" && "$AWL" -p hi --output-format stream-json 2>&1)
-[ $? -eq 2 ] && ok "--output-format stream-json is refused (exit 2)" || bad "stream-json" "$out"
+rc=$?
+# exit 2 alone is what any unknown flag gives: the message must say which values work
+case "$out" in "awl: --output-format takes text or json"*) [ $rc -eq 2 ] && ok "--output-format stream-json is refused (exit 2, names text and json)" || bad "stream-json: exit $rc" "$out" ;; *) bad "stream-json" "$out" ;; esac
 
 # 2d. project skills: name + description listed, body left for the model to read
 mkdir -p "$W/skp/.git" "$W/skp/sub" "$W/skp/.agents/skills/demo"
@@ -292,6 +295,63 @@ want = f"\nIn {sys.argv[2]}/skp/.agents/skills/<name>/SKILL.md:\n- demo: Demo sk
 assert want in s, s[s.find("# Skills"):][:400]
 assert "SECRET-BODY" not in s
 EOF
+stop
+
+# 2e. flags and settings that shape the request: --effort, --model, AWL_REASONING=off, AWL_ROOTCAUSE=0,
+# AWL_SYSTEM, AWL_CTX; the first run is the control with none of them
+echo '[{"content":"ok"}]' >"$W/fl.json"
+echo "CUSTOM-SYSTEM-PROMPT" >"$W/sys.txt"
+serve "$W/fl.json"
+(cd "$W" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && "$AWL" -p hi --effort high --model other-model >/dev/null 2>&1)
+(cd "$W" && AWL_REASONING=off AWL_ROOTCAUSE=0 "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_SYSTEM=$W/sys.txt AWL_CTX=8000 "$AWL" -p hi >/dev/null 2>&1)
+python3 - "$LOG" <<'EOF2' && ok "--effort, --model, AWL_REASONING=off, AWL_ROOTCAUSE=0, AWL_SYSTEM and AWL_CTX reach the request" || bad "flags and settings in the request" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 4, len(r)
+sysmsg = [x["messages"][0]["content"] for x in r]
+builtin, root = "You are awl, a coding agent in a terminal.", "\n- Fix root causes, not symptoms:"
+assert (r[0]["model"], r[0]["reasoning_effort"], r[0]["max_tokens"]) == ("fake-model", "medium", 65536), r[0]
+assert sysmsg[0].startswith(builtin) and root in sysmsg[0], sysmsg[0][:300]
+assert (r[1]["model"], r[1]["reasoning_effort"]) == ("other-model", "high"), (r[1]["model"], r[1].get("reasoning_effort"))
+assert "reasoning_effort" not in r[2], r[2]["reasoning_effort"]
+assert sysmsg[2].startswith(builtin) and root not in sysmsg[2], sysmsg[2][:600]
+assert sysmsg[3].startswith("CUSTOM-SYSTEM-PROMPT\n") and builtin not in sysmsg[3], sysmsg[3][:300]
+assert 1024 <= r[3]["max_tokens"] <= 8000 - 256, r[3]["max_tokens"]  # AWL_CTX: the reply cap fits the window it names
+EOF2
+stop
+
+# 2f. -r FILE resumes that session, not the newest one in the folder
+mkdir -p "$W/rs"
+echo '[{"content":"one"}]' >"$W/r1.json"
+serve "$W/r1.json"
+(cd "$W/rs" && XDG_STATE_HOME=$W/rstate "$AWL" -p "FIRST-TASK" >/dev/null 2>&1)
+first=$(ls "$W"/rstate/awl/sessions/*.jsonl)
+(cd "$W/rs" && XDG_STATE_HOME=$W/rstate "$AWL" -p "SECOND-TASK" >/dev/null 2>&1)
+stop
+echo '[{"content":"resumed by file"}]' >"$W/r2.json"
+serve "$W/r2.json"
+out=$(cd "$W/rs" && XDG_STATE_HOME=$W/rstate "$AWL" -r "$first" -p "third" 2>&1)
+python3 - "$LOG" "$out" "$(ls "$W"/rstate/awl/sessions/*.jsonl | wc -l)" <<'EOF2' && ok "-r FILE resumes the named session" || bad "-r FILE" "$out"
+import json, sys
+u = [m["content"] for m in json.loads(open(sys.argv[1]).readline())["messages"] if m["role"] == "user"]
+assert u == ["FIRST-TASK", "third"], u
+assert sys.argv[2] == "resumed by file" and sys.argv[3] == "2", sys.argv[2:]  # continued in place: no third file
+EOF2
+stop
+
+# 2g. AWL_MODE=ask without a terminal refuses a command; --dangerously-skip-permissions runs it
+mkdir -p "$W/perm"
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo ran >ran.txt"}}]},{"content":"end"}]' >"$W/perm.json"
+serve "$W/perm.json"
+(cd "$W/perm" && AWL_MODE=ask "$AWL" -p go >/dev/null 2>&1)
+refused=$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readlines()[-1])["messages"][-1]["content"][:27])' "$LOG")
+[ "$refused" = "not run: ask mode needs the" ] && [ ! -e "$W/perm/ran.txt" ] && ok "AWL_MODE=ask under -p: the command is refused and does not run" || bad "ask under -p" "result='$refused' ran.txt: $(cat "$W/perm/ran.txt" 2>&1)"
+stop
+serve "$W/perm.json"
+(cd "$W/perm" && AWL_MODE=ask "$AWL" --dangerously-skip-permissions -p go >/dev/null 2>&1)
+[ "$(cat "$W/perm/ran.txt" 2>/dev/null)" = ran ] && ok "--dangerously-skip-permissions runs it" || bad "--dangerously-skip-permissions" "ran.txt: $(cat "$W/perm/ran.txt" 2>&1)"
 stop
 
 # 3. server error is reported, exit 1
@@ -316,6 +376,16 @@ serve "$W/r400.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
 rc=$?
 [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && ok "400 not retried" || bad "400 not retried" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+
+# 3b2. AWL_TIMEOUT: a model that sends nothing for that long ends the request (the default is 600 s)
+echo '[{"delay":20,"content":"too late"}]' >"$W/stall.json"
+serve "$W/stall.json"
+t0=$(date +%s)
+out=$(cd "$W" && AWL_TIMEOUT=1 AWL_RETRIES=0 "$AWL" -p hi 2>&1)
+rc=$?
+s=$(($(date +%s) - t0))
+case "$out" in *"for 1 s (AWL_TIMEOUT); giving up"*) [ $rc -eq 1 ] && [ $s -le 5 ] && ok "AWL_TIMEOUT=1: a silent model is given up on after 1 s, exit 1" || bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; *) bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; esac
 stop
 
 # 3c. Ctrl-C during a retry wait stops at once
@@ -346,31 +416,50 @@ rc=$?
 stop
 
 # 6. Ctrl-C during a long tool returns fast and kills the process group
-echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 100"}}]},{"content":"after"}]' >"$W/sleep.json"
+# A sleep length no other process has ("sleep 100" matched every such process on the machine), and
+# it must be seen running first: when nothing started, "not running afterwards" proves nothing.
+stag=1$$.5
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep '"$stag"'"}}]},{"content":"after"}]' >"$W/sleep.json"
 serve "$W/sleep.json"
 (cd "$W" && exec "$AWL" -p go >/dev/null 2>&1) &
 apid=$!
-sleep 0.5
+for _ in $(seq 50); do [ "$(pgrep -fc "^sleep $stag\$")" = 1 ] && break; sleep 0.1; done
+started=$(pgrep -fc "^sleep $stag\$")
+sleep 0.2
 t0=$(date +%s%N)
 kill -INT $apid
 wait $apid
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 130 ] && [ $ms -lt 100 ] && ok "ctrl-c in tool (${ms} ms)" || bad "ctrl-c in tool" "rc=$rc ${ms} ms"
-pgrep -f "sleep 100" >/dev/null && bad "ctrl-c kills group" "sleep still running" || ok "ctrl-c kills group"
+after=$(pgrep -fc "^sleep $stag\$")
+[ "$started" = 1 ] && [ "$after" = 0 ] && ok "ctrl-c kills group" || bad "ctrl-c kills group" "the command's sleep: $started running before Ctrl-C (want 1), $after after (want 0)"
+pkill -f "^sleep $stag\$" 2>/dev/null
 stop
 
 # 6b. background jobs: started through the model, killed when awl exits
-echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 77","background":true}}]},{"content":"started"}]' >"$W/bg.json"
+# The job leaves a file when it starts, and a second command sees it: "not running afterwards"
+# alone would pass if the job never ran.
+btag=7$$.5
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo up >bg-marker.txt; sleep '"$btag"'","background":true}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; cat bg-marker.txt"}}]},{"content":"started"}]' >"$W/bg.json"
 serve "$W/bg.json"
-out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
+(cd "$W" && exec "$AWL" -p go >"$W/bg.out" 2>/dev/null) &
+apid=$!
+for _ in $(seq 50); do [ "$(pgrep -fc "^sleep $btag\$")" = 1 ] && break; sleep 0.02; done
+bstarted=$(pgrep -fc "^sleep $btag\$")
+wait $apid
+out=$(cat "$W/bg.out")
 python3 - "$LOG" <<'EOF' && ok "background job started" || bad "background job" "$out"
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
-assert [x for x in m if x["role"] == "tool"][0]["content"].startswith("started background job ")
+t = [x["content"] for x in m if x["role"] == "tool"]
+assert t[0].startswith("started background job "), t[0]
+assert t[1].startswith("up\n"), t[1]  # the job ran: the next command reads the file it wrote
 EOF
 sleep 0.3
-pgrep -f "^sleep 77" >/dev/null && bad "background job killed on exit" "still running" || ok "background job killed on exit"
+after=$(pgrep -fc "^sleep $btag\$")
+[ "$out" = started ] && [ "$bstarted" = 1 ] && [ "$after" = 0 ] && ok "background job killed on exit" || bad "background job killed on exit" "out=$out; the job's sleep: $bstarted running while awl ran (want 1), $after after it exited (want 0)"
+pkill -f "^sleep $btag\$" 2>/dev/null
 stop
 
 # 7. session written and resumable
