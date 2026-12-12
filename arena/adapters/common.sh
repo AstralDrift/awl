@@ -10,6 +10,15 @@ KEY=$(cat "$HOME/.local/state/omarchy/local-ai/gateway.key")
 CTX=${ARENA_CTX:-262144}
 STATE=$HOME/.local/state/awl-arena
 mkdir -p "$STATE"
+# ARENA_HOME (set by run.py): an empty home for this run, so no harness reads the user's skills, global
+# instructions or settings (awl and pi read ~/.agents/skills). The key and $STATE above come from the real
+# home; Zig's package and build cache stays shared, so a build task does not start cold.
+if [ -n "${ARENA_HOME:-}" ]; then
+  export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-$HOME/.cache/zig}
+  mkdir -p "$ARENA_HOME"
+  printf '[user]\n\tname = arena\n\temail = arena@localhost\n[init]\n\tdefaultBranch = main\n' >"$ARENA_HOME/.gitconfig"
+  export HOME=$ARENA_HOME
+fi
 cd "$WD" || exit
 
 pi_models() { # write a pi/omp models.json into $1
