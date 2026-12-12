@@ -10,7 +10,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 commands and file changes (it behaved like `auto`), and `AWL_MODE=plan` runs bash with the project
 read-only. Unattended runs that relied on either need `AWL_MODE=auto`.
 
-**No `grep` or `find` tool**: the model searches with grep, rg or find through bash, as pi does.
+**No `grep` or `find` tool**: the model searches with grep, rg or find through bash.
 A model called the grep tool without its `pattern` and then wrote one tool call without end (arena,
 Qwen4-35B-A3B). A call to either name now gets `unknown tool: grep. Search with bash instead: …`;
 old sessions that hold such calls resume unchanged.
@@ -69,6 +69,21 @@ old sessions that hold such calls resume unchanged.
   under `CI=true`. `tests/nosandbox.sh` covers `AWL_SANDBOX=off` and a sandbox that cannot start.
 - CI runs Ubuntu 22.04, Fedora, Debian, root, stock Ubuntu 24.04 and unprivileged containers, and
   every suite against the release binary. `tests/claims.txt` ties each sandbox promise to its check.
+- `tests/all.sh` runs every suite one after another and lists what was skipped;
+  [docs/development.md](docs/development.md) says what each suite covers and needs.
+- The embedding contract's exit 2 cases are checked (`-h`, an unknown flag, an empty `-p`, `-c`
+  with `-r`, a numeric setting that is not a number), and that none of them sends a request.
+- The Ctrl-C and background-job checks look for their own process, seen running first. They
+  matched any `sleep 100` on the machine, and passed when the command never started.
+- lint finds settings read through `num()` too: `AWL_TIMEOUT` and `AWL_CTX` were not in the settings table.
+
+**Docs**
+- README is a short introduction (134 lines, from 367): install, first run, what you do every
+  day, what is sandboxed and what is not, what is saved. The reference moved, unchanged, to
+  [docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md) and
+  [docs/settings.md](docs/settings.md); lint checks the settings table and the safety text there.
+- The benchmark tables left the README. How to run the benchmarks is in
+  [docs/benchmarks.md](docs/benchmarks.md), and every result stays in `arena/LOG.md`.
 
 ## v0.1.0 (2026-11-02)
 

@@ -1,0 +1,84 @@
+# Running the benchmarks
+
+For people working on awl. Nothing here is needed to use it. The benchmarks answer one question:
+did a change to awl make it solve more tasks, or the same tasks with fewer tokens or less time?
+Every run goes through `arena/proxy.py`, which records requests, tokens, cached tokens, cost and
+model time, so two runs can be compared.
+
+Results are not kept in this file. Every experiment gets a dated row in
+[arena/LOG.md](../arena/LOG.md): hypothesis, change, result, decision. One run of a task set is
+noisy, so repeat a run before reading a small difference as real.
+
+All of these need a model: the Omarchy Local AI server on this machine (the default), or
+OpenRouter with a key in `~/.local/state/awl-arena/openrouter.key` (which costs money; each
+script takes a budget in dollars and stops at it). `arena/run.py t0` is the exception: it needs
+no model.
+
+## Arena: awl's own tasks
+
+    python3 arena/run.py t0                                   # no model: zig build check + e2e
+    python3 arena/run.py t3                                   # the t3 tasks, twice each, on Local AI
+    python3 arena/run.py t3 --upstream openrouter --budget 1  # the same on OpenRouter, at most $1
+    python3 arena/run.py t3 --h "awl" --tasks flaky,refactor  # one harness, chosen tasks
+    python3 arena/status.py                                   # progress of a running arena
+    python3 arena/report.py [results.jsonl] [--accept]        # the table for a finished run
+
+- Tiers (`arena/tiers.txt`): `t1` and `t2` are short fixes, `t3` real coding and build tasks,
+  `t4` long tasks, `t5` 40 to 100 steps in a small context window.
+- `--h` names the harnesses to run on the same tasks (default `"awl pi"`; `all` adds `omp` and
+  `grok`). A second harness is there as a reference point: it shows whether a task or the model
+  got harder, as opposed to awl getting worse. Each must be installed; adapters are in
+  `arena/adapters/`.
+- Other options: `--repeat N`, `--timeout SECONDS`, `--model ID`, `--provider NAME`.
+- A task is `arena/tasks/<id>/`: `prompt.txt`, `setup/`, `check.sh`, hidden tests, `solve.sh`.
+  `arena/verify_tasks.sh` proves each check fails on the untouched setup and passes after
+  `solve.sh`. Run it after adding or changing a task.
+- Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
+  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked).
+
+Two more scripts run awl on its own repository, in a throwaway clone with no git remote:
+
+    arena/dogfood.sh NAME PROMPT_FILE --h awl   # a real task from the backlog; changes stay in /tmp/awl-dogfood/
+    arena/qa.sh NAME                            # a QA task from arena/qa/NAME.txt, then the clone's own checks
+
+`dogfood.sh` uses OpenRouter and, without `--h`, gives the same task to awl and pi in separate clones.
+
+## Terminal-Bench 2.0 (Harbor)
+
+Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
+
+    harbor dataset download terminal-bench@2.0 -o arena/results/tb/tb2   # once
+    arena/tb.sh awl -i fix-git                    # one task
+    arena/tb.sh awl $(arena/tb.sh --subset)       # the 20-task subset (4 easy, 16 medium)
+    arena/tb.sh awl $(arena/tb.sh --smoke)        # 4 quick tasks: catches breakage
+    python3 arena/tb_report.py                    # per-task table, tokens, time
+
+- The first argument is the agent: `awl`, `pi`, `opencode`, `terminus-2`, `mini-swe-agent` or
+  `hermes`. `arena/harbor/awl_agent.py` is awl's Harbor adapter; it uploads the static binary into
+  each task container.
+- Every agent reaches the model through one proxy container that adds the key, logs tokens and
+  cost per agent and sends the same `reasoning_effort` for all (`TB_REASONING`, default `medium`).
+  Task containers get no `AGENTS.md`.
+- Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory,
+  `TB_UPSTREAM=openrouter` for OpenRouter in place of Local AI, with `TB_MODEL`
+  (default `deepseek/deepseek-v4.1-flash-1017`), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
+  (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the rest.
+
+## Tuning the system prompt (`arena/evolve.py`)
+
+    python3 arena/evolve.py init NAME                          # start from the built-in system prompt
+    python3 arena/evolve.py step NAME --steps 3 --upstream URL # propose, probe, confirm, adopt or reject
+    python3 arena/evolve.py heldout NAME --upstream URL        # held-out tier t5: best prompt against the start
+    python3 arena/evolve.py show NAME
+
+The model under test reads its own failed or slow runs on six tune tasks and proposes one general
+edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
+runs the tune tasks; if it passes at least as many and takes 5% less time, both prompts run again,
+and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
+`lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
+the proposer. State: `arena/evolve/NAME/`.
+
+## Recording a result
+
+Add a row to [arena/LOG.md](../arena/LOG.md) for every experiment, kept or not. A decision that
+says `next: …` is a promise: `zig build lint` fails once it is 14 days old without a follow-up.
