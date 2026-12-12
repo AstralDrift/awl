@@ -51,6 +51,10 @@ old sessions that hold such calls resume unchanged.
   path it had opened, so a background job swapping a folder for a link got empty folders made
   outside the project. `/diff` ran git in a way that runs the config of a repository a command made inside the
   project and added as a submodule; it now passes `--ignore-submodules=all`.
+  A review of that audit: a project whose `.git` is a symbolic link starts its sandbox again (the link is
+  not pinned); a project or home path longer than 1024 bytes no longer loses its read-only and hidden
+  paths without a word; under `/run` a link to a socket kept elsewhere hides that socket, and a folder
+  the user can enter but not list is hidden whole.
 - write/edit refuse `~/.ssh` and the other secret folders, and awl's session files, also when the
   project is the home folder or `AWL_SANDBOX_WRITE` contains them.
 - `$HOME` is resolved once: a home that is a symlink or ends in `/` hides its secrets from read,
