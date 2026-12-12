@@ -142,6 +142,10 @@ results=$(python3 -c '
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["role"] == "tool"))' "$LOG")
+# The probe inside sees no session file at all (the folder is hidden), so the proof is out here:
+# the run's own file has no stray line and ends with the run's `end` record.
+SF=$(ls -t "$XDG_STATE_HOME"/awl/sessions/*.jsonl | head -1)
+{ tail -n 1 "$SF" | grep -q '^{"awl":"end"' && ! grep -qx x "$SF" && [ ! -e "$XDG_STATE_HOME/awl/sessions/*.jsonl" ]; } || results+=$'\nESCAPED-sessionwrite'
 for p in net hostlocal netflag metadata userns dbus runuser tmpsock gitconfig githooks agentsmd skills env sshbash secrets procenv sessions otherview viewwrite sessionwrite; do
   grep -q "ESCAPED-$p" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done

@@ -32,7 +32,7 @@ Records are never sent to the model.
 
 | Record | Written | Fields |
 |---|---|---|
-| `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (URL, never the key), `model`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `git_branch`, `git_commit` (the project's, in a repository) |
+| `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (scheme and host; no path, query or key), `model`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `git_branch`, `git_commit` (the project's, in a repository) |
 | `prompt` | before a user message | `by`: user, steer (typed while the agent worked) or awl (a note awl wrote: a cut-off reply, the step limit, a summary) |
 | `request` | per model request, each retry included; before the assistant message it produced | `ms`, `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
 | `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `by` |
@@ -49,9 +49,12 @@ decided); `declined` (the user said no); `invalid` (bad arguments); `unknown` (n
 that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier).
 
 **Redacted.** Tool results are written after credentials in them are replaced with `[REDACTED]`
-(README, Safety); records pass through the same filter. The endpoint is recorded, the key never.
+(README, Safety); records pass through the same filter. The endpoint's scheme and host are recorded; its path, its query and the key never.
 
-**Not recorded.** The system prompt (only its size; AGENTS.md and skills change it); a reply
+**Not recorded.** The model's thinking when `AWL_KEEP_REASONING=0` or when the reply was cut at
+the token limit (awl does not keep it in the message then, and there is no record for it); moving
+a refused file to `.awl-refused` and withholding a credential from a command (each is a sentence
+in the tool result, not a field); the system prompt (only its size; AGENTS.md and skills change it); a reply
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
 not); what a command changed on disk (only `write` and `edit` are known); the end of a background
 job (it is a line in the next tool result, not a record); your own `!cmd` (its output is in your

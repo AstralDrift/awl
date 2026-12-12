@@ -203,8 +203,9 @@ pub fn sessionStart(how: []const u8) void {
     const bo = @import("build_options");
     const w = session.event("start", sys.wallMs()) orelse return;
     w.print(",\"how\":\"{s}\",\"version\":\"{s}\",\"commit\":\"{s}\",\"pid\":{d},\"ui\":\"{s}\",\"endpoint\":", .{ how, bo.version, bo.commit[0..@min(7, bo.commit.len)], std.os.linux.getpid(), if (!ui.oneshot) "tui" else if (@import("agents.zig").kind == .bg) "bg" else "print" });
-    var eb: [600]u8 = undefined;
-    bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host, cfg.url.base }) catch cfg.url.host);
+    // Scheme and host only: a proxy URL's path or query can carry a token.
+    var eb: [300]u8 = undefined;
+    bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host }) catch cfg.url.host);
     w.add(",\"model\":");
     bufm.str(w, cfg.model);
     w.print(",\"mode\":\"{s}\",\"sandbox\":\"{s}\",\"network\":\"{s}\",\"context\":\"{s}\",\"window\":{d},\"system_bytes\":{d}", .{

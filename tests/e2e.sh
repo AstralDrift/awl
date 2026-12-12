@@ -904,7 +904,7 @@ folder  W/lg/proj
 started DATE TIME UTC
 
 HH:MM:SS  awl 0.1.0 (COMMIT) started · bg · mode ask · sandbox off · network off
-          model fake-model at http://127.0.0.1:PORT/v1
+          model fake-model at http://127.0.0.1:PORT
 
 HH:MM:SS  you
     tidy the project

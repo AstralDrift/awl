@@ -19,6 +19,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Messages are unchanged and records are never sent to the model. Records are lines with an
   `"awl"` key, which docs/embedding.md has always said to skip: an embedder that does needs no
   change, and an older awl resumes a newer file. Sessions from before still list, show and resume.
+  **A program that reads every line after the first as a message must now skip those lines.**
 - A `/new` after `/model` names the model in use in the new file's first line (it named the one awl
   started with).
 

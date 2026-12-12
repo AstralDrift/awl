@@ -95,7 +95,7 @@ for i, l in enumerate(lines):
     if l.get("awl") in ("prompt", "request", "tool"):
         assert lines[i + 1].get("role") == {"prompt": "user", "request": "assistant", "tool": "tool"}[l["awl"]], (l, lines[i + 1])
 st = recs[0]
-assert st["how"] == "new" and st["ui"] == "print" and st["model"] == "m" and st["mode"] == "auto" and st["endpoint"].startswith("http://127.0.0.1:") and st["endpoint"].endswith("/v1"), st
+assert st["how"] == "new" and st["ui"] == "print" and st["model"] == "m" and st["mode"] == "auto" and re.fullmatch(r"http://127\.0\.0\.1:\d+", st["endpoint"]), st
 assert st["version"] == lines[0]["awl"] and re.fullmatch(r"[0-9a-f]{7}|unknown", st["commit"]) and st["pid"] > 0 and st["sandbox"] in ("on", "off", "missing"), st
 assert recs[1]["by"] == "user", recs[1]
 rq = recs[2]
