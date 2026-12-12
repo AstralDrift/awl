@@ -29,6 +29,15 @@ old sessions that hold such calls resume unchanged.
 - `GEMINI.md` is loaded where a folder has no `AGENTS.md`, and guarded like it. The model's
   commands no longer see `~/.config/gcloud` or `~/.gemini`.
 
+**The TUI**
+- `/help` is a table: each key and command on its own row with what it does, laid out for the
+  terminal's width (commands in two columns from 100 columns; nothing breaks mid-word at 80). Keys
+  and commands are in the text color, descriptions muted, headings in the accent color.
+- The Tab picker after `/` shows what each command does and filters on names only. A picker with
+  more rows than it shows says how many are below.
+- A mistyped command names the one meant (`/hlep`: "did you mean /help?").
+- The welcome hint line says what each key does, and that `/` then Tab lists the commands.
+
 **Sandbox**
 - write/edit refuse `~/.ssh` and the other secret folders, and awl's session files, also when the
   project is the home folder or `AWL_SANDBOX_WRITE` contains them.
