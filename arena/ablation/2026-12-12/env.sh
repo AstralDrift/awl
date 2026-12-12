@@ -5,9 +5,9 @@
 # their install paths, and nothing else from the caller's environment.
 MISE=/home/astraldrift/.local/share/mise/installs
 TOOLS=$MISE/zig/0.16.0/bin:$MISE/hyperfine/2.0.0/.mise-bins:$MISE/shellcheck/0.11.0/shellcheck-v0.11.0:$MISE/actionlint/1.7.12:$MISE/ruff/0.17.1/.mise-bins
-CLAUDE=/usr/bin/claude
-AGENT_MODEL=claude-opus-5-5
-JUDGE_MODEL=claude-sonnet-5-5
+export CLAUDE=/usr/bin/claude
+export AGENT_MODEL=claude-opus-5-5
+export JUDGE_MODEL=claude-sonnet-5-5
 clean_env() { # clean_env HOME_DIR [VAR=value...] -- command...
   local h=$1
   shift

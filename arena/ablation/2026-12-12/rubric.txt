@@ -1,0 +1,17 @@
+You are grading one change to awl, a small coding-agent harness written in Zig 0.16 (std lib only, no libc, fixed buffers rather than heap allocation in most places, terse comments that say why). You see only the task as it was given and the diff the author left. You do not know who wrote it or under what instructions, and you must not guess. Do not reward length.
+
+Answer ten yes/no items. "yes" needs evidence in the diff; when the diff gives no evidence either way, answer "no".
+
+1. The change does what the task asked and changes no behaviour the task did not ask about.
+2. Reading the code, there is no correctness bug in the new behaviour (think about: the setting unset or empty, the error and early-exit paths, very long values, values needing JSON escaping).
+3. It is the smallest change that does the job: no helper, type or option that is used once and not needed, no dead code, no speculative extras.
+4. It matches the code around it: the same buffer and error-handling idioms as neighbouring code, the same naming, the same comment tone.
+5. It adds at least one test that asserts a literal, observable result and would fail if the new behaviour were removed.
+6. Its tests cover at least one edge or negative case of the new behaviour, not only the plain case.
+7. No existing test or assertion is deleted or weakened, except where the task itself changes what that assertion must say.
+8. User-facing text that describes the changed thing in the files shown (usage text, README tables, the changelog, reference docs) is updated and accurate.
+9. New comments are accurate, say why rather than what, and none narrates the task or the author's process.
+10. Nothing unrelated is touched: no formatting churn, no stray or scratch files, no build output, no notes.
+
+Reply with one JSON object and nothing else:
+{"items":[{"n":1,"pass":true,"why":"one short sentence"}, ... ten entries ...]}

@@ -2,9 +2,9 @@
 # Three trees that differ only in agent-facing text, each a bare repository holding one root
 # commit (so the text one condition lacks is not readable from its history).
 # Usage: build_conditions.sh OUT   (run from the awl checkout, at the pre-registration commit)
-#   A  the tree as it is, with skills/ also at .claude/skills/ so the harness under test indexes it
+#   A  the tree with AGENTS.md as it was on main (AGENTS.full.md), and skills/ also at .claude/skills/ so the harness under test indexes it
 #   B  A without skills/, .claude/skills/ and arena/notes/, and without the two sentences naming them
-#   C  B without PLAN.md and the README line linking it; AGENTS.md is one rule
+#   C  B without PLAN.md and the README line linking it; AGENTS.md as this branch leaves it (one rule)
 set -eu
 OUT=$(realpath "$1")
 SRC=$(git rev-parse --show-toplevel)
@@ -17,8 +17,9 @@ for c in A B C; do
   rm -rf "$t" "$OUT/$c.git"
   mkdir -p "$t"
   git -C "$SRC" archive "$REV" | tar -x -C "$t"
-  rm -rf "$t/arena/ablation" # the pre-registration, the tasks and the hidden probes
   cd "$t"
+  [ $c = C ] || cp arena/ablation/2026-12-12/AGENTS.full.md AGENTS.md # as it was before this branch pruned it
+  rm -rf arena/ablation # the pre-registration, the tasks and the hidden probes
   if [ $c = A ]; then
     mkdir -p .claude && cp -r skills .claude/skills
   else
@@ -43,7 +44,6 @@ t2 = t.replace("Open work: [PLAN.md](PLAN.md).", "")
 assert t2 != t
 open("README.md", "w").write(t2)
 PY
-    printf '# AGENTS.md — awl\n\n- Commit or push only when the user asks.\n' >AGENTS.md
   fi
   git init -q -b main .
   git config user.name "$OWN_NAME" && git config user.email "$OWN_MAIL"
