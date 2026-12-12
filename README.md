@@ -36,9 +36,9 @@ Start awl in the project you want to work on:
 With no settings, awl talks to Omarchy Local AI on this machine. For any other server, set three
 variables first:
 
-    export AWL_URL=https://openrouter.ai/api
-    export AWL_KEY=$OPENROUTER_API_KEY
-    export AWL_MODEL=deepseek/deepseek-v4.1-flash
+    export AWL_URL=https://api.example.com
+    export AWL_KEY=your-api-key
+    export AWL_MODEL=your-model-name
     awl
 
 Gemini on Google Cloud has its own page: [docs/gemini.md](docs/gemini.md).
