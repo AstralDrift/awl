@@ -2,8 +2,8 @@
 //! One bubblewrap sandbox per session (the holder); every command joins its namespaces, so
 //! commands share localhost and see each other's processes but nothing of the host's.
 //! Inside: the filesystem read-only except the project (git root or cwd), /tmp, build caches
-//! and AWL_SANDBOX_WRITE; secrets, /run/user and sockets under /tmp hidden; the project's
-//! .git/config, .git/hooks, AGENTS.md and .agents read-only; no network (AWL_SANDBOX_NET=on keeps
+//! and AWL_SANDBOX_WRITE; secrets, /run/user and sockets under /tmp and /run hidden; the project's
+//! .git/config, .git/hooks, AGENTS.md and .agents read-only, its .git not movable; no network (AWL_SANDBOX_NET=on keeps
 //! it); no nested user namespaces; an environment built from an allowlist.
 //! read/write/edit follow the same rules in-process, after resolving symlinks.
 //! AWL_SANDBOX=off turns it all off. Without /usr/bin/bwrap the model's commands are refused.
@@ -34,11 +34,12 @@ var keep_sockets: []const u8 = "";
 
 /// Paths hidden from the model (empty tmpfs in the sandbox; read refuses them).
 const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube" };
-const sockets = [_][]const u8{ "/run/docker.sock", "/var/run/docker.sock", "/run/dbus/system_bus_socket", "/run/libvirt/libvirt-sock", "/run/snapd.socket", "/run/podman/podman.sock" };
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
 /// Project paths that shape what runs outside the sandbox or what the next session is told:
 /// read-only to commands; write/edit need the user's approval every time.
-pub const guarded = [_][]const u8{ "/.git/config", "/.git/hooks", "/AGENTS.md", "/GEMINI.md", "/.agents" };
+/// .git/commondir is never there in a repository's own .git; one a command writes makes git
+/// read config and hooks from the folder it names.
+pub const guarded = [_][]const u8{ "/.git/config", "/.git/hooks", "/.git/commondir", "/AGENTS.md", "/GEMINI.md", "/.agents" };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
 /// create one: sweepGuarded moves it aside after every tool call.
@@ -257,39 +258,55 @@ fn options(a: *Args, with_net: bool) void {
         a.addAll(&.{ "--tmpfs", a.zs.z(sessions) });
         if (session.view_path.len > 0) a.bindIf("--ro-bind", session.view_path);
     }
-    // /var/run is usually a link to /run: mask each real socket once, at its real path (bwrap
-    // fails to start when asked to cover the same file twice)
-    var seen: [sockets.len][]const u8 = undefined;
-    var n_seen: usize = 0;
-    for (sockets) |s| if (sys.exists(s)) {
-        var real_b: [4096]u8 = undefined;
-        const real = std.mem.span(a.zs.z(resolve(s, &real_b)));
-        const dup = for (seen[0..n_seen]) |x| {
-            if (std.mem.eql(u8, x, real)) break true;
-        } else false;
-        if (dup) continue;
-        seen[n_seen] = real;
-        n_seen += 1;
-        a.addAll(&.{ "--ro-bind", "/dev/null", real.ptr });
-    };
+    // .git itself is a mount point, which nothing can rename or replace: without it a command
+    // moves the repository aside and puts one with its own config and hooks in its place, and
+    // git runs those outside the sandbox. A .git file (a linked worktree, a submodule) names
+    // the repository to use: read-only.
+    var gb: [4200]u8 = undefined;
+    const dotgit = std.fmt.bufPrint(&gb, "{s}/.git", .{root}) catch "";
+    const git_dir = isDir(dotgit);
+    if (dotgit.len > 0) a.bindIf(if (git_dir) "--bind" else "--ro-bind", dotgit);
     for (guarded) |g| a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}{s}", .{ root, g }) catch continue);
     // The WSL masks read-only, now that the binds have made their folders in them: a project on
     // /mnt/c could otherwise write "../x" into the tmpfs and believe it reached the drive. Not
     // one that is itself the project (the remount would hit the bind on top of it).
     for (wsl[0..wsl_n]) |m| if (!rebound(m)) a.addAll(&.{ "--remount-ro", a.zs.z(m) });
-    if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
+    if (ro_root) {
+        if (git_dir) a.addAll(&.{ "--remount-ro", a.zs.z(dotgit) }); // a mount of its own now
+        a.addAll(&.{ "--remount-ro", root_z() });
+    }
+}
+
+/// A folder itself, not a link to one.
+fn isDir(p: []const u8) bool {
+    var zb: [4200]u8 = undefined;
+    if (p.len == 0 or p.len >= zb.len) return false;
+    var st: linux.Statx = undefined;
+    return linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st)) == .SUCCESS and linux.S.ISDIR(st.mode);
 }
 
 /// Sockets under /tmp (X11, browsers, other agents' daemons) let a command act outside the
 /// sandbox. Hide the ones there now (when the session sandbox starts): /tmp/S and /tmp/D/S, not
 /// deeper; the X11/ICE folders entirely. AWL_SANDBOX_SOCKETS names ones to leave reachable.
 /// Embedders rely on this depth (docs/embedding.md, tests/sandbox.sh).
+/// The host's services listen under /run (docker, the system bus, and systemd-resolved, which
+/// answers DNS for a command that has no network; tailscaled, cups, avahi): every socket there
+/// that this user may connect to, three folders deep. /run/user is hidden whole (options).
 fn maskTmpSockets(a: *Args) void {
     for ([_][]const u8{ "/tmp/.X11-unix", "/tmp/.ICE-unix" }) |d| if (sys.exists(d)) a.addAll(&.{ "--tmpfs", a.zs.z(d) });
-    scanSockets(a, "/tmp", 1);
+    scanSockets(a, "/tmp", 1, false);
+    scanSockets(a, "/run", 3, true);
+    // /var/run is a link to /run nearly everywhere; where it is a folder of its own, that too
+    var vb: [4096]u8 = undefined;
+    const var_run = resolve("/var/run", &vb);
+    if (!under(var_run, "/run")) scanSockets(a, var_run, 3, true);
 }
 
-fn scanSockets(a: *Args, dir: []const u8, depth: u8) void {
+/// `mine`: only sockets this user may connect to (write permission), and not this user's
+/// folder in /run/user.
+fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
+    var ub: [64]u8 = undefined;
+    const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
     var zb: [1024]u8 = undefined;
     const dfd_rc = linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
     if (linux.errno(dfd_rc) != .SUCCESS) return;
@@ -317,8 +334,10 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8) void {
             }
             if (kind == linux.DT.SOCK) {
                 if (kept(p)) continue;
+                var nb: [256]u8 = undefined;
+                if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
-            } else if (kind == linux.DT.DIR and depth > 0) scanSockets(a, p, depth - 1);
+            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and std.mem.eql(u8, p, run_user))) scanSockets(a, p, depth - 1, mine);
         }
     }
 }
@@ -346,7 +365,7 @@ pub fn ready() ?[]const u8 {
     options(a, net);
     // "ready" comes from inside, so every mount is in place before the first command joins.
     a.addAll(&.{ "--info-fd", "100", "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
-    if (a.overflow) return "the sandbox did not start: too many paths to hide (sockets under /tmp?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    if (a.overflow) return "the sandbox did not start: too many paths to hide (sockets under /tmp or /run?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     a.v[a.n] = null;
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return "pipe failed";

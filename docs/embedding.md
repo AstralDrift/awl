@@ -84,6 +84,12 @@ To give commands one socket of yours on purpose, name it: `AWL_SANDBOX_SOCKETS=/
 (`:`-separated full paths, matched exactly). Every other socket stays hidden. Prefer this to relying on
 the depth.
 
+Under `/run` awl hides every socket the user running it could connect to, at `/run/NAME` down to
+`/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
+systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
+socket. `AWL_SANDBOX_SOCKETS` keeps a named one reachable here too, for example
+`/run/postgresql/.s.PGSQL.5432`. As under `/tmp`, a socket created after the sandbox started is not hidden.
+
 ### What awl reads under `HOME`
 
 Your scratch `HOME` is part of the contract. awl reads, if present:
