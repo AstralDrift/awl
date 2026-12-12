@@ -554,6 +554,8 @@ def inputs():
     out[0] = b""
     os.write(f4, b"\x15/co\t")
     check("tab on /co opens the command picker", until(f4, "commands") and until(f4, "/compact"), out[0][-300:])
+    check("the picker says what each command does", until(f4, "/copy code   copy its last code block") and until(f4, "/compact     summarize"), out[0][-400:])
+    check("the picker filters on command names, not descriptions", until(f4, "commands \u00b7 4 of ") and b"/review" not in out[0], out[0][-400:])
     os.write(f4, b"\x1b")
     time.sleep(0.2)
     os.write(f4, b"\x15!echo hi-from-shell\r")
@@ -1343,6 +1345,16 @@ def prompt_commands():
         out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
+        until("session ")
+        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
+        check("/help: each command on a row with what it does, two columns at 100",
+              re.search(r"^  /resume \[N\] +open a saved conversation +/expand +the last tool output in full\r?$", plain, re.M), plain[-1500:])
+        check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
+        sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
+        check("/help: keys and commands in the text color, what they do muted",
+              sgr(b"Ctrl-P") and sgr(b"Ctrl-P") != sgr(b"switch model") and sgr(b"Ctrl-P") == sgr(b"/resume") and sgr(b"switch model") == sgr(b"open a saved"),
+              (sgr(b"Ctrl-P"), sgr(b"switch model"), sgr(b"/resume"), sgr(b"open a saved")))
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
