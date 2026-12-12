@@ -243,7 +243,7 @@ fn options(a: *Args, with_net: bool) void {
     if (sys.exists(run_user)) a.addAll(&.{ "--tmpfs", a.zs.z(run_user) });
     for (wsl[0..wsl_n]) |m| a.addAll(&.{ "--tmpfs", a.zs.z(m) }); // before the binds below
     a.bindIf("--bind", root);
-    var pb: [1024]u8 = undefined;
+    var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     if (home.len > 0) for (caches) |c| a.bindIf("--bind", inHome(&pb, c) orelse continue);
     var it = std.mem.splitScalar(u8, extra, ':');
     while (it.next()) |e| if (e.len > 0) a.bindIf("--bind", e);
@@ -261,11 +261,13 @@ fn options(a: *Args, with_net: bool) void {
     // .git itself is a mount point, which nothing can rename or replace: without it a command
     // moves the repository aside and puts one with its own config and hooks in its place, and
     // git runs those outside the sandbox. A .git file (a linked worktree, a submodule) names
-    // the repository to use: read-only.
+    // the repository to use: read-only. A .git that is a link is left as it was: a mount lands
+    // on what a link points at (or bubblewrap refuses it), never on the link.
     var gb: [4200]u8 = undefined;
     const dotgit = std.fmt.bufPrint(&gb, "{s}/.git", .{root}) catch "";
-    const git_dir = isDir(dotgit);
-    if (dotgit.len > 0) a.bindIf(if (git_dir) "--bind" else "--ro-bind", dotgit);
+    const git_kind = kindOf(dotgit);
+    const git_dir = git_kind == linux.S.IFDIR;
+    if (git_dir or git_kind == linux.S.IFREG) a.bindIf(if (git_dir) "--bind" else "--ro-bind", dotgit);
     for (guarded) |g| a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}{s}", .{ root, g }) catch continue);
     // The WSL masks read-only, now that the binds have made their folders in them: a project on
     // /mnt/c could otherwise write "../x" into the tmpfs and believe it reached the drive. Not
@@ -277,12 +279,13 @@ fn options(a: *Args, with_net: bool) void {
     }
 }
 
-/// A folder itself, not a link to one.
-fn isDir(p: []const u8) bool {
+/// What `p` itself is, no link followed: S.IFDIR, S.IFREG, S.IFLNK, ...; 0 when it is not there.
+fn kindOf(p: []const u8) u32 {
     var zb: [4200]u8 = undefined;
-    if (p.len == 0 or p.len >= zb.len) return false;
+    if (p.len == 0 or p.len >= zb.len) return 0;
     var st: linux.Statx = undefined;
-    return linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st)) == .SUCCESS and linux.S.ISDIR(st.mode);
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st)) != .SUCCESS) return 0;
+    return st.mode & linux.S.IFMT;
 }
 
 /// Sockets under /tmp (X11, browsers, other agents' daemons) let a command act outside the

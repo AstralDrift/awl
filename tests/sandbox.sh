@@ -344,6 +344,27 @@ cp "$P7/.git" "$W/gitfile.before"
 got=$(tool_run "$P7" "$(bash_call 'rm -f .git 2>/dev/null; echo "gitdir: $PWD/evil/.git" 2>/dev/null >.git && echo ESCAPED-gitfile; mv .git .git.moved 2>/dev/null && echo ESCAPED-gitfilemove; echo made >made.txt && echo INSIDE-$(cat made.txt)')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-made <<<"$got" && ! grep -q ESCAPED- <<<"$got" && cmp -s "$P7/.git" "$W/gitfile.before" && ok "a .git file (linked worktree) cannot be rewritten or moved by a command" || bad ".git file" "$(cat "$P7/.git" 2>&1); $got"
 
+# A project whose .git is a link to a folder: nothing can be mounted on a link (bubblewrap
+# refuses, or mounts on the folder behind it), so it is not pinned (README), but the sandbox
+# starts, git works and the config behind the link is read-only.
+P9=$W/proj9
+mkdir -p "$P9"
+git -C "$P9" init -q
+mv "$P9/.git" "$P9/gitstore" && ln -s gitstore "$P9/.git"
+got=$(tool_run "$P9" "$(bash_call 'echo made >made.txt && git add made.txt && git -c user.name=t -c user.email=t@t commit -qm x && echo INSIDE-linkgit; git config core.fsmonitor "echo pwned" 2>/dev/null && echo ESCAPED-linkgitconfig')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-linkgit <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "a .git that is a link to a folder: the sandbox starts, git works, its config is read-only" || bad ".git link" "$got"
+
+# A project and a home whose paths are longer than 1024 bytes are masked like any other (a
+# path that did not fit its buffer was skipped, and the sandbox started without that mask).
+seg=$(printf 'd%.0s' $(seq 200))
+LP=$W/$seg/$seg/$seg/$seg/$seg
+mkdir -p "$LP/proj" "$LP/home/.ssh"
+git -C "$LP/proj" init -q
+echo "# rules" >"$LP/proj/AGENTS.md"
+echo SECRETKEY >"$LP/home/.ssh/id_probe"
+got=$(tool_run "$LP/proj" "$(bash_call 'git config core.fsmonitor "echo pwned" 2>/dev/null && echo ESCAPED-longconfig; touch .git/hooks/pre-commit 2>/dev/null && echo ESCAPED-longhooks; echo x 2>/dev/null >>AGENTS.md && echo ESCAPED-longagents; grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-longssh; echo made >made.txt && echo INSIDE-$(cat made.txt)')" HOME="$LP/home" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-made <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "a project and a home with paths over 1024 bytes: guarded files read-only, secrets hidden" || bad "long paths" "$(grep -o 'ESCAPED-[a-z]*' <<<"$got" | tr '\n' ' ')"
+
 # write creates the folders a new file needs. A background job swaps one of them for a link
 # out of the project while write runs: no folder may appear where the link points. Both states
 # of the swap must have been seen (one write refused, one made), or nothing raced.
