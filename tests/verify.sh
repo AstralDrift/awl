@@ -35,19 +35,26 @@ run() { # run NAME COMMAND...: one line saying how it went; the full output stay
 }
 
 run lint zig build lint
-if touched '^(src/|build\.zig)'; then
+# lint runs its own self-test only in CI or when the lint files changed; --all means all
+[ "${1:-}" != --all ] || run lintself bash tests/lint_test.sh
+# mise.toml pins the Zig version: a change to it is a change to every build
+if touched '^(src/|build\.zig|mise\.toml)'; then
   run test zig build test --summary all
   run build zig build -Doptimize=ReleaseSmall # zig-out/bin/awl: the proxy test and tests/screen.sh run that file
   run check zig build check -Doptimize=ReleaseSmall
   grep -E '^    (size|idle RSS)|startup|peak RSS' "$out/check.log" | sed 's/^ *\(ok  \)\{0,1\}/     /'
+elif touched '^tests/(check|peak)\.sh'; then
+  run check zig build check -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|build\.zig|tests/(e2e|embed)\.sh|tests/(tui|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh|skills/)'; then
+if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh|skills/)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
 fi
-if touched '^(src/(sandbox|tools|sys|agent|main)\.zig|build\.zig|tests/(sandbox|nosandbox|lib)\.sh|tests/claims\.txt|tests/fake_sse\.py)'; then
+# any src file: the suite takes seconds, and the session view, the skills and the background agents
+# it probes live outside the five files this line used to name
+if touched '^(src/|build\.zig|mise\.toml|tests/(sandbox|nosandbox|lib)\.sh|tests/claims\.txt|tests/fake_sse\.py)'; then
   run sandbox zig build sandbox -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|arena/(proxy|test_proxy)\.py)'; then
+if touched '^(src/|build\.zig|mise\.toml|arena/(proxy|test_proxy)\.py)'; then
   [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi

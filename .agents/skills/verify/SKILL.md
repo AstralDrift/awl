@@ -5,7 +5,7 @@ description: Prove a change to awl works before calling it done. Which script is
 
 # Verify a change to awl
 
-The scripts say how to run themselves (`sed -n 2,12p tests/verify.sh`). This file holds only what
+The scripts say how to run themselves (`sed -n 2,7p tests/verify.sh`, `sed -n 2,12p tests/screen.sh`). This file holds only what
 they cannot decide for you.
 
 1. **The proof is `tests/verify.sh`.** It runs the suites the files you changed call for and ends
