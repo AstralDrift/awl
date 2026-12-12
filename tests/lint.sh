@@ -194,6 +194,12 @@ else
   [ $c = 1 ] || ok "every src commit over main carries a measured figure"
 fi
 
+# One author: no commit, tag or commit message names anyone but the project's own identity (GitHub's
+# contributors list is built from them, and only a history rewrite takes a name back out). The same
+# script is the commit-msg and pre-push hook; its own test feeds it each thing it must reject.
+if bash tests/attribution.sh; then ok "attribution"; else fail "attribution (tests/attribution.sh)"; fi
+if bash tests/attribution_test.sh >/dev/null 2>&1; then ok "attribution check rejects what it should"; else fail "tests/attribution_test.sh"; fi
+
 # Every AWL_* setting the code reads is documented twice: a row in README's Settings table and a
 # mention in `awl -h` (main.zig's usage text). Five drifted before this check existed.
 # AWL_RSS is the budget probe's own switch (tests/peak.sh), not a setting.
