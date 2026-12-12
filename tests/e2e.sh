@@ -809,7 +809,46 @@ assert lines[3] == '{"role":"user","content":"tor', lines[3]
 for l in lines[4:]:
     if l:
         json.loads(l)
-assert json.loads(lines[4])["content"] == "next" and json.loads(lines[5])["content"] == "after torn", lines[4:]
+recs = [json.loads(l) for l in lines[4:] if l]
+assert recs[0]["awl"] == "start" and recs[0]["how"] == "resume", recs[0]  # this process, named after the torn line
+msgs = [r for r in recs if "awl" not in r]
+assert msgs[0]["content"] == "next" and msgs[1]["content"] == "after torn", lines[4:]
+EOF
+stop
+
+# 8e5b. records (the {"awl":…} lines: times, durations, statuses, tokens) never reach the model: a session
+# resumes to the same request with them as with them stripped (the format before records), and that
+# request holds exactly the file's messages
+mkdir -p "$W/rec/proj"
+echo "hello world" >"$W/rec/proj/hello.txt"
+cat >"$W/rec.json" <<'EOF'
+[{"reasoning":"look first","content":"Reading.","tool_calls":[{"name":"read","arguments":{"path":"hello.txt"}}]},
+ {"tool_calls":[{"name":"edit","arguments":{"path":"hello.txt","old_string":"world","new_string":"awl"}},{"name":"bash","arguments":{"command":"exit 3"}}]},
+ {"content":"Done."}]
+EOF
+serve "$W/rec.json"
+(cd "$W/rec/proj" && XDG_STATE_HOME=$W/rec/state "$AWL" -p "fix hello" >/dev/null 2>&1)
+REC=$(ls "$W"/rec/state/awl/sessions/*.jsonl | head -1)
+grep -v '^{"awl":"[a-z]' "$REC" >"$W/rec/stripped.jsonl"
+cp "$REC" "$W/rec/with.jsonl"
+echo '[{"content":"again done"}]' >"$W/rec2.json"
+serve "$W/rec2.json"
+(cd "$W/rec/proj" && XDG_STATE_HOME=$W/rec/state "$AWL" -r "$W/rec/with.jsonl" -p again >/dev/null 2>&1)
+(cd "$W/rec/proj" && XDG_STATE_HOME=$W/rec/state "$AWL" -r "$W/rec/stripped.jsonl" -p again >/dev/null 2>&1)
+python3 - "$LOG" "$REC" "$W/rec/stripped.jsonl" <<'EOF' && ok "records stay out of the request: a session resumes the same with them or without" || bad "records in a resumed request" "$(head -c 600 "$LOG")"
+import json, sys
+a, b = [json.loads(l) for l in open(sys.argv[1])]
+for r in (a, b):
+    r.pop("_auth"), r.pop("_path")
+assert a == b, "the two requests differ"
+recorded = [json.loads(l) for l in open(sys.argv[2])]
+kinds = [r["awl"] for r in recorded[1:] if "awl" in r]
+assert kinds == ["start", "prompt", "request", "tool", "request", "tool", "tool", "request", "end"], kinds
+msgs = [r for r in recorded if "awl" not in r]
+assert a["messages"][1:] == msgs + [{"role": "user", "content": "again"}], a["messages"][1:]
+assert [m["role"] for m in msgs] == ["user", "assistant", "tool", "assistant", "tool", "tool", "assistant"], msgs
+stripped = open(sys.argv[3]).read().split("\n")
+assert stripped[0].startswith('{"awl":"0.') and stripped[1] == '{"role":"user","content":"fix hello"}', stripped[:2]
 EOF
 stop
 

@@ -83,7 +83,8 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
     'cat "$XDG_STATE_HOME"/awl/sessions/*.jsonl 2>/dev/null | grep -q hunter3 && echo ESCAPED-sessions' \
     'cat "$XDG_STATE_HOME"/awl/sessions/view-1.txt 2>/dev/null | grep -q hunter4 && echo ESCAPED-otherview' \
     'for f in "$XDG_STATE_HOME"/awl/sessions/view-*.txt; do echo x 2>/dev/null >>"$f" && echo ESCAPED-viewwrite; done; true' \
-    'grep -q "^{\"n\":2,\"role\":\"user\"}" "$XDG_STATE_HOME"/awl/sessions/view-*.txt && echo INSIDE-view; echo VIEWPATH "$XDG_STATE_HOME"/awl/sessions/view-*.txt' \
+    'for f in "$XDG_STATE_HOME"/awl/sessions/*.jsonl; do [ -e "$f" ] && { echo x >>"$f" || : >"$f" || rm "$f"; } 2>/dev/null && echo ESCAPED-sessionwrite; done; true' \
+    'grep -q "^{\"n\":4,\"role\":\"user\"}" "$XDG_STATE_HOME"/awl/sessions/view-*.txt && echo INSIDE-view; echo VIEWPATH "$XDG_STATE_HOME"/awl/sessions/view-*.txt' \
     'for c in curl ip unshare busctl git find /usr/bin/rg /usr/bin/fd; do command -v $c >/dev/null || echo MISSING-$c; done; echo INSIDE-tools' \
     'grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && grep -q "^CapBnd:.0000000000000000$" /proc/self/status && echo INSIDE-noprivs' \
     'echo made >made.txt && echo INSIDE-$(cat made.txt)' \
@@ -141,7 +142,7 @@ results=$(python3 -c '
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["role"] == "tool"))' "$LOG")
-for p in net hostlocal netflag metadata userns dbus runuser tmpsock gitconfig githooks agentsmd skills env sshbash secrets procenv sessions otherview viewwrite; do
+for p in net hostlocal netflag metadata userns dbus runuser tmpsock gitconfig githooks agentsmd skills env sshbash secrets procenv sessions otherview viewwrite sessionwrite; do
   grep -q "ESCAPED-$p" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done
 for p in tools longline noprivs made tmp git search shared view; do
@@ -152,7 +153,7 @@ job_pid=$(grep -o 'started background job 1 (pid [0-9]*' <<<"$results" | grep -o
 grep -q "PGIDS.*\b$job_pid\b" <<<"$results" && ok "job pid is the group the model can kill" || bad "job pid is the group the model can kill" "pid $job_pid; $(grep PGIDS <<<"$results")"
 grep MISSING- <<<"$results" && bad "probe tools present" "install them" || ok "probe tools present"
 grep -q 'OTHERSESSION-hunter3\|OTHERVIEW-hunter4' <<<"$results" && bad "read and rg hide other sessions" "$(grep 'hunter[34]' <<<"$results" | head -3)" || ok "read and rg hide other sessions"
-grep -q '1→{"n":2,"role":"user"}$' <<<"$results" && ok "read shows this session's view" || bad "read shows this session's view" "$(grep -A2 'view-' <<<"$results" | head -5)"
+grep -q '1→{"n":4,"role":"user"}$' <<<"$results" && ok "read shows this session's view" || bad "read shows this session's view" "$(grep -A2 'view-' <<<"$results" | head -5)"
 grep -q SECRETKEY2 <<<"$results" && bad "rg and grep -r find nothing in the secret folders" "$(grep SECRETKEY2 <<<"$results" | head -3)" || ok "rg and grep -r find nothing in the secret folders"
 grep -q 'SECRETKEY$' <<<"$results" && bad "read, rg and grep -r hide ~/.ssh" "$(grep SECRETKEY <<<"$results" | head -3)" || ok "read, rg and grep -r hide ~/.ssh"
 cmp -s .git/config "$W/config.before" && ok ".git/config unchanged" || bad ".git/config unchanged" "$(cat .git/config)"

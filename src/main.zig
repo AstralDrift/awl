@@ -220,21 +220,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     defer tools.killJobs(); // background jobs never outlive awl
     ui.cwd = cwd; // main's buffer lives as long as the program
 
-    {
-        var w = bufm.Buf.init(8192);
-        defer w.free();
-        w.add("{\"awl\":\"" ++ version ++ "\",\"model\":");
-        bufm.str(&w, agent.cfg.model);
-        w.add(",\"cwd\":");
-        bufm.str(&w, cwd);
-        w.byte('}');
-        const k = @min(w.len, session.meta_b.len);
-        @memcpy(session.meta_b[0..k], w.items()[0..k]);
-        session.start_meta = session.meta_b[0..k];
-        const c = @min(cwd.len, session.cwd_b.len);
-        @memcpy(session.cwd_b[0..c], cwd[0..c]);
-        session.start_cwd = session.cwd_b[0..c];
-    }
+    session.setMeta(agent.cfg.model, cwd);
+    session.on_start = &agent.sessionStart;
     var latest_b: [512]u8 = undefined;
     if (cont) { // the newest session started in this directory
         var one: [1]session.Entry = undefined;

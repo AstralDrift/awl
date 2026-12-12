@@ -76,6 +76,13 @@ pub fn wallSec() i64 {
     return ts.sec;
 }
 
+/// Wall-clock time in milliseconds since 1970 (UTC): the session's record times.
+pub fn wallMs() i64 {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.REALTIME, &ts);
+    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
+}
+
 pub fn isatty(fd: fd_t) bool {
     var ws: std.posix.winsize = undefined;
     return linux.errno(linux.ioctl(fd, linux.T.IOCGWINSZ, @intFromPtr(&ws))) == .SUCCESS;

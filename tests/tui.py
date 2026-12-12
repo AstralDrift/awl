@@ -1339,7 +1339,9 @@ def rewind_and_editor():
         old_f = [x for x in files if os.path.exists(os.path.join(sess, x[:-6] + ".title")) and open(os.path.join(sess, x[:-6] + ".title")).read().endswith("(before rewind)")]
         new_l = open(os.path.join(sess, files[-1])).read().split("\n")[:-1]
         old_l = open(os.path.join(sess, old_f[0])).read().split("\n")[:-1] if old_f else []
-        check("rewind: the new session file keeps the old one's line numbers", old_f and files[-1] != old_f[0] and len(new_l) > 1 and new_l[1:] == old_l[1:len(new_l)], (files, old_f, new_l[:3]))
+        check("rewind: the new session file keeps the old one's line numbers", old_f and files[-1] != old_f[0] and len(new_l) > 2 and new_l[1:-1] == old_l[1:len(new_l) - 1], (files, old_f, new_l[:3]))
+        last = json.loads(new_l[-1]) if new_l else {}
+        check("rewind: after the copied lines, a start record says this file is a rewind", last.get("awl") == "start" and last.get("how") == "rewind" and not any('"awl":"prompt"' in x for x in new_l[-2:-1]), new_l[-2:])
         os.write(f, b"\r")  # the prompt came back in the input: send it again
         until("again")
         reqs = [json.loads(l) for l in open(lg)]
