@@ -223,7 +223,7 @@ pub fn repl() u8 {
         } else if (text[0] == '/' and looksLikeCommand(text)) {
             const word = text[0 .. std.mem.indexOfScalar(u8, text, ' ') orelse text.len];
             if (nearCommand(word)) |c| {
-                ui.note("unknown command {s} · did you mean {s}? (/help lists them; a leading space sends the line as text)", .{ word, c });
+                ui.note("unknown command {s} · did you mean {s}? (/help lists them all)", .{ word, c });
             } else ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
             continue;
         }
