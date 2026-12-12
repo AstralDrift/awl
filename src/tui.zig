@@ -222,7 +222,9 @@ pub fn repl() u8 {
             from_file = true;
         } else if (text[0] == '/' and looksLikeCommand(text)) {
             const word = text[0 .. std.mem.indexOfScalar(u8, text, ' ') orelse text.len];
-            ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
+            if (nearCommand(word)) |c| {
+                ui.note("unknown command {s} · did you mean {s}? (/help lists them; a leading space sends the line as text)", .{ word, c });
+            } else ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
             continue;
         }
         if (!from_file and text[0] == '!') {
@@ -1307,7 +1309,9 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         b.reset();
         if (drawn and cur_row > 0) b.print("\x1b[{d}A", .{cur_row});
         b.add("\r\x1b[J");
-        b.print("{s}{s} · {d} of {d} · ↑↓ Enter · Esc{s}\r\n", .{ ui.muted(), title, n, items.len, ui.plain() });
+        b.print("{s}{s} · {d} of {d} · ↑↓ Enter · Esc", .{ ui.muted(), title, n, items.len });
+        if (n > top + vis) b.print(" · {d} more below", .{n - top - vis});
+        b.print("{s}\r\n", .{ui.plain()});
         b.print("{s}› {s}{s}", .{ ui.accent(), ui.plain(), q[0..qn] });
         var row: usize = 1;
         for (shown[top..@min(n, top + vis)], top..) |ix, k| {
@@ -1490,6 +1494,45 @@ const commands = [_]Cmd{
     .{ .name = "/theme", .desc = "reload the theme colours" },
     .{ .name = "/quit", .desc = "leave awl (also /exit, Ctrl-D)" },
 };
+
+/// The built-in command a mistyped `word` most likely meant: one it begins, or one a letter or
+/// two away ("/hlep", "/contxt"); null when nothing is close.
+fn nearCommand(word: []const u8) ?[]const u8 {
+    if (word.len < 3 or word.len > 16) return null;
+    for (commands) |c| if (std.mem.startsWith(u8, c.name, word)) return c.name;
+    var best: ?[]const u8 = null;
+    var best_d: usize = 3;
+    for (commands) |c| {
+        // edit distance, one row at a time
+        var row: [17]usize = undefined;
+        for (0..word.len + 1) |j| row[j] = j;
+        for (c.name, 1..) |ch, i| {
+            var diag = row[0];
+            row[0] = i;
+            for (word, 1..) |wc, j| {
+                const up = row[j];
+                row[j] = @min(@min(up, row[j - 1]) + 1, diag + @intFromBool(ch != wc));
+                diag = up;
+            }
+        }
+        const d = row[word.len];
+        if (d < best_d and d * 2 < c.name.len) {
+            best = c.name;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+test "nearCommand: a typo finds its command, other words find none" {
+    try std.testing.expectEqualStrings("/help", nearCommand("/hlep").?);
+    try std.testing.expectEqualStrings("/context", nearCommand("/contxt").?);
+    try std.testing.expectEqualStrings("/resume", nearCommand("/res").?);
+    try std.testing.expectEqualStrings("/model", nearCommand("/models").?);
+    try std.testing.expect(nearCommand("/frobnicate") == null);
+    try std.testing.expect(nearCommand("/x") == null);
+    try std.testing.expect(nearCommand("/bar") == null);
+}
 
 /// The keys /help lists: what to press, what it does.
 const help_keys = [_][2][]const u8{
