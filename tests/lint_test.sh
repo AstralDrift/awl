@@ -123,16 +123,20 @@ for f in sandbox redact auth tls; do
   fires "src/$f.zig changed with no test" "src/$f.zig changed over main with no test"
 done
 
+echo '// a change' >>src/sandbox.zig
+echo '# a change' >>tests/embed.sh
+fires "src/sandbox.zig changed with another suite's test" "src/sandbox.zig changed over main with no test"
+
 # Every rule has a case: each `fail "..."` in lint.sh must have been printed by a case above
-# (its variables stand for anything). Not rules: a missing tool, and the two self-tests' own lines.
+# (its variables stand for anything). Not rules: a missing tool, and a self-test's own line (tests/*_test.sh).
 python3 - "$HERE/lint.sh" "$F" <<'PY' || rc=1
 import re, sys
 fired = open(sys.argv[2], encoding="utf-8").read().splitlines()
 bad = 0
 for msg in re.findall(r'(?:^|[ ;{])fail "((?:[^"\\]|\\.)*)"', open(sys.argv[1], encoding="utf-8").read(), re.M):
-    if re.match(r"\$1 not installed|git ls-files found no scripts|tests/lint_test\.sh|tests/attribution_test\.sh", msg):
+    if re.match(r"\$1 not installed|git ls-files found no scripts|tests/\w+_test\.sh", msg):
         continue
-    parts = re.split(r"\$\([^)]*\)[^ ]*|\$\(.*|\$\w+|\\`[^`]*`", msg.replace("\\$", "$"))
+    parts = re.split(r"\$\([^)]*\)[^ ]*|\$\(.*|\$\{[^}]*\}|\$\w+|\\`[^`]*`", msg.replace("\\$", "$"))
     pat = ".*".join(re.escape(x) for x in parts)
     if not any(re.search(pat, line) for line in fired):
         print("FAIL no case plants a mistake for the rule that says: " + msg)

@@ -263,17 +263,19 @@ PY
 then ok "every unit test expects something"; else fail "a unit test that cannot fail (see above)"; fi
 
 # The files a mistake in costs most: the sandbox, credential redaction, auth and TLS. A branch that
-# changes one also changes a test: a script in tests/, or a test or expectation in that file. (A
-# reviewer reads these diffs first; this makes sure there is a proof beside each.)
+# changes one also changes its proof: the suite that probes it, or a test or expectation in the
+# file itself. (A reviewer reads these diffs first; this puts a check beside each.)
 if [ -z "$cbase" ]; then
   echo "skip high-risk files vs tests (no main ref)"
 else
   h=0
-  for f in src/sandbox.zig src/redact.zig src/auth.zig src/tls.zig; do
+  for pair in "src/sandbox.zig:tests/sandbox.sh tests/nosandbox.sh tests/claims.txt" "src/redact.zig:tests/e2e.sh" "src/auth.zig:tests/e2e.sh" "src/tls.zig:tests/e2e.sh"; do
+    f=${pair%%:*}
     git diff --quiet "$cbase" -- "$f" && continue
-    git diff --quiet "$cbase" -- 'tests/*.sh' 'tests/*.py' 'tests/claims.txt' || continue
+    # shellcheck disable=SC2086 # one path per word
+    git diff --quiet "$cbase" -- ${pair#*:} || continue
     git diff "$cbase" -- "$f" | grep -qE '^\+(test "|.*\bexpect)' && continue
-    fail "$f changed over main with no test: change a script in tests/ or add a test to the file"
+    fail "$f changed over main with no test: add one to the file, or a check to ${pair#*:}"
     h=1
   done
   [ $h = 1 ] || ok "high-risk files (sandbox, redact, auth, tls) change only with a test"

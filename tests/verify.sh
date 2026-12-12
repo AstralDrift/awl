@@ -37,6 +37,7 @@ run() { # run NAME COMMAND...: one line saying how it went; the full output stay
 run lint zig build lint
 if touched '^(src/|build\.zig)'; then
   run test zig build test --summary all
+  run build zig build -Doptimize=ReleaseSmall # zig-out/bin/awl: the proxy test and tests/screen.sh run that file
   run check zig build check -Doptimize=ReleaseSmall
   grep -E '^    (size|idle RSS)|startup|peak RSS' "$out/check.log" | sed 's/^ *\(ok  \)\{0,1\}/     /'
 fi
@@ -47,6 +48,7 @@ if touched '^(src/(sandbox|tools|sys|agent|main)\.zig|build\.zig|tests/(sandbox|
   run sandbox zig build sandbox -Doptimize=ReleaseSmall
 fi
 if touched '^(src/|arena/(proxy|test_proxy)\.py)'; then
+  [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi
 if [ $rc = 0 ]; then
