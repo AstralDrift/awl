@@ -62,7 +62,8 @@ elif [ "${TB_UPSTREAM:-local}" = openrouter ]; then
   MODEL=${TB_MODEL:-deepseek/deepseek-v4.1-flash-1017} CTX=${TB_CTX:-262144}
   UPARGS=(--upstream https://openrouter.ai/api --budget "${TB_BUDGET:-2}" ${TB_PROVIDER:+--provider "$TB_PROVIDER"})
 else
-  PORT=18080 PROXY=awl-tbproxy RUN=$AGENT${AWL_CTX_MODE:+-$AWL_CTX_MODE} # awl-fresh, awl-async: the context A/B
+  # awl-fresh, awl-async: the context A/B. TB_TAG (sweep.sh sets the recipe) keeps each model's job and proxy log apart.
+  PORT=18080 PROXY=awl-tbproxy RUN=$AGENT${AWL_CTX_MODE:+-$AWL_CTX_MODE}${TB_TAG:+-$TB_TAG}
   GW=$(docker ps --format '{{.Names}}' | grep -- '-gateway$' | head -1)
   [ -n "$GW" ] || { echo "tb: no Local AI gateway container is running"; exit 2; }
   NET=$(docker inspect "$GW" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
@@ -71,6 +72,10 @@ else
     python3 -c 'import sys,json; m=json.load(sys.stdin)["data"][0]; print(m["id"], m.get("max_model_len", 0))')
   UPARGS=(--upstream "http://$GW:12434")
 fi
+CTX=${TB_CTX:-$CTX} # the window every agent is told: sweep.sh pins one for all models
+# a proxy left from another model sits on that model's network: replace it
+docker inspect "$PROXY" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | grep -qw -- "$NET" ||
+  docker rm -f "$PROXY" >/dev/null 2>&1
 if ! docker ps --format '{{.Names}}' | grep -qx "$PROXY"; then
   docker run -d --rm --name "$PROXY" --network "$NET" -p 127.0.0.1:$PORT:$PORT --user "$(id -u):$(id -g)" \
     -v "$HERE/proxy.py:/proxy.py:ro" -v "$KEYF:/key:ro" -v "$TB/proxy:/out" python:3.13-alpine \
