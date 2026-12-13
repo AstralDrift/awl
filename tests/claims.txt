@@ -111,6 +111,8 @@ tests/sandbox.sh | read and a command's error say how to allow it | a refused pa
 tests/sandbox.sh | a wrong path gets no hint | awl's own hints do not name files in the hidden home
 tests/sandbox.sh | AWL_SANDBOX_HOME shows the named folders | AWL_SANDBOX_HOME shows a path read-only; known secrets inside stay hidden
 tests/sandbox.sh | AWL_SANDBOX_HOME shows a secret folder | AWL_SANDBOX_HOME can name a known secret itself
+tests/sandbox.sh | is refused with a warning and shows nothing | a relative or ~ entry in AWL_SANDBOX_HOME is used nowhere, with a warning
+tests/sandbox.sh | the hint names the link, never where it leads | a hint names the path as given, not where a link in the home leads
 tests/sandbox.sh | shows the whole home | AWL_SANDBOX_HOME=$HOME shows everything but the known secrets
 tests/sandbox.sh | your own skills can be read | ~/.agents/skills and what its links lead to can be read
 tests/sandbox.sh | the credentials beside them stay hidden | toolchains on PATH work without showing what is beside them

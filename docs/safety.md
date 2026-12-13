@@ -120,6 +120,8 @@ that shows the path. To show one project for one run:
   `~/.kube`, keyrings, the Local AI key, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, cargo's and Hugging Face's
   tokens) stay hidden inside a folder you show, unless `AWL_SANDBOX_HOME` names the secret itself.
 - `AWL_SANDBOX_HOME=$HOME` shows everything but those.
+- Each path must be absolute. A relative or `~` entry in `AWL_SANDBOX_HOME` or `AWL_SANDBOX_WRITE` is used
+  nowhere, and awl says so when it starts. A hint names a path as it was given, never where a link in it leads.
 - **When the project is your home folder, or contains it, all of the home is the project**: only the known
   secrets are hidden. The same holds for `AWL_SANDBOX_WRITE=$HOME` and for a home under `/tmp`. Start awl inside a project.
 - Private package registries need credentials that are now hidden (`~/.npmrc`, `pip.conf`): name the file to

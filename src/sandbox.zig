@@ -121,10 +121,15 @@ fn findMounts() void {
     const write = sys.getenv("AWL_SANDBOX_WRITE") orelse "";
     const show = sys.getenv("AWL_SANDBOX_HOME") orelse "";
     closed = home.len > 1 and !under(home, root) and !under(home, "/tmp");
-    for ([_][]const u8{ write, show }) |list| {
+    // An entry that is not absolute is used nowhere: resolved against the cwd, ".." from ~/proj
+    // would open the whole home, while mount() ignores it ("~/x" is not expanded either).
+    for ([_][]const u8{ write, show }, [_][]const u8{ "AWL_SANDBOX_WRITE", "AWL_SANDBOX_HOME" }) |list, name| {
         var it = std.mem.splitScalar(u8, list, ':');
         var rb: [4096]u8 = undefined;
-        while (it.next()) |e| if (e.len > 0 and under(home, resolve(e, &rb))) {
+        while (it.next()) |e| if (e.len > 0 and e[0] != '/') {
+            var wb: [4200]u8 = undefined;
+            sys.writeAll(sys.stderr, std.fmt.bufPrint(&wb, "awl: {s}: {s} is not an absolute path; ignored\n", .{ name, e }) catch continue) catch {};
+        } else if (e.len > 0 and under(home, resolve(e, &rb))) {
             closed = false;
         };
     }
@@ -177,10 +182,13 @@ fn shown(p: []const u8) bool {
 }
 
 /// Why `hidden` says no, for the model and the user.
+/// The hint names the path as given, never where its links lead: that would show the model a
+/// name in the hidden home.
 pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
     var rb: [4096]u8 = undefined;
     const p = resolve(abs, &rb);
-    if (closed and under(p, home) and !secret(p) and !inSessions(p)) return std.fmt.bufPrint(buf, "is hidden: of the home folder, the model sees only the project, toolchains and caches. The user can show it by starting awl with AWL_SANDBOX_HOME={s}", .{p}) catch "is hidden: it is in the home folder";
+    var nb: [4096]u8 = undefined;
+    if (closed and under(p, home) and !secret(p) and !inSessions(p)) return std.fmt.bufPrint(buf, "is hidden: of the home folder, the model sees only the project, toolchains and caches. The user can show it by starting awl with AWL_SANDBOX_HOME={s}", .{normalize(abs, "/", &nb)}) catch "is hidden: it is in the home folder";
     return "is hidden from the model (secrets, other processes, the user's sockets)";
 }
 
@@ -457,7 +465,7 @@ pub fn describe(buf: []u8) []const u8 {
     if (missing) return "no sandbox: install bubblewrap to let the model run commands (or AWL_SANDBOX=off)";
     if (!on) return "sandbox off";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
-    return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches;{s} network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox on";
+    return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches;{s} network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox: on";
 }
 
 // ---- the session sandbox ----

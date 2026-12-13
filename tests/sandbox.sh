@@ -230,7 +230,7 @@ tool_run() (
   printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$calls" >"$W/tool.json"
   serve "$W/tool.json"
   echo "$PORT" >"$W/tport" # for probes that try to reach this server
-  (cd "$dir" && exec env "$@" "$AWL" -p tools >/dev/null 2>&1) &
+  (cd "$dir" && exec env "$@" "$AWL" -p tools >/dev/null 2>"$W/terr") & # awl's stderr: $W/terr
   local apid=$!
   echo $apid >"$W/tpid" # awl's pid (env execs in place), for probes that plant its temp names
   # a hang is a failure, not a 20-minute wait (its output closed: $(tool_run) must not wait for the sleep)
@@ -568,6 +568,16 @@ got=$(home_run "$(bash_call 'cat ~/.config/gh/hosts.yml'),$(read_call "$H3/.conf
 [ "$(grep -c GHTOKEN <<<"$got")" = 2 ] && ok "AWL_SANDBOX_HOME shows a secret folder that is named itself" || bad "AWL_SANDBOX_HOME names a secret folder" "$got"
 got=$(home_run "$look" AWL_SANDBOX_HOME="$H3")
 [ "$(grep -c OTHERPROJECT <<<"$got")" = 2 ] && ok "AWL_SANDBOX_HOME=\$HOME shows the whole home" || bad "AWL_SANDBOX_HOME=\$HOME" "$got"
+# The hint names a link in the home as the model gave it, not the hidden folder it leads to.
+mkdir -p "$H3/code/secretstuff/deep/name-of-target" && echo LINKED >"$H3/code/secretstuff/deep/name-of-target/x"
+ln -s "$H3/code/secretstuff/deep/name-of-target" "$H3/innocent"
+got=$(home_run "$(read_call "$H3/innocent/x"),$(bash_call "cat $H3/innocent/x")")
+[ "$(grep -cE "AWL_SANDBOX_HOME=$H3/innocent/x(]|\$)" <<<"$got")" = 2 ] && ! grep -q 'name-of-target\|secretstuff\|LINKED' <<<"$got" && ok "a link in the hidden home: the hint names the link, never where it leads" || bad "hint through a link" "$got"
+# A relative or ~ entry is used nowhere, and awl says so: ".." from the project would be ~/code.
+for e in .. '~/code/other'; do
+  got=$(home_run "$look" AWL_SANDBOX_HOME="$e")
+  ! grep -q OTHERPROJECT <<<"$got" && grep -qF "awl: AWL_SANDBOX_HOME: $e is not an absolute path; ignored" "$W/terr" && ok "AWL_SANDBOX_HOME=$e is refused with a warning and shows nothing" || bad "AWL_SANDBOX_HOME=$e" "$(cat "$W/terr"); $got"
+done
 got=$(home_run "$(bash_call 'echo x >~/code/other/new.txt && echo INSIDE-write; ls ~/code/other')" AWL_SANDBOX_WRITE="$H3/code/other/")
 grep -q INSIDE-write <<<"$got" && [ -e "$H3/code/other/new.txt" ] && ok "AWL_SANDBOX_WRITE works for a folder in the home" || bad "AWL_SANDBOX_WRITE in the home" "$got"
 got=$(home_run "$(read_call "$H3/.agents/skills/kit/SKILL.md"),$(bash_call 'cat ~/.agents/skills/kit/SKILL.md')")
