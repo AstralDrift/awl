@@ -453,6 +453,12 @@ fn push(m: *Buf, v: session.Msg) void {
 }
 
 const tool_prefix = "{\"role\":\"tool\",\"tool_call_id\":";
+
+/// Message `i` (its JSON `m`) is a checklist: a todo call's result, not an output that starts like one.
+fn isChecklist(i: usize, m: []const u8) bool {
+    return recs[i].todo and std.mem.indexOf(u8, m[0..@min(m.len, 200)], "\"content\":\"" ++ tools.todo_marker) != null;
+}
+
 const elided = "[old tool output elided to save context; rerun the tool if you need it]"; // no view (sessions off)
 const elided_at = "[old tool output elided to save context; it is in {s} lines {d}-{d}: read it there (offset={d}, limit={d}) instead of rerunning the tool]";
 
@@ -471,8 +477,7 @@ fn elide() void {
         var room: usize = 0; // bytes the eligible outputs hold
         for (0..n_msgs) |i| {
             const m = all[offs[i] + 1 .. if (i + 1 < n_msgs) offs[i + 1] else all.len];
-            if (i + 8 < n_msgs and m.len > 400 and std.mem.startsWith(u8, m, tool_prefix) and
-                std.mem.indexOf(u8, m[0..@min(m.len, 200)], "\"content\":\"" ++ tools.todo_marker) == null) room += m.len;
+            if (i + 8 < n_msgs and m.len > 400 and std.mem.startsWith(u8, m, tool_prefix) and !isChecklist(i, m)) room += m.len;
         }
         if (ctx_tokens * room / before < ctx_limit / 20) {
             if (ctx_tokens * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ ctx_tokens / 1000, ctx_limit / 1000 });
@@ -490,8 +495,7 @@ fn elide() void {
         const m = items[start + 1 .. end];
         offs[i] = nb.len;
         const est = ctx_tokens - ctx_tokens * saved / before;
-        const is_todo = std.mem.indexOf(u8, m[0..@min(m.len, 200)], "\"content\":\"" ++ tools.todo_marker) != null;
-        if (i + 8 < n_msgs and est > target and m.len > 400 and !is_todo and std.mem.startsWith(u8, m, tool_prefix)) {
+        if (i + 8 < n_msgs and est > target and m.len > 400 and !isChecklist(i, m) and std.mem.startsWith(u8, m, tool_prefix)) {
             // the id is the JSON string right after the prefix (ids never contain quotes)
             const rest = m[tool_prefix.len..];
             if (rest.len > 1 and rest[0] == '"') if (std.mem.indexOfScalarPos(u8, rest, 1, '"')) |q| {
@@ -581,7 +585,11 @@ pub fn restartSessionAt(i: usize) void {
     const n = if (i < n_msgs and i < max_index) recs[i].n else 0;
     if (n > 0 and session.restartCopy(n)) return;
     session.restart();
-    for (0..@min(i, n_msgs, max_index)) |j| recs[j] = session.recordJson(message(j));
+    for (0..@min(i, n_msgs, max_index)) |j| {
+        const todo = recs[j].todo;
+        recs[j] = session.recordJson(message(j));
+        recs[j].todo = todo;
+    }
 }
 
 /// Drop message `i` and everything after it.
@@ -1439,7 +1447,7 @@ fn compact(force: bool) bool {
     while (i > 0) {
         i -= 1;
         const m = msgAt(items, i);
-        if (std.mem.indexOf(u8, m[0..@min(m.len, 200)], "\"content\":\"" ++ tools.todo_marker) == null) continue;
+        if (!isChecklist(i, m)) continue;
         if (std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true })) |t| todo_text = if (t.content) |c| c.v else "" else |_| {}
         break;
     }

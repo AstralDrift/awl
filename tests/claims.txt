@@ -87,3 +87,14 @@ tests/sandbox.sh | paths over 1024 bytes | guarded files and secrets are masked 
 tests/tui.py | a long command is shown to its end | an approval question shows the whole command, network commands and paths included
 tests/tui.py | are spelled out | control and invisible characters, direction overrides and long blank runs are written out at a question
 tests/tui.py | y on a question not shown whole opens it instead | agents view: y never allows a command that was not shown whole
+tests/sandbox.sh | a second yes to the last question | a background agent's question waits for an answer, and an earlier yes does not answer it
+tests/sandbox.sh | ESCAPED-agentread | commands of one agent cannot read another agent's session or view
+tests/sandbox.sh | ESCAPED-agentnet | each background agent has its own sandbox: no shared localhost or processes
+tests/sandbox.sh | a command in one agent cannot answer or message | commands of one agent cannot write another's .answer or .inbox
+tests/sandbox.sh | a background agent with no session file does not start | a background agent's answers are never read from the project folder
+tests/sandbox.sh | saying /mode auto does not change | a background agent's prompt and messages cannot change its mode
+tests/sandbox.sh | ESCAPED-viewforge | tool output cannot forge a message header in the session view
+tests/sandbox.sh | tool output cannot add a message to a resumed | tool output cannot add a message to a resumed session
+tests/sandbox.sh | ESCAPED-homeskills | skills, prompts and AGENTS.md in the home folder are read-only to commands
+tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
+tests/e2e.sh | a reset copies only a todo call's checklist | tool output cannot put a checklist into the note after a context reset

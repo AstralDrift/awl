@@ -202,6 +202,7 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
 
 /// --bg: an approval question. Waits for `<session>.answer` (written by the dashboard), or a stop.
 pub fn bgAsk() tools.Answer {
+    _ = putSidecar(session.path, ".answer", ""); // a second y to the last question is no answer to this one
     ask_mem.reset();
     ask_mem.print("{s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text });
     now_ask = ask_mem.items();

@@ -132,7 +132,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 
 - **Background agents** run on their own while you keep working: `n` in the view, or `/bg TASK`
   at the prompt. Each is a separate `awl --bg` process with its own sandbox, using the current
-  model and mode. It keeps running if you close awl, and sends a desktop notification when it
+  model and mode ([what it inherits](safety.md)). It keeps running if you close awl, and sends a desktop notification when it
   finishes or needs you.
 - `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
   saved session continues in the background with it.
