@@ -870,20 +870,21 @@ fn queueDraft() void {
 
 /// /diff: every change git sees, new files included, colored.
 fn showDiff() void {
-    // The output file is where commands cannot reach it, and noclobber (set -C) creates it
+    // The output goes through a descriptor to a file where commands cannot reach it, created
     // O_EXCL: a link planted at its name is not written through.
     // --ignore-submodules: git would run `git status` inside a repository a command made in the
-    // project and added (a gitlink), with that repository's own config: its fsmonitor, out here.
+    // project and added (a gitlink), with that repository's own config. ownGit keeps that in a
+    // sandbox; with AWL_SANDBOX=off this is all there is.
     var pb: [600]u8 = undefined;
-    var path: []const u8 = sandbox.scratch(&pb, "diff.txt") orelse return;
-    if (std.mem.indexOfScalar(u8, path, '\'') != null) path = std.fmt.bufPrintZ(&pb, "/tmp/.awl-diff-{d}", .{linux.getpid()}) catch return;
-    var zb: [600]u8 = undefined;
-    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, path), 0);
-    var cb: [1200]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "set -C; {{ git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >'{s}' 2>&1", .{path}) catch return;
+    const path = sandbox.scratch(&pb, "diff.txt") orelse return;
+    _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
+    const w = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, 0o600) catch return; // not CLOEXEC: the command writes to it
+    var cb: [400]u8 = undefined;
+    const cmd = std.fmt.bufPrintZ(&cb, "{{ git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
     var o = Buf.init(64 << 10);
     defer o.free();
-    _ = tools.userShell(cmd, &o) catch {};
+    _ = tools.ownGit(cmd, &o) catch {};
+    sys.close(w);
     var d = Buf.init(64 << 20);
     defer d.free();
     const f = sys.open(path, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0) catch return;
@@ -894,9 +895,9 @@ fn showDiff() void {
         if (got == 0) break;
     }
     sys.close(f);
-    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, path), 0);
+    _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const text = std.mem.trimEnd(u8, d.items(), "\n");
-    if (text.len == 0) return ui.note("no changes", .{});
+    if (text.len == 0) return if (std.mem.startsWith(u8, o.items(), "awl: ")) ui.note("/diff: {s}", .{o.items()}) else ui.note("no changes", .{}); // "awl: the sandbox did not start: …"
     if (std.mem.startsWith(u8, text, "fatal:")) return ui.note("{s}", .{text[0..@min(text.len, 200)]});
     // Reserved, not resident: short colored lines can grow many times over.
     var b = Buf.init(d.len * 16 + 4096);

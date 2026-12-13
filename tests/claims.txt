@@ -74,12 +74,29 @@ tests/e2e.sh | credentials withheld from the model, the session and the view | c
 tests/e2e.sh | a resumed session written before redaction does not send its keys | a resumed session written before is redacted too
 tests/sandbox.sh | ESCAPED-gitmove | .git cannot be moved or replaced with another repository by a command
 tests/sandbox.sh | ESCAPED-gitfile | a .git file (a linked worktree, a submodule) is read-only to commands
+tests/sandbox.sh | repository files laid out in the project folder | a repository a command lays out in the project folder is not used by git on the host once the call is over
+tests/sandbox.sh | another worktree's commondir and config.worktree | a linked worktree outside the project cannot be pointed at another config, nor its folder in .git replaced
 tests/sandbox.sh | .git/commondir behind | a .git/commondir a command creates is moved aside like the other guarded paths
+tests/sandbox.sh | awl adds nothing to .git | the project's .git holds nothing of awl's own while a command runs
+tests/sandbox.sh | a tracked file named HEAD | a HEAD in the project folder is moved only when it makes the folder a repository
+tests/sandbox.sh | a HEAD and a commondir | a HEAD that comes with a commondir instead of objects and refs is moved too
+tests/sandbox.sh | a bare repository as the project | in a bare repository commands can change HEAD
+tests/sandbox.sh | when a filter writes to .git/lfs | /diff and plan mode: a Git LFS filter gets a throwaway .git/lfs
+tests/sandbox.sh | a process left running cannot put a guarded file back | guarded paths are swept after everything in the sandbox has ended
+tests/sandbox.sh | git works in ${d##*/} | status, add, commit, switch, branch, stash, rebase, gc, worktree, clone and submodule work, in a checkout and in a linked worktree
+tests/sandbox.sh | git worktree remove works for a worktree | a command can remove a worktree inside the project
+tests/sandbox.sh | a linked worktree as the project | a linked worktree as the project: the main repository's config and hooks are read-only, and a commondir made there is moved aside
+tests/sandbox.sh | plan mode in a linked worktree | plan mode in a linked worktree: the main repository is read-only too
+tests/sandbox.sh | names someone else's repository | a .git file opens the main repository only if that repository lists this worktree
+tests/sandbox.sh | .git that are links: the sandbox starts | guarded paths that are symbolic links: what they name is read-only to commands and asks for write/edit
+tests/sandbox.sh | a guarded link that a command replaced | a guarded symbolic link a command replaced is put back
+tests/sandbox.sh | a folder that is no repository | in an ordinary folder awl leaves nothing behind
 tests/sandbox.sh | ESCAPED-plangit | plan mode: .git is read-only with the rest of the project
 tests/sandbox.sh | ESCAPED-dns | a command with no network cannot resolve names through systemd-resolved
 tests/sandbox.sh | under /run that this user can connect to | every socket under /run that the user could connect to is hidden
 tests/sandbox.sh | AWL_SANDBOX_SOCKETS keeps a named socket under /run | AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable
 tests/sandbox.sh | write makes no folder outside the project | write makes no folder through a link swapped in while it runs
+tests/tui.py | /diff does not run what the repository's config names | /diff runs git in a sandbox: no config in the project starts a program outside it
 tests/tui.py | /diff does not run a nested repository's fsmonitor | /diff does not run the config of a repository a command made inside the project
 tests/sandbox.sh | sockets in a /run of our own | under /run: hidden three folders deep, in a folder that cannot be listed and behind a link, reachable deeper
 tests/sandbox.sh | a .git that is a link to a folder | a project whose .git is a symbolic link: the sandbox starts and git works
