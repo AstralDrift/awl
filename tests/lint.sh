@@ -110,6 +110,11 @@ sys.exit(1 if bad else 0)
 PY
 then ok "skills: names, descriptions and links"; else fail "skills/ (see above)"; fi
 
+# The text that tells agents and maintainers what to do still matches the tree, and AGENTS.md
+# stays under its byte cap (tests/textlint.py; its own test feeds it each thing it must reject).
+if python3 tests/textlint.py; then ok "text: AGENTS.md under its cap; paths, settings and build steps in the docs exist"; else fail "stale or oversized text (tests/textlint.py)"; fi
+if bash tests/textlint_test.sh >/dev/null 2>&1; then ok "text check rejects what it should"; else fail "tests/textlint_test.sh"; fi
+
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
 import sys
@@ -135,19 +140,26 @@ sys.exit(1 if gone or n == 0 else 0)
 PY
 then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sandbox promise without a check (tests/claims.txt)"; fi
 
-# README "Safety" is where awl makes its promises: a change to it comes with a line in
+# docs/safety.md is where awl makes its promises: a change to it comes with a line in
 # tests/claims.txt naming the check (3 of 9 agent runs on 2026-12-09 added a promise and no claim).
 # Against the commit this branch left main at, so a later change on main is not held against it.
 cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
-safety() { sed -n '/^## Safety/,/^## /p'; }
-if [ -z "$(safety <README.md)" ]; then
-  fail "README has no '## Safety' section (tests/lint.sh compares it with tests/claims.txt)"
+# Until 2026-12-12 the same text was README's "## Safety" section, with docs/ in its links and its
+# headings one level down. A base that old is read from there, so moving the text is not a change.
+safety_at() {
+  git show "$1:docs/safety.md" 2>/dev/null ||
+    git show "$1:README.md" | sed -n '/^## Safety/,/^## /p' | sed '$d; 1s/^## /# /; s/^### /## /; s|](docs/|](|g'
+}
+if [ ! -s docs/safety.md ]; then
+  fail "no docs/safety.md (tests/lint.sh compares it with tests/claims.txt)"
+elif ! grep -q '](docs/safety.md)' README.md; then
+  fail "README does not link docs/safety.md"
 elif [ -z "$cbase" ]; then
-  echo "skip README Safety vs claims (no main ref)"
-elif [ "$(git show "$cbase:README.md" | safety)" != "$(safety <README.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
-  fail "README's Safety section changed but tests/claims.txt did not: name the check that proves the new promise"
-else ok "README Safety and tests/claims.txt move together"; fi
+  echo "skip docs/safety.md vs claims (no main ref)"
+elif [ "$(safety_at "$cbase")" != "$(cat docs/safety.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
+  fail "docs/safety.md changed but tests/claims.txt did not: name the check that proves the new promise"
+else ok "docs/safety.md and tests/claims.txt move together"; fi
 
 # arena/LOG.md: a decision that says "next: X" is a promise (the row is a Keep on condition that X
 # gets measured). Four October promises were never followed up. After 14 days the row fails lint:
@@ -200,16 +212,18 @@ fi
 if bash tests/attribution.sh; then ok "attribution"; else fail "attribution (tests/attribution.sh)"; fi
 if bash tests/attribution_test.sh >/dev/null 2>&1; then ok "attribution check rejects what it should"; else fail "tests/attribution_test.sh"; fi
 
-# Every AWL_* setting the code reads is documented twice: a row in README's Settings table and a
+# Every AWL_* setting the code reads is documented twice: a row in docs/settings.md's table and a
 # mention in `awl -h` (main.zig's usage text). Five drifted before this check existed.
 # AWL_RSS is the budget probe's own switch (tests/peak.sh), not a setting.
 d=0
-for v in $(grep -oh 'getenv("AWL_[A-Z_]*")' src/*.zig | sed 's/getenv("\(.*\)")/\1/' | sort -u); do
+# Read through sys.getenv, or through main.zig's num() (AWL_TIMEOUT and AWL_CTX are read only that
+# way and had no row).
+for v in $(grep -ohE '(getenv|num)\("AWL_[A-Z_]*"' src/*.zig | sed 's/.*("//; s/"$//' | sort -u); do
   [ "$v" = AWL_RSS ] && continue
-  grep -q "^| \`$v\` |" README.md || { fail "$v is read by src/ but has no row in README's Settings table"; d=1; }
+  grep -q "^| \`$v\` |" docs/settings.md || { fail "$v is read by src/ but has no row in docs/settings.md"; d=1; }
   grep -q "$v" src/main.zig || { fail "$v is read by src/ but \`awl -h\` (main.zig usage) does not mention it"; d=1; }
 done
-[ $d = 1 ] || ok "every AWL_* setting is in README's table and in awl -h"
+[ $d = 1 ] || ok "every AWL_* setting is in docs/settings.md and in awl -h"
 
 # arena/tasks and arena/qa hold task fixtures with planted bugs; they are not linted.
 sh_files=$(git ls-files '*.sh' ':!arena/tasks' ':!arena/qa')
@@ -226,6 +240,69 @@ if have ruff; then
 fi
 if have actionlint; then
   if actionlint; then ok actionlint; else fail actionlint; fi
+fi
+
+# The slash commands are written twice in tui.zig: the `commands` table (/help, the Tab picker, the
+# did-you-mean note) and the if-chain in command() that runs them. A command in one and not the
+# other is listed and does nothing, or works and is never shown. An alias is in a row's "(also /x)".
+if python3 - <<'PY'
+import re, sys
+t = open("src/tui.zig", encoding="utf-8").read()
+table = re.search(r"^const commands = \[_\]Cmd\{\n(.*?)^\};", t, re.S | re.M)
+chain = re.search(r"^fn command\(text: \[\]const u8\) \?bool \{\n(.*?)^\}", t, re.S | re.M)
+if not table or not chain:
+    print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8) ?bool`")
+    sys.exit(1)
+listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | set(re.findall(r"also (/[a-z]+)", table.group(1)))
+run = set(re.findall(r'(?:eq|startsWith)\(u8, text, "(/[a-z]+)', chain.group(1)))
+bad = ["  %s is in the commands table but command() does not run it" % c for c in sorted(listed - run)]
+bad += ["  %s is run by command() but is not in the commands table" % c for c in sorted(run - listed)]
+if bad or not listed:
+    print("\n".join(bad))
+sys.exit(1 if bad or not listed else 0)
+PY
+then ok "every slash command is both listed and run"; else fail "slash commands: the table and command() in tui.zig disagree (see above)"; fi
+
+# A unit test with no expectation passes whatever the code does.
+if python3 - <<'PY'
+import glob, re, sys
+bad = []
+for f in sorted(glob.glob("src/*.zig")):
+    for m in re.finditer(r'^test "([^"]*)" \{\n(.*?)^\}', open(f, encoding="utf-8").read(), re.S | re.M):
+        if "expect" not in m.group(2):
+            bad.append('  %s: test "%s" has no expect' % (f, m.group(1)))
+print("\n".join(bad), end="\n" if bad else "")
+sys.exit(1 if bad else 0)
+PY
+then ok "every unit test expects something"; else fail "a unit test that cannot fail (see above)"; fi
+
+# The files a mistake in costs most: the sandbox, credential redaction, auth and TLS. A branch that
+# changes one also changes its proof: the suite that probes it, or a test or expectation in the
+# file itself. (A reviewer reads these diffs first; this puts a check beside each.)
+if [ -z "$cbase" ]; then
+  echo "skip high-risk files vs tests (no main ref)"
+else
+  h=0
+  for pair in "src/sandbox.zig:tests/sandbox.sh tests/nosandbox.sh tests/claims.txt" "src/redact.zig:tests/e2e.sh" "src/auth.zig:tests/e2e.sh" "src/tls.zig:tests/e2e.sh"; do
+    f=${pair%%:*}
+    git diff --quiet "$cbase" -- "$f" && continue
+    # shellcheck disable=SC2086 # one path per word
+    git diff --quiet "$cbase" -- ${pair#*:} || continue
+    git diff "$cbase" -- "$f" | grep -qE '^\+(test "|.*\bexpect)' && continue
+    fail "$f changed over main with no test: add one to the file, or a check to ${pair#*:}"
+    h=1
+  done
+  [ $h = 1 ] || ok "high-risk files (sandbox, redact, auth, tls) change only with a test"
+fi
+
+# Each rule above fires on the mistake it names: tests/lint_test.sh plants one per rule in a
+# scratch copy. It takes about a minute, so it runs in CI and when the lint itself has changed.
+if [ -n "${AWL_LINT_TEST:-}" ]; then
+  :
+elif [ "${CI:-}" = true ] || [ -z "$cbase" ] || ! git diff --quiet "$cbase" -- tests/lint.sh tests/lint_test.sh; then
+  if bash tests/lint_test.sh "$ZIG" >/dev/null 2>&1; then ok "every lint rule fires on its mistake"; else fail "tests/lint_test.sh (run it to see which rule no longer fires)"; fi
+else
+  echo "skip lint self-test (tests/lint.sh unchanged over main; CI runs it)"
 fi
 
 [ $rc = 0 ] && echo "LINT PASS"

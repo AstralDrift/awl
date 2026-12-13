@@ -242,14 +242,18 @@ pub fn bgSteer() ?[]const u8 {
     if (linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&z1, ip), linux.AT.FDCWD, sys.z(&z2, tp))) != .SUCCESS) return null;
     inbox_mem.reset();
     const f = sys.open(tp, .{ .CLOEXEC = true }, 0) catch return null;
+    // A sender that opened the file before the rename may still be writing: it holds this lock
+    // while it does. The file is removed before the lock is let go, so a sender that gets the
+    // lock next sees a file with no name (inboxPut) and starts a new inbox.
+    _ = linux.flock(f, LOCK_EX);
     while (true) {
         const dst = inbox_mem.extend(1 << 16);
         const got = sys.read(f, dst) catch 0;
         inbox_mem.truncate(inbox_mem.len - (dst.len - got));
         if (got == 0) break;
     }
-    sys.close(f);
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tp), 0);
+    sys.close(f);
     const t = std.mem.trim(u8, inbox_mem.items(), " \n");
     return if (t.len > 0) t else null;
 }
@@ -666,11 +670,50 @@ pub fn putSidecar(jsonl: []const u8, ext: []const u8, text: []const u8) bool {
 pub fn sendInbox(jsonl: []const u8, text: []const u8) bool {
     var pb: [600]u8 = undefined;
     const p = sidecar(jsonl, ".inbox", &pb);
-    const f = sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch return false;
-    defer sys.close(f);
+    for (0..8) |_| {
+        const f = inboxOpen(p) orelse return false;
+        defer sys.close(f);
+        return inboxPut(f, text) orelse continue;
+    }
+    return false;
+}
+
+fn inboxOpen(p: []const u8) ?sys.fd_t {
+    return sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch null;
+}
+
+/// Append a message to an open inbox. Null when the agent took and removed the file after it
+/// was opened: the bytes would land where nobody reads them and the send would still say "sent".
+fn inboxPut(f: sys.fd_t, text: []const u8) ?bool {
+    _ = linux.flock(f, LOCK_EX);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .NLINK = true }, &st)) != .SUCCESS or st.nlink == 0) return null;
     sys.writeAll(f, text) catch return false;
     sys.writeAll(f, "\n\n") catch return false;
     return true;
+}
+
+test "inbox: a message sent while the agent takes its inbox is not lost" {
+    const t = std.testing;
+    var jb: [64]u8 = undefined;
+    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-inbox-test-{d}.jsonl", .{linux.getpid()});
+    const saved = session.path;
+    defer session.path = saved;
+    session.path = jsonl;
+    var pb: [64]u8 = undefined;
+    const inbox = sidecar(jsonl, ".inbox", &pb);
+    // the order that lost the message: sender opens, agent takes (rename, read, unlink), sender writes
+    const f = inboxOpen(inbox).?;
+    defer sys.close(f);
+    try t.expect(bgSteer() == null);
+    try t.expect(inboxPut(f, "late") == null); // refused: sendInbox opens a new inbox and writes there
+    try t.expect(bgSteer() == null);
+    // sender first, agent after, and two messages before one take
+    try t.expect(sendInbox(jsonl, "one"));
+    try t.expect(sendInbox(jsonl, "two"));
+    try t.expectEqualStrings("one\n\ntwo", bgSteer().?);
+    try t.expect(bgSteer() == null);
+    try t.expect(!sys.exists(inbox));
 }
 
 /// Remove a session and its sidecars.

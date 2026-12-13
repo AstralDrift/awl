@@ -23,11 +23,19 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A `/new` after `/model` names the model in use in the new file's first line (it named the one awl
   started with).
 
+**Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Before, bytes of a paste were
+read as keys: a pasted Ctrl-D quit awl, Ctrl-C/Ctrl-U/backspace ate the text, Ctrl-G opened the
+editor; at an `allow? y/n` question a pasted `y`, `a` or newline allowed the command; in the agents
+view pasted letters were its keys; a paste without markers (tmux `paste-buffer` without `-p`) was
+sent line by line and its `/command` lines ran. Now nothing in a paste is a key, the end marker may
+arrive cut anywhere, and a paste still arriving when a turn ends stays one text.
+`scripts/paste-diagnose.py` reads an `AWL_DEBUG_KEYS` log. In `--full` a middle click says to hold Shift.
+
 **Breaks the embedding contract** (docs/embedding.md): under `awl -p`, `AWL_MODE=ask` now refuses
 commands and file changes (it behaved like `auto`), and `AWL_MODE=plan` runs bash with the project
 read-only. Unattended runs that relied on either need `AWL_MODE=auto`.
 
-**No `grep` or `find` tool**: the model searches with grep, rg or find through bash, as pi does.
+**No `grep` or `find` tool**: the model searches with grep, rg or find through bash.
 A model called the grep tool without its `pattern` and then wrote one tool call without end (arena,
 Qwen4-35B-A3B). A call to either name now gets `unknown tool: grep. Search with bash instead: …`;
 old sessions that hold such calls resume unchanged.
@@ -56,6 +64,22 @@ old sessions that hold such calls resume unchanged.
 - The welcome hint line says what each key does, and that `/` then Tab lists the commands.
 
 **Sandbox**
+- Found by an audit, each with a probe in `tests/sandbox.sh`: a command could move `.git` aside and put
+  a repository with its own config and hooks in its place, write `.git/commondir`, or rewrite a
+  worktree's `.git` file, and git then ran its fsmonitor and hooks outside the sandbox: `.git` is now a
+  mount point (it cannot be moved), `.git/commondir` is guarded and a `.git` file is read-only. A
+  command with no network could resolve names (and so send data out) through systemd-resolved's socket
+  under `/run`, and reach tailscaled, cups and the other services there: every socket under `/run` the
+  user could connect to is hidden (`AWL_SANDBOX_SOCKETS` keeps named ones; a host database reached
+  through `/run/...` needs that now, and name-service daemons there, such as nscd and systemd's
+  userdb, are no longer asked: glibc falls back to the files). `write` made the folders for a new file before it checked the
+  path it had opened, so a background job swapping a folder for a link got empty folders made
+  outside the project. `/diff` ran git in a way that runs the config of a repository a command made inside the
+  project and added as a submodule; it now passes `--ignore-submodules=all`.
+  A review of that audit: a project whose `.git` is a symbolic link starts its sandbox again (the link is
+  not pinned); a project or home path longer than 1024 bytes no longer loses its read-only and hidden
+  paths without a word; under `/run` a link to a socket kept elsewhere hides that socket, and a folder
+  the user can enter but not list is hidden whole.
 - write/edit refuse `~/.ssh` and the other secret folders, and awl's session files, also when the
   project is the home folder or `AWL_SANDBOX_WRITE` contains them.
 - `$HOME` is resolved once: a home that is a symlink or ends in `/` hides its secrets from read,
@@ -86,6 +110,21 @@ old sessions that hold such calls resume unchanged.
   under `CI=true`. `tests/nosandbox.sh` covers `AWL_SANDBOX=off` and a sandbox that cannot start.
 - CI runs Ubuntu 22.04, Fedora, Debian, root, stock Ubuntu 24.04 and unprivileged containers, and
   every suite against the release binary. `tests/claims.txt` ties each sandbox promise to its check.
+- `tests/all.sh` runs every suite one after another and lists what was skipped;
+  [docs/development.md](docs/development.md) says what each suite covers and needs.
+- The embedding contract's exit 2 cases are checked (`-h`, an unknown flag, an empty `-p`, `-c`
+  with `-r`, a numeric setting that is not a number), and that none of them sends a request.
+- The Ctrl-C and background-job checks look for their own process, seen running first. They
+  matched any `sleep 100` on the machine, and passed when the command never started.
+- lint finds settings read through `num()` too: `AWL_TIMEOUT` and `AWL_CTX` were not in the settings table.
+
+**Docs**
+- README is a short introduction (134 lines, from 367): install, first run, what you do every
+  day, what is sandboxed and what is not, what is saved. The reference moved to
+  [docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md) and
+  [docs/settings.md](docs/settings.md); lint checks the settings table and the safety text there.
+- The benchmark tables left the README. How to run the benchmarks is in
+  [docs/benchmarks.md](docs/benchmarks.md), and every result stays in `arena/LOG.md`.
 
 ## v0.1.0 (2026-11-02)
 

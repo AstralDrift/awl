@@ -19,7 +19,10 @@ reasoning_effort/reasoning/include_reasoning so every harness gets the model's d
 before any byte reaches the harness, so rate limits never count against one harness.
 
 --reasoning LEVEL sets reasoning_effort=LEVEL on every chat request (after the drop
-above), so every harness runs the model at the same effort. --host ADDR binds there
+above) and reasoning.effort=LEVEL on every Responses API request (Harbor's OpenCode
+speaks that one), so every harness runs the model at the same effort. --set k=v,k=v sets those
+request fields (numbers where they parse) on every chat request the same way, e.g.
+--set temperature=1.0,top_p=0.95,top_k=20 for a server that decodes greedily by default. --host ADDR binds there
 instead of 127.0.0.1 (e.g. 0.0.0.0 inside a container on the gateway's network).
 --budget USD: once the reported cost of the requests so far reaches it, chat requests get
 HTTP 402 instead of going upstream, so a long run cannot overspend.
@@ -35,7 +38,7 @@ from urllib.parse import urlsplit
 
 opt = {"--upstream": "http://127.0.0.1:12434", "--out": "arena/results/proxy", "--port": "0",
        "--key-file": "", "--model": "", "--ctx": "0", "--provider": "",
-       "--reasoning": "", "--host": "127.0.0.1", "--budget": "0"}
+       "--reasoning": "", "--set": "", "--host": "127.0.0.1", "--budget": "0"}
 FLAGS = {"--keep-reasoning-params"}
 a = sys.argv[1:]
 i = 0
@@ -52,7 +55,20 @@ KEY = os.environ.get("OPENROUTER_API_KEY", "")
 if opt["--key-file"]:
     KEY = open(os.path.expanduser(opt["--key-file"])).read().strip()
 HOSTED = bool(KEY)
+
+
+def _num(v):
+    for t in (int, float):
+        try:
+            return t(v)
+        except ValueError:
+            pass
+    return v
+
+
+SET = {k: _num(v) for k, v in (kv.split("=", 1) for kv in opt["--set"].split(",") if "=" in kv)}
 RETRY = {429, 502, 503}
+PINNED = ("reasoning_effort", "reasoning", "max_tokens", "max_completion_tokens", "max_output_tokens", "temperature", "top_p", "top_k")
 OUT = opt["--out"]
 os.makedirs(OUT, exist_ok=True)
 lock = threading.Lock()
@@ -73,6 +89,8 @@ class Meter:
         self.think = []  # reasoning text
         self.content_chars = 0
         self.call_chars = 0  # tool-call argument text
+        self.call_name = ""  # the newest tool call's name and the last 4 KB of its arguments (what a runaway wrote)
+        self.call_tail = ""
 
     def usage(self, u):
         if not isinstance(u, dict):
@@ -101,7 +119,11 @@ class Meter:
                 self.content_chars += len(d["content"])
             for tc in d.get("tool_calls") or []:
                 self.tool_idx.add(tc.get("index", len(self.tool_idx)))
-                self.call_chars += len(((tc.get("function") or {}).get("arguments")) or "")
+                fn = tc.get("function") or {}
+                self.call_chars += len(fn.get("arguments") or "")
+                if fn.get("name"):
+                    self.call_name, self.call_tail = fn["name"], ""
+                self.call_tail = (self.call_tail + (fn.get("arguments") or ""))[-4096:]
 
     def feed(self, data):
         if len(self.raw) < 4 << 20:
@@ -164,6 +186,18 @@ class H(BaseHTTPRequestHandler):
             for k in ("reasoning_effort", "reasoning", "include_reasoning"):
                 req.pop(k, None)
             req["reasoning_effort"] = opt["--reasoning"]
+        req.update(SET)  # --set: the same sampling on every request, whatever each harness sends
+        return req
+
+    def rewrite_responses(self, req):
+        """The Responses API: the model, effort and sampling pins of rewrite(), in that API's field names."""
+        if HOSTED and opt["--model"]:
+            req["model"] = opt["--model"]
+        if opt["--reasoning"]:
+            req.pop("reasoning_effort", None)
+            had = req.get("reasoning")
+            req["reasoning"] = dict(had if isinstance(had, dict) else {}, effort=opt["--reasoning"])
+        req.update(SET)
         return req
 
     def forward(self):
@@ -188,9 +222,12 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(msg)
             return
-        if path.endswith("/chat/completions") and body:
+        sent = {}  # the fields that decide how hard and how long the model works, as they went upstream
+        if path.endswith(("/chat/completions", "/responses")) and body:
             try:
-                body = json.dumps(self.rewrite(json.loads(body))).encode()
+                req = (self.rewrite if path.endswith("/chat/completions") else self.rewrite_responses)(json.loads(body))
+                body = json.dumps(req).encode()
+                sent = {k: req[k] for k in PINNED if k in req}
             except ValueError:
                 pass
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "connection", "accept-encoding")}
@@ -261,11 +298,14 @@ class H(BaseHTTPRequestHandler):
         rec = {"t0": t0, "model_s": round(time.time() - t0, 3), "ttfb_s": round(ttfb, 3) if ttfb is not None else None, "path": path, "status": status,
                "bytes_sent": len(body), "prompt_tokens": meter.prompt, "completion_tokens": meter.completion,
                "cached_tokens": meter.cached, "tool_calls": calls, "cost": meter.cost, "retries": retries, "provider": meter.provider,
-               "reasoning_chars": sum(map(len, meter.think)), "content_chars": meter.content_chars, "cut": cut}
+               "reasoning_chars": sum(map(len, meter.think)), "content_chars": meter.content_chars, "cut": cut, "sent": sent}
         if cut and not meter.completion and (meter.think or meter.content_chars or meter.call_chars):
             # No usage event arrives for a reply the harness stopped: count what streamed (~4 chars per token) instead of 0.
             rec["completion_tokens"] = (rec["reasoning_chars"] + meter.content_chars + meter.call_chars) // 4
             rec["completion_estimated"] = True
+            if meter.call_tail:  # a reply stopped mid tool call: keep what it was writing
+                with open(os.path.join(OUT, f"{run}.cut.txt"), "a") as f:
+                    f.write(f"--- {meter.call_name}, {meter.call_chars} chars of arguments, last 4 KB:\n{meter.call_tail}\n")
         with lock:
             spent += meter.cost
             with open(os.path.join(OUT, f"{run}.jsonl"), "a") as f:

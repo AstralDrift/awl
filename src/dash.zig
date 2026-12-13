@@ -225,6 +225,12 @@ fn spinning() bool {
 // ---- keys ----
 
 fn key(k: Key) ?Action {
+    if (k == .paste_start or k == .paste_end) {
+        pasting = k == .paste_start;
+        return null;
+    }
+    // pasted text fills an input line; in the list its letters are not keys (y would answer an agent, x stop one)
+    if (pasting and (mode == .list or mode == .confirm_delete)) return null;
     if (mode != .list) return inputKey(k);
     const r = selected();
     var pb: [600]u8 = undefined;
@@ -348,8 +354,6 @@ fn inputKey(k: Key) ?Action {
             21 => line_n = 0, // Ctrl-U
             else => {},
         },
-        .paste_start => pasting = true,
-        .paste_end => pasting = false,
         .back => while (line_n > 0) {
             line_n -= 1;
             if ((line_b[line_n] & 0xC0) != 0x80) break;

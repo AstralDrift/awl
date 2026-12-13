@@ -754,12 +754,23 @@ fn read(path: []const u8, offset: usize, limit: usize, out: *Buf) bool {
     return true;
 }
 
+/// The folders above `path` (resolved: no link in it), made one inside the other and never
+/// through a link: a command that swaps a folder for a link while write runs gets no folder
+/// made where its link points.
 fn mkdirs(path: []const u8) void {
-    var pb: [4096]u8 = undefined;
-    var i: usize = 1;
-    while (i < path.len) : (i += 1) {
-        if (path[i] != '/') continue;
-        _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&pb, path[0..i]), 0o755);
+    var fd = sys.open("/", .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
+    defer sys.close(fd);
+    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return;
+    var it = std.mem.tokenizeScalar(u8, path[0..slash], '/');
+    while (it.next()) |name| {
+        var nb: [256]u8 = undefined;
+        if (name.len >= nb.len) return;
+        const nz = sys.z(&nb, name);
+        _ = linux.mkdirat(fd, nz, 0o755);
+        const next = linux.openat(fd, nz, .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+        if (linux.errno(next) != .SUCCESS) return;
+        sys.close(fd);
+        fd = @intCast(next);
     }
 }
 
@@ -775,6 +786,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     const slash = std.mem.lastIndexOfScalar(u8, real, '/') orelse return errMsg(out, "write", path, error.Sys);
     const leaf = real[slash + 1 ..];
     if (leaf.len == 0 or leaf.len > 255) return errMsg(out, "write", path, error.Sys);
+    if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     mkdirs(real);
     const dir = if (slash == 0) "/" else real[0..slash];
     const dfd = sys.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch |e| return errMsg(out, "write", path, e);

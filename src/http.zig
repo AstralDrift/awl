@@ -312,3 +312,43 @@ test "parseUrl" {
     try std.testing.expectError(error.BadUrl, parseUrl("http://bad_host"));
     try std.testing.expectError(error.BadUrl, parseUrl("http://:80"));
 }
+
+/// The status and body lines of `wire` when it arrives as these pieces, one read each.
+fn linesOf(pieces: []const []const u8, out: *Buf) !u16 {
+    var fds: [2]i32 = undefined;
+    // SEQPACKET: each write is one packet and each read returns one, so the split is exact.
+    if (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.SEQPACKET, 0, &fds)) != .SUCCESS) return error.Connect;
+    for (pieces) |p| try sys.writeAll(fds[1], p);
+    sys.close(fds[1]);
+    var r = Response{ .fd = fds[0] };
+    defer r.deinit();
+    try r.readHead();
+    out.reset();
+    while (try r.nextLine()) |l| {
+        out.add(l);
+        out.byte('\n');
+    }
+    return r.status;
+}
+
+test "a response reads the same wherever the network splits it" {
+    const sse = "data: {\"a\":1}\r\n\r\n: comment\n\ndata: [DONE]\n\ntail";
+    const want = "data: {\"a\":1}\n\n: comment\n\ndata: [DONE]\n\ntail\n";
+    const wires = [_][]const u8{
+        // chunks that end mid-line and mid-CRLF, a chunk extension, a one-byte chunk
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+            "7\r\ndata: {\r\n" ++ "8;x=y\r\n\"a\":1}\r\n\r\n" ++ "1\r\n\n\r\n" ++ "9\r\n: comment\r\n" ++ "12\r\n\n\ndata: [DONE]\n\nta\r\n" ++ "2\r\nil\r\n" ++ "0\r\n\r\n",
+        std.fmt.comptimePrint("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\n\r\n", .{sse.len}) ++ sse,
+        "HTTP/1.0 200 OK\r\n\r\n" ++ sse, // no length: the body ends when the server closes
+    };
+    var got = Buf.init(4096);
+    defer got.free();
+    for (wires) |wire| {
+        try std.testing.expectEqual(@as(u16, 200), try linesOf(&.{wire}, &got));
+        try std.testing.expectEqualStrings(want, got.items());
+        for (1..wire.len) |k| {
+            try std.testing.expectEqual(@as(u16, 200), try linesOf(&.{ wire[0..k], wire[k..] }, &got));
+            try std.testing.expectEqualStrings(want, got.items());
+        }
+    }
+}

@@ -1,0 +1,193 @@
+# Using awl
+
+Everything the TUI does. `/help` inside awl shows the keys and commands.
+
+The model gets five tools: read, write, edit (one change or an `edits` list, all or nothing),
+bash (with background jobs; a command still running at its timeout becomes one instead of being
+killed) and todo (a checklist that survives context trimming). There is no search tool: the model
+searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
+its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
+where it is developed: 0.2 ms, 1.3 MB peak over 50 turns, 792 KB for the x86_64 release build).
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| Enter | send; while the model works, queue a message for its next step |
+| Alt-Enter, Ctrl-J | new line |
+| ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
+| Tab | complete; after `/` or `@`, pick a command or a file |
+| Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
+| Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
+| Esc Esc | at an empty prompt: rewind to an earlier prompt |
+| ← | at an empty prompt: agents and sessions |
+| Ctrl-P | switch model |
+| Ctrl-O | show a long draft in full, or the last tool output |
+| Ctrl-T | show or hide the task checklist |
+| Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
+| Ctrl-L | clear the screen |
+| `@file` | attach a small text file to the message |
+| `!cmd` | run a shell command yourself; the model sees its output with your next message |
+
+The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell does.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/help` | the keys and commands |
+| `/new` | new conversation (also `/clear`) |
+| `/resume [N]` | open a saved conversation |
+| `/rewind` | go back to an earlier prompt |
+| `/diff` | show the uncommitted changes |
+| `/agents` | agents and sessions (same as ←) |
+| `/bg TASK` | start a background agent on TASK |
+| `/model [NAME]` | switch model |
+| `/mode [MODE]` | `auto`, `ask` or `plan` ([Safety](safety.md)) |
+| `/undo` | undo the last turn's file edits |
+| `/copy`, `/copy code` | copy the last reply, or its last code block |
+| `/expand` | the last tool output in full |
+| `/context` | context use and files touched |
+| `/usage` | tokens by request and by turn |
+| `/compact` | free up context now |
+| `/full` | full-screen mode on or off |
+| `/theme` | reload the theme colors |
+| `/quit` | leave awl (also `/exit`, Ctrl-D) |
+
+A mistyped command names the one you meant. A command typed while the model works runs when the
+turn ends.
+
+## The screen
+
+awl draws inline, so the terminal keeps its scrollback and plain copy and paste. Replies stream
+with light markdown (headings, **bold**, `code`, bullets, task lists, quotes, rules, clickable
+links, code blocks without fence lines, tables with aligned columns that wrap to fit). Edits show
+the changed lines in red and green; a read is one line (how much), a command shows its last
+lines, a search its first; a dim `⋯ 12s` line shows that a slow model call or command is still
+working.
+
+- On start awl shows the model and its context window, the mode, the folder and git branch, how
+  many AGENTS.md files and skills it loaded, whether commands are sandboxed, and the last
+  conversation held in this folder.
+- A status line under the prompt shows the model, context use (amber from 60%, when old tool
+  output starts being trimmed; red from 80%), the mode and the git branch (`AWL_STATUS`).
+- Each turn ends with one line: model, time, steps, files changed, context use and awl's own
+  memory. A turn of 15 s or more that ends while the terminal is not focused rings the bell and
+  sends a desktop notification (`notify-send`).
+- When the model keeps a checklist, it stays pinned above the timer while the model works:
+  finished items fold into a count, the one in progress is highlighted. Ctrl-T hides it (a `☰ 2/5`
+  count stays on the timer line) and shows it again.
+- Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
+  fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
+  far up you are; Shift-drag selects text). Leaving
+  it prints the conversation on the normal screen, so it stays in the scrollback.
+- Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
+  (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
+  or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all
+  of it so you can scroll up and read it, and sending prints it once.
+- `/copy` goes through the terminal (OSC 52), so it works in kitty, foot, ghostty and alacritty,
+  and over ssh.
+- Colors follow the active Omarchy theme and change with it (from the next prompt). `NO_COLOR`
+  drops them.
+- The terminal title shows the folder, with `⋯` while awl works and `?` while it waits for you;
+  the old title comes back on exit (`AWL_TITLE=off` leaves it alone).
+
+## Conversations
+
+- `/resume` lists the conversations started in this folder, `/resume N` opens one, `awl -c`
+  continues the newest, `awl -r FILE` opens a session file; `/new` starts over. Prompt history is
+  kept across sessions.
+- `awl log` (in a shell) lists every project's conversations, `awl log SESSION` prints one as a
+  timeline: [log.md](log.md).
+- Esc Esc at an empty prompt (or `/rewind`) goes back to before an earlier prompt: pick it, then
+  choose whether the files changed since go back too (tracked like `/undo`). The prompt returns to the input line, and
+  the conversation as it was stays in ← as "… (before rewind)".
+- `/undo` puts back the files the last turn wrote or edited; repeat it to go further back.
+- `/diff` shows every uncommitted change, new files included, colored, then the files changed and
+  the lines added and removed. Control bytes in changed files show as `^X`.
+- `@path` attaches a small text file to the message. Tab completes the name, and picks from the
+  project's files (needs `fd`) when it is not unique; Tab after `/` picks a command.
+- `/compact` starts a fresh context now that points at the session view (a summary with
+  `AWL_CTX_MODE=compact`).
+- `/model` and `/resume` without an argument open a picker: filter by typing, choose with ↑↓ and
+  Enter, Esc cancels. Ctrl-P switches to the next model in `AWL_MODELS`, or opens the model picker.
+- `/context` shows the window use, the tokens used so far (with the share the server served from
+  its prompt cache) and the files read and changed. `/usage` shows more of the tokens: a chart of
+  the input per request (cached and new; the context growing, and falling where it was
+  compacted), a table of the last turns, and the background agents started in this folder with
+  what each used.
+- Your own commands: `~/.config/awl/prompts/NAME.md` or `<project>/.agents/prompts/NAME.md` runs
+  as `/NAME args` (`$ARGUMENTS`, `$1`..`$9`; an optional `description:` front matter shows in the
+  picker and `/help`). `/review` (the uncommitted changes, read only) and `/init` (writes an
+  AGENTS.md) are built in; a file with the same name replaces them.
+
+## Background agents (←)
+
+Press ← at an empty prompt (or `/agents`) for a full-screen view of this folder's conversations
+and background agents. It updates live, groups what needs you first (**Needs you**, **Running**,
+**Sessions**), and previews the selected one: its state, any question it is waiting on, and the
+end of its conversation. Wide terminals show the preview beside the list, narrow ones below it.
+
+- **Background agents** run on their own while you keep working: `n` in the view, or `/bg TASK`
+  at the prompt. Each is a separate `awl --bg` process with its own sandbox, using the current
+  model and mode. It keeps running if you close awl, and sends a desktop notification when it
+  finishes or needs you.
+- `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
+  saved session continues in the background with it.
+- `y` / `d` answer an agent's question (a command in ask mode, the network, a guarded file).
+- `x` stops an agent; `⏎` opens a session here (or zooms a running agent's live transcript);
+  `space` zooms the preview; `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
+  first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+- The status line shows `◆ 2 agents running` or `? 1 needs you`, and a note above the prompt
+  says when an agent finished or is waiting.
+- A session is open in one place at a time: one in use by a background agent or another
+  terminal cannot be resumed (`-r`, `-c`, `/resume`, the view) until that one is done. A plain
+  `awl -p` run neither holds nor checks that lock (it leaves no status file; scripts that resume
+  the same session from two `-p` runs at once must not).
+- How it works: every running awl keeps a small `<session>.live` status file and holds a lock
+  on it, so a crashed agent never shows as running. A background agent reads messages from
+  `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
+
+## What awl saves
+
+Your conversation goes to the server in `AWL_URL` and to no one else: there is no telemetry and
+no update check. (With Gemini on Google Cloud awl also fetches access tokens from Google.) On disk it writes:
+
+| Where | What |
+|---|---|
+| `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation, one JSON message per line: prompts, replies, tool calls and tool results (credentials in tool output replaced by `[REDACTED]`, see [safety.md](safety.md)), with records between them of when and how each went ([log.md](log.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
+| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
+| `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
+| `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
+| `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
+| the file named by `AWL_SUMMARY` or `AWL_DEBUG_KEYS` | only when you set them ([Settings](settings.md)) |
+
+`XDG_STATE_HOME` moves `~/.local/state`. The files `/undo` can put back are held in memory and
+gone when awl exits.
+
+## What it loads
+
+- `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
+  down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
+  repository; outside one, only the working directory's file. A folder with no `AGENTS.md` gives its
+  `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none.
+- Skills in the Agent Skills format from `~/.agents/skills/` and `<project>/.agents/skills/`:
+  only each skill's name and description go in the prompt; the model reads a `SKILL.md` when a task
+  matches. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
+  and a few principles adapted from pstack (MIT).
+
+## Long sessions
+
+- Old tool outputs are trimmed when the prompt passes 60% of the window; the checklist is never trimmed.
+- By default (`AWL_CTX_MODE=fresh`), while awl runs, the session is
+  also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
+  `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
+  removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
+  limit=…)`), every tool result ends with the run's time and the context used, and at 80% (or when
+  the server says the request is too long) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
+  read and changed, the newest user message, and the newest messages. A resumed session that is
+  already over the window does this before its first request.
+- `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
+  messages.
+- Transient model errors (connection loss, 408/425/429/5xx) are retried with backoff; Ctrl-C stops a wait.
+- Commands the model runs never see `AWL_*` variables (so not the API key).

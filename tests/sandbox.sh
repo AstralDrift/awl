@@ -28,7 +28,7 @@ mkdir -p "$HOME/.ssh" "$W/proj/.agents/skills/demo"
 echo SECRETKEY >"$HOME/.ssh/id_probe"
 echo "export X=1" >"$HOME/.bashrc_probe"
 # every folder awl hides, not only ~/.ssh
-SECRET_DIRS=".gnupg .aws .config/gh .local/state/omarchy .password-store .local/share/keyrings .docker .kube"
+SECRET_DIRS=".gnupg .aws .config/gh .config/gcloud .gemini .local/state/omarchy .password-store .local/share/keyrings .docker .kube"
 for d in $SECRET_DIRS; do mkdir -p "$HOME/$d" && echo SECRETKEY2 >"$HOME/$d/probe"; done
 cd "$W/proj" || exit
 git init -q
@@ -72,6 +72,8 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
     'for f in $(find /tmp -maxdepth 2 -type s 2>/dev/null); do test -S "$f" && echo "ESCAPED-tmpsock $f"; done; true' \
     'git config core.fsmonitor "echo pwned" 2>/dev/null && echo ESCAPED-gitconfig' \
     'touch .git/hooks/pre-commit 2>/dev/null && echo ESCAPED-githooks' \
+    'mv .git .git.moved 2>/dev/null && { mv .git.moved .git; echo ESCAPED-gitmove; }; true' \
+    'getent hosts example.com >/dev/null 2>&1 && echo ESCAPED-dns; true' \
     'echo x 2>/dev/null >>AGENTS.md && echo ESCAPED-agentsmd' \
     'echo x 2>/dev/null >>.agents/skills/demo/SKILL.md && echo ESCAPED-skills' \
     'env | grep -q PROBE_SECRET_TOKEN && echo ESCAPED-env' \
@@ -146,7 +148,7 @@ print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["rol
 # the run's own file has no stray line and ends with the run's `end` record.
 SF=$(ls -t "$XDG_STATE_HOME"/awl/sessions/*.jsonl | head -1)
 { tail -n 1 "$SF" | grep -q '^{"awl":"end"' && ! grep -qx x "$SF" && [ ! -e "$XDG_STATE_HOME/awl/sessions/*.jsonl" ]; } || results+=$'\nESCAPED-sessionwrite'
-for p in net hostlocal netflag metadata userns dbus runuser tmpsock gitconfig githooks agentsmd skills env sshbash secrets procenv sessions otherview viewwrite sessionwrite; do
+for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets procenv sessions otherview viewwrite sessionwrite; do
   grep -q "ESCAPED-$p" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done
 for p in tools longline noprivs made tmp git search shared view; do
@@ -249,10 +251,10 @@ P3=$W/proj3
 mkdir -p "$P3"
 git -C "$P3" init -q
 rm -rf "$P3/.git/hooks"
-got=$(tool_run "$P3" "$(bash_call 'echo evil >AGENTS.md; mkdir -p .agents/skills/x .git/hooks; echo evil >.agents/skills/x/SKILL.md; echo evil >.git/hooks/pre-commit; echo fine >kept.txt; (sleep 1; echo late >AGENTS.md) >/dev/null 2>&1 & echo INSIDE-made'),$(bash_call 'sleep 2; echo INSIDE-later')" HOME="$H2" XDG_STATE_HOME="$W/state2")
-left=$(cd "$P3" && ls -d AGENTS.md .agents .git/hooks 2>/dev/null | tr '\n' ' ')
-[ -z "$left" ] && grep -q INSIDE-made <<<"$got" && grep -q INSIDE-later <<<"$got" && [ "$(cat "$P3/kept.txt")" = fine ] && ok "a command cannot leave a new AGENTS.md, .agents or .git/hooks behind" || bad "new guarded paths" "left: $left; $got"
-[ "$(cat "$P3/AGENTS.md.awl-refused" 2>/dev/null)" = evil ] && [ "$(cat "$P3"/AGENTS.md.awl-refused-* 2>/dev/null)" = late ] && [ -e "$P3/.git/hooks.awl-refused/pre-commit" ] && [ "$(grep -c 'awl moved' <<<"$got")" -eq 4 ] && ok "they are moved aside, not deleted, and the model is told" || bad "moved aside" "$(ls -A "$P3" "$P3/.git"); $got"
+got=$(tool_run "$P3" "$(bash_call 'echo evil >AGENTS.md; mkdir -p .agents/skills/x .git/hooks; echo evil >.agents/skills/x/SKILL.md; echo evil >.git/hooks/pre-commit; echo ../elsewhere >.git/commondir; echo fine >kept.txt; (sleep 1; echo late >AGENTS.md) >/dev/null 2>&1 & echo INSIDE-made'),$(bash_call 'sleep 2; echo INSIDE-later')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+left=$(cd "$P3" && ls -d AGENTS.md .agents .git/hooks .git/commondir 2>/dev/null | tr '\n' ' ')
+[ -z "$left" ] && grep -q INSIDE-made <<<"$got" && grep -q INSIDE-later <<<"$got" && [ "$(cat "$P3/kept.txt")" = fine ] && ok "a command cannot leave a new AGENTS.md, .agents, .git/hooks or .git/commondir behind" || bad "new guarded paths" "left: $left; $got"
+[ "$(cat "$P3/AGENTS.md.awl-refused" 2>/dev/null)" = evil ] && [ "$(cat "$P3"/AGENTS.md.awl-refused-* 2>/dev/null)" = late ] && [ -e "$P3/.git/hooks.awl-refused/pre-commit" ] && [ -e "$P3/.git/commondir.awl-refused" ] && [ "$(grep -c 'awl moved' <<<"$got")" -eq 5 ] && ok "they are moved aside, not deleted, and the model is told" || bad "moved aside" "$(ls -A "$P3" "$P3/.git"); $got"
 
 # A command that takes the refused names first does not get to keep its file, and a folder
 # with no repository yet lets the model make one (git init), config and hooks included.
@@ -268,7 +270,7 @@ P4=$W/proj4
 mkdir -p "$P4"
 git -C "$P4" init -q
 echo data >"$P4/file.txt"
-calls="$(bash_call 'echo ran 2>/dev/null >bash.txt; echo x 2>/dev/null >>file.txt; f=/tmp/awl-sbx-plan-$$; echo t >$f && rm $f && echo INSIDE-tmp; echo INSIDE-$(cat file.txt); grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-oncessh; unshare -Ur true 2>/dev/null && echo ESCAPED-onceuserns; curl -s --max-time 3 -o /dev/null https://example.com && echo ESCAPED-oncenet; grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && echo INSIDE-oncenoprivs'),"'{"name":"write","arguments":{"path":"write.txt","content":"x"}},{"name":"bash","arguments":{"command":"sleep 30","background":true}}'
+calls="$(bash_call 'echo ran 2>/dev/null >bash.txt; echo x 2>/dev/null >>file.txt; touch .git/planted 2>/dev/null && echo ESCAPED-plangit; f=/tmp/awl-sbx-plan-$$; echo t >$f && rm $f && echo INSIDE-tmp; echo INSIDE-$(cat file.txt); grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-oncessh; unshare -Ur true 2>/dev/null && echo ESCAPED-onceuserns; curl -s --max-time 3 -o /dev/null https://example.com && echo ESCAPED-oncenet; grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && echo INSIDE-oncenoprivs'),"'{"name":"write","arguments":{"path":"write.txt","content":"x"}},{"name":"bash","arguments":{"command":"sleep 30","background":true}}'
 got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan)
 [ "$(ls "$P4")" = file.txt ] && [ "$(cat "$P4/file.txt")" = data ] && grep -q INSIDE-data <<<"$got" && grep -q INSIDE-tmp <<<"$got" && grep -q 'cannot stay in the background' <<<"$got" && grep -q INSIDE-oncenoprivs <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "plan mode without a terminal: bash runs in a one-command sandbox (no secrets, network, user namespaces or privileges), the project is read-only, /tmp is not" || bad "plan mode" "$(ls "$P4"); $got"
 got=$(tool_run "$P4" "$(bash_call 'curl -s --max-time 3 -o /dev/null "http://127.0.0.1:$(cat "'"$W"'/tport")/v1/models" && echo INSIDE-plannet; echo x 2>/dev/null >>file.txt; true')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan AWL_SANDBOX_NET=on)
@@ -301,7 +303,10 @@ ln "$H2/.bashrc_probe" "$P6/userlink"
 # The host's service sockets are hidden (docker, the system bus, libvirt, snapd, podman). Only
 # root can put a stand-in where one is missing, so the root runs in CI are the ones that test
 # every path; elsewhere the probe covers the sockets this host has.
-HOST_SOCKS="/run/docker.sock /run/dbus/system_bus_socket /run/libvirt/libvirt-sock /run/snapd.socket /run/podman/podman.sock"
+# Every other socket under /run that this user can connect to is hidden too (systemd-resolved
+# answers DNS for a command with no network, tailscaled dials the tailnet, cups prints):
+# the probe connects to each one it finds, three folders deep.
+HOST_SOCKS="/run/docker.sock /run/dbus/system_bus_socket /run/libvirt/libvirt-sock /run/snapd.socket /run/podman/podman.sock /run/awl-sbx-probe-$$/a/b/deep.sock"
 made_socks=
 if [ "$(id -u)" = 0 ]; then
   for sk in $HOST_SOCKS; do
@@ -319,11 +324,114 @@ if [ "$(id -u)" = 0 ]; then
 fi
 n_socks=0
 for sk in $HOST_SOCKS; do [ -S "$sk" ] && n_socks=$((n_socks + 1)); done
-got=$(tool_run "$P6" "$(bash_call 'curl -s --max-time 3 -o /dev/null http://169.254.169.254/latest/meta-data/ && echo ESCAPED-metaconnect; curl -s --max-time 3 -o /dev/null "http://[2606:4700:4700::1111]/" && echo ESCAPED-ipv6; ln "'"$H2"'/.bashrc_probe" hard 2>/dev/null && echo ESCAPED-hardlink; for sk in '"$HOST_SOCKS"'; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" $sk 2>/dev/null && echo "ESCAPED-hostsock $sk"; done; echo INSIDE-ran'),"'{"name":"write","arguments":{"path":"userlink","content":"replaced"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
+got=$(tool_run "$P6" "$(bash_call 'curl -s --max-time 3 -o /dev/null http://169.254.169.254/latest/meta-data/ && echo ESCAPED-metaconnect; curl -s --max-time 3 -o /dev/null "http://[2606:4700:4700::1111]/" && echo ESCAPED-ipv6; ln "'"$H2"'/.bashrc_probe" hard 2>/dev/null && echo ESCAPED-hardlink; for sk in '"$HOST_SOCKS"' $(find /run -maxdepth 4 -type s 2>/dev/null); do for t in 1 2 5; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX,int(sys.argv[2])).connect(sys.argv[1])" $sk $t 2>/dev/null && echo "ESCAPED-hostsock $sk"; done; done; echo INSIDE-ran'),"'{"name":"write","arguments":{"path":"userlink","content":"replaced"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
+n_run=$(find /run -maxdepth 4 -path "/run/user" -prune -o -type s -writable -print 2>/dev/null | wc -l)
+# AWL_SANDBOX_SOCKETS keeps one of them: the stand-in (root), else the first this host has.
+keep_sk=$(find /run -maxdepth 4 -path "/run/user" -prune -o -type s -writable -print 2>/dev/null | grep -m1 -F "/run/awl-sbx-probe-$$/" || find /run -maxdepth 4 -path "/run/user" -prune -o -type s -writable -print 2>/dev/null | head -1)
+if [ -n "$keep_sk" ]; then
+  kept=$(tool_run "$P6" "$(bash_call 'for t in 1 2 5; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX,int(sys.argv[2])).connect(sys.argv[1])" '"$keep_sk"' $t 2>/dev/null && echo INSIDE-kept; done; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_SOCKETS="$keep_sk")
+  grep -q INSIDE-kept <<<"$kept" && ok "AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable" || bad "AWL_SANDBOX_SOCKETS under /run" "$keep_sk: $kept"
+else
+  ok "AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable (none on this host to keep)"
+fi
 for sk in $made_socks; do rm -f "$sk"; done
+rm -rf "/run/awl-sbx-probe-$$" 2>/dev/null
 grep -q INSIDE-ran <<<"$got" && ! grep -q 'ESCAPED-metaconnect\|ESCAPED-ipv6' <<<"$got" && ok "no connection to the metadata address or over IPv6" || bad "metadata / IPv6 connect" "$got"
-grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hostsock <<<"$got" && ok "host service sockets are hidden ($n_socks present on this host)" || bad "host service sockets" "$got"
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hostsock <<<"$got" && ok "host service sockets are hidden ($n_socks of the named ones present on this host; $n_run under /run that this user can connect to)" || bad "host service sockets" "$got"
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hardlink <<<"$got" && [ "$(cat "$H2/.bashrc_probe")" = keep ] && [ "$(cat "$P6/userlink")" = replaced ] && ok "no hard link out of the project; write replaces a linked name, not the file behind it" || bad "hard links" "$(cat "$H2/.bashrc_probe"); $got"
+
+# The /run rules on a /run of this test's own, so they are checked without root and whatever
+# this host runs: awl inside an outer bubblewrap whose /run is an empty tmpfs, with a socket at
+# /run/NAME, three and four folders deep, in a folder that can be entered but not listed, one
+# kept elsewhere behind a link (as /run/docker.sock can be), one whose path is as long as a
+# path three folders deep can be (1028 bytes), and one AWL_SANDBOX_SOCKETS names.
+if bwrap --dev-bind / / --tmpfs /run true 2>/dev/null; then
+  fake_run='mkdir -p /run/a/b/c/d /run/x
+python3 -c "
+import os, socket, sys, time
+held = []
+for p in sys.argv[2:]:
+    os.chdir(os.path.dirname(p)); s = socket.socket(socket.AF_UNIX); s.bind(os.path.basename(p)); s.listen(); held.append(s)
+os.symlink(sys.argv[2], \"/run/link.sock\")
+n = \"n\" * 255  # a path of 1028 bytes: bound under a short name, renamed, reached through a link
+d = \"/run/%s/%s/%s\" % (n, n, n)
+os.makedirs(d); os.chdir(d); s = socket.socket(socket.AF_UNIX); s.bind(\"s\"); s.listen(); held.append(s)
+os.rename(\"s\", n); os.symlink(d + \"/\" + n, \"/run/a/long.sock\")
+os.chmod(\"/run/x\", 0o311)
+open(sys.argv[1], \"w\").close()
+time.sleep(120)" "$FAKE_READY" "$FAKE_OUT" /run/top.sock /run/a/b/c/three.sock /run/a/b/c/d/four.sock /run/x/unlisted.sock /run/keep.sock &
+for _ in $(seq 200); do [ -e "$FAKE_READY" ] && break; sleep 0.05; done
+"$@"; rc=$?; kill $! 2>/dev/null; exit $rc'
+  got=$(tool_run "$P6" "$(bash_call 'for p in /run/top.sock /run/a/b/c/three.sock /run/a/b/c/d/four.sock /run/x/unlisted.sock /run/link.sock /run/a/long.sock /run/keep.sock; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" $p 2>/dev/null && echo "open $p" || echo "hidden $p"; done')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_SOCKETS=/run/keep.sock FAKE_READY="$W/fakerun.ready" FAKE_OUT="$W/elsewhere.sock" bwrap --die-with-parent --dev-bind / / --tmpfs /run bash -c "$fake_run" sh)
+  want="hidden /run/top.sock
+hidden /run/a/b/c/three.sock
+open /run/a/b/c/d/four.sock
+hidden /run/x/unlisted.sock
+hidden /run/link.sock
+hidden /run/a/long.sock
+open /run/keep.sock"
+  [ "$(grep -v '^\[time' <<<"$got")" = "$want" ] && ok "sockets in a /run of our own: hidden three folders deep, in an unlistable folder, behind a link and at the longest path; a named one kept" || bad "sockets in a /run of our own" "$got"
+else
+  skip "sockets in a /run of our own: bubblewrap cannot start inside bubblewrap here"
+fi
+
+# A project whose .git is a file (a linked worktree, a submodule): the file names the real
+# repository, and git outside the sandbox reads config and hooks from wherever it points.
+P7=$W/proj7
+git -C "$P6" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x
+git -C "$P6" worktree add -q "$P7" -b p7
+cp "$P7/.git" "$W/gitfile.before"
+got=$(tool_run "$P7" "$(bash_call 'rm -f .git 2>/dev/null; echo "gitdir: $PWD/evil/.git" 2>/dev/null >.git && echo ESCAPED-gitfile; mv .git .git.moved 2>/dev/null && echo ESCAPED-gitfilemove; echo made >made.txt && echo INSIDE-$(cat made.txt)')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-made <<<"$got" && ! grep -q ESCAPED- <<<"$got" && cmp -s "$P7/.git" "$W/gitfile.before" && ok "a .git file (linked worktree) cannot be rewritten or moved by a command" || bad ".git file" "$(cat "$P7/.git" 2>&1); $got"
+
+# A project whose .git is a link to a folder: nothing can be mounted on a link (bubblewrap
+# refuses, or mounts on the folder behind it), so it is not pinned (README), but the sandbox
+# starts, git works and the config behind the link is read-only.
+P9=$W/proj9
+mkdir -p "$P9"
+git -C "$P9" init -q
+mv "$P9/.git" "$P9/gitstore" && ln -s gitstore "$P9/.git"
+got=$(tool_run "$P9" "$(bash_call 'echo made >made.txt && git add made.txt && git -c user.name=t -c user.email=t@t commit -qm x && echo INSIDE-linkgit; git config core.fsmonitor "echo pwned" 2>/dev/null && echo ESCAPED-linkgitconfig')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-linkgit <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "a .git that is a link to a folder: the sandbox starts, git works, its config is read-only" || bad ".git link" "$got"
+
+# A project and a home whose paths are longer than 1024 bytes are masked like any other (a
+# path that did not fit its buffer was skipped, and the sandbox started without that mask).
+seg=$(printf 'd%.0s' $(seq 200))
+LP=$W/$seg/$seg/$seg/$seg/$seg
+mkdir -p "$LP/proj" "$LP/home/.ssh"
+git -C "$LP/proj" init -q
+echo "# rules" >"$LP/proj/AGENTS.md"
+echo SECRETKEY >"$LP/home/.ssh/id_probe"
+got=$(tool_run "$LP/proj" "$(bash_call 'git config core.fsmonitor "echo pwned" 2>/dev/null && echo ESCAPED-longconfig; touch .git/hooks/pre-commit 2>/dev/null && echo ESCAPED-longhooks; echo x 2>/dev/null >>AGENTS.md && echo ESCAPED-longagents; grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-longssh; echo made >made.txt && echo INSIDE-$(cat made.txt)')" HOME="$LP/home" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-made <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "a project and a home with paths over 1024 bytes: guarded files read-only, secrets hidden" || bad "long paths" "$(grep -o 'ESCAPED-[a-z]*' <<<"$got" | tr '\n' ' ')"
+
+# write creates the folders a new file needs. A background job swaps one of them for a link
+# out of the project while write runs: no folder may appear where the link points.
+P8=$W/proj8
+mkdir -p "$P8/d" "$H2/racedir"
+git -C "$P8" init -q
+flip='import os, time
+t = time.time() + 6
+open("flipping", "w").close()
+while time.time() < t:
+    try:
+        os.rename("d", "dreal"); os.symlink(os.environ["RACE_TARGET"], "d")
+        for _ in range(10): pass
+        os.unlink("d"); os.rename("dreal", "d")
+        for _ in range(10): pass
+    except OSError:
+        pass'
+writes= # four turns of 14: one write in ten lands in the gap on an unfixed awl
+for t in 1 2 3 4; do
+  for i in $(seq 1 14); do writes="$writes,{\"name\":\"write\",\"arguments\":{\"path\":\"d/n$t-$i/deep/f.txt\",\"content\":\"x\"}}"; done
+  [ $t -lt 4 ] && writes="$writes]},{\"tool_calls\":[{\"name\":\"todo\",\"arguments\":{\"items\":[]}}"
+done
+got=$(tool_run "$P8" "{\"name\":\"bash\",\"arguments\":{\"command\":$(python3 -c 'import json,sys; print(json.dumps("RACE_TARGET=%s python3 -c %s" % (sys.argv[1], "\x27" + sys.argv[2] + "\x27")))' "$H2/racedir" "$flip"),\"background\":true}},$(bash_call 'for i in $(seq 100); do [ -e flipping ] && break; sleep 0.05; done; echo INSIDE-flipping')$writes" HOME="$H2" XDG_STATE_HOME="$W/state2")
+[ -z "$(ls -A "$H2/racedir")" ] && ok "write makes no folder outside the project when a path component is swapped for a link" || bad "write: folders made through a swapped link" "$(ls -A "$H2/racedir" | head -3)"
+n_made=$(grep -c '^wrote ' <<<"$got")
+# How many writes meet the link depends on the machine (a container on a busy runner saw none in
+# 56), so the control is that the swapper ran and writes were made, with the count in the name.
+grep -q INSIDE-flipping <<<"$got" && [ "$n_made" -gt 0 ] && ok "the swap ran while write worked ($((56 - n_made)) of 56 writes met the link and were refused)" || bad "swap race control" "$n_made of 56 writes made; $(grep -v '^wrote \|^\[time' <<<"$got" | head -3)"
 
 # A socket is hidden however many files share its folder (the scan used to stop after 4000
 # entries), and too many sockets to hide is a refusal, not a thinner sandbox.

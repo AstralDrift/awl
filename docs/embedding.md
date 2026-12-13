@@ -10,7 +10,7 @@ release notes say so.
 ## Pin a release
 
 Releases attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA256SUMS` (`sha256sum` format).
-These names and that format are stable. See [Building a release](../README.md#building-a-release)
+These names and that format are stable. See [Rebuilding a release](releasing.md#rebuilding-a-release)
 to rebuild one and compare. `awl --version` prints one line on stdout and exits 0:
 
     awl 0.1.0 (8d7c9ae)
@@ -83,6 +83,14 @@ is tested (`tests/sandbox.sh`) and will not change without a release note.
 To give commands one socket of yours on purpose, name it: `AWL_SANDBOX_SOCKETS=/tmp/run-1/web/fetch.sock`
 (`:`-separated full paths, matched exactly). Every other socket stays hidden. Prefer this to relying on
 the depth.
+
+Under `/run` awl hides every socket the user running it could connect to, at `/run/NAME` down to
+`/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
+systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
+socket. A link there to a socket kept outside `/run` and `/tmp` hides that socket, and a folder the user
+can enter but not list is hidden whole (unless `AWL_SANDBOX_SOCKETS` names a socket in it).
+`AWL_SANDBOX_SOCKETS` keeps a named one reachable here too, for example
+`/run/postgresql/.s.PGSQL.5432`. As under `/tmp`, a socket created after the sandbox started is not hidden.
 
 ### What awl reads under `HOME`
 
