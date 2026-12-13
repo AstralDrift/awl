@@ -43,8 +43,9 @@
   change one), and a guarded file you approve mid-session is not read-only to commands until the next session.
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
-  internet it sets `network: true` on one bash call; awl shows the command and asks `allow? y/n` in every
-  mode, for that call only. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on` gives
+  internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
+  URL and asks `allow? y/n` in every mode, for that call only. `fetch` runs in awl itself, outside the
+  sandbox, so it gets the same question. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on` gives
   every command the network without asking. `AWL_NETWORK=off` refuses every such call without asking
   and overrides `AWL_SANDBOX_NET=on` (for sandboxes and CI where nobody should be asked).
 - **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
