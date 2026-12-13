@@ -592,10 +592,11 @@ ln -s "$W/bigcache" "$H3/.cache"
 ln -s "$H3/code/other" "$W/bigcache/planted" # as a command could have left it
 mkdir -p "$H3/real/rustup" && echo RUSTUPFILE >"$H3/real/rustup/f" && ln -s real/rustup "$H3/.rustup"
 printf '[tools]\nnode = "1"\n' >"$H3/.config/mise/config.toml"
-got=$(home_run "$(bash_call 'mytool; myshim; cat ~/.tool/auth.json ~/.cargo/credentials.toml; ls ~/.cargo; cat ~/.cache/d/f; echo new >~/.cache/d/new && echo INSIDE-cache; cat ~/.rustup/f; cat ~/.config/mise/config.toml ~/code/other/notes.md'),$(read_call "$H3/code/other/notes.md"),$(read_call "$H3/.rustup/f"),$(read_call "$H3/.cargo/credentials.toml")" AWL_SANDBOX_HOME="$H3/.cache/planted" PATH="$H3/.tool/bin:$H3/.vm/shims:$H3/.cache/planted:$H3:$W:$PATH")
+mkdir -p "$H3/.local/state/mise/trusted-configs" && ln -s "$P20" "$H3/.local/state/mise/trusted-configs/proj-1"
+got=$(home_run "$(bash_call 'mytool; myshim; cat ~/.tool/auth.json ~/.cargo/credentials.toml; ls ~/.cargo; cat ~/.cache/d/f; echo new >~/.cache/d/new && echo INSIDE-cache; cat ~/.rustup/f; ls ~/.local/state/mise/trusted-configs; cat ~/.config/mise/config.toml ~/code/other/notes.md'),$(read_call "$H3/code/other/notes.md"),$(read_call "$H3/.rustup/f"),$(read_call "$H3/.cargo/credentials.toml")" AWL_SANDBOX_HOME="$H3/.cache/planted" PATH="$H3/.tool/bin:$H3/.vm/shims:$H3/.cache/planted:$H3:$W:$PATH")
 [ "$(grep -c TOOLDATA <<<"$got")" = 2 ] && ! grep -q 'TOOLTOKEN\|CARGOTOKEN' <<<"$got" && grep -qx registry <<<"$got" && ok "toolchains on PATH work, and the credentials beside them stay hidden" || bad "toolchains on PATH" "$got"
 ! grep -q OTHERPROJECT <<<"$got" && grep -q 'INSIDE-cache' <<<"$got" && ok "a link in a writable cache opens nothing, even when PATH or AWL_SANDBOX_HOME names it" || bad "planted link in a cache" "$got"
-grep -q '^CACHED' <<<"$got" && [ -e "$W/bigcache/d/new" ] && [ "$(grep -c RUSTUPFILE <<<"$got")" = 2 ] && grep -q '^node = ' <<<"$got" && ok "caches and toolchains that are links work; mise's versions are known" || bad "linked cache" "$got"
+grep -q '^CACHED' <<<"$got" && [ -e "$W/bigcache/d/new" ] && [ "$(grep -c RUSTUPFILE <<<"$got")" = 2 ] && grep -q '^node = ' <<<"$got" && grep -qx proj-1 <<<"$got" && ok "caches and toolchains that are links work; mise's versions and trusted configs are known" || bad "linked cache" "$got"
 # The same in /tmp and in an AWL_SANDBOX_WRITE folder: a PATH folder there, or a home with its ~/.cache.
 TH=$(mktemp -d)
 mkdir "$W/wr" && ln -s "$H3/code/other" "$TH/bin" && ln -s "$H3/code/other" "$TH/.cache" && ln -s "$H3/code/other" "$W/wr/.cache"

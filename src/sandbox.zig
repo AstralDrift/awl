@@ -41,9 +41,9 @@ const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.co
 /// Where each of them really is (findMounts): ~/.netrc or ~/.config can be a link into ~/dotfiles.
 var secrets_at: [secrets.len][]const u8 = @splat("");
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
-/// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, and
-/// the user's skills. Each names the part without credentials (~/.local/share/uv/credentials).
-const tools = [_][]const u8{ "/.local/lib", "/.local/go", "/.local/share/mise", "/.local/share/uv/python", "/.local/share/uv/tools", "/.local/share/pipx", "/.local/share/gem/ruby", "/.gem/ruby", "/.rustup", "/.cargo/git", "/.m2/repository", "/.nuget/packages", "/.config/git/ignore", "/.config/git/attributes", "/.agents/skills" };
+/// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, the
+/// user's skills, and which configs mise trusts (else a trusted project's [env] stops every shim). Each names the part without credentials (~/.local/share/uv/credentials).
+const tools = [_][]const u8{ "/.local/lib", "/.local/go", "/.local/share/mise", "/.local/state/mise", "/.local/share/uv/python", "/.local/share/uv/tools", "/.local/share/pipx", "/.local/share/gem/ruby", "/.gem/ruby", "/.rustup", "/.cargo/git", "/.m2/repository", "/.nuget/packages", "/.config/git/ignore", "/.config/git/attributes", "/.agents/skills" };
 /// Mounted unless anything in it is named like a secret (plain): which versions mise's shims
 /// run, and cargo's linker and registry mirrors.
 const configs = [_][]const u8{ "/.config/mise/config.toml", "/.cargo/config.toml" };
