@@ -50,10 +50,46 @@ pub const Buf = struct {
     /// Formatted append of any length (truncated only at capacity). Formats straight
     /// into the reserved region; pages are touched only as text is written.
     pub fn print(self: *Buf, comptime fmt: []const u8, args: anytype) void {
+        if (comptime simple(fmt, @TypeOf(args))) {
+            var list: [args.len]Arg = undefined;
+            inline for (args, 0..) |x, i| list[i] = switch (@typeInfo(@TypeOf(x))) {
+                .int => |n| if (n.signedness == .signed) .{ .i = x } else .{ .u = x },
+                .comptime_int => .{ .i = x },
+                else => .{ .s = x },
+            };
+            return self.fill(fmt, &list);
+        }
+        self.format(fmt, args);
+    }
+
+    fn format(self: *Buf, comptime fmt: []const u8, args: anytype) void {
         if (self.base == null) self.reserve();
         var w = std.Io.Writer.fixed(self.base.?[self.len..self.cap]);
         w.print(fmt, args) catch {};
         self.len += w.end;
+    }
+
+    /// `print` for a format of plain {s} and {d} (nearly all of them): one function, where std.fmt
+    /// compiles a new one for every format string (about 130 bytes a call).
+    fn fill(self: *Buf, fmt: []const u8, args: []const Arg) void {
+        var k: usize = 0;
+        var i: usize = 0;
+        while (std.mem.indexOfAnyPos(u8, fmt, i, "{}")) |at| {
+            self.add(fmt[i..at]);
+            if (fmt[at + 1] == fmt[at]) { // {{ or }}
+                self.byte(fmt[at]);
+                i = at + 2;
+                continue;
+            }
+            switch (args[k]) {
+                .s => |s| self.add(s),
+                .u => |n| self.format("{d}", .{n}),
+                .i => |n| self.format("{d}", .{n}),
+            }
+            k += 1;
+            i = at + 3;
+        }
+        self.add(fmt[i..]);
     }
 
     pub fn free(self: *Buf) void {
@@ -82,6 +118,41 @@ pub const Buf = struct {
         self.len = n;
     }
 };
+
+const Arg = union(enum) { s: []const u8, u: u64, i: i64 };
+
+/// Is every placeholder in `fmt` a {s} of text or a {d} of an integer? std.fmt checks the rest.
+fn simple(comptime fmt: []const u8, comptime Args: type) bool {
+    @setEvalBranchQuota(20_000);
+    const fields = @typeInfo(Args).@"struct".fields;
+    var k: usize = 0;
+    var i: usize = 0;
+    while (i < fmt.len) : (i += 1) {
+        if (fmt[i] != '{' and fmt[i] != '}') continue;
+        if (i + 1 < fmt.len and fmt[i + 1] == fmt[i]) {
+            i += 1;
+            continue;
+        }
+        if (k == fields.len or i + 2 >= fmt.len or fmt[i + 2] != '}') return false;
+        const T = fields[k].type;
+        const fits = switch (fmt[i + 1]) {
+            's' => switch (@typeInfo(T)) {
+                .pointer => |p| (p.size == .slice and p.child == u8) or (p.size == .one and @typeInfo(p.child) == .array and @typeInfo(p.child).array.child == u8),
+                else => false,
+            },
+            'd' => switch (@typeInfo(T)) {
+                .int => |n| n.bits <= 64,
+                .comptime_int => true,
+                else => false,
+            },
+            else => false,
+        };
+        if (!fits) return false;
+        k += 1;
+        i += 2;
+    }
+    return k == fields.len;
+}
 
 /// JSON string escaping with UTF-8 repair (invalid bytes become U+FFFD).
 pub fn escape(out: *Buf, s: []const u8) void {
@@ -144,4 +215,24 @@ test "print: long output is kept whole" {
     b.print("<{s}>", .{"y" ** 5000});
     try std.testing.expectEqual(@as(usize, 5002), b.len);
     try std.testing.expectEqualStrings(">", b.items()[5001..]);
+}
+
+test "print: {s} and {d} write what std.fmt writes" {
+    var b = Buf.init(4096);
+    defer b.free();
+    const lit = "lit";
+    const part: []const u8 = "{d} {{x}}"; // text is never read as a format
+    const neg: i32 = -7;
+    const big: u64 = std.math.maxInt(u64);
+    b.print("{{\"a\":\"{s}\",\"b\":{d}}} {s}|{d}|{d}|{s}", .{ lit, neg, part, big, 0, "" });
+    try std.testing.expectEqualStrings("{\"a\":\"lit\",\"b\":-7} {d} {{x}}|18446744073709551615|0|", b.items());
+    b.reset();
+    b.print("no placeholder", .{});
+    b.print(" {d: >4} {x} {s}", .{ 5, 255, lit }); // other placeholders go to std.fmt
+    try std.testing.expectEqualStrings("no placeholder    5 ff lit", b.items());
+    var small = Buf.init(1);
+    defer small.free();
+    _ = small.extend(small.cap - 5);
+    small.print("{s}{s}", .{ "abc", "defg" }); // cut at capacity, as add cuts
+    try std.testing.expectEqualStrings("abcde", small.items()[small.cap - 5 ..]);
 }

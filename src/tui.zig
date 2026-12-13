@@ -1130,10 +1130,10 @@ fn command(text: []const u8) ?bool {
     } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
         const arg = std.mem.trim(u8, text[5..], " ");
         if (arg.len > 0) {
-            tools.mode = std.meta.stringToEnum(tools.Mode, arg) orelse {
+            tools.setMode(std.meta.stringToEnum(tools.Mode, arg) orelse {
                 ui.note("modes: auto (run everything), ask (approve commands and edits), plan (read-only)", .{});
                 return false;
-            };
+            }, "user");
             agent.mode_note = switch (tools.mode) {
                 .plan => "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]",
                 .ask => "[Mode is now ask: you may change files and run commands; each one needs the user's approval.]",

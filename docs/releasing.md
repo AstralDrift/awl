@@ -3,6 +3,22 @@
 A release is a `vX.Y.Z` tag on a `main` commit that passed CI. The Release workflow
 (`.github/workflows/release.yml`) refuses anything else.
 
+## Verifying a download
+
+Every release after v0.1.0 carries a signed statement (a GitHub artifact attestation) that the
+Release workflow built its binaries from the release's tag. Check yours with the
+[GitHub CLI](https://cli.github.com), logged in (`gh auth login`), with the version and file you
+downloaded:
+
+    sha256sum -c SHA256SUMS --ignore-missing
+    gh attestation verify awl-linux-x86_64 --repo AstralDrift/awl \
+      --signer-workflow AstralDrift/awl/.github/workflows/release.yml \
+      --source-ref refs/tags/vX.Y.Z
+
+The second command exits 0 only if this repository's `release.yml` built that exact file from that
+tag. v0.1.0 was built and published by hand and has no attestation, so the command fails on it;
+check it with `SHA256SUMS` or rebuild it, as below.
+
 ## Rebuilding a release
 
 Releases (tags `vX.Y.Z`) attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA256SUMS`
@@ -48,16 +64,21 @@ workflow artifact, kept 14 days. A weekly scheduled run catches runner image cha
    `main` and that `lint` and both `test` jobs passed on it, builds both binaries on two
    runners, runs the unit tests (a Debug build of the same source) and, against the native
    release binary on each, the end-to-end, embedder-contract and sandbox suites
-   (`tests/e2e.sh`, `embed.sh`, `sandbox.sh`, `nosandbox.sh`), and publishes only if all four builds are byte-identical.
+   (`tests/e2e.sh`, `embed.sh`, `sandbox.sh`, `nosandbox.sh`), and publishes only if all four builds are byte-identical
+   and the attestation it just made for both binaries verifies.
    Release notes are the tag's section of `CHANGELOG.md` (write it in the version PR), the
    checksums, and GitHub's generated list of merged PRs.
 
 If the gate fails because CI was still running, re-run the workflow from the Actions tab
-once CI is green. A bad tag: delete the release and the tag, fix on `main`, and use the
-next patch version; never move a published tag.
+once CI is green. CI runs on the last commit of each push to `main`, and a queued run is
+cancelled when a newer push arrives, so a commit can be on `main` with no CI result: run CI on
+the tag (`gh workflow run ci.yml --ref vX.Y.Z`), then re-run the Release workflow.
+
+A bad tag: delete the release and the tag, fix on `main`, and use the next patch version; never
+move a published tag.
 
 To check reproducibility without publishing, run the Release workflow by hand
-(workflow_dispatch) on any branch.
+(workflow_dispatch) on a branch. Run by hand on a tag, it publishes.
 
 ## Changing the Zig version
 

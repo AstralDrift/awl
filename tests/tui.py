@@ -174,6 +174,7 @@ dt = (time.time() - t0) * 1000
 check(f"ctrl-c during tool ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 time.sleep(0.2)
 check("tool group killed", (was, sleeping()) == ("1", "0"), f"the command's sleep: {was} running before Ctrl-C (want 1), {sleeping()} after (want 0)")
+subprocess.run(["pkill", "-f", "^%s$" % SLEEP.replace(".", r"\.")])  # when the check failed: the sleep is months long
 m = requests()[-1]["messages"] if requests() else []
 send("next\r")
 check("loop continues after cancel", read_until("after cancel", 3), buf[-300:])
@@ -356,7 +357,7 @@ def safety():
     pid3, fd3 = pty.fork()
     if pid3 == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port3}"))
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port3}", XDG_STATE_HOME=os.path.join(d, "state")))
     out = [b""]
 
     def until(pat, t=3.0):
@@ -411,6 +412,18 @@ def safety():
     until("sleep 1.2")
     os.write(fd3, b"and k too\r")
     check("steered turn finishes", until("both done", 5) and os.path.exists(os.path.join(d, "k.txt")), out[0][-200:])
+    # the session's records: who decided what, and when the mode changed
+    sdir = os.path.join(d, "state", "awl", "sessions")
+    recs = [json.loads(l) for f in sorted(os.listdir(sdir)) if f.endswith(".jsonl") for l in open(os.path.join(sdir, f)) if l.startswith('{"awl":"') and '"t":' in l]
+    got = [(r["mode"], r["by"]) for r in recs if r["awl"] == "mode"]
+    check("records: each /mode change, by the user", got == [("ask", "user"), ("plan", "user"), ("auto", "user")], got)
+    got = [(r["for"], r["answer"], r["by"]) for r in recs if r["awl"] == "approval"]
+    check("records: the question declined and the one allowed", got == [("file", "no", "user"), ("file", "yes", "user")], got)
+    got = [(r["tool"], r["status"], r.get("by")) for r in recs if r["awl"] == "tool"]
+    check("records: declined by the user, allowed by the user, refused by plan mode, then run by auto mode",
+          got == [("edit", "declined", "user"), ("edit", "ok", "user"), ("write", "refused", "mode"), ("edit", "ok", "mode"), ("bash", "ok", "mode"), ("write", "ok", "mode")], got)
+    got = [r["by"] for r in recs if r["awl"] == "prompt"]
+    check("records: a message typed while the agent worked is a steer", got == ["user", "user", "user", "user", "user", "steer"], got)
     time.sleep(0.3)
     out[0] = b""
     os.write(fd3, b"/undo\r")
@@ -1352,7 +1365,9 @@ def rewind_and_editor():
         old_f = [x for x in files if os.path.exists(os.path.join(sess, x[:-6] + ".title")) and open(os.path.join(sess, x[:-6] + ".title")).read().endswith("(before rewind)")]
         new_l = open(os.path.join(sess, files[-1])).read().split("\n")[:-1]
         old_l = open(os.path.join(sess, old_f[0])).read().split("\n")[:-1] if old_f else []
-        check("rewind: the new session file keeps the old one's line numbers", old_f and files[-1] != old_f[0] and len(new_l) > 1 and new_l[1:] == old_l[1:len(new_l)], (files, old_f, new_l[:3]))
+        check("rewind: the new session file keeps the old one's line numbers", old_f and files[-1] != old_f[0] and len(new_l) > 2 and new_l[1:-1] == old_l[1:len(new_l) - 1], (files, old_f, new_l[:3]))
+        last = json.loads(new_l[-1]) if new_l else {}
+        check("rewind: after the copied lines, a start record says this file is a rewind", last.get("awl") == "start" and last.get("how") == "rewind" and not any('"awl":"prompt"' in x for x in new_l[-2:-1]), new_l[-2:])
         os.write(f, b"\r")  # the prompt came back in the input: send it again
         until("again")
         reqs = [json.loads(l) for l in open(lg)]
@@ -1496,6 +1511,12 @@ def prefix_diff_title():
         check("a chained command with that prefix still asks", until("allow?"), out[0][-300:])
         os.write(f, b"n")
         until("third ok")
+        sdir = os.path.join(d, "state", "awl", "sessions")
+        recs = [json.loads(l) for x in sorted(os.listdir(sdir)) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"') and '"t":' in l]
+        got = [(r["for"], r["answer"], r.get("prefix")) for r in recs if r["awl"] == "approval"]
+        check("records: p is a yes that allows the prefix; n a no", got == [("command", "prefix", "echo"), ("command", "no", None)], got)
+        got = [(r["status"], r.get("exit"), r["by"]) for r in recs if r["awl"] == "tool"]
+        check("records: run by the user's yes, then by the allowed prefix, then declined", got == [("ok", 0, "user"), ("ok", 0, "prefix"), ("declined", None, "user")], got)
         out[0] = b""
         os.write(f, b"/diff\r")
         plain_ok = until("2 files changed")
@@ -1970,6 +1991,50 @@ def interrupts():
     subprocess.run(["pkill", "-f", "^sleep %s3$" % tag])
 
 
+def log_on_a_terminal():
+    """`awl log` on a terminal: awl's own colors, and no other control byte, whatever the session holds."""
+    d = tempfile.mkdtemp()
+    sess = os.path.join(d, "state", "awl", "sessions")
+    os.makedirs(sess)
+    E = "\x1b]0;PWNED\x07\x1b[2J\x1b[41m\u009b2J\x08\r\nFORGED "
+    lines = [
+        {"awl": "0.1.0", "model": "m" + E, "cwd": "/p" + E},
+        {"awl": "start", "t": "2026-12-12T10:00:00.000Z", "how": "new", "version": "0.1.0", "commit": "abc", "pid": 1, "ui": "tui", "endpoint": "http://h" + E,
+         "model": "m" + E, "mode": "auto", "sandbox": "on", "network": "ask", "git_branch": E, "git_commit": "abc"},
+        {"awl": "prompt", "t": "2026-12-12T10:00:01.000Z", "by": "user"},
+        {"role": "user", "content": "go" + E},
+        {"awl": "request", "t": "2026-12-12T10:00:01.000Z", "ms": 5, "model": "m" + E, "in": 1, "out": 1, "cached": 0},
+        {"role": "assistant", "content": "say" + E, "reasoning_content": "think" + E,
+         "tool_calls": [{"id": "c", "type": "function", "function": {"name": "x" + E, "arguments": json.dumps({"command": "echo" + E})}}]},
+        {"awl": "approval", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "for": "command", "answer": "prefix", "by": "user", "prefix": "echo" + E},
+        {"awl": "tool", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "tool": "x" + E, "status": "refused", "by": "sandbox"},
+        {"role": "tool", "tool_call_id": "c", "content": "out" + E},
+        {"awl": "end", "t": "2026-12-12T10:00:05.000Z", "outcome": "failed", "ms": 5, "error": "e" + E},
+    ]
+    open(os.path.join(sess, "20261212-100000-7.jsonl"), "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines))
+    for args in (["log"], ["log", "1"], ["log", "1", "--full"], ["log", "-g", "pwned"], ["log", "1", "--json"]):
+        p, f = pty.fork()
+        if p == 0:
+            os.execve(AWL, [AWL] + args, dict(env, XDG_STATE_HOME=os.path.join(d, "state"), TZ="UTC"))
+        out = b""
+        while True:
+            try:
+                got = os.read(f, 65536)
+            except OSError:
+                break
+            if not got:
+                break
+            out += got
+        os.waitpid(p, 0)
+        os.close(f)
+        own = len(re.findall(rb"\x1b\[(?:0|1|2|31)m", out))
+        rest = re.findall(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\xc2[\x80-\x9f]", re.sub(rb"\x1b\[(?:0|1|2|31)m", b"", out))
+        js = args[-1] == "--json"
+        check("awl %s on a terminal: %s, no control byte from the session" % (" ".join(args), "no colors" if js else "awl's colors"),
+              b"PWNED" in out and not rest and (own == 0 if js else own >= 2) and not re.search(rb"^FORGED", out, re.M), (own, rest[:6], out[:200]))
+
+
+log_on_a_terminal()
 interrupts()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)
