@@ -112,7 +112,7 @@ awl|awl-lean)
   SRC=$REPO; [ "$AGENT" = awl-lean ] && SRC=${AWL_LEAN_SRC:?tb: awl-lean needs AWL_LEAN_SRC, the checkout to build}
   BIN=$TB/awl-$(git -C "$SRC" rev-parse --short HEAD) # frozen copy for this job
   (cd "$SRC" && zig build -Doptimize=ReleaseSmall) && cp "$SRC/zig-out/bin/awl" "$BIN" || exit 2
-  export AWL_BIN=$BIN AWL_TB_URL=$CBASE AWL_TB_MODEL=$MODEL PYTHONPATH=$REPO
+  export AWL_BIN=$BIN AWL_TB_URL=$CBASE AWL_TB_MODEL=$MODEL PYTHONPATH=$REPO AWL_MAX_TOKENS=${TB_MAX_OUT:-65536}
   ARGS+=(-a arena.harbor.awl_agent:Awl) ;;
 terminus-2)
   ARGS+=(-a terminus-2 -m "openai/$MODEL" --ak "api_base=$HBASE/v1"

@@ -136,7 +136,10 @@ class OpenCodeLocal(OpenCode):
         return f"mkdir -p ~/.config/opencode && echo {shlex.quote(json.dumps(config, indent=2))} > ~/.config/opencode/opencode.json"
 
     async def exec_as_agent(self, environment, command, *a, **kw):
-        command = command.replace(f"--model={self.model_name} ", "--model=local/" + self.model_name.split("/", 1)[1] + " ")
+        flag = f"--model={self.model_name} "
+        if "opencode " in command and flag not in command:  # a Harbor change would otherwise silently drop the local provider
+            raise RuntimeError(f"OpenCodeLocal: {flag!r} not in the opencode command")
+        command = command.replace(flag, "--model=local/" + self.model_name.split("/", 1)[1] + " ")
         # opencode caps a reply at 32000 tokens whatever the model's limit says; this setting lifts that cap
         kw["env"] = dict(kw.get("env") or {}, OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=str(_limits()[1]))
         return await super().exec_as_agent(environment, command, *a, **kw)
