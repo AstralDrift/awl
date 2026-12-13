@@ -88,11 +88,7 @@ var offs: [max_index]usize = undefined;
 var recs: [max_index]session.Rec = undefined;
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete software tasks in the working directory by calling tools.
-    \\- Read a file before you edit it. Use edit for changes, write for new files.
-    \\- Search with grep, rg or find through bash.
-    \\- Check your work: run the tests or the program. Say something works only when tool output shows it.
-    \\- Keep replies short. When done, end with a brief list of changed files and one line with the test/run result — no extra sections.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
 ;
 
 pub fn init(cwd: []const u8) void {
@@ -126,15 +122,11 @@ pub fn init(cwd: []const u8) void {
     var pb: [16384]u8 = undefined;
     const base = if (sys.getenv("AWL_SYSTEM")) |p| (sys.readFile(p, &pb) catch base_prompt) else base_prompt;
     bufm.escape(&head, base);
-    // Root-cause line, on by default since 2026-11-03 (Qwen t3 x3: 30/30 vs 28/30 without it; arena/LOG.md).
-    // AWL_ROOTCAUSE=0 leaves it out (arena A/B against the old prompt).
-    if (!std.mem.eql(u8, sys.getenv("AWL_ROOTCAUSE") orelse "", "0"))
-        bufm.escape(&head, "\n- Fix root causes, not symptoms: when you find a bug, check for other places and other causes with the same flaw, and fix them all.");
     const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
-    var tb: [600]u8 = undefined;
-    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nTools: {s}.\nWorking directory: {s}\nDate: {d}-{d:0>2}-{d:0>2}", .{ tools.names(), cwd, yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
+    var tb: [4608]u8 = undefined;
+    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nWorking directory: {s}\nModel: {s}\nDate: {d}-{d:0>2}-{d:0>2}", .{ cwd, cfg.model, yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
     var ob: [4096]u8 = undefined;
     var nb: [160]u8 = undefined;
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
