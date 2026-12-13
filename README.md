@@ -22,7 +22,8 @@ Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
     mise exec -- zig build
     cp zig-out/bin/awl ~/.local/bin/    # or any folder on your PATH
 
-Or download a binary from [Releases](https://github.com/AstralDrift/awl/releases). This README
+Or download a binary from [Releases](https://github.com/AstralDrift/awl/releases)
+and [verify it](docs/releasing.md#verifying-a-download) (releases after v0.1.0). This README
 describes `main`, which is ahead of the last release ([CHANGELOG.md](CHANGELOG.md)).
 
 ## First run
