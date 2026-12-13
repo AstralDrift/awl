@@ -102,8 +102,9 @@ every rule and its limits, and where each one is tested are in [docs/safety.md](
 
 - Each conversation is a file in `~/.local/state/awl/sessions/`, readable only by you. Nothing
   deletes them but you (← then Backspace).
-- `awl log` shows what any of them did: each prompt, command and approval, when, how long it took
-  and how it ended ([docs/log.md](docs/log.md)).
+- Between the messages, that file records when each prompt, request and tool call happened, how
+  long it took, how it ended and who decided. `awl log` lists them; `awl log SESSION` prints one
+  as a timeline. Fields, and what is not recorded: [docs/log.md](docs/log.md).
 - The prompts you typed are in `~/.local/state/awl/history`.
 - Your conversation goes to the server in `AWL_URL` and to no one else. There is no telemetry.
 
@@ -124,8 +125,8 @@ awl also reads `AGENTS.md` files (your project's instructions for agents) and Ag
 ## More
 
 - [docs/using.md](docs/using.md): every key and command, background agents, long sessions
+- [docs/log.md](docs/log.md): what a session records, and `awl log`
 - [docs/safety.md](docs/safety.md): the sandbox in full
-- [docs/log.md](docs/log.md): what awl records, and `awl log`
 - [docs/settings.md](docs/settings.md): every setting
 - [docs/embedding.md](docs/embedding.md): running awl from a script or another program
 - [docs/gemini.md](docs/gemini.md), [docs/wsl.md](docs/wsl.md): Gemini, Windows

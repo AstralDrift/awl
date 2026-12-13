@@ -155,7 +155,7 @@ no update check. (With Gemini on Google Cloud awl also fetches access tokens fro
 
 | Where | What |
 |---|---|
-| `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation, one JSON message per line: prompts, replies, tool calls and tool results (credentials in tool output replaced by `[REDACTED]`, see [safety.md](safety.md)), with records between them of when and how each went ([log.md](log.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
+| `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
 | next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
