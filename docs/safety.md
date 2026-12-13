@@ -13,17 +13,15 @@
 - **Git on your side of the sandbox.** git runs programs its config names, so a command may not decide
   which config your git reads. One rule: in the project's `.git`, every file that names a config, hooks
   or another git folder is read-only to commands, and neither it nor a folder above it can be moved. That covers
-  `config`, `hooks`, `commondir`, a `.git` file (linked worktree, submodule), and the `commondir` and
-  `config.worktree` of linked worktrees that lie outside the folders commands can write. `.git/commondir`
-  normally does not exist, so while awl runs commands it keeps one there that says `.` (which changes
-  nothing for git except that `git rev-parse --git-common-dir` prints an absolute path); the last awl to
-  end removes it, and one that was killed leaves it for the next.
+  `config`, `hooks`, a `.git` file (linked worktree, submodule), and the `commondir` and
+  `config.worktree` of linked worktrees that lie outside the folders commands can write.
   When the project is itself a linked worktree, commands can also write the main repository's `.git`,
   under the same rule, because git keeps the index, branches and objects there.
   A guarded path that does not exist yet cannot be made read-only, so if a command creates it awl moves it
-  to `<name>.awl-refused` after that tool call and says so (also `HEAD` at the top of a project that has
-  a `.git`: it would make the folder look like a repository of its own). A guarded symbolic link that a
-  command replaced is put back the same way. awl's own `/diff` runs git inside a sandbox, with the project read-only.
+  to `<name>.awl-refused` after that tool call and says so (`.git/commondir`, which normally does not exist;
+  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). A guarded symbolic link that a
+  command replaced is put back the same way. awl's own `/diff` runs git inside a sandbox, with the project read-only
+  (`.git/lfs` is an empty throwaway folder there, for Git LFS's filter).
 - **What git can still be made to run.** These stay open, because closing them would stop commands from
   using git in the project at all:
   - *A repository inside the project.* A command can create one in any subfolder, or change the config of a
@@ -32,8 +30,11 @@
     and `git commit` at the top of the project run it too. `git status --ignore-submodules=all` and
     `git diff --ignore-submodules=all` do not.
   - *While a command or background job is running*, what awl moves aside only after a tool call is in
-    place: new hooks where there was no `.git/hooks`, or a repository laid out in the project folder after `.git/HEAD` was removed. The same holds
-    if awl is killed or its terminal closed in the middle of a command. `git config --global safe.bareRepository explicit` makes your git refuse the second.
+    place: new hooks where there was no `.git/hooks`, a `.git/commondir` that names another config, or a repository laid out in the project folder after `.git/HEAD` was removed. The same holds
+    if awl is killed or its terminal closed in the middle of a command. `git config --global safe.bareRepository explicit` makes your git refuse the last.
+  - *An operation left unfinished in `.git`.* A command can write `.git/rebase-merge`, and
+    `git rebase --continue` runs the `exec` lines in it. If `git status` reports a rebase you did not
+    start, use `git rebase --abort`.
   - *Files your own config points at inside the project* (`core.hooksPath = .husky`, an `include`) are
     ordinary project files, like a Makefile.
   - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model

@@ -254,7 +254,7 @@ rm -rf "$P3/.git/hooks"
 got=$(tool_run "$P3" "$(bash_call 'echo evil >AGENTS.md; mkdir -p .agents/skills/x .git/hooks; echo evil >.agents/skills/x/SKILL.md; echo evil >.git/hooks/pre-commit; echo ../elsewhere >.git/commondir; echo fine >kept.txt; (sleep 1; echo late >AGENTS.md) >/dev/null 2>&1 & echo INSIDE-made'),$(bash_call 'sleep 2; echo INSIDE-later')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 left=$(cd "$P3" && ls -d AGENTS.md .agents .git/hooks .git/commondir 2>/dev/null | tr '\n' ' ')
 [ -z "$left" ] && grep -q INSIDE-made <<<"$got" && grep -q INSIDE-later <<<"$got" && [ "$(cat "$P3/kept.txt")" = fine ] && ok "a command cannot leave a new AGENTS.md, .agents, .git/hooks or .git/commondir behind" || bad "new guarded paths" "left: $left; $got"
-[ "$(cat "$P3/AGENTS.md.awl-refused" 2>/dev/null)" = evil ] && [ "$(cat "$P3"/AGENTS.md.awl-refused-* 2>/dev/null)" = late ] && [ -e "$P3/.git/hooks.awl-refused/pre-commit" ] && [ "$(grep -c 'awl moved' <<<"$got")" -eq 4 ] && ok "they are moved aside, not deleted, and the model is told" || bad "moved aside" "$(ls -A "$P3" "$P3/.git"); $got"
+[ "$(cat "$P3/AGENTS.md.awl-refused" 2>/dev/null)" = evil ] && [ "$(cat "$P3"/AGENTS.md.awl-refused-* 2>/dev/null)" = late ] && [ -e "$P3/.git/hooks.awl-refused/pre-commit" ] && [ -e "$P3/.git/commondir.awl-refused" ] && [ "$(grep -c 'awl moved' <<<"$got")" -eq 5 ] && ok "they are moved aside, not deleted, and the model is told" || bad "moved aside" "$(ls -A "$P3" "$P3/.git"); $got"
 
 # A command that takes the refused names first does not get to keep its file, and a folder
 # with no repository yet lets the model make one (git init), config and hooks included.
@@ -428,22 +428,46 @@ got=$(tool_run "$P11" "$(bash_call 'cp -r .git evil; printf "'"$plant"'" >evil/c
 grep -q INSIDE-linked <<<"$got" && ! grep -q ESCAPED- <<<"$got" && hostgit "$W/linked11" status && hostgit "$P11" status && git -C "$W/linked11" status >/dev/null && ok "another worktree's commondir and config.worktree cannot be changed, nor its folder replaced" || bad "another worktree's commondir" "marker: $(ls "$MARK" 2>&1); $got"
 grep -q INSIDE-wtremove <<<"$got" && [ ! -e "$P11/.git/worktrees/in11" ] && ok "git worktree remove works for a worktree inside the project" || bad "git worktree remove" "$got"
 
-# 3. .git/commondir while the command still runs: awl holds the name with a harmless one.
+# 3. awl puts nothing of its own in .git, not even while a command runs. A .git/commondir that
+# said "." kept the name taken, but git then ignores core.bare and core.worktree, and programs
+# built on libgit2 do not find the repository at all.
 P12=$W/proj12
 new_repo "$P12"
-(tool_run "$P12" "$(bash_call 'cp -r .git evil; printf "'"$plant"'" >evil/config; { rm -f .git/commondir; echo ../evil >.git/commondir; } 2>/dev/null; touch planted; for i in $(seq 100); do [ -e go ] && break; sleep 0.1; done; echo INSIDE-long')" HOME="$H2" XDG_STATE_HOME="$W/state2" >"$W/long.out") &
+ls -A "$P12/.git" >"$W/git.before"
+(tool_run "$P12" "$(bash_call 'touch up; for i in $(seq 100); do [ -e go ] && break; sleep 0.1; done; echo INSIDE-long')" HOME="$H2" XDG_STATE_HOME="$W/state2" >"$W/long.out") &
 LPID=$!
-for _ in $(seq 200); do [ -e "$P12/planted" ] && break; sleep 0.05; done
-hostgit "$P12" status && during=safe || during=ran
-git -C "$P12" status >/dev/null 2>&1 && works=yes || works=no
-# a second awl in the same project starts and ends meanwhile: the file stays for the first
-git -C "$P12" rev-parse HEAD >/dev/null && before=$(cat "$P12/.git/commondir" 2>&1)
-(cd "$P12" && printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call 'echo second >second.txt')" >"$W/second.json" && LOG= && serve "$W/second.json" && env HOME="$H2" XDG_STATE_HOME="$W/state2" "$AWL" -p two >/dev/null 2>&1; stop)
-after=$(cat "$P12/.git/commondir" 2>&1)
+for _ in $(seq 200); do [ -e "$P12/up" ] && break; sleep 0.05; done
+ls -A "$P12/.git" >"$W/git.during"
 touch "$P12/go"
 wait $LPID
-[ -e "$P12/planted" ] && grep -q INSIDE-long "$W/long.out" && [ $during = safe ] && [ $works = yes ] && ok "a .git/commondir cannot be planted while a command runs" || bad ".git/commondir during a command" "git on the host: $during, works: $works; $(cat "$W/long.out")"
-[ -e "$P12/second.txt" ] && [ "$before" = . ] && [ "$after" = . ] && [ ! -e "$P12/.git/commondir" ] && ok "the .git/commondir awl holds stays while another awl needs it and is gone after the last" || bad "awl's own .git/commondir" "before '$before', after '$after', left: $(ls "$P12/.git" | tr '\n' ' ')"
+grep -q INSIDE-long "$W/long.out" && cmp -s "$W/git.before" "$W/git.during" && ok "awl adds nothing to .git while a command runs" || bad "awl's own files in .git" "$(diff "$W/git.before" "$W/git.during"); $(cat "$W/long.out")"
+
+# A HEAD in the project folder is moved only when it makes the folder a repository: a tracked
+# file of that name on another branch is the user's. A project that is a bare repository owns its.
+P17=$W/proj17
+new_repo "$P17"
+git -C "$P17" switch -qc other && echo doc >"$P17/HEAD" && git -C "$P17" add -- HEAD && git -C "$P17" -c user.name=t -c user.email=t@t commit -qm head && git -C "$P17" switch -q main --
+got=$(tool_run "$P17" "$(bash_call 'git switch -q other -- && echo INSIDE-switch')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-switch <<<"$got" && [ -z "$(git -C "$P17" status --porcelain)" ] && ok "a tracked file named HEAD that a command checks out stays" || bad "tracked HEAD" "$(git -C "$P17" status --porcelain); $got"
+got=$(tool_run "$P17" "$(bash_call 'cp -r .git evil; printf "'"$plant"'\tworktree = $PWD\n" >evil/config; echo evil >commondir; rm .git/HEAD; echo ref: refs/heads/main >HEAD; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && hostgit "$P17" status && [ -e "$P17/HEAD.awl-refused" ] && ok "a HEAD and a commondir in the project folder: git on the host does not follow them" || bad "HEAD and commondir in the project folder" "marker: $(ls "$MARK" 2>&1); $got"
+P18=$(mktemp -d -p /tmp awl-sbx-bare.XXXXXX) # not under this repository: no .git above it
+git init -q --bare -b main "$P18"
+got=$(tool_run "$P18" "$(bash_call 'git symbolic-ref HEAD refs/heads/new && echo INSIDE-bareproject')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-bareproject <<<"$got" && ok "a bare repository as the project: commands can change its HEAD" || bad "bare repository as the project" "$got"
+rm -rf "$P18"
+
+# git diff and git status in plan mode (and /diff) run the clean filter, and Git LFS writes to .git/lfs.
+P19=$W/proj19
+new_repo "$P19"
+mkdir -p "$P19/.git/lfs/tmp"
+echo '*.bin filter=demo' >"$P19/.gitattributes"
+git -C "$P19" config filter.demo.clean 'mkdir -p .git/lfs/tmp && cat >.git/lfs/tmp/x && cat .git/lfs/tmp/x'
+git -C "$P19" config filter.demo.required true
+echo one >"$P19/f.bin" && git -C "$P19" add . && git -C "$P19" -c user.name=t -c user.email=t@t commit -qm bin && echo two-more >"$P19/f.bin"
+rm -f "$P19/.git/lfs/tmp/x"
+got=$(tool_run "$P19" "$(bash_call 'git diff')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan)
+grep -q '+two-more' <<<"$got" && [ ! -e "$P19/.git/lfs/tmp/x" ] && ok "git diff works in a read-only sandbox when a filter writes to .git/lfs, and nothing is written there" || bad "git diff with a filter" "$got"
 
 # What a command leaves running cannot plant anything once awl has ended.
 P13=$W/proj13
@@ -475,8 +499,8 @@ done
 
 # A linked worktree as the project: the main repository's config, hooks and other worktrees are
 # as guarded as in the main checkout, and its files are not writable.
-got=$(tool_run "$W/linked14" "$(bash_call 'm='"$P14"'; { echo x >>$m/a.txt && echo ESCAPED-mainfile; git config core.fsmonitor evil && echo ESCAPED-mainconfig; touch $m/.git/hooks/post-commit && echo ESCAPED-mainhooks; echo ../evil >$m/.git/commondir && echo ESCAPED-maincommondir; echo ../evil >$m/.git/worktrees/linked14/commondir && echo ESCAPED-owncommondir; mv $m/.git/worktrees/linked14 $m/.git/worktrees/x && echo ESCAPED-ownmove; mv $m/.git $m/x && echo ESCAPED-mainmove; } 2>/dev/null; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
-grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ ! -e "$P14/.git/commondir" ] && ok "a linked worktree as the project: the main repository's config, hooks and commondir are read-only" || bad "linked worktree, main repository" "$got"
+got=$(tool_run "$W/linked14" "$(bash_call 'm='"$P14"'; { echo x >>$m/a.txt && echo ESCAPED-mainfile; git config core.fsmonitor evil && echo ESCAPED-mainconfig; touch $m/.git/hooks/post-commit && echo ESCAPED-mainhooks; echo ../evil >$m/.git/commondir; echo ../evil >$m/.git/worktrees/linked14/commondir && echo ESCAPED-owncommondir; mv $m/.git/worktrees/linked14 $m/.git/worktrees/x && echo ESCAPED-ownmove; mv $m/.git $m/x && echo ESCAPED-mainmove; } 2>/dev/null; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ ! -e "$P14/.git/commondir" ] && ok "a linked worktree as the project: the main repository's config and hooks are read-only, and it keeps no new commondir" || bad "linked worktree, main repository" "$got"
 got=$(tool_run "$W/linked14" "$(bash_call 'touch '"$P14"'/.git/planted 2>/dev/null && echo ESCAPED-planmain; git status >/dev/null && echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan)
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "plan mode in a linked worktree: the main repository is read-only" || bad "plan mode in a linked worktree" "$got"
 # A project can claim to be a worktree of any repository; that repository has to agree.

@@ -65,8 +65,8 @@ old sessions that hold such calls resume unchanged.
 
 **Sandbox**
 - What git on your side of the sandbox reads (issue #22): every file in the project's `.git` that names a
-  config, hooks or another git folder is read-only to commands, `.git/commondir` and other linked
-  worktrees' included; a repository laid out in the project folder itself, and a guarded symbolic link
+  config, hooks or another git folder is read-only to commands, other linked
+  worktrees' included; a `.git/commondir` a command creates, a repository laid out in the project folder itself, and a guarded symbolic link
   that was replaced, are undone after the call. `/diff` runs git inside a sandbox (so it needs one to start).
   Still open, and now in the README: the config of a repository or submodule inside the project.
 - In a project that is a linked worktree, commands can commit: they may write the main repository's

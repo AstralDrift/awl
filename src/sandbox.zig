@@ -39,7 +39,7 @@ const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" 
 /// read-only to commands; write/edit need the user's approval every time.
 /// "/.git/..." is in `gitdir`, wherever that is.
 /// /HEAD: with .git/HEAD removed, git takes a project folder that has one for a bare repository
-/// and reads the config next to it.
+/// and reads the config next to it. That one is only moved aside (made), never read-only.
 pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents" };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
@@ -52,7 +52,8 @@ var links: [guarded.len][]const u8 = @splat("");
 var links_b: [2048]u8 = undefined;
 
 /// The git folder that commands may write and the host's git trusts. The rule: a file in it that
-/// names a config, hooks or another git folder is read-only to commands, and no folder on the
+/// names a config, hooks or another git folder is read-only to commands (one that does not exist
+/// is moved aside when a command makes it), and no folder on the
 /// way to such a file can be renamed. That is config, hooks and commondir here, and commondir
 /// and config.worktree of every linked worktree outside the writable places (options).
 /// It is the project's .git; the folder a .git link points at, when commands may write there;
@@ -155,7 +156,7 @@ pub fn setup(project_root: []const u8) void {
         l.* = "";
         const p = guardedAt(&pb, g) orelse continue;
         if (!on or (kind == 0 and (std.mem.startsWith(u8, g, "/.git") or std.mem.eql(u8, g, "/HEAD")))) continue;
-        a.* = kindOf(p) == 0;
+        a.* = !made(g, p);
         if (kindOf(p) == linux.S.IFLNK) {
             l.* = readLink(p, links_b[used..]) orelse "";
             used += l.len;
@@ -219,62 +220,17 @@ fn linkedGit(dotgit: []const u8) []const u8 {
     return main;
 }
 
-/// Give .git/commondir a harmless value while commands can run: "." is what its absence means.
-/// Without it a command creates one, and until the sweep after the call the host's git reads
-/// its config and hooks from the folder that names. The shared lock says a running awl relies
-/// on the file; the last one to end removes it (a killed awl leaves it for the next).
-var held: i32 = -1;
-
-fn holdCommondir() void {
-    const i = comptime for (guarded, 0..) |g, k| {
-        if (std.mem.eql(u8, g, "/.git/commondir")) break k;
-    } else unreachable;
-    if (held >= 0 or gitdir.len == 0 or ro_root) return;
-    var pb: [4200]u8 = undefined;
-    var tb: [4300]u8 = undefined;
-    const p = sys.z(&pb, guardedAt(pb[0 .. pb.len - 1], "/.git/commondir") orelse return);
-    for (0..4) |_| {
-        if (kindOf(p) == 0) {
-            absent[i] = true;
-            // written whole under another name first: git dies on an empty one
-            const tmp = sys.z(&tb, std.fmt.bufPrint(tb[0 .. tb.len - 1], "{s}.awl-{d}", .{ p, linux.getpid() }) catch return);
-            const fd = sys.open(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o644) catch return;
-            const wrote = if (sys.writeAll(fd, ".\n")) |_| true else |_| false;
-            sys.close(fd);
-            // link, not rename: never over one that appeared meanwhile (another awl's is as good)
-            if (wrote) _ = linux.link(tmp, p);
-            _ = linux.unlink(tmp);
-        }
-        const fd = sys.open(p, .{ .NOFOLLOW = true, .CLOEXEC = true, .NONBLOCK = true }, 0) catch return;
-        var b: [4]u8 = undefined;
-        const got = sys.read(fd, &b) catch 0;
-        var st: linux.Statx = undefined;
-        if (std.mem.eql(u8, b[0..got], ".\n") and linux.errno(linux.flock(fd, 1 | 4)) == .SUCCESS and // LOCK_SH | LOCK_NB
-            linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .NLINK = true }, &st)) == .SUCCESS)
-        {
-            if (st.nlink > 0) {
-                held = fd;
-                absent[i] = false;
-                return;
-            }
-            sys.close(fd); // another awl ended and removed it just now
-            continue;
-        }
-        sys.close(fd); // the repository's own, or a command's: not ours to remove
-        return;
-    }
+/// Is a guarded path there? HEAD counts only where it makes the project folder a repository to
+/// git (with objects and refs, or a commondir that names them): a file of that name is the user's.
+fn made(g: []const u8, p: []const u8) bool {
+    if (kindOf(p) == 0) return false;
+    if (!std.mem.eql(u8, g, "/HEAD")) return true;
+    return inRoot("/commondir") or (inRoot("/objects") and inRoot("/refs"));
 }
 
-/// awl is ending: the sandbox with everything in it, then the file holdCommondir left.
-pub fn finish() void {
-    stop();
-    if (held < 0) return;
+fn inRoot(name: []const u8) bool {
     var pb: [4200]u8 = undefined;
-    if (linux.errno(linux.flock(held, 2 | 4)) == .SUCCESS) { // LOCK_EX | LOCK_NB: no other awl has it
-        if (guardedAt(pb[0 .. pb.len - 1], "/.git/commondir")) |p| _ = linux.unlink(sys.z(&pb, p));
-    }
-    sys.close(held);
-    held = -1;
+    return kindOf(std.fmt.bufPrint(&pb, "{s}{s}", .{ root, name }) catch return false) != 0;
 }
 
 /// The user approved a write to `p` (resolved): a guarded path it creates is theirs.
@@ -305,7 +261,7 @@ pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]cons
         defer if (l.len > 0) {
             _ = linux.symlink(sys.z(&tb, l), p);
         };
-        if (kindOf(p) == 0) continue; // (no link followed: a dangling one counts too)
+        if (!made(g, p)) continue; // (no link followed: a dangling one counts too)
         var done = false;
         var k: usize = 0;
         while (k < 4 and !done) : (k += 1) {
@@ -417,7 +373,13 @@ fn options(a: *Args, with_net: bool) void {
         if (kindOf(dotgit) == linux.S.IFREG) a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/modules", .{gitdir}) catch "");
         pinWorktrees(a, rw);
     }
+    // Git LFS writes to .git/lfs when git diff or status runs its filter: a throwaway one
+    if (ro_root and gitdir.len > 0) {
+        const lfs = std.fmt.bufPrint(&pb, "{s}/lfs", .{gitdir}) catch "";
+        if (kindOf(lfs) == linux.S.IFDIR) a.addAll(&.{ "--tmpfs", a.zs.z(lfs) });
+    }
     for (guarded[1..]) |g| { // all but .git itself
+        if (std.mem.eql(u8, g, "/HEAD")) continue;
         var lb: [4096]u8 = undefined;
         const p = guardedAt(&pb, g) orelse continue;
         if (kindOf(p) != linux.S.IFLNK) {
@@ -602,7 +564,6 @@ pub fn ready() ?[]const u8 {
     };
     S.a = .{};
     const a = &S.a;
-    holdCommondir();
     options(a, net);
     // "ready" comes from inside, so every mount is in place before the first command joins.
     a.addAll(&.{ "--info-fd", "100", "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
@@ -958,7 +919,7 @@ pub fn guardedPath(abs: []const u8) bool {
     var lb: [4096]u8 = undefined;
     for (guarded) |g| {
         const at = guardedAt(&pb, g) orelse continue;
-        if (std.mem.eql(u8, g, "/HEAD") and gitdir.len == 0) continue;
+        if (std.mem.eql(u8, g, "/HEAD")) continue;
         if (under(p, at) or under(p, resolve(at, &lb))) return true; // (AGENTS.md can be a link to CLAUDE.md)
     }
     // a nested AGENTS.md (or GEMINI.md) is loaded by every session started in or below its folder

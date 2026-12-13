@@ -76,12 +76,16 @@ tests/sandbox.sh | ESCAPED-gitmove | .git cannot be moved or replaced with anoth
 tests/sandbox.sh | ESCAPED-gitfile | a .git file (a linked worktree, a submodule) is read-only to commands
 tests/sandbox.sh | repository files laid out in the project folder | a repository a command lays out in the project folder is not used by git on the host once the call is over
 tests/sandbox.sh | another worktree's commondir and config.worktree | a linked worktree outside the project cannot be pointed at another config, nor its folder in .git replaced
-tests/sandbox.sh | cannot be planted while a command runs | .git/commondir is read-only from the start, so git on the host is safe while a command runs
-tests/sandbox.sh | stays while another awl needs it | the .git/commondir awl holds is removed by the last awl to end
+tests/sandbox.sh | .git/commondir behind | a .git/commondir a command creates is moved aside like the other guarded paths
+tests/sandbox.sh | awl adds nothing to .git | the project's .git holds nothing of awl's own while a command runs
+tests/sandbox.sh | a tracked file named HEAD | a HEAD in the project folder is moved only when it makes the folder a repository
+tests/sandbox.sh | a HEAD and a commondir | a HEAD that comes with a commondir instead of objects and refs is moved too
+tests/sandbox.sh | a bare repository as the project | in a bare repository commands can change HEAD
+tests/sandbox.sh | when a filter writes to .git/lfs | /diff and plan mode: a Git LFS filter gets a throwaway .git/lfs
 tests/sandbox.sh | a process left running cannot put a guarded file back | guarded paths are swept after everything in the sandbox has ended
 tests/sandbox.sh | git works in ${d##*/} | status, add, commit, switch, branch, stash, rebase, gc, worktree, clone and submodule work, in a checkout and in a linked worktree
 tests/sandbox.sh | git worktree remove works for a worktree | a command can remove a worktree inside the project
-tests/sandbox.sh | a linked worktree as the project | a linked worktree as the project: the main repository's config, hooks and commondir are read-only
+tests/sandbox.sh | a linked worktree as the project | a linked worktree as the project: the main repository's config and hooks are read-only, and a commondir made there is moved aside
 tests/sandbox.sh | plan mode in a linked worktree | plan mode in a linked worktree: the main repository is read-only too
 tests/sandbox.sh | names someone else's repository | a .git file opens the main repository only if that repository lists this worktree
 tests/sandbox.sh | .git that are links: the sandbox starts | guarded paths that are symbolic links: what they name is read-only to commands and asks for write/edit
