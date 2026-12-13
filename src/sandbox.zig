@@ -319,6 +319,7 @@ pub fn setup(project_root: []const u8) void {
         }
     }
     ops_n = 0;
+    ops_full = false;
     eachOp(true, null);
 }
 
@@ -468,13 +469,15 @@ fn moveAside(p: [:0]const u8) bool {
     return false;
 }
 
-/// An operation left unfinished in a git folder runs programs on the user's own `--continue`:
-/// a rebase's exec lines, and a merge strategy (git runs git-merge-<name>; a name with a slash
-/// is a path, in the project if a command likes). What of that was there when awl started,
-/// "<file>\x00<line>\n" each, stays the user's; the model's own rebase is its work until awl
-/// ends. One that runs anything else then is moved aside (sweepOps).
-var ops_b: [8192]u8 = undefined;
+/// An operation left unfinished in a git folder acts on the user's own `--continue`: a rebase's
+/// exec lines, a merge strategy (git runs git-merge-<name>; a name with a slash is a path, in the
+/// project if a command likes) and its options (--index-output writes a file anywhere). What of
+/// that was there when awl started stays the user's: a hash of each line, and of each folder.
+/// The model's own rebase is its work until awl ends. One that acts otherwise then is moved
+/// aside (sweepOps).
+var ops_h: [4096]u64 = undefined;
 var ops_n: usize = 0;
+var ops_full = false; // then a folder that was there keeps what it holds
 var op_text: [262144]u8 = undefined; // (touched only when there is an operation)
 
 /// The steps of a rebase todo that run nothing of their own (git's names and their letters),
@@ -488,19 +491,20 @@ fn listed(words: []const u8, s: []const u8) bool {
     return false;
 }
 
-/// Does `<d>/<op>` (rebase-merge, sequencer) hold a line that would run a program and that is not
-/// in ops_b? With `record`, each such line goes into ops_b instead (false).
+/// Does `<d>/<op>` (rebase-merge, sequencer) hold a line that acts on --continue and that was not
+/// there at the start? With `record`, each such line is remembered instead (false).
 fn opRuns(d: []const u8, op: []const u8, record: bool) bool {
     var pb: [4300]u8 = undefined;
     const dir = std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, op }) catch return !record;
     const k = kindOf(dir);
     if (k == 0) return false;
-    if (k != linux.S.IFDIR) return opLine(dir, "(not a folder)", record);
+    if (record) _ = opLine(dir, dir, "", true);
+    if (k != linux.S.IFDIR) return opLine(dir, dir, "(not a folder)", record);
     const rebase = op[0] == 'r';
     var fb: [4400]u8 = undefined;
     var any = false;
-    for ([_][]const u8{ if (rebase) "git-rebase-todo" else "opts", if (rebase) "strategy" else "" }) |name| {
-        if (name.len == 0) continue;
+    const names: []const []const u8 = if (rebase) &.{ "git-rebase-todo", "strategy", "strategy_opts" } else &.{"opts"};
+    for (names) |name| {
         const file = std.fmt.bufPrint(&fb, "{s}/{s}", .{ dir, name }) catch return !record;
         const fk = kindOf(file);
         if (fk == 0) continue;
@@ -508,12 +512,12 @@ fn opRuns(d: []const u8, op: []const u8, record: bool) bool {
         const got: ?[]u8 = if (fk == linux.S.IFREG) sys.readFile(file, &op_text) catch null else null;
         const text = got orelse "";
         if (got == null or text.len == op_text.len) {
-            any = opLine(file, "(not a file, unreadable or too long)", record) or any;
+            any = opLine(dir, file, "(not a file, unreadable or too long)", record) or any;
             continue;
         }
-        if (std.mem.eql(u8, name, "strategy")) {
+        if (std.mem.startsWith(u8, name, "strategy")) { // options: any; a strategy: one git ships
             const v = std.mem.trim(u8, text, " \t\r\n");
-            if (!listed(own_strategies, v)) any = opLine(file, v, record) or any;
+            if (name.len > "strategy".len or !listed(own_strategies, v)) any = opLine(dir, file, v, record) or any;
             continue;
         }
         var lines = std.mem.splitScalar(u8, text, '\n');
@@ -523,34 +527,41 @@ fn opRuns(d: []const u8, op: []const u8, record: bool) bool {
             if (rebase) { // a step's name, or a comment (or a line git refuses) that runs nothing
                 if (!std.ascii.isAlphabetic(l[0])) continue;
                 if (listed(plain_steps, l[0 .. std.mem.indexOfAny(u8, l, " \t\r") orelse l.len])) continue;
-            } else { // options.strategy, in any case, in git's config syntax
+            } else { // options.strategy and options.strategy-option, in any case, in git's config syntax
                 const eq = std.mem.indexOfScalar(u8, l, '=') orelse l.len;
-                if (!std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, l[0..eq], " \t"), "strategy")) continue;
+                const key = std.mem.trimEnd(u8, l[0..eq], " \t");
                 const v = std.mem.trim(u8, l[@min(eq + 1, l.len)..], " \t\r");
-                if (listed(own_strategies, if (v.len >= 2 and v[0] == '"' and v[v.len - 1] == '"') v[1 .. v.len - 1] else v)) continue;
+                if (!std.ascii.endsWithIgnoreCase(key, "strategy-option")) {
+                    if (!std.ascii.endsWithIgnoreCase(key, "strategy")) continue;
+                    if (listed(own_strategies, if (v.len >= 2 and v[0] == '"' and v[v.len - 1] == '"') v[1 .. v.len - 1] else v)) continue;
+                }
             }
-            any = opLine(file, raw, record) or any;
+            any = opLine(dir, file, raw, record) or any;
         }
     }
     return any;
 }
 
-/// One line of `file` that runs a program: kept in ops_b (record), or is it new?
-fn opLine(file: []const u8, line: []const u8, record: bool) bool {
-    var eb: [8192]u8 = undefined;
-    const e = std.fmt.bufPrint(&eb, "{s}\x00{s}\n", .{ file, line }) catch return !record;
-    if (record) {
-        if (ops_n + e.len <= ops_b.len) {
-            @memcpy(ops_b[ops_n..][0..e.len], e);
-            ops_n += e.len;
-        }
-        return false;
+fn opHash(file: []const u8, line: []const u8) u64 {
+    return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, file), line);
+}
+
+fn opSeen(h: u64) bool {
+    for (ops_h[0..ops_n]) |x| if (x == h) return true;
+    return false;
+}
+
+/// One line of `file` in the operation folder `dir` that acts on --continue: remembered
+/// (record), or is it new?
+fn opLine(dir: []const u8, file: []const u8, line: []const u8, record: bool) bool {
+    const h = opHash(file, line);
+    if (!record) return !opSeen(h) and !(ops_full and opSeen(opHash(dir, "")));
+    if (opSeen(h)) return false;
+    if (ops_n == ops_h.len) ops_full = true else {
+        ops_h[ops_n] = h;
+        ops_n += 1;
     }
-    var i: usize = 0;
-    while (std.mem.indexOfPos(u8, ops_b[0..ops_n], i, e)) |at| : (i = at + 1) {
-        if (at == 0 or ops_b[at - 1] == '\n') return false;
-    }
-    return true;
+    return false;
 }
 
 /// Each folder of `.git/worktrees`, as "<trees>/<name>".

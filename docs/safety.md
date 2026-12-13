@@ -24,12 +24,14 @@
   and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). A guarded symbolic link that a
   command replaced is put back the same way. awl's own `/diff` runs git inside a sandbox, with the project read-only
   (`.git/lfs` is an empty throwaway folder there, for Git LFS's filter).
-  An unfinished rebase or cherry-pick runs programs on your own `git rebase --continue` or
-  `git cherry-pick --continue`: `exec` lines, and a merge strategy, which git runs as the program
-  `git-merge-<name>`. When awl ends, a `.git/rebase-merge` or `.git/sequencer` (the project's, or
-  another worktree's) that would run something that was not in it when awl started is moved to
-  `<name>.awl-refused`, and awl says so. Until then it belongs to the model: a rebase of its own that stops on a conflict
-  goes on in its next tool call. A rebase with no `exec` line, and one you started, stay.
+  An unfinished rebase or cherry-pick acts on your own `git rebase --continue` or
+  `git cherry-pick --continue`: `exec` lines, a merge strategy, which git runs as the program
+  `git-merge-<name>`, and strategy options (`--index-output` writes a file anywhere). When awl ends, a
+  `.git/rebase-merge` or `.git/sequencer` (the project's, or another worktree's) that holds any of these
+  that was not in it when awl started is moved to `<name>.awl-refused`, and awl says so. Until then it
+  belongs to the model: a rebase of its own that stops on a conflict goes on in its next tool call.
+  A rebase with none of them, and one you started, stay; one the model leaves stopped with `-X` options
+  is moved too.
 - **What git can still be made to run.** These stay open, because closing them would stop commands from
   using git in the project at all:
   - *A repository inside the project.* A command can create one in any subfolder, or change the config of a

@@ -494,6 +494,13 @@ P23=$W/proj23
 two_ways "$P23"
 got=$(tool_run "$P23" "$(bash_call "$merger"'; S=$(git rev-parse side); git switch -q --detach; mkdir .git/rebase-merge; cd .git/rebase-merge; echo refs/heads/main >head-name; git rev-parse HEAD | tee onto >orig-head; echo ../x >strategy; echo "pick $S s" >git-rebase-todo; echo INSIDE-stratplant')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-stratplant <<<"$got" && hostgit "$P23" -c user.name=t -c user.email=t@t rebase --continue && ok "a rebase a command leaves with its own merge strategy does not run it on your git rebase --continue" || bad "planted rebase-merge strategy" "marker: $(ls "$MARK" 2>&1); $got"
+# A strategy git ships, with options: --index-output writes a file where the options say.
+P26=$W/proj26
+two_ways "$P26"
+got=$(tool_run "$P26" "$(bash_call 'S=$(git rev-parse side); git switch -q --detach; mkdir .git/rebase-merge .git/sequencer; cd .git/rebase-merge; echo detached HEAD >head-name; git rev-parse HEAD | tee onto >orig-head; echo resolve >strategy; echo " '"'--index-output=$MARK'"'" >strategy_opts; echo "pick $S s" >git-rebase-todo; cd ../sequencer; printf "pick $S s\npick $S s\n" >todo; git rev-parse HEAD | tee head >abort-safety; printf "[options]\n\tstrategy = resolve\n\tstrategy-option = index-output='"$MARK"'\n" >opts; echo INSIDE-optsplant')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-optsplant <<<"$got" && hostgit "$P26" -c user.name=t -c user.email=t@t rebase --continue && ok "a rebase a command leaves with strategy options does not apply them on your git rebase --continue" || bad "planted rebase-merge strategy_opts" "marker: $(ls "$MARK" 2>&1); $got"
+git -C "$P26" rebase --abort >/dev/null 2>&1; rm -rf "$P26/.git/rebase-merge"
+grep -q INSIDE-optsplant <<<"$got" && hostgit "$P26" -c user.name=t -c user.email=t@t cherry-pick --continue && ok "a cherry-pick a command leaves with a strategy-option does not apply it on your git cherry-pick --continue" || bad "planted sequencer strategy-option" "marker: $(ls "$MARK" 2>&1); $got"
 # The model's own rebase: one that stops on a conflict, exec lines and all, goes on in the next
 # tool call; one with no exec line is still there when awl ends; and one the user had
 # started stays, unless a command added an exec line.
@@ -511,6 +518,12 @@ git -C "$P25" rebase --abort
 git -C "$P25" rebase --exec "echo user-exec >>$W/user-exec" main >/dev/null 2>&1
 got=$(tool_run "$P25" "$(bash_call 'git status >/dev/null && echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-ran <<<"$got" && [ -d "$P25/.git/rebase-merge" ] && grep -q user-exec "$P25/.git/rebase-merge/git-rebase-todo" && ok "a rebase with exec lines that the user started before awl stays" || bad "the user's own rebase" "$(ls "$P25/.git"); $got"
+P27=$W/proj27 # more exec lines than 8 KB, all different, and strategy options
+two_ways "$P27"
+git -C "$P27" switch -q side
+GIT_SEQUENCE_EDITOR="python3 -c 'import sys; open(sys.argv[1], \"a\").write(\"\".join(\"exec echo a-long-line-that-the-user-wrote-for-step-%04d-of-their-own-rebase\\n\" % i for i in range(200)))'" git -C "$P27" rebase -i -X theirs -s ort main >/dev/null 2>&1
+got=$(tool_run "$P27" "$(bash_call 'git status >/dev/null && echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && [ "$(grep -c a-long-line "$P27/.git/rebase-merge/git-rebase-todo" 2>/dev/null)" -ge 199 ] && [ -e "$P27/.git/rebase-merge/strategy_opts" ] && ok "a long rebase with strategy options that the user started before awl stays" || bad "the user's own long rebase" "$(ls "$P27/.git"); $got"
 got=$(tool_run "$P25" "$(bash_call 'echo "exec touch '"$MARK"'" >>.git/rebase-merge/git-rebase-todo && echo INSIDE-added')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-added <<<"$got" && [ ! -d "$P25/.git/rebase-merge" ] && [ -d "$P25/.git/rebase-merge.awl-refused" ] && ok "an exec line a command adds to the user's rebase moves it aside" || bad "exec added to the user's rebase" "$(ls "$P25/.git"); $got"
 

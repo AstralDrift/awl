@@ -84,6 +84,9 @@ tests/sandbox.sh | a HEAD and a commondir | a HEAD that comes with a commondir i
 tests/sandbox.sh | does not run them on your git rebase --continue | a rebase a command leaves with exec lines is moved aside when awl ends, in the project and in another worktree
 tests/sandbox.sh | its own merge strategy does not run it on your git cherry-pick | a cherry-pick a command leaves with a merge strategy git does not ship is moved aside when awl ends
 tests/sandbox.sh | its own merge strategy does not run it on your git rebase | a rebase a command leaves with a merge strategy git does not ship is moved aside when awl ends
+tests/sandbox.sh | with strategy options does not apply them | a rebase a command leaves with strategy options is moved aside when awl ends
+tests/sandbox.sh | with a strategy-option does not apply it | a cherry-pick a command leaves with a strategy-option is moved aside when awl ends
+tests/sandbox.sh | a long rebase with strategy options that the user started | a rebase you started stays, however many exec lines and strategy options it has
 tests/sandbox.sh | goes on in its next tool call | the model's own rebase that stops on a conflict, exec lines and all, goes on in its next tool call
 tests/sandbox.sh | with no exec line, is still there | a rebase the model leaves with no exec line stays
 tests/sandbox.sh | that the user started before awl stays | a rebase you started stays, unless a command added an exec line to it
