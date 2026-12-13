@@ -1506,7 +1506,7 @@ EOF
 stop
 
 # 9. interactive TUI through a pty
-python3 "$HERE/tui.py" "$AWL" >"$W/tui.out" 2>&1 && ok "tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "tui" "$(grep FAIL "$W/tui.out")"
+python3 "$HERE/tui.py" "$AWL" >"$W/tui.out" 2>&1 && ok "tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "tui" "$(grep FAIL "$W/tui.out" || { echo "no check failed; it ended with:"; tail -n 15 "$W/tui.out"; })"
 
 echo "e2e: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }

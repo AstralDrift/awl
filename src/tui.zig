@@ -35,6 +35,7 @@ fn setMode(signals: bool) void {
     t.cc[@intFromEnum(linux.V.MIN)] = 1;
     t.cc[@intFromEnum(linux.V.TIME)] = 0;
     _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&t));
+    out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
 }
 
 /// Put the terminal back the way we found it (also called on panic).
@@ -196,7 +197,7 @@ pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
-    out("\x1b[?2004h\x1b[?1004h"); // bracketed paste; focus in/out reports
+    out("\x1b[?1004h"); // focus in/out reports
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
@@ -230,7 +231,8 @@ pub fn repl() u8 {
             } else ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
             continue;
         }
-        if (!from_file and text[0] == '!') {
+        // One line: several that start with ! are pasted text (a markdown image), as they are mid-turn.
+        if (!from_file and text[0] == '!' and std.mem.indexOfScalar(u8, text, '\n') == null) {
             shell(text[1..]);
             continue;
         }
@@ -508,10 +510,10 @@ fn runAgent(ed: *Editor) void {
             replayAdd(ta_seq[0..@min(seq_n, ta_seq.len)]);
         }
     }
+    ed.pasting = ta_paste and o != .cancelled; // Ctrl-C makes the kernel drop the rest of a paste, end marker included
     @memcpy(ed.in[0..replay_n], replay[0..replay_n]);
     ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
     ed.in_i = 0;
-    ed.pasting = ta_paste and o != .cancelled; // Ctrl-C makes the kernel drop the rest of a paste, end marker included
     if (!ed.pasting) paste = .{};
     replay_n = 0;
     q_n = 0;
@@ -636,7 +638,8 @@ fn askUser() tools.Answer {
     pump(); // keys typed before the question belong to the draft, not the answer
     const pre = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
     var qb: [200]u8 = undefined;
-    ui.ask(if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{cutCols(pre, 40)}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ");
+    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{cutCols(pre, 40)}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
+    ui.ask(question);
     setTitle("?");
     defer setTitle("⋯");
     ui.drawNow();
@@ -655,13 +658,14 @@ fn askUser() tools.Answer {
         var n = sys.read(sys.stdin, &b) catch 0;
         if (n == 0) return .cancel;
         keylog(b[0..n]);
-        if (b[0] == 27 and n == 1) {
+        if (b[0] == 27 and n == 1 and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
             ui.answered("stopped");
             return .cancel;
         }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
         // an arrow): pasted text is type-ahead for the draft, and no letter or newline in it allows anything.
-        if (n > 1 or ta_paste or esc != .none) {
+        if (n > 1 or b[0] == 27 or ta_paste or esc != .none) {
+            const had = draft_n;
             while (n > 0) {
                 for (b[0..n]) |c| {
                     ta_rest = " "; // no Enter in here sends
@@ -670,6 +674,12 @@ fn askUser() tools.Answer {
                 if (!inBurst("", 60)) break;
                 n = sys.read(sys.stdin, &b) catch 0;
                 keylog(b[0..n]);
+            }
+            if (draft_n > had) { // say where the text went: the draft is not drawn at a question
+                ui.draft = draft_mem[0..draft_n];
+                ui.answered("text kept for the prompt · answer with one key");
+                ui.ask(question);
+                ui.drawNow();
             }
             continue;
         }
@@ -749,6 +759,9 @@ fn inBurst(rest: []const u8, ms: i32) bool {
     return (sys.check(linux.poll(&p, 1, ms)) catch 0) > 0;
 }
 
+/// Ctrl-V reaches awl as a key with no text: the terminal pastes on other keys (Omarchy's Super-V presses Ctrl-Shift-V).
+const paste_hint = "Ctrl-V is not paste in a terminal: press Ctrl-Shift-V or Shift-Insert";
+
 fn key(c: u8) void {
     if (ta_paste) {
         if (paste.feed(c)) |t| addDraft(t) else ta_paste = false;
@@ -806,6 +819,7 @@ fn key(c: u8) void {
             ui.draft_changed = true;
         },
         20 => _ = ui.togglePlan(), // Ctrl-T
+        22 => ui.note(paste_hint, .{}), // Ctrl-V
         else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{c}),
     }
 }
@@ -2003,6 +2017,10 @@ const Editor = struct {
                         if (!ui.showPlan()) ui.note("tasks shown while the model works (none yet)", .{});
                     } else ui.note("tasks hidden · Ctrl-T shows them", .{});
                 },
+                22 => { // Ctrl-V
+                    self.aside();
+                    ui.note(paste_hint, .{});
+                },
                 16 => { // Ctrl-P: next favorite model (AWL_MODELS) or the model picker
                     self.aside();
                     cycleModel();
@@ -2171,7 +2189,7 @@ const Editor = struct {
         }
         if (linux.errno(pid) == .SUCCESS) _ = linux.wait4(@intCast(pid), &st, 0, null);
         setMode(false);
-        out("\x1b[?2004h\x1b[?1004h");
+        out("\x1b[?1004h");
         if (screen.on) out("\x1b[?1049h\x1b[?1000h\x1b[?1006h"); // the editor may have left the alternate screen
         const code = (st >> 8) & 0xff;
         if (linux.errno(pid) != .SUCCESS or code != 0) {
