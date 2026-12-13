@@ -115,6 +115,7 @@ tests/sandbox.sh | shows the whole home | AWL_SANDBOX_HOME=$HOME shows everythin
 tests/sandbox.sh | your own skills can be read | ~/.agents/skills and what its links lead to can be read
 tests/sandbox.sh | the credentials beside them stay hidden | toolchains on PATH work without showing what is beside them
 tests/sandbox.sh | a link in a writable cache opens nothing | a link in a writable place is not followed when the home is put back
+tests/sandbox.sh | a link in /tmp or AWL_SANDBOX_WRITE opens nothing | the same in /tmp and AWL_SANDBOX_WRITE folders
 tests/sandbox.sh | a mise config that holds a token | a tool config with a setting named like a secret is not put back
 tests/sandbox.sh | commits carry the user's name and email | git has the user's identity, ignore file and filters
 tests/sandbox.sh | credential helpers and tokens in ~/.gitconfig | the rest of ~/.gitconfig is hidden

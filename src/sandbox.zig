@@ -84,7 +84,7 @@ fn mount(path: []const u8, how: enum { ro, rw, named }) void {
     // In a place commands write it is there already, and a link out of it can be a command's work:
     // followed, it would open what an earlier session chose. (A known secret may still be named.)
     const unmask = how == .named and inSecrets(real);
-    if (under(p, root) and !(unmask and under(real, root))) return;
+    for ([_][]const u8{ root, "/tmp" }) |w| if (under(p, w) and !(unmask and under(real, w))) return;
     var at = if (closed and in_home) p else real;
     for (mounts[0..n_mounts]) |*m| {
         if (under(p, m.at)) {
@@ -126,8 +126,8 @@ fn findMounts() void {
             closed = false;
         };
     }
+    mountList(write, "", .rw); // first: a cache in one of these is such a place's link, too
     if (home.len > 0) for (caches) |c| mount(inHome(&pb, c) orelse continue, .rw);
-    mountList(write, "", .rw);
     mountList(show, "", .named);
     if (!closed) return;
     for (tools) |c| mount(inHome(&pb, c) orelse continue, .ro);

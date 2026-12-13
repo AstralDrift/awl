@@ -596,6 +596,13 @@ got=$(home_run "$(bash_call 'mytool; myshim; cat ~/.tool/auth.json ~/.cargo/cred
 [ "$(grep -c TOOLDATA <<<"$got")" = 2 ] && ! grep -q 'TOOLTOKEN\|CARGOTOKEN' <<<"$got" && grep -qx registry <<<"$got" && ok "toolchains on PATH work, and the credentials beside them stay hidden" || bad "toolchains on PATH" "$got"
 ! grep -q OTHERPROJECT <<<"$got" && grep -q 'INSIDE-cache' <<<"$got" && ok "a link in a writable cache opens nothing, even when PATH or AWL_SANDBOX_HOME names it" || bad "planted link in a cache" "$got"
 grep -q '^CACHED' <<<"$got" && [ -e "$W/bigcache/d/new" ] && [ "$(grep -c RUSTUPFILE <<<"$got")" = 2 ] && grep -q '^node = ' <<<"$got" && ok "caches and toolchains that are links work; mise's versions are known" || bad "linked cache" "$got"
+# The same in /tmp and in an AWL_SANDBOX_WRITE folder: a PATH folder there, or a home with its ~/.cache.
+TH=$(mktemp -d)
+mkdir "$W/wr" && ln -s "$H3/code/other" "$TH/bin" && ln -s "$H3/code/other" "$TH/.cache" && ln -s "$H3/code/other" "$W/wr/.cache"
+got=$(home_run "$(bash_call 'cat '"$H3"'/code/other/notes.md; echo INSIDE-ran'),$(read_call "$H3/code/other/notes.md")" PATH="$TH/bin:$PATH")
+for h in "$TH" "$W/wr"; do got+=$(tool_run "$P20" "$(bash_call 'echo x >'"$H3"'/code/other/planted; echo INSIDE-ran')" HOME="$h" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_WRITE="$W/wr"); done
+[ "$(grep -c INSIDE-ran <<<"$got")" = 3 ] && ! grep -q OTHERPROJECT <<<"$got" && [ ! -e "$H3/code/other/planted" ] && ok "a link in /tmp or AWL_SANDBOX_WRITE opens nothing, as a PATH folder or as ~/.cache" || bad "planted link in /tmp" "$(ls "$H3/code/other"); $got"
+rm -rf "$TH" "$H3/code/other/planted"
 printf '[env]\nMY_TOKEN = "MISETOKEN"\n' >>"$H3/.config/mise/config.toml"
 got=$(home_run "$(bash_call 'cat ~/.config/mise/config.toml; echo INSIDE-ran')")
 grep -q INSIDE-ran <<<"$got" && ! grep -q MISETOKEN <<<"$got" && ok "a mise config that holds a token is not mounted back" || bad "mise config with a token" "$got"
