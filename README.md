@@ -22,9 +22,17 @@ Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
     mise exec -- zig build
     cp zig-out/bin/awl ~/.local/bin/    # or any folder on your PATH
 
-Or download a binary from [Releases](https://github.com/AstralDrift/awl/releases)
-and [verify it](docs/releasing.md#verifying-a-download) (releases after v0.1.0). This README
-describes `main`, which is ahead of the last release ([CHANGELOG.md](CHANGELOG.md)).
+Or download a binary and `SHA256SUMS` from [Releases](https://github.com/AstralDrift/awl/releases)
+and verify them, with the version you downloaded:
+
+    sha256sum -c SHA256SUMS --ignore-missing
+    gh attestation verify awl-linux-x86_64 --repo AstralDrift/awl \
+      --signer-workflow AstralDrift/awl/.github/workflows/release.yml \
+      --source-ref refs/tags/vX.Y.Z
+
+The second command needs the [GitHub CLI](https://cli.github.com) and works on releases after
+v0.1.0 ([details](docs/releasing.md#verifying-a-download)). This README describes `main`, which
+is ahead of the last release ([CHANGELOG.md](CHANGELOG.md)).
 
 ## First run
 
