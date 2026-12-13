@@ -3,6 +3,10 @@
 # this tree and the lint must fail with that rule's message. A rule without a case here fails too.
 # Usage: tests/lint_test.sh [path/to/zig]   (about a minute)
 set -u
+# Under a git hook or `git --git-dir`, GIT_DIR and GIT_INDEX_FILE point at the repository lint was
+# started from: with them set, the commits and resets below landed there, not in the scratch copy.
+# shellcheck disable=SC2046 # one name per word
+unset $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd)
 ZIG=${1:-zig}
 T=$(mktemp -d)
@@ -20,11 +24,13 @@ git add -A && git -c core.hooksPath=/dev/null commit -qm "tree" && tests/attribu
 git update-ref refs/remotes/origin/main HEAD
 base=$(git rev-parse HEAD)
 lint() { AWL_LINT_TEST=1 sh tests/lint.sh "$ZIG" 2>&1; }
-# fires NAME TEXT: after a mistake was planted, lint fails and says TEXT; then the tree is put back.
+# fires NAME TEXT: after a mistake was planted, lint fails and one LINT FAIL line says TEXT (TEXT
+# anywhere in the output passed "shellcheck" on the `ok  shellcheck` line of a lint that failed
+# for another reason); then the tree is put back.
 fires() {
   local out
   out=$(lint)
-  if [ $? != 0 ] && case "$out" in *"LINT FAIL: "*"$2"*) true ;; *) false ;; esac; then
+  if [ $? != 0 ] && echo "$out" | grep '^LINT FAIL: ' | grep -qF -- "$2"; then
     echo "ok  $1"
   else
     echo "FAIL $1: lint did not say '$2'"
@@ -135,6 +141,10 @@ done
 echo '// a change' >>src/sandbox.zig
 echo '# a change' >>tests/embed.sh
 fires "src/sandbox.zig changed with another suite's test" "src/sandbox.zig changed over main with no test"
+
+# shellcheck disable=SC2016 # the text, not its value
+echo 'See `tests/no_such_file.sh`.' >>README.md
+fires "a doc that names a file that is gone" "stale or oversized text (tests/textlint.py)"
 
 # Every rule has a case: each `fail "..."` in lint.sh must have been printed by a case above
 # (its variables stand for anything). Not rules: a missing tool, and a self-test's own line (tests/*_test.sh).
