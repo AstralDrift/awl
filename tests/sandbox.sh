@@ -451,14 +451,19 @@ grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-crowded <<<"$got" && ok "a soc
 kill $MPID 2>/dev/null
 wait $MPID 2>/dev/null
 rm -rf "$MANY"
-MANY=$(mktemp -d -p /tmp awl-sbx-many.XXXXXX)
-python3 -c '
+# In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
+# starts meanwhile (another checkout's test run) refuses too.
+mkdir "$W/tmp"
+own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp)
+"${own[@]}" true 2>/dev/null || own=(env)
+MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
+"${own[@]}" python3 -c '
 import socket, sys
 for i in range(400):
     s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); s.close()' "$MANY"
-got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
 grep -q 'too many paths to hide' <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "more sockets than can be hidden: the sandbox refuses to start" || bad "socket overflow" "$got"
-rm -rf "$MANY"
+"${own[@]}" rm -rf "$MANY"
 
 # Nothing the model started outlives awl: a foreground command and a background job both end
 # when awl is killed outright.
