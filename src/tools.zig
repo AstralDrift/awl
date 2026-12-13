@@ -21,6 +21,51 @@ pub var mode: Mode = .auto;
 pub const Answer = enum { yes, no, always, cancel };
 /// Set by the TUI. Without it (one-shot, pipes) ask mode allows everything.
 pub var ask: ?*const fn () Answer = null;
+/// How a call ended and who decided it, for the session's `tool` record (agent.zig writes it).
+/// `status` is set here only where this file knows better than "ok or failed": a refusal, a
+/// decline, bad arguments. `by`: who decided whether the call ran. user: asked and answered.
+/// mode: auto ran it without asking, or plan refused it. prefix: a command prefix the user allowed
+/// earlier. env: a setting (AWL_NETWORK=off). no_terminal: nobody could be asked. sandbox: outside
+/// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
+pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
+pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
+pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false } = .{};
+
+fn refuse(by: By) void {
+    verdict = .{ .status = if (by == .user) .declined else .refused, .by = by };
+}
+
+/// Ask the user (`f`: the TUI's question, or a background agent's) and write the `approval` record:
+/// what was asked (`what`), the answer, and how long it waited. "prefix": yes, and the command's
+/// prefix runs without asking from now on. "always": yes, and ask mode becomes auto.
+fn askFor(f: *const fn () Answer, what: []const u8) Answer {
+    const at = sys.wallMs();
+    const t0 = sys.nowNs();
+    const had = n_prefixes;
+    const a = f();
+    verdict.by = .user;
+    if (a == .cancel) verdict.status = .skipped; // the run stops at the question: the call never started
+    if (session.event("approval", at)) |w| {
+        w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, if (n_prefixes > had) "prefix" else if (a == .cancel) "stop" else @tagName(a) });
+        if (n_prefixes > had) {
+            w.add(",\"prefix\":");
+            bufm.str(w, prefixes[had][0..prefix_len[had]]);
+        }
+        session.eventEnd();
+    }
+    return a;
+}
+
+/// Change the mode, with a `mode` record saying who did (`by`: user for /mode, approval for the
+/// "all from now on" answer).
+pub fn setMode(m: Mode, by: []const u8) void {
+    if (m == mode) return;
+    mode = m;
+    const w = session.event("mode", sys.wallMs()) orelse return;
+    w.print(",\"mode\":\"{s}\",\"by\":\"{s}\"", .{ @tagName(m), by });
+    session.eventEnd();
+}
+
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
 /// The command a bash call asks to run (empty for other tools): the TUI offers its prefix.
@@ -81,27 +126,34 @@ test "command prefixes" {
 
 /// May this file change or command run? false: refused, and `out` says why.
 fn gate(name: []const u8, changes_files: bool, out: *Buf) error{Cancel}!bool {
+    if (verdict.by == .none) verdict.by = .mode; // unless a guarded-file question was answered first
     if (mode == .auto) return true;
     if (mode == .plan and changes_files) {
         out.add("Plan mode: files are read-only. Investigate with read and bash, then describe the change you propose; the user will switch modes to let you make it.");
+        refuse(.mode);
         return false;
     }
     const f = ask orelse {
         // nobody to ask (awl -p): ask mode refuses what it would have asked about
         if (mode != .ask) return true;
         out.print("not {s}: ask mode needs the user's yes for this {s} call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it.", .{ if (changes_files) "written" else "run", name });
+        refuse(.no_terminal);
         return false;
     };
-    if (!changes_files and prefixAllowed(ask_command)) return true;
+    if (!changes_files and prefixAllowed(ask_command)) {
+        verdict.by = .prefix;
+        return true;
+    }
     ask_reason = if (changes_files) "change a file" else "run a command";
-    switch (f()) {
+    switch (askFor(f, if (changes_files) "file" else "command")) {
         .yes => return true,
         .always => {
-            if (mode == .ask) mode = .auto;
+            if (mode == .ask) setMode(.auto, "approval");
             return true;
         },
         .no => {
             out.print("The user declined this {s} call. Ask what they want, or try another way.", .{name});
+            refuse(.user);
             return false;
         },
         .cancel => {
@@ -202,6 +254,7 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
 pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
     defer argFree();
     defer sweepGuarded(out);
+    verdict = .{};
     guard_ok = false;
     summary.ran = .not_run;
     reapJobs(out);
@@ -281,12 +334,14 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
         if (p.network and sandbox.no_net) {
             out.add("not run: AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it. Do without it: use what is installed and in the project.");
+            refuse(.env);
             return r;
         }
         const online = p.network and sandbox.on and !sandbox.net;
         if (online) {
             if (p.background) {
                 out.add("not run: a command with network cannot run in the background; run it in the foreground");
+                refuse(.awl);
                 return r;
             }
             if (!try networkApproved(out)) return r;
@@ -301,6 +356,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         const ro = mode == .plan and sandbox.on;
         if (ro and p.background) {
             out.add("not run: in plan mode a command runs with the project read-only and cannot stay in the background; run it in the foreground");
+            refuse(.mode);
             return r;
         }
         const cmd = a.dupeZ(u8, p.command.v) catch return badArgs(out, name, args, &r);
@@ -310,6 +366,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         }
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
+        verdict.network = online; // the host network, for this command, by the user's yes
         ro_once = ro;
         defer net_once = false;
         defer ro_once = false;
@@ -317,6 +374,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if (online) out.add("\n[ran with network, approved by the user for this command only]");
     } else {
         out.print("unknown tool: {s}", .{name});
+        verdict.status = .unknown;
         // grep and find were tools until 2026-12; a model may still call them from an old session
         if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.");
         sum(&r, name, "?", .{});
@@ -327,6 +385,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
 /// Say what is wrong so the model can fix the call in one step: not JSON (cut off?), or which fields are missing.
 const sandbox = @import("sandbox.zig");
 const summary = @import("summary.zig");
+const session = @import("session.zig");
 
 fn workdir() []const u8 {
     const S = struct {
@@ -343,6 +402,7 @@ fn outside(path: []const u8, out: *Buf) bool {
     const abs = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb);
     if (sandbox.writable(abs)) return false;
     out.print("not written: {s} is outside the sandbox (writable: the project {s}, /tmp, build caches; the user can add AWL_SANDBOX_WRITE=dir)", .{ abs, sandbox.root });
+    refuse(.sandbox);
     return true;
 }
 
@@ -373,13 +433,14 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
     if (!sandbox.guardedPath(abs)) return false;
     const f = ask orelse {
         out.print("not written: {s} is guarded (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions). Only the user can approve this, in a terminal session.", .{abs});
+        refuse(.no_terminal);
         return true;
     };
     ui.note("{s} changes {s}, which runs outside the sandbox or instructs later sessions", .{ name, abs });
     ask_reason = "change a guarded file (git config, hooks, AGENTS.md or skills)";
     asking_once = true;
     defer asking_once = false;
-    switch (f()) {
+    switch (askFor(f, "guarded")) {
         .yes, .always => {
             sandbox.allowGuarded(abs);
             guard_ok = true;
@@ -387,6 +448,7 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
         },
         .no => {
             out.print("The user declined this {s} call to {s}.", .{ name, abs });
+            refuse(.user);
             return true;
         },
         .cancel => {
@@ -409,15 +471,17 @@ var ro_once = false;
 fn networkApproved(out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
+        refuse(.no_terminal);
         return false;
     };
     ui.note("this command wants the network (this call only)", .{});
     ask_reason = "use the network";
     asking_once = true;
     defer asking_once = false;
-    return switch (f()) {
+    return switch (askFor(f, "network")) {
         .yes, .always => true,
         .no => blk: {
+            refuse(.user);
             out.add("The user declined network access for this command. Do without it, or ask the user.");
             break :blk false;
         },
@@ -432,11 +496,13 @@ fn networkApproved(out: *Buf) error{Cancel}!bool {
 fn sandboxReady(out: *Buf) bool {
     if (sandbox.missing) {
         out.add("not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing. Tell the user: install bubblewrap, or restart awl with AWL_SANDBOX=off to run commands unsandboxed.");
+        refuse(.sandbox);
         return false;
     }
     if (!sandbox.on) return true;
     if (sandbox.ready()) |why| {
         out.print("not run: {s}. Tell the user; AWL_SANDBOX=off runs commands unsandboxed.", .{why});
+        refuse(.sandbox);
         return false;
     }
     return true;
@@ -444,6 +510,7 @@ fn sandboxReady(out: *Buf) bool {
 
 fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     r.ok = false;
+    verdict.status = .invalid;
     const eql = std.mem.eql;
     if (!(std.json.validate(std.heap.page_allocator, args) catch false)) {
         out.print("invalid arguments for {s}: not valid JSON (was the call cut off?)", .{name});
@@ -482,6 +549,7 @@ fn errMsg(out: *Buf, what: []const u8, path: []const u8, e: anyerror) bool {
         error.Exists => "already exists",
         else => @tagName(sys.last_errno),
     } });
+    if (e == error.Hidden) refuse(.sandbox);
     if (e == error.NotFound) _ = pathHint(out, path);
     return false;
 }
@@ -643,6 +711,7 @@ fn read(path: []const u8, offset: usize, limit: usize, out: *Buf) bool {
     var nb: [4096]u8 = undefined;
     if (sandbox.hidden(sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb))) {
         out.print("not read: {s} is hidden from the model (secrets, other processes, the user's sockets)", .{path});
+        refuse(.sandbox);
         return false;
     }
     const m = mapFile(path) catch |e| return errMsg(out, "read", path, e);
@@ -734,6 +803,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     // must not turn an ordinary write into one to a guarded file
     if (sandbox.guardedPath(freal) and !guard_ok) {
         out.print("not written: {s} is guarded and this call was not approved for it", .{freal});
+        refuse(.sandbox);
         return false;
     }
     var rnd: [4]u8 = undefined;
@@ -1065,6 +1135,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         if (j.pid == 0) break j;
     } else {
         out.add("too many background jobs (16); stop one with kill first");
+        refuse(.awl);
         return false;
     };
     job_seq += 1;
@@ -1353,6 +1424,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
         out.print("\n[still running after {d} s: it continues as background job {d} (pid {d}); its output goes on in {s}. Read or tail that file when you need the rest; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, log_path, if (sandbox.on) "" else "-- -", shown });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
+        if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
     }
     if (log_fd >= 0 and dropped == 0) {

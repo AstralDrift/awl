@@ -29,8 +29,13 @@ fn shortPanic(msg: []const u8, _: ?usize) noreturn {
     sys.exit(134);
 }
 
+fn notSaved() void {
+    ui.note("this conversation is not being saved: awl cannot write {s} (no permission, or the disk is full); awl log and -c will not have it", .{if (session.path.len > 0) session.path else "a session file (no HOME)"});
+}
+
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--full]
+    \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
@@ -83,6 +88,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
     const argv = init.args.vector;
+
+    // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return @import("log.zig").main(argv[2..]);
 
     var prompt: ?[]const u8 = null;
     var resume_path: ?[]const u8 = null;
@@ -221,21 +229,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     defer tools.killJobs(); // background jobs never outlive awl
     ui.cwd = cwd; // main's buffer lives as long as the program
 
-    {
-        var w = bufm.Buf.init(8192);
-        defer w.free();
-        w.add("{\"awl\":\"" ++ version ++ "\",\"model\":");
-        bufm.str(&w, agent.cfg.model);
-        w.add(",\"cwd\":");
-        bufm.str(&w, cwd);
-        w.byte('}');
-        const k = @min(w.len, session.meta_b.len);
-        @memcpy(session.meta_b[0..k], w.items()[0..k]);
-        session.start_meta = session.meta_b[0..k];
-        const c = @min(cwd.len, session.cwd_b.len);
-        @memcpy(session.cwd_b[0..c], cwd[0..c]);
-        session.start_cwd = session.cwd_b[0..c];
-    }
+    session.setMeta(agent.cfg.model, cwd);
+    session.on_start = &agent.sessionStart;
+    session.on_lost = &notSaved;
     var latest_b: [512]u8 = undefined;
     if (cont) { // the newest session started in this directory
         var one: [1]session.Entry = undefined;
@@ -387,4 +383,5 @@ test {
     _ = @import("tls.zig");
     _ = @import("summary.zig");
     _ = @import("auth.zig");
+    _ = @import("log.zig");
 }
