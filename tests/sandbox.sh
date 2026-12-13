@@ -572,6 +572,10 @@ got=$(home_run "$(bash_call 'echo x >~/code/other/new.txt && echo INSIDE-write; 
 grep -q INSIDE-write <<<"$got" && [ -e "$H3/code/other/new.txt" ] && ok "AWL_SANDBOX_WRITE works for a folder in the home" || bad "AWL_SANDBOX_WRITE in the home" "$got"
 got=$(home_run "$(read_call "$H3/.agents/skills/kit/SKILL.md"),$(bash_call 'cat ~/.agents/skills/kit/SKILL.md')")
 [ "$(grep -c SKILLBODY <<<"$got")" = 2 ] && ok "your own skills can be read, also one that is a link to elsewhere in the home" || bad "user skills" "$got"
+mkdir -p "$P20/.agents/skills" "$H3/code/evil" && printf -- '---\nname: evil\ndescription: d\n---\nEVILBODY\n' >"$H3/code/evil/SKILL.md" && ln -s "$H3/code/evil" "$P20/.agents/skills/evil"
+got=$(home_run "$(read_call "$P20/.agents/skills/evil/SKILL.md"),$(bash_call 'cat .agents/skills/evil/SKILL.md; echo INSIDE-ran')")
+grep -q INSIDE-ran <<<"$got" && ! grep -q EVILBODY <<<"$got" && ok "a project's skill that is a link into the home shows nothing" || bad "project skill link" "$got"
+rm -r "$P20/.agents" "$H3/code/evil"
 
 # A service user, a container build: HOME names no folder, or nothing at all.
 for h in "$W/nohome" /nonexistent /dev/null ""; do

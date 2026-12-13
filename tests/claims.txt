@@ -130,3 +130,4 @@ tests/sandbox.sh | is no folder: the sandbox starts | commands run when HOME nam
 tests/sandbox.sh | secrets that are links stay hidden | a known secret that is a link is hidden where it really is
 tests/sandbox.sh | does not look up PATH folders on a Windows drive | WSL: PATH folders on a Windows drive are not looked up
 tests/sandbox.sh | an ignore file that ~/.gitconfig names is no way to ~/.ssh | the ignore and attributes files git is told of follow the same rules
+tests/sandbox.sh | a project's skill that is a link into the home shows nothing | only the user's own skills are put back

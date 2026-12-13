@@ -155,12 +155,10 @@ fn findMounts() void {
     }
 }
 
-/// A skill the system prompt lists (skills.zig): the user's own may be a link to elsewhere in the home.
+/// A skill the system prompt lists (skills.zig): the user's own may be a link to elsewhere in the
+/// home. (One of the project's is refused like any path through the project.)
 pub fn showSkill(dir: []const u8) void {
-    var pb: [4200]u8 = undefined;
-    var rb: [4096]u8 = undefined;
-    const own = inHome(&pb, "/.agents/skills") orelse return;
-    if (closed and std.mem.eql(u8, resolve(std.fs.path.dirname(dir) orelse return, &rb), resolve(own, pb[own.len..]))) mount(dir, .ro);
+    mount(dir, .ro);
 }
 
 /// Nothing in this file is named like a secret (secretName): a key, a table, an inline table or
