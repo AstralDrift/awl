@@ -1248,7 +1248,7 @@ fn reapJobs(out: *Buf) void {
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
 pub fn killJobs() void {
     defer {
-        sandbox.finish(); // first: what a command left running could create another
+        sandbox.stop(); // first: what a command left running could create another
         sweepGuarded(null);
     }
     var any = false;
