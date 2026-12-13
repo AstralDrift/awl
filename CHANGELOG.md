@@ -13,6 +13,9 @@ view pasted letters were its keys; a paste without markers (tmux `paste-buffer` 
 sent line by line and its `/command` lines ran. Now nothing in a paste is a key, the end marker may
 arrive cut anywhere, and a paste still arriving when a turn ends stays one text.
 `scripts/paste-diagnose.py` reads an `AWL_DEBUG_KEYS` log. In `--full` a middle click says to hold Shift.
+Ctrl-V, which no terminal pastes on, names the keys that do instead of doing nothing; a paste at an
+`allow? y/n` question says it is kept for the prompt (it looked lost); bracketed paste is on again at the
+next prompt after Ctrl-Z and `fg`.
 
 **Breaks the embedding contract** (docs/embedding.md): under `awl -p`, `AWL_MODE=ask` now refuses
 commands and file changes (it behaved like `auto`), and `AWL_MODE=plan` runs bash with the project

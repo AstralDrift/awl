@@ -1690,7 +1690,7 @@ def pastes():
     s2.send(b"/\t")
     s2.until("commands")
     s2.out = b""
-    s2.send(P0 + b"mod\rel\r" + P1)
+    s2.send(P0 + b"mod\x07\rel\r" + P1)  # Ctrl-G is a key that cancels
     s2.idle(0.2)
     check("paste: in a picker it filters and picks nothing", s2.until("› \x1b[0m/model", 1) and b"model:" not in s2.out, s2.out[-300:])
     s2.out = b""
@@ -1767,6 +1767,77 @@ def pastes():
         busy(tag + "a paste still arriving when the turn ends is one text, unsent", [P0 + b"one\rtwo\r", b"three\r/new\rfour" + P1], ["(not sent)", "one\ntwo\nthree\n/new\nfour"], gap=1.5, enter=False, args=args)
     big = "\n".join("line %05d of a large paste" % i for i in range(12000))
     busy("busy paste: 324 KB with CRLF, longer than the turn", [P0 + big.replace("\n", "\r\n").encode() + P1], [big])
+
+    # Ctrl-V is a key (byte 0x16): no terminal pastes on it, so awl must say what does
+    for args in ((), ("--full",)):
+        tag = "ctrl-v --full: " if args else "ctrl-v: "
+        s = session([{"delay": 1.2, "content": "slow"}, {"content": "ack"}], args=args)
+        s.idle(0.2)
+        s.send(b"a\x16b")
+        check(tag + "at the prompt it names the keys that paste", s.until("Ctrl-Shift-V or Shift-Insert", 1), s.out[-200:])
+        s.idle(0.1)
+        s.out = b""
+        s.send(b"\r")
+        s.idle(0.3)
+        s.send(b"\x16")
+        check(tag + "and while a turn runs", s.until("Ctrl-Shift-V or Shift-Insert", 0.7), s.out[-200:])
+        s.until("slow", 3)
+        check(tag + "the text around it is kept", s.users() == ["ab"], repr(s.users()))
+        s.close()
+
+        # at an approval question a paste goes to the draft: it must not look lost
+        s = session([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "ack"}], args=args, AWL_MODE="ask")
+        s.send(b"go\r")
+        s.until("allow?")
+        s.idle(0.2)
+        s.out = b""
+        s.send(P0 + b"some text" + P1)
+        tag = "paste --full: " if args else "paste: "
+        check(tag + "at an approval question awl says where the text went, and asks again", s.until("kept for the prompt", 1) and (s.idle(0.1), b"allow?" in s.out.split(b"kept for the prompt")[-1])[1], s.out[-200:])
+        s.out = b""
+        s.send([b"\x1b", b"[200~, more" + P1], 0.01)
+        s.idle(0.2)
+        check(tag + "a start marker cut after its Esc does not stop the turn", b"stopped" not in s.out, s.out[-200:])
+        s.send(b"y")
+        s.until("ack", 3)
+        s.idle(0.2)
+        got = s.enter()
+        check(tag + "and the text is in the prompt afterwards", got == "some text, more", repr(got))
+        s.close()
+
+        busy(tag + "an arrow key before a paste that outlives the turn is not text", [b"\x1b[D" + P0 + b"one ", b"two" + P1], ["(not sent)", "one two"], gap=1.5, enter=False, args=args)
+
+    # Ctrl-Z while a turn runs, then fg: bash's own prompt turned bracketed paste off
+    d = tempfile.mkdtemp()
+    json.dump([{"delay": 1.5, "content": "slow"}], open(os.path.join(d, "s.json"), "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), os.path.join(d, "s.json")], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execvpe("bash", ["bash", "--norc", "--noprofile", "-i"], {**env, "AWL_URL": url, "AWL": AWL, "PS1": "sh> ", "INPUTRC": "/dev/null", "XDG_STATE_HOME": os.path.join(d, "state")})
+    seen = b""
+
+    def wait(pat, t=5.0):
+        nonlocal seen
+        end = time.time() + t
+        while pat not in seen and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                seen += os.read(f, 1 << 16)
+        return pat in seen
+    wait(b"sh> ")
+    for keys, pat in ((b'"$AWL"\r', "\u203a ".encode()), (b"go\r", b"go"), (b"\x1a", b"Stopped"), (b"fg\r", b"slow")):
+        time.sleep(0.3)
+        seen = b""
+        os.write(f, keys)
+        ok = wait(pat)
+    wait(b"\0never\0", 0.5)
+    check("paste: after Ctrl-Z and fg bracketed paste is on again", ok and seen.rfind(b"\x1b[?2004h") > seen.rfind(b"\x1b[?2004l"), seen[-300:])
+    os.close(f)  # hangs up the shell and awl
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+    srv.stdout.close()
 
     # a real tmux (when there is one), on its own socket: paste-buffer with and without -p, CR and LF
     if not shutil.which("tmux"):
