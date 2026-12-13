@@ -249,6 +249,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
     defer session.dropView(); // the view is a copy for this run; the session file stays
 
+    // With no session path its answers and messages would be read from files in the working directory, which
+    // the model's commands can write.
+    if (bg and session.path.len == 0) die("a background agent needs a session file: set HOME or XDG_STATE_HOME", .{});
     if (bg) return background(prompt.?);
     if (prompt) |p| {
         const t0 = sys.nowNs();

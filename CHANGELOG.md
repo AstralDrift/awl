@@ -13,6 +13,13 @@ unless you allow them: `AWL_SANDBOX_HOME=path:path`, which the error names. Git 
 email but are not signed, and `~/.npmrc`, `~/.netrc` and the rest of `~/.gitconfig` are out of reach.
 A `~/.cache` that is a link no longer stops the sandbox from starting.
 
+**Background agents and old tool output** (issues #10 and #11, [docs/safety.md](docs/safety.md))
+- A second `y` pressed for a background agent's question no longer answers its next one unseen.
+- `awl --bg` with neither `HOME` nor `XDG_STATE_HOME` set is refused (exit 2): it read its approvals from
+  `.answer` in the project, where the model's own command could write a yes.
+- The note after a context reset is a user message. It copied any tool output that began like a checklist
+  into itself; now only the todo tool's. A newline in a file name shows there as a space.
+
 **The Local AI key stays on this machine.** With `AWL_KEY` unset, awl sent Omarchy's gateway key to
 whatever server `AWL_URL` named. Now it goes only to `localhost` and `127.*`; any other
 address, this machine's own network address included, needs `AWL_KEY`, and a 401 without one says so.
