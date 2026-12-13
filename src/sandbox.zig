@@ -38,6 +38,8 @@ var keep_sockets: []const u8 = "";
 /// Known secrets in the home folder, for where a mount or an open home would show them. Not a list
 /// to grow: what is not in `mounts` is hidden without being named here.
 const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens" };
+/// Where each of them really is (findMounts): ~/.netrc or ~/.config can be a link into ~/dotfiles.
+var secrets_at: [secrets.len][]const u8 = @splat("");
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
 /// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, and
 /// the user's skills. Each names the part without credentials (~/.local/share/uv/credentials).
@@ -59,7 +61,7 @@ const Mount = struct {
 };
 var mounts: [128]Mount = undefined;
 var n_mounts: usize = 0;
-var mounts_b: [65536]u8 = undefined;
+var mounts_b: [131072]u8 = undefined; // (all of secrets_at fits, whatever the length of the paths)
 var mounts_used: usize = 0;
 
 fn keepPath(p: []const u8) ?[]const u8 {
@@ -104,6 +106,16 @@ fn mountList(list: []const u8, sub: []const u8, how: @EnumLiteral()) void {
 fn findMounts() void {
     n_mounts = 0;
     mounts_used = 0;
+    var pb: [4200]u8 = undefined;
+    for (secrets, &secrets_at) |c, *at| {
+        at.* = "";
+        if (home.len == 0) continue;
+        const p = inHome(&pb, c) orelse continue;
+        var rb: [4096]u8 = undefined;
+        const real = resolve(p, &rb);
+        // a link to the home or to a folder around the project would hide those
+        if (std.mem.eql(u8, p, real) or !(under(home, real) or under(root, real))) at.* = keepPath(real) orelse "";
+    }
     const write = sys.getenv("AWL_SANDBOX_WRITE") orelse "";
     const show = sys.getenv("AWL_SANDBOX_HOME") orelse "";
     closed = home.len > 1 and !under(home, root) and !under(home, "/tmp");
@@ -114,7 +126,6 @@ fn findMounts() void {
             closed = false;
         };
     }
-    var pb: [4200]u8 = undefined;
     if (home.len > 0) for (caches) |c| mount(inHome(&pb, c) orelse continue, .rw);
     mountList(write, "", .rw);
     mountList(show, "", .named);
@@ -477,6 +488,11 @@ const Args = struct {
     fn bindAt(self: *Args, how: [*:0]const u8, p: []const u8, at: []const u8) void {
         if (sys.exists(p)) self.addAll(&.{ how, self.zs.z(p), self.zs.z(at) });
     }
+    /// Hide the file or folder `p`, which commands see at `at`.
+    fn mask(self: *Args, p: []const u8, at: []const u8) void {
+        const kind = kindOf(p);
+        if (kind == linux.S.IFDIR) self.addAll(&.{ "--tmpfs", self.zs.z(at) }) else if (kind != 0) self.addAll(&.{ "--ro-bind", "/dev/null", self.zs.z(at) });
+    }
 };
 
 /// bwrap's options for the sandbox (everything before "--").
@@ -496,11 +512,10 @@ fn options(a: *Args, with_net: bool) void {
     a.bindIf("--bind", root);
     for (mounts[0..n_mounts]) |m| if (m.rw) a.bindAt("--bind", m.real, m.at);
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
-    if (home.len > 0) for (secrets) |c| {
-        const p = inHome(&pb, c) orelse continue;
-        if (!sys.exists(p) or (closed and !shown(p))) continue; // not there, or not mounted
-        if (kindOf(p) == linux.S.IFREG) a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) }) else a.addAll(&.{ "--tmpfs", a.zs.z(p) });
-    };
+    for (secrets_at) |s| {
+        if (!closed or !under(s, home) or under(s, root)) a.mask(s, s);
+        for (mounts[0..n_mounts]) |m| if (under(s, m.real)) a.mask(s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue);
+    }
     for (mounts[0..n_mounts]) |m| if (m.named and inSecrets(m.real)) a.bindAt("--ro-bind", m.real, m.at);
     if (closed) gitIdentity(a);
     // Session files hold every tool output of every project: none of them, except this run's view
@@ -1181,9 +1196,7 @@ fn secret(p: []const u8) bool {
 }
 
 fn inSecrets(p: []const u8) bool {
-    if (home.len == 0) return false;
-    var pb: [4200]u8 = undefined;
-    for (secrets) |c| if (under(p, inHome(&pb, c) orelse continue)) return true;
+    for (secrets_at) |s| if (under(p, s)) return true;
     return false;
 }
 

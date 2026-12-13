@@ -125,3 +125,5 @@ tests/sandbox.sh | commands see it, but not the known secrets | a project that i
 tests/sandbox.sh | builds offline with its toolchain and cache | cargo, npm, go and zig build with toolchain and cache in the home
 tests/sandbox.sh | pip installs offline | pip and the user's own python packages work
 src/sandbox.zig | test "sandbox: the home folder is an allowlist" | which paths of the home are shown, hidden and writable
+tests/sandbox.sh | is no folder: the sandbox starts | commands run when HOME names no folder
+tests/sandbox.sh | secrets that are links stay hidden | a known secret that is a link is hidden where it really is

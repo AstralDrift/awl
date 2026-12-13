@@ -649,6 +649,25 @@ echo SECRETKEY3 | tee "$H3/.netrc" "$H3/.git-credentials" "$H3/.npmrc" >/dev/nul
 got=$(tool_run "$H3" "$(bash_call 'cat code/other/notes.md; cat .netrc .git-credentials .npmrc .cargo/credentials.toml .config/gh/hosts.yml; echo INSIDE-ran'),$(read_call "$H3/.netrc")" HOME="$H3" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-ran <<<"$got" && grep -q OTHERPROJECT <<<"$got" && ! grep -q 'SECRETKEY3\|CARGOTOKEN\|GHTOKEN' <<<"$got" && ok "the project is the home folder: commands see it, but not the known secrets" || bad "home as project: secrets" "$got"
 
+# A known secret can be a link, into ~/dotfiles say: hidden where it really is, and a mount on the
+# link itself would stop the sandbox from starting.
+H5=$W/home5
+mkdir -p "$H5/dot/ssh" "$H5/dot/config/gh" "$W/keys"
+new_repo "$H5/proj"
+echo SECRETKEY4 | tee "$H5/dot/ssh/id" "$H5/dot/netrc" "$H5/dot/config/gh/hosts.yml" "$W/keys/k" >/dev/null
+echo PLAINFILE >"$H5/dot/config/plain"
+ln -s dot/ssh "$H5/.ssh" && ln -s dot/netrc "$H5/.netrc" && ln -s dot/config "$H5/.config" && ln -s "$W/keys" "$H5/.aws"
+probe="$(bash_call 'cat ~/dot/config/plain ~/.config/plain; grep -rs SECRETKEY4 ~ ~/.ssh/ ~/.netrc ~/.config/ '"$W"'/keys; echo INSIDE-ran')"
+for f in dot/ssh/id .netrc .config/gh/hosts.yml .aws/k; do probe+=",$(read_call "$H5/$f")"; done
+for c in "$H5 $H5/.nothing" "$H5/dot $H5/.nothing" "$H5/proj $H5/dot" "$H5/proj $H5/.config"; do
+  got=$(tool_run "${c% *}" "$probe" HOME="$H5" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_HOME="${c#* }")
+  what="project ~${c% *}, AWL_SANDBOX_HOME=~${c#* }"
+  what="secrets that are links stay hidden: ${what//"$H5"/}"
+  grep -q INSIDE-ran <<<"$got" && grep -q PLAINFILE <<<"$got" && ! grep -q SECRETKEY4 <<<"$got" && ok "$what" || bad "$what" "$got"
+done
+got=$(tool_run "$H5/proj" "$(bash_call 'cat ~/.ssh/id'),$(read_call "$H5/.ssh/id")" HOME="$H5" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_HOME="$H5/.ssh")
+[ "$(grep -c SECRETKEY4 <<<"$got")" = 2 ] && ok "a secret that is a link is shown when AWL_SANDBOX_HOME names it" || bad "a named secret that is a link" "$got"
+
 # Each toolchain builds offline from a home folder it lives in, with its cache there. The
 # toolchain is linked in from this host; a missing one is named, and does not fail the run.
 H4=$W/home4
