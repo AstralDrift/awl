@@ -78,8 +78,8 @@ Commands see an empty home folder with these put back, and `read` follows the sa
 | caches: `~/.cache`, `~/.npm`, `~/.cargo/registry`, `~/go/pkg`; `AWL_SANDBOX_WRITE` folders | write |
 | every folder on your `PATH`, with the `lib` beside a `bin`, and all of a version manager whose `shims` folder is on it (pyenv, asdf) | read |
 | where toolchain variables point: `RUSTUP_HOME`, `GOROOT`, `JAVA_HOME`, `NVM_DIR`, `VIRTUAL_ENV`, `PYTHONPATH` and the like (`vars` in `src/sandbox.zig`) | read |
-| `~/.rustup`, `~/.cargo/git`, `~/.local/lib`, `~/.local/go`, `~/.local/share/mise`, uv's and pipx's tools, gems, `~/.m2/repository`, `~/.nuget/packages` | read |
-| `~/.config/mise/config.toml` and `~/.cargo/config.toml`, unless a setting in them is named like a secret (TOKEN, KEY, PASS, ...) | read |
+| `~/.rustup`, `~/.cargo/git`, `~/.local/lib`, `~/.local/go`, `~/.local/share/mise`, mise's trusted configs (`~/.local/state/mise`), uv's and pipx's tools, gems, `~/.m2/repository`, `~/.nuget/packages` | read |
+| `~/.config/mise/config.toml` and `~/.cargo/config.toml`, unless anything in them is named like a secret (TOKEN, KEY, PASS, ...) | read |
 | `~/.agents/skills` and the folders its links lead to | read |
 | `~/.gitconfig`, rewritten: your name and email, ignore and attributes files, line endings, `safe.directory` and filters (Git LFS). Not credential helpers, `url` rewrites, headers, aliases or commit signing, so the model's commits are not signed | read |
 | `AWL_SANDBOX_HOME` paths | read |
@@ -97,7 +97,9 @@ that shows the path. To show one project for one run:
 - **When the project is your home folder, or contains it, all of the home is the project**: only the known
   secrets are hidden. The same holds for `AWL_SANDBOX_WRITE=$HOME` and for a home under `/tmp`. Start awl inside a project.
 - Private package registries need credentials that are now hidden (`~/.npmrc`, `pip.conf`): name the file to
-  allow it. A program on `PATH` that is a link to a folder not listed above is not found; name that folder.
+  allow it. A program on `PATH` that is a link to a folder not listed above is not found; name that folder. So is
+  a repository's other half elsewhere in the home: the objects of a `git clone --shared` or `--reference`, a
+  `--separate-git-dir`.
 - A cache is writable and shared with your own programs, as before: a command can change what is in `~/.cache`, and
   anything there is readable, a browser's cached pages included. If your shell runs a file from
   `~/.cache` (some prompt themes do), a command can change that file.
