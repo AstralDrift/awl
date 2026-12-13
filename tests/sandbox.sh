@@ -23,6 +23,7 @@ skips=0
 skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run under CI=true
 
 # A fake home with a secret, and a git project with instruction files.
+REAL_HOME=$HOME # where rustup finds its toolchains when RUSTUP_HOME is unset (the toolchain checks)
 export HOME=$W/home
 mkdir -p "$HOME/.ssh" "$W/proj/.agents/skills/demo"
 echo SECRETKEY >"$HOME/.ssh/id_probe"
@@ -729,7 +730,7 @@ TP=/usr/bin:/bin
 mkdir -p "$I" "$H4/.cache"
 prefix() { # TOOL: the folder that holds its bin, as the tool itself says
   case $1 in
-    cargo) rustc --print sysroot ;;
+    cargo) for r in $(type -ap rustc); do HOME=$REAL_HOME "$r" --print sysroot && break; done ;; # the first rustc that works (a rustup proxy may have no toolchain)
     go) go env GOROOT ;;
     npm) node -p 'require("path").dirname(require("path").dirname(process.execPath))' ;;
     zig) dirname "$(zig env | sed -n 's/^ *[."]*zig_exe"* *[=:] *"\(.*\)",$/\1/p')" ;;
@@ -737,7 +738,7 @@ prefix() { # TOOL: the folder that holds its bin, as the tool itself says
 }
 for tool in cargo npm go zig; do
   d=$(command -v $tool >/dev/null && prefix $tool) || d=
-  [ -x "$d/bin/$tool" ] || [ -x "$d/$tool" ] || { skip "$tool build: no $tool on this host"; continue; }
+  [ -n "$d" ] && { [ -x "$d/bin/$tool" ] || [ -x "$d/$tool" ]; } || { skip "$tool build: no $tool on this host"; continue; }
   ln -s "$d" "$I/$tool"
   [ -x "$I/$tool/bin/$tool" ] && bin=$I/$tool/bin || bin=$I/$tool
   p=$W/build-$tool
