@@ -21,7 +21,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_SYSTEM` | built in | file with a replacement system prompt |
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
 | `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
-| `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are. See [safety.md](safety.md) |
+| `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are, and `awl log` prints those it finds. See [safety.md](safety.md) |
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking |
 | `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` is ignored (CI, sandboxes) |
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
