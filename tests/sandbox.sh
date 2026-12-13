@@ -631,6 +631,11 @@ cat >"$H3/.gitconfig" <<EOF
 EOF
 printf '[user]\n\temail = work@example.com\n' >"$H3/.config/git/work"
 echo '*.mine' >"$H3/.ignore-mine"
+mkdir -p "$H3/.ssh" && echo SSHKEY5 >"$H3/.ssh/id" && ln -s .ssh/id "$H3/.ign-link"
+printf '[core]\n\texcludesFile = ~/code/../.ssh/id\n[core]\n\tattributesFile = ~/.ign-link\n' >"$H3/.config/git/work"
+got=$(home_run "$(bash_call 'cat ~/code/../.ssh/id ~/.ign-link ~/.ssh/id; echo INSIDE-ran')")
+grep -q INSIDE-ran <<<"$got" && ! grep -q SSHKEY5 <<<"$got" && ok "an ignore file that ~/.gitconfig names is no way to ~/.ssh" || bad "ignore file names ~/.ssh" "$got"
+rm "$H3/.ign-link" && printf '[user]\n\temail = work@example.com\n' >"$H3/.config/git/work"
 got=$(home_run "$(bash_call 'touch x.mine g.txt; git add -A && git commit -qm identity && echo INSIDE-commit; git config filter.demo.clean; cat ~/.gitconfig; git -c user.name=Other commit -q --allow-empty -m other')")
 grep -q INSIDE-commit <<<"$got" && [ "$(git -C "$P20" log -2 --format='%an <%ae>' | tr '\n' ,)" = 'Other <work@example.com>,Home "Q" User <work@example.com>,' ] && [ -z "$(git -C "$P20" ls-files x.mine)" ] && grep -q '^sed s/a/b/' <<<"$got" && ok "commits carry the user's name and email, ignore file and filters included" || bad "git identity" "$(git -C "$P20" log -2 --format='%an <%ae>'); $got"
 grep -q INSIDE-commit <<<"$got" && ! grep -q GITTOKEN <<<"$got" && ok "credential helpers and tokens in ~/.gitconfig stay hidden" || bad "tokens in ~/.gitconfig" "$got"

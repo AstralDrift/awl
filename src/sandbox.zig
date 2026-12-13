@@ -510,6 +510,7 @@ fn options(a: *Args, with_net: bool) void {
     if (sys.exists(run_user)) a.addAll(&.{ "--tmpfs", a.zs.z(run_user) });
     for (wsl[0..wsl_n]) |m| a.addAll(&.{ "--tmpfs", a.zs.z(m) }); // before the binds below
     if (closed) a.addAll(&.{ "--tmpfs", a.zs.z(home) });
+    if (closed) gitIdentity(a); // (adds its ignore files to `mounts`)
     for (mounts[0..n_mounts]) |m| if (!m.rw) a.bindAt("--ro-bind", m.real, m.at);
     a.bindIf("--bind", root);
     for (mounts[0..n_mounts]) |m| if (m.rw) a.bindAt("--bind", m.real, m.at);
@@ -519,7 +520,6 @@ fn options(a: *Args, with_net: bool) void {
         for (mounts[0..n_mounts]) |m| if (under(s, m.real)) a.mask(s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue);
     }
     for (mounts[0..n_mounts]) |m| if (m.named and inSecrets(m.real)) a.bindAt("--ro-bind", m.real, m.at);
-    if (closed) gitIdentity(a);
     // Session files hold every tool output of every project: none of them, except this run's view
     // (the session as text, for the model to search), read-only. After the project bind, which
     // may contain them. The view keeps its path for the whole run (rewritten in place).
@@ -615,7 +615,7 @@ fn gitIdentity(a: *Args) void {
         sys.writeAll(a.git_fd, gitSetting(kv[0..cut], kv[cut + 1 ..], &wb) orelse continue) catch {};
         if (!std.mem.endsWith(u8, kv[0..cut], "sfile")) continue; // core.excludesfile, core.attributesfile
         const f = if (std.mem.startsWith(u8, kv[cut + 1 ..], "~/")) inHome(&pb, kv[cut + 2 ..]) orelse continue else kv[cut + 1 ..];
-        if (under(f, home) and !shown(f) and !secret(f)) a.bindIf("--ro-bind", f);
+        mount(f, .ro);
     }
     _ = linux.lseek(a.git_fd, 0, linux.SEEK.SET);
     var nb: [16]u8 = undefined;
