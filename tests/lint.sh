@@ -110,6 +110,11 @@ sys.exit(1 if bad else 0)
 PY
 then ok "skills: names, descriptions and links"; else fail "skills/ (see above)"; fi
 
+# The text that tells agents and maintainers what to do still matches the tree, and AGENTS.md
+# stays under its byte cap (tests/textlint.py; its own test feeds it each thing it must reject).
+if python3 tests/textlint.py; then ok "text: AGENTS.md under its cap; paths, settings and build steps in the docs exist"; else fail "stale or oversized text (tests/textlint.py)"; fi
+if bash tests/textlint_test.sh >/dev/null 2>&1; then ok "text check rejects what it should"; else fail "tests/textlint_test.sh"; fi
+
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
 import sys
@@ -135,19 +140,26 @@ sys.exit(1 if gone or n == 0 else 0)
 PY
 then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sandbox promise without a check (tests/claims.txt)"; fi
 
-# README "Safety" is where awl makes its promises: a change to it comes with a line in
+# docs/safety.md is where awl makes its promises: a change to it comes with a line in
 # tests/claims.txt naming the check (3 of 9 agent runs on 2026-12-09 added a promise and no claim).
 # Against the commit this branch left main at, so a later change on main is not held against it.
 cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
-safety() { sed -n '/^## Safety/,/^## /p'; }
-if [ -z "$(safety <README.md)" ]; then
-  fail "README has no '## Safety' section (tests/lint.sh compares it with tests/claims.txt)"
+# Until 2026-12-12 the same text was README's "## Safety" section, with docs/ in its links and its
+# headings one level down. A base that old is read from there, so moving the text is not a change.
+safety_at() {
+  git show "$1:docs/safety.md" 2>/dev/null ||
+    git show "$1:README.md" | sed -n '/^## Safety/,/^## /p' | sed '$d; 1s/^## /# /; s/^### /## /; s|](docs/|](|g'
+}
+if [ ! -s docs/safety.md ]; then
+  fail "no docs/safety.md (tests/lint.sh compares it with tests/claims.txt)"
+elif ! grep -q '](docs/safety.md)' README.md; then
+  fail "README does not link docs/safety.md"
 elif [ -z "$cbase" ]; then
-  echo "skip README Safety vs claims (no main ref)"
-elif [ "$(git show "$cbase:README.md" | safety)" != "$(safety <README.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
-  fail "README's Safety section changed but tests/claims.txt did not: name the check that proves the new promise"
-else ok "README Safety and tests/claims.txt move together"; fi
+  echo "skip docs/safety.md vs claims (no main ref)"
+elif [ "$(safety_at "$cbase")" != "$(cat docs/safety.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
+  fail "docs/safety.md changed but tests/claims.txt did not: name the check that proves the new promise"
+else ok "docs/safety.md and tests/claims.txt move together"; fi
 
 # arena/LOG.md: a decision that says "next: X" is a promise (the row is a Keep on condition that X
 # gets measured). Four October promises were never followed up. After 14 days the row fails lint:
@@ -200,16 +212,18 @@ fi
 if bash tests/attribution.sh; then ok "attribution"; else fail "attribution (tests/attribution.sh)"; fi
 if bash tests/attribution_test.sh >/dev/null 2>&1; then ok "attribution check rejects what it should"; else fail "tests/attribution_test.sh"; fi
 
-# Every AWL_* setting the code reads is documented twice: a row in README's Settings table and a
+# Every AWL_* setting the code reads is documented twice: a row in docs/settings.md's table and a
 # mention in `awl -h` (main.zig's usage text). Five drifted before this check existed.
 # AWL_RSS is the budget probe's own switch (tests/peak.sh), not a setting.
 d=0
-for v in $(grep -oh 'getenv("AWL_[A-Z_]*")' src/*.zig | sed 's/getenv("\(.*\)")/\1/' | sort -u); do
+# Read through sys.getenv, or through main.zig's num() (AWL_TIMEOUT and AWL_CTX are read only that
+# way and had no row).
+for v in $(grep -ohE '(getenv|num)\("AWL_[A-Z_]*"' src/*.zig | sed 's/.*("//; s/"$//' | sort -u); do
   [ "$v" = AWL_RSS ] && continue
-  grep -q "^| \`$v\` |" README.md || { fail "$v is read by src/ but has no row in README's Settings table"; d=1; }
+  grep -q "^| \`$v\` |" docs/settings.md || { fail "$v is read by src/ but has no row in docs/settings.md"; d=1; }
   grep -q "$v" src/main.zig || { fail "$v is read by src/ but \`awl -h\` (main.zig usage) does not mention it"; d=1; }
 done
-[ $d = 1 ] || ok "every AWL_* setting is in README's table and in awl -h"
+[ $d = 1 ] || ok "every AWL_* setting is in docs/settings.md and in awl -h"
 
 # arena/tasks and arena/qa hold task fixtures with planted bugs; they are not linted.
 sh_files=$(git ls-files '*.sh' ':!arena/tasks' ':!arena/qa')

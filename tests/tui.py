@@ -6,6 +6,7 @@ import re
 import os
 import pty
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,12 +26,21 @@ def check(name, cond, detail=""):
     fails += 0 if cond else 1
 
 
+# The command Ctrl-C must end. Its length is this run's own: "sleep 100" matched (and a pkill here
+# ended) every such process on the machine, another checkout's test run included.
+SLEEP = "sleep 1%d.5" % os.getpid()
+
+
+def sleeping():
+    return subprocess.run(["pgrep", "-fc", "^%s$" % SLEEP.replace(".", r"\.")], capture_output=True, text=True).stdout.strip()
+
+
 script = [
     {"content": "first answer"},
     {"content": "second answer"},
     {"content": "multi ok"},
     {"delay": 5, "content": "too late"},
-    {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 100"}}]},
+    {"tool_calls": [{"name": "bash", "arguments": {"command": SLEEP}}]},
     {"content": "after cancel"},
     {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 1.5"}}]},
     {"content": "steered ok"},
@@ -46,7 +56,6 @@ script = [
 sp = os.path.join(W, "s.json")
 json.dump(script, open(sp, "w"))
 log = os.path.join(W, "req.jsonl")
-subprocess.run(["pkill", "-x", "-f", "sleep 100"])
 srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
 port = srv.stdout.readline().decode().strip()
 
@@ -151,8 +160,12 @@ check("prompt back", read_until(IDLE, 4), buf[-200:])
 
 # Ctrl-C while a tool runs
 send("run it\r")
-read_until("sleep 100", 3)
-time.sleep(0.3)
+read_until(SLEEP, 3)
+for _ in range(30):
+    if sleeping() == "1":
+        break
+    time.sleep(0.1)
+was = sleeping()
 buf = b""
 t0 = time.time()
 send("\x03")
@@ -160,7 +173,7 @@ got = read_until("interrupted", 2)
 dt = (time.time() - t0) * 1000
 check(f"ctrl-c during tool ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 time.sleep(0.2)
-check("tool group killed", subprocess.run(["pgrep", "-f", "sleep 100"], capture_output=True).returncode != 0)
+check("tool group killed", (was, sleeping()) == ("1", "0"), f"the command's sleep: {was} running before Ctrl-C (want 1), {sleeping()} after (want 0)")
 m = requests()[-1]["messages"] if requests() else []
 send("next\r")
 check("loop continues after cancel", read_until("after cancel", 3), buf[-300:])
@@ -1429,8 +1442,18 @@ def prefix_diff_title():
     g = lambda *a: subprocess.run(["git", "-C", proj, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True)
     g("init", "-q")
     open(os.path.join(proj, "a.txt"), "w").write("one\n")
+    # a repository inside the project, added as a submodule, whose config names a program: what a
+    # command can leave behind. /diff runs git outside the sandbox and must not run it.
+    sub, ran = os.path.join(proj, "sub"), os.path.join(d, "fsmonitor-ran")
+    os.makedirs(sub)
+    gs = lambda *a: subprocess.run(["git", "-C", sub, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True)
+    gs("init", "-q")
+    gs("commit", "-q", "--allow-empty", "-m", "sub")
+    gs("config", "core.fsmonitor", "touch %s; false" % ran)
     g("add", ".")
     g("commit", "-qm", "init")
+    if os.path.exists(ran):
+        os.unlink(ran)
     open(os.path.join(proj, "a.txt"), "w").write("one\nadded line\n")
     open(os.path.join(proj, "new.txt"), "w").write("brand new\n")
     bash = lambda c: {"tool_calls": [{"name": "bash", "arguments": {"command": c}}]}
@@ -1477,6 +1500,9 @@ def prefix_diff_title():
         os.write(f, b"/diff\r")
         plain_ok = until("2 files changed")
         check("/diff: tracked changes and new files, colored", plain_ok and b"+added line" in out[0] and b"+brand new" in out[0] and b"\x1b[1mdiff --git" in out[0], out[0][-600:])
+        check("/diff does not run a nested repository's fsmonitor", plain_ok and not os.path.exists(ran))
+        g("diff", "HEAD")
+        check("  (a plain git diff HEAD there does run it: the check above is not empty)", os.path.exists(ran))
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -1484,6 +1510,300 @@ def prefix_diff_title():
 
 
 prefix_diff_title()
+
+
+def pastes():
+    """Issue #3: what a terminal sends for a paste is text. Nothing in it is a key, a command or an answer,
+    wherever awl's read() calls happen to cut it: at the prompt, while a turn runs, at an approval question,
+    in a picker, in the agents view, inline and --full, bracketed or not, and through a real tmux."""
+    P0, P1 = b"\x1b[200~", b"\x1b[201~"
+    box = [None]
+
+    def session(turns=None, args=(), **more):
+        d = tempfile.mkdtemp()
+        sp = os.path.join(d, "s.json")
+        json.dump(turns or [{"content": "ack"}], open(sp, "w"))
+        log = os.path.join(d, "req.jsonl")
+        srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+        url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+        ed = os.path.join(d, "ed.sh")
+        open(ed, "w").write("#!/bin/sh\ntouch '%s/editor-ran'\n" % d)
+        os.chmod(ed, 0o755)
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL, *args], {**env, "AWL_URL": url, "AWL_MODE": "auto", "TERM": "xterm-kitty", "VISUAL": ed, "XDG_STATE_HOME": os.path.join(d, "state"), **more})
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+
+        class Sess:
+            out = b""
+
+            def until(s, pat, t=5.0):
+                pat = pat.encode() if isinstance(pat, str) else pat
+                end = time.time() + t
+                while pat not in s.out and time.time() < end:
+                    if select.select([f], [], [], 0.01)[0]:
+                        try:
+                            s.out += os.read(f, 1 << 20)
+                        except OSError:
+                            break
+                return pat in s.out
+
+            def idle(s, t=0.15):
+                s.until("\0never\0", t)
+
+            def send(s, data, gap=0.0):
+                """Each item of a list is its own write, `gap` seconds apart: awl reads them separately."""
+                for part in data if isinstance(data, list) else [data]:
+                    i = 0
+                    while i < len(part):  # read while writing: a plain write of a large paste deadlocks on a full pty
+                        r, w, _ = select.select([f], [f], [], 5)
+                        if r:
+                            try:
+                                s.out += os.read(f, 1 << 20)
+                            except OSError:
+                                return
+                        if w:
+                            i += os.write(f, part[i:i + 4096])
+                    if gap:
+                        time.sleep(gap)
+
+            def reqs(s):
+                return [json.loads(l) for l in open(log)] if os.path.exists(log) else []
+
+            def users(s):
+                r = s.reqs()
+                return [m["content"] for m in r[-1]["messages"] if m["role"] == "user"] if r else []
+
+            def alive(s):
+                try:
+                    return os.waitpid(p, os.WNOHANG) == (0, 0)
+                except ChildProcessError:
+                    return False
+
+            def has(s, name):
+                return os.path.exists(os.path.join(d, name))
+
+            def enter(s, t=4.0):
+                """Press Enter; the message that request carries (None: nothing was sent, or awl is gone)."""
+                n = len(s.reqs())
+                if not s.alive():
+                    return None
+                s.out = b""
+                s.send(b"\r")
+                end = time.time() + t
+                while len(s.reqs()) <= n and time.time() < end:
+                    s.idle(0.02)
+                if len(s.reqs()) <= n:
+                    return None
+                s.until(" step", 3)
+                s.idle(0.05)
+                return s.users()[-1]
+
+            def close(s):
+                try:
+                    os.kill(p, signal.SIGKILL)
+                    os.waitpid(p, 0)
+                except (OSError, ChildProcessError):
+                    pass
+                os.close(f)
+                srv.kill()
+                srv.stdout.close()
+        s = Sess()
+        s.until("\u203a ")
+        end = time.time() + 3  # the prompt is drawn a moment before the terminal is raw: until then the kernel turns CR into LF
+        while termios.tcgetattr(f)[3] & termios.ICANON and time.time() < end:
+            time.sleep(0.005)
+        return s
+
+    def at_prompt(name, parts, want, gap=0.004, args=()):
+        """Paste at the idle prompt (one session for all of these). Nothing is sent before Enter; Enter sends `want`."""
+        s = box[0]
+        if s is None or not s.alive() or s.args != args:
+            if s:
+                s.close()
+            s = box[0] = session(args=args)
+            s.args = args
+            s.until("› ")
+        n = len(s.reqs())
+        s.out = b""
+        s.send(parts, gap)
+        s.idle(0.1)
+        early = len(s.reqs()) - n
+        screen = s.out
+        got = s.enter()
+        ok = got == want and early == 0
+        check(name, ok, "sent before Enter: %d, then %r, wanted %r" % (early, got if got is None or len(got) < 120 else got[:60] + "… (%d chars)" % len(got), want if len(want) < 120 else "%d chars" % len(want)))
+        return s, screen
+
+    for args in ((), ("--full",)):
+        tag = "paste --full: " if args else "paste: "
+        # every control byte a paste can carry, Ctrl-C, Ctrl-D, Ctrl-G (the editor), Ctrl-L, Ctrl-O, Ctrl-P, Ctrl-R, Ctrl-T, Ctrl-U, Ctrl-W and DEL among them
+        ctl = bytes(c for c in range(32) if c not in (9, 10, 13, 27)) + b"\x7f"
+        s, screen = at_prompt(tag + "control bytes in pasted text are dropped, not run as keys", [P0 + b"\x04ab " + ctl + b"cd" + P1], "ab cd", args=args)
+        check(tag + "no pasted key did anything (editor, tasks, model picker, clear screen)", s.alive() and not s.has("editor-ran") and b"tasks" not in screen and b"\x1b[2J" not in screen and b"model" not in screen.split(b"fake-model")[0], screen[-200:])
+        at_prompt(tag + "an escape sequence in pasted text is text, not keys", [P0 + b"x\x1by\x1b[A\x1b[Dz\x1b" + P1], "xy[A[Dz", args=args)
+        at_prompt(tag + "CR, LF and CRLF are each one newline, a tab is a tab", [P0 + b"a\rb\nc\r\n\td" + P1], "a\nb\nc\n\td", args=args)
+        at_prompt(tag + "a trailing newline does not send, and is not sent", [P0 + b"abc\r\n" + P1], "abc", args=args)
+        at_prompt(tag + "/command and !command lines in a paste are text", [P0 + b"/new\r!touch pwned\rend" + P1], "/new\n!touch pwned\nend", args=args)
+        # the end marker cut anywhere, the second part late (the old 30 ms wait for the rest of a sequence gave up on it)
+        pay = P0 + b"alpha\rbeta" + P1
+        for k in range(len(P0) + 1, len(pay)):
+            at_prompt(tag + "end marker cut at byte %d, the rest 60 ms later" % (k - len(pay) + len(P1)), [pay[:k], pay[k:]], "alpha\nbeta", gap=0.06, args=args)
+        pay = P0 + "héllo 世界 \U0001f600".encode() + P1
+        for k in range(1, len(pay)):
+            at_prompt(tag + "split at byte %d of %d" % (k, len(pay)), [pay[:k], pay[k:]], "héllo 世界 \U0001f600", args=args)
+        at_prompt(tag + "one byte per read", [pay[i:i + 1] for i in range(len(pay))], "héllo 世界 \U0001f600", gap=0.002, args=args)
+        big = "\n".join("line %05d of a large paste" % i for i in range(3000))
+        for nl in ("\r", "\n", "\r\n"):
+            at_prompt(tag + "81 KB with %r line ends arrives whole" % nl, [P0 + big.replace("\n", nl).encode() + P1], big, args=args)
+        # no bracketed paste (a terminal without it, tmux paste-buffer without -p): Enter with more input behind it is a newline
+        s, _ = at_prompt(tag + "unbracketed lines are not sent one by one, nor run as commands", [b"one\rtwo\r/new\r!touch pwned\rthree"], "one\ntwo\n/new\n!touch pwned\nthree", args=args)
+        check(tag + "unbracketed: no pasted command ran", not s.has("pwned") and b"new conversation" not in s.out, s.out[-200:])
+        at_prompt(tag + "unbracketed CRLF and tabs", [b"one\r\n\ttwo\r\nthree"], "one\n\ttwo\nthree", args=args)
+        at_prompt(tag + "unbracketed 81 KB", [big.replace("\n", "\r").encode()], big, args=args)
+        at_prompt(tag + "an end marker inside the pasted text does not send what follows it", [P0 + b"one\r" + P1 + b"two\rthree" + P1], "one\ntwo\nthree", args=args)
+        at_prompt(tag + "nor does a newline right before a stray end marker", [P0 + b"one\r" + P1 + b"two\r" + P1], "one\ntwo", args=args)
+        # kitty's keyboard protocol and xterm's modifyOtherKeys are never switched on, and their keys are not text if they come
+        s, screen = at_prompt(tag + "CSI u / modifyOtherKeys keys insert nothing", [b"a\x1b[118;6u\x1b[13;2u\x1b[27;6;86~\x1b[2;5~b"], "ab", args=args)
+    # --full takes the mouse (wheel reports), so the terminal no longer pastes on a middle click: say how
+    s.out = b""
+    s.send(b"\x1b[<1;10;5M\x1b[<1;10;5m")
+    check("paste --full: a middle click says to hold Shift", s.until("middle click pastes with Shift held", 2), s.out[-200:])
+    # the capture recipe of docs/paste.md: AWL_DEBUG_KEYS, then scripts/paste-diagnose.py
+    keys = os.path.join(tempfile.mkdtemp(), "keys.log")
+    s2 = session(AWL_DEBUG_KEYS=keys)
+    s2.send([b"a", P0 + b"two\rlines" + P1, b"z", b"\x15", b"\x04"], 0.05)
+    s2.until("\x1b[?2004l", 2)
+    s2.close()
+    diag = subprocess.run([sys.executable, os.path.join(HERE, "..", "scripts", "paste-diagnose.py"), keys], capture_output=True, text=True).stdout
+    check("paste-diagnose.py reads the key log", "bracketed paste: 1 start marker(s) ESC[200~, 1 end marker(s) ESC[201~, 9 bytes between them" in diag and "DIAGNOSIS: the terminal sent a complete bracketed paste." in diag, diag)
+    open(keys, "w").write("+0ms n=1 a\n+900ms n=8 \\e[118;6u\n")
+    diag = subprocess.run([sys.executable, os.path.join(HERE, "..", "scripts", "paste-diagnose.py"), keys], capture_output=True, text=True).stdout
+    check("paste-diagnose.py: a paste shortcut that arrived as a key", "kitty keyboard protocol keys (CSI … u): 1 [118;6u" in diag and "the paste shortcut reached awl as a key" in diag, diag)
+    s2 = session()
+    s2.until("› ")
+    whole = s2.out
+    check("paste: bracketed paste is asked for, no keyboard protocol is", b"\x1b[?2004h" in whole and re.search(rb"\x1b\[[>=][0-9;]*u|\x1b\[>4;[0-9]*m", whole) is None, whole[:200])
+
+    # a picker: pasted text filters, its newline picks nothing
+    s2.send(b"/\t")
+    s2.until("commands")
+    s2.out = b""
+    s2.send(P0 + b"mod\rel\r" + P1)
+    s2.idle(0.2)
+    check("paste: in a picker it filters and picks nothing", s2.until("› \x1b[0m/model", 1) and b"model:" not in s2.out, s2.out[-300:])
+    s2.out = b""
+    s2.send(b"x\rx\ry")  # unbracketed
+    s2.idle(0.2)
+    s2.send(b"\x1b[B")
+    check("paste: unbracketed, a picker is still open after it", s2.until("no match", 1), s2.out[-300:])
+    s2.send(b"\x1b")
+    s2.idle(0.2)
+    s2.send(b"\x15")
+    # the agents view: letters are keys there (n new agent, y answers one, x stops one): not from a paste
+    s2.send(b"\x1b[D")
+    s2.until("\x1b[?1049h")
+    s2.idle(0.3)
+    n = len(s2.reqs())
+    s2.send(P0 + b"nrogue agent\ryxq" + P1)
+    s2.idle(1.0)
+    s2.out = b""
+    s2.send(b"q")
+    check("paste: in the agents view it starts nothing and closes nothing", s2.until("\x1b[?1049l", 2) and len(s2.reqs()) == n, s2.out[-200:])
+    s2.idle(0.2)
+    check("paste: the prompt works after all that", s2.enter() is None and (s2.send(b"still here"), s2.enter())[1] == "still here", repr(s2.users()[-1:]))
+    s2.close()
+    box[0].close()
+
+    # an approval question: no pasted y, a, p or newline answers it; the text waits in the draft
+    s = session([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "ack"}], AWL_MODE="ask")
+    s.until("› ")
+    s.send(b"go\r")
+    s.until("allow?")
+    s.idle(0.2)
+    s.send(P0 + b"0123456789yes, all of it\rplease" + P1)  # the old 16-byte reads looked at the first byte of each: here y
+    s.idle(0.4)
+    s.send(b"yes please\ra\r")  # unbracketed
+    s.idle(0.4)
+    s.send([P0 + b" split", b"\ry", b"\r" + P1], 0.1)
+    s.idle(0.4)
+    check("paste: at an approval question it allows nothing", not s.has("ran-it") and b"allowed" not in s.out, s.out[-200:])
+    s.send(b"y")
+    check("paste: a key pressed after it still answers", s.until("allowed", 3) and s.until("ack", 3) and s.has("ran-it"), s.out[-200:])
+    s.until(" step", 3)
+    s.idle(0.2)
+    check("paste: text pasted at the question is in the prompt afterwards, unsent", len(s.reqs()) == 2 and s.enter() == "0123456789yes, all of it\npleaseyes please\na\n split\ny", repr(s.users()[-1:]))
+    s.close()
+
+    # while a turn runs (type-ahead, the queue)
+    def busy(name, parts, want, gap=0.004, enter=True, args=()):
+        s = session([{"delay": 1.2, "content": "slow"}, {"content": "ack"}], args=args)
+        s.until("› ")
+        s.send(b"go\r")
+        s.idle(0.3)
+        s.send(parts, gap)
+        if enter:
+            s.send(b"\r")
+        s.until("slow", 4)
+        end = time.time() + 1.0
+        while len(s.reqs()) < 2 and time.time() < end:
+            s.idle(0.05)
+        s.idle(0.2)
+        got = s.users()[1:] if len(s.reqs()) >= 2 else ["(not sent)", s.enter()]
+        check(name, s.alive() and got == want, repr(got)[:200])
+        ran = s.has("pwned") or b"new conversation" in s.out
+        s.close()
+        return ran
+
+    for args in ((), ("--full",)):
+        tag = "busy paste --full: " if args else "busy paste: "
+        busy(tag + "control bytes, DEL and escape sequences in it are not keys", [P0 + b"ab \x15\x14\x7f\x08\x00cd\x1b[A\x1b" + P1], ["ab cd[A"], args=args)
+        busy(tag + "the end marker cut in two reads", [P0 + b"alpha\rbeta\x1b[2", b"01~"], ["alpha\nbeta"], gap=0.3, args=args)
+        ran = busy(tag + "unbracketed lines queue as one message", [b"one\r/new\r\n!touch pwned\rthree"], ["one\n/new\n!touch pwned\nthree"], args=args)
+        ran = busy(tag + "unbracketed, a /command first", [b"/new\rtwo"], ["/new\ntwo"], args=args) or ran
+        check(tag + "no pasted command ran", not ran)
+        busy(tag + "a newline right before a stray end marker does not queue", [P0 + b"one\r" + P1 + b"two\r" + P1], ["(not sent)", "one\ntwo"], enter=False, args=args)
+        busy(tag + "a paste still arriving when the turn ends is one text, unsent", [P0 + b"one\rtwo\r", b"three\r/new\rfour" + P1], ["(not sent)", "one\ntwo\nthree\n/new\nfour"], gap=1.5, enter=False, args=args)
+    big = "\n".join("line %05d of a large paste" % i for i in range(12000))
+    busy("busy paste: 324 KB with CRLF, longer than the turn", [P0 + big.replace("\n", "\r\n").encode() + P1], [big])
+
+    # a real tmux (when there is one), on its own socket: paste-buffer with and without -p, CR and LF
+    if not shutil.which("tmux"):
+        print("skip paste through tmux (no tmux)")
+        return
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "ack"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    tmux = ["tmux", "-L", "awl-test-%d" % os.getpid(), "-f", "/dev/null"]
+    tenv = {k: v for k, v in env.items() if k != "TMUX"}
+    tenv.update(AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"))
+    subprocess.run(tmux + ["new-session", "-d", "-x", "80", "-y", "24", "-c", d, AWL], env=tenv, check=True)
+    try:
+        open(os.path.join(d, "buf"), "w").write("first line\n/new\n\tthird 世界\nlast")
+        sent = lambda: [[m["content"] for m in json.loads(l)["messages"] if m["role"] == "user"][-1] for l in open(log)] if os.path.exists(log) else []
+        time.sleep(0.5)
+        for k, flags in enumerate((["-p"], [], ["-pr"], ["-r"])):
+            subprocess.run(tmux + ["load-buffer", os.path.join(d, "buf")], check=True)
+            subprocess.run(tmux + ["paste-buffer"] + flags, check=True)
+            time.sleep(0.3)
+            early = len(sent()) - k
+            subprocess.run(tmux + ["send-keys", "Enter"], check=True)
+            end = time.time() + 3
+            while len(sent()) <= k and time.time() < end:
+                time.sleep(0.05)
+            time.sleep(0.3)
+            check("paste through tmux: paste-buffer %s" % (" ".join(flags) or "(no flags)"), early == 0 and sent()[k:] == ["first line\n/new\n\tthird 世界\nlast"], "sent before Enter: %d, all: %r" % (early, sent()[k:]))
+    finally:
+        subprocess.run(tmux + ["kill-server"], capture_output=True)
+        srv.kill()
+        srv.stdout.close()
+
+
+pastes()
 
 
 def interrupts():

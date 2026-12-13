@@ -89,6 +89,8 @@ jobs:
           bash tests/nosandbox.sh "$rel"
       - name: Offline arena proxy test
         run: python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
+      - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
+        run: bash arena/test_night.sh
 
   # The sandbox where it cannot be the developer's machine: other distributions, root, and
   # hosts where bubblewrap cannot start or is not installed. The binary is static, so one
