@@ -28,7 +28,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
 | `@file` | attach a small text file to the message |
-| `!cmd` | run a shell command yourself; the model sees its output with your next message |
+| `!cmd` | run a shell command yourself (one line; several lines are sent as text); the model sees its output with your next message |
 
 The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell does.
 

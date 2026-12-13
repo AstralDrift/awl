@@ -122,6 +122,8 @@ pub var detail: [512]u8 = undefined;
 /// HTTP status of the last non-200 reply (0 when the failure was not an HTTP status).
 pub var last_status: u16 = 0;
 pub var detail_len: usize = 0;
+/// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
+pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
 var key: []const u8 = ""; // the key of the request in progress
 
 /// Keep `s`, what the server said, for the screen and the session's records. Servers quote the key
@@ -294,6 +296,7 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
     var b = Buf.init(16 << 20); // OpenRouter lists hundreds, with descriptions
     defer b.free();
     while (try r.body()) |x| b.add(x);
+    last_status = r.status;
     if (r.status != 200) return error.Status;
     var fba = std.heap.FixedBufferAllocator.init(&scratch);
     const M = struct { data: []const struct { id: Str, max_model_len: ?Int(u64) = null, context_length: ?Int(u64) = null } = &.{} };

@@ -13,13 +13,21 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The note after a context reset is a user message. It copied any tool output that began like a checklist
   into itself; now only the todo tool's. A newline in a file name shows there as a space.
 
-**Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Before, bytes of a paste were
+**The Local AI key stays on this machine.** With `AWL_KEY` unset, awl sent Omarchy's gateway key to
+whatever server `AWL_URL` named. Now it goes only to `localhost` and `127.*`; any other
+address, this machine's own network address included, needs `AWL_KEY`, and a 401 without one says so.
+
+**Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Several lines that start with `!`
+are a message, not a shell command. Before, bytes of a paste were
 read as keys: a pasted Ctrl-D quit awl, Ctrl-C/Ctrl-U/backspace ate the text, Ctrl-G opened the
 editor; at an `allow? y/n` question a pasted `y`, `a` or newline allowed the command; in the agents
 view pasted letters were its keys; a paste without markers (tmux `paste-buffer` without `-p`) was
 sent line by line and its `/command` lines ran. Now nothing in a paste is a key, the end marker may
 arrive cut anywhere, and a paste still arriving when a turn ends stays one text.
 `scripts/paste-diagnose.py` reads an `AWL_DEBUG_KEYS` log. In `--full` a middle click says to hold Shift.
+Ctrl-V, which no terminal pastes on, names the keys that do instead of doing nothing; a paste at an
+`allow? y/n` question says it is kept for the prompt (it looked lost); bracketed paste is on again at the
+next prompt after Ctrl-Z and `fg`.
 
 **`awl log`, and sessions that record what happened** ([docs/log.md](docs/log.md))
 - A session file now holds records between its messages: when each prompt, model request and tool
