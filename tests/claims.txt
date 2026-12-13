@@ -101,6 +101,9 @@ tests/tui.py | /diff does not run a nested repository's fsmonitor | /diff does n
 tests/sandbox.sh | sockets in a /run of our own | under /run: hidden three folders deep, in a folder that cannot be listed and behind a link, reachable deeper
 tests/sandbox.sh | a .git that is a link to a folder | a project whose .git is a symbolic link: the sandbox starts and git works
 tests/sandbox.sh | paths over 1024 bytes | guarded files and secrets are masked when the project and home paths are longer than 1024 bytes
+tests/tui.py | a long command is shown to its end | an approval question shows the whole command, network commands and paths included
+tests/tui.py | are spelled out | control and invisible characters, direction overrides and long blank runs are written out at a question
+tests/tui.py | y on a question not shown whole opens it instead | agents view: y never allows a command that was not shown whole
 tests/sandbox.sh | a second yes to the last question | a background agent's question waits for an answer, and an earlier yes does not answer it
 tests/sandbox.sh | ESCAPED-agentread | commands of one agent cannot read another agent's session or view
 tests/sandbox.sh | ESCAPED-agentnet | each background agent has its own sandbox: no shared localhost or processes
@@ -112,3 +115,7 @@ tests/sandbox.sh | tool output cannot add a message to a resumed | tool output c
 tests/sandbox.sh | ESCAPED-homeskills | skills, prompts and AGENTS.md in the home folder are read-only to commands
 tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
 tests/e2e.sh | a reset copies only a todo call's checklist | tool output cannot put a checklist into the note after a context reset
+tests/tui.py | a question is on the screen when the view was scrolled up | --full: a question asked while the view is scrolled up is on the screen
+tests/tui.py | the question is asked again at the window's new size | --full: a question is asked again when the window changes size
+tests/tui.py | a key pressed while the command is still being written | a key pressed before the question stands is not its answer
+tests/tui.py | opens it instead, pressed twice too | agents view: a y within half a second of opening a question is no answer

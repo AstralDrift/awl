@@ -136,7 +136,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   finishes or needs you.
 - `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
   saved session continues in the background with it.
-- `y` / `d` answer an agent's question (a command in ask mode, the network, a guarded file).
+- `y` / `d` answer an agent's question (a command in ask mode, the network, a guarded file). The preview
+  shows the whole command; one that does not fit is opened by the first `y` (or `space`), and a second allows it.
 - `x` stops an agent; `⏎` opens a session here (or zooms a running agent's live transcript);
   `space` zooms the preview; `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
   first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.

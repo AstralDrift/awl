@@ -6,6 +6,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A question shows the whole command** ([docs/safety.md](docs/safety.md)). `allow? y/n` stood under a
+command cut at 160 characters, with no mark on a wide terminal, so its end could be allowed unseen; a
+background agent's question was cut the same way. Now the whole command or path stands above the question,
+with control characters, direction overrides and long runs of spaces spelled out, and in the agents view `y`
+opens a command that does not fit instead of allowing it. Control characters in a command's first word reached
+the terminal through the `p = always …` offer; such a prefix is no longer offered. A guarded edit's
+question names the file in the agents view (it said "thinking"), and a diff cut at 12 lines says so before the question.
+
 **Background agents and old tool output** (issues #10 and #11, [docs/safety.md](docs/safety.md))
 - A second `y` pressed for a background agent's question no longer answers its next one unseen.
 - `awl --bg` with neither `HOME` nor `XDG_STATE_HOME` set is refused (exit 2): it read its approvals from

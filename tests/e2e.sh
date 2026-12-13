@@ -1230,7 +1230,8 @@ stop
 # 8e5e. awl killed while a command runs (kill -9, a closed terminal, a power cut): the file has the
 # call and no result. `awl log` shows the command that was running and says the run has no end.
 mkdir -p "$W/kl/proj"
-echo '[{"content":"Deploying.","tool_calls":[{"name":"bash","arguments":{"command":"echo begun; sleep 31.7"}},{"name":"bash","arguments":{"command":"echo next"}}]},{"content":"never"}]' >"$W/kl.json"
+kltag=3$$.7 # this run's own, like stag above: the pkill below must not end another checkout's sleep
+echo '[{"content":"Deploying.","tool_calls":[{"name":"bash","arguments":{"command":"echo begun; sleep '"$kltag"'"}},{"name":"bash","arguments":{"command":"echo next"}}]},{"content":"never"}]' >"$W/kl.json"
 serve "$W/kl.json"
 (cd "$W/kl/proj" && XDG_STATE_HOME=$W/kl/state AWL_SANDBOX=off exec "$AWL" -p "deploy it" >/dev/null 2>&1 </dev/null) &
 klpid=$!
@@ -1238,10 +1239,10 @@ for _ in $(seq 100); do grep -qs '"tool_calls"' "$W"/kl/state/awl/sessions/*.jso
 sleep 0.2
 kill -9 "$klpid"
 wait "$klpid" 2>/dev/null
-pkill -f '^sleep 31\.7$'
+pkill -f "^sleep $kltag\$"
 stop
 got=$(XDG_STATE_HOME=$W/kl/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | sed -n '/^--:--:--/,$p')
-want='--:--:--  bash echo begun; sleep 31.7 · NO RESULT: awl was stopped before this finished, or is still running it
+want='--:--:--  bash echo begun; sleep '"$kltag"' · NO RESULT: awl was stopped before this finished, or is still running it
 
 --:--:--  bash echo next · NO RESULT: awl was stopped before this finished, or is still running it
 
