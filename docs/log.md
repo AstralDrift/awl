@@ -1,0 +1,86 @@
+# What awl records and how to read it
+
+Every session is one append-only file, `~/.local/state/awl/sessions/<UTC start>-<pid>.jsonl`
+(`$XDG_STATE_HOME/awl/sessions/` when that is set), mode 0600, in a folder the model's commands
+cannot see. `awl log` reads them back; nothing is sent anywhere.
+
+```
+awl log                  # every project's sessions, newest first (the newest 30)
+awl log yesterday        # also: today, 2026-12-11, --since 2026-12-01
+awl log --here           # only sessions started in this folder
+awl log -g "rm -rf"      # sessions where a prompt, reply, thought, call or output has the text
+awl log 3                # one session as a timeline: a number from the list,
+awl log 20261212-1614    #   the start of its name, or a file (a path with a /, or ending in .jsonl)
+awl log 3 --full         # whole thoughts, arguments and outputs (long ones are folded)
+awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
+```
+
+The list shows, per session: when it started (your time zone), how long it spanned, the folder,
+the model, prompts, tool calls, files written, tokens, the first prompt, and what went wrong, each
+kind that happened: `[2 failed, 1 timed out, 1 refused, 1 declined, stopped mid-run]`. The timeline shows each prompt, each model reply with its thinking, each tool
+call with its arguments, output, status and duration, every question awl asked and the answer, and
+ends with a summary (commands run and failed, refusals, approvals, network approvals, files
+written, tokens). Plain text, no pager: pipe it. Colors only on a terminal, never with `NO_COLOR`.
+Whatever a session holds is printed as text: a control character in it (an escape sequence in a
+command's output, in a tool or model name) shows as `?` or a space and never reaches your terminal.
+`--json` prints one object per session, or per event. A background agent's session is in the list
+too, marked `[agent]`.
+
+The file holds two kinds of lines. **Messages** are the conversation as the model gets it (user,
+assistant with its `reasoning_content` and `tool_calls`, tool results), unchanged since before
+records. **Records** are what awl knows about them: lines `{"awl":"<kind>","t":"<UTC time, ms>",…}`,
+written as each thing happens, one write each (a crash loses at most the line being written).
+Records are never sent to the model. When the file cannot be made or written (no permission, a full
+disk), awl goes on and says once that the conversation is not being saved; a line the disk cut is
+closed before the next one, and a record too long for its 64 KB buffer is left out, never cut.
+
+| Record | Written | Fields |
+|---|---|---|
+| `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (scheme and host; no path, query or key), `model`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `git_branch`, `git_commit` (the project's, in a repository) |
+| `prompt` | before a user message | `by`: user, steer (typed while the agent worked) or awl (a note awl wrote: a cut-off reply, the step limit, a summary) |
+| `request` | per model request, each retry included; before the assistant message it produced | `ms`, `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
+| `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `by` |
+| `approval` | when a question is answered | `for` (command, file, guarded, network), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
+| `mode` | when the mode changes | `mode`, `by` (user for `/mode`, approval for "all from now on") |
+| `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps), `ms`, `error` |
+
+`status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
+in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says
+whether the sandbox, the mode, a setting such as `AWL_NETWORK=off`, or having no terminal to ask in
+decided); `declined` (the user said no); `invalid` (bad arguments); `unknown` (no such tool);
+`skipped` (not run: you stopped the run at its question, or at an earlier call); `cut` (the reply ended inside the call). `by` on a call
+that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier).
+
+**Stopped mid-run.** An `end` record is written when a run returns, Ctrl-C included. When awl
+itself is stopped during a run (killed, its terminal closed, the machine off) there is none, and
+the call it was running has no result. `awl log` shows each such call as `NO RESULT` (in `--json`:
+`"status":"unfinished"`, `"t":null`), says `no end recorded for this run` where the run breaks off,
+and marks the session `stopped mid-run` in the list. A session that is still running reads the same.
+
+**Redacted.** Tool results are written after credentials in them are replaced with `[REDACTED]`
+([safety.md](safety.md)); records pass through the same filter. The endpoint's scheme and host are
+recorded; its path, its query and the key never, also when a server's error text quotes the key.
+Your prompts, the model's replies and the commands it wrote are saved as they are: a key typed into
+one is in the file. `awl log` withholds the known shapes from everything it prints, sessions from
+before redaction included (`AWL_REDACT=off` shows them); a password or a URL with credentials has no
+such shape and is shown.
+
+**Not recorded.** The model's thinking when `AWL_KEEP_REASONING=0` or when the reply was cut at
+the token limit (awl does not keep it in the message then, and there is no record for it); moving
+a refused file to `.awl-refused` and withholding a credential from a command (each is a sentence
+in the tool result, not a field); the system prompt (only its size; AGENTS.md and skills change it); a reply
+that was interrupted or failed mid-stream (its `request` record remains, its partial text does
+not); what a command changed on disk (only `write` and `edit` are known); the end of a background
+job (it is a line in the next tool result, not a record); your own `!cmd` (its output is in your
+next prompt); the fresh-context note awl sends after a reset (it is derived from the file); keys
+you pressed, `/commands` other than `/mode`, and anything shown only on screen.
+
+**Sessions from before records** (and ones written by other tools in the same format) still list,
+show and resume: times read `--:--:--`, tokens `-`, and a call's status is read off its result
+where the result's own wording settles it (`[exit N]`, `not run: …`, `The user declined…`).
+
+**Retention.** Nothing is deleted: remove files under the sessions folder yourself
+(`<name>.jsonl` and its `<name>.*` companions).
+
+The line format, for programs that read session files: [embedding.md](embedding.md#the-session-file).

@@ -35,6 +35,27 @@ pub var start_cwd: []const u8 = ".";
 pub var meta_b: [8192]u8 = undefined;
 pub var start_meta: []const u8 = "";
 
+/// The meta line (line 1) of the session files this process starts: awl's version, the model, the
+/// working directory. `cwd` stays last: `describe` matches the line's end. Set at startup and again
+/// when /model switches, so a later /new names the model in use.
+pub fn setMeta(model: []const u8, cwd: []const u8) void {
+    var w = Buf.init(8192);
+    defer w.free();
+    w.add("{\"awl\":\"" ++ @import("build_options").version ++ "\",\"model\":");
+    bufm.str(&w, model);
+    w.add(",\"cwd\":");
+    bufm.str(&w, cwd);
+    w.byte('}');
+    const k = @min(w.len, meta_b.len);
+    @memcpy(meta_b[0..k], w.items()[0..k]);
+    start_meta = meta_b[0..k];
+    if (cwd.ptr != &cwd_b) {
+        const c = @min(cwd.len, cwd_b.len);
+        @memcpy(cwd_b[0..c], cwd[0..c]);
+        start_cwd = cwd_b[0..c];
+    }
+}
+
 /// Start a new session file with the saved meta line (see main).
 pub fn restart() void {
     close();
@@ -43,11 +64,77 @@ pub fn restart() void {
 
 /// Start a new session file. Failure leaves sessions off (fd = -1).
 pub fn create(meta: []const u8) void {
+    if (!open_(meta)) return;
+    if (on_start) |f| f("new");
+}
+
+/// Said once per session file when it cannot be made or a line cannot be written (no permission, a
+/// full disk): awl goes on, and the user knows this conversation is not being saved. Set by main.
+pub var on_lost: ?*const fn () void = null;
+var lost = false;
+var torn = false; // the last write stopped inside a line
+
+fn notSaved() void {
+    if (lost) return;
+    lost = true;
+    if (on_lost) |f| f();
+}
+
+fn open_(meta: []const u8) bool {
     lines = 0;
+    lost = false;
+    torn = false;
     viewReset();
-    fd = newFile(&path_b, &path) orelse return;
+    fd = newFile(&path_b, &path) orelse {
+        notSaved();
+        return false;
+    };
     append(meta);
     @import("agents.zig").begin();
+    return true;
+}
+
+// ---- records: what happened besides the messages, and when ----
+// A record is a line {"awl":"<kind>","t":"<UTC time>",…}. Everything that reads a session for its
+// messages already skips a line with an "awl" key (the meta line has one): `load`, the view, the
+// ← view, an embedder (docs/embedding.md). So records never reach the model, and a session file
+// written with them resumes in an awl from before they existed. A record about a message comes
+// right before it: `prompt` before a user message, `request` before the assistant message it
+// produced, `tool` before a tool result.
+
+/// Writes this process's `start` record (agent.zig's sessionStart): set by main, so a unit test
+/// that opens no session writes nothing. `how`: new, resume or rewind.
+pub var on_start: ?*const fn (how: []const u8) void = null;
+
+var rec = Buf.init(1 << 16);
+
+/// "2026-12-12T18:03:11.482Z" for `ms` (milliseconds since 1970, UTC).
+pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
+    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(@max(@divFloor(ms, 1000), 0)) };
+    const day = es.getEpochDay().calculateYearDay();
+    const md = day.calculateMonthDay();
+    const ds = es.getDaySeconds();
+    return std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{ day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), @as(u64, @intCast(@mod(ms, 1000))) }) catch "";
+}
+
+/// Begin a record of `kind` that happened at `t_ms`. Null when sessions are off; else add its
+/// other fields to the buffer (each as `,"key":value`) and call `eventEnd`.
+pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
+    if (fd < 0) return null;
+    rec.reset();
+    var tb: [24]u8 = undefined;
+    rec.print("{{\"awl\":\"{s}\",\"t\":\"{s}\"", .{ kind, stamp(t_ms, &tb) });
+    return &rec;
+}
+
+/// Close the record begun by `event` and append it: one write, like a message. Credentials in it
+/// (an error text from the server) are replaced as in tool results. A record that does not fit
+/// the buffer (a model name of many kilobytes) is left out: a line cut short is not JSON.
+pub fn eventEnd() void {
+    rec.byte('}');
+    if (rec.full()) return;
+    if (redact.on) rec.truncate(redact.scan(rec.items()).len);
+    append(rec.items());
 }
 
 /// A new, empty session file named for the current UTC time (`out` gets its path).
@@ -79,13 +166,20 @@ pub var lines: u32 = 0;
 /// One write per record, newline included: a crash can tear only the last line, never glue two.
 pub fn append(json: []const u8) void {
     if (fd < 0) return;
+    if (torn) { // end the line a full disk cut, so this one stands alone
+        sys.writeAll(fd, "\n") catch return;
+        torn = false;
+    }
     const iov = [_]std.posix.iovec_const{ .{ .base = json.ptr, .len = json.len }, .{ .base = "\n", .len = 1 } };
     const want = json.len + 1;
     const rc = linux.writev(fd, &iov, 2);
-    if (linux.errno(rc) != .SUCCESS) return; // not written (disk full, I/O error): later line numbers must not count it
+    if (linux.errno(rc) != .SUCCESS) return notSaved(); // not written (disk full, I/O error): later line numbers must not count it
     if (rc < want) { // short write (disk full, signal): finish it
-        if (rc < json.len) sys.writeAll(fd, json[rc..]) catch {};
-        sys.writeAll(fd, "\n") catch {};
+        const rest: []const u8 = if (rc < json.len) json[rc..] else "";
+        if (sys.writeAll(fd, rest)) |_| sys.writeAll(fd, "\n") catch {
+            torn = true;
+        } else |_| torn = true;
+        if (torn) notSaved();
     }
     lines += 1;
 }
@@ -248,6 +342,7 @@ fn defuse(w: *Buf, s: []const u8) void {
 pub const Json = struct {
     role: Str,
     content: ?Str = null,
+    reasoning_content: ?Str = null,
     tool_call_id: ?Str = null,
     tool_calls: ?[]const struct { id: Str = .{ .v = "" }, function: struct { name: Str = .{ .v = "" }, arguments: Str = .{ .v = "" } } = .{} } = null,
 };
@@ -310,19 +405,21 @@ pub fn restartCopy(upto: u32) bool {
         if (n == 0) break;
     }
     sys.close(f);
-    restart();
-    if (fd < 0) return true;
+    close();
+    if (!open_(start_meta)) return true;
     var parser = Parser.init();
     defer parser.deinit();
     var it = std.mem.splitScalar(u8, mb.items(), '\n');
     var ln: u32 = 0;
     while (it.next()) |line| {
         ln += 1;
-        if (ln == 1) continue; // the old meta line: restart wrote a new one
+        if (ln == 1) continue; // the old meta line: open_ wrote a new one
         if (ln >= upto) break;
+        if (ln + 1 == upto and std.mem.startsWith(u8, line, "{\"awl\":\"prompt\"")) break; // the record of the message cut away
         append(line);
         if (parser.msg(line)) |m| _ = viewAdd(lines, m);
     }
+    if (on_start) |start| start("rewind"); // after the copied lines, so they keep their numbers
     return true;
 }
 
@@ -361,9 +458,13 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     }
     path = path_b[0..@min(p.len, path_b.len)];
     @memcpy(@constCast(path), p[0..path.len]);
+    lost = false;
+    torn = false;
     fd = sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0) catch -1;
-    if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') sys.writeAll(fd, "\n") catch {};
+    if (fd < 0) notSaved();
+    if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') torn = true; // the next line closes it
     @import("agents.zig").begin();
+    if (on_start) |start| start("resume");
     return count;
 }
 
@@ -597,6 +698,16 @@ pub fn latest(out: []u8) ?[]const u8 {
     }
     if (best_n == 0) return null;
     return std.fmt.bufPrint(out, "{s}/{s}", .{ d, best[0..best_n] }) catch null;
+}
+
+test "records: UTC stamps; a record is skipped where messages are read" {
+    var b: [24]u8 = undefined;
+    try std.testing.expectEqualStrings("2026-10-22T15:26:14.007Z", stamp(1792682774007, &b));
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00.000Z", stamp(0, &b));
+    var p = Parser.init();
+    defer p.deinit();
+    try std.testing.expect(p.msg("{\"awl\":\"tool\",\"t\":\"2026-10-22T15:26:14.007Z\",\"ms\":3,\"tool\":\"bash\",\"status\":\"ok\"}") == null);
+    try std.testing.expect(p.msg("{\"awl\":\"prompt\",\"t\":\"2026-10-22T15:26:14.007Z\",\"by\":\"user\"}") == null);
 }
 
 test "view: a body line that looks like a record header is defused" {

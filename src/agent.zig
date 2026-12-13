@@ -192,6 +192,164 @@ pub fn setModel(name: []const u8) void {
     head.add("{\"model\":");
     bufm.str(&head, cfg.model);
     head.add(tail.items());
+    session.setMeta(cfg.model, session.start_cwd);
+}
+
+/// This process's `start` record in the session file: what ran (awl's version and commit), against
+/// what (the endpoint without its key, the model), under which rules (mode, sandbox, network), and
+/// where the project stood (git branch and commit). Written when a session file is created,
+/// resumed or rewound (`how`), so each process that wrote to the file is named in it.
+pub fn sessionStart(how: []const u8) void {
+    const bo = @import("build_options");
+    const w = session.event("start", sys.wallMs()) orelse return;
+    w.print(",\"how\":\"{s}\",\"version\":\"{s}\",\"commit\":\"{s}\",\"pid\":{d},\"ui\":\"{s}\",\"endpoint\":", .{ how, bo.version, bo.commit[0..@min(7, bo.commit.len)], std.os.linux.getpid(), if (!ui.oneshot) "tui" else if (@import("agents.zig").kind == .bg) "bg" else "print" });
+    // Scheme and host only: a proxy URL's path or query can carry a token.
+    var eb: [300]u8 = undefined;
+    bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host }) catch cfg.url.host);
+    w.add(",\"model\":");
+    bufm.str(w, cfg.model);
+    w.print(",\"mode\":\"{s}\",\"sandbox\":\"{s}\",\"network\":\"{s}\",\"context\":\"{s}\",\"window\":{d},\"system_bytes\":{d}", .{
+        @tagName(tools.mode),
+        if (sandbox.missing) "missing" else if (sandbox.on) "on" else "off",
+        if (sandbox.no_net) "off" else if (!sandbox.on or sandbox.net) "on" else "ask",
+        @tagName(ctx_mode),
+        ctx_limit,
+        head.len,
+    });
+    var bb: [128]u8 = undefined;
+    var cb: [64]u8 = undefined;
+    if (gitHead(projectRoot(session.start_cwd), &bb, &cb)) |g| {
+        w.add(",\"git_branch\":");
+        bufm.str(w, g.branch);
+        w.add(",\"git_commit\":");
+        bufm.str(w, g.commit);
+    }
+    session.eventEnd();
+}
+
+/// The branch and commit (first 7 digits) checked out in the repository at `root`, read from its
+/// git directory (no git process). A detached HEAD has branch "". Null outside a repository.
+pub fn gitHead(root: []const u8, branch_b: []u8, commit_b: []u8) ?struct { branch: []const u8, commit: []const u8 } {
+    var pb: [4300]u8 = undefined;
+    var fb: [512]u8 = undefined;
+    var gb: [4200]u8 = undefined;
+    var cdb: [4300]u8 = undefined;
+    // the git directory: <root>/.git, or what a worktree's or submodule's .git file names
+    var gd: []const u8 = std.fmt.bufPrint(&gb, "{s}/.git", .{root}) catch return null;
+    if (readGit(gd, &fb)) |g| {
+        if (!std.mem.startsWith(u8, g, "gitdir: ")) return null;
+        const d = std.mem.trim(u8, g[8..], " \r\n");
+        gd = (if (d.len > 0 and d[0] == '/') std.fmt.bufPrint(&gb, "{s}", .{d}) else std.fmt.bufPrint(&gb, "{s}/{s}", .{ root, d })) catch return null;
+    } else |_| {}
+    const head_t = std.mem.trim(u8, readGit(std.fmt.bufPrint(&pb, "{s}/HEAD", .{gd}) catch return null, &fb) catch return null, " \r\n");
+    const pre = "ref: ";
+    if (!std.mem.startsWith(u8, head_t, pre)) { // detached: HEAD is the commit
+        const n = @min(head_t.len, 7, commit_b.len);
+        @memcpy(commit_b[0..n], head_t[0..n]);
+        return .{ .branch = "", .commit = commit_b[0..n] };
+    }
+    var rb: [256]u8 = undefined;
+    const ref = rb[0..@min(head_t.len - pre.len, rb.len)];
+    @memcpy(ref, head_t[pre.len..][0..ref.len]);
+    const heads = "refs/heads/";
+    const name = if (std.mem.startsWith(u8, ref, heads)) ref[heads.len..] else ref;
+    const bn = @min(name.len, branch_b.len);
+    @memcpy(branch_b[0..bn], name[0..bn]);
+    // refs live in the common directory (a worktree's git dir names it), loose or packed
+    var common: []const u8 = gd;
+    if (readGit(std.fmt.bufPrint(&pb, "{s}/commondir", .{gd}) catch return null, &fb)) |c| {
+        const d = std.mem.trim(u8, c, " \r\n");
+        common = (if (d.len > 0 and d[0] == '/') std.fmt.bufPrint(&cdb, "{s}", .{d}) else std.fmt.bufPrint(&cdb, "{s}/{s}", .{ gd, d })) catch gd;
+    } else |_| {}
+    var n: usize = 0;
+    for ([_][]const u8{ gd, common }) |d| {
+        if (readGit(std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, ref }) catch continue, &fb)) |t| {
+            const sha = std.mem.trim(u8, t, " \r\n");
+            n = @min(sha.len, 7, commit_b.len);
+            @memcpy(commit_b[0..n], sha[0..n]);
+            break;
+        } else |_| {}
+    }
+    if (n == 0) {
+        var packed_refs = Buf.init(8 << 20);
+        defer packed_refs.free();
+        const dst = packed_refs.extend(packed_refs.cap);
+        const t = readGit(std.fmt.bufPrint(&pb, "{s}/packed-refs", .{common}) catch "", dst) catch "";
+        var it = std.mem.splitScalar(u8, t, '\n');
+        while (it.next()) |l| if (l.len > 41 and std.mem.eql(u8, l[41..], ref)) {
+            n = @min(7, commit_b.len);
+            @memcpy(commit_b[0..n], l[0..n]);
+            break;
+        };
+    }
+    return .{ .branch = branch_b[0..bn], .commit = commit_b[0..n] };
+}
+
+/// sys.readFile for a file under .git, which a project's commands can replace: a named pipe there
+/// reads as empty instead of blocking the open forever.
+fn readGit(p: []const u8, buf: []u8) ![]u8 {
+    const f = try sys.open(p, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
+    defer sys.close(f);
+    var n: usize = 0;
+    while (n < buf.len) {
+        const k = try sys.read(f, buf[n..]);
+        if (k == 0) break;
+        n += k;
+    }
+    return buf[0..n];
+}
+
+test "git head: branch and commit from a git directory, loose or packed, worktree or detached" {
+    var tb: [64]u8 = undefined;
+    const d = std.fmt.bufPrint(&tb, "/tmp/awl-githead-{d}", .{std.os.linux.getpid()}) catch unreachable;
+    const put = struct {
+        fn f(dir: []const u8, name: []const u8, text: []const u8) void {
+            var pb: [256]u8 = undefined;
+            var zb: [256]u8 = undefined;
+            const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch unreachable;
+            var i: usize = 1;
+            while (std.mem.indexOfScalarPos(u8, p, i, '/')) |k| : (i = k + 1) _ = std.os.linux.mkdirat(std.os.linux.AT.FDCWD, sys.z(&zb, p[0..k]), 0o700);
+            const f_ = sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600) catch unreachable;
+            sys.writeAll(f_, text) catch {};
+            sys.close(f_);
+        }
+    }.f;
+    defer {
+        const av = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", sys.z(&tb, d) };
+        const pid = std.os.linux.fork();
+        if (pid == 0) {
+            _ = std.os.linux.execve("/bin/rm", &av, @ptrCast(sys.envp.ptr));
+            std.os.linux.exit(1);
+        }
+        var st: u32 = 0;
+        _ = std.os.linux.wait4(@intCast(pid), &st, 0, null);
+    }
+    var bb: [64]u8 = undefined;
+    var cb: [64]u8 = undefined;
+    try std.testing.expect(gitHead(d, &bb, &cb) == null);
+    put(d, "a/.git/HEAD", "ref: refs/heads/main\n");
+    put(d, "a/.git/refs/heads/main", "0123456789abcdef0123456789abcdef01234567\n");
+    var pb: [128]u8 = undefined;
+    var g = gitHead(std.fmt.bufPrint(&pb, "{s}/a", .{d}) catch unreachable, &bb, &cb).?;
+    try std.testing.expectEqualStrings("main", g.branch);
+    try std.testing.expectEqualStrings("0123456", g.commit);
+    put(d, "b/.git/HEAD", "ref: refs/heads/feat/x\n");
+    put(d, "b/.git/packed-refs", "# pack-refs with: peeled fully-peeled sorted\nfedcba9876543210fedcba9876543210fedcba98 refs/heads/feat/x\n");
+    g = gitHead(std.fmt.bufPrint(&pb, "{s}/b", .{d}) catch unreachable, &bb, &cb).?;
+    try std.testing.expectEqualStrings("feat/x", g.branch);
+    try std.testing.expectEqualStrings("fedcba9", g.commit);
+    put(d, "c/.git/HEAD", "89abcdef0123456789abcdef0123456789abcdef\n");
+    g = gitHead(std.fmt.bufPrint(&pb, "{s}/c", .{d}) catch unreachable, &bb, &cb).?;
+    try std.testing.expectEqualStrings("", g.branch);
+    try std.testing.expectEqualStrings("89abcde", g.commit);
+    // a worktree: .git is a file; HEAD is in its git dir, the branch's ref in the common dir
+    put(d, "w/.git", "gitdir: ../a/.git/worktrees/w\n");
+    put(d, "a/.git/worktrees/w/HEAD", "ref: refs/heads/side\n");
+    put(d, "a/.git/worktrees/w/commondir", "../..\n");
+    put(d, "a/.git/refs/heads/side", "aaaaaaabbbbbbbcccccccdddddddeeeeeeefffff\n");
+    g = gitHead(std.fmt.bufPrint(&pb, "{s}/w", .{d}) catch unreachable, &bb, &cb).?;
+    try std.testing.expectEqualStrings("side", g.branch);
+    try std.testing.expectEqualStrings("aaaaaaa", g.commit);
 }
 
 pub fn compactNow() bool {
@@ -365,6 +523,10 @@ fn elide() void {
     const freed = ctx_tokens * saved / before;
     ui.note("elided {d} old tool outputs (~{d}k tokens) to stay inside the context window", .{ count, freed / 1000 });
     ctx_tokens -|= freed;
+    if (session.event("context", sys.wallMs())) |w| {
+        w.print(",\"action\":\"elide\",\"outputs\":{d},\"tokens\":{d}", .{ count, ctx_tokens });
+        session.eventEnd();
+    }
 }
 
 /// Said to the model with the next user message (e.g. what /undo restored).
@@ -378,7 +540,7 @@ pub fn user(text: []const u8) void {
         starts[n_starts] = .{ .msg = n_msgs, .turn = undo.current() };
         n_starts += 1;
     }
-    addUser(text);
+    addUser(text, "user");
 }
 
 /// Where each turn of this run started: its first message and its /undo group (for rewind).
@@ -433,8 +595,10 @@ pub fn rewind(i: usize) void {
     ctx_tokens = (head.len + msgs.len) / 4; // an estimate until the next reply says
 }
 
-/// A message steered in mid-run: same /undo group as the turn it joins.
-fn addUser(text: []const u8) void {
+/// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
+/// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
+/// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
+fn addUser(text: []const u8, by: []const u8) void {
     var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64);
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
@@ -456,8 +620,15 @@ fn addUser(text: []const u8) void {
         shown = pending_note.items();
     } else bufm.str(&m, text);
     m.byte('}');
+    promptRecord(by);
     push(&m, .{ .role = "user", .text = shown });
     pending_note.reset();
+}
+
+fn promptRecord(by: []const u8) void {
+    const w = session.event("prompt", sys.wallMs()) orelse return;
+    w.print(",\"by\":\"{s}\"", .{by});
+    session.eventEnd();
 }
 
 pub const Outcome = enum { done, cancelled, failed, max_steps };
@@ -468,7 +639,22 @@ pub var steer: ?*const fn () ?[]const u8 = null;
 /// The last run, for the summary line and notifications.
 pub var run_secs: f64 = 0;
 
+/// One run: from a prompt until the model stops, is stopped or fails. Its `end` record says how.
 pub fn run() Outcome {
+    const t0 = sys.nowNs();
+    const o = runSteps();
+    if (session.event("end", sys.wallMs())) |w| {
+        w.print(",\"outcome\":\"{s}\",\"ms\":{d}", .{ @tagName(o), (sys.nowNs() - t0) / std.time.ns_per_ms });
+        if (o == .failed) {
+            w.add(",\"error\":");
+            bufm.str(w, @import("summary.zig").lastError());
+        }
+        session.eventEnd();
+    }
+    return o;
+}
+
+fn runSteps() Outcome {
     const run_t0 = sys.nowNs();
     const use0 = token_use;
     const changed0 = tools.files_changed.n;
@@ -479,7 +665,7 @@ pub fn run() Outcome {
     while (step < max_steps) : (step += 1) {
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
-            addUser(text);
+            addUser(text, "steer");
         };
         if (step > 0 or ctx_mode != .compact) _ = compact(false); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
@@ -523,19 +709,19 @@ pub fn run() Outcome {
         no_think = false;
         if (turn.n == 0 and turn.length_cut) { // cut off mid-thought: the next reply acts without thinking
             ui.note("reply cut off at the token limit while thinking; asking for the next step without thinking", .{});
-            addUser(cut_note);
+            addUser(cut_note, "awl");
             no_think = true;
             continue;
         }
         if (turn.think_cut) { // thought past AWL_THINK_MAX: the plan so far stays in history, the next reply acts on it
             ui.note("thinking passed {d}K tokens (AWL_THINK_MAX); asking for the next step without thinking", .{llm.think_max / 4096});
-            addUser(think_note);
+            addUser(think_note, "awl");
             no_think = true;
             continue;
         }
         if (turn.n > 0 and turn.length_cut) { // cut off inside a tool call: its arguments are incomplete, run nothing
             ui.note("reply cut off inside a tool call (AWL_MAX_TOKENS); asking the model to redo it", .{});
-            for (turn.calls[0..turn.n], 0..) |*c, i| pushResult(c, step, i, cut_call_note);
+            for (turn.calls[0..turn.n], 0..) |*c, i| pushResult(c, step, i, cut_call_note, .{ .t = sys.wallMs(), .status = .cut, .by = .awl });
             continue;
         }
         if (turn.n == 0) {
@@ -546,7 +732,10 @@ pub fn run() Outcome {
         }
         for (turn.calls[0..turn.n], 0..) |*c, i| {
             out.reset();
+            var ev = ToolEv{ .t = sys.wallMs() };
+            const tool_t0 = sys.nowNs();
             const r = tools.run(c.name.get(), c.args.items(), &out) catch {
+                ev.finish(c.name.get(), tool_t0, false, true);
                 const int_mark = "[interrupted by user]";
                 const was = std.mem.endsWith(u8, out.items(), int_mark);
                 if (was) out.truncate(out.len - int_mark.len);
@@ -556,11 +745,12 @@ pub fn run() Outcome {
                 const o = out.items();
                 const shown = std.mem.trimEnd(u8, if (std.mem.endsWith(u8, o, "[interrupted by user]")) o[0 .. o.len - 21] else o, "\n");
                 if (shown.len > 0) ui.toolOutput(shown, false);
-                pushResult(c, step, i, out.items());
-                for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]");
+                pushResult(c, step, i, out.items(), ev);
+                for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
                 ui.note("interrupted", .{});
                 return .cancelled;
             };
+            ev.finish(c.name.get(), tool_t0, r.ok, false);
             withhold(&out);
             ui.toolOutput(out.items(), r.ok);
             repeats.note(c.name.get(), c.args.items(), &out);
@@ -571,7 +761,7 @@ pub fn run() Outcome {
                 ui.note("{d} steps left (AWL_MAX_STEPS); the model was told to wrap up", .{max_steps - step - 1});
             }
             if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(&out, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
-            pushResult(c, step, i, out.items());
+            pushResult(c, step, i, out.items(), ev);
         }
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
     }
@@ -636,8 +826,10 @@ fn finalReport() void {
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
-    addUser(t.items());
+    addUser(t.items(), "awl");
     ui.liveStart();
+    req_purpose = "report";
+    defer req_purpose = "";
     streamRetrying(msgs.items(), "],\"tool_choice\":\"none\"}") catch {
         ui.endMessage();
         return;
@@ -764,9 +956,12 @@ fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
         turn.reset();
         // A token about to expire (Gemini Enterprise's last an hour) is fetched again first.
         if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
+        const t_wall = sys.wallMs();
+        const t0 = sys.nowNs();
         llm.stream(cfg, &.{ head.items(), mid, tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
-            if (turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0) countUsage(sent);
+            const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
+            requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
             if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
                 reauth = true; // refused: the token expired early or was revoked; one fresh one
                 if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
@@ -797,13 +992,40 @@ fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
             if (try http.wait(sys.sigfd, @intCast(secs * 1000))) return error.Cancel;
             continue;
         };
-        countUsage(sent);
+        requestRecord(t_wall, t0, countUsage(sent), null);
         return;
     }
 }
 
+/// What a request outside the step loop is for ("summary", "report"); "" for a step.
+var req_purpose: []const u8 = "";
+
+/// The `request` record of one model request (each retry is one): when it started, how long it
+/// took, the model asked, the tokens it used (the server's count, or `estimated`), and the error
+/// when it failed. The assistant message it produced, if any, is the next line.
+fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
+    const w = session.event("request", t_wall) orelse return;
+    w.print(",\"ms\":{d},\"model\":", .{(sys.nowNs() - t0) / std.time.ns_per_ms});
+    bufm.str(w, cfg.model);
+    if (req_purpose.len > 0) w.print(",\"purpose\":\"{s}\"", .{req_purpose});
+    if (use) |u| {
+        w.print(",\"in\":{d},\"out\":{d},\"cached\":{d}", .{ u.input, u.output, u.cached });
+        if (u.estimated > 0) w.add(",\"estimated\":true");
+    }
+    if (err) |e| {
+        w.print(",\"error\":\"{s}\"", .{@errorName(e)});
+        if (e == error.Status or e == error.Server) {
+            if (e == error.Status) w.print(",\"http\":{d}", .{llm.last_status});
+            w.add(",\"detail\":");
+            bufm.str(w, llm.detail[0..@min(llm.detail_len, 300)]);
+        }
+    }
+    session.eventEnd();
+}
+
 /// Add the reply in `turn` to `token_use`. `sent`: the request's size in bytes, for the estimate.
-fn countUsage(sent: usize) void {
+/// Returns what this request used.
+fn countUsage(sent: usize) Usage {
     var r: Usage = .{ .requests = 1 };
     if (turn.prompt_tokens > 0) {
         r.input = turn.prompt_tokens;
@@ -823,6 +1045,7 @@ fn countUsage(sent: usize) void {
     if (n_turns == 0) startTurnUse(""); // a request before any prompt (a resumed session compacting)
     hist_turn[(n_turns - 1) % max_turns].use.add(r);
     @import("agents.zig").tokens(token_use.input, token_use.output);
+    return r;
 }
 
 /// A token count for people, in at most 6 columns below 100 billion: 950, 34.1k, 182k, 1.24M, 12.4M, 182M.
@@ -966,7 +1189,7 @@ test "/usage panel: totals, a chart of input per request, a table by turn" {
         turn.prompt_tokens = q[0];
         turn.completion_tokens = q[1];
         turn.cached_tokens = q[2];
-        countUsage(0);
+        _ = countUsage(0);
     }
     turn.reset();
     var o = Buf.init(1 << 16);
@@ -1001,11 +1224,11 @@ test "token usage: counted from the server, else estimated; shown short and as b
     turn.prompt_tokens = 1_000;
     turn.completion_tokens = 40;
     turn.cached_tokens = 2_000; // more than the prompt (a confused server): capped
-    countUsage(99);
+    _ = countUsage(99);
     try std.testing.expectEqual(@as(u64, 1_000), token_use.cached);
     turn.reset();
     turn.content.add("x" ** 40);
-    countUsage(4_000); // no usage report: 1000 in, 10 out, estimated
+    _ = countUsage(4_000); // no usage report: 1000 in, 10 out, estimated
     try std.testing.expectEqual(Usage{ .input = 2_000, .output = 50, .cached = 1_000, .requests = 2, .estimated = 1_010 }, token_use);
     try std.testing.expectEqualStrings("~↑2.0k ↓50", usageShort(token_use, &b));
     turn.reset();
@@ -1190,6 +1413,8 @@ fn compact(force: bool) bool {
 
         const was_quiet = ui.quiet;
         ui.quiet = true;
+        req_purpose = "summary";
+        defer req_purpose = "";
         streamRetrying("", req.items()) catch |e| {
             ui.endMessage();
             ui.quiet = was_quiet;
@@ -1297,6 +1522,7 @@ fn compact(force: bool) bool {
     nb.add(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len]);
     offs[noffs] = nb.len;
     // the reset note is derived from the session file, so it is not added to it; a summary is
+    if (!retrieve) promptRecord("awl");
     recs[noffs] = if (retrieve) .{} else session.recordJson(sm.items());
     noffs += 1;
     nb.byte(',');
@@ -1316,6 +1542,10 @@ fn compact(force: bool) bool {
     n_msgs = noffs;
     n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
     ctx_tokens = if (before > 0) ctx_tokens * msgs.len / before else 0;
+    if (session.event("context", sys.wallMs())) |w| {
+        w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctx_tokens });
+        session.eventEnd();
+    }
     if (retrieve)
         ui.note("fresh context: {d} older messages dropped, searchable in the session view (~{d}k tokens now)", .{ dropped, ctx_tokens / 1000 })
     else
@@ -1458,8 +1688,52 @@ fn jsonObject(s: []const u8) bool {
     return std.json.validate(std.heap.page_allocator, t) catch false;
 }
 
-fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8) void {
+/// How one tool call went, for its `tool` record: when it started, how long it took (the wait for
+/// an approval included), how it ended and who decided that.
+const ToolEv = struct {
+    t: i64,
+    ms: u64 = 0,
+    status: tools.Status = .ok,
+    by: tools.By = .none,
+    exit: ?u32 = null,
+    job: ?usize = null,
+    network: bool = false,
+
+    /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
+    fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
+        const ran = @import("summary.zig").ran;
+        e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
+        e.by = tools.verdict.by;
+        e.network = tools.verdict.network;
+        e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
+        if (!std.mem.eql(u8, name, "bash")) return;
+        switch (ran) {
+            .exited => |code| e.exit = code,
+            .timed_out => e.status = .timeout,
+            .background => |j| {
+                e.job = j;
+                if (e.status != .timeout) e.status = .background;
+            },
+            .interrupted, .not_run => {},
+        }
+    }
+
+    fn write(e: ToolEv, name: []const u8) void {
+        const w = session.event("tool", e.t) orelse return;
+        w.print(",\"ms\":{d},\"tool\":", .{e.ms});
+        bufm.str(w, name[0..@min(name.len, 64)]);
+        w.print(",\"status\":\"{s}\"", .{@tagName(e.status)});
+        if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
+        if (e.job) |j| w.print(",\"job\":{d}", .{j});
+        if (e.network) w.add(",\"net\":true");
+        if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
+        session.eventEnd();
+    }
+};
+
+fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
     @import("summary.zig").call(c.name.get(), c.args.items(), text);
+    ev.write(c.name.get());
     var m = Buf.init((text.len + c.id.n) * 6 + 256);
     defer m.free();
     var ib: [64]u8 = undefined;
@@ -1498,7 +1772,7 @@ test "a reply's calls and their results go into the next request as valid JSON, 
         @memset(c.args.extend(2 << 20), 'p');
         c.args.add("\"}");
         pushAssistant(3);
-        pushResult(c, 3, 1, "ok");
+        pushResult(c, 3, 1, "ok", .{ .t = 0 });
         const P = struct { tool_calls: []const struct { id: []const u8, function: struct { arguments: []const u8 } } = &.{}, tool_call_id: []const u8 = "" };
         const a = try std.json.parseFromSlice(P, t.allocator, message(0), .{ .ignore_unknown_fields = true });
         defer a.deinit();
@@ -1508,5 +1782,28 @@ test "a reply's calls and their results go into the next request as valid JSON, 
         try t.expectEqualStrings(if (len == 0) "call_3_1" else c.id.get(), a.value.tool_calls[1].id);
         try t.expectEqualStrings(a.value.tool_calls[1].id, r.value.tool_call_id);
         try t.expectEqual(c.args.len, a.value.tool_calls[1].function.arguments.len);
+    }
+}
+
+test "a call stopped at its approval question did not run: skipped by the user, not a command that ran" {
+    const was = tools.mode;
+    defer {
+        tools.mode = was;
+        tools.ask = null;
+    }
+    tools.mode = .ask;
+    tools.ask = &struct {
+        fn f() tools.Answer {
+            return .cancel;
+        }
+    }.f;
+    var o = Buf.init(4096);
+    defer o.free();
+    for ([_][2][]const u8{ .{ "bash", "{\"command\":\"touch /tmp/awl-never\"}" }, .{ "write", "{\"path\":\"/tmp/awl-never\",\"content\":\"x\"}" } }) |c| {
+        try std.testing.expectError(error.Cancel, tools.run(c[0], c[1], &o));
+        var ev = ToolEv{ .t = 0 };
+        ev.finish(c[0], sys.nowNs(), false, true);
+        try std.testing.expectEqual(tools.Status.skipped, ev.status);
+        try std.testing.expectEqual(tools.By.user, ev.by);
     }
 }

@@ -1,0 +1,1872 @@
+//! `awl log`: what the agent did, read back from the session files.
+//!   awl log                 the sessions of every project, newest first
+//!   awl log SESSION         one session as a timeline
+//! `Reader` turns a session file's lines into events (a prompt, a reply, a tool call with its
+//! result, an approval, …), each with the record that says when and how it went (session.zig,
+//! "records"); `Stats` adds them up; `row`, `timeline` and `jsonEvent` print them. A session
+//! written before records existed reads the same way, with no times. The TUI can show a
+//! session from the same Reader and Stats.
+const std = @import("std");
+const linux = std.os.linux;
+const sys = @import("sys.zig");
+const session = @import("session.zig");
+const bufm = @import("buf.zig");
+const Buf = bufm.Buf;
+const Str = @import("jint.zig").Str;
+const redact = @import("redact.zig");
+const fmtTokens = @import("agent.zig").fmtTokens;
+
+const usage =
+    \\usage: awl log [DAY] [--since DAY] [--here] [-g TEXT] [-n N] [--json]
+    \\       awl log SESSION [--full] [--json]
+    \\Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
+    \\  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
+    \\  --since DAY  sessions started that day or later
+    \\  --here       sessions started in this folder
+    \\  -g TEXT      sessions where a prompt, reply, thought, tool call or its output contains TEXT
+    \\               (letter case ignored), with the lines that matched
+    \\  -n N         at most N sessions (0: all)
+    \\With SESSION (a number from the list, the start of a session's name, or a file): its timeline.
+    \\  --full       whole thoughts, arguments and outputs (the default folds long ones)
+    \\  --json       one JSON object per line instead of text: per session, or per event
+    \\Times are local (TZ, else /etc/localtime). Colors only on a terminal, never with NO_COLOR.
+    \\
+;
+
+// ---- one line of a session file ----
+
+/// A record line: the flat JSON object awl wrote, {"awl":"kind","t":"…","key":value,…}. Read by
+/// walking it (no parser: the binary stays small), a string's escapes decoded on demand.
+pub const Rec = struct {
+    raw: []const u8 = "",
+    mem: ?*std.heap.FixedBufferAllocator = null,
+    clean: bool = false, // for text: a control character in a string (a line break in a model's name) reads as a space
+
+    /// The value of `key` as written: a string's body (still escaped) or a bare number / true.
+    fn val(r: Rec, key: []const u8) ?[]const u8 {
+        const j = r.raw;
+        var i: usize = 1;
+        while (i < j.len and j[i] == '"') {
+            const k1 = std.mem.indexOfScalarPos(u8, j, i + 1, '"') orelse return null;
+            const k = j[i + 1 .. k1];
+            i = k1 + 1;
+            if (i >= j.len or j[i] != ':') return null;
+            i += 1;
+            const v0 = i;
+            const quoted = i < j.len and j[i] == '"';
+            if (quoted) {
+                i += 1;
+                while (i < j.len and j[i] != '"') : (i += 1) {
+                    if (j[i] == '\\') i += 1;
+                }
+                if (i >= j.len) return null; // torn
+                i += 1;
+            } else while (i < j.len and j[i] != ',' and j[i] != '}') i += 1;
+            if (std.mem.eql(u8, k, key)) return if (quoted) j[v0 + 1 .. i - 1] else j[v0..i];
+            if (i < j.len and j[i] == ',') i += 1 else return null;
+        }
+        return null;
+    }
+    pub fn has(r: Rec, key: []const u8) bool {
+        return r.val(key) != null;
+    }
+    pub fn opt(r: Rec, key: []const u8) ?[]const u8 {
+        const v = r.val(key) orelse return null;
+        if (std.mem.indexOfScalar(u8, v, '\\') == null) return v;
+        const m = r.mem orelse return v;
+        const buf = m.allocator().alloc(u8, v.len) catch return v;
+        const out = @import("agents.zig").unquote(v, buf);
+        if (r.clean) for (buf[0..out.len]) |*c| if (c.* < 0x20 or c.* == 0x7f) {
+            c.* = ' ';
+        };
+        return out;
+    }
+    pub fn str(r: Rec, key: []const u8) []const u8 {
+        return r.opt(key) orelse "";
+    }
+    pub fn num(r: Rec, key: []const u8) ?u64 {
+        return std.fmt.parseInt(u64, r.val(key) orelse return null, 10) catch null;
+    }
+    pub fn flag(r: Rec, key: []const u8) bool {
+        return std.mem.eql(u8, r.val(key) orelse "", "true");
+    }
+};
+
+fn sv(o: ?Str) []const u8 {
+    return if (o) |x| x.v else "";
+}
+
+pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, context, end };
+
+/// One thing that happened. `rec` is its record (empty when the file has none: written before
+/// records, or the record was lost); `t` its time in ms (UTC).
+pub const Event = struct {
+    kind: Kind,
+    t: ?i64 = null,
+    rec: Rec = .{},
+    text: []const u8 = "", // prompt: its text. reply: the model's text. tool: the result
+    reasoning: []const u8 = "",
+    calls: []const Call = &.{}, // reply: the calls it made
+    name: []const u8 = "", // tool: its name and arguments (JSON, as the model wrote them)
+    args: []const u8 = "",
+    status: []const u8 = "", // tool: recorded, else read off the result where that is certain, else ""
+    exit: ?u32 = null,
+};
+pub const Call = struct { name: []const u8, args: []const u8 };
+
+/// Session text to events. Slices live as long as the text and the reader.
+pub const Reader = struct {
+    it: std.mem.SplitIterator(u8, .scalar),
+    region: Buf,
+    fba: std.heap.FixedBufferAllocator,
+    pending: Rec = .{}, // a prompt, request or tool record waiting for its message
+    redo: ?[]const u8 = null,
+    calls: []Call = &.{},
+    next_call: usize = 0,
+    first: bool = true,
+    clean: bool = false, // the caller prints text, not JSON: names come back on one line (see Rec.clean)
+
+    /// The reader must stay where it is afterwards: records point back at its allocator.
+    pub fn init(r: *Reader, text: []const u8) void {
+        r.* = .{ .it = std.mem.splitScalar(u8, text, '\n'), .region = Buf.init(1 << 30), .fba = undefined };
+        _ = r.region.extend(0);
+        r.fba = std.heap.FixedBufferAllocator.init(r.region.base.?[0..r.region.cap]);
+    }
+    pub fn deinit(r: *Reader) void {
+        r.region.free();
+    }
+
+    pub fn next(r: *Reader) ?Event {
+        const eq = std.mem.eql;
+        while (true) {
+            const line = r.redo orelse r.it.next() orelse return r.unanswered() orelse r.takeRequest();
+            r.redo = null;
+            const was_first = r.first;
+            r.first = false;
+            if (line.len < 2 or line[0] != '{' or line[line.len - 1] != '}') continue; // torn by a crash
+            if (std.mem.startsWith(u8, line, "{\"awl\":")) {
+                const l = Rec{ .raw = line, .mem = &r.fba, .clean = r.clean };
+                const k = l.str("awl");
+                if (!l.has("t")) { // the meta line
+                    if (was_first or l.has("cwd")) return .{ .kind = .session, .rec = l };
+                    continue;
+                }
+                const is_request = eq(u8, k, "request");
+                // a new process, prompt, request or the run's end: calls still waiting never got a result
+                if (is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
+                    r.redo = line;
+                    return e;
+                };
+                // a request with no reply after it (it failed, or was a summary's) stands alone
+                if (!eq(u8, k, "approval")) if (r.takeRequest()) |e| {
+                    r.redo = line;
+                    return e;
+                };
+                if (eq(u8, k, "prompt") or eq(u8, k, "tool") or (is_request and !l.has("error"))) {
+                    r.pending = l;
+                    continue;
+                }
+                const ek: Kind = if (is_request) .request else std.meta.stringToEnum(Kind, k) orelse continue;
+                if (ek == .session or ek == .reply or ek == .prompt or ek == .tool) continue;
+                return .{ .kind = ek, .t = parseStamp(l.str("t")), .rec = l };
+            }
+            const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch continue;
+            const role = l.role.v;
+            const want: []const u8 = if (eq(u8, role, "user")) "prompt" else if (eq(u8, role, "assistant")) "request" else if (eq(u8, role, "tool")) "tool" else continue;
+            if (want[0] != 't') if (r.unanswered()) |e| {
+                r.redo = line;
+                return e;
+            };
+            var e = Event{ .kind = .prompt, .text = sv(l.content) };
+            if (eq(u8, r.pending.str("awl"), want)) {
+                e.rec = r.pending;
+                e.t = parseStamp(e.rec.str("t"));
+            } else if (r.takeRequest()) |req| {
+                r.redo = line;
+                return req;
+            }
+            r.pending = .{};
+            if (want[0] == 'r') {
+                e.kind = .reply;
+                e.reasoning = sv(l.reasoning_content);
+                const tc = l.tool_calls orelse &.{};
+                r.calls = r.fba.allocator().alloc(Call, tc.len) catch &.{};
+                for (r.calls, 0..) |*c, i| c.* = .{ .name = r.oneLine(tc[i].function.name.v), .args = tc[i].function.arguments.v };
+                r.next_call = 0;
+                e.calls = r.calls;
+            } else if (want[0] == 't') {
+                e.kind = .tool;
+                if (r.next_call < r.calls.len) {
+                    e.name = r.calls[r.next_call].name;
+                    e.args = r.calls[r.next_call].args;
+                    r.next_call += 1;
+                }
+                if (e.rec.opt("tool")) |n| e.name = n;
+                if (e.rec.opt("status")) |st| {
+                    e.status = st;
+                    if (e.rec.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
+                } else statusFromText(&e);
+            }
+            return e;
+        }
+    }
+
+    /// A tool's name as the model wrote it, on one line when the caller prints text.
+    fn oneLine(r: *Reader, name: []const u8) []const u8 {
+        if (!r.clean) return name;
+        const out = r.fba.allocator().dupe(u8, name) catch return "";
+        for (out) |*c| if (c.* < 0x20 or c.* == 0x7f) {
+            c.* = ' ';
+        };
+        return out;
+    }
+
+    /// The next call of the last reply that has no result in the file: awl was stopped (killed, its
+    /// terminal closed, the disk full) while the call ran or waited, or is still running it. Its
+    /// record, when that much was written, says how it went; else its status is "unfinished".
+    fn unanswered(r: *Reader) ?Event {
+        const rec: Rec = if (std.mem.eql(u8, r.pending.str("awl"), "tool")) r.pending else .{};
+        if (r.next_call >= r.calls.len and rec.raw.len == 0) return null;
+        r.pending = .{};
+        var e = Event{ .kind = .tool, .rec = rec, .t = parseStamp(rec.str("t")), .status = rec.opt("status") orelse "unfinished" };
+        if (r.next_call < r.calls.len) {
+            e.name = r.calls[r.next_call].name;
+            e.args = r.calls[r.next_call].args;
+            r.next_call += 1;
+        }
+        if (rec.opt("tool")) |n| e.name = n;
+        if (rec.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
+        return e;
+    }
+
+    /// The waiting record, if it is a request: an event of its own. Any other is dropped (a prompt
+    /// record whose message never came).
+    fn takeRequest(r: *Reader) ?Event {
+        const p = r.pending;
+        r.pending = .{};
+        if (!std.mem.eql(u8, p.str("awl"), "request")) return null;
+        return .{ .kind = .request, .t = parseStamp(p.str("t")), .rec = p };
+    }
+};
+
+/// A tool result with no record (a session from before records): how it ended, where the result's
+/// own wording settles it (the stable openings and endings in docs/embedding.md). "" otherwise.
+fn statusFromText(e: *Event) void {
+    const t = e.text;
+    const sw = std.mem.startsWith;
+    const bash = std.mem.eql(u8, e.name, "bash");
+    e.status = if (sw(u8, t, "not run: ") or sw(u8, t, "not read: ") or sw(u8, t, "not written: ") or sw(u8, t, "Plan mode: ") or sw(u8, t, "too many background jobs")) "refused" else if (sw(u8, t, "The user declined")) "declined" else if (sw(u8, t, "invalid arguments for ")) "invalid" else if (sw(u8, t, "unknown tool: ")) "unknown" else if (sw(u8, t, "[not run: ")) "cut" else if (sw(u8, t, "[skipped: ")) "skipped" else if (std.mem.indexOf(u8, t, "[interrupted by user]") != null) "interrupted" else if (bash and (std.mem.indexOf(u8, t, "\n[timed out after ") != null or std.mem.indexOf(u8, t, "\n[still running after ") != null)) "timeout" else if (bash and sw(u8, t, "started background job ")) "background" else if (sw(u8, t, "wrote ") or sw(u8, t, "edited ") or sw(u8, t, "replaced ")) "ok" else "";
+    if (bash and e.status.len == 0) if (std.mem.lastIndexOf(u8, t, "\n[exit ")) |i| {
+        const rest = t[i + 7 ..];
+        const end = std.mem.indexOfScalar(u8, rest, ']') orelse return;
+        e.exit = std.fmt.parseInt(u32, rest[0..end], 10) catch return;
+        e.status = "failed";
+    };
+}
+
+// ---- totals ----
+
+var files_b: [512][]const u8 = undefined; // one Stats at a time uses it
+
+pub const Stats = struct {
+    start: ?i64 = null, // first and last recorded time
+    last: ?i64 = null,
+    worked_ms: u64 = 0, // the runs' own durations
+    run_in: u64 = 0, // tokens of the run in progress; at its end record, of the run that just ended
+    run_out: u64 = 0,
+    run_open: bool = false,
+    prompts: usize = 0,
+    requests: usize = 0,
+    in: u64 = 0,
+    out: u64 = 0,
+    cached: u64 = 0,
+    estimated: bool = false,
+    tools: usize = 0,
+    commands: usize = 0, // bash calls that started
+    failed: usize = 0,
+    timed_out: usize = 0,
+    interrupted: usize = 0,
+    refused: usize = 0,
+    declined: usize = 0,
+    unfinished: usize = 0, // calls with no result
+    no_end: usize = 0, // runs with no end record: awl was stopped mid-run (or the last one is still going)
+    was_open: bool = false, // this start record came while a run was open: the process before was stopped
+    yes: usize = 0,
+    no: usize = 0,
+    net_yes: usize = 0,
+    resets: usize = 0,
+    files: *[512][]const u8 = &files_b, // paths write/edit changed, each once
+    n_files: usize = 0,
+    more_files: usize = 0,
+    model: []const u8 = "",
+    cwd: []const u8 = "",
+    ui: []const u8 = "",
+    first_prompt: []const u8 = "",
+
+    fn openRun(st: *Stats) void {
+        st.run_open = true;
+        st.run_in = 0;
+        st.run_out = 0;
+    }
+
+    pub fn add(st: *Stats, e: *const Event, a: std.mem.Allocator) void {
+        const eq = std.mem.eql;
+        if (e.t) |t| {
+            if (st.start == null) st.start = t;
+            st.last = t + @as(i64, @intCast(if (e.kind == .end) 0 else @min(e.rec.num("ms") orelse 0, 1 << 40))); // an end record is stamped at the end
+        }
+        switch (e.kind) {
+            .session => {
+                st.cwd = e.rec.str("cwd");
+                st.model = e.rec.str("model");
+            },
+            .start => {
+                st.was_open = st.run_open;
+                if (st.run_open) st.no_end += 1;
+                st.run_open = false;
+                if (st.ui.len == 0) st.ui = e.rec.str("ui");
+                if (e.rec.opt("model")) |m| st.model = m;
+            },
+            .prompt => {
+                const note = if (e.rec.opt("by")) |by| eq(u8, by, "awl") else awlNote(e.text);
+                if (note) return;
+                if (e.rec.raw.len > 0 and !st.run_open) st.openRun();
+                st.prompts += 1;
+                if (st.first_prompt.len == 0) st.first_prompt = afterNotes(e.text);
+            },
+            .reply, .request => {
+                if (e.rec.raw.len == 0) return;
+                st.requests += 1;
+                if (!st.run_open) st.openRun();
+                st.in += e.rec.num("in") orelse 0;
+                st.out += e.rec.num("out") orelse 0;
+                st.run_in += e.rec.num("in") orelse 0;
+                st.run_out += e.rec.num("out") orelse 0;
+                st.cached += e.rec.num("cached") orelse 0;
+                if (e.rec.flag("estimated")) st.estimated = true;
+                if (e.rec.opt("model")) |m| st.model = m;
+            },
+            .tool => {
+                st.tools += 1;
+                const z = e.status;
+                const not_run = eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "invalid") or eq(u8, z, "cut") or eq(u8, z, "skipped") or eq(u8, z, "unknown") or eq(u8, z, "unfinished");
+                if (eq(u8, z, "unfinished")) st.unfinished += 1;
+                if (eq(u8, z, "refused")) st.refused += 1;
+                if (eq(u8, z, "declined")) st.declined += 1;
+                if (eq(u8, e.name, "bash") and !not_run) {
+                    st.commands += 1;
+                    if (eq(u8, z, "failed")) st.failed += 1;
+                    if (eq(u8, z, "timeout")) st.timed_out += 1;
+                    if (eq(u8, z, "interrupted")) st.interrupted += 1;
+                }
+                if ((eq(u8, e.name, "write") or eq(u8, e.name, "edit")) and eq(u8, z, "ok")) {
+                    const p = arg(e.args, "path", a) orelse return;
+                    for (st.files[0..st.n_files]) |f| if (eq(u8, f, p)) return;
+                    if (st.n_files < st.files.len) {
+                        st.files[st.n_files] = p;
+                        st.n_files += 1;
+                    } else st.more_files += 1;
+                }
+            },
+            .approval => {
+                const ans = e.rec.str("answer");
+                if (eq(u8, ans, "no")) st.no += 1 else if (!eq(u8, ans, "stop")) {
+                    st.yes += 1;
+                    if (eq(u8, e.rec.str("for"), "network")) st.net_yes += 1;
+                }
+            },
+            .context => {
+                if (!eq(u8, e.rec.str("action"), "elide")) st.resets += 1;
+            },
+            .end => {
+                st.worked_ms += e.rec.num("ms") orelse 0;
+                st.run_open = false;
+            },
+            .mode => {},
+        }
+    }
+};
+
+/// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
+fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
+    const buf = a.alloc(u8, args.len) catch return null;
+    const v = @import("agents.zig").field(args, key, buf);
+    return if (v.len > 0) v else null;
+}
+
+/// A user message awl wrote itself, in a session without records to say so.
+fn awlNote(t: []const u8) bool {
+    for ([_][]const u8{ "[awl: ", "[Your last reply hit", "[Earlier work, summarized", "[Context reset:" }) |p| if (std.mem.startsWith(u8, t, p)) return true;
+    return false;
+}
+
+/// A prompt without the [note] awl put before it (/undo, /mode, !cmd).
+fn afterNotes(t: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, t, "[")) if (std.mem.indexOf(u8, t, "]\n\n")) |k| return t[k + 3 ..];
+    return t;
+}
+
+// ---- time ----
+
+/// "2026-12-12T18:03:11.482Z" to ms since 1970; null if it is not that.
+pub fn parseStamp(t: []const u8) ?i64 {
+    if (t.len < 19 or t[4] != '-' or t[10] != 'T') return null;
+    const n = struct {
+        fn n(x: []const u8) ?i64 {
+            return std.fmt.parseInt(i64, x, 10) catch null;
+        }
+    }.n;
+    const secs = (daysFromCivil(n(t[0..4]) orelse return null, n(t[5..7]) orelse return null, n(t[8..10]) orelse return null)) * 86400 +
+        (n(t[11..13]) orelse return null) * 3600 + (n(t[14..16]) orelse return null) * 60 + (n(t[17..19]) orelse return null);
+    const ms = if (t.len >= 23 and t[19] == '.') n(t[20..23]) orelse 0 else 0;
+    if (secs < 0 or secs > 253402300799 or ms < 0) return null; // 1970 to 9999: what the printing code takes
+    return secs * 1000 + ms;
+}
+
+/// A session file name's start, "20261022-152614-…" (UTC), in ms.
+fn nameTime(f: []const u8) ?i64 {
+    if (f.len < 15 or f[8] != '-') return null;
+    var b: [24]u8 = undefined;
+    return parseStamp(std.fmt.bufPrint(&b, "{s}-{s}-{s}T{s}:{s}:{s}", .{ f[0..4], f[4..6], f[6..8], f[9..11], f[11..13], f[13..15] }) catch return null);
+}
+
+/// Days from 1970-01-01 to y-m-d (Howard Hinnant's days_from_civil).
+fn daysFromCivil(y0: i64, m: i64, d: i64) i64 {
+    const y = if (m <= 2) y0 - 1 else y0;
+    const era = @divFloor(y, 400);
+    const yoe = y - era * 400;
+    const doy = @divFloor(153 * @mod(m + 9, 12) + 2, 5) + d - 1;
+    return era * 146097 + yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy - 719468;
+}
+
+const Civil = struct { y: i64, mo: i64, d: i64, h: i64, mi: i64, sec: i64 };
+fn civil(secs: i64) Civil {
+    const days = @divFloor(secs, 86400);
+    const rem = @mod(secs, 86400);
+    // civil_from_days
+    const z = days + 719468;
+    const era = @divFloor(z, 146097);
+    const doe = z - era * 146097;
+    const yoe = @divFloor(doe - @divFloor(doe, 1460) + @divFloor(doe, 36524) - @divFloor(doe, 146096), 365);
+    const doy = doe - (365 * yoe + @divFloor(yoe, 4) - @divFloor(yoe, 100));
+    const mp = @divFloor(5 * doy + 2, 153);
+    const mo = if (mp < 10) mp + 3 else mp - 9;
+    return .{ .y = yoe + era * 400 + @as(i64, if (mo <= 2) 1 else 0), .mo = mo, .d = doy - @divFloor(153 * mp + 2, 5) + 1, .h = @divFloor(rem, 3600), .mi = @divFloor(@mod(rem, 3600), 60), .sec = @mod(rem, 60) };
+}
+
+/// The user's time zone: the offset from UTC at any moment. From TZ (a zone name, a file, or a
+/// POSIX rule such as CET-1CEST,M3.5.0,M10.5.0/3), else /etc/localtime, else UTC. Reads the
+/// zone file's 64-bit transitions and, past the last one, the rule in its footer.
+var zone_file: [16384]u8 = undefined; // the zone file a Zone's slices point into (one zone per process)
+
+pub const Zone = struct {
+    trans: []const u8 = "", // big-endian i64 each
+    idx: []const u8 = "",
+    types: []const u8 = "", // 6 bytes each: i32 offset, isdst, abbreviation index
+    rule: ?Rule = null,
+    fixed: i64 = 0,
+
+    const Rule = struct { std: i64, dst: i64, start: When = .{}, end: When = .{}, has_dst: bool = false };
+    const When = struct { kind: u8 = 'M', a: i64 = 0, b: i64 = 0, c: i64 = 0, time: i64 = 7200 };
+
+    pub fn load(z: *Zone) void {
+        z.* = .{};
+        var pb: [512]u8 = undefined;
+        var p: []const u8 = "/etc/localtime";
+        if (sys.getenv("TZ")) |tz0| {
+            const tz = if (tz0.len > 0 and tz0[0] == ':') tz0[1..] else tz0;
+            if (tz.len == 0) return;
+            p = if (tz[0] == '/') tz else std.fmt.bufPrint(&pb, "/usr/share/zoneinfo/{s}", .{tz}) catch return;
+            if (!z.file(p)) z.rule = parseRule(tz);
+            return;
+        }
+        _ = z.file(p);
+    }
+
+    fn file(z: *Zone, p: []const u8) bool {
+        const d = sys.readFile(p, &zone_file) catch return false;
+        if (d.len < 44 or !std.mem.eql(u8, d[0..4], "TZif") or d[4] < '2') return false;
+        const be = struct {
+            fn u(b: []const u8) usize {
+                return std.mem.readInt(u32, b[0..4], .big);
+            }
+        }.u;
+        // skip the 32-bit block
+        const v1 = be(d[32..]) * 5 + be(d[36..]) * 6 + be(d[40..]) + be(d[28..]) * 8 + be(d[24..]) + be(d[20..]);
+        const h = 44 + v1;
+        if (d.len < h + 44 or !std.mem.eql(u8, d[h..][0..4], "TZif")) return false;
+        const timecnt = be(d[h + 32 ..]);
+        const typecnt = be(d[h + 36 ..]);
+        var at = h + 44;
+        const body = timecnt * 9 + typecnt * 6 + be(d[h + 40 ..]) + be(d[h + 28 ..]) * 12 + be(d[h + 24 ..]) + be(d[h + 20 ..]);
+        if (d.len < at + body or typecnt == 0) return false;
+        z.trans = d[at .. at + timecnt * 8];
+        at += timecnt * 8;
+        z.idx = d[at .. at + timecnt];
+        at += timecnt;
+        z.types = d[at .. at + typecnt * 6];
+        const foot = d[h + 44 + body ..];
+        if (foot.len > 2 and foot[0] == '\n') z.rule = parseRule(foot[1 .. std.mem.indexOfScalarPos(u8, foot, 1, '\n') orelse foot.len]);
+        return true;
+    }
+
+    fn typeOffset(z: *const Zone, i: usize) i64 {
+        if (i * 6 + 4 > z.types.len) return 0;
+        return std.mem.readInt(i32, z.types[i * 6 ..][0..4], .big);
+    }
+
+    /// Seconds east of UTC at `secs` (UTC).
+    pub fn offset(z: *const Zone, secs: i64) i64 {
+        const n = z.trans.len / 8;
+        const at = struct {
+            fn f(tr: []const u8, i: usize) i64 {
+                return std.mem.readInt(i64, tr[i * 8 ..][0..8], .big);
+            }
+        }.f;
+        if (n > 0 and secs < at(z.trans, n - 1)) {
+            if (secs < at(z.trans, 0)) return z.typeOffset(0);
+            var lo: usize = 0; // the last transition at or before secs
+            var hi: usize = n - 1;
+            while (hi - lo > 1) {
+                const mid = (lo + hi) / 2;
+                if (at(z.trans, mid) <= secs) lo = mid else hi = mid;
+            }
+            return z.typeOffset(z.idx[lo]);
+        }
+        if (z.rule) |r| return ruleOffset(r, secs);
+        if (n > 0) return z.typeOffset(z.idx[n - 1]);
+        return if (z.types.len > 0) z.typeOffset(0) else z.fixed;
+    }
+
+    fn ruleOffset(r: Rule, secs: i64) i64 {
+        if (!r.has_dst) return r.std;
+        const y = civil(secs + r.std).y;
+        const start = whenSecs(r.start, y) - r.std; // in UTC
+        const end = whenSecs(r.end, y) - r.dst;
+        const in_dst = if (start < end) secs >= start and secs < end else !(secs >= end and secs < start);
+        return if (in_dst) r.dst else r.std;
+    }
+
+    /// A rule's moment in year `y`, as local seconds since 1970.
+    fn whenSecs(w: When, y: i64) i64 {
+        const jan1 = daysFromCivil(y, 1, 1);
+        const leap = @mod(y, 4) == 0 and (@mod(y, 100) != 0 or @mod(y, 400) == 0);
+        const day = switch (w.kind) {
+            'J' => jan1 + w.a - 1 + @as(i64, if (leap and w.a > 59) 1 else 0), // 1..365, Feb 29 never counted
+            'n' => jan1 + w.a,
+            else => blk: { // M: month a, week b (5 = last), weekday c (0 = Sunday)
+                const first = daysFromCivil(y, w.a, 1);
+                const wd = @mod(first + 4, 7); // 1970-01-01 was a Thursday
+                var d = first + @mod(w.c - wd, 7) + (w.b - 1) * 7;
+                const next = if (w.a == 12) daysFromCivil(y + 1, 1, 1) else daysFromCivil(y, w.a + 1, 1);
+                while (d >= next) d -= 7;
+                break :blk d;
+            },
+        };
+        return day * 86400 + w.time;
+    }
+
+    /// "CST6CDT,M3.2.0,M11.1.0", "<+03>-3", "UTC0". Null if it is not a POSIX TZ rule.
+    fn parseRule(t: []const u8) ?Rule {
+        var i: usize = 0;
+        if (!skipName(t, &i)) return null;
+        var r = Rule{ .std = -(hms(t, &i) orelse return if (i == t.len) Rule{ .std = 0, .dst = 0 } else null), .dst = 0 };
+        r.dst = r.std + 3600;
+        if (i == t.len) return r;
+        if (!skipName(t, &i)) return null;
+        r.has_dst = true;
+        if (i < t.len and t[i] != ',') r.dst = -(hms(t, &i) orelse return null);
+        if (i == t.len) { // no rule given: the US one, as the C library assumes
+            r.start = .{ .a = 3, .b = 2, .c = 0 };
+            r.end = .{ .a = 11, .b = 1, .c = 0 };
+            return r;
+        }
+        r.start = when(t, &i) orelse return null;
+        r.end = when(t, &i) orelse return null;
+        return r;
+    }
+
+    fn skipName(t: []const u8, i: *usize) bool {
+        const from = i.*;
+        if (i.* < t.len and t[i.*] == '<') {
+            i.* = (std.mem.indexOfScalarPos(u8, t, i.*, '>') orelse return false) + 1;
+            return true;
+        }
+        while (i.* < t.len and std.ascii.isAlphabetic(t[i.*])) i.* += 1;
+        return i.* - from >= 3;
+    }
+
+    /// [+-]hh[:mm[:ss]] in seconds.
+    fn hms(t: []const u8, i: *usize) ?i64 {
+        var sign: i64 = 1;
+        if (i.* < t.len and (t[i.*] == '-' or t[i.*] == '+')) {
+            if (t[i.*] == '-') sign = -1;
+            i.* += 1;
+        }
+        var total: i64 = 0;
+        var unit: i64 = 3600;
+        var any = false;
+        while (unit > 0) : (unit = @divTrunc(unit, 60)) {
+            const from = i.*;
+            while (i.* < t.len and std.ascii.isDigit(t[i.*])) i.* += 1;
+            if (i.* == from) break;
+            any = true;
+            total += unit * (std.fmt.parseInt(i64, t[from..i.*], 10) catch return null);
+            if (i.* < t.len and t[i.*] == ':') i.* += 1 else break;
+        }
+        return if (any) sign * total else null;
+    }
+
+    fn when(t: []const u8, i: *usize) ?When {
+        if (i.* >= t.len or t[i.*] != ',') return null;
+        i.* += 1;
+        var w = When{};
+        const num = struct {
+            fn f(x: []const u8, k: *usize) ?i64 {
+                const from = k.*;
+                while (k.* < x.len and std.ascii.isDigit(x[k.*])) k.* += 1;
+                return std.fmt.parseInt(i64, x[from..k.*], 10) catch null;
+            }
+        }.f;
+        if (i.* < t.len and t[i.*] == 'M') {
+            i.* += 1;
+            w.a = num(t, i) orelse return null;
+            if (i.* >= t.len or t[i.*] != '.') return null;
+            i.* += 1;
+            w.b = num(t, i) orelse return null;
+            if (i.* >= t.len or t[i.*] != '.') return null;
+            i.* += 1;
+            w.c = num(t, i) orelse return null;
+            if (w.a < 1 or w.a > 12 or w.b < 1 or w.b > 5 or w.c > 6) return null;
+        } else {
+            w.kind = 'n';
+            if (i.* < t.len and t[i.*] == 'J') {
+                w.kind = 'J';
+                i.* += 1;
+            }
+            w.a = num(t, i) orelse return null;
+        }
+        if (i.* < t.len and t[i.*] == '/') {
+            i.* += 1;
+            w.time = hms(t, i) orelse return null;
+        }
+        return w;
+    }
+
+    /// The UTC second at which local day y-m-d starts.
+    fn dayStart(z: *const Zone, y: i64, m: i64, d: i64) i64 {
+        const local = daysFromCivil(y, m, d) * 86400;
+        return local - z.offset(local - z.offset(local));
+    }
+
+    /// "2026-12-12 18:03" (or with seconds) for `ms`, local.
+    fn fmt(z: *const Zone, ms: i64, secs: bool, out: []u8) []const u8 {
+        const c = civil(@divFloor(ms, 1000) + z.offset(@divFloor(ms, 1000)));
+        return (if (secs) std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.y)), @as(u64, @intCast(c.mo)), @as(u64, @intCast(c.d)), @as(u64, @intCast(c.h)), @as(u64, @intCast(c.mi)), @as(u64, @intCast(c.sec)) }) else std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.y)), @as(u64, @intCast(c.mo)), @as(u64, @intCast(c.d)), @as(u64, @intCast(c.h)), @as(u64, @intCast(c.mi)) })) catch "";
+    }
+
+    /// "UTC" or "+01:00" at `ms`.
+    fn name(z: *const Zone, ms: i64, out: []u8) []const u8 {
+        const o = z.offset(@divFloor(ms, 1000));
+        if (o == 0) return "UTC";
+        const a: u64 = @intCast(if (o < 0) -o else o);
+        return std.fmt.bufPrint(out, "{c}{d:0>2}:{d:0>2}", .{ @as(u8, if (o < 0) '-' else '+'), a / 3600, a % 3600 / 60 }) catch "";
+    }
+};
+
+/// 850ms, 12.3s, 4m05s, 2h07m, 3d04h.
+pub fn fmtDur(ms: u64, b: []u8) []const u8 {
+    const sec = ms / 1000;
+    return (if (ms < 1000) std.fmt.bufPrint(b, "{d}ms", .{ms}) else if (sec < 60) std.fmt.bufPrint(b, "{d}.{d}s", .{ sec, ms % 1000 / 100 }) else if (sec < 3600) std.fmt.bufPrint(b, "{d}m{d:0>2}s", .{ sec / 60, sec % 60 }) else if (sec < 86400) std.fmt.bufPrint(b, "{d}h{d:0>2}m", .{ sec / 3600, sec / 60 % 60 }) else std.fmt.bufPrint(b, "{d}d{d:0>2}h", .{ sec / 86400, sec / 3600 % 24 })) catch "";
+}
+
+// ---- printing ----
+
+pub const Opts = struct { full: bool = false, color: bool = false, zone: *const Zone };
+
+const dim = "\x1b[2m";
+const red = "\x1b[31m";
+const bold = "\x1b[1m";
+const plain = "\x1b[0m";
+
+fn paint(o: *Buf, opts: Opts, code: []const u8, text: []const u8) void {
+    if (opts.color and text.len > 0) o.add(code);
+    o.add(text);
+    if (opts.color and text.len > 0) o.add(plain);
+}
+
+/// `text` as indented lines: all of it, or the first `keep` lines and a count of the rest.
+fn block(o: *Buf, opts: Opts, text0: []const u8, keep: usize, label: []const u8) void {
+    const text = std.mem.trim(u8, text0, "\r\n");
+    if (text.len == 0) return;
+    const total = std.mem.count(u8, text, "\n") + 1;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (it.next()) |line| : (n += 1) {
+        if (!opts.full and n == keep and total > keep + 1) {
+            if (opts.color) o.add(dim);
+            o.print("    … {d} more lines (--full)", .{total - keep});
+            if (opts.color) o.add(plain);
+            o.byte('\n');
+            return;
+        }
+        if (line.len == 0 and !(n == 0 and label.len > 0)) {
+            o.byte('\n');
+            continue;
+        }
+        o.add("    ");
+        if (n == 0) o.add(label);
+        const cut = if (opts.full) line.len else cutAt(line, 400);
+        if (opts.color and label.len > 0) o.add(dim);
+        o.add(line[0..cut]);
+        if (cut < line.len) o.add("…");
+        if (opts.color and label.len > 0) o.add(plain);
+        o.byte('\n');
+    }
+}
+
+/// What a session holds is whatever a model wrote and a command printed. Before it reaches the
+/// reader's terminal, every control byte in `b` except a line break and a tab becomes "?", and so
+/// does a C1 control character (U+0080 to U+009F: some terminals obey U+009B like ESC [). With
+/// `color`, the four codes awl writes itself stay. `after_c2`: the bytes before `b` ended in 0xC2.
+fn scrub(b: []u8, color: bool, after_c2: bool) void {
+    if (after_c2 and b.len > 0 and b[0] >= 0x80 and b[0] < 0xA0) b[0] = '?';
+    var i: usize = 0;
+    while (i < b.len) : (i += 1) {
+        const c = b[i];
+        if (c == 0x1b and color and i + 3 < b.len and b[i + 1] == '[') {
+            const n: usize = if (b[i + 2] == '3' and b[i + 3] == '1') 4 else 3; // dim, bold, plain: one digit; red: 31
+            if ((n == 4 or (b[i + 2] >= '0' and b[i + 2] <= '2')) and i + n < b.len and b[i + n] == 'm') {
+                i += n;
+                continue;
+            }
+        }
+        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) {
+            b[i] = '?';
+        } else if (c == 0xC2 and i + 1 < b.len and b[i + 1] >= 0x80 and b[i + 1] < 0xA0) {
+            b[i] = '?';
+            b[i + 1] = '?';
+        }
+    }
+}
+
+/// A command of several lines, whole: the later lines indented under the first.
+fn addLines(o: *Buf, t: []const u8) void {
+    for (t) |c| if (c == '\n') o.add("\n            ") else o.byte(c);
+}
+
+/// At most `max` bytes of `t`, whole UTF-8 characters.
+fn cutAt(t: []const u8, max: usize) usize {
+    if (t.len <= max) return t.len;
+    var n = max;
+    while (n > 0 and t[n] & 0xC0 == 0x80) n -= 1;
+    return n;
+}
+
+fn oneLine(o: *Buf, t: []const u8, max: usize) void {
+    const cut = cutAt(t, max);
+    for (t[0..cut]) |c| o.byte(if (c < 0x20 or c == 0x7f) ' ' else c);
+    if (cut < t.len) o.add("…");
+}
+
+fn clock(o: *Buf, opts: Opts, t: ?i64, day: *i64) void {
+    const ms = t orelse {
+        paint(o, opts, dim, "--:--:--");
+        o.add("  ");
+        return;
+    };
+    const local = @divFloor(ms, 1000) + opts.zone.offset(@divFloor(ms, 1000));
+    const c = civil(local);
+    const d = @divFloor(local, 86400);
+    if (d != day.*) {
+        if (day.* != std.math.minInt(i64)) {
+            var db: [40]u8 = undefined;
+            paint(o, opts, dim, std.fmt.bufPrint(&db, "── {d:0>4}-{d:0>2}-{d:0>2} ──", .{ @as(u64, @intCast(c.y)), @as(u64, @intCast(c.mo)), @as(u64, @intCast(c.d)) }) catch "");
+            o.add("\n\n");
+        }
+        day.* = d;
+    }
+    var b: [16]u8 = undefined;
+    paint(o, opts, dim, std.fmt.bufPrint(&b, "{d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.h)), @as(u64, @intCast(c.mi)), @as(u64, @intCast(c.sec)) }) catch "");
+    o.add("  ");
+}
+
+fn byWord(by: []const u8) []const u8 {
+    const eq = std.mem.eql;
+    return if (eq(u8, by, "user")) "the user" else if (eq(u8, by, "mode")) "the mode" else if (eq(u8, by, "env")) "a setting" else if (eq(u8, by, "sandbox")) "the sandbox" else if (eq(u8, by, "prefix")) "an allowed prefix" else by;
+}
+
+/// One event of a timeline as text. `day`: the local day of the event before (start with minInt).
+/// `st`: the totals with this event already added (an end line shows its run's tokens from them).
+pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i64, a: std.mem.Allocator) void {
+    const eq = std.mem.eql;
+    var db: [24]u8 = undefined;
+    var ib: [16]u8 = undefined;
+    const r = e.rec;
+    switch (e.kind) {
+        .session => return,
+        .start => {
+            if (st.was_open) noEnd(o, opts);
+            clock(o, opts, e.t, day);
+            const how = r.str("how");
+            o.print("awl {s} ({s}) {s} · {s} · mode {s} · sandbox {s} · network {s}", .{ r.str("version"), r.str("commit"), if (eq(u8, how, "new")) "started" else if (eq(u8, how, "resume")) "resumed the session" else "rewound the session", r.str("ui"), r.str("mode"), r.str("sandbox"), r.str("network") });
+            o.print("\n          model {s} at {s}", .{ r.str("model"), r.str("endpoint") });
+            if (r.opt("git_commit")) |c| o.print("\n          git {s}{s}{s}", .{ if (r.str("git_branch").len > 0) r.str("git_branch") else "detached", if (c.len > 0) " " else "", c });
+            o.byte('\n');
+        },
+        .prompt => {
+            clock(o, opts, e.t, day);
+            const by = r.str("by");
+            const who = if (eq(u8, by, "steer")) "you (while it worked)" else if (eq(u8, by, "awl") or (by.len == 0 and awlNote(e.text))) "awl (a note to the model)" else "you";
+            paint(o, opts, bold, who);
+            o.byte('\n');
+            block(o, opts, e.text, if (who[0] == 'a') 3 else 40, "");
+        },
+        .reply => {
+            clock(o, opts, e.t, day);
+            paint(o, opts, bold, r.opt("model") orelse "model");
+            requestTail(o, r);
+            o.byte('\n');
+            block(o, opts, e.reasoning, 3, "thinking: ");
+            block(o, opts, e.text, 40, "");
+            if (e.text.len == 0 and e.reasoning.len == 0 and e.calls.len == 0) o.add("    (empty reply)\n");
+        },
+        .request => {
+            clock(o, opts, e.t, day);
+            if (r.opt("error")) |err| {
+                if (eq(u8, err, "Cancel")) o.add("model request stopped by the user") else {
+                    paint(o, opts, red, "model request failed");
+                    o.print(": {s}", .{err});
+                }
+                if (r.num("http")) |h| o.print(" {d}", .{h});
+                if (r.opt("detail")) |d| {
+                    o.add(" (");
+                    oneLine(o, d, 200);
+                    o.byte(')');
+                }
+            } else o.print("model request{s}{s}", .{ if (r.has("purpose")) " for a " else "", r.str("purpose") });
+            requestTail(o, r);
+            o.byte('\n');
+        },
+        .tool => {
+            clock(o, opts, e.t, day);
+            paint(o, opts, bold, if (e.name.len > 0) e.name else "tool");
+            o.byte(' ');
+            const is_bash = eq(u8, e.name, "bash");
+            if (arg(e.args, if (is_bash) "command" else "path", a)) |v| {
+                if (opts.full and is_bash) addLines(o, v) else if (opts.full) o.add(e.args) else oneLine(o, v, 200);
+                if (is_bash and (std.mem.indexOf(u8, e.args, "\"background\": true") != null or std.mem.indexOf(u8, e.args, "\"background\":true") != null)) o.add(" (background)");
+            } else if (opts.full) o.add(e.args) else oneLine(o, e.args, 200);
+            o.add(" · ");
+            const z = e.status;
+            const ran = eq(u8, z, "ok") or eq(u8, z, "failed") or eq(u8, z, "timeout") or eq(u8, z, "background") or eq(u8, z, "interrupted");
+            const bad = (ran and z[0] != 'o' and z[0] != 'b') or eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "unfinished");
+            var sb: [96]u8 = undefined;
+            const job = r.num("job");
+            const word = if (z.len == 0)
+                "status not recorded"
+            else if (eq(u8, z, "failed") and e.exit != null)
+                std.fmt.bufPrint(&sb, "FAILED exit {d}", .{e.exit.?}) catch z
+            else if (eq(u8, z, "failed"))
+                "FAILED"
+            else if (eq(u8, z, "timeout"))
+                (if (job) |j| std.fmt.bufPrint(&sb, "TIMED OUT, continues as job {d}", .{j}) catch z else "TIMED OUT")
+            else if (eq(u8, z, "refused"))
+                (if (eq(u8, r.str("by"), "no_terminal")) "REFUSED: nobody to ask (no terminal)" else std.fmt.bufPrint(&sb, "REFUSED by {s}", .{byWord(r.opt("by") orelse "awl")}) catch z)
+            else if (eq(u8, z, "declined"))
+                "DECLINED by the user"
+            else if (eq(u8, z, "interrupted"))
+                "INTERRUPTED"
+            else if (eq(u8, z, "background"))
+                (if (job) |j| std.fmt.bufPrint(&sb, "started as job {d}", .{j}) catch z else "started as a job")
+            else if (eq(u8, z, "cut"))
+                "not run (the reply was cut off)"
+            else if (eq(u8, z, "skipped"))
+                "skipped (interrupted before it)"
+            else if (eq(u8, z, "unfinished"))
+                "NO RESULT: awl was stopped before this finished, or is still running it"
+            else if (eq(u8, z, "invalid"))
+                "invalid arguments"
+            else if (eq(u8, z, "unknown"))
+                "unknown tool"
+            else
+                z;
+            paint(o, opts, if (bad) red else "", word);
+            if (r.flag("net")) o.add(" · with network");
+            if (r.num("ms")) |m| o.print(" · {s}", .{fmtDur(m, &db)});
+            if (r.opt("by")) |by| if (ran and !eq(u8, by, "awl")) o.print(" · allowed by {s}", .{byWord(by)});
+            o.byte('\n');
+            block(o, opts, e.text, 12, "");
+        },
+        .approval => {
+            clock(o, opts, e.t, day);
+            const what = r.str("for");
+            const ans = r.str("answer");
+            o.print("asked the user: {s}? ", .{if (eq(u8, what, "command")) "run this command" else if (eq(u8, what, "file")) "change this file" else if (eq(u8, what, "guarded")) "change this guarded file" else if (eq(u8, what, "network")) "give this command the network" else what});
+            paint(o, opts, if (eq(u8, ans, "no")) red else "", if (eq(u8, ans, "no")) "NO" else if (eq(u8, ans, "stop")) "stopped the run" else if (eq(u8, ans, "always")) "yes, and all from now on" else if (eq(u8, ans, "prefix")) "yes, and always for" else ans);
+            if (r.opt("prefix")) |p| o.print(" `{s}`", .{p});
+            if (r.num("ms")) |m| o.print(" · after {s}", .{fmtDur(m, &db)});
+            o.byte('\n');
+        },
+        .mode => {
+            clock(o, opts, e.t, day);
+            o.print("mode is now {s} (changed by {s})\n", .{ r.str("mode"), if (eq(u8, r.str("by"), "approval")) "the answer above" else byWord(r.str("by")) });
+        },
+        .context => {
+            clock(o, opts, e.t, day);
+            const act = r.str("action");
+            if (eq(u8, act, "elide")) {
+                o.print("context: {d} old tool outputs cut from what the model is sent", .{r.num("outputs") orelse 0});
+            } else o.print("context {s}: {d} older messages {s}", .{ act, r.num("dropped") orelse 0, if (eq(u8, act, "reset")) "dropped from what the model is sent" else "replaced by a summary" });
+            if (r.num("tokens")) |n| o.print(" (about {s} tokens now)", .{fmtTokens(n, &ib)});
+            o.add("; they stay in this file\n");
+        },
+        .end => {
+            clock(o, opts, e.t, day);
+            const oc = r.str("outcome");
+            paint(o, opts, if (eq(u8, oc, "failed")) red else dim, if (eq(u8, oc, "done")) "run finished" else if (eq(u8, oc, "cancelled")) "run stopped by the user" else if (eq(u8, oc, "max_steps")) "run stopped at the step limit" else "run failed");
+            if (r.opt("error")) |err| {
+                o.add(": ");
+                oneLine(o, err, 300);
+            }
+            if (r.num("ms")) |m| o.print(" · {s}", .{fmtDur(m, &db)});
+            if (st.run_in + st.run_out > 0) {
+                var ob: [16]u8 = undefined;
+                o.print(" · ↑{s} ↓{s}", .{ fmtTokens(st.run_in, &ib), fmtTokens(st.run_out, &ob) });
+            }
+            o.byte('\n');
+        },
+    }
+    o.byte('\n');
+}
+
+/// A run with no `end` record: the line that says so.
+fn noEnd(o: *Buf, opts: Opts) void {
+    o.add("          ");
+    paint(o, opts, red, "no end recorded for this run: awl was stopped here (killed, its terminal closed), or is still running");
+    o.add("\n\n");
+}
+
+fn requestTail(o: *Buf, r: Rec) void {
+    var db: [24]u8 = undefined;
+    var ib: [16]u8 = undefined;
+    var ob: [16]u8 = undefined;
+    var cb: [16]u8 = undefined;
+    if (r.num("ms")) |m| o.print(" · {s}", .{fmtDur(m, &db)});
+    if (r.num("in")) |n| {
+        o.print(" · {s}↑{s} ↓{s}", .{ if (r.flag("estimated")) "~" else "", fmtTokens(n, &ib), fmtTokens(r.num("out") orelse 0, &ob) });
+        if (r.num("cached")) |c| if (c > 0) o.print(" ({s} cached)", .{fmtTokens(c, &cb)});
+    }
+}
+
+/// The lines under a timeline: what ran, what did not, what changed, what it cost.
+pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
+    var db: [24]u8 = undefined;
+    var ib: [16]u8 = undefined;
+    var ob: [16]u8 = undefined;
+    var cb: [16]u8 = undefined;
+    paint(o, opts, bold, "summary");
+    o.print("\n  commands run: {d}", .{st.commands});
+    if (st.failed + st.timed_out + st.interrupted > 0) {
+        o.add(" (");
+        var sep: []const u8 = "";
+        for ([_]struct { n: usize, w: []const u8 }{ .{ .n = st.failed, .w = "failed" }, .{ .n = st.timed_out, .w = "timed out" }, .{ .n = st.interrupted, .w = "interrupted" } }) |x| if (x.n > 0) {
+            o.print("{s}{d} {s}", .{ sep, x.n, x.w });
+            sep = ", ";
+        };
+        o.byte(')');
+    }
+    o.print("\n  refused: {d} · declined by the user: {d}", .{ st.refused, st.declined });
+    if (st.unfinished + st.no_end > 0) o.print("\n  stopped mid-run: {d} run{s} with no end recorded, {d} call{s} with no result", .{ st.no_end, if (st.no_end == 1) "" else "s", st.unfinished, if (st.unfinished == 1) "" else "s" });
+    o.print("\n  approvals: {d} yes, {d} no · network approvals: {d}", .{ st.yes, st.no, st.net_yes });
+    o.print("\n  files written: {d}", .{st.n_files + st.more_files});
+    const named = @min(st.n_files, 32);
+    for (st.files[0..named], 0..) |f, i| {
+        o.add(if (i == 0) " (" else ", ");
+        oneLine(o, f, 120);
+    }
+    const more = st.n_files - named + st.more_files;
+    if (more > 0) o.print(", {d} more", .{more});
+    if (st.n_files > 0) o.byte(')');
+    o.print("\n  totals: {d} prompt{s}, {d} tool call{s}", .{ st.prompts, if (st.prompts == 1) "" else "s", st.tools, if (st.tools == 1) "" else "s" });
+    if (st.start != null) {
+        o.print(", {d} model request{s}, {s}↑{s} ↓{s} tokens", .{ st.requests, if (st.requests == 1) "" else "s", if (st.estimated) "~" else "", fmtTokens(st.in, &ib), fmtTokens(st.out, &ob) });
+        if (st.cached > 0) o.print(" ({s} cached)", .{fmtTokens(st.cached, &cb)});
+        o.print(", worked {s}", .{fmtDur(st.worked_ms, &db)});
+        if (st.resets > 0) o.print(", {d} context reset{s}", .{ st.resets, if (st.resets == 1) "" else "s" });
+    } else o.add(" (times, tokens and approvals were not recorded: this session is from before awl kept them)");
+    o.byte('\n');
+}
+
+/// One event as a JSON object on one line: {"type":…,"t":…} with the record's fields, then the
+/// message's ("text", "reasoning", "calls", "arguments", "output"). "t" is null when not recorded.
+pub fn jsonEvent(o: *Buf, e: *const Event) void {
+    o.print("{{\"type\":\"{s}\"", .{@tagName(e.kind)});
+    if (e.kind == .session) {
+        o.add(",\"awl\":");
+        bufm.str(o, e.rec.str("awl"));
+        o.add(",\"model\":");
+        bufm.str(o, e.rec.str("model"));
+        o.add(",\"cwd\":");
+        bufm.str(o, e.rec.str("cwd"));
+    } else if (e.rec.raw.len > 0) {
+        // the record as written, from its "t" on, without the closing brace
+        const raw = e.rec.raw;
+        o.add(raw[(std.mem.indexOf(u8, raw, ",\"t\":") orelse raw.len - 1) .. raw.len - 1]);
+    } else o.add(",\"t\":null");
+    switch (e.kind) {
+        .prompt => {
+            o.add(",\"text\":");
+            bufm.str(o, e.text);
+        },
+        .reply => {
+            o.add(",\"text\":");
+            bufm.str(o, e.text);
+            o.add(",\"reasoning\":");
+            bufm.str(o, e.reasoning);
+            o.add(",\"calls\":[");
+            for (e.calls, 0..) |c, i| {
+                if (i > 0) o.byte(',');
+                o.add("{\"name\":");
+                bufm.str(o, c.name);
+                o.add(",\"arguments\":");
+                bufm.str(o, c.args);
+                o.byte('}');
+            }
+            o.byte(']');
+        },
+        .tool => {
+            if (e.rec.raw.len == 0) {
+                o.add(",\"tool\":");
+                bufm.str(o, e.name);
+                if (e.status.len > 0) o.print(",\"status\":\"{s}\"", .{e.status}) else o.add(",\"status\":null");
+                if (e.exit) |x| o.print(",\"exit\":{d}", .{x});
+            }
+            o.add(",\"arguments\":");
+            bufm.str(o, e.args);
+            o.add(",\"output\":");
+            bufm.str(o, e.text);
+        },
+        else => {},
+    }
+    o.add("}\n");
+}
+
+// ---- sessions on disk ----
+
+const File = struct {
+    text: Buf = Buf.init(1 << 31),
+    mtime_ms: i64 = 0,
+
+    fn read(f: *File, p: []const u8) bool {
+        f.text.reset();
+        const fd = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
+        defer sys.close(fd);
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .MTIME = true }, &st)) == .SUCCESS) f.mtime_ms = @as(i64, st.mtime.sec) * 1000;
+        while (true) {
+            const dst = f.text.extend(1 << 16);
+            const n = sys.read(fd, dst) catch 0;
+            f.text.truncate(f.text.len - (dst.len - n));
+            if (n == 0) break;
+        }
+        // a session from before redaction, or written with it off: its keys do not go to the screen
+        if (redact.on) f.text.truncate(redact.scan(f.text.items()).len);
+        return true;
+    }
+};
+
+/// Every session file's name (without .jsonl), newest first, each ending in 0.
+fn names(d: []const u8, into: *Buf) usize {
+    const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return 0;
+    defer sys.close(dfd);
+    var all = Buf.init(64 << 20);
+    defer all.free();
+    var count: usize = 0;
+    var b: [8192]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch break;
+        if (got == 0) break;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            off += e.reclen;
+            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+            if (!std.mem.endsWith(u8, nm, ".jsonl") or nm.len > 72) continue;
+            var slot: [72]u8 = @splat(0);
+            @memcpy(slot[0 .. nm.len - 6], nm[0 .. nm.len - 6]);
+            all.add(&slot);
+            count += 1;
+        }
+    }
+    const rows = std.mem.bytesAsSlice([72]u8, all.items());
+    std.sort.pdq([72]u8, rows, {}, struct {
+        fn gt(_: void, x: [72]u8, y: [72]u8) bool {
+            return std.mem.order(u8, &x, &y) == .gt;
+        }
+    }.gt);
+    for (rows) |*r| {
+        into.add(std.mem.sliceTo(r, 0));
+        into.byte(0);
+    }
+    return count;
+}
+
+fn lower(c: u8) u8 {
+    return std.ascii.toLower(c);
+}
+
+/// Where `needle` (lowercase) is in `hay`, letter case ignored.
+fn find(hay: []const u8, needle: []const u8) ?usize {
+    if (needle.len == 0 or hay.len < needle.len) return null;
+    var i: usize = 0;
+    while (i + needle.len <= hay.len) : (i += 1) {
+        if (lower(hay[i]) != needle[0]) continue;
+        var k: usize = 1;
+        while (k < needle.len and lower(hay[i + k]) == needle[k]) k += 1;
+        if (k == needle.len) return i;
+    }
+    return null;
+}
+
+/// The lines of `text` that hold `needle`, each as "      HH:MM:SS what: line" (at most `left`).
+fn matches(o: *Buf, opts: Opts, t: ?i64, what: []const u8, text: []const u8, needle: []const u8, shown: *usize, total: *usize) void {
+    var rest = text;
+    var base: usize = 0;
+    while (find(rest, needle)) |i| {
+        const at = base + i;
+        const from = if (std.mem.lastIndexOfScalar(u8, text[0..at], '\n')) |k| k + 1 else 0;
+        const to = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
+        total.* += 1;
+        if (shown.* < 5) {
+            shown.* += 1;
+            o.add("       ");
+            var day: i64 = std.math.minInt(i64);
+            clock(o, opts, t, &day);
+            o.print("{s}: ", .{what});
+            // keep the match in view when the line is long
+            const lead = if (at - from > 80) at - 60 else from;
+            var k = lead;
+            while (k > from and k < to and text[k] & 0xC0 == 0x80) k += 1;
+            if (k > from) o.add("…");
+            oneLine(o, text[k..to], 160);
+            o.byte('\n');
+        }
+        base = @min(to + 1, text.len);
+        rest = text[base..];
+        if (to >= text.len) break;
+    }
+}
+
+const Filter = struct {
+    from: ?i64 = null, // session start, UTC seconds
+    to: ?i64 = null,
+    here: ?[]const u8 = null,
+    grep: []const u8 = "",
+    limit: ?usize = null,
+    json: bool = false,
+};
+
+/// How `flush` scrubs: always, except JSON into a pipe or a file (a program reads that as written).
+var out_scrub = true;
+var out_color = false;
+var out_c2 = false;
+
+fn flush(o: *Buf, force: bool) void {
+    if (!force and o.len < (1 << 16)) return;
+    if (out_scrub and o.len > 0) {
+        scrub(o.items(), out_color, out_c2);
+        out_c2 = o.items()[o.len - 1] == 0xC2;
+    }
+    sys.writeAll(sys.stdout, o.items()) catch sys.exit(0); // the reader went away (| head)
+    o.reset();
+}
+
+fn fail(comptime f: []const u8, a: anytype) u8 {
+    var b: [1024]u8 = undefined;
+    sys.writeAll(sys.stderr, std.fmt.bufPrint(&b, "awl log: " ++ f ++ "\n", a) catch "awl log: error\n") catch {};
+    return 2;
+}
+
+/// "today", "yesterday" or YYYY-MM-DD: the UTC seconds at which that local day starts and ends.
+fn dayRange(z: *const Zone, w: []const u8, now: i64) ?[2]i64 {
+    var c = civil(now + z.offset(now));
+    if (std.mem.eql(u8, w, "yesterday")) {
+        c = civil(daysFromCivil(c.y, c.mo, c.d) * 86400 - 86400);
+    } else if (!std.mem.eql(u8, w, "today")) {
+        if (w.len != 10 or w[4] != '-' or w[7] != '-') return null;
+        c.y = std.fmt.parseInt(i64, w[0..4], 10) catch return null;
+        c.mo = std.fmt.parseInt(i64, w[5..7], 10) catch return null;
+        c.d = std.fmt.parseInt(i64, w[8..10], 10) catch return null;
+        const back = civil(daysFromCivil(c.y, c.mo, c.d) * 86400); // 02-31 is no day: it would read as March 3
+        if (back.mo != c.mo or back.d != c.d) return null;
+    }
+    const next = civil((daysFromCivil(c.y, c.mo, c.d) + 1) * 86400);
+    return .{ z.dayStart(c.y, c.mo, c.d), z.dayStart(next.y, next.mo, next.d) };
+}
+
+pub fn main(argv: []const [*:0]const u8) u8 {
+    var zone: Zone = undefined;
+    zone.load();
+    const eq = std.mem.eql;
+    var f = Filter{};
+    var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true) };
+    var which: ?[]const u8 = null;
+    var cwd_b: [4096]u8 = undefined;
+    const now = sys.wallSec();
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        const a = std.mem.span(argv[i]);
+        const value = i + 1 < argv.len;
+        if (eq(u8, a, "-h") or eq(u8, a, "--help")) {
+            sys.writeAll(sys.stdout, usage) catch {};
+            return 0;
+        } else if (eq(u8, a, "--json")) {
+            f.json = true;
+        } else if (eq(u8, a, "--full")) {
+            opts.full = true;
+        } else if (eq(u8, a, "--here")) {
+            const rc = linux.getcwd(&cwd_b, cwd_b.len);
+            f.here = if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
+        } else if ((eq(u8, a, "--since") or eq(u8, a, "-g") or eq(u8, a, "-n")) and !value) {
+            return fail("{s} takes a value (awl log -h)", .{a});
+        } else if (eq(u8, a, "--since")) {
+            i += 1;
+            const w = std.mem.span(argv[i]);
+            f.from = (dayRange(&zone, w, now) orelse return fail("--since takes today, yesterday or YYYY-MM-DD, not \"{s}\"", .{w}))[0];
+        } else if (eq(u8, a, "-g")) {
+            i += 1;
+            f.grep = std.mem.span(argv[i]);
+            if (f.grep.len > 256) return fail("-g takes at most 256 bytes", .{});
+        } else if (eq(u8, a, "-n")) {
+            i += 1;
+            f.limit = std.fmt.parseInt(usize, std.mem.span(argv[i]), 10) catch return fail("-n takes a number, not \"{s}\"", .{std.mem.span(argv[i])});
+        } else if (a.len > 0 and a[0] == '-') {
+            return fail("unknown option {s} (awl log -h)", .{a});
+        } else if (dayRange(&zone, a, now)) |r| {
+            f.from = r[0];
+            f.to = r[1];
+        } else if (a.len == 10 and a[4] == '-' and a[7] == '-') {
+            return fail("{s} is not a day of the calendar", .{a});
+        } else if (which) |w| {
+            return fail("one session at a time: \"{s}\", then \"{s}\"", .{ w, a });
+        } else which = a;
+    }
+    redact.on = !eq(u8, sys.getenv("AWL_REDACT") orelse "", "off");
+    out_color = opts.color;
+    out_scrub = !f.json or sys.isatty(sys.stdout);
+    var db: [400]u8 = undefined;
+    const d = session.dirPath(&db) orelse return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
+    var all = Buf.init(64 << 20);
+    const count = names(d, &all);
+    var o = Buf.init(1 << 30);
+    var file = File{};
+
+    if (which) |w| {
+        var pb: [4096]u8 = undefined;
+        var p: []const u8 = w;
+        var nm: []const u8 = std.fs.path.basename(w);
+        if (std.mem.endsWith(u8, nm, ".jsonl")) nm = nm[0 .. nm.len - 6];
+        if (std.mem.indexOfScalar(u8, w, '/') == null and !(nm.len < w.len and sys.exists(w))) {
+            const index = if (w.len < 8) std.fmt.parseInt(usize, w, 10) catch 0 else 0;
+            var it = std.mem.splitScalar(u8, all.items(), 0);
+            var k: usize = 0;
+            var hit: []const u8 = "";
+            var hits: usize = 0;
+            while (it.next()) |n| {
+                if (n.len == 0) continue;
+                k += 1;
+                if (if (index > 0) k == index else std.mem.startsWith(u8, n, nm)) {
+                    hits += 1;
+                    if (hits == 1) hit = n;
+                }
+            }
+            if (hits == 0) return fail("no session {s}{s} in {s} ({d} there; `awl log` lists them)", .{ if (index > 0) "number " else "named ", w, d, count });
+            if (hits > 1) return fail("{d} sessions start with {s}: give more of the name (`awl log` lists them)", .{ hits, w });
+            nm = hit;
+            p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, hit }) catch return 2;
+        }
+        if (!file.read(p)) return fail("cannot read {s}", .{p});
+        return show(&o, nm, p, &file, opts, f.json);
+    }
+
+    // the list
+    const filtered = f.from != null or f.to != null or f.here != null or f.grep.len > 0;
+    const limit = f.limit orelse if (filtered) 0 else @as(usize, 30);
+    var needle_b: [256]u8 = undefined;
+    const needle = needle_b[0..f.grep.len];
+    for (needle, 0..) |*c, k| c.* = lower(f.grep[k]);
+    var it = std.mem.splitScalar(u8, all.items(), 0);
+    var index: usize = 0;
+    var shown: usize = 0;
+    var passed: usize = 0;
+    while (it.next()) |nm| {
+        if (nm.len == 0) continue;
+        index += 1;
+        const started = nameTime(nm);
+        if (started) |t| {
+            if (f.from) |from| if (@divFloor(t, 1000) < from) break; // newest first: the rest are older
+            if (f.to) |to| if (@divFloor(t, 1000) >= to) continue;
+        } else if (f.from != null or f.to != null) continue;
+        var pb: [600]u8 = undefined;
+        const p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, nm }) catch continue;
+        if (f.here) |here| { // the meta line names the folder: read only that much first
+            var hb: [8192]u8 = undefined;
+            const head = sys.readFile(p, &hb) catch continue;
+            var cw = Buf.init(here.len * 6 + 64);
+            defer cw.free();
+            cw.add(",\"cwd\":");
+            bufm.str(&cw, here);
+            cw.byte('}');
+            if (!std.mem.endsWith(u8, head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], cw.items())) continue;
+        }
+        if (limit > 0 and shown == limit) {
+            passed += 1;
+            continue;
+        }
+        if (!file.read(p)) continue;
+        var rd: Reader = undefined;
+        rd.init(file.text.items());
+        rd.clean = !f.json;
+        defer rd.deinit();
+        var st = Stats{};
+        var hits = Buf.init(64 << 10);
+        defer hits.free();
+        var n_shown: usize = 0;
+        var n_hits: usize = 0;
+        while (rd.next()) |e| {
+            st.add(&e, rd.fba.allocator());
+            if (needle.len == 0) continue;
+            switch (e.kind) {
+                .prompt => matches(&hits, opts, e.t, "prompt", e.text, needle, &n_shown, &n_hits),
+                .reply => {
+                    matches(&hits, opts, e.t, "thought", e.reasoning, needle, &n_shown, &n_hits);
+                    matches(&hits, opts, e.t, "reply", e.text, needle, &n_shown, &n_hits);
+                },
+                .tool => {
+                    matches(&hits, opts, e.t, e.name, e.args, needle, &n_shown, &n_hits);
+                    matches(&hits, opts, e.t, "output", e.text, needle, &n_shown, &n_hits);
+                },
+                else => {},
+            }
+        }
+        if (st.run_open) st.no_end += 1;
+        if (needle.len > 0 and n_hits == 0) continue;
+        if (st.prompts == 0 and st.tools == 0 and st.requests == 0) continue; // opened and closed with nothing said
+        if (shown == 0 and !f.json) {
+            paint(&o, opts, dim, "   #  started           took    project           model               turns tools files  tokens  first prompt");
+            o.byte('\n');
+        }
+        shown += 1;
+        const t0 = st.start orelse started;
+        const t1 = st.last orelse (if (file.mtime_ms > 0) file.mtime_ms else null);
+        if (f.json) {
+            jsonRow(&o, nm, p, &st, t0, t1);
+        } else {
+            row(&o, opts, index, &st, t0, t1);
+            o.add(hits.items());
+            if (n_hits > n_shown) o.print("       … {d} more matching lines (awl log {d})\n", .{ n_hits - n_shown, index });
+        }
+        flush(&o, false);
+    }
+    if (!f.json) {
+        if (shown == 0) o.print("no sessions{s} in {s}\n", .{ if (filtered) " match" else "", d });
+        if (passed > 0) o.print("({d} older not shown: -n 0 lists every session)\n", .{passed});
+    }
+    flush(&o, true);
+    return 0;
+}
+
+fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: bool) u8 {
+    var rd: Reader = undefined;
+    rd.init(file.text.items());
+    rd.clean = !json;
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    var header = false;
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        if (json) {
+            if (e.kind == .session) {
+                o.add("{\"type\":\"session\",\"session\":");
+                bufm.str(o, nm);
+                o.add(",\"file\":");
+                bufm.str(o, p);
+                o.add(",\"awl\":");
+                bufm.str(o, e.rec.str("awl"));
+                o.add(",\"model\":");
+                bufm.str(o, e.rec.str("model"));
+                o.add(",\"cwd\":");
+                bufm.str(o, e.rec.str("cwd"));
+                o.add("}\n");
+            } else jsonEvent(o, &e);
+        } else {
+            if (!header) {
+                header = true;
+                paint(o, opts, bold, "session");
+                o.print(" {s}\n", .{nm});
+                o.print("file    {s}\n", .{p});
+                if (e.kind == .session) o.print("folder  {s}\n", .{e.rec.str("cwd")});
+                var tb: [32]u8 = undefined;
+                var zb: [16]u8 = undefined;
+                if (nameTime(nm)) |t| o.print("started {s} {s}\n", .{ opts.zone.fmt(t, true, &tb), opts.zone.name(t, &zb) });
+                if (std.mem.indexOf(u8, file.text.items(), "\n{\"awl\":\"start\",") == null) o.add("note    time unknown below: this session is from before awl recorded times, durations and tokens\n");
+                o.byte('\n');
+            }
+            timeline(o, &e, &st, opts, &day, rd.fba.allocator());
+        }
+        flush(o, false);
+    }
+    if (st.run_open) st.no_end += 1;
+    if (!json) {
+        if (!header) o.print("{s}: no session lines\n", .{p}) else {
+            if (st.run_open) noEnd(o, opts);
+            footer(o, &st, opts);
+        }
+    }
+    flush(o, true);
+    return 0;
+}
+
+fn padTo(o: *Buf, text: []const u8, w: usize) void {
+    var cols: usize = 0;
+    var i: usize = 0;
+    while (i < text.len and cols < w) : (cols += 1) i += std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+    const cut = @min(i, text.len);
+    if (cut < text.len and cols > 0) { // does not fit: end with …
+        var k = cut;
+        k -= 1;
+        while (k > 0 and text[k] & 0xC0 == 0x80) k -= 1;
+        for (text[0..k]) |c| o.byte(if (c < 0x20 or c == 0x7f) ' ' else c);
+        o.add("…");
+    } else for (text[0..cut]) |c| o.byte(if (c < 0x20 or c == 0x7f) ' ' else c);
+    for (cols..w) |_| o.byte(' ');
+}
+
+fn right(o: *Buf, text: []const u8, w: usize) void {
+    const cols = std.unicode.utf8CountCodepoints(text) catch text.len;
+    for (cols..@max(w, cols)) |_| o.byte(' ');
+    o.add(text);
+}
+
+/// One session as a line of the list.
+pub fn row(o: *Buf, opts: Opts, index: usize, st: *const Stats, t0: ?i64, t1: ?i64) void {
+    var b: [32]u8 = undefined;
+    o.print("{d: >4}  ", .{index});
+    padTo(o, if (t0) |t| opts.zone.fmt(t, false, &b) else "time unknown", 16);
+    o.add("  ");
+    padTo(o, if (t0 != null and t1 != null and t1.? >= t0.?) fmtDur(@intCast(t1.? - t0.?), &b) else "?", 6);
+    o.add("  ");
+    padTo(o, std.fs.path.basename(st.cwd), 16);
+    o.add("  ");
+    padTo(o, st.model, 18);
+    o.add("  ");
+    right(o, std.fmt.bufPrint(&b, "{d}", .{st.prompts}) catch "", 5);
+    right(o, std.fmt.bufPrint(&b, "{d}", .{st.tools}) catch "", 6);
+    right(o, std.fmt.bufPrint(&b, "{d}", .{st.n_files + st.more_files}) catch "", 6);
+    o.add("  ");
+    right(o, if (st.requests > 0) fmtTokens(st.in + st.out, &b) else "-", 6);
+    o.add("  ");
+    if (std.mem.eql(u8, st.ui, "bg")) o.add("[agent] ");
+    oneLine(o, std.mem.trim(u8, st.first_prompt, " \t\r\n"), 72);
+    // what went wrong, each kind that happened: [2 failed, 1 refused, stopped mid-run]
+    var sep: []const u8 = "  [";
+    for ([_]struct { n: usize, w: []const u8 }{ .{ .n = st.failed, .w = " failed" }, .{ .n = st.timed_out, .w = " timed out" }, .{ .n = st.refused, .w = " refused" }, .{ .n = st.declined, .w = " declined" }, .{ .n = st.no_end + st.unfinished, .w = "" } }) |x| if (x.n > 0) {
+        o.add(sep);
+        if (opts.color) o.add(red);
+        if (x.w.len > 0) o.print("{d}{s}", .{ x.n, x.w }) else o.add("stopped mid-run");
+        if (opts.color) o.add(plain);
+        sep = ", ";
+    };
+    if (sep.len == 2) o.byte(']');
+    o.byte('\n');
+}
+
+fn jsonRow(o: *Buf, nm: []const u8, p: []const u8, st: *const Stats, t0: ?i64, t1: ?i64) void {
+    var tb: [24]u8 = undefined;
+    o.add("{\"session\":");
+    bufm.str(o, nm);
+    o.add(",\"file\":");
+    bufm.str(o, p);
+    if (t0) |t| o.print(",\"started\":\"{s}\"", .{session.stamp(t, &tb)}) else o.add(",\"started\":null");
+    if (t1) |t| o.print(",\"ended\":\"{s}\"", .{session.stamp(t, &tb)}) else o.add(",\"ended\":null");
+    o.add(",\"cwd\":");
+    bufm.str(o, st.cwd);
+    o.add(",\"model\":");
+    bufm.str(o, st.model);
+    o.add(",\"ui\":");
+    bufm.str(o, st.ui);
+    o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"unfinished\":{d},\"no_end\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.requests, st.in, st.out, st.cached, st.worked_ms, st.unfinished, st.no_end });
+    for (st.files[0..st.n_files], 0..) |f, i| {
+        if (i > 0) o.byte(',');
+        bufm.str(o, f);
+    }
+    o.add("],\"first_prompt\":");
+    bufm.str(o, st.first_prompt);
+    o.add("}\n");
+}
+
+// ---- tests ----
+
+const tst = std.testing;
+
+test "stamps and days: parse, civil dates, durations" {
+    try tst.expectEqual(@as(?i64, 1792682774007), parseStamp("2026-10-22T15:26:14.007Z"));
+    try tst.expectEqual(@as(?i64, 1792682774000), nameTime("20261022-152614-9"));
+    try tst.expectEqual(@as(?i64, null), parseStamp("yesterday"));
+    const c = civil(1792682774);
+    try tst.expectEqual(Civil{ .y = 2026, .mo = 10, .d = 22, .h = 15, .mi = 26, .sec = 14 }, c);
+    try tst.expectEqual(Civil{ .y = 2024, .mo = 2, .d = 29, .h = 0, .mi = 0, .sec = 0 }, civil(daysFromCivil(2024, 2, 29) * 86400));
+    var b: [24]u8 = undefined;
+    try tst.expectEqualStrings("850ms", fmtDur(850, &b));
+    try tst.expectEqualStrings("12.3s", fmtDur(12_345, &b));
+    try tst.expectEqualStrings("4m05s", fmtDur(245_000, &b));
+    try tst.expectEqualStrings("2h07m", fmtDur(7_650_000, &b));
+    try tst.expectEqualStrings("3d04h", fmtDur(273_600_000, &b));
+}
+
+test "time zone: POSIX rules north and south, fixed offsets, a day's start" {
+    var z = Zone{};
+    z.rule = Zone.parseRule("CST6CDT,M3.2.0,M11.1.0").?;
+    // 2026: CDT from Mar 8 02:00 CST (08:00 UTC) to Nov 1 02:00 CDT (07:00 UTC)
+    try tst.expectEqual(@as(i64, -6 * 3600), z.offset(@divFloor(parseStamp("2026-03-08T07:59:59Z").?, 1000)));
+    try tst.expectEqual(@as(i64, -5 * 3600), z.offset(@divFloor(parseStamp("2026-03-08T08:00:00Z").?, 1000)));
+    try tst.expectEqual(@as(i64, -5 * 3600), z.offset(@divFloor(parseStamp("2026-11-01T06:59:59Z").?, 1000)));
+    try tst.expectEqual(@as(i64, -6 * 3600), z.offset(@divFloor(parseStamp("2026-11-01T07:00:00Z").?, 1000)));
+    var b: [32]u8 = undefined;
+    try tst.expectEqualStrings("2026-12-12 09:43:34", z.fmt(parseStamp("2026-12-12T15:43:34.964Z").?, true, &b));
+    try tst.expectEqualStrings("-06:00", z.name(parseStamp("2026-12-12T15:43:34Z").?, &b));
+    try tst.expectEqual(@divFloor(parseStamp("2026-12-12T06:00:00Z").?, 1000), z.dayStart(2026, 12, 12));
+    z.rule = Zone.parseRule("CET-1CEST,M3.5.0,M10.5.0/3").?; // last Sunday of March 01:00 UTC to last Sunday of October 01:00 UTC
+    try tst.expectEqual(@as(i64, 3600), z.offset(@divFloor(parseStamp("2026-03-29T00:59:59Z").?, 1000)));
+    try tst.expectEqual(@as(i64, 7200), z.offset(@divFloor(parseStamp("2026-03-29T01:00:00Z").?, 1000)));
+    try tst.expectEqual(@as(i64, 3600), z.offset(@divFloor(parseStamp("2026-10-25T01:00:00Z").?, 1000)));
+    z.rule = Zone.parseRule("AEST-10AEDT,M10.1.0,M4.1.0/3").?; // summer over the new year
+    try tst.expectEqual(@as(i64, 11 * 3600), z.offset(@divFloor(parseStamp("2026-01-15T00:00:00Z").?, 1000)));
+    try tst.expectEqual(@as(i64, 10 * 3600), z.offset(@divFloor(parseStamp("2026-07-15T00:00:00Z").?, 1000)));
+    z.rule = Zone.parseRule("<+0530>-5:30").?;
+    try tst.expectEqual(@as(i64, 19800), z.offset(0));
+    z.rule = Zone.parseRule("UTC0").?;
+    try tst.expectEqualStrings("UTC", z.name(0, &b));
+    try tst.expect(Zone.parseRule("America/Chicago") == null);
+    try tst.expect(Zone.parseRule("no") == null);
+}
+
+test "time zone: a zone file's transitions and footer agree with its rule" {
+    var z = Zone{};
+    if (!z.file("/usr/share/zoneinfo/America/Chicago")) return; // no zone files here
+    try tst.expectEqual(@as(i64, -6 * 3600), z.offset(@divFloor(parseStamp("2026-12-12T15:43:34Z").?, 1000)));
+    try tst.expectEqual(@as(i64, -5 * 3600), z.offset(@divFloor(parseStamp("2026-07-04T12:00:00Z").?, 1000)));
+    try tst.expectEqual(@as(i64, -5 * 3600), z.offset(@divFloor(parseStamp("2040-07-04T12:00:00Z").?, 1000))); // past the last transition: the footer
+    try tst.expectEqual(@as(i64, -5 * 3600), z.offset(@divFloor(parseStamp("1999-07-04T12:00:00Z").?, 1000)));
+    try tst.expectEqual(@as(i64, -6 * 3600), z.offset(@divFloor(parseStamp("1999-01-04T12:00:00Z").?, 1000)));
+}
+
+const fixture =
+    \\{"awl":"0.1.0","model":"m1","cwd":"/home/u/proj"}
+    \\{"awl":"start","t":"2026-12-11T23:59:58.000Z","how":"new","version":"0.1.0","commit":"8d7c9ae","pid":42,"ui":"tui","endpoint":"http://127.0.0.1:8080/v1","model":"m1","mode":"ask","sandbox":"on","network":"ask","context":"fresh","window":0,"system_bytes":5000,"git_branch":"main","git_commit":"16c56bf"}
+    \\{"awl":"prompt","t":"2026-12-11T23:59:59.000Z","by":"user"}
+    \\{"role":"user","content":"fix the tests"}
+    \\{"awl":"request","t":"2026-12-11T23:59:59.100Z","ms":1500,"model":"m1","in":1200,"out":40,"cached":1000}
+    \\{"role":"assistant","content":"On it.","reasoning_content":"one\ntwo\nthree\nfour\nfive","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make test\"}"}},{"id":"b","type":"function","function":{"name":"write","arguments":"{\"path\":\"a.txt\",\"content\":\"x\"}"}},{"id":"c","type":"function","function":{"name":"bash","arguments":"{\"command\":\"curl example.com\",\"network\":true}"}}]}
+    \\{"awl":"approval","t":"2026-12-12T00:00:01.000Z","ms":2500,"for":"command","answer":"prefix","by":"user","prefix":"make"}
+    \\{"awl":"tool","t":"2026-12-12T00:00:01.000Z","ms":2900,"tool":"bash","status":"failed","exit":2,"by":"user"}
+    \\{"role":"tool","tool_call_id":"a","content":"FAIL\n[exit 2]"}
+    \\{"awl":"approval","t":"2026-12-12T00:00:04.000Z","ms":900,"for":"file","answer":"always","by":"user"}
+    \\{"awl":"mode","t":"2026-12-12T00:00:04.900Z","mode":"auto","by":"approval"}
+    \\{"awl":"tool","t":"2026-12-12T00:00:04.000Z","ms":901,"tool":"write","status":"ok","by":"user"}
+    \\{"role":"tool","tool_call_id":"b","content":"wrote 1 bytes to a.txt"}
+    \\{"awl":"approval","t":"2026-12-12T00:00:05.000Z","ms":700,"for":"network","answer":"no","by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T00:00:05.000Z","ms":700,"tool":"bash","status":"declined","by":"user"}
+    \\{"role":"tool","tool_call_id":"c","content":"The user declined network access for this command. Do without it, or ask the user."}
+    \\{"awl":"request","t":"2026-12-12T00:00:06.000Z","ms":300,"model":"m1","error":"Status","http":500,"detail":"boom"}
+    \\{"awl":"context","t":"2026-12-12T00:00:06.400Z","action":"reset","dropped":12,"tokens":20000}
+    \\{"awl":"request","t":"2026-12-12T00:00:06.500Z","ms":800,"model":"m2","in":300,"out":5,"cached":0}
+    \\{"role":"assistant","content":"Done."}
+    \\{"awl":"end","t":"2026-12-12T00:00:07.300Z","outcome":"done","ms":8300}
+    \\{"role":"user","content":"tor
+;
+
+test "reader and timeline: a recorded session, as text" {
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(fixture);
+    defer rd.deinit();
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    const opts = Opts{ .zone = &z };
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        timeline(&o, &e, &st, opts, &day, rd.fba.allocator());
+    }
+    footer(&o, &st, opts);
+    try tst.expectEqualStrings(
+        \\23:59:58  awl 0.1.0 (8d7c9ae) started · tui · mode ask · sandbox on · network ask
+        \\          model m1 at http://127.0.0.1:8080/v1
+        \\          git main 16c56bf
+        \\
+        \\23:59:59  you
+        \\    fix the tests
+        \\
+        \\23:59:59  m1 · 1.5s · ↑1.2k ↓40 (1.0k cached)
+        \\    thinking: one
+        \\    two
+        \\    three
+        \\    … 2 more lines (--full)
+        \\    On it.
+        \\
+        \\── 2026-12-12 ──
+        \\
+        \\00:00:01  asked the user: run this command? yes, and always for `make` · after 2.5s
+        \\
+        \\00:00:01  bash make test · FAILED exit 2 · 2.9s · allowed by the user
+        \\    FAIL
+        \\    [exit 2]
+        \\
+        \\00:00:04  asked the user: change this file? yes, and all from now on · after 900ms
+        \\
+        \\00:00:04  mode is now auto (changed by the answer above)
+        \\
+        \\00:00:04  write a.txt · ok · 901ms · allowed by the user
+        \\    wrote 1 bytes to a.txt
+        \\
+        \\00:00:05  asked the user: give this command the network? NO · after 700ms
+        \\
+        \\00:00:05  bash curl example.com · DECLINED by the user · 700ms
+        \\    The user declined network access for this command. Do without it, or ask the user.
+        \\
+        \\00:00:06  model request failed: Status 500 (boom) · 300ms
+        \\
+        \\00:00:06  context reset: 12 older messages dropped from what the model is sent (about 20.0k tokens now); they stay in this file
+        \\
+        \\00:00:06  m2 · 800ms · ↑300 ↓5
+        \\    Done.
+        \\
+        \\00:00:07  run finished · 8.3s · ↑1.5k ↓45
+        \\
+        \\summary
+        \\  commands run: 1 (1 failed)
+        \\  refused: 0 · declined by the user: 1
+        \\  approvals: 2 yes, 1 no · network approvals: 0
+        \\  files written: 1 (a.txt)
+        \\  totals: 1 prompt, 3 tool calls, 3 model requests, ↑1.5k ↓45 tokens (1.0k cached), worked 8.3s, 1 context reset
+        \\
+    , o.items());
+    // the list's line for it
+    o.reset();
+    row(&o, opts, 7, &st, st.start, st.last);
+    try tst.expectEqualStrings("   7  2026-12-11 23:59  9.3s    proj              m2                      1     3     1    1.5k  fix the tests  [1 failed, 1 declined]\n", o.items());
+}
+
+test "reader: awl stopped mid-run: the calls without a result are shown, and that no end was recorded" {
+    // killed while the first of two calls ran; resumed later; killed again after a call's record, before its result
+    const text =
+        \\{"awl":"0.1.0","model":"m","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":1,"ui":"tui","endpoint":"http://h","model":"m","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:01.000Z","by":"user"}
+        \\{"role":"user","content":"deploy"}
+        \\{"awl":"request","t":"2026-12-12T10:00:01.000Z","ms":500,"model":"m","in":10,"out":2,"cached":0}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make deploy\"}"}},{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo after\"}"}}]}
+        \\{"awl":"start","t":"2026-12-12T11:00:00.000Z","how":"resume","version":"0.1.0","commit":"abc","pid":2,"ui":"print","endpoint":"http://h","model":"m","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"awl":"prompt","t":"2026-12-12T11:00:00.000Z","by":"user"}
+        \\{"role":"user","content":"again"}
+        \\{"awl":"request","t":"2026-12-12T11:00:00.000Z","ms":500,"model":"m","in":10,"out":2,"cached":0}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make deploy\"}"}}]}
+        \\{"awl":"tool","t":"2026-12-12T11:00:01.000Z","ms":900,"tool":"bash","status":"failed","exit":2,"by":"mode"}
+        \\{"role":"tool","tool_call_id":"a","content":"torn by a cra
+    ;
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(text);
+    defer rd.deinit();
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    const opts = Opts{ .zone = &z };
+    var js = Buf.init(1 << 20);
+    defer js.free();
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        if (e.kind == .tool) jsonEvent(&js, &e);
+        if (e.kind == .tool or (e.kind == .start and st.was_open)) timeline(&o, &e, &st, opts, &day, rd.fba.allocator());
+    }
+    try tst.expect(st.run_open);
+    try tst.expectEqualStrings(
+        \\--:--:--  bash make deploy · NO RESULT: awl was stopped before this finished, or is still running it
+        \\
+        \\--:--:--  bash echo after · NO RESULT: awl was stopped before this finished, or is still running it
+        \\
+        \\          no end recorded for this run: awl was stopped here (killed, its terminal closed), or is still running
+        \\
+        \\11:00:00  awl 0.1.0 (abc) resumed the session · print · mode auto · sandbox on · network ask
+        \\          model m at http://h
+        \\
+        \\11:00:01  bash make deploy · FAILED exit 2 · 900ms · allowed by the mode
+        \\
+        \\
+    , o.items());
+    try tst.expectEqualStrings(
+        \\{"type":"tool","t":null,"tool":"bash","status":"unfinished","arguments":"{\"command\":\"make deploy\"}","output":""}
+        \\{"type":"tool","t":null,"tool":"bash","status":"unfinished","arguments":"{\"command\":\"echo after\"}","output":""}
+        \\{"type":"tool","t":"2026-12-12T11:00:01.000Z","ms":900,"tool":"bash","status":"failed","exit":2,"by":"mode","arguments":"{\"command\":\"make deploy\"}","output":""}
+        \\
+    , js.items());
+    try tst.expectEqual(@as(usize, 2), st.unfinished);
+    try tst.expectEqual(@as(usize, 1), st.no_end); // the first run; the last one is still open, and counted by the caller
+    try tst.expectEqual(@as(usize, 1), st.commands);
+    o.reset();
+    st.no_end += 1;
+    row(&o, opts, 1, &st, st.start, st.last);
+    try tst.expectEqualStrings("   1  2026-12-12 10:00  1h00m   p                 m                       2     3     0      24  deploy  [1 failed, stopped mid-run]\n", o.items());
+}
+
+test "reader: a session from before records reads the same, with no times and statuses read off the results" {
+    const old =
+        \\{"awl":"0.1.0","model":"m","cwd":"/p"}
+        \\{"role":"user","content":"[The user ran /undo.]\n\ngo"}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"false\"}"}},{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"curl x\",\"network\":true}"}},{"id":"c","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}},{"id":"d","type":"function","function":{"name":"edit","arguments":"{\"path\":\"a\"}"}}]}
+        \\{"role":"tool","tool_call_id":"a","content":"\n[exit 1]\n[time 0s]"}
+        \\{"role":"tool","tool_call_id":"b","content":"not run: the network is off in the sandbox"}
+        \\{"role":"tool","tool_call_id":"c","content":"1→x"}
+        \\{"role":"tool","tool_call_id":"d","content":"edited a at line 1 (-1 +1 lines)"}
+        \\{"role":"assistant","content":"ok"}
+    ;
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(old);
+    defer rd.deinit();
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var j = Buf.init(1 << 20);
+    defer j.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        timeline(&o, &e, &st, .{ .zone = &z }, &day, rd.fba.allocator());
+        jsonEvent(&j, &e);
+    }
+    footer(&o, &st, .{ .zone = &z });
+    try tst.expectEqualStrings(
+        \\--:--:--  you
+        \\    [The user ran /undo.]
+        \\
+        \\    go
+        \\
+        \\--:--:--  model
+        \\
+        \\--:--:--  bash false · FAILED exit 1
+        \\    [exit 1]
+        \\    [time 0s]
+        \\
+        \\--:--:--  bash curl x · REFUSED by awl
+        \\    not run: the network is off in the sandbox
+        \\
+        \\--:--:--  read a · status not recorded
+        \\    1→x
+        \\
+        \\--:--:--  edit a · ok
+        \\    edited a at line 1 (-1 +1 lines)
+        \\
+        \\--:--:--  model
+        \\    ok
+        \\
+        \\summary
+        \\  commands run: 1 (1 failed)
+        \\  refused: 1 · declined by the user: 0
+        \\  approvals: 0 yes, 0 no · network approvals: 0
+        \\  files written: 1 (a)
+        \\  totals: 1 prompt, 4 tool calls (times, tokens and approvals were not recorded: this session is from before awl kept them)
+        \\
+    , o.items());
+    try tst.expectEqualStrings("go", st.first_prompt);
+    try tst.expectEqualStrings(
+        \\{"type":"session","awl":"0.1.0","model":"m","cwd":"/p"}
+        \\{"type":"prompt","t":null,"text":"[The user ran /undo.]\n\ngo"}
+        \\{"type":"reply","t":null,"text":"","reasoning":"","calls":[{"name":"bash","arguments":"{\"command\":\"false\"}"},{"name":"bash","arguments":"{\"command\":\"curl x\",\"network\":true}"},{"name":"read","arguments":"{\"path\":\"a\"}"},{"name":"edit","arguments":"{\"path\":\"a\"}"}]}
+        \\{"type":"tool","t":null,"tool":"bash","status":"failed","exit":1,"arguments":"{\"command\":\"false\"}","output":"\n[exit 1]\n[time 0s]"}
+        \\{"type":"tool","t":null,"tool":"bash","status":"refused","arguments":"{\"command\":\"curl x\",\"network\":true}","output":"not run: the network is off in the sandbox"}
+        \\{"type":"tool","t":null,"tool":"read","status":null,"arguments":"{\"path\":\"a\"}","output":"1→x"}
+        \\{"type":"tool","t":null,"tool":"edit","status":"ok","arguments":"{\"path\":\"a\"}","output":"edited a at line 1 (-1 +1 lines)"}
+        \\{"type":"reply","t":null,"text":"ok","reasoning":"","calls":[]}
+        \\
+    , j.items());
+}
+
+test "json events: a record's fields, then the message's" {
+    var rd: Reader = undefined;
+    rd.init(fixture);
+    defer rd.deinit();
+    var j = Buf.init(1 << 20);
+    defer j.free();
+    var n: usize = 0;
+    while (rd.next()) |e| : (n += 1) if (n == 2 or n == 5 or n == 11) jsonEvent(&j, &e);
+    try tst.expectEqualStrings(
+        \\{"type":"prompt","t":"2026-12-11T23:59:59.000Z","by":"user","text":"fix the tests"}
+        \\{"type":"tool","t":"2026-12-12T00:00:01.000Z","ms":2900,"tool":"bash","status":"failed","exit":2,"by":"user","arguments":"{\"command\":\"make test\"}","output":"FAIL\n[exit 2]"}
+        \\{"type":"request","t":"2026-12-12T00:00:06.000Z","ms":300,"model":"m1","error":"Status","http":500,"detail":"boom"}
+        \\
+    , j.items());
+}
+
+test "record fields: strings with escapes, numbers, flags, a torn record" {
+    var region = Buf.init(1 << 16);
+    defer region.free();
+    _ = region.extend(0);
+    var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+    const r = Rec{ .raw = "{\"awl\":\"request\",\"t\":\"2026-12-12T00:00:06.000Z\",\"ms\":300,\"model\":\"a/b\",\"estimated\":true,\"detail\":\"say \\\"no\\\" \\\\ \\n,\\\"x\\\":1}\",\"http\":500}", .mem = &fba };
+    try tst.expectEqualStrings("request", r.str("awl"));
+    try tst.expectEqual(@as(?u64, 300), r.num("ms"));
+    try tst.expectEqual(@as(?u64, 500), r.num("http")); // after a string holding quotes, commas and braces
+    try tst.expectEqualStrings("say \"no\" \\ \n,\"x\":1}", r.str("detail"));
+    try tst.expect(r.flag("estimated") and !r.flag("ms") and !r.has("x") and r.opt("nope") == null);
+    try tst.expectEqual(@as(?u64, null), r.num("model"));
+    const torn = Rec{ .raw = "{\"awl\":\"tool\",\"t\":\"2026-12-12T00:00:06.000Z\",\"tool\":\"ba" };
+    try tst.expectEqualStrings("tool", torn.str("awl"));
+    try tst.expect(!torn.has("tool") and !torn.has("status"));
+    try tst.expectEqual(@as(?i64, null), parseStamp("-001-12-12T00:00:06.000Z"));
+}
+
+test "scrub: control bytes from a session never reach the terminal; awl's own colors do" {
+    var b = "a\x1b]0;title\x07b\x1b[2Jc\x9b31m \xc2\x9b1m\r\x00\x7f\t\n\x1b[31mred\x1b[0m\x1b[1m\x1b[2m\x1b[8m\x1b[31".*;
+    scrub(&b, false, false);
+    try tst.expectEqualStrings("a?]0;title?b?[2Jc\x9b31m ??1m???\t\n?[31mred?[0m?[1m?[2m?[8m?[31", &b);
+    var c = "\x9bK\x1b[31mred\x1b[0m\x1b[1m\x1b[2m \x1b[8m\x1b[3m\x1b[31;5m\x1b[2J\x1b[31".*;
+    scrub(&c, true, true); // the chunk before ended in 0xC2: with this one's first byte, a C1 control
+    try tst.expectEqualStrings("?K\x1b[31mred\x1b[0m\x1b[1m\x1b[2m ?[8m?[3m?[31;5m?[2J?[31", &c);
+    // a record's strings, for text: on one line
+    var fb: [256]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fb);
+    const r = Rec{ .raw = "{\"awl\":\"tool\",\"t\":\"x\",\"tool\":\"wr\\u001b[2Jite\\nFORGED\"}", .mem = &fba, .clean = true };
+    try tst.expectEqualStrings("wr [2Jite FORGED", r.str("tool"));
+}
+
+test "search: letter case ignored, the matching line shown" {
+    var z = Zone{};
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    var shown: usize = 0;
+    var total: usize = 0;
+    matches(&o, .{ .zone = &z }, parseStamp("2026-12-12T00:00:05.000Z"), "output", "first\nrm -rf Build/\nlast RM", "rm", &shown, &total);
+    try tst.expectEqualStrings("       00:00:05  output: rm -rf Build/\n       00:00:05  output: last RM\n", o.items());
+    try tst.expectEqual(@as(usize, 2), total);
+    try tst.expect(find("abc", "d") == null);
+}
+
+test "files written: each once, however many" {
+    var st = Stats{};
+    var ab: [64][32]u8 = undefined;
+    for (0..80) |i| { // 40 files, each written twice
+        const a = std.fmt.bufPrint(&ab[i % 40], "{{\"path\":\"f{d}\"}}", .{i % 40}) catch unreachable;
+        st.add(&.{ .kind = .tool, .name = "write", .args = a, .status = "ok" }, std.heap.page_allocator);
+    }
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    const z = Zone{};
+    footer(&o, &st, .{ .zone = &z });
+    try tst.expect(std.mem.indexOf(u8, o.items(), "files written: 40 (f0, ") != null);
+    try tst.expect(std.mem.indexOf(u8, o.items(), "f31, 8 more)") != null);
+}
