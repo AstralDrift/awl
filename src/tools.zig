@@ -1419,11 +1419,18 @@ fn reapJobs(out: *Buf) void {
     }
 }
 
+/// As awl ends: an unfinished rebase or cherry-pick that a command left (sandbox.sweepOps).
+fn opMoved(p: []const u8, moved: bool) void {
+    const what = "which runs a program on your git rebase --continue or cherry-pick --continue (an exec line, a merge strategy)";
+    if (moved) ui.note("a command left {s}, {s}; moved to {s}.awl-refused… Read it before you move it back. Without it git sees no rebase: git switch takes you back to a branch.", .{ p, what, p }) else ui.note("WARNING: a command left {s}, {s}, and awl could not move it aside. Read it, or end it with git rebase --abort (git cherry-pick --abort).", .{ p, what });
+}
+
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
 pub fn killJobs() void {
     defer {
         sandbox.stop(); // first: what a command left running could create another
         sweepGuarded(null);
+        sandbox.sweepOps(opMoved);
     }
     var any = false;
     for (jobs) |j| if (j.pid != 0) {

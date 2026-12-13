@@ -81,6 +81,16 @@ tests/sandbox.sh | .git/commondir behind | a .git/commondir a command creates is
 tests/sandbox.sh | awl adds nothing to .git | the project's .git holds nothing of awl's own while a command runs
 tests/sandbox.sh | a tracked file named HEAD | a HEAD in the project folder is moved only when it makes the folder a repository
 tests/sandbox.sh | a HEAD and a commondir | a HEAD that comes with a commondir instead of objects and refs is moved too
+tests/sandbox.sh | does not run them on your git rebase --continue | a rebase a command leaves with exec lines is moved aside when awl ends, in the project and in another worktree
+tests/sandbox.sh | its own merge strategy does not run it on your git cherry-pick | a cherry-pick a command leaves with a merge strategy git does not ship is moved aside when awl ends
+tests/sandbox.sh | its own merge strategy does not run it on your git rebase | a rebase a command leaves with a merge strategy git does not ship is moved aside when awl ends
+tests/sandbox.sh | with strategy options does not apply them | a rebase a command leaves with strategy options is moved aside when awl ends
+tests/sandbox.sh | with a strategy-option does not apply it | a cherry-pick a command leaves with a strategy-option is moved aside when awl ends
+tests/sandbox.sh | a long rebase with strategy options that the user started | a rebase you started stays, however many exec lines and strategy options it has
+tests/sandbox.sh | goes on in its next tool call | the model's own rebase that stops on a conflict, exec lines and all, goes on in its next tool call
+tests/sandbox.sh | with no exec line, is still there | a rebase the model leaves with no exec line stays
+tests/sandbox.sh | that the user started before awl stays | a rebase you started stays, unless a command added an exec line to it
+tests/sandbox.sh | an exec line a command adds to the user's rebase | an exec line a command adds to your rebase moves it aside
 tests/sandbox.sh | a bare repository as the project | in a bare repository commands can change HEAD
 tests/sandbox.sh | when a filter writes to .git/lfs | /diff and plan mode: a Git LFS filter gets a throwaway .git/lfs
 tests/sandbox.sh | a process left running cannot put a guarded file back | guarded paths are swept after everything in the sandbox has ended
