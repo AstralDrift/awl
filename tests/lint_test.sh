@@ -136,13 +136,9 @@ echo '// a change' >>src/sandbox.zig
 echo '# a change' >>tests/embed.sh
 fires "src/sandbox.zig changed with another suite's test" "src/sandbox.zig changed over main with no test"
 
-# main's rule (tests/textlint.py, merged after this branch left main): CI lints the merge of the
-# two, where the rule exists and needs its case. Drop the `if` once this branch holds the rule.
-if grep -q 'tests/textlint\.py' tests/lint.sh; then
-  # shellcheck disable=SC2016 # the text, not its value
-  echo 'See `tests/no_such_file.sh`.' >>README.md
-  fires "a doc that names a file that is gone" "stale or oversized text (tests/textlint.py)"
-fi
+# shellcheck disable=SC2016 # the text, not its value
+echo 'See `tests/no_such_file.sh`.' >>README.md
+fires "a doc that names a file that is gone" "stale or oversized text (tests/textlint.py)"
 
 # Every rule has a case: each `fail "..."` in lint.sh must have been printed by a case above
 # (its variables stand for anything). Not rules: a missing tool, and a self-test's own line (tests/*_test.sh).
