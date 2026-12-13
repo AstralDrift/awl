@@ -170,6 +170,12 @@ var model_b: [256]u8 = undefined;
 
 /// Switch models for the next request (the conversation is kept).
 pub fn setModel(name: []const u8) void {
+    // The system prompt's "Model:" fact names the old model: find it before cfg.model (maybe model_b) changes.
+    var from = Buf.init(1 << 16); // reserved, not committed: a start-up model name has no length cap
+    defer from.free();
+    bufm.escape(&from, "\nModel: ");
+    bufm.escape(&from, cfg.model);
+    bufm.escape(&from, "\n");
     // Agent Platform names Google's models "google/…" (as --model does at start).
     const pre: []const u8 = if (auth.platform and std.mem.indexOfScalar(u8, name, '/') == null) "google/" else "";
     const k = @min(pre.len + name.len, model_b.len);
@@ -183,7 +189,14 @@ pub fn setModel(name: []const u8) void {
     head.reset();
     head.add("{\"model\":");
     bufm.str(&head, cfg.model);
-    head.add(tail.items());
+    const t = tail.items();
+    if (std.mem.indexOf(u8, t, from.items())) |i| {
+        head.add(t[0..i]);
+        bufm.escape(&head, "\nModel: ");
+        bufm.escape(&head, cfg.model);
+        bufm.escape(&head, "\n");
+        head.add(t[i + from.len ..]);
+    } else head.add(t);
     session.setMeta(cfg.model, session.start_cwd);
 }
 
@@ -1596,6 +1609,17 @@ fn dropOldReasoning() void {
         msgs.truncate(msgs.len - cut);
         for (i + 1..n_msgs) |q| offs[q] -= cut;
     }
+}
+
+test "a model switch rewrites the request's model and the system prompt's Model: fact" {
+    const saved = cfg.model;
+    defer cfg.model = saved;
+    defer head.reset();
+    head.reset();
+    head.add("{\"model\":\"a\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: a\\nDate: 1\"}");
+    cfg.model = "a";
+    setModel("b/c");
+    try std.testing.expectEqualStrings("{\"model\":\"b/c\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: b/c\\nDate: 1\"}", head.items());
 }
 
 test "reasoning window strips the oldest turns' reasoning, escaped quotes and all" {
