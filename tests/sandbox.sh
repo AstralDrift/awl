@@ -573,6 +573,12 @@ grep -q INSIDE-write <<<"$got" && [ -e "$H3/code/other/new.txt" ] && ok "AWL_SAN
 got=$(home_run "$(read_call "$H3/.agents/skills/kit/SKILL.md"),$(bash_call 'cat ~/.agents/skills/kit/SKILL.md')")
 [ "$(grep -c SKILLBODY <<<"$got")" = 2 ] && ok "your own skills can be read, also one that is a link to elsewhere in the home" || bad "user skills" "$got"
 
+# A service user, a container build: HOME names no folder, or nothing at all.
+for h in "$W/nohome" /nonexistent /dev/null ""; do
+  got=$(tool_run "$P20" "$(bash_call 'echo INSIDE-ran')" HOME="$h" XDG_STATE_HOME="$W/state2")
+  grep -q INSIDE-ran <<<"$got" && ok "HOME='${h#"$W"/}' is no folder: the sandbox starts" || bad "HOME='${h#"$W"/}' is no folder" "$got"
+done
+
 # What is mounted back leaves the credentials beside it behind. PATH gives toolchains in folders
 # nobody listed; a PATH entry that is the home, or above it, opens nothing.
 mkdir -p "$H3/.tool/bin" "$H3/.tool/lib" "$H3/.vm/shims" "$H3/.vm/versions" "$H3/.config/mise" "$W/bigcache/d" "$H3/real"

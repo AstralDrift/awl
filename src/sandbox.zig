@@ -254,6 +254,7 @@ pub fn setup(project_root: []const u8) void {
     // that is a symlink (/home -> /var/home) or ends in "/" would otherwise hide nothing from read.
     const h = sys.getenv("HOME") orelse "";
     home = if (h.len > 0 and h[0] == '/') resolve(h, &home_b) else "";
+    if (kindOf(home) != linux.S.IFDIR) home = ""; // a service user's /nonexistent: nothing there to hide
     enforce = !std.mem.eql(u8, sys.getenv("AWL_SANDBOX") orelse "on", "off");
     on = enforce and sys.exists(bwrap);
     missing = enforce and !on;
