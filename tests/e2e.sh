@@ -121,6 +121,22 @@ else:
     assert "\nSystem:" not in sysmsg, sysmsg[:300]
 EOF2
 stop
+# 2a2. the system prompt states whether commands have the network (a model told nothing assumed it was offline)
+for net in on off; do
+  serve "$W/hi.json"
+  (cd "$W" && AWL_SANDBOX=off AWL_NETWORK=$([ $net = off ] && echo off) "$AWL" -p hi >/dev/null 2>&1)
+  python3 - "$LOG" "$net" <<'EOF2' && ok "system prompt states the network ($net, no sandbox)" || bad "system prompt network $net" "see above"
+import json, sys
+req = json.loads(open(sys.argv[1]).readline())
+lines = req["messages"][0]["content"].split("\n")
+want = {"on": "Commands run without a sandbox; network on.",
+        "off": "Commands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)."}[sys.argv[2]]
+assert [l for l in lines if l.startswith("Commands run ")] == [want], lines[:8]
+bash = [t for t in req["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["network"]["description"]
+assert bash == "the command uses the internet (install, download, clone, fetch a page)", bash
+EOF2
+  stop
+done
 # 2b. a model command still running at its timeout is not killed: it goes on as a background job
 mkdir -p "$W/slowp"
 cat >"$W/slow.json" <<'EOF2'
