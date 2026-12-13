@@ -9,12 +9,37 @@
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
   namespaces. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md` and `.agents/` are read-only to them,
   since git runs hooks and fsmonitor outside the sandbox and the next session reads those instructions.
-  `.git` itself cannot be moved or replaced with another repository (one that is a symbolic link can: nothing can be mounted on a link), and a `.git` file (a linked worktree, a submodule) is read-only.
-  One of these that does not exist yet cannot be made read-only, so if a command creates it awl moves it
-  to `<name>.awl-refused` after that tool call and says so (`.git/commondir` too, which would point git at another config). Limits: only the project's own `.git/config` and `.git/hooks` are guarded. A submodule's (under `.git/modules`), and those of a repository a command creates inside the project and adds, are writable, and `git status` or `git diff` at the top then runs that config's programs outside the sandbox, so look for one before you run git there (`git status --ignore-submodules=all` is safe; awl's own `/diff` runs git that way); the files `.git` keeps for other linked worktrees (`.git/worktrees/NAME/commondir`) are writable too, so git run in such a worktree can be pointed at another config; a command can still break `.git` (remove `.git/HEAD`) and lay out a bare repository in the project folder itself, whose config git then reads there (`git status` fails with "must be run in a work tree": do not run an alias or a paged command before you have looked); an `AGENTS.md` in a subfolder is guarded
-  for write/edit only (a command can still create or change one); a guarded file you approve mid-session is
-  not read-only to commands until the next session; and in a folder with no `.git`, a repository the model
-  creates with `git init` is its own, hooks and config included: look at them before you use git there.
+  `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
+- **Git on your side of the sandbox.** git runs programs its config names, so a command may not decide
+  which config your git reads. One rule: in the project's `.git`, every file that names a config, hooks
+  or another git folder is read-only to commands, and neither it nor a folder above it can be moved. That covers
+  `config`, `hooks`, `commondir`, a `.git` file (linked worktree, submodule), and the `commondir` and
+  `config.worktree` of linked worktrees that lie outside the folders commands can write. `.git/commondir`
+  normally does not exist, so while awl runs commands it keeps one there that says `.` (which changes
+  nothing for git except that `git rev-parse --git-common-dir` prints an absolute path); the last awl to
+  end removes it, and one that was killed leaves it for the next.
+  When the project is itself a linked worktree, commands can also write the main repository's `.git`,
+  under the same rule, because git keeps the index, branches and objects there.
+  A guarded path that does not exist yet cannot be made read-only, so if a command creates it awl moves it
+  to `<name>.awl-refused` after that tool call and says so (also `HEAD` at the top of a project that has
+  a `.git`: it would make the folder look like a repository of its own). A guarded symbolic link that a
+  command replaced is put back the same way. awl's own `/diff` runs git inside a sandbox, with the project read-only.
+- **What git can still be made to run.** These stay open, because closing them would stop commands from
+  using git in the project at all:
+  - *A repository inside the project.* A command can create one in any subfolder, or change the config of a
+    submodule (`.git/modules/NAME/config`) or of a linked worktree kept inside the project. git you run in
+    that folder uses that config. If the repository is also in the index (`git add`, a submodule), `git status`, `git diff`
+    and `git commit` at the top of the project run it too. `git status --ignore-submodules=all` and
+    `git diff --ignore-submodules=all` do not.
+  - *While a command or background job is running*, what awl moves aside only after a tool call is in
+    place: new hooks where there was no `.git/hooks`, or a repository laid out in the project folder after `.git/HEAD` was removed. The same holds
+    if awl is killed or its terminal closed in the middle of a command. `git config --global safe.bareRepository explicit` makes your git refuse the second.
+  - *Files your own config points at inside the project* (`core.hooksPath = .husky`, an `include`) are
+    ordinary project files, like a Makefile.
+  - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model
+    creates with `git init` is its own, hooks and config included.
+- Other limits: an `AGENTS.md` in a subfolder is guarded for write/edit only (a command can still create or
+  change one), and a guarded file you approve mid-session is not read-only to commands until the next session.
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call; awl shows the command and asks `allow? y/n` in every

@@ -75,7 +75,8 @@ To run one task without the TUI, for a script or CI:
 
 The commands the model runs go through bubblewrap. Inside it they:
 
-- can write only to the project, `/tmp` and build caches;
+- can write only to the project, `/tmp` and build caches (and, when the project is a linked git
+  worktree, the main repository's `.git`);
 - cannot read `~/.ssh`, `~/.gnupg`, cloud and GitHub credentials, keyrings, or awl's saved
   conversations;
 - cannot use the network. When the model needs it, awl shows you the command and asks, for that
@@ -85,6 +86,11 @@ The commands the model runs go through bubblewrap. Inside it they:
 
 What the sandbox does not do:
 
+- It does not make every repository inside the project safe for your own git. A command can create a
+  repository in a subfolder, or change a submodule's config, and git runs programs that such a config
+  names: when you use git in that folder, and, if it is a submodule or was added with `git add`, on
+  `git status`, `git diff` and `git commit` at the top too.
+  [docs/safety.md](docs/safety.md) has the details.
 - It does not hide the rest of your files. Commands can read other projects and documents, and
   anything the model reads is sent to the server you chose.
 - It does not cover commands you run yourself with `!command`.

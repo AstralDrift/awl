@@ -47,6 +47,14 @@ old sessions that hold such calls resume unchanged.
 - The welcome hint line says what each key does, and that `/` then Tab lists the commands.
 
 **Sandbox**
+- What git on your side of the sandbox reads (issue #22): every file in the project's `.git` that names a
+  config, hooks or another git folder is read-only to commands, `.git/commondir` and other linked
+  worktrees' included; a repository laid out in the project folder itself, and a guarded symbolic link
+  that was replaced, are undone after the call. `/diff` runs git inside a sandbox (so it needs one to start).
+  Still open, and now in the README: the config of a repository or submodule inside the project.
+- In a project that is a linked worktree, commands can commit: they may write the main repository's
+  `.git`, under the same rule. `AGENTS.md` or `.git/hooks` as a symbolic link no longer stops the
+  sandbox from starting, and write/edit ask before changing what such a link names.
 - Found by an audit, each with a probe in `tests/sandbox.sh`: a command could move `.git` aside and put
   a repository with its own config and hooks in its place, write `.git/commondir`, or rewrite a
   worktree's `.git` file, and git then ran its fsmonitor and hooks outside the sandbox: `.git` is now a
