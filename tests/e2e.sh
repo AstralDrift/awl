@@ -130,7 +130,7 @@ import json, sys
 req = json.loads(open(sys.argv[1]).readline())
 lines = req["messages"][0]["content"].split("\n")
 want = {"on": "Commands run without a sandbox; network on.",
-        "off": "Commands run without a sandbox; AWL_NETWORK=off: a command with network: true is refused."}[sys.argv[2]]
+        "off": "Commands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)."}[sys.argv[2]]
 assert [l for l in lines if l.startswith("Commands run ")] == [want], lines[:8]
 bash = [t for t in req["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["network"]["description"]
 assert bash == "the command uses the internet (install, download, clone, fetch a page)", bash
