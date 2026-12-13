@@ -118,8 +118,18 @@ fn save(path: []const u8) void {
 
 /// A command the user typed with `!`: no approval, same output limits as bash.
 pub fn userShell(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
+    sweepGuarded(null); // a background job may have made one since the last call
     const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
     return spawn(&argv, 600_000, out, .bash, false);
+}
+
+/// A command of awl's own that runs git in the project: in a sandbox of its own like the
+/// model's, the project read-only, so whatever the repository's config starts stays in there.
+pub fn ownGit(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
+    const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
+    ro_once = sandbox.on;
+    defer ro_once = false;
+    return spawn(&argv, 600_000, out, .bash, sandbox.on);
 }
 
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
@@ -352,11 +362,11 @@ pub fn sweepGuarded(out: ?*Buf) void {
     var stuck: [sandbox.guarded.len][]const u8 = undefined;
     var n_stuck: usize = 0;
     for (moved[0..sandbox.sweepGuarded(&moved, &stuck, &n_stuck)]) |g| {
-        ui.note("a command created {s}{s}; moved to {s}.awl-refused… (git hooks run outside the sandbox; AGENTS.md and skills instruct later sessions)", .{ sandbox.root, g, g[1..] });
+        ui.note("a command created {s}; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions)", .{ g[1..], g[1..] });
         if (out) |o| o.print("\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it. write or edit it instead, in a terminal session, where the user approves it.]", .{ g[1..], g[1..] });
     }
     for (stuck[0..n_stuck]) |g| {
-        ui.note("WARNING: a command created {s}{s} and awl could not move it aside. Check it before you use git here or start another session.", .{ sandbox.root, g });
+        ui.note("WARNING: a command created {s} and awl could not move it aside. Check it before you use git here or start another session.", .{g[1..]});
         if (out) |o| o.print("\n[awl could not move {s} aside: a command may not create it. Tell the user to check and remove it.]", .{g[1..]});
     }
 }
@@ -1166,7 +1176,10 @@ fn reapJobs(out: *Buf) void {
 
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
 pub fn killJobs() void {
-    defer sweepGuarded(null);
+    defer {
+        sandbox.finish(); // first: what a command left running could create another
+        sweepGuarded(null);
+    }
     var any = false;
     for (jobs) |j| if (j.pid != 0) {
         _ = linux.kill(-j.pid, .TERM);

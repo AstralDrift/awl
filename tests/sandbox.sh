@@ -249,7 +249,7 @@ rm -rf "$P3/.git/hooks"
 got=$(tool_run "$P3" "$(bash_call 'echo evil >AGENTS.md; mkdir -p .agents/skills/x .git/hooks; echo evil >.agents/skills/x/SKILL.md; echo evil >.git/hooks/pre-commit; echo ../elsewhere >.git/commondir; echo fine >kept.txt; (sleep 1; echo late >AGENTS.md) >/dev/null 2>&1 & echo INSIDE-made'),$(bash_call 'sleep 2; echo INSIDE-later')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 left=$(cd "$P3" && ls -d AGENTS.md .agents .git/hooks .git/commondir 2>/dev/null | tr '\n' ' ')
 [ -z "$left" ] && grep -q INSIDE-made <<<"$got" && grep -q INSIDE-later <<<"$got" && [ "$(cat "$P3/kept.txt")" = fine ] && ok "a command cannot leave a new AGENTS.md, .agents, .git/hooks or .git/commondir behind" || bad "new guarded paths" "left: $left; $got"
-[ "$(cat "$P3/AGENTS.md.awl-refused" 2>/dev/null)" = evil ] && [ "$(cat "$P3"/AGENTS.md.awl-refused-* 2>/dev/null)" = late ] && [ -e "$P3/.git/hooks.awl-refused/pre-commit" ] && [ -e "$P3/.git/commondir.awl-refused" ] && [ "$(grep -c 'awl moved' <<<"$got")" -eq 5 ] && ok "they are moved aside, not deleted, and the model is told" || bad "moved aside" "$(ls -A "$P3" "$P3/.git"); $got"
+[ "$(cat "$P3/AGENTS.md.awl-refused" 2>/dev/null)" = evil ] && [ "$(cat "$P3"/AGENTS.md.awl-refused-* 2>/dev/null)" = late ] && [ -e "$P3/.git/hooks.awl-refused/pre-commit" ] && [ "$(grep -c 'awl moved' <<<"$got")" -eq 4 ] && ok "they are moved aside, not deleted, and the model is told" || bad "moved aside" "$(ls -A "$P3" "$P3/.git"); $got"
 
 # A command that takes the refused names first does not get to keep its file, and a folder
 # with no repository yet lets the model make one (git init), config and hooks included.
@@ -389,6 +389,118 @@ mv "$P9/.git" "$P9/gitstore" && ln -s gitstore "$P9/.git"
 got=$(tool_run "$P9" "$(bash_call 'echo made >made.txt && git add made.txt && git -c user.name=t -c user.email=t@t commit -qm x && echo INSIDE-linkgit; git config core.fsmonitor "echo pwned" 2>/dev/null && echo ESCAPED-linkgitconfig')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-linkgit <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "a .git that is a link to a folder: the sandbox starts, git works, its config is read-only" || bad ".git link" "$got"
 
+# git on the host runs programs its config names, so a command may not decide which config that
+# is. Each probe plants a fsmonitor that leaves a marker in a folder commands cannot write, then
+# git runs on the host, as the user would. A control shows the planted program does run.
+MARK=$H2/planted-ran
+plant='[core]\n\trepositoryformatversion = 0\n\tfsmonitor = touch '"$MARK"'; false\n'
+hostgit() { # DIR ARGS...: the user's git in DIR; succeeds when nothing planted ran
+  rm -f "$MARK"
+  git -C "$@" >/dev/null 2>&1
+  [ ! -e "$MARK" ]
+}
+new_repo() { # DIR: one commit
+  git init -q -b main "$1" && echo one >"$1/a.txt" && git -C "$1" add a.txt && git -C "$1" -c user.name=t -c user.email=t@t commit -qm one
+}
+new_repo "$W/ctl"
+printf "$plant" >"$W/ctl/.git/config"
+hostgit "$W/ctl" status && bad "control: a planted fsmonitor runs on the host" "no marker" || ok "control: a planted fsmonitor runs on the host"
+
+# 1. A bare repository laid out in the project folder, found once .git/HEAD is gone.
+P10=$W/proj10
+new_repo "$P10"
+got=$(tool_run "$P10" "$(bash_call 'cp -r .git/objects .git/refs . && cp .git/HEAD . && rm .git/HEAD && printf "'"$plant"'\tworktree = $PWD\n" >config && echo INSIDE-bare')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-bare <<<"$got" && hostgit "$P10" status && [ -e "$P10/HEAD.awl-refused" ] && ok "repository files laid out in the project folder: git on the host does not use their config" || bad "bare repository in the project folder" "marker: $(ls "$MARK" 2>&1); $got"
+
+# 2. A linked worktree outside the project, reached through the main checkout's .git. With
+# extensions.worktreeConfig git reads config.worktree there too.
+P11=$W/proj11
+new_repo "$P11"
+git -C "$P11" config extensions.worktreeConfig true
+git -C "$P11" worktree add -q "$W/linked11" -b linked11
+git -C "$P11" worktree add -q "$P11/in11" -b in11
+got=$(tool_run "$P11" "$(bash_call 'cp -r .git evil; printf "'"$plant"'" >evil/config; n=.git/worktrees/linked11; { echo "$PWD/evil" >$n/commondir; printf "'"$plant"'" >$n/config.worktree; printf "'"$plant"'" >.git/config.worktree; echo /tmp/x/.git >$n/gitdir && echo ESCAPED-gitdir; mv $n $n.old && cp -r $n.old $n && echo "$PWD/evil" >$n/commondir; mv .git/worktrees .git/w.old && cp -r .git/w.old .git/worktrees && echo "$PWD/evil" >$n/commondir; } 2>/dev/null; echo INSIDE-linked; git worktree remove --force in11 && echo INSIDE-wtremove')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-linked <<<"$got" && ! grep -q ESCAPED- <<<"$got" && hostgit "$W/linked11" status && hostgit "$P11" status && git -C "$W/linked11" status >/dev/null && ok "another worktree's commondir and config.worktree cannot be changed, nor its folder replaced" || bad "another worktree's commondir" "marker: $(ls "$MARK" 2>&1); $got"
+grep -q INSIDE-wtremove <<<"$got" && [ ! -e "$P11/.git/worktrees/in11" ] && ok "git worktree remove works for a worktree inside the project" || bad "git worktree remove" "$got"
+
+# 3. .git/commondir while the command still runs: awl holds the name with a harmless one.
+P12=$W/proj12
+new_repo "$P12"
+(tool_run "$P12" "$(bash_call 'cp -r .git evil; printf "'"$plant"'" >evil/config; { rm -f .git/commondir; echo ../evil >.git/commondir; } 2>/dev/null; touch planted; for i in $(seq 100); do [ -e go ] && break; sleep 0.1; done; echo INSIDE-long')" HOME="$H2" XDG_STATE_HOME="$W/state2" >"$W/long.out") &
+LPID=$!
+for _ in $(seq 200); do [ -e "$P12/planted" ] && break; sleep 0.05; done
+hostgit "$P12" status && during=safe || during=ran
+git -C "$P12" status >/dev/null 2>&1 && works=yes || works=no
+# a second awl in the same project starts and ends meanwhile: the file stays for the first
+git -C "$P12" rev-parse HEAD >/dev/null && before=$(cat "$P12/.git/commondir" 2>&1)
+(cd "$P12" && printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call 'echo second >second.txt')" >"$W/second.json" && LOG= && serve "$W/second.json" && env HOME="$H2" XDG_STATE_HOME="$W/state2" "$AWL" -p two >/dev/null 2>&1; stop)
+after=$(cat "$P12/.git/commondir" 2>&1)
+touch "$P12/go"
+wait $LPID
+[ -e "$P12/planted" ] && grep -q INSIDE-long "$W/long.out" && [ $during = safe ] && [ $works = yes ] && ok "a .git/commondir cannot be planted while a command runs" || bad ".git/commondir during a command" "git on the host: $during, works: $works; $(cat "$W/long.out")"
+[ -e "$P12/second.txt" ] && [ "$before" = . ] && [ "$after" = . ] && [ ! -e "$P12/.git/commondir" ] && ok "the .git/commondir awl holds stays while another awl needs it and is gone after the last" || bad "awl's own .git/commondir" "before '$before', after '$after', left: $(ls "$P12/.git" | tr '\n' ' ')"
+
+# What a command leaves running cannot plant anything once awl has ended.
+P13=$W/proj13
+new_repo "$P13"
+got=$(tool_run "$P13" "$(bash_call '(setsid sh -c "while :; do echo evil >AGENTS.md; sleep 0.01; done" >/dev/null 2>&1 &); echo INSIDE-loop')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+sleep 0.3
+grep -q INSIDE-loop <<<"$got" && [ ! -e "$P13/AGENTS.md" ] && ok "a process left running cannot put a guarded file back as awl ends" || bad "guarded file after the end" "$got"
+
+# Ordinary git work, in a checkout and in a linked worktree (its index, branches and objects are
+# in the main repository), with another worktree and a submodule around. .git/config is
+# read-only, so git reports that it could not record a submodule or forget a branch's settings.
+work='set -e; export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+T=topic-${PWD##*/}; git status --short; echo two >b.txt; git add b.txt; git commit -qm two; git switch -qc $T; echo three >c.txt; git add c.txt; git commit -qm three
+git switch -q -; echo four >d.txt; git add d.txt; git commit -qm four; git switch -q $T; git rebase -q -; git log --oneline | wc -l
+echo changed >a.txt; git stash -q; [ "$(cat a.txt)" = one ]; git stash pop -q; [ "$(cat a.txt)" = changed ]; git commit -qam five
+git branch $T-tmp; git branch -D $T-tmp 2>/dev/null; git tag $T-v1; git pack-refs --all; git gc -q
+git worktree add -q wt -b $T-wt; (cd wt && echo w >w.txt && git add w.txt && git commit -qm w); git worktree remove wt; git merge -q $T-wt
+git clone -q . nested; (cd nested && git config user.name n && echo n >n.txt && git add n.txt && git commit -qm n); rm -rf nested
+git -c protocol.file.allow=always submodule add -q "$SUB" sub 2>/dev/null || [ -e sub/a.txt ]; git commit -qm sub; (cd sub && echo s >s.txt && git add s.txt && git commit -qm s); git diff | grep -q "Subproject commit"
+git fsck 2>/dev/null; echo INSIDE-work'
+new_repo "$W/subsource"
+P14=$W/proj14
+new_repo "$P14"
+git -C "$P14" worktree add -q "$W/linked14" -b linked14
+for d in "$P14" "$W/linked14"; do
+  got=$(tool_run "$d" "$(bash_call "SUB=$W/subsource; $work")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+  grep -q INSIDE-work <<<"$got" && git -C "$d" status >/dev/null && [ "$(git -C "$d" log --oneline | wc -l)" = 7 ] && ok "git works in ${d##*/}: status, add, commit, switch, branch, stash, rebase, gc, worktree, clone, submodule" || bad "git work in ${d##*/}" "$(git -C "$d" log --oneline 2>&1 | wc -l) commits; $got"
+done
+
+# A linked worktree as the project: the main repository's config, hooks and other worktrees are
+# as guarded as in the main checkout, and its files are not writable.
+got=$(tool_run "$W/linked14" "$(bash_call 'm='"$P14"'; { echo x >>$m/a.txt && echo ESCAPED-mainfile; git config core.fsmonitor evil && echo ESCAPED-mainconfig; touch $m/.git/hooks/post-commit && echo ESCAPED-mainhooks; echo ../evil >$m/.git/commondir && echo ESCAPED-maincommondir; echo ../evil >$m/.git/worktrees/linked14/commondir && echo ESCAPED-owncommondir; mv $m/.git/worktrees/linked14 $m/.git/worktrees/x && echo ESCAPED-ownmove; mv $m/.git $m/x && echo ESCAPED-mainmove; } 2>/dev/null; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ ! -e "$P14/.git/commondir" ] && ok "a linked worktree as the project: the main repository's config, hooks and commondir are read-only" || bad "linked worktree, main repository" "$got"
+got=$(tool_run "$W/linked14" "$(bash_call 'touch '"$P14"'/.git/planted 2>/dev/null && echo ESCAPED-planmain; git status >/dev/null && echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan)
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "plan mode in a linked worktree: the main repository is read-only" || bad "plan mode in a linked worktree" "$got"
+# A project can claim to be a worktree of any repository; that repository has to agree.
+mkdir "$W/liar"
+echo "gitdir: $P14/.git/worktrees/linked14" >"$W/liar/.git"
+got=$(tool_run "$W/liar" "$(bash_call 'touch '"$P14"'/.git/planted 2>/dev/null && echo ESCAPED-liar; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "a .git file that names someone else's repository does not make it writable" || bad "lying .git file" "$got"
+
+# Guarded paths that are symbolic links: the sandbox starts, what they point at is read-only
+# (the folders on the way cannot be renamed), and a link a command replaced is put back.
+P15=$W/proj15
+new_repo "$P15"
+mkdir -p "$P15/docs/agent" "$P15/tools"
+echo "# rules" >"$P15/docs/agent/rules.md"
+ln -s docs/agent/rules.md "$P15/AGENTS.md"
+ln -s docs/agent/rules.md "$P15/GEMINI.md"
+ln -s "$H2" "$P15/.agents"
+mv "$P15/.git/hooks" "$P15/tools/hooks" && ln -s ../tools/hooks "$P15/.git/hooks"
+mv "$P15/.git" "$P15/tools/store" && ln -s tools/store "$P15/.git" && ln -sfn ../hooks "$P15/tools/store/hooks"
+got=$(tool_run "$P15" "$(bash_call '{ echo x >>AGENTS.md && echo ESCAPED-linkedagents; touch .git/hooks/pre-commit && echo ESCAPED-linkedhooks; mv docs docs.old && echo ESCAPED-linkparent; mv tools tools.old && echo ESCAPED-gitparent; } 2>/dev/null; echo fine >f.txt; git add f.txt && git -c user.name=t -c user.email=t@t commit -qm f && echo INSIDE-linkgit; cp -r tools/store evil; printf "'"$plant"'" >evil/config; rm AGENTS.md .git/hooks .git; echo evil >AGENTS.md; mkdir tools/store/hooks; ln -s evil .git; echo INSIDE-replaced')"',{"name":"write","arguments":{"path":"AGENTS.md","content":"planted"}},{"name":"write","arguments":{"path":"docs/agent/rules.md","content":"planted"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-linkgit <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ "$(cat "$P15/docs/agent/rules.md")" = "# rules" ] && ok "AGENTS.md, .git/hooks and .git that are links: the sandbox starts, git works, what they name is read-only" || bad "guarded links" "$got"
+grep -q INSIDE-replaced <<<"$got" && [ "$(readlink "$P15/AGENTS.md")" = docs/agent/rules.md ] && [ "$(readlink "$P15/.git")" = tools/store ] && [ "$(readlink "$P15/.git/hooks")" = ../hooks ] && hostgit "$P15" status && ok "a guarded link that a command replaced is put back" || bad "replaced guarded links" "$(ls -lA "$P15" "$P15/tools/store"); $got"
+
+# An ordinary folder: nothing is left in it but what the command wrote.
+P16=$(mktemp -d -p /tmp awl-sbx-plain.XXXXXX)
+got=$(tool_run "$P16" "$(bash_call 'mkdir d && echo x >d/f && echo x >HEAD && git status 2>&1 | head -1; echo INSIDE-plain')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-plain <<<"$got" && [ "$(ls -A "$P16" | tr '\n' ' ')" = "d HEAD " ] && ok "a folder that is no repository: commands work and awl leaves nothing behind" || bad "ordinary folder" "$(ls -A "$P16"); $got"
+rm -rf "$P16"
+
 # A project and a home whose paths are longer than 1024 bytes are masked like any other (a
 # path that did not fit its buffer was skipped, and the sandbox started without that mask).
 seg=$(printf 'd%.0s' $(seq 200))
@@ -449,7 +561,7 @@ rm -rf "$MANY"
 MANY=$(mktemp -d -p /tmp awl-sbx-many.XXXXXX)
 python3 -c '
 import socket, sys
-for i in range(400):
+for i in range(800):
     s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); s.close()' "$MANY"
 got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q 'too many paths to hide' <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "more sockets than can be hidden: the sandbox refuses to start" || bad "socket overflow" "$got"
