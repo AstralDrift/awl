@@ -721,7 +721,7 @@ else
 fi
 
 # Each toolchain builds offline from a home folder it lives in, with its cache there. The
-# toolchain is linked in from this host; a missing one is named, and does not fail the run.
+# toolchain is linked in from this host; a missing one is a skip, which fails the run under CI.
 H4=$W/home4
 I=$H4/.local/share/mise/installs
 TP=/usr/bin:/bin
@@ -736,7 +736,7 @@ prefix() { # TOOL: the folder that holds its bin, as the tool itself says
 }
 for tool in cargo npm go zig; do
   d=$(command -v $tool >/dev/null && prefix $tool) || d=
-  [ -x "$d/bin/$tool" ] || [ -x "$d/$tool" ] || { echo "skip $tool build: no $tool on this host"; continue; }
+  [ -x "$d/bin/$tool" ] || [ -x "$d/$tool" ] || { skip "$tool build: no $tool on this host"; continue; }
   ln -s "$d" "$I/$tool"
   [ -x "$I/$tool/bin/$tool" ] && bin=$I/$tool/bin || bin=$I/$tool
   p=$W/build-$tool
@@ -795,7 +795,7 @@ if python3 -c 'import ensurepip' 2>/dev/null; then
   got=$(tool_run "$W/build-pip" "$(bash_call 'python3 -c "import mine; print(mine.g)"; python3 -m venv .venv && .venv/bin/pip install -q --no-index --find-links ~/.cache/wheels dep && .venv/bin/python -c "import dep; print(\"BUILT-%d\" % dep.f)"')" HOME="$H4" XDG_STATE_HOME="$W/state2" PATH="$TP")
   grep -q 'BUILT-42' <<<"$got" && grep -q user-site <<<"$got" && ok "pip installs offline from a cache in the home, and python finds the user's own packages" || bad "pip build" "$got"
 else
-  echo "skip pip build: this python3 has no ensurepip"
+  skip "pip build: this python3 has no ensurepip"
 fi
 
 # A project and a home whose paths are longer than 1024 bytes are masked like any other (a

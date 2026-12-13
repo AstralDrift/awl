@@ -70,14 +70,14 @@ jobs:
           "$rel" --version
           "$XDG_CACHE_HOME/awl-release/zig-$arch-linux-0.16.0/zig" build test
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -yq bubblewrap ripgrep fd-find >/dev/null
+          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo >/dev/null # cargo: the sandbox test builds with it
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts >/dev/null
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
           bash tests/e2e.sh "$rel"
           bash tests/embed.sh "$rel"
-          bash tests/sandbox.sh "$rel"
+          PATH="$XDG_CACHE_HOME/awl-release/zig-$arch-linux-0.16.0:$PATH" bash tests/sandbox.sh "$rel" # zig: the sandbox test builds with it
           bash tests/nosandbox.sh "$rel"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
