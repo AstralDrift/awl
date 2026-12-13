@@ -192,7 +192,7 @@ if [ -z "$base" ]; then
 else
   c=0
   for sha in $(git rev-list --no-merges "$base..HEAD" -- src build.zig); do
-    if ! git log -1 --format=%B "$sha" | grep -qE '[0-9][0-9,.]* ?(B|KB|MB|ms)\b|RSS|startup'; then
+    if ! git log -1 --format=%B "$sha" | grep -qE '[0-9][0-9,.]* ?(B|KB|MB|ms|bytes)\b|RSS|startup'; then
       fail "commit $(git log -1 --format='%h %s' "$sha") touches src/ or build.zig but names no size, RSS or startup figure"
       c=1
     fi

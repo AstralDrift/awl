@@ -551,6 +551,28 @@ assert any(c.startswith("[old tool output elided") for c in tools[1:]), "nothing
 EOF
 stop
 
+# 8b2. a small saving (under 10% of the window) is not worth the re-prefill an elision costs
+# below 80%; from 80% on it goes ahead (the control: the same outputs, elided)
+seq -w 1 8 | sed 's/$/ abcdefghijklmnopqrstuvwxyz0123456789/' >"$W/mid.txt"
+for last in 1000 1250; do
+  python3 - "$W/small.json" "$last" <<'EOF'
+import json, sys
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "mid.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
+     for p in (300, 400, 500, 600, 700, 800, 850, int(sys.argv[2]))]
+t.append({"content": "done"})
+json.dump(t, open(sys.argv[1], "w"))
+EOF
+  serve "$W/small.json" --ctx 1500
+  (cd "$W" && "$AWL" -p go >/dev/null 2>"$W/o")
+  n=$(python3 -c "
+import json, sys
+m = [json.loads(l) for l in open('$LOG')][-1]['messages']
+print(sum(x['content'].startswith('[old tool output elided') for x in m if x['role'] == 'tool'))")
+  stop
+  want=0; [ "$last" = 1250 ] && want=3
+  [ "$n" = "$want" ] && ok "small elision at prompt $last of 1500: $want elided" || bad "small elision at prompt $last of 1500" "elided $n, want $want; $(cat "$W/o")"
+done
+
 # 8c. compaction (AWL_CTX_MODE=compact): over 80% after elision -> summary request (no tools), history rebuilt
 python3 - "$W/cmp.json" <<'EOF'
 import json, sys
