@@ -1532,9 +1532,11 @@ def prefix_diff_title():
 
         def agent(n, state):
             end = time.time() + 6
-            while time.time() < end and not (len(agents_now()) == n and agents_now()[-1][1]["state"] == state):
+            while True:
+                now = agents_now()  # once per look: a status file is empty for a moment while awl rewrites it
+                if (len(now) == n and now[-1][1]["state"] == state) or time.time() > end:
+                    return now[-1] if now else ("none", {})
                 time.sleep(0.05)
-            return agents_now()[-1] if agents_now() else ("none", {})
         os.write(f, b"/bg same prefix\r")
         got = agent(1, "waiting")
         check("an allowed prefix does not carry over to a background agent: it asks", got[0] == "ask" and got[1].get("ask") == "run a command: bash echo four", got)
