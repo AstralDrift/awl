@@ -26,9 +26,6 @@ what it may do. A human approves every use of the network.
 Open:
 - Approve per host (only if per-call approval proves too coarse in use): an in-awl proxy that asks
   per host, with a session allowlist.
-- Home as an allowlist (only after arena runs show it does not break tasks): an empty home with
-  toolchains mounted back, instead of hiding a list of secret folders (the list misses ~/.netrc,
-  ~/.git-credentials, ~/.npmrc, browser profiles).
 - Resource limits. RLIMIT_NPROC counts every thread of the user even inside a user namespace, so a
   cap either breaks commands or stops nothing; per-sandbox limits need cgroups.
 

@@ -87,6 +87,7 @@ pub fn add(head: *Buf, dirs: []const []const u8) usize {
                 const path = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, name }) catch continue;
                 var fb: [4096]u8 = undefined; // the frontmatter sits at the top
                 const text = sys.readFile(path, &fb) catch continue;
+                @import("sandbox.zig").showSkill(path[0 .. path.len - "/SKILL.md".len]);
                 var db: [1024]u8 = undefined;
                 const m = parse(text, &db) orelse continue;
                 if (count == 0) bufm.escape(head, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool before you start, then follow it.");

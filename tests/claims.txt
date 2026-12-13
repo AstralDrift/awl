@@ -102,6 +102,38 @@ tests/tui.py | /diff does not run a nested repository's fsmonitor | /diff does n
 tests/sandbox.sh | sockets in a /run of our own | under /run: hidden three folders deep, in a folder that cannot be listed and behind a link, reachable deeper
 tests/sandbox.sh | a .git that is a link to a folder | a project whose .git is a symbolic link: the sandbox starts and git works
 tests/sandbox.sh | paths over 1024 bytes | guarded files and secrets are masked when the project and home paths are longer than 1024 bytes
+tests/sandbox.sh | ESCAPED-homefile | commands find nothing in the home folder that is not put back, whatever its name
+tests/sandbox.sh | ESCAPED-netrc | commands cannot read ~/.netrc
+tests/sandbox.sh | ESCAPED-gitcreds | commands cannot read ~/.git-credentials
+tests/sandbox.sh | ESCAPED-npmrc | commands cannot read ~/.npmrc
+tests/sandbox.sh | read hides ~/.netrc, ~/.npmrc and a file with a random name | read follows the same rule for the home folder
+tests/sandbox.sh | a project in the home: commands write | other projects in the home are hidden and the home is not writable
+tests/sandbox.sh | read and a command's error say how to allow it | a refused path names the setting that shows it
+tests/sandbox.sh | a wrong path gets no hint | awl's own hints do not name files in the hidden home
+tests/sandbox.sh | AWL_SANDBOX_HOME shows the named folders | AWL_SANDBOX_HOME shows a path read-only; known secrets inside stay hidden
+tests/sandbox.sh | AWL_SANDBOX_HOME shows a secret folder | AWL_SANDBOX_HOME can name a known secret itself
+tests/sandbox.sh | is refused with a warning and shows nothing | a relative or ~ entry in AWL_SANDBOX_HOME is used nowhere, with a warning
+tests/sandbox.sh | the hint names the link, never where it leads | a hint names the path as given, not where a link in the home leads
+tests/sandbox.sh | shows the whole home | AWL_SANDBOX_HOME=$HOME shows everything but the known secrets
+tests/sandbox.sh | your own skills can be read | ~/.agents/skills and what its links lead to can be read
+tests/sandbox.sh | the credentials beside them stay hidden | toolchains on PATH work without showing what is beside them
+tests/sandbox.sh | a link in a writable cache opens nothing | a link in a writable place is not followed when the home is put back
+tests/sandbox.sh | a link in /tmp or AWL_SANDBOX_WRITE opens nothing | the same in /tmp and AWL_SANDBOX_WRITE folders
+tests/sandbox.sh | a mise config that holds a token | a tool config with a setting named like a secret is not put back
+tests/sandbox.sh | commits carry the user's name and email | git has the user's identity, ignore file and filters
+tests/sandbox.sh | credential helpers and tokens in ~/.gitconfig | the rest of ~/.gitconfig is hidden
+tests/sandbox.sh | git worktree prune keeps a worktree | a command does not prune a worktree it cannot see
+tests/sandbox.sh | (kept outside the project) | a submodule or a worktree inside a bare repository can read its repository
+tests/sandbox.sh | cannot open someone else's repository in the home | a .git file shows a repository only if that repository agrees
+tests/sandbox.sh | commands see it, but not the known secrets | a project that is the home folder hides only the known secrets
+tests/sandbox.sh | builds offline with its toolchain and cache | cargo, npm, go and zig build with toolchain and cache in the home
+tests/sandbox.sh | pip installs offline | pip and the user's own python packages work
+src/sandbox.zig | test "sandbox: the home folder is an allowlist" | which paths of the home are shown, hidden and writable
+tests/sandbox.sh | is no folder: the sandbox starts | commands run when HOME names no folder
+tests/sandbox.sh | secrets that are links stay hidden | a known secret that is a link is hidden where it really is
+tests/sandbox.sh | does not look up PATH folders on a Windows drive | WSL: PATH folders on a Windows drive are not looked up
+tests/sandbox.sh | an ignore file that ~/.gitconfig names is no way to ~/.ssh | the ignore and attributes files git is told of follow the same rules
+tests/sandbox.sh | a project's skill that is a link into the home shows nothing | only the user's own skills are put back
 tests/tui.py | a long command is shown to its end | an approval question shows the whole command, network commands and paths included
 tests/tui.py | are spelled out | control and invisible characters, direction overrides and long blank runs are written out at a question
 tests/tui.py | y on a question not shown whole opens it instead | agents view: y never allows a command that was not shown whole

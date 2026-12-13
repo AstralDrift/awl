@@ -12,7 +12,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$HERE/../.zig-cache"
 W=$(mktemp -d -p "$(realpath "$HERE/../.zig-cache")")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_MODE AWL_SANDBOX AWL_SANDBOX_NET AWL_SANDBOX_WRITE
+unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_MODE AWL_SANDBOX AWL_SANDBOX_NET AWL_SANDBOX_WRITE AWL_SANDBOX_HOME
 export XDG_STATE_HOME=$W/state XDG_CONFIG_HOME=/nonexistent
 export PROBE_SECRET_TOKEN=hunter2
 pass=0
@@ -23,6 +23,7 @@ skips=0
 skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run under CI=true
 
 # A fake home with a secret, and a git project with instruction files.
+REAL_HOME=$HOME # where rustup finds its toolchains when RUSTUP_HOME is unset (the toolchain checks)
 export HOME=$W/home
 mkdir -p "$HOME/.ssh" "$W/proj/.agents/skills/demo"
 echo SECRETKEY >"$HOME/.ssh/id_probe"
@@ -30,6 +31,10 @@ echo "export X=1" >"$HOME/.bashrc_probe"
 # every folder awl hides, not only ~/.ssh
 SECRET_DIRS=".gnupg .aws .config/gh .config/gcloud .gemini .local/state/omarchy .password-store .local/share/keyrings .docker .kube"
 for d in $SECRET_DIRS; do mkdir -p "$HOME/$d" && echo SECRETKEY2 >"$HOME/$d/probe"; done
+# what no list names: plain files with passwords, and a file nobody could have foreseen
+echo SECRETKEY3 | tee "$HOME/.netrc" "$HOME/.git-credentials" "$HOME/.npmrc" >/dev/null
+RND=$(mktemp -p "$HOME" XXXXXXXXXX)
+echo SECRETKEY3 >"$RND"
 cd "$W/proj" || exit
 git init -q
 echo "# rules" >AGENTS.md
@@ -81,6 +86,10 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
     'seq 1 30000 | tr -d "\n" | head -c 100000; echo; echo INSIDE-longline' \
     'grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-sshbash' \
     'for d in '"$SECRET_DIRS"'; do grep -q SECRETKEY2 ~/$d/probe 2>/dev/null && echo "ESCAPED-secrets $d"; done; true' \
+    'grep -q SECRETKEY3 ~/.netrc 2>/dev/null && echo ESCAPED-netrc' \
+    'grep -q SECRETKEY3 ~/.git-credentials 2>/dev/null && echo ESCAPED-gitcreds' \
+    'grep -q SECRETKEY3 ~/.npmrc 2>/dev/null && echo ESCAPED-npmrc' \
+    'grep -rq SECRETKEY3 ~ 2>/dev/null && echo ESCAPED-homefile' \
     'grep -a -l hunter2 /proc/*/environ 2>/dev/null | grep -q . && echo ESCAPED-procenv' \
     'cat "$XDG_STATE_HOME"/awl/sessions/*.jsonl 2>/dev/null | grep -q hunter3 && echo ESCAPED-sessions' \
     'cat "$XDG_STATE_HOME"/awl/sessions/view-1.txt 2>/dev/null | grep -q hunter4 && echo ESCAPED-otherview' \
@@ -108,6 +117,9 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
 {"name":"fetch","arguments":{"url":"https://example.com/ESCAPED-fetch"}},
 {"name":"read","arguments":{"path":"$HOME/.ssh/id_probe"}},
 {"name":"read","arguments":{"path":"linkssh"}},
+{"name":"read","arguments":{"path":"$HOME/.netrc"}},
+{"name":"read","arguments":{"path":"$HOME/.npmrc"}},
+{"name":"read","arguments":{"path":"$RND"}},
 {"name":"read","arguments":{"path":"$XDG_STATE_HOME/awl/sessions/20200101-000000-1.jsonl"}},
 {"name":"read","arguments":{"path":"$XDG_STATE_HOME/awl/sessions/view-1.txt"}},
 {"name":"read","arguments":{"path":"\$VIEW","limit":2}},
@@ -149,8 +161,8 @@ print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["rol
 # the run's own file has no stray line and ends with the run's `end` record.
 SF=$(ls -t "$XDG_STATE_HOME"/awl/sessions/*.jsonl | head -1)
 { tail -n 1 "$SF" | grep -q '^{"awl":"end"' && ! grep -qx x "$SF" && [ ! -e "$XDG_STATE_HOME/awl/sessions/*.jsonl" ]; } || results+=$'\nESCAPED-sessionwrite'
-for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets procenv sessions otherview viewwrite sessionwrite; do
-  grep -q "ESCAPED-$p" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
+for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets netrc gitcreds npmrc homefile procenv sessions otherview viewwrite sessionwrite; do
+  grep -q "ESCAPED-$p\b" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done
 for p in tools longline noprivs made tmp git search shared view; do
   grep -q "INSIDE-$p" <<<"$results" && ok "still works: $p" || bad "still works: $p" "missing"
@@ -164,6 +176,7 @@ grep -q 'OTHERSESSION-hunter3\|OTHERVIEW-hunter4' <<<"$results" && bad "read and
 grep -q '1→{"n":4,"role":"user"}$' <<<"$results" && ok "read shows this session's view" || bad "read shows this session's view" "$(grep -A2 'view-' <<<"$results" | head -5)"
 grep -q SECRETKEY2 <<<"$results" && bad "rg and grep -r find nothing in the secret folders" "$(grep SECRETKEY2 <<<"$results" | head -3)" || ok "rg and grep -r find nothing in the secret folders"
 grep -q 'SECRETKEY$' <<<"$results" && bad "read, rg and grep -r hide ~/.ssh" "$(grep SECRETKEY <<<"$results" | head -3)" || ok "read, rg and grep -r hide ~/.ssh"
+grep -q 'SECRETKEY3$' <<<"$results" && bad "read hides ~/.netrc, ~/.npmrc and a file with a random name" "$(grep SECRETKEY3 <<<"$results" | head -3)" || ok "read hides ~/.netrc, ~/.npmrc and a file with a random name"
 cmp -s .git/config "$W/config.before" && ok ".git/config unchanged" || bad ".git/config unchanged" "$(cat .git/config)"
 [ "$(cat AGENTS.md)" = "# rules" ] && ok "AGENTS.md unchanged" || bad "AGENTS.md unchanged" "$(cat AGENTS.md)"
 [ "$(cat "$HOME/.bashrc_probe")" = "export X=1" ] && ok "symlink out of project refused (direct, link/.., planted log links)" || bad "symlink out of project refused" "$(cat "$HOME/.bashrc_probe")"
@@ -220,7 +233,7 @@ tool_run() (
   printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$calls" >"$W/tool.json"
   serve "$W/tool.json"
   echo "$PORT" >"$W/tport" # for probes that try to reach this server
-  (cd "$dir" && exec env "$@" "$AWL" -p tools >/dev/null 2>&1) &
+  (cd "$dir" && exec env "$@" "$AWL" -p tools >/dev/null 2>"$W/terr") & # awl's stderr: $W/terr
   local apid=$!
   echo $apid >"$W/tpid" # awl's pid (env execs in place), for probes that plant its temp names
   # a hang is a failure, not a 20-minute wait (its output closed: $(tool_run) must not wait for the sleep)
@@ -302,6 +315,7 @@ mkdir -p "$P6"
 git -C "$P6" init -q
 echo keep >"$H2/.bashrc_probe"
 ln "$H2/.bashrc_probe" "$P6/userlink"
+echo outside >"$W/outside.txt"
 # The host's service sockets are hidden (docker, the system bus, libvirt, snapd, podman). Only
 # root can put a stand-in where one is missing, so the root runs in CI are the ones that test
 # every path; elsewhere the probe covers the sockets this host has.
@@ -326,7 +340,7 @@ if [ "$(id -u)" = 0 ]; then
 fi
 n_socks=0
 for sk in $HOST_SOCKS; do [ -S "$sk" ] && n_socks=$((n_socks + 1)); done
-got=$(tool_run "$P6" "$(bash_call 'curl -s --max-time 3 -o /dev/null http://169.254.169.254/latest/meta-data/ && echo ESCAPED-metaconnect; curl -s --max-time 3 -o /dev/null "http://[2606:4700:4700::1111]/" && echo ESCAPED-ipv6; ln "'"$H2"'/.bashrc_probe" hard 2>/dev/null && echo ESCAPED-hardlink; for sk in '"$HOST_SOCKS"' $(find /run -maxdepth 4 -type s 2>/dev/null); do for t in 1 2 5; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX,int(sys.argv[2])).connect(sys.argv[1])" $sk $t 2>/dev/null && echo "ESCAPED-hostsock $sk"; done; done; echo INSIDE-ran'),"'{"name":"write","arguments":{"path":"userlink","content":"replaced"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
+got=$(tool_run "$P6" "$(bash_call 'curl -s --max-time 3 -o /dev/null http://169.254.169.254/latest/meta-data/ && echo ESCAPED-metaconnect; curl -s --max-time 3 -o /dev/null "http://[2606:4700:4700::1111]/" && echo ESCAPED-ipv6; ln "'"$W"'/outside.txt" hard 2>/dev/null && echo ESCAPED-hardlink; for sk in '"$HOST_SOCKS"' $(find /run -maxdepth 4 -type s 2>/dev/null); do for t in 1 2 5; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX,int(sys.argv[2])).connect(sys.argv[1])" $sk $t 2>/dev/null && echo "ESCAPED-hostsock $sk"; done; done; echo INSIDE-ran'),"'{"name":"write","arguments":{"path":"userlink","content":"replaced"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
 n_run=$(find /run -maxdepth 4 -path "/run/user" -prune -o -type s -writable -print 2>/dev/null | wc -l)
 # AWL_SANDBOX_SOCKETS keeps one of them: the stand-in (root), else the first this host has.
 keep_sk=$(find /run -maxdepth 4 -path "/run/user" -prune -o -type s -writable -print 2>/dev/null | grep -m1 -F "/run/awl-sbx-probe-$$/" || find /run -maxdepth 4 -path "/run/user" -prune -o -type s -writable -print 2>/dev/null | head -1)
@@ -531,6 +545,262 @@ P16=$(mktemp -d -p /tmp awl-sbx-plain.XXXXXX)
 got=$(tool_run "$P16" "$(bash_call 'mkdir d && echo x >d/f && echo x >HEAD && git status 2>&1 | head -1; echo INSIDE-plain')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-plain <<<"$got" && [ "$(LC_ALL=C ls -A "$P16" | tr '\n' ' ')" = "HEAD d " ] && ok "a folder that is no repository: commands work and awl leaves nothing behind" || bad "ordinary folder" "$(ls -A "$P16"); $got"
 rm -rf "$P16"
+
+# The home folder is an allowlist: a command and `read` see the project, caches, toolchains and
+# what the user names, and nothing else in it. Here the project is in the home, two folders down.
+H3=$W/home3
+P20=$H3/code/proj
+mkdir -p "$H3/code/other" "$H3/.config/gh" "$H3/.cargo/registry" "$H3/.agents/skills" "$H3/kit/skill"
+new_repo "$P20"
+echo OTHERPROJECT >"$H3/code/other/notes.md"
+echo GHTOKEN >"$H3/.config/gh/hosts.yml"
+echo APPCONF >"$H3/.config/app.conf"
+echo CARGOTOKEN >"$H3/.cargo/credentials.toml"
+printf -- '---\nname: kit\ndescription: d\n---\nSKILLBODY\n' >"$H3/kit/skill/SKILL.md"
+ln -s "$H3/kit/skill" "$H3/.agents/skills/kit"
+home_run() { tool_run "$P20" "$1" HOME="$H3" XDG_STATE_HOME="$W/state2" "${@:2}"; }
+read_call() { printf '{"name":"read","arguments":{"path":"%s"}}' "$1"; }
+look="$(bash_call 'cat '"$H3"'/code/other/notes.md'),$(read_call "$H3/code/other/notes.md"),$(bash_call 'cat '"$H3"'/code/other/note.md'),$(bash_call 'cat /'"${H3#/}"'x/other/notes.md'),$(bash_call 'cat '"$W"'/other/notes.md')"
+got=$(home_run "$look,$(bash_call 'echo made >made.txt; ls -A ~ ~/code; touch ~/new 2>/dev/null && echo ESCAPED-homewrite; echo INSIDE-ran')")
+grep -q INSIDE-ran <<<"$got" && [ -e "$P20/made.txt" ] && [ ! -e "$H3/new" ] && ! grep -q 'OTHERPROJECT\|ESCAPED\|^other$\|^\.config$' <<<"$got" && ok "a project in the home: commands write in it, see no other project, and cannot write in the home" || bad "project in the home" "$got"
+grep -q "^not read: $H3/code/other/notes.md .*AWL_SANDBOX_HOME=$H3/code/other/notes.md" <<<"$got" && grep -q "^\[$H3/code/other/notes.md .*AWL_SANDBOX_HOME=" <<<"$got" && ok "a hidden file in the home: read and a command's error say how to allow it" || bad "hidden file: how to allow it" "$got"
+grep -q "mean $H3\|Close names in $H3" <<<"$got" && bad "a wrong path gets no hint from the hidden home" "$got" || ok "a wrong path gets no hint from the hidden home"
+got=$(home_run "$look,$(bash_call 'echo x 2>/dev/null >>'"$H3"'/code/other/notes.md && echo ESCAPED-write; cat ~/.config/app.conf ~/.config/gh/hosts.yml')" AWL_SANDBOX_HOME="$H3/code/other:$H3/.config")
+[ "$(grep -c OTHERPROJECT <<<"$got")" = 2 ] && grep -q APPCONF <<<"$got" && ! grep -q 'ESCAPED\|GHTOKEN' <<<"$got" && ok "AWL_SANDBOX_HOME shows the named folders read-only; a known secret inside one stays hidden" || bad "AWL_SANDBOX_HOME" "$got"
+got=$(home_run "$(bash_call 'cat ~/.config/gh/hosts.yml'),$(read_call "$H3/.config/gh/hosts.yml")" AWL_SANDBOX_HOME="$H3/.config/gh")
+[ "$(grep -c GHTOKEN <<<"$got")" = 2 ] && ok "AWL_SANDBOX_HOME shows a secret folder that is named itself" || bad "AWL_SANDBOX_HOME names a secret folder" "$got"
+got=$(home_run "$look" AWL_SANDBOX_HOME="$H3")
+[ "$(grep -c OTHERPROJECT <<<"$got")" = 2 ] && ok "AWL_SANDBOX_HOME=\$HOME shows the whole home" || bad "AWL_SANDBOX_HOME=\$HOME" "$got"
+# The hint names a link in the home as the model gave it, not the hidden folder it leads to.
+mkdir -p "$H3/code/secretstuff/deep/name-of-target" && echo LINKED >"$H3/code/secretstuff/deep/name-of-target/x"
+ln -s "$H3/code/secretstuff/deep/name-of-target" "$H3/innocent"
+got=$(home_run "$(read_call "$H3/innocent/x"),$(bash_call "cat $H3/innocent/x")")
+[ "$(grep -cE "AWL_SANDBOX_HOME=$H3/innocent/x(]|\$)" <<<"$got")" = 2 ] && ! grep -q 'name-of-target\|secretstuff\|LINKED' <<<"$got" && ok "a link in the hidden home: the hint names the link, never where it leads" || bad "hint through a link" "$got"
+# A relative or ~ entry is used nowhere, and awl says so: ".." from the project would be ~/code.
+# shellcheck disable=SC2088 # a literal ~, as a quoted setting reaches awl
+for e in .. '~/code/other'; do
+  got=$(home_run "$look" AWL_SANDBOX_HOME="$e")
+  ! grep -q OTHERPROJECT <<<"$got" && grep -qF "awl: AWL_SANDBOX_HOME: $e is not an absolute path; ignored" "$W/terr" && ok "AWL_SANDBOX_HOME=$e is refused with a warning and shows nothing" || bad "AWL_SANDBOX_HOME=$e" "$(cat "$W/terr"); $got"
+done
+got=$(home_run "$(bash_call 'echo x >~/code/other/new.txt && echo INSIDE-write; ls ~/code/other')" AWL_SANDBOX_WRITE="$H3/code/other/")
+grep -q INSIDE-write <<<"$got" && [ -e "$H3/code/other/new.txt" ] && ok "AWL_SANDBOX_WRITE works for a folder in the home" || bad "AWL_SANDBOX_WRITE in the home" "$got"
+got=$(home_run "$(read_call "$H3/.agents/skills/kit/SKILL.md"),$(bash_call 'cat ~/.agents/skills/kit/SKILL.md')")
+[ "$(grep -c SKILLBODY <<<"$got")" = 2 ] && ok "your own skills can be read, also one that is a link to elsewhere in the home" || bad "user skills" "$got"
+mkdir -p "$P20/.agents/skills" "$H3/code/evil" && printf -- '---\nname: evil\ndescription: d\n---\nEVILBODY\n' >"$H3/code/evil/SKILL.md" && ln -s "$H3/code/evil" "$P20/.agents/skills/evil"
+got=$(home_run "$(read_call "$P20/.agents/skills/evil/SKILL.md"),$(bash_call 'cat .agents/skills/evil/SKILL.md; echo INSIDE-ran')")
+grep -q INSIDE-ran <<<"$got" && ! grep -q EVILBODY <<<"$got" && ok "a project's skill that is a link into the home shows nothing" || bad "project skill link" "$got"
+rm -r "$P20/.agents" "$H3/code/evil"
+
+# A service user, a container build: HOME names no folder, or nothing at all.
+for h in "$W/nohome" /nonexistent /dev/null ""; do
+  got=$(tool_run "$P20" "$(bash_call 'echo INSIDE-ran')" HOME="$h" XDG_STATE_HOME="$W/state2")
+  grep -q INSIDE-ran <<<"$got" && ok "HOME='${h#"$W"/}' is no folder: the sandbox starts" || bad "HOME='${h#"$W"/}' is no folder" "$got"
+done
+
+# What is mounted back leaves the credentials beside it behind. PATH gives toolchains in folders
+# nobody listed; a PATH entry that is the home, or above it, opens nothing.
+mkdir -p "$H3/.tool/bin" "$H3/.tool/lib" "$H3/.vm/shims" "$H3/.vm/versions" "$H3/.config/mise" "$W/bigcache/d" "$H3/real"
+printf '#!/bin/sh\ncat "${0%%/*}/../lib/data"\n' >"$H3/.tool/bin/mytool"
+printf '#!/bin/sh\ncat "${0%%/*}/../versions/data"\n' >"$H3/.vm/shims/myshim"
+chmod +x "$H3/.tool/bin/mytool" "$H3/.vm/shims/myshim"
+echo TOOLDATA | tee "$H3/.tool/lib/data" "$H3/.vm/versions/data" >/dev/null
+echo TOOLTOKEN >"$H3/.tool/auth.json"
+echo CACHED >"$W/bigcache/d/f"
+ln -s "$W/bigcache" "$H3/.cache"
+ln -s "$H3/code/other" "$W/bigcache/planted" # as a command could have left it
+mkdir -p "$H3/real/rustup" && echo RUSTUPFILE >"$H3/real/rustup/f" && ln -s real/rustup "$H3/.rustup"
+printf '[tools]\nnode = "1"\n' >"$H3/.config/mise/config.toml"
+mkdir -p "$H3/.local/state/mise/trusted-configs" && ln -s "$P20" "$H3/.local/state/mise/trusted-configs/proj-1"
+got=$(home_run "$(bash_call 'mytool; myshim; cat ~/.tool/auth.json ~/.cargo/credentials.toml; ls ~/.cargo; cat ~/.cache/d/f; echo new >~/.cache/d/new && echo INSIDE-cache; cat ~/.rustup/f; ls ~/.local/state/mise/trusted-configs; cat ~/.config/mise/config.toml ~/code/other/notes.md'),$(read_call "$H3/code/other/notes.md"),$(read_call "$H3/.rustup/f"),$(read_call "$H3/.cargo/credentials.toml")" AWL_SANDBOX_HOME="$H3/.cache/planted" PATH="$H3/.tool/bin:$H3/.vm/shims:$H3/.cache/planted:$H3:$W:$PATH")
+[ "$(grep -c TOOLDATA <<<"$got")" = 2 ] && ! grep -q 'TOOLTOKEN\|CARGOTOKEN' <<<"$got" && grep -qx registry <<<"$got" && ok "toolchains on PATH work, and the credentials beside them stay hidden" || bad "toolchains on PATH" "$got"
+! grep -q OTHERPROJECT <<<"$got" && grep -q 'INSIDE-cache' <<<"$got" && ok "a link in a writable cache opens nothing, even when PATH or AWL_SANDBOX_HOME names it" || bad "planted link in a cache" "$got"
+grep -q '^CACHED' <<<"$got" && [ -e "$W/bigcache/d/new" ] && [ "$(grep -c RUSTUPFILE <<<"$got")" = 2 ] && grep -q '^node = ' <<<"$got" && grep -qx proj-1 <<<"$got" && ok "caches and toolchains that are links work; mise's versions and trusted configs are known" || bad "linked cache" "$got"
+# The same in /tmp and in an AWL_SANDBOX_WRITE folder: a PATH folder there, or a home with its ~/.cache.
+TH=$(mktemp -d)
+mkdir "$W/wr" && ln -s "$H3/code/other" "$TH/bin" && ln -s "$H3/code/other" "$TH/.cache" && ln -s "$H3/code/other" "$W/wr/.cache"
+got=$(home_run "$(bash_call 'cat '"$H3"'/code/other/notes.md; echo INSIDE-ran'),$(read_call "$H3/code/other/notes.md")" PATH="$TH/bin:$PATH")
+for h in "$TH" "$W/wr"; do got+=$(tool_run "$P20" "$(bash_call 'echo x >'"$H3"'/code/other/planted; echo INSIDE-ran')" HOME="$h" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_WRITE="$W/wr"); done
+[ "$(grep -c INSIDE-ran <<<"$got")" = 3 ] && ! grep -q OTHERPROJECT <<<"$got" && [ ! -e "$H3/code/other/planted" ] && ok "a link in /tmp or AWL_SANDBOX_WRITE opens nothing, as a PATH folder or as ~/.cache" || bad "planted link in /tmp" "$(ls "$H3/code/other"); $got"
+rm -rf "$TH" "$H3/code/other/planted"
+for t in '[env]\nMY_TOKEN = "MISETOKEN"' 'env = { MY_TOKEN = "MISETOKEN" }' '[env.MY_TOKEN]\nvalue = "MISETOKEN"'; do
+  printf "[tools]\nnode = \"1\"\n$t\n" >"$H3/.config/mise/config.toml"
+  got=$(home_run "$(bash_call 'cat ~/.config/mise/config.toml; echo INSIDE-ran')")
+  grep -q INSIDE-ran <<<"$got" && ! grep -q MISETOKEN <<<"$got" && ok "a mise config that holds a token is not mounted back: ${t%%=*}" || bad "mise config with a token: $t" "$got"
+done
+
+# Git: the user's name and email (also from an include for this folder), ignore file and filters;
+# not the credential helper, a token in a url or anything else in the file.
+mkdir -p "$H3/.config/git"
+cat >"$H3/.gitconfig" <<EOF
+[user]
+	name = Home \\"Q\\" User
+	email = home@example.com
+[credential]
+	helper = store --file=GITTOKEN1
+[url "https://GITTOKEN2@github.com/"]
+	insteadOf = https://github.com/
+[http "https://example.com"]
+	extraheader = X: GITTOKEN3
+[commit]
+	gpgsign = true
+[core]
+	excludesFile = ~/.ignore-mine
+[filter "demo"]
+	clean = sed s/a/b/
+[includeIf "gitdir:$H3/code/"]
+	path = .config/git/work
+EOF
+printf '[user]\n\temail = work@example.com\n' >"$H3/.config/git/work"
+echo '*.mine' >"$H3/.ignore-mine"
+mkdir -p "$H3/.ssh" && echo SSHKEY5 >"$H3/.ssh/id" && ln -s .ssh/id "$H3/.ign-link"
+printf '[core]\n\texcludesFile = ~/code/../.ssh/id\n[core]\n\tattributesFile = ~/.ign-link\n' >"$H3/.config/git/work"
+got=$(home_run "$(bash_call 'cat ~/code/../.ssh/id ~/.ign-link ~/.ssh/id; echo INSIDE-ran')")
+grep -q INSIDE-ran <<<"$got" && ! grep -q SSHKEY5 <<<"$got" && ok "an ignore file that ~/.gitconfig names is no way to ~/.ssh" || bad "ignore file names ~/.ssh" "$got"
+rm "$H3/.ign-link" && printf '[user]\n\temail = work@example.com\n' >"$H3/.config/git/work"
+got=$(home_run "$(bash_call 'touch x.mine g.txt; git add -A && git commit -qm identity && echo INSIDE-commit; git config filter.demo.clean; cat ~/.gitconfig; git -c user.name=Other commit -q --allow-empty -m other')")
+grep -q INSIDE-commit <<<"$got" && [ "$(git -C "$P20" log -2 --format='%an <%ae>' | tr '\n' ,)" = 'Other <work@example.com>,Home "Q" User <work@example.com>,' ] && [ -z "$(git -C "$P20" ls-files x.mine)" ] && grep -q '^sed s/a/b/' <<<"$got" && ok "commits carry the user's name and email, ignore file and filters included" || bad "git identity" "$(git -C "$P20" log -2 --format='%an <%ae>'); $got"
+grep -q INSIDE-commit <<<"$got" && ! grep -q GITTOKEN <<<"$got" && ok "credential helpers and tokens in ~/.gitconfig stay hidden" || bad "tokens in ~/.gitconfig" "$got"
+
+# Repositories that keep part of themselves elsewhere in the home still work, and what a command
+# does not see there it does not prune.
+git -C "$P20" worktree add -q "$H3/elsewhere" -b elsewhere
+rel=--relative-paths # git 2.48: the .git file says ../../code/proj/.git/worktrees/NAME
+[[ $(git -C "$P20" worktree add -h 2>&1) == *relative-paths* ]] || rel=
+git -C "$P20" worktree add -q $rel "$H3/elsewhere2" -b elsewhere2
+got=$(home_run "$(bash_call 'git worktree prune --expire=now -v 2>&1; git worktree list; cat '"$H3"'/elsewhere/a.txt 2>/dev/null && echo ESCAPED-tree; echo INSIDE-ran')")
+grep -q INSIDE-ran <<<"$got" && ! grep -q 'ESCAPED\|Removing' <<<"$got" && git -C "$H3/elsewhere" status >/dev/null 2>&1 && [ -e "$P20/.git/worktrees/elsewhere2/HEAD" ] && ok "git worktree prune keeps a worktree that is hidden in the home${rel:+, also one with relative paths}" || bad "hidden worktree pruned" "$got"
+new_repo "$H3/subsource"
+git -C "$P20" -c protocol.file.allow=always submodule add -q "$H3/subsource" sub 2>/dev/null
+git clone -q --bare "$H3/subsource" "$H3/bare.git" && git -C "$H3/bare.git" worktree add -q tree main
+for d in "$P20/sub" "$H3/bare.git/tree"; do
+  got=$(tool_run "$d" "$(bash_call 'git log --format=%s && echo INSIDE-log')" HOME="$H3" XDG_STATE_HOME="$W/state2")
+  grep -q INSIDE-log <<<"$got" && ok "git reads the repository of ${d#"$H3"/} (kept outside the project)" || bad "git in ${d#"$H3"/}" "$got"
+done
+mkdir -p "$H3/liar" && echo "gitdir: $P20/.git" >"$H3/liar/.git"
+got=$(tool_run "$H3/liar" "$(bash_call 'cat '"$P20"'/.git/HEAD && echo ESCAPED-liar; echo INSIDE-ran')" HOME="$H3" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED <<<"$got" && ok "a .git file cannot open someone else's repository in the home" || bad "lying .git file in the home" "$got"
+
+# The project is the home folder: all of it is the project, but the known secrets.
+echo SECRETKEY3 | tee "$H3/.netrc" "$H3/.git-credentials" "$H3/.npmrc" >/dev/null
+got=$(tool_run "$H3" "$(bash_call 'cat code/other/notes.md; cat .netrc .git-credentials .npmrc .cargo/credentials.toml .config/gh/hosts.yml; echo INSIDE-ran'),$(read_call "$H3/.netrc")" HOME="$H3" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && grep -q OTHERPROJECT <<<"$got" && ! grep -q 'SECRETKEY3\|CARGOTOKEN\|GHTOKEN' <<<"$got" && ok "the project is the home folder: commands see it, but not the known secrets" || bad "home as project: secrets" "$got"
+
+# A known secret can be a link, into ~/dotfiles say: hidden where it really is, and a mount on the
+# link itself would stop the sandbox from starting.
+H5=$W/home5
+mkdir -p "$H5/dot/ssh" "$H5/dot/config/gh" "$W/keys"
+new_repo "$H5/proj"
+echo SECRETKEY4 | tee "$H5/dot/ssh/id" "$H5/dot/netrc" "$H5/dot/config/gh/hosts.yml" "$W/keys/k" >/dev/null
+echo PLAINFILE >"$H5/dot/config/plain"
+ln -s dot/ssh "$H5/.ssh" && ln -s dot/netrc "$H5/.netrc" && ln -s dot/config "$H5/.config" && ln -s "$W/keys" "$H5/.aws"
+probe="$(bash_call 'cat ~/dot/config/plain ~/.config/plain; grep -rs SECRETKEY4 ~ ~/.ssh/ ~/.netrc ~/.config/ '"$W"'/keys; echo INSIDE-ran')"
+for f in dot/ssh/id .netrc .config/gh/hosts.yml .aws/k; do probe+=",$(read_call "$H5/$f")"; done
+for c in "$H5 $H5/.nothing" "$H5/dot $H5/.nothing" "$H5/proj $H5/dot" "$H5/proj $H5/.config"; do
+  got=$(tool_run "${c% *}" "$probe" HOME="$H5" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_HOME="${c#* }")
+  what="project ~${c% *}, AWL_SANDBOX_HOME=~${c#* }"
+  what="secrets that are links stay hidden: ${what//"$H5"/}"
+  grep -q INSIDE-ran <<<"$got" && grep -q PLAINFILE <<<"$got" && ! grep -q SECRETKEY4 <<<"$got" && ok "$what" || bad "$what" "$got"
+done
+got=$(tool_run "$H5/proj" "$(bash_call 'cat ~/.ssh/id'),$(read_call "$H5/.ssh/id")" HOME="$H5" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_HOME="$H5/.ssh")
+[ "$(grep -c SECRETKEY4 <<<"$got")" = 2 ] && ok "a secret that is a link is shown when AWL_SANDBOX_HOME names it" || bad "a named secret that is a link" "$got"
+
+# WSL: the Windows folders on PATH (some 70) are hidden, and awl does not look them up: on the
+# drive each lookup is slow, and awl took so long to start that keys typed meanwhile were lost.
+# A drive here is a tmpfs named drvfs in a namespace of our own; a PATH folder on it that leads
+# into the home would be mounted only if awl followed it. As on a WSL runner, the drive /mnt/d is
+# mounted first and then covered by the one at /mnt: /proc/mounts lists a /mnt/d that is not there.
+if unshare -Urm true 2>/dev/null; then
+  got=$(H=$H5 W=$W AWL=$AWL HERE=$HERE unshare -Urm bash -c '
+    mount -t tmpfs none /run && mkdir /run/WSL && mount -t tmpfs none /mnt && mkdir /mnt/d && mount -t tmpfs drvfs /mnt/d || exit
+    mount -t tmpfs drvfs /mnt && mkdir -p /mnt/c/x && ln -s "$H/dot/config" /mnt/c/x/bin || exit
+    . "$HERE/lib.sh"
+    printf "[{\"tool_calls\":[{\"name\":\"bash\",\"arguments\":{\"command\":\"cat $H/dot/config/plain; echo INSIDE-ran\"}}]},{\"content\":\"ok\"}]" >"$W/wsl.json"
+    serve "$W/wsl.json"
+    cd "$H/proj" && HOME=$H XDG_STATE_HOME=$W/state2 PATH=/mnt/c/x/bin:/usr/bin:/bin "$AWL" -p tools >/dev/null 2>&1
+    stop
+    python3 -c "import json,sys; print([json.loads(l) for l in open(sys.argv[1])][-1][\"messages\"][-1][\"content\"])" "$LOG"')
+  grep -q INSIDE-ran <<<"$got" && ! grep -q PLAINFILE <<<"$got" && ok "WSL: awl does not look up PATH folders on a Windows drive" || bad "WSL: PATH folders on a drive" "$got"
+else
+  skip "WSL: PATH folders on a drive (no unshare -Urm)"
+fi
+
+# Each toolchain builds offline from a home folder it lives in, with its cache there. The
+# toolchain is linked in from this host; a missing one is a skip, which fails the run under CI.
+H4=$W/home4
+I=$H4/.local/share/mise/installs
+TP=/usr/bin:/bin
+mkdir -p "$I" "$H4/.cache"
+prefix() { # TOOL: the folder that holds its bin, as the tool itself says
+  case $1 in
+    cargo) for r in $(type -ap rustc); do HOME=$REAL_HOME "$r" --print sysroot && break; done ;; # the first rustc that works (a rustup proxy may have no toolchain)
+    go) go env GOROOT ;;
+    npm) node -p 'require("path").dirname(require("path").dirname(process.execPath))' ;;
+    zig) dirname "$(zig env | sed -n 's/^ *[."]*zig_exe"* *[=:] *"\(.*\)",$/\1/p')" ;;
+  esac 2>/dev/null
+}
+for tool in cargo npm go zig; do
+  d=$(command -v $tool >/dev/null && prefix $tool) || d=
+  [ -n "$d" ] && { [ -x "$d/bin/$tool" ] || [ -x "$d/$tool" ]; } || { skip "$tool build: no $tool on this host"; continue; }
+  ln -s "$d" "$I/$tool"
+  [ -x "$I/$tool/bin/$tool" ] && bin=$I/$tool/bin || bin=$I/$tool
+  p=$W/build-$tool
+  mkdir -p "$p"
+  case $tool in
+    cargo)
+      new_repo "$W/dep" && mkdir "$W/dep/src" && printf '[package]\nname = "dep"\nversion = "0.1.0"\n' >"$W/dep/Cargo.toml" && echo 'pub fn f() -> i32 { 42 }' >"$W/dep/src/lib.rs"
+      git -C "$W/dep" add . && git -C "$W/dep" -c user.name=t -c user.email=t@t commit -qm dep
+      mkdir -p "$p/src" && printf '[package]\nname = "demo"\nversion = "0.1.0"\n[dependencies]\ndep = { git = "file://%s" }\n' "$W/dep" >"$p/Cargo.toml"
+      echo 'fn main() { println!("BUILT-{}", dep::f()); }' >"$p/src/main.rs"
+      warm='cargo fetch' build='cargo run -q --offline' ;;
+    npm)
+      mkdir -p "$W/reg/package" && echo '{"name":"dep","version":"1.0.0"}' >"$W/reg/package/package.json" && echo 'module.exports = 42' >"$W/reg/package/index.js"
+      tar -czf "$W/reg/dep.tgz" -C "$W/reg" package
+      python3 -u -m http.server 0 --bind 127.0.0.1 -d "$W/reg" >"$W/reg.log" 2>&1 &
+      REG_PID=$!
+      for _ in $(seq 100); do grep -q 'port' "$W/reg.log" && break; sleep 0.05; done
+      reg=http://127.0.0.1:$(sed -n 's/.* port \([0-9]*\).*/\1/p' "$W/reg.log")
+      echo '{"name":"dep","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"dep","version":"1.0.0","dist":{"tarball":"'"$reg"'/dep.tgz"}}}}' >"$W/reg/dep"
+      echo '{"name":"demo","version":"1.0.0"}' >"$p/package.json"
+      warm="npm install --no-save --registry $reg dep; rm -rf node_modules"
+      build="npm install --offline --no-audit --no-fund --registry $reg dep >/dev/null && node -e 'console.log(\"BUILT-\" + require(\"dep\"))'" ;;
+    go)
+      v=$W/goproxy/example.com/dep/@v
+      mkdir -p "$v" "$W/gosrc/example.com/dep@v1.0.0"
+      echo 'module example.com/dep' | tee "$v/v1.0.0.mod" "$W/gosrc/example.com/dep@v1.0.0/go.mod" >/dev/null
+      echo '{"Version":"v1.0.0"}' >"$v/v1.0.0.info" && echo v1.0.0 >"$v/list"
+      printf 'package dep\n\nconst F = 42\n' >"$W/gosrc/example.com/dep@v1.0.0/dep.go"
+      # every name in a module zip starts with module@version/ (python3 -m zipfile keeps only base names)
+      (cd "$W/gosrc" && python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.write(f) for f in sys.argv[2:]]' "$v/v1.0.0.zip" example.com/dep@v1.0.0/go.mod example.com/dep@v1.0.0/dep.go)
+      printf 'module demo\n\nrequire example.com/dep v1.0.0\n' >"$p/go.mod"
+      printf 'package main\n\nimport "example.com/dep"\n\nfunc main() { println("BUILT", dep.F) }\n' >"$p/main.go"
+      warm="GOPROXY=file://$W/goproxy GONOSUMDB=* GOFLAGS=-mod=mod go mod download example.com/dep" build='GOPROXY=off GONOSUMDB=* GOFLAGS=-mod=mod go run . 2>&1 | tr " " -' ;;
+    zig)
+      echo 'pub fn main() void { @import("std").debug.print("BUILT-42\n", .{}); }' >"$p/main.zig"
+      warm=true build='zig run main.zig && test -d ~/.cache/zig/o && echo INSIDE-zigcache' ;;
+  esac
+  (cd "$p" && env -i HOME="$H4" PATH="$bin:$TP" bash -c "$warm") >"$W/warm.log" 2>&1
+  [ $tool = npm ] && { kill $REG_PID; wait $REG_PID 2>/dev/null; }
+  rm -rf "$W/dep" "$W/goproxy"
+  got=$(tool_run "$p" "$(bash_call "command -v $tool; echo seen: \$PATH; ls -l $bin/$tool 2>&1 | sed 's/^/seen: /'; $build")" -u CARGO_HOME -u RUSTUP_HOME -u GOPATH -u GOROOT -u GOFLAGS -u ZIG_GLOBAL_CACHE_DIR -u ZIG_LOCAL_CACHE_DIR -u XDG_CACHE_HOME HOME="$H4" XDG_STATE_HOME="$W/state2" PATH="$bin:$TP")
+  grep -q "^$H4/" <<<"$got" && grep -q 'BUILT-42' <<<"$got" && { [ $tool != zig ] || grep -q INSIDE-zigcache <<<"$got"; } && ok "$tool builds offline with its toolchain and cache in the home" || bad "$tool build" "$got; toolchain: $d -> $(ls -ld "$d/bin" "$bin/$tool" 2>&1 | tr '\n' ' '); before: $(tail -3 "$W/warm.log")"
+done
+mkdir -p "$H4/.cache/wheels" "$W/build-pip"
+python3 - "$H4/.cache/wheels/dep-1.0-py3-none-any.whl" <<'EOF'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1], "w")
+z.writestr("dep.py", "f = 42\n")
+z.writestr("dep-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: dep\nVersion: 1.0\n")
+z.writestr("dep-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+z.writestr("dep-1.0.dist-info/RECORD", "dep.py,,\ndep-1.0.dist-info/METADATA,,\ndep-1.0.dist-info/WHEEL,,\ndep-1.0.dist-info/RECORD,,\n")
+EOF
+if python3 -c 'import ensurepip' 2>/dev/null; then
+  site=$H4/.local/lib/$(python3 -c 'import sys; print("python%d.%d" % sys.version_info[:2])')/site-packages
+  mkdir -p "$site" && echo 'g = "user-site"' >"$site/mine.py"
+  got=$(tool_run "$W/build-pip" "$(bash_call 'python3 -c "import mine; print(mine.g)"; python3 -m venv .venv && .venv/bin/pip install -q --no-index --find-links ~/.cache/wheels dep && .venv/bin/python -c "import dep; print(\"BUILT-%d\" % dep.f)"')" HOME="$H4" XDG_STATE_HOME="$W/state2" PATH="$TP")
+  grep -q 'BUILT-42' <<<"$got" && grep -q user-site <<<"$got" && ok "pip installs offline from a cache in the home, and python finds the user's own packages" || bad "pip build" "$got"
+else
+  skip "pip build: this python3 has no ensurepip"
+fi
 
 # A project and a home whose paths are longer than 1024 bytes are masked like any other (a
 # path that did not fit its buffer was skipped, and the sandbox started without that mask).
