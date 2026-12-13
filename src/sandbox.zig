@@ -49,7 +49,7 @@ const tools = [_][]const u8{ "/.local/lib", "/.local/go", "/.local/share/mise", 
 const configs = [_][]const u8{ "/.config/mise/config.toml", "/.cargo/config.toml" };
 /// Variables that say where a toolchain or its cache is (':'-separated); the part after '/' is
 /// what is mounted of it.
-const vars = [_][]const u8{ "RUSTUP_HOME", "CARGO_HOME/registry", "CARGO_HOME/git", "GOROOT", "GOPATH/pkg", "GOMODCACHE", "JAVA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX", "NVM_DIR", "BUN_INSTALL", "VOLTA_HOME", "PNPM_HOME", "MISE_DATA_DIR", "ASDF_DATA_DIR", "PYTHONPATH", "NODE_PATH", "LD_LIBRARY_PATH", "PKG_CONFIG_PATH", "XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "DENO_DIR" };
+const vars = [_][]const u8{ "RUSTUP_HOME", "CARGO_HOME/registry", "CARGO_HOME/git", "GOROOT", "GOPATH/pkg", "JAVA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX", "NVM_DIR", "BUN_INSTALL", "VOLTA_HOME", "PNPM_HOME", "MISE_DATA_DIR", "PYTHONPATH", "NODE_PATH", "LD_LIBRARY_PATH", "PKG_CONFIG_PATH", "XDG_CACHE_HOME", "DENO_DIR" };
 
 /// What the model sees of the home folder besides the project, and the writable places anywhere:
 /// one list for the sandbox's mounts (options) and for read, write and edit (hidden, writable).
