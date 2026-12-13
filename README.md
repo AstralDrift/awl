@@ -128,6 +128,25 @@ All of them, with defaults: [docs/settings.md](docs/settings.md).
 awl also reads `AGENTS.md` files (your project's instructions for agents) and Agent Skills from
 `.agents/skills/`. See [docs/using.md](docs/using.md#what-it-loads).
 
+## Compared with pi and opencode
+
+One night of Terminal-Bench 2.0: 20 of its 89 tasks, each run twice, so 40 trials per harness.
+The model was Inkling 2 Mini on one RTX 4090. Every harness got the same model settings:
+128K context, 65,536-token reply cap, medium reasoning, the model card's sampling. One task ran
+at a time, with each task's own time limit (900 s for 19 of them).
+
+| | Passed | Total time | Time outside the model | Prompt tokens |
+|---|---|---|---|---|
+| awl (5e09397) | 26/40 | 158 min | 20 min | 24.0M |
+| pi 1.10.0 | 27/40 | 178 min | 24 min | 32.5M |
+| opencode 1.19.6 | 29/40 | 172 min | 51 min | 23.9M |
+
+The facts-only system prompt now on main also passed 26/40, in 191 min with three more
+timeouts. The pass counts are within noise of each other. Most of opencode's lead is one task it solved
+by reading a file-format spec with its web tool. On tasks both solved, awl was faster than pi on
+9 and slower on 5. This is one model and one night, run by awl's author with the harness in
+`arena/`. The setup, every task, and how to rerun it: [docs/comparison.md](docs/comparison.md).
+
 ## More
 
 - [docs/using.md](docs/using.md): every key and command, background agents, long sessions
