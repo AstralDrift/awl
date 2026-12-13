@@ -7,7 +7,8 @@ bash (with background jobs; a command still running at its timeout becomes one i
 killed) and todo (a checklist that survives context trimming). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
-where it is developed: 0.2 ms, 1.3 MB peak over 50 turns, 792 KB for the x86_64 release build).
+where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
+792 KB for x86_64 and 723 KB for aarch64).
 
 ## Keys
 
@@ -55,7 +56,8 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/quit` | leave awl (also `/exit`, Ctrl-D) |
 
 A mistyped command names the one you meant. A command typed while the model works runs when the
-turn ends.
+turn ends. A message queued with Enter that the model did not get to before it finished is sent
+as the next prompt.
 
 ## The screen
 
@@ -107,8 +109,8 @@ working.
   project's files (needs `fd`) when it is not unique; Tab after `/` picks a command.
 - `/compact` starts a fresh context now that points at the session view (a summary with
   `AWL_CTX_MODE=compact`).
-- `/model` and `/resume` without an argument open a picker: filter by typing, choose with ↑↓ and
-  Enter, Esc cancels. Ctrl-P switches to the next model in `AWL_MODELS`, or opens the model picker.
+- `/model` and `/resume` without an argument open a picker (the server's models, or this
+  folder's conversations): filter by typing, choose with ↑↓ and Enter, Esc cancels. Ctrl-P switches to the next model in `AWL_MODELS`, or opens the model picker.
 - `/context` shows the window use, the tokens used so far (with the share the server served from
   its prompt cache) and the files read and changed. `/usage` shows more of the tokens: a chart of
   the input per request (cached and new; the context growing, and falling where it was

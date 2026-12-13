@@ -174,6 +174,7 @@ dt = (time.time() - t0) * 1000
 check(f"ctrl-c during tool ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 time.sleep(0.2)
 check("tool group killed", (was, sleeping()) == ("1", "0"), f"the command's sleep: {was} running before Ctrl-C (want 1), {sleeping()} after (want 0)")
+subprocess.run(["pkill", "-f", "^%s$" % SLEEP.replace(".", r"\.")])  # when the check failed: the sleep is months long
 m = requests()[-1]["messages"] if requests() else []
 send("next\r")
 check("loop continues after cancel", read_until("after cancel", 3), buf[-300:])
