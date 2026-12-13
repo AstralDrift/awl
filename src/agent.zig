@@ -131,7 +131,7 @@ pub fn init(cwd: []const u8) void {
     var nb: [160]u8 = undefined;
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
     var sb: [160]u8 = undefined;
-    if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "");
+    if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "") else bufm.escape(&head, if (sandbox.no_net) "\nCommands run without a sandbox; AWL_NETWORK=off: a command with network: true is refused." else "\nCommands run without a sandbox; network on.");
     addAgentsMd(cwd);
     var hb: [1024]u8 = undefined;
     var rb: [1024]u8 = undefined;
