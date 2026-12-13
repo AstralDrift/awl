@@ -1521,7 +1521,14 @@ def prefix_diff_title():
         check("records: run by the user's yes, then by the allowed prefix, then declined", got == [("ok", 0, "user"), ("ok", 0, "prefix"), ("declined", None, "user")], got)
         # an agent started from here gets the mode, not the allowed prefix; after a = all, the mode is auto
         def agents_now():
-            return [(json.loads(open(x[:-5] + ".jsonl").read().split("\n")[1])["mode"], json.load(open(x))) for x in sorted(glob.glob(os.path.join(sdir, "*.live"))) if '"kind":"bg"' in open(x).read()]
+            end = time.time() + 5
+            while True:
+                try:
+                    return [(json.loads(open(x[:-5] + ".jsonl").read().split("\n")[1])["mode"], json.load(open(x))) for x in sorted(glob.glob(os.path.join(sdir, "*.live"))) if '"kind":"bg"' in open(x).read()]
+                except (ValueError, IndexError):  # read while awl was rewriting it
+                    if time.time() > end:
+                        raise
+                    time.sleep(0.01)
 
         def agent(n, state):
             end = time.time() + 6
