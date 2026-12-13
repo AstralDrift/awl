@@ -133,7 +133,7 @@ awl also reads `AGENTS.md` files (your project's instructions for agents) and Ag
 One night of Terminal-Bench 2.0: 20 of its 89 tasks, each run twice, so 40 trials per harness.
 The model was Inkling 2 Mini on one RTX 4090. Every harness got the same model settings:
 128K context, 65,536-token reply cap, medium reasoning, the model card's sampling. One task ran
-at a time, with a 900 s limit per task.
+at a time, with each task's own time limit (900 s for 19 of them).
 
 | | Passed | Total time | Time outside the model | Prompt tokens |
 |---|---|---|---|---|

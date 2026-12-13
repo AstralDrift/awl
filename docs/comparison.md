@@ -15,11 +15,13 @@ task, and what the traces showed.
   model card recommends on every request: temperature 1.0, top-p 1.0, top-k 0, min-p 0.0. Its
   log records the reply cap and reasoning level each harness sent.
 - **The same API.** All three used `/v1/chat/completions`. opencode was given an
-  OpenAI-compatible provider, so it records reasoning like the others. Without it, opencode uses
-  an API that drops the reasoning text, and caps replies at 32,000 tokens.
+  OpenAI-compatible provider for this. Its default route here went through llama.cpp's Responses
+  API, which returned no reasoning text. opencode also caps a reply at 32,000 tokens unless
+  `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` is set, so it was set to 65,536.
 - **Pinned versions.** pi 1.10.0, opencode 1.19.6, awl at commit 5e09397. A second awl arm ran
   commit d3c995e, the facts-only system prompt that is now on main.
-- **One task at a time,** a 900 s limit per task, and harnesses in turn: round 1 ran awl,
+- **One task at a time,** each with its own time limit (900 s, except 750 s for
+  overfull-hbox), and harnesses in turn: round 1 ran awl,
   awl-lean, pi, opencode; round 2 ran awl-lean, pi, opencode, awl.
 - **Time** is the agent's run inside the task container. Installing the harness is not counted.
 
@@ -39,7 +41,7 @@ The harness wrappers are in `arena/harbor/awl_agent.py` and the run script is `a
 - On the 8 tasks every harness solved in both rounds, total time was 33 min for awl d3c995e,
   39 min for pi, 45 min for awl 5e09397, and 55 min for opencode.
 - No reply reached the reply cap, and no request failed.
-- opencode exited with an error after finishing in 25 of its 40 trials: a broken pipe while
+- opencode ended with an error after finishing in 25 of its 40 trials: a broken pipe while
   writing its last output. The tests still ran in those trials and scored them normally.
 
 ## Every task
@@ -72,19 +74,20 @@ Passes out of 2, then the median time of the passing runs.
 ## What the traces showed
 
 - **sqlite-db-truncate.** opencode's model read the SQLite file-format spec with opencode's
-  web tool in both runs, then wrote a correct parser. In all four awl runs the model decided it
-  had no internet, though it did, and spent the 900 s working the format out from memory. awl
+  web tool in both runs, then wrote a correct parser. In all four awl runs the model assumed it
+  had no internet, though it did, never fetched the spec, and spent the 900 s working the format
+  out from memory. awl
   now states the network state in its system prompt when there is no sandbox (#34). This run
   predates that change.
 - **The failures on easy tasks** in both awl arms were model mistakes that any harness can
   make: a script bug, a log field in the wrong order, a git history rewrite, one word changed
   that the task did not allow. No tool error, cut reply or timeout was involved.
-- **Timeouts** were the model generating text. Every harness produced 70,000 to 90,000 output
-  tokens in 900 s, and tool time was a few seconds.
+- **Timeouts** were mostly the model generating text. Every harness produced 65,000 to 90,000
+  output tokens before the limit.
 - **Prompt cache.** awl removes old tool output once a conversation passes 60% of the window.
   Each removal makes the server reread the whole prompt, 20 to 30 s each time on this card.
-  It cost no passes, but it is why awl reread more uncached prompt tokens than pi
-  (1.1M against 0.9M).
+  It is the main reason awl reread more uncached prompt tokens than pi: 1.1M against 0.9M
+  (awl d3c995e 1.5M, opencode 1.5M).
 
 ## Limits
 
@@ -96,11 +99,12 @@ Passes out of 2, then the median time of the passing runs.
 
 ## Rerunning it
 
-With the model served by Omarchy Local AI, from the repository root:
+With the model served by Omarchy Local AI, from the repository root, once per task:
 
     TB_REASONING=medium TB_CTX=131072 TB_N=1 \
       TB_SET=temperature=1.0,top_p=1.0,top_k=0,min_p=0.0 \
       arena/tb.sh awl $(arena/tb.sh --subset)
 
 Replace `awl` with `pi` or `opencode` for the others. `TB_PI_VERSION` and `TB_OC_VERSION` pin
-their versions. Defaults are 1.10.0 and 1.19.6. See [benchmarks.md](benchmarks.md) for the rest.
+their versions. Defaults are 1.10.0 and 1.19.6. The night ran two rounds with
+`arena/overnight.sh` (`ROUNDS=2`). See [benchmarks.md](benchmarks.md) for the rest.
