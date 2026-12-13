@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the awl TUI through a pseudo-terminal against fake_sse.py.
 Usage: tui.py path/to/awl"""
+import glob
 import json
 import re
 import os
@@ -1472,7 +1473,8 @@ def prefix_diff_title():
     open(os.path.join(proj, "a.txt"), "w").write("one\nadded line\n")
     open(os.path.join(proj, "new.txt"), "w").write("brand new\n")
     bash = lambda c: {"tool_calls": [{"name": "bash", "arguments": {"command": c}}]}
-    turns = [bash("echo one"), {"content": "first ok"}, bash("echo two"), {"content": "second ok"}, bash("echo three && echo x"), {"content": "third ok"}]
+    turns = [bash("echo one"), {"content": "first ok"}, bash("echo two"), {"content": "second ok"}, bash("echo three && echo x"), {"content": "third ok"},
+             bash("echo four"), bash("echo five && echo x"), {"content": "fifth ok"}, bash("echo six"), {"content": "sixth ok"}]
     sp = os.path.join(d, "s.json")
     json.dump(turns, open(sp, "w"))
     srv_x = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
@@ -1517,6 +1519,29 @@ def prefix_diff_title():
         check("records: p is a yes that allows the prefix; n a no", got == [("command", "prefix", "echo"), ("command", "no", None)], got)
         got = [(r["status"], r.get("exit"), r["by"]) for r in recs if r["awl"] == "tool"]
         check("records: run by the user's yes, then by the allowed prefix, then declined", got == [("ok", 0, "user"), ("ok", 0, "prefix"), ("declined", None, "user")], got)
+        # an agent started from here gets the mode, not the allowed prefix; after a = all, the mode is auto
+        def agents_now():
+            return [(json.loads(open(x[:-5] + ".jsonl").read().split("\n")[1])["mode"], json.load(open(x))) for x in sorted(glob.glob(os.path.join(sdir, "*.live"))) if '"kind":"bg"' in open(x).read()]
+
+        def agent(n, state):
+            end = time.time() + 6
+            while time.time() < end and not (len(agents_now()) == n and agents_now()[-1][1]["state"] == state):
+                time.sleep(0.05)
+            return agents_now()[-1] if agents_now() else ("none", {})
+        os.write(f, b"/bg same prefix\r")
+        got = agent(1, "waiting")
+        check("an allowed prefix does not carry over to a background agent: it asks", got[0] == "ask" and got[1].get("ask") == "run a command: bash echo four", got)
+        os.kill(got[1]["pid"], signal.SIGINT)
+        agent(1, "stopped")
+        out[0] = b""
+        os.write(f, b"all\r")
+        until("allow?")
+        os.write(f, b"a")
+        until("fifth ok")
+        time.sleep(1.1)  # sessions are named by the second
+        os.write(f, b"/bg after all\r")
+        got = agent(2, "done")
+        check("after a = all, a background agent starts in auto, as the mode here is", got[0] == "auto" and got[1].get("state") == "done", got)
         out[0] = b""
         os.write(f, b"/diff\r")
         plain_ok = until("2 files changed")
