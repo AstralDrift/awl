@@ -551,12 +551,14 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
 }
 
 fn errMsg(out: *Buf, what: []const u8, path: []const u8, e: anyerror) bool {
+    var ab: [4096]u8 = undefined;
+    var wb: [4400]u8 = undefined;
     out.print("{s} {s}: {s}", .{ what, path, switch (e) {
         error.NotFound => "no such file or directory",
         error.Access => "permission denied",
         error.IsDir => "is a directory",
         error.NotRegular => "is not a regular file (a pipe, socket or device)",
-        error.Hidden => "is hidden from the model (secrets, other processes, the user's sockets)",
+        error.Hidden => sandbox.whyHidden(sandbox.absolute(path, workdir(), &ab), &wb),
         error.Exists => "already exists",
         else => @tagName(sys.last_errno),
     } });
@@ -591,7 +593,7 @@ pub fn pathHint(out: *Buf, path: []const u8) bool {
     var k = std.mem.indexOfScalar(u8, miss, '/');
     while (k) |i| : (k = std.mem.indexOfScalarPos(u8, miss, i + 1, '/')) {
         const c = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, miss[i + 1 ..] }) catch return false;
-        if (sys.exists(c)) {
+        if (sys.exists(c) and !sandbox.hidden(c)) {
             out.print(" Did you mean {s}?", .{c});
             return true;
         }
@@ -661,7 +663,7 @@ fn findUnder(pb: *[2048]u8, n: usize, miss: []const u8, depth: u8, budget: *usiz
             if (e.type != linux.DT.DIR or name[0] == '.' or std.mem.eql(u8, name, "node_modules")) continue;
             const m = (std.fmt.bufPrint(pb[n..], "/{s}", .{name}) catch continue).len + n;
             const c = std.fmt.bufPrint(pb[m..], "/{s}", .{miss}) catch continue;
-            if (sys.exists(pb[0 .. m + c.len])) return pb[0 .. m + c.len];
+            if (sys.exists(pb[0 .. m + c.len]) and !sandbox.hidden(pb[0 .. m + c.len])) return pb[0 .. m + c.len];
             if (findUnder(pb, m, miss, depth - 1, budget)) |r| return r;
         }
     }
@@ -685,6 +687,11 @@ fn missingHints(out: *Buf, base: usize) void {
         if (dup) continue;
         seen[ns] = pth;
         ns += 1;
+        if (sandbox.hidden(pth)) {
+            var wb: [4400]u8 = undefined;
+            hb.print("\n[{s} {s}]", .{ pth, sandbox.whyHidden(pth, &wb) });
+            continue;
+        }
         const mark = hb.len;
         hb.print("\n[{s} does not exist.", .{pth});
         if (pathHint(&hb, pth)) hb.add("]") else hb.len = mark;
@@ -721,7 +728,8 @@ fn read(path: []const u8, offset: usize, limit: usize, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
     if (sandbox.hidden(sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb))) {
-        out.print("not read: {s} is hidden from the model (secrets, other processes, the user's sockets)", .{path});
+        var wb: [4400]u8 = undefined;
+        out.print("not read: {s} {s}", .{ path, sandbox.whyHidden(sandbox.absolute(path, workdir(), &ab), &wb) });
         refuse(.sandbox);
         return false;
     }

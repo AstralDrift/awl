@@ -31,8 +31,8 @@ awl's sandbox adds, for commands only:
   out of the environment it passes down, which is an allowlist, but not out of its own), and can `ptrace` awl if Yama allows it.
 - **Socket hiding under `/tmp`.** Hearth's relay socket, `/tmp/hearth-awl-<id>/relay.sock`, is hidden.
   The web helper socket one level deeper is not (see docs/embedding.md).
-- **Read-only guarded files** (`.git/config`, `.git/hooks`, `AGENTS.md`, `.agents`) and hidden secrets
-  under `$HOME`. Inside Hearth, `$HOME` is a scratch directory, so this matters less there.
+- **Read-only guarded files** (`.git/config`, `.git/hooks`, `AGENTS.md`, `.agents`) and a hidden
+  `$HOME`. Inside Hearth, `$HOME` is a scratch directory, so this matters less there.
 - **Environment.** Commands get an allowlist either way (docs/embedding.md), so
   `HEARTH_AWL_RELAY_SOCKET` and `HEARTH_AWL_RELAY_PATH` do not reach them. (An earlier version of
   this note said awl strips only `AWL_*`; that was wrong.)

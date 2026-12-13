@@ -92,6 +92,12 @@ can enter but not list is hidden whole (unless `AWL_SANDBOX_SOCKETS` names a soc
 `AWL_SANDBOX_SOCKETS` keeps a named one reachable here too, for example
 `/run/postgresql/.s.PGSQL.5432`. As under `/tmp`, a socket created after the sandbox started is not hidden.
 
+### What commands see of `HOME`
+
+A scratch `HOME` under `/tmp`, or one that is or is inside the project, is readable to commands but for a
+few known secrets. Any other `HOME` is empty to them except for the project, toolchains and caches
+([safety.md](safety.md#your-home-folder)); `AWL_SANDBOX_HOME=path:path` shows more of it, read-only.
+
 ### What awl reads under `HOME`
 
 Your scratch `HOME` is part of the contract. awl reads, if present:
