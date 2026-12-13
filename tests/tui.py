@@ -1535,7 +1535,9 @@ prefix_diff_title()
 
 def diff_in_sandbox():
     """/diff runs git where the model's commands run: no program a repository's config names gets out."""
-    d = os.path.realpath(tempfile.mkdtemp(dir=os.path.join(HERE, "..", ".zig-cache")))  # not /tmp: commands may write there
+    cache = os.path.join(HERE, "..", ".zig-cache")  # not /tmp: commands may write there
+    os.makedirs(cache, exist_ok=True)  # absent where the binary was built elsewhere (the WSL job)
+    d = os.path.realpath(tempfile.mkdtemp(dir=cache))
     proj, ran = os.path.join(d, "proj"), os.path.join(d, "ran")
     os.makedirs(proj)
     g = lambda *a: subprocess.run(["git", "-C", proj, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True)
