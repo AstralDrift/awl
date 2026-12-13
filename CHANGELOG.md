@@ -6,7 +6,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-**Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Before, bytes of a paste were
+**Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Several lines that start with `!`
+are a message, not a shell command. Before, bytes of a paste were
 read as keys: a pasted Ctrl-D quit awl, Ctrl-C/Ctrl-U/backspace ate the text, Ctrl-G opened the
 editor; at an `allow? y/n` question a pasted `y`, `a` or newline allowed the command; in the agents
 view pasted letters were its keys; a paste without markers (tmux `paste-buffer` without `-p`) was

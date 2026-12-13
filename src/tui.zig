@@ -231,7 +231,8 @@ pub fn repl() u8 {
             } else ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
             continue;
         }
-        if (!from_file and text[0] == '!') {
+        // One line: several that start with ! are pasted text (a markdown image), as they are mid-turn.
+        if (!from_file and text[0] == '!' and std.mem.indexOfScalar(u8, text, '\n') == null) {
             shell(text[1..]);
             continue;
         }

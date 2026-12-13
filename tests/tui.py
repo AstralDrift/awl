@@ -1679,6 +1679,7 @@ def pastes():
         for nl in ("\r", "\n", "\r\n"):
             at_prompt(tag + "81 KB with %r line ends arrives whole" % nl, [P0 + big.replace("\n", nl).encode() + P1], big, args=args)
         # no bracketed paste (a terminal without it, tmux paste-buffer without -p): Enter with more input behind it is a newline
+        at_prompt(tag + "a paste of several lines that starts with ! is text", [P0 + b"!touch pwned\rmore" + P1], "!touch pwned\nmore", args=args)
         s, _ = at_prompt(tag + "unbracketed lines are not sent one by one, nor run as commands", [b"one\rtwo\r/new\r!touch pwned\rthree"], "one\ntwo\n/new\n!touch pwned\nthree", args=args)
         check(tag + "unbracketed: no pasted command ran", not s.has("pwned") and b"new conversation" not in s.out, s.out[-200:])
         at_prompt(tag + "unbracketed CRLF and tabs", [b"one\r\n\ttwo\r\nthree"], "one\n\ttwo\nthree", args=args)
