@@ -13,6 +13,7 @@ const session = @import("session.zig");
 const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 const Str = @import("jint.zig").Str;
+const redact = @import("redact.zig");
 const fmtTokens = @import("agent.zig").fmtTokens;
 
 const usage =
@@ -254,7 +255,7 @@ fn statusFromText(e: *Event) void {
     const t = e.text;
     const sw = std.mem.startsWith;
     const bash = std.mem.eql(u8, e.name, "bash");
-    e.status = if (sw(u8, t, "not run: ") or sw(u8, t, "not written: ") or sw(u8, t, "Plan mode: ") or sw(u8, t, "too many background jobs")) "refused" else if (sw(u8, t, "The user declined")) "declined" else if (sw(u8, t, "invalid arguments for ")) "invalid" else if (sw(u8, t, "unknown tool: ")) "unknown" else if (sw(u8, t, "[not run: ")) "cut" else if (sw(u8, t, "[skipped: ")) "skipped" else if (std.mem.indexOf(u8, t, "[interrupted by user]") != null) "interrupted" else if (bash and (std.mem.indexOf(u8, t, "\n[timed out after ") != null or std.mem.indexOf(u8, t, "\n[still running after ") != null)) "timeout" else if (bash and sw(u8, t, "started background job ")) "background" else if (sw(u8, t, "wrote ") or sw(u8, t, "edited ") or sw(u8, t, "replaced ")) "ok" else "";
+    e.status = if (sw(u8, t, "not run: ") or sw(u8, t, "not read: ") or sw(u8, t, "not written: ") or sw(u8, t, "Plan mode: ") or sw(u8, t, "too many background jobs")) "refused" else if (sw(u8, t, "The user declined")) "declined" else if (sw(u8, t, "invalid arguments for ")) "invalid" else if (sw(u8, t, "unknown tool: ")) "unknown" else if (sw(u8, t, "[not run: ")) "cut" else if (sw(u8, t, "[skipped: ")) "skipped" else if (std.mem.indexOf(u8, t, "[interrupted by user]") != null) "interrupted" else if (bash and (std.mem.indexOf(u8, t, "\n[timed out after ") != null or std.mem.indexOf(u8, t, "\n[still running after ") != null)) "timeout" else if (bash and sw(u8, t, "started background job ")) "background" else if (sw(u8, t, "wrote ") or sw(u8, t, "edited ") or sw(u8, t, "replaced ")) "ok" else "";
     if (bash and e.status.len == 0) if (std.mem.lastIndexOf(u8, t, "\n[exit ")) |i| {
         const rest = t[i + 7 ..];
         const end = std.mem.indexOfScalar(u8, rest, ']') orelse return;
@@ -264,6 +265,8 @@ fn statusFromText(e: *Event) void {
 }
 
 // ---- totals ----
+
+var files_b: [512][]const u8 = undefined; // one Stats at a time uses it
 
 pub const Stats = struct {
     start: ?i64 = null, // first and last recorded time
@@ -292,7 +295,7 @@ pub const Stats = struct {
     no: usize = 0,
     net_yes: usize = 0,
     resets: usize = 0,
-    files: [32][]const u8 = undefined, // paths write/edit changed, each once
+    files: *[512][]const u8 = &files_b, // paths write/edit changed, each once
     n_files: usize = 0,
     more_files: usize = 0,
     model: []const u8 = "",
@@ -977,11 +980,13 @@ pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
     if (st.unfinished + st.no_end > 0) o.print("\n  stopped mid-run: {d} run{s} with no end recorded, {d} call{s} with no result", .{ st.no_end, if (st.no_end == 1) "" else "s", st.unfinished, if (st.unfinished == 1) "" else "s" });
     o.print("\n  approvals: {d} yes, {d} no · network approvals: {d}", .{ st.yes, st.no, st.net_yes });
     o.print("\n  files written: {d}", .{st.n_files + st.more_files});
-    for (st.files[0..st.n_files], 0..) |f, i| {
+    const named = @min(st.n_files, 32);
+    for (st.files[0..named], 0..) |f, i| {
         o.add(if (i == 0) " (" else ", ");
         oneLine(o, f, 120);
     }
-    if (st.more_files > 0) o.print(", {d} more", .{st.more_files});
+    const more = st.n_files - named + st.more_files;
+    if (more > 0) o.print(", {d} more", .{more});
     if (st.n_files > 0) o.byte(')');
     o.print("\n  totals: {d} prompt{s}, {d} tool call{s}", .{ st.prompts, if (st.prompts == 1) "" else "s", st.tools, if (st.tools == 1) "" else "s" });
     if (st.start != null) {
@@ -1065,6 +1070,8 @@ const File = struct {
             f.text.truncate(f.text.len - (dst.len - n));
             if (n == 0) break;
         }
+        // a session from before redaction, or written with it off: its keys do not go to the screen
+        if (redact.on) f.text.truncate(redact.scan(f.text.items()).len);
         return true;
     }
 };
@@ -1230,6 +1237,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         } else if (eq(u8, a, "-g")) {
             i += 1;
             f.grep = std.mem.span(argv[i]);
+            if (f.grep.len > 256) return fail("-g takes at most 256 bytes", .{});
         } else if (eq(u8, a, "-n")) {
             i += 1;
             f.limit = std.fmt.parseInt(usize, std.mem.span(argv[i]), 10) catch return fail("-n takes a number, not \"{s}\"", .{std.mem.span(argv[i])});
@@ -1244,6 +1252,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             return fail("one session at a time: \"{s}\", then \"{s}\"", .{ w, a });
         } else which = a;
     }
+    redact.on = !eq(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     out_color = opts.color;
     out_scrub = !f.json or sys.isatty(sys.stdout);
     var db: [400]u8 = undefined;
@@ -1258,7 +1267,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         var p: []const u8 = w;
         var nm: []const u8 = std.fs.path.basename(w);
         if (std.mem.endsWith(u8, nm, ".jsonl")) nm = nm[0 .. nm.len - 6];
-        if (std.mem.indexOfScalar(u8, w, '/') == null and !sys.exists(w)) {
+        if (std.mem.indexOfScalar(u8, w, '/') == null and !(nm.len < w.len and sys.exists(w))) {
             const index = if (w.len < 8) std.fmt.parseInt(usize, w, 10) catch 0 else 0;
             var it = std.mem.splitScalar(u8, all.items(), 0);
             var k: usize = 0;
@@ -1267,7 +1276,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             while (it.next()) |n| {
                 if (n.len == 0) continue;
                 k += 1;
-                if (if (index > 0) k == index else std.mem.startsWith(u8, n, w)) {
+                if (if (index > 0) k == index else std.mem.startsWith(u8, n, nm)) {
                     hits += 1;
                     if (hits == 1) hit = n;
                 }
@@ -1285,7 +1294,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
     const filtered = f.from != null or f.to != null or f.here != null or f.grep.len > 0;
     const limit = f.limit orelse if (filtered) 0 else @as(usize, 30);
     var needle_b: [256]u8 = undefined;
-    const needle = needle_b[0..@min(f.grep.len, needle_b.len)];
+    const needle = needle_b[0..f.grep.len];
     for (needle, 0..) |*c, k| c.* = lower(f.grep[k]);
     var it = std.mem.splitScalar(u8, all.items(), 0);
     var index: usize = 0;
@@ -1845,4 +1854,19 @@ test "search: letter case ignored, the matching line shown" {
     try tst.expectEqualStrings("       00:00:05  output: rm -rf Build/\n       00:00:05  output: last RM\n", o.items());
     try tst.expectEqual(@as(usize, 2), total);
     try tst.expect(find("abc", "d") == null);
+}
+
+test "files written: each once, however many" {
+    var st = Stats{};
+    var ab: [64][32]u8 = undefined;
+    for (0..80) |i| { // 40 files, each written twice
+        const a = std.fmt.bufPrint(&ab[i % 40], "{{\"path\":\"f{d}\"}}", .{i % 40}) catch unreachable;
+        st.add(&.{ .kind = .tool, .name = "write", .args = a, .status = "ok" }, std.heap.page_allocator);
+    }
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    const z = Zone{};
+    footer(&o, &st, .{ .zone = &z });
+    try tst.expect(std.mem.indexOf(u8, o.items(), "files written: 40 (f0, ") != null);
+    try tst.expect(std.mem.indexOf(u8, o.items(), "f31, 8 more)") != null);
 }

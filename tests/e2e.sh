@@ -1099,6 +1099,8 @@ done <<'EOF'
 2026-02-31|2026-02-31 is not a day of the calendar
 2026-13-01|2026-13-01 is not a day of the calendar
 EOF
+got=$(XDG_STATE_HOME=$W/lg/state "$AWL" log -g "$(head -c 257 /dev/zero | tr '\0' a)" 2>&1) # it searched for the first 256 bytes alone
+[ "$got" = "awl log: -g takes at most 256 bytes" ] || { u=1; echo "  awl log -g (257 bytes) -> $got"; }
 [ $u = 0 ] && ok "awl log, used wrongly: one line that says what is wrong, exit 2" || bad "awl log usage errors" "see above"
 
 # 8e5d. a session file from before records still lists, shows (times unknown) and resumes
@@ -1304,6 +1306,56 @@ assert kinds == (["start", "prompt", "user", "request", "assistant", "end"] if s
 EOF
 done
 stop
+
+# 8e5i. a key never reaches the session file through a server's error text: the key in use, whatever
+# its shape, and one of a known shape that the 300-byte limit would cut in half
+python3 - "$W/echo.json" <<'EOF'
+import json, sys
+json.dump([{"status": 401, "content": "Incorrect API key provided: plain-hunter2-key " + "a" * 200 + " sk" + "-proj-Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k."}], open(sys.argv[1], "w"))
+EOF
+mkdir -p "$W/echo/proj"
+serve "$W/echo.json"
+(cd "$W/echo/proj" && XDG_STATE_HOME=$W/echo/state AWL_KEY=plain-hunter2-key "$AWL" -p hi >"$W/echo/out" 2>&1)
+EF=$(ls "$W"/echo/state/awl/sessions/*.jsonl)
+grep -q 'Incorrect API key provided: \[REDACTED\] aaa' "$EF" && ! grep -q 'hunter2\|Q7d9' "$EF" "$W/echo/out" && ok "a key echoed in a server's error is [REDACTED] on screen and in the records" || bad "key in an error" "$(grep -h 'hunter2\|Q7d9' "$EF" "$W/echo/out" | cut -c1-400)"
+stop
+
+# 8e5j. a resumed session file that cannot be appended to: awl says the conversation is not saved
+printf '%s\n' '{"awl":"0","model":"fake-model","cwd":"/x"}' '{"role":"user","content":"before"}' '{"role":"assistant","content":"first"}' >"$W/rofile.jsonl"
+chmod 400 "$W/rofile.jsonl"
+serve "$W/hi.json"
+out=$(cd "$W" && "$AWL" -r "$W/rofile.jsonl" -p next 2>"$W/o")
+[ "$out" = "héllo ✓ there" ] && [ "$(grep -c "not being saved" "$W/o")" = 1 ] && grep -q "cannot write rofile.jsonl" "$W/o" && ok "resuming a session file awl cannot write says so, and names it" || bad "resume a read-only session" "$out / $(cat "$W/o")"
+
+# 8e5k. a named pipe where git keeps HEAD does not hang the start
+mkdir -p "$W/pipe/.git" && mkfifo "$W/pipe/.git/HEAD"
+out=$(cd "$W/pipe" && timeout 10 "$AWL" -p hi 2>/dev/null </dev/null)
+[ "$out" = "héllo ✓ there" ] && ok "a pipe at .git/HEAD does not hang awl -p" || bad "pipe at .git/HEAD" "'$out' (hung?)"
+stop
+
+# 8e5l. a refused read of a secret is a refusal in the records, not a plain failure
+mkdir -p "$W/hid/proj" "$W/hid/home/.ssh" && echo k >"$W/hid/home/.ssh/id_rsa"
+echo '[{"tool_calls":[{"name":"read","arguments":{"path":"'"$W"'/hid/home/.ssh/id_rsa"}},{"name":"read","arguments":{"path":"nope.txt"}}]},{"content":"ok"}]' >"$W/hid.json"
+serve "$W/hid.json"
+(cd "$W/hid/proj" && HOME=$W/hid/home XDG_STATE_HOME=$W/hid/state "$AWL" -p hi >/dev/null 2>&1)
+st=$(cat "$W"/hid/state/awl/sessions/*.jsonl | python3 -c 'import json,sys; print([(r["status"], r.get("by")) for r in map(json.loads, sys.stdin) if r.get("awl") == "tool"])')
+[ "$st" = "[('refused', 'sandbox'), ('failed', None)]" ] && ok "a read the sandbox refused is recorded as refused by it" || bad "refused read" "$st"
+stop
+
+# 8e5m. awl log on an old session with a key in it withholds the key (AWL_REDACT=off shows it), and a
+# number is the list's session even where a file has that name
+python3 - "$W/oldkey.jsonl" <<'EOF'
+import json, sys
+with open(sys.argv[1], "w") as f:
+    for l in ({"awl": "0", "model": "m", "cwd": "/x"}, {"role": "user", "content": "show it"}, {"role": "tool", "tool_call_id": "c", "content": "key=sk" + "-proj-Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k"}):
+        f.write(json.dumps(l, separators=(",", ":")) + "\n")
+EOF
+a=$("$AWL" log "$W/oldkey.jsonl"; "$AWL" log --json "$W/oldkey.jsonl")
+b=$(AWL_REDACT=off "$AWL" log "$W/oldkey.jsonl")
+! grep -q Q7d9 <<<"$a" && [ "$(grep -c 'key=\[REDACTED\]' <<<"$a")" = 2 ] && grep -q Q7d9 <<<"$b" && ok "awl log withholds a key an old session holds" || bad "awl log and an old key" "$a"
+touch "$W/hid/proj/1"
+out=$(cd "$W/hid/proj" && XDG_STATE_HOME=$W/hid/state "$AWL" log 1 | sed -n '/you$/{n;p;}')
+[ "$out" = "    hi" ] && ok "awl log 1 is the list's first session, not a file named 1" || bad "awl log 1 beside a file named 1" "$out"
 
 # 8e6. an 11 MB session: resumed, reset at once, and its middle found with grep in the view (from the
 # sandboxed bash: the view is the one session file the model's commands can see)

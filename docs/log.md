@@ -10,7 +10,7 @@ awl log yesterday        # also: today, 2026-12-11, --since 2026-12-01
 awl log --here           # only sessions started in this folder
 awl log -g "rm -rf"      # sessions where a prompt, reply, thought, call or output has the text
 awl log 3                # one session as a timeline: a number from the list,
-awl log 20261212-1614    #   the start of its name, or a file
+awl log 20261212-1614    #   the start of its name, or a file (a path with a /, or ending in .jsonl)
 awl log 3 --full         # whole thoughts, arguments and outputs (long ones are folded)
 awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
 ```
@@ -49,7 +49,7 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says
 whether the sandbox, the mode, a setting such as `AWL_NETWORK=off`, or having no terminal to ask in
 decided); `declined` (the user said no); `invalid` (bad arguments); `unknown` (no such tool);
-`skipped` (an earlier call was interrupted); `cut` (the reply ended inside the call). `by` on a call
+`skipped` (not run: you stopped the run at its question, or at an earlier call); `cut` (the reply ended inside the call). `by` on a call
 that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier).
 
 **Stopped mid-run.** An `end` record is written when a run returns, Ctrl-C included. When awl
@@ -59,7 +59,12 @@ the call it was running has no result. `awl log` shows each such call as `NO RES
 and marks the session `stopped mid-run` in the list. A session that is still running reads the same.
 
 **Redacted.** Tool results are written after credentials in them are replaced with `[REDACTED]`
-(README, Safety); records pass through the same filter. The endpoint's scheme and host are recorded; its path, its query and the key never.
+([safety.md](safety.md)); records pass through the same filter. The endpoint's scheme and host are
+recorded; its path, its query and the key never, also when a server's error text quotes the key.
+Your prompts, the model's replies and the commands it wrote are saved as they are: a key typed into
+one is in the file. `awl log` withholds the known shapes from everything it prints, sessions from
+before redaction included (`AWL_REDACT=off` shows them); a password or a URL with credentials has no
+such shape and is shown.
 
 **Not recorded.** The model's thinking when `AWL_KEEP_REASONING=0` or when the reply was cut at
 the token limit (awl does not keep it in the message then, and there is no record for it); moving

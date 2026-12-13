@@ -461,8 +461,11 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     }
     path = path_b[0..@min(p.len, path_b.len)];
     @memcpy(@constCast(path), p[0..path.len]);
+    lost = false;
+    torn = false;
     fd = sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0) catch -1;
-    if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') sys.writeAll(fd, "\n") catch {};
+    if (fd < 0) notSaved();
+    if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') torn = true; // the next line closes it
     @import("agents.zig").begin();
     if (on_start) |start| start("resume");
     return count;

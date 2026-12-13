@@ -30,8 +30,7 @@ fn shortPanic(msg: []const u8, _: ?usize) noreturn {
 }
 
 fn notSaved() void {
-    var db: [400]u8 = undefined;
-    ui.note("this conversation is not being saved: awl cannot write its session file in {s} (no permission, or the disk is full); awl log and -c will not have it", .{session.dirPath(&db) orelse "$HOME/.local/state/awl/sessions (no HOME)"});
+    ui.note("this conversation is not being saved: awl cannot write {s} (no permission, or the disk is full); awl log and -c will not have it", .{if (session.path.len > 0) session.path else "a session file (no HOME)"});
 }
 
 const usage =

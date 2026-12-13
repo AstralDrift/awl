@@ -236,12 +236,12 @@ pub fn gitHead(root: []const u8, branch_b: []u8, commit_b: []u8) ?struct { branc
     var cdb: [4300]u8 = undefined;
     // the git directory: <root>/.git, or what a worktree's or submodule's .git file names
     var gd: []const u8 = std.fmt.bufPrint(&gb, "{s}/.git", .{root}) catch return null;
-    if (sys.readFile(gd, &fb)) |g| {
+    if (readGit(gd, &fb)) |g| {
         if (!std.mem.startsWith(u8, g, "gitdir: ")) return null;
         const d = std.mem.trim(u8, g[8..], " \r\n");
         gd = (if (d.len > 0 and d[0] == '/') std.fmt.bufPrint(&gb, "{s}", .{d}) else std.fmt.bufPrint(&gb, "{s}/{s}", .{ root, d })) catch return null;
     } else |_| {}
-    const head_t = std.mem.trim(u8, sys.readFile(std.fmt.bufPrint(&pb, "{s}/HEAD", .{gd}) catch return null, &fb) catch return null, " \r\n");
+    const head_t = std.mem.trim(u8, readGit(std.fmt.bufPrint(&pb, "{s}/HEAD", .{gd}) catch return null, &fb) catch return null, " \r\n");
     const pre = "ref: ";
     if (!std.mem.startsWith(u8, head_t, pre)) { // detached: HEAD is the commit
         const n = @min(head_t.len, 7, commit_b.len);
@@ -257,13 +257,13 @@ pub fn gitHead(root: []const u8, branch_b: []u8, commit_b: []u8) ?struct { branc
     @memcpy(branch_b[0..bn], name[0..bn]);
     // refs live in the common directory (a worktree's git dir names it), loose or packed
     var common: []const u8 = gd;
-    if (sys.readFile(std.fmt.bufPrint(&pb, "{s}/commondir", .{gd}) catch return null, &fb)) |c| {
+    if (readGit(std.fmt.bufPrint(&pb, "{s}/commondir", .{gd}) catch return null, &fb)) |c| {
         const d = std.mem.trim(u8, c, " \r\n");
         common = (if (d.len > 0 and d[0] == '/') std.fmt.bufPrint(&cdb, "{s}", .{d}) else std.fmt.bufPrint(&cdb, "{s}/{s}", .{ gd, d })) catch gd;
     } else |_| {}
     var n: usize = 0;
     for ([_][]const u8{ gd, common }) |d| {
-        if (sys.readFile(std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, ref }) catch continue, &fb)) |t| {
+        if (readGit(std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, ref }) catch continue, &fb)) |t| {
             const sha = std.mem.trim(u8, t, " \r\n");
             n = @min(sha.len, 7, commit_b.len);
             @memcpy(commit_b[0..n], sha[0..n]);
@@ -274,7 +274,7 @@ pub fn gitHead(root: []const u8, branch_b: []u8, commit_b: []u8) ?struct { branc
         var packed_refs = Buf.init(8 << 20);
         defer packed_refs.free();
         const dst = packed_refs.extend(packed_refs.cap);
-        const t = sys.readFile(std.fmt.bufPrint(&pb, "{s}/packed-refs", .{common}) catch "", dst) catch "";
+        const t = readGit(std.fmt.bufPrint(&pb, "{s}/packed-refs", .{common}) catch "", dst) catch "";
         var it = std.mem.splitScalar(u8, t, '\n');
         while (it.next()) |l| if (l.len > 41 and std.mem.eql(u8, l[41..], ref)) {
             n = @min(7, commit_b.len);
@@ -283,6 +283,20 @@ pub fn gitHead(root: []const u8, branch_b: []u8, commit_b: []u8) ?struct { branc
         };
     }
     return .{ .branch = branch_b[0..bn], .commit = commit_b[0..n] };
+}
+
+/// sys.readFile for a file under .git, which a project's commands can replace: a named pipe there
+/// reads as empty instead of blocking the open forever.
+fn readGit(p: []const u8, buf: []u8) ![]u8 {
+    const f = try sys.open(p, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
+    defer sys.close(f);
+    var n: usize = 0;
+    while (n < buf.len) {
+        const k = try sys.read(f, buf[n..]);
+        if (k == 0) break;
+        n += k;
+    }
+    return buf[0..n];
 }
 
 test "git head: branch and commit from a git directory, loose or packed, worktree or detached" {
@@ -1687,7 +1701,7 @@ const ToolEv = struct {
         e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
-        e.status = if (cancelled) .interrupted else if (tools.verdict.status) |st| st else if (ok) .ok else .failed;
+        e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
         if (!std.mem.eql(u8, name, "bash")) return;
         switch (ran) {
             .exited => |code| e.exit = code,
@@ -1736,4 +1750,27 @@ test "wrap-up warning: ten steps before the limit, scaled down for small limits,
     try std.testing.expectEqual(@as(usize, 27), wrapAt());
     max_steps = 9;
     try std.testing.expectEqual(@as(usize, 0), wrapAt());
+}
+
+test "a call stopped at its approval question did not run: skipped by the user, not a command that ran" {
+    const was = tools.mode;
+    defer {
+        tools.mode = was;
+        tools.ask = null;
+    }
+    tools.mode = .ask;
+    tools.ask = &struct {
+        fn f() tools.Answer {
+            return .cancel;
+        }
+    }.f;
+    var o = Buf.init(4096);
+    defer o.free();
+    for ([_][2][]const u8{ .{ "bash", "{\"command\":\"touch /tmp/awl-never\"}" }, .{ "write", "{\"path\":\"/tmp/awl-never\",\"content\":\"x\"}" } }) |c| {
+        try std.testing.expectError(error.Cancel, tools.run(c[0], c[1], &o));
+        var ev = ToolEv{ .t = 0 };
+        ev.finish(c[0], sys.nowNs(), false, true);
+        try std.testing.expectEqual(tools.Status.skipped, ev.status);
+        try std.testing.expectEqual(tools.By.user, ev.by);
+    }
 }

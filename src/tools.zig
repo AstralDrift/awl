@@ -43,7 +43,8 @@ fn askFor(f: *const fn () Answer, what: []const u8) Answer {
     const t0 = sys.nowNs();
     const had = n_prefixes;
     const a = f();
-    if (a != .cancel) verdict.by = .user;
+    verdict.by = .user;
+    if (a == .cancel) verdict.status = .skipped; // the run stops at the question: the call never started
     if (session.event("approval", at)) |w| {
         w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, if (n_prefixes > had) "prefix" else if (a == .cancel) "stop" else @tagName(a) });
         if (n_prefixes > had) {
@@ -548,6 +549,7 @@ fn errMsg(out: *Buf, what: []const u8, path: []const u8, e: anyerror) bool {
         error.Exists => "already exists",
         else => @tagName(sys.last_errno),
     } });
+    if (e == error.Hidden) refuse(.sandbox);
     if (e == error.NotFound) _ = pathHint(out, path);
     return false;
 }
@@ -709,6 +711,7 @@ fn read(path: []const u8, offset: usize, limit: usize, out: *Buf) bool {
     var nb: [4096]u8 = undefined;
     if (sandbox.hidden(sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb))) {
         out.print("not read: {s} is hidden from the model (secrets, other processes, the user's sockets)", .{path});
+        refuse(.sandbox);
         return false;
     }
     const m = mapFile(path) catch |e| return errMsg(out, "read", path, e);
@@ -800,6 +803,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     // must not turn an ordinary write into one to a guarded file
     if (sandbox.guardedPath(freal) and !guard_ok) {
         out.print("not written: {s} is guarded and this call was not approved for it", .{freal});
+        refuse(.sandbox);
         return false;
     }
     var rnd: [4]u8 = undefined;
