@@ -142,7 +142,8 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     shutil.rmtree(wd, ignore_errors=True)
     tdir = os.path.join(ROOT, "tasks", task)
     shutil.copytree(os.path.join(tdir, "setup"), wd)
-    env = dict(env0, SETUP=os.path.join(tdir, "setup"), TASK=tdir)
+    env = dict(env0, SETUP=os.path.join(tdir, "setup"), TASK=tdir, ARENA_HOME=wd + ".home")
+    shutil.rmtree(env["ARENA_HOME"], ignore_errors=True)
     # The window the harness is told: the task's own (forces compaction), and/or ARENA_CTX when set
     # explicitly (the smaller wins), so a context-strategy A/B can make every task overflow.
     wins = [int(open(os.path.join(tdir, "ctx")).read().strip())] if os.path.exists(os.path.join(tdir, "ctx")) else []
@@ -204,9 +205,16 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
             probe = False
     reqs = []
     pf = os.path.join(outdir, "proxy", rid + ".jsonl")
+    if timed_out:  # the proxy records the reply the kill cut off once its write fails: wait for that line
+        killed = time.time()
+        while time.time() - killed < 5 and not (os.path.exists(pf) and os.path.getmtime(pf) >= killed - 0.5):
+            time.sleep(0.1)
     if os.path.exists(pf):
         reqs = [json.loads(l) for l in open(pf)]
     model_s = sum(r["model_s"] for r in reqs)
+    # a run that timed out inside one endless reply is the model running away, not the harness being slow
+    if timed_out and not stalled and reqs and reqs[-1].get("cut") and reqs[-1].get("completion_tokens", 0) >= 8000:
+        why = f"runaway: {reqs[-1]['completion_tokens']} tokens in one reply"
     return {
         "harness": h, "task": task, "rep": rep, "success": ok, "probe": probe, "why": why, "timed_out": timed_out, "exit": p.returncode,
         "wall_s": round(wall, 2), "model_s": round(model_s, 2), "harness_s": round(wall - model_s, 2),
@@ -257,6 +265,12 @@ def main():
     else:
         model = arg("--model", None) or first_model(upstream)
         budget = float(arg("--budget", "0"))
+    # --reasoning LEVEL: the proxy sets reasoning_effort=LEVEL on every chat request, so every harness runs at the
+    # same effort (and a value the server rejects, e.g. Hermes's "none" on tqLLM, never reaches it)
+    reasoning = arg("--reasoning", "")
+    pargs += ["--reasoning", reasoning] if reasoning else []
+    sets = arg("--set", "")  # k=v,k=v: the same request fields (sampling) on every request, every harness
+    pargs += ["--set", sets] if sets else []
 
     ts = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
     outdir = os.path.join(ROOT, "results", ts)
@@ -268,6 +282,7 @@ def main():
     results = os.path.join(ROOT, "results", ts + ".jsonl")
     meta = {"meta": True, "tier": tier, "model": model, "ts": ts, "upstream": upstream, "provider": provider,
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
+            "reasoning": reasoning, "set": sets, "recipe": arg("--recipe", ""),
             "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses}}
     with open(results, "w") as f:
         f.write(json.dumps(meta) + "\n")
@@ -277,8 +292,10 @@ def main():
     stopped = False
     try:
         for rep in range(repeat):
-            for task in tasks:
-                for h in harnesses:
+            for i, task in enumerate(tasks):
+                # the harness that goes first changes from task to task, so none always meets a cold model or cache
+                k = (rep * len(tasks) + i) % len(harnesses)
+                for h in harnesses[k:] + harnesses[:k]:
                     if budget and spent(outdir) >= budget:
                         stopped = True
                         break

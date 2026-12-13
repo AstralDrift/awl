@@ -2,6 +2,12 @@
 const std = @import("std");
 const linux = std.os.linux;
 
+// Every call below is a Linux syscall number. For another OS the build went through and
+// produced a binary that could not run (aarch64-macos: 755,680 B, no error).
+comptime {
+    if (@import("builtin").os.tag != .linux) @compileError("awl is Linux only: it makes raw Linux syscalls and links no libc");
+}
+
 pub const fd_t = i32;
 pub const stdin: fd_t = 0;
 pub const stdout: fd_t = 1;

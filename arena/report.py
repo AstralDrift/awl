@@ -14,11 +14,16 @@ import statistics
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-files = [a for a in sys.argv[1:] if a.endswith(".jsonl")]
-path = files[0] if files else max(glob.glob(os.path.join(ROOT, "results", "*.jsonl")))
-rows = [json.loads(l) for l in open(path)]
-meta = next((r for r in rows if r.get("meta")), {})
-rows = [r for r in rows if not r.get("meta")]
+files = [a for a in sys.argv[1:] if a.endswith(".jsonl")] or [max(glob.glob(os.path.join(ROOT, "results", "*.jsonl")))]
+path = ", ".join(os.path.basename(f) for f in files)
+rows, metas = [], []
+for f in files:  # several files: their runs pooled, when they ran the same tier on the same model
+    rs = [json.loads(l) for l in open(f)]
+    metas += [r for r in rs if r.get("meta")]
+    rows += [r for r in rs if not r.get("meta")]
+meta = metas[0] if metas else {}
+if len({(m.get("tier"), m.get("model"), m.get("recipe", "")) for m in metas}) > 1:
+    sys.exit("report: these files ran different tiers or models; report them one at a time")
 color = sys.stdout.isatty()
 
 # metric, label, format, lower-is-better
@@ -81,13 +86,14 @@ for h in harnesses:
 
 tasks = list(dict.fromkeys(r["task"] for r in rows))
 print("\nper task (passes / runs)")
-print(f"{'task':12}" + "".join(f"{h:>8}" for h in harnesses))
+w = max([8] + [len(h) + 2 for h in harnesses])
+print(f"{'task':12}" + "".join(f"{h:>{w}}" for h in harnesses))
 for t in tasks:
     cells = []
     for h in harnesses:
         rs = [r for r in rows if r["task"] == t and r["harness"] == h]
         cells.append(f"{sum(r['success'] for r in rs)}/{len(rs)}")
-    print(f"{t:12}" + "".join(f"{c:>8}" for c in cells))
+    print(f"{t:12}" + "".join(f"{c:>{w}}" for c in cells))
 if any(r.get("cost") for r in rows):
     print(f"\ntotal cost ${sum(r.get('cost', 0) or 0 for r in rows):.3f}, rate-limit retries {sum(r.get('retries', 0) for r in rows)}")
     from collections import Counter

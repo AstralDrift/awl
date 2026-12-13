@@ -2,8 +2,8 @@
 //! One bubblewrap sandbox per session (the holder); every command joins its namespaces, so
 //! commands share localhost and see each other's processes but nothing of the host's.
 //! Inside: the filesystem read-only except the project (git root or cwd), /tmp, build caches
-//! and AWL_SANDBOX_WRITE; secrets, /run/user and sockets under /tmp hidden; the project's
-//! .git/config, .git/hooks, AGENTS.md and .agents read-only; no network (AWL_SANDBOX_NET=on keeps
+//! and AWL_SANDBOX_WRITE; secrets, /run/user and sockets under /tmp and /run hidden; the project's
+//! .git/config, .git/hooks, AGENTS.md and .agents read-only, its .git not movable; no network (AWL_SANDBOX_NET=on keeps
 //! it); no nested user namespaces; an environment built from an allowlist.
 //! read/write/edit follow the same rules in-process, after resolving symlinks.
 //! AWL_SANDBOX=off turns it all off. Without /usr/bin/bwrap the model's commands are refused.
@@ -34,11 +34,12 @@ var keep_sockets: []const u8 = "";
 
 /// Paths hidden from the model (empty tmpfs in the sandbox; read refuses them).
 const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube" };
-const sockets = [_][]const u8{ "/run/docker.sock", "/var/run/docker.sock", "/run/dbus/system_bus_socket", "/run/libvirt/libvirt-sock", "/run/snapd.socket", "/run/podman/podman.sock" };
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
 /// Project paths that shape what runs outside the sandbox or what the next session is told:
 /// read-only to commands; write/edit need the user's approval every time.
-pub const guarded = [_][]const u8{ "/.git/config", "/.git/hooks", "/AGENTS.md", "/GEMINI.md", "/.agents" };
+/// .git/commondir is never there in a repository's own .git; one a command writes makes git
+/// read config and hooks from the folder it names.
+pub const guarded = [_][]const u8{ "/.git/config", "/.git/hooks", "/.git/commondir", "/AGENTS.md", "/GEMINI.md", "/.agents" };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
 /// create one: sweepGuarded moves it aside after every tool call.
@@ -222,6 +223,10 @@ const Args = struct {
     fn addAll(self: *Args, ss: []const [*:0]const u8) void {
         for (ss) |s| self.add(s);
     }
+    fn has(self: *const Args, s: []const u8) bool {
+        for (self.v[0..self.n]) |x| if (std.mem.eql(u8, std.mem.span(x.?), s)) return true;
+        return false;
+    }
     fn bindIf(self: *Args, how: [*:0]const u8, p: []const u8) void {
         if (!sys.exists(p)) return;
         const z = self.zs.z(p);
@@ -242,7 +247,7 @@ fn options(a: *Args, with_net: bool) void {
     if (sys.exists(run_user)) a.addAll(&.{ "--tmpfs", a.zs.z(run_user) });
     for (wsl[0..wsl_n]) |m| a.addAll(&.{ "--tmpfs", a.zs.z(m) }); // before the binds below
     a.bindIf("--bind", root);
-    var pb: [1024]u8 = undefined;
+    var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     if (home.len > 0) for (caches) |c| a.bindIf("--bind", inHome(&pb, c) orelse continue);
     var it = std.mem.splitScalar(u8, extra, ':');
     while (it.next()) |e| if (e.len > 0) a.bindIf("--bind", e);
@@ -257,42 +262,66 @@ fn options(a: *Args, with_net: bool) void {
         a.addAll(&.{ "--tmpfs", a.zs.z(sessions) });
         if (session.view_path.len > 0) a.bindIf("--ro-bind", session.view_path);
     }
-    // /var/run is usually a link to /run: mask each real socket once, at its real path (bwrap
-    // fails to start when asked to cover the same file twice)
-    var seen: [sockets.len][]const u8 = undefined;
-    var n_seen: usize = 0;
-    for (sockets) |s| if (sys.exists(s)) {
-        var real_b: [4096]u8 = undefined;
-        const real = std.mem.span(a.zs.z(resolve(s, &real_b)));
-        const dup = for (seen[0..n_seen]) |x| {
-            if (std.mem.eql(u8, x, real)) break true;
-        } else false;
-        if (dup) continue;
-        seen[n_seen] = real;
-        n_seen += 1;
-        a.addAll(&.{ "--ro-bind", "/dev/null", real.ptr });
-    };
+    // .git itself is a mount point, which nothing can rename or replace: without it a command
+    // moves the repository aside and puts one with its own config and hooks in its place, and
+    // git runs those outside the sandbox. A .git file (a linked worktree, a submodule) names
+    // the repository to use: read-only. A .git that is a link is left as it was: a mount lands
+    // on what a link points at (or bubblewrap refuses it), never on the link.
+    var gb: [4200]u8 = undefined;
+    const dotgit = std.fmt.bufPrint(&gb, "{s}/.git", .{root}) catch "";
+    const git_kind = kindOf(dotgit);
+    const git_dir = git_kind == linux.S.IFDIR;
+    if (git_dir or git_kind == linux.S.IFREG) a.bindIf(if (git_dir) "--bind" else "--ro-bind", dotgit);
     for (guarded) |g| a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}{s}", .{ root, g }) catch continue);
     // The WSL masks read-only, now that the binds have made their folders in them: a project on
     // /mnt/c could otherwise write "../x" into the tmpfs and believe it reached the drive. Not
     // one that is itself the project (the remount would hit the bind on top of it).
     for (wsl[0..wsl_n]) |m| if (!rebound(m)) a.addAll(&.{ "--remount-ro", a.zs.z(m) });
-    if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
+    if (ro_root) {
+        if (git_dir) a.addAll(&.{ "--remount-ro", a.zs.z(dotgit) }); // a mount of its own now
+        a.addAll(&.{ "--remount-ro", root_z() });
+    }
+}
+
+/// What `p` itself is, no link followed: S.IFDIR, S.IFREG, S.IFLNK, ...; 0 when it is not there.
+fn kindOf(p: []const u8) u32 {
+    var zb: [4200]u8 = undefined;
+    if (p.len == 0 or p.len >= zb.len) return 0;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st)) != .SUCCESS) return 0;
+    return st.mode & linux.S.IFMT;
 }
 
 /// Sockets under /tmp (X11, browsers, other agents' daemons) let a command act outside the
 /// sandbox. Hide the ones there now (when the session sandbox starts): /tmp/S and /tmp/D/S, not
 /// deeper; the X11/ICE folders entirely. AWL_SANDBOX_SOCKETS names ones to leave reachable.
 /// Embedders rely on this depth (docs/embedding.md, tests/sandbox.sh).
+/// The host's services listen under /run (docker, the system bus, and systemd-resolved, which
+/// answers DNS for a command that has no network; tailscaled, cups, avahi): every socket there
+/// that this user may connect to, three folders deep. /run/user is hidden whole (options).
 fn maskTmpSockets(a: *Args) void {
     for ([_][]const u8{ "/tmp/.X11-unix", "/tmp/.ICE-unix" }) |d| if (sys.exists(d)) a.addAll(&.{ "--tmpfs", a.zs.z(d) });
-    scanSockets(a, "/tmp", 1);
+    scanSockets(a, "/tmp", 1, false);
+    scanSockets(a, "/run", 3, true);
+    // /var/run is a link to /run nearly everywhere; where it is a folder of its own, that too
+    var vb: [4096]u8 = undefined;
+    const var_run = resolve("/var/run", &vb);
+    if (!under(var_run, "/run")) scanSockets(a, var_run, 3, true);
 }
 
-fn scanSockets(a: *Args, dir: []const u8, depth: u8) void {
+/// `mine`: only sockets this user may connect to (write permission), and not this user's
+/// folder in /run/user or a WSL mask (/run/WSL), which are hidden whole. A link to a socket
+/// kept elsewhere (/run/docker.sock -> a daemon's own folder) hides that socket, and a folder
+/// this user may enter but not list is hidden whole: a socket in it cannot be seen from here.
+fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
+    var ub: [64]u8 = undefined;
+    const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
     var zb: [1024]u8 = undefined;
     const dfd_rc = linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
-    if (linux.errno(dfd_rc) != .SUCCESS) return;
+    if (linux.errno(dfd_rc) != .SUCCESS) {
+        if (mine and linux.errno(dfd_rc) == .ACCES and !keptIn(dir) and linux.errno(linux.access(sys.z(&zb, dir), linux.X_OK)) == .SUCCESS) a.addAll(&.{ "--tmpfs", a.zs.z(dir) });
+        return;
+    }
     const dfd: i32 = @intCast(dfd_rc);
     defer sys.close(dfd);
     var b: [4096]u8 align(8) = undefined;
@@ -306,9 +335,25 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8) void {
             const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
             off += e.reclen;
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.eql(u8, name, ".X11-unix") or std.mem.eql(u8, name, ".ICE-unix")) continue;
-            var pb: [1024]u8 = undefined;
-            const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch continue;
+            // /run/A/B/C/NAME is at most 1028 bytes; a path that does not fit (a /var/run of its
+            // own behind a long one) is a refusal, never a socket left reachable
+            var pb: [1280]u8 = undefined;
+            var p: []const u8 = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch {
+                a.overflow = true;
+                continue;
+            };
             var kind = e.type;
+            var lb: [4096]u8 = undefined;
+            if (kind == linux.DT.LNK and mine and !kept(p)) {
+                var st: linux.Statx = undefined;
+                var nb: [256]u8 = undefined;
+                const real = resolve(p, &lb);
+                // under /run and /tmp the scans find it themselves, by their own rules
+                if (linux.errno(linux.statx(dfd, sys.z(&nb, name), 0, .{ .TYPE = true }, &st)) == .SUCCESS and linux.S.ISSOCK(st.mode) and sys.exists(real) and !under(real, "/run") and !under(real, "/tmp")) {
+                    p = real;
+                    kind = linux.DT.SOCK;
+                }
+            }
             if (kind == linux.DT.UNKNOWN) { // a filesystem that does not say: ask (no link followed)
                 var st: linux.Statx = undefined;
                 var nb: [256]u8 = undefined;
@@ -316,11 +361,20 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8) void {
                     kind = if (linux.S.ISSOCK(st.mode)) linux.DT.SOCK else if (linux.S.ISDIR(st.mode)) linux.DT.DIR else linux.DT.REG;
             }
             if (kind == linux.DT.SOCK) {
-                if (kept(p)) continue;
+                if (kept(p) or a.has(p)) continue; // (two links to one socket)
+                var nb: [256]u8 = undefined;
+                if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
-            } else if (kind == linux.DT.DIR and depth > 0) scanSockets(a, p, depth - 1);
+            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine);
         }
     }
+}
+
+/// AWL_SANDBOX_SOCKETS names a socket in `dir` or below it.
+fn keptIn(dir: []const u8) bool {
+    var it = std.mem.splitScalar(u8, keep_sockets, ':');
+    while (it.next()) |k| if (k.len > dir.len and under(k, dir)) return true;
+    return false;
 }
 
 fn kept(p: []const u8) bool {
@@ -346,7 +400,7 @@ pub fn ready() ?[]const u8 {
     options(a, net);
     // "ready" comes from inside, so every mount is in place before the first command joins.
     a.addAll(&.{ "--info-fd", "100", "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
-    if (a.overflow) return "the sandbox did not start: too many paths to hide (sockets under /tmp?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    if (a.overflow) return "the sandbox did not start: too many paths to hide (sockets under /tmp or /run?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     a.v[a.n] = null;
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return "pipe failed";

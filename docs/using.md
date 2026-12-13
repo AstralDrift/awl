@@ -83,8 +83,10 @@ working.
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
   far up you are; Shift-drag selects text). Leaving
   it prints the conversation on the normal screen, so it stays in the scrollback.
-- A paste or dictation taller than the screen is shown as a window around the cursor; Ctrl-O
-  prints all of it so you can scroll up and read it, and sending prints it once.
+- Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
+  (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
+  or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all
+  of it so you can scroll up and read it, and sending prints it once.
 - `/copy` goes through the terminal (OSC 52), so it works in kitty, foot, ghostty and alacritty,
   and over ssh.
 - Colors follow the active Omarchy theme and change with it (from the next prompt). `NO_COLOR`
