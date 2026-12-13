@@ -693,10 +693,12 @@ got=$(tool_run "$H5/proj" "$(bash_call 'cat ~/.ssh/id'),$(read_call "$H5/.ssh/id
 # WSL: the Windows folders on PATH (some 70) are hidden, and awl does not look them up: on the
 # drive each lookup is slow, and awl took so long to start that keys typed meanwhile were lost.
 # A drive here is a tmpfs named drvfs in a namespace of our own; a PATH folder on it that leads
-# into the home would be mounted only if awl followed it.
+# into the home would be mounted only if awl followed it. As on a WSL runner, the drive /mnt/d is
+# mounted first and then covered by the one at /mnt: /proc/mounts lists a /mnt/d that is not there.
 if unshare -Urm true 2>/dev/null; then
   got=$(H=$H5 W=$W AWL=$AWL HERE=$HERE unshare -Urm bash -c '
-    mount -t tmpfs none /run && mkdir /run/WSL && mount -t tmpfs drvfs /mnt && mkdir -p /mnt/c/x && ln -s "$H/dot/config" /mnt/c/x/bin || exit
+    mount -t tmpfs none /run && mkdir /run/WSL && mount -t tmpfs none /mnt && mkdir /mnt/d && mount -t tmpfs drvfs /mnt/d || exit
+    mount -t tmpfs drvfs /mnt && mkdir -p /mnt/c/x && ln -s "$H/dot/config" /mnt/c/x/bin || exit
     . "$HERE/lib.sh"
     printf "[{\"tool_calls\":[{\"name\":\"bash\",\"arguments\":{\"command\":\"cat $H/dot/config/plain; echo INSIDE-ran\"}}]},{\"content\":\"ok\"}]" >"$W/wsl.json"
     serve "$W/wsl.json"

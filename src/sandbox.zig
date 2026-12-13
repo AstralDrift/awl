@@ -221,8 +221,19 @@ var wsl: [16][]const u8 = undefined;
 var wsl_n: usize = 0;
 var wsl_b: [1024]u8 = undefined;
 
+/// One mask per tree: bwrap fails on the same path twice, and on a mask inside a later one (its
+/// --remount-ro finds no folder in the new tmpfs). A mount point covered by a later mount is
+/// listed in /proc/mounts but is not there, and bwrap cannot make it on the read-only root.
 fn wslAdd(used: *usize, p: []const u8) void {
-    for (wsl[0..wsl_n]) |m| if (std.mem.eql(u8, m, p)) return; // bwrap fails on the same path twice
+    for (wsl[0..wsl_n]) |m| if (under(p, m)) return;
+    if (!sys.exists(p)) return;
+    var i: usize = 0;
+    while (i < wsl_n) if (under(wsl[i], p)) {
+        wsl_n -= 1;
+        wsl[i] = wsl[wsl_n];
+    } else {
+        i += 1;
+    };
     if (wsl_n == wsl.len or used.* + p.len > wsl_b.len) return;
     @memcpy(wsl_b[used.*..][0..p.len], p);
     wsl[wsl_n] = wsl_b[used.*..][0..p.len];
@@ -1359,6 +1370,16 @@ test "sandbox: WSL masks hide Windows from read and from PATH" {
     const e = envp(&src, &buf);
     try t.expectEqualStrings("PATH=/usr/bin:/mnt/c/src/proj/bin:/bin", std.mem.span(e[0].?));
     try t.expect(e[1] == null);
+}
+
+test "sandbox: one WSL mask per tree, none for a mount point that is not there" {
+    defer wsl_n = 0;
+    wsl_n = 0;
+    var used: usize = 0;
+    for ([_][]const u8{ "/usr/bin", "/usr/bin", "/nonexistent-drive", "/usr", "/usr/lib", "/proc" }) |p| wslAdd(&used, p);
+    try t.expectEqual(@as(usize, 2), wsl_n);
+    try t.expectEqualStrings("/usr", wsl[0]);
+    try t.expectEqualStrings("/proc", wsl[1]);
 }
 
 test "sandbox: environment allowlist" {
