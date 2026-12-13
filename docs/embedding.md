@@ -48,7 +48,7 @@ awl reads only its environment; it has no config file. An embedder sets:
 | Variable | Use |
 |---|---|
 | `AWL_URL` | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8080`. awl sends `/v1/models` and `/v1/chat/completions` under it. |
-| `AWL_KEY` | Sent as `Authorization: Bearer <key>`. **When it is set, even to the empty string, awl uses it as is and never reads a key file.** Unset, and `AWL_URL` is this machine (`localhost`, `127.*`), awl reads `$HOME/.local/state/omarchy/local-ai/gateway.key`. An embedder should always set it. |
+| `AWL_KEY` | Sent as `Authorization: Bearer <key>`. **When it is set, even to the empty string, awl uses it as is and never sends a key file's.** Unset, awl sends the key in `$HOME/.local/state/omarchy/local-ai/gateway.key`, only when `AWL_URL` is `localhost` or `127.*`. An embedder should always set it. |
 | `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists. |
 | `AWL_MODE` | `auto` (no approvals), `ask`, or `plan` (files read-only). Under `-p` nobody can approve: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 200). |
@@ -101,7 +101,7 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
   writes one to say the session is offline).
 - `$XDG_CONFIG_HOME/awl/prompts/`, else `$HOME/.config/awl/prompts/`: slash-command prompts (TUI only).
 - `$HOME/.agents/skills/`: user skills, listed in the system prompt.
-- `$HOME/.local/state/omarchy/local-ai/gateway.key`: sent only when `AWL_KEY` is unset and `AWL_URL` is this machine.
+- `$HOME/.local/state/omarchy/local-ai/gateway.key`: sent only when `AWL_KEY` is unset and `AWL_URL` is `localhost` or `127.*`.
 - `$HOME/.local/state/omarchy/current/theme/colors.toml`: theme colors (read under `-p` too, unused there).
 
 Under `-p` it writes only session files (plus, with `AWL_CTX_MODE=fresh`, a `view-<pid>.txt` next

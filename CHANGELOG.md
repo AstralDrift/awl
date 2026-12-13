@@ -7,8 +7,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 ## Unreleased
 
 **The Local AI key stays on this machine.** With `AWL_KEY` unset, awl sent Omarchy's gateway key to
-whatever server `AWL_URL` named. Now it goes only to `localhost` and `127.*`; a gateway on another
-machine needs `AWL_KEY`.
+whatever server `AWL_URL` named. Now it goes only to `localhost` and `127.*`; any other
+address, this machine's own network address included, needs `AWL_KEY`, and a 401 without one says so.
 
 **Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Before, bytes of a paste were
 read as keys: a pasted Ctrl-D quit awl, Ctrl-C/Ctrl-U/backspace ate the text, Ctrl-G opened the

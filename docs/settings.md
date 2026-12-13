@@ -7,7 +7,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_URL` | `http://127.0.0.1:12434` (`gemini` when run as `agy`) | OpenAI-compatible server: `http://` or `https://`, an address or a host name (resolved through /etc/hosts and the resolv.conf nameservers), with an optional path (`https://openrouter.ai/api`; a path ending in `/v1`, `/openai` or `/openapi` is used as it is, any other gets `/v1` added). `gemini`: Gemini Enterprise from `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION`, or the Gemini API with `GEMINI_API_KEY` ([docs/gemini.md](gemini.md)) |
 | `AWL_CA_FILE` | system bundle | PEM file of trusted CAs for `https://` (default: the first of /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, /etc/ssl/cert.pem) |
 | `AWL_MODEL` | first model the server lists | model id; `--model` sets it for one run |
-| `AWL_KEY` | Local AI gateway key, if `AWL_URL` is this machine | bearer token (on Google: `GEMINI_API_KEY`, or a Google Cloud token, below) |
+| `AWL_KEY` | Local AI gateway key, if `AWL_URL` is `localhost` or `127.*` | bearer token (on Google: `GEMINI_API_KEY`, or a Google Cloud token, below) |
 | `AWL_KEY_CMD` | unset | shell command that prints a bearer token; run at start, again before 30 minutes are up and when the server answers 401 (e.g. `gcloud auth print-access-token`) |
 | `AWL_AUTH` | from the host | `google`: Google Cloud tokens for a server that is not `*aiplatform.googleapis.com` (Private Service Connect, a gateway in front of Agent Platform) |
 | `AWL_MAX_STEPS` | 200 | model calls per prompt (at least 1) |
