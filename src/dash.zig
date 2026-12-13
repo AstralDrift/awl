@@ -43,6 +43,7 @@ var zoom = false; // the preview takes the whole screen
 var scroll: usize = 0; // preview lines scrolled up from the end (zoom)
 var q_mem = Buf.init(64 << 20); // the selected agent's question, whole
 var q_drawn: u64 = 0; // a hash of the question the preview shows: y answers no other (0: none, or cut)
+var q_opened: u64 = 0; // when y last opened a question instead of allowing it
 var q_over = false; // it is taller than the zoomed preview: PgUp and PgDn move through it
 var q_top: usize = 0; // its first row shown then
 var frame = Buf.init(1 << 20);
@@ -322,10 +323,11 @@ fn key(k: Key) ?Action {
             },
             'y', 'd', 'a' => if (r) |x| {
                 if (x.has_live and x.live.alive and x.live.state == .waiting) {
-                    if (c != 'd' and (q_drawn == 0 or q_drawn != std.hash.Wyhash.hash(1, agents.readQuestion(x.path(&pb), &q_mem)))) {
-                        zoom = true; // nobody allows what was not on the screen
+                    if (c != 'd' and (sys.nowNs() -| q_opened < 500 * std.time.ns_per_ms or q_drawn == 0 or q_drawn != std.hash.Wyhash.hash(1, agents.readQuestion(x.path(&pb), &q_mem)))) {
+                        zoom = true; // nobody allows what was not on the screen, nor with a double press or a held key
+                        q_opened = sys.nowNs();
                         q_top = 0;
-                        flash(true, "here is the whole question: y allows it", .{});
+                        flash(true, "read the question first: y then allows it", .{});
                         return null;
                     }
                     const ans: []const u8 = switch (c) {

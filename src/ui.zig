@@ -1074,8 +1074,21 @@ pub fn diff(old: []const u8, new: []const u8) void {
     diffed = true;
     var ol: [256][]const u8 = undefined;
     var nl: [256][]const u8 = undefined;
-    const a = lines(old, &ol);
-    const b = lines(new, &nl);
+    var o = old;
+    var n = new;
+    if (@max(std.mem.count(u8, o, "\n"), std.mem.count(u8, n, "\n")) >= ol.len) { // long: drop the whole lines both start or end with first
+        const differ = std.mem.indexOfDiff(u8, o, n) orelse return;
+        const same = if (std.mem.lastIndexOfScalar(u8, o[0..differ], '\n')) |i| i + 1 else 0;
+        o = o[same..];
+        n = n[same..];
+        var k: usize = 0;
+        while (k < @min(o.len, n.len) and o[o.len - 1 - k] == n[n.len - 1 - k]) k += 1;
+        k -= std.mem.indexOfScalar(u8, o[o.len - k ..], '\n') orelse k;
+        o = o[0 .. o.len - k];
+        n = n[0 .. n.len - k];
+    }
+    const a = lines(o, &ol);
+    const b = lines(n, &nl);
     var pre: usize = 0;
     while (pre < a.len and pre < b.len and std.mem.eql(u8, a[pre], b[pre])) pre += 1;
     var suf: usize = 0;
@@ -1435,7 +1448,8 @@ pub fn request(text: []const u8, always: bool) void {
         put(l);
         put("\n");
     }
-    if (n + 8 > sys.termRows()) print("{s}  ↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ yellow(), n, if (screen.on) " (PgUp)" else "", reset() });
+    const foot = if (screen.on) panelRows() else 0; // the checklist under the view
+    if (n + foot + 8 > sys.termRows()) print("{s}  ↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ yellow(), n, if (screen.on) " (PgUp)" else "", reset() });
     flush();
 }
 
@@ -1616,6 +1630,14 @@ test "markdown-lite: unfinished markers print as typed" {
 test "edit diff: lines kept in the middle are not shown" {
     diff_lines = 0;
     try tt.expectEqualStrings("  -     x = 1\n  +     x = 2\n  + n = len(s)\n  + y = n\n", try render(diff, .{ "def f():\n    x = 1\ns = sorted(v)\nreturn s\n", "def f():\n    x = 2\ns = sorted(v)\nn = len(s)\ny = n\nreturn s\n" }));
+    diff_lines = 0;
+    diffed = false;
+}
+
+test "edit diff: long unchanged text around a change is neither shown nor counted" {
+    const long = "same\n" ** 300;
+    try tt.expectEqualStrings("  - old\n  + new\n", try render(diff, .{ long ++ "old\n" ++ long, long ++ "new\n" ++ long }));
+    try tt.expectEqual(@as(usize, 0), diff_hidden);
     diff_lines = 0;
     diffed = false;
 }

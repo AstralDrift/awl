@@ -635,22 +635,29 @@ var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 /// Approval for a command or file change (ask and plan modes): y / Enter, n, and in
 /// ask mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
-    pump(); // keys typed before the question belong to the draft, not the answer
-    ui.request(tools.ask_text, tools.asking_once);
     const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
     var qb: [200]u8 = undefined;
     const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{pre}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
-    ui.ask(question);
     setTitle("?");
     defer setTitle("⋯");
-    ui.drawNow();
+    var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
+        const now = [2]u16{ sys.termRows(), sys.termCols() };
+        if (size == null or screen.on and !std.mem.eql(u16, &now, &size.?)) { // --full cuts rows made for another size: asked again
+            if (size != null) ui.answered("the window changed");
+            size = now;
+            screen.scrollBy(-@as(isize, @intCast(screen.scroll))); // a view scrolled up would hide it
+            ui.request(tools.ask_text, tools.asking_once);
+            pump(); // keys typed before the question belong to the draft, not the answer
+            ui.ask(question);
+            ui.drawNow();
+        }
         var p = [2]linux.pollfd{
             .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        _ = sys.check(linux.poll(&p, 2, -1)) catch continue;
+        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else -1)) catch 0 == 0) continue;
         if (p[1].revents != 0) {
             sys.drainSignals();
             ui.answered("stopped");

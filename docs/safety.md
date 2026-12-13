@@ -70,8 +70,11 @@
   with a long one. What you could not see is written out: control and invisible characters and direction
   overrides as `\u{202e}`, more than 40 spaces in a row as `[3000 spaces]`, more than two blank lines as
   `[199 blank lines]`. A command taller than the screen says how many rows it has, and `p` is offered only
-  for a prefix the question can show in full. The agents view shows a background agent's question the same
-  way; when it does not fit, `y` opens it instead of allowing it, and PgUp/PgDn move through it. What a
+  for a prefix the question can show in full. A key pressed before the question stands is not its answer. In
+  `--full` a view scrolled up comes down to the question, and the question is asked again when the window
+  changes size. The agents view shows a background agent's question the same way; when it does not fit, `y`
+  opens it instead of allowing it (a `y` within half a second of that is no answer either), and PgUp/PgDn
+  move through it. What a
   file change writes is not shown whole: an edit shows 12 changed lines and says how many more there are,
   a write only its number of lines, and a guarded edit or a background agent's question only the path
   (`awl log 1 --full` in another terminal shows the newest session's calls). Right-to-left letters are shown as they are; a

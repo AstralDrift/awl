@@ -2257,6 +2257,36 @@ def approvals():
         check(tag + "a guarded file question names the file", t.ask() and t.shown() == os.path.realpath(os.path.join(t.d, "AGENTS.md")), t.shown()[-200:])
         t.close()
 
+    t = Term([{"content": "\n".join("text %d" % i for i in range(60))}, dict(bash("touch unseen"), delay=1)], ("--full",), (24, 80))
+    t.send(b"hi\r", 0.8)
+    t.send(b"go\r", 0.3)
+    t.send(b"\x1b[5~", 0.1)
+    t.until("allow? y/n", 3)
+    check("approve --full: a question is on the screen when the view was scrolled up", any("allow? y/n" in l for l in t.screen()), t.screen()[-8:])
+    t.close()
+
+    todo = {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "item %d" % i, "status": "pending" if i else "done"} for i in range(9)]}}]}
+    t = Term([todo, bash("\n".join("echo %d" % i for i in range(16)))], ("--full",), (24, 80))
+    check("approve --full: a checklist that takes the command's room: how many rows it has is said", t.ask() and any("16 rows: scroll up" in l for l in t.screen()), t.screen()[-12:])
+    t.close()
+
+    t = Term([bash(long)], ("--full",), (24, 100))
+    t.ask()
+    t.out = b""
+    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
+    check("approve --full: the question is asked again at the window's new size", t.until("allow? y/n", 2) and t.shown().endswith(long), t.shown()[-200:])
+    t.close()
+
+    t = Term([bash("touch early #" + "x" * 60000)])
+    t.out = b""
+    os.write(t.f, b"go\r")
+    t.until("\u2502 touch early", 8)
+    os.write(t.f, b"y")  # the rest of it, and the question, are not on the screen yet
+    t.until("allow? y/n", 8)
+    t.send(b"", 0.5)
+    check("approve: a key pressed while the command is still being written does not allow it", not os.path.exists(os.path.join(t.d, "early")), t.out[-200:])
+    t.close()
+
     # a background agent: its status file holds the whole question, and the agents view shows it
     def agent(cmd, size, args=()):
         t = Term([bash(cmd), bash("touch second"), {"content": "over"}], args, size)
@@ -2301,8 +2331,8 @@ def approvals():
     asks("run a command")
     t.send(b"\x1b[D", 1.0)
     check("approve a background agent: a command that does not fit says how much is missing", any(re.search(r"\d+ more rows.*space", l) for l in t.screen()), t.screen()[-12:])
-    t.send(b"y", 0.8)
-    check("approve a background agent: y on a question not shown whole opens it instead", not ran(t, "hidden-tail") and any("cat >f.py" in l for l in t.screen()) and any(re.search(r"rows 1.\d+ of \d+", l) for l in t.screen()), t.screen()[-24:])
+    t.send(b"yy", 0.8)
+    check("approve a background agent: y on a question not shown whole opens it instead, pressed twice too", not ran(t, "hidden-tail") and any("cat >f.py" in l for l in t.screen()) and any(re.search(r"rows 1.\d+ of \d+", l) for l in t.screen()), t.screen()[-24:])
     seen = t.shown()
     for _ in range(12):
         t.send(b"\x1b[6~", 0.15)

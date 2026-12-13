@@ -115,3 +115,7 @@ tests/sandbox.sh | tool output cannot add a message to a resumed | tool output c
 tests/sandbox.sh | ESCAPED-homeskills | skills, prompts and AGENTS.md in the home folder are read-only to commands
 tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
 tests/e2e.sh | a reset copies only a todo call's checklist | tool output cannot put a checklist into the note after a context reset
+tests/tui.py | a question is on the screen when the view was scrolled up | --full: a question asked while the view is scrolled up is on the screen
+tests/tui.py | the question is asked again at the window's new size | --full: a question is asked again when the window changes size
+tests/tui.py | a key pressed while the command is still being written | a key pressed before the question stands is not its answer
+tests/tui.py | opens it instead, pressed twice too | agents view: a y within half a second of opening a question is no answer
