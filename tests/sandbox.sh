@@ -603,9 +603,11 @@ got=$(home_run "$(bash_call 'cat '"$H3"'/code/other/notes.md; echo INSIDE-ran'),
 for h in "$TH" "$W/wr"; do got+=$(tool_run "$P20" "$(bash_call 'echo x >'"$H3"'/code/other/planted; echo INSIDE-ran')" HOME="$h" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_WRITE="$W/wr"); done
 [ "$(grep -c INSIDE-ran <<<"$got")" = 3 ] && ! grep -q OTHERPROJECT <<<"$got" && [ ! -e "$H3/code/other/planted" ] && ok "a link in /tmp or AWL_SANDBOX_WRITE opens nothing, as a PATH folder or as ~/.cache" || bad "planted link in /tmp" "$(ls "$H3/code/other"); $got"
 rm -rf "$TH" "$H3/code/other/planted"
-printf '[env]\nMY_TOKEN = "MISETOKEN"\n' >>"$H3/.config/mise/config.toml"
-got=$(home_run "$(bash_call 'cat ~/.config/mise/config.toml; echo INSIDE-ran')")
-grep -q INSIDE-ran <<<"$got" && ! grep -q MISETOKEN <<<"$got" && ok "a mise config that holds a token is not mounted back" || bad "mise config with a token" "$got"
+for t in '[env]\nMY_TOKEN = "MISETOKEN"' 'env = { MY_TOKEN = "MISETOKEN" }' '[env.MY_TOKEN]\nvalue = "MISETOKEN"'; do
+  printf "[tools]\nnode = \"1\"\n$t\n" >"$H3/.config/mise/config.toml"
+  got=$(home_run "$(bash_call 'cat ~/.config/mise/config.toml; echo INSIDE-ran')")
+  grep -q INSIDE-ran <<<"$got" && ! grep -q MISETOKEN <<<"$got" && ok "a mise config that holds a token is not mounted back: ${t%%=*}" || bad "mise config with a token: $t" "$got"
+done
 
 # Git: the user's name and email (also from an include for this folder), ignore file and filters;
 # not the credential helper, a token in a url or anything else in the file.

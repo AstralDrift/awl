@@ -44,7 +44,7 @@ const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" 
 /// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, and
 /// the user's skills. Each names the part without credentials (~/.local/share/uv/credentials).
 const tools = [_][]const u8{ "/.local/lib", "/.local/go", "/.local/share/mise", "/.local/share/uv/python", "/.local/share/uv/tools", "/.local/share/pipx", "/.local/share/gem/ruby", "/.gem/ruby", "/.rustup", "/.cargo/git", "/.m2/repository", "/.nuget/packages", "/.config/git/ignore", "/.config/git/attributes", "/.agents/skills" };
-/// Mounted unless a setting in it is named like a secret (plain): which versions mise's shims
+/// Mounted unless anything in it is named like a secret (plain): which versions mise's shims
 /// run, and cargo's linker and registry mirrors.
 const configs = [_][]const u8{ "/.config/mise/config.toml", "/.cargo/config.toml" };
 /// Variables that say where a toolchain or its cache is (':'-separated); the part after '/' is
@@ -163,13 +163,12 @@ pub fn showSkill(dir: []const u8) void {
     if (closed and std.mem.eql(u8, resolve(std.fs.path.dirname(dir) orelse return, &rb), resolve(own, pb[own.len..]))) mount(dir, .ro);
 }
 
-/// No setting in this file is named like a secret (secretName). A file too long to check is not plain.
+/// Nothing in this file is named like a secret (secretName): a key, a table, an inline table or
+/// a comment. A file too long to check is not plain.
 fn plain(p: []const u8) bool {
     var b: [16384]u8 = undefined;
     const text = sys.readFile(p, &b) catch return false;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |l| if (secretName(l[0 .. std.mem.indexOfScalar(u8, l, '=') orelse continue])) return false;
-    return text.len < b.len;
+    return text.len < b.len and !secretName(text);
 }
 
 /// `p` (resolved) is the project, its git folder or in `mounts`.
