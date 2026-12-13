@@ -85,8 +85,9 @@ The commands the model runs go through bubblewrap. Inside it they:
 
 What the sandbox does not do:
 
-- It does not hide the rest of your files. Commands can read other projects and documents, and
-  anything the model reads is sent to the server you chose.
+- It does not hide the rest of your files. Commands can read other projects, documents and
+  passwords kept in plain files such as `~/.netrc` and `~/.git-credentials`, and anything the
+  model reads is sent to the server you chose.
 - It does not cover commands you run yourself with `!command`.
 - It is not a virtual machine: commands share your kernel. It is built to contain a careless or
   misled model.
