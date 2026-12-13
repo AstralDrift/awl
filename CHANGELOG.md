@@ -93,7 +93,7 @@ old sessions that hold such calls resume unchanged.
   under `CI=true`. `tests/nosandbox.sh` covers `AWL_SANDBOX=off` and a sandbox that cannot start.
 - CI runs Ubuntu 22.04, Fedora, Debian, root, stock Ubuntu 24.04 and unprivileged containers, and
   every suite against the release binary. `tests/claims.txt` ties each sandbox promise to its check.
-- `tests/all.sh` runs every suite one after another and lists what was skipped;
+- `tests/verify.sh` runs the suites a change calls for (`--all`: every one) and lists what was skipped;
   [docs/development.md](docs/development.md) says what each suite covers and needs.
 - The embedding contract's exit 2 cases are checked (`-h`, an unknown flag, an empty `-p`, `-c`
   with `-r`, a numeric setting that is not a number), and that none of them sends a request.

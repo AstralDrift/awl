@@ -2,7 +2,7 @@
 # The proof for a change: runs the suites the changed files call for, one at a time, and prints
 # one result line per suite plus the size / startup / RSS figures a src commit message needs.
 # Usage: tests/verify.sh          the suites for what this branch changed over main (uncommitted too)
-#        tests/verify.sh --all    every suite
+#        tests/verify.sh --all    every suite, the lint self-test too (not CI's arena/test_night.sh)
 # One at a time on purpose: the end-to-end and TUI checks time Ctrl-C and startup, and two suites
 # on a busy machine fail checks that pass alone. Ends VERIFY PASS, or VERIFY FAIL and exit 1.
 set -u
@@ -34,9 +34,12 @@ run() { # run NAME COMMAND...: one line saying how it went; the full output stay
   grep -hE '^skip ' "$out/$name.log" | sed 's/^/     /'
 }
 
-run lint zig build lint
-# lint runs its own self-test only in CI or when the lint files changed; --all means all
-[ "${1:-}" != --all ] || run lintself bash tests/lint_test.sh
+if [ "${1:-}" = --all ]; then
+  run lint env AWL_LINT_TEST=1 zig build lint # without its self-test, which is the next line
+  run lintself bash tests/lint_test.sh
+else
+  run lint zig build lint # runs the self-test when the lint files changed
+fi
 # mise.toml pins the Zig version: a change to it is a change to every build
 if touched '^(src/|build\.zig|mise\.toml)'; then
   run test zig build test --summary all

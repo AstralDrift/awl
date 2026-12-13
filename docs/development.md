@@ -13,9 +13,10 @@ OpenAI-compatible server on a local port.
 ## Running the tests
 
     zig build lint && zig build test    # before every push (AGENTS.md): about 5 s
-    tests/all.sh                        # everything below, one suite after another: about 3 minutes
+    tests/verify.sh                     # the suites for what your branch changed over main
+    tests/verify.sh --all               # everything below and the lint self-test: about 4 minutes
 
-`tests/all.sh` prints one line per suite and every check that was skipped. Run the suites one at
+`tests/verify.sh` prints one line per suite and every check that was skipped. Run the suites one at
 a time, as it does: several check how fast Ctrl-C and startup are, and fail on a loaded machine.
 
 | Command | What it covers | Time here | Needs |
