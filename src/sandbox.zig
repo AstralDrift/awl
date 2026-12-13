@@ -318,6 +318,8 @@ pub fn setup(project_root: []const u8) void {
             used += l.len;
         }
     }
+    ops_n = 0;
+    eachOp(true, null);
 }
 
 /// A path for a scratch file of awl's own (the Ctrl-G prompt, /diff output) where the model's
@@ -438,18 +440,7 @@ pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]cons
             _ = linux.symlink(sys.z(&tb, l), p);
         };
         if (!made(g, p)) continue; // (no link followed: a dangling one counts too)
-        var done = false;
-        var k: usize = 0;
-        while (k < 4 and !done) : (k += 1) {
-            var rnd: [8]u8 = undefined;
-            _ = linux.getrandom(&rnd, rnd.len, 0);
-            const q = sys.z(&qb, (if (k == 0) std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused", .{p}) else std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused-{x}", .{ p, std.mem.readInt(u64, &rnd, .little) })) catch break);
-            // RENAME_NOREPLACE: never over an earlier refused copy
-            const e = linux.errno(linux.renameat2(linux.AT.FDCWD, p, linux.AT.FDCWD, q, .{ .NOREPLACE = true }));
-            // a filesystem without rename flags: plain rename, to a name that is not there
-            done = e == .SUCCESS or (e == .INVAL and !sys.exists(q) and linux.errno(linux.renameat(linux.AT.FDCWD, p, linux.AT.FDCWD, q)) == .SUCCESS);
-        }
-        if (done) {
+        if (moveAside(p)) {
             moved[n] = g;
             n += 1;
         } else {
@@ -458,6 +449,165 @@ pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]cons
         }
     }
     return n;
+}
+
+/// Rename `p` to "<p>.awl-refused" (or, when a command put something there first, to that plus
+/// random hex it could not have guessed).
+fn moveAside(p: [:0]const u8) bool {
+    var qb: [4300]u8 = undefined;
+    var k: usize = 0;
+    while (k < 4) : (k += 1) {
+        var rnd: [8]u8 = undefined;
+        _ = linux.getrandom(&rnd, rnd.len, 0);
+        const q = sys.z(&qb, (if (k == 0) std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused", .{p}) else std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused-{x}", .{ p, std.mem.readInt(u64, &rnd, .little) })) catch return false);
+        // RENAME_NOREPLACE: never over an earlier refused copy
+        const e = linux.errno(linux.renameat2(linux.AT.FDCWD, p, linux.AT.FDCWD, q, .{ .NOREPLACE = true }));
+        // a filesystem without rename flags: plain rename, to a name that is not there
+        if (e == .SUCCESS or (e == .INVAL and !sys.exists(q) and linux.errno(linux.renameat(linux.AT.FDCWD, p, linux.AT.FDCWD, q)) == .SUCCESS)) return true;
+    }
+    return false;
+}
+
+/// An operation left unfinished in a git folder runs programs on the user's own `--continue`:
+/// a rebase's exec lines, and a merge strategy (git runs git-merge-<name>; a name with a slash
+/// is a path, in the project if a command likes). What of that was there when awl started,
+/// "<file>\x00<line>\n" each, stays the user's; the model's own rebase is its work until awl
+/// ends. One that runs anything else then is moved aside (sweepOps).
+var ops_b: [8192]u8 = undefined;
+var ops_n: usize = 0;
+var op_text: [262144]u8 = undefined; // (touched only when there is an operation)
+
+/// The steps of a rebase todo that run nothing of their own (git's names and their letters),
+/// and the merge strategies git ships.
+const plain_steps = "pick p reword r edit e squash s fixup f break b drop d label l reset t merge m update-ref u noop";
+const own_strategies = "ort recursive resolve octopus ours subtree";
+
+fn listed(words: []const u8, s: []const u8) bool {
+    var it = std.mem.splitScalar(u8, words, ' ');
+    while (it.next()) |w| if (std.mem.eql(u8, w, s)) return true;
+    return false;
+}
+
+/// Does `<d>/<op>` (rebase-merge, sequencer) hold a line that would run a program and that is not
+/// in ops_b? With `record`, each such line goes into ops_b instead (false).
+fn opRuns(d: []const u8, op: []const u8, record: bool) bool {
+    var pb: [4300]u8 = undefined;
+    const dir = std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, op }) catch return !record;
+    const k = kindOf(dir);
+    if (k == 0) return false;
+    if (k != linux.S.IFDIR) return opLine(dir, "(not a folder)", record);
+    const rebase = op[0] == 'r';
+    var fb: [4400]u8 = undefined;
+    var any = false;
+    for ([_][]const u8{ if (rebase) "git-rebase-todo" else "opts", if (rebase) "strategy" else "" }) |name| {
+        if (name.len == 0) continue;
+        const file = std.fmt.bufPrint(&fb, "{s}/{s}", .{ dir, name }) catch return !record;
+        const fk = kindOf(file);
+        if (fk == 0) continue;
+        // git follows a link and reads a FIFO; awl does neither
+        const got: ?[]u8 = if (fk == linux.S.IFREG) sys.readFile(file, &op_text) catch null else null;
+        const text = got orelse "";
+        if (got == null or text.len == op_text.len) {
+            any = opLine(file, "(not a file, unreadable or too long)", record) or any;
+            continue;
+        }
+        if (std.mem.eql(u8, name, "strategy")) {
+            const v = std.mem.trim(u8, text, " \t\r\n");
+            if (!listed(own_strategies, v)) any = opLine(file, v, record) or any;
+            continue;
+        }
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const l = std.mem.trimStart(u8, raw, " \t");
+            if (l.len == 0) continue;
+            if (rebase) { // a step's name, or a comment (or a line git refuses) that runs nothing
+                if (!std.ascii.isAlphabetic(l[0])) continue;
+                if (listed(plain_steps, l[0 .. std.mem.indexOfAny(u8, l, " \t\r") orelse l.len])) continue;
+            } else { // options.strategy, in any case, in git's config syntax
+                const eq = std.mem.indexOfScalar(u8, l, '=') orelse l.len;
+                if (!std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, l[0..eq], " \t"), "strategy")) continue;
+                const v = std.mem.trim(u8, l[@min(eq + 1, l.len)..], " \t\r");
+                if (listed(own_strategies, if (v.len >= 2 and v[0] == '"' and v[v.len - 1] == '"') v[1 .. v.len - 1] else v)) continue;
+            }
+            any = opLine(file, raw, record) or any;
+        }
+    }
+    return any;
+}
+
+/// One line of `file` that runs a program: kept in ops_b (record), or is it new?
+fn opLine(file: []const u8, line: []const u8, record: bool) bool {
+    var eb: [8192]u8 = undefined;
+    const e = std.fmt.bufPrint(&eb, "{s}\x00{s}\n", .{ file, line }) catch return !record;
+    if (record) {
+        if (ops_n + e.len <= ops_b.len) {
+            @memcpy(ops_b[ops_n..][0..e.len], e);
+            ops_n += e.len;
+        }
+        return false;
+    }
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, ops_b[0..ops_n], i, e)) |at| : (i = at + 1) {
+        if (at == 0 or ops_b[at - 1] == '\n') return false;
+    }
+    return true;
+}
+
+/// Each folder of `.git/worktrees`, as "<trees>/<name>".
+const Trees = struct {
+    fd: i32,
+    trees: []const u8,
+    b: [4096]u8 align(8) = undefined,
+    got: usize = 0,
+    off: usize = 0,
+    nb: [4600]u8 = undefined,
+
+    fn open(trees: []const u8) ?Trees {
+        var zb: [4200]u8 = undefined;
+        const fd = sys.open(sys.z(&zb, trees), .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0) catch return null;
+        return .{ .fd = fd, .trees = trees };
+    }
+
+    fn next(w: *Trees) ?[]const u8 {
+        while (true) {
+            if (w.off >= w.got) {
+                w.got = sys.check(linux.getdents64(w.fd, &w.b, w.b.len)) catch 0;
+                w.off = 0;
+                if (w.got == 0) return null;
+            }
+            const e: *align(1) linux.dirent64 = @ptrCast(&w.b[w.off]);
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&w.b[w.off + @offsetOf(linux.dirent64, "name")])), 0);
+            w.off += e.reclen;
+            if (name[0] == '.') continue; // git gives no worktree such a name
+            const dir = std.fmt.bufPrint(&w.nb, "{s}/{s}", .{ w.trees, name }) catch continue;
+            if (kindOf(dir) == linux.S.IFDIR) return dir;
+        }
+    }
+};
+
+/// The git folder and each linked worktree's: where git keeps an unfinished operation.
+fn eachOp(record: bool, report: ?*const fn ([]const u8, bool) void) void {
+    if (!on or gitdir.len == 0) return;
+    opsIn(gitdir, record, report);
+    var tb: [4200]u8 = undefined;
+    var wt = Trees.open(std.fmt.bufPrint(&tb, "{s}/worktrees", .{gitdir}) catch return) orelse return;
+    defer sys.close(wt.fd);
+    while (wt.next()) |d| opsIn(d, record, report);
+}
+
+fn opsIn(d: []const u8, record: bool, report: ?*const fn ([]const u8, bool) void) void {
+    for ([_][]const u8{ "rebase-merge", "sequencer" }) |op| if (opRuns(d, op, record)) {
+        var pb: [4300]u8 = undefined;
+        const p = sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}/{s}", .{ d, op }) catch continue);
+        if (report) |r| r(p, moveAside(p));
+    };
+}
+
+/// As awl ends: an unfinished rebase or cherry-pick that would run a program on the user's
+/// `--continue`, and did not when awl started, is moved aside. `report` gets each, and whether
+/// it moved.
+pub fn sweepOps(report: *const fn ([]const u8, bool) void) void {
+    eachOp(false, report);
 }
 
 /// One line for the welcome screen and the system prompt.
@@ -677,45 +827,31 @@ fn pinParents(a: *Args, how: [*:0]const u8, p: []const u8) void {
 fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
     var tb: [4200]u8 = undefined;
     const trees = std.fmt.bufPrint(&tb, "{s}/worktrees", .{gitdir}) catch return;
-    var zb: [4200]u8 = undefined;
-    const fd = sys.open(sys.z(&zb, trees), .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0) catch return;
-    defer sys.close(fd);
+    var wt = Trees.open(trees) orelse return;
+    defer sys.close(wt.fd);
     a.bindIf(how, trees);
     var cb: [4200]u8 = undefined;
     var conf: [16384]u8 = undefined;
     const c = sys.readFile(std.fmt.bufPrint(&cb, "{s}/config", .{gitdir}) catch return, &conf) catch "";
     const own_config = c.len == conf.len or std.ascii.indexOfIgnoreCase(c, "worktreeconfig") != null;
-    var b: [4096]u8 align(8) = undefined;
-    while (true) {
-        const got = sys.check(linux.getdents64(fd, &b, b.len)) catch return;
-        if (got == 0) return;
-        var off: usize = 0;
-        while (off < got) {
-            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
-            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
-            off += e.reclen;
-            if (name[0] == '.') continue; // git gives no worktree such a name
-            var nb: [4600]u8 = undefined;
-            const dir = std.fmt.bufPrint(&nb, "{s}/{s}", .{ trees, name }) catch continue;
-            if (kindOf(dir) != linux.S.IFDIR) continue;
-            var pb: [4700]u8 = undefined;
-            var ob: [4096]u8 = undefined;
-            if (gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue, "", dir, &ob)) |tree| {
-                if (writable(tree) and !(under(tree, root) and std.mem.eql(u8, tree[root.len..], "/.git"))) continue;
-                // Hidden in the home it would look deleted, and `git worktree prune` would drop it:
-                // its .git file (one line that names `dir`), nothing else of it.
-                var gb: [4096]u8 = undefined;
-                if (closed and under(tree, home) and !shown(tree)) if (gitPointer(tree, "gitdir: ", std.fs.path.dirname(tree) orelse "/", &gb)) |g| if (std.mem.eql(u8, g, dir)) a.bindIf("--ro-bind", tree);
-            }
-            a.bindIf(how, dir);
-            a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/commondir", .{dir}) catch continue);
-            a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue); // what the next awl decides by
-            if (!own_config) continue;
-            // git reads this one only with extensions.worktreeConfig; an empty one says nothing
-            const w = std.fmt.bufPrint(&pb, "{s}/config.worktree", .{dir}) catch continue;
-            if (sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o644)) |f| sys.close(f) else |_| {}
-            a.bindIf("--ro-bind", w);
+    while (wt.next()) |dir| {
+        var pb: [4700]u8 = undefined;
+        var ob: [4096]u8 = undefined;
+        if (gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue, "", dir, &ob)) |tree| {
+            if (writable(tree) and !(under(tree, root) and std.mem.eql(u8, tree[root.len..], "/.git"))) continue;
+            // Hidden in the home it would look deleted, and `git worktree prune` would drop it:
+            // its .git file (one line that names `dir`), nothing else of it.
+            var gb: [4096]u8 = undefined;
+            if (closed and under(tree, home) and !shown(tree)) if (gitPointer(tree, "gitdir: ", std.fs.path.dirname(tree) orelse "/", &gb)) |g| if (std.mem.eql(u8, g, dir)) a.bindIf("--ro-bind", tree);
         }
+        a.bindIf(how, dir);
+        a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/commondir", .{dir}) catch continue);
+        a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue); // what the next awl decides by
+        if (!own_config) continue;
+        // git reads this one only with extensions.worktreeConfig; an empty one says nothing
+        const w = std.fmt.bufPrint(&pb, "{s}/config.worktree", .{dir}) catch continue;
+        if (sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o644)) |f| sys.close(f) else |_| {}
+        a.bindIf("--ro-bind", w);
     }
 }
 

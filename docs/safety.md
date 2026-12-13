@@ -24,6 +24,12 @@
   and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). A guarded symbolic link that a
   command replaced is put back the same way. awl's own `/diff` runs git inside a sandbox, with the project read-only
   (`.git/lfs` is an empty throwaway folder there, for Git LFS's filter).
+  An unfinished rebase or cherry-pick runs programs on your own `git rebase --continue` or
+  `git cherry-pick --continue`: `exec` lines, and a merge strategy, which git runs as the program
+  `git-merge-<name>`. When awl ends, a `.git/rebase-merge` or `.git/sequencer` (the project's, or
+  another worktree's) that would run something that was not in it when awl started is moved to
+  `<name>.awl-refused`, and awl says so. Until then it belongs to the model: a rebase of its own that stops on a conflict
+  goes on in its next tool call. A rebase with no `exec` line, and one you started, stay.
 - **What git can still be made to run.** These stay open, because closing them would stop commands from
   using git in the project at all:
   - *A repository inside the project.* A command can create one in any subfolder, or change the config of a
@@ -34,9 +40,9 @@
   - *While a command or background job is running*, what awl moves aside only after a tool call is in
     place: new hooks where there was no `.git/hooks`, a `.git/commondir` that names another config, or a repository laid out in the project folder after `.git/HEAD` was removed. The same holds
     if awl is killed or its terminal closed in the middle of a command. `git config --global safe.bareRepository explicit` makes your git refuse the last.
-  - *An operation left unfinished in `.git`.* A command can write `.git/rebase-merge`, and
-    `git rebase --continue` runs the `exec` lines in it. If `git status` reports a rebase you did not
-    start, use `git rebase --abort`.
+  - *While awl is running*, an unfinished rebase or cherry-pick that a command left, `exec` lines and all,
+    is in place for your git in another terminal, and stays if awl is killed. If `git status` reports a
+    rebase you did not start, read `.git/rebase-merge/git-rebase-todo` or use `git rebase --abort`.
   - *Files your own config points at inside the project* (`core.hooksPath = .husky`, an `include`) are
     ordinary project files, like a Makefile.
   - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model
