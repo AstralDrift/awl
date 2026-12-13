@@ -78,10 +78,11 @@ fn out(s: []const u8) void {
 
 pub var start_full = false; // awl --full / AWL_FULL=1
 
-/// Full-screen mode on: the alternate screen, mouse wheel reports (SGR encoding).
+/// Full-screen mode on: the alternate screen, mouse reports with drags (SGR encoding), for the
+/// wheel and for copy on select.
 fn enterFull() void {
     if (screen.on) return;
-    out("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[H\x1b[2J");
+    out("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[H\x1b[2J");
     screen.on = true;
     ui.redraw = &fullDraw;
 }
@@ -91,7 +92,7 @@ fn leaveFull() void {
     if (!screen.on) return;
     screen.on = false;
     ui.redraw = null;
-    out("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");
+    out("\x1b[?1000l\x1b[?1002l\x1b[?1006l\x1b[?25h\x1b[?1049l");
     const t = screen.all();
     out(t);
     if (t.len > 0 and t[t.len - 1] != '\n') out("\r\n");
@@ -183,14 +184,36 @@ fn scrollKey(s: []const u8) bool {
         screen.scrollBy(page);
     } else if (std.mem.eql(u8, s, "6~")) {
         screen.scrollBy(-page);
-    } else if (s.len > 0 and s[0] == '<') { // mouse: wheel up 64, down 65; clicks ignored
-        if (std.mem.startsWith(u8, s, "<64;")) screen.scrollBy(3);
-        if (std.mem.startsWith(u8, s, "<65;")) screen.scrollBy(-3);
+    } else if (s.len > 0 and s[0] == '<') { // mouse "<button;x;y" M (press, drag) or m (release)
+        var it = std.mem.splitScalar(u8, s[1 .. s.len - 1], ';');
+        const btn = std.fmt.parseInt(u8, it.next() orelse "", 10) catch 255;
+        const x = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0;
+        const y = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0;
+        const release = s[s.len - 1] == 'm';
+        switch (btn) {
+            64 => screen.scrollBy(3), // wheel
+            65 => screen.scrollBy(-3),
+            0 => if (release) { // left button: press, drag, release copies what was selected
+                screen.drag(x, y);
+                var b = Buf.init(64 << 20); // reserved, not used: pages come as the text needs them
+                defer b.free();
+                screen.selection(&b);
+                if (b.len > 0) copy(b.items());
+            } else screen.press(x, y),
+            32 => screen.drag(x, y),
+            else => {},
+        }
         // the wheel reports take the mouse from the terminal, so a middle click arrives here instead of pasting
-        if (std.mem.startsWith(u8, s, "<1;") and s[s.len - 1] == 'M') ui.note("middle click pastes with Shift held (awl --full has the mouse, for the wheel)", .{});
+        if (std.mem.startsWith(u8, s, "<1;") and s[s.len - 1] == 'M') ui.note("middle click pastes with Shift held (awl --full has the mouse, for the wheel and copy on select)", .{});
     } else return false;
     ui.drawNow();
     return true;
+}
+
+/// Put `t` on the clipboard (OSC 52) and say so: /copy and copy on select.
+fn copy(t: []const u8) void {
+    ui.clipboard(t);
+    ui.note("copied {d} lines to the clipboard", .{std.mem.count(u8, std.mem.trimEnd(u8, t, "\n"), "\n") + 1});
 }
 
 pub fn repl() u8 {
@@ -1125,8 +1148,7 @@ fn command(text: []const u8) ?bool {
         if (t.len == 0) {
             ui.note("{s}", .{if (text.len > 5) "no code block in the last reply" else "nothing to copy yet"});
         } else {
-            ui.clipboard(t);
-            ui.note("copied {d} lines to the clipboard", .{std.mem.count(u8, std.mem.trimEnd(u8, t, "\n"), "\n") + 1});
+            copy(t);
         }
     } else if (eq(u8, text, "/undo")) {
         var o = Buf.init(64 << 10);
@@ -1200,7 +1222,7 @@ fn command(text: []const u8) ?bool {
     } else if (eq(u8, text, "/full")) {
         if (screen.on) leaveFull() else {
             enterFull();
-            ui.note("full screen · PgUp/PgDn or the wheel scroll · Shift-drag selects · /full again to leave", .{});
+            ui.note("full screen · PgUp/PgDn or the wheel scroll · drag copies, Shift-drag selects · /full again to leave", .{});
         }
     } else if (eq(u8, text, "/expand")) {
         ui.expand();

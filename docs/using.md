@@ -82,7 +82,9 @@ working.
   count stays on the timer line) and shows it again.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
-  far up you are; Shift-drag selects text). Leaving
+  far up you are). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
+  is the terminal's own selection. Inline, awl leaves the mouse to the terminal: its selection is
+  the PRIMARY one (middle click), and its "copy on select" setting fills the clipboard. Leaving
   it prints the conversation on the normal screen, so it stays in the scrollback.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste

@@ -3,6 +3,7 @@
 //! status line pinned at the bottom. ui's output stream (text, SGR colors, "\n", and
 //! "\r\x1b[K" line rewrites) is kept as a transcript of lines and drawn from there.
 //! Leaving the mode prints the transcript to the normal screen, so nothing is lost.
+//! A drag selects text in the view (copied on release, by tui); Shift-drag is the terminal's own.
 const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
@@ -17,6 +18,9 @@ var seq_n: usize = 0;
 var cr = false; // a bare '\r': what follows rewrites the line
 
 pub var scroll: usize = 0; // rows the view is moved up from the bottom
+const Point = struct { l: usize, a: usize, b: usize }; // a cell: its line, and its bytes [a, b) in that line
+var anchor: ?Point = null; // where the drag started
+var head: Point = undefined; // where the pointer is now
 var unseen: usize = 0; // lines added while scrolled up
 
 fn lineCount() usize {
@@ -109,6 +113,8 @@ pub fn reset() void {
     unseen = 0;
     cr = false;
     esc = .none;
+    anchor = null;
+    shown_fill = 0;
 }
 
 /// The whole transcript, for printing on the normal screen.
@@ -179,6 +185,9 @@ fn wrap(l: []const u8, w: usize, out: []Row) []Row {
 }
 
 const Slot = struct { l: usize, r: Row };
+var shown: [512]Slot = undefined; // the last frame's view rows, bottom first
+var shown_fill: usize = 0;
+var shown_view: usize = 0;
 
 /// The rows the view shows, bottom first (at most `view`). A scroll past the top is
 /// pulled back so the first page shows.
@@ -227,8 +236,10 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
     var b = Buf.init(1 << 20);
     defer b.free();
     b.add("\x1b[?2026h\x1b[?25l"); // draw in one frame; cursor hidden while drawing
-    var rows: [512]Slot = undefined;
-    const fill = collect(view, w, &rows);
+    const fill = collect(view, w, &shown);
+    shown_fill = fill;
+    shown_view = view;
+    const rows = &shown;
     // fill the view top-down: blank rows first when the transcript is short
     var r: usize = 0;
     while (r < view) : (r += 1) {
@@ -237,7 +248,7 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
         if (from_top < fill) {
             const x = rows[from_top];
             b.add(x.r.sgr);
-            b.add(line(x.l)[x.r.a..x.r.b]);
+            drawRow(&b, x.l, x.r.a, x.r.b);
         }
         b.add("\x1b[0m\x1b[K");
     }
@@ -256,6 +267,108 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
     }
     b.add("\x1b[?2026l");
     sys.writeAll(sys.stdout, b.items()) catch {};
+}
+
+/// The cell at screen row `y`, column `x` (1-based) of the last frame; a row below the view
+/// counts as its last row, a column past the text as the row's end. Null over blank rows.
+fn at(x: usize, y: usize) ?Point {
+    if (shown_view == 0) return null;
+    const from_top = shown_view - @min(@max(y, 1), shown_view);
+    if (from_top >= shown_fill) return null;
+    const s = shown[from_top];
+    const l = line(s.l);
+    const end = @min(s.r.b, l.len); // the line may have been rewritten since the frame
+    var i = @min(s.r.a, end);
+    var col: usize = 1;
+    while (i < end) {
+        if (l[i] == 27) {
+            i = escEnd(l, i);
+            continue;
+        }
+        const k = @min(std.unicode.utf8ByteSequenceLength(l[i]) catch 1, end - i);
+        if (col == x) return .{ .l = s.l, .a = i, .b = i + k };
+        col += 1;
+        i += k;
+    }
+    return .{ .l = s.l, .a = end, .b = end };
+}
+
+/// Just past the CSI sequence that starts at `i`.
+fn escEnd(l: []const u8, i: usize) usize {
+    var j = i + 2;
+    while (j < l.len and (l[j] < 0x40 or l[j] > 0x7e)) j += 1;
+    return @min(j + 1, l.len);
+}
+
+/// Mouse: a press starts a selection (and clears the last one), a drag moves its end.
+pub fn press(x: usize, y: usize) void {
+    anchor = at(x, y);
+    if (anchor) |p| head = p;
+}
+
+pub fn drag(x: usize, y: usize) void {
+    if (anchor != null) head = at(x, y) orelse return;
+}
+
+/// The selection as [start, end) positions (line, byte), or null.
+fn range() ?[2][2]usize {
+    const p = anchor orelse return null;
+    const fwd = p.l < head.l or (p.l == head.l and p.a <= head.a);
+    const s = if (fwd) p else head;
+    const e = if (fwd) head else p;
+    if (p.l == head.l and p.a == head.a) return null; // a click, or a drag back to where it began
+    return .{ .{ s.l, s.a }, .{ e.l, e.b } };
+}
+
+/// The selected bytes of line `l` within [a, b).
+fn part(l: usize, a: usize, b: usize) [2]usize {
+    const r = range() orelse return .{ a, a };
+    if (l < r[0][0] or l > r[1][0]) return .{ a, a };
+    const lo = if (l == r[0][0]) @max(a, r[0][1]) else a;
+    const hi = if (l == r[1][0]) @min(b, r[1][1]) else b;
+    return if (lo < hi) .{ lo, hi } else .{ a, a };
+}
+
+/// Bytes [a, b) of line `l`, the selected part in reverse video (kept through color changes).
+fn drawRow(b: *Buf, li: usize, a: usize, e: usize) void {
+    const l = line(li);
+    const p = part(li, a, @min(e, l.len));
+    if (p[0] == p[1]) return b.add(l[a..e]);
+    b.add(l[a..p[0]]);
+    b.add("\x1b[7m");
+    var i = p[0];
+    while (i < p[1]) {
+        if (l[i] != 27) {
+            b.byte(l[i]);
+            i += 1;
+            continue;
+        }
+        const j = escEnd(l, i);
+        b.add(l[i..j]);
+        b.add("\x1b[7m");
+        i = j;
+    }
+    b.add("\x1b[27m");
+    b.add(l[p[1]..e]);
+}
+
+/// The selected text, without colors; lines joined by '\n'. Empty when nothing is selected
+/// (a click with no drag).
+pub fn selection(out: *Buf) void {
+    const r = range() orelse return;
+    var li = r[0][0];
+    while (li <= r[1][0] and li < lineCount()) : (li += 1) {
+        if (li > r[0][0]) out.byte('\n');
+        const l = line(li);
+        const p = part(li, 0, l.len);
+        var i = p[0];
+        while (i < p[1]) {
+            if (l[i] == 27) i = escEnd(l, i) else {
+                out.byte(l[i]);
+                i += 1;
+            }
+        }
+    }
 }
 
 const tt = std.testing;
@@ -306,6 +419,29 @@ test "new lines while scrolled up keep the view; OSC ended by ESC backslash" {
     try tt.expectEqual(@as(usize, 2), scroll);
     feed("x\x1b]0;title\x1b\\y\n");
     try tt.expectEqualStrings("xy", line(lineCount() - 2));
+    reset();
+}
+
+test "selection: forward, backward, across lines, colors dropped; a click selects nothing" {
+    reset();
+    feed("ab\x1b[31mcd\x1b[0m\nefgh\n");
+    var rows: [8]Slot = undefined;
+    shown_fill = collect(4, 80, &rows);
+    @memcpy(shown[0..shown_fill], rows[0..shown_fill]);
+    shown_view = 4;
+    var b = Buf.init(1024);
+    defer b.free();
+    press(2, 3); // "b" of row 3 ("abcd"); row 4 is "efgh"
+    selection(&b);
+    try tt.expectEqual(@as(usize, 0), b.len);
+    drag(2, 4);
+    selection(&b);
+    try tt.expectEqualStrings("bcd\nef", b.items());
+    b.truncate(0);
+    press(3, 4);
+    drag(9, 3); // backward, past the end of the row
+    selection(&b);
+    try tt.expectEqualStrings("\nefg", b.items());
     reset();
 }
 

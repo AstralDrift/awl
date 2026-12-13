@@ -1060,7 +1060,7 @@ def full_screen():
                     break
         return False
 
-    check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[?1000h\x1b[?1006h"), out[0][:120])
+    check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h"), out[0][:120])
     until("fake-model \xc2\xb7 ".encode().decode("latin-1"), 1)
     until("\x1b[?2026l")
     check("--full: status line on the last row", re.search(rb"\x1b\[24;1H\x1b\[0m\x1b\[[0-9;]*mfake-model", out[0]) is not None, out[0][-300:])
@@ -1083,6 +1083,30 @@ def full_screen():
     os.write(f7, b"\x1b[<65;10;5M" * 30)  # wheel down to the bottom
     time.sleep(0.4)
     check("wheel down returns to the bottom", until("row 60") and b"PgDn" not in out[0].split(b"row 60")[-1], out[0][-200:])
+    # copy on select: a drag in the view highlights the text and copies it on release (OSC 52)
+    until("no such text", 0.6)  # read the whole last frame
+    frame = out[0].split(b"\x1b[?2026h")[-1]
+    shown = {int(r): re.sub(rb"\x1b\[[0-9;]*m", b"", t) for r, t in re.findall(rb"\x1b\[(\d+);1H\x1b\[0m(.*?)\x1b\[0m\x1b\[K", frame)}
+    r50 = next((r for r, t in shown.items() if t.endswith(b"row 50")), None)
+    check("copy on select: row 50 found in the frame", r50 is not None and shown.get(r50 + 1, b"").endswith(b"row 51"), frame[-300:])
+    r50 = r50 or 1
+    want = shown.get(r50, b"")[1:] + b"\n" + shown.get(r50 + 1, b"")[:3]
+
+    def osc52():
+        m = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", out[0])
+        return base64.b64decode(m[-1]) if m else None
+
+    out[0] = b""
+    os.write(f7, f"\x1b[<0;2;{r50}M".encode())  # press at column 2
+    time.sleep(0.1)
+    os.write(f7, f"\x1b[<32;3;{r50 + 1}M".encode())  # drag to column 3 of the next row
+    check("copy on select: the dragged region is highlighted", until("\x1b[7m"), out[0][-300:])
+    os.write(f7, f"\x1b[<0;3;{r50 + 1}m".encode())  # release
+    check("copy on select: release copies exactly the selected text", until("copied 2 lines") and osc52() == want, (osc52(), want))
+    out[0] = b""
+    os.write(f7, f"\x1b[<0;5;{r50}M".encode() + f"\x1b[<0;5;{r50}m".encode())  # a click, no drag
+    until("no such text", 0.6)
+    check("copy on select: a click without a drag copies nothing", b"\x1b]52;" not in out[0] and b"copied 1 lines" not in out[0], osc52())
     out[0] = b""
     os.write(f7, b"/full\r")
     check("/full leaves: transcript printed on the normal screen", after_leave("row 60") and b"short reply" in out[0].split(b"\x1b[?1049l", 1)[1], out[0][-200:])
