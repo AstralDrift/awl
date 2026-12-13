@@ -48,7 +48,8 @@ jobs:
       - name: Tools the tests use
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq bubblewrap ripgrep fd-find
+          # cargo: the sandbox test builds with cargo, npm, go and zig (the runner has the others)
+          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           # Ubuntu 24.04 blocks unprivileged user namespaces; awl's sandbox (bubblewrap) needs them.
           # (The "stock" job below runs without this, as a fresh install does.)
@@ -120,15 +121,17 @@ jobs:
       - name: The full sandbox suite as root, on Fedora and on Debian
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          deb='export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null; apt-get install -yq bubblewrap python3 git ripgrep fd-find util-linux curl iproute2 systemd procps >/dev/null; ln -sf /usr/bin/fdfind /usr/bin/fd'
-          rpm='dnf install -yq bubblewrap python3 git ripgrep fd-find util-linux curl iproute systemd procps-ng findutils >/dev/null'
+          # the toolchains the sandbox test builds with: cargo, npm, go, and this job's Zig at /opt/zig
+          deb='export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null; apt-get install -yq bubblewrap python3 python3-venv git ripgrep fd-find util-linux curl iproute2 systemd procps cargo golang-go npm >/dev/null; ln -sf /usr/bin/fdfind /usr/bin/fd'
+          rpm='dnf install -yq bubblewrap python3 git ripgrep fd-find util-linux curl iproute systemd procps-ng findutils cargo golang npm >/dev/null'
           # shellcheck disable=SC2016
-          user='useradd -m tester; u=$(id -u tester); mkdir -p /run/user/$u; chown tester /run/user/$u; chmod -R a+rwX .zig-cache; su tester -c "bash tests/sandbox.sh zig-out/bin/awl && bash tests/nosandbox.sh zig-out/bin/awl"'
+          user='useradd -m tester; u=$(id -u tester); mkdir -p /run/user/$u; chown tester /run/user/$u; chmod -R a+rwX .zig-cache; su tester -c "PATH=/opt/zig:$PATH bash tests/sandbox.sh zig-out/bin/awl && bash tests/nosandbox.sh zig-out/bin/awl"'
           mkdir -p .zig-cache
+          zig=(-v "$(mise where zig)":/opt/zig:ro)
           # uid 0 keeps its capabilities across exec: the bounding set must be empty in the sandbox
-          docker run --rm --privileged -e CI=true -v "$PWD":/work -w /work ubuntu:24.04 bash -ec "$deb; mkdir -p /run/user/0; bash tests/sandbox.sh zig-out/bin/awl"
-          docker run --rm --privileged -e CI=true -v "$PWD":/work -w /work fedora:latest bash -ec "$rpm; $user"
-          docker run --rm --privileged -e CI=true -v "$PWD":/work -w /work debian:12 bash -ec "$deb; $user"
+          docker run --rm --privileged -e CI=true -v "$PWD":/work "${zig[@]}" -w /work ubuntu:24.04 bash -ec "$deb; mkdir -p /run/user/0; PATH=/opt/zig:\$PATH bash tests/sandbox.sh zig-out/bin/awl"
+          docker run --rm --privileged -e CI=true -v "$PWD":/work "${zig[@]}" -w /work fedora:latest bash -ec "$rpm; $user"
+          docker run --rm --privileged -e CI=true -v "$PWD":/work "${zig[@]}" -w /work debian:12 bash -ec "$deb; $user"
 
   # Arch (the developer's desktop is Arch-based). x86_64 only: there is no arm64 image.
   arch:
@@ -144,7 +147,8 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p .zig-cache
-          docker run --rm --privileged -e CI=true -v "$PWD":/work -w /work archlinux:latest bash -ec 'pacman -Sy --noconfirm bubblewrap python git ripgrep fd util-linux curl iproute2 procps-ng diffutils >/dev/null; useradd -m tester; u=$(id -u tester); mkdir -p /run/user/$u; chown tester /run/user/$u; chmod -R a+rwX .zig-cache; su tester -c "bash tests/sandbox.sh zig-out/bin/awl && bash tests/nosandbox.sh zig-out/bin/awl"'
+          # with the toolchains the sandbox test builds with: cargo, npm, go, and this job's Zig at /opt/zig
+          docker run --rm --privileged -e CI=true -v "$PWD":/work -v "$(mise where zig)":/opt/zig:ro -w /work archlinux:latest bash -ec 'pacman -Sy --noconfirm bubblewrap python git ripgrep fd util-linux curl iproute2 procps-ng diffutils rust go npm >/dev/null; useradd -m tester; u=$(id -u tester); mkdir -p /run/user/$u; chown tester /run/user/$u; chmod -R a+rwX .zig-cache; su tester -c "PATH=/opt/zig:$PATH bash tests/sandbox.sh zig-out/bin/awl && bash tests/nosandbox.sh zig-out/bin/awl"'
 
   # Every commit on main gets downloadable release binaries (zig build release; same
   # flags as a release, but the Zig comes from mise, not release.sh's checked download).

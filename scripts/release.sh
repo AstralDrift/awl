@@ -4,6 +4,7 @@
 # Fetches Zig 0.16.0 from ziglang.org (checked against its published sha256) unless
 # $ZIG already is that version, runs `zig build release`, and writes SHA256SUMS.
 # Output: zig-out/release/{awl-linux-x86_64,awl-linux-aarch64,SHA256SUMS}
+# scripts/release.sh --fetch-zig: only fetch that Zig and print its path (CI's toolchain checks).
 set -eu
 cd "$(dirname "$0")/.."
 version=0.16.0
@@ -31,6 +32,7 @@ if [ -z "$zig" ] || [ "$("$zig" version 2>/dev/null)" != "$version" ]; then
   fi
   zig=$dir/zig
 fi
+[ "${1:-}" != --fetch-zig ] || { echo "$zig" && exit 0; }
 
 [ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] ||
   echo "release.sh: warning: uncommitted changes; these bytes will not match the release" >&2

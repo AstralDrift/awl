@@ -78,8 +78,9 @@ The commands the model runs go through bubblewrap. Inside it they:
 
 - can write only to the project, `/tmp` and build caches (and, when the project is a linked git
   worktree, the main repository's `.git`);
-- cannot read `~/.ssh`, `~/.gnupg`, cloud and GitHub credentials, keyrings, or awl's saved
-  conversations;
+- see an empty home folder, with only the project, toolchains and build caches put back: no keys,
+  passwords, documents or other projects. To show the model another folder, start awl with
+  `AWL_SANDBOX_HOME=path`;
 - cannot use the network. When the model needs it, awl shows you the command and asks, for that
   one command;
 - cannot change `.git/hooks`, `.git/config` or `AGENTS.md`, which would change what runs later;
@@ -87,9 +88,8 @@ The commands the model runs go through bubblewrap. Inside it they:
 
 What the sandbox does not do:
 
-- It does not hide the rest of your files. Commands can read other projects, documents and
-  passwords kept in plain files such as `~/.netrc` and `~/.git-credentials`, and anything the
-  model reads is sent to the server you chose.
+- It does not hide files outside your home folder, what is in `~/.cache`, or the home folder itself
+  when you start awl in it. Anything the model reads is sent to the server you chose.
 - It does not make a repository or submodule inside the project safe for your own git. A command can
   change its config, and git runs programs a config names, sometimes on a plain `git status` at the
   top ([docs/safety.md](docs/safety.md)).

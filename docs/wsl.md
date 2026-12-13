@@ -124,6 +124,10 @@ command had no `WSL_INTEROP` and `/init` could not find its socket from inside t
 namespace. Setting the variable (`interop-sock`) was enough, so that was not a defence; the
 mask over `/run/WSL` is.
 
+Your Linux home folder follows the same rule as on any Linux machine: empty to the model but for the
+project, toolchains and caches ([safety.md](safety.md#your-home-folder)). The results above are from before
+that rule; the `wslg-*` and drive masks did not change with it.
+
 What the masks cost a user: commands the model runs cannot see `/mnt/c` or start Windows
 programs (`explorer.exe`, `clip.exe`, `code`) unless the project itself is on that drive or the
 folder is named in `AWL_SANDBOX_WRITE`. Your own `!cmd` is not sandboxed.

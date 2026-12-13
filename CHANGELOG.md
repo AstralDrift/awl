@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Your home folder is hidden from the model** ([docs/safety.md](docs/safety.md#your-home-folder), issue #7).
+Commands and `read` see an empty home with the project, toolchains and caches put back, instead of
+everything but a list of secret folders. Other projects and files in the home can no longer be read
+unless you allow them: `AWL_SANDBOX_HOME=path:path`, which the error names. Git commits keep your name and
+email but are not signed, and `~/.npmrc`, `~/.netrc` and the rest of `~/.gitconfig` are out of reach.
+A `~/.cache` that is a link no longer stops the sandbox from starting.
+
 **A question shows the whole command** ([docs/safety.md](docs/safety.md)). `allow? y/n` stood under a
 command cut at 160 characters, with no mark on a wide terminal, so its end could be allowed unseen; a
 background agent's question was cut the same way. Now the whole command or path stands above the question,
