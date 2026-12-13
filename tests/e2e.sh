@@ -92,7 +92,15 @@ assert m[6]["content"].startswith("./hello.txt:1:hello awl\n"), m[6]["content"]
 assert reqs[0]["stream"] is True
 names = [t["function"]["name"] for t in reqs[0]["tools"]]
 assert names == ["read", "write", "edit", "bash", "todo"], names  # no grep/find tools: the model searches through bash
-assert "Search with grep, rg or find through bash." in m[0]["content"] and "Tools: read, write, edit, bash, todo." in m[0]["content"], m[0]["content"]
+bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "bash"][0]
+assert "search files too (ls, grep, rg, find)" in bash, bash
+# the system prompt says what awl is and where it runs; how to work is left to the model
+lines = m[0]["content"].split("\n")
+assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools." and lines[1].startswith("Working directory: "), m[0]["content"]
+assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
+assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
+rd = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "read"][0]
+assert "Up to 2000 lines per call" in rd and "first 8 KB and last 12 KB" in bash, (rd, bash)
 EOF
 stop
 
@@ -297,26 +305,26 @@ assert "SECRET-BODY" not in s
 EOF
 stop
 
-# 2e. flags and settings that shape the request: --effort, --model, AWL_REASONING=off, AWL_ROOTCAUSE=0,
+# 2e. flags and settings that shape the request: --effort, --model, AWL_REASONING=off,
 # AWL_SYSTEM, AWL_CTX; the first run is the control with none of them
 echo '[{"content":"ok"}]' >"$W/fl.json"
 echo "CUSTOM-SYSTEM-PROMPT" >"$W/sys.txt"
 serve "$W/fl.json"
 (cd "$W" && "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && "$AWL" -p hi --effort high --model other-model >/dev/null 2>&1)
-(cd "$W" && AWL_REASONING=off AWL_ROOTCAUSE=0 "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_REASONING=off "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && AWL_SYSTEM=$W/sys.txt AWL_CTX=8000 "$AWL" -p hi >/dev/null 2>&1)
-python3 - "$LOG" <<'EOF2' && ok "--effort, --model, AWL_REASONING=off, AWL_ROOTCAUSE=0, AWL_SYSTEM and AWL_CTX reach the request" || bad "flags and settings in the request" "see above"
+python3 - "$LOG" <<'EOF2' && ok "--effort, --model, AWL_REASONING=off, AWL_SYSTEM and AWL_CTX reach the request" || bad "flags and settings in the request" "see above"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 4, len(r)
 sysmsg = [x["messages"][0]["content"] for x in r]
-builtin, root = "You are awl, a coding agent in a terminal.", "\n- Fix root causes, not symptoms:"
+builtin = "You are awl, a coding agent in a terminal."
 assert (r[0]["model"], r[0]["reasoning_effort"], r[0]["max_tokens"]) == ("fake-model", "medium", 65536), r[0]
-assert sysmsg[0].startswith(builtin) and root in sysmsg[0], sysmsg[0][:300]
+assert sysmsg[0].startswith(builtin), sysmsg[0][:300]
 assert (r[1]["model"], r[1]["reasoning_effort"]) == ("other-model", "high"), (r[1]["model"], r[1].get("reasoning_effort"))
 assert "reasoning_effort" not in r[2], r[2]["reasoning_effort"]
-assert sysmsg[2].startswith(builtin) and root not in sysmsg[2], sysmsg[2][:600]
+assert sysmsg[2].startswith(builtin), sysmsg[2][:600]
 assert sysmsg[3].startswith("CUSTOM-SYSTEM-PROMPT\n") and builtin not in sysmsg[3], sysmsg[3][:300]
 assert 1024 <= r[3]["max_tokens"] <= 8000 - 256, r[3]["max_tokens"]  # AWL_CTX: the reply cap fits the window it names
 EOF2
