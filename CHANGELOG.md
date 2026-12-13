@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Background agents and old tool output** (issues #10 and #11, [docs/safety.md](docs/safety.md))
+- A second `y` pressed for a background agent's question no longer answers its next one unseen.
+- `awl --bg` with neither `HOME` nor `XDG_STATE_HOME` set is refused (exit 2): it read its approvals from
+  `.answer` in the project, where the model's own command could write a yes.
+- The note after a context reset is a user message. It copied any tool output that began like a checklist
+  into itself; now only the todo tool's. A newline in a file name shows there as a space.
+
 **Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Before, bytes of a paste were
 read as keys: a pasted Ctrl-D quit awl, Ctrl-C/Ctrl-U/backspace ate the text, Ctrl-G opened the
 editor; at an `allow? y/n` question a pasted `y`, `a` or newline allowed the command; in the agents

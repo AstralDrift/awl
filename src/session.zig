@@ -185,18 +185,26 @@ pub fn append(json: []const u8) void {
 }
 
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0 };
+/// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
 pub const Call = struct { name: []const u8, args: []const u8 };
 pub const Msg = struct { role: []const u8, text: []const u8, calls: []const Call = &.{}, of: ?Call = null };
 
+fn isTodo(m: Msg) bool {
+    return std.mem.eql(u8, std.mem.sliceTo((m.of orelse return false).name, ' '), "todo"); // a loaded call's name has its arguments after it
+}
+
 /// Append a message to the session file and the view.
 pub fn record(json: []const u8, m: Msg) Rec {
-    if (fd < 0) return .{};
-    append(json);
-    var r = viewAdd(lines, m);
-    r.n = lines;
+    var r = Rec{};
+    if (fd >= 0) {
+        append(json);
+        r = viewAdd(lines, m);
+        r.n = lines;
+    }
+    r.todo = isTodo(m);
     return r;
 }
 
@@ -453,6 +461,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         const m = parser.msg(line) orelse continue;
         var r = viewAdd(lines, m);
         r.n = lines;
+        r.todo = isTodo(m);
         onMsg(line, r);
         count += 1;
     }

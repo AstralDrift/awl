@@ -1115,9 +1115,10 @@ pub const PathSet = struct {
         self.len[self.n] = @intCast(p.len);
         self.n += 1;
     }
+    /// One path per line: a newline in a name shows as a space, or the name could add lines of its own.
     pub fn list(self: *const PathSet, out: *Buf) void {
         for (0..self.n) |i| {
-            out.add(self.buf[i][0..self.len[i]]);
+            for (self.buf[i][0..self.len[i]]) |c| out.byte(if (c == '\n') ' ' else c);
             out.byte('\n');
         }
     }
