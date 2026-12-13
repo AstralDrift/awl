@@ -13,6 +13,9 @@ const Bundle = std.crypto.Certificate.Bundle;
 pub const Error = error{ Tls, Closed, Cancel, Timeout };
 
 var fd: i32 = -1;
+/// Counts handshakes: the one TLS client belongs to the connection made last, so a kept connection
+/// whose epoch is older (fetch or a token request used TLS since) cannot be read or written.
+pub var epoch: u32 = 0;
 var cancelled = false;
 var timed_out = false;
 var sock_in: std.Io.Reader = undefined;
@@ -69,6 +72,7 @@ fn drainOut(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Wr
 /// Handshake on the connected socket `s` as a client for `host`. `detail` says why on failure.
 pub fn connect(s: i32, host: []const u8) Error!void {
     fd = s;
+    epoch +%= 1;
     cancelled = false;
     timed_out = false;
     loadBundle() catch |e| {
@@ -105,6 +109,11 @@ pub fn writeAll(data: []const u8) Error!void {
 pub fn flush() Error!void {
     client.writer.flush() catch return error.Closed;
     sock_out.flush() catch return error.Closed;
+}
+
+/// Decrypted bytes read from the socket and not yet taken.
+pub fn pending() usize {
+    return client.reader.buffered().len;
 }
 
 /// Some decrypted bytes into `dest` (at least one, blocking for the next record); 0 at the end of the stream.

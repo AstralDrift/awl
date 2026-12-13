@@ -4,6 +4,8 @@ const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
 const http = @import("http.zig");
 const sys = @import("sys.zig");
+const tls = @import("tls.zig");
+const linux = std.os.linux;
 const ui = @import("ui.zig");
 const Buf = @import("buf.zig").Buf;
 const redact = @import("redact.zig");
@@ -144,14 +146,81 @@ fn setDetail(s: []const u8) void {
     @memcpy(detail[0..detail_len], b.items()[0..detail_len]);
 }
 
+// The model server's connection, kept open between requests (HTTP/1.1 keep-alive): a turn then costs
+// no TCP connect and no TLS handshake (over the internet about 25 ms each; measured against OpenRouter).
+var kept_fd: sys.fd_t = -1;
+var kept_epoch: u32 = 0;
+var kept_tls = false;
+var kept_port: u16 = 0;
+var kept_host_b: [256]u8 = undefined;
+var kept_host: []const u8 = "";
+
+/// A socket to the model server and whether it was kept from an earlier request.
+fn open(u: http.Url) Error!struct { fd: sys.fd_t, reused: bool } {
+    if (kept_fd >= 0) {
+        if (kept_tls == u.tls and kept_port == u.port and std.mem.eql(u8, kept_host, u.host) and
+            (!u.tls or tls.epoch == kept_epoch) and idle(kept_fd)) return .{ .fd = kept_fd, .reused = true };
+        drop();
+    }
+    const fd = try http.connect(u);
+    kept_fd = fd;
+    kept_epoch = tls.epoch;
+    kept_tls = u.tls;
+    kept_port = u.port;
+    const n = @min(u.host.len, kept_host_b.len);
+    @memcpy(kept_host_b[0..n], u.host[0..n]);
+    kept_host = kept_host_b[0..n];
+    return .{ .fd = fd, .reused = false };
+}
+
+/// Nothing to read on a kept socket: the server has not closed it (a server ends idle connections after its
+/// own timeout, llama.cpp's after 5 s) and sent nothing out of turn.
+fn idle(fd: sys.fd_t) bool {
+    var p = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+    return (sys.check(linux.poll(&p, 1, 0)) catch return false) == 0;
+}
+
+fn drop() void {
+    if (kept_fd >= 0) sys.close(kept_fd);
+    kept_fd = -1;
+}
+
+/// After a request: keep the socket when the response was read to its end, else close it.
+fn release(r: *http.Response) void {
+    if (r.fd == kept_fd and r.reusable()) r.fd = -1 else if (r.fd == kept_fd) kept_fd = -1;
+    r.deinit();
+}
+
+/// Send the request and read the response head. A kept connection the server closed in the meantime
+/// fails before any byte of a response: the request goes again on a new connection, at once.
+fn request(cfg: Cfg, method: []const u8, path: []const u8, body: []const []const u8) Error!http.Response {
+    var c = try open(cfg.url);
+    var r = http.Response{ .fd = c.fd, .tls = cfg.url.tls };
+    if (sendHead(cfg, &r, method, path, body)) |_| return r else |e| {
+        // EPIPE or ECONNRESET from a socket the server closed comes back as Sys; Ctrl-C and a silent server are not a stale connection
+        const stale = c.reused and r.status == 0 and e != error.Cancel and e != error.Timeout;
+        release(&r);
+        if (!stale) return e;
+    }
+    c = try open(cfg.url);
+    r = .{ .fd = c.fd, .tls = cfg.url.tls };
+    sendHead(cfg, &r, method, path, body) catch |e| {
+        release(&r);
+        return e;
+    };
+    return r;
+}
+
+fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, body: []const []const u8) Error!void {
+    try http.send(r.fd, cfg.url, method, path, cfg.key, body, true);
+    try r.readHead();
+}
+
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
     key = cfg.key orelse "";
-    const fd = try http.connect(cfg.url);
-    var r = http.Response{ .fd = fd, .tls = cfg.url.tls };
-    defer r.deinit();
-    try http.send(fd, cfg.url, "POST", "/chat/completions", cfg.key, body);
-    try r.readHead();
+    var r = try request(cfg, "POST", "/chat/completions", body);
+    defer release(&r);
     if (r.status != 200) {
         var eb = Buf.init(4096);
         defer eb.free();
@@ -175,7 +244,10 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         if (!std.mem.startsWith(u8, line, "data:")) continue;
         events += 1;
         const data = std.mem.trim(u8, line[5..], " ");
-        if (std.mem.eql(u8, data, "[DONE]")) break;
+        if (std.mem.eql(u8, data, "[DONE]")) {
+            while (r.body() catch null) |_| {} // the body's end (a chunked stream's last chunk), so the connection can be kept
+            break;
+        }
         try event(data, t);
         if (t.overflow or t.think_cut) break; // closing the connection makes the server stop generating
     }
@@ -288,11 +360,8 @@ pub fn pickModel(cfg: Cfg, want: ?[]const u8, out: []u8) Error!ModelInfo {
 
 /// Every model GET /v1/models lists (at most out.len); ids are copied into `ids`.
 pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
-    const fd = try http.connect(cfg.url);
-    var r = http.Response{ .fd = fd, .tls = cfg.url.tls };
-    defer r.deinit();
-    try http.send(fd, cfg.url, "GET", "/models", cfg.key, &.{});
-    try r.readHead();
+    var r = try request(cfg, "GET", "/models", &.{});
+    defer release(&r);
     var b = Buf.init(16 << 20); // OpenRouter lists hundreds, with descriptions
     defer b.free();
     while (try r.body()) |x| b.add(x);

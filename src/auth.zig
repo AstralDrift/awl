@@ -215,7 +215,7 @@ fn refreshUser() bool {
     const fd = http.connect(u) catch |e| return fail("cannot reach {s} for a token: {s}", .{ u.name, @errorName(e) });
     var r = http.Response{ .fd = fd, .tls = u.tls };
     defer r.deinit();
-    http.send(fd, u, "POST", path, null, &.{body.items()}) catch |e| return fail("token request failed: {s}", .{@errorName(e)});
+    http.send(fd, u, "POST", path, null, &.{body.items()}, false) catch |e| return fail("token request failed: {s}", .{@errorName(e)});
     r.readHead() catch |e| return fail("token request failed: {s}", .{@errorName(e)});
     var b = Buf.init(1 << 20);
     defer b.free();
