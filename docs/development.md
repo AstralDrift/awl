@@ -12,7 +12,7 @@ OpenAI-compatible server on a local port.
 
 ## Running the tests
 
-    zig build lint && zig build test    # before every push (AGENTS.md): about 5 s
+    zig build lint && zig build test    # before every push: about 5 s
     tests/verify.sh                     # the suites for what your branch changed over main
     tests/verify.sh --all               # everything below and the lint self-test: about 4 minutes
 
