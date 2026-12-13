@@ -645,8 +645,11 @@ grep -q INSIDE-commit <<<"$got" && ! grep -q GITTOKEN <<<"$got" && ok "credentia
 # Repositories that keep part of themselves elsewhere in the home still work, and what a command
 # does not see there it does not prune.
 git -C "$P20" worktree add -q "$H3/elsewhere" -b elsewhere
-got=$(home_run "$(bash_call 'git worktree prune --expire=now; git worktree list; cat '"$H3"'/elsewhere/a.txt 2>/dev/null && echo ESCAPED-tree; echo INSIDE-ran')")
-grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED <<<"$got" && git -C "$H3/elsewhere" status >/dev/null 2>&1 && ok "git worktree prune keeps a worktree that is hidden in the home" || bad "hidden worktree pruned" "$got"
+rel=--relative-paths # git 2.48: the .git file says ../../code/proj/.git/worktrees/NAME
+[[ $(git -C "$P20" worktree add -h 2>&1) == *relative-paths* ]] || rel=
+git -C "$P20" worktree add -q $rel "$H3/elsewhere2" -b elsewhere2
+got=$(home_run "$(bash_call 'git worktree prune --expire=now -v 2>&1; git worktree list; cat '"$H3"'/elsewhere/a.txt 2>/dev/null && echo ESCAPED-tree; echo INSIDE-ran')")
+grep -q INSIDE-ran <<<"$got" && ! grep -q 'ESCAPED\|Removing' <<<"$got" && git -C "$H3/elsewhere" status >/dev/null 2>&1 && [ -e "$P20/.git/worktrees/elsewhere2/HEAD" ] && ok "git worktree prune keeps a worktree that is hidden in the home${rel:+, also one with relative paths}" || bad "hidden worktree pruned" "$got"
 new_repo "$H3/subsource"
 git -C "$P20" -c protocol.file.allow=always submodule add -q "$H3/subsource" sub 2>/dev/null
 git clone -q --bare "$H3/subsource" "$H3/bare.git" && git -C "$H3/bare.git" worktree add -q tree main

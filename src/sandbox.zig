@@ -688,7 +688,7 @@ fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
                 // Hidden in the home it would look deleted, and `git worktree prune` would drop it:
                 // its .git file (one line that names `dir`), nothing else of it.
                 var gb: [4096]u8 = undefined;
-                if (closed and under(tree, home) and !shown(tree)) if (gitPointer(tree, "gitdir: ", "/", &gb)) |g| if (std.mem.eql(u8, g, dir)) a.bindIf("--ro-bind", tree);
+                if (closed and under(tree, home) and !shown(tree)) if (gitPointer(tree, "gitdir: ", std.fs.path.dirname(tree) orelse "/", &gb)) |g| if (std.mem.eql(u8, g, dir)) a.bindIf("--ro-bind", tree);
             }
             a.bindIf(how, dir);
             a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/commondir", .{dir}) catch continue);
