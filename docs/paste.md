@@ -1,6 +1,8 @@
 # Pasting into the prompt
 
-awl does not read the clipboard. The terminal does, and sends the text as input. awl asks for
+awl does not read the clipboard. The terminal does, and sends the text as input. Paste with
+Ctrl-Shift-V or Shift-Insert (on Omarchy also Super-V, which presses Ctrl-Shift-V). **Ctrl-V does not
+paste in kitty, foot or ghostty**: it reaches awl as a key with no text, and awl answers with the keys that do. awl asks for
 *bracketed paste* (`ESC[?2004h`), so the terminal wraps it: `ESC[200~` text `ESC[201~`.
 
 ## What awl does with it
@@ -10,7 +12,7 @@ awl does not read the clipboard. The terminal does, and sends the text as input.
   dropped; an escape sequence in the text loses its Esc and stays as characters. A line that starts
   with `/` or `!` is not run. Only Enter, pressed after the paste, sends.
 - The same holds while the model works (the text goes to the draft under the output), at an
-  `allow? y/n` question (no pasted `y` answers it; the text waits in the draft), in a picker (the
+  `allow? y/n` question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
   text filters, nothing is picked) and in the agents view (no letter of it is a key).
 - The markers may arrive cut anywhere across reads, any time apart. A paste that is still arriving
   when a turn ends continues in the prompt.
@@ -22,6 +24,8 @@ awl does not read the clipboard. The terminal does, and sends the text as input.
 
 ## What it cannot do
 
+- **Between Ctrl-Z with `fg` and the end of that turn**, pastes have no markers: the shell turned them
+  off. awl asks for them again at the next prompt.
 - **Middle click in `awl --full`.** Full screen asks for mouse reports (the wheel scrolls), so the
   terminal hands the click to awl instead of pasting. Hold Shift while clicking (kitty:
   `paste_selection_grabbed shift+middle`), or paste with the keyboard. awl says so when it sees the click.
