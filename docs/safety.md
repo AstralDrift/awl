@@ -65,6 +65,18 @@
   commands, so the model investigates and proposes; its commands run with the project mounted read-only.
   `AWL_MODE` sets the starting mode. With no terminal (`awl -p`) nobody can approve, so `ask` refuses
   every command and file change.
+- **Background agents** each run in a sandbox of their own. One gets the settings and the current mode
+  (`auto` after `a`) of the awl that starts or continues it, but no allowed prefix and no network yes; no
+  prompt or message changes its mode. Its questions wait until you answer. Commands of one agent cannot
+  read another's session or answer its questions. What agents do share is the project and `/tmp`: a command
+  in one can read and change another's `/tmp/awl-<pid>-*.log`, the full output of its long commands and jobs.
+- **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
+  message to a resumed session, or put a checklist into the note after a context reset; a line close to a header
+  (a space before it, say) can still be printed, and text planted in an output stays readable there. A
+  resumed session is trusted as it is in the file, and so are the skills, prompts and `AGENTS.md` in your
+  home folder: commands can change them only where you made those places writable (awl started in your home
+  folder, `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project,
+  a skill that is a link into the project, `AWL_SANDBOX=off`).
 
 ## Where the sandbox is tested
 
