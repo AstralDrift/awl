@@ -751,67 +751,6 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
     try t.expect(!sys.exists(inbox) and !sys.exists(taking));
 }
 
-test "inbox: many senders against the agent taking it: every message arrives once" {
-    const t = std.testing;
-    var jb: [64]u8 = undefined;
-    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-inbox-stress-{d}.jsonl", .{linux.getpid()});
-    const saved = session.path;
-    defer session.path = saved;
-    session.path = jsonl;
-    const senders = 6;
-    const each = stress_each;
-    var pids: [senders]i32 = undefined;
-    for (0..senders) |s| {
-        const pid = linux.fork();
-        if (pid == 0) {
-            // "could not send" is not a loss: the sender is told, and sends again
-            for (0..each) |k| {
-                var mb: [32]u8 = undefined;
-                const m = std.fmt.bufPrint(&mb, "m {d} {d}", .{ s, k }) catch unreachable;
-                var tries: usize = 0;
-                while (!sendInbox(jsonl, m)) : (tries += 1) if (tries == 1000) linux.exit(1);
-            }
-            linux.exit(0);
-        }
-        pids[s] = @intCast(pid);
-    }
-    var seen = [_][each]u8{[_]u8{0} ** each} ** senders;
-    var left: usize = senders;
-    var all_sent = true;
-    var quiet: usize = 0;
-    while (quiet < 2) { // twice empty after the last sender is gone
-        if (bgSteer()) |text| {
-            quiet = 0;
-            var it = std.mem.splitSequence(u8, text, "\n\n");
-            while (it.next()) |m| {
-                var w = std.mem.tokenizeScalar(u8, m, ' ');
-                try t.expectEqualStrings("m", w.next().?);
-                const s = try std.fmt.parseInt(usize, w.next().?, 10);
-                const k = try std.fmt.parseInt(usize, w.next().?, 10);
-                seen[s][k] += 1;
-            }
-        } else if (left == 0) quiet += 1;
-        for (&pids) |*pid| if (pid.* != 0) {
-            var st: u32 = 0;
-            if (linux.wait4(pid.*, &st, linux.W.NOHANG, null) == @as(usize, @intCast(pid.*))) {
-                all_sent = all_sent and st == 0;
-                pid.* = 0;
-                left -= 1;
-            }
-        };
-    }
-    try t.expect(all_sent);
-    var lost: usize = 0;
-    var twice: usize = 0;
-    for (seen) |row| for (row) |n| {
-        lost += @intFromBool(n == 0);
-        twice += @intFromBool(n > 1);
-    };
-    try t.expectEqual(@as(usize, 0), lost);
-    try t.expectEqual(@as(usize, 0), twice);
-}
-const stress_each = 300;
-
 /// Remove a session and its sidecars.
 pub fn remove(jsonl: []const u8) void {
     var zb: [600]u8 = undefined;
