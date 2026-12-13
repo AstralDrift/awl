@@ -574,6 +574,7 @@ ln -s "$H3/code/secretstuff/deep/name-of-target" "$H3/innocent"
 got=$(home_run "$(read_call "$H3/innocent/x"),$(bash_call "cat $H3/innocent/x")")
 [ "$(grep -cE "AWL_SANDBOX_HOME=$H3/innocent/x(]|\$)" <<<"$got")" = 2 ] && ! grep -q 'name-of-target\|secretstuff\|LINKED' <<<"$got" && ok "a link in the hidden home: the hint names the link, never where it leads" || bad "hint through a link" "$got"
 # A relative or ~ entry is used nowhere, and awl says so: ".." from the project would be ~/code.
+# shellcheck disable=SC2088 # a literal ~, as a quoted setting reaches awl
 for e in .. '~/code/other'; do
   got=$(home_run "$look" AWL_SANDBOX_HOME="$e")
   ! grep -q OTHERPROJECT <<<"$got" && grep -qF "awl: AWL_SANDBOX_HOME: $e is not an absolute path; ignored" "$W/terr" && ok "AWL_SANDBOX_HOME=$e is refused with a warning and shows nothing" || bad "AWL_SANDBOX_HOME=$e" "$(cat "$W/terr"); $got"
