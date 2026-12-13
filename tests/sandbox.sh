@@ -738,7 +738,8 @@ for tool in cargo npm go zig; do
       echo 'module example.com/dep' | tee "$v/v1.0.0.mod" "$W/gosrc/example.com/dep@v1.0.0/go.mod" >/dev/null
       echo '{"Version":"v1.0.0"}' >"$v/v1.0.0.info" && echo v1.0.0 >"$v/list"
       printf 'package dep\n\nconst F = 42\n' >"$W/gosrc/example.com/dep@v1.0.0/dep.go"
-      (cd "$W/gosrc" && python3 -m zipfile -c "$v/v1.0.0.zip" example.com/dep@v1.0.0/go.mod example.com/dep@v1.0.0/dep.go)
+      # every name in a module zip starts with module@version/ (python3 -m zipfile keeps only base names)
+      (cd "$W/gosrc" && python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.write(f) for f in sys.argv[2:]]' "$v/v1.0.0.zip" example.com/dep@v1.0.0/go.mod example.com/dep@v1.0.0/dep.go)
       printf 'module demo\n\nrequire example.com/dep v1.0.0\n' >"$p/go.mod"
       printf 'package main\n\nimport "example.com/dep"\n\nfunc main() { println("BUILT", dep.F) }\n' >"$p/main.go"
       warm="GOPROXY=file://$W/goproxy GONOSUMDB=* GOFLAGS=-mod=mod go mod download example.com/dep" build='GOPROXY=off GONOSUMDB=* GOFLAGS=-mod=mod go run . 2>&1 | tr " " -' ;;
