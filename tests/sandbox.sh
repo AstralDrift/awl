@@ -778,8 +778,8 @@ for tool in cargo npm go zig; do
   (cd "$p" && env -i HOME="$H4" PATH="$bin:$TP" bash -c "$warm") >"$W/warm.log" 2>&1
   [ $tool = npm ] && { kill $REG_PID; wait $REG_PID 2>/dev/null; }
   rm -rf "$W/dep" "$W/goproxy"
-  got=$(tool_run "$p" "$(bash_call "command -v $tool; $build")" -u CARGO_HOME -u RUSTUP_HOME -u GOPATH -u GOROOT -u GOFLAGS -u ZIG_GLOBAL_CACHE_DIR -u ZIG_LOCAL_CACHE_DIR -u XDG_CACHE_HOME HOME="$H4" XDG_STATE_HOME="$W/state2" PATH="$bin:$TP")
-  grep -q "^$H4/" <<<"$got" && grep -q 'BUILT-42' <<<"$got" && { [ $tool != zig ] || grep -q INSIDE-zigcache <<<"$got"; } && ok "$tool builds offline with its toolchain and cache in the home" || bad "$tool build" "$got; before: $(tail -3 "$W/warm.log")"
+  got=$(tool_run "$p" "$(bash_call "command -v $tool; echo seen: \$PATH; ls -l $bin/$tool 2>&1 | sed 's/^/seen: /'; $build")" -u CARGO_HOME -u RUSTUP_HOME -u GOPATH -u GOROOT -u GOFLAGS -u ZIG_GLOBAL_CACHE_DIR -u ZIG_LOCAL_CACHE_DIR -u XDG_CACHE_HOME HOME="$H4" XDG_STATE_HOME="$W/state2" PATH="$bin:$TP")
+  grep -q "^$H4/" <<<"$got" && grep -q 'BUILT-42' <<<"$got" && { [ $tool != zig ] || grep -q INSIDE-zigcache <<<"$got"; } && ok "$tool builds offline with its toolchain and cache in the home" || bad "$tool build" "$got; toolchain: $d -> $(ls -ld "$d/bin" "$bin/$tool" 2>&1 | tr '\n' ' '); before: $(tail -3 "$W/warm.log")"
 done
 mkdir -p "$H4/.cache/wheels" "$W/build-pip"
 python3 - "$H4/.cache/wheels/dep-1.0-py3-none-any.whl" <<'EOF'
