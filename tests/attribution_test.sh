@@ -2,6 +2,8 @@
 # tests/attribution.sh rejects what it says it rejects: each case below is a throwaway repository
 # holding one thing GitHub would count as a contributor or a credit. Usage: tests/attribution_test.sh
 set -u
+# shellcheck disable=SC2046 # under a hook GIT_DIR names the real repository: the cases would commit there
+unset $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd)
 OWN_NAME=AstralDrift
 OWN_MAIL=$(sed -n "s/^OWN='AstralDrift <\(.*\)>'$/\1/p" "$HERE/attribution.sh")

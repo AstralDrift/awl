@@ -351,8 +351,7 @@ pub const Json = struct {
 const Parser = struct {
     region: Buf,
     fba: std.heap.FixedBufferAllocator,
-    ids: [16][64]u8 = undefined,
-    id_n: [16]usize = undefined,
+    ids: [16]u64 = undefined, // each call's id as a hash: an id has no length limit (it was 64 bytes, and a longer one never paired)
     sums: [16][320]u8 = undefined,
     sum_n: [16]usize = undefined,
     n_calls: usize = 0,
@@ -378,16 +377,14 @@ const Parser = struct {
         if (m.tool_calls) |tc| {
             p.n_calls = @min(tc.len, p.calls.len);
             for (tc[0..p.n_calls], 0..) |c, i| {
-                const k = @min(c.id.v.len, 64);
-                @memcpy(p.ids[i][0..k], c.id.v[0..k]);
-                p.id_n[i] = k;
+                p.ids[i] = std.hash.Wyhash.hash(0, c.id.v);
                 const s = callLine(.{ .name = c.function.name.v, .args = c.function.arguments.v }, &p.sums[i]);
                 p.sum_n[i] = s.len;
                 p.calls[i] = .{ .name = c.function.name.v, .args = c.function.arguments.v };
             }
             out.calls = p.calls[0..p.n_calls];
         }
-        if (m.tool_call_id) |id| for (0..p.n_calls) |i| if (std.mem.eql(u8, p.ids[i][0..p.id_n[i]], id.v)) {
+        if (m.tool_call_id) |id| for (0..p.n_calls) |i| if (p.ids[i] == std.hash.Wyhash.hash(0, id.v)) {
             out.of = .{ .name = p.sums[i][0..p.sum_n[i]], .args = "" };
         };
         return out;
@@ -739,4 +736,16 @@ test "view: session lines parse to messages; tool results name their call; torn 
     const t = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"a\\nb\"}").?;
     try std.testing.expectEqualStrings("a\nb", t.text);
     try std.testing.expectEqualStrings("bash {\"command\":\"ls\"}", t.of.?.name);
+}
+
+test "view: a tool result names its call when ids are long and differ only past 64 bytes" {
+    var p = Parser.init();
+    defer p.deinit();
+    const id = "call_" ++ "x" ** 80;
+    _ = p.msg("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[" ++
+        "{\"id\":\"" ++ id ++ "a\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}," ++
+        "{\"id\":\"" ++ id ++ "b\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}").?;
+    try std.testing.expectEqualStrings("bash {}", p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "b\",\"content\":\"x\"}").?.of.?.name);
+    try std.testing.expectEqualStrings("read {}", p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "a\",\"content\":\"x\"}").?.of.?.name);
+    try std.testing.expect(p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "\",\"content\":\"x\"}").?.of == null);
 }

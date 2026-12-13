@@ -687,7 +687,7 @@ fn runSteps() Outcome {
                 error.Connect => ui.err("cannot reach the model at {s}. Is a Local AI model running?", .{cfg.url.host}),
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
-                error.Status, error.Server => ui.err("model error: {s}", .{llm.detail[0..llm.detail_len]}),
+                error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.detail[0..llm.detail_len], if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "" }),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
             return .failed;
@@ -1620,7 +1620,11 @@ test "reasoning window strips the oldest turns' reasoning, escaped quotes and al
 
 fn pushAssistant(step: usize) void {
     @import("summary.zig").steps += 1;
-    var m = Buf.init(turn.content.len * 6 + turn.reasoning.len * 6 + (1 << 20));
+    // Room for everything below at its longest (an escaped byte is at most 6): a message cut at the
+    // buffer's end is not JSON, and the server refuses every request after it.
+    var room: usize = turn.content.len + turn.reasoning.len;
+    for (turn.calls[0..turn.n]) |*c| room += c.id.n + c.name.n + c.args.len + c.sig.len + 256;
+    var m = Buf.init(room * 6 + 4096);
     defer m.free();
     m.add("{\"role\":\"assistant\",\"content\":");
     bufm.str(&m, turn.content.items());
@@ -1730,7 +1734,7 @@ const ToolEv = struct {
 fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
     @import("summary.zig").call(c.name.get(), c.args.items(), text);
     ev.write(c.name.get());
-    var m = Buf.init(text.len * 6 + 256);
+    var m = Buf.init((text.len + c.id.n) * 6 + 256);
     defer m.free();
     var ib: [64]u8 = undefined;
     m.add("{\"role\":\"tool\",\"tool_call_id\":");
@@ -1750,6 +1754,35 @@ test "wrap-up warning: ten steps before the limit, scaled down for small limits,
     try std.testing.expectEqual(@as(usize, 27), wrapAt());
     max_steps = 9;
     try std.testing.expectEqual(@as(usize, 0), wrapAt());
+}
+
+test "a reply's calls and their results go into the next request as valid JSON, however long the id" {
+    defer clear();
+    defer turn.reset();
+    const t = std.testing;
+    for ([_]usize{ 0, 40, 5000, llm.max_id }) |len| {
+        clear();
+        turn.reset();
+        turn.n = 2;
+        const c = &turn.calls[1];
+        @memset(c.id.m.extend(len), '"'); // every byte doubles when escaped
+        c.id.n = len;
+        try t.expect(c.name.add("read"));
+        c.args.add("{\"path\":\"");
+        @memset(c.args.extend(2 << 20), 'p');
+        c.args.add("\"}");
+        pushAssistant(3);
+        pushResult(c, 3, 1, "ok", .{ .t = 0 });
+        const P = struct { tool_calls: []const struct { id: []const u8, function: struct { arguments: []const u8 } } = &.{}, tool_call_id: []const u8 = "" };
+        const a = try std.json.parseFromSlice(P, t.allocator, message(0), .{ .ignore_unknown_fields = true });
+        defer a.deinit();
+        const r = try std.json.parseFromSlice(P, t.allocator, message(1), .{ .ignore_unknown_fields = true });
+        defer r.deinit();
+        try t.expectEqualStrings("call_3_0", a.value.tool_calls[0].id); // a call that came without an id is given one
+        try t.expectEqualStrings(if (len == 0) "call_3_1" else c.id.get(), a.value.tool_calls[1].id);
+        try t.expectEqualStrings(a.value.tool_calls[1].id, r.value.tool_call_id);
+        try t.expectEqual(c.args.len, a.value.tool_calls[1].function.arguments.len);
+    }
 }
 
 test "a call stopped at its approval question did not run: skipped by the user, not a command that ran" {
