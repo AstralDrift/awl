@@ -1565,6 +1565,59 @@ def prefix_diff_title():
 prefix_diff_title()
 
 
+def diff_in_sandbox():
+    """/diff runs git where the model's commands run: no program a repository's config names gets out."""
+    cache = os.path.join(HERE, "..", ".zig-cache")  # not /tmp: commands may write there
+    os.makedirs(cache, exist_ok=True)  # absent where the binary was built elsewhere (the WSL job)
+    d = os.path.realpath(tempfile.mkdtemp(dir=cache))
+    proj, ran = os.path.join(d, "proj"), os.path.join(d, "ran")
+    os.makedirs(proj)
+    g = lambda *a: subprocess.run(["git", "-C", proj, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True)
+    g("init", "-q")
+    open(os.path.join(proj, "a.txt"), "w").write("one\n")
+    g("add", ".")
+    g("commit", "-qm", "init")
+    open(os.path.join(proj, "a.txt"), "w").write("one\nadded line\n")
+    open(os.path.join(proj, ".gitattributes"), "w").write("*.txt diff=x\n")
+    g("config", "diff.x.textconv", "touch %s; cat" % ran)
+    g("config", "core.fsmonitor", "touch %s; false" % ran)
+    if os.path.exists(ran):
+        os.unlink(ran)
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "ok"}], open(sp, "w"))
+    srv_x = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_x.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(proj)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_SANDBOX="on", AWL_URL=url))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+    out = b""
+    sent, end = False, time.time() + 10
+    while b"file changed" not in out and b"files changed" not in out and time.time() < end:
+        if select.select([f], [], [], 0.3)[0]:
+            try:
+                out += os.read(f, 1 << 20)
+            except OSError:
+                break
+        elif not sent:
+            os.write(f, b"/diff\r")
+            sent = True
+    try:
+        check("/diff in the sandbox shows the changes", b"+added line" in out and b"files changed" in out, out[-600:])
+        check("/diff does not run what the repository's config names outside the sandbox", b"+added line" in out and not os.path.exists(ran))
+        g("diff", "HEAD")
+        check("  (a plain git diff HEAD there does run it: the check above is not empty)", os.path.exists(ran))
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_x.kill()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+diff_in_sandbox()
+
+
 def pastes():
     """Issue #3: what a terminal sends for a paste is text. Nothing in it is a key, a command or an answer,
     wherever awl's read() calls happen to cut it: at the prompt, while a turn runs, at an approval question,
