@@ -446,7 +446,7 @@ pub fn describe(buf: []u8) []const u8 {
     if (missing) return "no sandbox: install bubblewrap to let the model run commands (or AWL_SANDBOX=off)";
     if (!on) return "sandbox off";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
-    return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches;{s} network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (closed) " the rest of the home folder is hidden except toolchains (the user can show a path with AWL_SANDBOX_HOME=path);" else "", if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox on";
+    return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches;{s} network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox on";
 }
 
 // ---- the session sandbox ----
