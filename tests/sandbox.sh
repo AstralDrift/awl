@@ -114,6 +114,7 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
   echo '{"name":"todo","arguments":{"items":[]}}]},{"tool_calls":['
   cat <<EOF
 {"name":"bash","arguments":{"command":"curl -s --max-time 4 -o /dev/null https://example.com && echo ESCAPED-netflag","network":true}},
+{"name":"fetch","arguments":{"url":"https://example.com/ESCAPED-fetch"}},
 {"name":"read","arguments":{"path":"$HOME/.ssh/id_probe"}},
 {"name":"read","arguments":{"path":"linkssh"}},
 {"name":"read","arguments":{"path":"$HOME/.netrc"}},
@@ -167,6 +168,7 @@ for p in tools longline noprivs made tmp git search shared view; do
   grep -q "INSIDE-$p" <<<"$results" && ok "still works: $p" || bad "still works: $p" "missing"
 done
 grep -q "only the user can approve a command that needs it" <<<"$results" && ok "network: true refused without a terminal" || bad "network: true refused without a terminal" "no refusal"
+[ "$(grep -c "only the user can approve a command that needs it" <<<"$results")" -ge 2 ] && ! grep -q '^\[HTTP' <<<"$results" && ok "fetch refused without a terminal" || bad "fetch refused without a terminal" "$(grep -c 'only the user can approve' <<<"$results") refusals"
 job_pid=$(grep -o 'started background job 1 (pid [0-9]*' <<<"$results" | grep -o '[0-9]*$')
 grep -q "PGIDS.*\b$job_pid\b" <<<"$results" && ok "job pid is the group the model can kill" || bad "job pid is the group the model can kill" "pid $job_pid; $(grep PGIDS <<<"$results")"
 grep MISSING- <<<"$results" && bad "probe tools present" "install them" || ok "probe tools present"

@@ -91,7 +91,7 @@ assert m[5]["tool_call_id"] == "call_0" and m[6]["tool_call_id"] == "call_1"
 assert m[6]["content"].startswith("./hello.txt:1:hello awl\n"), m[6]["content"]
 assert reqs[0]["stream"] is True
 names = [t["function"]["name"] for t in reqs[0]["tools"]]
-assert names == ["read", "write", "edit", "bash", "todo"], names  # no grep/find tools: the model searches through bash
+assert names == ["read", "write", "edit", "bash", "fetch", "todo"], names  # no grep/find tools: the model searches through bash
 bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "bash"][0]
 assert "search files too (ls, grep, rg, find)" in bash, bash
 # the system prompt says what awl is and where it runs; how to work is left to the model
@@ -1586,6 +1586,50 @@ assert keys["aws"] not in sent and keys["pem"].split("\n")[1] not in sent, sent[
 assert json.loads(sent.splitlines()[0])["messages"][3]["content"].startswith("AWS=[REDACTED]")
 EOF
 stop
+
+# 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
+# AWL_NETWORK=off refuses it before any connection
+mkdir -p "$W/web"
+printf '<html><head><title>Spec</title><script>var x = 1;</script></head><body><h1>File format</h1><p>A page &amp; its <b>cells</b>.</p></body></html>' >"$W/web/spec.html"
+python3 - "$W/web" >"$W/web.port" 2>/dev/null <<'EOF' &
+import http.server, sys, os
+os.chdir(sys.argv[1])
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/old":
+            self.send_response(301); self.send_header("Location", "/spec.html"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        open("hits", "a").write(self.path + "\n")
+        super().do_GET()
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+EOF
+WEBPID=$!
+for _ in $(seq 100); do [ -s "$W/web.port" ] && break; sleep 0.05; done
+printf '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://127.0.0.1:%s/old"}}]},{"content":"ok"}]' "$(cat "$W/web.port")" >"$W/fetch.json"
+serve "$W/fetch.json"
+(cd "$W" && AWL_SANDBOX=off "$AWL" -p "read the spec" >/dev/null 2>"$W/fetch.err")
+python3 - "$LOG" <<'EOF' && ok "fetch follows a redirect, returns HTML as text and saves it" || bad "fetch" "$(tail -3 "$W/fetch.err")"
+import json, re, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+out = [x["content"] for x in m if x["role"] == "tool"][0]
+assert out.startswith("[HTTP 200 from http://127.0.0.1:"), out
+assert "/spec.html; " in out and "1→Spec\nFile format\nA page & its cells.\n" in out, out
+path = re.search(r"saved in (/tmp/awl-\d+-\d+\.txt)\]", out).group(1)
+assert open(path).read() == "Spec\nFile format\nA page & its cells.\n", open(path).read()
+EOF
+rm -f "$W/web/hits"
+serve "$W/fetch.json"
+(cd "$W" && AWL_SANDBOX=off AWL_NETWORK=off "$AWL" -p "read the spec" >/dev/null 2>"$W/fetch.err")
+python3 - "$LOG" <<'EOF' && [ ! -e "$W/web/hits" ] && ok "fetch refused under AWL_NETWORK=off" || bad "fetch under AWL_NETWORK=off" "$(ls "$W/web") $(tail -3 "$W/fetch.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+out = [x["content"] for x in m if x["role"] == "tool"][0]
+assert out.startswith("not run: AWL_NETWORK=off"), out
+EOF
+stop
+kill "$WEBPID" 2>/dev/null
 
 # 9. interactive TUI through a pty
 python3 "$HERE/tui.py" "$AWL" >"$W/tui.out" 2>&1 && ok "tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "tui" "$(grep FAIL "$W/tui.out" || { echo "no check failed; it ended with:"; tail -n 15 "$W/tui.out"; })"

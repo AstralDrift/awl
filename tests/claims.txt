@@ -6,6 +6,7 @@ tests/sandbox.sh | ESCAPED-hostlocal | commands cannot reach the host's localhos
 tests/sandbox.sh | ESCAPED-metadata | commands have no route to the cloud metadata address
 tests/sandbox.sh | INSIDE-shared | commands share a private localhost: a background server is reachable from the next command
 tests/sandbox.sh | network: true refused without a terminal | network: true needs the user's yes; with no terminal the answer is no
+tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes as network: true; with no terminal the answer is no
 tests/tui.py | def lockdown | network: true asks y/n in every mode; a guarded write asks every time
 tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off refuses and overrides AWL_SANDBOX_NET=on
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network

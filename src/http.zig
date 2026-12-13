@@ -147,7 +147,8 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     var host_b: [300]u8 = undefined;
     const default_port = u.port == (if (u.tls) @as(u16, 443) else 80);
     const host = if (default_port) u.name else std.fmt.bufPrint(&host_b, "{s}:{d}", .{ u.name, u.port }) catch u.host;
-    const head = std.fmt.bufPrint(&hb, "{s} {s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: awl\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n", .{ method, u.base, path, host, total }) catch return error.Http;
+    const accept = if (std.mem.eql(u8, method, "GET")) "*/*" else "text/event-stream";
+    const head = std.fmt.bufPrint(&hb, "{s} {s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: awl\r\nAccept: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n", .{ method, u.base, path, host, accept, total }) catch return error.Http;
     try writeOut(fd, u, head);
     if (key) |k| { // written as its own segments: a key of any length (gateway JWTs run to 2 KB)
         try writeOut(fd, u, "Authorization: Bearer ");
@@ -172,6 +173,9 @@ pub const Response = struct {
     crlf: bool = false, // a chunk's trailing CRLF is still unread
     line: Buf = Buf.init(64 << 20),
     carry: usize = 0,
+    html: bool = false, // Content-Type says HTML
+    location_b: [2048]u8 = undefined, // a redirect's Location (fetch)
+    location_n: usize = 0,
 
     fn fill(self: *Response) Error!bool {
         if (self.pos == self.end) {
@@ -219,6 +223,11 @@ pub const Response = struct {
             const val = std.mem.trim(u8, h[c + 1 ..], " \t");
             if (std.ascii.eqlIgnoreCase(name, "transfer-encoding") and std.ascii.indexOfIgnoreCase(val, "chunked") != null) self.chunked = true;
             if (std.ascii.eqlIgnoreCase(name, "content-length")) self.left = std.fmt.parseInt(usize, val, 10) catch null;
+            if (std.ascii.eqlIgnoreCase(name, "content-type")) self.html = std.ascii.indexOfIgnoreCase(val, "html") != null;
+            if (std.ascii.eqlIgnoreCase(name, "location") and val.len <= self.location_b.len) {
+                @memcpy(self.location_b[0..val.len], val);
+                self.location_n = val.len;
+            }
         }
         if (self.chunked) self.left = 0;
     }

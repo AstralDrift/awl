@@ -221,7 +221,8 @@ const schema_core =
     \\{"type":"function","function":{"name":"read","description":"Read a text file. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
     \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}}
+    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
+    \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (the first 2000 lines); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
 ++ (if (with_todo) schema_todo else "");
 const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
 const schema_todo =
@@ -355,7 +356,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
                 refuse(.awl);
                 return r;
             }
-            if (!try networkApproved(p.command.v, out)) return r;
+            if (!try networkApproved(name, p.command.v, out)) return r;
         } else {
             ask_command = p.command.v;
             defer ask_command = "";
@@ -383,6 +384,19 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         defer ro_once = false;
         r.ok = try spawn(&av, @as(u64, if (p.timeout) |x| x.v else 120) * 1000, out, .bash, true);
         if (online) out.add("\n[ran with network, approved by the user for this command only]");
+    } else if (eq(u8, name, "fetch")) {
+        const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
+        sum(&r, name, "{s}", .{p.url.v});
+        if (sandbox.no_net) {
+            out.add("not run: AWL_NETWORK=off: nothing in this session can use the network, and nobody can approve it.");
+            refuse(.env);
+            return r;
+        }
+        if (sandbox.on and !sandbox.net) {
+            if (!try networkApproved(name, p.url.v, out)) return r;
+            verdict.network = true;
+        } else if (!try gate(name, false, p.url.v, out)) return r;
+        r.ok = try fetch(p.url.v, out);
     } else {
         out.print("unknown tool: {s}", .{name});
         verdict.status = .unknown;
@@ -479,17 +493,17 @@ var ro_once = false;
 
 /// A command that wants the network: the user approves this one call, in every mode
 /// (the question shows the exact command). With nobody to ask, no.
-fn networkApproved(cmd: []const u8, out: *Buf) error{Cancel}!bool {
+fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
         refuse(.no_terminal);
         return false;
     };
-    ui.note("this command wants the network (this call only)", .{});
+    ui.note("this {s} call wants the network (this call only)", .{name});
     ask_reason = "use the network";
     asking_once = true;
     defer asking_once = false;
-    return switch (askFor(f, "network", "bash", cmd)) {
+    return switch (askFor(f, "network", name, cmd)) {
         .yes, .always => true,
         .no => blk: {
             refuse(.user);
@@ -501,6 +515,156 @@ fn networkApproved(cmd: []const u8, out: *Buf) error{Cancel}!bool {
             break :blk error.Cancel;
         },
     };
+}
+
+/// fetch: GET `url0`, following up to 5 redirects; the body (HTML as plain text) is saved to
+/// /tmp/awl-PID-N.txt and shown the way read shows that file.
+fn fetch(url0: []const u8, out: *Buf) error{Cancel}!bool {
+    const keep_idle = http.idle_ms;
+    http.idle_ms = 30_000; // a stalled site ends the call, not the session
+    defer http.idle_ms = keep_idle;
+    var ub: [2][2048]u8 = undefined;
+    var url = url0;
+    var raw = Buf.init(64 << 20);
+    defer raw.free();
+    var hops: usize = 0;
+    var status: u16 = 0;
+    var html = false;
+    while (true) : (hops += 1) {
+        const u_s = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
+        const host_at = if (std.mem.indexOf(u8, u_s, "://")) |i| i + 3 else return fetchErr(out, url, "not an http:// or https:// URL");
+        const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
+        var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
+        u.base = if (slash < u_s.len) u_s[slash..] else "/";
+        http.resolve(&u) catch return fetchErr(out, url, "cannot resolve the host name");
+        const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
+        var resp = http.Response{ .fd = fd, .tls = u.tls };
+        defer resp.deinit();
+        http.send(fd, u, "GET", "", null, &.{}) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
+        resp.readHead() catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "no HTTP reply");
+        status = resp.status;
+        const loc = resp.location_b[0..resp.location_n];
+        if (status >= 300 and status < 400 and loc.len > 0) {
+            if (hops == 5) return fetchErr(out, url, "more than 5 redirects");
+            const nb = &ub[hops % 2]; // url may live in the other one
+            url = if (std.mem.indexOf(u8, loc, "://") != null)
+                std.fmt.bufPrint(nb, "{s}", .{loc}) catch return fetchErr(out, url, "redirect URL too long")
+            else if (std.mem.startsWith(u8, loc, "/"))
+                std.fmt.bufPrint(nb, "{s}{s}", .{ u_s[0..slash], loc }) catch return fetchErr(out, url, "redirect URL too long")
+            else
+                std.fmt.bufPrint(nb, "{s}/{s}", .{ u_s[0..if (slash < u_s.len) std.mem.lastIndexOfScalar(u8, u_s, '/').? else slash], loc }) catch return fetchErr(out, url, "redirect URL too long");
+            continue;
+        }
+        html = resp.html;
+        while (resp.body() catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the reply broke off")) |b| {
+            if (raw.len + b.len > 8 << 20) break; // 8 MB is plenty of page
+            raw.add(b);
+        }
+        break;
+    }
+    var text = Buf.init(64 << 20);
+    defer text.free();
+    if (html) htmlText(raw.items(), &text) else text.add(raw.items());
+    var pb: [64]u8 = undefined;
+    var path: []const u8 = "";
+    var fd: sys.fd_t = -1;
+    var tries: usize = 0;
+    while (fd < 0 and tries < 8) : (tries += 1) { // a planted name is skipped, never followed
+        log_seq += 1;
+        path = std.fmt.bufPrint(&pb, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch "";
+        fd = sys.open(path, log_flags, 0o600) catch -1;
+    }
+    if (fd < 0) return fetchErr(out, url, "cannot save it under /tmp");
+    sys.writeAll(fd, text.items()) catch {};
+    sys.close(fd);
+    out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}]\n", .{ status, url, text.len, if (html) " as text" else "", path });
+    _ = read(path, 1, 2000, out);
+    return status < 400;
+}
+
+fn tls_detail() []const u8 {
+    return @import("tls.zig").detail;
+}
+
+fn fetchErr(out: *Buf, url: []const u8, why: []const u8) bool {
+    out.print("not fetched: {s}: {s}", .{ url, why });
+    return false;
+}
+
+/// HTML as plain text: tags dropped (a block tag ends the line), script, style and comments
+/// dropped, whitespace collapsed outside <pre>, the common entities decoded.
+fn htmlText(s: []const u8, out: *Buf) void {
+    const blocks = [_][]const u8{ "p", "div", "br", "li", "tr", "pre", "table", "ul", "ol", "dl", "dt", "dd", "blockquote", "hr", "title", "section", "article", "header", "footer", "nav", "main", "form", "h1", "h2", "h3", "h4", "h5", "h6", "caption" };
+    var i: usize = 0;
+    var pre: usize = 0;
+    var space = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '<') {
+            if (std.mem.startsWith(u8, s[i..], "<!--")) {
+                i = if (std.mem.indexOfPos(u8, s, i + 4, "-->")) |e| e + 3 else s.len;
+                continue;
+            }
+            const end = std.mem.indexOfScalarPos(u8, s, i, '>') orelse s.len;
+            const tag = s[i + 1 .. end];
+            i = @min(end + 1, s.len);
+            const close = tag.len > 0 and tag[0] == '/';
+            var k: usize = @intFromBool(close);
+            while (k < tag.len and std.ascii.isAlphanumeric(tag[k])) k += 1;
+            const name = tag[@intFromBool(close)..k];
+            if (!close and (std.ascii.eqlIgnoreCase(name, "script") or std.ascii.eqlIgnoreCase(name, "style"))) {
+                var cb: [9]u8 = undefined;
+                const closing = std.fmt.bufPrint(&cb, "</{s}", .{name}) catch "</";
+                i = std.ascii.indexOfIgnoreCasePos(s, i, closing) orelse s.len;
+                continue;
+            }
+            if (std.ascii.eqlIgnoreCase(name, "pre")) pre = if (close) pre -| 1 else pre + 1;
+            var block = false;
+            for (blocks) |b| block = block or std.ascii.eqlIgnoreCase(name, b);
+            if (block) {
+                if (out.len > 0 and out.items()[out.len - 1] != '\n') out.byte('\n');
+                space = false;
+            } else if (std.ascii.eqlIgnoreCase(name, "td") or std.ascii.eqlIgnoreCase(name, "th")) space = true;
+            continue;
+        }
+        if (pre == 0 and std.ascii.isWhitespace(c)) {
+            space = true;
+            i += 1;
+            continue;
+        }
+        if (space and out.len > 0 and out.items()[out.len - 1] != '\n') out.byte(' ');
+        space = false;
+        if (c == '&') if (entity(s[i..])) |e| {
+            var eb: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(e.cp, &eb) catch 0;
+            out.add(eb[0..n]);
+            i += e.len;
+            continue;
+        };
+        out.byte(c);
+        i += 1;
+    }
+    if (out.len > 0 and out.items()[out.len - 1] != '\n') out.byte('\n');
+}
+
+/// The character an entity at the start of `s` stands for, and the entity's length.
+fn entity(s: []const u8) ?struct { cp: u21, len: usize } {
+    const semi = std.mem.indexOfScalar(u8, s[0..@min(s.len, 12)], ';') orelse return null;
+    const n = s[1..semi];
+    const named = [_]struct { []const u8, u21 }{ .{ "amp", '&' }, .{ "lt", '<' }, .{ "gt", '>' }, .{ "quot", '"' }, .{ "apos", '\'' }, .{ "nbsp", ' ' } };
+    for (named) |e| if (std.mem.eql(u8, n, e[0])) return .{ .cp = e[1], .len = semi + 1 };
+    if (n.len < 2 or n[0] != '#') return null;
+    const v = (if (n[1] == 'x' or n[1] == 'X') std.fmt.parseInt(u21, n[2..], 16) else std.fmt.parseInt(u21, n[1..], 10)) catch return null;
+    return .{ .cp = if (std.unicode.utf8ValidCodepoint(v)) v else 0xFFFD, .len = semi + 1 };
+}
+
+test "htmlText keeps the words, drops the markup" {
+    var b = Buf.init(4096);
+    defer b.free();
+    htmlText("<html><head><title>T</title><style>p{x}</style><script>if(a<b)x()</SCRIPT></head><body><h1>Format</h1>" ++
+        "<p>A &lt;b&gt; &amp; c&#39;s\n   <a href=x>page</a>.</p><!-- no <p> --><pre>  x = 1\n  y</pre><ul><li>one</li><li>t&#x20AC;o &bogus; &</li></ul>" ++
+        "<table><tr><td>k</td><td>v</td></tr></table></body></html>", &b);
+    try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
 }
 
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
@@ -1673,7 +1837,7 @@ test "a grep or find call (no longer tools) is pointed at bash" {
     try t.expectEqualStrings("unknown tool: nope", out.items());
 }
 
-test "the tools sent to the model are read, write, edit, bash, todo" {
+test "the tools sent to the model are read, write, edit, bash, fetch, todo" {
     var out = Buf.init(1 << 16);
     schema(&out);
     var names_seen = Buf.init(1 << 10);
@@ -1683,7 +1847,7 @@ test "the tools sent to the model are read, write, edit, bash, todo" {
         names_seen.add(x[0..std.mem.indexOfScalar(u8, x, '"').?]);
         names_seen.byte(' ');
     }
-    try t.expectEqualStrings(if (with_todo) "read write edit bash todo " else "read write edit bash ", names_seen.items());
+    try t.expectEqualStrings(if (with_todo) "read write edit bash fetch todo " else "read write edit bash fetch ", names_seen.items());
 }
 
 test "read marks the first line and every 10th line" {
