@@ -8,6 +8,7 @@ Env (host side, read when the job starts):
   AWL_TB_MODEL model id
   AWL_*        any other awl setting (e.g. AWL_THINK_MAX=4096) is passed through to the container
 """
+import json
 import os
 import shlex
 from pathlib import Path
@@ -86,4 +87,59 @@ class HermesFixed(Hermes):
 
     async def exec_as_agent(self, environment, command, *a, **kw):
         command = command.replace("&& hermes version", "&& (hermes --version || hermes --help >/dev/null)")
+        return await super().exec_as_agent(environment, command, *a, **kw)
+
+
+# Same model settings for every harness (2026-12-12): the window the server has (TB_AGENT_CTX), a 65536-token reply cap
+# (TB_MAX_OUT; awl's own default), a reasoning model, and the chat completions API.
+CTX_ENV, OUT_ENV = "TB_AGENT_CTX", "TB_MAX_OUT"
+
+
+def _limits():
+    return int(os.environ.get(CTX_ENV) or 131072), int(os.environ.get(OUT_ENV) or 65536)
+
+
+from harbor.agents.installed.pi import Pi  # noqa: E402
+
+
+class PiFixed(Pi):
+    """Harbor's pi, told the window and the reply cap: Harbor's models.json names only the model, so pi used its
+    defaults (16384 per reply, as the proxy log showed)."""
+
+    def _build_custom_models_json(self, access, model_id):
+        cfg = super()._build_custom_models_json(access, model_id)
+        if cfg:
+            ctx, out = _limits()
+            for p in cfg.get("providers", {}).values():
+                for m in p.get("models", []):
+                    m.update(contextWindow=ctx, maxTokens=out, reasoning=True)
+        return cfg
+
+
+from harbor.agents.installed.opencode import OpenCode  # noqa: E402
+
+
+class OpenCodeLocal(OpenCode):
+    """Harbor's opencode on a provider of its own (local) that speaks chat completions, with the window and reply
+    cap in its model entry. As provider "openai" it used the Responses API, where llama.cpp returned no reasoning
+    text (none in the proxy log, none in opencode's own database), and it knew no limits for the model."""
+
+    def _build_register_config_command(self):
+        model_id = self.model_name.split("/", 1)[1]
+        ctx, out = _limits()
+        config = {"provider": {"local": {
+            "npm": "@ai-sdk/openai-compatible", "name": "local",
+            "options": {"baseURL": self.model_connection.configured_base_url, "apiKey": "local"},
+            "models": {model_id: {"name": model_id, "reasoning": True, "tool_call": True,
+                                  "limit": {"context": ctx, "output": out}}}}}}
+        config = self._deep_merge(config, self._opencode_config)
+        return f"mkdir -p ~/.config/opencode && echo {shlex.quote(json.dumps(config, indent=2))} > ~/.config/opencode/opencode.json"
+
+    async def exec_as_agent(self, environment, command, *a, **kw):
+        flag = f"--model={self.model_name} "
+        if "opencode " in command and flag not in command:  # a Harbor change would otherwise silently drop the local provider
+            raise RuntimeError(f"OpenCodeLocal: {flag!r} not in the opencode command")
+        command = command.replace(flag, "--model=local/" + self.model_name.split("/", 1)[1] + " ")
+        # opencode caps a reply at 32000 tokens whatever the model's limit says; this setting lifts that cap
+        kw["env"] = dict(kw.get("env") or {}, OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=str(_limits()[1]))
         return await super().exec_as_agent(environment, command, *a, **kw)
