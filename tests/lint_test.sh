@@ -91,6 +91,12 @@ echo '// sys.getenv("AWL_NOT_IN_HELP")' >>src/jint.zig
 echo '| `AWL_NOT_IN_HELP` | a row, but nothing in awl -h |' >>docs/settings.md
 fires "a setting awl -h does not mention" "AWL_NOT_IN_HELP is read by src/ but \`awl -h\`"
 
+echo '| `AWL_NOT_READ` | a row, but nothing in src/ reads it |' >>docs/settings.md
+fires "a settings row nothing reads" "AWL_NOT_READ has a row in docs/settings.md but src/ does not read it"
+
+sed -i 's/^const usage =$/const usage_text =/' src/main.zig
+fires "no usage text for lint to read" "no 'const usage =' block in src/main.zig"
+
 rm docs/safety.md
 fires "no docs/safety.md" "no docs/safety.md"
 

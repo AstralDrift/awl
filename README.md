@@ -6,9 +6,8 @@ awl is a small coding agent for the Linux terminal. You describe a task. A langu
 your files, edits them and runs commands until the task is done. You can watch, steer or stop it
 at any time.
 
-It is one static binary under 1 MB. It works with any
-OpenAI-compatible server: a model on your own GPU, a hosted API such as OpenRouter, or Gemini.
-The commands the model runs are sandboxed.
+It is one static binary under 1 MB. It works with any OpenAI-compatible server: a model on your
+own GPU, a hosted API such as OpenRouter, or Gemini. The commands the model runs are sandboxed.
 
 ## Install
 
@@ -21,9 +20,10 @@ Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
     git clone https://github.com/AstralDrift/awl && cd awl
     mise install
     mise exec -- zig build
-    cp zig-out/bin/awl ~/.local/bin/
+    cp zig-out/bin/awl ~/.local/bin/    # or any folder on your PATH
 
-Or download a binary from [Releases](https://github.com/AstralDrift/awl/releases). This README
+Or download a binary from [Releases](https://github.com/AstralDrift/awl/releases)
+and [verify it](docs/releasing.md#verifying-a-download) (releases after v0.1.0). This README
 describes `main`, which is ahead of the last release ([CHANGELOG.md](CHANGELOG.md)).
 
 ## First run
@@ -33,12 +33,13 @@ Start awl in the project you want to work on:
     cd my-project
     awl
 
-With no settings, awl talks to Omarchy Local AI on this machine. For any other server, set three
-variables first:
+With no settings, awl looks for a model server on this machine at `http://127.0.0.1:12434`, where
+Omarchy Local AI serves one. If none answers, awl says so and exits. For any other server, say
+where it is first:
 
     export AWL_URL=https://api.example.com
     export AWL_KEY=your-api-key
-    export AWL_MODEL=your-model-name
+    export AWL_MODEL=your-model-name     # if not set: the first model the server lists
     awl
 
 Gemini on Google Cloud has its own page: [docs/gemini.md](docs/gemini.md).
@@ -47,7 +48,7 @@ Then type what you want and press Enter:
 
     › the tests in tests/test_api.py fail, find out why and fix it
 
-To run one task without the TUI, for a script or CI:
+To run one task and exit, for a script or CI:
 
     awl -p "fix the failing test"
 
@@ -69,7 +70,7 @@ To run one task without the TUI, for a script or CI:
   them, and your saved conversations.
 - **Ctrl-D** quits.
 
-`/help` lists every key and command. The full guide is [docs/using.md](docs/using.md).
+`/help` lists the keys and commands. The full guide is [docs/using.md](docs/using.md).
 
 ## What is sandboxed
 
@@ -86,13 +87,12 @@ The commands the model runs go through bubblewrap. Inside it they:
 
 What the sandbox does not do:
 
-- It does not make every repository inside the project safe for your own git. A command can create a
-  repository in a subfolder, or change a submodule's config, and git runs programs that such a config
-  names: when you use git in that folder, and, if it is a submodule or was added with `git add`, on
-  `git status`, `git diff` and `git commit` at the top too.
-  [docs/safety.md](docs/safety.md) has the details.
-- It does not hide the rest of your files. Commands can read other projects and documents, and
-  anything the model reads is sent to the server you chose.
+- It does not hide the rest of your files. Commands can read other projects, documents and
+  passwords kept in plain files such as `~/.netrc` and `~/.git-credentials`, and anything the
+  model reads is sent to the server you chose.
+- It does not make a repository or submodule inside the project safe for your own git. A command can
+  change its config, and git runs programs a config names, sometimes on a plain `git status` at the
+  top ([docs/safety.md](docs/safety.md)).
 - It does not cover commands you run yourself with `!command`.
 - It is not a virtual machine: commands share your kernel. It is built to contain a careless or
   misled model.
@@ -108,6 +108,9 @@ every rule and its limits, and where each one is tested are in [docs/safety.md](
 
 - Each conversation is a file in `~/.local/state/awl/sessions/`, readable only by you. Nothing
   deletes them but you (← then Backspace).
+- Between the messages, that file records when each prompt, request and tool call happened, how
+  long it took, how it ended and who decided. `awl log` lists them; `awl log SESSION` prints one
+  as a timeline. Fields, and what is not recorded: [docs/log.md](docs/log.md).
 - The prompts you typed are in `~/.local/state/awl/history`.
 - Your conversation goes to the server in `AWL_URL` and to no one else. There is no telemetry.
 
@@ -128,6 +131,7 @@ awl also reads `AGENTS.md` files (your project's instructions for agents) and Ag
 ## More
 
 - [docs/using.md](docs/using.md): every key and command, background agents, long sessions
+- [docs/log.md](docs/log.md): what a session records, and `awl log`
 - [docs/safety.md](docs/safety.md): the sandbox in full
 - [docs/settings.md](docs/settings.md): every setting
 - [docs/embedding.md](docs/embedding.md): running awl from a script or another program

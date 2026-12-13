@@ -145,19 +145,13 @@ then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sa
 # Against the commit this branch left main at, so a later change on main is not held against it.
 cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
-# Until 2026-12-12 the same text was README's "## Safety" section, with docs/ in its links and its
-# headings one level down. A base that old is read from there, so moving the text is not a change.
-safety_at() {
-  git show "$1:docs/safety.md" 2>/dev/null ||
-    git show "$1:README.md" | sed -n '/^## Safety/,/^## /p' | sed '$d; 1s/^## /# /; s/^### /## /; s|](docs/|](|g'
-}
 if [ ! -s docs/safety.md ]; then
   fail "no docs/safety.md (tests/lint.sh compares it with tests/claims.txt)"
 elif ! grep -q '](docs/safety.md)' README.md; then
   fail "README does not link docs/safety.md"
 elif [ -z "$cbase" ]; then
   echo "skip docs/safety.md vs claims (no main ref)"
-elif [ "$(safety_at "$cbase")" != "$(cat docs/safety.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
+elif [ "$(git show "$cbase:docs/safety.md" 2>/dev/null)" != "$(cat docs/safety.md)" ] && git diff --quiet "$cbase" -- tests/claims.txt; then
   fail "docs/safety.md changed but tests/claims.txt did not: name the check that proves the new promise"
 else ok "docs/safety.md and tests/claims.txt move together"; fi
 
@@ -218,12 +212,21 @@ if bash tests/attribution_test.sh >/dev/null 2>&1; then ok "attribution check re
 d=0
 # Read through sys.getenv, or through main.zig's num() (AWL_TIMEOUT and AWL_CTX are read only that
 # way and had no row).
-for v in $(grep -ohE '(getenv|num)\("AWL_[A-Z_]*"' src/*.zig | sed 's/.*("//; s/"$//' | sort -u); do
+read_vars=$(grep -ohE '(getenv|num)\("AWL_[A-Z_]*"' src/*.zig | sed 's/.*("//; s/"$//' | sort -u)
+# The usage text alone: all of main.zig also holds the line that reads the setting, which made
+# this half pass for every setting main.zig reads, whatever `awl -h` said.
+usage=$(sed -n '/^const usage =$/,/^;$/p' src/main.zig)
+[ -n "$usage" ] || { fail "no 'const usage =' block in src/main.zig (tests/lint.sh reads \`awl -h\` from it)"; d=1; }
+for v in $read_vars; do
   [ "$v" = AWL_RSS ] && continue
   grep -q "^| \`$v\` |" docs/settings.md || { fail "$v is read by src/ but has no row in docs/settings.md"; d=1; }
-  grep -q "$v" src/main.zig || { fail "$v is read by src/ but \`awl -h\` (main.zig usage) does not mention it"; d=1; }
+  echo "$usage" | grep -qw "$v" || { fail "$v is read by src/ but \`awl -h\` (main.zig usage) does not mention it"; d=1; }
 done
-[ $d = 1 ] || ok "every AWL_* setting is in docs/settings.md and in awl -h"
+# And the other way: a row for a setting nothing reads is a setting that was removed or misspelled.
+for v in $(sed -n 's/^| `\(AWL_[A-Z_]*\)` |.*/\1/p' docs/settings.md); do
+  echo "$read_vars" | grep -qx "$v" || { fail "$v has a row in docs/settings.md but src/ does not read it"; d=1; }
+done
+[ $d = 1 ] || ok "every AWL_* setting is in docs/settings.md and in awl -h, and every row is a setting"
 
 # arena/tasks and arena/qa hold task fixtures with planted bugs; they are not linted.
 sh_files=$(git ls-files '*.sh' ':!arena/tasks' ':!arena/qa')

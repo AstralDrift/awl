@@ -6,6 +6,7 @@ const http = @import("http.zig");
 const sys = @import("sys.zig");
 const ui = @import("ui.zig");
 const Buf = @import("buf.zig").Buf;
+const redact = @import("redact.zig");
 
 pub const Cfg = struct {
     url: http.Url,
@@ -116,13 +117,29 @@ pub var detail: [512]u8 = undefined;
 /// HTTP status of the last non-200 reply (0 when the failure was not an HTTP status).
 pub var last_status: u16 = 0;
 pub var detail_len: usize = 0;
+var key: []const u8 = ""; // the key of the request in progress
+
+/// Keep `s`, what the server said, for the screen and the session's records. Servers quote the key
+/// they refuse: it is withheld whatever its shape (8 bytes or more: a stand-in such as "none" is no
+/// secret), and so are the shapes redact.zig knows, before the text is cut.
 fn setDetail(s: []const u8) void {
-    detail_len = @min(s.len, detail.len);
-    @memcpy(detail[0..detail_len], s[0..detail_len]);
+    var b = Buf.init(s.len * 2);
+    defer b.free();
+    var rest = s;
+    if (key.len >= 8) while (std.mem.indexOf(u8, rest, key)) |i| {
+        b.add(rest[0..i]);
+        b.add(redact.marker);
+        rest = rest[i + key.len ..];
+    };
+    b.add(rest);
+    if (redact.on) b.len = redact.scan(b.items()).len;
+    detail_len = @min(b.len, detail.len);
+    @memcpy(detail[0..detail_len], b.items()[0..detail_len]);
 }
 
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
+    key = cfg.key orelse "";
     const fd = try http.connect(cfg.url);
     var r = http.Response{ .fd = fd, .tls = cfg.url.tls };
     defer r.deinit();
@@ -131,12 +148,12 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     if (r.status != 200) {
         var eb = Buf.init(4096);
         defer eb.free();
+        eb.print("HTTP {d}: ", .{r.status});
         while (try r.body()) |b| {
             eb.add(b);
             if (eb.full()) break;
         }
-        var tmp: [512]u8 = undefined;
-        setDetail(std.fmt.bufPrint(&tmp, "HTTP {d}: {s}", .{ r.status, eb.items() }) catch "HTTP error");
+        setDetail(eb.items());
         last_status = r.status;
         return error.Status;
     }

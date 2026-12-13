@@ -3,8 +3,9 @@ name: Release
 # Push a tag vX.Y.Z (matching build.zig.zon's version) on a main commit that passed CI to
 # publish awl-linux-x86_64, awl-linux-aarch64 and SHA256SUMS. Both runners build both
 # binaries with scripts/release.sh; the release goes out only if all four builds are
-# byte-identical. Run it by hand (workflow_dispatch) to check reproducibility without
-# publishing. Steps: docs/releasing.md.
+# byte-identical, with a signed build provenance attestation. Run it by hand
+# (workflow_dispatch) on a branch to check reproducibility without publishing; on a tag it
+# publishes. Steps: docs/releasing.md.
 on:
   push:
     tags: ["v*"]
@@ -44,7 +45,7 @@ jobs:
           echo "$runs"
           for job in "lint" "test (ubuntu-24.04)" "test (ubuntu-24.04-arm)"; do
             echo "$runs" | grep -qxF "$job=success" ||
-              { echo "CI job '$job' has not passed on $SHA (still running? wait, then re-run this workflow)"; exit 1; }
+              { echo "CI job '$job' has not passed on $SHA. Still running: wait. Never ran or was cancelled: gh workflow run ci.yml --ref $GITHUB_REF_NAME. Then re-run this workflow."; exit 1; }
           done
 
   build:
@@ -90,7 +91,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: write # create the release
+      id-token: write # sign the attestation as this workflow
+      attestations: write # store it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,6 +104,20 @@ jobs:
           cat release-*/SHA256SUMS
           cmp release-ubuntu-24.04/SHA256SUMS release-ubuntu-24.04-arm/SHA256SUMS
           cd release-ubuntu-24.04 && sha256sum -c SHA256SUMS
+      - name: Attest that this workflow built both binaries from this tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-ubuntu-24.04/awl-linux-*
+      - name: The attestation verifies with the command in docs/releasing.md
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in release-ubuntu-24.04/awl-linux-*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
       - name: Publish
         if: startsWith(github.ref, 'refs/tags/')
         env:
@@ -113,6 +130,7 @@ jobs:
             awk -v tag="$GITHUB_REF_NAME" '/^## /{p = index($0, "## " tag) == 1} p' ../CHANGELOG.md | tail -n +2
             echo
             echo 'Static Linux binaries (no libc). Check a download with `sha256sum -c SHA256SUMS --ignore-missing`.'
+            echo "Verify that this repository's CI built it: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF\`."
             echo
             echo '```'
             cat SHA256SUMS

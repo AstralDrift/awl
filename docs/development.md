@@ -12,7 +12,7 @@ OpenAI-compatible server on a local port.
 
 ## Running the tests
 
-    zig build lint && zig build test    # before every push (AGENTS.md): about 5 s
+    zig build lint && zig build test    # before every push: about 5 s
     tests/all.sh                        # everything below, one suite after another: about 3 minutes
 
 `tests/all.sh` prints one line per suite and every check that was skipped. Run the suites one at

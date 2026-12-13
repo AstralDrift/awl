@@ -22,6 +22,7 @@ tests/sandbox.sh | read and bash hide ~/.ssh, the sandbox starts | secrets stay 
 tests/sandbox.sh | project is the home folder: write refuses | write/edit never reach secrets or session files, even inside a writable place
 tests/sandbox.sh | ESCAPED-sessions | commands cannot read other sessions
 tests/sandbox.sh | ESCAPED-viewwrite | this run's session view is read-only to commands
+tests/sandbox.sh | ESCAPED-sessionwrite | commands cannot change, truncate or delete a session file, this run's record included
 tests/sandbox.sh | read and rg hide other sessions | read and searches through bash refuse other sessions
 tests/sandbox.sh | ESCAPED-runuser | /run/user (the user's bus and sockets) is hidden
 tests/sandbox.sh | ESCAPED-dbus | the user's D-Bus session is unreachable
