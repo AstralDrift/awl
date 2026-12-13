@@ -7,6 +7,7 @@
 #        arena/tb.sh awl $(arena/tb.sh --dev)       daytime set, <= ~10 min (also --smoke)
 #
 # - Tasks: arena/results/tb/tb2/terminal-bench (harbor dataset download terminal-bench@2.0).
+# - TB_SET k=v,...: sampling the proxy sets on every request (the model card's), so no harness's defaults differ.
 # - Every agent talks to the model through one proxy container (awl-tbproxy) on the
 #   gateway's Docker network: it adds the gateway key (agents only see "local"), logs
 #   tokens per run to results/tb/proxy/RUN.jsonl, and sets the reasoning effort TB_REASONING
@@ -15,7 +16,8 @@
 #   sweep.sh sets TB_TAG to the recipe id. TB_CTX: the window every agent is told (default: the server's).
 # - Task containers join that network through a compose overlay (ufw blocks container ->
 #   host); terminus-2 runs on the host and uses the proxy's 127.0.0.1 port.
-# - TB_N: concurrent trials (default 2; one GPU). Keep the total across agents run at once
+# - TB_N: concurrent trials (default 1: the server answers one request at a time, so a second trial only makes
+#   both wait and makes times noisy). Keep the total across agents run at once
 #   under ~25: each trial gets its own Docker network and the default address pools run out
 #   ("all predefined address pools have been fully subnetted"). TB_TASKS: task directory (default 2.0;
 #   2.1 is results/tb/tb21/terminal-bench-2-1 via harbor dataset download terminal-bench/terminal-bench-2-1).
@@ -79,7 +81,7 @@ CTX=${TB_CTX:-$CTX} # the window every agent is told: sweep.sh pins one for all 
 docker inspect "$PROXY" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | grep -qw -- "$NET" ||
   docker rm -f "$PROXY" >/dev/null 2>&1 || true
 PARGS=(-u /proxy.py "${UPARGS[@]}" --out /out --port "$PORT" --host 0.0.0.0
-  --key-file /key --model "$MODEL" --ctx "$CTX" --reasoning "${TB_REASONING:-medium}")
+  --key-file /key --model "$MODEL" --ctx "$CTX" --reasoning "${TB_REASONING:-medium}" ${TB_SET:+--set "$TB_SET"})
 # a proxy left by a run that was killed may pin another model, window or effort: replace it, unless a job is using it
 have=$(docker inspect "$PROXY" --format '{{join .Args " "}}' 2>/dev/null || true)
 if [ -n "$have" ] && [ "$have" != "${PARGS[*]}" ]; then
@@ -101,14 +103,16 @@ sed "s/@NET@/$NET/" "$HERE/harbor/gateway-net.yaml.in" >"$OVERLAY"
 CBASE=http://$PIP:$PORT/run/$RUN # as seen from task containers
 HBASE=http://127.0.0.1:$PORT/run/$RUN # as seen from the host
 export OPENAI_API_KEY=local
-ARGS=(-p "${TB_TASKS:-$TB/tb2/terminal-bench}" -o "$TB/jobs" --job-name "$RUN-$(date +%m%d-%H%M%S)" -n "${TB_N:-2}" -y
+ARGS=(-p "${TB_TASKS:-$TB/tb2/terminal-bench}" -o "$TB/jobs" --job-name "$RUN-$(date +%m%d-%H%M%S)" -n "${TB_N:-1}" -y
   --extra-docker-compose "$OVERLAY")
 Z=$(cd "$REPO" && mise where zig) && export PATH="$Z:$PATH"
 case $AGENT in
-awl)
-  BIN=$TB/awl-$(git -C "$REPO" rev-parse --short HEAD) # frozen copy for this job
-  (cd "$REPO" && zig build -Doptimize=ReleaseSmall) && cp "$REPO/zig-out/bin/awl" "$BIN"
-  export AWL_BIN=$BIN AWL_TB_URL=$CBASE AWL_TB_MODEL=$MODEL PYTHONPATH=$REPO
+awl|awl-lean)
+  # awl-lean: awl built from another checkout (AWL_LEAN_SRC, e.g. a pull request's worktree), for an A/B in one night
+  SRC=$REPO; [ "$AGENT" = awl-lean ] && SRC=${AWL_LEAN_SRC:?tb: awl-lean needs AWL_LEAN_SRC, the checkout to build}
+  BIN=$TB/awl-$(git -C "$SRC" rev-parse --short HEAD) # frozen copy for this job
+  (cd "$SRC" && zig build -Doptimize=ReleaseSmall) && cp "$SRC/zig-out/bin/awl" "$BIN" || exit 2
+  export AWL_BIN=$BIN AWL_TB_URL=$CBASE AWL_TB_MODEL=$MODEL PYTHONPATH=$REPO AWL_MAX_TOKENS=${TB_MAX_OUT:-65536}
   ARGS+=(-a arena.harbor.awl_agent:Awl) ;;
 terminus-2)
   ARGS+=(-a terminus-2 -m "openai/$MODEL" --ak "api_base=$HBASE/v1"
@@ -117,12 +121,15 @@ mini-swe-agent)
   export OPENAI_API_BASE=$CBASE/v1 OPENAI_BASE_URL=$CBASE/v1
   export PYTHONPATH=$REPO
   ARGS+=(-a arena.harbor.awl_agent:MiniSweAgentFixed -m "openai/$MODEL") ;;
+# pi and opencode get what awl gets: the window, a 65536-token reply cap, a reasoning model at TB_REASONING, the chat
+# completions API, and a fixed version (TB_PI_VERSION, TB_OC_VERSION), set in their own model config (harbor/awl_agent.py).
 pi)
-  export OPENAI_BASE_URL=$CBASE/v1
-  ARGS+=(-a pi -m "openai/$MODEL" --ak model_api=openai-completions) ;;
+  export OPENAI_BASE_URL=$CBASE/v1 PYTHONPATH=$REPO TB_AGENT_CTX=$CTX
+  ARGS+=(-a arena.harbor.awl_agent:PiFixed -m "openai/$MODEL" --ak model_api=openai-completions
+    --ak "thinking=${TB_REASONING:-medium}" --ak "version=${TB_PI_VERSION:-1.10.0}") ;;
 opencode)
-  export OPENAI_BASE_URL=$CBASE/v1
-  ARGS+=(-a opencode -m "openai/$MODEL") ;;
+  export OPENAI_BASE_URL=$CBASE/v1 PYTHONPATH=$REPO TB_AGENT_CTX=$CTX
+  ARGS+=(-a arena.harbor.awl_agent:OpenCodeLocal -m "openai/$MODEL" --ak "version=${TB_OC_VERSION:-1.19.6}") ;;
 hermes)
   export OPENAI_BASE_URL=$CBASE/v1 PYTHONPATH=$REPO
   ARGS+=(-a arena.harbor.awl_agent:HermesFixed -m "openai/$MODEL") ;;

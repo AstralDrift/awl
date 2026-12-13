@@ -37,7 +37,7 @@ var live_path: []const u8 = ""; // the .live file
 var cur_step: usize = 0;
 var doing_b: [160]u8 = undefined;
 var now_doing: []const u8 = "";
-var ask_b: [400]u8 = undefined;
+var ask_mem = Buf.init(64 << 20); // the whole question: a command can be long
 var now_ask: []const u8 = "";
 var since: i64 = 0; // wall clock when the state last changed
 var run_t0: i64 = 0;
@@ -122,7 +122,7 @@ fn writeSoon() void {
 
 fn write() void {
     if (live_fd < 0) return;
-    var b = Buf.init(4096);
+    var b = Buf.init(8192 + now_ask.len * 6); // an escaped byte is at most 6
     defer b.free();
     b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"doing\":", .{
         linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,
@@ -203,7 +203,9 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
 /// --bg: an approval question. Waits for `<session>.answer` (written by the dashboard), or a stop.
 pub fn bgAsk() tools.Answer {
     _ = putSidecar(session.path, ".answer", ""); // a second y to the last question is no answer to this one
-    now_ask = std.fmt.bufPrint(&ask_b, "{s}{s}{s}", .{ tools.ask_reason, if (tools.ask_reason.len > 0) ": " else "", now_doing }) catch now_doing;
+    ask_mem.reset();
+    ask_mem.print("{s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text });
+    now_ask = ask_mem.items();
     set(.waiting);
     notify("needs your approval");
     var ab: [600]u8 = undefined;
@@ -303,6 +305,7 @@ pub const Info = struct {
     pub fn doing(i: *const Info) []const u8 {
         return i.doing_b[0..i.doing_n];
     }
+    /// Its start, for one row of a list; readQuestion has all of it.
     pub fn question(i: *const Info) []const u8 {
         return i.ask_b[0..i.ask_n];
     }
@@ -336,6 +339,27 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.ask_n = field(j, "ask", &out.ask_b).len;
     out.doing_n = field(j, "doing", &out.doing_b).len;
     return true;
+}
+
+/// All of the question the session at `jsonl` waits on, into `out` ("" when there is none, or its
+/// status file is being written right now).
+pub fn readQuestion(jsonl: []const u8, out: *Buf) []const u8 {
+    out.reset();
+    var pb: [600]u8 = undefined;
+    const f = sys.open(sidecar(jsonl, ".live", &pb), .{ .CLOEXEC = true }, 0) catch return "";
+    defer sys.close(f);
+    var b = Buf.init(out.cap * 6);
+    defer b.free();
+    while (true) {
+        const dst = b.extend(1 << 16);
+        const n = sys.read(f, dst) catch return "";
+        b.truncate(b.len - (dst.len - n));
+        if (n == 0) break;
+    }
+    if (!std.mem.endsWith(u8, b.items(), "\"}\n")) return "";
+    const q = field(b.items(), "ask", out.extend(b.len));
+    out.truncate(q.len);
+    return q;
 }
 
 /// Integer field `key` of a flat JSON object awl wrote (0 when missing).

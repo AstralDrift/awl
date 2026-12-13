@@ -92,7 +92,15 @@ assert m[6]["content"].startswith("./hello.txt:1:hello awl\n"), m[6]["content"]
 assert reqs[0]["stream"] is True
 names = [t["function"]["name"] for t in reqs[0]["tools"]]
 assert names == ["read", "write", "edit", "bash", "todo"], names  # no grep/find tools: the model searches through bash
-assert "Search with grep, rg or find through bash." in m[0]["content"] and "Tools: read, write, edit, bash, todo." in m[0]["content"], m[0]["content"]
+bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "bash"][0]
+assert "search files too (ls, grep, rg, find)" in bash, bash
+# the system prompt says what awl is and where it runs; how to work is left to the model
+lines = m[0]["content"].split("\n")
+assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools." and lines[1].startswith("Working directory: "), m[0]["content"]
+assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
+assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
+rd = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "read"][0]
+assert "Up to 2000 lines per call" in rd and "first 8 KB and last 12 KB" in bash, (rd, bash)
 EOF
 stop
 
@@ -113,6 +121,22 @@ else:
     assert "\nSystem:" not in sysmsg, sysmsg[:300]
 EOF2
 stop
+# 2a2. the system prompt states whether commands have the network (a model told nothing assumed it was offline)
+for net in on off; do
+  serve "$W/hi.json"
+  (cd "$W" && AWL_SANDBOX=off AWL_NETWORK=$([ $net = off ] && echo off) "$AWL" -p hi >/dev/null 2>&1)
+  python3 - "$LOG" "$net" <<'EOF2' && ok "system prompt states the network ($net, no sandbox)" || bad "system prompt network $net" "see above"
+import json, sys
+req = json.loads(open(sys.argv[1]).readline())
+lines = req["messages"][0]["content"].split("\n")
+want = {"on": "Commands run without a sandbox; network on.",
+        "off": "Commands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)."}[sys.argv[2]]
+assert [l for l in lines if l.startswith("Commands run ")] == [want], lines[:8]
+bash = [t for t in req["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["network"]["description"]
+assert bash == "the command uses the internet (install, download, clone, fetch a page)", bash
+EOF2
+  stop
+done
 # 2b. a model command still running at its timeout is not killed: it goes on as a background job
 mkdir -p "$W/slowp"
 cat >"$W/slow.json" <<'EOF2'
@@ -297,26 +321,26 @@ assert "SECRET-BODY" not in s
 EOF
 stop
 
-# 2e. flags and settings that shape the request: --effort, --model, AWL_REASONING=off, AWL_ROOTCAUSE=0,
+# 2e. flags and settings that shape the request: --effort, --model, AWL_REASONING=off,
 # AWL_SYSTEM, AWL_CTX; the first run is the control with none of them
 echo '[{"content":"ok"}]' >"$W/fl.json"
 echo "CUSTOM-SYSTEM-PROMPT" >"$W/sys.txt"
 serve "$W/fl.json"
 (cd "$W" && "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && "$AWL" -p hi --effort high --model other-model >/dev/null 2>&1)
-(cd "$W" && AWL_REASONING=off AWL_ROOTCAUSE=0 "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_REASONING=off "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && AWL_SYSTEM=$W/sys.txt AWL_CTX=8000 "$AWL" -p hi >/dev/null 2>&1)
-python3 - "$LOG" <<'EOF2' && ok "--effort, --model, AWL_REASONING=off, AWL_ROOTCAUSE=0, AWL_SYSTEM and AWL_CTX reach the request" || bad "flags and settings in the request" "see above"
+python3 - "$LOG" <<'EOF2' && ok "--effort, --model, AWL_REASONING=off, AWL_SYSTEM and AWL_CTX reach the request" || bad "flags and settings in the request" "see above"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 4, len(r)
 sysmsg = [x["messages"][0]["content"] for x in r]
-builtin, root = "You are awl, a coding agent in a terminal.", "\n- Fix root causes, not symptoms:"
+builtin = "You are awl, a coding agent in a terminal."
 assert (r[0]["model"], r[0]["reasoning_effort"], r[0]["max_tokens"]) == ("fake-model", "medium", 65536), r[0]
-assert sysmsg[0].startswith(builtin) and root in sysmsg[0], sysmsg[0][:300]
+assert sysmsg[0].startswith(builtin), sysmsg[0][:300]
 assert (r[1]["model"], r[1]["reasoning_effort"]) == ("other-model", "high"), (r[1]["model"], r[1].get("reasoning_effort"))
 assert "reasoning_effort" not in r[2], r[2]["reasoning_effort"]
-assert sysmsg[2].startswith(builtin) and root not in sysmsg[2], sysmsg[2][:600]
+assert sysmsg[2].startswith(builtin), sysmsg[2][:600]
 assert sysmsg[3].startswith("CUSTOM-SYSTEM-PROMPT\n") and builtin not in sysmsg[3], sysmsg[3][:300]
 assert 1024 <= r[3]["max_tokens"] <= 8000 - 256, r[3]["max_tokens"]  # AWL_CTX: the reply cap fits the window it names
 EOF2
@@ -1230,7 +1254,8 @@ stop
 # 8e5e. awl killed while a command runs (kill -9, a closed terminal, a power cut): the file has the
 # call and no result. `awl log` shows the command that was running and says the run has no end.
 mkdir -p "$W/kl/proj"
-echo '[{"content":"Deploying.","tool_calls":[{"name":"bash","arguments":{"command":"echo begun; sleep 31.7"}},{"name":"bash","arguments":{"command":"echo next"}}]},{"content":"never"}]' >"$W/kl.json"
+kltag=3$$.7 # this run's own, like stag above: the pkill below must not end another checkout's sleep
+echo '[{"content":"Deploying.","tool_calls":[{"name":"bash","arguments":{"command":"echo begun; sleep '"$kltag"'"}},{"name":"bash","arguments":{"command":"echo next"}}]},{"content":"never"}]' >"$W/kl.json"
 serve "$W/kl.json"
 (cd "$W/kl/proj" && XDG_STATE_HOME=$W/kl/state AWL_SANDBOX=off exec "$AWL" -p "deploy it" >/dev/null 2>&1 </dev/null) &
 klpid=$!
@@ -1238,10 +1263,10 @@ for _ in $(seq 100); do grep -qs '"tool_calls"' "$W"/kl/state/awl/sessions/*.jso
 sleep 0.2
 kill -9 "$klpid"
 wait "$klpid" 2>/dev/null
-pkill -f '^sleep 31\.7$'
+pkill -f "^sleep $kltag\$"
 stop
 got=$(XDG_STATE_HOME=$W/kl/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | sed -n '/^--:--:--/,$p')
-want='--:--:--  bash echo begun; sleep 31.7 · NO RESULT: awl was stopped before this finished, or is still running it
+want='--:--:--  bash echo begun; sleep '"$kltag"' · NO RESULT: awl was stopped before this finished, or is still running it
 
 --:--:--  bash echo next · NO RESULT: awl was stopped before this finished, or is still running it
 

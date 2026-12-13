@@ -633,22 +633,31 @@ var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in t
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
 /// Approval for a command or file change (ask and plan modes): y / Enter, n, and in
-/// ask mode a = allow this and everything after (switches to auto).
+/// ask mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
-    pump(); // keys typed before the question belong to the draft, not the answer
-    const pre = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
+    const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
+    const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
     var qb: [200]u8 = undefined;
-    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{cutCols(pre, 40)}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
-    ui.ask(question);
+    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{pre}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
     setTitle("?");
     defer setTitle("⋯");
-    ui.drawNow();
+    var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
+        const now = [2]u16{ sys.termRows(), sys.termCols() };
+        if (size == null or screen.on and !std.mem.eql(u16, &now, &size.?)) { // --full cuts rows made for another size: asked again
+            if (size != null) ui.answered("the window changed");
+            size = now;
+            screen.scrollBy(-@as(isize, @intCast(screen.scroll))); // a view scrolled up would hide it
+            ui.request(tools.ask_text, tools.asking_once);
+            pump(); // keys typed before the question belong to the draft, not the answer
+            ui.ask(question);
+            ui.drawNow();
+        }
         var p = [2]linux.pollfd{
             .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        _ = sys.check(linux.poll(&p, 2, -1)) catch continue;
+        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else -1)) catch 0 == 0) continue;
         if (p[1].revents != 0) {
             sys.drainSignals();
             ui.answered("stopped");
@@ -695,7 +704,7 @@ fn askUser() tools.Answer {
             'p', 'P' => if (pre.len > 0) {
                 tools.allowPrefix(pre);
                 var ab: [120]u8 = undefined;
-                ui.answered(std.fmt.bufPrint(&ab, "allowed · `{s}` runs without asking from now on", .{cutCols(pre, 40)}) catch "allowed");
+                ui.answered(std.fmt.bufPrint(&ab, "allowed · `{s}` runs without asking from now on", .{pre}) catch "allowed");
                 return .yes;
             },
             'a', 'A' => if (!tools.asking_once) {

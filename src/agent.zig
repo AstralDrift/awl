@@ -88,11 +88,7 @@ var offs: [max_index]usize = undefined;
 var recs: [max_index]session.Rec = undefined;
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete software tasks in the working directory by calling tools.
-    \\- Read a file before you edit it. Use edit for changes, write for new files.
-    \\- Search with grep, rg or find through bash.
-    \\- Check your work: run the tests or the program. Say something works only when tool output shows it.
-    \\- Keep replies short. When done, end with a brief list of changed files and one line with the test/run result — no extra sections.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
 ;
 
 pub fn init(cwd: []const u8) void {
@@ -126,20 +122,16 @@ pub fn init(cwd: []const u8) void {
     var pb: [16384]u8 = undefined;
     const base = if (sys.getenv("AWL_SYSTEM")) |p| (sys.readFile(p, &pb) catch base_prompt) else base_prompt;
     bufm.escape(&head, base);
-    // Root-cause line, on by default since 2026-11-03 (Qwen t3 x3: 30/30 vs 28/30 without it; arena/LOG.md).
-    // AWL_ROOTCAUSE=0 leaves it out (arena A/B against the old prompt).
-    if (!std.mem.eql(u8, sys.getenv("AWL_ROOTCAUSE") orelse "", "0"))
-        bufm.escape(&head, "\n- Fix root causes, not symptoms: when you find a bug, check for other places and other causes with the same flaw, and fix them all.");
     const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
-    var tb: [600]u8 = undefined;
-    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nTools: {s}.\nWorking directory: {s}\nDate: {d}-{d:0>2}-{d:0>2}", .{ tools.names(), cwd, yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
+    var tb: [4608]u8 = undefined;
+    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nWorking directory: {s}\nModel: {s}\nDate: {d}-{d:0>2}-{d:0>2}", .{ cwd, cfg.model, yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
     var ob: [4096]u8 = undefined;
     var nb: [160]u8 = undefined;
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
     var sb: [512]u8 = undefined;
-    if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "");
+    if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "") else if (!sandbox.missing) bufm.escape(&head, if (sandbox.no_net) "\nCommands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)." else "\nCommands run without a sandbox; network on."); // missing bwrap: every command is refused, so no network fact
     addAgentsMd(cwd);
     var hb: [1024]u8 = undefined;
     var rb: [1024]u8 = undefined;
@@ -178,6 +170,12 @@ var model_b: [256]u8 = undefined;
 
 /// Switch models for the next request (the conversation is kept).
 pub fn setModel(name: []const u8) void {
+    // The system prompt's "Model:" fact names the old model: find it before cfg.model (maybe model_b) changes.
+    var from = Buf.init(1 << 16); // reserved, not committed: a start-up model name has no length cap
+    defer from.free();
+    bufm.escape(&from, "\nModel: ");
+    bufm.escape(&from, cfg.model);
+    bufm.escape(&from, "\n");
     // Agent Platform names Google's models "google/…" (as --model does at start).
     const pre: []const u8 = if (auth.platform and std.mem.indexOfScalar(u8, name, '/') == null) "google/" else "";
     const k = @min(pre.len + name.len, model_b.len);
@@ -191,7 +189,14 @@ pub fn setModel(name: []const u8) void {
     head.reset();
     head.add("{\"model\":");
     bufm.str(&head, cfg.model);
-    head.add(tail.items());
+    const t = tail.items();
+    if (std.mem.indexOf(u8, t, from.items())) |i| {
+        head.add(t[0..i]);
+        bufm.escape(&head, "\nModel: ");
+        bufm.escape(&head, cfg.model);
+        bufm.escape(&head, "\n");
+        head.add(t[i + from.len ..]);
+    } else head.add(t);
     session.setMeta(cfg.model, session.start_cwd);
 }
 
@@ -1604,6 +1609,17 @@ fn dropOldReasoning() void {
         msgs.truncate(msgs.len - cut);
         for (i + 1..n_msgs) |q| offs[q] -= cut;
     }
+}
+
+test "a model switch rewrites the request's model and the system prompt's Model: fact" {
+    const saved = cfg.model;
+    defer cfg.model = saved;
+    defer head.reset();
+    head.reset();
+    head.add("{\"model\":\"a\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: a\\nDate: 1\"}");
+    cfg.model = "a";
+    setModel("b/c");
+    try std.testing.expectEqualStrings("{\"model\":\"b/c\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: b/c\\nDate: 1\"}", head.items());
 }
 
 test "reasoning window strips the oldest turns' reasoning, escaped quotes and all" {
