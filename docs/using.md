@@ -9,7 +9,7 @@ todo (a checklist that survives context trimming). There is no search tool: the 
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
 where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
-792 KB for x86_64 and 723 KB for aarch64).
+838 KB for x86_64 and 772 KB for aarch64).
 
 ## Keys
 
