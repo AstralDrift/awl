@@ -25,6 +25,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking |
 | `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` is ignored (CI, sandboxes) |
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
+| `AWL_SANDBOX_HOME` | unset | `path:path`: more of your home folder that commands and `read` may see, read-only (the project, toolchains and caches always are: [safety.md](safety.md#your-home-folder)) |
 | `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` or `/run` that commands may still reach (every other one is hidden) |
 | `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
 | `AWL_STATUS` | `model,ctx,mode,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |

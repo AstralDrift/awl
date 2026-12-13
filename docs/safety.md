@@ -2,14 +2,16 @@
 
 - **Sandbox** (bubblewrap, required by default): the model's commands (bash and background jobs)
   run in one sandbox per session. They see the filesystem read-only and can write only to the project
-  (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: `~/.ssh`,
-  `~/.gnupg`, cloud/gh credentials (`~/.aws`, `~/.config/gcloud`, `~/.gemini`, `~/.config/gh`), keyrings, the Local AI key, awl's session files (all but this run's
+  (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: your home folder, but for the project and the few
+  things a build needs ([below](#your-home-folder)), awl's session files (all but this run's
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
   sockets), sockets under `/tmp` (two levels deep), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
   namespaces. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md` and `.agents/` are read-only to them,
   since git runs hooks and fsmonitor outside the sandbox and the next session reads those instructions.
   `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
+- **Your home folder** is empty to the model, commands and `read` alike, except for the project and what
+  is listed under [Your home folder](#your-home-folder). `AWL_SANDBOX_HOME=path:path` shows more.
 - **Git on your side of the sandbox.** git runs programs its config names, so a command may not decide
   which config your git reads. One rule: in the project's `.git`, every file that names a config, hooks
   or another git folder is read-only to commands, and neither it nor a folder above it can be moved. That covers
@@ -65,6 +67,44 @@
   commands, so the model investigates and proposes; its commands run with the project mounted read-only.
   `AWL_MODE` sets the starting mode. With no terminal (`awl -p`) nobody can approve, so `ask` refuses
   every command and file change.
+
+## Your home folder
+
+Commands see an empty home folder with these put back, and `read` follows the same list:
+
+| What | Access |
+|---|---|
+| the project (and, for a linked worktree or submodule, the repository it belongs to) | write (a submodule's repository: read) |
+| caches: `~/.cache`, `~/.npm`, `~/.cargo/registry`, `~/go/pkg`; `AWL_SANDBOX_WRITE` folders | write |
+| every folder on your `PATH`, with the `lib` beside a `bin`, and all of a version manager whose `shims` folder is on it (pyenv, asdf) | read |
+| where toolchain variables point: `RUSTUP_HOME`, `GOROOT`, `JAVA_HOME`, `NVM_DIR`, `VIRTUAL_ENV`, `PYTHONPATH` and the like (`vars` in `src/sandbox.zig`) | read |
+| `~/.rustup`, `~/.cargo/git`, `~/.local/lib`, `~/.local/go`, `~/.local/share/mise`, uv's and pipx's tools, gems, `~/.m2/repository`, `~/.nuget/packages` | read |
+| `~/.config/mise/config.toml` and `~/.cargo/config.toml`, unless a setting in them is named like a secret (TOKEN, KEY, PASS, ...) | read |
+| `~/.agents/skills` and the folders its links lead to | read |
+| `~/.gitconfig`, rewritten: your name and email, ignore and attributes files, line endings, `safe.directory` and filters (Git LFS). Not credential helpers, `url` rewrites, headers, aliases or commit signing, so the model's commits are not signed | read |
+| `AWL_SANDBOX_HOME` paths | read |
+
+Nothing else in the home is there: other projects, documents, `~/.netrc`, browser profiles, the settings of
+every program. A refused `read`, and a command's "No such file" error for a full path, name the setting
+that shows the path. To show one project for one run:
+
+    AWL_SANDBOX_HOME=~/code/other awl
+
+- Known secrets (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.config/gcloud`, `~/.gemini`, `~/.docker`,
+  `~/.kube`, keyrings, the Local AI key, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, cargo's and Hugging Face's
+  tokens) stay hidden inside a folder you show, unless `AWL_SANDBOX_HOME` names the secret itself.
+- `AWL_SANDBOX_HOME=$HOME` shows everything but those.
+- **When the project is your home folder, or contains it, all of the home is the project**: only the known
+  secrets are hidden. The same holds for `AWL_SANDBOX_WRITE=$HOME` and for a home under `/tmp`. Start awl inside a project.
+- Private package registries need credentials that are now hidden (`~/.npmrc`, `pip.conf`): name the file to
+  allow it. A program on `PATH` that is a link to a folder not listed above is not found; name that folder.
+- A cache is writable and shared with your own programs, as before: a command can change what is in `~/.cache`, and
+  anything there is readable, a browser's cached pages included. If your shell runs a file from
+  `~/.cache` (some prompt themes do), a command can change that file.
+- Folders on `PATH` are shown whole, so a password written in a script there can be read.
+- A link inside a writable place is not followed when awl decides what to show: a command could have made it.
+- Other folders outside the home keep the rules above: readable, not writable. So does the home of
+  your account when `HOME` names another folder.
 
 ## Where the sandbox is tested
 

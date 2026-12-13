@@ -2,7 +2,8 @@
 //! One bubblewrap sandbox per session (the holder); every command joins its namespaces, so
 //! commands share localhost and see each other's processes but nothing of the host's.
 //! Inside: the filesystem read-only except the project (git root or cwd), /tmp, build caches
-//! and AWL_SANDBOX_WRITE; secrets, /run/user and sockets under /tmp and /run hidden; the project's
+//! and AWL_SANDBOX_WRITE; the home folder empty but for what findMounts puts back (toolchains,
+//! caches, AWL_SANDBOX_HOME); /run/user and sockets under /tmp and /run hidden; the project's
 //! AGENTS.md and .agents read-only, and every file of its git folder that says where git finds
 //! config and hooks (see gitdir); no network (AWL_SANDBOX_NET=on keeps it); no nested user namespaces; an environment built from an allowlist.
 //! read/write/edit follow the same rules in-process, after resolving symlinks.
@@ -24,17 +25,155 @@ var root_b: [4096]u8 = undefined;
 pub var root: []const u8 = "";
 var home_b: [4096]u8 = undefined;
 var home: []const u8 = ""; // $HOME as the kernel sees it (see setup), or ""
-var extra_b: [2048]u8 = undefined;
-var extra: []const u8 = ""; // AWL_SANDBOX_WRITE, ':'-separated
+/// The home folder is empty to the model but for `mounts` and the project. False when the home is
+/// itself a place commands may write or the user shows whole (the project is the home, a scratch
+/// home under /tmp, AWL_SANDBOX_HOME=$HOME): then only `secrets` are hidden in it.
+var closed = false;
 var sessions_b: [400]u8 = undefined;
 var sessions: []const u8 = ""; // awl's session files: hidden, except this run's view (session.view_path)
 /// AWL_SANDBOX_SOCKETS: ':'-separated socket paths under /tmp that the scan leaves reachable
 /// (an embedder's own helper socket). Read straight from the environment, so nothing is copied.
 var keep_sockets: []const u8 = "";
 
-/// Paths hidden from the model (empty tmpfs in the sandbox; read refuses them).
-const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube" };
+/// Known secrets in the home folder, for where a mount or an open home would show them. Not a list
+/// to grow: what is not in `mounts` is hidden without being named here.
+const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens" };
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
+/// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, and
+/// the user's skills. Each names the part without credentials (~/.local/share/uv/credentials).
+const tools = [_][]const u8{ "/.local/lib", "/.local/go", "/.local/share/mise", "/.local/share/uv/python", "/.local/share/uv/tools", "/.local/share/pipx", "/.local/share/gem/ruby", "/.gem/ruby", "/.rustup", "/.cargo/git", "/.m2/repository", "/.nuget/packages", "/.config/git/ignore", "/.config/git/attributes", "/.agents/skills" };
+/// Mounted unless a setting in it is named like a secret (plain): which versions mise's shims
+/// run, and cargo's linker and registry mirrors.
+const configs = [_][]const u8{ "/.config/mise/config.toml", "/.cargo/config.toml" };
+/// Variables that say where a toolchain or its cache is (':'-separated); the part after '/' is
+/// what is mounted of it.
+const vars = [_][]const u8{ "RUSTUP_HOME", "CARGO_HOME/registry", "CARGO_HOME/git", "GOROOT", "GOPATH/pkg", "GOMODCACHE", "JAVA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX", "NVM_DIR", "BUN_INSTALL", "VOLTA_HOME", "PNPM_HOME", "MISE_DATA_DIR", "ASDF_DATA_DIR", "PYTHONPATH", "NODE_PATH", "LD_LIBRARY_PATH", "PKG_CONFIG_PATH", "XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "DENO_DIR" };
+
+/// What the model sees of the home folder besides the project, and the writable places anywhere:
+/// one list for the sandbox's mounts (options) and for read, write and edit (hidden, writable).
+const Mount = struct {
+    at: []const u8, // where commands see it
+    real: []const u8, // what is mounted there, links resolved
+    rw: bool,
+    named: bool, // by AWL_SANDBOX_HOME: shown even when it is one of `secrets`
+};
+var mounts: [128]Mount = undefined;
+var n_mounts: usize = 0;
+var mounts_b: [65536]u8 = undefined;
+var mounts_used: usize = 0;
+
+fn keepPath(p: []const u8) ?[]const u8 {
+    if (mounts_used + p.len > mounts_b.len) return null;
+    defer mounts_used += p.len;
+    @memcpy(mounts_b[mounts_used..][0..p.len], p);
+    return mounts_b[mounts_used..][0..p.len];
+}
+
+/// Add `path` to `mounts`. What does not fit the list stays hidden.
+fn mount(path: []const u8, how: enum { ro, rw, named }) void {
+    const p = std.mem.trimEnd(u8, path, "/");
+    if (p.len == 0 or p[0] != '/' or n_mounts == mounts.len) return;
+    var rb: [4096]u8 = undefined;
+    const real = resolve(p, &rb);
+    const in_home = under(p, home);
+    if (how != .rw and !in_home and !under(real, home)) return; // outside the home: visible anyway
+    // Found through PATH or a variable: never the home itself, the project or a secret.
+    if (how == .ro and (!closed or under(home, p) or under(home, real) or under(real, root) or secret(p) or secret(real))) return;
+    // In a place commands write it is there already, and a link out of it can be a command's work:
+    // followed, it would open what an earlier session chose. (A known secret may still be named.)
+    const unmask = how == .named and inSecrets(real);
+    if (under(p, root) and !(unmask and under(real, root))) return;
+    var at = if (closed and in_home) p else real;
+    for (mounts[0..n_mounts]) |*m| {
+        if (under(p, m.at)) {
+            if (m.rw and !(unmask and under(real, m.real))) return;
+            if (how == .ro and under(real, m.real)) return;
+            at = real; // a link in a folder that is there: bubblewrap does not mount on links
+        } else if (under(m.at, p)) m.at = m.real; // (the same, for one added before)
+    }
+    mounts[n_mounts] = .{ .real = keepPath(real) orelse return, .at = keepPath(at) orelse return, .rw = how == .rw, .named = how == .named };
+    n_mounts += 1;
+}
+
+fn mountList(list: []const u8, sub: []const u8, how: @EnumLiteral()) void {
+    var it = std.mem.splitScalar(u8, list, ':');
+    var pb: [4200]u8 = undefined;
+    while (it.next()) |e| if (e.len > 0) mount(std.fmt.bufPrint(&pb, "{s}{s}", .{ e, sub }) catch continue, how);
+}
+
+fn findMounts() void {
+    n_mounts = 0;
+    mounts_used = 0;
+    const write = sys.getenv("AWL_SANDBOX_WRITE") orelse "";
+    const show = sys.getenv("AWL_SANDBOX_HOME") orelse "";
+    closed = home.len > 1 and !under(home, root) and !under(home, "/tmp");
+    for ([_][]const u8{ write, show }) |list| {
+        var it = std.mem.splitScalar(u8, list, ':');
+        var rb: [4096]u8 = undefined;
+        while (it.next()) |e| if (e.len > 0 and under(home, resolve(e, &rb))) {
+            closed = false;
+        };
+    }
+    var pb: [4200]u8 = undefined;
+    if (home.len > 0) for (caches) |c| mount(inHome(&pb, c) orelse continue, .rw);
+    mountList(write, "", .rw);
+    mountList(show, "", .named);
+    if (!closed) return;
+    for (tools) |c| mount(inHome(&pb, c) orelse continue, .ro);
+    for (configs) |c| {
+        const p = inHome(&pb, c) orelse continue;
+        if (plain(p)) mount(p, .ro);
+    }
+    for (vars) |v| {
+        const cut = std.mem.indexOfScalar(u8, v, '/') orelse v.len;
+        mountList(sys.getenv(v[0..cut]) orelse continue, v[cut..], .ro);
+    }
+    // Every folder on PATH. One named bin has its libraries in the lib beside it; one named shims
+    // belongs to a version manager (pyenv, asdf), which needs all of its folder. Never all of
+    // the folder around a bin: ~/.tool/bin is often next to ~/.tool/auth.json.
+    const path = sys.getenv("PATH") orelse "";
+    mountList(path, "", .ro);
+    var it = std.mem.splitScalar(u8, path, ':');
+    while (it.next()) |e| {
+        const name = std.fs.path.basename(e);
+        const dir = std.fs.path.dirname(e) orelse continue;
+        if (std.mem.eql(u8, name, "shims")) mount(dir, .ro);
+        if (std.mem.eql(u8, name, "bin") and !std.mem.eql(u8, dir, home)) mount(std.fmt.bufPrint(&pb, "{s}/lib", .{dir}) catch continue, .ro);
+    }
+}
+
+/// A skill the system prompt lists (skills.zig): the user's own may be a link to elsewhere in the home.
+pub fn showSkill(dir: []const u8) void {
+    var pb: [4200]u8 = undefined;
+    var rb: [4096]u8 = undefined;
+    const own = inHome(&pb, "/.agents/skills") orelse return;
+    if (closed and std.mem.eql(u8, resolve(std.fs.path.dirname(dir) orelse return, &rb), resolve(own, pb[own.len..]))) mount(dir, .ro);
+}
+
+/// No setting in this file is named like a secret (secretName). A file too long to check is not plain.
+fn plain(p: []const u8) bool {
+    var b: [16384]u8 = undefined;
+    const text = sys.readFile(p, &b) catch return false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| if (secretName(l[0 .. std.mem.indexOfScalar(u8, l, '=') orelse continue])) return false;
+    return text.len < b.len;
+}
+
+/// `p` (resolved) is the project, its git folder or in `mounts`.
+fn shown(p: []const u8) bool {
+    if (under(p, root) or under(p, gitdir)) return true;
+    for (mounts[0..n_mounts]) |m| if (under(p, m.real) or under(p, m.at)) return true;
+    return false;
+}
+
+/// Why `hidden` says no, for the model and the user.
+pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
+    var rb: [4096]u8 = undefined;
+    const p = resolve(abs, &rb);
+    if (closed and under(p, home) and !secret(p) and !inSessions(p)) return std.fmt.bufPrint(buf, "is hidden: of the home folder, the model sees only the project, toolchains and caches. The user can show it by starting awl with AWL_SANDBOX_HOME={s}", .{p}) catch "is hidden: it is in the home folder";
+    return "is hidden from the model (secrets, other processes, the user's sockets)";
+}
+
 /// Project paths that shape what runs outside the sandbox or what the next session is told:
 /// read-only to commands; write/edit need the user's approval every time.
 /// "/.git/..." is in `gitdir`, wherever that is.
@@ -105,18 +244,8 @@ fn findWsl() void {
     }
 }
 
-/// Bound again after the masks: the project, the build caches, AWL_SANDBOX_WRITE.
-fn rebound(p: []const u8) bool {
-    if (under(p, root)) return true;
-    var pb: [1024]u8 = undefined;
-    if (home.len > 0) for (caches) |c| if (under(p, inHome(&pb, c) orelse continue)) return true;
-    var it = std.mem.splitScalar(u8, extra, ':');
-    while (it.next()) |e| if (e.len > 0 and under(p, e)) return true;
-    return false;
-}
-
 fn wslMasked(p: []const u8) bool {
-    for (wsl[0..wsl_n]) |m| if (under(p, m)) return !rebound(p);
+    for (wsl[0..wsl_n]) |m| if (under(p, m)) return !shown(p); // what is shown is bound after the masks
     return false;
 }
 
@@ -135,15 +264,11 @@ pub fn setup(project_root: []const u8) void {
     root = root_b[0..n];
     sessions = session.dirPath(&sessions_b) orelse "";
     keep_sockets = sys.getenv("AWL_SANDBOX_SOCKETS") orelse "";
-    if (sys.getenv("AWL_SANDBOX_WRITE")) |w| {
-        const m = @min(w.len, extra_b.len);
-        @memcpy(extra_b[0..m], w[0..m]);
-        extra = extra_b[0..m];
-    }
+    gitdir = "";
+    if (enforce) findMounts();
     var pb: [4200]u8 = undefined;
     const dotgit = std.fmt.bufPrint(&pb, "{s}/.git", .{root}) catch "";
     const kind = kindOf(dotgit);
-    gitdir = "";
     if (kind == linux.S.IFREG) gitdir = linkedGit(dotgit) else if (kind != 0) {
         const d = resolve(dotgit, &gitdir_b);
         if (writable(d) and kindOf(d) == linux.S.IFDIR) gitdir = d;
@@ -202,22 +327,43 @@ fn gitPointer(file: []const u8, prefix: []const u8, base: []const u8, out: []u8)
 
 /// The main repository's git folder for a project that is a linked worktree (`dotgit` is a
 /// file), or "". The project says which repository that is, and a project can lie, so the
-/// repository has to agree: <main>/worktrees/NAME/gitdir names this .git file.
+/// repository has to agree: <main>/worktrees/NAME/gitdir names this .git file. A repository that
+/// agrees but that commands may not write (a submodule's, a bare one around its worktrees) is
+/// shown read-only, or git finds none.
 fn linkedGit(dotgit: []const u8) []const u8 {
     var nb: [4096]u8 = undefined;
     const own = gitPointer(dotgit, "gitdir: ", root, &nb) orelse return "";
     var pb: [4200]u8 = undefined;
     var ob: [4096]u8 = undefined;
-    const back = gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{own}) catch return "", "", own, &ob) orelse return "";
+    const back = gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{own}) catch return "", "", own, &ob) orelse {
+        if (isSubmodule(own)) mount(own, .ro);
+        return "";
+    };
     if (!std.mem.eql(u8, back, dotgit)) return "";
     const main = gitPointer(std.fmt.bufPrint(&pb, "{s}/commondir", .{own}) catch return "", "", own, &gitdir_b) orelse return "";
     const trees = std.fs.path.dirname(own) orelse return "";
     if (!std.mem.eql(u8, trees, std.fmt.bufPrint(&pb, "{s}/worktrees", .{main}) catch return "")) return "";
     for ([_][]const u8{ "HEAD", "objects", "refs", "config" }) |f| if (!sys.exists(std.fmt.bufPrint(&pb, "{s}/{s}", .{ main, f }) catch return "")) return "";
     // worktrees kept inside a bare repository's own folder: opening it would open its other worktrees
+    if (under(root, main)) mount(main, .ro);
     if (under(root, main) or secret(main) or inSessions(main)) return "";
     if (writable(own) and !writable(main)) return ""; // a command could have written that gitdir file
     return main;
+}
+
+/// The git folder `own` says that the project is its work tree (core.worktree, as git writes it).
+fn isSubmodule(own: []const u8) bool {
+    var pb: [4200]u8 = undefined;
+    var cb: [16384]u8 = undefined;
+    const conf = sys.readFile(std.fmt.bufPrint(&pb, "{s}/config", .{own}) catch return false, &cb) catch return false;
+    const key = "\tworktree = ";
+    var lines = std.mem.splitScalar(u8, conf, '\n');
+    while (lines.next()) |l| if (std.mem.startsWith(u8, l, key)) {
+        var ab: [8300]u8 = undefined;
+        var rb: [4096]u8 = undefined;
+        return std.mem.eql(u8, resolve(absolute(l[key.len..], own, &ab), &rb), root);
+    };
+    return false;
 }
 
 /// Is a guarded path there? HEAD counts only where it makes the project folder a repository to
@@ -289,7 +435,7 @@ pub fn describe(buf: []u8) []const u8 {
     if (missing) return "no sandbox: install bubblewrap to let the model run commands (or AWL_SANDBOX=off)";
     if (!on) return "sandbox off";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
-    return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches; network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox on";
+    return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches;{s} network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (closed) " the rest of the home folder is hidden except toolchains (the user can show a path with AWL_SANDBOX_HOME=path);" else "", if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox on";
 }
 
 // ---- the session sandbox ----
@@ -310,6 +456,7 @@ const Args = struct {
     n: usize = 0,
     overflow: bool = false, // more mounts than fit: the sandbox must not start thinner than asked
     zs: ZStrings = .{},
+    git_fd: i32 = 0, // the ~/.gitconfig commands see (gitIdentity); 0: none. (Not -1: all of Args would leave .bss, +300 KB)
     fn add(self: *Args, s: [*:0]const u8) void {
         if (self.n < self.v.len - 8 and !self.zs.overflow) {
             self.v[self.n] = s;
@@ -324,9 +471,10 @@ const Args = struct {
         return false;
     }
     fn bindIf(self: *Args, how: [*:0]const u8, p: []const u8) void {
-        if (!sys.exists(p)) return;
-        const z = self.zs.z(p);
-        self.addAll(&.{ how, z, z });
+        self.bindAt(how, p, p);
+    }
+    fn bindAt(self: *Args, how: [*:0]const u8, p: []const u8, at: []const u8) void {
+        if (sys.exists(p)) self.addAll(&.{ how, self.zs.z(p), self.zs.z(at) });
     }
 };
 
@@ -342,15 +490,18 @@ fn options(a: *Args, with_net: bool) void {
     const run_user = std.fmt.bufPrint(&rb, "/run/user/{d}", .{linux.getuid()}) catch "/run/user";
     if (sys.exists(run_user)) a.addAll(&.{ "--tmpfs", a.zs.z(run_user) });
     for (wsl[0..wsl_n]) |m| a.addAll(&.{ "--tmpfs", a.zs.z(m) }); // before the binds below
+    if (closed) a.addAll(&.{ "--tmpfs", a.zs.z(home) });
+    for (mounts[0..n_mounts]) |m| if (!m.rw) a.bindAt("--ro-bind", m.real, m.at);
     a.bindIf("--bind", root);
+    for (mounts[0..n_mounts]) |m| if (m.rw) a.bindAt("--bind", m.real, m.at);
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
-    if (home.len > 0) for (caches) |c| a.bindIf("--bind", inHome(&pb, c) orelse continue);
-    var it = std.mem.splitScalar(u8, extra, ':');
-    while (it.next()) |e| if (e.len > 0) a.bindIf("--bind", e);
     if (home.len > 0) for (secrets) |c| {
         const p = inHome(&pb, c) orelse continue;
-        if (sys.exists(p)) a.addAll(&.{ "--tmpfs", a.zs.z(p) });
+        if (!sys.exists(p) or (closed and !shown(p))) continue; // not there, or not mounted
+        if (kindOf(p) == linux.S.IFREG) a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) }) else a.addAll(&.{ "--tmpfs", a.zs.z(p) });
     };
+    for (mounts[0..n_mounts]) |m| if (m.named and inSecrets(m.real)) a.bindAt("--ro-bind", m.real, m.at);
+    if (closed) gitIdentity(a);
     // Session files hold every tool output of every project: none of them, except this run's view
     // (the session as text, for the model to search), read-only. After the project bind, which
     // may contain them. The view keeps its path for the whole run (rewritten in place).
@@ -395,8 +546,88 @@ fn options(a: *Args, with_net: bool) void {
     // The WSL masks read-only, now that the binds have made their folders in them: a project on
     // /mnt/c could otherwise write "../x" into the tmpfs and believe it reached the drive. Not
     // one that is itself the project (the remount would hit the bind on top of it).
-    for (wsl[0..wsl_n]) |m| if (!rebound(m)) a.addAll(&.{ "--remount-ro", a.zs.z(m) });
+    for (wsl[0..wsl_n]) |m| if (!shown(m)) a.addAll(&.{ "--remount-ro", a.zs.z(m) });
+    // The home too: a file written there would be gone with the sandbox, not in the user's home.
+    if (closed) a.addAll(&.{ "--remount-ro", a.zs.z(home) });
     if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
+}
+
+/// The user's git settings that a commit needs: who they are, what they ignore, line endings and
+/// filters (Git LFS). Nothing else of ~/.gitconfig is shown: it can hold credential helpers and
+/// tokens. git reads the file itself, so that an include for this folder counts, outside the
+/// sandbox: `git config` runs nothing that a config names.
+fn gitIdentity(a: *Args) void {
+    var pb: [4200]u8 = undefined;
+    const dest = inHome(&pb, "/.gitconfig") orelse return;
+    if (shown(dest)) return; // AWL_SANDBOX_HOME names it
+    var p: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return;
+    const pid_rc = linux.fork();
+    if (pid_rc == 0) {
+        const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+        _ = linux.dup2(@intCast(devnull), 0);
+        _ = linux.dup2(p[1], 1);
+        _ = linux.dup2(@intCast(devnull), 2);
+        var env: [1024]?[*:0]const u8 = undefined;
+        const argv = [_:null]?[*:0]const u8{ "/usr/bin/git", "config", "--includes", "--show-scope", "--null", "--get-regexp", "^(user\\.(name|email)|init\\.defaultbranch|core\\.(excludesfile|attributesfile|autocrlf|eol)|safe\\.directory|filter\\..*)$" };
+        _ = linux.execve(argv[0].?, &argv, sys.childEnvp(sys.envp, &env));
+        linux.exit_group(127);
+    }
+    sys.close(p[1]);
+    defer sys.close(p[0]);
+    if (linux.errno(pid_rc) != .SUCCESS) return;
+    var ob: [16384]u8 = undefined;
+    var n: usize = 0;
+    while (n < ob.len) {
+        const got = sys.read(p[0], ob[n..]) catch break;
+        if (got == 0) break;
+        n += got;
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+    const fd_rc = linux.memfd_create("gitconfig", 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return;
+    a.git_fd = @intCast(fd_rc);
+    var it = std.mem.splitScalar(u8, ob[0..n], 0); // scope, then "key\nvalue", of each setting
+    while (it.next()) |scope| {
+        const kv = it.next() orelse break;
+        if (it.peek() == null or !std.mem.eql(u8, scope, "global")) continue; // (cut off; the others are read anyway)
+        const cut = std.mem.indexOfScalar(u8, kv, '\n') orelse continue;
+        var wb: [8192]u8 = undefined;
+        sys.writeAll(a.git_fd, gitSetting(kv[0..cut], kv[cut + 1 ..], &wb) orelse continue) catch {};
+        if (!std.mem.endsWith(u8, kv[0..cut], "sfile")) continue; // core.excludesfile, core.attributesfile
+        const f = if (std.mem.startsWith(u8, kv[cut + 1 ..], "~/")) inHome(&pb, kv[cut + 2 ..]) orelse continue else kv[cut + 1 ..];
+        if (under(f, home) and !shown(f) and !secret(f)) a.bindIf("--ro-bind", f);
+    }
+    _ = linux.lseek(a.git_fd, 0, linux.SEEK.SET);
+    var nb: [16]u8 = undefined;
+    a.addAll(&.{ "--ro-bind-data", a.zs.z(std.fmt.bufPrint(&nb, "{d}", .{a.git_fd}) catch unreachable), a.zs.z(inHome(&pb, "/.gitconfig") orelse return) });
+}
+
+/// "filter.lfs.clean" and its value as a git config file has them. Null: does not fit.
+fn gitSetting(key: []const u8, value: []const u8, out: []u8) ?[]const u8 {
+    const a = std.mem.indexOfScalar(u8, key, '.') orelse return null;
+    const z = std.mem.lastIndexOfScalar(u8, key, '.') orelse return null;
+    var w: std.Io.Writer = .fixed(out);
+    w.print("[{s}", .{key[0..a]}) catch return null;
+    if (z > a) {
+        w.writeAll(" ") catch return null;
+        gitQuote(&w, key[a + 1 .. z]) catch return null;
+    }
+    w.print("]\n\t{s} = ", .{key[z + 1 ..]}) catch return null;
+    gitQuote(&w, value) catch return null;
+    w.writeAll("\n") catch return null;
+    return w.buffered();
+}
+
+fn gitQuote(w: *std.Io.Writer, s: []const u8) !void {
+    try w.writeAll("\"");
+    for (s) |c| switch (c) {
+        '"', '\\' => try w.writeAll(&.{ '\\', c }),
+        '\n' => try w.writeAll("\\n"),
+        else => try w.writeAll(&.{c}),
+    };
+    try w.writeAll("\"");
 }
 
 /// Every folder between the project and `p` a mount point, so none can be renamed with `p` in it.
@@ -437,6 +668,10 @@ fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
             var ob: [4096]u8 = undefined;
             if (gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue, "", dir, &ob)) |tree| {
                 if (writable(tree) and !(under(tree, root) and std.mem.eql(u8, tree[root.len..], "/.git"))) continue;
+                // Hidden in the home it would look deleted, and `git worktree prune` would drop it:
+                // its .git file (one line that names `dir`), nothing else of it.
+                var gb: [4096]u8 = undefined;
+                if (closed and under(tree, home) and !shown(tree)) if (gitPointer(tree, "gitdir: ", "/", &gb)) |g| if (std.mem.eql(u8, g, dir)) a.bindIf("--ro-bind", tree);
             }
             a.bindIf(how, dir);
             a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/commondir", .{dir}) catch continue);
@@ -565,6 +800,7 @@ pub fn ready() ?[]const u8 {
     S.a = .{};
     const a = &S.a;
     options(a, net);
+    defer if (a.git_fd > 0) sys.close(a.git_fd);
     // "ready" comes from inside, so every mount is in place before the first command joins.
     a.addAll(&.{ "--info-fd", "100", "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
     if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
@@ -772,12 +1008,14 @@ const env_deny = [_][]const u8{ "TOKEN", "KEY", "SECRET", "PASS", "AUTH", "CRED"
 
 /// May the model's commands see this variable? Allowlisted names, and none that look like secrets.
 pub fn envOk(name: []const u8) bool {
-    var ub: [128]u8 = undefined;
-    if (name.len > ub.len) return false;
-    const up = std.ascii.upperString(&ub, name);
-    for (env_deny) |d| if (std.mem.indexOf(u8, up, d) != null) return false;
+    if (secretName(name)) return false;
     for (env_exact) |e| if (std.mem.eql(u8, name, e)) return true;
     for (env_prefix) |p| if (std.mem.startsWith(u8, name, p)) return true;
+    return false;
+}
+
+fn secretName(name: []const u8) bool {
+    for (env_deny) |d| if (std.ascii.indexOfIgnoreCase(name, d) != null) return true;
     return false;
 }
 
@@ -900,12 +1138,9 @@ pub fn writable(abs: []const u8) bool {
     // Secrets and session files (this run's view too, and a background agent's approval file)
     // stay unwritable when a writable place contains them: a project that is the home folder,
     // AWL_SANDBOX_WRITE=$HOME, a state folder under /tmp.
-    if (secret(p) or inSessions(p)) return false;
+    if (inSecrets(p) or inSessions(p)) return false;
     if (under(p, root) or under(p, "/tmp")) return true;
-    var pb: [4200]u8 = undefined;
-    if (home.len > 0) for (caches) |c| if (under(p, inHome(&pb, c) orelse continue)) return true;
-    var it = std.mem.splitScalar(u8, extra, ':');
-    while (it.next()) |e| if (e.len > 0 and under(p, e)) return true;
+    for (mounts[0..n_mounts]) |m| if (m.rw and under(p, m.real)) return true;
     return false;
 }
 
@@ -926,7 +1161,7 @@ pub fn guardedPath(abs: []const u8) bool {
     return under(p, root) and (std.mem.endsWith(u8, p, "/AGENTS.md") or std.mem.endsWith(u8, p, "/GEMINI.md"));
 }
 
-/// read: hidden from the model? Secrets, other processes (/proc), the user's sockets (/run/user),
+/// read: hidden from the model? The home folder but for what is mounted back, secrets, other processes (/proc), the user's sockets (/run/user),
 /// session files (except this run's view).
 pub fn hidden(abs: []const u8) bool {
     if (!enforce) return false;
@@ -935,11 +1170,16 @@ pub fn hidden(abs: []const u8) bool {
     if (under(p, "/proc") or under(p, "/run/user") or wslMasked(p)) return true;
     var vb: [4096]u8 = undefined;
     if (inSessions(p) and (session.view_path.len == 0 or !std.mem.eql(u8, p, resolve(session.view_path, &vb)))) return true;
-    return secret(p);
+    return secret(p) or (closed and under(p, home) and !inSessions(p) and !shown(p));
 }
 
-/// `p` (resolved) is in one of the secret folders under $HOME.
+/// `p` (resolved) is one of `secrets` or in one, and AWL_SANDBOX_HOME does not name it.
 fn secret(p: []const u8) bool {
+    for (mounts[0..n_mounts]) |m| if (m.named and under(p, m.real) and inSecrets(m.real)) return false;
+    return inSecrets(p);
+}
+
+fn inSecrets(p: []const u8) bool {
     if (home.len == 0) return false;
     var pb: [4200]u8 = undefined;
     for (secrets) |c| if (under(p, inHome(&pb, c) orelse continue)) return true;
@@ -1004,9 +1244,8 @@ test "sandbox: write rule and path normalization" {
     try t.expectEqualStrings("/etc/passwd", normalize("/tmp/../etc/passwd", "/p", &nb));
     enforce = true;
     defer enforce = false;
-    root = "/home/u/proj";
-    home = "/home/u";
-    extra = "";
+    defer testHome("", "", &.{});
+    testHome("/home/u", "/home/u/proj", &.{});
     try t.expect(writable("/home/u/proj/src/a.zig"));
     try t.expect(writable("/home/u/proj"));
     try t.expect(writable("/tmp/x"));
@@ -1034,31 +1273,59 @@ test "sandbox: write rule and path normalization" {
     try t.expect(hidden("/home/u/.local/state/awl/sessions/view-41.txt"));
     try t.expect(hidden("/home/u/.local/state/awl/sessions"));
     try t.expect(!hidden("/home/u/.local/state/awl/sessions/view-42.txt"));
-    try t.expect(!hidden("/home/u/.local/state/awl/history2"));
     // a writable place that contains secrets or session files does not make them writable
     try t.expect(!writable("/home/u/.local/state/awl/sessions/20261030-120000-7.answer"));
     try t.expect(!writable("/home/u/.local/state/awl/sessions/view-42.txt"));
-    root = "/home/u";
+    testHome("/home/u", "/home/u", &.{});
     try t.expect(writable("/home/u/notes.txt"));
+    try t.expect(!hidden("/home/u/notes.txt"));
+    try t.expect(hidden("/home/u/.netrc"));
     try t.expect(!writable("/home/u/.ssh/authorized_keys"));
     try t.expect(!writable("/home/u/.local/state/awl/sessions/x.answer"));
-    root = "/home/u/proj";
-    extra = "/home/u";
-    defer extra = "";
+    testHome("/home/u", "/home/u/proj", &.{"AWL_SANDBOX_WRITE=/home/u"});
     try t.expect(writable("/home/u/notes.txt"));
     try t.expect(!writable("/home/u/.aws/credentials"));
-    home = "/"; // root's home in some containers: "/.ssh", not "//.ssh"
+    testHome("/", "/proj", &.{}); // root's home in some containers: "/.ssh", not "//.ssh"
     try t.expect(hidden("/.ssh/id_ed25519"));
     try t.expect(!writable("/.ssh/authorized_keys"));
+}
+
+/// The rules for a home, a project and an environment.
+fn testHome(h: []const u8, project: []const u8, env: []const [*:0]const u8) void {
+    home = h;
+    root = project;
+    sys.envp = env;
+    findMounts();
+    sys.envp = &.{};
+}
+
+test "sandbox: the home folder is an allowlist" {
+    enforce = true;
+    defer enforce = false;
+    defer testHome("", "", &.{});
+    testHome("/home/u", "/home/u/proj", &.{ "PATH=/usr/bin:/home/u:/home:/:/home/u/bin:/home/u/.tool/bin:/home/u/.vm/shims:/home/u/.docker/bin", "GOPATH=/home/u/g", "NODE_PATH=/home/u", "PYTHONPATH=/home/u/py1:/home/u/py2", "AWL_SANDBOX_HOME=/home/u/notes/:/home/u/.aws/config:/data" });
+    for ([_][]const u8{ "/home/u/proj/x", "/home/u/.cache/x", "/home/u/.rustup/x", "/home/u/.cargo/registry/x", "/home/u/.tool/bin/x", "/home/u/.tool/lib/x", "/home/u/.vm/versions/x", "/home/u/bin/x", "/home/u/g/pkg/x", "/home/u/py2/x", "/home/u/notes/x", "/home/u/.aws/config", "/home/u2/x", "/data/x" }) |p| try t.expect(!hidden(p));
+    for ([_][]const u8{ "/home/u", "/home/u/x", "/home/u/proj2/x", "/home/u/.tool/auth.json", "/home/u/.cargo/credentials.toml", "/home/u/.local/share/uv/credentials/x", "/home/u/.docker/bin/x", "/home/u/lib/x", "/home/u/g/src/x", "/home/u/.aws/credentials", "/home/u/notes2" }) |p| try t.expect(hidden(p));
+    try t.expect(writable("/home/u/.cargo/registry/x"));
+    for ([_][]const u8{ "/home/u/.tool/bin/x", "/home/u/.rustup/x", "/home/u/notes/x", "/home/u/g/pkg/x" }) |p| try t.expect(!writable(p));
+    var b: [300]u8 = undefined;
+    try t.expect(std.mem.endsWith(u8, whyHidden("/home/u/proj2/x", &b), "AWL_SANDBOX_HOME=/home/u/proj2/x"));
+    try t.expect(std.mem.indexOf(u8, whyHidden("/home/u/.ssh/x", &b), "AWL_SANDBOX_HOME") == null);
+    testHome("/tmp/h", "/data/proj", &.{}); // a scratch home, which commands write anyway
+    try t.expect(!hidden("/tmp/h/x") and hidden("/tmp/h/.netrc"));
+}
+
+test "sandbox: a git setting is written so that git reads the same value" {
+    var b: [200]u8 = undefined;
+    try t.expectEqualStrings("[filter \"a.b\"]\n\tclean = \"x \\\"y\\\" \\\\ #z\"\n", gitSetting("filter.a.b.clean", "x \"y\" \\ #z", &b).?);
+    try t.expectEqualStrings("[user]\n\tname = \"A\\nB\"\n", gitSetting("user.name", "A\nB", &b).?);
 }
 
 test "sandbox: WSL masks hide Windows from read and from PATH" {
     enforce = true;
     defer enforce = false;
-    root = "/mnt/c/src/proj";
-    home = "/home/u";
-    extra = "/mnt/d/out";
-    defer extra = "";
+    defer testHome("", "", &.{});
+    testHome("/home/u", "/mnt/c/src/proj", &.{"AWL_SANDBOX_WRITE=/mnt/d/out"});
     wsl = undefined;
     wsl[0] = "/run/WSL";
     wsl[1] = "/mnt/wslg";
@@ -1109,9 +1376,7 @@ test "sandbox: symlinks resolve before the rule" {
     _ = linux.symlink("/etc/awl-nope", sys.z(&lb, std.fmt.bufPrint(&db, "{s}/dangling", .{dir}) catch unreachable));
     enforce = true;
     defer enforce = false;
-    root = "/nonexistent-root";
-    home = "";
-    extra = "";
+    testHome("", "/nonexistent-root", &.{});
     var pb: [300]u8 = undefined;
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/out", .{dir}) catch unreachable));
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/dangling", .{dir}) catch unreachable));

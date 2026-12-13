@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Your home folder is hidden from the model** ([docs/safety.md](docs/safety.md#your-home-folder), issue #7).
+Commands and `read` see an empty home with the project, toolchains and caches put back, instead of
+everything but a list of secret folders. Other projects and files in the home can no longer be read
+unless you allow them: `AWL_SANDBOX_HOME=path:path`, which the error names. Git commits keep your name and
+email but are not signed, and `~/.npmrc`, `~/.netrc` and the rest of `~/.gitconfig` are out of reach.
+A `~/.cache` that is a link no longer stops the sandbox from starting.
+
 **The Local AI key stays on this machine.** With `AWL_KEY` unset, awl sent Omarchy's gateway key to
 whatever server `AWL_URL` named. Now it goes only to `localhost` and `127.*`; any other
 address, this machine's own network address included, needs `AWL_KEY`, and a 401 without one says so.
