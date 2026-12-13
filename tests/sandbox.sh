@@ -675,6 +675,24 @@ done
 got=$(tool_run "$H5/proj" "$(bash_call 'cat ~/.ssh/id'),$(read_call "$H5/.ssh/id")" HOME="$H5" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_HOME="$H5/.ssh")
 [ "$(grep -c SECRETKEY4 <<<"$got")" = 2 ] && ok "a secret that is a link is shown when AWL_SANDBOX_HOME names it" || bad "a named secret that is a link" "$got"
 
+# WSL: the Windows folders on PATH (some 70) are hidden, and awl does not look them up: on the
+# drive each lookup is slow, and awl took so long to start that keys typed meanwhile were lost.
+# A drive here is a tmpfs named drvfs in a namespace of our own; a PATH folder on it that leads
+# into the home would be mounted only if awl followed it.
+if unshare -Urm true 2>/dev/null; then
+  got=$(H=$H5 W=$W AWL=$AWL HERE=$HERE unshare -Urm bash -c '
+    mount -t tmpfs none /run && mkdir /run/WSL && mount -t tmpfs drvfs /mnt && mkdir -p /mnt/c/x && ln -s "$H/dot/config" /mnt/c/x/bin || exit
+    . "$HERE/lib.sh"
+    printf "[{\"tool_calls\":[{\"name\":\"bash\",\"arguments\":{\"command\":\"cat $H/dot/config/plain; echo INSIDE-ran\"}}]},{\"content\":\"ok\"}]" >"$W/wsl.json"
+    serve "$W/wsl.json"
+    cd "$H/proj" && HOME=$H XDG_STATE_HOME=$W/state2 PATH=/mnt/c/x/bin:/usr/bin:/bin "$AWL" -p tools >/dev/null 2>&1
+    stop
+    python3 -c "import json,sys; print([json.loads(l) for l in open(sys.argv[1])][-1][\"messages\"][-1][\"content\"])" "$LOG"')
+  grep -q INSIDE-ran <<<"$got" && ! grep -q PLAINFILE <<<"$got" && ok "WSL: awl does not look up PATH folders on a Windows drive" || bad "WSL: PATH folders on a drive" "$got"
+else
+  skip "WSL: PATH folders on a drive (no unshare -Urm)"
+fi
+
 # Each toolchain builds offline from a home folder it lives in, with its cache there. The
 # toolchain is linked in from this host; a missing one is named, and does not fail the run.
 H4=$W/home4

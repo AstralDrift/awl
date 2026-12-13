@@ -75,6 +75,8 @@ fn keepPath(p: []const u8) ?[]const u8 {
 fn mount(path: []const u8, how: enum { ro, rw, named }) void {
     const p = std.mem.trimEnd(u8, path, "/");
     if (p.len == 0 or p[0] != '/' or n_mounts == mounts.len) return;
+    // WSL: ~70 Windows folders on PATH, each a slow lookup on the drive, and hidden anyway
+    if (how == .ro and wslMasked(p)) return;
     var rb: [4096]u8 = undefined;
     const real = resolve(p, &rb);
     const in_home = under(p, home);
@@ -277,6 +279,7 @@ pub fn setup(project_root: []const u8) void {
     sessions = session.dirPath(&sessions_b) orelse "";
     keep_sockets = sys.getenv("AWL_SANDBOX_SOCKETS") orelse "";
     gitdir = "";
+    if (enforce) findWsl();
     if (enforce) findMounts();
     var pb: [4200]u8 = undefined;
     const dotgit = std.fmt.bufPrint(&pb, "{s}/.git", .{root}) catch "";
@@ -299,7 +302,6 @@ pub fn setup(project_root: []const u8) void {
             used += l.len;
         }
     }
-    if (enforce) findWsl();
 }
 
 /// A path for a scratch file of awl's own (the Ctrl-G prompt, /diff output) where the model's
