@@ -2,7 +2,7 @@
 # The proof for a change: runs the suites the changed files call for, one at a time, and prints
 # one result line per suite plus the size / startup / RSS figures a src commit message needs.
 # Usage: tests/verify.sh          the suites for what this branch changed over main (uncommitted too)
-#        tests/verify.sh --all    every suite
+#        tests/verify.sh --all    every suite, the lint self-test too (not CI's arena/test_night.sh)
 # One at a time on purpose: the end-to-end and TUI checks time Ctrl-C and startup, and two suites
 # on a busy machine fail checks that pass alone. Ends VERIFY PASS, or VERIFY FAIL and exit 1.
 set -u
@@ -34,20 +34,30 @@ run() { # run NAME COMMAND...: one line saying how it went; the full output stay
   grep -hE '^skip ' "$out/$name.log" | sed 's/^/     /'
 }
 
-run lint zig build lint
-if touched '^(src/|build\.zig)'; then
+if [ "${1:-}" = --all ]; then
+  run lint env AWL_LINT_TEST=1 zig build lint # without its self-test, which is the next line
+  run lintself bash tests/lint_test.sh
+else
+  run lint zig build lint # runs the self-test when the lint files changed
+fi
+# mise.toml pins the Zig version: a change to it is a change to every build
+if touched '^(src/|build\.zig|mise\.toml)'; then
   run test zig build test --summary all
   run build zig build -Doptimize=ReleaseSmall # zig-out/bin/awl: the proxy test and tests/screen.sh run that file
   run check zig build check -Doptimize=ReleaseSmall
   grep -E '^    (size|idle RSS)|startup|peak RSS' "$out/check.log" | sed 's/^ *\(ok  \)\{0,1\}/     /'
+elif touched '^tests/(check|peak)\.sh'; then
+  run check zig build check -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|build\.zig|tests/(e2e|embed)\.sh|tests/(tui|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh|skills/)'; then
+if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh|skills/)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
 fi
-if touched '^(src/(sandbox|tools|sys|agent|main)\.zig|build\.zig|tests/(sandbox|nosandbox|lib)\.sh|tests/claims\.txt|tests/fake_sse\.py)'; then
+# any src file: the suite takes seconds, and the session view, the skills and the background agents
+# it probes live outside the five files this line used to name
+if touched '^(src/|build\.zig|mise\.toml|tests/(sandbox|nosandbox|lib)\.sh|tests/claims\.txt|tests/fake_sse\.py)'; then
   run sandbox zig build sandbox -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|arena/(proxy|test_proxy)\.py)'; then
+if touched '^(src/|build\.zig|mise\.toml|arena/(proxy|test_proxy)\.py)'; then
   [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi

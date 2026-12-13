@@ -14,17 +14,20 @@ pub const Cfg = struct {
     model: []const u8 = "",
 };
 
-/// A tool call's id or name, whole at any length the wire can carry (virtual space until used).
+/// A tool call's id or name, whole up to max_id bytes (virtual space until used).
 /// It was 128 bytes, cut silently: a longer id went back changed and no longer matched itself.
 pub const Small = struct {
-    m: Buf = Buf.init(1 << 20),
+    m: Buf = Buf.init(max_id),
     n: usize = 0, // m.len, for the callers that read it as a field
     pub fn get(self: *const Small) []const u8 {
         return self.m.items();
     }
-    pub fn add(self: *Small, s: []const u8) void {
+    /// False, and nothing added, when it would pass max_id.
+    pub fn add(self: *Small, s: []const u8) bool {
+        if (s.len > max_id - self.m.len) return false;
         self.m.add(s);
         self.n = self.m.len;
+        return true;
     }
     pub fn clear(self: *Small) void {
         self.m.reset();
@@ -32,6 +35,8 @@ pub const Small = struct {
     }
 };
 
+/// The longest id or name kept. A longer one fails the reply (it was cut silently at the buffer's end).
+pub const max_id = 1 << 20;
 pub const max_calls = 16;
 /// AWL_THINK_MAX (tokens, kept as bytes at ~4 per token): stop a reply whose thinking runs past this before it acts. 0 = off.
 pub var think_max: usize = 0;
@@ -117,6 +122,8 @@ pub var detail: [512]u8 = undefined;
 /// HTTP status of the last non-200 reply (0 when the failure was not an HTTP status).
 pub var last_status: u16 = 0;
 pub var detail_len: usize = 0;
+/// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
+pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
 var key: []const u8 = ""; // the key of the request in progress
 
 /// Keep `s`, what the server said, for the screen and the session's records. Servers quote the key
@@ -223,7 +230,8 @@ fn event(data: []const u8, t: *Turn) Error!void {
             // No index (Gemini, some others): a delta with a new id, or a name when the last call has one
             // already (Gemini sends each call whole, its id sometimes empty), opens the next call; the
             // rest continue the last one.
-            const new_id = tc.id != null and tc.id.?.v.len > 0 and (t.n == 0 or !std.mem.eql(u8, t.calls[t.n - 1].id.get(), tc.id.?.v));
+            // An id for a last call that has none yet is that call's id, arriving after its name.
+            const new_id = tc.id != null and tc.id.?.v.len > 0 and t.n > 0 and t.calls[t.n - 1].id.n > 0 and !std.mem.eql(u8, t.calls[t.n - 1].id.get(), tc.id.?.v);
             const named = if (tc.function) |f| f.name != null and f.name.?.v.len > 0 else false;
             const new_name = named and t.n > 0 and t.calls[t.n - 1].name.n > 0;
             const i = if (tc.index) |x| x.v else if (t.n == 0) 0 else if (new_id or new_name) t.n else t.n - 1;
@@ -233,12 +241,19 @@ fn event(data: []const u8, t: *Turn) Error!void {
             }
             if (i >= t.n) t.n = i + 1;
             const call = &t.calls[i];
-            if (tc.id) |id| if (call.id.n == 0) call.id.add(id.v);
+            var fits = true;
+            if (tc.id) |id| if (call.id.n == 0) {
+                fits = call.id.add(id.v);
+            };
             if (tc.extra_content) |x| if (x.google) |g| if (g.thought_signature) |sg| call.sig.add(sg.v);
             if (tc.function) |f| {
-                if (f.name) |n| call.name.add(n.v);
+                if (f.name) |n| fits = call.name.add(n.v) and fits;
                 if (f.arguments) |a| call.args.add(a.v);
                 ui.forming(call.name.get(), call.args.len);
+            }
+            if (!fits) { // nothing a tool call needs is this long: a broken or hostile server
+                setDetail("a tool call id or name longer than 1 MB");
+                return error.Server;
             }
         };
         if (ch.finish_reason) |f| if (std.mem.eql(u8, f.v, "length")) {
@@ -281,6 +296,7 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
     var b = Buf.init(16 << 20); // OpenRouter lists hundreds, with descriptions
     defer b.free();
     while (try r.body()) |x| b.add(x);
+    last_status = r.status;
     if (r.status != 200) return error.Status;
     var fba = std.heap.FixedBufferAllocator.init(&scratch);
     const M = struct { data: []const struct { id: Str, max_model_len: ?Int(u64) = null, context_length: ?Int(u64) = null } = &.{} };
@@ -347,4 +363,121 @@ test "a tool call id of any length comes back whole and still names one call" {
     try std.testing.expectEqualStrings("{\"command\":\"ls\"}", t.calls[0].args.items());
     t.reset();
     try std.testing.expectEqual(@as(usize, 0), t.calls[0].id.n);
+}
+
+/// One streamed tool-call delta, as a server writes it. `fields` is the inside of the call object.
+fn delta(t: *Turn, comptime fields: []const u8) Error!void {
+    return event("{\"choices\":[{\"delta\":{\"tool_calls\":[{" ++ fields ++ "}]}}]}", t);
+}
+
+test "an id or name too long to keep fails the reply; it is not cut" {
+    var t = Turn{};
+    ui.quiet = true;
+    var e = Buf.init(12 << 20);
+    defer e.free();
+    for ([_]usize{ max_id + 1, 10 << 20 }) |len| {
+        for ([_][]const u8{ "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"", "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"" }, [_][]const u8{ "\"}]}}]}", "\"}}]}}]}" }) |head, tail| {
+            t.reset();
+            e.reset();
+            e.add(head);
+            @memset(e.extend(len), 'x');
+            e.add(tail);
+            try std.testing.expectError(error.Server, event(e.items(), &t));
+            try std.testing.expect(std.mem.indexOf(u8, detail[0..detail_len], "longer than") != null);
+        }
+    }
+    // the longest that is kept comes back whole
+    t.reset();
+    e.reset();
+    e.add("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"");
+    @memset(e.extend(max_id), 'y');
+    e.add("\",\"function\":{\"name\":\"bash\"}}]}}]}");
+    try event(e.items(), &t);
+    try std.testing.expectEqual(max_id, t.calls[0].id.get().len);
+    // a name sent in pieces is held to the same length
+    t.reset();
+    e.reset();
+    e.add("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"");
+    @memset(e.extend(max_id), 'n');
+    e.add("\"}}]}}]}");
+    try event(e.items(), &t);
+    try std.testing.expectError(error.Server, delta(&t, "\"index\":0,\"function\":{\"name\":\"n\"}"));
+    t.reset();
+}
+
+test "tool calls: sixteen, a seventeenth, interleaved and sparse indexes, a late or empty id" {
+    var t = Turn{};
+    ui.quiet = true;
+    // sixteen calls are kept; the seventeenth stops the reply
+    inline for (0..max_calls) |i| try delta(&t, std.fmt.comptimePrint("\"index\":{d},\"id\":\"c{d}\",\"function\":{{\"name\":\"read\",\"arguments\":\"{{}}\"}}", .{ i, i }));
+    try std.testing.expectEqual(@as(usize, max_calls), t.n);
+    try std.testing.expect(!t.overflow);
+    try std.testing.expectEqualStrings("c15", t.calls[15].id.get());
+    try delta(&t, "\"index\":16,\"id\":\"c16\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}");
+    try std.testing.expect(t.overflow);
+    try std.testing.expectEqual(@as(usize, max_calls), t.n);
+    t.reset();
+    try std.testing.expectEqual(@as(usize, 0), t.calls[15].id.get().len);
+    // deltas of two calls interleaved by index
+    try delta(&t, "\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"pa\"}");
+    try delta(&t, "\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"co\"}");
+    try delta(&t, "\"index\":0,\"function\":{\"arguments\":\"th\\\":1}\"}");
+    try delta(&t, "\"index\":1,\"function\":{\"arguments\":\"mmand\\\":2}\"}");
+    try std.testing.expectEqual(@as(usize, 2), t.n);
+    try std.testing.expectEqualStrings("{\"path\":1}", t.calls[0].args.items());
+    try std.testing.expectEqualStrings("{\"command\":2}", t.calls[1].args.items());
+    try std.testing.expectEqualStrings("a", t.calls[0].id.get());
+    try std.testing.expectEqualStrings("b", t.calls[1].id.get());
+    t.reset();
+    // with an index, the id may come after the arguments
+    try delta(&t, "\"index\":0,\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}");
+    try delta(&t, "\"index\":0,\"id\":\"late\"");
+    try std.testing.expectEqual(@as(usize, 1), t.n);
+    try std.testing.expectEqualStrings("late", t.calls[0].id.get());
+    t.reset();
+    // and without an index: an id for a call that has a name and no id yet is that call's id
+    try delta(&t, "\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}");
+    try delta(&t, "\"id\":\"late\"");
+    try std.testing.expectEqual(@as(usize, 1), t.n);
+    try std.testing.expectEqualStrings("late", t.calls[0].id.get());
+    try std.testing.expectEqualStrings("read", t.calls[0].name.get());
+    try delta(&t, "\"id\":\"next\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}");
+    try std.testing.expectEqual(@as(usize, 2), t.n);
+    t.reset();
+    // an empty id is no id (agent.zig names the call itself)
+    try delta(&t, "\"index\":0,\"id\":\"\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}");
+    try std.testing.expectEqual(@as(usize, 0), t.calls[0].id.get().len);
+    t.reset();
+    // an index past the last call: the calls before it exist, empty
+    try delta(&t, "\"index\":5,\"id\":\"f\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}");
+    try std.testing.expectEqual(@as(usize, 6), t.n);
+    try std.testing.expectEqual(@as(usize, 0), t.calls[0].name.get().len);
+    try std.testing.expectEqualStrings("f", t.calls[5].id.get());
+    t.reset();
+    // an index that is not a count fails the reply
+    try std.testing.expectError(error.Server, delta(&t, "\"index\":-1,\"id\":\"f\""));
+    try std.testing.expectError(error.Server, delta(&t, "\"index\":99999999999999999999999,\"id\":\"f\""));
+    try delta(&t, "\"index\":4000000000,\"id\":\"f\"");
+    try std.testing.expect(t.overflow);
+    try std.testing.expectEqual(@as(usize, 0), t.n);
+    t.reset();
+}
+
+test "an id with quotes, a backslash, a newline, a NUL or a non-ASCII letter goes back as the same JSON string" {
+    var t = Turn{};
+    ui.quiet = true;
+    try delta(&t, "\"index\":0,\"id\":\"a\\\"b\\\\c\\nd\\u0000e\\u00e9\\ud83d\\ude00\",\"function\":{\"name\":\"read\"}");
+    const id = "a\"b\\c\nd\x00e\u{e9}\u{1F600}";
+    try std.testing.expectEqualStrings(id, t.calls[0].id.get());
+    var out = Buf.init(4096);
+    defer out.free();
+    @import("buf.zig").str(&out, t.calls[0].id.get());
+    const back = try std.json.parseFromSlice([]const u8, std.testing.allocator, out.items(), .{});
+    defer back.deinit();
+    try std.testing.expectEqualStrings(id, back.value);
+    t.reset();
+    // bytes that are not UTF-8 never become an id: the event is refused
+    try std.testing.expectError(error.Server, event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\xffb\"}]}}]}", &t));
+    try std.testing.expectEqual(@as(usize, 0), t.n);
+    t.reset();
 }

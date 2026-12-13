@@ -402,6 +402,25 @@ ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 130 ] && [ $ms -lt 200 ] && ok "ctrl-c in retry wait (${ms} ms)" || bad "ctrl-c in retry wait" "rc=$rc ${ms} ms"
 stop
 
+# 3z. a server that wants a key, and none to send: both ways in say to set AWL_KEY. 0.0.0.0 reaches
+# this machine but is not an address the Local AI key is sent to.
+python3 -c 'import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(401); s.send_header("Content-Length", "0"); s.end_headers()
+    do_POST = do_GET
+    def log_message(s, *a): pass
+h = http.server.HTTPServer(("127.0.0.1", 0), H); print(h.server_port, flush=True); h.serve_forever()' >"$W/p401" &
+K401=$!
+for _ in $(seq 250); do [ -s "$W/p401" ] && break; sleep 0.02; done
+U401=http://0.0.0.0:$(cat "$W/p401")
+out=$(cd "$W" && env -u AWL_KEY -u AWL_MODEL AWL_URL="$U401" "$AWL" -p hi 2>&1); rc=$?
+[ $rc -eq 2 ] && [[ $out == *"wants a key"*"AWL_KEY"* ]] && ok "no key, no model named: says to set AWL_KEY" || bad "401 with no key, no model" "rc=$rc $out"
+out=$(cd "$W" && env -u AWL_KEY AWL_MODEL=m AWL_URL="$U401" "$AWL" -p hi 2>&1); rc=$?
+[ $rc -eq 1 ] && [[ $out == *"HTTP 401"*"AWL_KEY"* ]] && ok "no key, model named: the 401 says to set AWL_KEY" || bad "401 with no key" "rc=$rc $out"
+out=$(cd "$W" && AWL_KEY=wrong AWL_MODEL=m AWL_URL="$U401" "$AWL" -p hi 2>&1)
+[[ $out == *"HTTP 401"* && $out != *"AWL_KEY"* ]] && ok "a key that is refused: no advice to set one" || bad "401 with a key" "$out"
+kill $K401 2>/dev/null; wait $K401 2>/dev/null
+
 # 4. no server: clear message, exit 2
 AWL_URL=http://127.0.0.1:1 "$AWL" -p hi >"$W/o" 2>&1
 rc=$?
@@ -1487,7 +1506,7 @@ EOF
 stop
 
 # 9. interactive TUI through a pty
-python3 "$HERE/tui.py" "$AWL" >"$W/tui.out" 2>&1 && ok "tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "tui" "$(grep FAIL "$W/tui.out")"
+python3 "$HERE/tui.py" "$AWL" >"$W/tui.out" 2>&1 && ok "tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "tui" "$(grep FAIL "$W/tui.out" || { echo "no check failed; it ended with:"; tail -n 15 "$W/tui.out"; })"
 
 echo "e2e: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }

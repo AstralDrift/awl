@@ -219,6 +219,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),
         else => null,
     };
+    if (want == null and info == null and llm.last_status == 401 and agent.cfg.key == null) die("{s}", .{llm.need_key});
     agent.cfg.model = want orelse if (info) |m| m.id else die("no model at {s}. Start one with Omarchy Local AI, or set AWL_URL / AWL_MODEL.", .{agent.cfg.url.host});
     if (info) |m| agent.ctx_limit = m.ctx;
     if (auth.google and agent.ctx_limit == 0) agent.ctx_limit = 1_048_576; // Gemini's window; the servers do not say

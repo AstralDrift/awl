@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**The Local AI key stays on this machine.** With `AWL_KEY` unset, awl sent Omarchy's gateway key to
+whatever server `AWL_URL` named. Now it goes only to `localhost` and `127.*`; any other
+address, this machine's own network address included, needs `AWL_KEY`, and a 401 without one says so.
+
 **Pasted text is text** ([docs/paste.md](docs/paste.md), issue #3). Several lines that start with `!`
 are a message, not a shell command. Before, bytes of a paste were
 read as keys: a pasted Ctrl-D quit awl, Ctrl-C/Ctrl-U/backspace ate the text, Ctrl-G opened the
@@ -114,7 +118,7 @@ old sessions that hold such calls resume unchanged.
   under `CI=true`. `tests/nosandbox.sh` covers `AWL_SANDBOX=off` and a sandbox that cannot start.
 - CI runs Ubuntu 22.04, Fedora, Debian, root, stock Ubuntu 24.04 and unprivileged containers, and
   every suite against the release binary. `tests/claims.txt` ties each sandbox promise to its check.
-- `tests/all.sh` runs every suite one after another and lists what was skipped;
+- `tests/verify.sh` runs the suites a change calls for (`--all`: every one) and lists what was skipped;
   [docs/development.md](docs/development.md) says what each suite covers and needs.
 - The embedding contract's exit 2 cases are checked (`-h`, an unknown flag, an empty `-p`, `-c`
   with `-r`, a numeric setting that is not a number), and that none of them sends a request.

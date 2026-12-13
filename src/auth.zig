@@ -84,7 +84,9 @@ pub fn init(u: http.Url, key: *?[]const u8, gateway: ?[]const u8) bool {
     } else if (platform) {
         source = if (adcUser()) .adc_user else if (adcPath(&path_b) != null) .gcloud_adc else .gcloud;
     } else {
-        key.* = if (google) (sys.getenv("GEMINI_API_KEY") orelse sys.getenv("GOOGLE_API_KEY")) else gateway;
+        // The gateway key is this machine's: any other server AWL_URL names must not receive it.
+        const local = !u.named and u.ip[0] == 127;
+        key.* = if (google) (sys.getenv("GEMINI_API_KEY") orelse sys.getenv("GOOGLE_API_KEY")) else if (local) gateway else null;
         return true;
     }
     if (!fetch()) return false;
@@ -348,6 +350,23 @@ test "init: Gemini API key, AWL_KEY first, gateway key elsewhere" {
     try std.testing.expect(init(try http.parseUrl("https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi"), &key, null));
     try std.testing.expectEqualStrings("mine", key.?);
     try std.testing.expect(platform);
+}
+
+test "init: the gateway key goes to this machine only" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    const none = [_][*:0]const u8{};
+    sys.envp = &none;
+    for ([_][]const u8{ "http://127.0.0.1:12434", "http://localhost:9", "http://127.0.0.2:9" }) |u| {
+        var key: ?[]const u8 = null;
+        try std.testing.expect(init(try http.parseUrl(u), &key, "gw"));
+        try std.testing.expectEqualStrings("gw", key.?);
+    }
+    for ([_][]const u8{ "https://api.example.com", "http://127.0.0.1.example.com", "http://192.168.1.5:12434" }) |u| {
+        var key: ?[]const u8 = null;
+        try std.testing.expect(init(try http.parseUrl(u), &key, "gw"));
+        try std.testing.expect(key == null);
+    }
 }
 
 test "AWL_KEY_CMD: the first line, fetched again on force" {
