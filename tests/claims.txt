@@ -84,3 +84,6 @@ tests/tui.py | /diff does not run a nested repository's fsmonitor | /diff does n
 tests/sandbox.sh | sockets in a /run of our own | under /run: hidden three folders deep, in a folder that cannot be listed and behind a link, reachable deeper
 tests/sandbox.sh | a .git that is a link to a folder | a project whose .git is a symbolic link: the sandbox starts and git works
 tests/sandbox.sh | paths over 1024 bytes | guarded files and secrets are masked when the project and home paths are longer than 1024 bytes
+tests/tui.py | a long command is shown to its end | an approval question shows the whole command, network commands and paths included
+tests/tui.py | are spelled out | control and invisible characters, direction overrides and long blank runs are written out at a question
+tests/tui.py | y on a question not shown whole opens it instead | agents view: y never allows a command that was not shown whole

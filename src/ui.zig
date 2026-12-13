@@ -1136,7 +1136,10 @@ fn lines(s: []const u8, out: [][]const u8) []const []const u8 {
     var n: usize = 0;
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, s, "\n"), '\n');
     while (it.next()) |l| {
-        if (n == out.len) break;
+        if (n == out.len) { // past what a diff compares: counted as not shown
+            diff_hidden += 1;
+            continue;
+        }
         out[n] = std.mem.trimEnd(u8, l, "\r");
         n += 1;
     }
@@ -1330,6 +1333,110 @@ pub fn shorten(s: []const u8, out: []u8) []const u8 {
         i += 1;
     }
     return out[0..n];
+}
+
+/// Text that `s` shows as it is, byte for byte, on one line.
+pub fn plainAscii(s: []const u8) bool {
+    for (s) |c| if (c < 0x20 or c > 0x7e) return false;
+    return true;
+}
+
+/// Characters a terminal shows as nothing or as a plain space, or that reorder the text around them.
+pub fn invisible(c: u21) bool {
+    return switch (c) {
+        0...0x1f, 0x7f...0xa0, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x1680, 0x17b4, 0x17b5, 0x180b...0x180f => true,
+        0x2000...0x200f, 0x2028...0x202f, 0x205f...0x206f, 0x2800, 0x3000, 0x3164, 0xfe00...0xfe0f, 0xfeff, 0xffa0 => true,
+        0xfff0...0xfffb, 0x1d173...0x1d17a, 0xe0000...0xe0fff => true,
+        else => false,
+    };
+}
+
+/// `s` in rows of at most `w` columns with nothing left out or disguised, for an approval question.
+/// A row starts with "│" where a line of `s` starts and "┊" where a long one goes on. Characters
+/// that cannot be seen are written as \u{202e}; a run of spaces or of blank lines that would push
+/// the rest away as its length. Returns the number of rows.
+pub fn askRows(out: *@import("buf.zig").Buf, s: []const u8, w: usize) usize {
+    const R = struct {
+        b: *@import("buf.zig").Buf,
+        room: usize,
+        col: usize = 0,
+        n: usize = 1,
+        fn put1(r: *@This(), c: []const u8, cols: usize) void {
+            if (r.col + cols > r.room) r.next("\n┊ ");
+            r.b.add(c);
+            r.col += cols;
+        }
+        fn next(r: *@This(), start: []const u8) void {
+            r.b.add(start);
+            r.col = 0;
+            r.n += 1;
+        }
+        fn say(r: *@This(), comptime f: []const u8, a: anytype) void {
+            var tb: [48]u8 = undefined;
+            for (std.fmt.bufPrint(&tb, f, a) catch unreachable) |*c| r.put1(c[0..1], 1);
+        }
+    };
+    var r = R{ .b = out, .room = @max(w, 10) - 2 };
+    out.add("│ ");
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == ' ' or c == '\t') {
+            const end = std.mem.indexOfNonePos(u8, s, i, " \t") orelse s.len;
+            if (end - i > 40) r.say("[{d} spaces]", .{end - i}) else for (s[i..end]) |x| {
+                for (0..if (x == '\t') 4 else 1) |_| r.put1(" ", 1);
+            }
+            i = end;
+        } else if (c == '\n') {
+            var end = i + 1;
+            var blank: usize = 0;
+            while (std.mem.indexOfNonePos(u8, s, end, " \t")) |e| : (blank += 1) {
+                if (s[e] != '\n') break;
+                end = e + 1;
+            }
+            if (blank > 2) {
+                r.next("\n│ ");
+                r.say("[{d} blank lines]", .{blank});
+                i = end;
+            } else i += 1;
+            r.next("\n│ ");
+        } else {
+            const n = std.unicode.utf8ByteSequenceLength(c) catch s.len + 1; // never fits
+            const cp = (if (i + n > s.len) error.Cut else std.unicode.utf8Decode(s[i .. i + n])) catch {
+                r.say("\\x{{{x}}}", .{c}); // not UTF-8
+                i += 1;
+                continue;
+            };
+            if (invisible(cp)) r.say("\\u{{{x}}}", .{cp}) else r.put1(s[i .. i + n], if (cp < 0x300) 1 else 2); // two columns at most
+            i += n;
+        }
+    }
+    out.byte('\n');
+    return r.n;
+}
+
+/// What the next approval question is about, above it: `text` (a command, a path) to its end. Left
+/// out when the tool line already shows exactly that, unless `always`.
+pub fn request(text: []const u8, always: bool) void {
+    endMessage();
+    if (diffed and diff_hidden > 0) {
+        print("{s}  … {d} more changed lines (awl log 1 --full in another terminal shows them){s}\n", .{ yellow(), diff_hidden, reset() });
+        diff_hidden = 0;
+    }
+    const cols: usize = sys.termCols();
+    var sb: [160]u8 = undefined;
+    if (!always and text.len + tool_name_n + 5 <= @min(cols, sb.len) and plainAscii(text) and std.mem.eql(u8, shorten(text, &sb), text)) return;
+    var b = @import("buf.zig").Buf.init(text.len * 16 + 4096); // a byte takes at most a row or an escape
+    defer b.free();
+    const n = askRows(&b, text, cols -| 3);
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, b.items(), "\n"), '\n');
+    while (it.next()) |l| {
+        put("  ");
+        put(l);
+        put("\n");
+    }
+    if (n + 8 > sys.termRows()) print("{s}  ↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ yellow(), n, if (screen.on) " (PgUp)" else "", reset() });
+    flush();
 }
 
 /// An approval question; the answer replaces it on the same line.
@@ -1536,6 +1643,22 @@ test "paths under the project are shown relative" {
     var b: [128]u8 = undefined;
     try tt.expectEqualStrings("src/a.zig and cd . && ls", shorten("/home/u/proj/src/a.zig and cd /home/u/proj && ls", &b));
     try tt.expectEqualStrings("/home/u/project/x", shorten("/home/u/project/x", &b)); // not a prefix match
+}
+
+test "a question's rows: nothing hidden, wrapped with a mark" {
+    var b = @import("buf.zig").Buf.init(1 << 16);
+    defer b.free();
+    try tt.expectEqual(@as(usize, 3), askRows(&b, "echo abcdefgh\nls", 12));
+    try tt.expectEqualStrings("│ echo abcde\n┊ fgh\n│ ls\n", b.items());
+    b.reset();
+    _ = askRows(&b, "a\x1b\u{202e}\xffb\u{9b}" ++ " " ** 41 ++ "c\n\n \n\n\nd\te" ++ " " ** 40 ++ "f", 80);
+    try tt.expectEqualStrings("│ a\\u{1b}\\u{202e}\\x{ff}b\\u{9b}[41 spaces]c\n│ [4 blank lines]\n│ d    e" ++ " " ** 40 ++ "f\n", b.items());
+    b.reset();
+    _ = askRows(&b, "\xff", 80);
+    try tt.expectEqualStrings("│ \\x{ff}\n", b.items());
+    b.reset();
+    _ = askRows(&b, "漢漢漢漢漢", 10); // two columns each
+    try tt.expectEqualStrings("│ 漢漢漢漢\n┊ 漢\n", b.items());
 }
 
 test "long notes are printed whole" {

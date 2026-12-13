@@ -1215,7 +1215,7 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     out[0] = b""
     os.write(f, b"\x1b[D")  # ← at an empty prompt
     check("← opens the agents view on the alternate screen", until("agents & sessions") and b"\x1b[?1049h" in out[0], plain()[-300:])
-    check("view: groups, the waiting agent first, its question", until("NEEDS YOU") and until("wants to run a command: bash sleep 1"), plain()[-600:])
+    check("view: groups, the waiting agent first, its question", until("NEEDS YOU") and until("wants to") and until("│ run a command: bash sleep 1"), plain()[-600:])
     check("view: a killed agent shows as failed, not running", until("killed hard") and ("ended unexpectedly" in plain() or "✗ killed hard" in plain()), plain()[-800:])
     out[0] = b""
     os.write(f, b"y")
@@ -2035,6 +2035,202 @@ def log_on_a_terminal():
               b"PWNED" in out and not rest and (own == 0 if js else own >= 2) and not re.search(rb"^FORGED", out, re.M), (own, rest[:6], out[:200]))
 
 
+def approvals():
+    """Whoever is asked sees all of what they are asked about: at the TUI's question, inline and --full, and for a background agent."""
+    bash = lambda c, **more: {"tool_calls": [{"name": "bash", "arguments": dict(command=c, **more)}]}
+    sgr_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+
+    class Term:
+        """awl in a terminal of `rows` x `cols`; a thread reads what it writes."""
+
+        def __init__(s, turns, args=(), size=(24, 200), files={}, d=None, **more):
+            s.d = d or tempfile.mkdtemp()
+            for n, t in files.items():
+                open(os.path.join(s.d, n), "w").write(t)
+            sp = os.path.join(s.d, "s.json")
+            json.dump(turns, open(sp, "w"))
+            s.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+            s.env = dict(env, AWL_URL="http://127.0.0.1:" + s.srv.stdout.readline().decode().strip(), AWL_MODE="ask", AWL_SANDBOX="off",
+                         XDG_STATE_HOME=os.path.join(s.d, "state")) | more
+            s.pid, s.f = pty.fork()
+            if s.pid == 0:
+                time.sleep(0.1)  # the size below is set before awl reads it
+                os.chdir(s.d)
+                os.execve(AWL, [AWL, *args], s.env)
+            fcntl.ioctl(s.f, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
+            s.full, s.size, s.out = "--full" in args, size, b""
+            s.until("\u203a ")
+            time.sleep(0.15)
+
+        def until(s, pat, t=5.0):
+            end = time.time() + t
+            while pat.encode() not in s.out and time.time() < end:
+                if select.select([s.f], [], [], 0.02)[0]:
+                    try:
+                        s.out += os.read(s.f, 1 << 20)
+                    except OSError:
+                        break
+            return pat.encode() in s.out
+
+        def send(s, b, t=0.3):
+            s.out = b""
+            os.write(s.f, b)
+            s.until("\0never\0", t)
+
+        def ask(s):
+            s.out = b""
+            os.write(s.f, b"go\r")
+            asked = s.until("allow? y/n")
+            s.until("\0never\0", 0.2)
+            return asked
+
+        def screen(s):
+            """What is on the screen, as rows: each positioned row's newest text (--full, the agents view), or the stream's lines."""
+            t = s.out.decode("utf-8", "replace")
+            if not (s.full or "\x1b[?1049h" in t or "\x1b[1;1H" in t):
+                return [l.rstrip("\r") for l in sgr_re.sub("", t).split("\n")]
+            at = {}
+            for r, c, x in re.findall(r"\x1b\[(\d+);(\d+)H(.*?)(?=\x1b\[\d+;\d+H|\Z)", t, re.S):
+                at[int(r), int(c)] = sgr_re.sub("", x)
+            return [at[k] for k in sorted(at)]
+
+        def shown(s):
+            """The text in the question's gutter: "│" starts a line, "┊" goes on with it."""
+            got = []
+            for l in s.screen():
+                m = re.search("(?:^|  )([│┊]) (.*)$", l)
+                if m and m[1] == "│":
+                    got.append(m[2])
+                elif m and got:
+                    got[-1] += m[2]
+            return "\n".join(got)
+
+        def close(s):
+            os.kill(s.pid, signal.SIGKILL)
+            os.waitpid(s.pid, 0)
+            os.close(s.f)
+            s.srv.kill()
+
+    long = "echo " + "x" * 220 + "; touch hidden-tail"
+    script = "cat >f.py <<'E'\n" + "\n".join("    line_%03d = %d" % (i, i) for i in range(100)) + "\nE\ntouch hidden-tail"
+    hostile = "echo a\x1b[2K\x1b[1A\r\u202eb\u2066c\u200bd\u00a0e\x9bf\u3164g" + " " * 3000 + "; touch one" + "\n" * 200 + "echo last"
+    for args in ((), ("--full",)):
+        tag = "approve --full: " if args else "approve: "
+        for size in ((24, 200), (24, 40)):
+            t = Term([bash(long)], args, size)
+            check(tag + "a long command is shown to its end at %d columns" % size[1], t.ask() and t.shown() == long, t.shown()[-200:])
+            t.close()
+        t = Term([bash("echo short")], args)
+        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "" and any("▸ bash echo short" in l for l in t.screen()), t.screen()[-8:])
+        t.close()
+
+        t = Term([bash(hostile)], args)
+        want = "echo a\\u{1b}[2K\\u{1b}[1A\\u{d}\\u{202e}b\\u{2066}c\\u{200b}d\\u{a0}e\\u{9b}f\\u{3164}g[3000 spaces]; touch one\n[199 blank lines]\necho last"
+        check(tag + "control characters, direction overrides, invisible characters, runs of spaces and blank lines are spelled out", t.ask() and t.shown() == want, t.shown()[-400:])
+        t.close()
+
+        t = Term([bash("\x1b[1A\x1b[2K\x1b[1Afake -x")], args)
+        check(tag + "a first word with control characters is not offered as a prefix, nor sent to the terminal",
+              t.ask() and b"p = always" not in t.out and (t.full or b"\x1b[1A\x1b[2K\x1b[1A" not in t.out), t.out[-200:])
+        t.close()
+
+        wide = "echo " + "\u6f22" * 90 + "; touch hidden-tail"
+        t = Term([bash(wide)], args, (24, 60))
+        cells = lambda l: sum(2 if c == "\u6f22" else 1 for c in l)
+        check(tag + "two-column characters do not push text past the edge", t.ask() and t.shown() == wide and max(cells(l) for l in t.screen() if re.match("  [│┊]", l)) <= 60, t.screen()[-8:])
+        t.close()
+
+        t = Term([bash(script)], args, (24, 80))
+        asked = t.ask()
+        if not t.full:
+            check(tag + "a command of 103 lines is shown whole", asked and t.shown() == script, t.shown()[-200:])
+        check(tag + "one taller than the screen says so, and how to see the rest", asked and any(re.search("103 rows.*scroll up", l) for l in t.screen()), t.screen()[-6:])
+        if t.full:
+            for _ in range(12):
+                t.send(b"\x1b[5~", 0.1)
+            check(tag + "PgUp at the question shows its start", any("cat >f.py" in l for l in t.screen()) and not os.path.exists(os.path.join(t.d, "hidden-tail")), t.screen()[:6])
+        t.send(b"y", 0.8)
+        check(tag + "y runs it", os.path.exists(os.path.join(t.d, "hidden-tail")), t.screen()[-6:])
+        t.close()
+
+        t = Term([bash(long, network=True)], args, AWL_SANDBOX="on")
+        check(tag + "a network question shows the whole command", t.ask() and t.shown() == long, t.shown()[-200:])
+        t.close()
+
+        name = "a" * 120 + "/" + "b" * 100 + "\u202etxt.exe"
+        t = Term([{"tool_calls": [{"name": "write", "arguments": {"path": name, "content": "x"}}]}], args)
+        check(tag + "a file question shows the whole path", t.ask() and t.shown() == name.replace("\u202e", "\\u{202e}"), t.shown()[-200:])
+        t.close()
+
+        big = "\n".join("new %d" % i for i in range(40))
+        t = Term([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old", "new_string": big}}]}], args, (40, 100), {"g.txt": "old\n"})
+        check(tag + "a cut diff says how much is missing before the question", t.ask() and any("29 more changed lines" in l for l in t.screen()), t.screen()[-8:])
+        t.close()
+
+        edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "AGENTS.md", "old_string": "a", "new_string": "b"}}]}
+        t = Term([edit], args, (24, 100), {"AGENTS.md": "a\n"}, AWL_SANDBOX="on")
+        check(tag + "a guarded file question names the file", t.ask() and t.shown() == os.path.realpath(os.path.join(t.d, "AGENTS.md")), t.shown()[-200:])
+        t.close()
+
+    # a background agent: its status file holds the whole question, and the agents view shows it
+    def agent(cmd, size, args=()):
+        t = Term([bash(cmd), bash("touch second"), {"content": "over"}], args, size)
+        p = subprocess.Popen([AWL, "--bg", "-p", "bg task"], cwd=t.d, env=t.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sess = os.path.join(t.d, "state", "awl", "sessions")
+
+        def live():
+            for n in os.listdir(sess) if os.path.isdir(sess) else []:
+                if n.endswith(".live"):
+                    try:
+                        j = json.load(open(os.path.join(sess, n)))
+                    except ValueError:
+                        continue
+                    if j["kind"] == "bg":
+                        return dict(j, base=os.path.join(sess, n[:-5]))
+            return {}
+
+        def asks(what, secs=6):
+            end = time.time() + secs
+            while time.time() < end and what not in live().get("ask", ""):
+                time.sleep(0.05)
+            return what in live().get("ask", "")
+        return t, p, live, asks
+
+    ran = lambda t, n: os.path.exists(os.path.join(t.d, n))
+    for args in ((), ("--full",)):
+        tag = "approve a background agent --full: " if args else "approve a background agent: "
+        t, p, live, asks = agent(hostile + long, (40, 120), args)
+        asks("run a command")
+        check(tag + "its status file holds the whole command", live().get("ask") == "run a command: bash " + hostile + long, live().get("ask", "")[-200:])
+        t.send(b"\x1b[D", 1.0)
+        got = t.shown()
+        check(tag + "the agents view shows the whole command", got.startswith("run a command: bash echo a\\u{1b}[2K") and got.endswith("echo last" + long), got[-300:])
+        check(tag + "no direction override reaches the terminal", "\u202e".encode() not in t.out, t.out[-200:])
+        t.send(b"y", 0.2)
+        check(tag + "y allows it, and the next question is asked", asks("touch second") and not ran(t, "second"), live())
+        t.close()
+        p.kill()
+        p.wait()
+
+    t, p, live, asks = agent(script, (24, 100))
+    asks("run a command")
+    t.send(b"\x1b[D", 1.0)
+    check("approve a background agent: a command that does not fit says how much is missing", any(re.search(r"\d+ more rows.*space", l) for l in t.screen()), t.screen()[-12:])
+    t.send(b"y", 0.8)
+    check("approve a background agent: y on a question not shown whole opens it instead", not ran(t, "hidden-tail") and any("cat >f.py" in l for l in t.screen()) and any(re.search(r"rows 1.\d+ of \d+", l) for l in t.screen()), t.screen()[-24:])
+    seen = t.shown()
+    for _ in range(12):
+        t.send(b"\x1b[6~", 0.15)
+        seen += "\n" + t.shown()
+    check("approve a background agent: PgDn shows all of it", all("line_%03d" % i in seen for i in range(100)) and "touch hidden-tail" in seen, seen[-200:])
+    t.send(b"y", 0.5)
+    check("approve a background agent: then y allows it", asks("touch second") and ran(t, "hidden-tail"), live())
+    t.close()
+    p.kill()
+    p.wait()
+
+
+approvals()
 log_on_a_terminal()
 interrupts()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")

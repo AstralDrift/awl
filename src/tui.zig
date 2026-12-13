@@ -633,12 +633,14 @@ var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in t
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
 /// Approval for a command or file change (ask and plan modes): y / Enter, n, and in
-/// ask mode a = allow this and everything after (switches to auto).
+/// ask mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
     pump(); // keys typed before the question belong to the draft, not the answer
-    const pre = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
+    ui.request(tools.ask_text, tools.asking_once);
+    const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
+    const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
     var qb: [200]u8 = undefined;
-    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{cutCols(pre, 40)}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
+    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{pre}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
     ui.ask(question);
     setTitle("?");
     defer setTitle("⋯");
@@ -695,7 +697,7 @@ fn askUser() tools.Answer {
             'p', 'P' => if (pre.len > 0) {
                 tools.allowPrefix(pre);
                 var ab: [120]u8 = undefined;
-                ui.answered(std.fmt.bufPrint(&ab, "allowed · `{s}` runs without asking from now on", .{cutCols(pre, 40)}) catch "allowed");
+                ui.answered(std.fmt.bufPrint(&ab, "allowed · `{s}` runs without asking from now on", .{pre}) catch "allowed");
                 return .yes;
             },
             'a', 'A' => if (!tools.asking_once) {

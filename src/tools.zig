@@ -36,9 +36,11 @@ fn refuse(by: By) void {
 }
 
 /// Ask the user (`f`: the TUI's question, or a background agent's) and write the `approval` record:
-/// what was asked (`what`), the answer, and how long it waited. "prefix": yes, and the command's
+/// what was asked (`what`: its kind), the answer, and how long it waited. "prefix": yes, and the command's
 /// prefix runs without asking from now on. "always": yes, and ask mode becomes auto.
-fn askFor(f: *const fn () Answer, what: []const u8) Answer {
+fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []const u8) Answer {
+    ask_tool = name;
+    ask_text = text;
     const at = sys.wallMs();
     const t0 = sys.nowNs();
     const had = n_prefixes;
@@ -68,6 +70,9 @@ pub fn setMode(m: Mode, by: []const u8) void {
 
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
+/// The tool that asks, and all of what it asks for: the command, or the file's path.
+pub var ask_tool: []const u8 = "";
+pub var ask_text: []const u8 = "";
 /// The command a bash call asks to run (empty for other tools): the TUI offers its prefix.
 pub var ask_command: []const u8 = "";
 
@@ -125,7 +130,7 @@ test "command prefixes" {
 }
 
 /// May this file change or command run? false: refused, and `out` says why.
-fn gate(name: []const u8, changes_files: bool, out: *Buf) error{Cancel}!bool {
+fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) error{Cancel}!bool {
     if (verdict.by == .none) verdict.by = .mode; // unless a guarded-file question was answered first
     if (mode == .auto) return true;
     if (mode == .plan and changes_files) {
@@ -145,7 +150,7 @@ fn gate(name: []const u8, changes_files: bool, out: *Buf) error{Cancel}!bool {
         return true;
     }
     ask_reason = if (changes_files) "change a file" else "run a command";
-    switch (askFor(f, if (changes_files) "file" else "command")) {
+    switch (askFor(f, if (changes_files) "file" else "command", name, text)) {
         .yes => return true,
         .always => {
             if (mode == .ask) setMode(.auto, "approval");
@@ -275,7 +280,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
         if (outside(path, out)) return r;
         if (try guarded(name, path, out)) return r;
-        if (!try gate(name, true, out)) return r;
+        if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
         if (r.ok) files_changed.note(path);
@@ -308,7 +313,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             sum(&r, name, "{s} (all)", .{path});
             const preview = mode != .auto;
             if (preview) ui.diff(pairs[0].old, pairs[0].new);
-            if (!try gate(name, true, out)) return r;
+            if (!try gate(name, true, path, out)) return r;
             save(path);
             r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
             if (r.ok) files_changed.note(path);
@@ -318,7 +323,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if (n == 1) sum(&r, name, "{s}", .{path}) else sum(&r, name, "{s} ({d} changes)", .{ path, n });
         const preview = mode != .auto; // show the change before asking
         if (preview) for (pairs[0..n]) |pp| ui.diff(pp.old, pp.new);
-        if (!try gate(name, true, out)) return r;
+        if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = editFile(path, pairs[0..n], out);
         if (r.ok) files_changed.note(path);
@@ -344,11 +349,11 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
                 refuse(.awl);
                 return r;
             }
-            if (!try networkApproved(out)) return r;
+            if (!try networkApproved(p.command.v, out)) return r;
         } else {
             ask_command = p.command.v;
             defer ask_command = "";
-            if (!try gate(name, false, out)) return r;
+            if (!try gate(name, false, p.command.v, out)) return r;
         }
         if (!sandboxReady(out)) return r;
         // Plan mode: files are read-only for commands too (a sandbox of its own, the project
@@ -436,11 +441,11 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
         refuse(.no_terminal);
         return true;
     };
-    ui.note("{s} changes {s}, which runs outside the sandbox or instructs later sessions", .{ name, abs });
+    ui.note("{s} changes a guarded file: it runs outside the sandbox or instructs later sessions", .{name});
     ask_reason = "change a guarded file (git config, hooks, AGENTS.md or skills)";
     asking_once = true;
     defer asking_once = false;
-    switch (askFor(f, "guarded")) {
+    switch (askFor(f, "guarded", name, abs)) {
         .yes, .always => {
             sandbox.allowGuarded(abs);
             guard_ok = true;
@@ -467,8 +472,8 @@ var net_once = false;
 var ro_once = false;
 
 /// A command that wants the network: the user approves this one call, in every mode
-/// (the tool line above shows the exact command). With nobody to ask, no.
-fn networkApproved(out: *Buf) error{Cancel}!bool {
+/// (the question shows the exact command). With nobody to ask, no.
+fn networkApproved(cmd: []const u8, out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
         refuse(.no_terminal);
@@ -478,7 +483,7 @@ fn networkApproved(out: *Buf) error{Cancel}!bool {
     ask_reason = "use the network";
     asking_once = true;
     defer asking_once = false;
-    return switch (askFor(f, "network")) {
+    return switch (askFor(f, "network", "bash", cmd)) {
         .yes, .always => true,
         .no => blk: {
             refuse(.user);

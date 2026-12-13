@@ -41,6 +41,10 @@ var flash_n: usize = 0;
 var flash_bad = false;
 var zoom = false; // the preview takes the whole screen
 var scroll: usize = 0; // preview lines scrolled up from the end (zoom)
+var q_mem = Buf.init(64 << 20); // the selected agent's question, whole
+var q_drawn: u64 = 0; // a hash of the question the preview shows: y answers no other (0: none, or cut)
+var q_over = false; // it is taller than the zoomed preview: PgUp and PgDn move through it
+var q_top: usize = 0; // its first row shown then
 var frame = Buf.init(1 << 20);
 var last_frame = Buf.init(1 << 20);
 var pending_b: [48]u8 = undefined; // a just-started agent's prompt: select it when it shows up
@@ -69,6 +73,7 @@ pub fn run(next: Next) Action {
         frame.free();
         last_frame.free();
         pv.free();
+        q_mem.free();
     }
     mode = .list;
     zoom = false;
@@ -214,6 +219,7 @@ fn move(d: isize) void {
     }
     sel = @intCast(i);
     scroll = 0;
+    q_top = 0;
     remember();
 }
 
@@ -237,10 +243,14 @@ fn key(k: Key) ?Action {
     switch (k) {
         .up => move(-1),
         .down => move(1),
-        .pgup => if (zoom) {
+        .pgup => if (zoom and q_over) {
+            q_top -|= 10;
+        } else if (zoom) {
             scroll += 10;
         } else move(-10),
-        .pgdn => if (zoom) {
+        .pgdn => if (zoom and q_over) {
+            q_top += 10;
+        } else if (zoom) {
             scroll -|= 10;
         } else move(10),
         .home => move(-max_rows),
@@ -312,12 +322,19 @@ fn key(k: Key) ?Action {
             },
             'y', 'd', 'a' => if (r) |x| {
                 if (x.has_live and x.live.alive and x.live.state == .waiting) {
+                    if (c != 'd' and (q_drawn == 0 or q_drawn != std.hash.Wyhash.hash(1, agents.readQuestion(x.path(&pb), &q_mem)))) {
+                        zoom = true; // nobody allows what was not on the screen
+                        q_top = 0;
+                        flash(true, "here is the whole question: y allows it", .{});
+                        return null;
+                    }
                     const ans: []const u8 = switch (c) {
                         'y' => "y",
                         'a' => "a",
                         else => "n",
                     };
                     _ = agents.putSidecar(x.path(&pb), ".answer", ans);
+                    q_top = 0;
                     flash(false, "{s}", .{if (c == 'd') "denied" else "allowed"});
                 } else if (c == 'd') {
                     flash(true, "nothing to deny (⌫ deletes)", .{});
@@ -509,7 +526,7 @@ const Out = struct {
             const n = std.unicode.utf8ByteSequenceLength(ch) catch 1;
             if (ch < 0x20 or ch == 0x7f or n == 1 and ch >= 0x80) {
                 o.b.byte(' ');
-            } else if (i + n <= s.len and !(n == 2 and ch == 0xC2 and s[i + 1] < 0xA0)) { // no C1 controls
+            } else if (i + n <= s.len and !ui.invisible(std.unicode.utf8Decode(s[i .. i + n]) catch 0)) { // nor C1 controls, nor what reorders the row
                 o.b.add(s[i .. i + n]);
             } else o.b.byte(' ');
             i += n;
@@ -563,6 +580,7 @@ fn look(r: *const Row, buf: []u8) Look {
 fn draw() void {
     const w: usize = sys.termCols();
     const h: usize = sys.termRows();
+    q_drawn = 0; // until preview() shows it
     if (w < 20 or h < 8) return;
     frame.reset();
     frame.add("\x1b[?2026h");
@@ -971,9 +989,11 @@ fn stripMd(l: []const u8) []const u8 {
 }
 
 fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
+    q_drawn = 0;
+    q_over = false;
     if (w < 16 or h < 3) return;
     const b = &frame;
-    var rb = Buf.init(1 << 20); // rows: style byte, text, '\n'
+    var rb = Buf.init(64 << 20); // rows: style byte, text, '\n'
     defer rb.free();
     var lb: [600]u8 = undefined;
     const lk = look(r, &lb);
@@ -986,9 +1006,31 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
     const meta = std.fmt.bufPrint(&mb, "{s} {s} · {s} · {s} · {s}", .{ lk.icon, lk.word, if (r.model().len > 0) r.model() else "?", tailPath(homeShort(r.cwd(), &hb), 36, &tb), ago(sys.wallSec() - r.mtime, &ab) }) catch "";
     wrap(&rb, 'S', meta, w, "", "  ");
     if (r.has_live and r.live.alive and r.live.state == .waiting) {
-        rb.add("_\n");
-        wrap(&rb, 'Q', lk.detail, w, "? ", "  ");
-        wrap(&rb, 'q', "y allow · d deny" ++ "", w, "  ", "  ");
+        var pb: [600]u8 = undefined;
+        const q = agents.readQuestion(r.path(&pb), &q_mem);
+        var qb = Buf.init(q.len * 16 + 4096);
+        defer qb.free();
+        const n = ui.askRows(&qb, q, w);
+        const head = std.mem.count(u8, rb.items(), "\n") + 2;
+        const fits = head + n + 2 <= h;
+        rb.add("_\nQ? wants to\n");
+        q_over = zoom and !fits;
+        if (q_over) rb.reset(); // all the room for the question
+        const room = @min(n, if (fits) n else (if (zoom) h else h -| head) -| 1);
+        q_top = if (q_over) @min(q_top, n - room) else 0;
+        var it = std.mem.splitScalar(u8, qb.items(), '\n');
+        for (0..q_top) |_| _ = it.next();
+        for (0..room) |_| {
+            rb.byte('Q');
+            rb.add(it.next() orelse "");
+            rb.byte('\n');
+        }
+        if (fits) {
+            wrap(&rb, 'q', "y allow · d deny", w, "  ", "  ");
+        } else if (zoom) {
+            rb.print("q  rows {d}–{d} of {d} · PgUp/PgDn\n", .{ q_top + 1, q_top + room, n });
+        } else rb.print("q  … {d} more rows: space shows them\n", .{n - room});
+        if (q.len > 0 and (fits or zoom)) q_drawn = std.hash.Wyhash.hash(1, q);
     } else if (lk.detail.len > 0 and !isThis(r) and lk.color.ptr != ui.muted().ptr) {
         wrap(&rb, 'S', lk.detail, w, "  ", "  ");
     }
