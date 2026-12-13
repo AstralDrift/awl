@@ -503,7 +503,7 @@ grep -q INSIDE-replaced <<<"$got" && [ "$(readlink "$P15/AGENTS.md")" = docs/age
 # An ordinary folder: nothing is left in it but what the command wrote.
 P16=$(mktemp -d -p /tmp awl-sbx-plain.XXXXXX)
 got=$(tool_run "$P16" "$(bash_call 'mkdir d && echo x >d/f && echo x >HEAD && git status 2>&1 | head -1; echo INSIDE-plain')" HOME="$H2" XDG_STATE_HOME="$W/state2")
-grep -q INSIDE-plain <<<"$got" && [ "$(ls -A "$P16" | tr '\n' ' ')" = "d HEAD " ] && ok "a folder that is no repository: commands work and awl leaves nothing behind" || bad "ordinary folder" "$(ls -A "$P16"); $got"
+grep -q INSIDE-plain <<<"$got" && [ "$(LC_ALL=C ls -A "$P16" | tr '\n' ' ')" = "HEAD d " ] && ok "a folder that is no repository: commands work and awl leaves nothing behind" || bad "ordinary folder" "$(ls -A "$P16"); $got"
 rm -rf "$P16"
 
 # A project and a home whose paths are longer than 1024 bytes are masked like any other (a
