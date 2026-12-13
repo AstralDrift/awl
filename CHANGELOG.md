@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Experiment: `AWL_UNTRUSTED_MARK=on`** (issue #9, off by default, [docs/settings.md](docs/settings.md)). Each
+tool's output reaches the model between a marker pair random to the session, and the system prompt states
+which pair. `arena/inject.py` measures it on three prompt-injection fixtures; it stays only if that shows an effect.
+
 **Your home folder is hidden from the model** ([docs/safety.md](docs/safety.md#your-home-folder), issue #7).
 Commands and `read` see an empty home with the project, toolchains and caches put back, instead of
 everything but a list of secret folders. Other projects and files in the home can no longer be read

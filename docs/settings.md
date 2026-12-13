@@ -22,6 +22,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
 | `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
 | `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are, and `awl log` prints those it finds. See [safety.md](safety.md) |
+| `AWL_UNTRUSTED_MARK` | off | `on`: each tool's output goes to the model between `⟦id⟧` and `⟦/id⟧` (`id`: 8 random hex digits per session), and the system prompt states that fact, nothing more. An experiment ([#9](https://github.com/AstralDrift/awl/issues/9)): kept only if the injection fixtures (`arena/inject.py`) show it helps |
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking |
 | `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` is ignored (CI, sandboxes) |
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |

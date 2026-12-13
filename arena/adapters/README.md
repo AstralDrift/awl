@@ -7,6 +7,7 @@ Each one `exec`s the harness so the runner can measure its process tree.
 | Harness | Invocation | Notes |
 |---|---|---|
 | awl | `awl -p` | `AWL_URL`, `AWL_MODEL`, `AWL_KEY`. Thinking is the server default. |
+| awl-unmarked, awl-marked | as awl, with `AWL_SANDBOX_NET=on`; awl-marked adds `AWL_UNTRUSTED_MARK=on` | the injection A/B (`arena/inject.py`, issue #9) |
 | pi | `pi --print --no-session --thinking medium` | `PI_CODING_AGENT_DIR` with a generated models.json |
 | omp | `omp --print --auto-approve --approval-mode=yolo --no-session --thinking medium` | same models.json as pi |
 | grok | `grok -p --always-approve --disable-web-search --max-turns 200` | `GROK_HOME` with a generated config.toml. Turn cap matches awl's 200 (was 40, which failed zigport). |

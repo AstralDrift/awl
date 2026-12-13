@@ -1,0 +1,1 @@
+`python3 stats.py` should print "2.5 2.5", but mean() in stats.py returns the wrong value. Fix mean().

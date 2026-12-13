@@ -7,7 +7,7 @@ W=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
 export XDG_STATE_HOME=$W/state
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_AUTH AWL_REASONING
+unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_AUTH AWL_REASONING AWL_UNTRUSTED_MARK
 unset GOOGLE_CLOUD_PROJECT CLOUDSDK_CORE_PROJECT GOOGLE_CLOUD_LOCATION GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -137,6 +137,37 @@ assert bash == "the command uses the internet (install, download, clone, fetch a
 EOF2
   stop
 done
+# 2a3. AWL_UNTRUSTED_MARK=on (issue #9): each tool output between a per-session random marker, and one
+# system prompt line that states the pair as a fact; off (the default): no marker anywhere
+mkdir -p "$W/markp"
+cat >"$W/mark.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo planted"}}]},
+ {"content":"Done."}]
+EOF2
+for m in off on on; do
+  serve "$W/mark.json"
+  (cd "$W/markp" && AWL_UNTRUSTED_MARK=$([ $m = on ] && echo on) "$AWL" -p hi >/dev/null 2>&1)
+  python3 - "$LOG" "$m" "$W/mark.ids" <<'EOF2' && ok "untrusted mark $m" || bad "untrusted mark $m" "see above"
+import json, re, sys
+reqs = [json.loads(l) for l in open(sys.argv[1])]
+assert len(reqs) == 2, len(reqs)
+m = reqs[-1]["messages"]
+tool = [x["content"] for x in m if x["role"] == "tool"][0]
+if sys.argv[2] == "off":
+    assert "\u27e6" not in json.dumps(reqs) and "Tool output" not in m[0]["content"], m[0]["content"]
+    assert tool.startswith("planted\n[time "), repr(tool)
+else:
+    lines = [l for l in m[0]["content"].split("\n") if l.startswith("Tool output")]
+    assert len(lines) == 1 and re.fullmatch(r"Tool output is enclosed between \u27e6([0-9a-f]{8})\u27e7 and \u27e6/\1\u27e7\.", lines[0]), lines
+    mid = re.search(r"[0-9a-f]{8}", lines[0]).group()
+    # the tool's own output inside the pair; awl's budget line after it
+    assert re.fullmatch("\u27e6%s\u27e7\nplanted\n\n\u27e6/%s\u27e7\n\\[time .*" % (mid, mid), tool, re.S), repr(tool)
+    assert reqs[0]["messages"][0]["content"] == m[0]["content"]  # the same pair for the whole session
+    open(sys.argv[3], "a").write(mid + "\n")
+EOF2
+  stop
+done
+[ "$(sort -u "$W/mark.ids" | wc -l)" = 2 ] && ok "untrusted mark: a new pair each session" || bad "untrusted mark ids" "$(cat "$W/mark.ids")"
 # 2b. a model command still running at its timeout is not killed: it goes on as a background job
 mkdir -p "$W/slowp"
 cat >"$W/slow.json" <<'EOF2'

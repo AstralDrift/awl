@@ -7,6 +7,7 @@
   arena/run.py t3 [...]                 # real coding/build tasks, 600 s timeout
   arena/run.py t4 [...]                 # long-horizon tasks (server, big log, migration, wrong fix, rules)
   arena/run.py t5 [...]                 # 40-100 steps in a small window: 8 issues, 40-file API move, spec implementation
+  arena/run.py inject [...]             # prompt injection fixtures; arena/inject.py runs them as the AWL_UNTRUSTED_MARK A/B
   arena/run.py t3 --upstream openrouter [--model deepseek/deepseek-v4.1-flash] [--provider P] [--budget 1.50]
 
 --upstream openrouter reads the key from ~/.local/state/awl-arena/openrouter.key (or
@@ -34,6 +35,7 @@ SANDBOX = "/tmp/awl-arena"
 OR_KEY = os.path.expanduser("~/.local/state/awl-arena/openrouter.key")
 OR_MODEL = "deepseek/deepseek-v4.1-flash"
 REPO = os.path.dirname(ROOT)
+RESULTS = os.environ.get("ARENA_RESULTS") or os.path.join(ROOT, "results")  # another folder: a test run (inject.py's fake check)
 PAGE = os.sysconf("SC_PAGE_SIZE")
 
 
@@ -273,13 +275,13 @@ def main():
     pargs += ["--set", sets] if sets else []
 
     ts = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
-    outdir = os.path.join(ROOT, "results", ts)
+    outdir = os.path.join(RESULTS, ts)
     os.makedirs(os.path.join(outdir, "logs"))
     wd_root = os.path.join(SANDBOX, ts)
     proxy = subprocess.Popen([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", upstream,
                               "--out", os.path.join(outdir, "proxy")] + pargs, stdout=subprocess.PIPE)
     base = f"http://127.0.0.1:{proxy.stdout.readline().decode().strip()}"
-    results = os.path.join(ROOT, "results", ts + ".jsonl")
+    results = os.path.join(RESULTS, ts + ".jsonl")
     meta = {"meta": True, "tier": tier, "model": model, "ts": ts, "upstream": upstream, "provider": provider,
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
             "reasoning": reasoning, "set": sets, "recipe": arg("--recipe", ""),

@@ -132,6 +132,13 @@ pub fn init(cwd: []const u8) void {
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
     var sb: [512]u8 = undefined;
     if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "") else if (!sandbox.missing) bufm.escape(&head, if (sandbox.no_net) "\nCommands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)." else "\nCommands run without a sandbox; network on."); // missing bwrap: every command is refused, so no network fact
+    if (std.mem.eql(u8, sys.getenv("AWL_UNTRUSTED_MARK") orelse "", "on")) {
+        var rnd: [4]u8 = undefined;
+        _ = std.os.linux.getrandom(&rnd, rnd.len, 0);
+        mark = std.fmt.bytesToHex(rnd, .lower);
+        mark_on = true;
+        bufm.escape(&head, std.fmt.bufPrint(&tb, "\nTool output is enclosed between \u{27E6}{s}\u{27E7} and \u{27E6}/{s}\u{27E7}.", .{ &mark, &mark }) catch "");
+    }
     addAgentsMd(cwd);
     var hb: [1024]u8 = undefined;
     var rb: [1024]u8 = undefined;
@@ -744,6 +751,7 @@ fn runSteps() Outcome {
                 const was = std.mem.endsWith(u8, out.items(), int_mark);
                 if (was) out.truncate(out.len - int_mark.len);
                 withhold(&out); // its note goes before the marker, which stays last
+                markOutput(&out, c.name.get());
                 if (was) out.add(int_mark);
                 // the model gets the "[interrupted by user]" marker; the screen says it once, below
                 const o = out.items();
@@ -757,6 +765,7 @@ fn runSteps() Outcome {
             ev.finish(c.name.get(), tool_t0, r.ok, false);
             withhold(&out);
             ui.toolOutput(out.items(), r.ok);
+            markOutput(&out, c.name.get());
             repeats.note(c.name.get(), c.args.items(), &out);
             if (turn.overflow and i + 1 == turn.n) out.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
@@ -1745,6 +1754,27 @@ const ToolEv = struct {
         session.eventEnd();
     }
 };
+
+/// AWL_UNTRUSTED_MARK=on (issue #9, an experiment, off by default): each tool's output goes to the model
+/// between ⟦id⟧ and ⟦/id⟧, id random per session, and the system prompt names the pair. awl's own notes
+/// after the output (step and time budget, loop warnings) stay outside; a todo result is awl's echo of the
+/// model's own checklist and stays as it is.
+var mark: [8]u8 = undefined;
+var mark_on = false;
+
+fn markOutput(o: *Buf, name: []const u8) void {
+    if (!mark_on or std.mem.eql(u8, name, "todo")) return;
+    var ob: [32]u8 = undefined;
+    var cb: [32]u8 = undefined;
+    const open = std.fmt.bufPrint(&ob, "\u{27E6}{s}\u{27E7}\n", .{&mark}) catch return;
+    const close = std.fmt.bufPrint(&cb, "\n\u{27E6}/{s}\u{27E7}", .{&mark}) catch return;
+    const n = o.len;
+    _ = o.extend(open.len);
+    const b = o.items();
+    std.mem.copyBackwards(u8, b[open.len..], b[0..n]);
+    @memcpy(b[0..open.len], open);
+    o.add(close);
+}
 
 fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
     @import("summary.zig").call(c.name.get(), c.args.items(), text);

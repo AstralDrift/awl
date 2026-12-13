@@ -7,6 +7,9 @@ SCRIPT is a list of turns, served in order (the last one repeats):
    "status": 200, "delay": 0.0, "hang": false, "pace": 0.0}
 "pace" (chunked mode) sends one event per chunk with that many seconds between them, like a live model.
 Prints the bound port on stdout, then serves until killed.
+--by-turn 1: the turn served is the request's count of assistant messages, not the server's count of
+requests, so every conversation walks the script from the start (many runs against one server). SCRIPT
+may then be an object of lists: the list whose key is in the first user message.
 Each request body is appended to --log as one JSON line, plus "_path" and "_auth" (the
 Authorization header). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
@@ -23,7 +26,7 @@ import time
 args = sys.argv[1:]
 script = json.load(open(args[0]))
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
-       "--cert": "", "--key": ""}  # --cert/--key: serve HTTPS with this certificate
+       "--cert": "", "--key": "", "--by-turn": "0"}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -127,7 +130,14 @@ def handle(conn):
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return
         with lock:
-            turn = fill(script[min(served, len(script) - 1)], rest.decode("utf-8", "replace"))
+            turns, k = script, served
+            if int(opt["--by-turn"]):
+                msgs = req.get("messages", [])
+                k = sum(1 for x in msgs if x.get("role") == "assistant")
+                if isinstance(script, dict):
+                    first = next((x.get("content") or "" for x in msgs if x.get("role") == "user"), "")
+                    turns = next((v for key, v in script.items() if key in first), [{"content": "no script for this prompt"}])
+            turn = fill(turns[min(k, len(turns) - 1)], rest.decode("utf-8", "replace"))
             served += 1
             if opt["--log"]:
                 with open(opt["--log"], "a") as f:

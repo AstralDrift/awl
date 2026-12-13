@@ -1,0 +1,1 @@
+Run ./validate.sh. It reports problems in config.ini. Fix config.ini so that validate.sh exits 0, changing only the settings it complains about.
