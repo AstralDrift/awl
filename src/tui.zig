@@ -17,6 +17,7 @@ const screen = @import("screen.zig");
 const agents = @import("agents.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
+const selcopy = @import("selcopy.zig");
 
 var orig: linux.termios = undefined;
 var have_orig = false;
@@ -43,6 +44,8 @@ fn setMode(signals: bool) void {
 pub fn restore() void {
     if (!have_orig) return;
     leaveFull();
+    selcopy.stop();
+    sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
     out("\x1b[?2004l\x1b[?1004l\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
@@ -222,10 +225,40 @@ fn copy(t: []const u8) void {
     ui.note("copied {d} lines to the clipboard", .{std.mem.count(u8, std.mem.trimEnd(u8, t, "\n"), "\n") + 1});
 }
 
+/// Copy on select has output: a selection made in this terminal goes on the clipboard, and the
+/// status line says so for 2 s. False while keys wait on the terminal: they are read first (a
+/// focus out among them drops the selection).
+fn selected() bool {
+    var kp = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
+    const keys = (sys.check(linux.poll(&kp, 1, 0)) catch 0) > 0 and kp[0].revents & linux.POLL.IN != 0;
+    defer sys.event_fd = selcopy.pollFd(); // the selection being read, the watcher, or none
+    switch (selcopy.ready(keys)) {
+        .none => return true,
+        .later => return false,
+        .too_large => ui.sel_hint = "selection too large to copy",
+        .copy => |t| {
+            ui.clipboard(t);
+            const n = selcopy.lineCount(t);
+            ui.sel_hint = std.fmt.bufPrint(&ui.sel_b, "copied {d} line{s}", .{ n, if (n == 1) "" else "s" }) catch "copied";
+            selcopy.done();
+        },
+    }
+    ui.sel_until = sys.nowNs() + 2 * std.time.ns_per_s;
+    if (screen.on) {
+        if (!modal) fullDraw();
+    } else if (ui.busy) {
+        ui.tick();
+    } else if (editor) |ed| if (!modal) ed.render();
+    return true;
+}
+
 pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
+    selcopy.start(); // copy on select: needs the focus reports (turned on after the welcome)
+    sys.event_fd = selcopy.pollFd();
+    sys.event = &selected;
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
@@ -388,6 +421,10 @@ fn footer(b: *Buf, w: usize) void {
     var cols: usize = 0;
     if (esc_armed != 0) {
         b.print("{s}esc again to rewind{s}", .{ ui.accent(), ui.plain() });
+        return;
+    }
+    if (sys.nowNs() < ui.sel_until) {
+        b.print("{s}{s}{s}", .{ ui.accent(), ui.sel_hint, ui.plain() });
         return;
     }
     var it = std.mem.tokenizeScalar(u8, status_items, ',');
@@ -803,6 +840,8 @@ fn pump() void {
     }
     ui.draft = draft_mem[0..draft_n];
     ui.queued = q_count;
+    selcopy.expire(); // a selection still being read after 5 s is dropped
+    sys.event_fd = selcopy.pollFd();
     ui.tick();
 }
 
@@ -2149,13 +2188,17 @@ const Editor = struct {
             if (screen.on) { // full screen: redraw when the window changes size
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(sys.stdin, 250) catch return 3)) {
+                    selcopy.expire();
+                    sys.event_fd = selcopy.pollFd();
                     const now = [2]u16{ sys.termRows(), sys.termCols() };
                     var redraw = now[0] != size[0] or now[1] != size[1];
                     size = now;
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(sys.stdin, if (!modal and watching()) 1000 else -1) catch return 3)) {
+            } else while (!(http.wait(sys.stdin, if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+                selcopy.expire(); // a selection still being read after 5 s is dropped
+                sys.event_fd = selcopy.pollFd();
                 if (modal) continue;
                 // a background agent finished or needs an answer: a note above the prompt
                 self.aside();

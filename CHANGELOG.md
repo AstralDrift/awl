@@ -6,6 +6,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Copy on select, inline** ([docs/using.md](docs/using.md)). Text you highlight in awl's terminal now
+goes on the clipboard too, and the status line says “copied N lines”, without taking the mouse: the
+wheel still scrolls the terminal's scrollback and its selection works as before. On Wayland a
+`wl-paste --primary --watch` child reports each PRIMARY change (its size only); awl reads and copies
+(OSC 52, up to 256 KiB) only a selection seen after its terminal reported focus in, with every waiting key and focus report read first; with no report yet, after Ctrl-Z and `fg`, or under tmux, nothing. `AWL_COPY_SELECT=off` turns it off.
+
 **Four permission modes** ([docs/safety.md](docs/safety.md)). Supervised (`ask`), Auto-accept edits (`edits`,
 new: edits run, commands ask), Auto (`auto`, the default) and Full access (`full`, new: commands, edits,
 `network: true` and `fetch` without asking, so the host network and its localhost are reachable unasked;
