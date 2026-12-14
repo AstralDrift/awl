@@ -105,7 +105,7 @@ var ob: [8192]u8 = undefined;
 var on: usize = 0;
 pub var capture: ?*@import("buf.zig").Buf = null; // tests: collect output here instead
 fn put(s: []const u8) void {
-    if (live and live_below) { // the live area is under a line of reasoning still being written
+    if (live and live_below) { // the live area is under a line (reply or reasoning) still being written
         live = false;
         live_below = false;
         live_rows = 0;
@@ -128,8 +128,53 @@ fn put(s: []const u8) void {
     on += rest.len;
 }
 var last_out: u64 = 0;
+
+// The display column the output stopped at (a wide character two): drawLive() must not draw under a
+// line that just filled the last column, where the terminal holds a pending wrap that moving the
+// cursor away and back loses (the next character then overwrote the last one).
+var out_col: usize = 0;
+var out_esc: enum { none, esc, csi, osc } = .none;
+var out_cp: [4]u8 = undefined;
+var out_cp_n: usize = 0;
+var out_cp_len: usize = 1;
+fn trackCol(s: []const u8) void {
+    for (s) |c| switch (out_esc) {
+        .none => switch (c) {
+            0x1b => out_esc = .esc,
+            '\r', '\n' => {
+                out_col = 0;
+                out_cp_n = 0;
+            },
+            '\t' => out_col = (out_col / 8 + 1) * 8,
+            0x80...0xff => {
+                if ((c & 0xC0) != 0x80) { // a lead byte starts a new character
+                    out_cp_len = std.unicode.utf8ByteSequenceLength(c) catch 1;
+                    out_cp_n = 0;
+                } else if (out_cp_n == 0) continue; // a stray continuation byte
+                out_cp[out_cp_n] = c;
+                out_cp_n += 1;
+                if (out_cp_n == out_cp_len) {
+                    out_col += screen.cells(out_cp[0..out_cp_n]);
+                    out_cp_n = 0;
+                }
+            },
+            else => if (c >= 0x20 and c != 0x7f) {
+                out_col += 1;
+            },
+        },
+        .esc => out_esc = if (c == '[') .csi else if (c == ']') .osc else .none,
+        .csi => if (c >= 0x40 and c <= 0x7e) {
+            out_esc = .none;
+        },
+        .osc => if (c == 0x07 or c == '\\') {
+            out_esc = .none;
+        },
+    };
+}
+
 fn flushTo(fd: sys.fd_t) void {
     if (on > 0) last_out = sys.nowNs();
+    trackCol(ob[0..on]);
     if (capture) |c| c.add(ob[0..on]) else if (screen.on) {
         screen.feed(ob[0..on]);
         on = 0;
@@ -312,7 +357,6 @@ var thought_t0: u64 = 0;
 var thought_hinted = false; // the first folded thought says how to read it
 pub var think_chosen = false; // the view was set (AWL_THINK_VIEW, /think): no hint
 var thought_shown: usize = 0; // `full` has printed `thoughts` up to here
-var think_col: usize = 0; // `full`: columns on the reasoning line being written
 var think_c2 = false; // `full`: a 0xC2 lead byte waiting to see whether it starts a C1 control
 
 /// A new turn: forget the last one's thoughts.
@@ -382,7 +426,6 @@ fn printThought(s: []const u8) void {
             if (c >= 0x80 and c <= 0x9F) continue;
             b[n] = 0xC2;
             n += 1;
-            thinkCol(0xC2);
         }
         if (c == 0xC2) {
             think_c2 = true;
@@ -391,7 +434,6 @@ fn printThought(s: []const u8) void {
         if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
         b[n] = if (c == '\t') ' ' else c;
         n += 1;
-        thinkCol(b[n - 1]);
         bol = c == '\n';
     }
     put(b[0..n]);
@@ -399,44 +441,17 @@ fn printThought(s: []const u8) void {
     flush();
 }
 
-/// think_col after one more byte of the reasoning line: display columns, a wide character two.
-fn thinkCol(c: u8) void {
-    if (c == '\n') {
-        think_col = 0;
-        think_cp_n = 0;
-        return;
-    }
-    if (c < 0x80) {
-        think_col += 1;
-        think_cp_n = 0;
-        return;
-    }
-    if ((c & 0xC0) != 0x80) { // a lead byte starts a new character
-        think_cp_len = std.unicode.utf8ByteSequenceLength(c) catch 1;
-        think_cp_n = 0;
-    } else if (think_cp_n == 0) return; // a stray continuation byte
-    think_cp[think_cp_n] = c;
-    think_cp_n += 1;
-    if (think_cp_n == think_cp_len) {
-        think_col += screen.cells(think_cp[0..think_cp_n]);
-        think_cp_n = 0;
-    }
-}
-var think_cp: [4]u8 = undefined;
-var think_cp_n: usize = 0;
-var think_cp_len: usize = 1;
-
 test "printThought: a run of 0xC2 bytes stays inside its buffer; wide characters take two columns" {
     const run = [_]u8{0xC2} ** 300;
-    think_col = 0;
+    out_col = 0;
     think_c2 = false;
     const out = try render(printThought, .{&run});
     try tt.expectEqual(@as(usize, 299), std.mem.count(u8, out, "\xc2"));
     think_c2 = false;
-    think_col = 0;
+    out_col = 0;
     _ = try render(printThought, .{"a漢😀b"});
-    try tt.expectEqual(@as(usize, 6), think_col);
-    think_col = 0;
+    try tt.expectEqual(@as(usize, 6), out_col);
+    out_col = 0;
 }
 
 /// Close the reply line in progress (markdown held back included) so what follows starts on its own.
@@ -451,7 +466,6 @@ fn breakLine() void {
     lead = true;
     if (!bol) put("\n");
     bol = true;
-    think_col = 0;
     flush();
 }
 
@@ -480,7 +494,6 @@ pub fn setThink(v: ThinkView) void {
     } else if (was == .full and !bol) {
         put("\n");
         bol = true;
-        think_col = 0;
         flush();
     }
 }
@@ -561,8 +574,8 @@ fn thoughtRows(b: []u8, w: usize) []const u8 {
 // model's checklist (if it keeps one) and one dim line with the elapsed time and
 // whatever the user is typing (sent at the next step).
 var live = false;
-var live_below = false; // drawn under a `full` reasoning line still being written; the cursor waits at its end
 var live_rows: usize = 0; // rows the live area takes (the cursor is on the last)
+var live_below = false; // drawn under a line (reply or `full` reasoning) still being written; the cursor waits at its end
 var live_t0: u64 = 0;
 pub var draft: []const u8 = ""; // text typed while the agent works (owned by tui)
 pub var queued: usize = 0; // messages waiting for the next step
@@ -574,18 +587,25 @@ pub fn liveStart() void {
     live_t0 = sys.nowNs();
 }
 
-/// Called every ~200 ms while waiting. Redraws only at the start of a line.
+/// Called every ~200 ms while waiting, and at once for a key. Mid-line only a key redraws (under the line).
 pub fn tick() void {
     if (!color or oneshot or quiet or capture != null or holding) return;
     if (screen.on) return drawNow(); // the timer, the draft, any output held back
     if (thinking) return drawLive(); // the timer runs on while the reasoning stands still
-    if (!bol or on > 0) return;
+    if (on > 0 and draft_changed) { // a key: the held-back text and the draft now, and the next chunk draws too
+        draft_changed = false;
+        frame();
+        last_frame = 0; // (frame() waits out a pending wrap)
+        return;
+    }
+    if (on > 0 or (!bol and !draft_changed)) return; // mid-line: only a key draws, under the line
     const now = sys.nowNs();
     const changed = draft_changed;
     draft_changed = false;
     // Streaming text: stay out of the way unless the user is typing.
     if (!changed and now -| last_out < 700 * std.time.ns_per_ms) return;
     if (!changed and (now - live_t0) < std.time.ns_per_s and queued == 0 and held.len == 0) return;
+    if (changed) last_frame = 0; // a key: the next chunk draws too (this draw waits out a pending wrap)
     drawLive();
 }
 
@@ -597,65 +617,112 @@ fn drawLive() void {
     const w = @as(usize, sys.termCols()) -| 1;
     // back to the top of the area drawn last time, then the checklist
     // one synchronized frame (DEC 2026; ignored where unsupported): no flicker while it repaints
-    // `full` mid-line: the area goes under the line and the cursor comes back to its end
-    const below = thinking and think_view == .full and !bol;
-    const tcols = @as(usize, sys.termCols());
-    if (below and (tcols == 0 or think_col % tcols == 0)) return; // at the right edge the column is the terminal's guess
-    const top = if (below) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[J\r\n", .{}) catch return) else if (live and live_rows > 1) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch return) else (std.fmt.bufPrint(&b, "\x1b[?2026h\r\x1b[K", .{}) catch return);
+    const below = !bol; // a reply or `full` reasoning line is half written: draw under it and come back to its end
+    const top = if (below) (if (live) "\x1b[?2026h\x1b[J" else "\x1b[?2026h") else if (live and live_rows > 1) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch return) else (std.fmt.bufPrint(&b, "\x1b[?2026h\r\x1b[K", .{}) catch return);
     n = top.len;
     const rows = panel(b[n .. b.len - 9216], w);
     n += rows.len;
     const trows = thoughtRows(b[n .. b.len - 1024], w);
     n += trows.len;
+    // The timer line never wraps: the room made under a half-written line is one row for it (a
+    // wrapped row scrolled the screen, and the cursor came back to the wrong row).
+    const head_at = n;
     const head = std.fmt.bufPrint(b[n..], "{s}{s} {d}s", .{ muted(), if (thinking) "∴" else "⋯", secs }) catch return;
     n += head.len;
-    var cols: usize = 4 + std.fmt.count("{d}", .{secs});
-    const fl = formingLabel(b[n..]);
-    n += fl.len;
-    cols += fl.len;
-    const tl = tasksLabel(b[n..]);
-    n += tl.len;
-    cols += tl.len -| 2; // "☰" is 3 bytes, 1 column
-    const kl = thinkLabel(b[n..]);
-    n += kl.len;
-    cols += kl.len -| 2; // two "·"
-    if (queued > 0) {
-        const q = std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch "";
-        n += q.len;
-        cols += q.len;
-    }
-    if (held.len > 0) {
-        const q = std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch "";
-        n += q.len;
-        cols += q.len;
-    }
-    if (draft.len > 0) {
+    n += formingLabel(b[n..]).len;
+    n += tasksLabel(b[n..]).len;
+    n += thinkLabel(b[n..]).len;
+    if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
+    if (held.len > 0) n += (std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch b[n..n]).len;
+    const cols = cellsOf(b[head_at..n]);
+    if (cols > w) { // cut, with "…"
+        n = head_at + clipCells(b[head_at..n], w -| 1);
+        @memcpy(b[n .. n + "…".len], "…");
+        n += "…".len;
+    } else if (draft.len > 0 and w > cols + 4) {
         const p = std.fmt.bufPrint(b[n..], "{s}  › {s}", .{ reset(), sgr(&th.fg) }) catch "";
         n += p.len;
-        cols += 4;
-        // show the end of the draft, on one line
-        const room = @min(w -| cols, b.len - n - 8);
-        var start = draft.len -| room;
+        // show the end of the draft, on one line: as much of it as fits
+        const room = w - cols - 4;
+        var start = draft.len -| @min(room * 4, b.len - n - 1024); // never more bytes than 4 per column
         while (start < draft.len and (draft[start] & 0xC0) == 0x80) start += 1;
+        while (start < draft.len and cellsOf(draft[start..]) > room) {
+            start += 1;
+            while (start < draft.len and (draft[start] & 0xC0) == 0x80) start += 1;
+        }
         for (draft[start..]) |c| {
-            b[n] = if (c == '\n') ' ' else c;
+            b[n] = if (c == '\n' or c == '\t') ' ' else c;
             n += 1;
         }
     }
     const r = reset();
     @memcpy(b[n .. n + r.len], r);
     n += r.len;
-    if (below) {
-        const up = std.fmt.bufPrint(b[n..], "\x1b[{d}A\x1b[{d}G", .{ panel_rows + 1, think_col % tcols + 1 }) catch return;
-        n += up.len;
-    }
-    const e = "\x1b[?2026l";
+    const rows_n = panel_rows + thought_rows + 1;
+    const e = if (below) "\x1b8\x1b[?2026l" else "\x1b[?2026l";
     @memcpy(b[n .. n + e.len], e);
     n += e.len;
-    sys.writeAll(sys.stdout, b[0..n]) catch {};
+    if (below) {
+        // Room under the line first: IND (ESC D) moves down a row, scrolling at the bottom, and keeps the
+        // column, unlike "\n"; back up, save the cursor (its column and colors), draw, restore (in e).
+        if (rows_n + 1 >= sys.termRows() or rows_n > 400) return; // no room to come back to the line
+        if (out_col % (w + 1) == 0) return; // a wrap is pending (or the column is unknown): the next output draws it
+        var pre: [1024]u8 = undefined;
+        var k = top.len;
+        @memcpy(pre[0..k], top);
+        for (0..rows_n) |_| {
+            @memcpy(pre[k .. k + 2], "\x1bD");
+            k += 2;
+        }
+        k += (std.fmt.bufPrint(pre[k..], "\x1b[{d}A\x1b7\r\n", .{rows_n}) catch return).len;
+        sys.writeAll(sys.stdout, pre[0..k]) catch {};
+        sys.writeAll(sys.stdout, b[top.len..n]) catch {};
+    } else sys.writeAll(sys.stdout, b[0..n]) catch {};
     live = true;
     live_below = below;
-    live_rows = panel_rows + thought_rows + 1;
+    live_rows = rows_n;
+}
+
+/// Display columns of a row: escape sequences take none, a wide character two.
+fn cellsOf(s: []const u8) usize {
+    var c: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) i += step(s, i, &c);
+    return c;
+}
+/// The bytes of `s` that fit in `max` columns, cut between characters and outside escape sequences.
+fn clipCells(s: []const u8, max: usize) usize {
+    var c: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        var c2 = c;
+        const k = step(s, i, &c2);
+        if (c2 > max) break;
+        c = c2;
+        i += k;
+    }
+    return i;
+}
+/// One escape sequence or character at s[i]: its length; `cols` grows by its columns.
+fn step(s: []const u8, i: usize, cols: *usize) usize {
+    if (s[i] == 0x1b) {
+        var j = i + 1;
+        if (j < s.len and s[j] == '[') {
+            j += 1;
+            while (j < s.len and !(s[j] >= 0x40 and s[j] <= 0x7e)) j += 1;
+        }
+        return @min(j + 1, s.len) - i;
+    }
+    const len = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
+    cols.* += if (s[i] < 0x20) 0 else if (len == 1) 1 else screen.cells(s[i .. i + len]);
+    return len;
+}
+
+test "clipCells: a status row cut to the width, escapes kept whole, wide characters two columns" {
+    const row = "\x1b[2m⋯ 3s · 漢字 queued\x1b[0m";
+    try tt.expectEqual(@as(usize, 18), cellsOf(row));
+    try tt.expectEqualStrings("\x1b[2m⋯ 3s · 漢", row[0..clipCells(row, 9)]);
+    try tt.expectEqualStrings("\x1b[2m⋯ 3s · ", row[0..clipCells(row, 8)]);
 }
 
 // The model's checklist, from its latest todo call: one line per item, "[x] text".
@@ -795,7 +862,6 @@ fn endThinking() void {
         put("\n");
     } else if (!screen.on) put(if (live) "" else "\r\x1b[K"); // put() clears a live area of any height
     bol = true;
-    think_col = 0;
     think_c2 = false;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
     thought_hinted = thought_hinted or hint;
@@ -840,7 +906,26 @@ pub fn content(s0: []const u8) void {
         if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
         md(c);
     }
+    // What the user is typing, or has queued, stays on screen under the streaming text (put() cleared it).
+    // One frame per frame_ms: the text waits in the buffer and goes out with the redrawn area, in one write.
+    if ((draft.len > 0 or queued > 0) and color and !screen.on and !quiet and capture == null and !holding) {
+        const due = last_frame + frame_ms * std.time.ns_per_ms;
+        if (sys.nowNs() >= due) return frame();
+        sys.settle = &frame;
+        sys.settle_at = due;
+        return;
+    }
     flush();
+}
+const frame_ms = 50;
+var last_frame: u64 = 0;
+
+/// The streamed text held back since the last frame, then the live area under it.
+fn frame() void {
+    sys.settle_at = 0;
+    last_frame = sys.nowNs();
+    flush();
+    if (!holding and !screen.on) drawLive();
 }
 var held_c2 = false; // a 0xC2 lead byte waiting to see whether it starts a C1 control
 
@@ -2016,4 +2101,13 @@ test "a question's rows: nothing hidden, wrapped with a mark" {
 test "long notes are printed whole" {
     const long = "x" ** 3000;
     try tt.expectEqual(@as(usize, 3001), (try render(note, .{ "{s}", .{long} })).len);
+}
+
+test "trackCol: escapes and utf-8 continuation bytes take no column, a tab goes to the next stop" {
+    out_col = 0;
+    out_esc = .none;
+    trackCol("xx\r\x1b[1mab\x1b]8;;https://x.y\x1b\\c\xc3\xa9\tx");
+    try std.testing.expectEqual(@as(usize, 9), out_col);
+    trackCol("\n");
+    try std.testing.expectEqual(@as(usize, 0), out_col);
 }

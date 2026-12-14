@@ -1073,9 +1073,9 @@ todo_hidden()
 
 
 class Screen:
-    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, SGR and DEC modes ignored."""
+    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):
-        self.rows, self.cols, self.lines, self.y, self.x = rows, cols, [""], 0, 0
+        self.rows, self.cols, self.lines, self.y, self.x, self.saved = rows, cols, [""], 0, 0, (0, 0)
 
     def feed(self, data):
         s = data.decode("utf-8", "replace")
@@ -1085,6 +1085,17 @@ class Screen:
             if c == "\x1b" and s[i + 1:i + 2] == "]":  # OSC (the window title): not text
                 m = re.match(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)?", s[i:])
                 i += len(m.group(0))
+                continue
+            if c == "\x1b" and s[i + 1:i + 2] in ("D", "7", "8"):  # IND (down a row, same column), save, restore the cursor
+                if s[i + 1] == "D":
+                    self.y += 1
+                    if self.y == len(self.lines):
+                        self.lines.append("")
+                elif s[i + 1] == "7":
+                    self.saved = (self.y, self.x)
+                else:
+                    self.y, self.x = self.saved
+                i += 2
                 continue
             if c == "\x1b":
                 m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
@@ -1317,6 +1328,130 @@ def think_levels():
 
 
 think_levels()
+
+
+class Term:
+    """A terminal grid that wraps and scrolls: rows x cols, a deferred wrap at the last column (lost by a
+    cursor move, as tmux loses it), ESC 7/8 saving the row on the screen, not in the text. Each row keeps
+    whether text wrapped out of it, so text() joins a wrapped row to the next and breaks the others."""
+    def __init__(self, rows, cols):
+        self.rows, self.cols = rows, cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.wrapped = [False] * rows
+        self.back = []  # rows scrolled off the top: (text, wrapped)
+        self.r = self.c = 0
+        self.pend = False
+        self.saved = (0, 0)
+
+    def down(self):
+        if self.r == self.rows - 1:
+            self.back.append(("".join(self.grid[0]), self.wrapped[0]))
+            self.grid = self.grid[1:] + [[" "] * self.cols]
+            self.wrapped = self.wrapped[1:] + [False]
+        else:
+            self.r += 1
+
+    def feed(self, data):
+        s = data.decode("utf-8", "replace")
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if ch == "\x1b":
+                m = re.match(r"\x1b(\[[?0-9;]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)", s[i:], re.S)
+                seq = m.group(1)
+                i += 1 + len(seq)
+                if seq in ("D", "7", "8"):
+                    self.pend = False
+                    if seq == "D":
+                        self.down()
+                    elif seq == "7":
+                        self.saved = (self.r, self.c)
+                    else:
+                        self.r, self.c = self.saved
+                elif seq[0] == "[" and seq[-1] in "AGJK" and "?" not in seq:
+                    self.pend = False
+                    n = int(seq[1:-1]) if seq[1:-1].isdigit() else (1 if seq[-1] in "AG" else 0)
+                    if seq[-1] == "A":
+                        self.r = max(0, self.r - n)
+                    elif seq[-1] == "G":
+                        self.c = min(self.cols - 1, n - 1)
+                    elif seq[-1] == "K":
+                        self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
+                    else:  # J: to the end of the screen
+                        self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
+                        self.wrapped[self.r] = False
+                        for k in range(self.r + 1, self.rows):
+                            self.grid[k] = [" "] * self.cols
+                            self.wrapped[k] = False
+                continue
+            i += 1
+            if ch == "\r":
+                self.c, self.pend = 0, False
+            elif ch == "\n":
+                self.pend = False
+                self.down()
+            elif ch >= " ":
+                if self.pend:
+                    self.wrapped[self.r] = True
+                    self.down()
+                    self.c, self.pend = 0, False
+                self.grid[self.r][self.c] = ch
+                if self.c == self.cols - 1:
+                    self.pend = True
+                else:
+                    self.c += 1
+
+    def text(self):
+        rows = self.back + [("".join(g), w) for g, w in zip(self.grid, self.wrapped)]
+        return "".join(t if w else t.rstrip() + "\n" for t, w in rows)  # a wrapped row's last space is text
+
+
+def narrow_live_line():
+    """At 40 columns the timer line under a streaming reply (a queued message, a held command, the draft) is
+    cut to one row: a row that wrapped scrolled the screen, and the reply went on one row too low, over it."""
+    d = tempfile.mkdtemp()
+    reply = " ".join("w%d" % i for i in range(400))
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": reply, "pace": 0.01}, {"content": "q ok"}], open(sp, "w"))
+    srv_n = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_n.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto"))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 40, 0, 0))
+    term = Term(12, 40)
+    got = [b""]
+
+    def pump(pat, secs):  # until pat is in the text (the live area cuts the reply's bytes apart)
+        end = time.time() + secs
+        while pat not in term.text().replace("\n", "") and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(f, 65536)
+                except OSError:
+                    return
+                got[0] += chunk
+                term.feed(chunk)
+
+    pump("\u203a ", 3)
+    os.write(f, b"go\r")
+    pump("w20 ", 5)
+    os.write(f, b"one more thing\r")
+    pump("w40 ", 5)
+    os.write(f, b"/help " + b"x" * 30 + b"\r")
+    pump("w60 ", 5)
+    os.write(f, b"and a draft typed now")
+    pump("w399", 20)
+    pump("q ok", 5)
+    text = term.text()
+    check("narrow live line: the reply comes out whole under a long timer line", reply in text.replace("\n", ""), text[-1500:])
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    srv_n.kill()
+
+
+narrow_live_line()
 
 
 def forming_view():

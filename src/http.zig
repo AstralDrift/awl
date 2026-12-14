@@ -79,30 +79,34 @@ pub fn wait(fd: sys.fd_t, timeout_ms: i32) Error!bool {
 }
 
 pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
-    var p = [2]linux.pollfd{
+    var p = [3]linux.pollfd{
         .{ .fd = fd, .events = events, .revents = 0 },
-        .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+        .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
+        .{ .fd = if (sys.tick != null and fd != sys.key_fd) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: the hook now
     };
-    var left = timeout_ms;
+    const deadline = sys.nowNs() + @as(u64, @intCast(@max(timeout_ms, 0))) * std.time.ns_per_ms;
     while (true) {
+        const left: i32 = if (timeout_ms < 0) -1 else @intCast((deadline -| sys.nowNs()) / std.time.ns_per_ms);
         // With a tick hook, wake in slices to let the UI redraw and read keys.
-        const slice: i32 = if (sys.tick != null and (left < 0 or left > sys.tick_ms)) sys.tick_ms else left;
-        const n = sys.check(linux.poll(&p, if (sys.sigfd >= 0) 2 else 1, slice)) catch |e| {
+        sys.settleDue();
+        const slice0: i32 = if (sys.tick != null and (left < 0 or left > sys.tick_ms)) sys.tick_ms else left;
+        const slice = sys.settleMs(slice0); // held-back output is due before then
+        const n = sys.check(linux.poll(&p, 3, slice)) catch |e| {
             if (e == error.Interrupted) continue;
             return e;
         };
         if (n == 0) {
             if (slice == left) return false;
-            if (left > 0) left -= slice;
             sys.maybeTick();
             continue;
         }
-        sys.maybeTick();
+        if (p[2].revents != 0) sys.keyTick() else sys.maybeTick();
         if (p[1].revents != 0) {
             sys.drainSignals();
             return error.Cancel;
         }
-        return true;
+        if (p[0].revents != 0) return true;
+        if (p[2].revents & (linux.POLL.HUP | linux.POLL.ERR | linux.POLL.NVAL) != 0) p[2].fd = -1; // a terminal gone: no busy loop
     }
 }
 

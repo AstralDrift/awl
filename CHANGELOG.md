@@ -29,6 +29,12 @@ all off, `N` sets the length. `notify-send` is looked up in `AWL_TOOL_DIR`, then
 test suites use a fake one: 98 of the last 100 awl notifications on the development machine came
 from test runs.
 
+**Type-ahead shows as you type.** While a turn ran, keys were read only on a 200 ms tick, and while a reply
+streamed the draft was not drawn until a pause. A key now wakes the wait at once, and the draft and queue count
+stay under the line being written (reply or `full` reasoning), and keys reach the agents view at once too. Echo
+p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 17 ms, reasoning 199 -> 0.5 ms, a running tool
+211 -> 12 ms, against 0.4 ms at an idle prompt.
+
 ## v0.2.0 (2026-12-13)
 
 **`fetch`: a web page as text** ([docs/safety.md](docs/safety.md)). A sixth tool, `fetch {url}`, does a GET with
