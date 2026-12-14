@@ -50,7 +50,7 @@ awl reads only its environment; it has no config file. An embedder sets:
 | `AWL_URL` | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8080`. awl sends `/v1/models` and `/v1/chat/completions` under it. |
 | `AWL_KEY` | Sent as `Authorization: Bearer <key>`. **When it is set, even to the empty string, awl uses it as is and never sends a key file's.** Unset, awl sends the key in `$HOME/.local/state/omarchy/local-ai/gateway.key`, only when `AWL_URL` is `localhost` or `127.*`. An embedder should always set it. |
 | `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists. |
-| `AWL_MODE` | `auto` (no approvals), `ask`, or `plan` (files read-only). Under `-p` nobody can approve: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
+| `AWL_MODE` | `auto` (the default), `ask`, `edits`, `full`, or `plan` (files read-only); the table in [safety.md](safety.md) has what each allows. Under `-p` nobody can approve, so what a mode would ask about is refused: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), `edits` every command (`not run: edits mode needs…`), every mode but `full` a command with `network: true` and `fetch`, and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 200). |
 | `AWL_NETWORK` | `off`: a command that asks for the network (`network: true`) is refused at once, with `not run: AWL_NETWORK=off: …` as its result, and `AWL_SANDBOX_NET=on` is ignored. The model is told in its system prompt. Any other value, or unset: the default (no network for commands; under `-p` a `network: true` command is refused because nobody can approve it). |
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
@@ -214,7 +214,7 @@ then:
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. |
 | `\n[timed out after N s; process group killed]` | Still running at its timeout while 16 background jobs were running, so it was stopped. No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
-| `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). |
+| `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
 
 A background command's result is `started background job N (pid P); output goes to /tmp/awl-…log. …`.
 When a background job ends, the next tool result starts with one line per finished job:

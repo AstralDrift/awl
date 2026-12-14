@@ -70,9 +70,12 @@ To run one task and exit, for a script or CI:
 - **`/undo`** puts back the files the last turn wrote or edited (not what its commands changed).
   **`/diff`** shows every uncommitted change.
 - **`awl -c`** continues the last conversation in this folder. **`/resume`** picks an older one.
-- **`/mode ask`** makes awl ask before each edit and command. **`/mode plan`** keeps files
-  read-only, so the model only investigates and proposes. The default, `auto`, runs edits and
-  commands without asking.
+- **`/mode`** picks how much awl asks: **Supervised** asks before each edit and command,
+  **Auto-accept edits** asks only before commands, **Auto** (the default) runs edits and commands in
+  the sandbox and asks before the network, **Full access** (only by `/mode full`) runs the network too,
+  `fetch` and localhost included, and asks only about guarded files
+  (the sandbox still confines files). **Plan** keeps files read-only, so the model only investigates and
+  proposes. Shift-Tab cycles all but Full access ([Safety](docs/safety.md)).
 - **`/model`** switches model.
 - **`/bg TASK`** starts a second agent in the background. **←** at an empty prompt shows all of
   them, and your saved conversations.
@@ -128,7 +131,7 @@ awl has no config file. Every setting is an environment variable, and `awl -h` l
 ones you are most likely to want:
 
     AWL_URL, AWL_KEY, AWL_MODEL    which server, which key, which model
-    AWL_MODE=ask                   start in ask mode (or plan)
+    AWL_MODE=ask                   start Supervised (or edits, full, plan)
     AWL_FULL=1                     start full-screen
 
 All of them, with defaults: [docs/settings.md](docs/settings.md).

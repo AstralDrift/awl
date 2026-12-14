@@ -389,7 +389,7 @@ def safety():
         return [json.loads(l) for l in open(log3)]
     until("› ")
     os.write(fd3, b"/mode ask\r")
-    check("mode set", until("mode: ask"))
+    check("mode set", until("mode: Supervised"))
     out[0] = b""
     os.write(fd3, b"change it\r")
     check("ask: diff shown before the question", until("allow? y/n") and out[0].find(b"- one") < out[0].find(b"allow?"), out[0][-200:])
@@ -397,7 +397,7 @@ def safety():
     check("ask: declined", until("ok declined") and open(g).read() == "one\n", out[0][-200:])
     m = reqs()[-1]["messages"]
     check("ask: model told it was declined", "declined" in m[-1]["content"] and m[-1]["role"] == "tool", m[-1])
-    check("mode change told to the model", m[1]["content"].startswith("[Mode is now ask"), m[1]["content"][:60])
+    check("mode change told to the model", m[1]["content"].startswith("[Mode is now supervised"), m[1]["content"][:60])
     out[0] = b""
     os.write(fd3, b"again\r")
     until("allow? y/n")
@@ -539,6 +539,81 @@ def lockdown():
 lockdown()
 
 
+def permission_modes():
+    """The four permission modes with a terminal: which of an edit, a command, a network: true command
+    and a write outside the project are asked, run unasked, or refused. Every question is answered y."""
+    d = tempfile.mkdtemp()
+    pf = os.path.join(d, "port")
+    outside = f"/var/tmp/awl-tui-outside-{os.getpid()}.txt"
+    probe = 'curl -s -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat ' + pf + ')/v1/models"'
+    calls = [{"name": "edit", "arguments": {"path": "f.txt", "old_string": "one", "new_string": "two"}},
+             {"name": "bash", "arguments": {"command": "echo B-RAN"}},
+             {"name": "bash", "arguments": {"command": probe, "network": True}},
+             {"name": "write", "arguments": {"path": outside, "content": "x"}}]
+    sp = os.path.join(d, "s.json")
+    json.dump([{"tool_calls": calls}, {"content": "turn-end"}], open(sp, "w"))
+    # (status, by) of each call's `tool` record: by user = asked (and allowed), by mode = run unasked
+    want = {
+        "supervised": ("Supervised", [("ok", "user"), ("ok", "user"), ("ok", "user"), ("refused", "sandbox")]),
+        "edits": ("Auto-accept edits", [("ok", "mode"), ("ok", "user"), ("ok", "user"), ("refused", "sandbox")]),
+        "auto": ("Auto", [("ok", "mode"), ("ok", "mode"), ("ok", "user"), ("refused", "sandbox")]),
+        "full": ("Full access", [("ok", "mode"), ("ok", "mode"), ("ok", "mode"), ("refused", "sandbox")]),
+    }
+    for mode, (name, recs) in want.items():
+        open(os.path.join(d, "f.txt"), "w").write("one\n")
+        lg = os.path.join(d, "req-" + mode + ".jsonl")
+        srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+        port = srv.stdout.readline().decode().strip()
+        open(pf, "w").write(port)
+        state = os.path.join(d, "state-" + mode)
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE=mode, XDG_STATE_HOME=state))
+        out = b""
+        end = time.time() + 5
+        while b"\xe2\x80\xba " not in out and time.time() < end:  # the prompt
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out += os.read(f, 65536)
+                except OSError:  # awl exited
+                    break
+        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
+        check(f"AWL_MODE={mode}: the status line names {name}", ("\u00b7 " + name + "\r").encode() in plain, plain[-300:])
+        try:
+            os.write(f, b"go\r")
+        except OSError:
+            pass
+        asked, seen, end = 0, 0, time.time() + 15
+        while b"turn-end" not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out += os.read(f, 65536)
+                except OSError:
+                    break
+            n = out.count(b"allow? y/n")
+            if n > seen:
+                seen = n
+                asked += 1
+                time.sleep(0.6)  # a key pressed before the question stands is not its answer
+                os.write(f, b"y")
+        os.kill(p, signal.SIGKILL)
+        os.waitpid(p, 0)
+        srv.kill()
+        sdir = os.path.join(state, "awl", "sessions")
+        got = [(r["status"], r.get("by")) for x in sorted(os.listdir(sdir) if os.path.isdir(sdir) else []) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"tool"') for r in [json.loads(l)]]
+        reqs = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        tools_out = [x["content"].split("\n")[0][:24] for x in reqs[-1]["messages"] if x["role"] == "tool"] if reqs else []
+        check(f"AWL_MODE={mode}: edit, bash, network, outside -> {recs}", got == recs and asked == sum(b == "user" for _, b in recs), (got, asked, tools_out))
+        check(f"AWL_MODE={mode}: the edit, the command and the network ran; the outside write did not",
+              len(tools_out) == 4 and open(os.path.join(d, "f.txt")).read() == "two\n" and tools_out[1] == "B-RAN" and re.match(r"REACHED-[1-5]", tools_out[2]) is not None and tools_out[3].startswith("not written: ") and not os.path.exists(outside), tools_out)
+        if os.path.exists(outside):
+            os.remove(outside)
+
+
+permission_modes()
+
+
 def mode_key_and_network():
     """Shift-Tab cycles the mode (at the prompt and mid-turn); /network on|off and /online, /offline; AWL_NETWORK=off wins."""
     d = tempfile.mkdtemp()
@@ -591,35 +666,42 @@ def mode_key_and_network():
         m = [json.loads(l) for l in open(lg)][-1]["messages"]
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
-    def shift_tab(want, n=1):
+    names = rb"mode: (Supervised|Auto-accept edits|Auto|Full access|Plan)"
+
+    def shift_tab(want, n=1):  # n presses; the last note names `want`
         out[0] = b""
         os.write(f, b"\x1b[Z" * n)
-        return until("mode: " + want)
-    check("Shift-Tab at the prompt: auto -> plan", shift_tab("plan"), out[0][-200:])
-    check("Shift-Tab: plan -> ask", shift_tab("ask"), out[0][-200:])
+        end = time.time() + 5
+        while len(re.findall(names, out[0])) < n and time.time() < end:
+            until("\x00", 0.1)
+        got = re.findall(names, out[0])
+        return len(got) == n and got[-1] == want.encode()
+    check("Shift-Tab at the prompt: Auto -> Plan (never Full access)", shift_tab("Plan"), out[0][-200:])
+    check("Shift-Tab: Plan -> Supervised", shift_tab("Supervised"), out[0][-200:])
     out[0] = b""
     os.write(f, b"run\r")
     check("Shift-Tab: the next bash call asks", until("allow? y/n"), out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
     time.sleep(0.3)
-    check("Shift-Tab: ask -> auto", shift_tab("auto"), out[0][-200:])
+    check("Shift-Tab: Supervised -> Auto-accept edits", shift_tab("Auto-accept edits"), out[0][-200:])
+    check("Shift-Tab: Auto-accept edits -> Auto", shift_tab("Auto"), out[0][-200:])
     out[0] = b""
     os.write(f, b"mid\r")
     until("sleep 1.5")
-    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: plan, then ask
-    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: ask" in out[0], out[0][-300:])
+    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
+    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
     time.sleep(0.3)
-    shift_tab("auto")
+    shift_tab("Auto", 2)
     out[0] = b""
     os.write(f, b"/network on\r")
     said = until("network on: commands reach the host network")
-    until("auto", 2)
+    until("Auto", 2)
     until("never", 0.6)  # the status line is drawn after the note
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("/network on: said, and the status line shows it", said and "auto \u00b7 network on".encode() in plain, plain[-300:])
+    check("/network on: said, and the status line shows it", said and "Auto \u00b7 network on".encode() in plain, plain[-300:])
     out[0] = b""
     os.write(f, b"net\r")
     until("net ok")
@@ -628,7 +710,7 @@ def mode_key_and_network():
     um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
     check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
     time.sleep(0.3)
-    shift_tab("plan")
+    shift_tab("Plan")
     out[0] = b""
     os.write(f, b"plan\r")
     until("allow? y/n")
@@ -637,7 +719,7 @@ def mode_key_and_network():
     t = last_tool()
     check("/network on: plan-mode commands stay offline", "REACHED-000" in t, t[:200])
     time.sleep(0.3)
-    shift_tab("auto", 2)
+    shift_tab("Auto", 3)
     out[0] = b""
     os.write(f, b"/offline\r")
     check("/offline: network off", until("network off: commands are offline"), out[0][-200:])
@@ -650,7 +732,14 @@ def mode_key_and_network():
     got = [(r["network"], r["by"]) for r in recs if r["awl"] == "network"]
     check("records: each /network change, by the user", got == [("on", "user"), ("off", "user")], got)
     got = [r["mode"] for r in recs if r["awl"] == "mode"]
-    check("records: each Shift-Tab mode change", got == ["plan", "ask", "auto"] * 3, got)
+    check("records: each Shift-Tab mode change", got == ["plan", "ask", "edits", "auto"] * 3, got)
+    out[0] = b""
+    os.write(f, b"/mode bogus\r")
+    check("/mode with an unknown name says so, then lists the modes", until("unknown mode: bogus") and until("Full access (full)"), out[0][-300:])
+    out[0] = b""
+    os.write(f, b"/mode FULL\r")
+    check("/mode FULL: Full access, only by name", until("mode: Full access"), out[0][-200:])
+    check("Shift-Tab in Full access goes to Supervised", shift_tab("Supervised"), out[0][-200:])
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     # AWL_NETWORK=off: /network is refused, and a command asking for it still is
@@ -929,11 +1018,11 @@ def screens():
 
     p5, f5 = start()
     until(f5, "› ")
-    until(f5, "of 32k · auto", 2)  # the footer is drawn after the prompt; "auto" alone matches the welcome line
+    until(f5, "of 32k · Auto", 2)  # the footer is drawn after the prompt; "Auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
     check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 fake-model\r\n" in plain, plain[:300])
     check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
-    check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
+    check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
     time.sleep(0.05)
     open(colors, "w").write('accent = "#445566"\n')
