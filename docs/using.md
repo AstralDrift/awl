@@ -19,17 +19,18 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Alt-Enter, Ctrl-J | new line |
 | ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
 | Tab | complete; after `/` or `@`, pick a command or a file |
+| Shift-Tab | next mode: auto → plan → ask → auto; works while the model works too (in a picker: the item above) |
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
 | Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
-| ← | at an empty prompt: agents and sessions |
+| ← | at an empty prompt, or while a turn runs with nothing typed: agents and sessions |
 | Ctrl-P | switch model |
-| Ctrl-O | show a long draft in full, or the last tool output |
+| Ctrl-O | show a long draft in full, or the last tool output; while the model works, cycle the thinking view (`off`, `peek`, `full`) |
 | Ctrl-T | show or hide the task checklist |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
 | `@file` | attach a small text file to the message |
-| `!cmd` | run a shell command yourself (one line; several lines are sent as text); the model sees its output with your next message |
+| `!` + command, e.g. `!ls` | run that shell command yourself (one line; several lines are sent as text); the model sees its output with your next message |
 
 The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell does.
 
@@ -45,16 +46,28 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/agents` | agents and sessions (same as ←) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model |
-| `/mode [MODE]` | `auto`, `ask` or `plan` ([Safety](safety.md)) |
+| `/mode [MODE]` | `auto`, `ask` or `plan` ([Safety](safety.md)); Shift-Tab cycles them |
+| `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
 | `/expand` | the last tool output in full |
+| `/think [VIEW]` | how much of the model's reasoning shows: `off`, `peek` or `full`; `/think last` prints the last turn's thoughts in full |
 | `/context` | context use and files touched |
 | `/usage` | tokens by request and by turn |
 | `/compact` | free up context now |
 | `/full` | full-screen mode on or off |
 | `/theme` | reload the theme colors |
 | `/quit` | leave awl (also `/exit`, Ctrl-D) |
+
+## Thinking
+
+While the model reasons, awl shows one of three views. `peek` (the default) shows the newest few
+rows above the timer, then folds them into one `∴ thought 2.1s` line. `full` prints the whole
+reasoning, dimmed, into the scrollback as it streams, and keeps it. `off` shows only the
+`∴ thought` line. Press Ctrl-O while the model works to cycle the view, or set it with `/think VIEW`
+or `AWL_THINK_VIEW`. `/think last` prints every thought of the last turn in full, numbered, so a
+thought that folded or scrolled past before a tool call can still be read. The view is a display
+choice only: what the model is sent and its token budget do not change.
 
 A mistyped command names the one you meant. A command typed while the model works runs when the
 turn ends. A message queued with Enter that the model did not get to before it finished is sent
@@ -73,10 +86,13 @@ working.
   many AGENTS.md files and skills it loaded, whether commands are sandboxed, and the last
   conversation held in this folder.
 - A status line under the prompt shows the model, context use (amber from 60%, when old tool
-  output starts being trimmed; red from 80%), the mode and the git branch (`AWL_STATUS`).
+  output starts being trimmed; red from 80%), the mode, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own
-  memory. A turn of 15 s or more that ends while the terminal is not focused rings the bell and
-  sends a desktop notification (`notify-send`).
+  memory. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
+  the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
+  does an approval question asked then ("awl asks: allow? …"). A terminal that sends no focus
+  reports (tmux without `focus-events on`) never counts as away; there an approval left 30 s
+  unanswered is notified. `AWL_NOTIFY` sets the length or turns them off.
 - When the model keeps a checklist, it stays pinned above the timer while the model works:
   finished items fold into a count, the one in progress is highlighted. Ctrl-T hides it (a `☰ 2/5`
   count stays on the timer line) and shows it again.
@@ -123,8 +139,10 @@ working.
   what each used.
 - Your own commands: `~/.config/awl/prompts/NAME.md` or `<project>/.agents/prompts/NAME.md` runs
   as `/NAME args` (`$ARGUMENTS`, `$1`..`$9`; an optional `description:` front matter shows in the
-  picker and `/help`). `/review` (the uncommitted changes, read only) and `/init` (writes an
-  AGENTS.md) are built in; a file with the same name replaces them.
+  picker and `/help`). As it is sent, one line shows the description; Ctrl-O shows the prompt.
+  `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
+  notes agents read at the start of every session, or edits the one there, and ends with what it
+  wrote) are built in; a file with the same name replaces them.
 
 ## Background agents (←)
 
@@ -135,15 +153,25 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 
 - **Background agents** run on their own while you keep working: `n` in the view, or `/bg TASK`
   at the prompt. Each is a separate `awl --bg` process with its own sandbox, using the current
-  model and mode ([what it inherits](safety.md)). It keeps running if you close awl, and sends a desktop notification when it
-  finishes or needs you.
+  model and mode ([what it inherits](safety.md)). It keeps running if you close awl. It sends a desktop notification when it asks a question,
+  or ends a run of 15 s or more, unless an awl TUI's terminal reported it has the focus (that TUI
+  shows a note instead);
+  never when you stop it.
 - `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
   saved session continues in the background with it.
 - `y` / `d` answer an agent's question (a command in ask mode, the network, a guarded file). The preview
   shows the whole command; one that does not fit is opened by the first `y` (or `space`), and a second allows it.
-- `x` stops an agent; `⏎` opens a session here (or zooms a running agent's live transcript);
-  `space` zooms the preview; `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
+- `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
+  `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
   first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+- ← also opens the view while a turn runs (with nothing typed ahead). The turn keeps going behind
+  it: this session shows as running, and its output is printed when you leave the view. `esc`
+  closes the view and does not stop the turn; Ctrl-C there closes it too. Opening or forking
+  another session waits until the turn ends (the view says so); the view stays up when it ends.
+  When the turn needs your approval, the view closes and the question is asked at the prompt.
+  Keys (Esc too) are dropped until a second passes with none, and Enter does not answer it, so no
+  key meant for the view does. A long output while the view was up shows its start and end, with a
+  line for what was left out.
 - The status line shows `◆ 2 agents running` or `? 1 needs you`, and a note above the prompt
   says when an agent finished or is waiting.
 - A session is open in one place at a time: one in use by a background agent or another

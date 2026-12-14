@@ -130,7 +130,7 @@ that rule; the `wslg-*` and drive masks did not change with it.
 
 What the masks cost a user: commands the model runs cannot see `/mnt/c` or start Windows
 programs (`explorer.exe`, `clip.exe`, `code`) unless the project itself is on that drive or the
-folder is named in `AWL_SANDBOX_WRITE`. Your own `!cmd` is not sandboxed.
+folder is named in `AWL_SANDBOX_WRITE`. Your own `!` command (`!ls`) is not sandboxed.
 
 The job summary of each matrix leg has the facts of that WSL (kernel, `wsl.conf`, mounts,
 `/run/WSL`, `/mnt/wslg`) and the result block of `tests/wsl.sh`.

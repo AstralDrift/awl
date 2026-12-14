@@ -6,10 +6,28 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
+(auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives
+every command the host network for the session without asking (the sandbox restarts for it), `/network
+off` takes it back, `/online` and `/offline` do the same, and the status line shows “network on”;
+`AWL_NETWORK=off` refuses it. Each change is a `network` record in the session file. The welcome line and
+`/help` showed `!cmd`, which read as a command named cmd; they show `!ls` now.
+
+**Fewer, truer desktop notifications.** A background agent no longer notifies when it is stopped,
+ends a run shorter than 15 s, or while an awl TUI has the focus (that TUI shows a note); its
+question says what it asks ("awl agent asks: “task” wants to run a command: …"). Only a TUI whose
+terminal reported focus in mutes them. The TUI also notifies an approval asked while its terminal is
+away, or left 30 s unanswered when the terminal sends no focus reports. `AWL_NOTIFY=off` turns them
+all off, `N` sets the length. `notify-send` is looked up in `AWL_TOOL_DIR`, then /usr/local/bin,
+/usr/bin and /bin, never on PATH (a sandboxed command can write a project folder on PATH), so the
+test suites use a fake one: 98 of the last 100 awl notifications on the development machine came
+from test runs.
+
 **Type-ahead shows as you type.** While a turn ran, keys were read only on a 200 ms tick, and while a reply
 streamed the draft was not drawn until a pause. A key now wakes the wait at once, and the draft and queue count
-stay under the streaming line. Echo p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 20 ms, reasoning
-201 -> 0.6 ms, a running tool 201 -> 8 ms, against 0.5 ms at an idle prompt.
+stay under the line being written (reply or `full` reasoning), and keys reach the agents view at once too. Echo
+p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 17 ms, reasoning 199 -> 0.5 ms, a running tool
+211 -> 12 ms, against 0.4 ms at an idle prompt.
 
 ## v0.2.0 (2026-12-13)
 

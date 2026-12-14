@@ -68,6 +68,25 @@ pub fn setMode(m: Mode, by: []const u8) void {
     session.eventEnd();
 }
 
+/// /network on|off: the user gives the session's commands the host network, or takes it back (the
+/// model cannot: only the TUI calls this). A sandbox keeps the network namespace it started with, so
+/// the session sandbox is stopped and the next command starts a new one; background jobs in it end.
+/// Returns how many were running.
+/// Plan-mode commands stay offline after it (net_by_user); AWL_SANDBOX_NET=on keeps them online.
+pub var net_by_user = false;
+pub fn setNetwork(on: bool) usize {
+    if (on == sandbox.net) return 0;
+    net_by_user = on;
+    var n: usize = 0;
+    for (jobs) |j| n += @intFromBool(j.pid != 0 and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
+    sandbox.net = on;
+    sandbox.stop();
+    const w = session.event("network", sys.wallMs()) orelse return n;
+    w.print(",\"network\":\"{s}\",\"by\":\"user\"", .{if (on) "on" else "off"});
+    session.eventEnd();
+    return n;
+}
+
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
 /// The tool that asks, and all of what it asks for: the command, or the file's path.
@@ -175,7 +194,7 @@ fn save(path: []const u8) void {
 
 /// A command the user typed with `!`: no approval, same output limits as bash.
 pub fn userShell(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
-    sweepGuarded(null); // a background job may have made one since the last call
+    _ = sweepGuarded(null, false); // a background job may have made one since the last call
     const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
     return spawn(&argv, 600_000, out, .bash, false);
 }
@@ -265,7 +284,7 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
 /// Run tool `name` with JSON `args`. Output text goes to `out` (bounded).
 pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
     defer argFree();
-    defer sweepGuarded(out);
+    defer _ = sweepGuarded(out, false);
     verdict = .{};
     guard_ok = false;
     summary.ran = .not_run;
@@ -349,7 +368,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             refuse(.env);
             return r;
         }
-        const online = p.network and sandbox.on and !sandbox.net;
+        const online = p.network and sandbox.on and (!sandbox.net or (mode == .plan and net_by_user));
         if (online) {
             if (p.background) {
                 out.add("not run: a command with network cannot run in the background; run it in the foreground");
@@ -382,7 +401,11 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         ro_once = ro;
         defer net_once = false;
         defer ro_once = false;
+        const base = out.len;
         r.ok = try spawn(&av, @as(u64, if (p.timeout) |x| x.v else 120) * 1000, out, .bash, true);
+        // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
+        const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
+        if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
         if (online) out.add("\n[ran with network, approved by the user for this command only]");
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -432,17 +455,57 @@ fn outside(path: []const u8, out: *Buf) bool {
 }
 
 /// After every tool call: a guarded path a command created is moved aside (sandbox.sweepGuarded).
-pub fn sweepGuarded(out: ?*Buf) void {
+/// true: one was there. git: the guarded-git hint follows, which says what to do instead.
+pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
     var moved: [sandbox.guarded.len][]const u8 = undefined;
     var stuck: [sandbox.guarded.len][]const u8 = undefined;
     var n_stuck: usize = 0;
-    for (moved[0..sandbox.sweepGuarded(&moved, &stuck, &n_stuck)]) |g| {
+    const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck);
+    for (moved[0..n_moved]) |g| {
         ui.note("a command created {s}; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions)", .{ g[1..], g[1..] });
-        if (out) |o| o.print("\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it. write or edit it instead, in a terminal session, where the user approves it.]", .{ g[1..], g[1..] });
+        if (out) |o| o.print("\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it.{s}]", .{ g[1..], g[1..], if (git) "" else " write or edit it instead, in a terminal session, where the user approves it." });
     }
     for (stuck[0..n_stuck]) |g| {
         ui.note("WARNING: a command created {s} and awl could not move it aside. Check it before you use git here or start another session.", .{g[1..]});
         if (out) |o| o.print("\n[awl could not move {s} aside: a command may not create it. Tell the user to check and remove it.]", .{g[1..]});
+    }
+    return n_moved + n_stuck > 0;
+}
+
+/// Did the command fail on a guarded path? Replacing a read-only mount (unlink, rename) is EBUSY;
+/// writing in one (an .agents that already exists) is EROFS.
+fn blockedGuarded(text: []const u8) bool {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| {
+        if (std.mem.indexOf(u8, line, "Device or resource busy") == null and std.mem.indexOf(u8, line, "Read-only file system") == null) continue;
+        for (sandbox.guarded) |g| {
+            if (std.mem.eql(u8, g, "/.git") or std.mem.eql(u8, g, "/HEAD")) continue; // too broad: .git/index, .git/HEAD are writable
+            if (std.mem.indexOf(u8, line, g[1..]) != null) return true;
+        }
+    }
+    return false;
+}
+
+/// One plain git invocation: safe to quote back as a command to run outside the sandbox.
+/// Not one with options before the subcommand: -c, --config-env, --exec-path and -C make git run a program.
+fn simpleGit(cmd: []const u8) bool {
+    if (!std.mem.startsWith(u8, cmd, "git ") or cmd.len > 300 or std.mem.indexOfAny(u8, cmd, ";&|$`><") != null) return false;
+    for (cmd) |c| if (c < 0x20 or c == 0x7f) return false; // ui.note prints it raw
+    const sub = std.mem.trimStart(u8, cmd[4..], " ");
+    return sub.len > 0 and sub[0] != '-';
+}
+
+/// A git command stopped by the guard: the one step that ends it is the user's own run, outside the sandbox.
+/// The command is quoted only when it is one plain git invocation (output alone can trigger this).
+fn guardedHint(out: *Buf, cmd: []const u8) void {
+    const head = "\n[git could not change a guarded path (AGENTS.md, skills, git config or hooks): the sandbox keeps them read-only. Do not recreate those files with write or edit; git has their exact bytes. Ask the user to run ";
+    const tail = " git may have stopped halfway: run git status afterwards.]";
+    if (simpleGit(cmd)) {
+        ui.note("a git command stopped on a guarded path. To finish it, run it yourself outside the sandbox: !{s} at this prompt, or {s} in a terminal", .{ cmd, cmd });
+        out.print("{s}the command themselves, outside the sandbox: at awl's prompt as !{s} ; or in a terminal as {s} (no leading !, which bash would expand from history).{s}", .{ head, cmd, cmd, tail });
+    } else {
+        ui.note("a git command stopped on a guarded path. To finish it, run the command shown above yourself outside the sandbox, after you read it", .{});
+        out.print("{s}the same command themselves, outside the sandbox: at awl's prompt with a leading !, or in a terminal without it (bash would expand a leading ! from history).{s}", .{ head, tail });
     }
 }
 
@@ -1429,7 +1492,7 @@ fn opMoved(p: []const u8, moved: bool) void {
 pub fn killJobs() void {
     defer {
         sandbox.stop(); // first: what a command left running could create another
-        sweepGuarded(null);
+        _ = sweepGuarded(null, false);
         sandbox.sweepOps(opMoved);
     }
     var any = false;
@@ -1489,7 +1552,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
         if (model) {
             const e = sandbox.envp(sys.envp, &env);
-            if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or sandbox.net, ro_once);
+            if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
             if (sandbox.on) sandbox.execIn(argv, e, @ptrCast(workdir().ptr), pp[1], false);
             _ = linux.execve(argv[0].?, argv, e);
         } else _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));

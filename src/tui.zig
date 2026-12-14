@@ -236,6 +236,7 @@ pub fn repl() u8 {
     session.loadHistory(&ed.hist);
     while (true) {
         setMode(false);
+        if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
         const line = if (cmd_n > 0) heldCommand() else ed.read() orelse return 0;
         setMode(true);
         var text = std.mem.trim(u8, line, " \t\r\n");
@@ -270,7 +271,7 @@ pub fn repl() u8 {
         if (!from_file) attach(text, &msg);
         agent.user(msg.items());
         runAgent(&ed);
-        if (screen.on) ui.raw("") else out("\n");
+        if (screen.on) ui.raw("") else ui.write("\n");
     }
 }
 
@@ -351,9 +352,11 @@ fn welcome() void {
     }
     b.reset();
     const f = ui.fg(); // what to press in the text color, what it does muted
-    if (sys.termCols() > 74) {
-        b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file{s} attach · {s}!cmd{s} shell · {s}/ Tab{s} commands · {s}/help", .{ f, m, f, m, f, m, f, m, f, m, f });
-    } else b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file · !cmd · /help", .{ f, m, f, m, f });
+    if (sys.termCols() > 75) {
+        b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file{s} attach · {s}!ls{s} runs ls · {s}/ Tab{s} commands · ", .{ f, m, f, m, f, m, f, m, f, m });
+        if (sys.termCols() > 92) b.print("{s}Shift-Tab{s} mode · ", .{ f, m });
+        b.print("{s}/help", .{f});
+    } else b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file · !ls · /help", .{ f, m, f, m, f });
     ui.raw(b.items());
 }
 
@@ -395,9 +398,9 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, tokens, branch, dir, session, agents (default "model,ctx,mode,tokens,branch,agents"); "off" hides it.
+/// model, ctx, mode, net, tokens, branch, dir, session, agents (default "model,ctx,mode,net,tokens,branch,agents"); "off" hides it.
 /// An item that does not fit is left out and the ones after it still get their turn.
-var status_items: []const u8 = "model,ctx,mode,tokens,branch,agents";
+var status_items: []const u8 = "model,ctx,mode,net,tokens,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -424,6 +427,10 @@ fn footer(b: *Buf, w: usize) void {
             else if (eq(u8, name, "mode")) blk: {
                 color = modeColor();
                 break :blk @tagName(tools.mode);
+            } else if (eq(u8, name, "net")) blk: {
+                const sx = @import("sandbox.zig");
+                color = ui.yellow();
+                break :blk if (sx.on and sx.net) "network on" else "";
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
             else if (eq(u8, name, "session")) std.fs.path.basename(session.path) //
@@ -522,7 +529,7 @@ fn runAgent(ed: *Editor) void {
         ui.userEcho(t);
         agent.user(t);
     }
-    if (!focused and secs >= 15 and o != .cancelled) notify(o, secs);
+    if (agents.focus == .out and o != .cancelled) if (agents.notifyMinSecs()) |min| if (secs >= @as(f64, @floatFromInt(min))) notify(o, secs);
     // Interrupted: nothing auto-sends; queued text and the draft go back to the prompt.
     var n: usize = 0;
     for ([_][]const u8{ q_mem[0..q_n], if (q_n > 0 and draft_n > 0) "\n" else "", draft_mem[0..draft_n] }) |part| {
@@ -531,6 +538,16 @@ fn runAgent(ed: *Editor) void {
         n += k;
     }
     ed.preset = n;
+    dash.busy = false;
+    if (dash_busy) { // the agents view is up and reads ed.in: its keys and paste state stay
+        replay_n = 0;
+        q_n = 0;
+        q_count = 0;
+        draft_n = 0;
+        esc = .none;
+        ta_paste = false;
+        return;
+    }
     // Keys the type-ahead does not use (arrows, Home, ...) and a half-read escape
     // sequence go to the editor as if typed now.
     if (esc != .none) {
@@ -606,31 +623,14 @@ fn replayAdd(s: []const u8) void {
     replay_n += k;
 }
 
-var focused = true; // from the terminal's focus reports (CSI I / CSI O), when it sends them
-
-/// A long turn finished while you were in another window: desktop notification
-/// (notify-send, as Omarchy's mako shows them), and a bell for the terminal's urgency hint.
+/// A long turn finished while the terminal reported it was not focused: a desktop notification
+/// naming the task, and a bell for the terminal's urgency hint.
 fn notify(o: agent.Outcome, secs: f64) void {
     out("\x07");
-    var mb: [160]u8 = undefined;
-    const msg = std.fmt.bufPrintZ(&mb, "{s} after {d:.0}s", .{ if (o == .done) "finished" else "stopped", secs }) catch return;
-    // fork twice: the middle child exits at once and is waited for, so no zombie is left
-    const pid = linux.fork();
-    if (pid != 0) {
-        var st: u32 = 0;
-        _ = linux.wait4(@intCast(pid), &st, 0, null);
-        return;
-    }
-    if (linux.fork() != 0) linux.exit(0);
-    const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-    _ = linux.dup2(@intCast(devnull), 0);
-    _ = linux.dup2(@intCast(devnull), 1);
-    _ = linux.dup2(@intCast(devnull), 2);
-    sys.unblockAll();
-    var env: [1024]?[*:0]const u8 = undefined;
-    const argv = [_:null]?[*:0]const u8{ "/usr/bin/notify-send", "-a", "awl", "awl", msg };
-    _ = linux.execve("/usr/bin/notify-send", &argv, sys.childEnvp(sys.envp, &env));
-    linux.exit(0);
+    var tb: [agents.title_head]u8 = undefined;
+    var title_b: [120]u8 = undefined;
+    var mb: [200]u8 = undefined;
+    agents.desktop(if (o == .done) "awl finished" else "awl stopped", std.fmt.bufPrint(&mb, "“{s}” after {d:.0}s", .{ agents.titleOf(session.path, &title_b, &tb), secs }) catch return);
 }
 
 // Largest prompt (typed, pasted, or queued while the agent runs). These live in .bss: no binary size, no RSS until touched.
@@ -665,12 +665,27 @@ var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 /// Approval for a command or file change (ask and plan modes): y / Enter, n, and in
 /// ask mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
+    asking = true;
+    defer asking = false;
+    // The agents view was up: take it down, so no key meant for it answers this. Keys are
+    // dropped (Esc too) until a second passes with none, and Enter does not answer here.
+    const took_over = dash_busy;
+    var quiet_until: u64 = 0;
+    if (took_over) {
+        closeBusyDash();
+        quiet_until = sys.nowNs() + quiet_ns;
+        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
+    }
     const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
     var qb: [200]u8 = undefined;
     const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{pre}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
     setTitle("?");
     defer setTitle("⋯");
+    // One notification per question: at once when the terminal said it lost the focus, else after
+    // 30 s unanswered unless it said it has the focus (a terminal that sends no reports, tmux).
+    var told = false;
+    const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
         const now = [2]u16{ sys.termRows(), sys.termCols() };
@@ -679,15 +694,23 @@ fn askUser() tools.Answer {
             size = now;
             screen.scrollBy(-@as(isize, @intCast(screen.scroll))); // a view scrolled up would hide it
             ui.request(tools.ask_text, tools.asking_once);
-            pump(); // keys typed before the question belong to the draft, not the answer
+            if (sys.nowNs() < quiet_until) {
+                if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
+            } else pump(); // keys typed before the question belong to the draft, not the answer
             ui.ask(question);
             ui.drawNow();
+        }
+        if (!told and (agents.focus == .out or agents.focus == .unknown and sys.nowNs() - asked_at >= 30 * std.time.ns_per_s)) {
+            told = true;
+            var lb: [300]u8 = undefined;
+            var nb: [320]u8 = undefined;
+            agents.desktop("awl asks", std.fmt.bufPrint(&nb, "allow? {s}", .{agents.askLine(&lb)}) catch "allow?");
         }
         var p = [2]linux.pollfd{
             .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else -1)) catch 0 == 0) continue;
+        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else if (told) -1 else 1000)) catch 0 == 0) continue;
         if (p[1].revents != 0) {
             sys.drainSignals();
             ui.answered("stopped");
@@ -697,6 +720,10 @@ fn askUser() tools.Answer {
         var n = sys.read(sys.stdin, &b) catch 0;
         if (n == 0) return .cancel;
         keylog(b[0..n]);
+        if (sys.nowNs() < quiet_until) { // still keys aimed at the view
+            quiet_until = sys.nowNs() + quiet_ns;
+            continue;
+        }
         if (b[0] == 27 and n == 1 and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
             ui.answered("stopped");
             return .cancel;
@@ -722,6 +749,7 @@ fn askUser() tools.Answer {
             }
             continue;
         }
+        if (took_over and b[0] == '\r') continue; // an Enter that finished a search or a rename in the view
         switch (b[0]) {
             'y', 'Y', '\r' => {
                 ui.answered("allowed");
@@ -746,6 +774,21 @@ fn askUser() tools.Answer {
     }
 }
 
+const quiet_ns = std.time.ns_per_s;
+
+/// Read and drop what is waiting on stdin; true when there was something.
+fn dropKeys() bool {
+    var got = false;
+    var b: [1024]u8 = undefined;
+    while (http.wait(sys.stdin, 0) catch false) {
+        const n = sys.read(sys.stdin, &b) catch 0;
+        if (n == 0) break;
+        keylog(b[0..n]);
+        got = true;
+    }
+    return got;
+}
+
 fn takeQueued() ?[]const u8 {
     if (q_count == 0) return null;
     const t = q_mem[0..q_n];
@@ -760,6 +803,7 @@ fn takeQueued() ?[]const u8 {
 }
 
 fn pump() void {
+    if (dash_busy) return busyDash();
     var b: [1024]u8 = undefined;
     var got_any = false;
     while (true) {
@@ -773,11 +817,14 @@ fn pump() void {
         keylog(b[0..n]);
         got_any = true;
         feedKeys(b[0..n]);
+        if (dash_busy) return busyDash();
     }
     // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
     if (!got_any and esc == .esc) {
         esc = .none;
-        _ = linux.kill(linux.getpid(), .INT);
+        // the first one within 350 ms of the view closing was a second Esc meant for it (esc_at is read a tick late)
+        if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
+        dash_closed_at = 0;
     }
     ui.draft = draft_mem[0..draft_n];
     ui.queued = q_count;
@@ -788,7 +835,54 @@ fn feedKeys(b: []const u8) void {
     for (b, 1..) |c, i| {
         ta_rest = b[i..];
         key(c);
+        if (want_dash) return openBusyDash(b[i..]);
     }
+}
+
+// ← with an empty draft while a turn runs: the agents view, over the running turn. Each tick
+// reads its keys and redraws it; the turn's output is held until it closes. Opening another
+// session waits for the turn to end (the view says so); the view stays up when it ends.
+var want_dash = false;
+var dash_busy = false;
+var asking = false; // askUser is reading keys: ← is not the view's
+var dash_closed_at: u64 = 0;
+var esc_at: u64 = 0;
+
+fn openBusyDash(rest: []const u8) void {
+    want_dash = false;
+    const ed = editor orelse return;
+    @memcpy(ed.in[0..rest.len], rest); // what followed ← in the same read is for the view
+    ed.in_n = rest.len;
+    ed.in_i = 0;
+    setMode(false); // Ctrl-C closes the view, as at the prompt; it does not stop the turn
+    ui.hold(true);
+    modal = true;
+    dash.busy = true;
+    dash.open();
+    dash_busy = true;
+}
+
+fn busyDash() void {
+    while (true) {
+        const k = dashKey(0);
+        if (k == .none) break;
+        if (dash.feed(k) != null) return closeBusyDash(); // only .close: opening waits for the turn
+    }
+    dash.tick();
+}
+
+fn closeBusyDash() void {
+    dash.close();
+    dash.busy = false;
+    dash_busy = false;
+    modal = false;
+    if (editor) |ed| ed.in_i = ed.in_n; // a second Esc behind the first: not an interrupt
+    dash_closed_at = sys.nowNs();
+    setMode(true);
+    ui.hold(false);
+    watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
+    _ = pollAgentsAs(true);
+    if (screen.on) fullDraw();
 }
 
 /// Enter or Tab with more input right behind it was not pressed: it came in a paste the terminal did
@@ -823,13 +917,17 @@ fn key(c: u8) void {
                 esc = .none;
                 const s = ta_seq[0..@min(seq_n, ta_seq.len)];
                 if (std.mem.eql(u8, s, "I") or std.mem.eql(u8, s, "O")) {
-                    focused = s[0] == 'I';
+                    agents.setFocused(s[0] == 'I');
                 } else if (std.mem.eql(u8, s, "200~")) {
                     ta_paste = true;
                 } else if (std.mem.eql(u8, s, "201~")) {
                     ta_paste = false;
+                } else if (std.mem.eql(u8, s, "Z")) {
+                    cycleMode(); // Shift-Tab: the next tool call follows it
                 } else if (scrollKey(s) or s[0] == '<') {
                     // scrolled (or a mouse click): not for the editor
+                } else if (std.mem.eql(u8, s, "D") and draft_n == 0 and !asking and editor != null) {
+                    want_dash = true; // ← as at an empty prompt
                 } else {
                     replayAdd("\x1b[");
                     replayAdd(s);
@@ -842,7 +940,10 @@ fn key(c: u8) void {
     const after_cr = paste.cr; // "\r\n" in a burst is one newline
     paste.cr = false;
     switch (c) {
-        27 => esc = .esc,
+        27 => {
+            esc = .esc;
+            esc_at = sys.nowNs();
+        },
         '\r' => if (inBurst(ta_rest, burst_ms)) {
             addDraft("\n");
             paste.cr = true;
@@ -861,6 +962,7 @@ fn key(c: u8) void {
             ui.draft_changed = true;
         },
         20 => _ = ui.togglePlan(), // Ctrl-T
+        15 => ui.cycleThink(), // Ctrl-O: how much reasoning shows
         22 => ui.note(paste_hint, .{}), // Ctrl-V
         else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{c}),
     }
@@ -1007,10 +1109,16 @@ fn diffKind(in_hunk: *bool, l: []const u8) DiffKind {
 /// A diff line as text: control bytes from file contents (an escape sequence
 /// in a changed file, say) show as ^X instead of reaching the terminal.
 fn shownLine(b: *Buf, l: []const u8) void {
-    for (l) |c| {
+    var i: usize = 0;
+    while (i < l.len) : (i += 1) {
+        const c = l[i];
         if ((c < 0x20 and c != '\t') or c == 0x7f) {
             b.byte('^');
             b.byte(c ^ 0x40);
+        } else if (c == 0xC2 and i + 1 < l.len and l[i + 1] >= 0x80 and l[i + 1] <= 0x9F) {
+            b.byte('^'); // a C1 control (U+0080..U+009F), e.g. the one-byte CSI
+            b.byte('?');
+            i += 1;
         } else b.byte(c);
     }
 }
@@ -1025,8 +1133,8 @@ test "diffKind tells headers from changed lines that look like them" {
 test "shownLine makes control bytes visible" {
     var b = Buf.init(64);
     defer b.free();
-    shownLine(&b, "a\x1b[2Jb\tc\x7f");
-    try std.testing.expectEqualStrings("a^[[2Jb\tc^?", b.items());
+    shownLine(&b, "a\x1b[2Jb\tc\x7f\xc2\x9b2J\xc2\xa0");
+    try std.testing.expectEqualStrings("a^[[2Jb\tc^?^?2J\xc2\xa0", b.items());
 }
 
 /// `/name args` for a prompt command (prompts.zig): its text, filled in, in `out`.
@@ -1060,9 +1168,26 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     const name = text[1..end];
     var raw = Buf.init(1 << 20);
     defer raw.free();
-    if (!prompts.load(agent.projectRoot(session.start_cwd), name, &raw)) return false;
-    prompts.expand(prompts.split(raw.items()).body, std.mem.trim(u8, text[end..], " \t\n"), dst);
-    ui.note("/{s} · {d} line{s} of prompt", .{ name, std.mem.count(u8, dst.items(), "\n") + 1, if (std.mem.count(u8, dst.items(), "\n") == 0) "" else "s" });
+    const root = agent.projectRoot(session.start_cwd);
+    if (!prompts.load(root, name, &raw)) return false;
+    const s = prompts.split(raw.items());
+    prompts.expand(s.body, std.mem.trim(u8, text[end..], " \t\n"), dst);
+    // One line on what is about to happen; the prompt itself waits behind Ctrl-O. A project's
+    // prompt file is untrusted: its description is shown with control bytes made visible, and
+    // Ctrl-O prints the prompt through putSafe.
+    var desc = Buf.init(256);
+    defer desc.free();
+    if (prompts.builtIn("init", raw.items()) and std.mem.eql(u8, name, "init")) {
+        var pb: [4200]u8 = undefined;
+        const p = std.fmt.bufPrint(&pb, "{s}/AGENTS.md", .{root}) catch "";
+        desc.add(if (sys.exists(p)) "update AGENTS.md (it exists)" else "write AGENTS.md (creates it)");
+    } else shownLine(&desc, if (s.description.len > 0) s.description[0..@min(s.description.len, 120)] else "a saved prompt");
+    const lines = std.mem.count(u8, dst.items(), "\n") + 1;
+    var lb: [32]u8 = undefined;
+    const n = if (lines > 1) std.fmt.bufPrint(&lb, " · {d} lines", .{lines}) catch "" else "";
+    ui.note("/{s} · {s}{s} · Ctrl-O shows the prompt", .{ name, desc.items(), n });
+    ui.last_tool.reset();
+    ui.last_tool.add(dst.items());
     return true;
 }
 
@@ -1172,18 +1297,14 @@ fn command(text: []const u8) ?bool {
         }
     } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
         const arg = std.mem.trim(u8, text[5..], " ");
-        if (arg.len > 0) {
-            tools.setMode(std.meta.stringToEnum(tools.Mode, arg) orelse {
-                ui.note("modes: auto (run everything), ask (approve commands and edits), plan (read-only)", .{});
-                return false;
-            }, "user");
-            agent.mode_note = switch (tools.mode) {
-                .plan => "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]",
-                .ask => "[Mode is now ask: you may change files and run commands; each one needs the user's approval.]",
-                .auto => "[Mode is now auto: you may change files and run commands.]",
-            };
-        }
-        ui.note("mode: {s}", .{@tagName(tools.mode)});
+        if (arg.len == 0) {
+            ui.note("mode: {s} · Shift-Tab cycles it", .{@tagName(tools.mode)});
+        } else userMode(std.meta.stringToEnum(tools.Mode, arg) orelse {
+            ui.note("modes: auto (run everything), ask (approve commands and edits), plan (read-only)", .{});
+            return false;
+        });
+    } else if (eq(u8, text, "/network") or std.mem.startsWith(u8, text, "/network ") or eq(u8, text, "/online") or eq(u8, text, "/offline")) {
+        networkCommand(if (eq(u8, text, "/online")) "on" else if (eq(u8, text, "/offline")) "off" else std.mem.trim(u8, text[8..], " "));
     } else if (eq(u8, text, "/model") or std.mem.startsWith(u8, text, "/model ")) {
         const arg = std.mem.trim(u8, text[6..], " ");
         if (arg.len == 0 and editor != null) {
@@ -1236,6 +1357,15 @@ fn command(text: []const u8) ?bool {
         }
     } else if (eq(u8, text, "/expand")) {
         ui.expand();
+    } else if (eq(u8, text, "/think") or std.mem.startsWith(u8, text, "/think ")) {
+        const arg = std.mem.trim(u8, text[6..], " ");
+        if (eq(u8, arg, "last")) {
+            ui.showThoughts();
+        } else if (std.meta.stringToEnum(ui.ThinkView, arg)) |v| {
+            ui.setThink(v);
+            ui.think_chosen = true;
+            ui.note("thinking {s}", .{@tagName(v)});
+        } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles while it works · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
     } else if (eq(u8, text, "/theme")) {
         ui.loadTheme();
         ui.note("theme reloaded", .{});
@@ -1253,6 +1383,46 @@ fn command(text: []const u8) ?bool {
         ui.raw(o.items());
     } else return null;
     return false;
+}
+
+/// The user picks the mode (/mode, Shift-Tab): the model hears of it with the next message.
+fn userMode(m: tools.Mode) void {
+    tools.setMode(m, "user");
+    agent.mode_note = switch (tools.mode) {
+        .plan => "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]",
+        .ask => "[Mode is now ask: you may change files and run commands; each one needs the user's approval.]",
+        .auto => "[Mode is now auto: you may change files and run commands.]",
+    };
+    ui.note("mode: {s}", .{@tagName(tools.mode)});
+}
+
+/// /network [on|off] (and /online, /offline): the host network for the session's commands. The user
+/// types it, so it is their approval; nothing the model writes reaches here. AWL_NETWORK=off wins.
+fn networkCommand(arg: []const u8) void {
+    const sx = @import("sandbox.zig");
+    if (sx.no_net) return ui.note("AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it", .{});
+    if (!sx.on) return ui.note("{s}", .{if (sx.missing) "no bwrap: commands are refused" else "no sandbox (AWL_SANDBOX=off): commands already reach the network"});
+    const on = std.mem.eql(u8, arg, "on");
+    if (!on and !std.mem.eql(u8, arg, "off")) {
+        if (arg.len > 0) ui.note("/network on or /network off", .{});
+        return ui.note("network: {s} · /network on|off", .{if (sx.net) "on, commands reach the host network" else "off, a command that needs it asks you"});
+    }
+    if (on == sx.net) return ui.note("network: already {s}", .{arg});
+    const ended = tools.setNetwork(on);
+    if (agent.pending_note.len > 0) agent.pending_note.add("\n");
+    agent.pending_note.add(if (on) "[The user turned the network on for this session: your commands reach the host network without asking (in plan mode they stay offline).]" else "[The user turned the network off: commands are offline again; one with network: true asks the user.]");
+    if (ended > 0) agent.pending_note.print("\n[The sandbox restarted for it, which ended your {d} background job{s}; start again what you still need.]", .{ ended, if (ended == 1) "" else "s" });
+    ui.note("network {s}{s}", .{ if (on) "on: commands reach the host network without asking · /network off ends it" else "off: commands are offline", if (ended > 0) " · the sandbox restarted, ending its background jobs" else "" });
+}
+
+/// Shift-Tab (ESC [ Z): auto → plan → ask → auto, so auto is never more than one press from ask.
+/// Each tool call reads the mode, so it works mid-turn too.
+fn cycleMode() void {
+    userMode(switch (tools.mode) {
+        .auto => .plan,
+        .plan => .ask,
+        .ask => .auto,
+    });
 }
 
 var esc_armed: u64 = 0; // when Esc was pressed at an empty prompt (a second one rewinds)
@@ -1373,7 +1543,7 @@ fn dashKey(ms: i32) dash.Key {
                 ed.pasting = true;
                 return .paste_start;
             }
-            if (eq(u8, sq, "I") or eq(u8, sq, "O")) focused = sq[0] == 'I';
+            if (eq(u8, sq, "I") or eq(u8, sq, "O")) agents.setFocused(sq[0] == 'I');
             return .none;
         },
         '\r' => return if (ed.burst()) .none else .enter,
@@ -1529,7 +1699,7 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
                     }
                     const sq = seq[0..@min(k, seq.len)];
                     if (std.mem.eql(u8, sq, "200~")) ed.pasting = true //
-                    else if (std.mem.eql(u8, sq, "A")) sel -|= 1 //
+                    else if (std.mem.eql(u8, sq, "A") or std.mem.eql(u8, sq, "Z")) sel -|= 1 // ↑, Shift-Tab
                     else if (std.mem.eql(u8, sq, "B")) sel += 1 //
                     else if (std.mem.eql(u8, sq, "5~")) sel -|= vis //
                     else if (std.mem.eql(u8, sq, "6~")) sel += vis;
@@ -1656,10 +1826,12 @@ const commands = [_]Cmd{
     .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "auto, ask first, plan: read-only" },
+    .{ .name = "/network", .desc = "on, off (also /online, /offline)" },
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
     .{ .name = "/expand", .desc = "the last tool output in full" },
+    .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
     .{ .name = "/compact", .desc = "summarize to free up context" },
@@ -1713,17 +1885,18 @@ const help_keys = [_][2][]const u8{
     .{ "Alt-Enter, Ctrl-J", "new line" },
     .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
     .{ "Tab", "complete; after / or @, pick a command or a file" },
+    .{ "Shift-Tab", "next mode: auto → plan → ask (also while it works)" },
     .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
     .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
-    .{ "←", "at an empty prompt: agents & sessions (resume, fork)" },
+    .{ "←", "empty prompt, or while it works: agents & sessions" },
     .{ "Ctrl-P", "switch model" },
-    .{ "Ctrl-O", "show a long draft in full, or the last tool output" },
+    .{ "Ctrl-O", "the draft or last tool output; mid-turn: cycle thinking" },
     .{ "Ctrl-T", "show or hide the task checklist" },
     .{ "Ctrl-G", "write the prompt in $EDITOR" },
     .{ "Ctrl-L", "clear the screen" },
     .{ "@file", "attach a file to the message" },
-    .{ "!cmd", "run a shell command; the model sees its output" },
+    .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
 
 fn pad(b: *Buf, n: usize) void {
@@ -1839,7 +2012,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 36) else 46);
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 37) else 49);
     }
 }
 
@@ -2122,8 +2295,12 @@ const Editor = struct {
         else if (eq(u8, s, "H") or eq(u8, s, "1~")) self.cur = self.lineStart() //
         else if (eq(u8, s, "F") or eq(u8, s, "4~")) self.cur = self.lineEnd() //
         else if (eq(u8, s, "3~")) self.delete() //
-        else if (eq(u8, s, "I")) focused = true //
-        else if (eq(u8, s, "O")) focused = false //
+        else if (eq(u8, s, "I")) agents.setFocused(true) //
+        else if (eq(u8, s, "O")) agents.setFocused(false) //
+        else if (eq(u8, s, "Z")) {
+            self.aside();
+            cycleMode();
+        } //
         else if (eq(u8, s, "A")) self.history(-1) //
         else if (eq(u8, s, "B")) self.history(1);
     }
@@ -2264,6 +2441,23 @@ const Editor = struct {
             .open => |p| openSession(p),
         }
         watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
+        _ = pollAgentsAs(true);
+        self.row = 0;
+        if (screen.on) fullDraw();
+    }
+
+    /// The view opened during a turn is still up after it: keys now come the usual way.
+    fn resumeDash(self: *Editor) void {
+        const a = dash.loop(&dashKey);
+        dash.close();
+        dash_busy = false;
+        modal = false;
+        ui.hold(false);
+        switch (a) {
+            .close => {},
+            .open => |p| openSession(p),
+        }
+        watch_until = sys.nowNs() + 15 * std.time.ns_per_s;
         _ = pollAgentsAs(true);
         self.row = 0;
         if (screen.on) fullDraw();

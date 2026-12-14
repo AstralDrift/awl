@@ -10,6 +10,10 @@ tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes a
 tests/tui.py | def lockdown | network: true asks y/n in every mode; a guarded write asks every time
 tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off refuses and overrides AWL_SANDBOX_NET=on
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
+tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
+tests/tui.py | /network on: plan-mode commands stay offline | after /network on, plan-mode commands stay offline
+tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
+tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces
 tests/sandbox.sh | INSIDE-noprivs | commands hold no capability and cannot gain one (no_new_privs), as root too (CI platforms job)
 tests/sandbox.sh | ESCAPED-env | only allowlisted environment variables reach commands
@@ -37,6 +41,9 @@ tests/sandbox.sh | ESCAPED-githooks | .git/hooks is read-only to commands
 tests/sandbox.sh | ESCAPED-agentsmd | AGENTS.md is read-only to commands
 tests/sandbox.sh | ESCAPED-skills | .agents/ is read-only to commands
 tests/sandbox.sh | a command cannot leave a new AGENTS.md | a guarded path a command creates is moved to <name>.awl-refused
+tests/sandbox.sh | a git update the guard stops says the user can run it | a git command that stops on a guarded path tells the model the user can run it with !command at awl's prompt or without the ! in a terminal, and to check git status
+tests/sandbox.sh | a compound command with git-like output is not quoted back | the guarded-git hint quotes the command only when it is one plain git invocation
+tests/sandbox.sh | options before the subcommand (-c core.fsmonitor) is not quoted back | the guarded-git hint does not quote a git command with options before its subcommand, which can run programs
 tests/sandbox.sh | .git/config unchanged | write/edit to .git need the user's yes; with no terminal, no
 tests/sandbox.sh | AGENTS.md unchanged | write/edit to AGENTS.md need the user's yes; with no terminal, no
 tests/sandbox.sh | read of a FIFO is refused | read refuses what is not a regular file

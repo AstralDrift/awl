@@ -134,7 +134,7 @@ pub fn scrollBy(rows: isize) void {
 
 /// Columns a character takes: 2 for East Asian wide and emoji, else 1. The main blocks
 /// only; a rarer wide character counts 1.
-fn cells(c: []const u8) usize {
+pub fn cells(c: []const u8) usize {
     const cp = std.unicode.utf8Decode(c) catch return 1;
     const wide = [_][2]u21{
         .{ 0x1100, 0x115F },   .{ 0x2E80, 0x303E },   .{ 0x3041, 0xA4CF },   .{ 0xAC00, 0xD7A3 },

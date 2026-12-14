@@ -45,6 +45,11 @@ class Run:
         port = self.srv.stdout.readline().decode().strip()
         env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
         env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(self.w, "state"), TERM="xterm-256color", **extra)
+        if not env.get("AWL_TOOL_DIR"):  # no real desktop notification: a notify-send that does nothing
+            os.makedirs(os.path.join(self.w, "fakebin"))
+            open(os.path.join(self.w, "fakebin", "notify-send"), "w").write("#!/bin/sh\n")
+            os.chmod(os.path.join(self.w, "fakebin", "notify-send"), 0o755)
+            env["AWL_TOOL_DIR"] = os.path.join(self.w, "fakebin")
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(self.w)
