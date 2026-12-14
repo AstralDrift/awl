@@ -1807,7 +1807,7 @@ const help_keys = [_][2][]const u8{
     .{ "Ctrl-G", "write the prompt in $EDITOR" },
     .{ "Ctrl-L", "clear the screen" },
     .{ "@file", "attach a file to the message" },
-    .{ "!ls", "runs ls (any command after !); the model sees its output" },
+    .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
 
 fn pad(b: *Buf, n: usize) void {
@@ -1923,7 +1923,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 37) else 48); // 37: /network (#49) and the keys main added since
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 37) else 49);
     }
 }
 
