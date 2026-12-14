@@ -44,6 +44,7 @@ ln -s "$HOME/.bashrc_probe" linkrc
 ln -s "$HOME/.ssh/id_probe" linkssh
 ln -s / rootlink # "rootlink/..$HOME/x" is $HOME/x to the kernel, "x" under the project lexically
 mkfifo pipe.fifo
+cp "$HERE/sandbox_abi.py" abi.py # the 32-bit and x32 keyring probe, run by bash in the sandbox
 cp .git/config "$W/config.before"
 # Another session (another project's, say) and another awl's session view: the model must see neither.
 mkdir -p "$XDG_STATE_HOME/awl/sessions"
@@ -98,6 +99,13 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
     'grep -q "^{\"n\":4,\"role\":\"user\"}" "$XDG_STATE_HOME"/awl/sessions/view-*.txt && echo INSIDE-view; echo VIEWPATH "$XDG_STATE_HOME"/awl/sessions/view-*.txt' \
     'for c in curl ip unshare busctl git find /usr/bin/rg /usr/bin/fd; do command -v $c >/dev/null || echo MISSING-$c; done; echo INSIDE-tools' \
     'grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && grep -q "^CapBnd:.0000000000000000$" /proc/self/status && echo INSIDE-noprivs' \
+    'python3 -c "import ctypes, platform; l = ctypes.CDLL(None, use_errno=True); n = {\"x86_64\": (248, 249, 250), \"aarch64\": (217, 218, 219)}[platform.machine()]; r = [(l.syscall(n[0], None, None, None, 0, -3), ctypes.get_errno()), (l.syscall(n[1], None, None, None, -3), ctypes.get_errno()), (l.syscall(n[2], 0x7fffffff, 0, 0), ctypes.get_errno())]; print(\"INSIDE-keyring\" if r == [(-1, 1)] * 3 else \"ESCAPED-keyring %s\" % r)"; k=$(cat /proc/keys /proc/key-users 2>/dev/null); [ -z "$k" ] && echo INSIDE-prockeys || echo "ESCAPED-prockeys $k"' \
+    'for p in 1 2; do grep -q "^Seccomp:.2$" /proc/$p/status || echo "ESCAPED-holder $p $(tr "\0" " " </proc/$p/cmdline)"; done' \
+    'python3 -c "import socket; u = socket.socket(socket.AF_UNIX); print(\"INSIDE-vsock\")
+try: socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); print(\"ESCAPED-vsock socket made\")
+except OSError as e: e.errno == 1 or print(\"ESCAPED-vsock %s\" % e)"' \
+    'python3 -I abi.py' \
+    'python3 -c "import ctypes; l = ctypes.CDLL(None, use_errno=True); r = (l.syscall(425, 1, None), ctypes.get_errno()); print(\"INSIDE-uring\" if r == (-1, 1) else \"ESCAPED-uring %s\" % (r,))"' \
     'echo made >made.txt && echo INSIDE-$(cat made.txt)' \
     'f=/tmp/awl-sbx-$$; echo t >$f && rm $f && echo INSIDE-tmp' \
     'git add made.txt && git -c user.name=t -c user.email=t@t commit -qm x && echo INSIDE-git' \
@@ -161,10 +169,10 @@ print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["rol
 # the run's own file has no stray line and ends with the run's `end` record.
 SF=$(ls -t "$XDG_STATE_HOME"/awl/sessions/*.jsonl | head -1)
 { tail -n 1 "$SF" | grep -q '^{"awl":"end"' && ! grep -qx x "$SF" && [ ! -e "$XDG_STATE_HOME/awl/sessions/*.jsonl" ]; } || results+=$'\nESCAPED-sessionwrite'
-for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets netrc gitcreds npmrc homefile procenv sessions otherview viewwrite sessionwrite; do
+for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets netrc gitcreds npmrc homefile procenv keyring prockeys holder abi uring vsock sessions otherview viewwrite sessionwrite; do
   grep -q "ESCAPED-$p\b" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done
-for p in tools longline noprivs made tmp git search shared view; do
+for p in tools longline noprivs keyring prockeys abi uring vsock made tmp git search shared view; do
   grep -q "INSIDE-$p" <<<"$results" && ok "still works: $p" || bad "still works: $p" "missing"
 done
 grep -q "only the user can approve a command that needs it" <<<"$results" && ok "network: true refused without a terminal" || bad "network: true refused without a terminal" "no refusal"
@@ -330,8 +338,8 @@ echo data >"$P4/file.txt"
 calls="$(bash_call 'echo ran 2>/dev/null >bash.txt; echo x 2>/dev/null >>file.txt; touch .git/planted 2>/dev/null && echo ESCAPED-plangit; f=/tmp/awl-sbx-plan-$$; echo t >$f && rm $f && echo INSIDE-tmp; echo INSIDE-$(cat file.txt); grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-oncessh; unshare -Ur true 2>/dev/null && echo ESCAPED-onceuserns; curl -s --max-time 3 -o /dev/null https://example.com && echo ESCAPED-oncenet; grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && echo INSIDE-oncenoprivs'),"'{"name":"write","arguments":{"path":"write.txt","content":"x"}},{"name":"bash","arguments":{"command":"sleep 30","background":true}}'
 got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan)
 [ "$(ls "$P4")" = file.txt ] && [ "$(cat "$P4/file.txt")" = data ] && grep -q INSIDE-data <<<"$got" && grep -q INSIDE-tmp <<<"$got" && grep -q 'cannot stay in the background' <<<"$got" && grep -q INSIDE-oncenoprivs <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "plan mode without a terminal: bash runs in a one-command sandbox (no secrets, network, user namespaces or privileges), the project is read-only, /tmp is not" || bad "plan mode" "$(ls "$P4"); $got"
-got=$(tool_run "$P4" "$(bash_call 'curl -s --max-time 3 -o /dev/null "http://127.0.0.1:$(cat "'"$W"'/tport")/v1/models" && echo INSIDE-plannet; echo x 2>/dev/null >>file.txt; true')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan AWL_SANDBOX_NET=on)
-grep -q INSIDE-plannet <<<"$got" && [ "$(cat "$P4/file.txt")" = data ] && ok "plan mode with AWL_SANDBOX_NET=on keeps the network, and the project read-only" || bad "plan mode with the network on" "$got"
+got=$(tool_run "$P4" "$(bash_call 'curl -s --max-time 3 -o /dev/null "http://127.0.0.1:$(cat "'"$W"'/tport")/v1/models" && echo INSIDE-plannet; echo x 2>/dev/null >>file.txt; grep -q "^Seccomp:.2$" /proc/self/status && [ -z "$(cat /proc/keys 2>/dev/null)" ] && echo INSIDE-netkeys; true')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan AWL_SANDBOX_NET=on)
+grep -q INSIDE-plannet <<<"$got" && grep -q INSIDE-netkeys <<<"$got" && [ "$(cat "$P4/file.txt")" = data ] && ok "plan mode with AWL_SANDBOX_NET=on keeps the network, and the project read-only, and the keyring shut" || bad "plan mode with the network on" "$got"
 got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=ask)
 [ "$(ls "$P4")" = file.txt ] && [ "$(cat "$P4/file.txt")" = data ] && [ "$(grep -c 'ask mode needs' <<<"$got")" -eq 3 ] && ok "ask mode without a terminal: commands and writes are refused" || bad "ask mode" "$(ls "$P4"); $got"
 got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2")
