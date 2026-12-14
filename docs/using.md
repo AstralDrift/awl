@@ -106,15 +106,19 @@ working.
   scrollback and its selection works as always, and text you highlight in awl's terminal also
   goes on the clipboard; the status line says “copied N lines”. On Wayland a
   `wl-paste --primary --watch` child tells awl each time the PRIMARY selection changes (only its
-  size, never the text); a selection made while awl's terminal has the focus is read and copied
-  through the terminal (OSC 52), one made in another window is left alone. Focus comes from the
-  terminal's focus reports and fails closed: awl copies only after the terminal reported focus
-  in, and stops at focus out. kitty reports nothing until the focus first changes, so a drag
-  made before you ever leave the window is not copied; a terminal that never sends focus reports
-  has no copy on select at all. Under tmux, which owns the mouse by default and copies a drag
-  itself, with `set -g mouse off` add `set -g focus-events on` and
-  `set -g set-clipboard on`. X11 and ssh sessions have no watcher; the terminal's own copy on
-  select setting still works there. `AWL_COPY_SELECT=off` turns it off.
+  size, never the text); a change seen while awl's terminal has the focus is read and copied
+  through the terminal (OSC 52), one made in another window is left alone. It fails closed:
+  awl copies only after the terminal reported focus in, reads every key and focus report
+  waiting before it acts, stops at focus out, and drops what was queued on every focus change
+  and after Ctrl-Z and `fg` (the focus is unknown again until the next report). kitty reports
+  nothing until the focus first changes, so a drag made before you ever leave the window is not
+  copied; a terminal that never sends focus reports has no copy on select at all. A selection
+  over 256 KiB is not copied (“selection too large to copy”). What awl copies is whatever
+  PRIMARY holds, so a program that writes PRIMARY while awl's terminal has the focus is copied
+  too. Under tmux or screen there is no watcher: a pane's focus does not follow its neighbours,
+  and tmux copies a drag itself (`set-clipboard`). X11 and ssh sessions have no watcher either;
+  the terminal's own copy on select setting still works there. `AWL_COPY_SELECT=off` turns it
+  off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
   or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all

@@ -3212,7 +3212,7 @@ def notifications():
 def copy_on_select():
     """Copy on select, inline: a selection made while awl's terminal has the focus goes on the
     clipboard (OSC 52) with a "copied" hint; one made while it is away, the one there was at start,
-    and any before a focus-in report do not. AWL_COPY_SELECT=off starts no watcher. A fake
+    any before a focus-in report, and one queued while awl was stopped do not; none under tmux. AWL_COPY_SELECT=off starts no watcher. A fake
     wl-paste stands in (AWL_TOOL_DIR) and WAYLAND_DISPLAY names no real display: the user's
     clipboard is never touched."""
     import base64
@@ -3313,26 +3313,49 @@ echo "$*" >> {reads}; cat {sel}
     time.sleep(0.2)
     select_text("back in awl\n")
     check("copy on select: ... and copying resumes on focus in", until(osc("back in awl\n")), out[0][-300:])
+    # awl stalled (Ctrl-Z, or busy) while the terminal reported focus out and another window's
+    # selection arrived: both wait at once, and the focus out must win
+    os.kill(p_, signal.SIGSTOP)
+    time.sleep(0.3)
+    os.write(f_, b"\x1b[O")
+    select_text("SECRET from the browser\n")
+    time.sleep(0.6)
+    os.kill(p_, signal.SIGCONT)
+    until(osc("SECRET from the browser\n"), 1.5)
+    check("copy on select: a focus out waiting beside a selection is read first: nothing copied", osc("SECRET from the browser\n") not in out[0], out[0][-300:])
+    os.write(f_, b"\x1b[I")
+    time.sleep(0.3)
+    # Ctrl-Z and fg: the shell got the focus reports meanwhile, so focus is unknown again
+    os.kill(p_, signal.SIGSTOP)
+    time.sleep(0.3)
+    select_text("selected while awl was stopped\n")
+    time.sleep(0.6)
+    os.kill(p_, signal.SIGCONT)
+    until(osc("selected while awl was stopped\n"), 1.5)
+    check("copy on select: after a stop and continue, focus is unknown and the queued selection is not copied",
+          osc("selected while awl was stopped\n") not in out[0], out[0][-300:])
+    os.write(f_, b"\x1b[I")
+    time.sleep(0.3)
+    select_text("x" * (300 << 10))
+    check("copy on select: a selection over 256 KiB is not copied, and the status line says so",
+          until("selection too large to copy") and b"\x1b]52;c;eHh4" not in out[0], out[0][-300:])
+    select_text("after the stops\n")
+    check("copy on select: ... and a focus in after them copies again", until(osc("after the stops\n")), out[0][-300:])
     gone(p_, f_)
     end = time.time() + 2
     while w and alive(w) and time.time() < end:
         time.sleep(0.05)
     check("copy on select: the watcher dies with awl, even killed", w is not None and not alive(w), w)
 
-    # tmux without focus-events: no report, so no copy; the first focus-in report turns it on
+    # under tmux the pane's focus does not follow its neighbours, and tmux copies a drag itself
     p_, f_, out, until = tui(TMUX="/tmp/tmux-test,1,0")
-    w = watcher()
-    time.sleep(0.4)
-    select_text("under tmux, focus unknown\n")
-    time.sleep(1.0)
-    check("copy on select: under tmux with no focus report, nothing is copied", w is not None and osc("under tmux, focus unknown\n") not in out[0], out[0][-200:])
     os.write(f_, b"\x1b[I")
-    time.sleep(0.2)
-    select_text("under tmux, focused\n")
-    check("copy on select: under tmux after focus in, it is", until(osc("under tmux, focused\n")), out[0][-200:])
+    time.sleep(1.0)
+    select_text("under tmux\n")
+    time.sleep(0.8)
+    check("copy on select: under tmux no watcher starts and nothing is copied",
+          until("\u203a ") and not os.path.exists(wpid) and osc("under tmux\n") not in out[0], out[0][-200:])
     gone(p_, f_)
-    if w and alive(w):
-        os.kill(w, signal.SIGKILL)
 
     p_, f_, out, until = tui(AWL_COPY_SELECT="off")
     os.write(f_, b"\x1b[I")

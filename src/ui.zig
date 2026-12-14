@@ -587,9 +587,10 @@ pub fn liveStart() void {
     live_t0 = sys.nowNs();
 }
 
-/// Copy on select copied this many lines; the status line says so until `copied_until` (ns).
-pub var copied_lines: usize = 0;
-pub var copied_until: u64 = 0;
+/// What copy on select did ("copied 3 lines"): the status line says it until `sel_until` (ns).
+pub var sel_b: [48]u8 = undefined;
+pub var sel_hint: []const u8 = "";
+pub var sel_until: u64 = 0;
 
 /// Called every ~200 ms while waiting, and at once for a key. Mid-line only a key redraws (under the line).
 pub fn tick() void {
@@ -637,7 +638,7 @@ fn drawLive() void {
     n += tasksLabel(b[n..]).len;
     n += thinkLabel(b[n..]).len;
     if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
-    if (sys.nowNs() < copied_until) n += (std.fmt.bufPrint(b[n..], " · copied {d} line{s}", .{ copied_lines, if (copied_lines == 1) "" else "s" }) catch b[n..n]).len;
+    if (sys.nowNs() < sel_until) n += (std.fmt.bufPrint(b[n..], " · {s}", .{sel_hint}) catch b[n..n]).len;
     if (held.len > 0) n += (std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch b[n..n]).len;
     const cols = cellsOf(b[head_at..n]);
     if (cols > w) { // cut, with "…"
@@ -1703,12 +1704,17 @@ pub fn err(comptime f: []const u8, a: anytype) void {
 /// alacritty; works over ssh). Nothing to spawn.
 pub fn clipboard(text: []const u8) void {
     const enc = std.base64.standard.Encoder;
-    var b = @import("buf.zig").Buf.init(enc.calcSize(text.len) + 16);
-    defer b.free();
-    b.add("\x1b]52;c;");
-    _ = enc.encode(b.extend(enc.calcSize(text.len)), text);
-    b.add("\x07");
-    if (capture) |c| c.add(b.items()) else if (!quiet) sys.writeAll(sys.stdout, b.items()) catch {};
+    clipOut("\x1b]52;c;");
+    var i: usize = 0;
+    var b: [16384]u8 = undefined; // in pieces: no buffer the size of the text
+    while (i < text.len) : (i += 12288) {
+        const piece = text[i..@min(i + 12288, text.len)];
+        clipOut(enc.encode(&b, piece));
+    }
+    clipOut("\x07");
+}
+fn clipOut(s: []const u8) void {
+    if (capture) |c| c.add(s) else if (!quiet) sys.writeAll(sys.stdout, s) catch {};
 }
 
 /// The last ``` fenced block in `s` (without the fence lines), or null.
