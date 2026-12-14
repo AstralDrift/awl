@@ -1276,6 +1276,11 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     check("f forks and opens the fork here", until("resumed") and until("renamed task (fork)"), plain()[-400:])
     os.write(f, b"\x1b[D")
     until("agents & sessions")
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 160, 0, 0))  # the footer drops what does not fit
+    time.sleep(0.5)
+    check("the agents view names space for what it does: expand", "space expand" in plain() and "space zoom" not in plain(), plain()[-300:])
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+    time.sleep(0.2)
     os.write(f, b"/renamed task (fork)\r")
     time.sleep(0.3)
     out[0] = b""
