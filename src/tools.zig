@@ -310,8 +310,14 @@ const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B 
 const schema_todo =
     \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
+const schema_agent =
+    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain.","parameters":{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}}}
+;
+/// awl --sub: this awl is a subagent, and gets no agent tool of its own (one level deep).
+pub var subagent = false;
 pub fn schema(out: *Buf) void {
     out.add(schema_core);
+    if (!subagent) out.add(schema_agent);
 }
 
 // Argument parsing scratch: a reserved region, reset after each tool call.
@@ -470,6 +476,14 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
+    } else if (eq(u8, name, "agent") and !subagent) {
+        const p = std.json.parseFromSliceLeaky(struct { prompt: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
+        sum(&r, name, "{s}", .{p.prompt.v});
+        if (!try gate(name, false, p.prompt.v, out)) return r;
+        const prompt = a.dupeZ(u8, p.prompt.v) catch return badArgs(out, name, args, &r);
+        // The same binary, read-only (plan mode), its progress on stderr dropped: stdout is its final answer.
+        const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-p", prompt };
+        r.ok = try spawn(&av, 30 * 60 * 1000, out, .agent, false);
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -497,6 +511,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
 const sandbox = @import("sandbox.zig");
 const summary = @import("summary.zig");
 const session = @import("session.zig");
+const agents = @import("agents.zig");
 
 fn workdir() []const u8 {
     const S = struct {
@@ -1414,7 +1429,7 @@ fn quoted(out: *Buf, s: []const u8) void {
     if (std.mem.trim(u8, s, " \t").len == 0) out.add("an empty line") else out.print("`{s}`", .{s});
 }
 
-const Kind = enum { bash, find }; // find: the @file picker's fd listing
+const Kind = enum { bash, find, agent }; // find: the @file picker's fd listing; agent: a subagent (awl --sub)
 /// Paths the model read or changed this session (for compaction summaries). Up to 64 each.
 pub const PathSet = struct {
     buf: [64][200]u8 = undefined,
@@ -1614,10 +1629,15 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         const devnull = linux.open("/dev/null", .{}, 0);
         _ = linux.dup2(@intCast(devnull), 0);
         _ = linux.dup2(p[1], 1);
-        _ = linux.dup2(p[1], 2);
+        _ = linux.dup2(if (kind == .agent) @intCast(devnull) else p[1], 2);
+        // A subagent whose parent awl dies (even by SIGKILL) gets SIGINT: it stops its command and exits.
+        if (kind == .agent) _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.INT), 0, 0, 0);
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
-        if (model) {
+        if (kind == .agent) {
+            var ce: agents.ChildEnv = .{};
+            if (agents.childEnv(&ce, @import("agent.zig").cfg.model, "plan")) |e| _ = linux.execve(argv[0].?, argv, e);
+        } else if (model) {
             const e = sandbox.envp(sys.envp, &env);
             if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
             if (sandbox.on) sandbox.execIn(argv, e, @ptrCast(workdir().ptr), pp[1], false);
@@ -1720,7 +1740,20 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     // killing it and losing the work; a full job table or a command run without a log file is killed as before.
     const adopted = timed_out and adoptable and adoptJob(pid, p[0], log_fd, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
-    if (kill_it) {
+    var status: u32 = 0;
+    var reaped = false;
+    if (kill_it and kind == .agent) {
+        // A subagent stops its own command on SIGINT, as awl does on Ctrl-C, and exits. SIGKILL
+        // alone would leave that command running: it is in a process group of its own.
+        _ = linux.kill(pid, .INT);
+        var tries: usize = 0;
+        while (!reaped and tries < 40) : (tries += 1) {
+            const rc = linux.wait4(pid, &status, 1, null); // WNOHANG
+            reaped = linux.errno(rc) == .SUCCESS and rc == pid;
+            if (!reaped) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 25 * std.time.ns_per_ms }, null);
+        }
+    }
+    if (kill_it and !reaped) {
         // The group, and the process itself: a Ctrl-C that was already pending when the child
         // was forked gets here before the child has made its own session, and a kill of a
         // group that does not exist yet reaches nothing (awl then waited, frozen, for the
@@ -1728,8 +1761,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         _ = linux.kill(-pid, .KILL);
         _ = linux.kill(pid, .KILL);
     }
-    var status: u32 = 0;
-    if (!adopted) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
+    if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
     if (log_fd >= 0) sys.close(log_fd);
     if (tn > 0) {
@@ -1775,9 +1807,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         out.add("no files found");
         return true;
     }
-    if (code == 127 and out.len == base) out.add("command not found");
+    if (kind == .agent and code != 0 and out.len == base) out.add("the subagent ended without an answer (its session file has the run: awl log)");
+    if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
     if (code != 0) out.print("\n[exit {d}]", .{code});
-    if (code != 0 and dropped == 0) missingHints(out, base);
+    if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
 }
@@ -1978,17 +2011,28 @@ test "a grep or find call (no longer tools) is pointed at bash" {
     try t.expectEqualStrings("unknown tool: nope", out.items());
 }
 
-test "the tools sent to the model are read, write, edit, bash, fetch, todo" {
-    var out = Buf.init(1 << 16);
-    schema(&out);
-    var names_seen = Buf.init(1 << 10);
-    var it = std.mem.splitSequence(u8, out.items(), "\"name\":\"");
-    _ = it.next();
-    while (it.next()) |x| {
-        names_seen.add(x[0..std.mem.indexOfScalar(u8, x, '"').?]);
-        names_seen.byte(' ');
+test "the tools sent to the model are read, write, edit, bash, fetch, todo, agent; a subagent gets no agent" {
+    for ([_]bool{ false, true }) |as_sub| {
+        subagent = as_sub;
+        defer subagent = false;
+        var out = Buf.init(1 << 16);
+        schema(&out);
+        var names_seen = Buf.init(1 << 10);
+        var it = std.mem.splitSequence(u8, out.items(), "\"name\":\"");
+        _ = it.next();
+        while (it.next()) |x| {
+            names_seen.add(x[0..std.mem.indexOfScalar(u8, x, '"').?]);
+            names_seen.byte(' ');
+        }
+        const base = if (with_todo) "read write edit bash fetch todo " else "read write edit bash fetch ";
+        try t.expectEqualStrings(if (as_sub) base else base ++ "agent ", names_seen.items());
+        // a subagent asked for one anyway: no such tool, nothing started
+        if (as_sub) {
+            out.reset();
+            _ = try run("agent", "{\"prompt\":\"x\"}", &out);
+            try t.expectEqualStrings("unknown tool: agent", out.items());
+        }
     }
-    try t.expectEqualStrings(if (with_todo) "read write edit bash fetch todo " else "read write edit bash fetch ", names_seen.items());
 }
 
 test "read marks the first line and every 10th line" {

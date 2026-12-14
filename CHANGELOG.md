@@ -27,6 +27,11 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
+**Subagents** ([docs/using.md](docs/using.md#subagents)). A new `agent` tool lets the model hand a
+question to a fresh awl (`awl --sub -p PROMPT`) that runs read-only in plan mode with no agent tool of
+its own; only its final reply comes back, so what it read stays out of the main context. Esc, or the
+parent dying, stops it and its command. The tool list sent with every request grows by 479 bytes.
+
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network

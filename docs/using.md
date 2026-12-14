@@ -2,10 +2,10 @@
 
 Everything the TUI does. `/help` inside awl shows the keys and commands.
 
-The model gets six tools: read, write, edit (one change or an `edits` list, all or nothing),
+The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
-killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash) and
-todo (a checklist that survives context trimming). There is no search tool: the model
+killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
+(a checklist that survives context trimming) and agent (a subagent, below). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
 where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
@@ -164,6 +164,15 @@ working.
   `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
   notes agents read at the start of every session, or edits the one there, and ends with what it
   wrote) are built in; a file with the same name replaces them.
+
+## Subagents
+
+The model can hand a question to a subagent with the agent tool: the same awl binary, started as
+`awl --sub -p PROMPT` in this folder with the current model. It sees none of the conversation, runs
+in plan mode (the project read-only, no network, nothing to approve), and has no agent tool of its
+own. Only its final reply comes back as the tool result, so the files it read cost the main
+conversation nothing. Esc stops it and the command it is running. In ask and plan mode, awl asks
+before it starts one. Its conversation is saved like any other, so `awl log` and ← show it.
 
 ## Background agents (←)
 

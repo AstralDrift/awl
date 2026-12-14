@@ -91,7 +91,7 @@ assert m[5]["tool_call_id"] == "call_0" and m[6]["tool_call_id"] == "call_1"
 assert m[6]["content"].startswith("./hello.txt:1:hello awl\n"), m[6]["content"]
 assert reqs[0]["stream"] is True
 names = [t["function"]["name"] for t in reqs[0]["tools"]]
-assert names == ["read", "write", "edit", "bash", "fetch", "todo"], names  # no grep/find tools: the model searches through bash
+assert names == ["read", "write", "edit", "bash", "fetch", "todo", "agent"], names  # no grep/find tools: the model searches through bash
 bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "bash"][0]
 assert "search files too (ls, grep, rg, find)" in bash, bash
 # the system prompt says what awl is and where it runs; how to work is left to the model
@@ -431,6 +431,59 @@ out=$(cd "$W/proj" && "$AWL" -p "fix hello" 2>"$W/err")
 rc=$?
 conns=$(python3 -c 'import json,sys; c=[json.loads(l)["_conn"] for l in open(sys.argv[1])]; print(len(c), sorted(set(c)))' "$LOG")
 [ $rc -eq 0 ] && [ "$conns" = "3 [1]" ] && ok "keep-alive: 3 requests on one connection" || bad "keep-alive" "rc=$rc connections=$conns $(tail -2 "$W/err")"
+
+# 2i. the agent tool: a subagent (awl --sub, the same binary) answers in its own context, read-only and one
+# level deep. Its reads stay out of the parent's next request; only its final reply comes back.
+mkdir -p "$W/sub"
+python3 -c 'print("\n".join(f"needle-row {i}" for i in range(3000)))' >"$W/sub/big.txt"
+cat >"$W/sub.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"which row is 42 in big.txt"}}]},
+ {"content":"Looking.","tool_calls":[{"name":"read","arguments":{"path":"big.txt"}},{"name":"write","arguments":{"path":"made.txt","content":"x"}}]},
+ {"content":"Row 42 is line 43."},
+ {"content":"parent done"}]
+EOF2
+serve "$W/sub.json"
+out=$(cd "$W/sub" && AWL_SUMMARY=$W/sub/summary.json "$AWL" -p "find row 42" 2>"$W/err")
+rc=$?
+python3 - "$LOG" "$W/sub/summary.json" <<'EOF2' && ok "agent tool: the subagent's reads stay out of the parent; it is read-only, gets no agent tool, and leaves the parent's summary alone" || bad "agent tool" "rc=$rc out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+names = lambda q: [t["function"]["name"] for t in q["tools"]]
+assert len(r) == 4, len(r)
+assert "agent" in names(r[0]) and "agent" not in names(r[1]) and "agent" not in names(r[2]), [names(q) for q in r]
+assert r[1]["messages"][-1]["content"] == "which row is 42 in big.txt", r[1]["messages"][-1]
+child = json.dumps(r[2]["messages"])
+assert "needle-row 1999" in child and "Plan mode: files are read-only" in child, child[-400:]
+last = r[3]["messages"][-1]
+assert last["role"] == "tool" and last["content"].startswith("Row 42 is line 43.\n[time "), last
+assert "needle-row" not in json.dumps(r[3]["messages"]), "the subagent's read reached the parent"
+s = json.load(open(sys.argv[2]))
+assert s["status"] == "done" and s["tool_calls"] == {"agent": 1}, s
+EOF2
+[ $rc -eq 0 ] && [ "$out" = "parent done" ] && [ ! -e "$W/sub/made.txt" ] && ok "agent tool: parent exit 0, its own reply, nothing written" || bad "agent tool run" "rc=$rc out=$out made: $(ls "$W/sub")"
+stop
+# Ctrl-C while the subagent's command runs: the parent stops at once, and the subagent and its command go too.
+stag2=2$$.5
+cat >"$W/subhang.json" <<EOF2
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"wait"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep $stag2"}}]},
+ {"content":"after"}]
+EOF2
+serve "$W/subhang.json"
+(cd "$W/sub" && exec "$AWL" -p go >/dev/null 2>&1) &
+apid=$!
+for _ in $(seq 50); do [ "$(pgrep -fc "^sleep $stag2\$")" = 1 ] && break; sleep 0.1; done
+started=$(pgrep -fc "^sleep $stag2\$")
+subs0=$(pgrep -fc -- "--sub -p wait\$")
+kill -INT $apid
+wait $apid
+rc=$?
+sleep 0.3
+after=$(pgrep -fc "^sleep $stag2\$")
+subs=$(pgrep -fc -- "--sub -p wait\$")
+[ $rc -eq 130 ] && [ "$started" = 1 ] && [ "$subs0" -ge 1 ] && [ "$after" = 0 ] && [ "$subs" = 0 ] && ok "agent tool: ctrl-c stops the subagent and its command" || bad "agent tool ctrl-c" "rc=$rc sleep before=$started after=$after subagent processes before=$subs0 after=$subs"
+pkill -f "^sleep $stag2\$" 2>/dev/null
+stop
 
 # 3. server error is reported, exit 1
 echo '[{"status":500,"content":"model exploded"}]' >"$W/err.json"
