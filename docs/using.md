@@ -100,9 +100,25 @@ working.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
   far up you are). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
-  is the terminal's own selection. Inline, awl leaves the mouse to the terminal: its selection is
-  the PRIMARY one (middle click), and its "copy on select" setting fills the clipboard. Leaving
-  it prints the conversation on the normal screen, so it stays in the scrollback.
+  is the terminal's own selection. Leaving it prints the conversation on the normal screen, so
+  it stays in the scrollback.
+- Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
+  scrollback and its selection works as always, and text you highlight in awl's terminal also
+  goes on the clipboard; the status line says “copied N lines”. On Wayland a
+  `wl-paste --primary --watch` child tells awl each time the PRIMARY selection changes (only its
+  size, never the text); a change seen while awl's terminal has the focus is read and copied
+  through the terminal (OSC 52), one made in another window is left alone. It fails closed:
+  awl copies only after the terminal reported focus in, reads every key and focus report
+  waiting before it acts, stops at focus out, and drops what was queued on every focus change
+  and after Ctrl-Z and `fg` (the focus is unknown again until the next report). kitty reports
+  nothing until the focus first changes, so a drag made before you ever leave the window is not
+  copied; a terminal that never sends focus reports has no copy on select at all. A selection
+  over 256 KiB is not copied (“selection too large to copy”). What awl copies is whatever
+  PRIMARY holds, so a program that writes PRIMARY while awl's terminal has the focus is copied
+  too. Under tmux, screen or zellij there is no watcher: a pane's focus does not follow its neighbours,
+  and tmux copies a drag itself (`set-clipboard`). X11 and ssh sessions have no watcher either;
+  the terminal's own copy on select setting still works there. `AWL_COPY_SELECT=off` turns it
+  off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
   or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all
@@ -228,5 +244,5 @@ gone when awl exits.
   already over the window does this before its first request.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
-- Transient model errors (connection loss, 408/425/429/5xx) are retried with backoff; Ctrl-C stops a wait.
+- Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Ctrl-C stops a wait.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

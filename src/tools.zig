@@ -1660,6 +1660,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     const pfd: i32 = if (linux.errno(pfd_rc) == .SUCCESS) @intCast(pfd_rc) else -1;
     defer if (pfd >= 0) sys.close(pfd);
     var exited = false;
+    var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     while (true) {
         const now = sys.nowNs();
         if (now >= deadline) {
@@ -1669,13 +1670,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
-        var fds = [4]linux.pollfd{
+        var fds = [5]linux.pollfd{
             .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (exited) -1 else pfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (sys.tick != null) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: echo it now
+            if (ev_off) .{ .fd = -1, .events = 0, .revents = 0 } else sys.eventPoll(), // copy on select
         };
-        const n_ready = sys.check(linux.poll(&fds, 4, wait_ms)) catch |e| {
+        const n_ready = sys.check(linux.poll(&fds, 5, wait_ms)) catch |e| {
             if (e == error.Interrupted) continue;
             break;
         };
@@ -1689,7 +1691,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             sys.maybeTick();
             continue;
         }
-        if (fds[3].revents != 0) sys.keyTick() else sys.maybeTick();
+        if (fds[3].revents != 0) sys.keyTick() else sys.maybeTick(); // keys (and focus reports) first
+        if (fds[4].revents != 0 and !sys.runEvent()) ev_off = true;
         if (fds[2].revents != 0) exited = true;
         if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;
