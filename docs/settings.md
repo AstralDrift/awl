@@ -27,7 +27,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
 | `AWL_SANDBOX_HOME` | unset | `path:path`: more of your home folder that commands and `read` may see, read-only (the project, toolchains and caches always are: [safety.md](safety.md#your-home-folder)) |
 | `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` or `/run` that commands may still reach (every other one is hidden) |
-| `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
+| `AWL_MODE` | `auto` | `ask` (Supervised: approve commands and edits), `edits` (Auto-accept edits: approve commands), `auto` (Auto: approve the network), `full` (Full access: no prompts but guarded files) or `plan` (read-only); the names work too (`supervised`, `auto-accept-edits`, `full-access`). [safety.md](safety.md) has what each allows |
 | `AWL_STATUS` | `model,ctx,mode,net,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `net` (“network on” while commands have the network), `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |

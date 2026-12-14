@@ -6,6 +6,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Four permission modes** ([docs/safety.md](docs/safety.md)). Supervised (`ask`), Auto-accept edits (`edits`,
+new: edits run, commands ask), Auto (`auto`, the default) and Full access (`full`, new: commands, edits,
+`network: true` and `fetch` without asking, so the host network and its localhost are reachable unasked;
+bubblewrap still confines files, a write outside the project is still refused and a guarded file still
+asks; only `/mode full` or `AWL_MODE=full` enters it). Plan stays a mode of its own. Shift-Tab goes
+Supervised → Auto-accept edits → Auto → Plan, and from Full access to Supervised;
+`/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
+status line shows the name. Under `-p` a mode refuses what it would ask about.
+
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
 as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl
@@ -13,7 +22,7 @@ sends the message again without them and says so. Sessions keep them, so resume 
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
-(auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives
+at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network
 off` takes it back, `/online` and `/offline` do the same, and the status line shows “network on”;
 `AWL_NETWORK=off` refuses it. Each change is a `network` record in the session file. The welcome line and
