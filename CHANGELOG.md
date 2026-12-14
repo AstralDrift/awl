@@ -27,6 +27,19 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
+**Time to first token** ([docs/log.md](docs/log.md)). Each `request` record has `ttft_ms`, the wait until the
+first thinking, text or call arrived (connecting, the server's queue, reading the prompt), and `awl log` shows
+it with the generating speed after it: `m · 1.1s (first token 650ms, 35 tok/s) · ↑101 ↓10`. A slow reply
+now says whether the server was slow to start or slow to generate. The speed is the tokens after the first over
+the time to the last (`last_ms`), not to the end of the body; it is over the whole request instead when the window
+cannot hold them: above 3000 tok/s (a burst from a buffering proxy, a call sent whole) or when the server counted
+reasoning it did not stream (`reasoning_hidden`, shown as `first visible token`). The summary under `awl log SESSION` says
+where the runs' time went; after two 429s and a reply: `time: model 341ms (220ms to first tokens) · tools 0ms (0ms
+waiting for you) · retry waits 3.0s · other 0ms`. What was not recorded shows as unknown, not 0: first tokens
+in a session from before `ttft_ms`, and the rest of the time when a run was killed before its end record. A
+`/compact` typed between runs is in no run, so its summary request has its own line (`outside runs: /compact
+summaries 3.0s`, `compact_ms` in `--json`) instead of counting as model time a run never spent.
+
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network

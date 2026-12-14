@@ -444,10 +444,19 @@ stop
 echo '[{"status":503,"content":"overloaded"},{"status":429,"content":"slow down"},{"content":"recovered"}]' >"$W/retry.json"
 serve "$W/retry.json"
 t0=$(date +%s%N)
-out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+out=$(cd "$W" && XDG_STATE_HOME=$W/rtstate "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ "$out" = "recovered" ] && grep -q "retry 1/5 in 1 s" "$W/rerr" && grep -q "retry 2/5 in 2 s" "$W/rerr" && [ $ms -ge 2900 ] && ok "503 + 429 retried (${ms} ms)" || bad "retry" "out=$out ms=$ms $(cat "$W/rerr")"
 [ "$(wc -l <"$LOG")" -eq 3 ] && ok "retried requests sent" || bad "retried requests sent" "$(wc -l <"$LOG")"
+# the 1 s and 2 s waits are the retries' own bucket in the summary, not awl's "other"
+out=$(XDG_STATE_HOME=$W/rtstate NO_COLOR=1 "$AWL" log 1 | grep '^  time: '; XDG_STATE_HOME=$W/rtstate "$AWL" log --json)
+python3 - "$out" <<'EOF2' && ok "awl log: retry waits apart from other" || bad "retry waits" "$out"
+import json, re, sys
+line, row = sys.argv[1].split("\n", 1)
+assert re.fullmatch(r"  time: model \S+ \(\S+ to first tokens\) · tools 0ms \(0ms waiting for you\) · retry waits 3\.[0-9]s · other [0-9]+ms", line), line
+r = json.loads(row)
+assert 2990 <= r["retry_ms"] < 3500 and r["other_ms"] < 500 and r["worked_ms"] == r["model_ms"] + r["retry_ms"] + r["other_ms"], r
+EOF2
 stop
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
 serve "$W/r400.json"
@@ -1097,6 +1106,104 @@ assert stripped[0].startswith('{"awl":"0.') and stripped[1] == '{"role":"user","
 EOF
 stop
 
+# 8e5b2. a request's record splits the wait for the first token (queue, reading the prompt) from the
+# generating after it, and `awl log` shows both: the server waits 0.4 s, then sends one event per 50 ms
+mkdir -p "$W/ttft"
+echo '[{"delay":0.4,"pace":0.05,"reasoning":"think about it","content":"hello world","usage":{"prompt_tokens":100,"completion_tokens":21}}]' >"$W/ttft.json"
+serve "$W/ttft.json"
+(cd "$W/ttft" && XDG_STATE_HOME=$W/ttft/state "$AWL" -p hi >/dev/null 2>&1)
+TT=$(ls "$W"/ttft/state/awl/sessions/*.jsonl | head -1)
+tl=$(XDG_STATE_HOME=$W/ttft/state NO_COLOR=1 "$AWL" log 1 2>&1 | grep 'fake-model · ')
+python3 - "$TT" "$tl" <<'EOF' && ok "request record: time to first token apart from generating; awl log shows both" || bad "ttft" "$(grep '"request"' "$TT") / $tl"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
+assert len(r) == 1, r
+r = r[0]
+# the role delta comes after the 0.4 s too; the first token is one pace after it, 5 more after that,
+# then the finish and usage events: the last token comes before them.
+assert 440 <= r["ttft_ms"] < 2000 and r["last_ms"] - r["ttft_ms"] >= 240 and r["ms"] - r["last_ms"] >= 90, r
+assert "reasoning_tokens" not in r, r
+assert re.search(r" · [0-9.]+(ms|s) \(first token [0-9.]+(ms|s), [0-9]+ tok/s\) · ↑100 ↓21$", sys.argv[2]), sys.argv[2]
+EOF
+stop
+# reasoning the server counted and did not stream: the record says so, and the speed is over the whole request
+mkdir -p "$W/ttfh"
+echo '[{"delay":0.3,"pace":0.05,"content":"hello world","usage":{"prompt_tokens":101,"completion_tokens":500,"completion_tokens_details":{"reasoning_tokens":490}}}]' >"$W/ttfh.json"
+serve "$W/ttfh.json"
+(cd "$W/ttfh" && XDG_STATE_HOME=$W/ttfh/state "$AWL" -p hi >/dev/null 2>&1)
+TT=$(ls "$W"/ttfh/state/awl/sessions/*.jsonl | head -1)
+tl=$(XDG_STATE_HOME=$W/ttfh/state NO_COLOR=1 "$AWL" log 1 2>&1 | grep 'fake-model · ')
+python3 - "$TT" "$tl" <<'EOF' && ok "request record: hidden reasoning is marked; awl log times it whole" || bad "ttft hidden" "$(grep '"request"' "$TT") / $tl"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')][0]
+assert r["reasoning_tokens"] == 490 and r["reasoning_hidden"] is True, r
+m = re.search(r" · [0-9.]+(ms|s) \(first visible token [0-9.]+(ms|s), ([0-9]+) tok/s\) · ↑101 ↓500$", sys.argv[2])
+assert m and int(m.group(3)) == 500 * 1000 // r["ms"], (sys.argv[2], r)
+EOF
+stop
+# the common step, a reply that is only a tool call, gets a first and last token; reasoning that was
+# streamed and counted is not hidden, its speed is first to last token; a failed request has neither field
+mkdir -p "$W/ttfc"
+echo hi >"$W/ttfc/a.txt"
+R200=$(printf 'x%.0s' $(seq 200))
+echo '[{"delay":0.2,"pace":0.02,"tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}],"usage":{"prompt_tokens":102,"completion_tokens":30}},
+ {"delay":0.2,"pace":0.02,"reasoning":"'"$R200"'","content":"done","usage":{"prompt_tokens":103,"completion_tokens":60,"completion_tokens_details":{"reasoning_tokens":50}}}]' >"$W/ttfc.json"
+serve "$W/ttfc.json"
+(cd "$W/ttfc" && XDG_STATE_HOME=$W/ttfc/state "$AWL" -p hi >/dev/null 2>&1)
+stop
+echo '[{"status":400,"content":"bad request"}]' >"$W/ttfe.json"
+serve "$W/ttfe.json"
+(cd "$W/ttfc" && XDG_STATE_HOME=$W/ttfc/err "$AWL" -p hi >/dev/null 2>&1)
+TT=$(ls "$W"/ttfc/state/awl/sessions/*.jsonl | head -1)
+TE=$(ls "$W"/ttfc/err/awl/sessions/*.jsonl | head -1)
+tl=$(XDG_STATE_HOME=$W/ttfc/state NO_COLOR=1 "$AWL" log 1 2>&1 | grep -e 'fake-model · ' -e '^  time: ' -e '· ok · ' -e '^  totals: ')
+python3 - "$TT" "$TE" "$tl" <<'EOF' && ok "request record: a tool-call reply is timed, streamed reasoning is not hidden, a failed request has no token times" || bad "ttft cases" "$(grep -h '"request"' "$TT" "$TE") / $tl"
+import json, re, sys
+rq = lambda p: [json.loads(l) for l in open(p) if l.startswith('{"awl":"request"')]
+call, rs = rq(sys.argv[1])
+assert 200 <= call["ttft_ms"] < call["last_ms"] < call["ms"] and "reasoning_tokens" not in call, call
+assert 200 <= rs["ttft_ms"] < rs["last_ms"] < rs["ms"] and rs["reasoning_tokens"] == 50 and "reasoning_hidden" not in rs, rs
+[e] = rq(sys.argv[2])
+assert e["http"] == 400 and "ttft_ms" not in e and "last_ms" not in e, e
+lines = sys.argv[3].split("\n")
+assert len(lines) == 5, lines
+# the summary says where the run's time went: the requests' sum, their first tokens', the read's
+d = lambda ms: f"{ms}ms" if ms < 1000 else f"{ms // 1000}.{ms % 1000 // 100}s"
+tool = int(re.search(r" · ok · ([0-9]+)ms$", lines[1]).group(1))
+assert lines[4] == f"  time: model {d(call['ms'] + rs['ms'])} ({d(call['ttft_ms'] + rs['ttft_ms'])} to first tokens) · tools {d(tool)} (0ms waiting for you) · other " + lines[4].split(" · other ")[1], lines
+assert re.fullmatch(r"[0-9]+ms", lines[4].split(" · other ")[1]), lines  # awl's own share is under a second
+for l, r in zip((lines[0], lines[2]), (call, rs)):
+    m = re.search(r" · [0-9.]+(ms|s) \(first token [0-9.]+(ms|s), ([0-9]+) tok/s\) · ↑10[23] ↓[36]0$", l)
+    assert m and int(m.group(3)) == (r["out"] - 1) * 1000 // (r["last_ms"] - r["ttft_ms"]), (l, r)
+EOF
+stop
+# the event API: the reply event has the record's reasoning count and the message's thinking, each once
+tj=$(XDG_STATE_HOME=$W/ttfc/state "$AWL" log 1 --json 2>&1 | grep '^{"type":"reply"' | tail -1)
+python3 - "$tj" "$R200" <<'EOF' && ok "awl log --json: a reply event names the reasoning count and the thinking apart" || bad "reply event keys" "$tj"
+import json, sys
+pairs = json.loads(sys.argv[1], object_pairs_hook=lambda p: p)
+keys = [k for k, _ in pairs]
+assert len(keys) == len(set(keys)), keys
+e = dict(pairs)
+assert e["reasoning_tokens"] == 50 and e["reasoning"] == sys.argv[2] and e["text"] == "done", e
+EOF
+# an empty reply has no first token (ttft_ms null), which is not a reply from before awl kept it
+mkdir -p "$W/ttf0"
+echo '[{"delay":0.3,"content":""}]' >"$W/ttf0.json"
+serve "$W/ttf0.json"
+(cd "$W/ttf0" && XDG_STATE_HOME=$W/ttf0/state "$AWL" -p hi >/dev/null 2>&1)
+TT=$(ls "$W"/ttf0/state/awl/sessions/*.jsonl | head -1)
+tl=$(XDG_STATE_HOME=$W/ttf0/state NO_COLOR=1 "$AWL" log 1 2>&1 | grep '^  time: ')
+tj=$(XDG_STATE_HOME=$W/ttf0/state "$AWL" log --json 2>&1 | head -1)
+python3 - "$TT" "$tl" "$tj" <<'EOF' && ok "request record: an empty reply has ttft_ms null; awl log does not call first tokens unknown" || bad "ttft empty" "$(grep '"request"' "$TT") / $tl"
+import json, sys
+[r] = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
+assert "ttft_ms" in r and r["ttft_ms"] is None and "last_ms" not in r, r
+assert "(0ms to first tokens)" in sys.argv[2], sys.argv[2]
+assert json.loads(sys.argv[3])["first_token_ms"] == 0, sys.argv[3]
+EOF
+stop
+
 # 8e5c. `awl log`: what a session did, read back. A background agent in ask mode runs one command of
 # each kind: allowed, failed (exit 3), declined by the user, refused (AWL_NETWORK=off), timed out;
 # then a file change answered "all from now on". The list and the timeline are compared whole, with
@@ -1134,7 +1241,7 @@ wait "$lgpid"
 stop
 mask() {
   sed -E -e "s#$W#W#g" -e 's/[0-9]{8}-[0-9]{6}-[0-9]+/SESSION/g' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})?/DATE TIME/g' \
-    -e 's/^([ ]*)[0-9]{2}:[0-9]{2}:[0-9]{2}  /\1HH:MM:SS  /' -e 's/[0-9]+(\.[0-9])?(ms|s)\b/DUR/g' -e 's/DUR +proj/DUR proj/' \
+    -e 's/^([ ]*)[0-9]{2}:[0-9]{2}:[0-9]{2}  /\1HH:MM:SS  /' -e 's/[0-9]+(\.[0-9])?(ms|s)\b/DUR/g' -e 's/DUR +proj/DUR proj/' -e 's/ \(first (visible )?token DUR(, [0-9]+ tok\/s)?\)//' \
     -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:PORT/' -e 's/\(pid [0-9]+\)/(pid P)/' -e 's#/tmp/awl-[0-9]+-[0-9a-z]+\.log#/tmp/awl-P-N.log#' -e 's/kill -- -[0-9]+/kill -- -P/' \
     -e 's/^(HH:MM:SS  awl) [0-9.]+ \(([0-9a-f]+|unknown)\)/\1 VERSION (COMMIT)/'
 }
@@ -1205,7 +1312,8 @@ summary
   refused: 1 · declined by the user: 1
   approvals: 4 yes, 1 no · network approvals: 0
   files written: 1 (notes.txt)
-  totals: 1 prompt, 6 tool calls, 2 model requests, ↑203 ↓20 tokens, worked DUR'
+  totals: 1 prompt, 6 tool calls, 2 model requests, ↑203 ↓20 tokens, worked DUR
+  time: model DUR (DUR to first tokens) · tools DUR (DUR waiting for you) · other DUR'
 [ "$got" = "$want" ] && ok "awl log SESSION: the timeline (allowed, failed, declined, refused, timed out; approvals; totals)" || bad "awl log timeline" "$(diff <(echo "$want") <(echo "$got"))"
 XDG_STATE_HOME=$W/lg/state "$AWL" log 1 --json >"$W/lg/events.json" 2>&1
 XDG_STATE_HOME=$W/lg/state "$AWL" log --json >"$W/lg/list.json" 2>&1
@@ -1360,6 +1468,14 @@ summary
 [ "$got" = "$want" ] && ok "awl log: a session killed mid-command shows the command and that the run has no end" || bad "awl log after kill -9" "$(diff <(echo "$want") <(echo "$got"))"
 out=$(XDG_STATE_HOME=$W/kl/state TZ=UTC NO_COLOR=1 "$AWL" log | tail -1; XDG_STATE_HOME=$W/kl/state "$AWL" log 1 --json | grep -c '"status":"unfinished"'; XDG_STATE_HOME=$W/kl/state "$AWL" log --json | grep -c '"unfinished":2,"no_end":1')
 case "$out" in *"deploy it  [stopped mid-run]"$'\n2\n1') ok "awl log: the list marks it; --json has status unfinished and the counts" ;; *) bad "awl log list after kill -9" "$out" ;; esac
+# resumed and finished: the killed run's request is in model time but its run has no duration, so
+# what is left over is not known
+echo '[{"delay":0.2,"content":"resumed"}]' >"$W/klr.json"
+serve "$W/klr.json"
+(cd "$W/kl/proj" && XDG_STATE_HOME=$W/kl/state AWL_SANDBOX=off "$AWL" -c -p again >/dev/null 2>&1 </dev/null)
+stop
+out=$(XDG_STATE_HOME=$W/kl/state NO_COLOR=1 "$AWL" log 1 | grep '^  time: '; XDG_STATE_HOME=$W/kl/state "$AWL" log --json | grep -c '"other_ms":null,')
+case "$out" in "  time: model "*" · other unknown (1 run with no end)"$'\n1') ok "awl log: other is unknown after a run with no end" ;; *) bad "time after kill -9" "$out" ;; esac
 
 # 8e5f. nothing in a session can drive the reader's terminal: escape sequences, C1 controls and line
 # breaks planted in every string a model, a command or a folder name can put there come out of
@@ -1427,7 +1543,9 @@ json.dump(t, open(sys.argv[1], "w"))
 EOF
   serve "$W/full.json"
   : >"$W/full/state/filler"
-  out=$(unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/full/state' && head -c 20000 /dev/zero >'$W/full/state/filler' && cd '$W/full/proj' && XDG_STATE_HOME='$W/full/state' AWL_SANDBOX=off '$AWL' -p 'fill the disk' 2>'$W/full/err'; cp '$W'/full/state/awl/sessions/*.jsonl '$W/full/copy.jsonl'")
+  # tmpfs fills by 4 KB pages: a file that ends exactly on one has no room left to tear the next line
+  # in, so the prompt's length keeps it off a boundary (with 'fill the disk' it was 24576 B, 6 pages)
+  out=$(unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/full/state' && head -c 20000 /dev/zero >'$W/full/state/filler' && cd '$W/full/proj' && XDG_STATE_HOME='$W/full/state' AWL_SANDBOX=off '$AWL' -p 'fill the disk now' 2>'$W/full/err'; cp '$W'/full/state/awl/sessions/*.jsonl '$W/full/copy.jsonl'")
   python3 - "$W/full/copy.jsonl" "$out" "$W/full/err" <<'EOF' && ok "disk full mid-session: the run goes on, awl says once that it is not saved, later lines stand alone" || bad "disk full" "$out / $(grep -v '^▸' "$W/full/err" | head -3)"
 import json, sys
 assert sys.argv[2] == "all done", sys.argv[2]
