@@ -1002,10 +1002,16 @@ fn diffKind(in_hunk: *bool, l: []const u8) DiffKind {
 /// A diff line as text: control bytes from file contents (an escape sequence
 /// in a changed file, say) show as ^X instead of reaching the terminal.
 fn shownLine(b: *Buf, l: []const u8) void {
-    for (l) |c| {
+    var i: usize = 0;
+    while (i < l.len) : (i += 1) {
+        const c = l[i];
         if ((c < 0x20 and c != '\t') or c == 0x7f) {
             b.byte('^');
             b.byte(c ^ 0x40);
+        } else if (c == 0xC2 and i + 1 < l.len and l[i + 1] >= 0x80 and l[i + 1] <= 0x9F) {
+            b.byte('^'); // a C1 control (U+0080..U+009F), e.g. the one-byte CSI
+            b.byte('?');
+            i += 1;
         } else b.byte(c);
     }
 }
@@ -1020,8 +1026,8 @@ test "diffKind tells headers from changed lines that look like them" {
 test "shownLine makes control bytes visible" {
     var b = Buf.init(64);
     defer b.free();
-    shownLine(&b, "a\x1b[2Jb\tc\x7f");
-    try std.testing.expectEqualStrings("a^[[2Jb\tc^?", b.items());
+    shownLine(&b, "a\x1b[2Jb\tc\x7f\xc2\x9b2J\xc2\xa0");
+    try std.testing.expectEqualStrings("a^[[2Jb\tc^?^?2J\xc2\xa0", b.items());
 }
 
 /// `/name args` for a prompt command (prompts.zig): its text, filled in, in `out`.
@@ -1059,18 +1065,22 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     if (!prompts.load(root, name, &raw)) return false;
     const s = prompts.split(raw.items());
     prompts.expand(s.body, std.mem.trim(u8, text[end..], " \t\n"), dst);
-    // Say what is about to happen: the description, then the prompt itself (a long one in brief).
-    ui.note("/{s} · {s}", .{ name, if (s.description.len > 0) s.description else "a saved prompt" });
-    if (std.mem.eql(u8, name, "init")) {
+    // One line on what is about to happen; the prompt itself waits behind Ctrl-O. A project's
+    // prompt file is untrusted: its description is shown with control bytes made visible, and
+    // Ctrl-O prints the prompt through putSafe.
+    var desc = Buf.init(256);
+    defer desc.free();
+    if (prompts.builtIn("init", raw.items()) and std.mem.eql(u8, name, "init")) {
         var pb: [4200]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/AGENTS.md", .{root}) catch "";
-        ui.note("{s} {s}", .{ p, if (sys.exists(p)) "exists: it is updated, not replaced" else "does not exist yet: it is created" });
-    }
+        desc.add(if (sys.exists(p)) "update AGENTS.md (it exists)" else "write AGENTS.md (creates it)");
+    } else shownLine(&desc, if (s.description.len > 0) s.description[0..@min(s.description.len, 120)] else "a saved prompt");
     const lines = std.mem.count(u8, dst.items(), "\n") + 1;
-    if (lines <= 8) {
-        var it = std.mem.splitScalar(u8, dst.items(), '\n');
-        while (it.next()) |l| ui.note("  {s}", .{l});
-    } else ui.note("  {d} lines of prompt", .{lines});
+    var lb: [32]u8 = undefined;
+    const n = if (lines > 1) std.fmt.bufPrint(&lb, " · {d} lines", .{lines}) catch "" else "";
+    ui.note("/{s} · {s}{s} · Ctrl-O shows the prompt", .{ name, desc.items(), n });
+    ui.last_tool.reset();
+    ui.last_tool.add(dst.items());
     return true;
 }
 

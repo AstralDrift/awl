@@ -20,7 +20,7 @@ const builtin = [_]struct { name: []const u8, body: []const u8 }{
     \\---
     \\description: write AGENTS.md, the project notes agents read at the start of every session
     \\---
-    \\Write AGENTS.md at the project root: the notes coding agents read at the start of every session here. Cover how to build, test and run it, the source layout, conventions you can see in the code, and anything surprising. Facts only, each checked against the files; under 60 lines. If AGENTS.md exists, update it in place and keep what is still true. End with a few lines on what you wrote or changed.
+    \\Write AGENTS.md at the project root for coding agents: how to build, test and run the project, the source layout, conventions you can see in the code, and anything surprising. Facts only, each checked against the files; a new file stays under 60 lines. If AGENTS.md exists, edit it, don't rewrite it: keep its rules and wording, add what is missing, fix only what the files contradict. End with a few lines on what you wrote or changed.
     \\$ARGUMENTS
     },
 };
@@ -55,6 +55,12 @@ pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
         out.add(bi.body);
         return true;
     };
+    return false;
+}
+
+/// Whether `text` is the built-in prompt `name` (no file replaced it).
+pub fn builtIn(name: []const u8, text: []const u8) bool {
+    for (builtin) |bi| if (std.mem.eql(u8, bi.name, name)) return std.mem.eql(u8, bi.body, text);
     return false;
 }
 

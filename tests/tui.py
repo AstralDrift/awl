@@ -1459,14 +1459,37 @@ def prompt_commands():
         until("on it")
         u = last_user()
         check("/review is built in; the words after it are added", u.startswith("Review the changes in this repository") and u.endswith("Do not change any files.\nfocus on the parser"), u[-200:])
+        def turn_over():  # the status line follows the reply
+            until(" step", 10)
+            time.sleep(0.3)
+
+        turn_over()
         out[0] = b""
         n = len(open(lg).readlines())
         os.write(f, b"/init\r")
-        until("on it")
+        until("on it", 10)
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
-        check("/init says what it does and where before the request",
-              re.search(r"/init \u00b7 write AGENTS\.md, the project notes agents read at the start of every session\r?\n.*AGENTS\.md does not exist yet: it is created\r?\n  Write AGENTS\.md at the project root", plain), plain[-800:])
+        check("/init: one line says what it does before the request",
+              re.search(r"› /init\r*\n/init \u00b7 write AGENTS\.md \(creates it\) \u00b7 Ctrl-O shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
         check("/init still sends its prompt", len(open(lg).readlines()) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
+        turn_over()
+        out[0] = b""
+        os.write(f, b"\x0f")
+        check("Ctrl-O then shows the prompt that was sent", until("fix only what the files contradict"), out[0][-400:])
+        open(os.path.join(d, "AGENTS.md"), "w").write("# notes\n")
+        os.makedirs(os.path.join(d, ".agents", "prompts"))
+        open(os.path.join(d, ".agents", "prompts", "evil.md"), "w").write("---\ndescription: bad\x1b]0;pwned\x07 one\n---\nhi\x1b]52;c;cHduZWQ=\x07 there\nline two\n")
+        out[0] = b""
+        os.write(f, b"/init\r")
+        check("/init: an existing AGENTS.md is updated", until("/init \u00b7 update AGENTS.md (it exists) \u00b7 Ctrl-O shows the prompt"), out[0][-400:])
+        turn_over()
+        out[0] = b""
+        os.write(f, b"/evil\r")
+        until("on it", 10)
+        turn_over()
+        os.write(f, b"\x0f")
+        until("line two")
+        check("a project prompt's escapes are not echoed raw", b"\x1b]0;" not in out[0] and b"\x1b]52;" not in out[0] and "/evil \u00b7 bad^[]0;pwned^G one \u00b7 2 lines \u00b7 Ctrl-O shows the prompt".encode() in out[0], out[0][-600:])
         out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])

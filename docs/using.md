@@ -123,10 +123,10 @@ working.
   what each used.
 - Your own commands: `~/.config/awl/prompts/NAME.md` or `<project>/.agents/prompts/NAME.md` runs
   as `/NAME args` (`$ARGUMENTS`, `$1`..`$9`; an optional `description:` front matter shows in the
-  picker and `/help`). Before it is sent, awl prints the description and the prompt (a long one
-  as its line count). `/review` (the uncommitted changes, read only) and `/init` (writes
-  AGENTS.md, the project notes agents read at the start of every session, or updates the one
-  there, and ends with what it wrote) are built in; a file with the same name replaces them.
+  picker and `/help`). As it is sent, one line shows the description; Ctrl-O shows the prompt.
+  `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
+  notes agents read at the start of every session, or edits the one there, and ends with what it
+  wrote) are built in; a file with the same name replaces them.
 
 ## Background agents (←)
 
