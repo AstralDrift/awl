@@ -279,20 +279,41 @@ got=$(tool_run "$P3b" "$(bash_call 'touch AGENTS.md.awl-refused; for i in $(seq 
 grep -q INSIDE-gitinit <<<"$got" && [ -e "$P3b/.git/config" ] && [ -d "$P3b/.git/hooks" ] && ok "no repository at the start: git init and git config work" || bad "git init in a new folder" "$(ls -A "$P3b/.git" 2>&1 | head -8); $got"
 rm -rf "$P3b"
 
-# A git update that changes AGENTS.md and adds a skill cannot finish in the sandbox (AGENTS.md is a
-# read-only mount, .agents is moved aside). The model is told the one step that ends it: the user runs
-# the same command with ! or in a terminal, and git status shows how far it got. The guard holds.
-P3c=$W/proj3c
-git init -q -b main "$P3c"
-(cd "$P3c" && echo one >AGENTS.md && git add . && git -c user.name=t -c user.email=t@t commit -qm one &&
-  echo two >AGENTS.md && mkdir -p .agents/skills/x && echo skill >.agents/skills/x/SKILL.md && git add . &&
-  git -c user.name=t -c user.email=t@t commit -qm two && git checkout -q HEAD~1)
+# A git update that changes AGENTS.md or skills cannot finish in the sandbox (AGENTS.md and an existing
+# .agents are read-only mounts, a new .agents is moved aside). The model is told the one step that ends it:
+# the user runs the same command with ! at awl's prompt, or without it in a terminal, and git status shows
+# how far it got. The command is quoted only when it is one plain git invocation. The guard holds.
+two_commits() { # DIR "SETUP ONE" "SETUP TWO": main at commit two, checked out at commit one
+  git init -q -b main "$1" && (cd "$1" && eval "$2" && git add -A && git -c user.name=t -c user.email=t@t commit -qm one &&
+    eval "$3" && git add -A && git -c user.name=t -c user.email=t@t commit -qm two && git checkout -q HEAD~1)
+}
+hint_ok() { # GOT CMD: the hint once, with CMD quoted for ! and for a terminal
+  grep -qF "Ask the user to run the command themselves, outside the sandbox: at awl's prompt as !$2 ; or in a terminal as $2 (no leading !, which bash would expand from history)." <<<"$1" &&
+    grep -qF 'git may have stopped halfway: run git status afterwards.' <<<"$1" && [ "$(grep -c 'git could not change a guarded path' <<<"$1")" = 1 ] && ! grep -q 'write or edit it instead' <<<"$1"
+}
+P3c=$W/proj3c # AGENTS.md changes and .agents is new: EBUSY, and .agents moved aside
+two_commits "$P3c" 'echo one >AGENTS.md' 'echo two >AGENTS.md && mkdir -p .agents/skills/x && echo skill >.agents/skills/x/SKILL.md'
 two=$(git -C "$P3c" rev-parse main)
 for c in "git reset --hard $two" "git checkout -q $two"; do
   git -C "$P3c" reset -q --hard && git -C "$P3c" checkout -q "$two~1" && rm -rf "$P3c"/.agents*
   got=$(tool_run "$P3c" "$(bash_call "$c")" HOME="$H2" XDG_STATE_HOME="$W/state2")
-  [ "$(cat "$P3c/AGENTS.md")" = one ] && [ ! -e "$P3c/.agents" ] && grep -qF "the sandbox keeps it read-only. Ask the user to run it outside the sandbox: !$c at awl's prompt, or in a terminal." <<<"$got" && grep -qF 'git may have stopped halfway: check git status' <<<"$got" && [ "$(grep -c 'sandbox keeps it read-only' <<<"$got")" = 1 ] && ok "${c% *}: a git update the guard stops says the user can run it with ! or in a terminal" || bad "guarded git update hint (${c% *})" "$got"
+  [ "$(cat "$P3c/AGENTS.md")" = one ] && [ ! -e "$P3c/.agents" ] && hint_ok "$got" "$c" && ok "${c% *}: a git update the guard stops says the user can run it with ! or in a terminal" || bad "guarded git update hint (${c% *})" "$got"
 done
+P3d=$W/proj3d # only AGENTS.md changes: the EBUSY line alone
+two_commits "$P3d" 'echo one >AGENTS.md' 'echo two >AGENTS.md'
+c="git reset --hard $(git -C "$P3d" rev-parse main)"
+got=$(tool_run "$P3d" "$(bash_call "$c")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+[ "$(cat "$P3d/AGENTS.md")" = one ] && hint_ok "$got" "$c" && ok "a git reset that changes only AGENTS.md gets the same hint" || bad "AGENTS.md-only reset hint" "$got"
+P3e=$W/proj3e # .agents already there: a read-only mount, EROFS
+two_commits "$P3e" 'echo r >AGENTS.md && mkdir -p .agents/skills/a && echo a1 >.agents/skills/a/SKILL.md' 'echo a2 >.agents/skills/a/SKILL.md && mkdir -p .agents/skills/b && echo b >.agents/skills/b/SKILL.md'
+c="git reset --hard $(git -C "$P3e" rev-parse main)"
+got=$(tool_run "$P3e" "$(bash_call "$c")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+[ "$(cat "$P3e/.agents/skills/a/SKILL.md")" = a1 ] && [ ! -e "$P3e/.agents/skills/b" ] && grep -q 'Read-only file system' <<<"$got" && hint_ok "$got" "$c" && ok "a git reset into an existing .agents (read-only file system) gets the same hint" || bad "existing .agents reset hint" "$got"
+# Output alone can trigger it: a compound command is never quoted back, and one with no git gets nothing.
+git -C "$P3d" reset -q --hard
+c="git status; echo \"error: unable to unlink old 'AGENTS.md': Device or resource busy\""
+got=$(tool_run "$P3d" "$(bash_call "$c"),$(bash_call "echo \"error: unable to unlink old 'AGENTS.md': Device or resource busy\"")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+[ "$(grep -c 'git could not change a guarded path' <<<"$got")" = 1 ] && grep -qF 'Ask the user to run the same command themselves' <<<"$got" && ! grep -qF '!git status' <<<"$got" && ! grep -qF 'as git status' <<<"$got" && ok "a compound command with git-like output is not quoted back; one without git gets no hint" || bad "hint quotes a compound command" "$got"
 
 # With nobody to ask (awl -p): plan mode runs bash with the project read-only, and ask mode
 # refuses what it would have asked about.
