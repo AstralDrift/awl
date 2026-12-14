@@ -80,8 +80,6 @@ fn startTurnUse(text: []const u8) void {
     n_turns += 1;
 }
 pub var n_msgs: usize = 0;
-pub var n_agents_md: usize = 0; // AGENTS.md files loaded (for the welcome screen)
-pub var n_skills: usize = 0;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
 const max_index = 16384;
 var offs: [max_index]usize = undefined;
@@ -139,7 +137,7 @@ pub fn init(cwd: []const u8) void {
     const user_dir = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(&hb, "{s}/.agents/skills", .{h}) catch "") else "";
     const proj_dir = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{projectRoot(cwd)}) catch "";
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
-        n_skills = skills.add(&head, if (std.mem.eql(u8, user_dir, proj_dir)) &.{user_dir} else &.{ proj_dir, user_dir });
+        _ = skills.add(&head, if (std.mem.eql(u8, user_dir, proj_dir)) &.{user_dir} else &.{ proj_dir, user_dir });
     head.add("\"}");
 }
 
@@ -384,12 +382,16 @@ pub fn projectRoot(cwd: []const u8) []const u8 {
 /// one gives its GEMINI.md (Gemini CLI's and agy's name) instead. Nothing
 /// above the repository: a parent folder's rules belong to other projects or tools.
 /// AWL_AGENTS=off loads none. At most 24 KB in total.
+pub var project_agents_md = false; // the project's own AGENTS.md (or GEMINI.md) was loaded: the welcome says so
+
 fn addAgentsMd(cwd: []const u8) void {
     if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return;
     var used: usize = 0;
     var cb: [4200]u8 = undefined;
     const cfg_dir = if (sys.getenv("XDG_CONFIG_HOME")) |x| std.fmt.bufPrint(&cb, "{s}/awl", .{x}) catch null else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&cb, "{s}/.config/awl", .{h}) catch null else null;
     if (cfg_dir) |d| addAgentsFile(d, &used);
+    const user_bytes = used;
+    defer project_agents_md = used > user_bytes;
     const root = projectRoot(cwd);
     var ends: [64]usize = undefined; // cwd[0..ends[i]] are the directories, innermost first
     var n: usize = 0;
@@ -424,7 +426,6 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
         return;
     }
     used.* += t.len;
-    n_agents_md += 1;
     bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
     bufm.escape(&head, t);
 }

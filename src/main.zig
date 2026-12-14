@@ -394,5 +394,6 @@ test {
     _ = @import("auth.zig");
     _ = @import("log.zig");
     _ = @import("image.zig");
+    _ = @import("owl.zig");
     _ = @import("selcopy.zig");
 }
