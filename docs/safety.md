@@ -58,9 +58,10 @@
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
   URL and asks `allow? y/n` in every mode, for that call only. `fetch` runs in awl itself, outside the
-  sandbox, so it gets the same question. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on` gives
-  every command the network without asking. `AWL_NETWORK=off` refuses every such call without asking
-  and overrides `AWL_SANDBOX_NET=on` (for sandboxes and CI where nobody should be asked).
+  sandbox, so it gets the same question. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on`, or
+  `/network on` typed by you (the model cannot), gives every command the network without asking until
+  `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
+  such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
 - **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
   session file, awl replaces private key blocks, AWS key ids, GitHub tokens, `sk-` API keys, Slack tokens
   and JWTs with `[REDACTED]` and tells the model and you how many it withheld; files keep the real values.
@@ -68,7 +69,7 @@
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
   `AGENTS.md`, `GEMINI.md` or `.agents/`; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
-  are refused (install bubblewrap); `AWL_SANDBOX=off` turns all of it off. Your own `!cmd` is never
+  are refused (install bubblewrap); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
   repeat it to go further back. The model is told what was undone. Changes made by shell

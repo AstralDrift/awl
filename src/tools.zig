@@ -68,6 +68,25 @@ pub fn setMode(m: Mode, by: []const u8) void {
     session.eventEnd();
 }
 
+/// /network on|off: the user gives the session's commands the host network, or takes it back (the
+/// model cannot: only the TUI calls this). A sandbox keeps the network namespace it started with, so
+/// the session sandbox is stopped and the next command starts a new one; background jobs in it end.
+/// Returns how many were running.
+/// Plan-mode commands stay offline after it (net_by_user); AWL_SANDBOX_NET=on keeps them online.
+pub var net_by_user = false;
+pub fn setNetwork(on: bool) usize {
+    if (on == sandbox.net) return 0;
+    net_by_user = on;
+    var n: usize = 0;
+    for (jobs) |j| n += @intFromBool(j.pid != 0 and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
+    sandbox.net = on;
+    sandbox.stop();
+    const w = session.event("network", sys.wallMs()) orelse return n;
+    w.print(",\"network\":\"{s}\",\"by\":\"user\"", .{if (on) "on" else "off"});
+    session.eventEnd();
+    return n;
+}
+
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
 /// The tool that asks, and all of what it asks for: the command, or the file's path.
@@ -349,7 +368,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             refuse(.env);
             return r;
         }
-        const online = p.network and sandbox.on and !sandbox.net;
+        const online = p.network and sandbox.on and (!sandbox.net or (mode == .plan and net_by_user));
         if (online) {
             if (p.background) {
                 out.add("not run: a command with network cannot run in the background; run it in the foreground");
@@ -1533,7 +1552,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
         if (model) {
             const e = sandbox.envp(sys.envp, &env);
-            if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or sandbox.net, ro_once);
+            if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
             if (sandbox.on) sandbox.execIn(argv, e, @ptrCast(workdir().ptr), pp[1], false);
             _ = linux.execve(argv[0].?, argv, e);
         } else _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
