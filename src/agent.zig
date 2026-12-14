@@ -80,8 +80,6 @@ fn startTurnUse(text: []const u8) void {
     n_turns += 1;
 }
 pub var n_msgs: usize = 0;
-pub var n_agents_md: usize = 0; // AGENTS.md files loaded (for the welcome screen)
-pub var n_skills: usize = 0;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
 const max_index = 16384;
 var offs: [max_index]usize = undefined;
@@ -139,7 +137,7 @@ pub fn init(cwd: []const u8) void {
     const user_dir = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(&hb, "{s}/.agents/skills", .{h}) catch "") else "";
     const proj_dir = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{projectRoot(cwd)}) catch "";
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
-        n_skills = skills.add(&head, if (std.mem.eql(u8, user_dir, proj_dir)) &.{user_dir} else &.{ proj_dir, user_dir });
+        _ = skills.add(&head, if (std.mem.eql(u8, user_dir, proj_dir)) &.{user_dir} else &.{ proj_dir, user_dir });
     head.add("\"}");
 }
 
@@ -424,7 +422,6 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
         return;
     }
     used.* += t.len;
-    n_agents_md += 1;
     bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
     bufm.escape(&head, t);
 }

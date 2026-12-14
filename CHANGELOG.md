@@ -6,6 +6,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A quieter welcome.** A fresh start in a terminal with room for it (28 rows by 29 columns) draws an
+owl, shaded in the ramp ` .:-=+*#%@`: its eyes are two punched holes and its beak an awl point. It
+climbs the ramp and a shimmer runs down it for about 1.6 s; a key press ends that at once and goes to
+the editor. Under it are the name, version and model and one hint (`/resume 1` and the last prompt
+when there is one). The folder, branch, AGENTS.md and skill counts, mode, sandbox and key list are
+gone from the welcome; the status line keeps the ones it had. A missing bwrap is still said. `NO_COLOR`
+and `--full` draw the owl still; resume, a short terminal and `AWL_WELCOME=off` leave it out. The
+emblem costs 98 bytes of data (half the symmetric art, two cells to a byte) and 120 B of binary.
+
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
 as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl
