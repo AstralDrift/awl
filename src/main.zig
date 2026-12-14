@@ -376,10 +376,15 @@ fn askTrust(root: []const u8, n: usize, np: usize, trust_path: []const u8) bool 
         const awl_dir = std.fs.path.dirname(trust_path) orelse return true;
         if (std.fs.path.dirname(awl_dir)) |cfg| _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, cfg), 0o755);
         _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, awl_dir), 0o755);
-        const fd = sys.open(trust_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o644) catch return true;
+        const fd = sys.open(trust_path, .{ .ACCMODE = .RDWR, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o644) catch return true;
         defer sys.close(fd);
+        // a last line with no newline (a hand edit) would join this root into one line naming
+        // neither folder
+        const size: i64 = @bitCast(linux.lseek(fd, 0, linux.SEEK.END));
+        var last: [1]u8 = .{'\n'};
+        if (size > 0) _ = linux.pread(fd, &last, 1, size - 1);
         var lb: [4200]u8 = undefined;
-        sys.writeAll(fd, std.fmt.bufPrint(&lb, "{s}\n", .{root}) catch return true) catch {};
+        sys.writeAll(fd, std.fmt.bufPrint(&lb, "{s}{s}\n", .{ if (last[0] == '\n') "" else "\n", root }) catch return true) catch {};
     }
     return true;
 }
