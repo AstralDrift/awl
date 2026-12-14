@@ -666,6 +666,7 @@ fn runSteps() Outcome {
     var step: usize = 0;
     var forced = false; // one forced compaction per run after a "too long" rejection
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
+    ui.newTurn();
     while (step < max_steps) : (step += 1) {
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);

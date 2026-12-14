@@ -22,21 +22,24 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
 | `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
 | `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are, and `awl log` prints those it finds. See [safety.md](safety.md) |
-| `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking |
-| `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` is ignored (CI, sandboxes) |
+| `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking. `/network on` or `off` changes it for the session from inside awl |
+| `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` and `/network on` are ignored (CI, sandboxes) |
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
 | `AWL_SANDBOX_HOME` | unset | `path:path`: more of your home folder that commands and `read` may see, read-only (the project, toolchains and caches always are: [safety.md](safety.md#your-home-folder)) |
 | `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` or `/run` that commands may still reach (every other one is hidden) |
 | `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
-| `AWL_STATUS` | `model,ctx,mode,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
+| `AWL_STATUS` | `model,ctx,mode,net,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `net` (“network on” while commands have the network), `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |
 | `AWL_THINK_MAX` | unset | `N`: a reply that has thought past N tokens is stopped, its reasoning so far stays in the history, and the next request asks the model to act without thinking (opt-in; cut one first think from ~16 min to ~3 min on a 33B model) |
 | `AWL_THINKING` | on | `off`: every request sends `chat_template_kwargs: {enable_thinking: false}` (Nanbeige4.3, Qwen3.x templates); faster, less deliberate |
 | `AWL_KEEP_REASONING` | on | send each turn's reasoning back as `reasoning_content`, so the model sees its own plan. Qwen3-style templates re-render every tool-call turn's reasoning into the prompt, so a long run carries all of it (two thirds of each request at medium effort). `N`: only the newest N turns' reasoning goes back (the older turns are rewritten, one short re-prefill per step); `0`: none |
-| `AWL_THINK_ROWS` | `6` | rows of the model's newest reasoning shown live (word-wrapped, above the timer); they fold into one `∴ thought Ns` line when it answers. `0`: timer only |
+| `AWL_THINK_VIEW` | `peek` | how much reasoning shows: `peek` (the newest rows live, folded into one `∴ thought Ns` line when it answers), `full` (all of it, dimmed, kept in the scrollback) or `off` (the `∴ thought` line only). Display only; `/think` and Ctrl-O while it works change it in a session |
+| `AWL_THINK_ROWS` | `6` | rows of the model's newest reasoning shown live in `peek` (word-wrapped, above the timer). `0`: the `off` view |
 | `AWL_DEBUG_KEYS` | unset | file to append every raw input chunk to, escaped (`\e` = Esc): shows exactly what the terminal sends on a keypress or paste |
+| `AWL_NOTIFY` | `15` | desktop notifications (`notify-send`): `off` sends none; `N`: the seconds a turn (or a background agent's run) must last before its end is notified. Only when nobody is looking: the TUI notifies a turn's end only after its terminal reported focus out; an approval question at once then, or after 30 s unanswered when the terminal sends no focus reports. A background agent notifies its question or a long run's end unless an awl TUI reported focus in |
+| `AWL_TOOL_DIR` | unset | where awl finds desktop helpers (notify-send, wl-paste, xclip) before /usr/local/bin, /usr/bin, /bin; never PATH, which sandboxed commands may write |
 | `AWL_TITLE` | on | `off`: leave the terminal's title alone |
 | `AWL_FULL` | unset | `1` starts in full-screen mode (same as `--full`) |
 | `NO_COLOR` | unset | any value drops colors ([no-color.org](https://no-color.org)); bold and layout stay |

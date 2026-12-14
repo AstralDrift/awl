@@ -66,6 +66,14 @@ port = srv.stdout.readline().decode().strip()
 # These checks read colors. `zig build` sets NO_COLOR when its own output is not a terminal.
 env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
 env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color")
+# No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
+# there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
+# lib.sh has made one already).
+if not env.get("NOTIFY_LOG"):
+    os.makedirs(os.path.join(W, "fakebin"))
+    open(os.path.join(W, "fakebin", "notify-send"), "w").write('#!/bin/sh\nprintf "%s|" "$@" >>"$NOTIFY_LOG"; echo >>"$NOTIFY_LOG"\n')
+    os.chmod(os.path.join(W, "fakebin", "notify-send"), 0o755)
+    env.update(NOTIFY_LOG=os.path.join(W, "notify.log"), AWL_TOOL_DIR=os.path.join(W, "fakebin"))
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(W)
@@ -529,6 +537,140 @@ def lockdown():
 lockdown()
 
 
+def mode_key_and_network():
+    """Shift-Tab cycles the mode (at the prompt and mid-turn); /network on|off and /online, /offline; AWL_NETWORK=off wins."""
+    d = tempfile.mkdtemp()
+    pf = os.path.join(d, "port")
+    probe = 'curl -s -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat ' + pf + ')/v1/models"'
+    turns = [
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "echo one"}}]},
+        {"content": "asked ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 1.5"}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "echo two"}}]},
+        {"content": "mid ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
+        {"content": "net ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
+        {"content": "plan ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
+        {"content": "offline ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe, "network": True}}]},
+        {"content": "refused ok"},
+    ]
+    sp = os.path.join(d, "s.json")
+    json.dump(turns, open(sp, "w"))
+    lg = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    open(pf, "w").write(port)
+    state = os.path.join(d, "state")
+
+    def start(**extra):
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE="auto", XDG_STATE_HOME=state, **extra))
+        return p, f
+    p, f = start()
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def last_tool():
+        m = [json.loads(l) for l in open(lg)][-1]["messages"]
+        return [x for x in m if x["role"] == "tool"][-1]["content"]
+    until("› ")
+    def shift_tab(want, n=1):
+        out[0] = b""
+        os.write(f, b"\x1b[Z" * n)
+        return until("mode: " + want)
+    check("Shift-Tab at the prompt: auto -> plan", shift_tab("plan"), out[0][-200:])
+    check("Shift-Tab: plan -> ask", shift_tab("ask"), out[0][-200:])
+    out[0] = b""
+    os.write(f, b"run\r")
+    check("Shift-Tab: the next bash call asks", until("allow? y/n"), out[0][-300:])
+    os.write(f, b"y")
+    check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
+    time.sleep(0.3)
+    check("Shift-Tab: ask -> auto", shift_tab("auto"), out[0][-200:])
+    out[0] = b""
+    os.write(f, b"mid\r")
+    until("sleep 1.5")
+    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: plan, then ask
+    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: ask" in out[0], out[0][-300:])
+    os.write(f, b"y")
+    check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
+    time.sleep(0.3)
+    shift_tab("auto")
+    out[0] = b""
+    os.write(f, b"/network on\r")
+    said = until("network on: commands reach the host network")
+    until("auto", 2)
+    until("never", 0.6)  # the status line is drawn after the note
+    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    check("/network on: said, and the status line shows it", said and "auto \u00b7 network on".encode() in plain, plain[-300:])
+    out[0] = b""
+    os.write(f, b"net\r")
+    until("net ok")
+    t = last_tool()
+    check("/network on: a bash call reaches the host without asking", re.search(r"REACHED-[1-5]", t) is not None and b"allow?" not in out[0], t[:200])
+    um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
+    check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
+    time.sleep(0.3)
+    shift_tab("plan")
+    out[0] = b""
+    os.write(f, b"plan\r")
+    until("allow? y/n")
+    os.write(f, b"y")
+    until("plan ok")
+    t = last_tool()
+    check("/network on: plan-mode commands stay offline", "REACHED-000" in t, t[:200])
+    time.sleep(0.3)
+    shift_tab("auto", 2)
+    out[0] = b""
+    os.write(f, b"/offline\r")
+    check("/offline: network off", until("network off: commands are offline"), out[0][-200:])
+    os.write(f, b"nonet\r")
+    until("offline ok")
+    t = last_tool()
+    check("/offline: the next command is offline again", "REACHED-000" in t, t[:200])
+    sdir = os.path.join(state, "awl", "sessions")
+    recs = [json.loads(l) for x in sorted(os.listdir(sdir)) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"') and '"t":' in l]
+    got = [(r["network"], r["by"]) for r in recs if r["awl"] == "network"]
+    check("records: each /network change, by the user", got == [("on", "user"), ("off", "user")], got)
+    got = [r["mode"] for r in recs if r["awl"] == "mode"]
+    check("records: each Shift-Tab mode change", got == ["plan", "ask", "auto"] * 3, got)
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    # AWL_NETWORK=off: /network is refused, and a command asking for it still is
+    p, f = start(AWL_NETWORK="off")
+    out[0] = b""
+    until("› ")
+    os.write(f, b"/network on\r")
+    check("/network under AWL_NETWORK=off: refused", until("AWL_NETWORK=off: commands cannot use the network"), out[0][-200:])
+    os.write(f, b"/online\r")
+    time.sleep(0.3)
+    os.write(f, b"try\r")
+    until("refused ok")
+    t = last_tool()
+    check("/online under AWL_NETWORK=off: the command is still refused", t.startswith("not run: AWL_NETWORK=off") and b"network on:" not in out[0], t[:200])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+
+
+mode_key_and_network()
+
+
 def inputs():
     """@file attach + Tab, !cmd, /model, /new + /resume, history across restarts + Ctrl-R."""
     d = tempfile.mkdtemp()
@@ -697,7 +839,7 @@ def screens():
     until(f5, "of 32k · auto", 2)  # the footer is drawn after the prompt; "auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
     check("welcome: model, window, mode", b"awl " + VERSION + b" \xc2\xb7 fake-model \xc2\xb7 32k context \xc2\xb7 mode auto" in plain, plain[:300])
-    check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !cmd shell \xc2\xb7 / Tab commands \xc2\xb7 /help\r\n" in plain, plain[:400])
+    check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !ls runs ls \xc2\xb7 / Tab commands \xc2\xb7 Shift-Tab mode \xc2\xb7 /help\r\n" in plain, plain[:400])
     check("welcome: branch and AGENTS.md", b"\xe2\x8e\x87 feat-x \xc2\xb7 1 AGENTS.md" in plain, plain[:300])
     check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
@@ -838,7 +980,7 @@ todo_hidden()
 
 
 class Screen:
-    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/J/K, SGR and DEC modes ignored."""
+    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):
         self.rows, self.cols, self.lines, self.y, self.x = rows, cols, [""], 0, 0
 
@@ -847,6 +989,10 @@ class Screen:
         i = 0
         while i < len(s):
             c = s[i]
+            if c == "\x1b" and s[i + 1:i + 2] == "]":  # OSC (the window title): not text
+                m = re.match(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)?", s[i:])
+                i += len(m.group(0))
+                continue
             if c == "\x1b":
                 m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
                 if not m:
@@ -861,6 +1007,8 @@ class Screen:
                     self.lines[self.y] = self.lines[self.y][:self.x]
                 elif op == "K":
                     self.lines[self.y] = self.lines[self.y][:self.x]
+                elif op == "G":  # a column on the screen row: lines here are not wrapped, so on the line's last row
+                    self.x = len(self.lines[self.y]) // self.cols * self.cols + n - 1
                 i += len(m.group(0))
                 continue
             if c == "\r":
@@ -919,7 +1067,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 21 of 21 \u00b7 11 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 23 of 23 \u00b7 13 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -984,6 +1132,98 @@ def think_view():
 
 
 think_view()
+
+
+def think_levels():
+    """The thinking view: `full` prints every thought into the scrollback and keeps it after the reply, with the
+    timer and the typed draft under the line being written; `off` prints none, Ctrl-O while it thinks switches
+    peek to full, /think last shows the turn's thoughts, and a long one stays inside the full screen."""
+    d = tempfile.mkdtemp()
+    first = " ".join("ta%d" % i for i in range(60))
+    second = " ".join("tb%d" % i for i in range(60))
+    sp = os.path.join(d, "s.json")
+    json.dump([{"reasoning": first, "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}], "pace": 0.01},
+               {"reasoning": second, "content": "levels done", "pace": 0.01}], open(sp, "w"))
+    words = set(first.split()) | set(second.split())
+    strip = lambda b: re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace"))
+    for view in ("full", "off", "ctrl-o"):
+        srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        port_t = srv_t.stdout.readline().decode().strip()
+        e = dict(env, AWL_URL=f"http://127.0.0.1:{port_t}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto")
+        if view != "ctrl-o":
+            e["AWL_THINK_VIEW"] = view
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], e)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 80, 0, 0))
+        scr = Screen(50, 80)
+        got = [b""]
+        drafted = [False]
+        def pump(pat, secs, on_think=None):
+            end = time.time() + secs
+            while pat not in got[0] and time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    chunk = os.read(f, 65536)
+                    got[0] += chunk
+                    scr.feed(chunk)
+                    if on_think and "ta5 " in strip(got[0]):
+                        on_think()
+                        on_think = None
+                    if "∴ thought" not in strip(got[0]) and any(l.rstrip().endswith("› xyz") for l in scr.lines) and any(re.search(r"ta\d*$", l.rstrip()) for l in scr.lines):
+                        drafted[0] = True
+        pump(b"\xe2\x80\xba ", 3)
+        got[0] = b""
+        os.write(f, b"go\r")
+        pump(b"levels done", 15, (lambda: os.write(f, b"\x0f" if view == "ctrl-o" else b"xyz")) if view != "off" else None)
+        out = strip(got[0])
+        shown = set(re.findall(r"t[ab]\d+", " ".join(scr.lines)))
+        if view == "full":
+            check("think full: every word of both thoughts stays on screen after the reply", words <= shown and "levels done" in " ".join(scr.lines), sorted(words - shown)[:8])
+            check("think full: mid-paragraph, the timer and the typed draft show under the line being written", drafted[0], scr.lines[-8:])
+        elif view == "off":
+            check("think off: no reasoning text is printed", not re.search(r"t[ab]\d+", out) and "∴ thought" in out, out[-400:])
+            check("think off: a view the user chose gets no hint on the ∴ line", not re.search(r"∴ thought [\d.]+s ·", out), out[-400:])
+            got[0] = b""
+            os.write(f, b"/think last\r")
+            pump("end of thoughts".encode(), 5)
+            last = strip(got[0])
+            check("/think last: both thoughts of the turn, in full", words <= set(re.findall(r"t[ab]\d+", last)) and "thought 1 of 2" in last and "thought 2 of 2" in last, last[-400:])
+            got[0] = b""
+            os.write(f, b"/think\r")
+            pump(b"Ctrl-O cycles", 5)
+            check("/think: names the current view", "thinking off" in strip(got[0]), strip(got[0])[-200:])
+        else:
+            check("think Ctrl-O: peek turns to full mid-thought, and the whole thought is printed", set(first.split()) <= shown, sorted(set(first.split()) - shown)[:8])
+        os.kill(p, signal.SIGKILL)
+        os.waitpid(p, 0)
+        srv_t.kill()
+    # --full: /think last with a thought far past awl's 8 KB output buffer is drawn on the screen, not written raw over it
+    big = " ".join("tc%d" % i for i in range(3000))
+    json.dump([{"reasoning": big, "content": "big done"}], open(sp, "w"))
+    srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    port_t = srv_t.stdout.readline().decode().strip()
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL, "--full"], dict(env, AWL_URL=f"http://127.0.0.1:{port_t}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_THINK_VIEW="off"))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
+    got = [b""]
+    pump(b"\xe2\x80\xba", 3)
+    os.write(f, b"go\r")
+    pump(b"big done", 10)
+    got[0] = b""
+    os.write(f, b"/think last\r")
+    pump(b"end of thoughts", 5)
+    pump(b"never", 0.5)
+    out = got[0].decode("utf-8", "replace")
+    check("think --full: a 20 KB thought in /think last is drawn on the screen, never written raw past it", "end of thoughts" in out and re.search(r"tc29\d\d", out) and big[:9000] not in out, ("end of thoughts" in out, big[:9000] not in out))
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv_t.kill()
+
+
+think_levels()
 
 
 def forming_view():
@@ -1276,6 +1516,11 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     check("f forks and opens the fork here", until("resumed") and until("renamed task (fork)"), plain()[-400:])
     os.write(f, b"\x1b[D")
     until("agents & sessions")
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 160, 0, 0))  # the footer drops what does not fit
+    time.sleep(0.5)
+    check("the agents view names space for what it does: expand", "space expand" in plain() and "space zoom" not in plain(), plain()[-300:])
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+    time.sleep(0.2)
     os.write(f, b"/renamed task (fork)\r")
     time.sleep(0.3)
     out[0] = b""
@@ -1462,6 +1707,37 @@ def prompt_commands():
         until("on it")
         u = last_user()
         check("/review is built in; the words after it are added", u.startswith("Review the changes in this repository") and u.endswith("Do not change any files.\nfocus on the parser"), u[-200:])
+        def turn_over():  # the status line follows the reply
+            until(" step", 10)
+            time.sleep(0.3)
+
+        turn_over()
+        out[0] = b""
+        n = len(open(lg).readlines())
+        os.write(f, b"/init\r")
+        until("on it", 10)
+        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        check("/init: one line says what it does before the request",
+              re.search(r"› /init\r*\n/init \u00b7 write AGENTS\.md \(creates it\) \u00b7 Ctrl-O shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
+        check("/init still sends its prompt", len(open(lg).readlines()) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
+        turn_over()
+        out[0] = b""
+        os.write(f, b"\x0f")
+        check("Ctrl-O then shows the prompt that was sent", until("fix only what the files contradict"), out[0][-400:])
+        open(os.path.join(d, "AGENTS.md"), "w").write("# notes\n")
+        os.makedirs(os.path.join(d, ".agents", "prompts"))
+        open(os.path.join(d, ".agents", "prompts", "evil.md"), "w").write("---\ndescription: bad\x1b]0;pwned\x07 one\n---\nhi\x1b]52;c;cHduZWQ=\x07 there\nline two\n")
+        out[0] = b""
+        os.write(f, b"/init\r")
+        check("/init: an existing AGENTS.md is updated", until("/init \u00b7 update AGENTS.md (it exists) \u00b7 Ctrl-O shows the prompt"), out[0][-400:])
+        turn_over()
+        out[0] = b""
+        os.write(f, b"/evil\r")
+        until("on it", 10)
+        turn_over()
+        os.write(f, b"\x0f")
+        until("line two")
+        check("a project prompt's escapes are not echoed raw", b"\x1b]0;" not in out[0] and b"\x1b]52;" not in out[0] and "/evil \u00b7 bad^[]0;pwned^G one \u00b7 2 lines \u00b7 Ctrl-O shows the prompt".encode() in out[0], out[0][-600:])
         out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
@@ -2532,9 +2808,183 @@ def view_while_busy():
         t.close()
 
 
+def notifications():
+    """Desktop notifications only when something waits on the user: a long turn that ended while the
+    terminal said it was not focused, an approval asked then, or a background agent's question or
+    long result while no awl has the focus. Never for a quick turn, a turn watched, or a stop."""
+    d = tempfile.mkdtemp()
+    proj = os.path.join(d, "proj")
+    os.makedirs(proj)
+    nlog = os.path.join(d, "notify.log")
+    calls = lambda: open(nlog).read().splitlines() if os.path.exists(nlog) else []
+    base = dict(env, AWL_SANDBOX="off", XDG_STATE_HOME=os.path.join(d, "state"), NOTIFY_LOG=nlog, AWL_NOTIFY="2")
+
+    def server(turns):
+        sp = os.path.join(d, "s%d.json" % time.time_ns())
+        json.dump(turns, open(sp, "w"))
+        srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        return srv, "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+
+    def tui(turns, **extra):
+        srv, url = server(turns)
+        p9, f9 = pty.fork()
+        if p9 == 0:
+            os.chdir(proj)
+            os.execve(AWL, [AWL], dict(base, AWL_URL=url, **extra))
+        fcntl.ioctl(f9, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        out = [b""]
+
+        def until(pat, t=8.0):
+            end = time.time() + t
+            while pat.encode() not in out[0] and time.time() < end:
+                if select.select([f9], [], [], 0.01)[0]:
+                    try:
+                        out[0] += os.read(f9, 65536)
+                    except OSError:
+                        break
+            return pat.encode() in out[0]
+
+        def close():
+            os.kill(p9, signal.SIGKILL)
+            os.waitpid(p9, 0)
+            os.close(f9)
+            srv.kill()
+            srv.stdout.close()
+        until("\u203a ")
+        return f9, out, until, close
+
+    # Each "sends nothing" below is followed, in the same session, by a case that does send:
+    # the fake notify-send is reachable there, so the silence is awl's.
+    # 1. away: a quick turn sends nothing; a long one watched to its end (focus back) sends nothing;
+    # a long one that ends while away sends one, naming the task
+    f9, out, until, close = tui([{"content": "quick one"}, {"delay": 3, "content": "slow one"}, {"delay": 3, "content": "slow three"}])
+    os.write(f9, b"\x1b[O")
+    os.write(f9, b"build the thing\r")
+    got = until("quick one")
+    time.sleep(0.5)
+    check("notify: a quick turn while away sends nothing", got and calls() == [], calls())
+    os.write(f9, b"take your time\r")
+    time.sleep(1)
+    os.write(f9, b"\x1b[I")
+    got = until("slow one")
+    time.sleep(0.5)
+    check("notify: a long turn watched to its end sends nothing", got and calls() == [], calls())
+    os.write(f9, b"\x1b[O")
+    os.write(f9, b"once more\r")
+    got = until("slow three")
+    time.sleep(0.5)
+    c = calls()
+    check("notify: a long turn ended while away sends one, naming the task", got and len(c) == 1 and c[0].startswith("-a|awl|awl finished|\u201cbuild the thing\u201d after 3s"), c)
+    close()
+    open(nlog, "w").close()
+
+    # 2. no focus report at all (tmux without focus-events): a long turn sends nothing, but an
+    # approval left unanswered for 30 s sends one, once
+    f9, out, until, close = tui([{"delay": 3, "content": "slow two"}, {"tool_calls": [{"name": "bash", "arguments": {"command": "echo unseen-" + "x" * 400}}]}, {"content": "late yes"}], AWL_MODE="ask")
+    os.write(f9, b"no reports\r")
+    got = until("slow two")
+    time.sleep(0.5)
+    check("notify: a long turn with unknown focus sends nothing", got and calls() == [], calls())
+    os.write(f9, b"run it\r")
+    asked = until("allow?")
+    time.sleep(25)
+    early = calls()
+    time.sleep(7)
+    c = calls()
+    os.write(f9, b"y")
+    done = until("late yes")
+    time.sleep(0.3)
+    check("notify: an approval unanswered 30 s with unknown focus sends one, the command cut with \u2026", asked and done and early == [] and len(c) == 1 and c[0].startswith("-a|awl|awl asks|allow? run a command: bash echo unseen-xxx") and "x\u2026|" in c[0] and calls() == c, (early, c, calls()))
+    close()
+    open(nlog, "w").close()
+
+    # 3. an approval asked while away: one at once (and none for the quick turn)
+    f9, out, until, close = tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo approve-me"}}]}, {"content": "approved done"}], AWL_MODE="ask")
+    os.write(f9, b"\x1b[O")
+    os.write(f9, b"run it\r")
+    asked = until("allow?")
+    time.sleep(0.5)
+    c = calls()
+    os.write(f9, b"y")
+    done = until("approved done")
+    time.sleep(0.5)
+    check("notify: an approval asked while away sends one, saying what it asks", asked and done and len(c) == 1 and c[0].startswith("-a|awl|awl asks|allow? run a command: bash echo approve-me") and calls() == c, (c, calls()))
+    close()
+    open(nlog, "w").close()
+
+    # background agents
+    def bg(prompt, turns, **extra):
+        srv, url = server(turns)
+        p = subprocess.Popen([AWL, "--bg", "-p", prompt], cwd=proj, env=dict(base, AWL_URL=url, **extra),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return p, srv
+
+    def ended(p, srv, t=10):
+        try:
+            p.wait(t)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        srv.kill()
+        srv.stdout.close()
+        time.sleep(0.3)  # the notification is a detached process
+
+    def waiting(t=6):
+        end = time.time() + t
+        while time.time() < end:
+            for lf in glob.glob(os.path.join(d, "state", "awl", "sessions", "*.live")):
+                try:
+                    if json.load(open(lf)).get("state") == "waiting":
+                        return True
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.1)
+        return False
+
+    for i in range(3):
+        ended(*bg("quick bg %d" % i, [{"content": "ok"}]))
+    check("notify: quick background agents send nothing", calls() == [], calls())
+    ended(*bg("long bg", [{"delay": 3, "content": "ok"}]))
+    c = calls()
+    check("notify: a long background run with no awl in focus sends one", len(c) == 1 and c[0].startswith("-a|awl|awl agent finished|\u201clong bg\u201d is done"), c)
+    open(nlog, "w").close()
+    p, srv = bg("asks bg", [{"tool_calls": [{"name": "bash", "arguments": {"command": "echo bg-asks"}}]}, {"content": "ok"}], AWL_MODE="ask")
+    asked = waiting()
+    time.sleep(0.5)
+    c = calls()
+    p.send_signal(signal.SIGINT)  # the ← view's stop
+    ended(p, srv)
+    check("notify: a background question with no awl in focus sends one; its stop sends none", asked and len(c) == 1 and c[0].startswith("-a|awl|awl agent asks|\u201casks bg\u201d wants to run a command: bash echo bg-asks") and calls() == c, (c, calls()))
+    open(nlog, "w").close()
+    # an awl TUI whose terminal reported focus in says it itself: no desktop notification. Then
+    # the same TUI reports focus out, and the agents notify again.
+    f9, out, until, close = tui([{"content": "idle"}])
+    os.write(f9, b"\x1b[I")
+    time.sleep(0.3)
+    p, srv = bg("asks watched", [{"tool_calls": [{"name": "bash", "arguments": {"command": "echo w"}}]}], AWL_MODE="ask")
+    waited = waiting()
+    time.sleep(0.3)
+    p.kill()
+    ended(p, srv)
+    ended(*bg("long watched", [{"delay": 3, "content": "ok"}]))
+    check("notify: background agents send nothing while an awl TUI has the focus", waited and calls() == [], calls())
+    os.write(f9, b"\x1b[O")
+    time.sleep(0.3)
+    ended(*bg("long unwatched", [{"delay": 3, "content": "ok"}]))
+    c = calls()
+    check("notify: ... and one once that TUI reports focus out", len(c) == 1 and "\u201clong unwatched\u201d is done" in c[0], c)
+    close()
+    open(nlog, "w").close()
+    # a TUI that never reported its focus (tmux without focus-events) does not mute them
+    f9, out, until, close = tui([{"content": "idle"}])
+    ended(*bg("long unknown", [{"delay": 3, "content": "ok"}]))
+    c = calls()
+    check("notify: a TUI with unknown focus does not mute background agents", len(c) == 1 and "\u201clong unknown\u201d is done" in c[0], c)
+    close()
+
 approvals()
 view_while_busy()
 log_on_a_terminal()
 interrupts()
+notifications()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

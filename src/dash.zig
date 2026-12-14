@@ -820,7 +820,7 @@ fn hints(o: *Out, w: usize) void {
     const all = [_][2][]const u8{
         .{ "y", "allow" },  .{ "d", "deny" },    .{ "⏎", "open" },    .{ "n", "new agent" }, .{ "m", "message" },
         .{ "x", "stop" },   .{ "r", "rename" },  .{ "f", "fork" },    .{ "⌫", "delete" },   .{ "/", "search" },
-        .{ "⇥", if (all_folders) "this folder" else "all folders" }, .{ "space", "zoom" }, .{ "esc", "back" },
+        .{ "⇥", if (all_folders) "this folder" else "all folders" }, .{ "space", "expand" }, .{ "esc", "back" },
     };
     // zig fmt: on
     if (mode != .list) {

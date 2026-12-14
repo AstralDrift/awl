@@ -247,7 +247,7 @@ fi
 
 # The slash commands are written twice in tui.zig: the `commands` table (/help, the Tab picker, the
 # did-you-mean note) and the if-chain in command() that runs them. A command in one and not the
-# other is listed and does nothing, or works and is never shown. An alias is in a row's "(also /x)".
+# other is listed and does nothing, or works and is never shown. An alias is in a row's "(also /x, /y)".
 if python3 - <<'PY'
 import re, sys
 t = open("src/tui.zig", encoding="utf-8").read()
@@ -256,7 +256,7 @@ chain = re.search(r"^fn command\(text: \[\]const u8\) \?bool \{\n(.*?)^\}", t, r
 if not table or not chain:
     print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8) ?bool`")
     sys.exit(1)
-listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | set(re.findall(r"also (/[a-z]+)", table.group(1)))
+listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"also (/[a-z]+(?:, /[a-z]+)*)", table.group(1)) for a in g.split(", ")}
 run = set(re.findall(r'(?:eq|startsWith)\(u8, text, "(/[a-z]+)', chain.group(1)))
 bad = ["  %s is in the commands table but command() does not run it" % c for c in sorted(listed - run)]
 bad += ["  %s is run by command() but is not in the commands table" % c for c in sorted(run - listed)]

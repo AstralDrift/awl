@@ -124,9 +124,9 @@ fn write() void {
     if (live_fd < 0) return;
     var b = Buf.init(8192 + now_ask.len * 6); // an escaped byte is at most 6
     defer b.free();
-    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"doing\":", .{
+    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"doing\":", .{
         linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,
-        if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,
+        if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,  @intFromBool(focus == .in and kind == .tui),
     });
     bufm.str(&b, now_doing);
     b.add(",\"ask\":");
@@ -207,7 +207,9 @@ pub fn bgAsk() tools.Answer {
     ask_mem.print("{s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text });
     now_ask = ask_mem.items();
     set(.waiting);
-    notify("needs your approval");
+    var lb: [300]u8 = undefined;
+    var qb: [400]u8 = undefined;
+    bgNotify("awl agent asks", std.fmt.bufPrint(&qb, "wants to {s} · answer with ← in awl", .{askLine(&lb)}) catch "");
     var ab: [600]u8 = undefined;
     const ap = sidecar(session.path, ".answer", &ab);
     while (true) {
@@ -264,25 +266,135 @@ pub fn bgSteer() ?[]const u8 {
     return if (t.len > 0) t else null;
 }
 
-/// A desktop notification from a background agent, naming its task.
-pub fn notify(what: []const u8) void {
-    var tb: [title_head]u8 = undefined;
-    var title_b: [120]u8 = undefined;
-    const title = titleOf(session.path, &title_b, &tb);
-    var mb: [400]u8 = undefined;
-    const msg = std.fmt.bufPrintZ(&mb, "“{s}” {s}", .{ title, what }) catch return;
+// ---- desktop notifications ----
+// Only for something the user has to act on (an approval question) or a long result they may be
+// waiting for, never while they are looking at awl: a TUI writes its terminal's focus to its status
+// file, and a background agent stays quiet while any awl TUI has the focus.
+
+/// AWL_NOTIFY: `off`, or the seconds a turn must run before its end is worth a notification.
+pub fn notifyMinSecs() ?u32 {
+    const v = sys.getenv("AWL_NOTIFY") orelse return 15;
+    if (std.mem.eql(u8, v, "off")) return null;
+    return std.fmt.parseInt(u32, v, 10) catch 15;
+}
+
+/// `notify-send -a awl TITLE BODY` in a detached process (sys.systemTool finds it: never on PATH,
+/// which sandboxed commands may write). Nothing with AWL_NOTIFY=off.
+pub fn desktop(title: [*:0]const u8, body: []const u8) void {
+    if (notifyMinSecs() == null) return;
+    var eb: [600]u8 = undefined;
+    const exe = sys.systemTool("notify-send", &eb) orelse return;
+    var mb: [300]u8 = undefined; // one line, cut short: a whole command does not fit a notification
+    const line = oneLine(body, &mb);
     const pid = linux.fork();
-    if (pid != 0) {
+    if (pid != 0) { // fork twice: the middle child exits at once and is waited for, so no zombie is left
         var st: u32 = 0;
         if (linux.errno(pid) == .SUCCESS) _ = linux.wait4(@intCast(pid), &st, 0, null);
         return;
     }
     if (linux.fork() != 0) linux.exit(0);
+    const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+    _ = linux.dup2(@intCast(devnull), 0);
+    _ = linux.dup2(@intCast(devnull), 1);
+    _ = linux.dup2(@intCast(devnull), 2);
     sys.unblockAll();
     var env: [1024]?[*:0]const u8 = undefined;
-    const argv = [_:null]?[*:0]const u8{ "/usr/bin/notify-send", "-a", "awl", "awl agent", msg };
-    _ = linux.execve("/usr/bin/notify-send", &argv, sys.childEnvp(sys.envp, &env));
+    const argv = [_:null]?[*:0]const u8{ exe.ptr, "-a", "awl", title, line.ptr };
+    _ = linux.execve(exe.ptr, &argv, sys.childEnvp(sys.envp, &env));
     linux.exit(0);
+}
+
+/// `s` as one line in `buf`: control characters become spaces, and what does not fit is cut at a
+/// character boundary and ends in "…".
+fn oneLine(s: []const u8, buf: []u8) [:0]const u8 {
+    const ell = "…";
+    const fits = s.len < buf.len;
+    const t = if (fits) s else cutUtf8(s, buf.len - 1 - ell.len);
+    for (t, 0..) |c, i| buf[i] = if (c < 32 or c == 127) ' ' else c;
+    var n = t.len;
+    if (!fits) {
+        @memcpy(buf[n .. n + ell.len], ell);
+        n += ell.len;
+    }
+    buf[n] = 0;
+    return buf[0..n :0];
+}
+
+/// At most `max` bytes of `s`, never ending inside a UTF-8 character.
+pub fn cutUtf8(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var n = max;
+    while (n > 0 and (s[n] & 0xC0) == 0x80) n -= 1; // s[n] is the first byte left out: back to a character's start
+    return s[0..n];
+}
+
+test "notification text: one line, cut on a character boundary with an ellipsis" {
+    var b: [12]u8 = undefined;
+    try std.testing.expectEqualStrings("a b", oneLine("a\nb", &b));
+    try std.testing.expectEqualStrings("abcdefgh…", oneLine("abcdefghijklmnop", &b));
+    try std.testing.expectEqualStrings("abcdefg…", oneLine("abcdefg\u{e9}xyz", &b)); // é would straddle the cut
+    try std.testing.expectEqualStrings("ab", cutUtf8("ab\u{20ac}", 4)); // € is 3 bytes: none of it
+    try std.testing.expectEqualStrings("ab\u{20ac}", cutUtf8("ab\u{20ac}c", 5));
+}
+
+/// "<reason>: <tool> <command>" for a notification, the command cut short with "…".
+pub fn askLine(buf: []u8) []const u8 {
+    const t = cutUtf8(tools.ask_text, 160);
+    return std.fmt.bufPrint(buf, "{s}: {s} {s}{s}", .{ cutUtf8(tools.ask_reason, 80), cutUtf8(tools.ask_tool, 40), t, if (t.len < tools.ask_text.len) "…" else "" }) catch "";
+}
+
+/// This TUI's terminal focus, from its focus reports. Unknown until one arrives (a terminal or
+/// tmux that sends none stays unknown): only a reported "out" counts as away, only "in" as watched.
+pub const Focus = enum { unknown, in, out };
+pub var focus: Focus = .unknown;
+pub fn setFocused(f: bool) void {
+    const v: Focus = if (f) .in else .out;
+    if (v == focus) return;
+    focus = v;
+    write();
+}
+
+/// Is an awl TUI on this machine in the focused window (its terminal reported focus in)? Then it
+/// shows what happened, and a background agent sends no notification.
+fn tuiFocused() bool {
+    var db: [400]u8 = undefined;
+    const d = session.dirPath(&db) orelse return false;
+    const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return false;
+    defer sys.close(dfd);
+    var b: [8192]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return false;
+        if (got == 0) return false;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            off += e.reclen;
+            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+            if (!std.mem.endsWith(u8, nm, ".live") or nm.len > 72) continue;
+            var pb: [600]u8 = undefined;
+            const jsonl = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, nm[0 .. nm.len - 5] }) catch continue;
+            var info: Info = .{};
+            if (readLive(jsonl, &info) and info.alive and info.kind == .tui and info.focused) return true;
+        }
+    }
+}
+
+/// --bg: a notification naming this agent's task, unless an awl TUI has the focus.
+fn bgNotify(title: [*:0]const u8, what: []const u8) void {
+    if (tuiFocused()) return;
+    var tb: [title_head]u8 = undefined;
+    var title_b: [120]u8 = undefined;
+    const task = titleOf(session.path, &title_b, &tb);
+    var mb: [600]u8 = undefined;
+    desktop(title, std.fmt.bufPrint(&mb, "“{s}” {s}", .{ cutUtf8(task, 120), what }) catch return);
+}
+
+/// --bg: the run ended. A long run that finished or failed is told; a stop is the user's own doing.
+pub fn bgEnded(s: State) void {
+    if (s == .stopped) return;
+    const min = notifyMinSecs() orelse return;
+    if (sys.wallSec() - run_t0 < min) return;
+    bgNotify(if (s == .done) "awl agent finished" else "awl agent failed", if (s == .done) "is done · ← in awl to see it" else "failed · ← in awl to see it");
 }
 
 // ---- readers: the dashboard and the status line ----
@@ -298,6 +410,7 @@ pub const Info = struct {
     changed: u32 = 0,
     tin: u64 = 0, // tokens in and out so far
     tout: u64 = 0,
+    focused: bool = false, // a TUI whose terminal has the focus
     doing_b: [160]u8 = undefined,
     doing_n: usize = 0,
     ask_b: [400]u8 = undefined,
@@ -336,6 +449,7 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.changed = @intCast(@max(num(j, "changed"), 0));
     out.tin = @intCast(@max(num(j, "tin"), 0));
     out.tout = @intCast(@max(num(j, "tout"), 0));
+    out.focused = num(j, "focused") == 1;
     out.ask_n = field(j, "ask", &out.ask_b).len;
     out.doing_n = field(j, "doing", &out.doing_b).len;
     return true;
@@ -433,7 +547,7 @@ test "a session's title: the first prompt, found behind the start and prompt rec
         "{\"awl\":\"prompt\",\"t\":\"2026-12-12T16:14:35.815Z\",\"by\":\"user\"}\n" ++
         "{\"role\":\"user\",\"content\":\"port the parser\\nthen run the tests\"}\n");
     sys.close(f);
-    var tb: [title_head]u8 = undefined; // what notify reads
+    var tb: [title_head]u8 = undefined; // what bgNotify reads
     var out: [120]u8 = undefined;
     try std.testing.expectEqualStrings("port the parser then run the tests", titleOf(p, &out, &tb));
 }
