@@ -142,19 +142,30 @@ pub fn newFile(buf: []u8, out: *[]const u8) ?sys.fd_t {
     var db: [400]u8 = undefined;
     const d = dir(&db) orelse return null;
     mkdirs(d);
-    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
+    const now = sys.wallSec();
+    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(now) };
     const day = es.getEpochDay().calculateYearDay();
     const md = day.calculateMonthDay();
     const ds = es.getDaySeconds();
-    var seq: usize = 0;
-    while (seq < 100) : (seq += 1) { // another session in the same second: _1, _2 (sorts after the first)
-        var sb: [8]u8 = undefined;
+    // Another session in the same second: _1, _2 (sorts after the first). A parent makes its
+    // subagents' files under its own pid, any number a second: it starts past the last it made.
+    const S = struct {
+        var sec: i64 = 0;
+        var next: usize = 0;
+    };
+    var seq: usize = if (S.sec == now) S.next else 0;
+    const last = seq + 100;
+    while (seq < last) : (seq += 1) {
+        var sb: [24]u8 = undefined;
         const suffix = if (seq == 0) "" else std.fmt.bufPrint(&sb, "_{d}", .{seq}) catch "";
         out.* = std.fmt.bufPrint(buf, "{s}/{d}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}{s}.jsonl", .{ d, day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), linux.getpid(), suffix }) catch return null;
-        return sys.open(out.*, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch |e| {
+        const f = sys.open(out.*, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch |e| {
             if (e == error.Exists) continue;
             return null;
         };
+        S.sec = now;
+        S.next = seq + 1;
+        return f;
     }
     return null;
 }

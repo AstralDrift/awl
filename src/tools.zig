@@ -620,8 +620,7 @@ fn endSub(s: *Sub, out: ?*Buf) void {
     sys.close(s.lock);
     const file = s.file_b[0..s.file_n];
     const u = session.usageSince(file, s.from);
-    @import("agent.zig").tokens_in += u.in;
-    @import("agent.zig").tokens_out += u.out;
+    @import("agent.zig").countSub(u.in, u.out, u.requests);
     const o = out orelse return;
     if (u.requests == 0) return; // it never reached the model: nothing to follow up
     o.print("\n[subagent: {d} requests, {d} tokens in, {d} out; session (pass it as session for a follow-up): {s}]", .{ u.requests, u.in, u.out, file });
@@ -650,18 +649,24 @@ fn interrupt(pid: linux.pid_t, status: *u32) bool {
     return false;
 }
 
-/// Before a reply's tool calls run: start every agent call in it, so they run at once. Only
-/// when none needs a yes (a question is asked per call, in order); a call that cannot start
-/// here runs, and says why, in its turn.
-pub fn startAgents(calls: anytype) void {
+/// Agent calls at the head of `calls` (the rest of a reply, from an agent call on).
+pub fn agentRun(calls: anytype) usize {
+    for (calls, 0..) |*c, i| if (!std.mem.eql(u8, c.name.get(), "agent")) return i;
+    return calls.len;
+}
+
+/// When a reply's calls reach an agent call: start it and the agent calls right after it, so
+/// they run at once (not past another call: that one may write what they read). Only two or
+/// more, and only when none needs a yes (a question is asked per call, in order); a call that
+/// cannot start here runs, and says why, in its turn.
+pub fn startAgents(rest: anytype) void {
     if (subagent) return;
-    var n: usize = 0;
-    for (calls) |*c| n += @intFromBool(std.mem.eql(u8, c.name.get(), "agent"));
-    if (n < 2 or !(mode == .auto or (ask == null and mode != .ask))) return;
+    const calls = rest[0..agentRun(rest)];
+    if (calls.len < 2 or !(mode == .auto or (ask == null and mode != .ask))) return;
     var scratch = Buf.init(64 << 10);
     defer scratch.free();
     for (calls) |*c| {
-        if (!std.mem.eql(u8, c.name.get(), "agent") or subs_n == subs.len) continue;
+        if (subs_n == subs.len) break;
         defer argFree();
         const args = c.args.items();
         const p = std.json.parseFromSliceLeaky(struct { prompt: Str, session: ?Str = null }, argAlloc(), args, .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed }) catch continue;

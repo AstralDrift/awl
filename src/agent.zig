@@ -57,6 +57,17 @@ pub const Usage = struct {
     }
 };
 pub var token_use: Usage = .{};
+
+/// A subagent's run (its session file's requests): its tokens are this run's too, on the status
+/// line, in /usage and the token report, the agents view and --output-format json.
+pub fn countSub(input: u64, output: u64, requests: u64) void {
+    tokens_in += input;
+    tokens_out += output;
+    const r = Usage{ .input = input, .output = output, .requests = requests };
+    token_use.add(r);
+    if (n_turns > 0) hist_turn[(n_turns - 1) % max_turns].use.add(r);
+    @import("agents.zig").tokens(token_use.input, token_use.output);
+}
 // /usage history: the last requests (for the chart) and the last turns, each a prompt you sent (for the
 // table). About 7 KB, untouched until the first request.
 const Req = struct { input: u32, cached: u32 };
@@ -776,9 +787,11 @@ fn runSteps() Outcome {
             ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
-        tools.startAgents(turn.calls[0..turn.n]); // several agent calls run at once
         defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
+            // Agent calls next to each other start together, once every call before them is done:
+            // a subagent sees an earlier write or command of this reply, and nothing after it runs yet.
+            if (i == 0 or !std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent")) tools.startAgents(turn.calls[i..turn.n]);
             out.reset();
             var ev = ToolEv{ .t = sys.wallMs() };
             const tool_t0 = sys.nowNs();
@@ -1299,6 +1312,28 @@ test "/usage panel: totals, a chart of input per request, a table by turn" {
         "\n    1  fix the parser                2    2.4k      50     33%  " ++ "▒" ** 5 ++ "█" ** 11 ++
         "\n    2  ünïcode label that is far …   1     400      10      0%  ██▋";
     try std.testing.expectEqualStrings(want, o.items());
+}
+
+test "a subagent's tokens count where the parent's do: status line, /usage, json usage" {
+    const saved = .{ token_use, tokens_in, tokens_out, n_turns };
+    defer {
+        token_use = saved[0];
+        tokens_in = saved[1];
+        tokens_out = saved[2];
+        n_turns = saved[3];
+    }
+    token_use = .{ .input = 300, .output = 3, .requests = 2 };
+    tokens_in = 300;
+    tokens_out = 3;
+    n_turns = 0;
+    startTurnUse("delegate");
+    countSub(50_000, 5_000, 1);
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("↑50.3k ↓5.0k", usageShort(token_use, &b));
+    try std.testing.expectEqual(@as(u64, 3), token_use.requests);
+    try std.testing.expectEqual(@as(u64, 50_300), tokens_in);
+    try std.testing.expectEqual(@as(u64, 5_003), tokens_out);
+    try std.testing.expectEqual(Usage{ .input = 50_000, .output = 5_000, .requests = 1 }, hist_turn[0].use);
 }
 
 test "token usage: counted from the server, else estimated; shown short and as bars" {

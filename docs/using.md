@@ -170,16 +170,19 @@ working.
 The model can hand a question to a subagent with the agent tool: the same awl binary, started as
 `awl --sub -r FILE` in this folder with the current model, the prompt on its stdin (no argv size limit,
 and not in `/proc/PID/cmdline`). It sees none of the conversation,
-runs in plan mode (the project read-only, nothing to approve), never gets the network
-(`AWL_NETWORK=off`), and has no agent tool of its own. Its commands run only in the OS sandbox: with
+runs in plan mode (nothing to approve), never gets the network (`AWL_NETWORK=off`), and has no
+agent tool of its own. Plan mode's sandbox is all that holds its commands: the project and the
+session files are read-only to them, but, as for any command, `/tmp` (and a home or state folder
+under it), the build caches and `AWL_SANDBOX_WRITE` stay writable. Its commands run only in the OS sandbox: with
 `AWL_SANDBOX=off` it runs none and has read alone. Only its final reply, or its error, comes back as
-the tool result, so the files it read cost the main conversation nothing. Several agent calls in one
-reply run at once (three of 1 s take about 1 s), unless each needs a yes: in ask and plan mode awl
+the tool result, so the files it read cost the main conversation nothing. Agent calls next to each other
+in one reply run at once (three of 1 s take about 1 s), after every call before them and before any
+after them, so they see the reply's earlier writes; not when each needs a yes: in ask and plan mode awl
 asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
 session file; the model passes that file as `session` to ask a follow-up, also for the part of an
 answer over 64 KB that was cut. Only a subagent of the current session can be continued, and one
-call at a time (a second is refused while it answers). Its tokens count in the parent's
-`--output-format json` usage, also when it was stopped. Esc, or the parent dying (even by SIGKILL),
+call at a time (a second is refused while it answers). Its tokens count as the parent's, on the
+status line, in `/usage` and in `--output-format json`, also when it was stopped. Esc, or the parent dying (even by SIGKILL),
 stops every running subagent and the command it is running. Its session file names the parent's
 session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
 

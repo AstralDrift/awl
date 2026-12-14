@@ -1225,6 +1225,46 @@ def subagents():
 subagents()
 
 
+def sub_tokens():
+    """A subagent's tokens are on the status line, not only in --output-format json."""
+    d = tempfile.mkdtemp()
+    turns = [
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "s1"}}], "usage": {"prompt_tokens": 100, "completion_tokens": 1}},
+        {"content": "child answer", "usage": {"prompt_tokens": 50000, "completion_tokens": 5000}},
+        {"content": "parent done", "usage": {"prompt_tokens": 200, "completion_tokens": 2}},
+    ]
+    spx = os.path.join(d, "s.json")
+    json.dump(turns, open(spx, "w"))
+    srvx = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx], stdout=subprocess.PIPE)
+    portx = srvx.stdout.readline().decode().strip()
+    px, fx = pty.fork()
+    if px == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+    fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([fx], [], [], 0.05)[0]:
+                out[0] += os.read(fx, 65536)
+        return pat.encode() in out[0]
+
+    until("\u203a ")
+    os.write(fx, b"go\r")
+    until("parent done")
+    until("\u21935.0k", 2)
+    marks = sorted(set(re.findall(r"\u2191[0-9.k]+ \u2193[0-9.k]+", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
+    check("status line: a subagent's tokens count (100 + 50,000 + 200 in, 1 + 5,000 + 2 out)", marks == ["\u219150.3k \u21935.0k"], marks)
+    os.kill(px, signal.SIGKILL)
+    os.waitpid(px, 0)
+    srvx.kill()
+
+
+sub_tokens()
+
+
 class Screen:
     """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):

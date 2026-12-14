@@ -596,6 +596,58 @@ t = [m["content"] for m in r[4]["messages"] if m["role"] == "tool"]
 assert len(t) == 3 and all(x.startswith("child answer\n[subagent: 1 requests, ") for x in t), t
 EOF2
 stop
+# Order around other calls: agent calls start together only once every call before them is done, and a call
+# after them waits. Here the children read a.txt after the bash before them wrote NEW, before the one after
+# them writes LATE.
+mkdir -p "$W/subord"
+echo OLD >"$W/subord/a.txt"
+cat >"$W/subord.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; echo NEW > a.txt"}},{"name":"agent","arguments":{"prompt":"o1"}},{"name":"agent","arguments":{"prompt":"o2"}},{"name":"bash","arguments":{"command":"echo LATE > a.txt"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
+ {"content":"child done"},{"content":"child done"},{"content":"parent done"}]
+EOF2
+serve "$W/subord.json" --mode length
+out=$(cd "$W/subord" && "$AWL" -p go 2>"$W/err")
+python3 - "$LOG" <<'EOF2' && [ "$(cat "$W/subord/a.txt")" = LATE ] && ok "agent tool: subagents see the write before them, not the one after" || bad "agent tool order" "out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+reads = [x["messages"][-1]["content"] for x in r if x["messages"][-1]["role"] == "tool" and x["messages"][-1]["content"].startswith("1→")]
+assert len(reads) == 2 and all(c.startswith("1→NEW\n") for c in reads), reads
+EOF2
+stop
+# Where a subagent's commands can write: plan mode's sandbox, as for any plan-mode command. The project is
+# read-only and the session files are a tmpfs of the sandbox's own (here both under /tmp); /tmp is writable.
+mkdir -p "$W/subiso/p"
+cat >"$W/subiso.json" <<EOF2
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"probe"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo x > proj.txt; echo x > $XDG_STATE_HOME/awl/sessions/forged.jsonl; echo x > /tmp/awl-subiso-$$ && echo TMPOK"}}]},
+ {"content":"child done"},{"content":"parent done"}]
+EOF2
+serve "$W/subiso.json"
+out=$(cd "$W/subiso/p" && "$AWL" -p go 2>"$W/err")
+left=$(find "$W/subiso/p" "$XDG_STATE_HOME/awl/sessions" -name proj.txt -o -name forged.jsonl)
+python3 - "$LOG" <<'EOF2' && [ -z "$left" ] && [ -e /tmp/awl-subiso-$$ ] && ok "agent tool: a subagent's commands cannot write the project or the session files" || bad "agent tool isolation" "left=$left out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+t = r[2]["messages"][-1]["content"]
+assert "proj.txt: Read-only file system" in t and "TMPOK" in t, t
+EOF2
+rm -f /tmp/awl-subiso-$$
+stop
+# More than 100 subagents in one second: each gets a session file (they are named by the parent's pid).
+python3 -c 'import json; print(json.dumps(sum([[{"tool_calls":[{"name":"agent","arguments":{"prompt":f"q{i}{k}"}} for k in range(3)]}] + [{"content":"answer"}]*3 for i in range(40)], []) + [{"content":"parent done"}]))' >"$W/subn.json"
+serve "$W/subn.json" --mode length
+t0=$(date +%s%N)
+out=$(cd "$W/subc" && AWL_MAX_STEPS=100 "$AWL" -p many 2>"$W/err")
+ms=$((($(date +%s%N) - t0) / 1000000))
+python3 - "$LOG" <<'EOF2' && ok "agent tool: 120 subagents in ${ms} ms, each with its session file" || bad "agent tool many" "ms=$ms out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+t = [m["content"] for m in r[-1]["messages"] if m["role"] == "tool"]
+assert len(t) == 120 and all(x.startswith("answer\n[subagent: 1 requests") for x in t), [x for x in t if not x.startswith("answer")][:2]
+EOF2
+stop
 # Ctrl-C while two subagents run: both stop, and both children's tokens count in --output-format json.
 cat >"$W/subk.json" <<EOF2
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"k1"}},{"name":"agent","arguments":{"prompt":"k2"}}],"usage":{"prompt_tokens":1000,"completion_tokens":10}},
