@@ -10,7 +10,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 goes on the clipboard too, and the status line says “copied N lines”, without taking the mouse: the
 wheel still scrolls the terminal's scrollback and its selection works as before. On Wayland a
 `wl-paste --primary --watch` child reports each PRIMARY change (its size only); awl reads and copies
-(OSC 52) only a selection made while its terminal has the focus. `AWL_COPY_SELECT=off` turns it off.
+(OSC 52) only a selection made after its terminal reported focus in; with no report yet, nothing. `AWL_COPY_SELECT=off` turns it off.
 
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go

@@ -73,12 +73,12 @@ pub fn stop() void {
     while (linux.errno(linux.wait4(pid, &st, 0, null)) == .INTR) {}
 }
 
-/// Should a selection made now be copied? Only while awl's terminal has the focus. Before any
-/// focus report (kitty sends none until the focus changes) the terminal awl was just started from
-/// counts as focused, except under tmux or screen, which forward reports only when asked to
-/// (`focus-events on`): there a selection in another window must not reach the clipboard.
-pub fn wanted(focus: agents.Focus, multiplexer: bool) bool {
-    return focus == .in or (focus == .unknown and !multiplexer);
+/// Should a selection made now be copied? Only after the terminal reported focus in, and not
+/// after it reported focus out. Unknown (no report yet: kitty sends none until the focus changes,
+/// tmux without `focus-events on` never does) fails closed: a selection in another window must
+/// never reach the clipboard, so at worst the first drag is not copied.
+pub fn wanted(focus: agents.Focus) bool {
+    return focus == .in;
 }
 
 /// The watcher has output: read it. True with the selection in `out` when one changed while
@@ -103,7 +103,7 @@ pub fn ready(out: *Buf) bool {
         }
         if (feed(b[0..rc])) copy = true;
     }
-    if (!copy or !wanted(agents.focus, sys.getenv("TMUX") != null or sys.getenv("STY") != null)) return false;
+    if (!copy or !wanted(agents.focus)) return false;
     var eb: [4096]u8 = undefined;
     const exe = sys.systemTool("wl-paste", &eb) orelse return false;
     const argv = [_:null]?[*:0]const u8{ exe.ptr, "--primary", "--no-newline", "--type", "text" };
@@ -135,13 +135,10 @@ pub fn lineCount(t: []const u8) usize {
 
 const tt = std.testing;
 
-test "wanted: focus in copies; unknown only outside tmux or screen; out never" {
-    try tt.expect(wanted(.in, false));
-    try tt.expect(wanted(.in, true));
-    try tt.expect(wanted(.unknown, false));
-    try tt.expect(!wanted(.unknown, true));
-    try tt.expect(!wanted(.out, false));
-    try tt.expect(!wanted(.out, true));
+test "wanted: only after focus in; unknown and out never" {
+    try tt.expect(wanted(.in));
+    try tt.expect(!wanted(.unknown));
+    try tt.expect(!wanted(.out));
 }
 
 test "feed: the selection at start, a cleared one and a huge one are not copied" {

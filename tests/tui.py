@@ -3212,7 +3212,7 @@ def notifications():
 def copy_on_select():
     """Copy on select, inline: a selection made while awl's terminal has the focus goes on the
     clipboard (OSC 52) with a "copied" hint; one made while it is away, the one there was at start,
-    and any under tmux before a focus report do not. AWL_COPY_SELECT=off starts no watcher. A fake
+    and any before a focus-in report do not. AWL_COPY_SELECT=off starts no watcher. A fake
     wl-paste stands in (AWL_TOOL_DIR) and WAYLAND_DISPLAY names no real display: the user's
     clipboard is never touched."""
     import base64
@@ -3293,6 +3293,10 @@ echo "$*" >> {reads}; cat {sel}
     w = watcher()
     time.sleep(0.4)  # the watcher's first line: the selection there was at start
     check("copy on select: the selection there at start is not copied", w is not None and osc("there before awl\n") not in out[0] and not os.path.exists(reads), (w, out[0][-200:]))
+    select_text("before any focus report\n")
+    time.sleep(1.0)
+    check("copy on select: a selection made before any focus report is not copied (fails closed)",
+          osc("before any focus report\n") not in out[0] and not os.path.exists(reads), out[0][-200:])
     os.write(f_, b"\x1b[I")
     select_text("picked text\nline two\n")
     check("copy on select: a selection made in awl's focused terminal goes on the clipboard (OSC 52)", until(osc("picked text\nline two\n")), out[0][-300:])

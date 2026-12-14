@@ -108,9 +108,11 @@ working.
   `wl-paste --primary --watch` child tells awl each time the PRIMARY selection changes (only its
   size, never the text); a selection made while awl's terminal has the focus is read and copied
   through the terminal (OSC 52), one made in another window is left alone. Focus comes from the
-  terminal's focus reports; before the first one the terminal awl was started in counts as
-  focused. Under tmux, which owns the mouse by default and copies a drag itself, awl copies only
-  after a focus report: with `set -g mouse off`, add `set -g focus-events on` and
+  terminal's focus reports and fails closed: awl copies only after the terminal reported focus
+  in, and stops at focus out. kitty reports nothing until the focus first changes, so a drag
+  made before you ever leave the window is not copied; a terminal that never sends focus reports
+  has no copy on select at all. Under tmux, which owns the mouse by default and copies a drag
+  itself, with `set -g mouse off` add `set -g focus-events on` and
   `set -g set-clipboard on`. X11 and ssh sessions have no watcher; the terminal's own copy on
   select setting still works there. `AWL_COPY_SELECT=off` turns it off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
