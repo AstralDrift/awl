@@ -1049,6 +1049,23 @@ test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" 
     for (cases) |c| try std.testing.expectEqual(c.ms, retryWait(c.attempt, c.asked));
 }
 
+/// A 429 that is not a rate limit: the plan's quota, credit or usage limit is spent (OpenAI's insufficient_quota,
+/// Codex's usage_limit_reached, Anthropic's credit_balance_exhausted, OpenCode Zen's Go/FreeUsageLimitError).
+/// It resets in hours or on payment, so a retry only spends the user's time.
+fn quotaGone(detail: []const u8) bool {
+    for ([_][]const u8{ "insufficient_quota", "usage_limit_reached", "credit_balance_exhausted", "UsageLimitError" }) |k|
+        if (std.mem.indexOf(u8, detail, k) != null) return true;
+    return false;
+}
+
+test "a spent quota is told from a rate limit" {
+    try std.testing.expect(quotaGone("HTTP 429: {\"error\":{\"message\":\"You exceeded your current quota, please check your plan and billing details.\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}"));
+    try std.testing.expect(quotaGone("HTTP 429: {\"type\":\"error\",\"error\":{\"type\":\"FreeUsageLimitError\"}}"));
+    // Gemini's per-minute quota reads alike but is a rate limit: it names its wait and is retried
+    try std.testing.expect(!quotaGone("HTTP 429: You exceeded your current quota, please check your plan and billing details. Please retry in 33.5s."));
+    try std.testing.expect(!quotaGone("HTTP 429: Rate limit reached for requests"));
+}
+
 /// One model request, retried with backoff (1, 2, 4, 8, 16 s, or the server's Retry-After) on failures that are
 /// usually transient: connection loss, 408/425/429/5xx, provider error events. Only
 /// retried while nothing of the reply has arrived, so output is never duplicated.
@@ -1099,13 +1116,18 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 continue;
             }
             if (!transient or attempt >= max_retries or turn.content.len > 0 or turn.n > 0) return e;
-            const asked = if (e == error.Status) llm.retry_ms else null;
+            if (quotaGone(llm.detail[0..llm.detail_len])) {
+                ui.endMessage();
+                ui.note("the account's quota or credit is used up, which retrying does not change", .{});
+                return e;
+            }
+            const asked = if (e == error.Status or e == error.Server) llm.retry_ms else null;
             ui.endMessage();
             const ms = retryWait(attempt, asked) orelse {
-                ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ asked.? / 1000, max_wait_ms / 1000 });
+                ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ (asked.? + 999) / 1000, max_wait_ms / 1000 });
                 return e;
             };
-            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}", .{ if (e == error.Status) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (Retry-After)" else "" });
+            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}", .{ if (e == error.Status) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "" });
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };

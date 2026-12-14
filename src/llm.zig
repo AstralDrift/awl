@@ -258,7 +258,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         }
         setDetail(eb.items());
         last_status = r.status;
-        retry_ms = r.retry_ms;
+        retry_ms = r.retry_ms orelse hintMs(eb.items());
         return error.Status;
     }
     var events: usize = 0;
@@ -311,6 +311,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
     };
     if (c.@"error") |e| {
         setDetail(if (e.message) |x| x.v else data);
+        retry_ms = hintMs(detail[0..detail_len]);
         return error.Server;
     }
     if (c.usage) |u| {
@@ -419,6 +420,46 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
         out[i] = .{ .id = ids.items()[start..ids.len], .ctx = if (d.max_model_len orelse d.context_length) |c| c.v else 0 };
     }
     return out[0..k];
+}
+
+/// The wait an error's text names when no header does: OpenAI's "Please try again in 1.5s" / "in 20ms" /
+/// "in 1m30s", Gemini's "Please retry in 33.5s". Null when the text names none.
+fn hintMs(text: []const u8) ?u64 {
+    for ([_][]const u8{ "try again in ", "retry in " }) |k| {
+        const at = std.ascii.indexOfIgnoreCase(text, k) orelse continue;
+        var i = at + k.len;
+        var ms: u64 = 0;
+        var parts: u32 = 0;
+        while (true) : (parts += 1) { // number and unit, repeated: 1h2m3.5s
+            const n0 = i;
+            while (i < text.len and (std.ascii.isDigit(text[i]) or text[i] == '.')) i += 1;
+            if (i == n0 or i == text.len) break;
+            const unit: u64 = if (std.mem.startsWith(u8, text[i..], "ms")) 1 else switch (text[i]) {
+                's' => 1000,
+                'm' => 60_000,
+                'h' => 3_600_000,
+                else => break,
+            };
+            ms +|= http.Response.waitMs(text[n0..i], unit) orelse break;
+            i += if (unit == 1) 2 else 1;
+        }
+        if (parts > 0) return ms;
+    }
+    return null;
+}
+
+test "the wait an error's text names" {
+    const cases = [_]struct { s: []const u8, ms: ?u64 }{
+        .{ .s = "Rate limit reached for gpt-4o. Please try again in 1.5s. Visit", .ms = 1500 },
+        .{ .s = "Please try again in 20ms.", .ms = 20 },
+        .{ .s = "please try again in 1m30s", .ms = 90_000 },
+        .{ .s = "You exceeded your current quota. Please retry in 33.5s.", .ms = 33_500 },
+        .{ .s = "try again in 2h", .ms = 7_200_000 },
+        .{ .s = "Please try again in a moment.", .ms = null },
+        .{ .s = "try again in 5 minutes", .ms = null }, // no unit right after the number
+        .{ .s = "overloaded", .ms = null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.ms, hintMs(c.s));
 }
 
 test "event accumulates content and split tool calls" {

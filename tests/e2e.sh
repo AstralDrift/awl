@@ -410,7 +410,7 @@ serve "$W/ra.json"
 t0=$(date +%s%N)
 out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 2.0 s (Retry-After)" "$W/rerr" && [ $ms -ge 1900 ] && ok "429 Retry-After: 2 waited out, one retry (${ms} ms)" || bad "Retry-After" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 2.0 s (the server's wait)" "$W/rerr" && [ $ms -ge 1900 ] && ok "429 Retry-After: 2 waited out, one retry (${ms} ms)" || bad "Retry-After" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
 # on a 5xx too, and retry-after-ms, to the millisecond
 echo '[{"status":503,"content":"overloaded","headers":{"retry-after-ms":"1500"},"hold":1.2},{"content":"recovered"}]' >"$W/rams.json"
@@ -418,7 +418,7 @@ serve "$W/rams.json"
 t0=$(date +%s%N)
 out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (Retry-After)" "$W/rerr" && [ $ms -ge 1450 ] && ok "503 retry-after-ms: 1500 waited out, one retry (${ms} ms)" || bad "retry-after-ms" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "503 retry-after-ms: 1500 waited out, one retry (${ms} ms)" || bad "retry-after-ms" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
 # a wait shorter than the backoff (0, a few ms) keeps the backoff: it must not spend every retry at once
 echo '[{"status":503,"content":"overloaded","headers":{"Retry-After":"0"},"hold":0.5},{"content":"recovered"}]' >"$W/ra0.json"
@@ -433,6 +433,28 @@ serve "$W/rday.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
 rc=$?
 [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"wait 86400 s before the next request, longer than awl waits"*) true ;; *) false ;; esac && ok "Retry-After past 600 s fails at once" || bad "long Retry-After" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# just past the cap: the note rounds up, so it never reads "600 s, longer than awl waits (600 s)"
+echo '[{"status":429,"content":"x","headers":{"Retry-After":"600.5"}},{"content":"should not get here"}]' >"$W/rcap.json"
+serve "$W/rcap.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"wait 601 s before the next request, longer than awl waits (600 s)"*) true ;; *) false ;; esac && ok "Retry-After 600.5 s fails at once, named as 601 s" || bad "Retry-After 600.5" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# the wait named only in the error's text ("Please try again in 1.5s"), with no header, is waited out once
+echo '[{"status":429,"content":"Rate limit reached for gpt-4o. Please try again in 1500ms.","hold":1.4},{"content":"recovered"}]' >"$W/rhint.json"
+serve "$W/rhint.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "429 'try again in 1500ms' in the body waited out, one retry (${ms} ms)" || bad "body wait hint" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+# a spent quota (insufficient_quota) is a 429 that no retry fixes: one request, not 31 s of backoff
+echo '[{"status":429,"content":"You exceeded your current quota, please check your plan and billing details. code: insufficient_quota","hold":100},{"content":"should not get here"}]' >"$W/rquota.json"
+serve "$W/rquota.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"quota or credit is used up"*) true ;; *) false ;; esac && ok "429 insufficient_quota is not retried" || bad "insufficient_quota" "rc=$rc $(wc -l <"$LOG") $out"
 stop
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
 serve "$W/r400.json"

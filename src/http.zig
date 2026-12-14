@@ -222,7 +222,7 @@ pub const Response = struct {
 
     /// A Retry-After style value in `unit` ms (1000 for seconds, 1 for ms): a non-negative decimal number
     /// ("30", "1.5"). Null for anything else (an HTTP date, garbage).
-    fn waitMs(v: []const u8, unit: u64) ?u64 {
+    pub fn waitMs(v: []const u8, unit: u64) ?u64 {
         var ms: u64 = 0;
         var scale = unit; // what one digit is worth now: unit before the point, unit/10, unit/100... after
         var point = false;
