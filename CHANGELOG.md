@@ -6,6 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Release debug files.** Each release also attaches `awl-linux-<arch>.debug`, the same link as the binary with its
+symbols and DWARF, so `gdb awl-linux-x86_64.debug core` names the frames of a crash. Both carry one GNU build-id, the
+hash of the shipped bytes, and gdb warns when a `.debug` from another build is paired with a core. Release binaries no
+longer carry unwind tables nothing read: x86_64 898968 -> 844104 B, aarch64 828224 -> 726688 B.
+
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
 as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl
