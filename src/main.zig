@@ -263,7 +263,16 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (bg) return background(prompt.?);
     if (prompt) |p| {
         const t0 = sys.nowNs();
-        agent.user(p);
+        // `-p "/review"` or `-p "/skill:NAME args"` expands as at the TUI's prompt; other text,
+        // /etc/hosts included, goes as typed.
+        var ex = bufm.Buf.init(8 << 20);
+        var desc = bufm.Buf.init(4096);
+        const kind = if (p.len > 1 and p[0] == '/') (@import("prompts.zig").expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch |e| die("{s}: {s}", .{ p[0 .. std.mem.indexOfScalar(u8, p, ' ') orelse p.len], switch (e) {
+            error.UnknownSkill => "no such skill",
+            error.TooBig => "SKILL.md is 1 MiB or more",
+            error.Unreadable => "cannot read its SKILL.md",
+        } })) else null;
+        agent.user(if (kind != null) ex.items() else p);
         const o = agent.run();
         if (json) jsonResult(o, t0);
         const rc: u8 = switch (o) {

@@ -2,10 +2,10 @@
 //! `<project>/.agents/prompts/` and `~/.config/awl/prompts/` (the project's win); `$ARGUMENTS`
 //! takes everything after the name, `$1`..`$9` its words; with no placeholder the arguments
 //! are added at the end. An optional front matter (`---` … `description: …` … `---`) is not
-//! sent; its description shows in /help and the command picker. `/NAME` also runs the skill
-//! `.agents/skills/NAME/SKILL.md` (project, then home), wrapped as pi does, so a skill marked
-//! disable-model-invocation is reachable at all. /review and /init are built in (a file or skill
-//! with the same name replaces one).
+//! sent; its description shows in /help and the command picker. /review and /init are built in
+//! (a file with the same name replaces one). `/skill:NAME args` sends a skill (skills.zig) byte for
+//! byte without its front matter, in a `<skill>` block, the arguments after it; so a skill marked
+//! disable-model-invocation is reachable, and no skill name can clash with a TUI command.
 const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
@@ -35,13 +35,6 @@ fn dirs(root: []const u8, b1: []u8, b2: []u8) [2][]const u8 {
     return .{ p, u };
 }
 
-/// The skill folders, project first (the same two the system prompt lists, agent.zig).
-fn skillDirs(root: []const u8, b1: []u8, b2: []u8) [2][]const u8 {
-    const p = std.fmt.bufPrint(b1, "{s}/.agents/skills", .{root}) catch "";
-    const u = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(b2, "{s}/.agents/skills", .{h}) catch "") else "";
-    return .{ p, u };
-}
-
 /// Append file `p` whole to `out`; false when it cannot be opened.
 fn readAll(p: []const u8, out: *Buf) bool {
     const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
@@ -65,24 +58,57 @@ pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.md", .{ d, name }) catch continue;
         if (readAll(p, out)) return true;
     }
-    for (skillDirs(root, &b1, &b2)) |d| {
-        if (d.len == 0) continue;
-        var pb: [4400]u8 = undefined;
-        const p = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ d, name }) catch continue;
-        var t = Buf.init(1 << 20);
-        defer t.free();
-        if (!readAll(p, &t)) continue;
-        var db: [1024]u8 = undefined;
-        const desc = if (skills.parse(t.items(), &db)) |m| m.desc else "";
-        const body = std.mem.trim(u8, split(t.items()).body, " \t\r\n");
-        out.print("---\ndescription: {s}\n---\n<skill name=\"{s}\" location=\"{s}\">\nReferences are relative to {s}.\n\n{s}\n</skill>\n", .{ desc, name, p, p[0 .. p.len - "/SKILL.md".len], body });
-        return true;
-    }
     for (builtin) |bi| if (std.mem.eql(u8, bi.name, name)) {
         out.add(bi.body);
         return true;
     };
     return false;
+}
+
+pub const Kind = enum { prompt, builtin, skill };
+
+/// `text` ("/name args") as the message to send, in `out`, and the command's description in
+/// `desc`; null when `name` is no prompt command. A prompt's placeholders are filled (expand); a
+/// skill's text is never touched.
+pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) error{ UnknownSkill, TooBig, Unreadable }!?Kind {
+    const end = std.mem.indexOfAny(u8, text, " \t\n") orelse text.len;
+    const name = text[1..end];
+    const args = std.mem.trim(u8, text[end..], " \t\n");
+    if (std.mem.startsWith(u8, name, "skill:")) {
+        const sk = skills.find(name[6..]) orelse return error.UnknownSkill;
+        var t = Buf.init(1 << 20);
+        defer t.free();
+        if (!readAll(sk.path, &t)) return error.Unreadable;
+        if (t.full()) return error.TooBig;
+        const body = std.mem.trim(u8, split(lf(t.items())).body, " \t\r\n");
+        out.print("<skill name=\"{s}\" location=\"{s}\">\nReferences are relative to {s}.\n\n", .{ sk.name, sk.path, sk.path[0 .. sk.path.len - "/SKILL.md".len] });
+        out.add(body);
+        out.add("\n</skill>");
+        if (args.len > 0) {
+            out.add("\n\n");
+            out.add(args);
+        }
+        desc.add(sk.desc);
+        return .skill;
+    }
+    var raw = Buf.init(1 << 20);
+    defer raw.free();
+    if (!load(root, name, &raw)) return null;
+    const s = split(raw.items());
+    expand(s.body, args, out);
+    desc.add(s.description);
+    return if (builtIn(name, raw.items())) .builtin else .prompt;
+}
+
+/// `text` with each CRLF made LF, in place.
+fn lf(text: []u8) []u8 {
+    var n: usize = 0;
+    for (text, 0..) |c, i| {
+        if (c == '\r' and i + 1 < text.len and text[i + 1] == '\n') continue;
+        text[n] = c;
+        n += 1;
+    }
+    return text[0..n];
 }
 
 /// Whether `text` is the built-in prompt `name` (no file replaced it).
@@ -142,15 +168,11 @@ pub fn expand(body: []const u8, args: []const u8, out: *Buf) void {
     }
 }
 
-/// Every prompt command, "/name\tdescription" per line, project first, no repeats.
+/// Every prompt command, "/name\tdescription" per line, project first, no repeats, then the skills.
 pub fn list(root: []const u8, out: *Buf) void {
     var b1: [4200]u8 = undefined;
     var b2: [4200]u8 = undefined;
-    var b3: [4200]u8 = undefined;
-    var b4: [4200]u8 = undefined;
-    const pd = dirs(root, &b1, &b2);
-    const sd = skillDirs(root, &b3, &b4);
-    for ([_][]const u8{ pd[0], pd[1], sd[0], sd[1] }, 0..) |d, i| {
+    for (dirs(root, &b1, &b2)) |d| {
         if (d.len == 0) continue;
         const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch continue;
         defer sys.close(dfd);
@@ -164,16 +186,13 @@ pub fn list(root: []const u8, out: *Buf) void {
                 const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
                 off += e.reclen;
                 const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
-                if (i >= 2) {
-                    if (nm.len > 0 and nm[0] != '.') add(out, root, nm); // a skill folder; add() skips one without SKILL.md
-                    continue;
-                }
                 if (!std.mem.endsWith(u8, nm, ".md") or nm.len < 4) continue;
                 add(out, root, nm[0 .. nm.len - 3]);
             }
         }
     }
     for (builtin) |bi| add(out, root, bi.name);
+    for (skills.all()) |sk| out.print("/skill:{s}\t{s}\n", .{ sk.name, skills.cut(sk.desc, 80) });
 }
 
 fn add(out: *Buf, root: []const u8, name: []const u8) void {
@@ -205,4 +224,10 @@ test "front matter gives the description" {
     try std.testing.expectEqualStrings("say hi", s.description);
     try std.testing.expectEqualStrings("hello $ARGUMENTS\n", s.body);
     try std.testing.expectEqualStrings("plain", split("plain").body);
+}
+
+test "a skill's body: CRLF front matter dropped, `$` left alone" {
+    var raw = "---\r\nname: x\r\n---\r\nawk '{print $1}' \"$2\" $ARGUMENTS\r\n".*;
+    const body = std.mem.trim(u8, split(lf(&raw)).body, " \t\r\n");
+    try std.testing.expectEqualStrings("awk '{print $1}' \"$2\" $ARGUMENTS", body);
 }

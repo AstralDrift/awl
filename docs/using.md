@@ -164,10 +164,12 @@ working.
   `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
   notes agents read at the start of every session, or edits the one there, and ends with what it
   wrote) are built in; a file with the same name replaces them.
-- A skill runs as `/NAME args` too (`.agents/skills/NAME/SKILL.md`, the project's first): its text
-  without front matter goes in a `<skill>` block that names its folder, the words after it follow.
-  A prompt file of the same name wins. This is how a skill marked `disable-model-invocation: true`,
-  which the model is never shown, is used at all.
+- A skill runs as `/skill:NAME args`, NAME from its front matter (`.agents/skills/*/SKILL.md`,
+  the project's first; a home skill of the same name is hidden). Its text goes as written, `$1`
+  and `$ARGUMENTS` included, without front matter, in a `<skill>` block that names its file; the
+  words after it follow the block. `-p "/skill:NAME args"` and `-p /review` expand the same way.
+  This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
+  used at all. A SKILL.md of 1 MiB or more is refused, not cut.
 
 ## Background agents (←)
 

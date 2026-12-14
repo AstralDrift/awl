@@ -1986,9 +1986,19 @@ def prompt_commands():
     cfg = os.path.join(d, "cfg")
     os.makedirs(os.path.join(cfg, "awl", "prompts"))
     open(os.path.join(cfg, "awl", "prompts", "fixit.md"), "w").write("---\ndescription: fix one thing\n---\nFix $1 now. Context: $ARGUMENTS\n")
-    sk = os.path.join(d, ".agents", "skills", "tdd")
-    os.makedirs(sk)
-    open(os.path.join(sk, "SKILL.md"), "w").write("---\nname: tdd\ndescription: >\n  Write the failing\n  test first.\ndisable-model-invocation: true\n---\n\n# TDD\nRed, green, refactor.\n")
+    home = os.path.join(d, "home")
+    def skill(root, folder, text):
+        p = os.path.join(root, ".agents", "skills", folder)
+        os.makedirs(p)
+        open(os.path.join(p, "SKILL.md"), "wb").write(text.encode())
+        return p
+    # CRLF, shell `$` that must arrive as written, a home skill of the same name the project's hides
+    sk = skill(d, "tdd", "---\r\nname: tdd\r\ndescription: >\r\n  Write the failing\r\n  test first.\r\ndisable-model-invocation: true\r\n---\r\n\r\n# TDD\r\nRun awk '{print $1}' \"$2\" for $5, not $ARGUMENTS.\r\n")
+    skill(home, "tdd", "---\nname: tdd\ndescription: home tdd\n---\nHOME TDD\n")
+    hk = skill(home, "help-folder", "---\nname: help\ndescription: a skill named help\n---\nHELP SKILL\n")
+    skill(home, "big", "---\nname: big\ndescription: too big\n---\n" + "x" * (1 << 20))
+    tdd_block = (f'<skill name="tdd" location="{sk}/SKILL.md">\nReferences are relative to {sk}.\n\n'
+                 '# TDD\nRun awk \'{print $1}\' "$2" for $5, not $ARGUMENTS.\n</skill>')
     sp = os.path.join(d, "s.json")
     json.dump([{"content": "on it"}], open(sp, "w"))
     lg = os.path.join(d, "req.jsonl")
@@ -1997,7 +2007,7 @@ def prompt_commands():
     pid, f = pty.fork()
     if pid == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url))
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home))
     fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     out = [b""]
 
@@ -2024,11 +2034,26 @@ def prompt_commands():
         check("/fixit: front matter dropped, $1 and $ARGUMENTS filled", last_user() == "Fix parser now. Context: parser quickly", last_user())
         sysp = json.loads(open(lg).readline())["messages"][0]["content"]
         out[0] = b""
-        os.write(f, b"/tdd the parser\r")
+        os.write(f, b"/skill:tdd the parser\r")
         until("on it")
-        skf = os.path.join(sk, "SKILL.md")
-        check("/tdd runs a skill the model may not invoke: body wrapped, words after it",
-              "- tdd:" not in sysp and last_user() == f'<skill name="tdd" location="{skf}">\nReferences are relative to {sk}.\n\n# TDD\nRed, green, refactor.\n</skill>\n\nthe parser', last_user())
+        check("/skill:tdd: the project's skill byte for byte ($1, $ARGUMENTS kept, CRLF front matter dropped), words after it",
+              "- tdd:" not in sysp and last_user() == tdd_block + "\n\nthe parser", last_user())
+        out[0] = b""
+        os.write(f, b"/skill:tdd\r")
+        until("on it")
+        check("/skill:tdd with no words: the block alone", last_user() == tdd_block, last_user())
+        out[0] = b""
+        os.write(f, b"/skill:help go\r")
+        until("on it")
+        check("/skill:help: named by its front matter, not its folder; a TUI command of that name is no clash",
+              "- help (folder help-folder): a skill named help" in sysp and last_user().startswith(f'<skill name="help" location="{hk}/SKILL.md">') and last_user().endswith("HELP SKILL\n</skill>\n\ngo"), (last_user(), sysp[-300:]))
+        n = len(open(lg).readlines())
+        out[0] = b""
+        os.write(f, b"/tdd x\r")
+        check("/tdd: no request, the note names /skill:tdd", until("the skill runs as /skill:tdd") and len(open(lg).readlines()) == n, out[0][-300:])
+        out[0] = b""
+        os.write(f, b"/skill:big\r")
+        check("/skill:big: a SKILL.md over 1 MiB is refused, not cut", until("1 MiB or more; not sent") and len(open(lg).readlines()) == n, out[0][-300:])
         out[0] = b""
         os.write(f, b"/review focus on the parser\r")
         until("on it")
@@ -2071,7 +2096,7 @@ def prompt_commands():
         until("session ")
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
-        check("/help: a skill's folded description beside its name", re.search(r"^  /tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
+        check("/help: a skill's folded description beside its name", re.search(r"^  /skill:tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
         check("/help: each command on a row with what it does, two columns at 100",
               re.search(r"^  /resume \[N\] +open a saved conversation +/expand +the last tool output in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
@@ -2079,6 +2104,18 @@ def prompt_commands():
         check("/help: keys and commands in the text color, what they do muted",
               sgr(b"Ctrl-P") and sgr(b"Ctrl-P") != sgr(b"switch model") and sgr(b"Ctrl-P") == sgr(b"/resume") and sgr(b"switch model") == sgr(b"open a saved"),
               (sgr(b"Ctrl-P"), sgr(b"switch model"), sgr(b"/resume"), sgr(b"open a saved")))
+        # -p expands the same commands; other text goes as typed
+        penv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home)
+        n = len(open(lg).readlines())
+        r = subprocess.run([AWL, "-p", "/skill:tdd go"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p /skill:tdd: expanded as in the TUI", r.returncode == 0 and last_user() == tdd_block + "\n\ngo", (r.returncode, last_user(), r.stderr[-300:]))
+        r = subprocess.run([AWL, "-p", "/review"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p /review: the built-in prompt", r.returncode == 0 and last_user().startswith("Review the changes in this repository"), last_user()[:100])
+        r = subprocess.run([AWL, "-p", "/etc/hosts is odd"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p with a path: sent as typed", r.returncode == 0 and last_user() == "/etc/hosts is odd", last_user()[:100])
+        n = len(open(lg).readlines())
+        r = subprocess.run([AWL, "-p", "/skill:nope"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p /skill:nope: an error, no request", r.returncode != 0 and b"no such skill" in r.stderr and len(open(lg).readlines()) == n, (r.returncode, r.stderr[-200:]))
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)

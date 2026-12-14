@@ -13,8 +13,32 @@ const max_desc = 160;
 
 pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 
+/// Every skill found at startup, the project's first: a name the project has hides the home one.
+/// `/skill:NAME` (prompts.zig) and the command picker read this, not the disk.
+pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8 };
+var table: [64]Skill = undefined;
+var known: usize = 0;
+var store: [64 << 10]u8 = undefined; // the table's strings
+var stored: usize = 0;
+
+pub fn all() []const Skill {
+    return table[0..known];
+}
+
+pub fn find(name: []const u8) ?Skill {
+    for (table[0..known]) |s| if (std.mem.eql(u8, s.name, name)) return s;
+    return null;
+}
+
+fn keep(s: []const u8) ?[]const u8 {
+    if (stored + s.len > store.len) return null;
+    @memcpy(store[stored .. stored + s.len], s);
+    stored += s.len;
+    return store[stored - s.len .. stored];
+}
+
 /// Parse `name` and `description` from YAML frontmatter. `model` is false for a skill marked
-/// `disable-model-invocation: true`: only the user invokes it (/name, prompts.zig). Handles inline values (quoted or
+/// `disable-model-invocation: true`: only the user invokes it (/skill:NAME, prompts.zig). Handles inline values (quoted or
 /// not) and folded/literal blocks (`>`, `>-`, `|`) whose lines are indented. The folded
 /// description is joined into `out` with single spaces.
 pub fn parse(text: []const u8, out: []u8) ?Meta {
@@ -66,8 +90,11 @@ fn join(out: []u8, n0: usize, s: []const u8) usize {
     return n + k;
 }
 
-/// Append a "# Skills" section for every skill found in `dirs` (missing dirs are skipped).
+/// Append a "# Skills" section for every skill found in `dirs` (missing dirs are skipped), and
+/// fill the table all() returns.
 pub fn add(head: *Buf, dirs: []const []const u8) usize {
+    known = 0;
+    stored = 0;
     var count: usize = 0;
     for (dirs) |dir| {
         if (dir.len == 0) continue;
@@ -75,11 +102,11 @@ pub fn add(head: *Buf, dirs: []const []const u8) usize {
         defer sys.close(dfd);
         var b: [8192]u8 align(8) = undefined;
         var listed_dir = false;
-        while (count < max_skills) {
+        while (known < table.len) {
             const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch break;
             if (got == 0) break;
             var off: usize = 0;
-            while (off < got and count < max_skills) {
+            while (off < got and known < table.len) {
                 const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
                 off += e.reclen;
                 const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
@@ -91,7 +118,14 @@ pub fn add(head: *Buf, dirs: []const []const u8) usize {
                 @import("sandbox.zig").showSkill(path[0 .. path.len - "/SKILL.md".len]);
                 var db: [1024]u8 = undefined;
                 const m = parse(text, &db) orelse continue;
-                if (!m.model) continue;
+                if (find(m.name) != null) continue; // the project's comes first
+                table[known] = .{
+                    .name = keep(m.name) orelse continue,
+                    .desc = keep(m.desc) orelse continue,
+                    .path = keep(path) orelse continue,
+                };
+                known += 1;
+                if (!m.model or count == max_skills) continue;
                 if (count == 0) bufm.escape(head, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool before you start, then follow it.");
                 var lb: [1600]u8 = undefined;
                 if (!listed_dir) {
@@ -99,7 +133,10 @@ pub fn add(head: *Buf, dirs: []const []const u8) usize {
                     listed_dir = true;
                 }
                 const desc = cut(m.desc, max_desc);
-                bufm.escape(head, std.fmt.bufPrint(&lb, "\n- {s}: {s}{s}", .{ m.name, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
+                // The model reads <dir>/<name>/SKILL.md: a folder named otherwise is given.
+                var fb2: [300]u8 = undefined;
+                const folder = if (std.mem.eql(u8, name, m.name)) "" else std.fmt.bufPrint(&fb2, " (folder {s})", .{name}) catch "";
+                bufm.escape(head, std.fmt.bufPrint(&lb, "\n- {s}{s}: {s}{s}", .{ m.name, folder, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
                 count += 1;
             }
         }

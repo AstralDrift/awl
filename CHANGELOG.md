@@ -27,9 +27,11 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
-**A skill runs as `/NAME`** ([docs/using.md](docs/using.md)). `/tdd args` sends `.agents/skills/tdd/SKILL.md`
-(the project's, else the home one) without its front matter, in a `<skill>` block naming its folder, with
-the words after it; the picker and `/help` list skills with their descriptions. A skill marked
+**A skill runs as `/skill:NAME`** ([docs/using.md](docs/using.md)). `/skill:tdd args` sends the skill
+named `tdd` in its front matter (the project's, else the home one) as written, without its front
+matter (CRLF too), in a `<skill>` block naming its file, the words after it; in the TUI and with `-p`,
+where `/review` and prompt files now expand too. No skill name can clash with a TUI command. The
+picker and `/help` list skills from the index read at startup. A skill marked
 `disable-model-invocation: true` was never shown to the model and could not be run either.
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
