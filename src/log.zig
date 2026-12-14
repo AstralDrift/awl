@@ -272,6 +272,15 @@ pub const Stats = struct {
     start: ?i64 = null, // first and last recorded time
     last: ?i64 = null,
     worked_ms: u64 = 0, // the runs' own durations
+    model_ms: u64 = 0, // where they went: model requests, the waits for their first tokens among it,
+    first_ms: u64 = 0,
+    first_missing: usize = 0, // replies with no ttft_ms (recorded before it; null: no token came): first_ms is not known
+    first_hidden: bool = false, // a reply's reasoning was not streamed: first_ms is to the first visible token
+    tool_ms: u64 = 0, // tool calls (one at a time), the waits for the user's approval among it
+    asked_ms: u64 = 0,
+    retry_ms: u64 = 0, // from a failed request's end to the next request: awl's backoff
+    retry_from: ?i64 = null, // the end of a failed request when the next event is the retry
+    compact_ms: u64 = 0, // /compact's summary requests between runs, their retry waits among it: in no run's duration
     run_in: u64 = 0, // tokens of the run in progress; at its end record, of the run that just ended
     run_out: u64 = 0,
     run_open: bool = false,
@@ -311,6 +320,8 @@ pub const Stats = struct {
 
     pub fn add(st: *Stats, e: *const Event, a: std.mem.Allocator) void {
         const eq = std.mem.eql;
+        const retry_from = st.retry_from;
+        st.retry_from = null;
         if (e.t) |t| {
             if (st.start == null) st.start = t;
             st.last = t + @as(i64, @intCast(if (e.kind == .end) 0 else @min(e.rec.num("ms") orelse 0, 1 << 40))); // an end record is stamped at the end
@@ -337,17 +348,32 @@ pub const Stats = struct {
             .reply, .request => {
                 if (e.rec.raw.len == 0) return;
                 st.requests += 1;
-                if (!st.run_open) st.openRun();
                 st.in += e.rec.num("in") orelse 0;
                 st.out += e.rec.num("out") orelse 0;
-                st.run_in += e.rec.num("in") orelse 0;
-                st.run_out += e.rec.num("out") orelse 0;
                 st.cached += e.rec.num("cached") orelse 0;
+                const ms = e.rec.num("ms") orelse 0;
+                const outside = !st.run_open and eq(u8, e.rec.str("purpose"), "summary"); // /compact typed between runs
+                if (outside) st.compact_ms += ms else {
+                    if (!st.run_open) st.openRun();
+                    st.run_in += e.rec.num("in") orelse 0;
+                    st.run_out += e.rec.num("out") orelse 0;
+                    st.model_ms += ms;
+                    if (e.rec.num("ttft_ms")) |f| st.first_ms += f else if (!e.rec.has("ttft_ms") and e.rec.opt("error") == null) st.first_missing += 1;
+                    if (e.rec.flag("reasoning_hidden")) st.first_hidden = true;
+                }
+                if (e.t) |t| {
+                    if (retry_from) |from| {
+                        const gap: u64 = @intCast(@max(0, t - from));
+                        if (outside) st.compact_ms += gap else st.retry_ms += gap;
+                    }
+                    if (e.rec.opt("error") != null) st.retry_from = t + @as(i64, @intCast(@min(ms, 1 << 40)));
+                }
                 if (e.rec.flag("estimated")) st.estimated = true;
                 if (e.rec.opt("model")) |m| st.model = m;
             },
             .tool => {
                 st.tools += 1;
+                st.tool_ms += e.rec.num("ms") orelse 0;
                 const z = e.status;
                 const not_run = eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "invalid") or eq(u8, z, "cut") or eq(u8, z, "skipped") or eq(u8, z, "unknown") or eq(u8, z, "unfinished");
                 if (eq(u8, z, "unfinished")) st.unfinished += 1;
@@ -369,6 +395,7 @@ pub const Stats = struct {
                 }
             },
             .approval => {
+                st.asked_ms += e.rec.num("ms") orelse 0;
                 const ans = e.rec.str("answer");
                 if (eq(u8, ans, "no")) st.no += 1 else if (!eq(u8, ans, "stop")) {
                     st.yes += 1;
@@ -956,11 +983,67 @@ fn requestTail(o: *Buf, r: Rec) void {
     var ib: [16]u8 = undefined;
     var ob: [16]u8 = undefined;
     var cb: [16]u8 = undefined;
-    if (r.num("ms")) |m| o.print(" · {s}", .{fmtDur(m, &db)});
+    if (r.num("ms")) |m| {
+        o.print(" · {s}", .{fmtDur(m, &db)});
+        if (r.num("ttft_ms")) |f| if (f <= m) {
+            var fb: [24]u8 = undefined;
+            const hidden = r.flag("reasoning_hidden");
+            o.print(" (first {s}token {s}", .{ if (hidden) "visible " else "", fmtDur(f, &fb) });
+            if (!r.flag("estimated")) if (tokRate(m, f, r.num("last_ms") orelse m, r.num("out") orelse 0, hidden)) |v| o.print(", {d} tok/s", .{v});
+            o.byte(')');
+        };
+    }
     if (r.num("in")) |n| {
         o.print(" · {s}↑{s} ↓{s}", .{ if (r.flag("estimated")) "~" else "", fmtTokens(n, &ib), fmtTokens(r.num("out") orelse 0, &ob) });
         if (r.num("cached")) |c| if (c > 0) o.print(" ({s} cached)", .{fmtTokens(c, &cb)});
     }
+}
+
+/// Generation speed of one request, from the server's output count (`out`): the tokens after the first
+/// over the time from the first token to the last (`ms` for a record from before `last_ms`). The whole
+/// request (`ms`) instead when that window cannot hold them: reasoning the server did not stream
+/// (`hidden`), or over 3000 tok/s, a burst of tokens generated before they were sent (a buffering
+/// proxy, a call sent whole). null for one token or none.
+fn tokRate(ms: u64, ttft: u64, last: u64, out: u64, hidden: bool) ?u64 {
+    if (out < 2 or ms == 0) return null;
+    if (!hidden and last > ttft and (out - 1) * 1000 <= 3000 * (last - ttft)) return (out - 1) * 1000 / (last - ttft);
+    return out * 1000 / ms;
+}
+
+test "tokRate: the window from the first token to the last, or the whole request when it cannot hold them" {
+    try std.testing.expectEqual(@as(?u64, 48), tokRate(1500, 700, 1500, 40, false)); // a record from before last_ms
+    try std.testing.expectEqual(@as(?u64, 38), tokRate(1500, 700, 1200, 20, false)); // 19 over 500 ms, not 26 to the body's end
+    try std.testing.expectEqual(@as(?u64, 487), tokRate(615, 602, 606, 300, false)); // a burst: 299 in 4 ms
+    try std.testing.expectEqual(@as(?u64, 3000), tokRate(1000, 0, 1000, 3001, false)); // at the cap, the window still
+    try std.testing.expectEqual(@as(?u64, 525), tokRate(952, 651, 950, 500, true)); // 490 of 500 reasoned out of view
+    try std.testing.expectEqual(@as(?u64, 1000), tokRate(900, 900, 900, 900, false)); // one event: no window
+    try std.testing.expectEqual(@as(?u64, null), tokRate(1500, 700, 1500, 1, false));
+    try std.testing.expectEqual(@as(?u64, null), tokRate(0, 0, 0, 40, false));
+}
+
+test "requestTail: no speed for an estimated count or one token; hidden reasoning says first visible token" {
+    var mem: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&mem);
+    const cases = [_][2][]const u8{
+        .{ "{\"ms\":1500,\"ttft_ms\":700,\"last_ms\":1200,\"in\":9,\"out\":20}", " · 1.5s (first token 700ms, 38 tok/s) · ↑9 ↓20" },
+        .{ "{\"ms\":1500,\"ttft_ms\":700,\"last_ms\":1200,\"in\":9,\"out\":20,\"estimated\":true}", " · 1.5s (first token 700ms) · ~↑9 ↓20" },
+        .{ "{\"ms\":1500,\"ttft_ms\":700,\"last_ms\":700,\"in\":9,\"out\":1}", " · 1.5s (first token 700ms) · ↑9 ↓1" },
+        .{ "{\"ms\":615,\"ttft_ms\":602,\"last_ms\":606,\"in\":9,\"out\":300}", " · 615ms (first token 602ms, 487 tok/s) · ↑9 ↓300" },
+        .{ "{\"ms\":952,\"ttft_ms\":651,\"last_ms\":950,\"in\":9,\"out\":500,\"reasoning_tokens\":490,\"reasoning_hidden\":true}", " · 952ms (first visible token 651ms, 525 tok/s) · ↑9 ↓500" },
+    };
+    for (cases) |c| {
+        var o = Buf.init(1024);
+        defer o.free();
+        requestTail(&o, Rec{ .raw = c[0], .mem = &fba });
+        try std.testing.expectEqualStrings(c[1], o.items());
+    }
+}
+
+/// The runs' time that was not a request, a call or a retry wait: awl itself, cutting context. null
+/// when it is not known: a run with no end record (killed) has requests and calls but no duration.
+fn otherMs(st: *const Stats) ?u64 {
+    if (st.no_end > 0) return null;
+    return st.worked_ms -| st.model_ms -| st.tool_ms -| st.retry_ms;
 }
 
 /// The lines under a timeline: what ran, what did not, what changed, what it cost.
@@ -998,6 +1081,15 @@ pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
         if (st.cached > 0) o.print(" ({s} cached)", .{fmtTokens(st.cached, &cb)});
         o.print(", worked {s}", .{fmtDur(st.worked_ms, &db)});
         if (st.resets > 0) o.print(", {d} context reset{s}", .{ st.resets, if (st.resets == 1) "" else "s" });
+        if (st.worked_ms > 0) {
+            var b: [4][16]u8 = undefined;
+            o.print("\n  time: model {s} (", .{fmtDur(st.model_ms, &b[0])});
+            if (st.first_missing > 0) o.add("first tokens unknown") else o.print("{s} to first {s}tokens", .{ fmtDur(st.first_ms, &b[1]), if (st.first_hidden) "visible " else "" });
+            o.print(") · tools {s} ({s} waiting for you)", .{ fmtDur(st.tool_ms, &b[2]), fmtDur(st.asked_ms, &b[3]) });
+            if (st.retry_ms > 0) o.print(" · retry waits {s}", .{fmtDur(st.retry_ms, &b[0])});
+            if (otherMs(st)) |x| o.print(" · other {s}", .{fmtDur(x, &db)}) else o.print(" · other unknown ({d} run{s} with no end)", .{ st.no_end, if (st.no_end == 1) "" else "s" });
+        }
+        if (st.compact_ms > 0) o.print("\n  outside runs: /compact summaries {s}", .{fmtDur(st.compact_ms, &db)});
     } else o.add(" (times, tokens and approvals were not recorded: this session is from before awl kept them)");
     o.byte('\n');
 }
@@ -1501,7 +1593,7 @@ fn jsonRow(o: *Buf, nm: []const u8, p: []const u8, st: *const Stats, t0: ?i64, t
     bufm.str(o, st.model);
     o.add(",\"ui\":");
     bufm.str(o, st.ui);
-    o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"unfinished\":{d},\"no_end\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.requests, st.in, st.out, st.cached, st.worked_ms, st.unfinished, st.no_end });
+    o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"model_ms\":{d},\"first_token_ms\":{?d},\"tool_ms\":{d},\"approval_ms\":{d},\"retry_ms\":{d},\"other_ms\":{?d},\"compact_ms\":{d},\"unfinished\":{d},\"no_end\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.requests, st.in, st.out, st.cached, st.worked_ms, st.model_ms, if (st.first_missing > 0) null else st.first_ms, st.tool_ms, st.asked_ms, st.retry_ms, otherMs(st), st.compact_ms, st.unfinished, st.no_end });
     for (st.files[0..st.n_files], 0..) |f, i| {
         if (i > 0) o.byte(',');
         bufm.str(o, f);
@@ -1572,7 +1664,7 @@ const fixture =
     \\{"awl":"start","t":"2026-12-11T23:59:58.000Z","how":"new","version":"0.1.0","commit":"8d7c9ae","pid":42,"ui":"tui","endpoint":"http://127.0.0.1:8080/v1","model":"m1","mode":"ask","sandbox":"on","network":"ask","context":"fresh","window":0,"system_bytes":5000,"git_branch":"main","git_commit":"16c56bf"}
     \\{"awl":"prompt","t":"2026-12-11T23:59:59.000Z","by":"user"}
     \\{"role":"user","content":"fix the tests"}
-    \\{"awl":"request","t":"2026-12-11T23:59:59.100Z","ms":1500,"model":"m1","in":1200,"out":40,"cached":1000}
+    \\{"awl":"request","t":"2026-12-11T23:59:59.100Z","ms":1500,"ttft_ms":700,"model":"m1","in":1200,"out":40,"cached":1000}
     \\{"role":"assistant","content":"On it.","reasoning_content":"one\ntwo\nthree\nfour\nfive","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make test\"}"}},{"id":"b","type":"function","function":{"name":"write","arguments":"{\"path\":\"a.txt\",\"content\":\"x\"}"}},{"id":"c","type":"function","function":{"name":"bash","arguments":"{\"command\":\"curl example.com\",\"network\":true}"}}]}
     \\{"awl":"approval","t":"2026-12-12T00:00:01.000Z","ms":2500,"for":"command","answer":"prefix","by":"user","prefix":"make"}
     \\{"awl":"tool","t":"2026-12-12T00:00:01.000Z","ms":2900,"tool":"bash","status":"failed","exit":2,"by":"user"}
@@ -1586,7 +1678,7 @@ const fixture =
     \\{"role":"tool","tool_call_id":"c","content":"The user declined network access for this command. Do without it, or ask the user."}
     \\{"awl":"request","t":"2026-12-12T00:00:06.000Z","ms":300,"model":"m1","error":"Status","http":500,"detail":"boom"}
     \\{"awl":"context","t":"2026-12-12T00:00:06.400Z","action":"reset","dropped":12,"tokens":20000}
-    \\{"awl":"request","t":"2026-12-12T00:00:06.500Z","ms":800,"model":"m2","in":300,"out":5,"cached":0}
+    \\{"awl":"request","t":"2026-12-12T00:00:06.500Z","ms":800,"ttft_ms":600,"model":"m2","in":300,"out":5,"cached":0}
     \\{"role":"assistant","content":"Done."}
     \\{"awl":"end","t":"2026-12-12T00:00:07.300Z","outcome":"done","ms":8300}
     \\{"role":"user","content":"tor
@@ -1615,7 +1707,7 @@ test "reader and timeline: a recorded session, as text" {
         \\23:59:59  you
         \\    fix the tests
         \\
-        \\23:59:59  m1 · 1.5s · ↑1.2k ↓40 (1.0k cached)
+        \\23:59:59  m1 · 1.5s (first token 700ms, 48 tok/s) · ↑1.2k ↓40 (1.0k cached)
         \\    thinking: one
         \\    two
         \\    three
@@ -1646,7 +1738,7 @@ test "reader and timeline: a recorded session, as text" {
         \\
         \\00:00:06  context reset: 12 older messages dropped from what the model is sent (about 20.0k tokens now); they stay in this file
         \\
-        \\00:00:06  m2 · 800ms · ↑300 ↓5
+        \\00:00:06  m2 · 800ms (first token 600ms, 20 tok/s) · ↑300 ↓5
         \\    Done.
         \\
         \\00:00:07  run finished · 8.3s · ↑1.5k ↓45
@@ -1657,6 +1749,7 @@ test "reader and timeline: a recorded session, as text" {
         \\  approvals: 2 yes, 1 no · network approvals: 0
         \\  files written: 1 (a.txt)
         \\  totals: 1 prompt, 3 tool calls, 3 model requests, ↑1.5k ↓45 tokens (1.0k cached), worked 8.3s, 1 context reset
+        \\  time: model 2.6s (1.3s to first tokens) · tools 4.5s (4.1s waiting for you) · other 1.1s
         \\
     , o.items());
     // the list's line for it
@@ -1726,6 +1819,112 @@ test "reader: awl stopped mid-run: the calls without a result are shown, and tha
     st.no_end += 1;
     row(&o, opts, 1, &st, st.start, st.last);
     try tst.expectEqualStrings("   1  2026-12-12 10:00  1h00m   p                 m                       2     3     0      24  deploy  [1 failed, stopped mid-run]\n", o.items());
+}
+
+/// The summary's time line and the JSON row's time fields of a session, as `awl log` prints them.
+fn timeOf(text: []const u8, js: *Buf) ![]const u8 {
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(text);
+    defer rd.deinit();
+    var st = Stats{};
+    while (rd.next()) |e| st.add(&e, rd.fba.allocator());
+    if (st.run_open) st.no_end += 1;
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    footer(&o, &st, .{ .zone = &z });
+    jsonRow(js, "s", "/p", &st, st.start, st.last);
+    const s = o.items();
+    const at = std.mem.indexOf(u8, s, "\n  time: ") orelse return error.NoTimeLine;
+    return std.testing.allocator.dupe(u8, s[at + 3 .. s.len - 1]);
+}
+
+test "summary time: retry waits have their own bucket; a missing first token is unknown, not 0; a run with no end leaves other unknown" {
+    const head =
+        \\{"awl":"0.1.0","model":"m","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":1,"ui":"print","endpoint":"http://h","model":"m","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"user"}
+        \\{"role":"user","content":"go"}
+        \\
+    ;
+    const cases = [_][3][]const u8{
+        // two 429s, waits of 1 s and 2 s, then a reply
+        .{
+            head ++
+                \\{"awl":"request","t":"2026-12-12T10:00:00.000Z","ms":20,"model":"m","error":"Status","http":429,"detail":"slow down"}
+                \\{"awl":"request","t":"2026-12-12T10:00:01.020Z","ms":20,"model":"m","error":"Status","http":429,"detail":"slow down"}
+                \\{"awl":"request","t":"2026-12-12T10:00:03.040Z","ms":300,"ttft_ms":200,"last_ms":290,"model":"m","in":9,"out":5,"cached":0}
+                \\{"role":"assistant","content":"hi"}
+                \\{"awl":"end","t":"2026-12-12T10:00:03.344Z","outcome":"done","ms":3344}
+            ,
+            "time: model 340ms (200ms to first tokens) · tools 0ms (0ms waiting for you) · retry waits 3.0s · other 4ms",
+            "\"worked_ms\":3344,\"model_ms\":340,\"first_token_ms\":200,\"tool_ms\":0,\"approval_ms\":0,\"retry_ms\":3000,\"other_ms\":4,",
+        },
+        // recorded before ttft_ms: the wait is not known
+        .{
+            head ++
+                \\{"awl":"request","t":"2026-12-12T10:00:00.000Z","ms":1101,"model":"m","in":9,"out":5,"cached":0}
+                \\{"role":"assistant","content":"hi"}
+                \\{"awl":"end","t":"2026-12-12T10:00:01.110Z","outcome":"done","ms":1110}
+            ,
+            "time: model 1.1s (first tokens unknown) · tools 0ms (0ms waiting for you) · other 9ms",
+            "\"worked_ms\":1110,\"model_ms\":1101,\"first_token_ms\":null,\"tool_ms\":0,\"approval_ms\":0,\"retry_ms\":0,\"other_ms\":9,",
+        },
+        // an empty reply (no token arrived: ttft_ms null) leaves the other replies' first tokens known
+        .{
+            head ++
+                \\{"awl":"request","t":"2026-12-12T10:00:00.000Z","ms":301,"ttft_ms":null,"model":"m","in":9,"out":0,"cached":0}
+                \\{"awl":"request","t":"2026-12-12T10:00:00.301Z","ms":300,"ttft_ms":200,"last_ms":290,"model":"m","in":9,"out":5,"cached":0}
+                \\{"role":"assistant","content":"hi"}
+                \\{"awl":"end","t":"2026-12-12T10:00:00.610Z","outcome":"done","ms":610}
+            ,
+            "time: model 601ms (200ms to first tokens) · tools 0ms (0ms waiting for you) · other 9ms",
+            "\"worked_ms\":610,\"model_ms\":601,\"first_token_ms\":200,\"tool_ms\":0,\"approval_ms\":0,\"retry_ms\":0,\"other_ms\":9,",
+        },
+        // killed during a call, resumed: the first run's time is not in worked; hidden reasoning: first visible
+        .{
+            head ++
+                \\{"awl":"request","t":"2026-12-12T10:00:00.000Z","ms":1500,"ttft_ms":1400,"last_ms":1490,"model":"m","in":9,"out":5,"cached":0}
+                \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sleep 30\"}"}}]}
+                \\{"awl":"start","t":"2026-12-12T10:00:04.000Z","how":"resume","version":"0.1.0","commit":"abc","pid":2,"ui":"print","endpoint":"http://h","model":"m","mode":"auto","sandbox":"on","network":"ask"}
+                \\{"awl":"prompt","t":"2026-12-12T10:00:04.000Z","by":"user"}
+                \\{"role":"user","content":"again"}
+                \\{"awl":"request","t":"2026-12-12T10:00:04.000Z","ms":200,"ttft_ms":150,"last_ms":190,"model":"m","in":9,"out":50,"cached":0,"reasoning_tokens":45,"reasoning_hidden":true}
+                \\{"role":"assistant","content":"hi"}
+                \\{"awl":"end","t":"2026-12-12T10:00:04.200Z","outcome":"done","ms":200}
+            ,
+            "time: model 1.7s (1.5s to first visible tokens) · tools 0ms (0ms waiting for you) · other unknown (1 run with no end)",
+            "\"worked_ms\":200,\"model_ms\":1700,\"first_token_ms\":1550,\"tool_ms\":0,\"approval_ms\":0,\"retry_ms\":0,\"other_ms\":null,",
+        },
+        // /compact between runs: its summary request (and its retry wait) is outside every run, so not in worked or model
+        .{
+            head ++
+                \\{"awl":"request","t":"2026-12-12T10:00:00.000Z","ms":200,"ttft_ms":200,"last_ms":200,"model":"m","in":9,"out":5,"cached":0}
+                \\{"role":"assistant","content":"hi"}
+                \\{"awl":"end","t":"2026-12-12T10:00:00.201Z","outcome":"done","ms":201}
+                \\{"awl":"request","t":"2026-12-12T10:00:01.000Z","ms":20,"model":"m","purpose":"summary","error":"Status","http":503,"detail":"busy"}
+                \\{"awl":"request","t":"2026-12-12T10:00:02.020Z","ms":3000,"ttft_ms":3000,"last_ms":3000,"model":"m","purpose":"summary","in":9,"out":5,"cached":0}
+                \\{"awl":"prompt","t":"2026-12-12T10:00:06.000Z","by":"user"}
+                \\{"role":"user","content":"third"}
+                \\{"awl":"request","t":"2026-12-12T10:00:06.000Z","ms":200,"ttft_ms":200,"last_ms":200,"model":"m","in":9,"out":5,"cached":0}
+                \\{"role":"assistant","content":"x"}
+                \\{"awl":"end","t":"2026-12-12T10:00:06.201Z","outcome":"done","ms":201}
+            ,
+            "time: model 400ms (400ms to first tokens) · tools 0ms (0ms waiting for you) · other 2ms\n  outside runs: /compact summaries 4.0s",
+            "\"worked_ms\":402,\"model_ms\":400,\"first_token_ms\":400,\"tool_ms\":0,\"approval_ms\":0,\"retry_ms\":0,\"other_ms\":2,\"compact_ms\":4020,",
+        },
+    };
+    for (cases) |c| {
+        var js = Buf.init(1 << 16);
+        defer js.free();
+        const line = try timeOf(c[0], &js);
+        defer std.testing.allocator.free(line);
+        try std.testing.expectEqualStrings(c[1], line);
+        if (std.mem.indexOf(u8, js.items(), c[2]) == null) {
+            std.debug.print("{s}\n", .{js.items()});
+            return error.TestExpectedEqual;
+        }
+    }
 }
 
 test "reader: a session from before records reads the same, with no times and statuses read off the results" {

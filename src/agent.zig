@@ -1151,16 +1151,25 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
 var req_purpose: []const u8 = "";
 
 /// The `request` record of one model request (each retry is one): when it started, how long it
-/// took, the model asked, the tokens it used (the server's count, or `estimated`), and the error
-/// when it failed. The assistant message it produced, if any, is the next line.
+/// took, how long until its first token and its last (`ttft_ms`, `last_ms`; the first: connecting, the server's queue and reading the
+/// prompt, apart from generating; ttft_ms null for a reply with no token), the model asked, the tokens it used (the server's count, or
+/// `estimated`), and the error when it failed. The assistant message it produced, if any, is the next line.
 fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
     const w = session.event("request", t_wall) orelse return;
-    w.print(",\"ms\":{d},\"model\":", .{(sys.nowNs() - t0) / std.time.ns_per_ms});
+    w.print(",\"ms\":{d}", .{(sys.nowNs() - t0) / std.time.ns_per_ms});
+    if (turn.first_ns > t0) w.print(",\"ttft_ms\":{d},\"last_ms\":{d}", .{ (turn.first_ns - t0) / std.time.ns_per_ms, (turn.last_ns - t0) / std.time.ns_per_ms }) else if (err == null) w.add(",\"ttft_ms\":null"); // an empty reply: no token came (not a record from before ttft_ms)
+    w.add(",\"model\":");
     bufm.str(w, cfg.model);
     if (req_purpose.len > 0) w.print(",\"purpose\":\"{s}\"", .{req_purpose});
     if (use) |u| {
         w.print(",\"in\":{d},\"out\":{d},\"cached\":{d}", .{ u.input, u.output, u.cached });
         if (u.estimated > 0) w.add(",\"estimated\":true");
+        // Reasoning the server counted but did not stream (hidden or summarized thinking, under one byte
+        // a token): the first token streamed is not the first generated, so the viewer times it whole.
+        if (turn.reasoning_tokens > 0) {
+            w.print(",\"reasoning_tokens\":{d}", .{turn.reasoning_tokens});
+            if (turn.reasoning_bytes < turn.reasoning_tokens) w.add(",\"reasoning_hidden\":true");
+        }
     }
     if (err) |e| {
         w.print(",\"error\":\"{s}\"", .{@errorName(e)});

@@ -67,6 +67,9 @@ pub const Turn = struct {
     overflow: bool = false,
     // Reasoning passed think_max before any content or call (AWL_THINK_MAX): the stream was stopped there.
     think_cut: bool = false,
+    first_ns: u64 = 0, // when the first reasoning, text or call arrived (sys.nowNs), 0 before
+    last_ns: u64 = 0, // when the last one arrived: the end of generating, before the usage event and the body's end
+    reasoning_tokens: u64 = 0, // of completion_tokens, the server's count of reasoning (0 when it does not say)
 
     pub fn reset(self: *Turn) void {
         self.content.reset();
@@ -85,6 +88,9 @@ pub const Turn = struct {
         self.length_cut = false;
         self.overflow = false;
         self.think_cut = false;
+        self.first_ns = 0;
+        self.last_ns = 0;
+        self.reasoning_tokens = 0;
     }
 };
 
@@ -109,6 +115,7 @@ const Chunk = struct {
     usage: ?struct {
         prompt_tokens: Int(u64) = .{ .v = 0 },
         completion_tokens: Int(u64) = .{ .v = 0 },
+        completion_tokens_details: ?struct { reasoning_tokens: ?Int(u64) = null } = null,
         prompt_tokens_details: ?struct { cached_tokens: ?Int(u64) = null } = null, // OpenAI, OpenRouter, vLLM
         prompt_cache_hit_tokens: ?Int(u64) = null, // DeepSeek
     } = null,
@@ -322,6 +329,9 @@ fn event(data: []const u8, t: *Turn) Error!void {
     if (c.usage) |u| {
         t.prompt_tokens = u.prompt_tokens.v;
         t.completion_tokens = u.completion_tokens.v;
+        if (u.completion_tokens_details) |d| {
+            if (d.reasoning_tokens) |x| t.reasoning_tokens = x.v;
+        }
         if (u.prompt_tokens_details) |d| {
             if (d.cached_tokens) |x| t.cached_tokens = x.v;
         }
@@ -329,6 +339,11 @@ fn event(data: []const u8, t: *Turn) Error!void {
     }
     for (c.choices) |ch| {
         const d = ch.delta;
+        // A role-only or empty delta comes before the server has generated anything: not the first token.
+        if ((if (d.tool_calls) |x| x.len > 0 else false) or (if (d.reasoning_content orelse d.reasoning) |x| x.v.len > 0 else false) or (if (d.content) |x| x.v.len > 0 else false)) {
+            t.last_ns = sys.nowNs();
+            if (t.first_ns == 0) t.first_ns = t.last_ns;
+        }
         if (d.reasoning_content orelse d.reasoning) |rs| {
             const s = rs.v;
             t.reasoning_bytes += s.len;
@@ -534,6 +549,32 @@ test "event accumulates content and split tool calls" {
     t.reset();
     try std.testing.expectEqual(@as(usize, 0), t.calls[2].sig.len);
     try std.testing.expectEqual(@as(usize, 0), t.n);
+}
+
+test "the first token: a role-only or empty delta is not one; the last token ends before the usage event" {
+    var t = Turn{};
+    ui.quiet = true;
+    try event("{\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}", &t);
+    try event("{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[]}}]}", &t); // some servers send an empty list
+    try event("{\"choices\":[{\"delta\":{\"content\":\"\",\"reasoning_content\":\"\"}}]}", &t);
+    try std.testing.expectEqual(@as(u64, 0), t.first_ns);
+    try std.testing.expectEqual(@as(u64, 0), t.last_ns);
+    try event("{\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}", &t);
+    const first = t.first_ns;
+    try std.testing.expect(first > 0);
+    try event("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}", &t);
+    try std.testing.expectEqual(first, t.first_ns);
+    try std.testing.expect(t.last_ns >= first);
+    const last = t.last_ns;
+    try event("{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", &t);
+    try event("{\"choices\":[{\"delta\":{\"tool_calls\":[]},\"finish_reason\":\"stop\"}]}", &t);
+    try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":500,\"completion_tokens_details\":{\"reasoning_tokens\":null}}}", &t); // null: not a failed reply
+    try std.testing.expectEqual(@as(u64, 500), t.completion_tokens);
+    try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":500,\"completion_tokens_details\":{\"reasoning_tokens\":490}}}", &t);
+    try std.testing.expectEqual(last, t.last_ns);
+    try std.testing.expectEqual(@as(u64, 490), t.reasoning_tokens);
+    t.reset();
+    try std.testing.expectEqual(@as(u64, 0), t.first_ns + t.last_ns + t.reasoning_tokens);
 }
 
 test "a tool call id of any length comes back whole and still names one call" {
