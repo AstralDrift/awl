@@ -7,7 +7,10 @@ tests/sandbox.sh | ESCAPED-metadata | commands have no route to the cloud metada
 tests/sandbox.sh | INSIDE-shared | commands share a private localhost: a background server is reachable from the next command
 tests/sandbox.sh | network: true refused without a terminal | network: true needs the user's yes; with no terminal the answer is no
 tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes as network: true; with no terminal the answer is no
-tests/tui.py | def lockdown | network: true asks y/n in every mode; a guarded write asks every time
+tests/tui.py | def lockdown | network: true asks y/n in every mode but Full access; a guarded write asks every time
+tests/tui.py | def permission_modes | the four modes: which of an edit, a command, a network: true command and a write outside the project ask, run or are refused (the table in docs/safety.md); outside the project is refused in every mode, Full access too
+tests/e2e.sh | under -p: edit, bash, network, outside, fetch | with no terminal, what a mode would ask about is refused (Supervised: commands and edits; Auto-accept edits: commands; all but Full access: the network); Full access fetches a page on the host's localhost and a network: true command reaches it, unasked
+tests/tui.py | Shift-Tab in Full access goes to Supervised | Shift-Tab never enters Full access (only /mode full or AWL_MODE=full); from Full access it goes to Supervised
 tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off refuses and overrides AWL_SANDBOX_NET=on
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
 tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
@@ -15,6 +18,15 @@ tests/tui.py | /network on: plan-mode commands stay offline | after /network on,
 tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces
+tests/sandbox.sh | ESCAPED-keyring | commands cannot use the kernel keyring: add_key, keyctl and request_key fail with EPERM
+tests/sandbox.sh | ESCAPED-prockeys | /proc/keys and /proc/key-users are unreadable to commands
+tests/sandbox.sh | INSIDE-netkeys | the keyring filter and the hidden /proc/keys hold with AWL_SANDBOX_NET=on in a one-command sandbox too
+src/sandbox.zig | test "sandbox: the filter denies the key, io_uring and vsock calls of every ABI on both architectures, and nothing else" | the keyring, io_uring and vsock calls are refused for 32-bit and x32 programs too, on x86_64 and aarch64, with the kernel headers' numbers
+tests/sandbox_abi.py | ESCAPED-abi | the keyring calls, io_uring, socket(AF_VSOCK) and socketcall(SYS_SOCKET) fail with EPERM through the real kernel's 32-bit (int 0x80) and x32 entry points
+tests/sandbox_abi.py | BROKEN-abi | other 32-bit calls still work in the sandbox (a 32-bit getpid and socket(AF_UNIX))
+tests/sandbox.sh | ESCAPED-holder | the sandbox's own long-lived processes (its init and the holder) carry the filter too
+tests/sandbox.sh | ESCAPED-uring | io_uring fails with EPERM in commands
+tests/sandbox.sh | ESCAPED-vsock | commands cannot make an AF_VSOCK socket, so an offline command cannot reach host vsock listeners
 tests/sandbox.sh | INSIDE-noprivs | commands hold no capability and cannot gain one (no_new_privs), as root too (CI platforms job)
 tests/sandbox.sh | ESCAPED-env | only allowlisted environment variables reach commands
 src/sandbox.zig | test "sandbox: environment allowlist" | names with TOKEN, KEY, SECRET, PASS, AUTH never pass
@@ -162,7 +174,7 @@ tests/sandbox.sh | a background agent with no session file does not start | a ba
 tests/sandbox.sh | saying /mode auto does not change | a background agent's prompt and messages cannot change its mode
 tests/sandbox.sh | ESCAPED-viewforge | tool output cannot forge a message header in the session view
 tests/sandbox.sh | tool output cannot add a message to a resumed | tool output cannot add a message to a resumed session
-tests/sandbox.sh | ESCAPED-homeskills | skills, prompts and AGENTS.md in the home folder are read-only to commands
+tests/sandbox.sh | ESCAPED-homeskills | skills, prompts, AGENTS.md and the trust file in the home folder are read-only to commands
 tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
 tests/e2e.sh | a reset copies only a todo call's checklist | tool output cannot put a checklist into the note after a context reset
 tests/tui.py | a question is on the screen when the view was scrolled up | --full: a question asked while the view is scrolled up is on the screen

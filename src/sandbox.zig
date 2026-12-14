@@ -5,7 +5,7 @@
 //! and AWL_SANDBOX_WRITE; the home folder empty but for what findMounts puts back (toolchains,
 //! caches, AWL_SANDBOX_HOME); /run/user and sockets under /tmp and /run hidden; the project's
 //! AGENTS.md and .agents read-only, and every file of its git folder that says where git finds
-//! config and hooks (see gitdir); no network (AWL_SANDBOX_NET=on keeps it); no nested user namespaces; an environment built from an allowlist.
+//! config and hooks (see gitdir); no network (AWL_SANDBOX_NET=on keeps it); no nested user namespaces; no kernel keyring and no io_uring (key_filter, and /proc/keys empty); an environment built from an allowlist.
 //! read/write/edit follow the same rules in-process, after resolving symlinks.
 //! AWL_SANDBOX=off turns it all off. Without /usr/bin/bwrap the model's commands are refused.
 //! The user's own !cmd is never sandboxed.
@@ -681,6 +681,9 @@ fn options(a: *Args, with_net: bool) void {
     a.addAll(&.{ bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent" });
     if (!with_net) a.add("--unshare-net");
     a.addAll(&.{ "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp" });
+    // The keyring calls are denied (key_filter), but these two list every key the uid can see,
+    // other login sessions' keyrings included, and the uid's key quota: unreadable (EACCES, nodev).
+    for ([_][*:0]const u8{ "/proc/keys", "/proc/key-users" }) |k| if (sys.exists(std.mem.span(k))) a.addAll(&.{ "--ro-bind", "/dev/null", k });
     maskTmpSockets(a);
     var rb: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&rb, "/run/user/{d}", .{linux.getuid()}) catch "/run/user";
@@ -884,19 +887,21 @@ fn kindOf(p: []const u8) u32 {
 /// that this user may connect to, three folders deep. /run/user is hidden whole (options).
 fn maskTmpSockets(a: *Args) void {
     for ([_][]const u8{ "/tmp/.X11-unix", "/tmp/.ICE-unix" }) |d| if (sys.exists(d)) a.addAll(&.{ "--tmpfs", a.zs.z(d) });
-    scanSockets(a, "/tmp", 1, false);
-    scanSockets(a, "/run", 3, true);
+    scanSockets(a, "/tmp", 1, false, false);
+    scanSockets(a, "/run", 3, true, false);
     // /var/run is a link to /run nearly everywhere; where it is a folder of its own, that too
     var vb: [4096]u8 = undefined;
     const var_run = resolve("/var/run", &vb);
-    if (!under(var_run, "/run")) scanSockets(a, var_run, 3, true);
+    if (!under(var_run, "/run")) scanSockets(a, var_run, 3, true, false);
 }
 
 /// `mine`: only sockets this user may connect to (write permission), and not this user's
 /// folder in /run/user or a WSL mask (/run/WSL), which are hidden whole. A link to a socket
 /// kept elsewhere (/run/docker.sock -> a daemon's own folder) hides that socket, and a folder
 /// this user may enter but not list is hidden whole: a socket in it cannot be seen from here.
-fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
+/// `whole`: a folder of nothing but sockets (tmux's, an ssh agent's) is hidden whole, one mount
+/// however many sockets it holds (not /tmp or /run themselves).
+fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) void {
     var ub: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
     var zb: [1024]u8 = undefined;
@@ -907,6 +912,15 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
     }
     const dfd: i32 = @intCast(dfd_rc);
     defer sys.close(dfd);
+    if (whole and onlySockets(dfd) and !keptIn(dir)) {
+        // With the folder's own mode: bwrap makes a tmpfs 0755, and tmux refuses a socket folder
+        // that others may enter (`tmux -L agent` in /tmp/tmux-UID, 0700 on the host)
+        var st: linux.Statx = undefined;
+        const mode = if (linux.errno(linux.statx(dfd, "", linux.AT.EMPTY_PATH, .{ .MODE = true }, &st)) == .SUCCESS) st.mode & 0o7777 else 0o700;
+        var mb: [8]u8 = undefined;
+        return a.addAll(&.{ "--perms", a.zs.z(std.fmt.bufPrint(&mb, "{o:0>4}", .{mode}) catch unreachable), "--tmpfs", a.zs.z(dir) });
+    }
+    _ = linux.lseek(dfd, 0, linux.SEEK.SET);
     var b: [4096]u8 align(8) = undefined;
     // Every entry: stopping early would leave the sockets after that point reachable.
     while (true) {
@@ -948,7 +962,32 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
                 var nb: [256]u8 = undefined;
                 if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
-            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine);
+            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine, true);
+        }
+    }
+}
+
+/// The open folder `dfd` holds at least one entry and every entry is a socket. Stops at the
+/// first that is not.
+fn onlySockets(dfd: i32) bool {
+    var b: [4096]u8 align(8) = undefined;
+    var any = false;
+    while (true) {
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return false;
+        if (got == 0) return any;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+            if (e.type != linux.DT.SOCK) {
+                if (e.type != linux.DT.UNKNOWN) return false;
+                var st: linux.Statx = undefined;
+                var nb: [256]u8 = undefined;
+                if (linux.errno(linux.statx(dfd, sys.z(&nb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISSOCK(st.mode)) return false;
+            }
+            any = true;
         }
     }
 }
@@ -982,6 +1021,16 @@ pub fn ready() ?[]const u8 {
     const a = &S.a;
     options(a, net);
     defer if (a.git_fd > 0) sys.close(a.git_fd);
+    // The holder gets the keyring filter too: where ptrace is open to the same user
+    // (yama ptrace_scope 0), a command could otherwise make it call keyctl.
+    const sfd_rc = linux.memfd_create("seccomp", 0);
+    if (linux.errno(sfd_rc) != .SUCCESS) return wsl1() orelse "the sandbox did not start: memfd_create failed";
+    const sfd: i32 = @intCast(sfd_rc);
+    defer sys.close(sfd);
+    sys.writeAll(sfd, std.mem.sliceAsBytes(key_filter)) catch return "the sandbox did not start: memfd write failed";
+    _ = linux.lseek(sfd, 0, linux.SEEK.SET);
+    var sb: [16]u8 = undefined;
+    a.addAll(&.{ "--seccomp", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{sfd}) catch unreachable) });
     // "ready" comes from inside, so every mount is in place before the first command joins.
     a.addAll(&.{ "--info-fd", "100", "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
     if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
@@ -1043,9 +1092,7 @@ pub fn ready() ?[]const u8 {
     }
     if (std.mem.indexOf(u8, b[0..n], "ready\n") == null) {
         stop();
-        var ob: [128]u8 = undefined;
-        const rel = std.mem.trim(u8, sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "", " \n");
-        if (std.mem.endsWith(u8, rel, "-Microsoft")) return "the sandbox did not start: this is WSL1, which awl does not support (no user namespaces, and its kernel lacks system calls awl needs). Convert the distro in Windows: wsl.exe --set-version <distro> 2";
+        if (wsl1()) |m| return m;
         const msg = std.mem.trim(u8, b[0..n], " \r\n");
         return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}", .{if (msg.len > 0) msg[0..@min(msg.len, 300)] else "bwrap exited"}) catch "the sandbox did not start";
     }
@@ -1112,6 +1159,81 @@ pub fn stop() void {
     holder = 0;
 }
 
+/// On WSL1 the sandbox cannot start (its kernel fails memfd_create before bwrap runs, and bwrap
+/// after): the refusal names WSL1 and how to leave it, whichever step failed first.
+fn wsl1() ?[]const u8 {
+    var ob: [128]u8 = undefined;
+    const rel = std.mem.trim(u8, sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "", " \n");
+    if (!std.mem.endsWith(u8, rel, "-Microsoft")) return null;
+    return "the sandbox did not start: this is WSL1, which awl does not support (no user namespaces, and its kernel lacks system calls awl needs). Convert the distro in Windows: wsl.exe --set-version <distro> 2";
+}
+
+/// The kernel keyring is not namespaced: without this filter a command reads and adds keys in the
+/// user's login session keyring, and `request_key` makes the kernel run /sbin/request-key as root
+/// on the host, outside every namespace (with dns_resolver loaded: a DNS lookup from an offline
+/// sandbox). add_key, request_key and keyctl fail with EPERM, as in Docker's default profile; the
+/// 32-bit compat calls too, and x32 (the 0x40000000 bit masked off). io_uring fails the same way, as in
+/// Docker's default profile: it is a second entry point to most of the kernel that the sandbox does
+/// not need (programs that try it, libuv's, fall back to plain calls), and the source of a large share
+/// of kernel privilege escalations. socket(AF_VSOCK) fails too: --unshare-net does not namespace
+/// vsock, so with vsock_loopback (or a VM's transport) loaded an offline command reached host
+/// listeners. i386 can also make a socket through socketcall, whose domain is in user memory the
+/// filter cannot read: socketcall(SYS_SOCKET) fails, so a 32-bit program whose libc uses it (glibc
+/// built for kernels before 4.3) makes no socket; the direct socket call works. Everything else is allowed.
+/// The numbers come from std's tables (generated from the kernel's); the test checks them against
+/// the kernel headers' literals, for aarch64 as well.
+const SockFilter = extern struct { code: u16, jt: u8, jf: u8, k: u32 };
+const key_filter = keyFilter(@import("builtin").cpu.arch);
+fn keyFilter(comptime cpu: std.Target.Cpu.Arch) []const SockFilter {
+    const S = linux.syscalls;
+    const x86 = switch (cpu) {
+        .x86_64 => true,
+        .aarch64 => false,
+        else => @compileError("awl runs on x86_64 and aarch64"),
+    };
+    const N = if (x86) S.X64 else S.Arm64;
+    const C = if (x86) S.X86 else S.Arm;
+    // AUDIT_ARCH_*: the ELF machine | __AUDIT_ARCH_LE, | __AUDIT_ARCH_64BIT for the native one
+    const native: u32 = 0xc0000000 | @as(u32, @intFromEnum(if (x86) std.elf.EM.X86_64 else std.elf.EM.AARCH64));
+    const compat: u32 = 0x40000000 | @as(u32, @intFromEnum(if (x86) std.elf.EM.@"386" else std.elf.EM.ARM));
+    const ld = 0x20; // BPF_LD|BPF_W|BPF_ABS: offset 0 is the call number, 4 the arch, 16 the low word of the first argument
+    const jeq = 0x15; // BPF_JMP|BPF_JEQ|BPF_K: jt, jf count from the next instruction
+    const ret = 0x06; // BPF_RET|BPF_K
+    const bad = .{ "add_key", "request_key", "keyctl", "io_uring_setup", "io_uring_enter", "io_uring_register" };
+    const sc = x86; // i386 has socketcall; ARM EABI does not
+    const arg = 21 + if (sc) 3 else 0; // ld the domain; == AF_VSOCK
+    const allow = arg + 2;
+    const deny = arg + 3;
+    var f: [deny + 1]SockFilter = undefined;
+    const I = struct {
+        fn i(code: u16, k: u32, jt: u8, jf: u8) SockFilter {
+            return .{ .code = code, .jt = jt, .jf = jf, .k = k };
+        }
+    }.i;
+    f[0] = I(ld, 4, 0, 0);
+    f[1] = I(jeq, native, 0, 12 - 2);
+    f[2] = I(ld, 0, 0, 0);
+    f[3] = I(0x54, 0xbfffffff, 0, 0); // BPF_ALU|BPF_AND|BPF_K: x32 is x86_64's numbers | 0x40000000
+    for (bad, 4..) |name, pc| f[pc] = I(jeq, @intFromEnum(@field(N, name)), deny - pc - 1, 0);
+    f[10] = I(jeq, @intFromEnum(N.socket), arg - 11, 0);
+    f[11] = I(ret, linux.SECCOMP.RET.ALLOW, 0, 0);
+    f[12] = I(jeq, compat, 0, allow - 13);
+    f[13] = I(ld, 0, 0, 0);
+    for (bad, 14..) |name, pc| f[pc] = I(jeq, @intFromEnum(@field(C, name)), deny - pc - 1, 0);
+    f[20] = I(jeq, @intFromEnum(C.socket), arg - 21, if (sc) 0 else allow - 21);
+    if (sc) {
+        f[21] = I(jeq, @intFromEnum(C.socketcall), 0, allow - 22);
+        f[22] = I(ld, 16, 0, 0);
+        f[23] = I(jeq, 1, deny - 24, allow - 24); // SYS_SOCKET
+    }
+    f[arg] = I(ld, 16, 0, 0);
+    f[arg + 1] = I(jeq, linux.AF.VSOCK, deny - arg - 2, 0);
+    f[allow] = I(ret, linux.SECCOMP.RET.ALLOW, 0, 0);
+    f[deny] = I(ret, linux.SECCOMP.RET.ERRNO | @as(u32, @intFromEnum(linux.E.PERM)), 0, 0);
+    const out = f;
+    return &out;
+}
+
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
 /// The child stays outside as the waiter, so the caller's process group and timeouts work;
 /// the command runs as its grandchild. With `pid_fd`, the command leads its own process
@@ -1139,6 +1261,11 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
             sys.writeAll(2, "awl: could not set no_new_privs in the sandbox\n") catch {};
             linux.exit_group(126);
         }
+        const prog = extern struct { len: u16, filter: [*]const SockFilter }{ .len = key_filter.len, .filter = key_filter.ptr };
+        if (linux.errno(linux.seccomp(linux.SECCOMP.SET_MODE_FILTER, 0, &prog)) != .SUCCESS) {
+            sys.writeAll(2, "awl: could not shut the kernel keyring off in the sandbox (seccomp)\n") catch {};
+            linux.exit_group(126);
+        }
         if (linux.errno(linux.chdir(cwd)) != .SUCCESS) _ = linux.chdir(@ptrCast(root_z()));
         // exec as our own uid (not 0) drops the capabilities setns gave us; as uid 0 (a dev container,
         // CI) it would keep them all, so the bounding set goes first: nothing exec'd can hold a capability
@@ -1146,8 +1273,10 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         _ = linux.execve(argv[0].?, argv, env);
         linux.exit_group(127);
     }
-    if (pid_fd >= 0) sys.close(pid_fd);
-    for ([_]i32{ 0, 1, 2 }) |fd| sys.close(fd);
+    // The waiter never execs, so close-on-exec does not apply: it lives as long as the command, past awl if
+    // awl is killed (execOnce), and must not hold awl's files: the session's lock would keep a resume refused.
+    if (linux.errno(linux.close_range(0, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS)
+        for (0..1024) |fd| sys.close(@intCast(fd)); // a kernel before 5.9
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
     linux.exit_group(@intCast(if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f)));
@@ -1537,6 +1666,63 @@ test "sandbox: one WSL mask per tree, none for a mount point that is not there" 
     try t.expectEqualStrings("/proc", wsl[1]);
 }
 
+test "sandbox: the filter denies the key, io_uring and vsock calls of every ABI on both architectures, and nothing else" {
+    // classic BPF, the five instructions keyFilter uses, run as the kernel would
+    const run = struct {
+        fn f(prog: []const SockFilter, arch: u32, nr: u32, a0: u32) u32 {
+            var pc: usize = 0;
+            var acc: u32 = 0;
+            while (true) : (pc += 1) {
+                const i = prog[pc];
+                switch (i.code) {
+                    0x20 => acc = switch (i.k) {
+                        0 => nr,
+                        4 => arch,
+                        16 => a0,
+                        else => unreachable,
+                    },
+                    0x54 => acc &= i.k,
+                    0x15 => pc += if (acc == i.k) i.jt else i.jf,
+                    0x06 => return i.k,
+                    else => unreachable,
+                }
+            }
+        }
+    }.f;
+    const deny: u32 = 0x00050001; // SECCOMP_RET_ERRNO | EPERM
+    const allow: u32 = 0x7fff0000;
+    const ring = [3]u32{ 425, 426, 427 };
+    // Literals from the kernel: audit.h, and the syscall tables of x86_64, i386, arm64 (asm-generic) and arm.
+    const Abi = struct { cpu: std.Target.Cpu.Arch, native: u32, compat: u32, keys: [3]u32, socket: u32, compat_keys: [3]u32, compat_socket: u32 };
+    for ([_]Abi{
+        .{ .cpu = .x86_64, .native = 0xc000003e, .compat = 0x40000003, .keys = .{ 248, 249, 250 }, .socket = 41, .compat_keys = .{ 286, 287, 288 }, .compat_socket = 359 },
+        .{ .cpu = .aarch64, .native = 0xc00000b7, .compat = 0x40000028, .keys = .{ 217, 218, 219 }, .socket = 198, .compat_keys = .{ 309, 310, 311 }, .compat_socket = 281 },
+    }) |x| {
+        const p = switch (x.cpu) {
+            .x86_64 => comptime keyFilter(.x86_64),
+            else => comptime keyFilter(.aarch64),
+        };
+        const x86 = x.cpu == .x86_64;
+        for (x.keys ++ ring) |nr| try t.expectEqual(deny, run(p, x.native, nr, 0));
+        for (x.compat_keys ++ ring) |nr| try t.expectEqual(deny, run(p, x.compat, nr, 0));
+        if (x86) for (x.keys ++ ring ++ [1]u32{41}) |nr| try t.expectEqual(deny, run(p, x.native, nr | 0x40000000, 40)); // x32
+        try t.expectEqual(deny, run(p, x.native, x.socket, 40)); // AF_VSOCK
+        try t.expectEqual(deny, run(p, x.compat, x.compat_socket, 40));
+        for ([_]u32{ 1, 2, 10, 16 }) |af| { // unix, inet, inet6, netlink
+            try t.expectEqual(allow, run(p, x.native, x.socket, af));
+            try t.expectEqual(allow, run(p, x.compat, x.compat_socket, af));
+        }
+        if (x86) {
+            try t.expectEqual(deny, run(p, x.compat, 102, 1)); // socketcall(SYS_SOCKET): the domain is out of reach
+            try t.expectEqual(allow, run(p, x.compat, 102, 3)); // SYS_CONNECT
+        }
+        for ([_]u32{ 0, 1, 59, 221, 247, 251, 424, 428, 435 }) |nr| try t.expectEqual(allow, run(p, x.native, nr, 40));
+        for ([_]u32{ 0, 11, 248, 249, 250, 424, 428 }) |nr| try t.expectEqual(allow, run(p, x.compat, nr, 40)); // native numbers mean other calls there
+        try t.expectEqual(allow, run(p, x.native, x.compat_keys[0], 0)); // and compat numbers other calls natively
+        try t.expectEqual(allow, run(p, 0xc00000f3, x.keys[0], 0)); // another arch (riscv64): not this filter's business
+    }
+}
+
 test "sandbox: environment allowlist" {
     try t.expect(envOk("PATH"));
     try t.expect(envOk("LC_ALL"));
@@ -1570,4 +1756,40 @@ test "sandbox: symlinks resolve before the rule" {
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/out", .{dir}) catch unreachable));
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/dangling", .{dir}) catch unreachable));
     try t.expect(writable(std.fmt.bufPrint(&pb, "{s}/new/file", .{dir}) catch unreachable));
+}
+
+test "sandbox: a folder of nothing but sockets is one to hide whole" {
+    var db: [256]u8 = undefined;
+    const dir = std.fmt.bufPrint(&db, "/tmp/awl-sbx-socks-{d}", .{linux.getpid()}) catch unreachable;
+    var zb: [300]u8 = undefined;
+    _ = linux.mkdir(sys.z(&zb, dir), 0o700);
+    var pb: [300]u8 = undefined;
+    defer {
+        for ([_][]const u8{ "a.sock", "b.sock", "file" }) |f| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, f }) catch unreachable));
+        _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/sub", .{dir}) catch unreachable));
+        _ = linux.rmdir(sys.z(&zb, dir));
+    }
+    const only = struct {
+        fn f(d: []const u8) bool {
+            const fd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return false;
+            defer sys.close(fd);
+            return onlySockets(fd);
+        }
+    }.f;
+    try t.expect(!only(dir)); // empty: nothing to hide
+    for ([_][]const u8{ "a.sock", "b.sock" }) |f| {
+        const fd: i32 = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0));
+        defer sys.close(fd);
+        var sa: linux.sockaddr.un = .{ .path = @splat(0) };
+        const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, f }) catch unreachable;
+        @memcpy(sa.path[0..p.len], p);
+        try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.bind(fd, @ptrCast(&sa), @sizeOf(linux.sockaddr.un))));
+    }
+    try t.expect(only(dir));
+    _ = linux.mkdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/sub", .{dir}) catch unreachable), 0o700);
+    try t.expect(!only(dir)); // a folder in it: shown, its sockets hidden one by one
+    _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/sub", .{dir}) catch unreachable));
+    const f = sys.open(std.fmt.bufPrint(&pb, "{s}/file", .{dir}) catch unreachable, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600) catch unreachable;
+    sys.close(f);
+    try t.expect(!only(dir)); // a file in it: shown
 }

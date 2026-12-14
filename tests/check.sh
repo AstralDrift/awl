@@ -6,7 +6,7 @@ fail() { echo "CHECK FAIL: $*"; exit 1; }
 ok() { echo "ok  $*"; }
 
 size=$(stat -c %s "$B")
-budget=860000 # release builds; raise it in the commit that earns the bytes
+budget=904000 # release builds; raise it in the commit that earns the bytes (860000 -> 904000: #57-#66 merged, release x86_64 888192 B)
 echo "    size $size B (release: budget $budget B)"
 
 # Source rules ('== {}', test imports) moved to tests/lint.sh (zig build lint).
@@ -70,9 +70,18 @@ if command -v hyperfine >/dev/null; then
   j=$(mktemp)
   hyperfine -N -w 20 -r 200 --export-json "$j" "$B --version" >/dev/null 2>&1
   ms=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["results"][0]; print(round(r["summary"]["time_wall_clock"]["mean"]*1000 if "summary" in r else r["mean"]*1000,3))' "$j")
-  rm -f "$j"
   python3 -c "import sys; sys.exit(0 if $ms <= 3 else 1)" || fail "startup ${ms} ms > 3 ms"
   ok "startup ${ms} ms"
+  # The whole start but the network (--idle-rss: settings, sandbox, system prompt, skills), where
+  # the version flag above stops before any of it. An empty HOME outside any repository, so the
+  # figure is the binary's, not this machine's skills.
+  e=$(mktemp -d)
+  a=$(realpath "$B")
+  (cd "$e" && HOME=$e hyperfine -N -w 20 -r 200 --export-json "$j" "$a --idle-rss" >/dev/null 2>&1)
+  ms=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["results"][0]; print(round(r["summary"]["time_wall_clock"]["mean"]*1000 if "summary" in r else r["mean"]*1000,3))' "$j")
+  rm -rf "$e" "$j"
+  python3 -c "import sys; sys.exit(0 if $ms <= 5 else 1)" || fail "full start ${ms} ms > 5 ms"
+  ok "full start without the network ${ms} ms"
 else
   [ "${CI:-}" = true ] && fail "no hyperfine: the startup budget cannot be checked"
   echo "skip startup (no hyperfine)"

@@ -2,10 +2,10 @@
 
 Everything the TUI does. `/help` inside awl shows the keys and commands.
 
-The model gets six tools: read, write, edit (one change or an `edits` list, all or nothing),
+The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
-killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash) and
-todo (a checklist that survives context trimming). There is no search tool: the model
+killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
+(a checklist that survives context trimming) and agent (a subagent, below). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
 where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
@@ -19,7 +19,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Alt-Enter, Ctrl-J | new line |
 | ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
 | Tab | complete; after `/` or `@`, pick a command or a file |
-| Shift-Tab | next mode: auto → plan → ask → auto; works while the model works too (in a picker: the item above) |
+| Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Plan → Supervised (never Full access: `/mode full`; from it, Supervised); works while the model works too (in a picker: the item above) |
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
 | Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
@@ -47,7 +47,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/agents` | agents and sessions (same as ←) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model |
-| `/mode [MODE]` | `auto`, `ask` or `plan` ([Safety](safety.md)); Shift-Tab cycles them |
+| `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
@@ -100,9 +100,25 @@ working.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
   far up you are). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
-  is the terminal's own selection. Inline, awl leaves the mouse to the terminal: its selection is
-  the PRIMARY one (middle click), and its "copy on select" setting fills the clipboard. Leaving
-  it prints the conversation on the normal screen, so it stays in the scrollback.
+  is the terminal's own selection. Leaving it prints the conversation on the normal screen, so
+  it stays in the scrollback.
+- Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
+  scrollback and its selection works as always, and text you highlight in awl's terminal also
+  goes on the clipboard; the status line says “copied N lines”. On Wayland a
+  `wl-paste --primary --watch` child tells awl each time the PRIMARY selection changes (only its
+  size, never the text); a change seen while awl's terminal has the focus is read and copied
+  through the terminal (OSC 52), one made in another window is left alone. It fails closed:
+  awl copies only after the terminal reported focus in, reads every key and focus report
+  waiting before it acts, stops at focus out, and drops what was queued on every focus change
+  and after Ctrl-Z and `fg` (the focus is unknown again until the next report). kitty reports
+  nothing until the focus first changes, so a drag made before you ever leave the window is not
+  copied; a terminal that never sends focus reports has no copy on select at all. A selection
+  over 256 KiB is not copied (“selection too large to copy”). What awl copies is whatever
+  PRIMARY holds, so a program that writes PRIMARY while awl's terminal has the focus is copied
+  too. Under tmux, screen or zellij there is no watcher: a pane's focus does not follow its neighbours,
+  and tmux copies a drag itself (`set-clipboard`). X11 and ssh sessions have no watcher either;
+  the terminal's own copy on select setting still works there. `AWL_COPY_SELECT=off` turns it
+  off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
   or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all
@@ -147,7 +163,38 @@ working.
   picker and `/help`). As it is sent, one line shows the description; Ctrl-O shows the prompt.
   `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
   notes agents read at the start of every session, or edits the one there, and ends with what it
-  wrote) are built in; a file with the same name replaces them.
+  wrote) are built in; a file with the same name replaces them. A project's prompt files load only
+  in a trusted folder, as its skills do (below).
+- A skill runs as `/skill:NAME args`, NAME from its front matter (`.agents/skills/*/SKILL.md`,
+  the project's first; a home skill of the same name is hidden). Its text goes as written, `$1`
+  and `$ARGUMENTS` included, without front matter, in a `<skill>` block that names its file; the
+  words after it follow the block. `-p "/skill:NAME args"`, `-p /review`, `-p /init`, `--bg -p` and
+  `/bg /skill:NAME` expand the same way; an unknown skill with `-p` exits 2 before any request.
+  This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
+  used at all. A SKILL.md of 1 MiB or more is refused, not cut.
+
+## Subagents
+
+The model can hand a question to a subagent with the agent tool: the same awl binary, started as
+`awl --sub -r FILE` in this folder with the current model, the prompt on its stdin (no argv size limit,
+and not in `/proc/PID/cmdline`). It sees none of the conversation,
+runs in plan mode (nothing to approve), never gets the network (`AWL_NETWORK=off`), and has no
+agent tool of its own. Plan mode's sandbox is all that holds its commands: the project and the
+session files are read-only to them, but, as for any command, `/tmp` (and a home or state folder
+under it), the build caches and `AWL_SANDBOX_WRITE` stay writable. Its commands run only in the OS sandbox: with
+`AWL_SANDBOX=off` it runs none and has read alone. Only its final reply, or its error, comes back as
+the tool result (a final reply with no text, its answer left in its reasoning, comes back as
+`the subagent ended without an answer`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
+in one reply run at once (three of 1 s take about 1 s), after every call before them and before any
+after them, so they see the reply's earlier writes; not when each needs a yes: in ask and plan mode awl
+asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
+session file; the model passes that file as `session` to ask a follow-up, also for the part of an
+answer over 64 KB that was cut. Only a subagent of the current conversation can be continued (its session file, however `-r`
+named it, or one it was rewound from), and one
+call at a time (a second is refused while it answers). Its tokens count as the parent's, on the
+status line, in `/usage` and in `--output-format json`, also when it was stopped. Esc, or the parent dying (even by SIGKILL),
+stops every running subagent and the command it is running. Its session file names the parent's
+session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
 
 ## Background agents (←)
 
@@ -164,7 +211,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   never when you stop it.
 - `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
   saved session continues in the background with it.
-- `y` / `d` answer an agent's question (a command in ask mode, the network, a guarded file). The preview
+- `y` / `d` answer an agent's question (a command in Supervised mode, the network, a guarded file). The preview
   shows the whole command; one that does not fit is opened by the first `y` (or `space`), and a second allows it.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
   `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
@@ -212,7 +259,17 @@ gone when awl exits.
   `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none.
 - Skills in the Agent Skills format from `~/.agents/skills/` and `<project>/.agents/skills/`:
   only each skill's name and description go in the prompt; the model reads a `SKILL.md` when a task
-  matches. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
+  matches. A repository's own skills are text whoever wrote it puts in front of the model, so they load
+  only in a trusted folder, and so do its prompt files (`.agents/prompts/`): the TUI asks once (y: this time, a: always, kept as a line in
+  `~/.config/awl/trusted`, except a path with a line break, which is asked about each time; anything else: no, and the banner says how many it left off); `-p` and
+  background agents never ask and load them only with `--trust` or that line (a background agent started
+  from a TUI that loaded them gets them too). A skill without `name:` takes its folder's name; a name
+  outside the spec (1-64 of a-z, 0-9, single inner hyphens) is warned about, and dropped when it could
+  not be typed after `/skill:`; when two skills share a name the first wins (the project's before
+  yours) and the note at start names both files; the same file reached through two links is one
+  skill. awl loads 512 skills; past that, which ones are left depends on directory order, and the
+  note at start names the first of them by path (as many as fit in 4 KB) and counts the rest. The
+  system prompt lists 32 and says how many more there are. Control bytes in a name or description show as `?` wherever they are printed. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
   and a few principles adapted from pstack (MIT).
 
 ## Long sessions
@@ -228,5 +285,5 @@ gone when awl exits.
   already over the window does this before its first request.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
-- Transient model errors (connection loss, 408/425/429/5xx) are retried with backoff; Ctrl-C stops a wait.
+- Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Ctrl-C stops a wait.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

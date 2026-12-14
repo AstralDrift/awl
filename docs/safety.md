@@ -7,7 +7,17 @@
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
   sockets), sockets under `/tmp` (two levels deep), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
-  namespaces. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md` and `.agents/` are read-only to them,
+  namespaces, and cannot use the kernel keyring: `add_key`, `keyctl` and `request_key` fail with EPERM, for
+  32-bit and x32 programs too (other 32-bit calls work), in every mode, in the sandbox's own long-lived processes
+  as well, and `/proc/keys` and `/proc/key-users` are unreadable. The keyring is not namespaced, so a command could otherwise
+  list the keys of your other login sessions, read and add keys in your session's keyring that outlive awl, and
+  make the kernel run the host's `request-key` helpers as root outside the sandbox (a DNS lookup from a command
+  with no network). `io_uring` fails with EPERM the same way, as in Docker's default profile: a second way into
+  most of the kernel that commands do not need (libuv, node's, falls back to plain calls). So does
+  `socket(AF_VSOCK)`, in every mode: the network namespace does not cover vsock, so with `vsock_loopback`
+  or a VM's vsock transport loaded a command with no network could still reach listeners on the host. A
+  32-bit program whose C library makes sockets through `socketcall` (glibc built for kernels before 4.3)
+  can make no socket; one that calls `socket` directly can. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md` and `.agents/` are read-only to them,
   since git runs hooks and fsmonitor outside the sandbox and the next session reads those instructions.
   `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
 - **Your home folder** is empty to the model, commands and `read` alike, except for the project and what
@@ -57,7 +67,7 @@
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
-  URL and asks `allow? y/n` in every mode, for that call only. `fetch` runs in awl itself, outside the
+  URL and asks `allow? y/n` in every mode but Full access, for that call only. `fetch` runs in awl itself, outside the
   sandbox, so it gets the same question. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on`, or
   `/network on` typed by you (the model cannot), gives every command the network without asking until
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
@@ -74,12 +84,37 @@
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
   repeat it to go further back. The model is told what was undone. Changes made by shell
   commands are not tracked.
-- `/mode auto` (default) runs everything; `/mode ask` shows each edit's diff and each command
-  and waits for y/n (p = always allow this command's prefix, e.g. `zig build`, for the session;
-  a command that chains, substitutes or redirects still asks; a = allow the rest: switches to auto); `/mode plan` keeps files read-only and asks before
-  commands, so the model investigates and proposes; its commands run with the project mounted read-only.
-  `AWL_MODE` sets the starting mode. With no terminal (`awl -p`) nobody can approve, so `ask` refuses
-  every command and file change.
+- **Four permission modes**, least to most allowed. `/mode NAME` picks one (Shift-Tab cycles all but Full access); `AWL_MODE` sets
+  the first (the value in brackets; the name works too: `supervised`, `auto-accept-edits`, `full-access`).
+
+  | Mode | An edit (write/edit) | A command (bash) | A command with `network: true`, or `fetch` | A write outside the project |
+  |---|---|---|---|---|
+  | **Supervised** (`ask`): ask before commands and file changes | asks | asks | asks | refused |
+  | **Auto-accept edits** (`edits`): auto-approve edits, ask before other actions | runs | asks | asks | refused |
+  | **Auto** (`auto`, the default): commands and edits run in the sandbox without asking; the network and guarded files still ask | runs | runs | asks | refused |
+  | **Full access** (`full`): commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask | runs | runs | runs | refused |
+
+  "Outside the project" means outside what commands may write (the project, `/tmp`, build caches,
+  `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In every mode a write or edit to a
+  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/`) asks, and `AWL_NETWORK=off` refuses the
+  network. **Full access gives the network away without a question.** `fetch` runs in awl itself, outside
+  the sandbox, so it reaches anything the host can: services on the host's localhost, the LAN, the cloud
+  metadata address 169.254.169.254. A command with `network: true` runs with the host network, the host's
+  localhost included. What Full access keeps is bubblewrap for files: commands still see only what the
+  sandbox shows, write only where it lets them, and a command without `network: true` stays offline.
+  Shift-Tab never enters Full access: only `/mode full` or `AWL_MODE=full` does, and Shift-Tab from it goes
+  to Supervised.
+  With `AWL_SANDBOX=off` nothing confines commands or guards files, the network question never comes up, and Auto runs
+  them as Full access does.
+  A question about an edit shows its diff first. At a command's question `p` allows its prefix (e.g.
+  `zig build`) for the session (a command that chains, substitutes or redirects still asks), and in
+  Supervised and Auto-accept edits `a` allows the rest: the mode becomes Auto. With no terminal
+  (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
+  command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto
+  every command with `network: true` and every `fetch`, and every mode a guarded file.
+- **Plan** (`plan`) stands outside the ladder: files are read-only, commands ask and run with the project
+  mounted read-only, so the model investigates and proposes. With no terminal its commands run (read-only)
+  without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Plan → Supervised.
 - **A question shows all of what it asks about.** Above `allow? y/n` stands the whole command (or the
   file's path), unless the tool line already shows exactly that: `│` starts each of its lines, `┊` goes on
   with a long one. What you could not see is written out: control and invisible characters and direction
@@ -102,8 +137,8 @@
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset; a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A
-  resumed session is trusted as it is in the file, and so are the skills, prompts and `AGENTS.md` in your
-  home folder: commands can change them only where you made those places writable (awl started in your home
+  resumed session is trusted as it is in the file, and so are the skills, prompts, `AGENTS.md` and the
+  trust file (`~/.config/awl/trusted`, the folders whose own skills load) in your home folder: commands can change them only where you made those places writable (awl started in your home
   folder, `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project,
   a skill that is a link into the project, `AWL_SANDBOX=off`).
 
