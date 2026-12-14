@@ -86,7 +86,8 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
     };
     const deadline = sys.nowNs() + @as(u64, @intCast(@max(timeout_ms, 0))) * std.time.ns_per_ms;
     while (true) {
-        const left: i32 = if (timeout_ms < 0) -1 else @intCast((deadline -| sys.nowNs()) / std.time.ns_per_ms);
+        // rounded up: a wait ends no earlier than asked (a Retry-After of 1 s is not retried at 999 ms)
+        const left: i32 = if (timeout_ms < 0) -1 else @intCast(std.math.divCeil(u64, deadline -| sys.nowNs(), std.time.ns_per_ms) catch unreachable);
         // With a tick hook, wake in slices to let the UI redraw and read keys.
         sys.settleDue();
         const slice0: i32 = if (sys.tick != null and (left < 0 or left > sys.tick_ms)) sys.tick_ms else left;
