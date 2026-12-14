@@ -41,6 +41,7 @@ const sock_out_vt: std.Io.Writer.VTable = .{ .drain = drainOut };
 fn streamIn(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
     _ = r;
     const dest = limit.slice(try w.writableSliceGreedy(1));
+    sys.quickAck(fd);
     const ready = http.wait(fd, http.idle_ms) catch |e| {
         if (e == error.Cancel) cancelled = true;
         return error.ReadFailed;

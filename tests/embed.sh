@@ -83,7 +83,7 @@ assert all(re.search(r"\n\[time \d+s(, context \S+ of \S+)?\]\Z", r) for r in ra
 assert results[1] == "out\n\n[exit 3]", repr(results[1])
 assert results[2] == "(no output)", repr(results[2])
 assert results[3].startswith("wrote ") or "new.txt" in results[3], repr(results[3])
-assert results[4] == "unknown tool: nope", repr(results[4])
+assert results[4].startswith("unknown tool: nope. The tools are read, write, edit, bash"), repr(results[4])
 assert results[5].startswith("invalid arguments for bash: missing command"), repr(results[5])
 assert results[6] == "invalid arguments for bash: not valid JSON (was the call cut off?)", repr(results[6])
 ' && ok "bash results: output, [exit N] last line, (no output); refusals: unknown tool:, invalid arguments for; budget line last" || bad "result endings" "see above"

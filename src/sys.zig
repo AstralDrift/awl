@@ -48,6 +48,16 @@ pub fn read(fd: fd_t, buf: []u8) Error!usize {
     };
 }
 
+/// ACK what arrives on socket `fd` at once. A server without TCP_NODELAY that writes a response in
+/// pieces (Python's socket: tests/fake_sse.py) holds its second write until the first is ACKed, and
+/// Linux delays that ACK up to 40 ms on a kept connection. llama-server (cpp-httplib 0.64, measured
+/// 2026-12-13) never stalls: it closes the connection after each streamed reply, and its other
+/// replies came back in 5 ms either way. The kernel clears the flag again: set before each read.
+pub fn quickAck(fd: fd_t) void {
+    const one: i32 = 1;
+    _ = linux.setsockopt(fd, linux.IPPROTO.TCP, linux.TCP.QUICKACK, std.mem.asBytes(&one), @sizeOf(i32));
+}
+
 pub fn close(fd: fd_t) void {
     _ = linux.close(fd);
 }

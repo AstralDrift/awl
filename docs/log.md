@@ -20,7 +20,7 @@ the model, prompts, tool calls, files written, tokens, the first prompt, and wha
 kind that happened: `[2 failed, 1 timed out, 1 refused, 1 declined, stopped mid-run]`. The timeline shows each prompt, each model reply with its thinking, each tool
 call with its arguments, output, status and duration, every question awl asked and the answer, and
 ends with a summary (commands run and failed, refusals, approvals, network approvals, files
-written, tokens). Plain text, no pager: pipe it. Colors only on a terminal, never with `NO_COLOR`.
+written, tokens) and where the time went: `time: model 2.6s (1.3s to first tokens) · tools 4.5s (4.1s waiting for you) · retry waits 3.0s · other 1.1s`. Retry waits (shown when there were some) run from a failed request's end to the next request; other is awl itself, cutting context, anything not a request, a call or a retry wait. `first tokens unknown` when a reply was recorded without `ttft_ms` (before awl kept it; an empty reply, `ttft_ms: null`, does not count), `first visible tokens` when a reply's reasoning was not streamed, and `other unknown` when a run has no end record (killed): its requests and calls count, its duration does not. A `/compact` typed between runs is in no run: its summary request (and any retry wait) shows on its own line, `outside runs: /compact summaries 3.0s`, not in model. `--json`: `model_ms`, `first_token_ms`, `tool_ms`, `approval_ms`, `retry_ms`, `other_ms`, `compact_ms` (`null` where the text says unknown). Plain text, no pager: pipe it. Colors only on a terminal, never with `NO_COLOR`.
 Whatever a session holds is printed as text: a control character in it (an escape sequence in a
 command's output, in a tool or model name) shows as `?` or a space and never reaches your terminal.
 `--json` prints one object per session, or per event. A background agent's session is in the list
@@ -38,8 +38,8 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 |---|---|---|
 | `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (scheme and host; no path, query or key), `model`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `git_branch`, `git_commit` (the project's, in a repository) |
 | `prompt` | before a user message | `by`: user, steer (typed while the agent worked) or awl (a note awl wrote: a cut-off reply, the step limit, a summary) |
-| `request` | per model request, each retry included; before the assistant message it produced | `ms`, `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
-| `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `by` |
+| `request` | per model request, each retry included; before the assistant message it produced | `ms`, `ttft_ms` (until the first thinking, text or call arrived: connecting, the server's queue and reading the prompt; `null` when none did), `last_ms` (until the last one), `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `reasoning_tokens` (of `out`, when the server counts it; `reasoning_hidden: true` when less than a byte a token was streamed), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
+| `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `early` (an agent call started with the agent calls before it: ms from its start to its turn, so it ran `early` + `ms` if it had not ended by then, at most `early` otherwise), `by` |
 | `approval` | when a question is answered | `for` (command, file, guarded, network), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
 | `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
@@ -58,6 +58,14 @@ itself is stopped during a run (killed, its terminal closed, the machine off) th
 the call it was running has no result. `awl log` shows each such call as `NO RESULT` (in `--json`:
 `"status":"unfinished"`, `"t":null`), says `no end recorded for this run` where the run breaks off,
 and marks the session `stopped mid-run` in the list. A session that is still running reads the same.
+`awl -c` (or `-r`) on such a session gives each of those calls a result saying awl was stopped and
+the call may have run in part, in the request only, and says how many; a tool result that answers
+no open call (one written late by another awl) is left out of the request. The file is unchanged.
+Each awl holds a lock on the session file it writes, so resuming one that another awl still runs
+is refused, with the pid of the awl that holds it (from the kernel's lock table, btrfs
+included; left out if it cannot be found). If that awl is gone and a process it left
+still holds the file, the note says so. A command awl started keeps no copy of the lock, even one
+that outlives a killed awl. `/resume` on the conversation already open reloads it.
 
 **Redacted.** Tool results are written after credentials in them are replaced with `[REDACTED]`
 ([safety.md](safety.md)); records pass through the same filter. The endpoint's scheme and host are

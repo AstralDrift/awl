@@ -27,6 +27,11 @@ pub var max_steps: usize = 200;
 var head = Buf.init(1 << 20); // {"model":…,"tools":[…],"messages":[{system}
 var msgs = Buf.init(1 << 30); // ,{msg},{msg}…
 var turn = llm.Turn{};
+/// The text of the last reply (a subagent's answer when its run is done): empty when that reply had
+/// none, not the text of an earlier reply, as ui.reply keeps.
+pub fn lastText() []const u8 {
+    return std.mem.trim(u8, turn.content.items(), " \t\r\n");
+}
 var out = Buf.init(tools.out_cap + 4096);
 pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
@@ -57,6 +62,17 @@ pub const Usage = struct {
     }
 };
 pub var token_use: Usage = .{};
+
+/// A subagent's run (its session file's requests): its tokens are this run's too, on the status
+/// line, in /usage and the token report, the agents view and --output-format json.
+pub fn countSub(input: u64, output: u64, requests: u64) void {
+    tokens_in += input;
+    tokens_out += output;
+    const r = Usage{ .input = input, .output = output, .requests = requests };
+    token_use.add(r);
+    if (n_turns > 0) hist_turn[(n_turns - 1) % max_turns].use.add(r);
+    @import("agents.zig").tokens(token_use.input, token_use.output);
+}
 // /usage history: the last requests (for the chart) and the last turns, each a prompt you sent (for the
 // table). About 7 KB, untouched until the first request.
 const Req = struct { input: u32, cached: u32 };
@@ -80,8 +96,8 @@ fn startTurnUse(text: []const u8) void {
     n_turns += 1;
 }
 pub var n_msgs: usize = 0;
-pub var n_agents_md: usize = 0; // AGENTS.md files loaded (for the welcome screen)
-pub var n_skills: usize = 0;
+/// A session was resumed (-c, -r): the welcome is then no fresh start, however few messages it holds.
+pub var resumed = false;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
 const max_index = 16384;
 var offs: [max_index]usize = undefined;
@@ -138,8 +154,11 @@ pub fn init(cwd: []const u8) void {
     var rb: [1024]u8 = undefined;
     const user_dir = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(&hb, "{s}/.agents/skills", .{h}) catch "") else "";
     const proj_dir = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{projectRoot(cwd)}) catch "";
+    // A repository's own skills only when its folder is trusted (main.zig decides): they are
+    // text a stranger wrote, put in front of the model.
+    const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
-        n_skills = skills.add(&head, if (std.mem.eql(u8, user_dir, proj_dir)) &.{user_dir} else &.{ proj_dir, user_dir });
+        _ = skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir });
     head.add("\"}");
 }
 
@@ -208,7 +227,7 @@ pub fn setModel(name: []const u8) void {
 pub fn sessionStart(how: []const u8) void {
     const bo = @import("build_options");
     const w = session.event("start", sys.wallMs()) orelse return;
-    w.print(",\"how\":\"{s}\",\"version\":\"{s}\",\"commit\":\"{s}\",\"pid\":{d},\"ui\":\"{s}\",\"endpoint\":", .{ how, bo.version, bo.commit[0..@min(7, bo.commit.len)], std.os.linux.getpid(), if (!ui.oneshot) "tui" else if (@import("agents.zig").kind == .bg) "bg" else "print" });
+    w.print(",\"how\":\"{s}\",\"version\":\"{s}\",\"commit\":\"{s}\",\"pid\":{d},\"ui\":\"{s}\",\"endpoint\":", .{ how, bo.version, bo.commit[0..@min(7, bo.commit.len)], std.os.linux.getpid(), if (!ui.oneshot) "tui" else if (@import("agents.zig").kind == .bg) "bg" else if (tools.subagent) "sub" else "print" });
     // Scheme and host only: a proxy URL's path or query can carry a token.
     var eb: [300]u8 = undefined;
     bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host }) catch cfg.url.host);
@@ -384,12 +403,16 @@ pub fn projectRoot(cwd: []const u8) []const u8 {
 /// one gives its GEMINI.md (Gemini CLI's and agy's name) instead. Nothing
 /// above the repository: a parent folder's rules belong to other projects or tools.
 /// AWL_AGENTS=off loads none. At most 24 KB in total.
+pub var project_agents_md = false; // the project's own AGENTS.md (or GEMINI.md) was loaded: the welcome says so
+
 fn addAgentsMd(cwd: []const u8) void {
     if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return;
     var used: usize = 0;
     var cb: [4200]u8 = undefined;
     const cfg_dir = if (sys.getenv("XDG_CONFIG_HOME")) |x| std.fmt.bufPrint(&cb, "{s}/awl", .{x}) catch null else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&cb, "{s}/.config/awl", .{h}) catch null else null;
     if (cfg_dir) |d| addAgentsFile(d, &used);
+    const user_bytes = used;
+    defer project_agents_md = used > user_bytes;
     const root = projectRoot(cwd);
     var ends: [64]usize = undefined; // cwd[0..ends[i]] are the directories, innermost first
     var n: usize = 0;
@@ -424,13 +447,13 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
         return;
     }
     used.* += t.len;
-    n_agents_md += 1;
     bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
     bufm.escape(&head, t);
 }
 
 pub fn resume_(path: []const u8) !usize {
     const n = try session.load(path, add);
+    resumed = true;
     dropOldReasoning();
     ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
     return n;
@@ -776,7 +799,11 @@ fn runSteps() Outcome {
             ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
+        defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
+            // Agent calls next to each other start together, once every call before them is done:
+            // a subagent sees an earlier write or command of this reply, and nothing after it runs yet.
+            if (i == 0 or !std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent")) tools.startAgents(turn.calls[i..turn.n]);
             out.reset();
             var ev = ToolEv{ .t = sys.wallMs() };
             const tool_t0 = sys.nowNs();
@@ -933,6 +960,8 @@ const cut_note = "[Your last reply hit the output token limit before it finished
 const cut_call_note = "[not run: your reply hit the output token limit while writing this tool call, so its arguments were incomplete. Make the call again with less text in one call (write a long file in several smaller steps).]";
 
 pub var max_retries: u32 = 5;
+/// The longest Retry-After awl waits out; a longer one (a daily quota) fails the request at once.
+const max_wait_ms: u64 = 600_000;
 var cap_max: u32 = 0;
 /// Ctrl-C during a request made outside the step loop (the summary before a step): run() ends on it.
 var cancel_pending = false;
@@ -1021,8 +1050,34 @@ fn dropReasoning() bool {
     return true;
 }
 
-/// One model request, retried with backoff (1, 2, 4, 8, 16 s) on failures that are
-/// usually transient: connection loss, 408/425/429/5xx, provider error events. Only
+/// The wait before retry `attempt` (0-based): the backoff 1, 2, 4, 8, 16 s, or the server's Retry-After
+/// when that is longer (a rate limit's window: retrying sooner is refused again and spends the retries).
+/// A shorter one (0, 20 ms, a date already past) does not cut the backoff: a window that needs seconds to
+/// reset would take all the retries in milliseconds. Null when the server asks for more than max_wait_ms.
+fn retryWait(attempt: u32, asked: ?u64) ?u64 {
+    const backoff = @as(u64, 1000) << @intCast(@min(attempt, 4));
+    const a = asked orelse return backoff;
+    return if (a > max_wait_ms) null else @max(a, backoff);
+}
+
+test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" {
+    const cases = [_]struct { attempt: u32, asked: ?u64, ms: ?u64 }{
+        .{ .attempt = 0, .asked = null, .ms = 1000 },
+        .{ .attempt = 4, .asked = null, .ms = 16_000 },
+        .{ .attempt = 9, .asked = null, .ms = 16_000 },
+        .{ .attempt = 0, .asked = 0, .ms = 1000 }, // Retry-After: 0 keeps the backoff
+        .{ .attempt = 3, .asked = 20, .ms = 8000 }, // retry-after-ms: 20 too
+        .{ .attempt = 0, .asked = 1500, .ms = 1500 },
+        .{ .attempt = 2, .asked = 30_000, .ms = 30_000 },
+        .{ .attempt = 0, .asked = 600_000, .ms = 600_000 },
+        .{ .attempt = 0, .asked = 600_001, .ms = null }, // a longer wait fails at once
+        .{ .attempt = 4, .asked = 86_400_000, .ms = null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.ms, retryWait(c.attempt, c.asked));
+}
+
+/// One model request, retried with backoff (1, 2, 4, 8, 16 s, or the server's Retry-After) on failures that are
+/// usually transient: connection loss, 408/425/429/5xx (not 501/505), provider error events. Only
 /// retried while nothing of the reply has arrived, so output is never duplicated.
 /// `with_msgs`: the conversation goes between head and tail. It is read again on each attempt, since a
 /// retry may rebuild it (dropImages).
@@ -1050,7 +1105,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             }
             const transient = switch (e) {
                 error.Status => switch (llm.last_status) {
-                    408, 425, 429, 500, 502, 503, 504 => true,
+                    // any 5xx a server recovers from (529 overloaded, a proxy's 520/524), not 501/505
+                    408, 425, 429, 500, 502...504, 506...599 => true,
                     else => false,
                 },
                 error.Closed, error.Connect, error.Timeout, error.Server => true,
@@ -1071,10 +1127,19 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 continue;
             }
             if (!transient or attempt >= max_retries or turn.content.len > 0 or turn.n > 0) return e;
-            const secs = @as(u32, 1) << @intCast(@min(attempt, 4));
+            if (llm.spent) {
+                ui.endMessage();
+                ui.note("the account's quota or credit is used up, which retrying does not change", .{});
+                return e;
+            }
+            const asked = if (e == error.Status or e == error.Server) llm.retry_ms else null;
             ui.endMessage();
-            ui.note("model request failed ({s}); retry {d}/{d} in {d} s", .{ if (e == error.Status) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, secs });
-            if (try http.wait(sys.sigfd, @intCast(secs * 1000))) return error.Cancel;
+            const ms = retryWait(attempt, asked) orelse {
+                ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ (asked.? + 999) / 1000, max_wait_ms / 1000 });
+                return e;
+            };
+            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}", .{ if (e == error.Status or e == error.Server) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "" });
+            if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };
         requestRecord(t_wall, t0, countUsage(sent), null);
@@ -1086,16 +1151,25 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
 var req_purpose: []const u8 = "";
 
 /// The `request` record of one model request (each retry is one): when it started, how long it
-/// took, the model asked, the tokens it used (the server's count, or `estimated`), and the error
-/// when it failed. The assistant message it produced, if any, is the next line.
+/// took, how long until its first token and its last (`ttft_ms`, `last_ms`; the first: connecting, the server's queue and reading the
+/// prompt, apart from generating; ttft_ms null for a reply with no token), the model asked, the tokens it used (the server's count, or
+/// `estimated`), and the error when it failed. The assistant message it produced, if any, is the next line.
 fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
     const w = session.event("request", t_wall) orelse return;
-    w.print(",\"ms\":{d},\"model\":", .{(sys.nowNs() - t0) / std.time.ns_per_ms});
+    w.print(",\"ms\":{d}", .{(sys.nowNs() - t0) / std.time.ns_per_ms});
+    if (turn.first_ns > t0) w.print(",\"ttft_ms\":{d},\"last_ms\":{d}", .{ (turn.first_ns - t0) / std.time.ns_per_ms, (turn.last_ns - t0) / std.time.ns_per_ms }) else if (err == null) w.add(",\"ttft_ms\":null"); // an empty reply: no token came (not a record from before ttft_ms)
+    w.add(",\"model\":");
     bufm.str(w, cfg.model);
     if (req_purpose.len > 0) w.print(",\"purpose\":\"{s}\"", .{req_purpose});
     if (use) |u| {
         w.print(",\"in\":{d},\"out\":{d},\"cached\":{d}", .{ u.input, u.output, u.cached });
         if (u.estimated > 0) w.add(",\"estimated\":true");
+        // Reasoning the server counted but did not stream (hidden or summarized thinking, under one byte
+        // a token): the first token streamed is not the first generated, so the viewer times it whole.
+        if (turn.reasoning_tokens > 0) {
+            w.print(",\"reasoning_tokens\":{d}", .{turn.reasoning_tokens});
+            if (turn.reasoning_bytes < turn.reasoning_tokens) w.add(",\"reasoning_hidden\":true");
+        }
     }
     if (err) |e| {
         w.print(",\"error\":\"{s}\"", .{@errorName(e)});
@@ -1297,6 +1371,28 @@ test "/usage panel: totals, a chart of input per request, a table by turn" {
         "\n    1  fix the parser                2    2.4k      50     33%  " ++ "▒" ** 5 ++ "█" ** 11 ++
         "\n    2  ünïcode label that is far …   1     400      10      0%  ██▋";
     try std.testing.expectEqualStrings(want, o.items());
+}
+
+test "a subagent's tokens count where the parent's do: status line, /usage, json usage" {
+    const saved = .{ token_use, tokens_in, tokens_out, n_turns };
+    defer {
+        token_use = saved[0];
+        tokens_in = saved[1];
+        tokens_out = saved[2];
+        n_turns = saved[3];
+    }
+    token_use = .{ .input = 300, .output = 3, .requests = 2 };
+    tokens_in = 300;
+    tokens_out = 3;
+    n_turns = 0;
+    startTurnUse("delegate");
+    countSub(50_000, 5_000, 1);
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("↑50.3k ↓5.0k", usageShort(token_use, &b));
+    try std.testing.expectEqual(@as(u64, 3), token_use.requests);
+    try std.testing.expectEqual(@as(u64, 50_300), tokens_in);
+    try std.testing.expectEqual(@as(u64, 5_003), tokens_out);
+    try std.testing.expectEqual(Usage{ .input = 50_000, .output = 5_000, .requests = 1 }, hist_turn[0].use);
 }
 
 test "token usage: counted from the server, else estimated; shown short and as bars" {
@@ -1795,6 +1891,7 @@ const ToolEv = struct {
     exit: ?u32 = null,
     job: ?usize = null,
     network: bool = false,
+    early: ?u64 = null,
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
     fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
@@ -1802,6 +1899,7 @@ const ToolEv = struct {
         e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
+        e.early = tools.verdict.early_ms;
         e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
         if (!std.mem.eql(u8, name, "bash")) return;
         switch (ran) {
@@ -1823,6 +1921,7 @@ const ToolEv = struct {
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
+        if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
         session.eventEnd();
     }
