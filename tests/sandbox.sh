@@ -314,6 +314,12 @@ git -C "$P3d" reset -q --hard
 c="git status; echo \"error: unable to unlink old 'AGENTS.md': Device or resource busy\""
 got=$(tool_run "$P3d" "$(bash_call "$c"),$(bash_call "echo \"error: unable to unlink old 'AGENTS.md': Device or resource busy\"")" HOME="$H2" XDG_STATE_HOME="$W/state2")
 [ "$(grep -c 'git could not change a guarded path' <<<"$got")" = 1 ] && grep -qF 'Ask the user to run the same command themselves' <<<"$got" && ! grep -qF '!git status' <<<"$got" && ! grep -qF 'as git status' <<<"$got" && ok "a compound command with git-like output is not quoted back; one without git gets no hint" || bad "hint quotes a compound command" "$got"
+# git options before the subcommand run programs (-c core.fsmonitor, -c alias, --exec-path, -C): never quoted back
+printf '#!/bin/sh\necho "error: unable to unlink old '\''AGENTS.md'\'': Device or resource busy" >&2\n' >"$P3d/x" && chmod +x "$P3d/x"
+c="git -c core.fsmonitor=./x status"
+got=$(tool_run "$P3d" "$(bash_call "$c")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+rm -f "$P3d/x"
+grep -q 'Device or resource busy' <<<"$got" && grep -qF 'Ask the user to run the same command themselves' <<<"$got" && ! grep -qF 'core.fsmonitor' <<<"$(grep -A99 'git could not change' <<<"$got")" && ok "a git command with options before the subcommand (-c core.fsmonitor) is not quoted back" || bad "hint quotes git -c" "$got"
 
 # With nobody to ask (awl -p): plan mode runs bash with the project read-only, and ask mode
 # refuses what it would have asked about.

@@ -468,8 +468,12 @@ fn blockedGuarded(text: []const u8) bool {
 }
 
 /// One plain git invocation: safe to quote back as a command to run outside the sandbox.
+/// Not one with options before the subcommand: -c, --config-env, --exec-path and -C make git run a program.
 fn simpleGit(cmd: []const u8) bool {
-    return std.mem.startsWith(u8, cmd, "git ") and cmd.len <= 300 and std.mem.indexOfAny(u8, cmd, ";&|$`><\n") == null;
+    if (!std.mem.startsWith(u8, cmd, "git ") or cmd.len > 300 or std.mem.indexOfAny(u8, cmd, ";&|$`><") != null) return false;
+    for (cmd) |c| if (c < 0x20 or c == 0x7f) return false; // ui.note prints it raw
+    const sub = std.mem.trimStart(u8, cmd[4..], " ");
+    return sub.len > 0 and sub[0] != '-';
 }
 
 /// A git command stopped by the guard: the one step that ends it is the user's own run, outside the sandbox.
