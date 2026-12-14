@@ -23,3 +23,13 @@ stop() {
 }
 # keep: the server just started stays up beside later ones (the script's EXIT trap ends it).
 keep() { SPID=; }
+
+# No test sends a real desktop notification: notify-send on PATH is a fake that logs its
+# arguments, one call per line, to $NOTIFY_LOG (awl looks notify-send up on PATH).
+if [ -z "${NOTIFY_LOG:-}" ]; then
+  mkdir -p "$W/fakebin"
+  export NOTIFY_LOG=$W/notify.log
+  printf '#!/bin/sh\nprintf "%%s|" "$@" >>"$NOTIFY_LOG"; echo >>"$NOTIFY_LOG"\n' >"$W/fakebin/notify-send"
+  chmod +x "$W/fakebin/notify-send"
+  export PATH=$W/fakebin:$PATH
+fi

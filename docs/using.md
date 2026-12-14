@@ -75,8 +75,11 @@ working.
 - A status line under the prompt shows the model, context use (amber from 60%, when old tool
   output starts being trimmed; red from 80%), the mode and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own
-  memory. A turn of 15 s or more that ends while the terminal is not focused rings the bell and
-  sends a desktop notification (`notify-send`).
+  memory. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
+  the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
+  does an approval question asked then ("awl asks: allow? …"). A terminal that sends no focus
+  reports (tmux without `focus-events on`) never counts as away. `AWL_NOTIFY` sets the length or
+  turns them off.
 - When the model keeps a checklist, it stays pinned above the timer while the model works:
   finished items fold into a count, the one in progress is highlighted. Ctrl-T hides it (a `☰ 2/5`
   count stays on the timer line) and shows it again.
@@ -135,8 +138,9 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 
 - **Background agents** run on their own while you keep working: `n` in the view, or `/bg TASK`
   at the prompt. Each is a separate `awl --bg` process with its own sandbox, using the current
-  model and mode ([what it inherits](safety.md)). It keeps running if you close awl, and sends a desktop notification when it
-  finishes or needs you.
+  model and mode ([what it inherits](safety.md)). It keeps running if you close awl. It sends a desktop notification when it asks a question,
+  or ends a run of 15 s or more, and no awl TUI has the focus (one that does shows a note instead);
+  never when you stop it.
 - `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
   saved session continues in the background with it.
 - `y` / `d` answer an agent's question (a command in ask mode, the network, a guarded file). The preview

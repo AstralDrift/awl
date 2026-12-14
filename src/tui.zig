@@ -520,7 +520,7 @@ fn runAgent(ed: *Editor) void {
         ui.userEcho(t);
         agent.user(t);
     }
-    if (!focused and secs >= 15 and o != .cancelled) notify(o, secs);
+    if (!agents.focused and o != .cancelled) if (agents.notifyMinSecs()) |min| if (secs >= @as(f64, @floatFromInt(min))) notify(o, secs);
     // Interrupted: nothing auto-sends; queued text and the draft go back to the prompt.
     var n: usize = 0;
     for ([_][]const u8{ q_mem[0..q_n], if (q_n > 0 and draft_n > 0) "\n" else "", draft_mem[0..draft_n] }) |part| {
@@ -604,31 +604,14 @@ fn replayAdd(s: []const u8) void {
     replay_n += k;
 }
 
-var focused = true; // from the terminal's focus reports (CSI I / CSI O), when it sends them
-
-/// A long turn finished while you were in another window: desktop notification
-/// (notify-send, as Omarchy's mako shows them), and a bell for the terminal's urgency hint.
+/// A long turn finished while the terminal reported it was not focused: a desktop notification
+/// naming the task, and a bell for the terminal's urgency hint.
 fn notify(o: agent.Outcome, secs: f64) void {
     out("\x07");
-    var mb: [160]u8 = undefined;
-    const msg = std.fmt.bufPrintZ(&mb, "{s} after {d:.0}s", .{ if (o == .done) "finished" else "stopped", secs }) catch return;
-    // fork twice: the middle child exits at once and is waited for, so no zombie is left
-    const pid = linux.fork();
-    if (pid != 0) {
-        var st: u32 = 0;
-        _ = linux.wait4(@intCast(pid), &st, 0, null);
-        return;
-    }
-    if (linux.fork() != 0) linux.exit(0);
-    const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-    _ = linux.dup2(@intCast(devnull), 0);
-    _ = linux.dup2(@intCast(devnull), 1);
-    _ = linux.dup2(@intCast(devnull), 2);
-    sys.unblockAll();
-    var env: [1024]?[*:0]const u8 = undefined;
-    const argv = [_:null]?[*:0]const u8{ "/usr/bin/notify-send", "-a", "awl", "awl", msg };
-    _ = linux.execve("/usr/bin/notify-send", &argv, sys.childEnvp(sys.envp, &env));
-    linux.exit(0);
+    var tb: [agents.title_head]u8 = undefined;
+    var title_b: [120]u8 = undefined;
+    var mb: [200]u8 = undefined;
+    agents.desktop(if (o == .done) "awl finished" else "awl stopped", std.fmt.bufPrint(&mb, "“{s}” after {d:.0}s", .{ agents.titleOf(session.path, &title_b, &tb), secs }) catch return);
 }
 
 // Largest prompt (typed, pasted, or queued while the agent runs). These live in .bss: no binary size, no RSS until touched.
@@ -669,6 +652,10 @@ fn askUser() tools.Answer {
     const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{pre}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
     setTitle("?");
     defer setTitle("⋯");
+    if (!agents.focused) { // once per question, and only when the terminal said it lost the focus
+        var nb: [400]u8 = undefined;
+        agents.desktop("awl asks", std.fmt.bufPrint(&nb, "allow? {s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text }) catch "allow?");
+    }
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
         const now = [2]u16{ sys.termRows(), sys.termCols() };
@@ -818,7 +805,7 @@ fn key(c: u8) void {
                 esc = .none;
                 const s = ta_seq[0..@min(seq_n, ta_seq.len)];
                 if (std.mem.eql(u8, s, "I") or std.mem.eql(u8, s, "O")) {
-                    focused = s[0] == 'I';
+                    agents.setFocused(s[0] == 'I');
                 } else if (std.mem.eql(u8, s, "200~")) {
                     ta_paste = true;
                 } else if (std.mem.eql(u8, s, "201~")) {
@@ -1368,7 +1355,7 @@ fn dashKey(ms: i32) dash.Key {
                 ed.pasting = true;
                 return .paste_start;
             }
-            if (eq(u8, sq, "I") or eq(u8, sq, "O")) focused = sq[0] == 'I';
+            if (eq(u8, sq, "I") or eq(u8, sq, "O")) agents.setFocused(sq[0] == 'I');
             return .none;
         },
         '\r' => return if (ed.burst()) .none else .enter,
@@ -2117,8 +2104,8 @@ const Editor = struct {
         else if (eq(u8, s, "H") or eq(u8, s, "1~")) self.cur = self.lineStart() //
         else if (eq(u8, s, "F") or eq(u8, s, "4~")) self.cur = self.lineEnd() //
         else if (eq(u8, s, "3~")) self.delete() //
-        else if (eq(u8, s, "I")) focused = true //
-        else if (eq(u8, s, "O")) focused = false //
+        else if (eq(u8, s, "I")) agents.setFocused(true) //
+        else if (eq(u8, s, "O")) agents.setFocused(false) //
         else if (eq(u8, s, "A")) self.history(-1) //
         else if (eq(u8, s, "B")) self.history(1);
     }

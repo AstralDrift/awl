@@ -68,6 +68,7 @@ const usage =
     \\     AWL_THINK_ROWS (reasoning rows shown live, default 6; 0: timer only)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
+    \\     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
     \\     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
     \\
 ;
@@ -290,16 +291,13 @@ fn background(prompt: []const u8) u8 {
         agent.user(more);
         o = agent.run();
     }
-    agents.set(switch (o) {
+    const end: agents.State = switch (o) {
         .done => .done,
         .cancelled => .stopped,
         else => .failed,
-    });
-    agents.notify(switch (o) {
-        .done => "finished",
-        .cancelled => "stopped",
-        else => "failed",
-    });
+    };
+    agents.set(end);
+    agents.bgEnded(end);
     session.close();
     return switch (o) {
         .done => 0,
