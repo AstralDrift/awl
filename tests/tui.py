@@ -11,6 +11,9 @@ import shutil
 import signal
 import subprocess
 import sys
+
+# the version awl prints, from build.zig.zon, so a version bump needs no test edit
+VERSION = re.search(rb'\.version = "([^"]+)"', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build.zig.zon"), "rb").read()).group(1)
 import tempfile
 import termios
 import time
@@ -693,7 +696,7 @@ def screens():
     until(f5, "› ")
     until(f5, "of 32k · auto", 2)  # the footer is drawn after the prompt; "auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("welcome: model, window, mode", b"awl 0.1.0 \xc2\xb7 fake-model \xc2\xb7 32k context \xc2\xb7 mode auto" in plain, plain[:300])
+    check("welcome: model, window, mode", b"awl " + VERSION + b" \xc2\xb7 fake-model \xc2\xb7 32k context \xc2\xb7 mode auto" in plain, plain[:300])
     check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !cmd shell \xc2\xb7 / Tab commands \xc2\xb7 /help\r\n" in plain, plain[:400])
     check("welcome: branch and AGENTS.md", b"\xe2\x8e\x87 feat-x \xc2\xb7 1 AGENTS.md" in plain, plain[:300])
     check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
@@ -1078,7 +1081,7 @@ def full_screen():
     os.write(f7, b"\x1b[5~" * 12)  # far past the top
     until("no such text", 0.6)  # read the frames
     frame = out[0].split(b"\x1b[?2026h")[-1]
-    check("PgUp past the top shows the first page, not a blank view", b"0.1.0" in frame and b"row 1\x1b" in frame, frame[-300:])
+    check("PgUp past the top shows the first page, not a blank view", VERSION in frame and b"row 1\x1b" in frame, frame[-300:])
     out[0] = b""
     os.write(f7, b"\x1b[<65;10;5M" * 30)  # wheel down to the bottom
     time.sleep(0.4)
