@@ -528,10 +528,11 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
 // One is a child awl (`awl --sub -r FILE`, the prompt on stdin) that runs in plan mode in a
 // session file of its own; stdout is its final answer. When a reply asks for several, they all
 // start before the first is waited for (startAgents), so they run at once; each result still
-// comes back in its call's place. A subagent session runs one call at a time (flock on its file).
+// comes back in its call's place. A subagent session runs one call at a time: the subagent holds the
+// lock on its file that every awl holds on the session it writes (session.load).
 
 const sub_ms = 30 * 60 * 1000;
-const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, lock: sys.fd_t, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0 };
+const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
 
@@ -548,10 +549,10 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
 }
 
 /// Fork the subagent for one agent call: its session file (`sess`, else a new one linked to ours),
-/// locked for the run; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
+/// refused while another run of it is under way; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
 /// /proc/PID/cmdline). Null when it cannot start; why is in `out`.
 fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) ?Sub {
-    var s = Sub{ .args = args, .pid = 0, .fd = -1, .lock = -1, .from = 0, .t0 = sys.nowNs() };
+    var s = Sub{ .args = args, .pid = 0, .fd = -1, .from = 0, .t0 = sys.nowNs() };
     if (sess) |x| {
         if (x.len >= s.file_b.len) return null; // isChild passed: a path in the sessions folder
         @memcpy(s.file_b[0..x.len], x);
@@ -561,13 +562,12 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
         return null;
     }).len;
     const file = s.file_b[0..s.file_n];
-    s.lock = sys.open(file, .{ .CLOEXEC = true }, 0) catch {
-        out.print("not run: cannot open {s}", .{file});
-        return null;
-    };
-    // LOCK_EX | LOCK_NB: two runs at once would interleave its turns (user, user, assistant, assistant).
-    if (linux.errno(linux.flock(s.lock, 2 | 4)) != .SUCCESS) {
-        sys.close(s.lock);
+    // Two runs at once would interleave its turns (user, user, assistant, assistant). The subagent locks
+    // its file as it loads it, so the parent holds no lock of its own (the child would be refused): a run
+    // under way holds it, and one started by this reply may not have taken it yet.
+    var busy = session.locked(file);
+    for (subs[0..subs_n]) |*o| busy = busy or std.mem.eql(u8, o.file_b[0..o.file_n], file);
+    if (busy) {
         out.add("not run: that subagent is answering another call; ask it again once that result is back");
         return null;
     }
@@ -578,7 +578,6 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
     var p: [2]i32 = .{ -1, -1 };
     if (linux.errno(m_rc) != .SUCCESS or linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) {
         if (linux.errno(m_rc) == .SUCCESS) sys.close(@intCast(m_rc));
-        sys.close(s.lock);
         out.add("not run: no memfd or pipe for the subagent");
         return null;
     }
@@ -590,7 +589,6 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
         sys.close(p[1]);
-        sys.close(s.lock);
         out.add("not run: fork failed");
         return null;
     }
@@ -615,10 +613,9 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
     return s;
 }
 
-/// A started subagent's run is over: unlock its session and count its tokens as this run's
+/// A started subagent's run is over: count its tokens as this run's
 /// (--output-format json), also when it was stopped. With `out`, the result names the session.
 fn endSub(s: *Sub, out: ?*Buf) void {
-    sys.close(s.lock);
     const file = s.file_b[0..s.file_n];
     const u = session.usageSince(file, s.from);
     @import("agent.zig").countSub(u.in, u.out, u.requests);
