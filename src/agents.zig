@@ -138,6 +138,36 @@ fn write() void {
 
 // ---- background agents ----
 
+/// The environment of an awl started from this one (a background agent, a subagent): ours, with
+/// the current model and `mode`, the endpoint AWL_URL=gemini found (or running as agy chose) and
+/// --effort, since the child starts as plain `awl`; a subagent (`sub`) also gets AWL_NETWORK=off.
+/// The strings live in `c`.
+pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined };
+pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[*:null]const ?[*:0]const u8 {
+    const model_e = std.fmt.bufPrintZ(&c.mb, "AWL_MODEL={s}", .{model}) catch return null;
+    const mode_e = std.fmt.bufPrintZ(&c.ob, "AWL_MODE={s}", .{mode}) catch return null;
+    const url_e = @import("auth.zig").url_env;
+    const effort_e: ?[:0]const u8 = if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
+    var n: usize = 0;
+    for (sys.envp) |e| {
+        const s = std.mem.span(e);
+        if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
+        if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
+        if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
+        if (sub and std.mem.startsWith(u8, s, "AWL_NETWORK=")) continue;
+        if (n + 6 >= c.env.len) break;
+        c.env[n] = e;
+        n += 1;
+    }
+    const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
+    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e }) |e| if (e) |v| {
+        c.env[n] = v.ptr;
+        n += 1;
+    };
+    c.env[n] = null;
+    return @ptrCast(&c.env);
+}
+
 /// Start a detached background agent in this folder on `prompt`; it continues the session
 /// at `resume_path` when given. It uses the current model and mode.
 pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mode: []const u8) bool {
@@ -146,42 +176,16 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
     pb.add(prompt);
     pb.byte(0);
     var rb: [600]u8 = undefined;
-    var mb: [300]u8 = undefined;
-    var ob: [32]u8 = undefined;
-    const model_e = std.fmt.bufPrintZ(&mb, "AWL_MODEL={s}", .{model}) catch return false;
-    const mode_e = std.fmt.bufPrintZ(&ob, "AWL_MODE={s}", .{mode}) catch return false;
-    // The endpoint AWL_URL=gemini found (or running as agy chose), and --effort: the agent starts as `awl`.
-    const url_e = @import("auth.zig").url_env;
-    var eb: [64]u8 = undefined;
-    const effort_e: ?[:0]const u8 = if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&eb, "AWL_REASONING={s}", .{e}) catch null else null;
-    var env: [1024]?[*:0]const u8 = undefined;
-    var n: usize = 0;
-    for (sys.envp) |e| {
-        const s = std.mem.span(e);
-        if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
-        if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
-        if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
-        if (n + 5 >= env.len) break;
-        env[n] = e;
-        n += 1;
-    }
-    env[n] = model_e.ptr;
-    env[n + 1] = mode_e.ptr;
-    n += 2;
-    if (url_e) |u| {
-        env[n] = u.ptr;
-        n += 1;
-    }
-    if (effort_e) |e| {
-        env[n] = e.ptr;
-        n += 1;
-    }
-    env[n] = null;
-    var argv: [7:null]?[*:0]const u8 = .{ "awl", "--bg", "-p", @ptrCast(pb.items().ptr), null, null, null };
+    var ce: ChildEnv = .{};
+    const env = childEnv(&ce, model, mode, false) orelse return false;
+    var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "-p", @ptrCast(pb.items().ptr), null, null, null, null };
+    var an: usize = 4;
     if (resume_path) |r| {
         argv[4] = "-r";
         argv[5] = (std.fmt.bufPrintZ(&rb, "{s}", .{r}) catch return false).ptr;
+        an = 6;
     }
+    if (@import("skills.zig").project_trusted) argv[an] = "--trust"; // the agent sees the skills this awl does
     const pid = linux.fork();
     if (linux.errno(pid) != .SUCCESS) return false;
     if (pid != 0) { // the middle child exits at once, so the agent is nobody's zombie
@@ -196,7 +200,7 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
     _ = linux.dup2(@intCast(devnull), 1);
     _ = linux.dup2(@intCast(devnull), 2);
     sys.unblockAll();
-    _ = linux.execve("/proc/self/exe", &argv, @ptrCast(&env));
+    _ = linux.execve("/proc/self/exe", &argv, env);
     linux.exit(127);
 }
 
@@ -722,6 +726,7 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
         r.cwd_n = field(meta, "cwd", &r.cwd_b).len;
         if (cwd) |c| if (!std.mem.eql(u8, r.cwd(), c)) continue;
+        if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) continue; // a subagent's: awl log lists it
         r.model_n = field(meta, "model", &r.model_b).len;
         r.has_live = readLive(p, &r.live);
         var tb: [600]u8 = undefined;

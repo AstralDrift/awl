@@ -29,7 +29,8 @@ As `agy`, ahead of the real one on your `PATH`:
 `AWL_URL=gemini` (or running as `agy` without `AWL_URL`):
 
 1. `GOOGLE_CLOUD_PROJECT` (or `CLOUDSDK_CORE_PROJECT`) set: Agent Platform in that project, at
-   `GOOGLE_CLOUD_LOCATION` (default `global`; a region such as `us-central1` uses that region's host).
+   `GOOGLE_CLOUD_LOCATION` (default `global`; a region such as `us-central1` uses that region's host,
+   and the multi-regions `us` and `eu` theirs: `aiplatform.us.rep.googleapis.com`).
 2. No project set but `GEMINI_API_KEY` (or `GOOGLE_API_KEY`): the Gemini API with that key.
 3. Otherwise the project comes from the ADC file's `quota_project_id`, then from
    `gcloud config get-value project`. With none, awl stops and says what to set (exit 2).

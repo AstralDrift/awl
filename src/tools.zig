@@ -92,7 +92,7 @@ pub var ask: ?*const fn () Answer = null;
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
 pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
-pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false } = .{};
+pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null } = .{};
 
 fn refuse(by: By) void {
     verdict = .{ .status = if (by == .user) .declined else .refused, .by = by };
@@ -259,7 +259,7 @@ fn save(path: []const u8) void {
 pub fn userShell(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
     _ = sweepGuarded(null, false); // a background job may have made one since the last call
     const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
-    return spawn(&argv, 600_000, out, .bash, false);
+    return spawn(&argv, 600_000, out, .bash, false, null);
 }
 
 /// A command of awl's own that runs git in the project: in a sandbox of its own like the
@@ -268,14 +268,14 @@ pub fn ownGit(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
     const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
     ro_once = sandbox.on;
     defer ro_once = false;
-    return spawn(&argv, 600_000, out, .bash, sandbox.on);
+    return spawn(&argv, 600_000, out, .bash, sandbox.on, null);
 }
 
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
 pub fn listFiles(out: *Buf) bool {
     if (!have_fd) return false;
     const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000" };
-    return spawn(&argv, 5_000, out, .find, false) catch false;
+    return spawn(&argv, 5_000, out, .find, false, null) catch false;
 }
 
 pub fn undoLast(out: *Buf) usize {
@@ -310,8 +310,14 @@ const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B 
 const schema_todo =
     \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
+const schema_agent =
+    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"}},"required":["prompt"]}}}
+;
+/// awl --sub: this awl is a subagent, and gets no agent tool of its own (one level deep).
+pub var subagent = false;
 pub fn schema(out: *Buf) void {
     out.add(schema_core);
+    if (!subagent) out.add(schema_agent);
 }
 
 // Argument parsing scratch: a reserved region, reset after each tool call.
@@ -444,6 +450,11 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             defer ask_command = "";
             if (!try gate(name, false, p.command.v, out)) return r;
         }
+        if (subagent and !sandbox.on) { // nothing would keep the project read-only, and nobody approves each command
+            out.add("not run: a subagent runs commands only in the OS sandbox, which is off (AWL_SANDBOX=off). Use read.");
+            refuse(.env);
+            return r;
+        }
         if (!sandboxReady(out)) return r;
         // Plan mode: files are read-only for commands too (a sandbox of its own, the project
         // mounted read-only). Without the sandbox (AWL_SANDBOX=off) nothing can enforce that.
@@ -465,11 +476,30 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         defer net_once = false;
         defer ro_once = false;
         const base = out.len;
-        r.ok = try spawn(&av, @as(u64, if (p.timeout) |x| x.v else 120) * 1000, out, .bash, true);
+        r.ok = try spawn(&av, @as(u64, if (p.timeout) |x| x.v else 120) * 1000, out, .bash, true, null);
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
+    } else if (eq(u8, name, "agent") and !subagent) {
+        const turn_t0 = sys.nowNs();
+        const p = std.json.parseFromSliceLeaky(struct { prompt: Str, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
+        sum(&r, name, "{s}", .{p.prompt.v});
+        const sp: ?[]const u8 = if (p.session) |x| x.v else null;
+        if (agentInvalid(p.prompt.v, sp, out)) {
+            verdict.status = .invalid;
+            return r;
+        }
+        // One startAgents started passes here without a question (it starts only those); gate sets `by`.
+        if (!try gate(name, false, p.prompt.v, out)) return r;
+        // Started already with the others of this reply (startAgents), else now.
+        var s = takeSub(args) orelse startSub(args, p.prompt.v, sp, out) orelse return r;
+        if (s.t0 < turn_t0) verdict.early_ms = (turn_t0 - s.t0) / std.time.ns_per_ms;
+        r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
+            endSub(&s, null);
+            return e;
+        };
+        endSub(&s, out);
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -494,9 +524,184 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
 }
 
 /// Say what is wrong so the model can fix the call in one step: not JSON (cut off?), or which fields are missing.
+// ---- subagents (the agent tool) ----
+// One is a child awl (`awl --sub -r FILE`, the prompt on stdin) that runs in plan mode in a
+// session file of its own; stdout is its final answer. When a reply asks for several, they all
+// start before the first is waited for (startAgents), so they run at once; each result still
+// comes back in its call's place. A subagent session runs one call at a time (flock on its file).
+
+const sub_ms = 30 * 60 * 1000;
+const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, lock: sys.fd_t, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0 };
+var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
+var subs_n: usize = 0;
+
+/// Why an agent call cannot run (into `out`), or false.
+fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
+    if (std.mem.trim(u8, prompt, " \t\r\n").len == 0) {
+        out.add("not run: the prompt is empty; put the task and everything it needs in it");
+        return true;
+    }
+    const sp = sess orelse return false;
+    if (session.isChild(sp, session.path)) return false;
+    out.print("not run: {s} is not a subagent of this session; pass the session an agent result here named, or leave session out", .{sp});
+    return true;
+}
+
+/// Fork the subagent for one agent call: its session file (`sess`, else a new one linked to ours),
+/// locked for the run; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
+/// /proc/PID/cmdline). Null when it cannot start; why is in `out`.
+fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) ?Sub {
+    var s = Sub{ .args = args, .pid = 0, .fd = -1, .lock = -1, .from = 0, .t0 = sys.nowNs() };
+    if (sess) |x| {
+        if (x.len >= s.file_b.len) return null; // isChild passed: a path in the sessions folder
+        @memcpy(s.file_b[0..x.len], x);
+        s.file_n = x.len;
+    } else s.file_n = (session.newChild(&s.file_b, session.path) orelse {
+        out.add("not run: the subagent's session file could not be made (set HOME or XDG_STATE_HOME)");
+        return null;
+    }).len;
+    const file = s.file_b[0..s.file_n];
+    s.lock = sys.open(file, .{ .CLOEXEC = true }, 0) catch {
+        out.print("not run: cannot open {s}", .{file});
+        return null;
+    };
+    // LOCK_EX | LOCK_NB: two runs at once would interleave its turns (user, user, assistant, assistant).
+    if (linux.errno(linux.flock(s.lock, 2 | 4)) != .SUCCESS) {
+        sys.close(s.lock);
+        out.add("not run: that subagent is answering another call; ask it again once that result is back");
+        return null;
+    }
+    s.from = session.size(file);
+    var zb: [513]u8 = undefined;
+    const file_z = sys.z(&zb, file);
+    const m_rc = linux.memfd_create("awl-prompt", linux.MFD.CLOEXEC);
+    var p: [2]i32 = .{ -1, -1 };
+    if (linux.errno(m_rc) != .SUCCESS or linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) {
+        if (linux.errno(m_rc) == .SUCCESS) sys.close(@intCast(m_rc));
+        sys.close(s.lock);
+        out.add("not run: no memfd or pipe for the subagent");
+        return null;
+    }
+    const m: i32 = @intCast(m_rc);
+    defer sys.close(m);
+    sys.writeAll(m, prompt) catch {};
+    _ = linux.lseek(m, 0, linux.SEEK.SET);
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        sys.close(p[0]);
+        sys.close(p[1]);
+        sys.close(s.lock);
+        out.add("not run: fork failed");
+        return null;
+    }
+    if (pid_rc == 0) {
+        _ = linux.setsid(); // own session and process group: no terminal, one kill stops it all
+        const devnull = linux.open("/dev/null", .{}, 0);
+        _ = linux.dup2(m, 0);
+        _ = linux.dup2(p[1], 1);
+        _ = linux.dup2(@intCast(devnull), 2); // its progress; stdout is its final answer or its error
+        // A subagent whose parent awl dies (even by SIGKILL) gets SIGINT: it stops its command and exits.
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.INT), 0, 0, 0);
+        sys.unblockAll();
+        const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z };
+        var ce: agents.ChildEnv = .{};
+        if (agents.childEnv(&ce, @import("agent.zig").cfg.model, "plan", true)) |e| _ = linux.execve(av[0].?, &av, e);
+        sys.writeAll(1, "the subagent could not start (its environment or the model name is too large)") catch {};
+        linux.exit_group(127);
+    }
+    sys.close(p[1]);
+    s.pid = @intCast(pid_rc);
+    s.fd = p[0];
+    return s;
+}
+
+/// A started subagent's run is over: unlock its session and count its tokens as this run's
+/// (--output-format json), also when it was stopped. With `out`, the result names the session.
+fn endSub(s: *Sub, out: ?*Buf) void {
+    sys.close(s.lock);
+    const file = s.file_b[0..s.file_n];
+    const u = session.usageSince(file, s.from);
+    @import("agent.zig").countSub(u.in, u.out, u.requests);
+    const o = out orelse return;
+    if (u.requests == 0) return; // it never reached the model: nothing to follow up
+    o.print("\n[subagent: {d} requests, {d} tokens in, {d} out; session (pass it as session for a follow-up): {s}]", .{ u.requests, u.in, u.out, file });
+}
+
+fn takeSub(args: []const u8) ?Sub {
+    for (subs[0..subs_n], 0..) |*s, i| if (s.args.ptr == args.ptr and s.args.len == args.len) {
+        const x = s.*;
+        subs[i] = subs[subs_n - 1];
+        subs_n -= 1;
+        return x;
+    };
+    return null;
+}
+
+/// SIGINT: a subagent stops its own command, as awl does on Ctrl-C, and exits. SIGKILL alone
+/// would leave that command running (a process group of its own). True once it is reaped.
+fn interrupt(pid: linux.pid_t, status: *u32) bool {
+    _ = linux.kill(pid, .INT);
+    var tries: usize = 0;
+    while (tries < 40) : (tries += 1) {
+        const rc = linux.wait4(pid, status, 1, null); // WNOHANG
+        if (linux.errno(rc) == .SUCCESS and rc == pid) return true;
+        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 25 * std.time.ns_per_ms }, null);
+    }
+    return false;
+}
+
+/// Agent calls at the head of `calls` (the rest of a reply, from an agent call on).
+pub fn agentRun(calls: anytype) usize {
+    for (calls, 0..) |*c, i| if (!std.mem.eql(u8, c.name.get(), "agent")) return i;
+    return calls.len;
+}
+
+/// When a reply's calls reach an agent call: start it and the agent calls right after it, so
+/// they run at once (not past another call: that one may write what they read). Only two or
+/// more, and only when none needs a yes (a question is asked per call, in order); a call that
+/// cannot start here runs, and says why, in its turn.
+pub fn startAgents(rest: anytype) void {
+    if (subagent) return;
+    const calls = rest[0..agentRun(rest)];
+    // gate() lets an agent call pass without a question: auto and full, or plan with nobody to ask
+    if (calls.len < 2 or (modeAsks(false) and !(mode == .plan and ask == null))) return;
+    var scratch = Buf.init(64 << 10);
+    defer scratch.free();
+    for (calls) |*c| {
+        if (subs_n == subs.len) break;
+        defer argFree();
+        const args = c.args.items();
+        const p = std.json.parseFromSliceLeaky(struct { prompt: Str, session: ?Str = null }, argAlloc(), args, .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed }) catch continue;
+        const sp: ?[]const u8 = if (p.session) |x| x.v else null;
+        scratch.reset();
+        if (agentInvalid(p.prompt.v, sp, &scratch)) continue;
+        subs[subs_n] = startSub(args, p.prompt.v, sp, &scratch) orelse continue;
+        subs_n += 1;
+    }
+}
+
+/// After a reply's tool calls (or an interrupt among them): stop the subagents started for calls
+/// that never ran, and count their tokens.
+pub fn stopAgents() void {
+    while (subs_n > 0) {
+        subs_n -= 1;
+        const s = &subs[subs_n];
+        var status: u32 = 0;
+        if (!interrupt(s.pid, &status)) {
+            _ = linux.kill(-s.pid, .KILL);
+            _ = linux.kill(s.pid, .KILL);
+            while (linux.errno(linux.wait4(s.pid, &status, 0, null)) == .INTR) {}
+        }
+        _ = linux.kill(-s.pid, .KILL);
+        sys.close(s.fd);
+        endSub(s, null);
+    }
+}
+
 const sandbox = @import("sandbox.zig");
 const summary = @import("summary.zig");
 const session = @import("session.zig");
+const agents = @import("agents.zig");
 
 fn workdir() []const u8 {
     const S = struct {
@@ -1414,7 +1619,7 @@ fn quoted(out: *Buf, s: []const u8) void {
     if (std.mem.trim(u8, s, " \t").len == 0) out.add("an empty line") else out.print("`{s}`", .{s});
 }
 
-const Kind = enum { bash, find }; // find: the @file picker's fd listing
+const Kind = enum { bash, find, agent }; // find: the @file picker's fd listing; agent: a subagent (awl --sub)
 /// Paths the model read or changed this session (for compaction summaries). Up to 64 each.
 pub const PathSet = struct {
     buf: [64][200]u8 = undefined,
@@ -1599,20 +1804,24 @@ var log_seq: usize = 0;
 /// Keeps the first and last 32 KB (bash: 8 KB + 12 KB, with the full output saved to a log
 /// file whose path is reported when anything was cut). Timeout or Ctrl-C kills the whole group.
 /// `model`: the model's command (sandboxed, allowlisted environment); else the user's own.
-fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: Kind, model: bool) error{Cancel}!bool {
-    var p: [2]i32 = undefined;
-    if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
+fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: Kind, model: bool, sub: ?*const Sub) error{Cancel}!bool {
+    var p: [2]i32 = .{ -1, -1 };
     // A model command may outlive its timeout as a background job; inside the sandbox the model needs the inner pid to stop it.
     const adoptable = model and kind == .bash and !net_once and !ro_once;
     var pp: [2]i32 = .{ -1, -1 };
-    if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
-    const pid_rc = linux.fork();
-    if (linux.errno(pid_rc) != .SUCCESS) {
-        sys.close(p[0]);
-        sys.close(p[1]);
-        return errMsg(out, "spawn", "fork", error.Sys);
-    }
-    const pid: linux.pid_t = @intCast(pid_rc);
+    // A subagent was forked by startSub; here awl only reads its answer and waits.
+    const pid: linux.pid_t = if (sub) |x| x.pid else blk: {
+        if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
+        if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
+        const pid_rc = linux.fork();
+        if (linux.errno(pid_rc) != .SUCCESS) {
+            sys.close(p[0]);
+            sys.close(p[1]);
+            return errMsg(out, "spawn", "fork", error.Sys);
+        }
+        break :blk @intCast(pid_rc);
+    };
+    if (sub) |x| p[0] = x.fd;
     if (pid == 0) {
         _ = linux.setsid(); // own session and process group: no terminal, one kill stops it all
         const devnull = linux.open("/dev/null", .{}, 0);
@@ -1629,7 +1838,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         } else _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
         linux.exit_group(127);
     }
-    sys.close(p[1]);
+    if (p[1] >= 0) sys.close(p[1]);
     defer sys.close(p[0]);
     if (pp[1] >= 0) sys.close(pp[1]);
     defer if (pp[0] >= 0) sys.close(pp[0]);
@@ -1655,7 +1864,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var total: usize = 0;
     var dropped: usize = 0;
     var tn: usize = 0; // bytes written into tail ring (monotonic)
-    const deadline = sys.nowNs() + timeout_ms * std.time.ns_per_ms;
+    const deadline = if (sub) |x| x.t0 + sub_ms * std.time.ns_per_ms else sys.nowNs() + timeout_ms * std.time.ns_per_ms;
     var timed_out = false;
     var cancelled = false;
     var chunk: [16384]u8 = undefined;
@@ -1724,7 +1933,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     // killing it and losing the work; a full job table or a command run without a log file is killed as before.
     const adopted = timed_out and adoptable and adoptJob(pid, p[0], log_fd, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
-    if (kill_it) {
+    var status: u32 = 0;
+    var reaped = false;
+    if (kill_it and kind == .agent) reaped = interrupt(pid, &status);
+    if (kill_it and !reaped) {
         // The group, and the process itself: a Ctrl-C that was already pending when the child
         // was forked gets here before the child has made its own session, and a kill of a
         // group that does not exist yet reaches nothing (awl then waited, frozen, for the
@@ -1732,14 +1944,15 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         _ = linux.kill(-pid, .KILL);
         _ = linux.kill(pid, .KILL);
     }
-    var status: u32 = 0;
-    if (!adopted) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
+    if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
     if (log_fd >= 0) sys.close(log_fd);
     if (tn > 0) {
         if (dropped > 0) {
             if (log_fd >= 0) {
                 out.print("\n[… {d} bytes omitted; full output ({d} bytes) in {s} …]\n", .{ dropped, total, log_path });
+            } else if (kind == .agent) {
+                out.print("\n[… {d} bytes of the answer omitted; a follow-up (its session) can ask for that part …]\n", .{dropped});
             } else out.print("\n[… {d} bytes omitted …]\n", .{dropped});
         }
         const len = @min(tn, tail_cap);
@@ -1779,9 +1992,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         out.add("no files found");
         return true;
     }
-    if (code == 127 and out.len == base) out.add("command not found");
+    if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
+    if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
     if (code != 0) out.print("\n[exit {d}]", .{code});
-    if (code != 0 and dropped == 0) missingHints(out, base);
+    if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
 }
@@ -1982,17 +2196,28 @@ test "a grep or find call (no longer tools) is pointed at bash" {
     try t.expectEqualStrings("unknown tool: nope", out.items());
 }
 
-test "the tools sent to the model are read, write, edit, bash, fetch, todo" {
-    var out = Buf.init(1 << 16);
-    schema(&out);
-    var names_seen = Buf.init(1 << 10);
-    var it = std.mem.splitSequence(u8, out.items(), "\"name\":\"");
-    _ = it.next();
-    while (it.next()) |x| {
-        names_seen.add(x[0..std.mem.indexOfScalar(u8, x, '"').?]);
-        names_seen.byte(' ');
+test "the tools sent to the model are read, write, edit, bash, fetch, todo, agent; a subagent gets no agent" {
+    for ([_]bool{ false, true }) |as_sub| {
+        subagent = as_sub;
+        defer subagent = false;
+        var out = Buf.init(1 << 16);
+        schema(&out);
+        var names_seen = Buf.init(1 << 10);
+        var it = std.mem.splitSequence(u8, out.items(), "\"name\":\"");
+        _ = it.next();
+        while (it.next()) |x| {
+            names_seen.add(x[0..std.mem.indexOfScalar(u8, x, '"').?]);
+            names_seen.byte(' ');
+        }
+        const base = if (with_todo) "read write edit bash fetch todo " else "read write edit bash fetch ";
+        try t.expectEqualStrings(if (as_sub) base else base ++ "agent ", names_seen.items());
+        // a subagent asked for one anyway: no such tool, nothing started
+        if (as_sub) {
+            out.reset();
+            _ = try run("agent", "{\"prompt\":\"x\"}", &out);
+            try t.expectEqualStrings("unknown tool: agent", out.items());
+        }
     }
-    try t.expectEqualStrings(if (with_todo) "read write edit bash fetch todo " else "read write edit bash fetch ", names_seen.items());
 }
 
 test "read marks the first line and every 10th line" {
@@ -2148,7 +2373,7 @@ test "spawn returns when the command exits even if a background job holds the pi
     var out = Buf.init(1 << 20);
     const t0 = sys.nowNs();
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "sleep 5 & echo started" };
-    try t.expect(try spawn(&a, 10_000, &out, .bash, false));
+    try t.expect(try spawn(&a, 10_000, &out, .bash, false, null));
     try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
     try t.expectEqualStrings("started\n", out.items());
 }
@@ -2156,11 +2381,11 @@ test "spawn returns when the command exits even if a background job holds the pi
 test "spawn: output, exit code, truncation, timeout kills grandchild" {
     var out = Buf.init(1 << 20);
     const a1 = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "echo hi; exit 3" };
-    try t.expect(!try spawn(&a1, 5000, &out, .bash, false));
+    try t.expect(!try spawn(&a1, 5000, &out, .bash, false, null));
     try t.expectEqualStrings("hi\n\n[exit 3]", out.items());
     out.reset();
     const a2 = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "head -c 200000 /dev/zero | tr '\\0' x" };
-    try t.expect(try spawn(&a2, 5000, &out, .bash, false));
+    try t.expect(try spawn(&a2, 5000, &out, .bash, false, null));
     try t.expect(out.len < 21 * 1024 + 200);
     const omit = std.mem.indexOf(u8, out.items(), "bytes omitted; full output (200000 bytes) in /tmp/awl-") orelse return error.TestUnexpectedResult;
     const pstart = std.mem.indexOfPos(u8, out.items(), omit, "/tmp/awl-").?;
@@ -2171,12 +2396,12 @@ test "spawn: output, exit code, truncation, timeout kills grandchild" {
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, out.items()[pstart..pend]), 0);
     out.reset();
     const a_small = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "echo small" };
-    try t.expect(try spawn(&a_small, 5000, &out, .bash, false));
+    try t.expect(try spawn(&a_small, 5000, &out, .bash, false, null));
     try t.expectEqualStrings("small\n", out.items()); // short output: no log file mentioned
     out.reset();
     const t0 = sys.nowNs();
     const a3 = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "(sleep 30; echo leaked) & sleep 30" };
-    try t.expect(!try spawn(&a3, 300, &out, .bash, false));
+    try t.expect(!try spawn(&a3, 300, &out, .bash, false, null));
     try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
     try t.expect(std.mem.indexOf(u8, out.items(), "timed out") != null);
 }

@@ -2,10 +2,10 @@
 
 Everything the TUI does. `/help` inside awl shows the keys and commands.
 
-The model gets six tools: read, write, edit (one change or an `edits` list, all or nothing),
+The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
-killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash) and
-todo (a checklist that survives context trimming). There is no search tool: the model
+killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
+(a checklist that survives context trimming) and agent (a subagent, below). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
 where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
@@ -163,7 +163,38 @@ working.
   picker and `/help`). As it is sent, one line shows the description; Ctrl-O shows the prompt.
   `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
   notes agents read at the start of every session, or edits the one there, and ends with what it
-  wrote) are built in; a file with the same name replaces them.
+  wrote) are built in; a file with the same name replaces them. A project's prompt files load only
+  in a trusted folder, as its skills do (below).
+- A skill runs as `/skill:NAME args`, NAME from its front matter (`.agents/skills/*/SKILL.md`,
+  the project's first; a home skill of the same name is hidden). Its text goes as written, `$1`
+  and `$ARGUMENTS` included, without front matter, in a `<skill>` block that names its file; the
+  words after it follow the block. `-p "/skill:NAME args"`, `-p /review`, `-p /init`, `--bg -p` and
+  `/bg /skill:NAME` expand the same way; an unknown skill with `-p` exits 2 before any request.
+  This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
+  used at all. A SKILL.md of 1 MiB or more is refused, not cut.
+
+## Subagents
+
+The model can hand a question to a subagent with the agent tool: the same awl binary, started as
+`awl --sub -r FILE` in this folder with the current model, the prompt on its stdin (no argv size limit,
+and not in `/proc/PID/cmdline`). It sees none of the conversation,
+runs in plan mode (nothing to approve), never gets the network (`AWL_NETWORK=off`), and has no
+agent tool of its own. Plan mode's sandbox is all that holds its commands: the project and the
+session files are read-only to them, but, as for any command, `/tmp` (and a home or state folder
+under it), the build caches and `AWL_SANDBOX_WRITE` stay writable. Its commands run only in the OS sandbox: with
+`AWL_SANDBOX=off` it runs none and has read alone. Only its final reply, or its error, comes back as
+the tool result (a final reply with no text, its answer left in its reasoning, comes back as
+`the subagent ended without an answer`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
+in one reply run at once (three of 1 s take about 1 s), after every call before them and before any
+after them, so they see the reply's earlier writes; not when each needs a yes: in ask and plan mode awl
+asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
+session file; the model passes that file as `session` to ask a follow-up, also for the part of an
+answer over 64 KB that was cut. Only a subagent of the current conversation can be continued (its session file, however `-r`
+named it, or one it was rewound from), and one
+call at a time (a second is refused while it answers). Its tokens count as the parent's, on the
+status line, in `/usage` and in `--output-format json`, also when it was stopped. Esc, or the parent dying (even by SIGKILL),
+stops every running subagent and the command it is running. Its session file names the parent's
+session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
 
 ## Background agents (←)
 
@@ -228,7 +259,17 @@ gone when awl exits.
   `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none.
 - Skills in the Agent Skills format from `~/.agents/skills/` and `<project>/.agents/skills/`:
   only each skill's name and description go in the prompt; the model reads a `SKILL.md` when a task
-  matches. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
+  matches. A repository's own skills are text whoever wrote it puts in front of the model, so they load
+  only in a trusted folder, and so do its prompt files (`.agents/prompts/`): the TUI asks once (y: this time, a: always, kept as a line in
+  `~/.config/awl/trusted`, except a path with a line break, which is asked about each time; anything else: no, and the banner says how many it left off); `-p` and
+  background agents never ask and load them only with `--trust` or that line (a background agent started
+  from a TUI that loaded them gets them too). A skill without `name:` takes its folder's name; a name
+  outside the spec (1-64 of a-z, 0-9, single inner hyphens) is warned about, and dropped when it could
+  not be typed after `/skill:`; when two skills share a name the first wins (the project's before
+  yours) and the note at start names both files; the same file reached through two links is one
+  skill. awl loads 512 skills; past that, which ones are left depends on directory order, and the
+  note at start names the first of them by path (as many as fit in 4 KB) and counts the rest. The
+  system prompt lists 32 and says how many more there are. Control bytes in a name or description show as `?` wherever they are printed. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
   and a few principles adapted from pstack (MIT).
 
 ## Long sessions
@@ -244,5 +285,5 @@ gone when awl exits.
   already over the window does this before its first request.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
-- Transient model errors (connection loss, 408/425/429/5xx) are retried with backoff; Ctrl-C stops a wait.
+- Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Ctrl-C stops a wait.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

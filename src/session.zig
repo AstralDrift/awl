@@ -143,21 +143,136 @@ pub fn newFile(buf: []u8, out: *[]const u8) ?sys.fd_t {
     var db: [400]u8 = undefined;
     const d = dir(&db) orelse return null;
     mkdirs(d);
-    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
+    const now = sys.wallSec();
+    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(now) };
     const day = es.getEpochDay().calculateYearDay();
     const md = day.calculateMonthDay();
     const ds = es.getDaySeconds();
-    var seq: usize = 0;
-    while (seq < 100) : (seq += 1) { // another session in the same second: _1, _2 (sorts after the first)
-        var sb: [8]u8 = undefined;
+    // Another session in the same second: _1, _2 (sorts after the first). A parent makes its
+    // subagents' files under its own pid, any number a second: it starts past the last it made.
+    const S = struct {
+        var sec: i64 = 0;
+        var next: usize = 0;
+    };
+    var seq: usize = if (S.sec == now) S.next else 0;
+    const last = seq + 100;
+    while (seq < last) : (seq += 1) {
+        var sb: [24]u8 = undefined;
         const suffix = if (seq == 0) "" else std.fmt.bufPrint(&sb, "_{d}", .{seq}) catch "";
         out.* = std.fmt.bufPrint(buf, "{s}/{d}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}{s}.jsonl", .{ d, day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), linux.getpid(), suffix }) catch return null;
-        return sys.open(out.*, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch |e| {
+        const f = sys.open(out.*, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch |e| {
             if (e == error.Exists) continue;
             return null;
         };
+        S.sec = now;
+        S.next = seq + 1;
+        return f;
     }
     return null;
+}
+
+// ---- subagents ----
+// A subagent's session file is made by its parent awl, which writes the meta line with
+// "parent" (the parent's session path) before "cwd", then runs `awl --sub -r FILE`. `list`
+// (so -c and /resume) skips such a file; `awl log` marks it [sub].
+
+/// A new subagent session file whose meta line names `parent`; its path in `buf`.
+pub fn newChild(buf: []u8, parent: []const u8) ?[]const u8 {
+    var p: []const u8 = "";
+    const f = newFile(buf, &p) orelse return null;
+    defer sys.close(f);
+    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse return null;
+    var w = Buf.init(start_meta.len + parent.len * 6 + 32);
+    defer w.free();
+    w.add(start_meta[0..k]);
+    w.add(",\"parent\":");
+    bufm.str(&w, parent);
+    w.add(start_meta[k..]);
+    w.byte('\n');
+    sys.writeAll(f, w.items()) catch return null;
+    return p;
+}
+
+/// `p` is a subagent session file in the sessions folder whose meta line names the session file
+/// `current`, or one `current` was rewound from: a follow-up may continue only a subagent of this
+/// conversation (not another project's). Compared by file name: -r may name the same file by
+/// another path (relative, through a symlink).
+pub fn isChild(p: []const u8, current: []const u8) bool {
+    var db: [400]u8 = undefined;
+    const d = dir(&db) orelse return false;
+    if (p.len <= d.len + 1 or !std.mem.startsWith(u8, p, d) or p[d.len] != '/') return false;
+    const name = p[d.len + 1 ..];
+    if (std.mem.indexOfScalar(u8, name, '/') != null or !std.mem.endsWith(u8, name, ".jsonl")) return false;
+    var fb: [16384]u8 = undefined;
+    const meta = firstLine(p, &fb);
+    if (!std.mem.startsWith(u8, meta, "{\"awl\":")) return false;
+    const i = std.mem.indexOf(u8, meta, ",\"parent\":\"") orelse return false;
+    const k = std.mem.lastIndexOf(u8, meta, "\",\"cwd\":") orelse return false; // newChild puts "parent" right before "cwd"
+    if (k < i + 11) return false;
+    const want = baseName(meta[i + 11 .. k]);
+    if (want.len == 0) return false;
+    if (std.mem.eql(u8, want, baseName(current))) return true;
+    var cb: [16384]u8 = undefined;
+    var q: [80]u8 = undefined;
+    return std.mem.indexOf(u8, fromList(firstLine(current, &cb)), std.fmt.bufPrint(&q, "\"{s}\"", .{want}) catch return false) != null;
+}
+
+fn baseName(p: []const u8) []const u8 {
+    return p[if (std.mem.lastIndexOfScalar(u8, p, '/')) |i| i + 1 else 0..];
+}
+
+/// Line 1 of file `p`, or "" (cut at `fb`'s size).
+fn firstLine(p: []const u8, fb: []u8) []const u8 {
+    const text = sys.readFile(p, fb) catch return "";
+    return text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0];
+}
+
+/// A rewound copy's meta line names the files it was copied from, oldest first: `"from":["a.jsonl",…]`
+/// (file names: digits, '-', '_', no escapes). The list's items, or "".
+fn fromList(meta: []const u8) []const u8 {
+    const i = std.mem.indexOf(u8, meta, ",\"from\":[") orelse return "";
+    const v = meta[i + 9 ..];
+    return v[0 .. std.mem.indexOfScalar(u8, v, ']') orelse 0];
+}
+
+pub fn size(p: []const u8) u64 {
+    var zb: [512]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), 0, .{ .SIZE = true }, &st)) != .SUCCESS) return 0;
+    return st.size;
+}
+
+pub const Usage = struct { requests: u64 = 0, in: u64 = 0, out: u64 = 0 };
+
+/// The model requests recorded in session file `p` from byte `from` on, and their tokens.
+pub fn usageSince(p: []const u8, from: u64) Usage {
+    var u = Usage{};
+    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return u;
+    defer sys.close(f);
+    _ = linux.lseek(f, @intCast(from), linux.SEEK.SET);
+    var mb = Buf.init(1 << 30);
+    defer mb.free();
+    while (true) {
+        const dst = mb.extend(1 << 16);
+        const n = sys.read(f, dst) catch 0;
+        mb.truncate(mb.len - (dst.len - n));
+        if (n == 0) break;
+    }
+    var it = std.mem.splitScalar(u8, mb.items(), '\n');
+    while (it.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "{\"awl\":\"request\"")) continue;
+        u.requests += 1;
+        u.in += field(line, ",\"in\":");
+        u.out += field(line, ",\"out\":");
+    }
+    return u;
+}
+
+fn field(line: []const u8, key: []const u8) u64 {
+    const k = std.mem.indexOf(u8, line, key) orelse return 0;
+    var e = k + key.len;
+    while (e < line.len and std.ascii.isDigit(line[e])) e += 1;
+    return std.fmt.parseInt(u64, line[k + key.len .. e], 10) catch 0;
 }
 
 /// Lines in the session file: the next record is line `lines + 1`. A line's number never
@@ -483,8 +598,21 @@ pub fn restartCopy(upto: u32) bool {
         if (n == 0) break;
     }
     sys.close(f);
+    // The copy's meta line names the files it came from ("from"), so the subagents named in the
+    // copied lines stay this conversation's (isChild).
+    const old = fromList(mb.items()[0 .. std.mem.indexOfScalar(u8, mb.items(), '\n') orelse 0]);
+    var w = Buf.init(start_meta.len + old.len + path.len * 6 + 32);
+    defer w.free();
+    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse start_meta.len;
+    w.add(start_meta[0..k]);
+    w.add(",\"from\":[");
+    w.add(old);
+    if (old.len > 0) w.byte(',');
+    bufm.str(&w, baseName(path));
+    w.byte(']');
+    w.add(start_meta[k..]);
     close();
-    if (!open_(start_meta)) return true;
+    if (!open_(if (k < start_meta.len) w.items() else start_meta)) return true;
     var parser = Parser.init();
     defer parser.deinit();
     var it = std.mem.splitScalar(u8, mb.items(), '\n');
@@ -636,7 +764,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     if (fd < 0) notSaved();
     if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') torn = true; // the next line closes it
     @import("agents.zig").begin();
-    if (on_start) |start| start("resume");
+    if (on_start) |start| start(if (count == 0) "new" else "resume"); // 0: a subagent's first run
     return count;
 }
 
@@ -743,6 +871,7 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     @import("buf.zig").str(&cw, cwd);
     cw.byte('}');
     if (!std.mem.endsWith(u8, meta, cw.items())) return false;
+    if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
     while (it.next()) |line| {
         const body = @import("agents.zig").promptBody(line) orelse continue;
         var c = unescape(body, &e.first);
@@ -998,4 +1127,53 @@ test "resume: a result that answers no open call is left out; calls that share a
     try std.testing.expect(!p.orphan);
     _ = p.msg("{\"role\":\"user\",\"content\":\"go on\"}").?;
     try std.testing.expectEqualStrings("", p.due.items());
+}
+
+test "isChild: a subagent of this conversation, named by any path to it, or after a rewind" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-child-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    setMeta("m", "/w");
+    var made: [5][512]u8 = undefined;
+    var made_n: [5]usize = .{0} ** 5;
+    var n: usize = 0;
+    defer {
+        close();
+        var zb: [520]u8 = undefined;
+        for (made[0..n], made_n[0..n]) |*b, l| _ = linux.unlink(sys.z(&zb, b[0..l]));
+        var pb: [128]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    const keep = struct {
+        fn f(b: *[512]u8, l: *usize, p: []const u8) void {
+            @memcpy(b[0..p.len], p);
+            l.* = p.len;
+        }
+    }.f;
+    create(start_meta);
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    var cb: [512]u8 = undefined;
+    const child = newChild(&cb, path).?;
+    keep(&made[n], &made_n[n], child);
+    n += 1;
+    try std.testing.expect(isChild(child, path));
+    var xb: [600]u8 = undefined;
+    try std.testing.expect(isChild(child, try std.fmt.bufPrint(&xb, "../state/awl/sessions/{s}", .{path[std.mem.lastIndexOfScalar(u8, path, '/').? + 1 ..]}))); // -r by a relative path
+    try std.testing.expect(restartCopy(2)); // /rewind: a new file
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(isChild(child, path));
+    try std.testing.expect(restartCopy(2)); // and again
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(!std.mem.eql(u8, path, made[0][0..made_n[0]]) and isChild(child, path));
+    restart(); // /new: another conversation
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(!isChild(child, path));
 }
