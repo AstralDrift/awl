@@ -20,9 +20,11 @@ owl, shaded in the ramp ` .:-=+*#%@`: its eyes are two punched holes and its bea
 climbs the ramp and a shimmer runs down it for about 1.6 s; a key press ends that at once and goes to
 the editor. Under it are the name, version and model and one hint (`/resume 1` and the last prompt
 when there is one). The folder, branch, AGENTS.md and skill counts, mode, sandbox and key list are
-gone from the welcome; the status line keeps the ones it had. A missing bwrap is still said. `NO_COLOR`
+gone from the welcome; the status line keeps the ones it had. A missing bwrap, `AWL_SANDBOX=off`
+("no sandbox: commands run unconfined") and a project AGENTS.md ("AGENTS.md loaded") are still said. `NO_COLOR`
 and `--full` draw the owl still; resume, a short terminal and `AWL_WELCOME=off` leave it out. The
-emblem costs 98 bytes of data (half the symmetric art, two cells to a byte) and 120 B of binary.
+emblem's data is 98 bytes (half the symmetric art, two cells to a byte). A resize too small mid-animation
+clears it, and focus reports are turned on after it, so one does not end it.
 
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go

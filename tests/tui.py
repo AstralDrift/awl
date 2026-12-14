@@ -1069,7 +1069,8 @@ OWL = b"=@@@@%#*+=-.@.-=+*#%@@@@="  # the owl's widest row, the awl point in the
 
 def welcome_owl():
     """The owl emblem: drawn on a fresh start in a tall terminal, animated, never in a short one, with
-    AWL_WELCOME=off or on resume; still with NO_COLOR; keys typed while it animates reach the editor."""
+    AWL_WELCOME=off or on resume; still with NO_COLOR; keys typed while it animates reach the editor;
+    a resize too small ends it. The welcome names a project AGENTS.md and an unconfined AWL_SANDBOX=off."""
     d = tempfile.mkdtemp()
     sp = os.path.join(d, "s.json")
     json.dump([{"content": "owl reply"}], open(sp, "w"))
@@ -1136,6 +1137,36 @@ def welcome_owl():
         close(pid)
         pid, f, out, until = run(40, 100, args=("-c",))
         check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        # a resize too small mid-animation: the rows drawn so far are cleared, no owl, the text still
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state2"), AWL_URL=url))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+        out = [b""]
+        end = time.time() + 4
+        while b"\x1b[15A" not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                out[0] += os.read(f, 1 << 20)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 100, 0, 0))
+        end = time.time() + 4
+        while "\u203a ".encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                out[0] += os.read(f, 1 << 20)
+        p = plain(out[0])
+        check("owl: a resize too small mid-animation clears it, the text follows", OWL not in p and b"\x1b[J" in out[0] and b"awl " + VERSION in p, p[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100)
+        check("owl: focus reports turned on only after the welcome, so none ends the animation", out[0].find(b"\x1b[?1004h") > out[0].rfind(b"\x1b[15A") > 0, out[0][:200])
+        check("welcome: no project AGENTS.md, no line for it", b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100, AWL_SANDBOX="off")
+        check("welcome: AWL_SANDBOX=off says commands run unconfined", b"no sandbox: commands run unconfined" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
+        pid, f, out, until = run(40, 100)
+        check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
     finally:
         srv_o.kill()

@@ -226,12 +226,12 @@ pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
-    out("\x1b[?1004h"); // focus in/out reports
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
     if (start_full) enterFull();
     welcome();
+    out("\x1b[?1004h"); // focus in/out reports, after the welcome: one would end the owl's animation
     var ed = Editor{ .text = text_mem };
     editor = &ed;
     session.loadHistory(&ed.hist);
@@ -321,10 +321,9 @@ fn welcome() void {
     };
     const fresh = agent.n_msgs <= 1;
     const owl = @import("owl.zig");
-    const ind = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
+    var ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
     if (ind.len > 0) {
-        owl.show(!screen.on and !ui.no_color);
-        ui.raw("");
+        if (owl.show(!screen.on and !ui.no_color)) ui.raw("") else ind = ""; // resized too small: no owl
     }
     b.print("{s}{s}\x1b[1mawl{s}{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), m, f, agent.cfg.model });
     ui.raw(b.items());
@@ -341,7 +340,14 @@ fn welcome() void {
         if (sys.termCols() > 45) b.print(" · {s}Shift-Tab{s} changes mode", .{ f, m });
     }
     ui.raw(b.items());
-    if (sandbox.missing) ui.note("no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)", .{});
+    if (agent.project_agents_md) {
+        b.reset();
+        b.print("{s}{s}AGENTS.md loaded", .{ ind, m });
+        ui.raw(b.items());
+    }
+    if (sandbox.missing) {
+        ui.note("no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)", .{});
+    } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
 }
 
 fn modeColor() []const u8 {

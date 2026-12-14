@@ -99,7 +99,9 @@ pub fn frame(b: *Buf, t: usize) void {
 
 /// Draw the emblem. `animate`: the climb and the shimmer first, cut short by a key press.
 /// Without it (NO_COLOR, the full-screen view) only the finished rows, through ui.raw.
-pub fn show(animate: bool) void {
+/// False when the terminal was resized too small for it mid-animation: the rows drawn so far
+/// are cleared and nothing else is drawn.
+pub fn show(animate: bool) bool {
     var b = Buf.init(64 << 10);
     defer b.free();
     if (animate) {
@@ -109,6 +111,10 @@ pub fn show(animate: bool) void {
         const start = sys.nowNs();
         var t: usize = 0;
         while (t < frames) : (t += 1) {
+            if (!fits(sys.termRows(), sys.termCols())) { // rows would wrap and the cursor-up count be wrong
+                ui.write("\x1b[J");
+                return false;
+            }
             b.reset();
             frame(&b, t);
             b.print("\x1b[{d}A", .{h});
@@ -123,6 +129,7 @@ pub fn show(animate: bool) void {
     frame(&b, frames);
     var it = std.mem.splitScalar(u8, b.items(), '\n');
     while (it.next()) |row| if (row.len > 0) ui.raw(row[0 .. row.len - 3]); // without the "\x1b[K"
+    return true;
 }
 
 test "the emblem is symmetric, in the ramp, and packed in half" {
