@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Copy on select in full-screen mode** ([docs/using.md](docs/using.md)). In `awl --full` a drag over the
+conversation highlights the text and copies it on release, the way `/copy` does (OSC 52), with the same
+"copied N lines" note. A click copies nothing; Shift-drag is still the terminal's selection.
+
 **Your home folder is hidden from the model** ([docs/safety.md](docs/safety.md#your-home-folder), issue #7).
 Commands and `read` see an empty home with the project, toolchains and caches put back, instead of
 everything but a list of secret folders. Other projects and files in the home can no longer be read
