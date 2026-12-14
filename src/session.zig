@@ -89,6 +89,7 @@ fn open_(meta: []const u8) bool {
         notSaved();
         return false;
     };
+    _ = linux.flock(fd, LOCK_EX | LOCK_NB); // see load
     append(meta);
     @import("agents.zig").begin();
     return true;
@@ -142,21 +143,136 @@ pub fn newFile(buf: []u8, out: *[]const u8) ?sys.fd_t {
     var db: [400]u8 = undefined;
     const d = dir(&db) orelse return null;
     mkdirs(d);
-    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
+    const now = sys.wallSec();
+    const es = std.time.epoch.EpochSeconds{ .secs = @intCast(now) };
     const day = es.getEpochDay().calculateYearDay();
     const md = day.calculateMonthDay();
     const ds = es.getDaySeconds();
-    var seq: usize = 0;
-    while (seq < 100) : (seq += 1) { // another session in the same second: _1, _2 (sorts after the first)
-        var sb: [8]u8 = undefined;
+    // Another session in the same second: _1, _2 (sorts after the first). A parent makes its
+    // subagents' files under its own pid, any number a second: it starts past the last it made.
+    const S = struct {
+        var sec: i64 = 0;
+        var next: usize = 0;
+    };
+    var seq: usize = if (S.sec == now) S.next else 0;
+    const last = seq + 100;
+    while (seq < last) : (seq += 1) {
+        var sb: [24]u8 = undefined;
         const suffix = if (seq == 0) "" else std.fmt.bufPrint(&sb, "_{d}", .{seq}) catch "";
         out.* = std.fmt.bufPrint(buf, "{s}/{d}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}{s}.jsonl", .{ d, day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), linux.getpid(), suffix }) catch return null;
-        return sys.open(out.*, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch |e| {
+        const f = sys.open(out.*, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch |e| {
             if (e == error.Exists) continue;
             return null;
         };
+        S.sec = now;
+        S.next = seq + 1;
+        return f;
     }
     return null;
+}
+
+// ---- subagents ----
+// A subagent's session file is made by its parent awl, which writes the meta line with
+// "parent" (the parent's session path) before "cwd", then runs `awl --sub -r FILE`. `list`
+// (so -c and /resume) skips such a file; `awl log` marks it [sub].
+
+/// A new subagent session file whose meta line names `parent`; its path in `buf`.
+pub fn newChild(buf: []u8, parent: []const u8) ?[]const u8 {
+    var p: []const u8 = "";
+    const f = newFile(buf, &p) orelse return null;
+    defer sys.close(f);
+    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse return null;
+    var w = Buf.init(start_meta.len + parent.len * 6 + 32);
+    defer w.free();
+    w.add(start_meta[0..k]);
+    w.add(",\"parent\":");
+    bufm.str(&w, parent);
+    w.add(start_meta[k..]);
+    w.byte('\n');
+    sys.writeAll(f, w.items()) catch return null;
+    return p;
+}
+
+/// `p` is a subagent session file in the sessions folder whose meta line names the session file
+/// `current`, or one `current` was rewound from: a follow-up may continue only a subagent of this
+/// conversation (not another project's). Compared by file name: -r may name the same file by
+/// another path (relative, through a symlink).
+pub fn isChild(p: []const u8, current: []const u8) bool {
+    var db: [400]u8 = undefined;
+    const d = dir(&db) orelse return false;
+    if (p.len <= d.len + 1 or !std.mem.startsWith(u8, p, d) or p[d.len] != '/') return false;
+    const name = p[d.len + 1 ..];
+    if (std.mem.indexOfScalar(u8, name, '/') != null or !std.mem.endsWith(u8, name, ".jsonl")) return false;
+    var fb: [16384]u8 = undefined;
+    const meta = firstLine(p, &fb);
+    if (!std.mem.startsWith(u8, meta, "{\"awl\":")) return false;
+    const i = std.mem.indexOf(u8, meta, ",\"parent\":\"") orelse return false;
+    const k = std.mem.lastIndexOf(u8, meta, "\",\"cwd\":") orelse return false; // newChild puts "parent" right before "cwd"
+    if (k < i + 11) return false;
+    const want = baseName(meta[i + 11 .. k]);
+    if (want.len == 0) return false;
+    if (std.mem.eql(u8, want, baseName(current))) return true;
+    var cb: [16384]u8 = undefined;
+    var q: [80]u8 = undefined;
+    return std.mem.indexOf(u8, fromList(firstLine(current, &cb)), std.fmt.bufPrint(&q, "\"{s}\"", .{want}) catch return false) != null;
+}
+
+fn baseName(p: []const u8) []const u8 {
+    return p[if (std.mem.lastIndexOfScalar(u8, p, '/')) |i| i + 1 else 0..];
+}
+
+/// Line 1 of file `p`, or "" (cut at `fb`'s size).
+fn firstLine(p: []const u8, fb: []u8) []const u8 {
+    const text = sys.readFile(p, fb) catch return "";
+    return text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0];
+}
+
+/// A rewound copy's meta line names the files it was copied from, oldest first: `"from":["a.jsonl",…]`
+/// (file names: digits, '-', '_', no escapes). The list's items, or "".
+fn fromList(meta: []const u8) []const u8 {
+    const i = std.mem.indexOf(u8, meta, ",\"from\":[") orelse return "";
+    const v = meta[i + 9 ..];
+    return v[0 .. std.mem.indexOfScalar(u8, v, ']') orelse 0];
+}
+
+pub fn size(p: []const u8) u64 {
+    var zb: [512]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), 0, .{ .SIZE = true }, &st)) != .SUCCESS) return 0;
+    return st.size;
+}
+
+pub const Usage = struct { requests: u64 = 0, in: u64 = 0, out: u64 = 0 };
+
+/// The model requests recorded in session file `p` from byte `from` on, and their tokens.
+pub fn usageSince(p: []const u8, from: u64) Usage {
+    var u = Usage{};
+    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return u;
+    defer sys.close(f);
+    _ = linux.lseek(f, @intCast(from), linux.SEEK.SET);
+    var mb = Buf.init(1 << 30);
+    defer mb.free();
+    while (true) {
+        const dst = mb.extend(1 << 16);
+        const n = sys.read(f, dst) catch 0;
+        mb.truncate(mb.len - (dst.len - n));
+        if (n == 0) break;
+    }
+    var it = std.mem.splitScalar(u8, mb.items(), '\n');
+    while (it.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "{\"awl\":\"request\"")) continue;
+        u.requests += 1;
+        u.in += field(line, ",\"in\":");
+        u.out += field(line, ",\"out\":");
+    }
+    return u;
+}
+
+fn field(line: []const u8, key: []const u8) u64 {
+    const k = std.mem.indexOf(u8, line, key) orelse return 0;
+    var e = k + key.len;
+    while (e < line.len and std.ascii.isDigit(line[e])) e += 1;
+    return std.fmt.parseInt(u64, line[k + key.len .. e], 10) catch 0;
 }
 
 /// Lines in the session file: the next record is line `lines + 1`. A line's number never
@@ -390,6 +506,17 @@ const Parser = struct {
     sum_n: [16]usize = undefined,
     n_calls: usize = 0,
     calls: [16]Call = undefined,
+    // The result each call gets if its own never came (awl was killed while it ran): a request with a call and
+    // no result is refused by OpenAI, Anthropic and most others, so a resumed session could not go on.
+    answered: [16]bool = undefined,
+    owed: Buf = Buf.init(16 * (8 << 20)),
+    owed_at: [17]usize = undefined,
+    due: Buf = Buf.init(16 * (8 << 20)), // the owed results of calls a later message showed will get none, one per line
+    // The last tool result answers no open call (its call already has a result, or got an owed one, or never was):
+    // a result written late by an awl still running, a resume of an older awl. Left out of the request, which a
+    // provider refuses with a result that follows no call of its own; the file and the view keep it.
+    orphan: bool = false,
+    wide: bool = false, // the last assistant made more calls than are tracked (not awl's): its results pass, none owed
 
     fn init() Parser {
         var p = Parser{ .region = Buf.init(1 << 30), .fba = undefined };
@@ -399,6 +526,18 @@ const Parser = struct {
     }
     fn deinit(p: *Parser) void {
         p.region.free();
+        p.owed.free();
+        p.due.free();
+    }
+
+    /// The calls of the last assistant message that have no result will get none: their owed results become due.
+    fn owe(p: *Parser) void {
+        p.due.reset();
+        if (!p.wide) for (0..p.n_calls) |i| if (!p.answered[i]) {
+            p.due.add(p.owed.items()[p.owed_at[i]..p.owed_at[i + 1]]);
+            p.due.byte('\n');
+        };
+        p.n_calls = 0;
     }
 
     /// The message on one session line, or null (the meta line, a torn or broken line).
@@ -408,9 +547,19 @@ const Parser = struct {
         p.fba.reset();
         const m = std.json.parseFromSliceLeaky(Json, p.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch return null;
         var out = Msg{ .role = m.role.v, .text = if (m.content) |c| c.v else "" };
+        if (m.tool_call_id == null) p.owe() else p.due.reset();
+        p.orphan = false;
         if (m.tool_calls) |tc| {
+            p.wide = tc.len > p.calls.len;
             p.n_calls = @min(tc.len, p.calls.len);
+            p.owed.reset();
             for (tc[0..p.n_calls], 0..) |c, i| {
+                p.answered[i] = false;
+                p.owed_at[i] = p.owed.len;
+                p.owed.add("{\"role\":\"tool\",\"tool_call_id\":");
+                bufm.str(&p.owed, c.id.v);
+                p.owed.add(",\"content\":\"" ++ no_result ++ "\"}");
+                p.owed_at[i + 1] = p.owed.len;
                 p.ids[i] = std.hash.Wyhash.hash(0, c.id.v);
                 const s = callLine(.{ .name = c.function.name.v, .args = c.function.arguments.v }, &p.sums[i]);
                 p.sum_n[i] = s.len;
@@ -418,12 +567,22 @@ const Parser = struct {
             }
             out.calls = p.calls[0..p.n_calls];
         }
-        if (m.tool_call_id) |id| for (0..p.n_calls) |i| if (p.ids[i] == std.hash.Wyhash.hash(0, id.v)) {
-            out.of = .{ .name = p.sums[i][0..p.sum_n[i]], .args = "" };
-        };
+        if (m.tool_call_id) |id| {
+            const h = std.hash.Wyhash.hash(0, id.v);
+            // the first open call with this id: two calls that share an id get one result each
+            for (0..p.n_calls) |i| {
+                if (p.answered[i] or p.ids[i] != h) continue;
+                out.of = .{ .name = p.sums[i][0..p.sum_n[i]], .args = "" };
+                p.answered[i] = true;
+                break;
+            } else p.orphan = !p.wide;
+        }
         return out;
     }
 };
+
+/// The result a resumed session gives a call whose own is not in the file.
+pub const no_result = "[no result: awl was stopped (killed or crashed) before this call finished; it may have run in part or not at all. Check before running it again.]";
 
 /// Start a new session file holding lines 2..upto-1 of the current one (rewind): line numbers
 /// and the view stay as they were. False if the current file cannot be read.
@@ -439,8 +598,21 @@ pub fn restartCopy(upto: u32) bool {
         if (n == 0) break;
     }
     sys.close(f);
+    // The copy's meta line names the files it came from ("from"), so the subagents named in the
+    // copied lines stay this conversation's (isChild).
+    const old = fromList(mb.items()[0 .. std.mem.indexOfScalar(u8, mb.items(), '\n') orelse 0]);
+    var w = Buf.init(start_meta.len + old.len + path.len * 6 + 32);
+    defer w.free();
+    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse start_meta.len;
+    w.add(start_meta[0..k]);
+    w.add(",\"from\":[");
+    w.add(old);
+    if (old.len > 0) w.byte(',');
+    bufm.str(&w, baseName(path));
+    w.byte(']');
+    w.add(start_meta[k..]);
     close();
-    if (!open_(start_meta)) return true;
+    if (!open_(if (k < start_meta.len) w.items() else start_meta)) return true;
     var parser = Parser.init();
     defer parser.deinit();
     var it = std.mem.splitScalar(u8, mb.items(), '\n');
@@ -457,10 +629,88 @@ pub fn restartCopy(upto: u32) bool {
     return true;
 }
 
+const LOCK_SH = 1;
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+
+/// Is another process writing the session at `p`? Each awl holds a lock on the session file it writes.
+pub fn locked(p: []const u8) bool {
+    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
+    defer sys.close(f);
+    return linux.errno(linux.flock(f, LOCK_SH | LOCK_NB)) == .AGAIN;
+}
+
+/// A flock in the lock table (/proc/locks: "3: FLOCK  ADVISORY  WRITE 1092981 00:20:605418 0 EOF") on inode `ino`,
+/// taken by `pid` unless that is 0, on the device `dev` unless that is empty. The table names a file's device as
+/// its filesystem does, which is not always the one stat gives (a btrfs subvolume: 00:3d by stat, 00:20 here).
+fn flockOn(locks: []const u8, pid: linux.pid_t, dev: []const u8, ino: u64) ?struct { pid: linux.pid_t, dev: []const u8 } {
+    var it = std.mem.splitScalar(u8, locks, '\n');
+    while (it.next()) |l| {
+        var f = std.mem.tokenizeScalar(u8, l, ' ');
+        _ = f.next();
+        if (!std.mem.eql(u8, f.next() orelse continue, "FLOCK")) continue; // also skips a waiter's "->" line
+        _ = f.next();
+        _ = f.next();
+        const lp = std.fmt.parseInt(linux.pid_t, f.next() orelse continue, 10) catch continue;
+        const key = f.next() orelse continue;
+        const c = std.mem.lastIndexOfScalar(u8, key, ':') orelse continue;
+        if (pid != 0 and lp != pid) continue;
+        if (dev.len > 0 and !std.mem.eql(u8, key[0..c], dev)) continue;
+        if ((std.fmt.parseInt(u64, key[c + 1 ..], 10) catch continue) != ino) continue;
+        return .{ .pid = lp, .dev = key[0..c] };
+    }
+    return null;
+}
+
+/// The pid that took the lock on the session at `p`, or 0 if it cannot be told. The device the lock table names
+/// is learned from a shared lock this awl takes on the session's folder for the moment (same filesystem).
+fn lockPid(p: []const u8) linux.pid_t {
+    var zb: [4097]u8 = undefined;
+    const dfd = sys.open(std.fs.path.dirname(p) orelse ".", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return 0;
+    defer sys.close(dfd);
+    if (linux.errno(linux.flock(dfd, LOCK_SH | LOCK_NB)) != .SUCCESS) return 0;
+    var ds: linux.Statx = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(dfd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &ds)) != .SUCCESS) return 0;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), 0, .{ .INO = true }, &st)) != .SUCCESS) return 0;
+    var lb: [65536]u8 = undefined;
+    const locks = sys.readFile("/proc/locks", &lb) catch return 0;
+    const mine = flockOn(locks, linux.getpid(), "", ds.ino) orelse return 0;
+    return (flockOn(locks, 0, mine.dev, st.ino) orelse return 0).pid;
+}
+
+/// What to tell the user when the session at `p` is locked: the pid that holds it, and whether it still runs.
+pub fn busyNote(p: []const u8, buf: []u8) []const u8 {
+    const pid = lockPid(p);
+    var pb: [32]u8 = undefined;
+    const tail = "; wait for it to finish, or start a new session";
+    // 0: /proc/locks does not list the lock. In a pid namespace (WSL2, a container) the kernel leaves out a lock
+    // whose taker has exited, so it may be what a dead awl left as well as a live awl outside this namespace.
+    if (pid == 0) return std.fmt.bufPrint(buf, "that session is in use by another awl, or by a process one left (fuser -v {s} names it)" ++ tail, .{p}) catch "that session is in use by another awl" ++ tail;
+    if (sys.exists(std.fmt.bufPrint(&pb, "/proc/{d}", .{pid}) catch "")) return std.fmt.bufPrint(buf, "that session is in use by another awl (pid {d}, awl -p)" ++ tail, .{pid}) catch "that session is in use by another awl";
+    // the awl that took it is gone, but a process it left still has the file open
+    return std.fmt.bufPrint(buf, "that session is locked by a process left by awl pid {d}, which is no longer running; it is free once that process ends (fuser -v {s} names it)", .{ pid, p }) catch "that session is locked";
+}
+
+/// What the last `load` repaired in the request (the file is unchanged): calls given the result they never got
+/// (awl was stopped while they ran), and tool results left out because they answer no open call.
+pub var filled: usize = 0;
+pub var dropped: usize = 0;
+
 /// Feed each message line of `p` to `onMsg`, with where it is. Reopens the file for append
 /// and writes the view. A line that is not a message (meta, torn by a crash) is skipped but
 /// keeps its number; a torn last line gets its newline so the next record starts clean.
 pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
+    // Another awl writing this file (awl -p in another terminal, killed or not) holds its lock: a call of its may
+    // still be running, and two writers would interleave their turns. Refused, before anything is read.
+    const wfd = sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0) catch -1;
+    if (wfd >= 0 and linux.errno(linux.flock(wfd, LOCK_EX | LOCK_NB)) == .AGAIN) {
+        sys.close(wfd);
+        return error.Busy;
+    }
+    errdefer if (wfd >= 0) sys.close(wfd);
+    filled = 0;
+    dropped = 0;
     var mb = Buf.init(1 << 30);
     defer mb.free();
     const f = try sys.open(p, .{ .CLOEXEC = true }, 0);
@@ -485,21 +735,36 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         if (text.len == 0) break;
         lines += 1;
         const m = parser.msg(line) orelse continue;
+        var due = std.mem.splitScalar(u8, parser.due.items(), '\n'); // results the calls before this message never got
+        while (due.next()) |d| if (d.len > 0) {
+            onMsg(d, .{});
+            filled += 1;
+        };
         var r = viewAdd(lines, m);
+        if (parser.orphan) {
+            dropped += 1;
+            continue;
+        }
         r.n = lines;
         r.todo = isTodo(m);
         onMsg(line, r);
         count += 1;
     }
+    parser.owe(); // killed while a call ran: the file ends at its call (no other awl runs it: the lock above)
+    var due = std.mem.splitScalar(u8, parser.due.items(), '\n');
+    while (due.next()) |d| if (d.len > 0) {
+        onMsg(d, .{});
+        filled += 1;
+    };
     path = path_b[0..@min(p.len, path_b.len)];
     @memcpy(@constCast(path), p[0..path.len]);
     lost = false;
     torn = false;
-    fd = sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0) catch -1;
+    fd = wfd;
     if (fd < 0) notSaved();
     if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') torn = true; // the next line closes it
     @import("agents.zig").begin();
-    if (on_start) |start| start("resume");
+    if (on_start) |start| start(if (count == 0) "new" else "resume"); // 0: a subagent's first run
     return count;
 }
 
@@ -606,6 +871,7 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     @import("buf.zig").str(&cw, cwd);
     cw.byte('}');
     if (!std.mem.endsWith(u8, meta, cw.items())) return false;
+    if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
     while (it.next()) |line| {
         const body = @import("agents.zig").promptBody(line) orelse continue;
         var c = unescape(body, &e.first);
@@ -792,4 +1058,122 @@ test "Content: a string, or parts with their text joined and images marked" {
     try std.testing.expectEqualStrings("hi", s.content.?.v);
     const p = try std.json.parseFromSliceLeaky(Json, fba.allocator(), "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see [image 1]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}", o);
     try std.testing.expectEqualStrings("see [image 1]\n[image]", p.content.?.v);
+}
+
+test "flockOn: the flock on the session's inode and device, not a POSIX lock or a waiter" {
+    const locks =
+        \\1: POSIX  ADVISORY  READ 3181502 00:37:6140619 128 128
+        \\2: FLOCK  ADVISORY  WRITE 1092981 00:20:605418 0 EOF
+        \\2: -> FLOCK  ADVISORY  WRITE 7 00:20:605418 0 EOF
+        \\3: FLOCK  ADVISORY  WRITE 4242 103:02:77 0 EOF
+        \\4: FLOCK  ADVISORY  READ 99 00:20:256 0 EOF
+        \\5: FLOCK  ADVISORY  WRITE 5151 00:3d:605418 0 EOF
+    ;
+    try std.testing.expectEqual(@as(linux.pid_t, 4242), flockOn(locks, 0, "103:02", 77).?.pid);
+    try std.testing.expectEqual(@as(linux.pid_t, 1092981), flockOn(locks, 0, "00:20", 605418).?.pid);
+    try std.testing.expectEqual(@as(linux.pid_t, 5151), flockOn(locks, 0, "00:3d", 605418).?.pid);
+    try std.testing.expectEqual(@as(?@TypeOf(flockOn(locks, 0, "", 0).?), null), flockOn(locks, 0, "00:37", 6140619));
+    try std.testing.expectEqualStrings("00:20", flockOn(locks, 99, "", 256).?.dev); // this awl's lock on the folder
+    try std.testing.expect(flockOn(locks, 98, "", 256) == null);
+}
+
+test "lockPid: the pid that holds a flock on a real file, on this filesystem" {
+    var zb: [64]u8 = undefined;
+    const p = std.fmt.bufPrint(&zb, ".zig-cache/locktest-{d}", .{linux.getpid()}) catch unreachable;
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600);
+    defer {
+        sys.close(f);
+        var ub: [64]u8 = undefined;
+        _ = linux.unlink(sys.z(&ub, p));
+    }
+    try std.testing.expectEqual(@as(linux.pid_t, 0), lockPid(p));
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)));
+    try std.testing.expectEqual(linux.getpid(), lockPid(p));
+}
+
+test "resume: a call with no result gets one before the next message; one with a result does not" {
+    var p = Parser.init();
+    defer p.deinit();
+    // killed during c"2, then resumed by an awl that gave it no result: the user's next prompt follows the call
+    _ = p.msg("{\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"read\", \"arguments\": \"{}\"}}, {\"id\": \"c\\\"2\", \"type\": \"function\", \"function\": {\"name\": \"bash\", \"arguments\": \"{}\"}}]}").?;
+    try std.testing.expectEqualStrings("", p.due.items());
+    _ = p.msg("{\"role\": \"tool\", \"tool_call_id\": \"c1\", \"content\": \"x\"}").?;
+    try std.testing.expectEqualStrings("", p.due.items());
+    _ = p.msg("{\"role\":\"user\",\"content\":\"go on\"}").?;
+    try std.testing.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c\\\"2\",\"content\":\"" ++ no_result ++ "\"}\n", p.due.items());
+    _ = p.msg("{\"role\":\"assistant\",\"content\":\"ok\"}").?; // owed once: nothing more
+    try std.testing.expectEqualStrings("", p.due.items());
+}
+
+test "resume: a result that answers no open call is left out; calls that share an id get one result each" {
+    var p = Parser.init();
+    defer p.deinit();
+    const call = "{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"bash\", \"arguments\": \"{}\"}}";
+    _ = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"x\"}").?; // before any call
+    try std.testing.expect(p.orphan);
+    _ = p.msg("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[" ++ call ++ "," ++ call ++ "]}").?;
+    try std.testing.expect(!p.orphan);
+    _ = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"x\"}").?;
+    try std.testing.expect(!p.orphan);
+    _ = p.msg("{\"role\":\"user\",\"content\":\"go on\"}").?; // the second c1 never got one
+    try std.testing.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"" ++ no_result ++ "\"}\n", p.due.items());
+    _ = p.msg("{\"role\":\"assistant\",\"content\":\"ok\"}").?;
+    _ = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"late\"}").?; // written late by an awl still running it
+    try std.testing.expect(p.orphan);
+    try std.testing.expectEqualStrings("", p.due.items());
+    // more calls than are tracked (a file awl did not write): results pass, none owed
+    _ = p.msg("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[" ++ (call ++ ",") ** 16 ++ call ++ "]}").?;
+    _ = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"zz\",\"content\":\"x\"}").?;
+    try std.testing.expect(!p.orphan);
+    _ = p.msg("{\"role\":\"user\",\"content\":\"go on\"}").?;
+    try std.testing.expectEqualStrings("", p.due.items());
+}
+
+test "isChild: a subagent of this conversation, named by any path to it, or after a rewind" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-child-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    setMeta("m", "/w");
+    var made: [5][512]u8 = undefined;
+    var made_n: [5]usize = .{0} ** 5;
+    var n: usize = 0;
+    defer {
+        close();
+        var zb: [520]u8 = undefined;
+        for (made[0..n], made_n[0..n]) |*b, l| _ = linux.unlink(sys.z(&zb, b[0..l]));
+        var pb: [128]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    const keep = struct {
+        fn f(b: *[512]u8, l: *usize, p: []const u8) void {
+            @memcpy(b[0..p.len], p);
+            l.* = p.len;
+        }
+    }.f;
+    create(start_meta);
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    var cb: [512]u8 = undefined;
+    const child = newChild(&cb, path).?;
+    keep(&made[n], &made_n[n], child);
+    n += 1;
+    try std.testing.expect(isChild(child, path));
+    var xb: [600]u8 = undefined;
+    try std.testing.expect(isChild(child, try std.fmt.bufPrint(&xb, "../state/awl/sessions/{s}", .{path[std.mem.lastIndexOfScalar(u8, path, '/').? + 1 ..]}))); // -r by a relative path
+    try std.testing.expect(restartCopy(2)); // /rewind: a new file
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(isChild(child, path));
+    try std.testing.expect(restartCopy(2)); // and again
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(!std.mem.eql(u8, path, made[0][0..made_n[0]]) and isChild(child, path));
+    restart(); // /new: another conversation
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(!isChild(child, path));
 }

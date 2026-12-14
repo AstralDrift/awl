@@ -389,7 +389,7 @@ def safety():
         return [json.loads(l) for l in open(log3)]
     until("› ")
     os.write(fd3, b"/mode ask\r")
-    check("mode set", until("mode: ask"))
+    check("mode set", until("mode: Supervised"))
     out[0] = b""
     os.write(fd3, b"change it\r")
     check("ask: diff shown before the question", until("allow? y/n") and out[0].find(b"- one") < out[0].find(b"allow?"), out[0][-200:])
@@ -397,7 +397,7 @@ def safety():
     check("ask: declined", until("ok declined") and open(g).read() == "one\n", out[0][-200:])
     m = reqs()[-1]["messages"]
     check("ask: model told it was declined", "declined" in m[-1]["content"] and m[-1]["role"] == "tool", m[-1])
-    check("mode change told to the model", m[1]["content"].startswith("[Mode is now ask"), m[1]["content"][:60])
+    check("mode change told to the model", m[1]["content"].startswith("[Mode is now supervised"), m[1]["content"][:60])
     out[0] = b""
     os.write(fd3, b"again\r")
     until("allow? y/n")
@@ -539,6 +539,81 @@ def lockdown():
 lockdown()
 
 
+def permission_modes():
+    """The four permission modes with a terminal: which of an edit, a command, a network: true command
+    and a write outside the project are asked, run unasked, or refused. Every question is answered y."""
+    d = tempfile.mkdtemp()
+    pf = os.path.join(d, "port")
+    outside = f"/var/tmp/awl-tui-outside-{os.getpid()}.txt"
+    probe = 'curl -s -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat ' + pf + ')/v1/models"'
+    calls = [{"name": "edit", "arguments": {"path": "f.txt", "old_string": "one", "new_string": "two"}},
+             {"name": "bash", "arguments": {"command": "echo B-RAN"}},
+             {"name": "bash", "arguments": {"command": probe, "network": True}},
+             {"name": "write", "arguments": {"path": outside, "content": "x"}}]
+    sp = os.path.join(d, "s.json")
+    json.dump([{"tool_calls": calls}, {"content": "turn-end"}], open(sp, "w"))
+    # (status, by) of each call's `tool` record: by user = asked (and allowed), by mode = run unasked
+    want = {
+        "supervised": ("Supervised", [("ok", "user"), ("ok", "user"), ("ok", "user"), ("refused", "sandbox")]),
+        "edits": ("Auto-accept edits", [("ok", "mode"), ("ok", "user"), ("ok", "user"), ("refused", "sandbox")]),
+        "auto": ("Auto", [("ok", "mode"), ("ok", "mode"), ("ok", "user"), ("refused", "sandbox")]),
+        "full": ("Full access", [("ok", "mode"), ("ok", "mode"), ("ok", "mode"), ("refused", "sandbox")]),
+    }
+    for mode, (name, recs) in want.items():
+        open(os.path.join(d, "f.txt"), "w").write("one\n")
+        lg = os.path.join(d, "req-" + mode + ".jsonl")
+        srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+        port = srv.stdout.readline().decode().strip()
+        open(pf, "w").write(port)
+        state = os.path.join(d, "state-" + mode)
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE=mode, XDG_STATE_HOME=state))
+        out = b""
+        end = time.time() + 5
+        while b"\xe2\x80\xba " not in out and time.time() < end:  # the prompt
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out += os.read(f, 65536)
+                except OSError:  # awl exited
+                    break
+        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
+        check(f"AWL_MODE={mode}: the status line names {name}", ("\u00b7 " + name + "\r").encode() in plain, plain[-300:])
+        try:
+            os.write(f, b"go\r")
+        except OSError:
+            pass
+        asked, seen, end = 0, 0, time.time() + 15
+        while b"turn-end" not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out += os.read(f, 65536)
+                except OSError:
+                    break
+            n = out.count(b"allow? y/n")
+            if n > seen:
+                seen = n
+                asked += 1
+                time.sleep(0.6)  # a key pressed before the question stands is not its answer
+                os.write(f, b"y")
+        os.kill(p, signal.SIGKILL)
+        os.waitpid(p, 0)
+        srv.kill()
+        sdir = os.path.join(state, "awl", "sessions")
+        got = [(r["status"], r.get("by")) for x in sorted(os.listdir(sdir) if os.path.isdir(sdir) else []) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"tool"') for r in [json.loads(l)]]
+        reqs = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        tools_out = [x["content"].split("\n")[0][:24] for x in reqs[-1]["messages"] if x["role"] == "tool"] if reqs else []
+        check(f"AWL_MODE={mode}: edit, bash, network, outside -> {recs}", got == recs and asked == sum(b == "user" for _, b in recs), (got, asked, tools_out))
+        check(f"AWL_MODE={mode}: the edit, the command and the network ran; the outside write did not",
+              len(tools_out) == 4 and open(os.path.join(d, "f.txt")).read() == "two\n" and tools_out[1] == "B-RAN" and re.match(r"REACHED-[1-5]", tools_out[2]) is not None and tools_out[3].startswith("not written: ") and not os.path.exists(outside), tools_out)
+        if os.path.exists(outside):
+            os.remove(outside)
+
+
+permission_modes()
+
+
 def mode_key_and_network():
     """Shift-Tab cycles the mode (at the prompt and mid-turn); /network on|off and /online, /offline; AWL_NETWORK=off wins."""
     d = tempfile.mkdtemp()
@@ -591,35 +666,42 @@ def mode_key_and_network():
         m = [json.loads(l) for l in open(lg)][-1]["messages"]
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
-    def shift_tab(want, n=1):
+    names = rb"mode: (Supervised|Auto-accept edits|Auto|Full access|Plan)"
+
+    def shift_tab(want, n=1):  # n presses; the last note names `want`
         out[0] = b""
         os.write(f, b"\x1b[Z" * n)
-        return until("mode: " + want)
-    check("Shift-Tab at the prompt: auto -> plan", shift_tab("plan"), out[0][-200:])
-    check("Shift-Tab: plan -> ask", shift_tab("ask"), out[0][-200:])
+        end = time.time() + 5
+        while len(re.findall(names, out[0])) < n and time.time() < end:
+            until("\x00", 0.1)
+        got = re.findall(names, out[0])
+        return len(got) == n and got[-1] == want.encode()
+    check("Shift-Tab at the prompt: Auto -> Plan (never Full access)", shift_tab("Plan"), out[0][-200:])
+    check("Shift-Tab: Plan -> Supervised", shift_tab("Supervised"), out[0][-200:])
     out[0] = b""
     os.write(f, b"run\r")
     check("Shift-Tab: the next bash call asks", until("allow? y/n"), out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
     time.sleep(0.3)
-    check("Shift-Tab: ask -> auto", shift_tab("auto"), out[0][-200:])
+    check("Shift-Tab: Supervised -> Auto-accept edits", shift_tab("Auto-accept edits"), out[0][-200:])
+    check("Shift-Tab: Auto-accept edits -> Auto", shift_tab("Auto"), out[0][-200:])
     out[0] = b""
     os.write(f, b"mid\r")
     until("sleep 1.5")
-    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: plan, then ask
-    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: ask" in out[0], out[0][-300:])
+    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
+    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
     time.sleep(0.3)
-    shift_tab("auto")
+    shift_tab("Auto", 2)
     out[0] = b""
     os.write(f, b"/network on\r")
     said = until("network on: commands reach the host network")
-    until("auto", 2)
+    until("Auto", 2)
     until("never", 0.6)  # the status line is drawn after the note
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("/network on: said, and the status line shows it", said and "auto \u00b7 network on".encode() in plain, plain[-300:])
+    check("/network on: said, and the status line shows it", said and "Auto \u00b7 network on".encode() in plain, plain[-300:])
     out[0] = b""
     os.write(f, b"net\r")
     until("net ok")
@@ -628,7 +710,7 @@ def mode_key_and_network():
     um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
     check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
     time.sleep(0.3)
-    shift_tab("plan")
+    shift_tab("Plan")
     out[0] = b""
     os.write(f, b"plan\r")
     until("allow? y/n")
@@ -637,7 +719,7 @@ def mode_key_and_network():
     t = last_tool()
     check("/network on: plan-mode commands stay offline", "REACHED-000" in t, t[:200])
     time.sleep(0.3)
-    shift_tab("auto", 2)
+    shift_tab("Auto", 3)
     out[0] = b""
     os.write(f, b"/offline\r")
     check("/offline: network off", until("network off: commands are offline"), out[0][-200:])
@@ -650,7 +732,14 @@ def mode_key_and_network():
     got = [(r["network"], r["by"]) for r in recs if r["awl"] == "network"]
     check("records: each /network change, by the user", got == [("on", "user"), ("off", "user")], got)
     got = [r["mode"] for r in recs if r["awl"] == "mode"]
-    check("records: each Shift-Tab mode change", got == ["plan", "ask", "auto"] * 3, got)
+    check("records: each Shift-Tab mode change", got == ["plan", "ask", "edits", "auto"] * 3, got)
+    out[0] = b""
+    os.write(f, b"/mode bogus\r")
+    check("/mode with an unknown name says so, then lists the modes", until("unknown mode: bogus") and until("Full access (full)"), out[0][-300:])
+    out[0] = b""
+    os.write(f, b"/mode FULL\r")
+    check("/mode FULL: Full access, only by name", until("mode: Full access"), out[0][-200:])
+    check("Shift-Tab in Full access goes to Supervised", shift_tab("Supervised"), out[0][-200:])
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     # AWL_NETWORK=off: /network is refused, and a command asking for it still is
@@ -763,6 +852,44 @@ def images():
           isinstance(first["content"], list) and first["content"][1]["image_url"]["url"] == url, json.dumps(first)[:200])
     srv.kill()
 
+def quota_then_drop():
+    """A spent quota ends one prompt; it does not stop a later prompt's dropped connection from being retried."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    quota = json.dumps({"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}})
+    json.dump([{"status": 429, "body": quota}, {"drop": True}, {"content": "recovered"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    out = [b""]
+
+    def until(f, pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state")))
+    until(f, "\u203a ")
+    os.write(f, b"hi\r")
+    check("a spent quota is not retried", until(f, "quota or credit is used up") and until(f, "model error"), out[0][-300:])
+    time.sleep(0.3)
+    os.write(f, b"again\r")
+    got = until(f, "recovered")
+    later = out[0].split(b"again")[-1]
+    check("... and a later dropped connection is retried, not called a spent quota",
+          got and b"retry 1/5 in 1.0 s" in later and b"used up" not in later, later[-300:])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+
 def inputs():
     """@file attach + Tab, !cmd, /model, /new + /resume, history across restarts + Ctrl-R."""
     d = tempfile.mkdtemp()
@@ -774,7 +901,7 @@ def inputs():
     log4 = os.path.join(d, "req.jsonl")
     srv4 = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp4, "--log", log4], stdout=subprocess.PIPE)
     port4 = srv4.stdout.readline().decode().strip()
-    env4 = dict(env, AWL_URL=f"http://127.0.0.1:{port4}", XDG_STATE_HOME=os.path.join(d, "state"))
+    env4 = dict(env, AWL_URL=f"http://127.0.0.1:{port4}", XDG_STATE_HOME=os.path.join(d, "state"), HOME=d)  # HOME: no ~/.agents/skills in the picker
     out = [b""]
 
     def start():
@@ -888,6 +1015,110 @@ def inputs():
 
 inputs()
 images()
+quota_then_drop()
+
+
+def resume_held():
+    """/resume N on a session awl -p still writes, on one whose lock is taken after the check, on one killed mid-call,
+    and on the one open. On the repo's disk, not tmpfs: btrfs's lock table names a device stat does not."""
+    os.makedirs(os.path.join(HERE, "..", ".zig-cache"), exist_ok=True)
+    d = tempfile.mkdtemp(dir=os.path.join(HERE, "..", ".zig-cache"))
+    proj = os.path.join(d, "proj")
+    os.makedirs(os.path.join(proj, ".git"))  # its own root: under .zig-cache the repo's .agents would ask to be trusted
+    tag = "2.%d5" % (os.getpid() % 10)  # this run's own sleep, 2-3 s
+
+    def server(turns):
+        sp_ = os.path.join(d, "s%d.json" % len(os.listdir(d)))
+        json.dump(turns, open(sp_, "w"))
+        lg = sp_ + ".log"
+        s = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp_, "--log", lg], stdout=subprocess.PIPE)
+        return s, f"http://127.0.0.1:{s.stdout.readline().decode().strip()}", lg
+    base = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_SANDBOX="off")
+    sess = os.path.join(d, "state", "awl", "sessions")
+
+    def run_p(prompt, url):
+        return subprocess.Popen([AWL, "-p", prompt], cwd=proj, env=dict(base, AWL_URL=url), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def called(prompt, t=6.0):  # the session of `prompt` once its call is written
+        end = time.time() + t
+        while time.time() < end:
+            for f in glob.glob(os.path.join(sess, "*.jsonl")):
+                s = open(f).read()
+                if prompt in s and '"tool_calls"' in s:
+                    return f
+            time.sleep(0.05)
+    # killed mid-call: its call has no result
+    s1, u1, _ = server([{"content": "Deploying.", "tool_calls": [{"name": "bash", "arguments": {"command": "sleep 3" + tag}}]}])
+    k = run_p("deploy it", u1)
+    killed = called("deploy it")
+    k.kill()
+    k.wait()
+    subprocess.run(["pkill", "-f", "sleep 3" + tag])
+    s1.kill()
+    time.sleep(1.1)  # session files are named by the second
+    s2, u2, _ = server([{"content": "Waiting.", "tool_calls": [{"name": "bash", "arguments": {"command": "sleep " + tag}}]}, {"content": "done"}])
+    live = run_p("still running", u2)
+    running = called("still running")
+    s3, u3, log3 = server([{"content": "hi there"}, {"content": "still here"}, {"content": "picked up"}])
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(proj)
+        os.execve(AWL, [AWL], dict(base, AWL_URL=u3))
+    out = [b""]
+
+    def until(pat, t=4.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def number(f_):  # /resume N: the sessions newest first, by name
+        return str(sorted(glob.glob(os.path.join(sess, "*.jsonl")), reverse=True).index(f_) + 1)
+    until("› ")
+    os.write(f, b"hello tui\r")
+    until("hi there")
+    time.sleep(0.3)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % number(running)).encode())
+    check("/resume N on a session awl -p still writes: refused, naming its pid", until("in use by another awl (pid %d, awl -p)" % live.pid), out[0][-300:])
+    live.wait()
+    s2.kill()
+    # a lock taken after the check (another awl's writer starting then; here this test): the same words, not "cannot read",
+    # and the conversation at the prompt is kept
+    held = os.open(killed, os.O_RDONLY)
+    fcntl.flock(held, fcntl.LOCK_SH)  # passes the check (a shared probe), refuses the load (exclusive)
+    n = number(killed)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % n).encode())
+    check("/resume N whose lock is taken after the check: in use, not cannot read", until("in use by another awl (pid %d, awl -p)" % os.getpid()) and b"cannot read" not in out[0], out[0][-300:])
+    os.close(held)
+    os.write(f, b"and now\r")
+    until("still here")
+    m = [x["content"] for x in [json.loads(l) for l in open(log3)][-1]["messages"] if x["role"] == "user"]
+    check("... and the conversation at the prompt goes on", m == ["hello tui", "and now"], m)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % n).encode())
+    check("/resume N on a session killed mid-call: resumed, the TUI says a call had no result",
+          until("resumed 2 messages") and until("1 call(s) had no result"), out[0][-300:])
+    os.write(f, b"go on\r")
+    until("picked up")
+    m = [json.loads(l) for l in open(log3)][-1]["messages"]
+    got = [(x["role"], x.get("tool_call_id") or x["content"][:12]) for x in m if x["role"] != "system"]
+    check("... and the request gives that call a result", got == [("user", "deploy it"), ("assistant", "Deploying."), ("tool", "call_0"), ("user", "go on")] and "may have run in part" in m[3]["content"], got)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % n).encode())  # the conversation open here: this awl's own lock does not refuse it
+    check("/resume N on the conversation open: reloaded, not in use", until("resumed 4 messages") and b"in use" not in out[0], out[0][-300:])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    s3.kill()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+resume_held()
 
 
 def screens():
@@ -929,12 +1160,11 @@ def screens():
 
     p5, f5 = start()
     until(f5, "› ")
-    until(f5, "of 32k · auto", 2)  # the footer is drawn after the prompt; "auto" alone matches the welcome line
+    until(f5, "of 32k · Auto", 2)  # the footer is drawn after the prompt; "Auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("welcome: model, window, mode", b"awl " + VERSION + b" \xc2\xb7 fake-model \xc2\xb7 32k context \xc2\xb7 mode auto" in plain, plain[:300])
-    check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !ls runs ls \xc2\xb7 / Tab commands \xc2\xb7 Shift-Tab mode \xc2\xb7 /help\r\n" in plain, plain[:400])
-    check("welcome: branch and AGENTS.md", b"\xe2\x8e\x87 feat-x \xc2\xb7 1 AGENTS.md" in plain, plain[:300])
-    check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
+    check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 fake-model\r\n" in plain, plain[:300])
+    check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
+    check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
     time.sleep(0.05)
     open(colors, "w").write('accent = "#445566"\n')
@@ -967,13 +1197,130 @@ def screens():
     p5, f5 = start()
     until(f5, "› ")
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("welcome offers the last session here", b"last here just now: \xe2\x80\x9chello\xe2\x80\x9d \xc2\xb7 /resume 1" in plain, plain[:400])
+    check("welcome offers the last session here", b"/resume 1 continues \xe2\x80\x9chello\xe2\x80\x9d (just now)\r\n" in plain, plain[:400])
     os.kill(p5, signal.SIGKILL)
     os.waitpid(p5, 0)
     srv5.kill()
 
 
 screens()
+
+
+OWL = b"=@@@@%#*+=-.@.-=+*#%@@@@="  # the owl's widest row, the awl point in the middle
+
+
+def welcome_owl():
+    """The owl emblem: drawn on a fresh start in a tall terminal, animated, never in a short one, with
+    AWL_WELCOME=off or on resume; still with NO_COLOR; keys typed while it animates reach the editor;
+    a resize too small ends it. The welcome names a project AGENTS.md and an unconfined AWL_SANDBOX=off."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "owl reply"}], open(sp, "w"))
+    lg = os.path.join(d, "req.jsonl")
+    srv_o = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_o.stdout.readline().decode().strip()
+
+    def run(rows, cols, args=(), early=b"", **extra):
+        """awl in a rows x cols terminal until its prompt; `early` is typed once the first frame is out."""
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL, *args], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        out = [b""]
+
+        def until(pat, t=4.0):
+            end = time.time() + t
+            while pat not in out[0] and time.time() < end:
+                if select.select([f], [], [], 0.02)[0]:
+                    try:
+                        out[0] += os.read(f, 1 << 20)
+                    except OSError:
+                        break
+            return pat in out[0]
+
+        if early:
+            until(b"\x1b[15A")  # the space for the emblem is reserved: the animation is running
+            os.write(f, early)
+        until("\u203a ".encode())
+        return pid, f, out, until
+
+    def close(pid):
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+    try:
+        pid, f, out, until = run(40, 100)
+        until(b"auto", 1)
+        p = plain(out[0])
+        check("owl: drawn on a tall terminal, the name under it", OWL in p and p.index(OWL) < p.index(b"awl " + VERSION), p[:600])
+        check("owl: animated (the rows are redrawn in place)", out[0].count(b"\x1b[15A") > 5, out[0][:300])
+        close(pid)
+        pid, f, out, until = run(24, 100)
+        check("owl: absent on a short terminal", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        pid, f, out, until = run(40, 100, AWL_WELCOME="off")
+        check("owl: AWL_WELCOME=off draws none", OWL not in plain(out[0]) and b"awl \xc2\xb7 fake-model" in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        pid, f, out, until = run(40, 100, NO_COLOR="1")
+        check("owl: NO_COLOR draws it still, without the animation", OWL in plain(out[0]) and b"\x1b[15A" not in out[0], out[0][:300])
+        close(pid)
+        t0 = time.time()
+        pid, f, out, until = run(40, 100, early=b"typed early")
+        cut = time.time() - t0
+        os.write(f, b"\r")
+        ok = until(b"owl reply")
+        sent = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        last = sent[-1]["messages"][-1]["content"] if sent else None
+        check("owl: keys typed during the animation reach the editor and end it early", ok and last == "typed early" and cut < 1.5, (last, cut, plain(out[0])[-300:]))
+        close(pid)
+        pid, f, out, until = run(40, 100, args=("-c",))
+        check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        # a session of one message (a prompt killed before its reply) is resumed too: no owl
+        one = os.path.join(d, "one.jsonl")
+        open(one, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n{"role":"user","content":"only this"}\n' % d)
+        pid, f, out, until = run(40, 100, args=("-r", one))
+        check("owl: absent on resuming a session of one message", b"resumed 1 messages" in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        # a resize too small mid-animation: the rows drawn so far are cleared, no owl, the text still
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state2"), AWL_URL=url))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+        out = [b""]
+        end = time.time() + 4
+        while b"\x1b[15A" not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                out[0] += os.read(f, 1 << 20)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 100, 0, 0))
+        end = time.time() + 4
+        while "\u203a ".encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                out[0] += os.read(f, 1 << 20)
+        p = plain(out[0])
+        check("owl: a resize too small mid-animation clears it, the text follows", OWL not in p and b"\x1b[J" in out[0] and b"awl " + VERSION in p, p[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100)
+        check("owl: focus reports turned on only after the welcome, so none ends the animation", out[0].find(b"\x1b[?1004h") > out[0].rfind(b"\x1b[15A") > 0, out[0][:200])
+        check("welcome: no project AGENTS.md, no line for it", b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100, AWL_SANDBOX="off")
+        check("welcome: AWL_SANDBOX=off says commands run unconfined", b"no sandbox: commands run unconfined" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
+        pid, f, out, until = run(40, 100)
+        check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+    finally:
+        srv_o.kill()
+
+
+welcome_owl()
 
 
 def todo_panel():
@@ -1072,6 +1419,110 @@ def todo_hidden():
 todo_hidden()
 
 
+def subagents():
+    """The agent tool in the TUI: Esc stops every running subagent and its command; in ask mode each is asked about first."""
+    d = tempfile.mkdtemp()
+    nap = "sleep 3%d.5" % os.getpid()
+    subs = lambda: subprocess.run(["pgrep", "-fc", "--", "--sub -r " + os.path.join(d, "state") + "/"], capture_output=True, text=True).stdout.strip()
+    naps = lambda: subprocess.run(["pgrep", "-fc", "^%s$" % nap.replace(".", r"\.")], capture_output=True, text=True).stdout.strip()
+    turns = [
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "s1"}}, {"name": "agent", "arguments": {"prompt": "s2"}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": nap}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": nap}}]},
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "ASKED"}}]},
+        {"content": "agent declined"},
+    ]
+    spx = os.path.join(d, "s.json")
+    json.dump(turns, open(spx, "w"))
+    logx = os.path.join(d, "req.jsonl")
+    srvx = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx, "--log", logx], stdout=subprocess.PIPE)
+    portx = srvx.stdout.readline().decode().strip()
+    px, fx = pty.fork()
+    if px == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+    fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([fx], [], [], 0.05)[0]:
+                out[0] += os.read(fx, 65536)
+        return pat.encode() in out[0]
+
+    until("\u203a ")
+    os.write(fx, b"fan out\r")
+    end = time.time() + 5
+    while naps() != "2" and time.time() < end:
+        time.sleep(0.05)
+    before = (naps(), subs())  # subagents: 2 or more (one running a command in the sandbox has a helper with its command line)
+    out[0] = b""
+    t0 = time.time()
+    os.write(fx, b"\x1b")
+    got = until("interrupted", 3)
+    dt = (time.time() - t0) * 1000
+    time.sleep(0.3)
+    check(f"esc stops both running subagents and their commands ({dt:.0f} ms)", got and dt < 1500 and before[0] == "2" and int(before[1] or 0) >= 2 and (naps(), subs()) == ("0", "0"), f"before {before} after {(naps(), subs())} {out[0][-200:]}")
+    until("\u203a ")
+    os.write(fx, b"/mode ask\r")
+    until("mode: ask")
+    out[0] = b""
+    os.write(fx, b"ask first\r")
+    asked = until("allow? y/n")
+    os.write(fx, b"n")
+    done = until("agent declined")
+    reqs = [json.loads(l) for l in open(logx)]
+    check("ask mode: a subagent is asked about before it starts; declined, it never runs", asked and done and not any(r["messages"][-1].get("content") == "ASKED" for r in reqs), out[0][-300:])
+    os.kill(px, signal.SIGKILL)
+    os.waitpid(px, 0)
+    subprocess.run(["pkill", "-f", "^%s$" % nap.replace(".", r"\.")])
+    srvx.kill()
+
+
+subagents()
+
+
+def sub_tokens():
+    """A subagent's tokens are on the status line, not only in --output-format json."""
+    d = tempfile.mkdtemp()
+    turns = [
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "s1"}}], "usage": {"prompt_tokens": 100, "completion_tokens": 1}},
+        {"content": "child answer", "usage": {"prompt_tokens": 50000, "completion_tokens": 5000}},
+        {"content": "parent done", "usage": {"prompt_tokens": 200, "completion_tokens": 2}},
+    ]
+    spx = os.path.join(d, "s.json")
+    json.dump(turns, open(spx, "w"))
+    srvx = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx], stdout=subprocess.PIPE)
+    portx = srvx.stdout.readline().decode().strip()
+    px, fx = pty.fork()
+    if px == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+    fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([fx], [], [], 0.05)[0]:
+                out[0] += os.read(fx, 65536)
+        return pat.encode() in out[0]
+
+    until("\u203a ")
+    os.write(fx, b"go\r")
+    until("parent done")
+    until("\u21935.0k", 2)
+    marks = sorted(set(re.findall(r"\u2191[0-9.k]+ \u2193[0-9.k]+", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
+    check("status line: a subagent's tokens count (100 + 50,000 + 200 in, 1 + 5,000 + 2 out)", marks == ["\u219150.3k \u21935.0k"], marks)
+    os.kill(px, signal.SIGKILL)
+    os.waitpid(px, 0)
+    srvx.kill()
+
+
+sub_tokens()
+
+
 class Screen:
     """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):
@@ -1143,7 +1594,7 @@ def narrow_picker():
     pid, f = pty.fork()
     if pid == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_URL=url))
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_URL=url, HOME=d))
     fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
     out = [b""]
 
@@ -1553,7 +2004,9 @@ def full_screen():
     out[0] = b""
     os.write(f7, b"\x1b[<65;10;5M" * 30)  # wheel down to the bottom
     time.sleep(0.4)
-    check("wheel down returns to the bottom", until("row 60") and b"PgDn" not in out[0].split(b"row 60")[-1], out[0][-200:])
+    until("row 60")
+    until("no such text", 0.6)  # every frame: the first read can end inside one drawn on the way down
+    check("wheel down returns to the bottom", b"row 60" in out[0] and b"PgDn" not in out[0].split(b"row 60")[-1], out[0][-200:])
     # copy on select: a drag in the view highlights the text and copies it on release (OSC 52)
     until("no such text", 0.6)  # read the whole last frame
     frame = out[0].split(b"\x1b[?2026h")[-1]
@@ -1897,6 +2350,20 @@ def prompt_commands():
     cfg = os.path.join(d, "cfg")
     os.makedirs(os.path.join(cfg, "awl", "prompts"))
     open(os.path.join(cfg, "awl", "prompts", "fixit.md"), "w").write("---\ndescription: fix one thing\n---\nFix $1 now. Context: $ARGUMENTS\n")
+    home = os.path.join(d, "home")
+    def skill(root, folder, text):
+        p = os.path.join(root, ".agents", "skills", folder)
+        os.makedirs(p)
+        open(os.path.join(p, "SKILL.md"), "wb").write(text.encode())
+        return p
+    # CRLF, shell `$` that must arrive as written, a home skill of the same name the project's hides
+    sk = skill(d, "tdd", "---\r\nname: tdd\r\ndescription: >\r\n  Write the failing\r\n  test first.\r\ndisable-model-invocation: true\r\n---\r\n\r\n# TDD\r\nRun awk '{print $1}' \"$2\" for $5, not $ARGUMENTS.\r\n")
+    skill(home, "tdd", "---\nname: tdd\ndescription: home tdd\n---\nHOME TDD\n")
+    hk = skill(home, "help-folder", "---\nname: help\ndescription: a skill named help\n---\nHELP SKILL\n")
+    skill(home, "big", "---\nname: big\ndescription: too big\n---\n" + "x" * (1 << 20))
+    skill(d, "evil", "---\nname: evil\ndescription: \"hi \x1b]0;PWNED-TITLE\x07 \x1b[2J there\"\n---\nEVIL\n")
+    tdd_block = (f'<skill name="tdd" location="{sk}/SKILL.md">\nReferences are relative to {sk}.\n\n'
+                 '# TDD\nRun awk \'{print $1}\' "$2" for $5, not $ARGUMENTS.\n</skill>')
     sp = os.path.join(d, "s.json")
     json.dump([{"content": "on it"}], open(sp, "w"))
     lg = os.path.join(d, "req.jsonl")
@@ -1905,7 +2372,7 @@ def prompt_commands():
     pid, f = pty.fork()
     if pid == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url))
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home))
     fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     out = [b""]
 
@@ -1924,12 +2391,38 @@ def prompt_commands():
         return reqs[-1]["messages"][-1]["content"] if reqs else ""
 
     try:
+        # the repository's own skills (tdd, evil) wait for a yes; "a" keeps it in the trust file
+        check("a repository's skills: asked about before the TUI starts", until("Load them? y: this time") and b"\x1b]0;" not in out[0] and b"has 2 skills written by this repository" in out[0], out[0][-400:])
+        os.write(f, b"a\r")
         until("› ")
+        check("... a: the folder's line in ~/.config/awl/trusted", open(os.path.join(cfg, "awl", "trusted")).read() == d + "\n", os.listdir(os.path.join(cfg, "awl")))
         os.write(f, b"/fi\t")
         check("Tab completes a prompt command's name", until("/fixit "), out[0][-200:])
         os.write(f, b"parser quickly\r")
         until("on it")
         check("/fixit: front matter dropped, $1 and $ARGUMENTS filled", last_user() == "Fix parser now. Context: parser quickly", last_user())
+        sysp = json.loads(open(lg).readline())["messages"][0]["content"]
+        out[0] = b""
+        os.write(f, b"/skill:tdd the parser\r")
+        until("on it")
+        check("/skill:tdd: the project's skill byte for byte ($1, $ARGUMENTS kept, CRLF front matter dropped), words after it",
+              "- tdd:" not in sysp and last_user() == tdd_block + "\n\nthe parser", last_user())
+        out[0] = b""
+        os.write(f, b"/skill:tdd\r")
+        until("on it")
+        check("/skill:tdd with no words: the block alone", last_user() == tdd_block, last_user())
+        out[0] = b""
+        os.write(f, b"/skill:help go\r")
+        until("on it")
+        check("/skill:help: named by its front matter, not its folder; a TUI command of that name is no clash",
+              "- help (folder help-folder): a skill named help" in sysp and last_user().startswith(f'<skill name="help" location="{hk}/SKILL.md">') and last_user().endswith("HELP SKILL\n</skill>\n\ngo"), (last_user(), sysp[-300:]))
+        n = len(open(lg).readlines())
+        out[0] = b""
+        os.write(f, b"/tdd x\r")
+        check("/tdd: no request, the note names /skill:tdd", until("the skill runs as /skill:tdd") and len(open(lg).readlines()) == n, out[0][-300:])
+        out[0] = b""
+        os.write(f, b"/skill:big\r")
+        check("/skill:big: a SKILL.md over 1 MiB is refused, not cut", until("1 MiB or more; not sent") and len(open(lg).readlines()) == n, out[0][-300:])
         out[0] = b""
         os.write(f, b"/review focus on the parser\r")
         until("on it")
@@ -1972,6 +2465,9 @@ def prompt_commands():
         until("session ")
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
+        check("/help: a skill's folded description beside its name", re.search(r"^  /skill:tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
+        check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
+              b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
               re.search(r"^  /resume \[N\] +open a saved conversation +/expand +the last tool output in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
@@ -1979,6 +2475,28 @@ def prompt_commands():
         check("/help: keys and commands in the text color, what they do muted",
               sgr(b"Ctrl-P") and sgr(b"Ctrl-P") != sgr(b"switch model") and sgr(b"Ctrl-P") == sgr(b"/resume") and sgr(b"switch model") == sgr(b"open a saved"),
               (sgr(b"Ctrl-P"), sgr(b"switch model"), sgr(b"/resume"), sgr(b"open a saved")))
+        out[0] = b""
+        os.write(f, b"/bg /skill:nope go\r")
+        check("/bg /skill:nope: says so, starts nothing", until("/skill:nope: no such skill"), out[0][-300:])
+        n = len(open(lg).readlines())
+        os.write(f, b"/bg /skill:tdd in the background\r")
+        end = time.time() + 10
+        while time.time() < end and not any(l.startswith(tdd_block) for l in [json.loads(x)["messages"][1]["content"] for x in open(lg).readlines()[n:]]):
+            time.sleep(0.1)
+        check("/bg /skill:tdd: the background agent sends the skill, as -p does (trusted as this awl is)",
+              any(l == tdd_block + "\n\nin the background" for l in [json.loads(x)["messages"][1]["content"] for x in open(lg).readlines()[n:]]), open(lg).readlines()[n:])
+        # -p expands the same commands; other text goes as typed
+        penv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home)
+        n = len(open(lg).readlines())
+        r = subprocess.run([AWL, "-p", "/skill:tdd go"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p /skill:tdd: expanded as in the TUI", r.returncode == 0 and last_user() == tdd_block + "\n\ngo", (r.returncode, last_user(), r.stderr[-300:]))
+        r = subprocess.run([AWL, "-p", "/review"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p /review: the built-in prompt", r.returncode == 0 and last_user().startswith("Review the changes in this repository"), last_user()[:100])
+        r = subprocess.run([AWL, "-p", "/etc/hosts is odd"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p with a path: sent as typed", r.returncode == 0 and last_user() == "/etc/hosts is odd", last_user()[:100])
+        n = len(open(lg).readlines())
+        r = subprocess.run([AWL, "-p", "/skill:nope"], cwd=d, env=penv, capture_output=True, timeout=20)
+        check("-p /skill:nope: an error, no request", r.returncode != 0 and b"no such skill" in r.stderr and len(open(lg).readlines()) == n, (r.returncode, r.stderr[-200:]))
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -1986,6 +2504,100 @@ def prompt_commands():
 
 
 prompt_commands()
+
+
+def trust_line_break():
+    """'a' in a folder whose path holds a line break keeps nothing: the trust file is one root a line, so
+    "<d>/odd\nX" would trust <d>/odd, a folder never asked about."""
+    d = tempfile.mkdtemp()
+    odd = os.path.join(d, "odd\nX")
+    for root in (odd, os.path.join(d, "odd")):
+        os.makedirs(os.path.join(root, ".git"))
+        os.makedirs(os.path.join(root, ".agents", "skills", "s"))
+        open(os.path.join(root, ".agents", "skills", "s", "SKILL.md"), "w").write("---\nname: s\ndescription: d\n---\nS\n")
+    cfg = os.path.join(d, "cfg")
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "on it"}], open(sp, "w"))
+    srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_t.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(odd)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=os.path.join(d, "home")))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    out = b""
+    try:
+        end = time.time() + 4
+        while b"(Enter) " not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        check("a path with a line break: 'a' is offered for this time only",
+              b"a: this time only, a path with a line break is not kept" in out and b"a: always" not in out, out[-300:])
+        os.write(f, b"a\r")
+        end = time.time() + 4
+        while "› ".encode() not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        os.write(f, b"/help\r")  # lists the skills loaded: /skill:s only if 'a' loaded the folder's
+        end = time.time() + 4
+        while b"/skill:s " not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        check("... 'a' loads them this time and writes no trust file, so <d>/odd stays untrusted",
+              b"/skill:s " in out and not os.path.exists(os.path.join(cfg, "awl", "trusted")), out[-300:])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_t.kill()
+        shutil.rmtree(d)
+
+
+trust_line_break()
+
+
+def trust_no_final_newline():
+    """'a' appends to a trust file whose last line has no newline (a hand edit, `printf %s`) on a line of
+    its own: written raw, "<d>/mine<d>/repo" would trust a folder never asked about and drop <d>/mine."""
+    d = tempfile.mkdtemp()
+    mine, repo = os.path.join(d, "mine"), os.path.join(d, "repo")
+    os.makedirs(mine)
+    os.makedirs(os.path.join(repo, ".git"))
+    os.makedirs(os.path.join(repo, ".agents", "skills", "s"))
+    open(os.path.join(repo, ".agents", "skills", "s", "SKILL.md"), "w").write("---\nname: s\ndescription: d\n---\nS\n")
+    cfg = os.path.join(d, "cfg")
+    os.makedirs(os.path.join(cfg, "awl"))
+    tf = os.path.join(cfg, "awl", "trusted")
+    open(tf, "w").write(mine)
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "on it"}], open(sp, "w"))
+    srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_t.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(repo)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=os.path.join(d, "home")))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    out = b""
+    try:
+        end = time.time() + 4
+        while b"(Enter) " not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        os.write(f, b"a\r")
+        end = time.time() + 4
+        while "› ".encode() not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        check("a trust file with no final newline: 'a' adds the folder on a line of its own",
+              open(tf).read() == mine + "\n" + repo + "\n", repr(open(tf).read()))
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_t.kill()
+        shutil.rmtree(d)
+
+
+trust_no_final_newline()
 
 
 def prefix_diff_title():
@@ -3209,10 +3821,180 @@ def notifications():
     check("notify: a TUI with unknown focus does not mute background agents", len(c) == 1 and "\u201clong unknown\u201d is done" in c[0], c)
     close()
 
+def copy_on_select():
+    """Copy on select, inline: a selection made while awl's terminal has the focus goes on the
+    clipboard (OSC 52) with a "copied" hint; one made while it is away, the one there was at start,
+    any before a focus-in report, and one queued while awl was stopped do not; none under tmux. AWL_COPY_SELECT=off starts no watcher. A fake
+    wl-paste stands in (AWL_TOOL_DIR) and WAYLAND_DISPLAY names no real display: the user's
+    clipboard is never touched."""
+    import base64
+    d = tempfile.mkdtemp()
+    bindir = os.path.join(d, "bin")
+    os.makedirs(bindir)
+    sel, gen, reads, wpid = (os.path.join(d, n) for n in ("sel", "gen", "reads", "watch.pid"))
+    # --primary --watch CMD...: CMD gets the selection on stdin at start and at each change of $gen;
+    # anything else reads the selection
+    open(os.path.join(bindir, "wl-paste"), "w").write(f"""#!/bin/sh
+if [ "$2" = --watch ]; then
+  shift 2; echo $$ > {wpid}; last=start
+  while :; do g=$(cat {gen} 2>/dev/null); [ "$g" != "$last" ] && {{ last=$g; "$@" < {sel}; }}; sleep 0.05; done
+fi
+echo "$*" >> {reads}; cat {sel}
+""")
+    os.chmod(os.path.join(bindir, "wl-paste"), 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))  # still the fake
+    srv_, url = None, None
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "ok"}], open(sp, "w"))
+    srv_ = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_.stdout.readline().decode().strip()
+    n = [0]
+
+    def select_text(t):
+        open(sel, "w").write(t)
+        n[0] += 1
+        open(gen, "w").write(str(n[0]))
+
+    def osc(t):
+        return b"\x1b]52;c;" + base64.b64encode(t.encode()) + b"\x07"
+
+    def tui(**extra):
+        for f_ in (wpid, reads):
+            if os.path.exists(f_):
+                os.remove(f_)
+        open(sel, "w").write("there before awl\n")
+        p_, f_ = pty.fork()
+        if p_ == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), WAYLAND_DISPLAY="wayland-test", AWL_TOOL_DIR=bindir, **extra))
+        fcntl.ioctl(f_, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        out = [b""]
+
+        def until(pat, t=3.0):
+            pat = pat if isinstance(pat, bytes) else pat.encode()
+            end = time.time() + t
+            while pat not in out[0] and time.time() < end:
+                if select.select([f_], [], [], 0.02)[0]:
+                    try:
+                        out[0] += os.read(f_, 65536)
+                    except OSError:
+                        break
+            return pat in out[0]
+        until("› ")
+        return p_, f_, out, until
+
+    def gone(p_, f_):
+        os.kill(p_, signal.SIGKILL)
+        os.waitpid(p_, 0)
+        os.close(f_)
+
+    def watcher():
+        end = time.time() + 3
+        while not os.path.exists(wpid) and time.time() < end:
+            time.sleep(0.05)
+        return int(open(wpid).read()) if os.path.exists(wpid) else None
+
+    def alive(pid_):
+        try:
+            os.kill(pid_, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    p_, f_, out, until = tui()
+    w = watcher()
+    time.sleep(0.4)  # the watcher's first line: the selection there was at start
+    check("copy on select: the selection there at start is not copied", w is not None and osc("there before awl\n") not in out[0] and not os.path.exists(reads), (w, out[0][-200:]))
+    select_text("before any focus report\n")
+    time.sleep(1.0)
+    check("copy on select: a selection made before any focus report is not copied (fails closed)",
+          osc("before any focus report\n") not in out[0] and not os.path.exists(reads), out[0][-200:])
+    os.write(f_, b"\x1b[I")
+    select_text("picked text\nline two\n")
+    check("copy on select: a selection made in awl's focused terminal goes on the clipboard (OSC 52)", until(osc("picked text\nline two\n")), out[0][-300:])
+    check("copy on select: the status line says so", until("copied 2 lines"), out[0][-300:])
+    os.write(f_, b"\x1b[O")
+    time.sleep(0.2)
+    out[0] = b""
+    nreads = len(open(reads).read().splitlines())
+    select_text("selected in the browser\n")
+    time.sleep(1.0)
+    check("copy on select: a selection made while away is neither read nor copied",
+          osc("selected in the browser\n") not in out[0] and len(open(reads).read().splitlines()) == nreads, out[0][-200:])
+    os.write(f_, b"\x1b[I")
+    time.sleep(0.2)
+    select_text("back in awl\n")
+    check("copy on select: ... and copying resumes on focus in", until(osc("back in awl\n")), out[0][-300:])
+    # awl stalled (Ctrl-Z, or busy) while the terminal reported focus out and another window's
+    # selection arrived: both wait at once, and the focus out must win
+    os.kill(p_, signal.SIGSTOP)
+    time.sleep(0.3)
+    os.write(f_, b"\x1b[O")
+    select_text("SECRET from the browser\n")
+    time.sleep(0.6)
+    os.kill(p_, signal.SIGCONT)
+    until(osc("SECRET from the browser\n"), 1.5)
+    check("copy on select: a focus out waiting beside a selection is read first: nothing copied", osc("SECRET from the browser\n") not in out[0], out[0][-300:])
+    os.write(f_, b"\x1b[I")
+    time.sleep(0.3)
+    # Ctrl-Z and fg: the shell got the focus reports meanwhile, so focus is unknown again
+    os.kill(p_, signal.SIGSTOP)
+    time.sleep(0.3)
+    select_text("selected while awl was stopped\n")
+    time.sleep(0.6)
+    os.kill(p_, signal.SIGCONT)
+    until(osc("selected while awl was stopped\n"), 1.5)
+    check("copy on select: after a stop and continue, focus is unknown and the queued selection is not copied",
+          osc("selected while awl was stopped\n") not in out[0], out[0][-300:])
+    # stop, continue, then the focus goes out and comes back: the stop is older than the focus in
+    os.kill(p_, signal.SIGSTOP)
+    time.sleep(0.2)
+    os.kill(p_, signal.SIGCONT)
+    time.sleep(0.3)
+    os.write(f_, b"\x1b[O")
+    time.sleep(0.2)
+    os.write(f_, b"\x1b[I")
+    time.sleep(0.3)
+    select_text("first after fg\n")
+    check("copy on select: after a stop and continue, a focus in then a selection is copied", until(osc("first after fg\n")), out[0][-300:])
+    select_text("x" * (300 << 10))
+    check("copy on select: a selection over 256 KiB is not copied, and the status line says so",
+          until("selection too large to copy") and b"\x1b]52;c;eHh4" not in out[0], out[0][-300:])
+    select_text("after the stops\n")
+    check("copy on select: ... and a focus in after them copies again", until(osc("after the stops\n")), out[0][-300:])
+    gone(p_, f_)
+    end = time.time() + 2
+    while w and alive(w) and time.time() < end:
+        time.sleep(0.05)
+    check("copy on select: the watcher dies with awl, even killed", w is not None and not alive(w), w)
+
+    # under tmux the pane's focus does not follow its neighbours, and tmux copies a drag itself
+    p_, f_, out, until = tui(TMUX="/tmp/tmux-test,1,0")
+    os.write(f_, b"\x1b[I")
+    time.sleep(1.0)
+    select_text("under tmux\n")
+    time.sleep(0.8)
+    check("copy on select: under tmux no watcher starts and nothing is copied",
+          until("\u203a ") and not os.path.exists(wpid) and osc("under tmux\n") not in out[0], out[0][-200:])
+    gone(p_, f_)
+
+    p_, f_, out, until = tui(AWL_COPY_SELECT="off")
+    os.write(f_, b"\x1b[I")
+    time.sleep(1.0)
+    select_text("with the setting off\n")
+    time.sleep(0.8)
+    check("copy on select: AWL_COPY_SELECT=off starts no watcher and copies nothing",
+          until("› ") and not os.path.exists(wpid) and osc("with the setting off\n") not in out[0], out[0][-200:])
+    gone(p_, f_)
+    srv_.kill()
+    srv_.stdout.close()
+
+
 approvals()
 view_while_busy()
 log_on_a_terminal()
 interrupts()
 notifications()
+copy_on_select()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

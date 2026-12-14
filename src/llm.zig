@@ -67,6 +67,9 @@ pub const Turn = struct {
     overflow: bool = false,
     // Reasoning passed think_max before any content or call (AWL_THINK_MAX): the stream was stopped there.
     think_cut: bool = false,
+    first_ns: u64 = 0, // when the first reasoning, text or call arrived (sys.nowNs), 0 before
+    last_ns: u64 = 0, // when the last one arrived: the end of generating, before the usage event and the body's end
+    reasoning_tokens: u64 = 0, // of completion_tokens, the server's count of reasoning (0 when it does not say)
 
     pub fn reset(self: *Turn) void {
         self.content.reset();
@@ -85,6 +88,9 @@ pub const Turn = struct {
         self.length_cut = false;
         self.overflow = false;
         self.think_cut = false;
+        self.first_ns = 0;
+        self.last_ns = 0;
+        self.reasoning_tokens = 0;
     }
 };
 
@@ -109,6 +115,7 @@ const Chunk = struct {
     usage: ?struct {
         prompt_tokens: Int(u64) = .{ .v = 0 },
         completion_tokens: Int(u64) = .{ .v = 0 },
+        completion_tokens_details: ?struct { reasoning_tokens: ?Int(u64) = null } = null,
         prompt_tokens_details: ?struct { cached_tokens: ?Int(u64) = null } = null, // OpenAI, OpenRouter, vLLM
         prompt_cache_hit_tokens: ?Int(u64) = null, // DeepSeek
     } = null,
@@ -124,6 +131,10 @@ pub var detail: [512]u8 = undefined;
 /// HTTP status of the last non-200 reply (0 when the failure was not an HTTP status).
 pub var last_status: u16 = 0;
 pub var detail_len: usize = 0;
+/// The wait the last non-200 reply asked for (Retry-After, retry-after-ms), in ms; null when it named none.
+pub var retry_ms: ?u64 = null;
+/// The last failure's error code says the plan's quota or credit is spent: no retry can succeed.
+pub var spent = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
 pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
 var key: []const u8 = ""; // the key of the request in progress
@@ -242,6 +253,8 @@ fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, b
 
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
+    retry_ms = null;
+    spent = false;
     key = cfg.key orelse "";
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
@@ -255,6 +268,8 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         }
         setDetail(eb.items());
         last_status = r.status;
+        retry_ms = r.retry_ms orelse hintMs(eb.items());
+        spent = quotaGone(eb.items()); // the whole body read: detail keeps 512 bytes, the code may come after
         return error.Status;
     }
     var events: usize = 0;
@@ -307,11 +322,16 @@ fn event(data: []const u8, t: *Turn) Error!void {
     };
     if (c.@"error") |e| {
         setDetail(if (e.message) |x| x.v else data);
+        retry_ms = hintMs(data);
+        spent = quotaGone(data);
         return error.Server;
     }
     if (c.usage) |u| {
         t.prompt_tokens = u.prompt_tokens.v;
         t.completion_tokens = u.completion_tokens.v;
+        if (u.completion_tokens_details) |d| {
+            if (d.reasoning_tokens) |x| t.reasoning_tokens = x.v;
+        }
         if (u.prompt_tokens_details) |d| {
             if (d.cached_tokens) |x| t.cached_tokens = x.v;
         }
@@ -319,6 +339,11 @@ fn event(data: []const u8, t: *Turn) Error!void {
     }
     for (c.choices) |ch| {
         const d = ch.delta;
+        // A role-only or empty delta comes before the server has generated anything: not the first token.
+        if ((if (d.tool_calls) |x| x.len > 0 else false) or (if (d.reasoning_content orelse d.reasoning) |x| x.v.len > 0 else false) or (if (d.content) |x| x.v.len > 0 else false)) {
+            t.last_ns = sys.nowNs();
+            if (t.first_ns == 0) t.first_ns = t.last_ns;
+        }
         if (d.reasoning_content orelse d.reasoning) |rs| {
             const s = rs.v;
             t.reasoning_bytes += s.len;
@@ -417,6 +442,77 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
     return out[0..k];
 }
 
+/// The plan's quota, credit or usage limit is spent, read from the error's code or type as a JSON string
+/// (OpenAI's insufficient_quota, Codex's usage_limit_reached, Anthropic's credit_balance_exhausted,
+/// OpenCode Zen's Go/FreeUsageLimitError), never from the message: a per-minute throttle's message names
+/// billing and quotas too. It resets in hours or on payment, so a retry only spends the user's time.
+fn quotaGone(body: []const u8) bool {
+    for ([_][]const u8{ "\"insufficient_quota\"", "\"usage_limit_reached\"", "\"credit_balance_exhausted\"", "\"organization_usage_limit_exceeded\"", "\"usage_not_included\"", "UsageLimitError\"" }) |k|
+        if (std.mem.indexOf(u8, body, k) != null) return true;
+    return false;
+}
+
+test "a spent quota is told from a rate limit by its code" {
+    try std.testing.expect(quotaGone(
+        \\HTTP 429: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}
+    ));
+    try std.testing.expect(quotaGone(
+        \\{"type":"error","error":{"type":"FreeUsageLimitError"}}
+    ));
+    try std.testing.expect(quotaGone(
+        \\{"error":{"code":"organization_usage_limit_exceeded"}}
+    ));
+    try std.testing.expect(quotaGone(
+        \\{"error":{"code":"usage_not_included"}}
+    ));
+    // throttles that are waited out: their messages name quotas and billing, their codes do not
+    try std.testing.expect(!quotaGone("HTTP 429: You exceeded your current quota, please check your plan and billing details. Please retry in 33.5s."));
+    try std.testing.expect(!quotaGone(
+        \\{"error":{"message":"Rate limit reached on requests per min. Please try again in 20s. Visit https://platform.openai.com/account/billing.","type":"requests","code":"rate_limit_exceeded"}}
+    ));
+    try std.testing.expect(!quotaGone("HTTP 429: code: insufficient_quota, as a word in the message"));
+}
+
+/// The wait an error's text names when no header does: OpenAI's "Please try again in 1.5s" / "in 20ms" /
+/// "in 1m30s", Gemini's "Please retry in 33.5s". Null when the text names none.
+fn hintMs(text: []const u8) ?u64 {
+    for ([_][]const u8{ "try again in ", "retry in " }) |k| {
+        const at = std.ascii.indexOfIgnoreCase(text, k) orelse continue;
+        var i = at + k.len;
+        var ms: u64 = 0;
+        var parts: u32 = 0;
+        while (true) : (parts += 1) { // number and unit, repeated: 1h2m3.5s
+            const n0 = i;
+            while (i < text.len and (std.ascii.isDigit(text[i]) or text[i] == '.')) i += 1;
+            if (i == n0 or i == text.len) break;
+            const unit: u64 = if (std.mem.startsWith(u8, text[i..], "ms")) 1 else switch (text[i]) {
+                's' => 1000,
+                'm' => 60_000,
+                'h' => 3_600_000,
+                else => break,
+            };
+            ms +|= http.Response.waitMs(text[n0..i], unit) orelse break;
+            i += if (unit == 1) 2 else 1;
+        }
+        if (parts > 0) return ms;
+    }
+    return null;
+}
+
+test "the wait an error's text names" {
+    const cases = [_]struct { s: []const u8, ms: ?u64 }{
+        .{ .s = "Rate limit reached for gpt-4o. Please try again in 1.5s. Visit", .ms = 1500 },
+        .{ .s = "Please try again in 20ms.", .ms = 20 },
+        .{ .s = "please try again in 1m30s", .ms = 90_000 },
+        .{ .s = "You exceeded your current quota. Please retry in 33.5s.", .ms = 33_500 },
+        .{ .s = "try again in 2h", .ms = 7_200_000 },
+        .{ .s = "Please try again in a moment.", .ms = null },
+        .{ .s = "try again in 5 minutes", .ms = null }, // no unit right after the number
+        .{ .s = "overloaded", .ms = null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.ms, hintMs(c.s));
+}
+
 test "event accumulates content and split tool calls" {
     var t = Turn{};
     ui.quiet = true;
@@ -453,6 +549,32 @@ test "event accumulates content and split tool calls" {
     t.reset();
     try std.testing.expectEqual(@as(usize, 0), t.calls[2].sig.len);
     try std.testing.expectEqual(@as(usize, 0), t.n);
+}
+
+test "the first token: a role-only or empty delta is not one; the last token ends before the usage event" {
+    var t = Turn{};
+    ui.quiet = true;
+    try event("{\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}", &t);
+    try event("{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[]}}]}", &t); // some servers send an empty list
+    try event("{\"choices\":[{\"delta\":{\"content\":\"\",\"reasoning_content\":\"\"}}]}", &t);
+    try std.testing.expectEqual(@as(u64, 0), t.first_ns);
+    try std.testing.expectEqual(@as(u64, 0), t.last_ns);
+    try event("{\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}", &t);
+    const first = t.first_ns;
+    try std.testing.expect(first > 0);
+    try event("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}", &t);
+    try std.testing.expectEqual(first, t.first_ns);
+    try std.testing.expect(t.last_ns >= first);
+    const last = t.last_ns;
+    try event("{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", &t);
+    try event("{\"choices\":[{\"delta\":{\"tool_calls\":[]},\"finish_reason\":\"stop\"}]}", &t);
+    try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":500,\"completion_tokens_details\":{\"reasoning_tokens\":null}}}", &t); // null: not a failed reply
+    try std.testing.expectEqual(@as(u64, 500), t.completion_tokens);
+    try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":500,\"completion_tokens_details\":{\"reasoning_tokens\":490}}}", &t);
+    try std.testing.expectEqual(last, t.last_ns);
+    try std.testing.expectEqual(@as(u64, 490), t.reasoning_tokens);
+    t.reset();
+    try std.testing.expectEqual(@as(u64, 0), t.first_ns + t.last_ns + t.reasoning_tokens);
 }
 
 test "a tool call id of any length comes back whole and still names one call" {
