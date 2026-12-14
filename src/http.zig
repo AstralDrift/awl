@@ -202,6 +202,7 @@ pub const Response = struct {
             error.Timeout => error.Timeout,
             else => error.Closed,
         } else blk: {
+            sys.quickAck(self.fd);
             if (!try wait(self.fd, idle_ms)) return error.Timeout;
             break :blk try sys.read(self.fd, self.buf[self.end..]);
         };

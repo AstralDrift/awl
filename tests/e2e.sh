@@ -431,6 +431,24 @@ out=$(cd "$W/proj" && "$AWL" -p "fix hello" 2>"$W/err")
 rc=$?
 conns=$(python3 -c 'import json,sys; c=[json.loads(l)["_conn"] for l in open(sys.argv[1])]; print(len(c), sorted(set(c)))' "$LOG")
 [ $rc -eq 0 ] && [ "$conns" = "3 [1]" ] && ok "keep-alive: 3 requests on one connection" || bad "keep-alive" "rc=$rc connections=$conns $(tail -2 "$W/err")"
+# fake_sse.py has no TCP_NODELAY: it writes the headers and the body
+# separately, and the body waits for awl's ACK of the headers. A delayed ACK cost 40 ms a turn.
+python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"read","arguments":{"path":"hello.txt"}}]}]*20+[{"content":"done"}]))' >"$W/acks.json"
+serve "$W/acks.json" --keepalive 1
+t0=$(date +%s%N)
+out=$(cd "$W/proj" && "$AWL" -p go 2>"$W/err")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "done" ] && [ "$(wc -l <"$LOG")" -eq 21 ] && [ $ms -lt 400 ] && ok "keep-alive: 21 turns in ${ms} ms, no delayed-ACK stall" || bad "keep-alive turn gap" "out=$out ms=$ms (40 ms a turn is a delayed ACK) $(tail -2 "$W/err")"
+# the same over TLS: tls.zig reads the socket itself, and must ACK at once too (920 ms for 20 turns without)
+if [ -r "$W/c.pem" ]; then
+  serve "$W/acks.json" --keepalive 1 --cert "$W/c.pem" --key "$W/k.pem"
+  t0=$(date +%s%N)
+  out=$(cd "$W/proj" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem "$AWL" -p go 2>"$W/err")
+  ms=$((($(date +%s%N) - t0) / 1000000))
+  [ "$out" = "done" ] && [ "$(wc -l <"$LOG")" -eq 21 ] && [ $ms -lt 400 ] && ok "keep-alive over https: 21 turns in ${ms} ms, no delayed-ACK stall" || bad "https keep-alive turn gap" "out=$out ms=$ms (40 ms a turn is a delayed ACK) $(tail -2 "$W/err")"
+else
+  skip "https keep-alive turn gap (no openssl)"
+fi
 
 # 3. server error is reported, exit 1
 echo '[{"status":500,"content":"model exploded"}]' >"$W/err.json"
