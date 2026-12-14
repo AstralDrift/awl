@@ -150,6 +150,17 @@ fn setDetail(s: []const u8) void {
 // no TCP connect and no TLS handshake (over the internet about 25 ms each; measured against OpenRouter).
 var kept_fd: sys.fd_t = -1;
 var kept_epoch: u32 = 0;
+var kept_at: u64 = 0; // boot clock (counts suspend) when the connection last finished a response
+/// A connection idle longer is not reused: one a NAT, a network change or a suspend killed silently looks idle
+/// to poll, and a request on it would wait out AWL_TIMEOUT instead of the 15 s a new connect is allowed.
+/// Within an agent's loop turns come far faster; llama.cpp closes idle connections after 5 s anyway.
+const max_idle_ns: u64 = 30 * std.time.ns_per_s;
+
+fn bootNs() u64 {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.BOOTTIME, &ts);
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
 var kept_tls = false;
 var kept_port: u16 = 0;
 var kept_host_b: [256]u8 = undefined;
@@ -159,7 +170,7 @@ var kept_host: []const u8 = "";
 fn open(u: http.Url) Error!struct { fd: sys.fd_t, reused: bool } {
     if (kept_fd >= 0) {
         if (kept_tls == u.tls and kept_port == u.port and std.mem.eql(u8, kept_host, u.host) and
-            (!u.tls or tls.epoch == kept_epoch) and idle(kept_fd)) return .{ .fd = kept_fd, .reused = true };
+            (!u.tls or tls.epoch == kept_epoch) and bootNs() -| kept_at < max_idle_ns and idle(kept_fd)) return .{ .fd = kept_fd, .reused = true };
         drop();
     }
     const fd = try http.connect(u);
@@ -196,6 +207,7 @@ fn shut(fd: sys.fd_t) void {
 fn release(r: *http.Response) void {
     if (r.fd == kept_fd and r.reusable()) {
         r.fd = -1;
+        kept_at = bootNs();
     } else if (r.fd >= 0) {
         if (r.fd == kept_fd) kept_fd = -1;
         _ = linux.shutdown(r.fd, linux.SHUT.RDWR); // r.deinit closes it
@@ -259,10 +271,17 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         if (std.mem.eql(u8, data, "[DONE]")) {
             // the body's end (a chunked stream's last chunk), so the connection can be kept; a body that ends
             // only when the server closes is never kept, so it is not waited for
-            if (r.chunked or r.left != null) while (r.body() catch |e| {
-                if (e == error.Cancel) return e;
-                break;
-            }) |_| {};
+            // A server that holds the stream open after [DONE] costs at most 250 ms: then the connection is
+            // dropped (not done, so not kept) and the turn goes on.
+            if (r.chunked or r.left != null) {
+                const was = http.idle_ms;
+                http.idle_ms = 250;
+                defer http.idle_ms = was;
+                while (r.body() catch |e| {
+                    if (e == error.Cancel) return e;
+                    break;
+                }) |_| {}
+            }
             break;
         }
         try event(data, t);

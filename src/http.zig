@@ -261,6 +261,7 @@ pub const Response = struct {
         }
         if (self.pos == self.end and !try self.fill()) {
             self.done = true;
+            self.close = true; // the server closed the connection: never reused
             if (self.chunked or (self.left != null and self.left.? > 0)) return error.Closed;
             return null;
         }

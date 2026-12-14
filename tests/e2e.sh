@@ -384,8 +384,8 @@ serve "$W/loop.json" --keepalive 1
 echo "hello world" >"$W/proj/hello.txt"
 out=$(cd "$W/proj" && "$AWL" -p "fix hello" 2>"$W/err")
 rc=$?
-conns=$(python3 -c 'import json,sys; print(sorted({json.loads(l)["_conn"] for l in open(sys.argv[1])}))' "$LOG")
-[ $rc -eq 0 ] && [ "$conns" = "[1]" ] && ok "keep-alive: 3 requests on one connection" || bad "keep-alive" "rc=$rc connections=$conns $(tail -2 "$W/err")"
+conns=$(python3 -c 'import json,sys; c=[json.loads(l)["_conn"] for l in open(sys.argv[1])]; print(len(c), sorted(set(c)))' "$LOG")
+[ $rc -eq 0 ] && [ "$conns" = "3 [1]" ] && ok "keep-alive: 3 requests on one connection" || bad "keep-alive" "rc=$rc connections=$conns $(tail -2 "$W/err")"
 
 # 3. server error is reported, exit 1
 echo '[{"status":500,"content":"model exploded"}]' >"$W/err.json"

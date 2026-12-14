@@ -972,7 +972,7 @@ for _ in $(seq 100); do [ -s "$W/hold.out" ] && break; sleep 0.05; done
 (cd "$P12" && AWL_URL=http://127.0.0.1:$(head -1 "$W/hold.out") HOME="$H2" XDG_STATE_HOME="$W/state2" timeout 60 "$AWL" -p hold >/dev/null 2>&1)
 ended=$(sed -n 2p "$W/hold.out")
 kill $HPID 2>/dev/null
-python3 -c "import sys; sys.exit(0 if 0 < float(sys.argv[1] or 99) < 3.5 else 1)" "$ended" && ok "a dropped model connection ends for the server while a background job runs (${ended} s)" || bad "dropped connection held open" "it ended ${ended:-never} s after the stray byte (awl dropped it at ~1.7 s)"
+python3 -c "import sys; sys.exit(0 if 0 <= float(sys.argv[1] or 99) < 3.5 else 1)" "$ended" && ok "a dropped model connection ends for the server while a background job runs (${ended} s)" || bad "dropped connection held open" "it ended ${ended:-never} s after the stray byte (awl dropped it at ~1.7 s)"
 
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
