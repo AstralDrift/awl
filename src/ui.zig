@@ -291,11 +291,16 @@ fn printThought(s: []const u8) void {
     var b: [256]u8 = undefined;
     var n: usize = 0;
     for (s) |c| {
+        if (n + 2 > b.len) { // each byte below writes at most two
+            put(b[0..n]);
+            n = 0;
+        }
         if (think_c2) {
             think_c2 = false;
             if (c >= 0x80 and c <= 0x9F) continue;
             b[n] = 0xC2;
             n += 1;
+            thinkCol(0xC2);
         }
         if (c == 0xC2) {
             think_c2 = true;
@@ -304,16 +309,52 @@ fn printThought(s: []const u8) void {
         if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
         b[n] = if (c == '\t') ' ' else c;
         n += 1;
-        if (c == '\n') think_col = 0 else if ((c & 0xC0) != 0x80) think_col += 1;
+        thinkCol(b[n - 1]);
         bol = c == '\n';
-        if (n >= b.len - 1) {
-            put(b[0..n]);
-            n = 0;
-        }
     }
     put(b[0..n]);
     put(reset());
     flush();
+}
+
+/// think_col after one more byte of the reasoning line: display columns, a wide character two.
+fn thinkCol(c: u8) void {
+    if (c == '\n') {
+        think_col = 0;
+        think_cp_n = 0;
+        return;
+    }
+    if (c < 0x80) {
+        think_col += 1;
+        think_cp_n = 0;
+        return;
+    }
+    if ((c & 0xC0) != 0x80) { // a lead byte starts a new character
+        think_cp_len = std.unicode.utf8ByteSequenceLength(c) catch 1;
+        think_cp_n = 0;
+    } else if (think_cp_n == 0) return; // a stray continuation byte
+    think_cp[think_cp_n] = c;
+    think_cp_n += 1;
+    if (think_cp_n == think_cp_len) {
+        think_col += screen.cells(think_cp[0..think_cp_n]);
+        think_cp_n = 0;
+    }
+}
+var think_cp: [4]u8 = undefined;
+var think_cp_n: usize = 0;
+var think_cp_len: usize = 1;
+
+test "printThought: a run of 0xC2 bytes stays inside its buffer; wide characters take two columns" {
+    const run = [_]u8{0xC2} ** 300;
+    think_col = 0;
+    think_c2 = false;
+    const out = try render(printThought, .{&run});
+    try tt.expectEqual(@as(usize, 299), std.mem.count(u8, out, "\xc2"));
+    think_c2 = false;
+    think_col = 0;
+    _ = try render(printThought, .{"a漢😀b"});
+    try tt.expectEqual(@as(usize, 6), think_col);
+    think_col = 0;
 }
 
 /// Close the reply line in progress (markdown held back included) so what follows starts on its own.
