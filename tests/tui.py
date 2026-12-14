@@ -852,6 +852,44 @@ def images():
           isinstance(first["content"], list) and first["content"][1]["image_url"]["url"] == url, json.dumps(first)[:200])
     srv.kill()
 
+def quota_then_drop():
+    """A spent quota ends one prompt; it does not stop a later prompt's dropped connection from being retried."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    quota = json.dumps({"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}})
+    json.dump([{"status": 429, "body": quota}, {"drop": True}, {"content": "recovered"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    out = [b""]
+
+    def until(f, pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state")))
+    until(f, "\u203a ")
+    os.write(f, b"hi\r")
+    check("a spent quota is not retried", until(f, "quota or credit is used up") and until(f, "model error"), out[0][-300:])
+    time.sleep(0.3)
+    os.write(f, b"again\r")
+    got = until(f, "recovered")
+    later = out[0].split(b"again")[-1]
+    check("... and a later dropped connection is retried, not called a spent quota",
+          got and b"retry 1/5 in 1.0 s" in later and b"used up" not in later, later[-300:])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+
 def inputs():
     """@file attach + Tab, !cmd, /model, /new + /resume, history across restarts + Ctrl-R."""
     d = tempfile.mkdtemp()
@@ -977,6 +1015,7 @@ def inputs():
 
 inputs()
 images()
+quota_then_drop()
 
 
 def screens():
@@ -1020,9 +1059,8 @@ def screens():
     until(f5, "› ")
     until(f5, "of 32k · Auto", 2)  # the footer is drawn after the prompt; "Auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("welcome: model, window, mode", b"awl " + VERSION + b" \xc2\xb7 fake-model \xc2\xb7 32k context \xc2\xb7 Auto" in plain, plain[:300])
-    check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !ls runs ls \xc2\xb7 / Tab commands \xc2\xb7 Shift-Tab mode \xc2\xb7 /help\r\n" in plain, plain[:400])
-    check("welcome: branch and AGENTS.md", b"\xe2\x8e\x87 feat-x \xc2\xb7 1 AGENTS.md" in plain, plain[:300])
+    check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 fake-model\r\n" in plain, plain[:300])
+    check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
     check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
     time.sleep(0.05)
@@ -1056,13 +1094,124 @@ def screens():
     p5, f5 = start()
     until(f5, "› ")
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("welcome offers the last session here", b"last here just now: \xe2\x80\x9chello\xe2\x80\x9d \xc2\xb7 /resume 1" in plain, plain[:400])
+    check("welcome offers the last session here", b"/resume 1 continues \xe2\x80\x9chello\xe2\x80\x9d (just now)\r\n" in plain, plain[:400])
     os.kill(p5, signal.SIGKILL)
     os.waitpid(p5, 0)
     srv5.kill()
 
 
 screens()
+
+
+OWL = b"=@@@@%#*+=-.@.-=+*#%@@@@="  # the owl's widest row, the awl point in the middle
+
+
+def welcome_owl():
+    """The owl emblem: drawn on a fresh start in a tall terminal, animated, never in a short one, with
+    AWL_WELCOME=off or on resume; still with NO_COLOR; keys typed while it animates reach the editor;
+    a resize too small ends it. The welcome names a project AGENTS.md and an unconfined AWL_SANDBOX=off."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "owl reply"}], open(sp, "w"))
+    lg = os.path.join(d, "req.jsonl")
+    srv_o = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_o.stdout.readline().decode().strip()
+
+    def run(rows, cols, args=(), early=b"", **extra):
+        """awl in a rows x cols terminal until its prompt; `early` is typed once the first frame is out."""
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL, *args], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        out = [b""]
+
+        def until(pat, t=4.0):
+            end = time.time() + t
+            while pat not in out[0] and time.time() < end:
+                if select.select([f], [], [], 0.02)[0]:
+                    try:
+                        out[0] += os.read(f, 1 << 20)
+                    except OSError:
+                        break
+            return pat in out[0]
+
+        if early:
+            until(b"\x1b[15A")  # the space for the emblem is reserved: the animation is running
+            os.write(f, early)
+        until("\u203a ".encode())
+        return pid, f, out, until
+
+    def close(pid):
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+    try:
+        pid, f, out, until = run(40, 100)
+        until(b"auto", 1)
+        p = plain(out[0])
+        check("owl: drawn on a tall terminal, the name under it", OWL in p and p.index(OWL) < p.index(b"awl " + VERSION), p[:600])
+        check("owl: animated (the rows are redrawn in place)", out[0].count(b"\x1b[15A") > 5, out[0][:300])
+        close(pid)
+        pid, f, out, until = run(24, 100)
+        check("owl: absent on a short terminal", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        pid, f, out, until = run(40, 100, AWL_WELCOME="off")
+        check("owl: AWL_WELCOME=off draws none", OWL not in plain(out[0]) and b"awl \xc2\xb7 fake-model" in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        pid, f, out, until = run(40, 100, NO_COLOR="1")
+        check("owl: NO_COLOR draws it still, without the animation", OWL in plain(out[0]) and b"\x1b[15A" not in out[0], out[0][:300])
+        close(pid)
+        t0 = time.time()
+        pid, f, out, until = run(40, 100, early=b"typed early")
+        cut = time.time() - t0
+        os.write(f, b"\r")
+        ok = until(b"owl reply")
+        sent = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        last = sent[-1]["messages"][-1]["content"] if sent else None
+        check("owl: keys typed during the animation reach the editor and end it early", ok and last == "typed early" and cut < 1.5, (last, cut, plain(out[0])[-300:]))
+        close(pid)
+        pid, f, out, until = run(40, 100, args=("-c",))
+        check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        # a resize too small mid-animation: the rows drawn so far are cleared, no owl, the text still
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state2"), AWL_URL=url))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+        out = [b""]
+        end = time.time() + 4
+        while b"\x1b[15A" not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                out[0] += os.read(f, 1 << 20)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 100, 0, 0))
+        end = time.time() + 4
+        while "\u203a ".encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                out[0] += os.read(f, 1 << 20)
+        p = plain(out[0])
+        check("owl: a resize too small mid-animation clears it, the text follows", OWL not in p and b"\x1b[J" in out[0] and b"awl " + VERSION in p, p[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100)
+        check("owl: focus reports turned on only after the welcome, so none ends the animation", out[0].find(b"\x1b[?1004h") > out[0].rfind(b"\x1b[15A") > 0, out[0][:200])
+        check("welcome: no project AGENTS.md, no line for it", b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100, AWL_SANDBOX="off")
+        check("welcome: AWL_SANDBOX=off says commands run unconfined", b"no sandbox: commands run unconfined" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
+        pid, f, out, until = run(40, 100)
+        check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+    finally:
+        srv_o.kill()
+
+
+welcome_owl()
 
 
 def todo_panel():
@@ -1746,7 +1895,9 @@ def full_screen():
     out[0] = b""
     os.write(f7, b"\x1b[<65;10;5M" * 30)  # wheel down to the bottom
     time.sleep(0.4)
-    check("wheel down returns to the bottom", until("row 60") and b"PgDn" not in out[0].split(b"row 60")[-1], out[0][-200:])
+    until("row 60")
+    until("no such text", 0.6)  # every frame: the first read can end inside one drawn on the way down
+    check("wheel down returns to the bottom", b"row 60" in out[0] and b"PgDn" not in out[0].split(b"row 60")[-1], out[0][-200:])
     # copy on select: a drag in the view highlights the text and copies it on release (OSC 52)
     until("no such text", 0.6)  # read the whole last frame
     frame = out[0].split(b"\x1b[?2026h")[-1]

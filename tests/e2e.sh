@@ -787,8 +787,94 @@ serve "$W/retry.json"
 t0=$(date +%s%N)
 out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ "$out" = "recovered" ] && grep -q "retry 1/5 in 1 s" "$W/rerr" && grep -q "retry 2/5 in 2 s" "$W/rerr" && [ $ms -ge 2900 ] && ok "503 + 429 retried (${ms} ms)" || bad "retry" "out=$out ms=$ms $(cat "$W/rerr")"
+[ "$out" = "recovered" ] && grep -q "retry 1/5 in 1.0 s" "$W/rerr" && grep -q "retry 2/5 in 2.0 s" "$W/rerr" && [ $ms -ge 2900 ] && ok "503 + 429 retried (${ms} ms)" || bad "retry" "out=$out ms=$ms $(cat "$W/rerr")"
 [ "$(wc -l <"$LOG")" -eq 3 ] && ok "retried requests sent" || bad "retried requests sent" "$(wc -l <"$LOG")"
+stop
+# a rate limit's Retry-After is waited out once, not retried into at 1, 2, 4 s until the retries run out
+echo '[{"status":429,"content":"slow down","headers":{"Retry-After":"2"},"hold":2},{"content":"recovered"}]' >"$W/ra.json"
+serve "$W/ra.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 2.0 s (the server's wait)" "$W/rerr" && [ $ms -ge 1900 ] && ok "429 Retry-After: 2 waited out, one retry (${ms} ms)" || bad "Retry-After" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+# on a 5xx too, and retry-after-ms, to the millisecond
+echo '[{"status":503,"content":"overloaded","headers":{"retry-after-ms":"1500"},"hold":1.2},{"content":"recovered"}]' >"$W/rams.json"
+serve "$W/rams.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "503 retry-after-ms: 1500 waited out, one retry (${ms} ms)" || bad "retry-after-ms" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+# any 5xx a server can recover from: Anthropic's 529 (overloaded), a proxy's 520 or 524
+for st in 529 520 524; do
+  echo '[{"status":'$st',"content":"overloaded","headers":{"Retry-After":"1"},"hold":1},{"content":"recovered"}]' >"$W/r5xx.json"
+  serve "$W/r5xx.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+  [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.0 s" "$W/rerr" && ok "$st Retry-After: 1 retried" || bad "$st retried" "out=$out requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+  stop
+done
+# a 501 or 505 says the server cannot do this request at all: one request
+for st in 501 505; do
+  echo '[{"status":'$st',"content":"not implemented"},{"content":"should not get here"}]' >"$W/r5xx.json"
+  serve "$W/r5xx.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>&1)
+  rc=$?
+  [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && ok "$st not retried" || bad "$st not retried" "rc=$rc $(wc -l <"$LOG") $out"
+  stop
+done
+# a wait shorter than the backoff (0, a few ms) keeps the backoff: it must not spend every retry at once
+echo '[{"status":503,"content":"overloaded","headers":{"Retry-After":"0"},"hold":0.5},{"content":"recovered"}]' >"$W/ra0.json"
+serve "$W/ra0.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.0 s$" "$W/rerr" && [ $ms -ge 950 ] && ok "503 Retry-After: 0 keeps the 1 s backoff (${ms} ms)" || bad "Retry-After: 0" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+echo '[{"status":429,"content":"daily quota","headers":{"Retry-After":"86400"}},{"content":"should not get here"}]' >"$W/rday.json"
+serve "$W/rday.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"wait 86400 s before the next request, longer than awl waits"*) true ;; *) false ;; esac && ok "Retry-After past 600 s fails at once" || bad "long Retry-After" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# just past the cap: the note rounds up, so it never reads "600 s, longer than awl waits (600 s)"
+echo '[{"status":429,"content":"x","headers":{"Retry-After":"600.5"}},{"content":"should not get here"}]' >"$W/rcap.json"
+serve "$W/rcap.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"wait 601 s before the next request, longer than awl waits (600 s)"*) true ;; *) false ;; esac && ok "Retry-After 600.5 s fails at once, named as 601 s" || bad "Retry-After 600.5" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# the wait named only in the error's text ("Please try again in 1.5s"), with no header, is waited out once
+echo '[{"status":429,"content":"Rate limit reached for gpt-4o. Please try again in 1500ms.","hold":1.4},{"content":"recovered"}]' >"$W/rhint.json"
+serve "$W/rhint.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "429 'try again in 1500ms' in the body waited out, one retry (${ms} ms)" || bad "body wait hint" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+# a spent quota is a 429 that no retry fixes: one request, not 31 s of backoff. Told by its code, read from
+# the whole body: here it comes after a 545-byte message, past the 512 bytes awl keeps to show
+python3 -c 'import json; m = "You exceeded your current quota. " + "x" * 545
+print(json.dumps([{"status": 429, "body": json.dumps({"error": {"message": m, "type": "insufficient_quota", "code": "insufficient_quota"}}), "hold": 100}, {"content": "should not get here"}]))' >"$W/rquota.json"
+serve "$W/rquota.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"quota or credit is used up"*) true ;; *) false ;; esac && ok "429 insufficient_quota is not retried" || bad "insufficient_quota" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# ... nor when it comes as an error event in a 200 stream, as gateways send it
+echo '[{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"},"hold":100},{"content":"should not get here"}]' >"$W/rqev.json"
+serve "$W/rqev.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"quota or credit is used up"*) true ;; *) false ;; esac && ok "in-stream insufficient_quota is not retried" || bad "in-stream insufficient_quota" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# the wait an in-stream error event names is waited out, and the note shows what the server said
+echo '[{"error":{"message":"Rate limit reached. Please try again in 1.5s."},"hold":1.4},{"content":"recovered"}]' >"$W/rhev.json"
+serve "$W/rhev.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "failed (Rate limit reached. Please try again in 1.5s.); retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "in-stream 'try again in 1.5s' waited out, one retry (${ms} ms)" || bad "in-stream wait hint" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
 serve "$W/r400.json"
