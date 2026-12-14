@@ -17,6 +17,7 @@ const screen = @import("screen.zig");
 const agents = @import("agents.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
+const selcopy = @import("selcopy.zig");
 
 var orig: linux.termios = undefined;
 var have_orig = false;
@@ -43,6 +44,8 @@ fn setMode(signals: bool) void {
 pub fn restore() void {
     if (!have_orig) return;
     leaveFull();
+    selcopy.stop();
+    sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
     out("\x1b[?2004l\x1b[?1004l\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
@@ -222,11 +225,32 @@ fn copy(t: []const u8) void {
     ui.note("copied {d} lines to the clipboard", .{std.mem.count(u8, std.mem.trimEnd(u8, t, "\n"), "\n") + 1});
 }
 
+/// The copy on select watcher has output: a selection made in this terminal goes on the clipboard,
+/// and the status line says so for 2 s.
+fn selected() void {
+    var b = Buf.init(selcopy.max_bytes + 1); // reserved, not used: pages come as the text needs them
+    defer b.free();
+    const got = selcopy.ready(&b);
+    sys.event_fd = selcopy.fd; // -1 once the watcher is gone
+    if (!got) return;
+    ui.clipboard(b.items());
+    ui.copied_lines = selcopy.lineCount(b.items());
+    ui.copied_until = sys.nowNs() + 2 * std.time.ns_per_s;
+    if (screen.on) {
+        if (!modal) fullDraw();
+    } else if (ui.busy) {
+        ui.tick();
+    } else if (editor) |ed| if (!modal) ed.render();
+}
+
 pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
     out("\x1b[?1004h"); // focus in/out reports
+    selcopy.start(); // copy on select: needs the focus reports
+    sys.event_fd = selcopy.fd;
+    sys.event = &selected;
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
@@ -415,6 +439,10 @@ fn footer(b: *Buf, w: usize) void {
     var cols: usize = 0;
     if (esc_armed != 0) {
         b.print("{s}esc again to rewind{s}", .{ ui.accent(), ui.plain() });
+        return;
+    }
+    if (sys.nowNs() < ui.copied_until) {
+        b.print("{s}copied {d} line{s}{s}", .{ ui.accent(), ui.copied_lines, if (ui.copied_lines == 1) "" else "s", ui.plain() });
         return;
     }
     var it = std.mem.tokenizeScalar(u8, status_items, ',');
@@ -2167,7 +2195,7 @@ const Editor = struct {
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(sys.stdin, if (!modal and watching()) 1000 else -1) catch return 3)) {
+            } else while (!(http.wait(sys.stdin, if (!modal and (watching() or sys.nowNs() < ui.copied_until)) 1000 else -1) catch return 3)) {
                 if (modal) continue;
                 // a background agent finished or needs an answer: a note above the prompt
                 self.aside();

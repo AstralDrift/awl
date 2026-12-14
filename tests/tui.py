@@ -3209,10 +3209,144 @@ def notifications():
     check("notify: a TUI with unknown focus does not mute background agents", len(c) == 1 and "\u201clong unknown\u201d is done" in c[0], c)
     close()
 
+def copy_on_select():
+    """Copy on select, inline: a selection made while awl's terminal has the focus goes on the
+    clipboard (OSC 52) with a "copied" hint; one made while it is away, the one there was at start,
+    and any under tmux before a focus report do not. AWL_COPY_SELECT=off starts no watcher. A fake
+    wl-paste stands in (AWL_TOOL_DIR) and WAYLAND_DISPLAY names no real display: the user's
+    clipboard is never touched."""
+    import base64
+    d = tempfile.mkdtemp()
+    bindir = os.path.join(d, "bin")
+    os.makedirs(bindir)
+    sel, gen, reads, wpid = (os.path.join(d, n) for n in ("sel", "gen", "reads", "watch.pid"))
+    # --primary --watch CMD...: CMD gets the selection on stdin at start and at each change of $gen;
+    # anything else reads the selection
+    open(os.path.join(bindir, "wl-paste"), "w").write(f"""#!/bin/sh
+if [ "$2" = --watch ]; then
+  shift 2; echo $$ > {wpid}; last=start
+  while :; do g=$(cat {gen} 2>/dev/null); [ "$g" != "$last" ] && {{ last=$g; "$@" < {sel}; }}; sleep 0.05; done
+fi
+echo "$*" >> {reads}; cat {sel}
+""")
+    os.chmod(os.path.join(bindir, "wl-paste"), 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))  # still the fake
+    srv_, url = None, None
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "ok"}], open(sp, "w"))
+    srv_ = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_.stdout.readline().decode().strip()
+    n = [0]
+
+    def select_text(t):
+        open(sel, "w").write(t)
+        n[0] += 1
+        open(gen, "w").write(str(n[0]))
+
+    def osc(t):
+        return b"\x1b]52;c;" + base64.b64encode(t.encode()) + b"\x07"
+
+    def tui(**extra):
+        for f_ in (wpid, reads):
+            if os.path.exists(f_):
+                os.remove(f_)
+        open(sel, "w").write("there before awl\n")
+        p_, f_ = pty.fork()
+        if p_ == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), WAYLAND_DISPLAY="wayland-test", AWL_TOOL_DIR=bindir, **extra))
+        fcntl.ioctl(f_, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        out = [b""]
+
+        def until(pat, t=3.0):
+            pat = pat if isinstance(pat, bytes) else pat.encode()
+            end = time.time() + t
+            while pat not in out[0] and time.time() < end:
+                if select.select([f_], [], [], 0.02)[0]:
+                    try:
+                        out[0] += os.read(f_, 65536)
+                    except OSError:
+                        break
+            return pat in out[0]
+        until("› ")
+        return p_, f_, out, until
+
+    def gone(p_, f_):
+        os.kill(p_, signal.SIGKILL)
+        os.waitpid(p_, 0)
+        os.close(f_)
+
+    def watcher():
+        end = time.time() + 3
+        while not os.path.exists(wpid) and time.time() < end:
+            time.sleep(0.05)
+        return int(open(wpid).read()) if os.path.exists(wpid) else None
+
+    def alive(pid_):
+        try:
+            os.kill(pid_, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    p_, f_, out, until = tui()
+    w = watcher()
+    time.sleep(0.4)  # the watcher's first line: the selection there was at start
+    check("copy on select: the selection there at start is not copied", w is not None and osc("there before awl\n") not in out[0] and not os.path.exists(reads), (w, out[0][-200:]))
+    os.write(f_, b"\x1b[I")
+    select_text("picked text\nline two\n")
+    check("copy on select: a selection made in awl's focused terminal goes on the clipboard (OSC 52)", until(osc("picked text\nline two\n")), out[0][-300:])
+    check("copy on select: the status line says so", until("copied 2 lines"), out[0][-300:])
+    os.write(f_, b"\x1b[O")
+    time.sleep(0.2)
+    out[0] = b""
+    nreads = len(open(reads).read().splitlines())
+    select_text("selected in the browser\n")
+    time.sleep(1.0)
+    check("copy on select: a selection made while away is neither read nor copied",
+          osc("selected in the browser\n") not in out[0] and len(open(reads).read().splitlines()) == nreads, out[0][-200:])
+    os.write(f_, b"\x1b[I")
+    time.sleep(0.2)
+    select_text("back in awl\n")
+    check("copy on select: ... and copying resumes on focus in", until(osc("back in awl\n")), out[0][-300:])
+    gone(p_, f_)
+    end = time.time() + 2
+    while w and alive(w) and time.time() < end:
+        time.sleep(0.05)
+    check("copy on select: the watcher dies with awl, even killed", w is not None and not alive(w), w)
+
+    # tmux without focus-events: no report, so no copy; the first focus-in report turns it on
+    p_, f_, out, until = tui(TMUX="/tmp/tmux-test,1,0")
+    w = watcher()
+    time.sleep(0.4)
+    select_text("under tmux, focus unknown\n")
+    time.sleep(1.0)
+    check("copy on select: under tmux with no focus report, nothing is copied", w is not None and osc("under tmux, focus unknown\n") not in out[0], out[0][-200:])
+    os.write(f_, b"\x1b[I")
+    time.sleep(0.2)
+    select_text("under tmux, focused\n")
+    check("copy on select: under tmux after focus in, it is", until(osc("under tmux, focused\n")), out[0][-200:])
+    gone(p_, f_)
+    if w and alive(w):
+        os.kill(w, signal.SIGKILL)
+
+    p_, f_, out, until = tui(AWL_COPY_SELECT="off")
+    os.write(f_, b"\x1b[I")
+    time.sleep(1.0)
+    select_text("with the setting off\n")
+    time.sleep(0.8)
+    check("copy on select: AWL_COPY_SELECT=off starts no watcher and copies nothing",
+          until("› ") and not os.path.exists(wpid) and osc("with the setting off\n") not in out[0], out[0][-200:])
+    gone(p_, f_)
+    srv_.kill()
+    srv_.stdout.close()
+
+
 approvals()
 view_while_busy()
 log_on_a_terminal()
 interrupts()
 notifications()
+copy_on_select()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

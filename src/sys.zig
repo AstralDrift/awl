@@ -205,6 +205,23 @@ pub fn maybeTick() void {
     f();
 }
 
+/// One more fd for waits to poll (-1: none), and what to call when it is readable: the copy on
+/// select watcher (selcopy.zig), set by the TUI. Not called from inside itself.
+pub var event_fd: fd_t = -1;
+pub var event: ?*const fn () void = null;
+var in_event = false;
+pub fn runEvent() void {
+    const f = event orelse return;
+    if (in_event) return;
+    in_event = true;
+    defer in_event = false;
+    f();
+}
+/// The pollfd for it (fd -1, which poll skips, when there is none).
+pub fn eventPoll() linux.pollfd {
+    return .{ .fd = if (event != null and !in_event) event_fd else -1, .events = linux.POLL.IN, .revents = 0 };
+}
+
 /// Output held for the next frame: waits wake by `settle_at` (ns, 0: nothing due) and run `settle`.
 pub var settle: ?*const fn () void = null;
 pub var settle_at: u64 = 0;

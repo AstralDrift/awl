@@ -100,9 +100,19 @@ working.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
   far up you are). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
-  is the terminal's own selection. Inline, awl leaves the mouse to the terminal: its selection is
-  the PRIMARY one (middle click), and its "copy on select" setting fills the clipboard. Leaving
-  it prints the conversation on the normal screen, so it stays in the scrollback.
+  is the terminal's own selection. Leaving it prints the conversation on the normal screen, so
+  it stays in the scrollback.
+- Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
+  scrollback and its selection works as always, and text you highlight in awl's terminal also
+  goes on the clipboard; the status line says “copied N lines”. On Wayland a
+  `wl-paste --primary --watch` child tells awl each time the PRIMARY selection changes (only its
+  size, never the text); a selection made while awl's terminal has the focus is read and copied
+  through the terminal (OSC 52), one made in another window is left alone. Focus comes from the
+  terminal's focus reports; before the first one the terminal awl was started in counts as
+  focused. Under tmux, which owns the mouse by default and copies a drag itself, awl copies only
+  after a focus report: with `set -g mouse off`, add `set -g focus-events on` and
+  `set -g set-clipboard on`. X11 and ssh sessions have no watcher; the terminal's own copy on
+  select setting still works there. `AWL_COPY_SELECT=off` turns it off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
   or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all

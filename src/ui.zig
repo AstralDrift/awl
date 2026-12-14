@@ -587,6 +587,10 @@ pub fn liveStart() void {
     live_t0 = sys.nowNs();
 }
 
+/// Copy on select copied this many lines; the status line says so until `copied_until` (ns).
+pub var copied_lines: usize = 0;
+pub var copied_until: u64 = 0;
+
 /// Called every ~200 ms while waiting, and at once for a key. Mid-line only a key redraws (under the line).
 pub fn tick() void {
     if (!color or oneshot or quiet or capture != null or holding) return;
@@ -633,6 +637,7 @@ fn drawLive() void {
     n += tasksLabel(b[n..]).len;
     n += thinkLabel(b[n..]).len;
     if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
+    if (sys.nowNs() < copied_until) n += (std.fmt.bufPrint(b[n..], " · copied {d} line{s}", .{ copied_lines, if (copied_lines == 1) "" else "s" }) catch b[n..n]).len;
     if (held.len > 0) n += (std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch b[n..n]).len;
     const cols = cellsOf(b[head_at..n]);
     if (cols > w) { // cut, with "…"

@@ -140,7 +140,7 @@ fn hasLine(list: []const u8, want: []const u8) bool {
 
 /// Run argv (the user's own tool, outside the sandbox: their clipboard) and keep its stdout, at
 /// most `cap` bytes; false if it failed or took more than 5 s.
-fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
+pub fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return false;
     const pid_rc = linux.fork();
