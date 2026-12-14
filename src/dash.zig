@@ -874,7 +874,9 @@ fn loadPreview(r: *Row) void {
         var rb: [16]u8 = undefined;
         const role = agents.field(line, "role", &rb);
         if (std.mem.eql(u8, role, "user")) {
-            entry('u', agents.field(line, "content", &cb));
+            const c = agents.field(line, "content", &cb);
+            // with an image the content is a list of parts: the text part says what was asked
+            entry('u', if (c.len > 0) c else agents.field(line, "text", &cb));
         } else if (std.mem.eql(u8, role, "assistant")) {
             const c = agents.field(line, "content", &cb);
             if (std.mem.trim(u8, c, " \n").len > 0) entry('a', c);

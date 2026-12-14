@@ -346,10 +346,36 @@ fn defuse(w: *Buf, s: []const u8) void {
     w.add(s[from..]);
 }
 
+/// A message's content as text: a string, or a list of parts (a message with images) whose text parts
+/// are joined and whose images read `[image]`.
+pub const Content = struct {
+    v: []const u8,
+
+    pub fn jsonParse(a: std.mem.Allocator, source: anytype, o: std.json.ParseOptions) !Content {
+        if (try source.peekNextTokenType() != .array_begin) return .{ .v = (try Str.jsonParse(a, source, o)).v };
+        const Part = struct { type: Str = .{ .v = "" }, text: ?Str = null };
+        const parts = try std.json.innerParse([]const Part, a, source, o);
+        var n: usize = 0;
+        for (parts) |p| n += if (p.text) |x| x.v.len + 1 else 8;
+        const out = try a.alloc(u8, n);
+        var k: usize = 0;
+        for (parts) |p| {
+            const s = if (p.text) |x| x.v else if (std.mem.eql(u8, p.type.v, "image_url")) "[image]" else continue;
+            if (k > 0) {
+                out[k] = '\n';
+                k += 1;
+            }
+            @memcpy(out[k..][0..s.len], s);
+            k += s.len;
+        }
+        return .{ .v = out[0..k] };
+    }
+};
+
 /// One message line, as std.json parses it (agent's compaction transcript uses it too: one parser in the binary).
 pub const Json = struct {
     role: Str,
-    content: ?Str = null,
+    content: ?Content = null,
     reasoning_content: ?Str = null,
     tool_call_id: ?Str = null,
     tool_calls: ?[]const struct { id: Str = .{ .v = "" }, function: struct { name: Str = .{ .v = "" }, arguments: Str = .{ .v = "" } } = .{} } = null,
@@ -757,4 +783,14 @@ test "view: a tool result names its call when ids are long and differ only past 
     try std.testing.expectEqualStrings("bash {}", p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "b\",\"content\":\"x\"}").?.of.?.name);
     try std.testing.expectEqualStrings("read {}", p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "a\",\"content\":\"x\"}").?.of.?.name);
     try std.testing.expect(p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "\",\"content\":\"x\"}").?.of == null);
+}
+
+test "Content: a string, or parts with their text joined and images marked" {
+    var b: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&b);
+    const o: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+    const s = try std.json.parseFromSliceLeaky(Json, fba.allocator(), "{\"role\":\"user\",\"content\":\"hi\"}", o);
+    try std.testing.expectEqualStrings("hi", s.content.?.v);
+    const p = try std.json.parseFromSliceLeaky(Json, fba.allocator(), "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see [image 1]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}", o);
+    try std.testing.expectEqualStrings("see [image 1]\n[image]", p.content.?.v);
 }

@@ -177,7 +177,7 @@ pub const Reader = struct {
                 r.redo = line;
                 return e;
             };
-            var e = Event{ .kind = .prompt, .text = sv(l.content) };
+            var e = Event{ .kind = .prompt, .text = if (l.content) |c| c.v else "" };
             if (eq(u8, r.pending.str("awl"), want)) {
                 e.rec = r.pending;
                 e.t = parseStamp(e.rec.str("t"));

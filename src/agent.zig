@@ -10,6 +10,7 @@ const sandbox = @import("sandbox.zig");
 const ui = @import("ui.zig");
 const redact = @import("redact.zig");
 const session = @import("session.zig");
+const image = @import("image.zig");
 const skills = @import("skills.zig");
 const undo = @import("undo.zig");
 const auth = @import("auth.zig");
@@ -431,11 +432,35 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
 pub fn resume_(path: []const u8) !usize {
     const n = try session.load(path, add);
     dropOldReasoning();
-    ctx_tokens = (head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
+    ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
     return n;
 }
 
+// Images in the conversation: their data URLs' bytes, which awl's byte-based estimates leave out
+// (a 1 MB screenshot is not 250k tokens), counting image.est_bytes for each instead.
+var img_bytes: usize = 0;
+var img_n: usize = 0;
+
+fn countImages(json: []const u8) void {
+    const r = image.urlBytes(json);
+    img_bytes += r.bytes;
+    img_n += r.n;
+}
+
+/// After messages were dropped or rewritten.
+fn recountImages() void {
+    img_bytes = 0;
+    img_n = 0;
+    for (0..@min(n_msgs, max_index)) |i| countImages(message(i));
+}
+
+/// Prompt bytes for the estimates: each image as image.est_bytes, not its base64.
+fn estBytes(raw: usize) usize {
+    return raw -| img_bytes + img_n * image.est_bytes;
+}
+
 fn add(json: []const u8, rec: session.Rec) void {
+    countImages(json);
     if (n_msgs < max_index) {
         offs[n_msgs] = msgs.len;
         recs[n_msgs] = rec;
@@ -448,6 +473,7 @@ fn add(json: []const u8, rec: session.Rec) void {
 pub fn clear() void {
     msgs.reset();
     n_msgs = 0;
+    recountImages();
     ctx_tokens = 0;
 }
 
@@ -593,19 +619,22 @@ pub fn rewind(i: usize) void {
     if (i >= n_msgs or i >= max_index) return;
     msgs.truncate(offs[i]);
     n_msgs = i;
+    recountImages();
     var k: usize = 0;
     while (k < n_starts and starts[k].msg < i) k += 1;
     n_starts = k;
-    ctx_tokens = (head.len + msgs.len) / 4; // an estimate until the next reply says
+    ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says
 }
 
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
 fn addUser(text: []const u8, by: []const u8) void {
-    var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64);
+    var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64 + image.partsLen());
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
+    const with_images = image.count() > 0;
+    if (with_images) m.add("[{\"type\":\"text\",\"text\":");
     if (mode_note.len > 0) {
         var keep = Buf.init(64 << 10);
         defer keep.free();
@@ -623,6 +652,11 @@ fn addUser(text: []const u8, by: []const u8) void {
         bufm.str(&m, pending_note.items());
         shown = pending_note.items();
     } else bufm.str(&m, text);
+    if (with_images) {
+        m.byte('}');
+        _ = image.writeParts(text, &m);
+        m.byte(']');
+    }
     m.byte('}');
     promptRecord(by);
     push(&m, .{ .role = "user", .text = shown });
@@ -676,7 +710,7 @@ fn runSteps() Outcome {
         @import("agents.zig").progress(step + 1);
         const t0 = sys.nowNs();
         // chat templates (Nanbeige4.3, Qwen3.x) read enable_thinking; other servers ignore unknown kwargs
-        streamRetrying(msgs.items(), if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
+        streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             ui.endMessage();
             if (e == error.Status and llm.last_status == 400 and !forced and tooLong() and compact(true)) {
                 forced = true;
@@ -705,7 +739,7 @@ fn runSteps() Outcome {
         const secs = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e9;
         // The server's count when it sends usage; else bytes / 4 (older llama.cpp, some proxies send
         // none, and 0 would turn elision and compaction off for the whole run).
-        ctx_tokens = if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else (head.len + msgs.len + turn.content.len + turn.reasoning.len) / 4;
+        ctx_tokens = if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else estBytes(head.len + msgs.len + turn.content.len + turn.reasoning.len) / 4;
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
         pushAssistant(step);
@@ -834,7 +868,7 @@ fn finalReport() void {
     ui.liveStart();
     req_purpose = "report";
     defer req_purpose = "";
-    streamRetrying(msgs.items(), "],\"tool_choice\":\"none\"}") catch {
+    streamRetrying(true, "],\"tool_choice\":\"none\"}") catch {
         ui.endMessage();
         return;
     };
@@ -933,6 +967,38 @@ fn shrinkCap() bool {
     return true;
 }
 
+/// The server refused the request because of its images (a model without vision, llama.cpp without
+/// --mmproj): each image part becomes a text note, so this and every later request can go through.
+fn dropImages() bool {
+    if (img_n == 0 or n_msgs > max_index) return false;
+    const d = llm.detail[0..llm.detail_len];
+    const hints = [_][]const u8{ "image", "mmproj", "multimodal", "vision" };
+    for (hints) |h| {
+        if (std.ascii.indexOfIgnoreCase(d, h) != null) break;
+    } else return false;
+    const note = "{\"type\":\"text\",\"text\":\"[image not sent: the model server does not take images]\"}";
+    var nb = Buf.init(msgs.cap);
+    const items = msgs.items();
+    for (0..n_msgs) |i| {
+        const start = offs[i];
+        const end = if (i + 1 < n_msgs) offs[i + 1] else items.len;
+        offs[i] = nb.len;
+        var m = items[start..end];
+        while (std.mem.indexOf(u8, m, "{\"type\":\"image_url\"")) |at| {
+            const close = std.mem.indexOfPos(u8, m, at, "\"}}") orelse break;
+            nb.add(m[0..at]);
+            nb.add(note);
+            m = m[close + 3 ..];
+        }
+        nb.add(m);
+    }
+    msgs.free();
+    msgs = nb;
+    recountImages();
+    ui.note("the model server does not take images ({s}); sent without them", .{d[0..@min(d.len, 120)]});
+    return true;
+}
+
 /// The server refused the request because of reasoning_effort: stop sending it.
 fn dropReasoning() bool {
     const d = llm.detail[0..llm.detail_len];
@@ -950,10 +1016,12 @@ fn dropReasoning() bool {
 /// One model request, retried with backoff (1, 2, 4, 8, 16 s) on failures that are
 /// usually transient: connection loss, 408/425/429/5xx, provider error events. Only
 /// retried while nothing of the reply has arrived, so output is never duplicated.
-fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
+/// `with_msgs`: the conversation goes between head and tail. It is read again on each attempt, since a
+/// retry may rebuild it (dropImages).
+fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     var attempt: u32 = 0;
     var shrunk = false;
-    const sent = head.len + mid.len + tail.len;
+    const sent = estBytes(head.len + (if (with_msgs) msgs.len else 0) + tail.len);
     var reauth = false;
     fitCap(sent);
     while (true) : (attempt += 1) {
@@ -962,7 +1030,7 @@ fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
         if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
         const t_wall = sys.wallMs();
         const t0 = sys.nowNs();
-        llm.stream(cfg, &.{ head.items(), mid, tail }, &turn) catch |e| {
+        llm.stream(cfg, &.{ head.items(), if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
@@ -980,6 +1048,10 @@ fn streamRetrying(mid: []const u8, tail: []const u8) llm.Error!void {
                 error.Closed, error.Connect, error.Timeout, error.Server => true,
                 else => false, // Cancel; Tls, Http, Resolve, Sys: the same request would fail the same way
             };
+            if (e == error.Status and llm.last_status == 400 and dropImages()) {
+                attempt -|= 1;
+                continue;
+            }
             if (e == error.Status and llm.last_status == 400 and dropReasoning()) {
                 attempt -|= 1;
                 continue;
@@ -1419,7 +1491,7 @@ fn compact(force: bool) bool {
         ui.quiet = true;
         req_purpose = "summary";
         defer req_purpose = "";
-        streamRetrying("", req.items()) catch |e| {
+        streamRetrying(false, req.items()) catch |e| {
             ui.endMessage();
             ui.quiet = was_quiet;
             if (e == error.Cancel) { // Ctrl-C: the run stops here, not one request later
@@ -1544,6 +1616,7 @@ fn compact(force: bool) bool {
     msgs.free();
     msgs = nb;
     n_msgs = noffs;
+    recountImages();
     n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
     ctx_tokens = if (before > 0) ctx_tokens * msgs.len / before else 0;
     if (session.event("context", sys.wallMs())) |w| {

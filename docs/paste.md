@@ -2,7 +2,9 @@
 
 awl does not read the clipboard. The terminal does, and sends the text as input. Paste with
 Ctrl-Shift-V or Shift-Insert (on Omarchy also Super-V, which presses Ctrl-Shift-V). **Ctrl-V does not
-paste in kitty, foot or ghostty**: it reaches awl as a key with no text, and awl answers with the keys that do. awl asks for
+paste text in kitty, foot or ghostty**: it reaches awl as a key with no text. awl reads the clipboard
+then only for an image (`wl-paste` or `xclip`) and attaches it as `[image N]`; with no image there, it
+answers with the keys that paste text. awl asks for
 *bracketed paste* (`ESC[?2004h`), so the terminal wraps it: `ESC[200~` text `ESC[201~`.
 
 ## What awl does with it

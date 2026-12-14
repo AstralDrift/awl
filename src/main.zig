@@ -387,4 +387,5 @@ test {
     _ = @import("summary.zig");
     _ = @import("auth.zig");
     _ = @import("log.zig");
+    _ = @import("image.zig");
 }
