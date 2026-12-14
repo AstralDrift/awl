@@ -1238,6 +1238,7 @@ fn command(text: []const u8) ?bool {
             ui.showThoughts();
         } else if (std.meta.stringToEnum(ui.ThinkView, arg)) |v| {
             ui.setThink(v);
+            ui.think_chosen = true;
             ui.note("thinking {s}", .{@tagName(v)});
         } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles while it works · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
     } else if (eq(u8, text, "/theme")) {

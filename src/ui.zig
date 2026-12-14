@@ -105,7 +105,12 @@ var ob: [8192]u8 = undefined;
 var on: usize = 0;
 pub var capture: ?*@import("buf.zig").Buf = null; // tests: collect output here instead
 fn put(s: []const u8) void {
-    if (live) { // the live area is on screen: clear it before real output
+    if (live and live_below) { // the live area is under a line of reasoning still being written
+        live = false;
+        live_below = false;
+        live_rows = 0;
+        put("\x1b[J");
+    } else if (live) { // the live area is on screen: clear it before real output
         live = false;
         var cb: [16]u8 = undefined;
         put(if (live_rows > 1) std.fmt.bufPrint(&cb, "\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch "\r\x1b[J" else "\r\x1b[K");
@@ -113,7 +118,9 @@ fn put(s: []const u8) void {
     }
     if (s.len > ob.len - on) flushTo(if (oneshot) sys.stderr else sys.stdout);
     if (s.len > ob.len) {
-        sys.writeAll(if (oneshot) sys.stderr else sys.stdout, s) catch {};
+        if (capture == null and !screen.on) return sys.writeAll(if (oneshot) sys.stderr else sys.stdout, s) catch {};
+        var i: usize = 0; // full screen and tests take output through flushTo, one buffer at a time
+        while (i < s.len) : (i += ob.len) put(s[i..@min(i + ob.len, s.len)]);
         return;
     }
     @memcpy(ob[on .. on + s.len], s);
@@ -221,6 +228,10 @@ var thought_open = false;
 var thought_at: usize = 0; // where the open thought starts in `thoughts`
 var thought_t0: u64 = 0;
 var thought_hinted = false; // the first folded thought says how to read it
+pub var think_chosen = false; // the view was set (AWL_THINK_VIEW, /think): no hint
+var thought_shown: usize = 0; // `full` has printed `thoughts` up to here
+var think_col: usize = 0; // `full`: columns on the reasoning line being written
+var think_c2 = false; // `full`: a 0xC2 lead byte waiting to see whether it starts a C1 control
 
 /// A new turn: forget the last one's thoughts.
 pub fn newTurn() void {
@@ -236,6 +247,7 @@ pub fn reasoning(s0: []const u8) void {
     if (!thought_open) {
         thought_open = true;
         thought_at = thoughts.len;
+        thought_shown = thought_at;
         thought_t0 = sys.nowNs();
     }
     thoughts.add(s);
@@ -244,10 +256,15 @@ pub fn reasoning(s0: []const u8) void {
         thinking = true;
         think_start = thought_t0;
         tail_n = 0;
+        if (think_view == .full and started) breakLine(); // a thought after reply text starts on its own line
     }
     defer if (screen.on) requestDraw();
     for (s) |c0| {
-        const c = if (c0 < 0x20 or c0 == 0x7f) ' ' else c0; // no control codes on the live line
+        var c = if (c0 < 0x20 or c0 == 0x7f) ' ' else c0; // no control codes on the live line
+        if (c >= 0x80 and c <= 0x9F and tail_n > 0 and tail[tail_n - 1] == 0xC2) { // nor C1 controls
+            tail[tail_n - 1] = ' ';
+            c = ' ';
+        }
         if (tail_n == tail.len) {
             std.mem.copyForwards(u8, tail[0 .. tail.len - 1024], tail[1024..]);
             tail_n -= 1024;
@@ -255,7 +272,7 @@ pub fn reasoning(s0: []const u8) void {
         tail[tail_n] = c;
         tail_n += 1;
     }
-    if (think_view == .full) return printThought(s);
+    if (think_view == .full) printThought(s);
     if (screen.on) return;
     const now = sys.nowNs();
     if (now -| last_live < 33 * std.time.ns_per_ms) return; // ~30 frames/s at most; tick() catches up
@@ -266,12 +283,52 @@ pub fn reasoning(s0: []const u8) void {
 var last_live: u64 = 0;
 
 /// `full`: reasoning goes into the scrollback, dim, as it streams.
+/// Control bytes, DEL and C1 controls (even one split across two chunks) are left out; a tab is a space.
 fn printThought(s: []const u8) void {
+    thought_shown = thoughts.len;
     if (s.len == 0) return;
     put(muted());
-    putSafe(s);
+    var b: [256]u8 = undefined;
+    var n: usize = 0;
+    for (s) |c| {
+        if (think_c2) {
+            think_c2 = false;
+            if (c >= 0x80 and c <= 0x9F) continue;
+            b[n] = 0xC2;
+            n += 1;
+        }
+        if (c == 0xC2) {
+            think_c2 = true;
+            continue;
+        }
+        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
+        b[n] = if (c == '\t') ' ' else c;
+        n += 1;
+        if (c == '\n') think_col = 0 else if ((c & 0xC0) != 0x80) think_col += 1;
+        bol = c == '\n';
+        if (n >= b.len - 1) {
+            put(b[0..n]);
+            n = 0;
+        }
+    }
+    put(b[0..n]);
     put(reset());
-    bol = s[s.len - 1] == '\n';
+    flush();
+}
+
+/// Close the reply line in progress (markdown held back included) so what follows starts on its own.
+fn breakLine() void {
+    if (tline) {
+        tbl.byte('\n');
+        tline = false;
+    }
+    flushTable();
+    if (lead and pend_n > 0) flushPend();
+    endLine();
+    lead = true;
+    if (!bol) put("\n");
+    bol = true;
+    think_col = 0;
     flush();
 }
 
@@ -283,6 +340,7 @@ pub fn cycleThink() void {
         .peek => .full,
         .full => .off,
     });
+    thought_hinted = true; // Ctrl-O found: no hint needed
     think_label_until = sys.nowNs() + 3 * std.time.ns_per_s;
 }
 var think_label_until: u64 = 0;
@@ -295,10 +353,11 @@ pub fn setThink(v: ThinkView) void {
     if (!thinking) return;
     if (v == .full) {
         thought_rows = 0;
-        printThought(thoughts.items()[thought_at..]);
+        printThought(thoughts.items()[thought_shown..]); // only what no earlier `full` printed
     } else if (was == .full and !bol) {
         put("\n");
         bol = true;
+        think_col = 0;
         flush();
     }
 }
@@ -326,6 +385,7 @@ pub fn showThoughts() void {
         put("\n");
         at = end;
     }
+    if (thoughts.len == thoughts.cap) print("{s}… cut: only the first {d} MB of a turn's thoughts are kept{s}\n", .{ muted(), thoughts.cap >> 20, reset() });
     print("{s}── end of thoughts ──{s}\n", .{ muted(), reset() });
     flush();
 }
@@ -378,6 +438,7 @@ fn thoughtRows(b: []u8, w: usize) []const u8 {
 // model's checklist (if it keeps one) and one dim line with the elapsed time and
 // whatever the user is typing (sent at the next step).
 var live = false;
+var live_below = false; // drawn under a `full` reasoning line still being written; the cursor waits at its end
 var live_rows: usize = 0; // rows the live area takes (the cursor is on the last)
 var live_t0: u64 = 0;
 pub var draft: []const u8 = ""; // text typed while the agent works (owned by tui)
@@ -394,7 +455,7 @@ pub fn liveStart() void {
 pub fn tick() void {
     if (!color or oneshot or quiet or capture != null) return;
     if (screen.on) return drawNow(); // the timer, the draft, any output held back
-    if (thinking and think_view != .full) return drawLive(); // the timer runs on while the reasoning rows stand still
+    if (thinking) return drawLive(); // the timer runs on while the reasoning stands still
     if (!bol or on > 0) return;
     const now = sys.nowNs();
     const changed = draft_changed;
@@ -412,7 +473,11 @@ fn drawLive() void {
     const w = @as(usize, sys.termCols()) -| 1;
     // back to the top of the area drawn last time, then the checklist
     // one synchronized frame (DEC 2026; ignored where unsupported): no flicker while it repaints
-    const top = if (live and live_rows > 1) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch return) else (std.fmt.bufPrint(&b, "\x1b[?2026h\r\x1b[K", .{}) catch return);
+    // `full` mid-line: the area goes under the line and the cursor comes back to its end
+    const below = thinking and think_view == .full and !bol;
+    const tcols = @as(usize, sys.termCols());
+    if (below and (tcols == 0 or think_col % tcols == 0)) return; // at the right edge the column is the terminal's guess
+    const top = if (below) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[J\r\n", .{}) catch return) else if (live and live_rows > 1) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch return) else (std.fmt.bufPrint(&b, "\x1b[?2026h\r\x1b[K", .{}) catch return);
     n = top.len;
     const rows = panel(b[n .. b.len - 9216], w);
     n += rows.len;
@@ -456,11 +521,16 @@ fn drawLive() void {
     const r = reset();
     @memcpy(b[n .. n + r.len], r);
     n += r.len;
+    if (below) {
+        const up = std.fmt.bufPrint(b[n..], "\x1b[{d}A\x1b[{d}G", .{ panel_rows + 1, think_col % tcols + 1 }) catch return;
+        n += up.len;
+    }
     const e = "\x1b[?2026l";
     @memcpy(b[n .. n + e.len], e);
     n += e.len;
     sys.writeAll(sys.stdout, b[0..n]) catch {};
     live = true;
+    live_below = below;
     live_rows = panel_rows + thought_rows + 1;
 }
 
@@ -601,9 +671,11 @@ fn endThinking() void {
         put("\n");
     } else if (!screen.on) put(if (live) "" else "\r\x1b[K"); // put() clears a live area of any height
     bol = true;
-    const hint = think_view != .full and !thought_hinted;
+    think_col = 0;
+    think_c2 = false;
+    const hint = think_view != .full and !thought_hinted and !think_chosen;
     thought_hinted = thought_hinted or hint;
-    print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · /think last shows it, /think full prints it all" else "", reset() });
+    print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · Ctrl-O while thinking · /think last" else "", reset() });
 }
 
 var started = false; // has this message printed any text yet

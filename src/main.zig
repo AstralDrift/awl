@@ -204,7 +204,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
     ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 6), 64);
     if (ui.think_rows == 0) ui.think_view = .off; // AWL_THINK_ROWS=0 meant the timer only before AWL_THINK_VIEW
-    if (sys.getenv("AWL_THINK_VIEW")) |v| ui.think_view = std.meta.stringToEnum(ui.ThinkView, v) orelse die("AWL_THINK_VIEW must be off, peek or full", .{});
+    if (sys.getenv("AWL_THINK_VIEW")) |v| {
+        ui.think_view = std.meta.stringToEnum(ui.ThinkView, v) orelse die("AWL_THINK_VIEW must be off, peek or full, not \"{s}\"", .{v});
+        ui.think_chosen = true;
+    }
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
     if (sys.getenv("AWL_MODE")) |s| tools.mode = std.meta.stringToEnum(tools.Mode, s) orelse die("AWL_MODE must be auto, ask or plan", .{});
     if (skip_perms) tools.mode = .auto;
