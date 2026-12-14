@@ -14,12 +14,75 @@ fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
 }
 
-/// auto: run every tool. ask: the user approves each command and file change.
+/// The permission ladder, least to most allowed, then plan (outside it). The tag is the AWL_MODE
+/// value and what session records say; `name` is what the user sees (/mode takes either).
+/// ask: the user approves each command and file change. edits: file changes run, commands ask.
+/// auto: commands and file changes run (in the sandbox); the network and guarded files ask.
+/// full: the network runs without asking too (fetch and network: true reach what the host can);
+/// guarded files still ask; the sandbox still confines files. Shift-Tab never enters it.
 /// plan: files are read-only and commands need approval (look, then propose).
-pub const Mode = enum { auto, ask, plan };
+pub const Mode = enum { ask, edits, auto, full, plan };
 pub var mode: Mode = .auto;
+
+pub fn modeName(m: Mode) []const u8 {
+    return switch (m) {
+        .ask => "Supervised",
+        .edits => "Auto-accept edits",
+        .auto => "Auto",
+        .full => "Full access",
+        .plan => "Plan",
+    };
+}
+
+pub fn modeDesc(m: Mode) []const u8 {
+    return switch (m) {
+        .ask => "Ask before commands and file changes.",
+        .edits => "Auto-approve edits, ask before other actions.",
+        .auto => "Commands and edits run in the sandbox without asking; the network and guarded files still ask.",
+        .full => "Commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask.",
+        .plan => "Files are read-only; commands ask and run with the project read-only.",
+    };
+}
+
+/// A mode by its tag (`ask`) or its name, in any case, with `-` or a space between words
+/// (`supervised`, `auto-accept-edits`, `Full access`, `FULL`).
+pub fn parseMode(s: []const u8) ?Mode {
+    for (std.enums.values(Mode)) |m| {
+        const n = modeName(m);
+        if (std.ascii.eqlIgnoreCase(s, @tagName(m))) return m;
+        if (s.len != n.len) continue;
+        for (s, n) |a, b| {
+            if (std.ascii.toLower(a) != std.ascii.toLower(b) and !(a == '-' and b == ' ')) break;
+        } else return m;
+    }
+    return null;
+}
+
+test "mode names" {
+    try std.testing.expectEqual(Mode.ask, parseMode("ask").?);
+    try std.testing.expectEqual(Mode.ask, parseMode("supervised").?);
+    try std.testing.expectEqual(Mode.edits, parseMode("auto-accept-edits").?);
+    try std.testing.expectEqual(Mode.full, parseMode("Full access").?);
+    try std.testing.expectEqual(Mode.full, parseMode("full").?);
+    try std.testing.expectEqual(Mode.plan, parseMode("plan").?);
+    try std.testing.expectEqual(Mode.ask, parseMode("ASK").?);
+    try std.testing.expectEqual(Mode.full, parseMode("FULL").?);
+    try std.testing.expectEqual(Mode.edits, parseMode("Edits").?);
+    try std.testing.expectEqual(@as(?Mode, null), parseMode("yolo"));
+    try std.testing.expectEqual(@as(?Mode, null), parseMode("full-accesss"));
+}
+
+/// Does this mode ask before a file change (`changes_files`) or a command, with a terminal?
+/// (Plan refuses file changes before it would ask.)
+fn modeAsks(changes_files: bool) bool {
+    return switch (mode) {
+        .ask => true,
+        .edits, .plan => !changes_files,
+        .auto, .full => false,
+    };
+}
 pub const Answer = enum { yes, no, always, cancel };
-/// Set by the TUI. Without it (one-shot, pipes) ask mode allows everything.
+/// Set by the TUI. Without it (one-shot, pipes) what a mode would ask about is refused.
 pub var ask: ?*const fn () Answer = null;
 /// How a call ended and who decided it, for the session's `tool` record (agent.zig writes it).
 /// `status` is set here only where this file knows better than "ok or failed": a refusal, a
@@ -37,7 +100,7 @@ fn refuse(by: By) void {
 
 /// Ask the user (`f`: the TUI's question, or a background agent's) and write the `approval` record:
 /// what was asked (`what`: its kind), the answer, and how long it waited. "prefix": yes, and the command's
-/// prefix runs without asking from now on. "always": yes, and ask mode becomes auto.
+/// prefix runs without asking from now on. "always": yes, and ask or edits mode becomes auto.
 fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []const u8) Answer {
     ask_tool = name;
     ask_text = text;
@@ -151,16 +214,16 @@ test "command prefixes" {
 /// May this file change or command run? false: refused, and `out` says why.
 fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) error{Cancel}!bool {
     if (verdict.by == .none) verdict.by = .mode; // unless a guarded-file question was answered first
-    if (mode == .auto) return true;
     if (mode == .plan and changes_files) {
         out.add("Plan mode: files are read-only. Investigate with read and bash, then describe the change you propose; the user will switch modes to let you make it.");
         refuse(.mode);
         return false;
     }
+    if (!modeAsks(changes_files)) return true;
     const f = ask orelse {
-        // nobody to ask (awl -p): ask mode refuses what it would have asked about
-        if (mode != .ask) return true;
-        out.print("not {s}: ask mode needs the user's yes for this {s} call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it.", .{ if (changes_files) "written" else "run", name });
+        // nobody to ask (awl -p): a mode refuses what it would have asked about (plan's commands run read-only)
+        if (mode == .plan) return true;
+        out.print("not {s}: {s} mode needs the user's yes for this {s} call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it.", .{ if (changes_files) "written" else "run", @tagName(mode), name });
         refuse(.no_terminal);
         return false;
     };
@@ -172,7 +235,7 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
     switch (askFor(f, if (changes_files) "file" else "command", name, text)) {
         .yes => return true,
         .always => {
-            if (mode == .ask) setMode(.auto, "approval");
+            if (mode == .ask or mode == .edits) setMode(.auto, "approval");
             return true;
         },
         .no => {
@@ -337,7 +400,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if (n == 0) return badArgs(out, name, args, &r);
         if (p.replace_all and n == 1) {
             sum(&r, name, "{s} (all)", .{path});
-            const preview = mode != .auto;
+            const preview = mode == .ask or mode == .plan;
             if (preview) ui.diff(pairs[0].old, pairs[0].new);
             if (!try gate(name, true, path, out)) return r;
             save(path);
@@ -347,7 +410,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             return r;
         }
         if (n == 1) sum(&r, name, "{s}", .{path}) else sum(&r, name, "{s} ({d} changes)", .{ path, n });
-        const preview = mode != .auto; // show the change before asking
+        const preview = mode == .ask or mode == .plan; // show the change before asking (or refusing)
         if (preview) for (pairs[0..n]) |pp| ui.diff(pp.old, pp.new);
         if (!try gate(name, true, path, out)) return r;
         save(path);
@@ -406,7 +469,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
-        if (online) out.add("\n[ran with network, approved by the user for this command only]");
+        if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -554,9 +617,13 @@ var net_once = false;
 /// Set for one plan-mode command: it runs in its own sandbox with the project read-only.
 var ro_once = false;
 
-/// A command that wants the network: the user approves this one call, in every mode
+/// A command that wants the network: the user approves this one call, in every mode but full
 /// (the question shows the exact command). With nobody to ask, no.
 fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
+    if (mode == .full) {
+        verdict.by = .mode;
+        return true;
+    }
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
         refuse(.no_terminal);
@@ -1593,6 +1660,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     const pfd: i32 = if (linux.errno(pfd_rc) == .SUCCESS) @intCast(pfd_rc) else -1;
     defer if (pfd >= 0) sys.close(pfd);
     var exited = false;
+    var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     while (true) {
         const now = sys.nowNs();
         if (now >= deadline) {
@@ -1602,13 +1670,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
-        var fds = [4]linux.pollfd{
+        var fds = [5]linux.pollfd{
             .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (exited) -1 else pfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (sys.tick != null) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: echo it now
+            if (ev_off) .{ .fd = -1, .events = 0, .revents = 0 } else sys.eventPoll(), // copy on select
         };
-        const n_ready = sys.check(linux.poll(&fds, 4, wait_ms)) catch |e| {
+        const n_ready = sys.check(linux.poll(&fds, 5, wait_ms)) catch |e| {
             if (e == error.Interrupted) continue;
             break;
         };
@@ -1622,7 +1691,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             sys.maybeTick();
             continue;
         }
-        if (fds[3].revents != 0) sys.keyTick() else sys.maybeTick();
+        if (fds[3].revents != 0) sys.keyTick() else sys.maybeTick(); // keys (and focus reports) first
+        if (fds[4].revents != 0 and !sys.runEvent()) ev_off = true;
         if (fds[2].revents != 0) exited = true;
         if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;

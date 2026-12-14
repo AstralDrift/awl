@@ -17,6 +17,7 @@ const screen = @import("screen.zig");
 const agents = @import("agents.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
+const selcopy = @import("selcopy.zig");
 
 var orig: linux.termios = undefined;
 var have_orig = false;
@@ -43,6 +44,8 @@ fn setMode(signals: bool) void {
 pub fn restore() void {
     if (!have_orig) return;
     leaveFull();
+    selcopy.stop();
+    sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
     out("\x1b[?2004l\x1b[?1004l\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
@@ -222,11 +225,41 @@ fn copy(t: []const u8) void {
     ui.note("copied {d} lines to the clipboard", .{std.mem.count(u8, std.mem.trimEnd(u8, t, "\n"), "\n") + 1});
 }
 
+/// Copy on select has output: a selection made in this terminal goes on the clipboard, and the
+/// status line says so for 2 s. False while keys wait on the terminal: they are read first (a
+/// focus out among them drops the selection).
+fn selected() bool {
+    var kp = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
+    const keys = (sys.check(linux.poll(&kp, 1, 0)) catch 0) > 0 and kp[0].revents & linux.POLL.IN != 0;
+    defer sys.event_fd = selcopy.pollFd(); // the selection being read, the watcher, or none
+    switch (selcopy.ready(keys)) {
+        .none => return true,
+        .later => return false,
+        .too_large => ui.sel_hint = "selection too large to copy",
+        .copy => |t| {
+            ui.clipboard(t);
+            const n = selcopy.lineCount(t);
+            ui.sel_hint = std.fmt.bufPrint(&ui.sel_b, "copied {d} line{s}", .{ n, if (n == 1) "" else "s" }) catch "copied";
+            selcopy.done();
+        },
+    }
+    ui.sel_until = sys.nowNs() + 2 * std.time.ns_per_s;
+    if (screen.on) {
+        if (!modal) fullDraw();
+    } else if (ui.busy) {
+        ui.tick();
+    } else if (editor) |ed| if (!modal) ed.render();
+    return true;
+}
+
 pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
     out("\x1b[?1004h"); // focus in/out reports
+    selcopy.start(); // copy on select: needs the focus reports
+    sys.event_fd = selcopy.pollFd();
+    sys.event = &selected;
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
@@ -324,7 +357,7 @@ fn welcome() void {
     };
     b.print("{s}\x1b[1mawl{s}{s} " ++ @import("main.zig").version ++ " · {s}{s}{s}", .{ ui.accent(), r, m, ui.fg(), agent.cfg.model, m });
     if (agent.ctx_limit > 0) b.print(" · {d}k context", .{agent.ctx_limit / 1000});
-    b.print(" · mode {s}{s}{s}", .{ modeColor(), @tagName(tools.mode), m });
+    b.print(" · {s}{s}{s}", .{ modeColor(), tools.modeName(tools.mode), m });
     ui.raw(b.items());
     b.reset();
     var rest = Buf.init(4096); // what follows the folder; the folder gets the rest of the row
@@ -363,8 +396,9 @@ fn welcome() void {
 
 fn modeColor() []const u8 {
     return switch (tools.mode) {
+        .ask, .edits => ui.yellow(),
         .auto => ui.muted(),
-        .ask => ui.yellow(),
+        .full => ui.red(),
         .plan => ui.accent(),
     };
 }
@@ -417,6 +451,10 @@ fn footer(b: *Buf, w: usize) void {
         b.print("{s}esc again to rewind{s}", .{ ui.accent(), ui.plain() });
         return;
     }
+    if (sys.nowNs() < ui.sel_until) {
+        b.print("{s}{s}{s}", .{ ui.accent(), ui.sel_hint, ui.plain() });
+        return;
+    }
     var it = std.mem.tokenizeScalar(u8, status_items, ',');
     var first = true;
     var item_b: [512]u8 = undefined;
@@ -427,7 +465,7 @@ fn footer(b: *Buf, w: usize) void {
         const text: []const u8 = if (eq(u8, name, "model")) cutCols(agent.cfg.model, 32) //
             else if (eq(u8, name, "mode")) blk: {
                 color = modeColor();
-                break :blk @tagName(tools.mode);
+                break :blk tools.modeName(tools.mode);
             } else if (eq(u8, name, "net")) blk: {
                 const sx = @import("sandbox.zig");
                 color = ui.yellow();
@@ -664,8 +702,8 @@ var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in t
 
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
-/// Approval for a command or file change (ask and plan modes): y / Enter, n, and in
-/// ask mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
+/// Approval for a command or file change (ask, edits and plan modes): y / Enter, n, and in
+/// ask and edits mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
     asking = true;
     defer asking = false;
@@ -681,7 +719,7 @@ fn askUser() tools.Answer {
     const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
     var qb: [200]u8 = undefined;
-    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{pre}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
+    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (Auto mode) ", .{pre}) catch "  allow? y/n ") else if ((tools.mode == .ask or tools.mode == .edits) and !tools.asking_once) "  allow? y/n · a = all from now on (Auto mode) " else "  allow? y/n ";
     setTitle("?");
     defer setTitle("⋯");
     // One notification per question: at once when the terminal said it lost the focus, else after
@@ -768,7 +806,7 @@ fn askUser() tools.Answer {
                 return .yes;
             },
             'a', 'A' => if (!tools.asking_once) {
-                ui.answered(if (tools.mode == .ask) "allowed · mode is now auto" else "allowed");
+                ui.answered(if (tools.mode == .ask or tools.mode == .edits) "allowed · mode is now Auto" else "allowed");
                 return .always;
             },
             else => {},
@@ -830,6 +868,8 @@ fn pump() void {
     }
     ui.draft = draft_mem[0..draft_n];
     ui.queued = q_count;
+    selcopy.expire(); // a selection still being read after 5 s is dropped
+    sys.event_fd = selcopy.pollFd();
     ui.tick();
 }
 
@@ -1353,9 +1393,11 @@ fn command(text: []const u8) ?bool {
     } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
         const arg = std.mem.trim(u8, text[5..], " ");
         if (arg.len == 0) {
-            ui.note("mode: {s} · Shift-Tab cycles it", .{@tagName(tools.mode)});
-        } else userMode(std.meta.stringToEnum(tools.Mode, arg) orelse {
-            ui.note("modes: auto (run everything), ask (approve commands and edits), plan (read-only)", .{});
+            ui.note("mode: {s} · Shift-Tab cycles it", .{tools.modeName(tools.mode)});
+            modeList();
+        } else userMode(tools.parseMode(arg) orelse {
+            ui.note("unknown mode: {s}", .{arg});
+            modeList();
             return false;
         });
     } else if (eq(u8, text, "/network") or std.mem.startsWith(u8, text, "/network ") or eq(u8, text, "/online") or eq(u8, text, "/offline")) {
@@ -1380,7 +1422,7 @@ fn command(text: []const u8) ?bool {
         defer o.free();
         o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctx_tokens)) / 1000});
         if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctx_tokens * 100 / agent.ctx_limit });
-        o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, @tagName(tools.mode) });
+        o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, tools.modeName(tools.mode) });
         agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
@@ -1445,10 +1487,21 @@ fn userMode(m: tools.Mode) void {
     tools.setMode(m, "user");
     agent.mode_note = switch (tools.mode) {
         .plan => "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]",
-        .ask => "[Mode is now ask: you may change files and run commands; each one needs the user's approval.]",
+        .ask => "[Mode is now supervised: you may change files and run commands; each one needs the user's approval.]",
+        .edits => "[Mode is now auto-accept edits: you may change files; each command needs the user's approval.]",
         .auto => "[Mode is now auto: you may change files and run commands.]",
+        .full => "[Mode is now full access: you may change files and run commands; a command with network: true runs without asking.]",
     };
-    ui.note("mode: {s}", .{@tagName(tools.mode)});
+    ui.note("mode: {s}", .{tools.modeName(tools.mode)});
+}
+
+/// /mode's list: the name, the AWL_MODE value, and what each mode allows.
+fn modeList() void {
+    var o = Buf.init(4096);
+    defer o.free();
+    o.add("modes (/mode NAME; Shift-Tab cycles all but Full access):");
+    for (std.enums.values(tools.Mode)) |md| o.print("\n  {s} ({s}): {s}", .{ tools.modeName(md), @tagName(md), tools.modeDesc(md) });
+    ui.note("{s}", .{o.items()});
 }
 
 /// /network [on|off] (and /online, /offline): the host network for the session's commands. The user
@@ -1470,13 +1523,15 @@ fn networkCommand(arg: []const u8) void {
     ui.note("network {s}{s}", .{ if (on) "on: commands reach the host network without asking · /network off ends it" else "off: commands are offline", if (ended > 0) " · the sandbox restarted, ending its background jobs" else "" });
 }
 
-/// Shift-Tab (ESC [ Z): auto → plan → ask → auto, so auto is never more than one press from ask.
+/// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters
+/// Full access (only /mode full or AWL_MODE=full do); from Full access it goes to Supervised.
 /// Each tool call reads the mode, so it works mid-turn too.
 fn cycleMode() void {
     userMode(switch (tools.mode) {
+        .ask => .edits,
+        .edits => .auto,
         .auto => .plan,
-        .plan => .ask,
-        .ask => .auto,
+        .plan, .full => .ask,
     });
 }
 
@@ -1880,7 +1935,7 @@ const commands = [_]Cmd{
     .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
     .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
-    .{ .name = "/mode", .arg = "[MODE]", .desc = "auto, ask first, plan: read-only" },
+    .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },
     .{ .name = "/network", .desc = "on, off (also /online, /offline)" },
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
     .{ .name = "/copy", .desc = "copy the last reply" },
@@ -1940,7 +1995,7 @@ const help_keys = [_][2][]const u8{
     .{ "Alt-Enter, Ctrl-J", "new line" },
     .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
     .{ "Tab", "complete; after / or @, pick a command or a file" },
-    .{ "Shift-Tab", "next mode: auto → plan → ask (also while it works)" },
+    .{ "Shift-Tab", "next mode, as /mode lists them (also while it works)" },
     .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
     .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
@@ -2161,13 +2216,17 @@ const Editor = struct {
             if (screen.on) { // full screen: redraw when the window changes size
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(sys.stdin, 250) catch return 3)) {
+                    selcopy.expire();
+                    sys.event_fd = selcopy.pollFd();
                     const now = [2]u16{ sys.termRows(), sys.termCols() };
                     var redraw = now[0] != size[0] or now[1] != size[1];
                     size = now;
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(sys.stdin, if (!modal and watching()) 1000 else -1) catch return 3)) {
+            } else while (!(http.wait(sys.stdin, if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+                selcopy.expire(); // a selection still being read after 5 s is dropped
+                sys.event_fd = selcopy.pollFd();
                 if (modal) continue;
                 // a background agent finished or needs an answer: a note above the prompt
                 self.aside();

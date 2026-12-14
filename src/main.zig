@@ -71,6 +71,7 @@ const usage =
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
     \\     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
     \\     AWL_TOOL_DIR (desktop helpers like notify-send: looked for here, then /usr/local/bin, /usr/bin, /bin; never PATH)
+    \\     AWL_COPY_SELECT (off: a selection in awl's terminal does not go on the clipboard)
     \\     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
     \\
 ;
@@ -211,7 +212,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         ui.think_chosen = true;
     }
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
-    if (sys.getenv("AWL_MODE")) |s| tools.mode = std.meta.stringToEnum(tools.Mode, s) orelse die("AWL_MODE must be auto, ask or plan", .{});
+    if (sys.getenv("AWL_MODE")) |s| tools.mode = tools.parseMode(s) orelse die("AWL_MODE must be ask (supervised), edits, auto, full or plan", .{});
     if (skip_perms) tools.mode = .auto;
 
     if (idle) { // budget probe: full startup minus the network
@@ -393,4 +394,5 @@ test {
     _ = @import("auth.zig");
     _ = @import("log.zig");
     _ = @import("image.zig");
+    _ = @import("selcopy.zig");
 }

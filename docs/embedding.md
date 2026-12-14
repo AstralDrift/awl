@@ -50,7 +50,7 @@ awl reads only its environment; it has no config file. An embedder sets:
 | `AWL_URL` | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8080`. awl sends `/v1/models` and `/v1/chat/completions` under it. |
 | `AWL_KEY` | Sent as `Authorization: Bearer <key>`. **When it is set, even to the empty string, awl uses it as is and never sends a key file's.** Unset, awl sends the key in `$HOME/.local/state/omarchy/local-ai/gateway.key`, only when `AWL_URL` is `localhost` or `127.*`. An embedder should always set it. |
 | `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists. |
-| `AWL_MODE` | `auto` (no approvals), `ask`, or `plan` (files read-only). Under `-p` nobody can approve: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
+| `AWL_MODE` | `auto` (the default), `ask`, `edits`, `full`, or `plan` (files read-only); the table in [safety.md](safety.md) has what each allows. Under `-p` nobody can approve, so what a mode would ask about is refused: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), `edits` every command (`not run: edits mode needs…`), every mode but `full` a command with `network: true` and `fetch`, and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 200). |
 | `AWL_NETWORK` | `off`: a command that asks for the network (`network: true`) is refused at once, with `not run: AWL_NETWORK=off: …` as its result, and `AWL_SANDBOX_NET=on` is ignored. The model is told in its system prompt. Any other value, or unset: the default (no network for commands; under `-p` a `network: true` command is refused because nobody can approve it). |
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
@@ -76,9 +76,11 @@ and a command that does not say it needs the network can still reach it.
 
 Unix sockets let a command act outside the sandbox, so when the session sandbox starts (at the
 first command) awl hides every socket at `/tmp/NAME` and `/tmp/DIR/NAME`, and all of `/tmp/.X11-unix`
-and `/tmp/.ICE-unix`. It hides them by mounting `/dev/null` over each one. Sockets deeper than that,
-like `/tmp/DIR/SUB/NAME`, and sockets created after the sandbox started, stay reachable. This depth
-is tested (`tests/sandbox.sh`) and will not change without a release note.
+and `/tmp/.ICE-unix`. It hides them by mounting `/dev/null` over each one, or, for a folder that holds
+nothing but sockets (tmux's `/tmp/tmux-<uid>`, an ssh agent's), an empty folder with the same mode over
+the whole folder, so any number of sockets there costs one mount; what a command writes into that folder
+stays in the sandbox (`tmux -L NAME` in a command starts its own server there). Sockets deeper than that, like `/tmp/DIR/SUB/NAME`, and sockets created after the sandbox
+started outside such a folder, stay reachable. This depth is tested (`tests/sandbox.sh`) and will not change without a release note.
 
 To give commands one socket of yours on purpose, name it: `AWL_SANDBOX_SOCKETS=/tmp/run-1/web/fetch.sock`
 (`:`-separated full paths, matched exactly). Every other socket stays hidden. Prefer this to relying on
@@ -88,7 +90,8 @@ Under `/run` awl hides every socket the user running it could connect to, at `/r
 `/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
 systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
 socket. A link there to a socket kept outside `/run` and `/tmp` hides that socket, and a folder the user
-can enter but not list is hidden whole (unless `AWL_SANDBOX_SOCKETS` names a socket in it).
+can enter but not list, or that holds nothing but sockets, is hidden whole (unless `AWL_SANDBOX_SOCKETS`
+names a socket in it).
 `AWL_SANDBOX_SOCKETS` keeps a named one reachable here too, for example
 `/run/postgresql/.s.PGSQL.5432`. As under `/tmp`, a socket created after the sandbox started is not hidden.
 
@@ -214,7 +217,7 @@ then:
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. |
 | `\n[timed out after N s; process group killed]` | Still running at its timeout while 16 background jobs were running, so it was stopped. No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
-| `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). |
+| `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
 
 A background command's result is `started background job N (pid P); output goes to /tmp/awl-…log. …`.
 When a background job ends, the next tool result starts with one line per finished job:

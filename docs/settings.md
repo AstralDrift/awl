@@ -27,7 +27,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_SANDBOX_WRITE` | unset | `dir:dir`: more places commands may write (the project, `/tmp` and build caches always are) |
 | `AWL_SANDBOX_HOME` | unset | `path:path`: more of your home folder that commands and `read` may see, read-only (the project, toolchains and caches always are: [safety.md](safety.md#your-home-folder)) |
 | `AWL_SANDBOX_SOCKETS` | unset | `path:path`: Unix sockets under `/tmp` or `/run` that commands may still reach (every other one is hidden) |
-| `AWL_MODE` | `auto` | `auto`, `ask` (approve commands and edits) or `plan` (read-only) |
+| `AWL_MODE` | `auto` | `ask` (Supervised: approve commands and edits), `edits` (Auto-accept edits: approve commands), `auto` (Auto: approve the network), `full` (Full access: no prompts but guarded files) or `plan` (read-only); the names work too (`supervised`, `auto-accept-edits`, `full-access`). [safety.md](safety.md) has what each allows |
 | `AWL_STATUS` | `model,ctx,mode,net,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `net` (“network on” while commands have the network), `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off` shrinks the startup screen to one line |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
@@ -39,7 +39,8 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_THINK_ROWS` | `6` | rows of the model's newest reasoning shown live in `peek` (word-wrapped, above the timer). `0`: the `off` view |
 | `AWL_DEBUG_KEYS` | unset | file to append every raw input chunk to, escaped (`\e` = Esc): shows exactly what the terminal sends on a keypress or paste |
 | `AWL_NOTIFY` | `15` | desktop notifications (`notify-send`): `off` sends none; `N`: the seconds a turn (or a background agent's run) must last before its end is notified. Only when nobody is looking: the TUI notifies a turn's end only after its terminal reported focus out; an approval question at once then, or after 30 s unanswered when the terminal sends no focus reports. A background agent notifies its question or a long run's end unless an awl TUI reported focus in |
-| `AWL_TOOL_DIR` | unset | where awl finds desktop helpers (notify-send, wl-paste, xclip) before /usr/local/bin, /usr/bin, /bin; never PATH, which sandboxed commands may write |
+| `AWL_COPY_SELECT` | on | `off`: text you highlight in awl's terminal is not copied to the clipboard. On (Wayland with `wl-paste`, not under tmux, screen or zellij), awl watches the PRIMARY selection with `wl-paste --primary --watch wc -c`, which hands awl only each new selection's size, and copies (OSC 52, up to 256 KiB) a selection seen after its terminal reported focus in and before focus out; with no focus report yet, or after Ctrl-Z and `fg`, nothing is copied; see [using.md](using.md) |
+| `AWL_TOOL_DIR` | unset | where awl finds desktop helpers (notify-send, wl-paste, wc, xclip) before /usr/local/bin, /usr/bin, /bin; never PATH, which sandboxed commands may write |
 | `AWL_TITLE` | on | `off`: leave the terminal's title alone |
 | `AWL_FULL` | unset | `1` starts in full-screen mode (same as `--full`) |
 | `NO_COLOR` | unset | any value drops colors ([no-color.org](https://no-color.org)); bold and layout stay |

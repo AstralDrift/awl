@@ -884,19 +884,21 @@ fn kindOf(p: []const u8) u32 {
 /// that this user may connect to, three folders deep. /run/user is hidden whole (options).
 fn maskTmpSockets(a: *Args) void {
     for ([_][]const u8{ "/tmp/.X11-unix", "/tmp/.ICE-unix" }) |d| if (sys.exists(d)) a.addAll(&.{ "--tmpfs", a.zs.z(d) });
-    scanSockets(a, "/tmp", 1, false);
-    scanSockets(a, "/run", 3, true);
+    scanSockets(a, "/tmp", 1, false, false);
+    scanSockets(a, "/run", 3, true, false);
     // /var/run is a link to /run nearly everywhere; where it is a folder of its own, that too
     var vb: [4096]u8 = undefined;
     const var_run = resolve("/var/run", &vb);
-    if (!under(var_run, "/run")) scanSockets(a, var_run, 3, true);
+    if (!under(var_run, "/run")) scanSockets(a, var_run, 3, true, false);
 }
 
 /// `mine`: only sockets this user may connect to (write permission), and not this user's
 /// folder in /run/user or a WSL mask (/run/WSL), which are hidden whole. A link to a socket
 /// kept elsewhere (/run/docker.sock -> a daemon's own folder) hides that socket, and a folder
 /// this user may enter but not list is hidden whole: a socket in it cannot be seen from here.
-fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
+/// `whole`: a folder of nothing but sockets (tmux's, an ssh agent's) is hidden whole, one mount
+/// however many sockets it holds (not /tmp or /run themselves).
+fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) void {
     var ub: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
     var zb: [1024]u8 = undefined;
@@ -907,6 +909,15 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
     }
     const dfd: i32 = @intCast(dfd_rc);
     defer sys.close(dfd);
+    if (whole and onlySockets(dfd) and !keptIn(dir)) {
+        // With the folder's own mode: bwrap makes a tmpfs 0755, and tmux refuses a socket folder
+        // that others may enter (`tmux -L agent` in /tmp/tmux-UID, 0700 on the host)
+        var st: linux.Statx = undefined;
+        const mode = if (linux.errno(linux.statx(dfd, "", linux.AT.EMPTY_PATH, .{ .MODE = true }, &st)) == .SUCCESS) st.mode & 0o7777 else 0o700;
+        var mb: [8]u8 = undefined;
+        return a.addAll(&.{ "--perms", a.zs.z(std.fmt.bufPrint(&mb, "{o:0>4}", .{mode}) catch unreachable), "--tmpfs", a.zs.z(dir) });
+    }
+    _ = linux.lseek(dfd, 0, linux.SEEK.SET);
     var b: [4096]u8 align(8) = undefined;
     // Every entry: stopping early would leave the sockets after that point reachable.
     while (true) {
@@ -948,7 +959,32 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool) void {
                 var nb: [256]u8 = undefined;
                 if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
-            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine);
+            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine, true);
+        }
+    }
+}
+
+/// The open folder `dfd` holds at least one entry and every entry is a socket. Stops at the
+/// first that is not.
+fn onlySockets(dfd: i32) bool {
+    var b: [4096]u8 align(8) = undefined;
+    var any = false;
+    while (true) {
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return false;
+        if (got == 0) return any;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+            if (e.type != linux.DT.SOCK) {
+                if (e.type != linux.DT.UNKNOWN) return false;
+                var st: linux.Statx = undefined;
+                var nb: [256]u8 = undefined;
+                if (linux.errno(linux.statx(dfd, sys.z(&nb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISSOCK(st.mode)) return false;
+            }
+            any = true;
         }
     }
 }
@@ -1570,4 +1606,40 @@ test "sandbox: symlinks resolve before the rule" {
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/out", .{dir}) catch unreachable));
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/dangling", .{dir}) catch unreachable));
     try t.expect(writable(std.fmt.bufPrint(&pb, "{s}/new/file", .{dir}) catch unreachable));
+}
+
+test "sandbox: a folder of nothing but sockets is one to hide whole" {
+    var db: [256]u8 = undefined;
+    const dir = std.fmt.bufPrint(&db, "/tmp/awl-sbx-socks-{d}", .{linux.getpid()}) catch unreachable;
+    var zb: [300]u8 = undefined;
+    _ = linux.mkdir(sys.z(&zb, dir), 0o700);
+    var pb: [300]u8 = undefined;
+    defer {
+        for ([_][]const u8{ "a.sock", "b.sock", "file" }) |f| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, f }) catch unreachable));
+        _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/sub", .{dir}) catch unreachable));
+        _ = linux.rmdir(sys.z(&zb, dir));
+    }
+    const only = struct {
+        fn f(d: []const u8) bool {
+            const fd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return false;
+            defer sys.close(fd);
+            return onlySockets(fd);
+        }
+    }.f;
+    try t.expect(!only(dir)); // empty: nothing to hide
+    for ([_][]const u8{ "a.sock", "b.sock" }) |f| {
+        const fd: i32 = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0));
+        defer sys.close(fd);
+        var sa: linux.sockaddr.un = .{ .path = @splat(0) };
+        const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, f }) catch unreachable;
+        @memcpy(sa.path[0..p.len], p);
+        try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.bind(fd, @ptrCast(&sa), @sizeOf(linux.sockaddr.un))));
+    }
+    try t.expect(only(dir));
+    _ = linux.mkdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/sub", .{dir}) catch unreachable), 0o700);
+    try t.expect(!only(dir)); // a folder in it: shown, its sockets hidden one by one
+    _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/sub", .{dir}) catch unreachable));
+    const f = sys.open(std.fmt.bufPrint(&pb, "{s}/file", .{dir}) catch unreachable, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600) catch unreachable;
+    sys.close(f);
+    try t.expect(!only(dir)); // a file in it: shown
 }

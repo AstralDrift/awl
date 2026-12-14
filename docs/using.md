@@ -19,7 +19,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Alt-Enter, Ctrl-J | new line |
 | ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
 | Tab | complete; after `/` or `@`, pick a command or a file |
-| Shift-Tab | next mode: auto → plan → ask → auto; works while the model works too (in a picker: the item above) |
+| Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Plan → Supervised (never Full access: `/mode full`; from it, Supervised); works while the model works too (in a picker: the item above) |
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
 | Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
@@ -47,7 +47,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/agents` | agents and sessions (same as ←) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model |
-| `/mode [MODE]` | `auto`, `ask` or `plan` ([Safety](safety.md)); Shift-Tab cycles them |
+| `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
@@ -100,9 +100,25 @@ working.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
   far up you are). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
-  is the terminal's own selection. Inline, awl leaves the mouse to the terminal: its selection is
-  the PRIMARY one (middle click), and its "copy on select" setting fills the clipboard. Leaving
-  it prints the conversation on the normal screen, so it stays in the scrollback.
+  is the terminal's own selection. Leaving it prints the conversation on the normal screen, so
+  it stays in the scrollback.
+- Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
+  scrollback and its selection works as always, and text you highlight in awl's terminal also
+  goes on the clipboard; the status line says “copied N lines”. On Wayland a
+  `wl-paste --primary --watch` child tells awl each time the PRIMARY selection changes (only its
+  size, never the text); a change seen while awl's terminal has the focus is read and copied
+  through the terminal (OSC 52), one made in another window is left alone. It fails closed:
+  awl copies only after the terminal reported focus in, reads every key and focus report
+  waiting before it acts, stops at focus out, and drops what was queued on every focus change
+  and after Ctrl-Z and `fg` (the focus is unknown again until the next report). kitty reports
+  nothing until the focus first changes, so a drag made before you ever leave the window is not
+  copied; a terminal that never sends focus reports has no copy on select at all. A selection
+  over 256 KiB is not copied (“selection too large to copy”). What awl copies is whatever
+  PRIMARY holds, so a program that writes PRIMARY while awl's terminal has the focus is copied
+  too. Under tmux, screen or zellij there is no watcher: a pane's focus does not follow its neighbours,
+  and tmux copies a drag itself (`set-clipboard`). X11 and ssh sessions have no watcher either;
+  the terminal's own copy on select setting still works there. `AWL_COPY_SELECT=off` turns it
+  off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
   or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all
@@ -164,7 +180,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   never when you stop it.
 - `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
   saved session continues in the background with it.
-- `y` / `d` answer an agent's question (a command in ask mode, the network, a guarded file). The preview
+- `y` / `d` answer an agent's question (a command in Supervised mode, the network, a guarded file). The preview
   shows the whole command; one that does not fit is opened by the first `y` (or `space`), and a second allows it.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
   `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks

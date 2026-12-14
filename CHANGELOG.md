@@ -6,6 +6,21 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Copy on select, inline** ([docs/using.md](docs/using.md)). Text you highlight in awl's terminal now
+goes on the clipboard too, and the status line says “copied N lines”, without taking the mouse: the
+wheel still scrolls the terminal's scrollback and its selection works as before. On Wayland a
+`wl-paste --primary --watch` child reports each PRIMARY change (its size only); awl reads and copies
+(OSC 52, up to 256 KiB) only a selection seen after its terminal reported focus in, with every waiting key and focus report read first; with no report yet, after Ctrl-Z and `fg`, or under tmux, nothing. `AWL_COPY_SELECT=off` turns it off.
+
+**Four permission modes** ([docs/safety.md](docs/safety.md)). Supervised (`ask`), Auto-accept edits (`edits`,
+new: edits run, commands ask), Auto (`auto`, the default) and Full access (`full`, new: commands, edits,
+`network: true` and `fetch` without asking, so the host network and its localhost are reachable unasked;
+bubblewrap still confines files, a write outside the project is still refused and a guarded file still
+asks; only `/mode full` or `AWL_MODE=full` enters it). Plan stays a mode of its own. Shift-Tab goes
+Supervised → Auto-accept edits → Auto → Plan, and from Full access to Supervised;
+`/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
+status line shows the name. Under `-p` a mode refuses what it would ask about.
+
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
 as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl
@@ -24,7 +39,7 @@ Every 5xx but 501 and 505 is now retried: a 529 (`overloaded_error`) or a proxy'
 first request, where only 500, 502, 503 and 504 were.
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
-(auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives
+at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network
 off` takes it back, `/online` and `/offline` do the same, and the status line shows “network on”;
 `AWL_NETWORK=off` refuses it. Each change is a `network` record in the session file. The welcome line and
@@ -45,6 +60,14 @@ streamed the draft was not drawn until a pause. A key now wakes the wait at once
 stay under the line being written (reply or `full` reasoning), and keys reach the agents view at once too. Echo
 p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 17 ms, reasoning 199 -> 0.5 ms, a running tool
 211 -> 12 ms, against 0.4 ms at an idle prompt.
+
+**The sandbox starts however many tmux sockets there are** ([docs/embedding.md](docs/embedding.md#sockets-under-tmp)).
+awl hid each socket under `/tmp` and `/run` with a mount of its own and refused to start when they did not
+fit (600 in one folder did it), so 685 tmux sockets in `/tmp/tmux-1000` (other sessions') stopped every command. A folder that holds nothing but
+sockets is now hidden whole, with one empty folder of the same mode (0700 stays 0700, so `tmux -L NAME` still
+starts a server in the sandbox), so its sockets stay unreachable and cost one mount: with 5,000 in one folder
+a whole `-p` run takes 17.5 ms, as with none (17.1 ms); with 50,000, 26.5 ms. Sockets that share a folder with
+anything else are still hidden one by one, and too many of those is still a refusal.
 
 ## v0.2.0 (2026-12-13)
 
