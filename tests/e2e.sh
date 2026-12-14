@@ -1453,7 +1453,11 @@ if os.fork(): os._exit(0)  # the taker ends, its child keeps the open file and s
 sys.stdout.close(); time.sleep(30)' "$(ls "$D"/jl/state/awl/sessions/*.jsonl)" >"$W/jl/taker" &
 for _ in $(seq 100); do [ -s "$W/jl/taker" ] && ! kill -0 "$(cat "$W/jl/taker")" 2>/dev/null && break; sleep 0.05; done
 out=$(cd "$W/jl/proj" && XDG_STATE_HOME=$D/jl/state AWL_SANDBOX=off "$AWL" -c -p "go on" 2>&1 </dev/null); rc=$?
-[ $rc -ne 0 ] && [[ "$out" == *"locked by a process left by awl pid $(cat "$W/jl/taker"), which is no longer running"* ]] && ok "-c on a session locked by what a dead awl left: says so, with the pid" || bad "-c beside an orphaned lock" "rc=$rc $out"
+# In a pid namespace (WSL2, a container) the kernel leaves a lock whose taker has exited out of /proc/locks, so
+# no pid can be named there: the message then points at fuser instead.
+jlsess=$(ls "$D"/jl/state/awl/sessions/*.jsonl)
+if grep -q ":$(stat -c %i "$jlsess") " /proc/locks; then jlwant="locked by a process left by awl pid $(cat "$W/jl/taker"), which is no longer running"; else jlwant="in use by another awl, or by a process one left (fuser -v $jlsess names it)"; fi
+[ $rc -ne 0 ] && [[ "$out" == *"$jlwant"* ]] && ok "-c on a session locked by what a dead awl left: says so, with the pid where /proc/locks lists it" || bad "-c beside an orphaned lock" "rc=$rc want: $jlwant; got: $out"
 pkill -f "fcntl.flock" 2>/dev/null
 stop
 

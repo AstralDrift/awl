@@ -556,7 +556,9 @@ pub fn busyNote(p: []const u8, buf: []u8) []const u8 {
     const pid = lockPid(p);
     var pb: [32]u8 = undefined;
     const tail = "; wait for it to finish, or start a new session";
-    if (pid == 0) return "that session is in use by another awl (awl -p)" ++ tail;
+    // 0: /proc/locks does not list the lock. In a pid namespace (WSL2, a container) the kernel leaves out a lock
+    // whose taker has exited, so it may be what a dead awl left as well as a live awl outside this namespace.
+    if (pid == 0) return std.fmt.bufPrint(buf, "that session is in use by another awl, or by a process one left (fuser -v {s} names it)" ++ tail, .{p}) catch "that session is in use by another awl" ++ tail;
     if (sys.exists(std.fmt.bufPrint(&pb, "/proc/{d}", .{pid}) catch "")) return std.fmt.bufPrint(buf, "that session is in use by another awl (pid {d}, awl -p)" ++ tail, .{pid}) catch "that session is in use by another awl";
     // the awl that took it is gone, but a process it left still has the file open
     return std.fmt.bufPrint(buf, "that session is locked by a process left by awl pid {d}, which is no longer running; it is free once that process ends (fuser -v {s} names it)", .{ pid, p }) catch "that session is locked";
