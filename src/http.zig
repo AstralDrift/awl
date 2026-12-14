@@ -79,19 +79,23 @@ pub fn wait(fd: sys.fd_t, timeout_ms: i32) Error!bool {
 }
 
 pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
-    var p = [3]linux.pollfd{
+    var p = [4]linux.pollfd{
         .{ .fd = fd, .events = events, .revents = 0 },
         .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
         .{ .fd = if (sys.tick != null and fd != sys.key_fd) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: the hook now
+        sys.eventPoll(), // copy on select
     };
     const deadline = sys.nowNs() + @as(u64, @intCast(@max(timeout_ms, 0))) * std.time.ns_per_ms;
+    var ev_off = false; // copy on select waits for the keys: this wait returns for them first
     while (true) {
         const left: i32 = if (timeout_ms < 0) -1 else @intCast((deadline -| sys.nowNs()) / std.time.ns_per_ms);
         // With a tick hook, wake in slices to let the UI redraw and read keys.
         sys.settleDue();
         const slice0: i32 = if (sys.tick != null and (left < 0 or left > sys.tick_ms)) sys.tick_ms else left;
         const slice = sys.settleMs(slice0); // held-back output is due before then
-        const n = sys.check(linux.poll(&p, 3, slice)) catch |e| {
+        p[3] = sys.eventPoll();
+        if (ev_off) p[3].fd = -1;
+        const n = sys.check(linux.poll(&p, 4, slice)) catch |e| {
             if (e == error.Interrupted) continue;
             return e;
         };
@@ -100,7 +104,8 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
             sys.maybeTick();
             continue;
         }
-        if (p[2].revents != 0) sys.keyTick() else sys.maybeTick();
+        if (p[2].revents != 0) sys.keyTick() else sys.maybeTick(); // keys (and focus reports) first
+        if (p[3].revents != 0 and !sys.runEvent()) ev_off = true;
         if (p[1].revents != 0) {
             sys.drainSignals();
             return error.Cancel;

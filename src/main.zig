@@ -71,6 +71,7 @@ const usage =
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
     \\     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
     \\     AWL_TOOL_DIR (desktop helpers like notify-send: looked for here, then /usr/local/bin, /usr/bin, /bin; never PATH)
+    \\     AWL_COPY_SELECT (off: a selection in awl's terminal does not go on the clipboard)
     \\     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
     \\
 ;
@@ -393,4 +394,5 @@ test {
     _ = @import("auth.zig");
     _ = @import("log.zig");
     _ = @import("image.zig");
+    _ = @import("selcopy.zig");
 }
