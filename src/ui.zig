@@ -441,7 +441,6 @@ fn printThought(s: []const u8) void {
     flush();
 }
 
-
 test "printThought: a run of 0xC2 bytes stays inside its buffer; wide characters take two columns" {
     const run = [_]u8{0xC2} ** 300;
     out_col = 0;
@@ -495,7 +494,7 @@ pub fn setThink(v: ThinkView) void {
     } else if (was == .full and !bol) {
         put("\n");
         bol = true;
-            flush();
+        flush();
     }
 }
 
