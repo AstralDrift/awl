@@ -6,6 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Type-ahead shows as you type.** While a turn ran, keys were read only on a 200 ms tick, and while a reply
+streamed the draft was not drawn until a pause. A key now wakes the wait at once, and the draft and queue count
+stay under the streaming line. Echo p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 20 ms, reasoning
+201 -> 0.6 ms, a running tool 201 -> 8 ms, against 0.5 ms at an idle prompt.
+
 ## v0.2.0 (2026-12-13)
 
 **`fetch`: a web page as text** ([docs/safety.md](docs/safety.md)). A sixth tool, `fetch {url}`, does a GET with

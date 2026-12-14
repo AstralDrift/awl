@@ -178,6 +178,15 @@ pub fn maybeTick() void {
     f();
 }
 
+/// The terminal while the tick hook is set (-1: none). Waits poll it too: a key runs the hook at
+/// once instead of at the next 200 ms tick, so type-ahead is echoed as it is typed.
+pub var key_fd: fd_t = -1;
+pub fn keyTick() void {
+    const f = tick orelse return;
+    last_tick = nowNs();
+    f();
+}
+
 /// SIGINT and SIGPIPE are blocked; SIGINT is read from this fd instead.
 pub var sigfd: fd_t = -1;
 pub fn setupSignals() void {

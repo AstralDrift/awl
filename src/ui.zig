@@ -108,11 +108,14 @@ fn put(s: []const u8) void {
     if (live) { // the live area is on screen: clear it before real output
         live = false;
         var cb: [16]u8 = undefined;
-        put(if (live_rows > 1) std.fmt.bufPrint(&cb, "\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch "\r\x1b[J" else "\r\x1b[K");
+        // drawn under a line still being written, the cursor is back at the line's end
+        put(if (live_below) "\x1b[J" else if (live_rows > 1) std.fmt.bufPrint(&cb, "\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch "\r\x1b[J" else "\r\x1b[K");
+        live_below = false;
         live_rows = 0;
     }
     if (s.len > ob.len - on) flushTo(if (oneshot) sys.stderr else sys.stdout);
     if (s.len > ob.len) {
+        trackCol(s);
         sys.writeAll(if (oneshot) sys.stderr else sys.stdout, s) catch {};
         return;
     }
@@ -120,8 +123,35 @@ fn put(s: []const u8) void {
     on += s.len;
 }
 var last_out: u64 = 0;
+
+// The column the output stopped at, roughly (a wide character counts as one): drawLive() must not
+// draw under a line that just filled the last column, where the terminal holds a pending wrap
+// that moving the cursor away and back loses (the next character then overwrote the last one).
+var out_col: usize = 0;
+var out_esc: enum { none, esc, csi, osc } = .none;
+fn trackCol(s: []const u8) void {
+    for (s) |c| switch (out_esc) {
+        .none => switch (c) {
+            0x1b => out_esc = .esc,
+            '\r', '\n' => out_col = 0,
+            '\t' => out_col = (out_col / 8 + 1) * 8,
+            else => if (c >= 0x20 and (c & 0xC0) != 0x80) {
+                out_col += 1;
+            },
+        },
+        .esc => out_esc = if (c == '[') .csi else if (c == ']') .osc else .none,
+        .csi => if (c >= 0x40 and c <= 0x7e) {
+            out_esc = .none;
+        },
+        .osc => if (c == 0x07 or c == '\\') {
+            out_esc = .none;
+        },
+    };
+}
+
 fn flushTo(fd: sys.fd_t) void {
     if (on > 0) last_out = sys.nowNs();
+    trackCol(ob[0..on]);
     if (capture) |c| c.add(ob[0..on]) else if (screen.on) {
         screen.feed(ob[0..on]);
         on = 0;
@@ -281,6 +311,7 @@ fn thoughtRows(b: []u8, w: usize) []const u8 {
 // whatever the user is typing (sent at the next step).
 var live = false;
 var live_rows: usize = 0; // rows the live area takes (the cursor is on the last)
+var live_below = false; // drawn under a reply line still streaming; the cursor stays at the line's end
 var live_t0: u64 = 0;
 pub var draft: []const u8 = ""; // text typed while the agent works (owned by tui)
 pub var queued: usize = 0; // messages waiting for the next step
@@ -297,7 +328,7 @@ pub fn tick() void {
     if (!color or oneshot or quiet or capture != null) return;
     if (screen.on) return drawNow(); // the timer, the draft, any output held back
     if (thinking) return drawLive(); // the timer runs on while the reasoning rows stand still
-    if (!bol or on > 0) return;
+    if (on > 0 or (!bol and !draft_changed)) return; // mid-line: only a key draws, under the line
     const now = sys.nowNs();
     const changed = draft_changed;
     draft_changed = false;
@@ -314,7 +345,8 @@ fn drawLive() void {
     const w = @as(usize, sys.termCols()) -| 1;
     // back to the top of the area drawn last time, then the checklist
     // one synchronized frame (DEC 2026; ignored where unsupported): no flicker while it repaints
-    const top = if (live and live_rows > 1) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch return) else (std.fmt.bufPrint(&b, "\x1b[?2026h\r\x1b[K", .{}) catch return);
+    const below = !bol; // a reply line is half written: draw under it and come back to its end
+    const top = if (below) (if (live) "\x1b[?2026h\x1b[J" else "\x1b[?2026h") else if (live and live_rows > 1) (std.fmt.bufPrint(&b, "\x1b[?2026h\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch return) else (std.fmt.bufPrint(&b, "\x1b[?2026h\r\x1b[K", .{}) catch return);
     n = top.len;
     const rows = panel(b[n .. b.len - 9216], w);
     n += rows.len;
@@ -355,12 +387,29 @@ fn drawLive() void {
     const r = reset();
     @memcpy(b[n .. n + r.len], r);
     n += r.len;
-    const e = "\x1b[?2026l";
+    const rows_n = panel_rows + thought_rows + 1;
+    const e = if (below) "\x1b8\x1b[?2026l" else "\x1b[?2026l";
     @memcpy(b[n .. n + e.len], e);
     n += e.len;
-    sys.writeAll(sys.stdout, b[0..n]) catch {};
+    if (below) {
+        // Room under the line first: IND (ESC D) moves down a row, scrolling at the bottom, and keeps the
+        // column, unlike "\n"; back up, save the cursor (its column and colors), draw, restore (in e).
+        if (rows_n + 1 >= sys.termRows() or rows_n > 400) return; // no room to come back to the line
+        if (out_col > 0 and out_col % (w + 1) == 0) return; // a wrap is pending: the next output draws it
+        var pre: [1024]u8 = undefined;
+        var k = top.len;
+        @memcpy(pre[0..k], top);
+        for (0..rows_n) |_| {
+            @memcpy(pre[k .. k + 2], "\x1bD");
+            k += 2;
+        }
+        k += (std.fmt.bufPrint(pre[k..], "\x1b[{d}A\x1b7\r\n", .{rows_n}) catch return).len;
+        sys.writeAll(sys.stdout, pre[0..k]) catch {};
+        sys.writeAll(sys.stdout, b[top.len..n]) catch {};
+    } else sys.writeAll(sys.stdout, b[0..n]) catch {};
     live = true;
-    live_rows = panel_rows + thought_rows + 1;
+    live_below = below;
+    live_rows = rows_n;
 }
 
 // The model's checklist, from its latest todo call: one line per item, "[x] text".
@@ -532,6 +581,8 @@ pub fn content(s0: []const u8) void {
         md(c);
     }
     flush();
+    // What the user is typing, or has queued, stays on screen under the streaming text (put() cleared it).
+    if ((draft.len > 0 or queued > 0) and color and !screen.on and !quiet and capture == null) drawLive();
 }
 var held_c2 = false; // a 0xC2 lead byte waiting to see whether it starts a C1 control
 
@@ -1686,4 +1737,13 @@ test "a question's rows: nothing hidden, wrapped with a mark" {
 test "long notes are printed whole" {
     const long = "x" ** 3000;
     try tt.expectEqual(@as(usize, 3001), (try render(note, .{ "{s}", .{long} })).len);
+}
+
+test "trackCol: escapes and utf-8 continuation bytes take no column, a tab goes to the next stop" {
+    out_col = 0;
+    out_esc = .none;
+    trackCol("xx\r\x1b[1mab\x1b]8;;https://x.y\x1b\\c\xc3\xa9\tx");
+    try std.testing.expectEqual(@as(usize, 9), out_col);
+    trackCol("\n");
+    try std.testing.expectEqual(@as(usize, 0), out_col);
 }

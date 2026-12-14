@@ -501,9 +501,11 @@ fn runAgent(ed: *Editor) void {
     tools.ask = &askUser;
     defer tools.ask = null;
     sys.tick = &pump;
+    sys.key_fd = sys.stdin;
     agent.steer = &takeQueued;
     defer {
         sys.tick = null;
+        sys.key_fd = -1;
         agent.steer = null;
         ui.draft = "";
         ui.queued = 0;
@@ -764,7 +766,10 @@ fn pump() void {
         var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
         if ((sys.check(linux.poll(&p, 1, 0)) catch 0) == 0) break;
         const n = sys.read(sys.stdin, &b) catch 0;
-        if (n == 0) break;
+        if (n == 0) { // the terminal is gone: waits stop waking for it
+            sys.key_fd = -1;
+            break;
+        }
         keylog(b[0..n]);
         got_any = true;
         feedKeys(b[0..n]);
