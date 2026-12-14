@@ -540,7 +540,7 @@ fn fetch(url0: []const u8, out: *Buf) error{Cancel}!bool {
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
-        http.send(fd, u, "GET", "", null, &.{}) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
+        http.send(fd, u, "GET", "", null, &.{}, false) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
         resp.readHead() catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "no HTTP reply");
         status = resp.status;
         const loc = resp.location_b[0..resp.location_n];

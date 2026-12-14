@@ -378,6 +378,15 @@ serve "$W/perm.json"
 [ "$(cat "$W/perm/ran.txt" 2>/dev/null)" = ran ] && ok "--dangerously-skip-permissions runs it" || bad "--dangerously-skip-permissions" "ran.txt: $(cat "$W/perm/ran.txt" 2>&1)"
 stop
 
+# 2h. one connection for the whole run when the server keeps it open (HTTP/1.1 keep-alive):
+# no TCP connect or TLS handshake per turn; the models lookup at start shares it too
+serve "$W/loop.json" --keepalive 1
+echo "hello world" >"$W/proj/hello.txt"
+out=$(cd "$W/proj" && "$AWL" -p "fix hello" 2>"$W/err")
+rc=$?
+conns=$(python3 -c 'import json,sys; c=[json.loads(l)["_conn"] for l in open(sys.argv[1])]; print(len(c), sorted(set(c)))' "$LOG")
+[ $rc -eq 0 ] && [ "$conns" = "3 [1]" ] && ok "keep-alive: 3 requests on one connection" || bad "keep-alive" "rc=$rc connections=$conns $(tail -2 "$W/err")"
+
 # 3. server error is reported, exit 1
 echo '[{"status":500,"content":"model exploded"}]' >"$W/err.json"
 serve "$W/err.json"

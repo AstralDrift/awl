@@ -140,7 +140,8 @@ fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
 }
 
 /// Send a request. `body` segments are written back to back after the header.
-pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]const u8, body: []const []const u8) Error!void {
+/// `keep`: ask the server to keep the connection open for the next request (HTTP/1.1 keep-alive).
+pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]const u8, body: []const []const u8, keep: bool) Error!void {
     var total: usize = 0;
     for (body) |b| total += b.len;
     var hb: [1024]u8 = undefined;
@@ -148,7 +149,7 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     const default_port = u.port == (if (u.tls) @as(u16, 443) else 80);
     const host = if (default_port) u.name else std.fmt.bufPrint(&host_b, "{s}:{d}", .{ u.name, u.port }) catch u.host;
     const accept = if (std.mem.eql(u8, method, "GET")) "*/*" else "text/event-stream";
-    const head = std.fmt.bufPrint(&hb, "{s} {s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: awl\r\nAccept: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n", .{ method, u.base, path, host, accept, total }) catch return error.Http;
+    const head = std.fmt.bufPrint(&hb, "{s} {s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: awl\r\nAccept: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: {s}\r\n", .{ method, u.base, path, host, accept, total, if (keep) "keep-alive" else "close" }) catch return error.Http;
     try writeOut(fd, u, head);
     if (key) |k| { // written as its own segments: a key of any length (gateway JWTs run to 2 KB)
         try writeOut(fd, u, "Authorization: Bearer ");
@@ -174,6 +175,7 @@ pub const Response = struct {
     line: Buf = Buf.init(64 << 20),
     carry: usize = 0,
     html: bool = false, // Content-Type says HTML
+    close: bool = false, // the server ends the connection after this response (Connection: close, or HTTP/1.0)
     location_b: [2048]u8 = undefined, // a redirect's Location (fetch)
     location_n: usize = 0,
 
@@ -215,6 +217,7 @@ pub const Response = struct {
         const st = try self.rawLine();
         if (st.len < 12 or !std.mem.startsWith(u8, st, "HTTP/1.")) return error.Http;
         self.status = std.fmt.parseInt(u16, st[9..12], 10) catch return error.Http;
+        self.close = st[7] == '0';
         while (true) {
             const h = try self.rawLine();
             if (h.len == 0) break;
@@ -223,6 +226,7 @@ pub const Response = struct {
             const val = std.mem.trim(u8, h[c + 1 ..], " \t");
             if (std.ascii.eqlIgnoreCase(name, "transfer-encoding") and std.ascii.indexOfIgnoreCase(val, "chunked") != null) self.chunked = true;
             if (std.ascii.eqlIgnoreCase(name, "content-length")) self.left = std.fmt.parseInt(usize, val, 10) catch null;
+            if (std.ascii.eqlIgnoreCase(name, "connection")) self.close = std.ascii.indexOfIgnoreCase(val, "close") != null;
             if (std.ascii.eqlIgnoreCase(name, "content-type")) self.html = std.ascii.indexOfIgnoreCase(val, "html") != null;
             if (std.ascii.eqlIgnoreCase(name, "location") and val.len <= self.location_b.len) {
                 @memcpy(self.location_b[0..val.len], val);
@@ -243,6 +247,10 @@ pub const Response = struct {
             const n = std.fmt.parseInt(usize, std.mem.trim(u8, hex, " "), 16) catch return error.Http;
             if (n == 0) {
                 self.done = true;
+                // the trailer section ends with an empty line: read it too, so a kept connection starts clean
+                while (self.rawLine()) |l| {
+                    if (l.len == 0) break;
+                } else |_| self.close = true;
                 return null;
             }
             self.left = n;
@@ -253,6 +261,7 @@ pub const Response = struct {
         }
         if (self.pos == self.end and !try self.fill()) {
             self.done = true;
+            self.close = true; // the server closed the connection: never reused
             if (self.chunked or (self.left != null and self.left.? > 0)) return error.Closed;
             return null;
         }
@@ -294,8 +303,14 @@ pub const Response = struct {
         self.carry = 0;
     }
 
+    /// The connection can carry another request: this response was read to its end and nothing follows it.
+    pub fn reusable(self: *const Response) bool {
+        return self.done and !self.close and self.pos == self.end and (self.chunked or self.left != null) and (!self.tls or tls.pending() == 0);
+    }
+
+    /// Closes the socket unless fd was set to -1 (kept for the next request).
     pub fn deinit(self: *Response) void {
-        sys.close(self.fd);
+        if (self.fd >= 0) sys.close(self.fd);
         self.line.free();
     }
 };

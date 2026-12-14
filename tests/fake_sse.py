@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Deterministic OpenAI-compatible SSE server for tests (stdlib only).
 
-Usage: fake_sse.py SCRIPT.json [--port N] [--log FILE] [--split N] [--mode chunked|length|close] [--comments 1]
+Usage: fake_sse.py SCRIPT.json [--port N] [--log FILE] [--split N] [--mode chunked|length|close] [--comments 1] [--keepalive 1]
 SCRIPT is a list of turns, served in order (the last one repeats):
   {"reasoning": "...", "content": "...", "tool_calls": [{"name": "read", "arguments": {...}}],
    "status": 200, "delay": 0.0, "hang": false, "pace": 0.0}
 "pace" (chunked mode) sends one event per chunk with that many seconds between them, like a live model.
 Prints the bound port on stdout, then serves until killed.
 Each request body is appended to --log as one JSON line, plus "_path" and "_auth" (the
-Authorization header). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
+Authorization header), and with --keepalive 1 "_conn" (which connection carried it, from 1:
+--keepalive 1 serves request after request on one connection). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
 "sig" becomes extra_content.google.thought_signature). POST .../token is an OAuth token endpoint:
 it answers {"access_token": "tok-N"} (N counts from 1) and logs the request with "_path".
@@ -23,7 +24,7 @@ import time
 args = sys.argv[1:]
 script = json.load(open(args[0]))
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
-       "--cert": "", "--key": ""}  # --cert/--key: serve HTTPS with this certificate
+       "--cert": "", "--key": "", "--keepalive": "0"}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -91,14 +92,15 @@ def send(conn, data):
         time.sleep(0.0005)
 
 
-def handle(conn):
+def handle(conn, cid=0):
+    """Serve one request; False when the client closed the connection first."""
     global served
     try:
         buf = b""
         while b"\r\n\r\n" not in buf:
             chunk = conn.recv(65536)
             if not chunk:
-                return
+                return False
             buf += chunk
         head, rest = buf.split(b"\r\n\r\n", 1)
         lines = head.decode().split("\r\n")
@@ -131,7 +133,7 @@ def handle(conn):
             served += 1
             if opt["--log"]:
                 with open(opt["--log"], "a") as f:
-                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""))) + "\n")
+                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **({"_conn": cid} if keepalive else {}))) + "\n")
         if turn.get("delay"):
             time.sleep(turn["delay"])
         status = turn.get("status", 200)
@@ -160,15 +162,23 @@ def handle(conn):
             send(conn, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + data)
         if turn.get("hang"):
             time.sleep(60)
+        return True
     except (BrokenPipeError, ConnectionResetError):
-        pass
+        return False
     finally:
-        conn.close()
+        if not keepalive:
+            conn.close()
 
 
-def quiet(c):
+keepalive = opt["--keepalive"] == "1"
+conns = 0
+
+
+def quiet(c, cid):
     try:
-        handle(c)
+        while handle(c, cid) is not False and keepalive and mode != "close":
+            pass
+        c.close()
     except OSError:  # the client closed first (awl stops at [DONE]); over TLS that is an SSLEOFError
         pass
 
@@ -189,4 +199,5 @@ while True:
         except ssl.SSLError:
             c.close()
             continue
-    threading.Thread(target=quiet, args=(c,), daemon=True).start()
+    conns += 1
+    threading.Thread(target=quiet, args=(c, conns), daemon=True).start()
