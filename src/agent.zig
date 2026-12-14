@@ -96,6 +96,8 @@ fn startTurnUse(text: []const u8) void {
     n_turns += 1;
 }
 pub var n_msgs: usize = 0;
+/// A session was resumed (-c, -r): the welcome is then no fresh start, however few messages it holds.
+pub var resumed = false;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
 const max_index = 16384;
 var offs: [max_index]usize = undefined;
@@ -451,6 +453,7 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
 
 pub fn resume_(path: []const u8) !usize {
     const n = try session.load(path, add);
+    resumed = true;
     dropOldReasoning();
     ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
     return n;

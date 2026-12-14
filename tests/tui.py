@@ -1177,6 +1177,12 @@ def welcome_owl():
         pid, f, out, until = run(40, 100, args=("-c",))
         check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
+        # a session of one message (a prompt killed before its reply) is resumed too: no owl
+        one = os.path.join(d, "one.jsonl")
+        open(one, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n{"role":"user","content":"only this"}\n' % d)
+        pid, f, out, until = run(40, 100, args=("-r", one))
+        check("owl: absent on resuming a session of one message", b"resumed 1 messages" in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
         # a resize too small mid-animation: the rows drawn so far are cleared, no owl, the text still
         pid, f = pty.fork()
         if pid == 0:

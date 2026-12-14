@@ -358,7 +358,7 @@ fn welcome() void {
         b.print("{s}awl · {s} · /help", .{ m, agent.cfg.model });
         return ui.raw(b.items());
     };
-    const fresh = agent.n_msgs <= 1;
+    const fresh = !agent.resumed and agent.n_msgs <= 1;
     const owl = @import("owl.zig");
     var ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
     if (ind.len > 0) {
