@@ -852,6 +852,44 @@ def images():
           isinstance(first["content"], list) and first["content"][1]["image_url"]["url"] == url, json.dumps(first)[:200])
     srv.kill()
 
+def quota_then_drop():
+    """A spent quota ends one prompt; it does not stop a later prompt's dropped connection from being retried."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    quota = json.dumps({"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}})
+    json.dump([{"status": 429, "body": quota}, {"drop": True}, {"content": "recovered"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    out = [b""]
+
+    def until(f, pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state")))
+    until(f, "\u203a ")
+    os.write(f, b"hi\r")
+    check("a spent quota is not retried", until(f, "quota or credit is used up") and until(f, "model error"), out[0][-300:])
+    time.sleep(0.3)
+    os.write(f, b"again\r")
+    got = until(f, "recovered")
+    later = out[0].split(b"again")[-1]
+    check("... and a later dropped connection is retried, not called a spent quota",
+          got and b"retry 1/5 in 1.0 s" in later and b"used up" not in later, later[-300:])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+
 def inputs():
     """@file attach + Tab, !cmd, /model, /new + /resume, history across restarts + Ctrl-R."""
     d = tempfile.mkdtemp()
@@ -977,6 +1015,7 @@ def inputs():
 
 inputs()
 images()
+quota_then_drop()
 
 
 def screens():

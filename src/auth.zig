@@ -3,7 +3,8 @@
 //! A key is fixed (AWL_KEY, the Gemini API's GEMINI_API_KEY, Omarchy's gateway key) or a token that
 //! expires and is fetched again before it does, and once more when the server answers 401:
 //!   - AWL_KEY_CMD: a shell command that prints a token (any server);
-//!   - Google Cloud (Gemini Enterprise Agent Platform: *aiplatform.googleapis.com, or any host with
+//!   - Google Cloud (Gemini Enterprise Agent Platform: *aiplatform.googleapis.com,
+//!     aiplatform.{us,eu}.rep.googleapis.com, or any host with
 //!     AWL_AUTH=google): Application Default
 //!     Credentials. A user's ADC file (`gcloud auth application-default login`) is refreshed here
 //!     over TLS; anything else (service accounts, workload identity, the metadata server on a
@@ -53,8 +54,16 @@ pub fn geminiUrl() error{NoProject}![]const u8 {
     else blk: {
         const project = env_project orelse adcProject(&pb) orelse gcloudProject(&pb) orelse return error.NoProject;
         const loc = sys.getenv("GOOGLE_CLOUD_LOCATION") orelse "global";
-        const global = std.mem.eql(u8, loc, "global");
-        break :blk std.fmt.bufPrint(&url_b, "https://{s}{s}aiplatform.googleapis.com/v1/projects/{s}/locations/{s}/endpoints/openapi", .{ if (global) "" else loc, if (global) "" else "-", project, loc }) catch return error.NoProject;
+        var hb: [128]u8 = undefined;
+        // global: aiplatform.googleapis.com; the multi-regions us and eu: aiplatform.us.rep.googleapis.com
+        // (us-aiplatform.googleapis.com is refused); a region: us-central1-aiplatform.googleapis.com.
+        const host = if (std.mem.eql(u8, loc, "global"))
+            "aiplatform.googleapis.com"
+        else if (std.mem.eql(u8, loc, "us") or std.mem.eql(u8, loc, "eu"))
+            std.fmt.bufPrint(&hb, "aiplatform.{s}.rep.googleapis.com", .{loc}) catch unreachable
+        else
+            std.fmt.bufPrint(&hb, "{s}-aiplatform.googleapis.com", .{loc}) catch return error.NoProject;
+        break :blk std.fmt.bufPrint(&url_b, "https://{s}/v1/projects/{s}/locations/{s}/endpoints/openapi", .{ host, project, loc }) catch return error.NoProject;
     };
     var eb: [720]u8 = undefined;
     const e = std.fmt.bufPrintZ(&eb, "AWL_URL={s}", .{u}) catch return u;
@@ -69,7 +78,8 @@ pub fn detect(u: http.Url) void {
     // AWL_AUTH=google: Agent Platform behind another name (Private Service Connect, a gateway).
     const forced = if (sys.getenv("AWL_AUTH")) |v| std.mem.eql(u8, v, "google") else false;
     google = forced or std.mem.endsWith(u8, u.name, ".googleapis.com");
-    platform = forced or std.mem.endsWith(u8, u.name, "aiplatform.googleapis.com");
+    platform = forced or std.mem.endsWith(u8, u.name, "aiplatform.googleapis.com") or
+        (std.mem.startsWith(u8, u.name, "aiplatform.") and std.mem.endsWith(u8, u.name, ".rep.googleapis.com"));
 }
 
 /// The key for this server, or null for none. False when a token was needed and could not be had (`detail` says why).
@@ -328,6 +338,13 @@ test "geminiUrl: a project gives Gemini Enterprise's endpoint, global or regiona
     const e2 = [_][*:0]const u8{ "GOOGLE_CLOUD_PROJECT=acme", "GOOGLE_CLOUD_LOCATION=us-central1" };
     sys.envp = &e2;
     try std.testing.expectEqualStrings("https://us-central1-aiplatform.googleapis.com/v1/projects/acme/locations/us-central1/endpoints/openapi", try geminiUrl());
+    // The multi-regions have their own host shape: us-aiplatform.googleapis.com is refused.
+    const e4 = [_][*:0]const u8{ "GOOGLE_CLOUD_PROJECT=acme", "GOOGLE_CLOUD_LOCATION=us" };
+    sys.envp = &e4;
+    try std.testing.expectEqualStrings("https://aiplatform.us.rep.googleapis.com/v1/projects/acme/locations/us/endpoints/openapi", try geminiUrl());
+    const e5 = [_][*:0]const u8{ "GOOGLE_CLOUD_PROJECT=acme", "GOOGLE_CLOUD_LOCATION=eu" };
+    sys.envp = &e5;
+    try std.testing.expectEqualStrings("https://aiplatform.eu.rep.googleapis.com/v1/projects/acme/locations/eu/endpoints/openapi", try geminiUrl());
     const e3 = [_][*:0]const u8{"GEMINI_API_KEY=k"};
     sys.envp = &e3;
     try std.testing.expectEqualStrings("https://generativelanguage.googleapis.com/v1beta/openai", try geminiUrl());
@@ -350,6 +367,9 @@ test "init: Gemini API key, AWL_KEY first, gateway key elsewhere" {
     try std.testing.expect(init(try http.parseUrl("https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi"), &key, null));
     try std.testing.expectEqualStrings("mine", key.?);
     try std.testing.expect(platform);
+    // A multi-region host is Agent Platform too: OAuth tokens, no model list.
+    try std.testing.expect(init(try http.parseUrl("https://aiplatform.us.rep.googleapis.com/v1/projects/p/locations/us/endpoints/openapi"), &key, null));
+    try std.testing.expect(google and platform);
 }
 
 test "init: the gateway key goes to this machine only" {
