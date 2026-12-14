@@ -103,10 +103,11 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     const wayland = sys.getenv("WAYLAND_DISPLAY") != null;
     const tool: []const u8 = if (wayland) "wl-paste" else "xclip";
     var pb: [4096]u8 = undefined;
-    const exe = which(tool, &pb) orelse {
+    // never PATH: a sandboxed command may write a project folder on it (sys.systemTool)
+    const exe = (sys.systemTool(tool, &pb) orelse {
         why.* = if (wayland) "no wl-paste to read the clipboard (install wl-clipboard)" else "no xclip to read the clipboard (install xclip)";
         return false;
-    };
+    }).ptr;
     var types = Buf.init(64 << 10);
     defer types.free();
     const list_wl = [_:null]?[*:0]const u8{ exe, "--list-types" };
@@ -135,16 +136,6 @@ fn hasLine(list: []const u8, want: []const u8) bool {
     var it = std.mem.tokenizeAny(u8, list, "\r\n");
     while (it.next()) |l| if (std.mem.eql(u8, std.mem.trim(u8, l, " \t"), want)) return true;
     return false;
-}
-
-/// `name` found on PATH (an executable file), as a NUL-terminated path in `buf`.
-fn which(name: []const u8, buf: *[4096]u8) ?[*:0]const u8 {
-    var it = std.mem.tokenizeScalar(u8, sys.getenv("PATH") orelse "/usr/bin:/bin", ':');
-    while (it.next()) |dir| {
-        const p = std.fmt.bufPrintZ(buf, "{s}/{s}", .{ dir, name }) catch continue;
-        if (linux.errno(linux.faccessat(linux.AT.FDCWD, p, linux.X_OK, 0)) == .SUCCESS) return p.ptr;
-    }
-    return null;
 }
 
 /// Run argv (the user's own tool, outside the sandbox: their clipboard) and keep its stdout, at
