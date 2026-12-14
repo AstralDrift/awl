@@ -212,7 +212,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         ui.think_chosen = true;
     }
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
-    if (sys.getenv("AWL_MODE")) |s| tools.mode = std.meta.stringToEnum(tools.Mode, s) orelse die("AWL_MODE must be auto, ask or plan", .{});
+    if (sys.getenv("AWL_MODE")) |s| tools.mode = tools.parseMode(s) orelse die("AWL_MODE must be ask (supervised), edits, auto, full or plan", .{});
     if (skip_perms) tools.mode = .auto;
 
     if (idle) { // budget probe: full startup minus the network
