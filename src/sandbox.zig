@@ -988,7 +988,7 @@ pub fn ready() ?[]const u8 {
     // The holder gets the keyring filter too: where ptrace is open to the same user
     // (yama ptrace_scope 0), a command could otherwise make it call keyctl.
     const sfd_rc = linux.memfd_create("seccomp", 0);
-    if (linux.errno(sfd_rc) != .SUCCESS) return "the sandbox did not start: memfd_create failed";
+    if (linux.errno(sfd_rc) != .SUCCESS) return wsl1() orelse "the sandbox did not start: memfd_create failed";
     const sfd: i32 = @intCast(sfd_rc);
     defer sys.close(sfd);
     sys.writeAll(sfd, std.mem.sliceAsBytes(key_filter)) catch return "the sandbox did not start: memfd write failed";
@@ -1056,9 +1056,7 @@ pub fn ready() ?[]const u8 {
     }
     if (std.mem.indexOf(u8, b[0..n], "ready\n") == null) {
         stop();
-        var ob: [128]u8 = undefined;
-        const rel = std.mem.trim(u8, sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "", " \n");
-        if (std.mem.endsWith(u8, rel, "-Microsoft")) return "the sandbox did not start: this is WSL1, which awl does not support (no user namespaces, and its kernel lacks system calls awl needs). Convert the distro in Windows: wsl.exe --set-version <distro> 2";
+        if (wsl1()) |m| return m;
         const msg = std.mem.trim(u8, b[0..n], " \r\n");
         return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}", .{if (msg.len > 0) msg[0..@min(msg.len, 300)] else "bwrap exited"}) catch "the sandbox did not start";
     }
@@ -1123,6 +1121,15 @@ pub fn stop() void {
         _ = linux.wait4(holder, &status, 0, null);
     }
     holder = 0;
+}
+
+/// On WSL1 the sandbox cannot start (its kernel fails memfd_create before bwrap runs, and bwrap
+/// after): the refusal names WSL1 and how to leave it, whichever step failed first.
+fn wsl1() ?[]const u8 {
+    var ob: [128]u8 = undefined;
+    const rel = std.mem.trim(u8, sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "", " \n");
+    if (!std.mem.endsWith(u8, rel, "-Microsoft")) return null;
+    return "the sandbox did not start: this is WSL1, which awl does not support (no user namespaces, and its kernel lacks system calls awl needs). Convert the distro in Windows: wsl.exe --set-version <distro> 2";
 }
 
 /// The kernel keyring is not namespaced: without this filter a command reads and adds keys in the
