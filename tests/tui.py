@@ -863,7 +863,7 @@ def inputs():
     log4 = os.path.join(d, "req.jsonl")
     srv4 = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp4, "--log", log4], stdout=subprocess.PIPE)
     port4 = srv4.stdout.readline().decode().strip()
-    env4 = dict(env, AWL_URL=f"http://127.0.0.1:{port4}", XDG_STATE_HOME=os.path.join(d, "state"))
+    env4 = dict(env, AWL_URL=f"http://127.0.0.1:{port4}", XDG_STATE_HOME=os.path.join(d, "state"), HOME=d)  # HOME: no ~/.agents/skills in the picker
     out = [b""]
 
     def start():
@@ -1232,7 +1232,7 @@ def narrow_picker():
     pid, f = pty.fork()
     if pid == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_URL=url))
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_URL=url, HOME=d))
     fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
     out = [b""]
 
@@ -1986,6 +1986,9 @@ def prompt_commands():
     cfg = os.path.join(d, "cfg")
     os.makedirs(os.path.join(cfg, "awl", "prompts"))
     open(os.path.join(cfg, "awl", "prompts", "fixit.md"), "w").write("---\ndescription: fix one thing\n---\nFix $1 now. Context: $ARGUMENTS\n")
+    sk = os.path.join(d, ".agents", "skills", "tdd")
+    os.makedirs(sk)
+    open(os.path.join(sk, "SKILL.md"), "w").write("---\nname: tdd\ndescription: >\n  Write the failing\n  test first.\ndisable-model-invocation: true\n---\n\n# TDD\nRed, green, refactor.\n")
     sp = os.path.join(d, "s.json")
     json.dump([{"content": "on it"}], open(sp, "w"))
     lg = os.path.join(d, "req.jsonl")
@@ -2019,6 +2022,13 @@ def prompt_commands():
         os.write(f, b"parser quickly\r")
         until("on it")
         check("/fixit: front matter dropped, $1 and $ARGUMENTS filled", last_user() == "Fix parser now. Context: parser quickly", last_user())
+        sysp = json.loads(open(lg).readline())["messages"][0]["content"]
+        out[0] = b""
+        os.write(f, b"/tdd the parser\r")
+        until("on it")
+        skf = os.path.join(sk, "SKILL.md")
+        check("/tdd runs a skill the model may not invoke: body wrapped, words after it",
+              "- tdd:" not in sysp and last_user() == f'<skill name="tdd" location="{skf}">\nReferences are relative to {sk}.\n\n# TDD\nRed, green, refactor.\n</skill>\n\nthe parser', last_user())
         out[0] = b""
         os.write(f, b"/review focus on the parser\r")
         until("on it")
@@ -2061,6 +2071,7 @@ def prompt_commands():
         until("session ")
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
+        check("/help: a skill's folded description beside its name", re.search(r"^  /tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
         check("/help: each command on a row with what it does, two columns at 100",
               re.search(r"^  /resume \[N\] +open a saved conversation +/expand +the last tool output in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])

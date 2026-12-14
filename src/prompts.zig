@@ -2,11 +2,14 @@
 //! `<project>/.agents/prompts/` and `~/.config/awl/prompts/` (the project's win); `$ARGUMENTS`
 //! takes everything after the name, `$1`..`$9` its words; with no placeholder the arguments
 //! are added at the end. An optional front matter (`---` … `description: …` … `---`) is not
-//! sent; its description shows in /help and the command picker. /review and /init are built in
-//! (a file with the same name replaces one).
+//! sent; its description shows in /help and the command picker. `/NAME` also runs the skill
+//! `.agents/skills/NAME/SKILL.md` (project, then home), wrapped as pi does, so a skill marked
+//! disable-model-invocation is reachable at all. /review and /init are built in (a file or skill
+//! with the same name replaces one).
 const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
+const skills = @import("skills.zig");
 
 const builtin = [_]struct { name: []const u8, body: []const u8 }{
     .{ .name = "review", .body =
@@ -32,6 +35,25 @@ fn dirs(root: []const u8, b1: []u8, b2: []u8) [2][]const u8 {
     return .{ p, u };
 }
 
+/// The skill folders, project first (the same two the system prompt lists, agent.zig).
+fn skillDirs(root: []const u8, b1: []u8, b2: []u8) [2][]const u8 {
+    const p = std.fmt.bufPrint(b1, "{s}/.agents/skills", .{root}) catch "";
+    const u = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(b2, "{s}/.agents/skills", .{h}) catch "") else "";
+    return .{ p, u };
+}
+
+/// Append file `p` whole to `out`; false when it cannot be opened.
+fn readAll(p: []const u8, out: *Buf) bool {
+    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
+    defer sys.close(f);
+    while (true) {
+        const dst = out.extend(1 << 16);
+        const got = sys.read(f, dst) catch 0;
+        out.truncate(out.len - (dst.len - got));
+        if (got == 0) return true;
+    }
+}
+
 /// The text of prompt `name` (file or built in) in `out`; false when there is none.
 pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
     if (name.len == 0 or name.len > 64 or std.mem.indexOfAny(u8, name, "/.") != null) return false;
@@ -41,14 +63,19 @@ pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
         if (d.len == 0) continue;
         var pb: [4400]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.md", .{ d, name }) catch continue;
-        const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch continue;
-        defer sys.close(f);
-        while (true) {
-            const dst = out.extend(1 << 16);
-            const got = sys.read(f, dst) catch 0;
-            out.truncate(out.len - (dst.len - got));
-            if (got == 0) break;
-        }
+        if (readAll(p, out)) return true;
+    }
+    for (skillDirs(root, &b1, &b2)) |d| {
+        if (d.len == 0) continue;
+        var pb: [4400]u8 = undefined;
+        const p = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ d, name }) catch continue;
+        var t = Buf.init(1 << 20);
+        defer t.free();
+        if (!readAll(p, &t)) continue;
+        var db: [1024]u8 = undefined;
+        const desc = if (skills.parse(t.items(), &db)) |m| m.desc else "";
+        const body = std.mem.trim(u8, split(t.items()).body, " \t\r\n");
+        out.print("---\ndescription: {s}\n---\n<skill name=\"{s}\" location=\"{s}\">\nReferences are relative to {s}.\n\n{s}\n</skill>\n", .{ desc, name, p, p[0 .. p.len - "/SKILL.md".len], body });
         return true;
     }
     for (builtin) |bi| if (std.mem.eql(u8, bi.name, name)) {
@@ -119,7 +146,11 @@ pub fn expand(body: []const u8, args: []const u8, out: *Buf) void {
 pub fn list(root: []const u8, out: *Buf) void {
     var b1: [4200]u8 = undefined;
     var b2: [4200]u8 = undefined;
-    for (dirs(root, &b1, &b2)) |d| {
+    var b3: [4200]u8 = undefined;
+    var b4: [4200]u8 = undefined;
+    const pd = dirs(root, &b1, &b2);
+    const sd = skillDirs(root, &b3, &b4);
+    for ([_][]const u8{ pd[0], pd[1], sd[0], sd[1] }, 0..) |d, i| {
         if (d.len == 0) continue;
         const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch continue;
         defer sys.close(dfd);
@@ -133,6 +164,10 @@ pub fn list(root: []const u8, out: *Buf) void {
                 const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
                 off += e.reclen;
                 const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+                if (i >= 2) {
+                    if (nm.len > 0 and nm[0] != '.') add(out, root, nm); // a skill folder; add() skips one without SKILL.md
+                    continue;
+                }
                 if (!std.mem.endsWith(u8, nm, ".md") or nm.len < 4) continue;
                 add(out, root, nm[0 .. nm.len - 3]);
             }
@@ -149,7 +184,7 @@ fn add(out: *Buf, root: []const u8, name: []const u8) void {
     defer t.free();
     if (!load(root, name, &t)) return;
     const d = split(t.items()).description;
-    out.print("{s}{s}\n", .{ line[1..], d[0..@min(d.len, 80)] });
+    out.print("{s}{s}\n", .{ line[1..], skills.cut(d, 80) });
 }
 
 test "expand fills arguments" {

@@ -164,6 +164,10 @@ working.
   `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
   notes agents read at the start of every session, or edits the one there, and ends with what it
   wrote) are built in; a file with the same name replaces them.
+- A skill runs as `/NAME args` too (`.agents/skills/NAME/SKILL.md`, the project's first): its text
+  without front matter goes in a `<skill>` block that names its folder, the words after it follow.
+  A prompt file of the same name wins. This is how a skill marked `disable-model-invocation: true`,
+  which the model is never shown, is used at all.
 
 ## Background agents (←)
 
