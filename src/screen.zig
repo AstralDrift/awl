@@ -50,6 +50,9 @@ fn newLine() void {
 
 /// Empty the current line (a "\r\x1b[K" rewrite).
 fn clearLine() void {
+    if (anchor) |p| if (p.l + 1 >= lineCount() or head.l + 1 >= lineCount()) {
+        anchor = null; // its offsets would point into the new text
+    };
     text.truncate(lineStart(lineCount() - 1));
 }
 
@@ -129,11 +132,24 @@ pub fn scrollBy(rows: isize) void {
     if (scroll == 0) unseen = 0;
 }
 
+/// Columns a character takes: 2 for East Asian wide and emoji, else 1. The main blocks
+/// only; a rarer wide character counts 1.
+fn cells(c: []const u8) usize {
+    const cp = std.unicode.utf8Decode(c) catch return 1;
+    const wide = [_][2]u21{
+        .{ 0x1100, 0x115F },   .{ 0x2E80, 0x303E },   .{ 0x3041, 0xA4CF },   .{ 0xAC00, 0xD7A3 },
+        .{ 0xF900, 0xFAFF },   .{ 0xFE30, 0xFE4F },   .{ 0xFF00, 0xFF60 },   .{ 0xFFE0, 0xFFE6 },
+        .{ 0x1F300, 0x1F64F }, .{ 0x1F900, 0x1F9FF }, .{ 0x20000, 0x3FFFD },
+    };
+    for (wide) |r| if (cp >= r[0] and cp <= r[1]) return 2;
+    return 1;
+}
+
 /// One screen row of a line: bytes [a, b) and the last color set before a.
 const Row = struct { a: usize, b: usize, sgr: []const u8 };
 
 /// Split `l` into rows of at most `w` columns, after a space where the row has one.
-/// Escape sequences take no room; a UTF-8 sequence takes one column.
+/// Escape sequences take no room; a character takes `cells` columns.
 fn wrap(l: []const u8, w: usize, out: []Row) []Row {
     var n: usize = 0;
     var a: usize = 0;
@@ -154,7 +170,8 @@ fn wrap(l: []const u8, w: usize, out: []Row) []Row {
             continue;
         }
         const k = @min(std.unicode.utf8ByteSequenceLength(l[i]) catch 1, l.len - i);
-        if (cols == w) {
+        const cw = cells(l[i .. i + k]);
+        if (cols + cw > w and cols > 0) {
             if (n == out.len) return out[0..n];
             if (sp > a) { // break after the row's last space, so words stay whole
                 out[n] = .{ .a = a, .b = sp, .sgr = row_sgr };
@@ -170,7 +187,7 @@ fn wrap(l: []const u8, w: usize, out: []Row) []Row {
             n += 1;
         }
         i += k;
-        cols += 1;
+        cols += cw;
         if (l[i - k] == ' ') { // a row may break after this
             sp = i;
             sp_cols = cols;
@@ -269,10 +286,11 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
     sys.writeAll(sys.stdout, b.items()) catch {};
 }
 
-/// The cell at screen row `y`, column `x` (1-based) of the last frame; a row below the view
-/// counts as its last row, a column past the text as the row's end. Null over blank rows.
-fn at(x: usize, y: usize) ?Point {
-    if (shown_view == 0) return null;
+/// The cell at screen row `y`, column `x` (1-based) of the last frame; a column past the text
+/// is the row's end. A row below the view (the input, the status line) is null, or the view's
+/// last row when `clamp` (a drag that went there). Null over blank rows.
+fn at(x: usize, y: usize, clamp: bool) ?Point {
+    if (shown_view == 0 or (y > shown_view and !clamp)) return null;
     const from_top = shown_view - @min(@max(y, 1), shown_view);
     if (from_top >= shown_fill) return null;
     const s = shown[from_top];
@@ -286,8 +304,9 @@ fn at(x: usize, y: usize) ?Point {
             continue;
         }
         const k = @min(std.unicode.utf8ByteSequenceLength(l[i]) catch 1, end - i);
-        if (col == x) return .{ .l = s.l, .a = i, .b = i + k };
-        col += 1;
+        const cw = cells(l[i .. i + k]);
+        if (x < col + cw) return .{ .l = s.l, .a = i, .b = i + k }; // either half of a wide one
+        col += cw;
         i += k;
     }
     return .{ .l = s.l, .a = end, .b = end };
@@ -302,12 +321,12 @@ fn escEnd(l: []const u8, i: usize) usize {
 
 /// Mouse: a press starts a selection (and clears the last one), a drag moves its end.
 pub fn press(x: usize, y: usize) void {
-    anchor = at(x, y);
+    anchor = at(x, y, false);
     if (anchor) |p| head = p;
 }
 
 pub fn drag(x: usize, y: usize) void {
-    if (anchor != null) head = at(x, y) orelse return;
+    if (anchor != null) head = at(x, y, true) orelse return;
 }
 
 /// The selection as [start, end) positions (line, byte), or null.
@@ -442,6 +461,31 @@ test "selection: forward, backward, across lines, colors dropped; a click select
     drag(9, 3); // backward, past the end of the row
     selection(&b);
     try tt.expectEqualStrings("\nefg", b.items());
+    reset();
+}
+
+test "selection: wide characters take two columns; a press below the view selects nothing" {
+    reset();
+    feed("a日本b\n");
+    var rows: [8]Slot = undefined;
+    shown_fill = collect(2, 80, &rows);
+    @memcpy(shown[0..shown_fill], rows[0..shown_fill]);
+    shown_view = 2;
+    var b = Buf.init(1024);
+    defer b.free();
+    press(3, 2); // second half of 日
+    drag(6, 2); // b
+    selection(&b);
+    try tt.expectEqualStrings("日本b", b.items());
+    b.truncate(0);
+    press(1, 3); // the input row
+    drag(4, 3);
+    selection(&b);
+    try tt.expectEqual(@as(usize, 0), b.len);
+    var wr: [8]Row = undefined;
+    const rs = wrap("日本語", 4, &wr); // 6 columns: two rows of 4
+    try tt.expectEqual(@as(usize, 2), rs.len);
+    try tt.expectEqualStrings("日本", "日本語"[rs[0].a..rs[0].b]);
     reset();
 }
 

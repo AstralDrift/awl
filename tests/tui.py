@@ -1033,7 +1033,7 @@ def full_screen():
     p7, f7 = pty.fork()
     if p7 == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL, "--full"], dict(env, AWL_URL=f"http://127.0.0.1:{port7}", XDG_STATE_HOME=os.path.join(d, "state")))
+        os.execve(AWL, [AWL, "--full"], dict(env, AWL_URL=f"http://127.0.0.1:{port7}", XDG_STATE_HOME=os.path.join(d, "state"), EDITOR="true", VISUAL=""))
     fcntl.ioctl(f7, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     out = [b""]
 
@@ -1107,6 +1107,13 @@ def full_screen():
     os.write(f7, f"\x1b[<0;5;{r50}M".encode() + f"\x1b[<0;5;{r50}m".encode())  # a click, no drag
     until("no such text", 0.6)
     check("copy on select: a click without a drag copies nothing", b"\x1b]52;" not in out[0] and b"copied 1 lines" not in out[0], osc52())
+    out[0] = b""
+    os.write(f7, b"\x1b[<0;3;23M\x1b[<32;10;23M\x1b[<0;10;23m")  # a drag on the input row (status line is 24)
+    until("no such text", 0.6)
+    check("copy on select: a drag on the input row copies nothing", b"\x1b]52;" not in out[0], osc52())
+    out[0] = b""
+    os.write(f7, b"\x07")  # Ctrl-G: the editor ($EDITOR=true) gets the mouse back, awl takes it again after
+    check("Ctrl-G in full screen: drag reports off for the editor and on again after", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h") and b"\x1b[?1000l\x1b[?1002l\x1b[?1006l" in out[0], out[0][:200])
     out[0] = b""
     os.write(f7, b"/full\r")
     check("/full leaves: transcript printed on the normal screen", after_leave("row 60") and b"short reply" in out[0].split(b"\x1b[?1049l", 1)[1], out[0][-200:])
