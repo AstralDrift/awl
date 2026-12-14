@@ -641,7 +641,8 @@ assert len(rows) == 2 and "[sub] SUBPROMPT" in rows[0] and "[sub]" not in rows[1
 EOF2
 [ "$out" = "continued" ] || bad "agent tool -c" "out=$out"
 stop
-child=$(grep -l '"parent":' "$XDG_STATE_HOME"/awl/sessions/*.jsonl | tail -1)
+# the subagent written last, by time: names hold the pid, and by name 976 sorts after 1203 (a pid namespace)
+child=$(grep -l '"parent":' "$XDG_STATE_HOME"/awl/sessions/*.jsonl | xargs ls -t | head -1)
 cat >"$W/subf.json" <<EOF2
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"FOLLOWUP","session":"$child"}},{"name":"agent","arguments":{"prompt":"x","session":"$W/subc.json"}},{"name":"agent","arguments":{"prompt":"  "}}]},
  {"content":"second answer"},
