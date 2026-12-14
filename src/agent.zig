@@ -1832,6 +1832,7 @@ const ToolEv = struct {
     exit: ?u32 = null,
     job: ?usize = null,
     network: bool = false,
+    early: ?u64 = null,
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
     fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
@@ -1839,6 +1840,7 @@ const ToolEv = struct {
         e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
+        e.early = tools.verdict.early_ms;
         e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
         if (!std.mem.eql(u8, name, "bash")) return;
         switch (ran) {
@@ -1860,6 +1862,7 @@ const ToolEv = struct {
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
+        if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
         session.eventEnd();
     }

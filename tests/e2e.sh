@@ -587,8 +587,14 @@ serve "$W/subp.json" --mode length # chunked mode sends 144 KB of arguments in 7
 t0=$(date +%s%N)
 out=$(cd "$W/subc" && "$AWL" -p fan 2>"$W/err")
 ms=$((($(date +%s%N) - t0) / 1000000))
-python3 - "$LOG" <<'EOF2' && [ "$out" = "parent done" ] && [ $ms -lt 1900 ] && ok "agent tool: three subagents run at once (${ms} ms for three of 1 s), a 144 KB prompt arrives whole" || bad "agent tool parallel" "ms=$ms out=$out $(tail -3 "$W/err")"
-import json, sys
+python3 - "$LOG" "$XDG_STATE_HOME/awl/sessions" <<'EOF2' && [ "$out" = "parent done" ] && [ $ms -lt 1900 ] && ok "agent tool: three subagents run at once (${ms} ms for three of 1 s), a 144 KB prompt arrives whole; each record says who let it and how long it ran" || bad "agent tool parallel" "ms=$ms out=$out $(tail -3 "$W/err")"
+import json, sys, glob
+# the parent's tool records: by, as for a call started alone; early + ms covers the 1 s each child ran
+sess = [f for f in glob.glob(sys.argv[2] + "/*.jsonl") if '"content":"fan"' in open(f).read() and '"parent":' not in open(f).read()]
+assert len(sess) == 1, sess
+ev = [json.loads(l) for l in open(sess[0]) if l.startswith('{"awl":"tool"')]
+assert [(e["tool"], e["status"], e.get("by")) for e in ev] == [("agent", "ok", "mode")] * 3, ev
+assert all(e.get("early", 0) + e["ms"] >= 900 for e in ev) and ev[2]["early"] >= 900 and ev[2]["ms"] < 500, ev
 r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
 assert len(r) == 5, len(r)
 assert sorted(len(x["messages"][-1]["content"]) for x in r[1:4]) == [1, 1, 144000], [len(x["messages"][-1]["content"]) for x in r[1:4]]

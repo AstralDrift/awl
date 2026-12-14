@@ -35,7 +35,8 @@ Esc, or the parent dying, stops it and its command. Its session file names the p
 `/resume` and ← skip it (`awl log` marks it `[sub]`); its tokens count as the parent's (status line, `/usage`, `--output-format json`); the
 model can send it a follow-up by session (only a subagent of the current session, one call at a time);
 with `AWL_SANDBOX=off` it runs no commands, and it never gets the network. Agent calls next to each other in one
-reply run at once, after the calls before them. The tool list sent with every request grows by 543 bytes (542 and a comma).
+reply run at once, after the calls before them; each one's `tool` record says who let it (`by`), and
+`early` holds how long it ran before its turn ([docs/log.md](docs/log.md)). The tool list sent with every request grows by 543 bytes (542 and a comma).
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives

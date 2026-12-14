@@ -200,7 +200,7 @@ while it ran) is an event with `"status":"unfinished"` and `"t":null`. See [log.
 
 ## Tool results
 
-The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a read-only subagent whose final reply is the result; [using.md](using.md#subagents)); the model searches through `bash`. A call
+The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`. A call
 to any other name gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
 2026-12, it goes on to point at bash). A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
 

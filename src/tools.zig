@@ -92,7 +92,7 @@ pub var ask: ?*const fn () Answer = null;
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
 pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
-pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false } = .{};
+pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null } = .{};
 
 fn refuse(by: By) void {
     verdict = .{ .status = if (by == .user) .declined else .refused, .by = by };
@@ -482,6 +482,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
     } else if (eq(u8, name, "agent") and !subagent) {
+        const turn_t0 = sys.nowNs();
         const p = std.json.parseFromSliceLeaky(struct { prompt: Str, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.prompt.v});
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
@@ -489,11 +490,11 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             verdict.status = .invalid;
             return r;
         }
+        // One startAgents started passes here without a question (it starts only those); gate sets `by`.
+        if (!try gate(name, false, p.prompt.v, out)) return r;
         // Started already with the others of this reply (startAgents), else now.
-        var s = takeSub(args) orelse blk: {
-            if (!try gate(name, false, p.prompt.v, out)) return r;
-            break :blk startSub(args, p.prompt.v, sp, out) orelse return r;
-        };
+        var s = takeSub(args) orelse startSub(args, p.prompt.v, sp, out) orelse return r;
+        if (s.t0 < turn_t0) verdict.early_ms = (turn_t0 - s.t0) / std.time.ns_per_ms;
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
             return e;
@@ -530,7 +531,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
 // comes back in its call's place. A subagent session runs one call at a time (flock on its file).
 
 const sub_ms = 30 * 60 * 1000;
-const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, lock: sys.fd_t, from: u64, deadline: u64, file_b: [512]u8 = undefined, file_n: usize = 0 };
+const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, lock: sys.fd_t, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
 
@@ -550,7 +551,7 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
 /// locked for the run; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
 /// /proc/PID/cmdline). Null when it cannot start; why is in `out`.
 fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) ?Sub {
-    var s = Sub{ .args = args, .pid = 0, .fd = -1, .lock = -1, .from = 0, .deadline = sys.nowNs() + sub_ms * std.time.ns_per_ms };
+    var s = Sub{ .args = args, .pid = 0, .fd = -1, .lock = -1, .from = 0, .t0 = sys.nowNs() };
     if (sess) |x| {
         if (x.len >= s.file_b.len) return null; // isChild passed: a path in the sessions folder
         @memcpy(s.file_b[0..x.len], x);
@@ -1858,7 +1859,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var total: usize = 0;
     var dropped: usize = 0;
     var tn: usize = 0; // bytes written into tail ring (monotonic)
-    const deadline = if (sub) |x| x.deadline else sys.nowNs() + timeout_ms * std.time.ns_per_ms;
+    const deadline = if (sub) |x| x.t0 + sub_ms * std.time.ns_per_ms else sys.nowNs() + timeout_ms * std.time.ns_per_ms;
     var timed_out = false;
     var cancelled = false;
     var chunk: [16384]u8 = undefined;
