@@ -846,7 +846,7 @@ todo_hidden()
 
 
 class Screen:
-    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/J/K, SGR and DEC modes ignored."""
+    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):
         self.rows, self.cols, self.lines, self.y, self.x = rows, cols, [""], 0, 0
 
@@ -855,6 +855,10 @@ class Screen:
         i = 0
         while i < len(s):
             c = s[i]
+            if c == "\x1b" and s[i + 1:i + 2] == "]":  # OSC (the window title): not text
+                m = re.match(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)?", s[i:])
+                i += len(m.group(0))
+                continue
             if c == "\x1b":
                 m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
                 if not m:
@@ -869,6 +873,8 @@ class Screen:
                     self.lines[self.y] = self.lines[self.y][:self.x]
                 elif op == "K":
                     self.lines[self.y] = self.lines[self.y][:self.x]
+                elif op == "G":  # a column on the screen row: lines here are not wrapped, so on the line's last row
+                    self.x = len(self.lines[self.y]) // self.cols * self.cols + n - 1
                 i += len(m.group(0))
                 continue
             if c == "\r":
@@ -927,7 +933,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 21 of 21 \u00b7 11 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 22 of 22 \u00b7 12 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -992,6 +998,98 @@ def think_view():
 
 
 think_view()
+
+
+def think_levels():
+    """The thinking view: `full` prints every thought into the scrollback and keeps it after the reply, with the
+    timer and the typed draft under the line being written; `off` prints none, Ctrl-O while it thinks switches
+    peek to full, /think last shows the turn's thoughts, and a long one stays inside the full screen."""
+    d = tempfile.mkdtemp()
+    first = " ".join("ta%d" % i for i in range(60))
+    second = " ".join("tb%d" % i for i in range(60))
+    sp = os.path.join(d, "s.json")
+    json.dump([{"reasoning": first, "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}], "pace": 0.01},
+               {"reasoning": second, "content": "levels done", "pace": 0.01}], open(sp, "w"))
+    words = set(first.split()) | set(second.split())
+    strip = lambda b: re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace"))
+    for view in ("full", "off", "ctrl-o"):
+        srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        port_t = srv_t.stdout.readline().decode().strip()
+        e = dict(env, AWL_URL=f"http://127.0.0.1:{port_t}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto")
+        if view != "ctrl-o":
+            e["AWL_THINK_VIEW"] = view
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], e)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 80, 0, 0))
+        scr = Screen(50, 80)
+        got = [b""]
+        drafted = [False]
+        def pump(pat, secs, on_think=None):
+            end = time.time() + secs
+            while pat not in got[0] and time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    chunk = os.read(f, 65536)
+                    got[0] += chunk
+                    scr.feed(chunk)
+                    if on_think and "ta5 " in strip(got[0]):
+                        on_think()
+                        on_think = None
+                    if "∴ thought" not in strip(got[0]) and any(l.rstrip().endswith("› xyz") for l in scr.lines) and any(re.search(r"ta\d*$", l.rstrip()) for l in scr.lines):
+                        drafted[0] = True
+        pump(b"\xe2\x80\xba ", 3)
+        got[0] = b""
+        os.write(f, b"go\r")
+        pump(b"levels done", 15, (lambda: os.write(f, b"\x0f" if view == "ctrl-o" else b"xyz")) if view != "off" else None)
+        out = strip(got[0])
+        shown = set(re.findall(r"t[ab]\d+", " ".join(scr.lines)))
+        if view == "full":
+            check("think full: every word of both thoughts stays on screen after the reply", words <= shown and "levels done" in " ".join(scr.lines), sorted(words - shown)[:8])
+            check("think full: mid-paragraph, the timer and the typed draft show under the line being written", drafted[0], scr.lines[-8:])
+        elif view == "off":
+            check("think off: no reasoning text is printed", not re.search(r"t[ab]\d+", out) and "∴ thought" in out, out[-400:])
+            check("think off: a view the user chose gets no hint on the ∴ line", not re.search(r"∴ thought [\d.]+s ·", out), out[-400:])
+            got[0] = b""
+            os.write(f, b"/think last\r")
+            pump("end of thoughts".encode(), 5)
+            last = strip(got[0])
+            check("/think last: both thoughts of the turn, in full", words <= set(re.findall(r"t[ab]\d+", last)) and "thought 1 of 2" in last and "thought 2 of 2" in last, last[-400:])
+            got[0] = b""
+            os.write(f, b"/think\r")
+            pump(b"Ctrl-O cycles", 5)
+            check("/think: names the current view", "thinking off" in strip(got[0]), strip(got[0])[-200:])
+        else:
+            check("think Ctrl-O: peek turns to full mid-thought, and the whole thought is printed", set(first.split()) <= shown, sorted(set(first.split()) - shown)[:8])
+        os.kill(p, signal.SIGKILL)
+        os.waitpid(p, 0)
+        srv_t.kill()
+    # --full: /think last with a thought far past awl's 8 KB output buffer is drawn on the screen, not written raw over it
+    big = " ".join("tc%d" % i for i in range(3000))
+    json.dump([{"reasoning": big, "content": "big done"}], open(sp, "w"))
+    srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    port_t = srv_t.stdout.readline().decode().strip()
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL, "--full"], dict(env, AWL_URL=f"http://127.0.0.1:{port_t}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_THINK_VIEW="off"))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
+    got = [b""]
+    pump(b"\xe2\x80\xba", 3)
+    os.write(f, b"go\r")
+    pump(b"big done", 10)
+    got[0] = b""
+    os.write(f, b"/think last\r")
+    pump(b"end of thoughts", 5)
+    pump(b"never", 0.5)
+    out = got[0].decode("utf-8", "replace")
+    check("think --full: a 20 KB thought in /think last is drawn on the screen, never written raw past it", "end of thoughts" in out and re.search(r"tc29\d\d", out) and big[:9000] not in out, ("end of thoughts" in out, big[:9000] not in out))
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv_t.kill()
+
+
+think_levels()
 
 
 def forming_view():
