@@ -176,6 +176,7 @@ pub fn liveRows(b: *@import("buf.zig").Buf, w: usize) void {
     var fb: [64]u8 = undefined;
     b.add(formingLabel(&fb));
     b.add(tasksLabel(&fb));
+    b.add(thinkLabel(&fb));
     if (queued > 0) {
         b.print(" · {d} queued", .{queued});
         cols += 11;
@@ -204,14 +205,44 @@ var thinking = false;
 var think_start: u64 = 0;
 var tail: [4096]u8 = undefined; // the newest reasoning text, for the live rows
 var tail_n: usize = 0;
-pub var think_rows: usize = 6; // AWL_THINK_ROWS: reasoning rows shown while the model thinks (0: timer only)
+pub var think_rows: usize = 6; // AWL_THINK_ROWS: reasoning rows shown while the model thinks in `peek`
 var thought_rows: usize = 0; // rows the last thoughtRows() wrote
 
-pub fn reasoning(s: []const u8) void {
-    if (!color or oneshot) return;
+/// How much of the model's reasoning shows (AWL_THINK_VIEW, /think, Ctrl-O while it works). A view
+/// only: what the model is sent and its token budget do not change.
+pub const ThinkView = enum { off, peek, full };
+pub var think_view: ThinkView = .peek;
+
+// This turn's reasoning, every thought in order, for /think last.
+var thoughts = @import("buf.zig").Buf.init(4 << 20);
+var thought_ends: [128]struct { end: usize, ms: u64 } = undefined;
+var thought_n: usize = 0;
+var thought_open = false;
+var thought_at: usize = 0; // where the open thought starts in `thoughts`
+var thought_t0: u64 = 0;
+var thought_hinted = false; // the first folded thought says how to read it
+
+/// A new turn: forget the last one's thoughts.
+pub fn newTurn() void {
+    thoughts.reset();
+    thought_n = 0;
+    thought_open = false;
+}
+
+pub fn reasoning(s0: []const u8) void {
+    if (oneshot) return;
+    const s = if (thought_open) s0 else std.mem.trimStart(u8, s0, " \t\r\n");
+    if (s.len == 0) return;
+    if (!thought_open) {
+        thought_open = true;
+        thought_at = thoughts.len;
+        thought_t0 = sys.nowNs();
+    }
+    thoughts.add(s);
+    if (!color) return;
     if (!thinking) {
         thinking = true;
-        think_start = sys.nowNs();
+        think_start = thought_t0;
         tail_n = 0;
     }
     defer if (screen.on) requestDraw();
@@ -224,6 +255,7 @@ pub fn reasoning(s: []const u8) void {
         tail[tail_n] = c;
         tail_n += 1;
     }
+    if (think_view == .full) return printThought(s);
     if (screen.on) return;
     const now = sys.nowNs();
     if (now -| last_live < 33 * std.time.ns_per_ms) return; // ~30 frames/s at most; tick() catches up
@@ -233,12 +265,78 @@ pub fn reasoning(s: []const u8) void {
 }
 var last_live: u64 = 0;
 
+/// `full`: reasoning goes into the scrollback, dim, as it streams.
+fn printThought(s: []const u8) void {
+    if (s.len == 0) return;
+    put(muted());
+    putSafe(s);
+    put(reset());
+    bol = s[s.len - 1] == '\n';
+    flush();
+}
+
+/// Ctrl-O while the model works: off → peek → full → off. Going to `full` mid-thought prints
+/// what came so far; leaving it ends the line so the live rows start on their own.
+pub fn cycleThink() void {
+    setThink(switch (think_view) {
+        .off => .peek,
+        .peek => .full,
+        .full => .off,
+    });
+    think_label_until = sys.nowNs() + 3 * std.time.ns_per_s;
+}
+var think_label_until: u64 = 0;
+
+pub fn setThink(v: ThinkView) void {
+    if (v == think_view) return;
+    const was = think_view;
+    think_view = v;
+    draft_changed = true;
+    if (!thinking) return;
+    if (v == .full) {
+        thought_rows = 0;
+        printThought(thoughts.items()[thought_at..]);
+    } else if (was == .full and !bol) {
+        put("\n");
+        bol = true;
+        flush();
+    }
+}
+
+/// " · thinking full · Ctrl-O" on the timer line for a few seconds after Ctrl-O.
+fn thinkLabel(b: []u8) []const u8 {
+    if (sys.nowNs() > think_label_until) return b[0..0];
+    return std.fmt.bufPrint(b, " · thinking {s} · Ctrl-O", .{@tagName(think_view)}) catch b[0..0];
+}
+
+/// /think last: every thought of the last turn in full, in order.
+pub fn showThoughts() void {
+    if (thoughts.len == 0) return note("no thoughts this turn", .{});
+    endMessage();
+    const all = thoughts.items();
+    const n = thought_n + @intFromBool(thought_n == 0 or thought_ends[thought_n - 1].end < all.len);
+    var at: usize = 0;
+    for (0..n) |i| {
+        const end = if (i < thought_n) thought_ends[i].end else all.len;
+        if (i < thought_n) {
+            print("{s}∴ thought {d} of {d} · {d:.1}s{s}\n", .{ muted(), i + 1, n, @as(f64, @floatFromInt(thought_ends[i].ms)) / 1e3, reset() });
+        } else print("{s}∴ thought {d} of {d}{s}\n", .{ muted(), i + 1, n, reset() });
+        const t = std.mem.trimEnd(u8, all[at..end], " \t\r\n");
+        putSafe(t);
+        put("\n");
+        at = end;
+    }
+    print("{s}── end of thoughts ──{s}\n", .{ muted(), reset() });
+    flush();
+}
+
 /// The end of the reasoning, word-wrapped to `w` columns, as the last `think_rows` rows
 /// ("\r\n" after each). Widths are counted in bytes: never more than the columns a row
 /// really takes, so a row cannot spill onto a second line and break the redraw.
 fn thoughtRows(b: []u8, w: usize) []const u8 {
     thought_rows = 0;
-    const room = @min(think_rows, @as(usize, sys.termRows()) -| (panel_rows + 4));
+    const rows = if (think_view == .peek) think_rows else 0;
+    const room = @min(rows, @as(usize, sys.termRows()) -| (panel_rows + 4));
     if (!thinking or room == 0 or w < 12) return b[0..0];
     const ww = w - 2;
     var st: usize = 0;
@@ -296,7 +394,7 @@ pub fn liveStart() void {
 pub fn tick() void {
     if (!color or oneshot or quiet or capture != null) return;
     if (screen.on) return drawNow(); // the timer, the draft, any output held back
-    if (thinking) return drawLive(); // the timer runs on while the reasoning rows stand still
+    if (thinking and think_view != .full) return drawLive(); // the timer runs on while the reasoning rows stand still
     if (!bol or on > 0) return;
     const now = sys.nowNs();
     const changed = draft_changed;
@@ -329,6 +427,9 @@ fn drawLive() void {
     const tl = tasksLabel(b[n..]);
     n += tl.len;
     cols += tl.len -| 2; // "☰" is 3 bytes, 1 column
+    const kl = thinkLabel(b[n..]);
+    n += kl.len;
+    cols += kl.len -| 2; // two "·"
     if (queued > 0) {
         const q = std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch "";
         n += q.len;
@@ -486,11 +587,23 @@ fn panel(b: []u8, w: usize) []const u8 {
 }
 
 fn endThinking() void {
+    if (thought_open) {
+        thought_open = false;
+        if (thought_n < thought_ends.len) {
+            thought_ends[thought_n] = .{ .end = thoughts.len, .ms = (sys.nowNs() - thought_t0) / std.time.ns_per_ms };
+            thought_n += 1;
+        }
+    }
     if (!thinking) return;
     thinking = false;
     const secs = @as(f64, @floatFromInt(sys.nowNs() - think_start)) / 1e9;
-    if (!screen.on) put(if (live) "" else "\r\x1b[K"); // put() clears a live area of any height
-    print("{s}∴ thought {d:.1}s{s}\n", .{ muted(), secs, reset() });
+    if (think_view == .full and !bol) {
+        put("\n");
+    } else if (!screen.on) put(if (live) "" else "\r\x1b[K"); // put() clears a live area of any height
+    bol = true;
+    const hint = think_view != .full and !thought_hinted;
+    thought_hinted = thought_hinted or hint;
+    print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · /think last shows it, /think full prints it all" else "", reset() });
 }
 
 var started = false; // has this message printed any text yet

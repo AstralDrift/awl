@@ -65,7 +65,8 @@ const usage =
     \\     AWL_THINK_MAX=N (any server: stop a reply that thinks past N tokens, then act)
     \\     AWL_THINKING (off: ask the chat template for no thinking on every request)
     \\     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
-    \\     AWL_THINK_ROWS (reasoning rows shown live, default 6; 0: timer only)
+    \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
+    \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
     \\     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
@@ -202,6 +203,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_THINKING")) |s| agent.thinking = !std.mem.eql(u8, s, "off");
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
     ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 6), 64);
+    if (ui.think_rows == 0) ui.think_view = .off; // AWL_THINK_ROWS=0 meant the timer only before AWL_THINK_VIEW
+    if (sys.getenv("AWL_THINK_VIEW")) |v| ui.think_view = std.meta.stringToEnum(ui.ThinkView, v) orelse die("AWL_THINK_VIEW must be off, peek or full", .{});
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
     if (sys.getenv("AWL_MODE")) |s| tools.mode = std.meta.stringToEnum(tools.Mode, s) orelse die("AWL_MODE must be auto, ask or plan", .{});
     if (skip_perms) tools.mode = .auto;

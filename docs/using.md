@@ -24,7 +24,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
 | ← | at an empty prompt: agents and sessions |
 | Ctrl-P | switch model |
-| Ctrl-O | show a long draft in full, or the last tool output |
+| Ctrl-O | show a long draft in full, or the last tool output; while the model works, cycle the thinking view (`off`, `peek`, `full`) |
 | Ctrl-T | show or hide the task checklist |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
@@ -49,12 +49,23 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/undo` | undo the last turn's file edits |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
 | `/expand` | the last tool output in full |
+| `/think [VIEW]` | how much of the model's reasoning shows: `off`, `peek` or `full`; `/think last` prints the last turn's thoughts in full |
 | `/context` | context use and files touched |
 | `/usage` | tokens by request and by turn |
 | `/compact` | free up context now |
 | `/full` | full-screen mode on or off |
 | `/theme` | reload the theme colors |
 | `/quit` | leave awl (also `/exit`, Ctrl-D) |
+
+## Thinking
+
+While the model reasons, awl shows one of three views. `peek` (the default) shows the newest few
+rows above the timer, then folds them into one `∴ thought 2.1s` line. `full` prints the whole
+reasoning, dimmed, into the scrollback as it streams, and keeps it. `off` shows only the
+`∴ thought` line. Press Ctrl-O while the model works to cycle the view, or set it with `/think VIEW`
+or `AWL_THINK_VIEW`. `/think last` prints every thought of the last turn in full, numbered, so a
+thought that folded or scrolled past before a tool call can still be read. The view is a display
+choice only: what the model is sent and its token budget do not change.
 
 A mistyped command names the one you meant. A command typed while the model works runs when the
 turn ends. A message queued with Enter that the model did not get to before it finished is sent

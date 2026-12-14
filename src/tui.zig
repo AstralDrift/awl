@@ -856,6 +856,7 @@ fn key(c: u8) void {
             ui.draft_changed = true;
         },
         20 => _ = ui.togglePlan(), // Ctrl-T
+        15 => ui.cycleThink(), // Ctrl-O: how much reasoning shows
         22 => ui.note(paste_hint, .{}), // Ctrl-V
         else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{c}),
     }
@@ -1231,6 +1232,14 @@ fn command(text: []const u8) ?bool {
         }
     } else if (eq(u8, text, "/expand")) {
         ui.expand();
+    } else if (eq(u8, text, "/think") or std.mem.startsWith(u8, text, "/think ")) {
+        const arg = std.mem.trim(u8, text[6..], " ");
+        if (eq(u8, arg, "last")) {
+            ui.showThoughts();
+        } else if (std.meta.stringToEnum(ui.ThinkView, arg)) |v| {
+            ui.setThink(v);
+            ui.note("thinking {s}", .{@tagName(v)});
+        } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles while it works · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
     } else if (eq(u8, text, "/theme")) {
         ui.loadTheme();
         ui.note("theme reloaded", .{});
@@ -1655,6 +1664,7 @@ const commands = [_]Cmd{
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
     .{ .name = "/expand", .desc = "the last tool output in full" },
+    .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
     .{ .name = "/compact", .desc = "summarize to free up context" },
@@ -1713,7 +1723,7 @@ const help_keys = [_][2][]const u8{
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
     .{ "←", "at an empty prompt: agents & sessions (resume, fork)" },
     .{ "Ctrl-P", "switch model" },
-    .{ "Ctrl-O", "show a long draft in full, or the last tool output" },
+    .{ "Ctrl-O", "the draft or last tool output; mid-turn: cycle thinking" },
     .{ "Ctrl-T", "show or hide the task checklist" },
     .{ "Ctrl-G", "write the prompt in $EDITOR" },
     .{ "Ctrl-L", "clear the screen" },
