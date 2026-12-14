@@ -37,7 +37,7 @@ command. The picker and `/help` list skills from the index read at startup. A sk
 
 **A repository's own skills and prompt files load only in a trusted folder.** `.agents/skills` in a
 cloned repository went to the model unasked, and `.agents/prompts/review.md` replaced `/review`. Now
-the TUI asks once (y, a: always, kept in `~/.config/awl/trusted`, read whole however long), and `-p`
+the TUI asks once (y, a: always, kept in `~/.config/awl/trusted`, one folder a line, read whole up to 64 MiB; a path with a line break is asked about each time, never kept), and `-p`
 loads them only with `--trust` or that line, saying on stderr how many skills and prompt files it
 skipped (those that would load, not every folder). A skill without `name:` takes its folder's name;
 a bad name, or two skills of one name, is noted with both files. awl loads 512 skills (it loaded 32

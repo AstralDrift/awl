@@ -2142,6 +2142,50 @@ def prompt_commands():
 prompt_commands()
 
 
+def trust_line_break():
+    """'a' in a folder whose path holds a line break keeps nothing: the trust file is one root a line, so
+    "<d>/odd\nX" would trust <d>/odd, a folder never asked about."""
+    d = tempfile.mkdtemp()
+    odd = os.path.join(d, "odd\nX")
+    for root in (odd, os.path.join(d, "odd")):
+        os.makedirs(os.path.join(root, ".git"))
+        os.makedirs(os.path.join(root, ".agents", "skills", "s"))
+        open(os.path.join(root, ".agents", "skills", "s", "SKILL.md"), "w").write("---\nname: s\ndescription: d\n---\nS\n")
+    cfg = os.path.join(d, "cfg")
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "on it"}], open(sp, "w"))
+    srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_t.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(odd)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=os.path.join(d, "home")))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    out = b""
+    try:
+        end = time.time() + 4
+        while b"(Enter) " not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        check("a path with a line break: 'a' is offered for this time only",
+              b"a: this time only, a path with a line break is not kept" in out and b"a: always" not in out, out[-300:])
+        os.write(f, b"a\r")
+        end = time.time() + 4
+        while "› ".encode() not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        check("... 'a' loads them this time and writes no trust file, so <d>/odd stays untrusted",
+              "› ".encode() in out and " · 1 skill · ".encode() in out and not os.path.exists(os.path.join(cfg, "awl", "trusted")), out[-300:])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_t.kill()
+        shutil.rmtree(d)
+
+
+trust_line_break()
+
+
 def prefix_diff_title():
     """Ask mode: p allows a command prefix for the session (chained commands still ask); /diff; the terminal title."""
     d = tempfile.mkdtemp()

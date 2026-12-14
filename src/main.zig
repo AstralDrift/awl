@@ -353,21 +353,24 @@ noinline fn trustExisting(root: []const u8, ask: bool) void {
     }
 }
 
-/// Ask whether the project's `n` skills and `np` prompt files may load: y this run, a always (a line in `trust_path`), anything
-/// else no. Before the TUI takes the terminal, so a plain line read.
+/// Ask whether the project's `n` skills and `np` prompt files may load: y this run, a always (a line in `trust_path`; this run
+/// only when `root` holds a line break), anything else no. Before the TUI takes the terminal, so a plain line read.
 fn askTrust(root: []const u8, n: usize, np: usize, trust_path: []const u8) bool {
     const skills = @import("skills.zig");
     var c1: [4200]u8 = undefined;
     var c2: [4200]u8 = undefined;
     var ob: [80]u8 = undefined;
     var qb: [9000]u8 = undefined;
-    const q = std.fmt.bufPrint(&qb, "{s}/.agents has {s} written by this repository's authors. Loaded, the model is told of the skills, and /NAME sends a prompt file.\nLoad them? y: this time · a: always for {s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np), skills.clean(&c2, root) }) catch return false;
+    // the trust file is one root a line: a path with a line break would trust another folder
+    const keep = std.mem.indexOfAny(u8, root, "\r\n") == null;
+    const always: [2][]const u8 = if (keep) .{ "a: always for ", skills.clean(&c2, root) } else .{ "a: this time only, a path with a line break is not kept", "" };
+    const q = std.fmt.bufPrint(&qb, "{s}/.agents has {s} written by this repository's authors. Loaded, the model is told of the skills, and /NAME sends a prompt file.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np), always[0], always[1] }) catch return false;
     sys.writeAll(sys.stdout, q) catch {};
     var ab: [64]u8 = undefined;
     const got = sys.read(sys.stdin, &ab) catch 0;
     const a = std.mem.trim(u8, ab[0..got], " \t\r\n");
     if (a.len == 0 or (a[0] != 'y' and a[0] != 'Y' and a[0] != 'a' and a[0] != 'A')) return false;
-    if ((a[0] == 'a' or a[0] == 'A') and trust_path.len > 0) {
+    if ((a[0] == 'a' or a[0] == 'A') and keep and trust_path.len > 0) {
         // ~/.config, then ~/.config/awl: an existing folder is fine
         var zb: [4200]u8 = undefined;
         const awl_dir = std.fs.path.dirname(trust_path) orelse return true;
