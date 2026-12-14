@@ -6,6 +6,27 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.2.0 (2026-12-13)
+
+**`fetch`: a web page as text** ([docs/safety.md](docs/safety.md)). A sixth tool, `fetch {url}`, does a GET with
+awl's own TLS (up to 5 redirects, 8 MB), turns HTML into plain text, saves it under `/tmp` and shows it the way
+`read` shows a file. It needs nothing installed where commands run, and it follows the same network rules as
+bash with `network: true`. On Terminal-Bench's sqlite-db-truncate (Inkling 2 Mini, 3 runs each) it passed 3/3
+in 324–464 s; without it 2/3 passed, and the passing runs took 377 and 658 s.
+
+**The system prompt says whether the network is on.** Without a sandbox, the prompt now says "network on"
+(or that `AWL_NETWORK=off` refuses network commands); the bash `network` flag is described as "the command
+uses the internet". A model that thought it had no internet stops guessing.
+
+**Fewer full prompt re-reads.** Old tool output is elided only when that frees at least 10% of the window,
+or at any size once the prompt is at 80%. Each elision makes the server re-read the whole prompt. A replay of
+the 11 Terminal-Bench trials that elided gave 12 elisions instead of 21 and no context resets.
+
+**A rebase a command leaves can't run programs on your `--continue`** ([docs/safety.md](docs/safety.md), issue #22).
+When awl ends, a `.git/rebase-merge` or `.git/sequencer` that a command left or extended is moved to
+`<name>.awl-refused` if it would run a program or apply merge options on your own `git rebase --continue` or
+`git cherry-pick --continue`. A rebase you started before awl stays.
+
 **Copy on select in full-screen mode** ([docs/using.md](docs/using.md)). In `awl --full` a drag over the
 conversation highlights the text and copies it on release, the way `/copy` does (OSC 52), with the same
 "copied N lines" note. A click copies nothing; Shift-drag is still the terminal's selection.
