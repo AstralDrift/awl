@@ -440,7 +440,9 @@ stop
 python3 -c 'import http.server
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s): s.send_response(401); s.send_header("Content-Length", "0"); s.end_headers()
-    do_POST = do_GET
+    def do_POST(s):  # read the request first: a close with unread bytes is a reset, which can beat the 401 to awl
+        s.rfile.read(int(s.headers.get("Content-Length", 0)))
+        s.do_GET()
     def log_message(s, *a): pass
 h = http.server.HTTPServer(("127.0.0.1", 0), H); print(h.server_port, flush=True); h.serve_forever()' >"$W/p401" &
 K401=$!
