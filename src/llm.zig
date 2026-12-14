@@ -124,6 +124,8 @@ pub var detail: [512]u8 = undefined;
 /// HTTP status of the last non-200 reply (0 when the failure was not an HTTP status).
 pub var last_status: u16 = 0;
 pub var detail_len: usize = 0;
+/// The wait the last non-200 reply asked for (Retry-After, retry-after-ms), in ms; null when it named none.
+pub var retry_ms: ?u64 = null;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
 pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
 var key: []const u8 = ""; // the key of the request in progress
@@ -242,6 +244,7 @@ fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, b
 
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
+    retry_ms = null;
     key = cfg.key orelse "";
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
@@ -255,6 +258,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         }
         setDetail(eb.items());
         last_status = r.status;
+        retry_ms = r.retry_ms;
         return error.Status;
     }
     var events: usize = 0;

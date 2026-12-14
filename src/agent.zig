@@ -933,6 +933,8 @@ const cut_note = "[Your last reply hit the output token limit before it finished
 const cut_call_note = "[not run: your reply hit the output token limit while writing this tool call, so its arguments were incomplete. Make the call again with less text in one call (write a long file in several smaller steps).]";
 
 pub var max_retries: u32 = 5;
+/// The longest Retry-After awl waits out; a longer one (a daily quota) fails the request at once.
+const max_wait_ms: u64 = 600_000;
 var cap_max: u32 = 0;
 /// Ctrl-C during a request made outside the step loop (the summary before a step): run() ends on it.
 var cancel_pending = false;
@@ -1021,7 +1023,7 @@ fn dropReasoning() bool {
     return true;
 }
 
-/// One model request, retried with backoff (1, 2, 4, 8, 16 s) on failures that are
+/// One model request, retried with backoff (1, 2, 4, 8, 16 s, or the server's Retry-After) on failures that are
 /// usually transient: connection loss, 408/425/429/5xx, provider error events. Only
 /// retried while nothing of the reply has arrived, so output is never duplicated.
 /// `with_msgs`: the conversation goes between head and tail. It is read again on each attempt, since a
@@ -1071,10 +1073,17 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 continue;
             }
             if (!transient or attempt >= max_retries or turn.content.len > 0 or turn.n > 0) return e;
-            const secs = @as(u32, 1) << @intCast(@min(attempt, 4));
+            // The server's own wait when it names one (a rate limit's window: retrying sooner is refused
+            // again and spends the retries), else 1, 2, 4, 8, 16 s.
+            const asked = if (e == error.Status) llm.retry_ms else null;
+            const ms = asked orelse @as(u64, 1000) << @intCast(@min(attempt, 4));
             ui.endMessage();
-            ui.note("model request failed ({s}); retry {d}/{d} in {d} s", .{ if (e == error.Status) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, secs });
-            if (try http.wait(sys.sigfd, @intCast(secs * 1000))) return error.Cancel;
+            if (ms > max_wait_ms) {
+                ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ ms / 1000, max_wait_ms / 1000 });
+                return e;
+            }
+            ui.note("model request failed ({s}); retry {d}/{d} in {d} s{s}", .{ if (e == error.Status) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, (ms + 999) / 1000, if (asked != null) " (Retry-After)" else "" });
+            if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };
         requestRecord(t_wall, t0, countUsage(sent), null);

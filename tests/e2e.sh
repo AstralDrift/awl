@@ -404,6 +404,20 @@ ms=$((($(date +%s%N) - t0) / 1000000))
 [ "$out" = "recovered" ] && grep -q "retry 1/5 in 1 s" "$W/rerr" && grep -q "retry 2/5 in 2 s" "$W/rerr" && [ $ms -ge 2900 ] && ok "503 + 429 retried (${ms} ms)" || bad "retry" "out=$out ms=$ms $(cat "$W/rerr")"
 [ "$(wc -l <"$LOG")" -eq 3 ] && ok "retried requests sent" || bad "retried requests sent" "$(wc -l <"$LOG")"
 stop
+# a rate limit's Retry-After is waited out once, not retried into at 1, 2, 4 s until the retries run out
+echo '[{"status":429,"content":"slow down","headers":{"Retry-After":"2"},"hold":2},{"content":"recovered"}]' >"$W/ra.json"
+serve "$W/ra.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 2 s (Retry-After)" "$W/rerr" && [ $ms -ge 1900 ] && ok "429 Retry-After: 2 waited out, one retry (${ms} ms)" || bad "Retry-After" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+echo '[{"status":429,"content":"daily quota","headers":{"Retry-After":"86400"}},{"content":"should not get here"}]' >"$W/rday.json"
+serve "$W/rday.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"wait 86400 s before the next request, longer than awl waits"*) true ;; *) false ;; esac && ok "Retry-After past 600 s fails at once" || bad "long Retry-After" "rc=$rc $(wc -l <"$LOG") $out"
+stop
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
 serve "$W/r400.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
