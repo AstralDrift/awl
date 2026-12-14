@@ -21,6 +21,17 @@ Supervised → Auto-accept edits → Auto → Plan, and from Full access to Supe
 `/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
 status line shows the name. Under `-p` a mode refuses what it would ask about.
 
+**A quieter welcome.** A fresh start in a terminal with room for it (28 rows by 29 columns) draws an
+owl, shaded in the ramp ` .:-=+*#%@`: its eyes are two punched holes and its beak an awl point. It
+climbs the ramp and a shimmer runs down it for about 1.6 s; a key press ends that at once and goes to
+the editor. Under it are the name, version and model and one hint (`/resume 1` and the last prompt
+when there is one). The folder, branch, AGENTS.md and skill counts, mode, sandbox and key list are
+gone from the welcome; the status line keeps the ones it had. A missing bwrap, `AWL_SANDBOX=off`
+("no sandbox: commands run unconfined") and a project AGENTS.md ("AGENTS.md loaded") are still said. `NO_COLOR`
+and `--full` draw the owl still; resume, a short terminal and `AWL_WELCOME=off` leave it out. The
+emblem's data is 98 bytes (half the symmetric art, two cells to a byte). A resize too small mid-animation
+clears it, and focus reports are turned on after it, so one does not end it.
+
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
 as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl
@@ -46,6 +57,28 @@ note at start names the first of them by path, as many as fit in 4 KB, and count
 prompt lists 32 and now says how many more there are. Control bytes in a skill's or a project prompt's name or description show as `?` in `/help`
 and notes (a description could set the window title or clear the screen through `/help`).
 
+**Subagents** ([docs/using.md](docs/using.md#subagents)). A new `agent` tool lets the model hand a
+question to a fresh awl (`awl --sub`, the prompt on stdin) in plan mode with no agent tool of its own:
+its commands cannot write the project or the session files, though `/tmp`, the build caches and
+`AWL_SANDBOX_WRITE` stay writable, as for any plan-mode command; only its final reply (or its error) comes back, so what it read stays out of the main context.
+Esc, or the parent dying, stops it and its command. Its session file names the parent's, so `-c`,
+`/resume` and ← skip it (`awl log` marks it `[sub]`); its tokens count as the parent's (status line, `/usage`, `--output-format json`); the
+model can send it a follow-up by session (only a subagent of the current conversation, also after `-r` by another path or a rewind, one call at a time);
+with `AWL_SANDBOX=off` it runs no commands, and it never gets the network. Agent calls next to each other in one
+reply run at once, after the calls before them; each one's `tool` record says who let it (`by`), and
+`early` holds how long it ran before its turn ([docs/log.md](docs/log.md)). The tool list sent with every request grows by 543 bytes (542 and a comma).
+
+**Rate limits wait as long as the server asks.** A 429 or 5xx that names its wait (`Retry-After` in
+seconds, or `retry-after-ms`) is retried after that wait, not at 1, 2, 4, 8, 16 s: a 45 s window used up
+all five retries in 31 s and failed the run; it now takes one retry at 45 s. A wait past 600 s (a daily
+quota) fails at once and says how long the server asked for. A wait shorter than the backoff step
+(`Retry-After: 0`, `retry-after-ms: 20`) keeps the backoff, so it cannot spend every retry in milliseconds.
+A wait named only in the error's text (`Please try again in 1.5s`, in the body or in an error event of the
+stream) counts too. An error whose code says the quota or credit is spent (`insufficient_quota`,
+`usage_limit_reached`, `credit_balance_exhausted`) fails at once, as a 429 or as an error event.
+Every 5xx but 501 and 505 is now retried: a 529 (`overloaded_error`) or a proxy's 520 or 524 failed on the
+first request, where only 500, 502, 503 and 504 were.
+
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network
@@ -68,6 +101,14 @@ streamed the draft was not drawn until a pause. A key now wakes the wait at once
 stay under the line being written (reply or `full` reasoning), and keys reach the agents view at once too. Echo
 p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 17 ms, reasoning 199 -> 0.5 ms, a running tool
 211 -> 12 ms, against 0.4 ms at an idle prompt.
+
+**The sandbox starts however many tmux sockets there are** ([docs/embedding.md](docs/embedding.md#sockets-under-tmp)).
+awl hid each socket under `/tmp` and `/run` with a mount of its own and refused to start when they did not
+fit (600 in one folder did it), so 685 tmux sockets in `/tmp/tmux-1000` (other sessions') stopped every command. A folder that holds nothing but
+sockets is now hidden whole, with one empty folder of the same mode (0700 stays 0700, so `tmux -L NAME` still
+starts a server in the sandbox), so its sockets stay unreachable and cost one mount: with 5,000 in one folder
+a whole `-p` run takes 17.5 ms, as with none (17.1 ms); with 50,000, 26.5 ms. Sockets that share a folder with
+anything else are still hidden one by one, and too many of those is still a refusal.
 
 ## v0.2.0 (2026-12-13)
 

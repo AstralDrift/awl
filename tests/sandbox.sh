@@ -955,14 +955,36 @@ grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-crowded <<<"$got" && ok "a soc
 kill $MPID 2>/dev/null
 wait $MPID 2>/dev/null
 rm -rf "$MANY"
+# A folder of nothing but sockets (tmux's /tmp/tmux-UID with one per session) is hidden whole,
+# however many it holds: 5000 here, listening, and the sandbox starts with every one unreachable.
+MANY=$(mktemp -d -p /tmp awl-sbx-socks.XXXXXX)
+python3 -c '
+import socket, sys, time
+held = []
+for i in range(5000):
+    s = socket.socket(socket.AF_UNIX); s.bind("%s/s%04d" % (sys.argv[1], i)); s.listen(); held.append(s)
+open(sys.argv[1] + ".ready", "w").close()
+time.sleep(60)' "$MANY" >/dev/null 2>&1 &
+MPID=$!
+for _ in $(seq 500); do [ -e "$MANY.ready" ] && break; sleep 0.02; done
+got=$(tool_run "$P6" "$(bash_call 'for i in 0000 2500 4999; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" '"$MANY"'/s$i 2>/dev/null && echo ESCAPED-sock$i; done; echo "mode-$(stat -c %a '"$MANY"')"; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED <<<"$got" && ok "a folder of 5000 sockets: the sandbox starts and none is reachable" || bad "folder of 5000 sockets" "$got"
+# The empty folder keeps the host folder's mode (0700 from mktemp): tmux refuses /tmp/tmux-UID
+# when others may enter it, so `tmux -L NAME` would not start a server in the sandbox.
+grep -qx mode-700 <<<"$got" && ok "a folder hidden whole keeps its mode (700)" || bad "hidden folder mode" "$got"
+kill $MPID 2>/dev/null
+wait $MPID 2>/dev/null
+rm -rf "$MANY" "$MANY.ready"
 # In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
-# starts meanwhile (another checkout's test run) refuses too.
+# starts meanwhile (another checkout's test run) refuses too. Sockets beside a file are hidden
+# one by one, so 800 of them is too many.
 mkdir "$W/tmp"
 own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp)
 "${own[@]}" true 2>/dev/null || own=(env)
 MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
 "${own[@]}" python3 -c '
 import socket, sys
+open(sys.argv[1] + "/file", "w").close()
 for i in range(800):
     s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); s.close()' "$MANY"
 got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")

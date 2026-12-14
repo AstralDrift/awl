@@ -1472,6 +1472,7 @@ pub fn row(o: *Buf, opts: Opts, index: usize, st: *const Stats, t0: ?i64, t1: ?i
     right(o, if (st.requests > 0) fmtTokens(st.in + st.out, &b) else "-", 6);
     o.add("  ");
     if (std.mem.eql(u8, st.ui, "bg")) o.add("[agent] ");
+    if (std.mem.eql(u8, st.ui, "sub")) o.add("[sub] ");
     oneLine(o, std.mem.trim(u8, st.first_prompt, " \t\r\n"), 72);
     // what went wrong, each kind that happened: [2 failed, 1 refused, stopped mid-run]
     var sep: []const u8 = "  [";

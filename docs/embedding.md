@@ -76,9 +76,11 @@ and a command that does not say it needs the network can still reach it.
 
 Unix sockets let a command act outside the sandbox, so when the session sandbox starts (at the
 first command) awl hides every socket at `/tmp/NAME` and `/tmp/DIR/NAME`, and all of `/tmp/.X11-unix`
-and `/tmp/.ICE-unix`. It hides them by mounting `/dev/null` over each one. Sockets deeper than that,
-like `/tmp/DIR/SUB/NAME`, and sockets created after the sandbox started, stay reachable. This depth
-is tested (`tests/sandbox.sh`) and will not change without a release note.
+and `/tmp/.ICE-unix`. It hides them by mounting `/dev/null` over each one, or, for a folder that holds
+nothing but sockets (tmux's `/tmp/tmux-<uid>`, an ssh agent's), an empty folder with the same mode over
+the whole folder, so any number of sockets there costs one mount; what a command writes into that folder
+stays in the sandbox (`tmux -L NAME` in a command starts its own server there). Sockets deeper than that, like `/tmp/DIR/SUB/NAME`, and sockets created after the sandbox
+started outside such a folder, stay reachable. This depth is tested (`tests/sandbox.sh`) and will not change without a release note.
 
 To give commands one socket of yours on purpose, name it: `AWL_SANDBOX_SOCKETS=/tmp/run-1/web/fetch.sock`
 (`:`-separated full paths, matched exactly). Every other socket stays hidden. Prefer this to relying on
@@ -88,7 +90,8 @@ Under `/run` awl hides every socket the user running it could connect to, at `/r
 `/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
 systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
 socket. A link there to a socket kept outside `/run` and `/tmp` hides that socket, and a folder the user
-can enter but not list is hidden whole (unless `AWL_SANDBOX_SOCKETS` names a socket in it).
+can enter but not list, or that holds nothing but sockets, is hidden whole (unless `AWL_SANDBOX_SOCKETS`
+names a socket in it).
 `AWL_SANDBOX_SOCKETS` keeps a named one reachable here too, for example
 `/run/postgresql/.s.PGSQL.5432`. As under `/tmp`, a socket created after the sandbox started is not hidden.
 
@@ -150,7 +153,8 @@ the run's own exit status stands. Without the variable nothing is written. Field
 One file per run, `$XDG_STATE_HOME/awl/sessions/<YYYYMMDD-HHMMSS>-<pid>.jsonl` (`_1`, `_2` appended
 when the same process starts two in one second: `/new`, a rewind). The newest name sorts last. One JSON object per line:
 
-1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`.
+1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`. Before `"cwd"`, a subagent's has `"parent"` (its
+   parent's session path) and a rewound copy's `"from"` (the file names it was copied from, oldest first).
 2. OpenAI chat messages, in order, as sent to the model:
    - `{"role":"user","content":"…"}`
    - `{"role":"assistant","content":"…","tool_calls":[{"id":"…","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}`.
@@ -204,7 +208,7 @@ while it ran) is an event with `"status":"unfinished"` and `"t":null`. See [log.
 
 ## Tool results
 
-The tools are `read`, `write`, `edit`, `bash` and `todo`; the model searches through `bash`. A call
+The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`. A call
 to any other name gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
 2026-12, it goes on to point at bash). A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
 

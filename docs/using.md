@@ -2,10 +2,10 @@
 
 Everything the TUI does. `/help` inside awl shows the keys and commands.
 
-The model gets six tools: read, write, edit (one change or an `edits` list, all or nothing),
+The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
-killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash) and
-todo (a checklist that survives context trimming). There is no search tool: the model
+killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
+(a checklist that survives context trimming) and agent (a subagent, below). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
 where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
@@ -173,6 +173,29 @@ working.
   This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
   used at all. A SKILL.md of 1 MiB or more is refused, not cut.
 
+## Subagents
+
+The model can hand a question to a subagent with the agent tool: the same awl binary, started as
+`awl --sub -r FILE` in this folder with the current model, the prompt on its stdin (no argv size limit,
+and not in `/proc/PID/cmdline`). It sees none of the conversation,
+runs in plan mode (nothing to approve), never gets the network (`AWL_NETWORK=off`), and has no
+agent tool of its own. Plan mode's sandbox is all that holds its commands: the project and the
+session files are read-only to them, but, as for any command, `/tmp` (and a home or state folder
+under it), the build caches and `AWL_SANDBOX_WRITE` stay writable. Its commands run only in the OS sandbox: with
+`AWL_SANDBOX=off` it runs none and has read alone. Only its final reply, or its error, comes back as
+the tool result (a final reply with no text, its answer left in its reasoning, comes back as
+`the subagent ended without an answer`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
+in one reply run at once (three of 1 s take about 1 s), after every call before them and before any
+after them, so they see the reply's earlier writes; not when each needs a yes: in ask and plan mode awl
+asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
+session file; the model passes that file as `session` to ask a follow-up, also for the part of an
+answer over 64 KB that was cut. Only a subagent of the current conversation can be continued (its session file, however `-r`
+named it, or one it was rewound from), and one
+call at a time (a second is refused while it answers). Its tokens count as the parent's, on the
+status line, in `/usage` and in `--output-format json`, also when it was stopped. Esc, or the parent dying (even by SIGKILL),
+stops every running subagent and the command it is running. Its session file names the parent's
+session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
+
 ## Background agents (←)
 
 Press ← at an empty prompt (or `/agents`) for a full-screen view of this folder's conversations
@@ -262,5 +285,5 @@ gone when awl exits.
   already over the window does this before its first request.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
-- Transient model errors (connection loss, 408/425/429/5xx) are retried with backoff; Ctrl-C stops a wait.
+- Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Ctrl-C stops a wait.
 - Commands the model runs never see `AWL_*` variables (so not the API key).
