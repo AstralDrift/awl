@@ -126,7 +126,7 @@ fn write() void {
     defer b.free();
     b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"doing\":", .{
         linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,
-        if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,  @intFromBool(focused and kind == .tui),
+        if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,  @intFromBool(focus == .in and kind == .tui),
     });
     bufm.str(&b, now_doing);
     b.add(",\"ask\":");
@@ -207,8 +207,9 @@ pub fn bgAsk() tools.Answer {
     ask_mem.print("{s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text });
     now_ask = ask_mem.items();
     set(.waiting);
+    var lb: [300]u8 = undefined;
     var qb: [400]u8 = undefined;
-    bgNotify("awl agent asks", std.fmt.bufPrint(&qb, "wants to {s}: {s} {s} · answer with ← in awl", .{ tools.ask_reason, tools.ask_tool, tools.ask_text }) catch "");
+    bgNotify("awl agent asks", std.fmt.bufPrint(&qb, "wants to {s} · answer with ← in awl", .{askLine(&lb)}) catch "");
     var ab: [600]u8 = undefined;
     const ap = sidecar(session.path, ".answer", &ab);
     while (true) {
@@ -277,21 +278,14 @@ pub fn notifyMinSecs() ?u32 {
     return std.fmt.parseInt(u32, v, 10) catch 15;
 }
 
-/// `notify-send -a awl TITLE BODY`, found on PATH, in a detached process. Nothing with AWL_NOTIFY=off.
+/// `notify-send -a awl TITLE BODY` in a detached process (sys.systemTool finds it: never on PATH,
+/// which sandboxed commands may write). Nothing with AWL_NOTIFY=off.
 pub fn desktop(title: [*:0]const u8, body: []const u8) void {
     if (notifyMinSecs() == null) return;
     var eb: [600]u8 = undefined;
-    const exe = onPath("notify-send", &eb) orelse return;
+    const exe = sys.systemTool("notify-send", &eb) orelse return;
     var mb: [300]u8 = undefined; // one line, cut short: a whole command does not fit a notification
-    var n: usize = 0;
-    for (body) |c| {
-        if (n == mb.len - 1) break;
-        mb[n] = if (c < 32 or c == 127) ' ' else c;
-        n += 1;
-    }
-    while (n > 0 and n == mb.len - 1 and (mb[n - 1] & 0xC0) == 0x80) n -= 1; // not inside a character
-    if (n > 0 and n == mb.len - 1 and mb[n - 1] >= 0xC0) n -= 1;
-    mb[n] = 0;
+    const line = oneLine(body, &mb);
     const pid = linux.fork();
     if (pid != 0) { // fork twice: the middle child exits at once and is waited for, so no zombie is left
         var st: u32 = 0;
@@ -305,33 +299,63 @@ pub fn desktop(title: [*:0]const u8, body: []const u8) void {
     _ = linux.dup2(@intCast(devnull), 2);
     sys.unblockAll();
     var env: [1024]?[*:0]const u8 = undefined;
-    const argv = [_:null]?[*:0]const u8{ exe, "-a", "awl", title, @ptrCast(&mb) };
-    _ = linux.execve(exe, &argv, sys.childEnvp(sys.envp, &env));
+    const argv = [_:null]?[*:0]const u8{ exe.ptr, "-a", "awl", title, line.ptr };
+    _ = linux.execve(exe.ptr, &argv, sys.childEnvp(sys.envp, &env));
     linux.exit(0);
 }
 
-/// `name` in the first absolute PATH folder that has it as an executable.
-fn onPath(name: []const u8, buf: []u8) ?[*:0]const u8 {
-    var it = std.mem.splitScalar(u8, sys.getenv("PATH") orelse "/usr/bin:/bin", ':');
-    while (it.next()) |d| {
-        if (d.len == 0 or d[0] != '/') continue;
-        const p = std.fmt.bufPrintZ(buf, "{s}/{s}", .{ d, name }) catch continue;
-        if (linux.errno(linux.access(p, linux.X_OK)) == .SUCCESS) return p.ptr;
+/// `s` as one line in `buf`: control characters become spaces, and what does not fit is cut at a
+/// character boundary and ends in "…".
+fn oneLine(s: []const u8, buf: []u8) [:0]const u8 {
+    const ell = "…";
+    const fits = s.len < buf.len;
+    const t = if (fits) s else cutUtf8(s, buf.len - 1 - ell.len);
+    for (t, 0..) |c, i| buf[i] = if (c < 32 or c == 127) ' ' else c;
+    var n = t.len;
+    if (!fits) {
+        @memcpy(buf[n .. n + ell.len], ell);
+        n += ell.len;
     }
-    return null;
+    buf[n] = 0;
+    return buf[0..n :0];
 }
 
-/// This TUI's terminal focus, from its focus reports (true until one says otherwise: a terminal
-/// that sends none never counts as away).
-pub var focused = true;
+/// At most `max` bytes of `s`, never ending inside a UTF-8 character.
+pub fn cutUtf8(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var n = max;
+    while (n > 0 and (s[n] & 0xC0) == 0x80) n -= 1; // s[n] is the first byte left out: back to a character's start
+    return s[0..n];
+}
+
+test "notification text: one line, cut on a character boundary with an ellipsis" {
+    var b: [12]u8 = undefined;
+    try std.testing.expectEqualStrings("a b", oneLine("a\nb", &b));
+    try std.testing.expectEqualStrings("abcdefgh…", oneLine("abcdefghijklmnop", &b));
+    try std.testing.expectEqualStrings("abcdefg…", oneLine("abcdefg\u{e9}xyz", &b)); // é would straddle the cut
+    try std.testing.expectEqualStrings("ab", cutUtf8("ab\u{20ac}", 4)); // € is 3 bytes: none of it
+    try std.testing.expectEqualStrings("ab\u{20ac}", cutUtf8("ab\u{20ac}c", 5));
+}
+
+/// "<reason>: <tool> <command>" for a notification, the command cut short with "…".
+pub fn askLine(buf: []u8) []const u8 {
+    const t = cutUtf8(tools.ask_text, 160);
+    return std.fmt.bufPrint(buf, "{s}: {s} {s}{s}", .{ cutUtf8(tools.ask_reason, 80), cutUtf8(tools.ask_tool, 40), t, if (t.len < tools.ask_text.len) "…" else "" }) catch "";
+}
+
+/// This TUI's terminal focus, from its focus reports. Unknown until one arrives (a terminal or
+/// tmux that sends none stays unknown): only a reported "out" counts as away, only "in" as watched.
+pub const Focus = enum { unknown, in, out };
+pub var focus: Focus = .unknown;
 pub fn setFocused(f: bool) void {
-    if (f == focused) return;
-    focused = f;
+    const v: Focus = if (f) .in else .out;
+    if (v == focus) return;
+    focus = v;
     write();
 }
 
-/// Is an awl TUI on this machine in the focused window? Then it shows what happened, and a
-/// background agent sends no notification.
+/// Is an awl TUI on this machine in the focused window (its terminal reported focus in)? Then it
+/// shows what happened, and a background agent sends no notification.
 fn tuiFocused() bool {
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse return false;
@@ -362,7 +386,7 @@ fn bgNotify(title: [*:0]const u8, what: []const u8) void {
     var title_b: [120]u8 = undefined;
     const task = titleOf(session.path, &title_b, &tb);
     var mb: [600]u8 = undefined;
-    desktop(title, std.fmt.bufPrint(&mb, "“{s}” {s}", .{ task, what }) catch return);
+    desktop(title, std.fmt.bufPrint(&mb, "“{s}” {s}", .{ cutUtf8(task, 120), what }) catch return);
 }
 
 /// --bg: the run ended. A long run that finished or failed is told; a stop is the user's own doing.

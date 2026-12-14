@@ -520,7 +520,7 @@ fn runAgent(ed: *Editor) void {
         ui.userEcho(t);
         agent.user(t);
     }
-    if (!agents.focused and o != .cancelled) if (agents.notifyMinSecs()) |min| if (secs >= @as(f64, @floatFromInt(min))) notify(o, secs);
+    if (agents.focus == .out and o != .cancelled) if (agents.notifyMinSecs()) |min| if (secs >= @as(f64, @floatFromInt(min))) notify(o, secs);
     // Interrupted: nothing auto-sends; queued text and the draft go back to the prompt.
     var n: usize = 0;
     for ([_][]const u8{ q_mem[0..q_n], if (q_n > 0 and draft_n > 0) "\n" else "", draft_mem[0..draft_n] }) |part| {
@@ -652,10 +652,10 @@ fn askUser() tools.Answer {
     const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (auto mode) ", .{pre}) catch "  allow? y/n ") else if (tools.mode == .ask and !tools.asking_once) "  allow? y/n · a = all from now on (auto mode) " else "  allow? y/n ";
     setTitle("?");
     defer setTitle("⋯");
-    if (!agents.focused) { // once per question, and only when the terminal said it lost the focus
-        var nb: [400]u8 = undefined;
-        agents.desktop("awl asks", std.fmt.bufPrint(&nb, "allow? {s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text }) catch "allow?");
-    }
+    // One notification per question: at once when the terminal said it lost the focus, else after
+    // 30 s unanswered unless it said it has the focus (a terminal that sends no reports, tmux).
+    var told = false;
+    const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
         const now = [2]u16{ sys.termRows(), sys.termCols() };
@@ -668,11 +668,17 @@ fn askUser() tools.Answer {
             ui.ask(question);
             ui.drawNow();
         }
+        if (!told and (agents.focus == .out or agents.focus == .unknown and sys.nowNs() - asked_at >= 30 * std.time.ns_per_s)) {
+            told = true;
+            var lb: [300]u8 = undefined;
+            var nb: [320]u8 = undefined;
+            agents.desktop("awl asks", std.fmt.bufPrint(&nb, "allow? {s}", .{agents.askLine(&lb)}) catch "allow?");
+        }
         var p = [2]linux.pollfd{
             .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else -1)) catch 0 == 0) continue;
+        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else if (told) -1 else 1000)) catch 0 == 0) continue;
         if (p[1].revents != 0) {
             sys.drainSignals();
             ui.answered("stopped");
