@@ -379,17 +379,24 @@ serve "$W/perm.json"
 stop
 
 # 2g2. The four permission modes under -p, where nobody can answer: what a mode would ask about is
-# refused. One turn: an edit, a command, a network: true command, a write outside the project.
-# (tests/tui.py permission_modes checks the same four calls with a terminal.)
+# refused. One turn: an edit, a command, a network: true command, a write outside the project, and
+# a fetch of a page on the host's localhost (Full access fetches it unasked: fetch runs outside the sandbox).
+# (tests/tui.py permission_modes checks the first four calls with a terminal.)
 if [ -x /usr/bin/bwrap ]; then
   out4=/var/tmp/awl-e2e-outside-$$.txt
-  python3 - "$W/modes.json" "$out4" <<'EOF2'
+  mkdir -p "$W/www" && echo HOST-PAGE >"$W/www/page.txt"
+  FP=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  python3 -m http.server "$FP" --bind 127.0.0.1 --directory "$W/www" >/dev/null 2>&1 &
+  WPID=$!
+  for _ in $(seq 100); do curl -s -o /dev/null "http://127.0.0.1:$FP/page.txt" && break; sleep 0.05; done
+  python3 - "$W/modes.json" "$out4" "$FP" <<'EOF2'
 import json, sys
 probe = 'curl -s -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat port)/v1/models"'
 json.dump([{"tool_calls": [{"name": "edit", "arguments": {"path": "f.txt", "old_string": "one", "new_string": "two"}},
                            {"name": "bash", "arguments": {"command": "echo B-RAN"}},
                            {"name": "bash", "arguments": {"command": probe, "network": True}},
-                           {"name": "write", "arguments": {"path": sys.argv[2], "content": "x"}}]},
+                           {"name": "write", "arguments": {"path": sys.argv[2], "content": "x"}},
+                           {"name": "fetch", "arguments": {"url": f"http://127.0.0.1:{sys.argv[3]}/page.txt"}}]},
            {"content": "end"}], open(sys.argv[1], "w"))
 EOF2
   for m in supervised edits auto full; do
@@ -399,18 +406,19 @@ EOF2
     got=$(python3 -c '
 import json, sys
 m = json.loads(open(sys.argv[1]).readlines()[-1])["messages"]
-print(" | ".join(x["content"].split("\n")[0][:22] for x in m if x["role"] == "tool"))' "$LOG")
+print(" | ".join("HOST-PAGE" if "HOST-PAGE" in x["content"] else x["content"].split("\n")[0][:22] for x in m if x["role"] == "tool"))' "$LOG")
     case $m in
-      supervised) want="not written: ask mode needs | not run: ask mode needs | not run: the network i | not written: $out4" ;;
-      edits) want="edited f.txt at line 1 | not run: edits mode ne | not run: the network i | not written: $out4" ;;
-      auto) want="edited f.txt at line 1 | B-RAN | not run: the network i | not written: $out4" ;;
-      full) want="edited f.txt at line 1 | B-RAN | REACHED-200 | not written: $out4" ;;
+      supervised) want="not written: ask mode needs | not run: ask mode needs | not run: the network i | not written: $out4 | not run: the network i" ;;
+      edits) want="edited f.txt at line 1 | not run: edits mode ne | not run: the network i | not written: $out4 | not run: the network i" ;;
+      auto) want="edited f.txt at line 1 | B-RAN | not run: the network i | not written: $out4 | not run: the network i" ;;
+      full) want="edited f.txt at line 1 | B-RAN | REACHED-200 | not written: $out4 | HOST-PAGE" ;;
     esac
     want=$(python3 -c 'import sys; print(" | ".join(p[:22] for p in sys.argv[1].split(" | ")))' "$want")
-    [ "$got" = "$want" ] && [ ! -e "$out4" ] && ok "AWL_MODE=$m under -p: edit, bash, network, outside: $got" || bad "AWL_MODE=$m under -p" "got '$got' want '$want'"
+    [ "$got" = "$want" ] && [ ! -e "$out4" ] && ok "AWL_MODE=$m under -p: edit, bash, network, outside, fetch: $got" || bad "AWL_MODE=$m under -p" "got '$got' want '$want'"
     rm -f "$out4"
   done
   stop
+  kill "$WPID" 2>/dev/null
 else
   skip "permission modes under -p (no bwrap)"
 fi

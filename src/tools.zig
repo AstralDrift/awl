@@ -18,7 +18,8 @@ fn opt(x: ?Str) ?[]const u8 {
 /// value and what session records say; `name` is what the user sees (/mode takes either).
 /// ask: the user approves each command and file change. edits: file changes run, commands ask.
 /// auto: commands and file changes run (in the sandbox); the network and guarded files ask.
-/// full: the network runs without asking too; guarded files still ask; the sandbox stays on.
+/// full: the network runs without asking too (fetch and network: true reach what the host can);
+/// guarded files still ask; the sandbox still confines files. Shift-Tab never enters it.
 /// plan: files are read-only and commands need approval (look, then propose).
 pub const Mode = enum { ask, edits, auto, full, plan };
 pub var mode: Mode = .auto;
@@ -38,17 +39,17 @@ pub fn modeDesc(m: Mode) []const u8 {
         .ask => "Ask before commands and file changes.",
         .edits => "Auto-approve edits, ask before other actions.",
         .auto => "Commands and edits run in the sandbox without asking; the network and guarded files still ask.",
-        .full => "Allow commands, edits and the network without prompts; the sandbox stays on.",
+        .full => "Commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask.",
         .plan => "Files are read-only; commands ask and run with the project read-only.",
     };
 }
 
-/// A mode by its tag (`ask`) or its name in any case, with `-` or a space between words
-/// (`supervised`, `auto-accept-edits`, `Full access`).
+/// A mode by its tag (`ask`) or its name, in any case, with `-` or a space between words
+/// (`supervised`, `auto-accept-edits`, `Full access`, `FULL`).
 pub fn parseMode(s: []const u8) ?Mode {
     for (std.enums.values(Mode)) |m| {
         const n = modeName(m);
-        if (std.mem.eql(u8, s, @tagName(m))) return m;
+        if (std.ascii.eqlIgnoreCase(s, @tagName(m))) return m;
         if (s.len != n.len) continue;
         for (s, n) |a, b| {
             if (std.ascii.toLower(a) != std.ascii.toLower(b) and !(a == '-' and b == ' ')) break;
@@ -64,6 +65,9 @@ test "mode names" {
     try std.testing.expectEqual(Mode.full, parseMode("Full access").?);
     try std.testing.expectEqual(Mode.full, parseMode("full").?);
     try std.testing.expectEqual(Mode.plan, parseMode("plan").?);
+    try std.testing.expectEqual(Mode.ask, parseMode("ASK").?);
+    try std.testing.expectEqual(Mode.full, parseMode("FULL").?);
+    try std.testing.expectEqual(Mode.edits, parseMode("Edits").?);
     try std.testing.expectEqual(@as(?Mode, null), parseMode("yolo"));
     try std.testing.expectEqual(@as(?Mode, null), parseMode("full-accesss"));
 }

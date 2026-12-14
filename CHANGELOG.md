@@ -7,9 +7,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 ## Unreleased
 
 **Four permission modes** ([docs/safety.md](docs/safety.md)). Supervised (`ask`), Auto-accept edits (`edits`,
-new: edits run, commands ask), Auto (`auto`, the default) and Full access (`full`, new: commands, edits and
-`network: true` without asking; bubblewrap stays on, a write outside the project is still refused and a
-guarded file still asks). Plan stays a mode of its own. Shift-Tab goes through them in that order, then Plan;
+new: edits run, commands ask), Auto (`auto`, the default) and Full access (`full`, new: commands, edits,
+`network: true` and `fetch` without asking, so the host network and its localhost are reachable unasked;
+bubblewrap still confines files, a write outside the project is still refused and a guarded file still
+asks; only `/mode full` or `AWL_MODE=full` enters it). Plan stays a mode of its own. Shift-Tab goes
+Supervised → Auto-accept edits → Auto → Plan, and from Full access to Supervised;
 `/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
 status line shows the name. Under `-p` a mode refuses what it would ask about.
 

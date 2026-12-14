@@ -72,9 +72,10 @@ To run one task and exit, for a script or CI:
 - **`awl -c`** continues the last conversation in this folder. **`/resume`** picks an older one.
 - **`/mode`** picks how much awl asks: **Supervised** asks before each edit and command,
   **Auto-accept edits** asks only before commands, **Auto** (the default) runs edits and commands in
-  the sandbox and asks before the network, **Full access** asks about nothing but guarded files
-  (the sandbox stays on). **Plan** keeps files read-only, so the model only investigates and
-  proposes. Shift-Tab cycles them ([Safety](docs/safety.md)).
+  the sandbox and asks before the network, **Full access** (only by `/mode full`) runs the network too,
+  `fetch` and localhost included, and asks only about guarded files
+  (the sandbox still confines files). **Plan** keeps files read-only, so the model only investigates and
+  proposes. Shift-Tab cycles all but Full access ([Safety](docs/safety.md)).
 - **`/model`** switches model.
 - **`/bg TASK`** starts a second agent in the background. **←** at an empty prompt shows all of
   them, and your saved conversations.

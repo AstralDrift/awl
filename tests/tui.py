@@ -674,8 +674,7 @@ def mode_key_and_network():
             until("\x00", 0.1)
         got = re.findall(names, out[0])
         return len(got) == n and got[-1] == want.encode()
-    check("Shift-Tab at the prompt: Auto -> Full access", shift_tab("Full access"), out[0][-200:])
-    check("Shift-Tab: Full access -> Plan", shift_tab("Plan"), out[0][-200:])
+    check("Shift-Tab at the prompt: Auto -> Plan (never Full access)", shift_tab("Plan"), out[0][-200:])
     check("Shift-Tab: Plan -> Supervised", shift_tab("Supervised"), out[0][-200:])
     out[0] = b""
     os.write(f, b"run\r")
@@ -688,12 +687,12 @@ def mode_key_and_network():
     out[0] = b""
     os.write(f, b"mid\r")
     until("sleep 1.5")
-    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Full access, then Plan
-    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: Plan" in out[0], out[0][-300:])
+    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
+    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
     time.sleep(0.3)
-    shift_tab("Auto", 3)
+    shift_tab("Auto", 2)
     out[0] = b""
     os.write(f, b"/network on\r")
     said = until("network on: commands reach the host network")
@@ -709,7 +708,7 @@ def mode_key_and_network():
     um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
     check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
     time.sleep(0.3)
-    shift_tab("Plan", 2)
+    shift_tab("Plan")
     out[0] = b""
     os.write(f, b"plan\r")
     until("allow? y/n")
@@ -731,7 +730,14 @@ def mode_key_and_network():
     got = [(r["network"], r["by"]) for r in recs if r["awl"] == "network"]
     check("records: each /network change, by the user", got == [("on", "user"), ("off", "user")], got)
     got = [r["mode"] for r in recs if r["awl"] == "mode"]
-    check("records: each Shift-Tab mode change", got == ["full", "plan", "ask", "edits", "auto"] * 3, got)
+    check("records: each Shift-Tab mode change", got == ["plan", "ask", "edits", "auto"] * 3, got)
+    out[0] = b""
+    os.write(f, b"/mode bogus\r")
+    check("/mode with an unknown name says so, then lists the modes", until("unknown mode: bogus") and until("Full access (full)"), out[0][-300:])
+    out[0] = b""
+    os.write(f, b"/mode FULL\r")
+    check("/mode FULL: Full access, only by name", until("mode: Full access"), out[0][-200:])
+    check("Shift-Tab in Full access goes to Supervised", shift_tab("Supervised"), out[0][-200:])
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     # AWL_NETWORK=off: /network is refused, and a command asking for it still is

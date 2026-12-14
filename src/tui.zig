@@ -1197,6 +1197,7 @@ fn command(text: []const u8) ?bool {
             ui.note("mode: {s} · Shift-Tab cycles it", .{tools.modeName(tools.mode)});
             modeList();
         } else userMode(tools.parseMode(arg) orelse {
+            ui.note("unknown mode: {s}", .{arg});
             modeList();
             return false;
         });
@@ -1299,7 +1300,7 @@ fn userMode(m: tools.Mode) void {
 fn modeList() void {
     var o = Buf.init(4096);
     defer o.free();
-    o.add("modes (/mode NAME, Shift-Tab cycles):");
+    o.add("modes (/mode NAME; Shift-Tab cycles all but Full access):");
     for (std.enums.values(tools.Mode)) |md| o.print("\n  {s} ({s}): {s}", .{ tools.modeName(md), @tagName(md), tools.modeDesc(md) });
     ui.note("{s}", .{o.items()});
 }
@@ -1323,16 +1324,15 @@ fn networkCommand(arg: []const u8) void {
     ui.note("network {s}{s}", .{ if (on) "on: commands reach the host network without asking · /network off ends it" else "off: commands are offline", if (ended > 0) " · the sandbox restarted, ending its background jobs" else "" });
 }
 
-/// Shift-Tab (ESC [ Z): up the ladder, Supervised → Auto-accept edits → Auto → Full access, then
-/// Plan and back to Supervised, so Full access is one press from the most careful modes.
+/// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters
+/// Full access (only /mode full or AWL_MODE=full do); from Full access it goes to Supervised.
 /// Each tool call reads the mode, so it works mid-turn too.
 fn cycleMode() void {
     userMode(switch (tools.mode) {
         .ask => .edits,
         .edits => .auto,
-        .auto => .full,
-        .full => .plan,
-        .plan => .ask,
+        .auto => .plan,
+        .plan, .full => .ask,
     });
 }
 

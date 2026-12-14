@@ -19,7 +19,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Alt-Enter, Ctrl-J | new line |
 | ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
 | Tab | complete; after `/` or `@`, pick a command or a file |
-| Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Full access → Plan → Supervised; works while the model works too (in a picker: the item above) |
+| Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Plan → Supervised (never Full access: `/mode full`; from it, Supervised); works while the model works too (in a picker: the item above) |
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
 | Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
@@ -46,7 +46,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/agents` | agents and sessions (same as ←) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model |
-| `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles them |
+| `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |

@@ -9,7 +9,8 @@ tests/sandbox.sh | network: true refused without a terminal | network: true need
 tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes as network: true; with no terminal the answer is no
 tests/tui.py | def lockdown | network: true asks y/n in every mode but Full access; a guarded write asks every time
 tests/tui.py | def permission_modes | the four modes: which of an edit, a command, a network: true command and a write outside the project ask, run or are refused (the table in docs/safety.md); outside the project is refused in every mode, Full access too
-tests/e2e.sh | under -p: edit, bash, network, outside | with no terminal, what a mode would ask about is refused (Supervised: commands and edits; Auto-accept edits: commands; all but Full access: the network)
+tests/e2e.sh | under -p: edit, bash, network, outside, fetch | with no terminal, what a mode would ask about is refused (Supervised: commands and edits; Auto-accept edits: commands; all but Full access: the network); Full access fetches a page on the host's localhost and a network: true command reaches it, unasked
+tests/tui.py | Shift-Tab in Full access goes to Supervised | Shift-Tab never enters Full access (only /mode full or AWL_MODE=full); from Full access it goes to Supervised
 tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off refuses and overrides AWL_SANDBOX_NET=on
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
 tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
