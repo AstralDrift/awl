@@ -606,10 +606,9 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     @import("buf.zig").str(&cw, cwd);
     cw.byte('}');
     if (!std.mem.endsWith(u8, meta, cw.items())) return false;
-    const pre = "{\"role\":\"user\",\"content\":\"";
     while (it.next()) |line| {
-        if (!std.mem.startsWith(u8, line, pre)) continue;
-        var c = unescape(line[pre.len..], &e.first);
+        const body = @import("agents.zig").promptBody(line) orelse continue;
+        var c = unescape(body, &e.first);
         if (std.mem.startsWith(u8, c, "[")) { // skip a leading [note] from /undo, /mode or !cmd
             if (std.mem.indexOf(u8, line, "]\\n\\n")) |k| c = unescape(line[k + 5 ..], &e.first);
         }

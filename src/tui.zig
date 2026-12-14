@@ -2234,7 +2234,7 @@ const Editor = struct {
         const bb = body.extend(4 << 20);
         for (0..um.len) |k| {
             const m = agent.message(um[um.len - 1 - k]);
-            const t = promptText(agents.field(m, "content", bb));
+            const t = promptText(agents.userText(m, bb));
             const line = std.mem.trim(u8, t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " ");
             text.print("{s}{s}", .{ cutCols(line, @as(usize, sys.termCols()) -| 20), if (k == 0) "  (last)" else "" });
             ends[k] = text.len;
@@ -2253,7 +2253,7 @@ const Editor = struct {
             const opts = [_][]const u8{ "conversation and files: put back the files changed since", "conversation only: files stay as they are now" };
             put_back = (pick("rewind", &opts, "", .{}) orelse return) == 0;
         }
-        const prompt_text = promptText(agents.field(agent.message(i), "content", bb));
+        const prompt_text = promptText(agents.userText(agent.message(i), bb));
         // the conversation as it was stays, as its own session
         var ob: [600]u8 = undefined;
         const old = ob[0..session.path.len];

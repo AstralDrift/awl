@@ -447,6 +447,12 @@ fn countImages(json: []const u8) void {
     img_n += r.n;
 }
 
+/// The bytes message `m` stands for in the context: an image as image.est_bytes, not its base64.
+fn msgEst(m: []const u8) usize {
+    const r = image.urlBytes(m);
+    return m.len -| r.bytes + r.n * image.est_bytes;
+}
+
 /// After messages were dropped or rewritten.
 fn recountImages() void {
     img_bytes = 0;
@@ -633,7 +639,8 @@ fn addUser(text: []const u8, by: []const u8) void {
     var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64 + image.partsLen());
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
-    const with_images = image.count() > 0;
+    // only what the user typed carries the held images: awl's own notes leave them for that message
+    const with_images = image.count() > 0 and !std.mem.eql(u8, by, "awl");
     if (with_images) m.add("[{\"type\":\"text\",\"text\":");
     if (mode_note.len > 0) {
         var keep = Buf.init(64 << 10);
@@ -1049,7 +1056,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 error.Closed, error.Connect, error.Timeout, error.Server => true,
                 else => false, // Cancel; Tls, Http, Resolve, Sys: the same request would fail the same way
             };
-            if (e == error.Status and llm.last_status == 400 and dropImages()) {
+            // only a request that carries the conversation: compaction holds slices into msgs
+            if (e == error.Status and llm.last_status == 400 and with_msgs and dropImages()) {
                 attempt -|= 1;
                 continue;
             }
@@ -1526,8 +1534,8 @@ fn compact(force: bool) bool {
     var kept: usize = 0;
     while (k > 1) {
         const m = msgAt(items, k - 1);
-        if (kept + m.len > keep_bytes) break;
-        kept += m.len + 1;
+        if (kept + msgEst(m) > keep_bytes) break;
+        kept += msgEst(m) + 1;
         k -= 1;
     }
     while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
@@ -1613,13 +1621,13 @@ fn compact(force: bool) bool {
         nb.add(copy.items()[oo[j]..e]);
     }
     const dropped = k - 1;
-    const before = msgs.len;
+    const before = estBytes(msgs.len); // images counted as their estimate, here and after
     msgs.free();
     msgs = nb;
     n_msgs = noffs;
     recountImages();
     n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
-    ctx_tokens = if (before > 0) ctx_tokens * msgs.len / before else 0;
+    ctx_tokens = if (before > 0) ctx_tokens * estBytes(msgs.len) / before else 0;
     if (session.event("context", sys.wallMs())) |w| {
         w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctx_tokens });
         session.eventEnd();
