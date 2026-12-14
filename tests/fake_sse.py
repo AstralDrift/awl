@@ -176,8 +176,9 @@ conns = 0
 
 def quiet(c, cid):
     try:
-        while handle(c, cid) is not False and keepalive:
+        while handle(c, cid) is not False and keepalive and mode != "close":
             pass
+        c.close()
     except OSError:  # the client closed first (awl stops at [DONE]); over TLS that is an SSLEOFError
         pass
 

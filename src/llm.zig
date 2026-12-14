@@ -181,13 +181,25 @@ fn idle(fd: sys.fd_t) bool {
 }
 
 fn drop() void {
-    if (kept_fd >= 0) sys.close(kept_fd);
+    if (kept_fd >= 0) shut(kept_fd);
     kept_fd = -1;
+}
+
+/// End the connection for the server too: a forked waiter (sandbox.execIn, a background job's drainer) holds a
+/// copy of the socket, and a close alone would leave the server generating (and billing) the reply nobody reads.
+fn shut(fd: sys.fd_t) void {
+    _ = linux.shutdown(fd, linux.SHUT.RDWR);
+    sys.close(fd);
 }
 
 /// After a request: keep the socket when the response was read to its end, else close it.
 fn release(r: *http.Response) void {
-    if (r.fd == kept_fd and r.reusable()) r.fd = -1 else if (r.fd == kept_fd) kept_fd = -1;
+    if (r.fd == kept_fd and r.reusable()) {
+        r.fd = -1;
+    } else if (r.fd >= 0) {
+        if (r.fd == kept_fd) kept_fd = -1;
+        _ = linux.shutdown(r.fd, linux.SHUT.RDWR); // r.deinit closes it
+    }
     r.deinit();
 }
 
@@ -197,8 +209,8 @@ fn request(cfg: Cfg, method: []const u8, path: []const u8, body: []const []const
     var c = try open(cfg.url);
     var r = http.Response{ .fd = c.fd, .tls = cfg.url.tls };
     if (sendHead(cfg, &r, method, path, body)) |_| return r else |e| {
-        // EPIPE or ECONNRESET from a socket the server closed comes back as Sys; Ctrl-C and a silent server are not a stale connection
-        const stale = c.reused and r.status == 0 and e != error.Cancel and e != error.Timeout;
+        // the server closed it while idle: end of file (Closed), or EPIPE / ECONNRESET (Sys)
+        const stale = c.reused and r.status == 0 and (e == error.Closed or e == error.Sys);
         release(&r);
         if (!stale) return e;
     }
@@ -245,7 +257,12 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         events += 1;
         const data = std.mem.trim(u8, line[5..], " ");
         if (std.mem.eql(u8, data, "[DONE]")) {
-            while (r.body() catch null) |_| {} // the body's end (a chunked stream's last chunk), so the connection can be kept
+            // the body's end (a chunked stream's last chunk), so the connection can be kept; a body that ends
+            // only when the server closes is never kept, so it is not waited for
+            if (r.chunked or r.left != null) while (r.body() catch |e| {
+                if (e == error.Cancel) return e;
+                break;
+            }) |_| {};
             break;
         }
         try event(data, t);
