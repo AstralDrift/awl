@@ -6,6 +6,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
+screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
+as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl
+sends the message again without them and says so. Sessions keep them, so resume sends them again, and
+the context estimate counts an image as about 1,500 tokens, not its base64 size.
+
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 (auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network

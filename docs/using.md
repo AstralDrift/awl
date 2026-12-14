@@ -29,7 +29,8 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Ctrl-T | show or hide the task checklist |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
-| `@file` | attach a small text file to the message |
+| Ctrl-V | attach the image on the clipboard (a screenshot) as `[image N]`; needs `wl-paste` (Wayland) or `xclip` (X11) |
+| `@file` | attach a small text file to the message, or an image (`.png` `.jpg` `.jpeg` `.webp` `.gif`) |
 | `!` + command, e.g. `!ls` | run that shell command yourself (one line; several lines are sent as text); the model sees its output with your next message |
 
 The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell does.
@@ -128,6 +129,10 @@ working.
   the lines added and removed. Control bytes in changed files show as `^X`.
 - `@path` attaches a small text file to the message. Tab completes the name, and picks from the
   project's files (needs `fd`) when it is not unique; Tab after `/` picks a command.
+- Images: Ctrl-V attaches the clipboard's image and `@shot.png` attaches an image file, each as
+  `[image N]` in the message (up to 8, 10 MB each). They go to the model as image parts, so it needs
+  vision (on llama.cpp, a model loaded with its `mmproj`). A server that refuses them gets the
+  message again without them, with a note. A resumed session sends them again.
 - `/compact` starts a fresh context now that points at the session view (a summary with
   `AWL_CTX_MODE=compact`).
 - `/model` and `/resume` without an argument open a picker (the server's models, or this

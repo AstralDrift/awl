@@ -579,13 +579,26 @@ pub fn titleOf(jsonl: []const u8, out: []u8, scratch: []u8) []const u8 {
     return firstPrompt(text, out);
 }
 
+/// A user message's text as it is in the JSON, after its opening quote: the content string, or the
+/// text part that comes first when the message carries images. Null for any other line.
+pub fn promptBody(line: []const u8) ?[]const u8 {
+    const plain = "{\"role\":\"user\",\"content\":\"";
+    const parts = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"";
+    if (std.mem.startsWith(u8, line, plain)) return line[plain.len..];
+    if (std.mem.startsWith(u8, line, parts)) return line[parts.len..];
+    return null;
+}
+
+/// A user message's text, decoded into `out` (the text part when it carries images).
+pub fn userText(m: []const u8, out: []u8) []const u8 {
+    return unquote(promptBody(m) orelse return out[0..0], out);
+}
+
 /// The first user prompt in session text, as one line (a leading [note] skipped).
 pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
-    const pre = "{\"role\":\"user\",\"content\":\"";
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
-        if (!std.mem.startsWith(u8, line, pre)) continue;
-        var body = line[pre.len..];
+        var body = promptBody(line) orelse continue;
         if (std.mem.startsWith(u8, body, "[")) { // a note from /undo, /mode or !cmd comes first
             if (std.mem.indexOf(u8, body, "]\\n\\n")) |k| body = body[k + 5 ..];
         }
@@ -926,4 +939,11 @@ pub fn busyElsewhere(jsonl: []const u8) ?Info {
     var info: Info = .{};
     if (readLive(jsonl, &info) and info.alive) return info;
     return null;
+}
+
+test "userText: the content string, or the text part of a message with images" {
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("hi there", userText("{\"role\":\"user\",\"content\":\"hi there\"}", &b));
+    try std.testing.expectEqualStrings("[image 1] what is this?", userText("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[image 1] what is this?\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}", &b));
+    try std.testing.expectEqualStrings("", userText("{\"role\":\"assistant\",\"content\":\"no\"}", &b));
 }

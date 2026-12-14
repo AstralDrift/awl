@@ -64,7 +64,9 @@ srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "
 port = srv.stdout.readline().decode().strip()
 
 # These checks read colors. `zig build` sets NO_COLOR when its own output is not a terminal.
-env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+# No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
+# images() sets WAYLAND_DISPLAY with its own fake wl-paste.
+env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
 env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color")
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
@@ -671,6 +673,96 @@ def mode_key_and_network():
 mode_key_and_network()
 
 
+def images():
+    """Ctrl-V pastes the clipboard's image (wl-paste) and @x.png attaches one: both reach the request as
+    image_url parts; a server that refuses images gets the request again without them; a resumed session
+    sends the image again."""
+    import base64, struct, zlib
+    d = tempfile.mkdtemp()
+    raw = b"\x00\xff\x00\x00"  # one red pixel, filter byte first
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    def chunk(t, b):
+        return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    open(os.path.join(d, "shot.png"), "wb").write(png)
+    url = "data:image/png;base64," + base64.b64encode(png).decode()
+    bindir = os.path.join(d, "bin")
+    os.makedirs(bindir)
+    types = os.path.join(d, "types")
+    open(types, "w").write("text/plain\nimage/png\n")
+    wl = os.path.join(bindir, "wl-paste")
+    open(wl, "w").write(f'#!/bin/sh\nif [ "$1" = --list-types ]; then cat {types}; else cat {os.path.join(d, "shot.png")}; fi\n')
+    os.chmod(wl, 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))  # still the fake
+    sp = os.path.join(d, "s.json")
+    refused = {"status": 400, "content": "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"}
+    json.dump([{"content": "seen"}, {"content": "seen"}, refused, {"content": "seen"}, {"content": "again"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    envi = dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state"),
+                WAYLAND_DISPLAY="wayland-test", AWL_TOOL_DIR=bindir)
+    out = [b""]
+
+    def until(f, pat, t=3.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def reqs():
+        return [json.loads(l) for l in open(log)]
+
+    def parts(r):
+        c = r["messages"][-1]["content"]
+        return c if isinstance(c, list) else [{"type": "text", "text": c}]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], envi)
+    until(f, "› ")
+    os.write(f, b"\x16")  # Ctrl-V
+    check("ctrl-v: the clipboard image is attached as [image 1]", until(f, "attached as [image 1]"), out[0][-200:])
+    os.write(f, b"what is this?\r")
+    until(f, "seen")
+    time.sleep(0.3)
+    ps = parts(reqs()[-1])
+    check("ctrl-v: the request has the text and the image as a data URL",
+          ps[0]["type"] == "text" and ps[0]["text"] == "[image 1] what is this?" and len(ps) == 2 and ps[1] == {"type": "image_url", "image_url": {"url": url}}, str(ps)[:200])
+    out[0] = b""
+    os.write(f, b"describe @shot.png\r")
+    until(f, "seen")
+    time.sleep(0.3)
+    ps = parts(reqs()[-1])
+    check("@x.png: the image file goes as an image", len(ps) == 2 and "[image 1] is shot.png" in ps[0]["text"] and ps[1]["image_url"]["url"] == url, str(ps)[:200])
+    out[0] = b""
+    open(types, "w").write("text/plain\n")
+    os.write(f, b"\x16")
+    check("ctrl-v without an image says so and names the paste keys", until(f, "no image on the clipboard") and until(f, "Ctrl-Shift-V"), out[0][-200:])
+    open(types, "w").write("image/png\n")
+    out[0] = b""
+    os.write(f, b"\x15\x16again\r")
+    until(f, "does not take images", 5)
+    until(f, "seen")
+    time.sleep(0.3)
+    rs = reqs()
+    check("a server that refuses images: the request goes again without them",
+          any(x.get("type") == "image_url" for x in parts(rs[-2])) and not any(x.get("type") == "image_url" for m in rs[-1]["messages"] for x in (m["content"] if isinstance(m["content"], list) else []))
+          and "[image not sent: the model server does not take images]" in json.dumps(rs[-1]["messages"]), json.dumps(parts(rs[-1]))[:300])
+    os.write(f, b"\x04")
+    os.waitpid(p, 0)
+    sess = sorted(glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")))[-1]
+    subprocess.run([AWL, "-r", sess, "-p", "and now?"], env=envi, cwd=d, capture_output=True, timeout=30)
+    first = reqs()[-1]["messages"][1]
+    check("a resumed session sends the pasted image again",
+          isinstance(first["content"], list) and first["content"][1]["image_url"]["url"] == url, json.dumps(first)[:200])
+    srv.kill()
+
 def inputs():
     """@file attach + Tab, !cmd, /model, /new + /resume, history across restarts + Ctrl-R."""
     d = tempfile.mkdtemp()
@@ -795,6 +887,7 @@ def inputs():
 
 
 inputs()
+images()
 
 
 def screens():
