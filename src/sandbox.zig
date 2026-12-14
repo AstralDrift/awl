@@ -1182,8 +1182,10 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         _ = linux.execve(argv[0].?, argv, env);
         linux.exit_group(127);
     }
-    if (pid_fd >= 0) sys.close(pid_fd);
-    for ([_]i32{ 0, 1, 2 }) |fd| sys.close(fd);
+    // The waiter never execs, so close-on-exec does not apply: it lives as long as the command, past awl if
+    // awl is killed (execOnce), and must not hold awl's files: the session's lock would keep a resume refused.
+    if (linux.errno(linux.close_range(0, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS)
+        for (0..1024) |fd| sys.close(@intCast(fd)); // a kernel before 5.9
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
     linux.exit_group(@intCast(if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f)));

@@ -21,6 +21,11 @@ Supervised → Auto-accept edits → Auto → Plan, and from Full access to Supe
 `/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
 status line shows the name. Under `-p` a mode refuses what it would ask about.
 
+**Resume after a crash mid-command** ([docs/log.md](docs/log.md)). `awl -c` on a session whose awl was
+killed while a command ran gives each call that has no result one saying it may have run in part, so the
+provider accepts the request, and says how many. Resuming a session another awl still writes is refused
+with that awl's pid.
+
 **A quieter welcome.** A fresh start in a terminal with room for it (28 rows by 29 columns) draws an
 owl, shaded in the ramp ` .:-=+*#%@`: its eyes are two punched holes and its beak an awl point. It
 climbs the ramp and a shimmer runs down it for about 1.6 s; a key press ends that at once and goes to
