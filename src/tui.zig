@@ -676,12 +676,14 @@ var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 fn askUser() tools.Answer {
     asking = true;
     defer asking = false;
-    // The agents view was up: take it down, so no key meant for it answers this. Keys in the
-    // first moments after are dropped too: they were aimed at the view.
-    const grace = if (dash_busy) sys.nowNs() + 600 * std.time.ns_per_ms else 0;
-    if (dash_busy) {
+    // The agents view was up: take it down, so no key meant for it answers this. Keys are
+    // dropped (Esc too) until a second passes with none, and Enter does not answer here.
+    const took_over = dash_busy;
+    var quiet_until: u64 = 0;
+    if (took_over) {
         closeBusyDash();
-        ui.note("{s}the agents view closed: this session needs an answer{s}", .{ ui.yellow(), ui.plain() });
+        quiet_until = sys.nowNs() + quiet_ns;
+        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
     }
     const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
@@ -697,7 +699,9 @@ fn askUser() tools.Answer {
             size = now;
             screen.scrollBy(-@as(isize, @intCast(screen.scroll))); // a view scrolled up would hide it
             ui.request(tools.ask_text, tools.asking_once);
-            pump(); // keys typed before the question belong to the draft, not the answer
+            if (sys.nowNs() < quiet_until) {
+                if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
+            } else pump(); // keys typed before the question belong to the draft, not the answer
             ui.ask(question);
             ui.drawNow();
         }
@@ -715,6 +719,10 @@ fn askUser() tools.Answer {
         var n = sys.read(sys.stdin, &b) catch 0;
         if (n == 0) return .cancel;
         keylog(b[0..n]);
+        if (sys.nowNs() < quiet_until) { // still keys aimed at the view
+            quiet_until = sys.nowNs() + quiet_ns;
+            continue;
+        }
         if (b[0] == 27 and n == 1 and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
             ui.answered("stopped");
             return .cancel;
@@ -740,7 +748,7 @@ fn askUser() tools.Answer {
             }
             continue;
         }
-        if (sys.nowNs() < grace) continue;
+        if (took_over and b[0] == '\r') continue; // an Enter that finished a search or a rename in the view
         switch (b[0]) {
             'y', 'Y', '\r' => {
                 ui.answered("allowed");
@@ -763,6 +771,21 @@ fn askUser() tools.Answer {
             else => {},
         }
     }
+}
+
+const quiet_ns = std.time.ns_per_s;
+
+/// Read and drop what is waiting on stdin; true when there was something.
+fn dropKeys() bool {
+    var got = false;
+    var b: [1024]u8 = undefined;
+    while (http.wait(sys.stdin, 0) catch false) {
+        const n = sys.read(sys.stdin, &b) catch 0;
+        if (n == 0) break;
+        keylog(b[0..n]);
+        got = true;
+    }
+    return got;
 }
 
 fn takeQueued() ?[]const u8 {
@@ -795,7 +818,7 @@ fn pump() void {
     // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
     if (!got_any and esc == .esc) {
         esc = .none;
-        _ = linux.kill(linux.getpid(), .INT);
+        if (esc_at -| dash_closed_at > 150 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT); // not a second Esc meant for the view just closed
     }
     ui.draft = draft_mem[0..draft_n];
     ui.queued = q_count;
@@ -816,6 +839,8 @@ fn feedKeys(b: []const u8) void {
 var want_dash = false;
 var dash_busy = false;
 var asking = false; // askUser is reading keys: ← is not the view's
+var dash_closed_at: u64 = 0;
+var esc_at: u64 = 0;
 
 fn openBusyDash(rest: []const u8) void {
     want_dash = false;
@@ -846,6 +871,7 @@ fn closeBusyDash() void {
     dash_busy = false;
     modal = false;
     if (editor) |ed| ed.in_i = ed.in_n; // a second Esc behind the first: not an interrupt
+    dash_closed_at = sys.nowNs();
     setMode(true);
     ui.hold(false);
     watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
@@ -906,7 +932,10 @@ fn key(c: u8) void {
     const after_cr = paste.cr; // "\r\n" in a burst is one newline
     paste.cr = false;
     switch (c) {
-        27 => esc = .esc,
+        27 => {
+            esc = .esc;
+            esc_at = sys.nowNs();
+        },
         '\r' => if (inBurst(ta_rest, burst_ms)) {
             addDraft("\n");
             paste.cr = true;

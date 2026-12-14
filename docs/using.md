@@ -148,8 +148,10 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   it: this session shows as running, and its output is printed when you leave the view. `esc`
   closes the view and does not stop the turn; Ctrl-C there closes it too. Opening or forking
   another session waits until the turn ends (the view says so); the view stays up when it ends.
-  When the turn needs your approval, the view closes and the question is asked at the prompt;
-  keys pressed in the first moments after are dropped, so none meant for the view answers it.
+  When the turn needs your approval, the view closes and the question is asked at the prompt.
+  Keys (Esc too) are dropped until a second passes with none, and Enter does not answer it, so no
+  key meant for the view does. A long output while the view was up shows its start and end, with a
+  line for what was left out.
 - The status line shows `◆ 2 agents running` or `? 1 needs you`, and a note above the prompt
   says when an agent finished or is waiting.
 - A session is open in one place at a time: one in use by a background agent or another

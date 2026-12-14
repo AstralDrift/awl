@@ -2488,6 +2488,23 @@ def view_while_busy():
     check("← while busy: leaving the view shows the finished reply intact", got == want, got[:3] + ["..."] + got[-3:])
     t.close()
 
+    # ← with text typed ahead moves the cursor in it, as before; it does not open the view
+    t = start([{"delay": 1.2, "content": "slow"}, {"content": "ack"}], ())
+    t.send(b"go\r")
+    t.idle(0.3)
+    t.out = b""
+    t.send(b"ab")
+    t.idle(0.1)
+    t.send(b"\x1b[D")
+    t.until(" step", 4)
+    t.idle(0.3)
+    opened = b"agents & sessions" in t.out
+    t.send(b"Y\r")
+    t.until("ack", 4)
+    got = [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"][-1:] if len(t.reqs()) > 1 else []
+    check("← while busy: with text typed ahead it moves the cursor, no view", not opened and got == ["aYb"], (opened, got))
+    t.close()
+
     # an approval while the view is open: the view closes, and no key aimed at it answers
     for args in ((), ("--full",)):
         tag = "← while busy, approval --full: " if args else "← while busy, approval: "
@@ -2501,13 +2518,17 @@ def view_while_busy():
         while b"allow?" not in t.out and time.time() < end:  # keys for the view, pressed as the question comes
             t.send(b"y")
             t.idle(0.1)
+        t0 = time.time()
+        check(tag + "the question comes up, says why the view closed and that keys are paused", b"allow?" in t.out and b"needs an answer" in t.out and b"keys paused" in t.out, csi.sub(b"", t.out)[-300:])
+        # keys aimed at the view keep coming: none answers, Enter (a finished search) and a (allow all) included
+        for at, k in ((0.3, b"y"), (0.7, b"\r"), (0.95, b"y"), (1.2, b"a"), (1.5, b"\x1b")):
+            t.idle(max(0, t0 + at - time.time()))
+            t.send(k)
+        t.idle(0.6)
+        check(tag + "keys meant for the view do not answer it, nor stop it", not t.has("ran-it") and b"allowed" not in t.out and b"stopped" not in t.out and b"mode is now auto" not in t.out, csi.sub(b"", t.out)[-300:])
+        t.idle(0.6)
         t.send(b"y")
-        t.idle(0.3)
-        check(tag + "the question comes up and says why the view closed", b"allow?" in t.out and b"needs an answer" in t.out, csi.sub(b"", t.out)[-300:])
-        check(tag + "keys meant for the view do not answer it", not t.has("ran-it") and b"allowed" not in t.out, csi.sub(b"", t.out)[-300:])
-        t.idle(0.5)
-        t.send(b"y")
-        check(tag + "a key pressed after it answers", t.until("allowed", 3) and t.until("2 steps", 4) and t.has("ran-it"), csi.sub(b"", t.out)[-300:])
+        check(tag + "a y after a second without keys answers", t.until("allowed", 3) and t.until("2 steps", 4) and t.has("ran-it"), csi.sub(b"", t.out)[-300:])
         t.close()
 
 

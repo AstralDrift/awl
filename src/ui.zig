@@ -111,13 +111,16 @@ fn put(s: []const u8) void {
         put(if (live_rows > 1) std.fmt.bufPrint(&cb, "\x1b[{d}A\r\x1b[J", .{live_rows - 1}) catch "\r\x1b[J" else "\r\x1b[K");
         live_rows = 0;
     }
-    if (s.len > ob.len - on) flushTo(if (oneshot) sys.stderr else sys.stdout);
-    if (s.len > ob.len) {
-        sys.writeAll(if (oneshot) sys.stderr else sys.stdout, s) catch {};
-        return;
+    var rest = s;
+    while (rest.len > ob.len - on) { // in buffer-sized pieces: each goes where flushTo sends output (held, the screen)
+        const k = ob.len - on;
+        @memcpy(ob[on..], rest[0..k]);
+        on = ob.len;
+        rest = rest[k..];
+        flushTo(if (oneshot) sys.stderr else sys.stdout);
     }
-    @memcpy(ob[on .. on + s.len], s);
-    on += s.len;
+    @memcpy(ob[on .. on + rest.len], rest);
+    on += rest.len;
 }
 var last_out: u64 = 0;
 fn flushTo(fd: sys.fd_t) void {
@@ -126,14 +129,65 @@ fn flushTo(fd: sys.fd_t) void {
         screen.feed(ob[0..on]);
         on = 0;
         return requestDraw();
-    } else if (holding and fd == sys.stdout) held_out.add(ob[0..on]) else if (!quiet) sys.writeAll(fd, ob[0..on]) catch {};
+    } else if (holding) held_out.add(ob[0..on]) else if (!quiet) sys.writeAll(fd, ob[0..on]) catch {};
     on = 0;
 }
 
 /// The agents view is up while a turn runs: output waits here and is printed when the view
 /// closes (full screen keeps feeding its own screen, drawn then); the live area is not drawn.
 pub var holding = false;
-var held_out = @import("buf.zig").Buf.init(64 << 20);
+var held_out = Held{};
+
+/// What was printed while held: the first and the newest part of it, ~1 MB in all. A turn
+/// that printed more shows a line for what was left out, cut at line ends (no escape
+/// sequence split; colors and links are reset before the note).
+const Held = struct {
+    const Buf = @import("buf.zig").Buf;
+    const half = 512 << 10;
+    head: Buf = Buf.init(half),
+    tail: Buf = Buf.init(half),
+    total: usize = 0,
+    cut: bool = false, // the tail lost its oldest bytes
+
+    fn add(h: *Held, s0: []const u8) void {
+        h.total += s0.len;
+        var s = s0;
+        if (h.tail.len == 0 and !h.cut) {
+            const k = @min(s.len, half - h.head.len);
+            h.head.add(s[0..k]);
+            s = s[k..];
+        }
+        if (s.len == 0) return;
+        if (h.tail.len + s.len > half) { // keep the newest half
+            const keep = @min(h.tail.len, (half / 2) -| @min(s.len, half / 2));
+            const t = h.tail.items();
+            std.mem.copyForwards(u8, t[0..keep], t[t.len - keep ..]);
+            h.tail.truncate(keep);
+            if (s.len > half / 2) s = s[s.len - half / 2 ..];
+            h.cut = true;
+        }
+        h.tail.add(s);
+    }
+
+    /// Everything in order, or the head to its last line end, the note, the tail from its first.
+    fn out(h: *Held, o: *Buf) void {
+        if (!h.cut) {
+            o.add(h.head.items());
+            o.add(h.tail.items());
+        } else {
+            const hd = h.head.items();
+            const a = hd[0..if (std.mem.lastIndexOfScalar(u8, hd, '\n')) |i| i + 1 else 0];
+            const tl = h.tail.items();
+            const b = tl[if (std.mem.indexOfScalar(u8, tl, '\n')) |i| i + 1 else tl.len..];
+            o.add(a);
+            o.print("\x1b[0m\x1b]8;;\x1b\\{s}\u{2026} {d} KB not shown (Ctrl-O / the session view){s}\r\n", .{ muted(), (h.total - a.len - b.len + 1023) / 1024, reset() });
+            o.add(b);
+        }
+        h.head.free();
+        h.tail.free();
+        h.* = .{};
+    }
+};
 
 pub fn hold(on_: bool) void {
     if (on_ == holding) return;
@@ -144,8 +198,10 @@ pub fn hold(on_: bool) void {
         return;
     }
     holding = false;
-    write(held_out.items());
-    held_out.free();
+    var o = @import("buf.zig").Buf.init(1200 << 10);
+    defer o.free();
+    held_out.out(&o);
+    write(o.items());
     if (screen.on) drawNow();
 }
 
@@ -579,6 +635,27 @@ fn putSafe(s: []const u8) void {
         }
     }
     put(s[start..]);
+}
+
+test "held output: whole when small; head, a note and tail when large, cut at line ends" {
+    var h = Held{};
+    var o = @import("buf.zig").Buf.init(2 << 20);
+    defer o.free();
+    h.add("one\ntwo\n");
+    h.out(&o);
+    try std.testing.expectEqualStrings("one\ntwo\n", o.items());
+    o.reset();
+    var i: usize = 0;
+    var line: [32]u8 = undefined;
+    while (i < 100000) : (i += 1) h.add(std.fmt.bufPrint(&line, "line {d:0>6}\n", .{i}) catch unreachable);
+    h.out(&o);
+    const t = o.items();
+    try std.testing.expect(t.len < 1100 << 10);
+    try std.testing.expect(std.mem.startsWith(u8, t, "line 000000\n"));
+    try std.testing.expect(std.mem.endsWith(u8, t, "line 099999\n"));
+    try std.testing.expect(std.mem.indexOf(u8, t, "KB not shown") != null);
+    var it = std.mem.splitScalar(u8, t[0 .. t.len - 1], '\n');
+    while (it.next()) |l| try std.testing.expect((l.len == 11 and std.mem.startsWith(u8, l, "line ")) or std.mem.indexOf(u8, l, "KB not shown") != null);
 }
 
 test "putSafe drops control and C1 bytes, keeps text, newline and tab" {
