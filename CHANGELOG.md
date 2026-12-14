@@ -38,6 +38,25 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
+**A skill runs as `/skill:NAME`** ([docs/using.md](docs/using.md)). `/skill:tdd args` sends the skill
+named `tdd` in its front matter (the project's, else the home one) as written, without its front
+matter (CRLF too), in a `<skill>` block naming its file, the words after it; in the TUI and with `-p`,
+where `/review`, `/init` and prompt files now expand too, and in background agents (`--bg -p`,
+`/bg`). An unknown skill with `-p` exits 2 before any request. No skill name can clash with a TUI
+command. The picker and `/help` list skills from the index read at startup. A skill marked
+`disable-model-invocation: true` was never shown to the model and could not be run either.
+
+**A repository's own skills and prompt files load only in a trusted folder.** `.agents/skills` in a
+cloned repository went to the model unasked, and `.agents/prompts/review.md` replaced `/review`. Now
+the TUI asks once (y, a: always, kept in `~/.config/awl/trusted`, one folder a line (a last line without a newline is kept apart), read whole up to 64 MiB; a path with a line break is asked about each time, never kept), and `-p`
+loads them only with `--trust` or that line, saying on stderr how many skills and prompt files it
+skipped (those that would load, not every folder). A skill without `name:` takes its folder's name;
+a bad name, or two skills of one name, is noted with both files. awl loads 512 skills (it loaded 32
+and dropped the rest without a word); past 512, which ones are left depends on directory order, and the
+note at start names the first of them by path, as many as fit in 4 KB, and counts the rest. The system
+prompt lists 32 and now says how many more there are. Control bytes in a skill's or a project prompt's name or description show as `?` in `/help`
+and notes (a description could set the window title or clear the screen through `/help`).
+
 **Subagents** ([docs/using.md](docs/using.md#subagents)). A new `agent` tool lets the model hand a
 question to a fresh awl (`awl --sub`, the prompt on stdin) in plan mode with no agent tool of its own:
 its commands cannot write the project or the session files, though `/tmp`, the build caches and

@@ -264,6 +264,9 @@ pub fn repl() u8 {
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
     if (start_full) enterFull();
     welcome();
+    // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
+    var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
+    while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
     out("\x1b[?1004h"); // focus in/out reports, after the welcome: one would end the owl's animation
     var ed = Editor{ .text = text_mem };
     editor = &ed;
@@ -285,11 +288,14 @@ pub fn repl() u8 {
         // repo): it is text for the model, never a `!` command to run here or `@` files to attach.
         var from_file = false;
         if (text[0] == '/' and promptCommand(text, &expanded)) {
+            if (expanded.len == 0) continue; // an unknown skill, or nothing to send
             text = expanded.items();
             from_file = true;
         } else if (text[0] == '/' and looksLikeCommand(text)) {
             const word = text[0 .. std.mem.indexOfScalar(u8, text, ' ') orelse text.len];
-            if (nearCommand(word)) |c| {
+            if (@import("skills.zig").find(word[1..]) != null) {
+                ui.note("unknown command {s} · the skill runs as /skill:{s}", .{ word, word[1..] });
+            } else if (nearCommand(word)) |c| {
                 ui.note("unknown command {s} · did you mean {s}? (/help lists them all)", .{ word, c });
             } else ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
             continue;
@@ -352,7 +358,7 @@ fn welcome() void {
         b.print("{s}awl · {s} · /help", .{ m, agent.cfg.model });
         return ui.raw(b.items());
     };
-    const fresh = agent.n_msgs <= 1;
+    const fresh = !agent.resumed and agent.n_msgs <= 1;
     const owl = @import("owl.zig");
     var ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
     if (ind.len > 0) {
@@ -376,6 +382,13 @@ fn welcome() void {
     if (agent.project_agents_md) {
         b.reset();
         b.print("{s}{s}AGENTS.md loaded", .{ ind, m });
+        ui.raw(b.items());
+    }
+    const sk = @import("skills.zig");
+    if (sk.untrusted + sk.untrusted_prompts > 0) { // the repository's own skills or prompts were not loaded
+        var ob: [80]u8 = undefined;
+        b.reset();
+        b.print("{s}{s}repo {s} off (untrusted)", .{ ind, m, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts) });
         ui.raw(b.items());
     }
     if (sandbox.missing) {
@@ -1184,24 +1197,28 @@ fn histPush(h: *Buf, t: []const u8) void {
 }
 
 fn promptCommand(text: []const u8, dst: *Buf) bool {
-    const end = std.mem.indexOfAny(u8, text, " \t\n") orelse text.len;
-    const name = text[1..end];
-    var raw = Buf.init(1 << 20);
-    defer raw.free();
+    const name = text[1 .. std.mem.indexOfAny(u8, text, " \t\n") orelse text.len];
     const root = agent.projectRoot(session.start_cwd);
-    if (!prompts.load(root, name, &raw)) return false;
-    const s = prompts.split(raw.items());
-    prompts.expand(s.body, std.mem.trim(u8, text[end..], " \t\n"), dst);
+    var d = Buf.init(4096);
+    defer d.free();
+    const kind = (prompts.expandLine(root, text, dst, &d) catch |e| {
+        ui.note("/{s}: {s} (/help lists the skills)", .{ name, switch (e) {
+            error.UnknownSkill => "no such skill",
+            error.TooBig => "SKILL.md is 1 MiB or more; not sent",
+            error.Unreadable => "cannot read its SKILL.md",
+        } });
+        return true; // handled: nothing is sent
+    }) orelse return false;
     // One line on what is about to happen; the prompt itself waits behind Ctrl-O. A project's
     // prompt file is untrusted: its description is shown with control bytes made visible, and
     // Ctrl-O prints the prompt through putSafe.
     var desc = Buf.init(256);
     defer desc.free();
-    if (prompts.builtIn("init", raw.items()) and std.mem.eql(u8, name, "init")) {
+    if (kind == .builtin and std.mem.eql(u8, name, "init")) {
         var pb: [4200]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/AGENTS.md", .{root}) catch "";
         desc.add(if (sys.exists(p)) "update AGENTS.md (it exists)" else "write AGENTS.md (creates it)");
-    } else shownLine(&desc, if (s.description.len > 0) s.description[0..@min(s.description.len, 120)] else "a saved prompt");
+    } else shownLine(&desc, if (d.len > 0) d.items()[0..@min(d.len, 120)] else if (kind == .skill) "a skill" else "a saved prompt");
     const lines = std.mem.count(u8, dst.items(), "\n") + 1;
     var lb: [32]u8 = undefined;
     const n = if (lines > 1) std.fmt.bufPrint(&lb, " · {d} lines", .{lines}) catch "" else "";
@@ -1415,6 +1432,8 @@ fn command(text: []const u8) ?bool {
         const task = std.mem.trim(u8, text[3..], " ");
         if (task.len == 0) {
             ui.note("/bg TASK starts a background agent on TASK in this folder; ← shows it", .{});
+        } else if (std.mem.startsWith(u8, task, "/skill:") and @import("skills.zig").find(task[7 .. std.mem.indexOfAny(u8, task, " \t\n") orelse task.len]) == null) {
+            ui.note("{s}: no such skill (/help lists the skills)", .{task[0 .. std.mem.indexOfAny(u8, task, " \t\n") orelse task.len]});
         } else if (agents.spawn(task, null, agent.cfg.model, @tagName(tools.mode))) {
             ui.note("◆ background agent started · ← to watch it", .{});
             watch_until = sys.nowNs() + 15 * std.time.ns_per_s;

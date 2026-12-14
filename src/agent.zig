@@ -96,6 +96,8 @@ fn startTurnUse(text: []const u8) void {
     n_turns += 1;
 }
 pub var n_msgs: usize = 0;
+/// A session was resumed (-c, -r): the welcome is then no fresh start, however few messages it holds.
+pub var resumed = false;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
 const max_index = 16384;
 var offs: [max_index]usize = undefined;
@@ -152,8 +154,11 @@ pub fn init(cwd: []const u8) void {
     var rb: [1024]u8 = undefined;
     const user_dir = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(&hb, "{s}/.agents/skills", .{h}) catch "") else "";
     const proj_dir = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{projectRoot(cwd)}) catch "";
+    // A repository's own skills only when its folder is trusted (main.zig decides): they are
+    // text a stranger wrote, put in front of the model.
+    const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
-        _ = skills.add(&head, if (std.mem.eql(u8, user_dir, proj_dir)) &.{user_dir} else &.{ proj_dir, user_dir });
+        _ = skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir });
     head.add("\"}");
 }
 
@@ -448,6 +453,7 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
 
 pub fn resume_(path: []const u8) !usize {
     const n = try session.load(path, add);
+    resumed = true;
     dropOldReasoning();
     ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
     return n;
