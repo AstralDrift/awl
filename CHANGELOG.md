@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
+(auto → ask → plan), at the prompt or while the model works; in a picker it moves up. `/network on` gives
+every command the host network for the session without asking (the sandbox restarts for it), `/network
+off` takes it back, `/online` and `/offline` do the same, and the status line shows “network on”;
+`AWL_NETWORK=off` refuses it. Each change is a `network` record in the session file. The welcome line and
+`/help` showed `!cmd`, which read as a command named cmd; they show `!ls` now.
+
 ## v0.2.0 (2026-12-13)
 
 **`fetch`: a web page as text** ([docs/safety.md](docs/safety.md)). A sixth tool, `fetch {url}`, does a GET with

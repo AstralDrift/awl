@@ -68,6 +68,22 @@ pub fn setMode(m: Mode, by: []const u8) void {
     session.eventEnd();
 }
 
+/// /network on|off: the user gives the session's commands the host network, or takes it back (the
+/// model cannot: only the TUI calls this). A sandbox keeps the network namespace it started with, so
+/// the session sandbox is stopped and the next command starts a new one; background jobs in it end.
+/// Returns how many were running.
+pub fn setNetwork(on: bool) usize {
+    if (on == sandbox.net) return 0;
+    var n: usize = 0;
+    for (jobs) |j| n += @intFromBool(j.pid != 0 and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
+    sandbox.net = on;
+    sandbox.stop();
+    const w = session.event("network", sys.wallMs()) orelse return n;
+    w.print(",\"network\":\"{s}\",\"by\":\"user\"", .{if (on) "on" else "off"});
+    session.eventEnd();
+    return n;
+}
+
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
 /// The tool that asks, and all of what it asks for: the command, or the file's path.

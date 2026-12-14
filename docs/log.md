@@ -41,7 +41,8 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 | `request` | per model request, each retry included; before the assistant message it produced | `ms`, `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
 | `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `by` |
 | `approval` | when a question is answered | `for` (command, file, guarded, network), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
-| `mode` | when the mode changes | `mode`, `by` (user for `/mode`, approval for "all from now on") |
+| `mode` | when the mode changes | `mode`, `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
+| `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
 | `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps), `ms`, `error` |
 
@@ -72,9 +73,9 @@ a refused file to `.awl-refused` and withholding a credential from a command (ea
 in the tool result, not a field); the system prompt (only its size; AGENTS.md and skills change it); a reply
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
 not); what a command changed on disk (only `write` and `edit` are known); the end of a background
-job (it is a line in the next tool result, not a record); your own `!cmd` (its output is in your
+job (it is a line in the next tool result, not a record); your own `!` command (its output is in your
 next prompt); the fresh-context note awl sends after a reset (it is derived from the file); keys
-you pressed, `/commands` other than `/mode`, and anything shown only on screen.
+you pressed, `/commands` other than `/mode` and `/network`, and anything shown only on screen.
 
 **Sessions from before records** (and ones written by other tools in the same format) still list,
 show and resume: times read `--:--:--`, tokens `-`, and a call's status is read off its result

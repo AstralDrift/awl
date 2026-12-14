@@ -96,7 +96,7 @@ fn sv(o: ?Str) []const u8 {
     return if (o) |x| x.v else "";
 }
 
-pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, context, end };
+pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, context, end };
 
 /// One thing that happened. `rec` is its record (empty when the file has none: written before
 /// records, or the record was lost); `t` its time in ms (UTC).
@@ -382,7 +382,7 @@ pub const Stats = struct {
                 st.worked_ms += e.rec.num("ms") orelse 0;
                 st.run_open = false;
             },
-            .mode => {},
+            .mode, .network => {},
         }
     }
 };
@@ -911,6 +911,10 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .mode => {
             clock(o, opts, e.t, day);
             o.print("mode is now {s} (changed by {s})\n", .{ r.str("mode"), if (eq(u8, r.str("by"), "approval")) "the answer above" else byWord(r.str("by")) });
+        },
+        .network => {
+            clock(o, opts, e.t, day);
+            o.print("network for commands is now {s} (changed by {s})\n", .{ r.str("network"), byWord(r.str("by")) });
         },
         .context => {
             clock(o, opts, e.t, day);

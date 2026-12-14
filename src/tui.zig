@@ -351,9 +351,11 @@ fn welcome() void {
     }
     b.reset();
     const f = ui.fg(); // what to press in the text color, what it does muted
-    if (sys.termCols() > 74) {
-        b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file{s} attach · {s}!cmd{s} shell · {s}/ Tab{s} commands · {s}/help", .{ f, m, f, m, f, m, f, m, f, m, f });
-    } else b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file · !cmd · /help", .{ f, m, f, m, f });
+    if (sys.termCols() > 75) {
+        b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file{s} attach · {s}!ls{s} runs ls · {s}/ Tab{s} commands · ", .{ f, m, f, m, f, m, f, m, f, m });
+        if (sys.termCols() > 92) b.print("{s}Shift-Tab{s} mode · ", .{ f, m });
+        b.print("{s}/help", .{f});
+    } else b.print("{s}Enter{s} send · {s}Esc{s} stop · {s}@file · !ls · /help", .{ f, m, f, m, f });
     ui.raw(b.items());
 }
 
@@ -395,9 +397,9 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, tokens, branch, dir, session, agents (default "model,ctx,mode,tokens,branch,agents"); "off" hides it.
+/// model, ctx, mode, net, tokens, branch, dir, session, agents (default "model,ctx,mode,net,tokens,branch,agents"); "off" hides it.
 /// An item that does not fit is left out and the ones after it still get their turn.
-var status_items: []const u8 = "model,ctx,mode,tokens,branch,agents";
+var status_items: []const u8 = "model,ctx,mode,net,tokens,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -424,6 +426,10 @@ fn footer(b: *Buf, w: usize) void {
             else if (eq(u8, name, "mode")) blk: {
                 color = modeColor();
                 break :blk @tagName(tools.mode);
+            } else if (eq(u8, name, "net")) blk: {
+                const sx = @import("sandbox.zig");
+                color = ui.yellow();
+                break :blk if (sx.on and sx.net) "network on" else "";
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
             else if (eq(u8, name, "session")) std.fs.path.basename(session.path) //
@@ -823,6 +829,8 @@ fn key(c: u8) void {
                     ta_paste = true;
                 } else if (std.mem.eql(u8, s, "201~")) {
                     ta_paste = false;
+                } else if (std.mem.eql(u8, s, "Z")) {
+                    cycleMode(); // Shift-Tab: the next tool call follows it
                 } else if (scrollKey(s) or s[0] == '<') {
                     // scrolled (or a mouse click): not for the editor
                 } else {
@@ -1167,18 +1175,14 @@ fn command(text: []const u8) ?bool {
         }
     } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
         const arg = std.mem.trim(u8, text[5..], " ");
-        if (arg.len > 0) {
-            tools.setMode(std.meta.stringToEnum(tools.Mode, arg) orelse {
-                ui.note("modes: auto (run everything), ask (approve commands and edits), plan (read-only)", .{});
-                return false;
-            }, "user");
-            agent.mode_note = switch (tools.mode) {
-                .plan => "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]",
-                .ask => "[Mode is now ask: you may change files and run commands; each one needs the user's approval.]",
-                .auto => "[Mode is now auto: you may change files and run commands.]",
-            };
-        }
-        ui.note("mode: {s}", .{@tagName(tools.mode)});
+        if (arg.len == 0) {
+            ui.note("mode: {s} · Shift-Tab cycles it", .{@tagName(tools.mode)});
+        } else userMode(std.meta.stringToEnum(tools.Mode, arg) orelse {
+            ui.note("modes: auto (run everything), ask (approve commands and edits), plan (read-only)", .{});
+            return false;
+        });
+    } else if (eq(u8, text, "/network") or std.mem.startsWith(u8, text, "/network ") or eq(u8, text, "/online") or eq(u8, text, "/offline")) {
+        networkCommand(if (eq(u8, text, "/online")) "on" else if (eq(u8, text, "/offline")) "off" else std.mem.trim(u8, text[8..], " "));
     } else if (eq(u8, text, "/model") or std.mem.startsWith(u8, text, "/model ")) {
         const arg = std.mem.trim(u8, text[6..], " ");
         if (arg.len == 0 and editor != null) {
@@ -1248,6 +1252,44 @@ fn command(text: []const u8) ?bool {
         ui.raw(o.items());
     } else return null;
     return false;
+}
+
+/// The user picks the mode (/mode, Shift-Tab): the model hears of it with the next message.
+fn userMode(m: tools.Mode) void {
+    tools.setMode(m, "user");
+    agent.mode_note = switch (tools.mode) {
+        .plan => "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]",
+        .ask => "[Mode is now ask: you may change files and run commands; each one needs the user's approval.]",
+        .auto => "[Mode is now auto: you may change files and run commands.]",
+    };
+    ui.note("mode: {s}", .{@tagName(tools.mode)});
+}
+
+/// /network [on|off] (and /online, /offline): the host network for the session's commands. The user
+/// types it, so it is their approval; nothing the model writes reaches here. AWL_NETWORK=off wins.
+fn networkCommand(arg: []const u8) void {
+    const sx = @import("sandbox.zig");
+    if (sx.no_net) return ui.note("AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it", .{});
+    if (!sx.on) return ui.note("{s}", .{if (sx.missing) "no bwrap: commands are refused" else "no sandbox (AWL_SANDBOX=off): commands already reach the network"});
+    const on = std.mem.eql(u8, arg, "on");
+    if (!on and !std.mem.eql(u8, arg, "off")) {
+        if (arg.len > 0) ui.note("/network on or /network off", .{});
+        return ui.note("network: {s} · /network on|off", .{if (sx.net) "on, commands reach the host network" else "off, a command that needs it asks you"});
+    }
+    if (on == sx.net) return ui.note("network: already {s}", .{arg});
+    const ended = tools.setNetwork(on);
+    if (agent.pending_note.len > 0) agent.pending_note.add("\n");
+    agent.pending_note.add(if (on) "[The user turned the network on for this session: your commands reach the host network without asking.]" else "[The user turned the network off: commands are offline again; one with network: true asks the user.]");
+    ui.note("network {s}{s}", .{ if (on) "on: commands reach the host network without asking · /network off ends it" else "off: commands are offline", if (ended > 0) " · the sandbox restarted, ending its background jobs" else "" });
+}
+
+/// Shift-Tab (ESC [ Z): auto → ask → plan → auto. Each tool call reads the mode, so it works mid-turn too.
+fn cycleMode() void {
+    userMode(switch (tools.mode) {
+        .auto => .ask,
+        .ask => .plan,
+        .plan => .auto,
+    });
 }
 
 var esc_armed: u64 = 0; // when Esc was pressed at an empty prompt (a second one rewinds)
@@ -1524,7 +1566,7 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
                     }
                     const sq = seq[0..@min(k, seq.len)];
                     if (std.mem.eql(u8, sq, "200~")) ed.pasting = true //
-                    else if (std.mem.eql(u8, sq, "A")) sel -|= 1 //
+                    else if (std.mem.eql(u8, sq, "A") or std.mem.eql(u8, sq, "Z")) sel -|= 1 // ↑, Shift-Tab
                     else if (std.mem.eql(u8, sq, "B")) sel += 1 //
                     else if (std.mem.eql(u8, sq, "5~")) sel -|= vis //
                     else if (std.mem.eql(u8, sq, "6~")) sel += vis;
@@ -1651,6 +1693,7 @@ const commands = [_]Cmd{
     .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "auto, ask first, plan: read-only" },
+    .{ .name = "/network", .desc = "on, off (also /online, /offline)" },
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
@@ -1708,6 +1751,7 @@ const help_keys = [_][2][]const u8{
     .{ "Alt-Enter, Ctrl-J", "new line" },
     .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
     .{ "Tab", "complete; after / or @, pick a command or a file" },
+    .{ "Shift-Tab", "next mode: auto → ask → plan (also while it works)" },
     .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
     .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
@@ -1718,7 +1762,7 @@ const help_keys = [_][2][]const u8{
     .{ "Ctrl-G", "write the prompt in $EDITOR" },
     .{ "Ctrl-L", "clear the screen" },
     .{ "@file", "attach a file to the message" },
-    .{ "!cmd", "run a shell command; the model sees its output" },
+    .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
 
 fn pad(b: *Buf, n: usize) void {
@@ -1834,7 +1878,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 36) else 46);
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 36) else 48);
     }
 }
 
@@ -2119,6 +2163,10 @@ const Editor = struct {
         else if (eq(u8, s, "3~")) self.delete() //
         else if (eq(u8, s, "I")) focused = true //
         else if (eq(u8, s, "O")) focused = false //
+        else if (eq(u8, s, "Z")) {
+            self.aside();
+            cycleMode();
+        } //
         else if (eq(u8, s, "A")) self.history(-1) //
         else if (eq(u8, s, "B")) self.history(1);
     }
