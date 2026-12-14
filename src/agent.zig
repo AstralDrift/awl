@@ -1023,6 +1023,32 @@ fn dropReasoning() bool {
     return true;
 }
 
+/// The wait before retry `attempt` (0-based): the backoff 1, 2, 4, 8, 16 s, or the server's Retry-After
+/// when that is longer (a rate limit's window: retrying sooner is refused again and spends the retries).
+/// A shorter one (0, 20 ms, a date already past) does not cut the backoff: a window that needs seconds to
+/// reset would take all the retries in milliseconds. Null when the server asks for more than max_wait_ms.
+fn retryWait(attempt: u32, asked: ?u64) ?u64 {
+    const backoff = @as(u64, 1000) << @intCast(@min(attempt, 4));
+    const a = asked orelse return backoff;
+    return if (a > max_wait_ms) null else @max(a, backoff);
+}
+
+test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" {
+    const cases = [_]struct { attempt: u32, asked: ?u64, ms: ?u64 }{
+        .{ .attempt = 0, .asked = null, .ms = 1000 },
+        .{ .attempt = 4, .asked = null, .ms = 16_000 },
+        .{ .attempt = 9, .asked = null, .ms = 16_000 },
+        .{ .attempt = 0, .asked = 0, .ms = 1000 }, // Retry-After: 0 keeps the backoff
+        .{ .attempt = 3, .asked = 20, .ms = 8000 }, // retry-after-ms: 20 too
+        .{ .attempt = 0, .asked = 1500, .ms = 1500 },
+        .{ .attempt = 2, .asked = 30_000, .ms = 30_000 },
+        .{ .attempt = 0, .asked = 600_000, .ms = 600_000 },
+        .{ .attempt = 0, .asked = 600_001, .ms = null }, // a longer wait fails at once
+        .{ .attempt = 4, .asked = 86_400_000, .ms = null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.ms, retryWait(c.attempt, c.asked));
+}
+
 /// One model request, retried with backoff (1, 2, 4, 8, 16 s, or the server's Retry-After) on failures that are
 /// usually transient: connection loss, 408/425/429/5xx, provider error events. Only
 /// retried while nothing of the reply has arrived, so output is never duplicated.
@@ -1073,16 +1099,13 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 continue;
             }
             if (!transient or attempt >= max_retries or turn.content.len > 0 or turn.n > 0) return e;
-            // The server's own wait when it names one (a rate limit's window: retrying sooner is refused
-            // again and spends the retries), else 1, 2, 4, 8, 16 s.
             const asked = if (e == error.Status) llm.retry_ms else null;
-            const ms = asked orelse @as(u64, 1000) << @intCast(@min(attempt, 4));
             ui.endMessage();
-            if (ms > max_wait_ms) {
-                ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ ms / 1000, max_wait_ms / 1000 });
+            const ms = retryWait(attempt, asked) orelse {
+                ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ asked.? / 1000, max_wait_ms / 1000 });
                 return e;
-            }
-            ui.note("model request failed ({s}); retry {d}/{d} in {d} s{s}", .{ if (e == error.Status) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, (ms + 999) / 1000, if (asked != null) " (Retry-After)" else "" });
+            };
+            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}", .{ if (e == error.Status) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (Retry-After)" else "" });
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };

@@ -228,5 +228,5 @@ gone when awl exits.
   already over the window does this before its first request.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
-- Transient model errors (connection loss, 408/425/429/5xx) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` (up to 600 s; a longer one fails at once); Ctrl-C stops a wait.
+- Transient model errors (connection loss, 408/425/429/5xx) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` when that is longer (up to 600 s; a longer one fails at once); Ctrl-C stops a wait.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

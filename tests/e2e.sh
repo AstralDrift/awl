@@ -401,7 +401,7 @@ serve "$W/retry.json"
 t0=$(date +%s%N)
 out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ "$out" = "recovered" ] && grep -q "retry 1/5 in 1 s" "$W/rerr" && grep -q "retry 2/5 in 2 s" "$W/rerr" && [ $ms -ge 2900 ] && ok "503 + 429 retried (${ms} ms)" || bad "retry" "out=$out ms=$ms $(cat "$W/rerr")"
+[ "$out" = "recovered" ] && grep -q "retry 1/5 in 1.0 s" "$W/rerr" && grep -q "retry 2/5 in 2.0 s" "$W/rerr" && [ $ms -ge 2900 ] && ok "503 + 429 retried (${ms} ms)" || bad "retry" "out=$out ms=$ms $(cat "$W/rerr")"
 [ "$(wc -l <"$LOG")" -eq 3 ] && ok "retried requests sent" || bad "retried requests sent" "$(wc -l <"$LOG")"
 stop
 # a rate limit's Retry-After is waited out once, not retried into at 1, 2, 4 s until the retries run out
@@ -410,7 +410,23 @@ serve "$W/ra.json"
 t0=$(date +%s%N)
 out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 2 s (Retry-After)" "$W/rerr" && [ $ms -ge 1900 ] && ok "429 Retry-After: 2 waited out, one retry (${ms} ms)" || bad "Retry-After" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 2.0 s (Retry-After)" "$W/rerr" && [ $ms -ge 1900 ] && ok "429 Retry-After: 2 waited out, one retry (${ms} ms)" || bad "Retry-After" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+# on a 5xx too, and retry-after-ms, to the millisecond
+echo '[{"status":503,"content":"overloaded","headers":{"retry-after-ms":"1500"},"hold":1.2},{"content":"recovered"}]' >"$W/rams.json"
+serve "$W/rams.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (Retry-After)" "$W/rerr" && [ $ms -ge 1450 ] && ok "503 retry-after-ms: 1500 waited out, one retry (${ms} ms)" || bad "retry-after-ms" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
+stop
+# a wait shorter than the backoff (0, a few ms) keeps the backoff: it must not spend every retry at once
+echo '[{"status":503,"content":"overloaded","headers":{"Retry-After":"0"},"hold":0.5},{"content":"recovered"}]' >"$W/ra0.json"
+serve "$W/ra0.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.0 s$" "$W/rerr" && [ $ms -ge 950 ] && ok "503 Retry-After: 0 keeps the 1 s backoff (${ms} ms)" || bad "Retry-After: 0" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
 echo '[{"status":429,"content":"daily quota","headers":{"Retry-After":"86400"}},{"content":"should not get here"}]' >"$W/rday.json"
 serve "$W/rday.json"

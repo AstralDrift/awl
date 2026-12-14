@@ -15,7 +15,8 @@ the context estimate counts an image as about 1,500 tokens, not its base64 size.
 **Rate limits wait as long as the server asks.** A 429 or 5xx that names its wait (`Retry-After` in
 seconds, or `retry-after-ms`) is retried after that wait, not at 1, 2, 4, 8, 16 s: a 45 s window used up
 all five retries in 31 s and failed the run; it now takes one retry at 45 s. A wait past 600 s (a daily
-quota) fails at once and says how long the server asked for.
+quota) fails at once and says how long the server asked for. A wait shorter than the backoff step
+(`Retry-After: 0`, `retry-after-ms: 20`) keeps the backoff, so it cannot spend every retry in milliseconds.
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 (auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives
