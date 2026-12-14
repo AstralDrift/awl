@@ -818,7 +818,9 @@ fn pump() void {
     // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
     if (!got_any and esc == .esc) {
         esc = .none;
-        if (esc_at -| dash_closed_at > 150 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT); // not a second Esc meant for the view just closed
+        // the first one within 350 ms of the view closing was a second Esc meant for it (esc_at is read a tick late)
+        if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
+        dash_closed_at = 0;
     }
     ui.draft = draft_mem[0..draft_n];
     ui.queued = q_count;

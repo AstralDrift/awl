@@ -178,7 +178,7 @@ const Held = struct {
             const hd = h.head.items();
             const a = hd[0..if (std.mem.lastIndexOfScalar(u8, hd, '\n')) |i| i + 1 else 0];
             const tl = h.tail.items();
-            const b = tl[if (std.mem.indexOfScalar(u8, tl, '\n')) |i| i + 1 else tl.len..];
+            const b = tl[if (std.mem.indexOfScalar(u8, tl, '\n')) |i| i + 1 else 0..]; // no line end at all: keep it whole
             o.add(a);
             o.print("\x1b[0m\x1b]8;;\x1b\\{s}\u{2026} {d} KB not shown (Ctrl-O / the session view){s}\r\n", .{ muted(), (h.total - a.len - b.len + 1023) / 1024, reset() });
             o.add(b);
