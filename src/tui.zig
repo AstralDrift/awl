@@ -372,7 +372,8 @@ fn welcome() void {
     if (agent.n_agents_md > 0) rest.print(" · {d} AGENTS.md", .{agent.n_agents_md});
     if (agent.n_skills > 0) rest.print(" · {d} skill{s}", .{ agent.n_skills, if (agent.n_skills == 1) "" else "s" });
     const sk = @import("skills.zig");
-    if (sk.untrusted > 0) rest.print(" · {d} repo skill{s} off (untrusted)", .{ sk.untrusted, if (sk.untrusted == 1) "" else "s" });
+    var ob: [80]u8 = undefined;
+    if (sk.untrusted + sk.untrusted_prompts > 0) rest.print(" · repo {s} off (untrusted)", .{sk.offText(&ob, sk.untrusted, sk.untrusted_prompts)});
     const sx = @import("sandbox.zig");
     rest.print(" · {s}", .{if (sx.on) (if (sx.net) "sandboxed, network on" else "sandboxed, offline") else if (sx.missing) "no bwrap: commands refused" else "no sandbox"});
     const rest_w = std.unicode.utf8CountCodepoints(rest.items()) catch rest.len;

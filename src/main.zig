@@ -272,7 +272,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (bg and session.path.len == 0) die("a background agent needs a session file: set HOME or XDG_STATE_HOME", .{});
     if (prompt != null and !bg) {
         var nb: [128]u8 = undefined;
-        if (skills.untrusted > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {d} skill{s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{ skills.untrusted, if (skills.untrusted == 1) "" else "s" }) catch "") catch {};
+        var ob: [80]u8 = undefined;
+        if (skills.untrusted + skills.untrusted_prompts > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{skills.offText(&ob, skills.untrusted, skills.untrusted_prompts)}) catch "") catch {};
         if (skills.notes().len > 0) sys.writeAll(sys.stderr, skills.notes()) catch {};
     }
     // `-p "/review"` or `-p "/skill:NAME args"` expands as at the TUI's prompt, in a background
@@ -314,43 +315,53 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     return tui.repl();
 }
 
-/// Whether the project's skills load (skills.project_trusted): --trust, the root's line in the
-/// trust file, or, when `ask`, a yes to the question asked here before the TUI starts. A small
-/// frame and no write for the common case, a project with no .agents/skills: stack and data pages
-/// touched here stay resident (measured: the whole check in one frame cost 24 KB of idle RSS).
+/// Whether the project's skills and prompt files load (skills.project_trusted): --trust, the
+/// root's line in the trust file, or, when `ask`, a yes to the question asked here before the TUI
+/// starts. A small frame and no write for the common case, a project with neither folder: stack
+/// and data pages touched here stay resident (measured: the whole check in one frame cost 24 KB of
+/// idle RSS).
 noinline fn trustProject(root: []const u8, flag: bool, ask: bool) void {
     if (flag) {
         @import("skills.zig").project_trusted = true;
         return;
     }
     var rb: [4200]u8 = undefined;
-    const proj = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{root}) catch return;
-    if (sys.exists(proj)) trustExisting(root, proj, ask);
+    const sk = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{root}) catch return;
+    if (sys.exists(sk) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/prompts", .{root}) catch return)) trustExisting(root, ask);
 }
 
-noinline fn trustExisting(root: []const u8, proj: []const u8, ask: bool) void {
+noinline fn trustExisting(root: []const u8, ask: bool) void {
     const skills = @import("skills.zig");
-    var hb: [4200]u8 = undefined;
-    const home = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(&hb, "{s}/.agents/skills", .{h}) catch "") else "";
-    if (std.mem.eql(u8, proj, home)) return; // awl started in the home folder: these are yours
+    var rb: [4200]u8 = undefined;
+    var pb: [4200]u8 = undefined;
+    const sk = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{root}) catch return;
+    const pr = std.fmt.bufPrint(&pb, "{s}/.agents/prompts", .{root}) catch return;
+    if (sys.getenv("HOME")) |h| if (std.mem.eql(u8, std.mem.trimEnd(u8, h, "/"), root)) { // the home folder: these are yours
+        skills.project_trusted = true;
+        return;
+    };
     var tb: [4200]u8 = undefined;
     const tp = skills.trustPath(&tb);
-    var fb: [16384]u8 = undefined;
-    skills.project_trusted = tp.len > 0 and skills.trusts(sys.readFile(tp, &fb) catch "", root);
+    skills.project_trusted = skills.trustedIn(tp, root);
     if (skills.project_trusted) return;
-    const n = skills.count(proj);
-    if (n > 0 and ask) skills.project_trusted = askTrust(root, proj, n, tp);
-    if (!skills.project_trusted) skills.untrusted = n;
+    const n = skills.count(sk);
+    const np = @import("prompts.zig").count(pr);
+    if (n + np > 0 and ask) skills.project_trusted = askTrust(root, n, np, tp);
+    if (!skills.project_trusted) {
+        skills.untrusted = n;
+        skills.untrusted_prompts = np;
+    }
 }
 
-/// Ask whether `dir`'s `n` skills may load: y this run, a always (a line in `trust_path`), anything
+/// Ask whether the project's `n` skills and `np` prompt files may load: y this run, a always (a line in `trust_path`), anything
 /// else no. Before the TUI takes the terminal, so a plain line read.
-fn askTrust(root: []const u8, dir: []const u8, n: usize, trust_path: []const u8) bool {
+fn askTrust(root: []const u8, n: usize, np: usize, trust_path: []const u8) bool {
     const skills = @import("skills.zig");
     var c1: [4200]u8 = undefined;
     var c2: [4200]u8 = undefined;
+    var ob: [80]u8 = undefined;
     var qb: [9000]u8 = undefined;
-    const q = std.fmt.bufPrint(&qb, "{s} has {d} skill{s} written by this repository's authors. Loaded, the model is told of them.\nLoad them? y: this time · a: always for {s} · n: no (Enter) ", .{ skills.clean(&c1, dir), n, if (n == 1) "" else "s", skills.clean(&c2, root) }) catch return false;
+    const q = std.fmt.bufPrint(&qb, "{s}/.agents has {s} written by this repository's authors. Loaded, the model is told of the skills, and /NAME sends a prompt file.\nLoad them? y: this time · a: always for {s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np), skills.clean(&c2, root) }) catch return false;
     sys.writeAll(sys.stdout, q) catch {};
     var ab: [64]u8 = undefined;
     const got = sys.read(sys.stdin, &ab) catch 0;

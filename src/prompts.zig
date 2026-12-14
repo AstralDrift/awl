@@ -1,5 +1,5 @@
 //! Prompt commands: `/NAME args` sends a saved prompt. Files `NAME.md` in
-//! `<project>/.agents/prompts/` and `~/.config/awl/prompts/` (the project's win); `$ARGUMENTS`
+//! `<project>/.agents/prompts/` (a trusted folder only) and `~/.config/awl/prompts/` (the project's win); `$ARGUMENTS`
 //! takes everything after the name, `$1`..`$9` its words; with no placeholder the arguments
 //! are added at the end. An optional front matter (`---` … `description: …` … `---`) is not
 //! sent; its description shows in /help and the command picker. /review and /init are built in
@@ -30,9 +30,37 @@ const builtin = [_]struct { name: []const u8, body: []const u8 }{
 
 /// The folders searched, project first. `root`: the project root.
 fn dirs(root: []const u8, b1: []u8, b2: []u8) [2][]const u8 {
-    const p = std.fmt.bufPrint(b1, "{s}/.agents/prompts", .{root}) catch "";
+    // A repository's prompt files are text a stranger wrote, and one can replace /review: they
+    // load only in a trusted folder, as its skills do (main.zig decides).
+    const p = if (skills.project_trusted) (std.fmt.bufPrint(b1, "{s}/.agents/prompts", .{root}) catch "") else "";
     const u = if (sys.getenv("XDG_CONFIG_HOME")) |x| (std.fmt.bufPrint(b2, "{s}/awl/prompts", .{x}) catch "") else if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(b2, "{s}/.config/awl/prompts", .{h}) catch "") else "";
     return .{ p, u };
+}
+
+/// How many prompt commands the files in `dir` give (count() of an untrusted folder's prompts).
+pub fn count(dir: []const u8) usize {
+    var n: usize = 0;
+    const dfd = sys.open(dir, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return 0;
+    defer sys.close(dfd);
+    var b: [8192]u8 align(8) = undefined;
+    while (true) {
+        const linux = std.os.linux;
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch break;
+        if (got == 0) break;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            off += e.reclen;
+            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+            if (std.mem.endsWith(u8, nm, ".md") and usable(nm[0 .. nm.len - 3])) n += 1;
+        }
+    }
+    return n;
+}
+
+/// Whether `name` can be a prompt command (load() takes it).
+fn usable(name: []const u8) bool {
+    return name.len > 0 and name.len <= 64 and std.mem.indexOfAny(u8, name, "/.") == null;
 }
 
 /// Append file `p` whole to `out`; false when it cannot be opened.
@@ -49,7 +77,7 @@ fn readAll(p: []const u8, out: *Buf) bool {
 
 /// The text of prompt `name` (file or built in) in `out`; false when there is none.
 pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
-    if (name.len == 0 or name.len > 64 or std.mem.indexOfAny(u8, name, "/.") != null) return false;
+    if (!usable(name)) return false;
     var b1: [4200]u8 = undefined;
     var b2: [4200]u8 = undefined;
     for (dirs(root, &b1, &b2)) |d| {

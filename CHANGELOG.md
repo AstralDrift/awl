@@ -35,11 +35,15 @@ where `/review`, `/init` and prompt files now expand too, and in background agen
 command. The picker and `/help` list skills from the index read at startup. A skill marked
 `disable-model-invocation: true` was never shown to the model and could not be run either.
 
-**A repository's own skills load only in a trusted folder.** `.agents/skills` in a cloned repository
-went to the model unasked. Now the TUI asks once (y, a: always, kept in `~/.config/awl/trusted`),
-and `-p` loads them only with `--trust` or that line, saying on stderr how many it skipped. A skill
-without `name:` takes its folder's name; a bad name, or two skills of one name, is noted with both
-files. Control bytes in a skill's or a project prompt's name or description show as `?` in `/help`
+**A repository's own skills and prompt files load only in a trusted folder.** `.agents/skills` in a
+cloned repository went to the model unasked, and `.agents/prompts/review.md` replaced `/review`. Now
+the TUI asks once (y, a: always, kept in `~/.config/awl/trusted`, read whole however long), and `-p`
+loads them only with `--trust` or that line, saying on stderr how many skills and prompt files it
+skipped (those that would load, not every folder). A skill without `name:` takes its folder's name;
+a bad name, or two skills of one name, is noted with both files. awl loads 512 skills (it loaded 32
+and dropped the rest without a word); past 512, which ones are left depends on directory order, and the
+note at start names the first of them by path, as many as fit in 4 KB, and counts the rest. The system
+prompt lists 32 and now says how many more there are. Control bytes in a skill's or a project prompt's name or description show as `?` in `/help`
 and notes (a description could set the window title or clear the screen through `/help`).
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
