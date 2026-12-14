@@ -50,6 +50,14 @@ stay under the line being written (reply or `full` reasoning), and keys reach th
 p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 17 ms, reasoning 199 -> 0.5 ms, a running tool
 211 -> 12 ms, against 0.4 ms at an idle prompt.
 
+**The sandbox starts however many tmux sockets there are** ([docs/embedding.md](docs/embedding.md#sockets-under-tmp)).
+awl hid each socket under `/tmp` and `/run` with a mount of its own and refused to start when they did not
+fit (600 in one folder did it), so 685 tmux sockets in `/tmp/tmux-1000` (other sessions') stopped every command. A folder that holds nothing but
+sockets is now hidden whole, with one empty folder of the same mode (0700 stays 0700, so `tmux -L NAME` still
+starts a server in the sandbox), so its sockets stay unreachable and cost one mount: with 5,000 in one folder
+a whole `-p` run takes 17.5 ms, as with none (17.1 ms); with 50,000, 26.5 ms. Sockets that share a folder with
+anything else are still hidden one by one, and too many of those is still a refusal.
+
 ## v0.2.0 (2026-12-13)
 
 **`fetch`: a web page as text** ([docs/safety.md](docs/safety.md)). A sixth tool, `fetch {url}`, does a GET with
