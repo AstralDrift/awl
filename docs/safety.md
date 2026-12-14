@@ -57,7 +57,7 @@
   URL and asks `allow? y/n` in every mode, for that call only. `fetch` runs in awl itself, outside the
   sandbox, so it gets the same question. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on`, or
   `/network on` typed by you (the model cannot), gives every command the network without asking until
-  `/network off`; the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
+  `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
   such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
 - **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
   session file, awl replaces private key blocks, AWS key ids, GitHub tokens, `sk-` API keys, Slack tokens

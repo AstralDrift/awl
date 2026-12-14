@@ -543,6 +543,8 @@ def mode_key_and_network():
         {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
         {"content": "net ok"},
         {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
+        {"content": "plan ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
         {"content": "offline ok"},
         {"tool_calls": [{"name": "bash", "arguments": {"command": probe, "network": True}}]},
         {"content": "refused ok"},
@@ -579,32 +581,28 @@ def mode_key_and_network():
         m = [json.loads(l) for l in open(lg)][-1]["messages"]
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
-    os.write(f, b"\x1b[Z")
-    check("Shift-Tab at the prompt: auto -> ask", until("mode: ask"), out[0][-200:])
+    def shift_tab(want, n=1):
+        out[0] = b""
+        os.write(f, b"\x1b[Z" * n)
+        return until("mode: " + want)
+    check("Shift-Tab at the prompt: auto -> plan", shift_tab("plan"), out[0][-200:])
+    check("Shift-Tab: plan -> ask", shift_tab("ask"), out[0][-200:])
     out[0] = b""
     os.write(f, b"run\r")
     check("Shift-Tab: the next bash call asks", until("allow? y/n"), out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
     time.sleep(0.3)
-    out[0] = b""
-    os.write(f, b"\x1b[Z")
-    check("Shift-Tab: ask -> plan", until("mode: plan"), out[0][-200:])
-    os.write(f, b"\x1b[Z")
-    check("Shift-Tab: plan -> auto", until("mode: auto"), out[0][-200:])
+    check("Shift-Tab: ask -> auto", shift_tab("auto"), out[0][-200:])
     out[0] = b""
     os.write(f, b"mid\r")
     until("sleep 1.5")
-    os.write(f, b"\x1b[Z")  # while the agent works
-    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0], out[0][-300:])
+    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: plan, then ask
+    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: ask" in out[0], out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
     time.sleep(0.3)
-    os.write(f, b"\x1b[Z")
-    until("mode: plan")
-    out[0] = b""
-    os.write(f, b"\x1b[Z")
-    until("mode: auto")
+    shift_tab("auto")
     out[0] = b""
     os.write(f, b"/network on\r")
     said = until("network on: commands reach the host network")
@@ -620,6 +618,16 @@ def mode_key_and_network():
     um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
     check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
     time.sleep(0.3)
+    shift_tab("plan")
+    out[0] = b""
+    os.write(f, b"plan\r")
+    until("allow? y/n")
+    os.write(f, b"y")
+    until("plan ok")
+    t = last_tool()
+    check("/network on: plan-mode commands stay offline", "REACHED-000" in t, t[:200])
+    time.sleep(0.3)
+    shift_tab("auto", 2)
     out[0] = b""
     os.write(f, b"/offline\r")
     check("/offline: network off", until("network off: commands are offline"), out[0][-200:])
@@ -632,7 +640,7 @@ def mode_key_and_network():
     got = [(r["network"], r["by"]) for r in recs if r["awl"] == "network"]
     check("records: each /network change, by the user", got == [("on", "user"), ("off", "user")], got)
     got = [r["mode"] for r in recs if r["awl"] == "mode"]
-    check("records: each Shift-Tab mode change", got == ["ask", "plan", "auto", "ask", "plan", "auto"], got)
+    check("records: each Shift-Tab mode change", got == ["plan", "ask", "auto"] * 3, got)
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     # AWL_NETWORK=off: /network is refused, and a command asking for it still is

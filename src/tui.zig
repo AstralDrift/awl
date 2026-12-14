@@ -1279,16 +1279,18 @@ fn networkCommand(arg: []const u8) void {
     if (on == sx.net) return ui.note("network: already {s}", .{arg});
     const ended = tools.setNetwork(on);
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
-    agent.pending_note.add(if (on) "[The user turned the network on for this session: your commands reach the host network without asking.]" else "[The user turned the network off: commands are offline again; one with network: true asks the user.]");
+    agent.pending_note.add(if (on) "[The user turned the network on for this session: your commands reach the host network without asking (in plan mode they stay offline).]" else "[The user turned the network off: commands are offline again; one with network: true asks the user.]");
+    if (ended > 0) agent.pending_note.print("\n[The sandbox restarted for it, which ended your {d} background job{s}; start again what you still need.]", .{ ended, if (ended == 1) "" else "s" });
     ui.note("network {s}{s}", .{ if (on) "on: commands reach the host network without asking · /network off ends it" else "off: commands are offline", if (ended > 0) " · the sandbox restarted, ending its background jobs" else "" });
 }
 
-/// Shift-Tab (ESC [ Z): auto → ask → plan → auto. Each tool call reads the mode, so it works mid-turn too.
+/// Shift-Tab (ESC [ Z): auto → plan → ask → auto, so auto is never more than one press from ask.
+/// Each tool call reads the mode, so it works mid-turn too.
 fn cycleMode() void {
     userMode(switch (tools.mode) {
-        .auto => .ask,
-        .ask => .plan,
-        .plan => .auto,
+        .auto => .plan,
+        .plan => .ask,
+        .ask => .auto,
     });
 }
 
@@ -1751,7 +1753,7 @@ const help_keys = [_][2][]const u8{
     .{ "Alt-Enter, Ctrl-J", "new line" },
     .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
     .{ "Tab", "complete; after / or @, pick a command or a file" },
-    .{ "Shift-Tab", "next mode: auto → ask → plan (also while it works)" },
+    .{ "Shift-Tab", "next mode: auto → plan → ask (also while it works)" },
     .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
     .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
