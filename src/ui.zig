@@ -126,8 +126,32 @@ fn flushTo(fd: sys.fd_t) void {
         screen.feed(ob[0..on]);
         on = 0;
         return requestDraw();
-    } else if (!quiet) sys.writeAll(fd, ob[0..on]) catch {};
+    } else if (holding and fd == sys.stdout) held_out.add(ob[0..on]) else if (!quiet) sys.writeAll(fd, ob[0..on]) catch {};
     on = 0;
+}
+
+/// The agents view is up while a turn runs: output waits here and is printed when the view
+/// closes (full screen keeps feeding its own screen, drawn then); the live area is not drawn.
+pub var holding = false;
+var held_out = @import("buf.zig").Buf.init(64 << 20);
+
+pub fn hold(on_: bool) void {
+    if (on_ == holding) return;
+    if (on_) {
+        if (live) put(""); // take the live area off the screen first
+        flush();
+        holding = true;
+        return;
+    }
+    holding = false;
+    write(held_out.items());
+    held_out.free();
+    if (screen.on) drawNow();
+}
+
+/// Bytes for the terminal, held while the agents view is up.
+pub fn write(s: []const u8) void {
+    if (holding and !screen.on) held_out.add(s) else if (!quiet) sys.writeAll(sys.stdout, s) catch {};
 }
 
 const screen = @import("screen.zig");
@@ -149,6 +173,10 @@ fn requestDraw() void {
 
 pub fn drawNow() void {
     const f = redraw orelse return;
+    if (holding) {
+        draw_pending = true;
+        return;
+    }
     last_draw = sys.nowNs();
     draw_pending = false;
     f();
@@ -294,7 +322,7 @@ pub fn liveStart() void {
 
 /// Called every ~200 ms while waiting. Redraws only at the start of a line.
 pub fn tick() void {
-    if (!color or oneshot or quiet or capture != null) return;
+    if (!color or oneshot or quiet or capture != null or holding) return;
     if (screen.on) return drawNow(); // the timer, the draft, any output held back
     if (thinking) return drawLive(); // the timer runs on while the reasoning rows stand still
     if (!bol or on > 0) return;
@@ -308,6 +336,7 @@ pub fn tick() void {
 }
 
 fn drawLive() void {
+    if (holding) return;
     var b: [16384]u8 = undefined;
     var n: usize = 0;
     const secs = (sys.nowNs() - live_t0) / std.time.ns_per_s;

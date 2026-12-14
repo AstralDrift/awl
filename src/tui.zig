@@ -236,6 +236,7 @@ pub fn repl() u8 {
     session.loadHistory(&ed.hist);
     while (true) {
         setMode(false);
+        if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
         const line = if (cmd_n > 0) heldCommand() else ed.read() orelse return 0;
         setMode(true);
         var text = std.mem.trim(u8, line, " \t\r\n");
@@ -270,7 +271,7 @@ pub fn repl() u8 {
         if (!from_file) attach(text, &msg);
         agent.user(msg.items());
         runAgent(&ed);
-        if (screen.on) ui.raw("") else out("\n");
+        if (screen.on) ui.raw("") else ui.write("\n");
     }
 }
 
@@ -529,6 +530,16 @@ fn runAgent(ed: *Editor) void {
         n += k;
     }
     ed.preset = n;
+    dash.busy = false;
+    if (dash_busy) { // the agents view is up and reads ed.in: its keys and paste state stay
+        replay_n = 0;
+        q_n = 0;
+        q_count = 0;
+        draft_n = 0;
+        esc = .none;
+        ta_paste = false;
+        return;
+    }
     // Keys the type-ahead does not use (arrows, Home, ...) and a half-read escape
     // sequence go to the editor as if typed now.
     if (esc != .none) {
@@ -663,6 +674,15 @@ var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 /// Approval for a command or file change (ask and plan modes): y / Enter, n, and in
 /// ask mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
+    asking = true;
+    defer asking = false;
+    // The agents view was up: take it down, so no key meant for it answers this. Keys in the
+    // first moments after are dropped too: they were aimed at the view.
+    const grace = if (dash_busy) sys.nowNs() + 600 * std.time.ns_per_ms else 0;
+    if (dash_busy) {
+        closeBusyDash();
+        ui.note("{s}the agents view closed: this session needs an answer{s}", .{ ui.yellow(), ui.plain() });
+    }
     const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
     var qb: [200]u8 = undefined;
@@ -720,6 +740,7 @@ fn askUser() tools.Answer {
             }
             continue;
         }
+        if (sys.nowNs() < grace) continue;
         switch (b[0]) {
             'y', 'Y', '\r' => {
                 ui.answered("allowed");
@@ -758,6 +779,7 @@ fn takeQueued() ?[]const u8 {
 }
 
 fn pump() void {
+    if (dash_busy) return busyDash();
     var b: [1024]u8 = undefined;
     var got_any = false;
     while (true) {
@@ -768,6 +790,7 @@ fn pump() void {
         keylog(b[0..n]);
         got_any = true;
         feedKeys(b[0..n]);
+        if (dash_busy) return busyDash();
     }
     // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
     if (!got_any and esc == .esc) {
@@ -783,7 +806,51 @@ fn feedKeys(b: []const u8) void {
     for (b, 1..) |c, i| {
         ta_rest = b[i..];
         key(c);
+        if (want_dash) return openBusyDash(b[i..]);
     }
+}
+
+// ← with an empty draft while a turn runs: the agents view, over the running turn. Each tick
+// reads its keys and redraws it; the turn's output is held until it closes. Opening another
+// session waits for the turn to end (the view says so); the view stays up when it ends.
+var want_dash = false;
+var dash_busy = false;
+var asking = false; // askUser is reading keys: ← is not the view's
+
+fn openBusyDash(rest: []const u8) void {
+    want_dash = false;
+    const ed = editor orelse return;
+    @memcpy(ed.in[0..rest.len], rest); // what followed ← in the same read is for the view
+    ed.in_n = rest.len;
+    ed.in_i = 0;
+    setMode(false); // Ctrl-C closes the view, as at the prompt; it does not stop the turn
+    ui.hold(true);
+    modal = true;
+    dash.busy = true;
+    dash.open();
+    dash_busy = true;
+}
+
+fn busyDash() void {
+    while (true) {
+        const k = dashKey(0);
+        if (k == .none) break;
+        if (dash.feed(k) != null) return closeBusyDash(); // only .close: opening waits for the turn
+    }
+    dash.tick();
+}
+
+fn closeBusyDash() void {
+    dash.close();
+    dash.busy = false;
+    dash_busy = false;
+    modal = false;
+    if (editor) |ed| ed.in_i = ed.in_n; // a second Esc behind the first: not an interrupt
+    setMode(true);
+    ui.hold(false);
+    watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
+    _ = pollAgentsAs(true);
+    if (screen.on) fullDraw();
 }
 
 /// Enter or Tab with more input right behind it was not pressed: it came in a paste the terminal did
@@ -825,6 +892,8 @@ fn key(c: u8) void {
                     ta_paste = false;
                 } else if (scrollKey(s) or s[0] == '<') {
                     // scrolled (or a mouse click): not for the editor
+                } else if (std.mem.eql(u8, s, "D") and draft_n == 0 and !asking and editor != null) {
+                    want_dash = true; // ← as at an empty prompt
                 } else {
                     replayAdd("\x1b[");
                     replayAdd(s);
@@ -1711,7 +1780,7 @@ const help_keys = [_][2][]const u8{
     .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
     .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
-    .{ "←", "at an empty prompt: agents & sessions (resume, fork)" },
+    .{ "←", "at an empty prompt, or while it works: agents & sessions (resume, fork)" },
     .{ "Ctrl-P", "switch model" },
     .{ "Ctrl-O", "show a long draft in full, or the last tool output" },
     .{ "Ctrl-T", "show or hide the task checklist" },
@@ -2259,6 +2328,23 @@ const Editor = struct {
             .open => |p| openSession(p),
         }
         watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
+        _ = pollAgentsAs(true);
+        self.row = 0;
+        if (screen.on) fullDraw();
+    }
+
+    /// The view opened during a turn is still up after it: keys now come the usual way.
+    fn resumeDash(self: *Editor) void {
+        const a = dash.loop(&dashKey);
+        dash.close();
+        dash_busy = false;
+        modal = false;
+        ui.hold(false);
+        switch (a) {
+            .close => {},
+            .open => |p| openSession(p),
+        }
+        watch_until = sys.nowNs() + 15 * std.time.ns_per_s;
         _ = pollAgentsAs(true);
         self.row = 0;
         if (screen.on) fullDraw();

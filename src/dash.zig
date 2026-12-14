@@ -63,19 +63,32 @@ fn flash(bad: bool, comptime f: []const u8, a: anytype) void {
     flash_bad = bad;
 }
 
+/// This session's turn runs behind the view (← while it works): it shows as running, and
+/// opening or forking another session waits until the turn ends.
+pub var busy = false;
+var last_scan: u64 = 0;
+var last_live: u64 = 0;
+
 pub fn run(next: Next) Action {
+    open();
+    defer close();
+    return loop(next);
+}
+
+/// Keys from `next` until the view is done (it stays open: close() takes it down).
+pub fn loop(next: Next) Action {
+    while (true) {
+        draw();
+        if (feed(next(if (spinning()) 100 else 400))) |a| return a;
+        refresh();
+    }
+}
+
+/// Take the screen and show the view.
+pub fn open() void {
     this_name = std.fs.path.basename(session.path);
     if (!screen.on) out("\x1b[?1049h");
     out("\x1b[?25l\x1b[H\x1b[2J");
-    defer {
-        out("\x1b[0m\x1b[H\x1b[2J\x1b[?25h");
-        if (!screen.on) out("\x1b[?1049l");
-        rows_mem.free();
-        frame.free();
-        last_frame.free();
-        pv.free();
-        q_mem.free();
-    }
     mode = .list;
     zoom = false;
     scroll = 0;
@@ -89,27 +102,48 @@ pub fn run(next: Next) Action {
         sel = 1;
         remember();
     }
-    var last_scan = sys.nowNs();
-    var last_live = last_scan;
-    while (true) {
-        draw();
-        const k = next(if (spinning()) 100 else 400);
-        switch (k) {
-            .none => {},
-            .eof => return .close,
-            else => if (key(k)) |a| return a,
-        }
-        const now = sys.nowNs();
-        if (now -| last_live > 250 * std.time.ns_per_ms) {
-            last_live = now;
-            for (rows) |*r| if (r.has_live) r.refreshLive();
-            rebuild();
-        }
-        const every: u64 = if (pending_n > 0 and now < pending_until) 300 else if (all_folders) 4000 else 2000;
-        if (now -| last_scan > every * std.time.ns_per_ms) {
-            last_scan = now;
-            rescan();
-        }
+    last_scan = sys.nowNs();
+    last_live = last_scan;
+}
+
+/// Give the screen back.
+pub fn close() void {
+    out("\x1b[0m\x1b[H\x1b[2J\x1b[?25h");
+    if (!screen.on) out("\x1b[?1049l");
+    rows_mem.free();
+    frame.free();
+    last_frame.free();
+    pv.free();
+    q_mem.free();
+}
+
+/// One key; an action when the view is done.
+pub fn feed(k: Key) ?Action {
+    return switch (k) {
+        .none => null,
+        .eof => .close,
+        else => key(k),
+    };
+}
+
+/// Without a key loop of its own (a turn runs): read the live state and redraw.
+pub fn tick() void {
+    refresh();
+    draw();
+}
+
+/// Re-read what moves: live states often, the list now and then.
+fn refresh() void {
+    const now = sys.nowNs();
+    if (now -| last_live > 250 * std.time.ns_per_ms) {
+        last_live = now;
+        for (rows) |*r| if (r.has_live) r.refreshLive();
+        rebuild();
+    }
+    const every: u64 = if (pending_n > 0 and now < pending_until) 300 else if (all_folders) 4000 else 2000;
+    if (now -| last_scan > every * std.time.ns_per_ms) {
+        last_scan = now;
+        rescan();
     }
 }
 
@@ -225,6 +259,7 @@ fn move(d: isize) void {
 }
 
 fn spinning() bool {
+    if (busy) return true;
     for (rows) |*r| if (r.has_live and r.live.alive and r.live.state == .running) return true;
     return false;
 }
@@ -282,6 +317,10 @@ fn key(k: Key) ?Action {
                 } else flash(true, "open in another terminal (pid {d})", .{x.live.pid});
                 return null;
             }
+            if (busy) {
+                flash(true, "this session is still working: open another when its turn ends", .{});
+                return null;
+            }
             const p = x.path(&open_b);
             return .{ .open = p };
         },
@@ -309,6 +348,10 @@ fn key(k: Key) ?Action {
             },
             'r' => if (r) |x| startInput(.rename, x.title()),
             'f' => if (r) |x| {
+                if (busy) {
+                    flash(true, "this session is still working: fork when its turn ends", .{});
+                    return null;
+                }
                 const p = fork(x.path(&pb), x.title()) orelse {
                     flash(true, "could not fork", .{});
                     return null;
@@ -564,6 +607,7 @@ const Look = struct { icon: []const u8, color: []const u8, word: []const u8, det
 /// How a session shows: icon, color, a state word and a detail line.
 fn look(r: *const Row, buf: []u8) Look {
     const spin = spinner[@intCast((sys.nowNs() / (100 * std.time.ns_per_ms)) % spinner.len)];
+    if (isThis(r) and busy) return .{ .icon = spin, .color = ui.accent(), .word = "running", .detail = if (r.has_live) (std.fmt.bufPrint(buf, "this session · {s}", .{r.live.doing()}) catch "this session") else "this session · working" };
     if (isThis(r)) return .{ .icon = "●", .color = ui.accent(), .word = "this session", .detail = "at your prompt" };
     if (!r.has_live) return .{ .icon = "○", .color = ui.muted(), .word = "saved" };
     const l = &r.live;

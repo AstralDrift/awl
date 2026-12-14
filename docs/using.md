@@ -22,7 +22,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
 | Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
-| ← | at an empty prompt: agents and sessions |
+| ← | at an empty prompt, or while a turn runs with nothing typed: agents and sessions |
 | Ctrl-P | switch model |
 | Ctrl-O | show a long draft in full, or the last tool output |
 | Ctrl-T | show or hide the task checklist |
@@ -144,6 +144,12 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - `x` stops an agent; `⏎` opens a session here (or zooms a running agent's live transcript);
   `space` zooms the preview; `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
   first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+- ← also opens the view while a turn runs (with nothing typed ahead). The turn keeps going behind
+  it: this session shows as running, and its output is printed when you leave the view. `esc`
+  closes the view and does not stop the turn; Ctrl-C there closes it too. Opening or forking
+  another session waits until the turn ends (the view says so); the view stays up when it ends.
+  When the turn needs your approval, the view closes and the question is asked at the prompt;
+  keys pressed in the first moments after are dropped, so none meant for the view answers it.
 - The status line shows `◆ 2 agents running` or `? 1 needs you`, and a note above the prompt
   says when an agent finished or is waiting.
 - A session is open in one place at a time: one in use by a background agent or another

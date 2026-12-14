@@ -1948,7 +1948,7 @@ def pastes():
         check(tag + "and the text is in the prompt afterwards", got == "some text, more", repr(got))
         s.close()
 
-        busy(tag + "an arrow key before a paste that outlives the turn is not text", [b"\x1b[D" + P0 + b"one ", b"two" + P1], ["(not sent)", "one two"], gap=1.5, enter=False, args=args)
+        busy(tag + "an arrow key before a paste that outlives the turn is not text", [b"\x1b[C" + P0 + b"one ", b"two" + P1], ["(not sent)", "one two"], gap=1.5, enter=False, args=args)
 
     # Ctrl-Z while a turn runs, then fg: bash's own prompt turned bracketed paste off
     d = tempfile.mkdtemp()
@@ -2381,7 +2381,138 @@ def approvals():
     p.wait()
 
 
+def view_while_busy():
+    """← while a turn runs opens the agents view; the turn goes on behind it, Esc only closes it,
+    the reply is whole afterwards, and an approval that comes up is never answered by keys meant for the view."""
+    csi = re.compile(rb"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-Za-z]")
+
+    def start(turns, args=(), **more):
+        d = tempfile.mkdtemp()
+        sp = os.path.join(d, "s.json")
+        json.dump(turns, open(sp, "w"))
+        log = os.path.join(d, "req.jsonl")
+        srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+        url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+        p, f = pty.fork()
+        if p == 0:
+            time.sleep(0.1)
+            os.chdir(d)
+            os.execve(AWL, [AWL, *args], {**env, "AWL_URL": url, "AWL_SANDBOX": "off", "XDG_STATE_HOME": os.path.join(d, "state"), **more})
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 0, 0))
+
+        class T:
+            out = b""
+
+            def until(s, pat, t=5.0):
+                pat = pat.encode() if isinstance(pat, str) else pat
+                end = time.time() + t
+                while pat not in s.out and time.time() < end:
+                    if select.select([f], [], [], 0.02)[0]:
+                        try:
+                            s.out += os.read(f, 1 << 20)
+                        except OSError:
+                            break
+                return pat in s.out
+
+            def idle(s, t):
+                s.until(b"\0never\0", t)
+
+            def send(s, b):
+                os.write(f, b)
+
+            def lines(s, b):
+                """The text lines, as a terminal leaves them: escape sequences out, a \r starts the line again."""
+                return [l.rstrip(b"\r").split(b"\r")[-1].decode("utf-8", "replace") for l in csi.sub(b"", b).split(b"\n")]
+
+            def reqs(s):
+                return [json.loads(l) for l in open(log)] if os.path.exists(log) else []
+
+            def has(s, n):
+                return os.path.exists(os.path.join(d, n))
+
+            def close(s):
+                os.kill(p, signal.SIGKILL)
+                os.waitpid(p, 0)
+                os.close(f)
+                srv.kill()
+        t = T()
+        t.until("› ")
+        t.idle(0.2)
+        return t
+
+    want = ["line %02d of the reply" % i for i in range(30)]
+    for args in ((), ("--full",)):
+        tag = "← while busy --full: " if args else "← while busy: "
+        t = start([{"content": "\n".join(want) + "\n", "pace": 0.03}, {"content": "next ok"}], args)
+        t.send(b"go\r")
+        t.until("line 02")
+        t.out = b""
+        t.send(b"\x1b[D")
+        check(tag + "← during streaming opens the agents view", t.until("agents & sessions", 1.5), t.out[-300:])
+        check(tag + "it shows this session as running", t.until(" running \u00b7", 1.5), csi.sub(b"", t.out)[-300:])
+        t.out = b""
+        t.send(b"\x1b")
+        t.idle(0.6)
+        check(tag + "Esc closes the view and does not stop the turn", b"\x1b[2J" in t.out and b"interrupted" not in t.out and b"stopped" not in t.out and len(t.reqs()) == 1, t.out[-300:])
+        t.send(b"\x1b[D")
+        check(tag + "← opens it again", t.until("agents & sessions", 1.5), t.out[-300:])
+        t.out = b""
+        # the turn ended: the view shows this session idle again, the request done, and no reply line printed under it
+        check(tag + "the stream completes while the view is open", t.until("this session \u00b7", 6) and len(t.reqs()) == 1, csi.sub(b"", t.out)[-300:])
+        t.idle(0.5)
+        check(tag + "the view stays up after the turn, its output held", b"\x1b[?1049l" not in t.out and b"line 29 of the reply\r\n" not in t.out and b" step" not in t.out, t.out[-200:])
+        t.out = b""
+        t.send(b"\x1b")
+        t.until(" step", 3)
+        t.idle(0.4)
+        if args:
+            check(tag + "leaving the view shows the finished reply", "line 29 of the reply" in "".join(t.lines(t.out)) and b"interrupted" not in t.out, t.lines(t.out)[-3:])
+        t.out = b""
+        t.send(b"next\r")
+        check(tag + "the prompt works after it", t.until("next ok", 4), t.out[-300:])
+        t.close()
+    # inline: the whole reply, lines in order, none lost or doubled around the view
+    t = start([{"content": "\n".join(want) + "\n", "pace": 0.03}], ())
+    t.out = b""
+    t.send(b"go\r")
+    t.until("line 05")
+    t.send(b"\x1b[D")
+    t.until("agents & sessions", 1.5)
+    t.until("this session \u00b7", 6)
+    t.idle(0.3)
+    t.send(b"\x1b")
+    t.until(" step", 3)
+    t.idle(0.3)
+    main = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", t.out, flags=re.S)  # the main screen: without the view
+    got = [l for l in t.lines(main) if "of the reply" in l]
+    check("← while busy: leaving the view shows the finished reply intact", got == want, got[:3] + ["..."] + got[-3:])
+    t.close()
+
+    # an approval while the view is open: the view closes, and no key aimed at it answers
+    for args in ((), ("--full",)):
+        tag = "← while busy, approval --full: " if args else "← while busy, approval: "
+        t = start([{"content": "a few words first\n" * 4, "pace": 0.08, "tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "ack"}], args, AWL_MODE="ask")
+        t.send(b"go\r")
+        t.until("words")
+        t.out = b""
+        t.send(b"\x1b[D")
+        check(tag + "the view opens", t.until("agents & sessions", 1.5), t.out[-200:])
+        end = time.time() + 6
+        while b"allow?" not in t.out and time.time() < end:  # keys for the view, pressed as the question comes
+            t.send(b"y")
+            t.idle(0.1)
+        t.send(b"y")
+        t.idle(0.3)
+        check(tag + "the question comes up and says why the view closed", b"allow?" in t.out and b"needs an answer" in t.out, csi.sub(b"", t.out)[-300:])
+        check(tag + "keys meant for the view do not answer it", not t.has("ran-it") and b"allowed" not in t.out, csi.sub(b"", t.out)[-300:])
+        t.idle(0.5)
+        t.send(b"y")
+        check(tag + "a key pressed after it answers", t.until("allowed", 3) and t.until("2 steps", 4) and t.has("ran-it"), csi.sub(b"", t.out)[-300:])
+        t.close()
+
+
 approvals()
+view_while_busy()
 log_on_a_terminal()
 interrupts()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
