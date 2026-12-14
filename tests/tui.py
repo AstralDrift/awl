@@ -3423,8 +3423,17 @@ echo "$*" >> {reads}; cat {sel}
     until(osc("selected while awl was stopped\n"), 1.5)
     check("copy on select: after a stop and continue, focus is unknown and the queued selection is not copied",
           osc("selected while awl was stopped\n") not in out[0], out[0][-300:])
+    # stop, continue, then the focus goes out and comes back: the stop is older than the focus in
+    os.kill(p_, signal.SIGSTOP)
+    time.sleep(0.2)
+    os.kill(p_, signal.SIGCONT)
+    time.sleep(0.3)
+    os.write(f_, b"\x1b[O")
+    time.sleep(0.2)
     os.write(f_, b"\x1b[I")
     time.sleep(0.3)
+    select_text("first after fg\n")
+    check("copy on select: after a stop and continue, a focus in then a selection is copied", until(osc("first after fg\n")), out[0][-300:])
     select_text("x" * (300 << 10))
     check("copy on select: a selection over 256 KiB is not copied, and the status line says so",
           until("selection too large to copy") and b"\x1b]52;c;eHh4" not in out[0], out[0][-300:])

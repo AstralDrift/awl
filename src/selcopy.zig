@@ -5,7 +5,7 @@
 //! focus in, and every key and focus report already waiting has been read) is read without
 //! blocking (`wl-paste --primary`) and put on the clipboard. Fails closed: no focus report yet,
 //! focus out, a stop and continue (Ctrl-Z, fg) or a focus change all drop what is queued.
-//! AWL_COPY_SELECT=off, tmux and screen start no child.
+//! AWL_COPY_SELECT=off, tmux, screen and zellij start no child.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -36,12 +36,12 @@ pub fn enabled() bool {
     return !std.mem.eql(u8, v, "off");
 }
 
-/// Start the watcher: Wayland only, not under tmux or screen (a pane's focus does not follow
+/// Start the watcher: Wayland only, not under tmux, screen or zellij (a pane's focus does not follow
 /// its neighbours, and tmux copies a drag itself), and only when wl-paste and wc are in a system
 /// folder (sys.systemTool, never PATH).
 pub fn start() void {
     if (fd >= 0 or !enabled() or sys.getenv("WAYLAND_DISPLAY") == null) return;
-    if (sys.getenv("TMUX") != null or sys.getenv("STY") != null) return;
+    if (sys.getenv("TMUX") != null or sys.getenv("STY") != null or sys.getenv("ZELLIJ") != null) return;
     var pb: [4096]u8 = undefined;
     var wb: [4096]u8 = undefined;
     const exe = sys.systemTool("wl-paste", &pb) orelse return;
@@ -131,9 +131,21 @@ fn abort() void {
     cap_on = false;
     sys.close(cap_fd);
     cap_fd = -1;
+    sys.event_fd = fd; // waits poll the watcher again, not the closed pipe
     _ = linux.kill(cap_pid, .KILL);
     reap(cap_pid);
     cap.free();
+}
+
+/// Was awl stopped and continued (Ctrl-Z, fg) since the last look? Then the shell had the
+/// terminal and its focus reports: the focus is unknown and what was queued is dropped. Read
+/// before a focus report is applied, so a stale stop never undoes a newer focus in.
+pub fn resumed() void {
+    if (cont_fd < 0) return;
+    var si: [4]linux.signalfd_siginfo = undefined;
+    if (linux.errno(linux.read(cont_fd, @ptrCast(&si), @sizeOf(@TypeOf(si)))) != .SUCCESS) return;
+    agents.setFocus(.unknown);
+    discard();
 }
 
 /// A selection read for longer than 5 s is dropped.
@@ -194,13 +206,7 @@ pub const Got = union(enum) {
 
 /// The fd from `pollFd` is readable. `keys_waiting`: the terminal has input not read yet.
 pub fn ready(keys_waiting: bool) Got {
-    var si: [4]linux.signalfd_siginfo = undefined;
-    if (cont_fd >= 0 and linux.errno(linux.read(cont_fd, @ptrCast(&si), @sizeOf(@TypeOf(si)))) == .SUCCESS) {
-        // stopped and continued: the shell had the terminal and its focus reports meanwhile
-        agents.setFocus(.unknown);
-        discard();
-        return .none;
-    }
+    resumed();
     if (keys_waiting) return .later; // a focus out may be among them
     if (cap_on) return reading();
     const size = drain() orelse return .none;

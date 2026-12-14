@@ -115,7 +115,7 @@ working.
   copied; a terminal that never sends focus reports has no copy on select at all. A selection
   over 256 KiB is not copied (“selection too large to copy”). What awl copies is whatever
   PRIMARY holds, so a program that writes PRIMARY while awl's terminal has the focus is copied
-  too. Under tmux or screen there is no watcher: a pane's focus does not follow its neighbours,
+  too. Under tmux, screen or zellij there is no watcher: a pane's focus does not follow its neighbours,
   and tmux copies a drag itself (`set-clipboard`). X11 and ssh sessions have no watcher either;
   the terminal's own copy on select setting still works there. `AWL_COPY_SELECT=off` turns it
   off.

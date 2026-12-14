@@ -348,6 +348,7 @@ pub fn askLine(buf: []u8) []const u8 {
 pub const Focus = enum { unknown, in, out };
 pub var focus: Focus = .unknown;
 pub fn setFocused(f: bool) void {
+    @import("selcopy.zig").resumed(); // a stop and continue before this report: it came first
     setFocus(if (f) .in else .out);
 }
 /// Every change also drops what copy on select has queued: it was selected under the old focus.
