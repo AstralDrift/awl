@@ -6,6 +6,7 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 const ui = @import("ui.zig");
 const agent = @import("agent.zig");
+const image = @import("image.zig");
 const session = @import("session.zig");
 const http = @import("http.zig");
 const Buf = @import("buf.zig").Buf;
@@ -509,9 +510,12 @@ fn runAgent(ed: *Editor) void {
     tools.ask = &askUser;
     defer tools.ask = null;
     sys.tick = &pump;
+    sys.key_fd = sys.stdin;
     agent.steer = &takeQueued;
     defer {
         sys.tick = null;
+        sys.key_fd = -1;
+        sys.settle_at = 0;
         agent.steer = null;
         ui.draft = "";
         ui.queued = 0;
@@ -809,7 +813,10 @@ fn pump() void {
         var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
         if ((sys.check(linux.poll(&p, 1, 0)) catch 0) == 0) break;
         const n = sys.read(sys.stdin, &b) catch 0;
-        if (n == 0) break;
+        if (n == 0) { // the terminal is gone: waits stop waking for it
+            sys.key_fd = -1;
+            break;
+        }
         keylog(b[0..n]);
         got_any = true;
         feedKeys(b[0..n]);
@@ -959,7 +966,13 @@ fn key(c: u8) void {
         },
         20 => _ = ui.togglePlan(), // Ctrl-T
         15 => ui.cycleThink(), // Ctrl-O: how much reasoning shows
-        22 => ui.note(paste_hint, .{}), // Ctrl-V
+        22 => { // Ctrl-V: an image on the clipboard goes with the queued message
+            var mb: [16]u8 = undefined;
+            if (pasteImage(&mb)) |m| {
+                addDraft(m);
+                addDraft(" ");
+            }
+        },
         else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{c}),
     }
 }
@@ -1205,13 +1218,53 @@ fn shell(cmd: []const u8) void {
     agent.pending_note.print("[The user ran `{s}` in the shell:\n{s}\n]", .{ c, std.mem.trimEnd(u8, o.items()[0..@min(o.len, 16 << 10)], "\n") });
 }
 
-/// `@path` words: append each small text file to the message, so the model has it now.
+/// Ctrl-V: the clipboard's image, held for the next message; its `[image N]` marker (in `mb`), or
+/// null with a note saying why (no image there: the terminal's paste keys, for text).
+fn pasteImage(mb: *[16]u8) ?[]const u8 {
+    var b = Buf.init(image.max_bytes + 1);
+    defer b.free();
+    var why: []const u8 = "";
+    if (!image.clipboard(&b, &why)) {
+        ui.note("{s} · {s}", .{ why, paste_hint });
+        return null;
+    }
+    return holdImage(b.items(), "the clipboard image", mb);
+}
+
+/// Hold image `bytes` for the next message: its marker, or null with a note.
+fn holdImage(bytes: []const u8, what: []const u8, mb: *[16]u8) ?[]const u8 {
+    const n = image.add(bytes) catch |e| {
+        switch (e) {
+            error.NotImage => ui.note("{s} is not a PNG, JPEG, WebP or GIF image", .{what}),
+            error.TooLarge => ui.note("{s} is over {d} MB: too large to send", .{ what, image.max_bytes >> 20 }),
+            error.TooMany => ui.note("at most {d} images per message", .{image.max_images}),
+        }
+        return null;
+    };
+    const m = image.marker(n, mb);
+    ui.note("{s} attached as {s} ({d} KB); the model needs vision to see it", .{ what, m, (bytes.len + 1023) / 1024 });
+    return m;
+}
+
+/// `@path` words: append each small text file to the message, so the model has it now; an image
+/// file goes with it as an image.
 fn attach(text: []const u8, msg: *Buf) void {
     var it = std.mem.tokenizeAny(u8, text, " \t\n");
     var n: usize = 0;
     while (it.next()) |w0| {
         if (w0.len < 2 or w0[0] != '@') continue;
         const w = std.mem.trimEnd(u8, w0[1..], ".,;:!?)\"'");
+        if (isImagePath(w)) {
+            var ib = Buf.init(image.max_bytes + 1);
+            defer ib.free();
+            const bytes = sys.readFile(w, ib.extend(image.max_bytes + 1)) catch continue;
+            var mb: [16]u8 = undefined;
+            if (holdImage(bytes, w, &mb)) |m| {
+                msg.print("\n\n{s} is {s}", .{ m, w });
+                n += 1;
+            }
+            continue;
+        }
         var fb: [32 << 10]u8 = undefined;
         const body = sys.readFile(w, &fb) catch continue; // not a file: leave the word as text
         if (body.len == fb.len or std.mem.indexOfScalar(u8, body, 0) != null) {
@@ -1229,6 +1282,13 @@ fn attach(text: []const u8, msg: *Buf) void {
         n += 1;
         if (n == 16) break;
     }
+}
+
+fn isImagePath(w: []const u8) bool {
+    for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".webp", ".gif" }) |e| {
+        if (w.len > e.len and std.ascii.endsWithIgnoreCase(w, e)) return true;
+    }
+    return false;
 }
 
 /// Returns null if `text` is not a known command, true to quit.
@@ -1906,7 +1966,7 @@ const help_keys = [_][2][]const u8{
     .{ "Ctrl-T", "show or hide the task checklist" },
     .{ "Ctrl-G", "write the prompt in $EDITOR" },
     .{ "Ctrl-L", "clear the screen" },
-    .{ "@file", "attach a file to the message" },
+    .{ "@file", "attach a file or an image (Ctrl-V: the clipboard's)" },
     .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
 
@@ -2243,9 +2303,12 @@ const Editor = struct {
                         if (!ui.showPlan()) ui.note("tasks shown while the model works (none yet)", .{});
                     } else ui.note("tasks hidden · Ctrl-T shows them", .{});
                 },
-                22 => { // Ctrl-V
-                    self.aside();
-                    ui.note(paste_hint, .{});
+                22 => { // Ctrl-V: an image on the clipboard; text pastes with the terminal's own keys
+                    var mb: [16]u8 = undefined;
+                    if (pasteImage(&mb)) |m| {
+                        self.insert(m);
+                        self.insert(" ");
+                    } else self.aside();
                 },
                 16 => { // Ctrl-P: next favorite model (AWL_MODELS) or the model picker
                     self.aside();
@@ -2343,7 +2406,7 @@ const Editor = struct {
         const bb = body.extend(4 << 20);
         for (0..um.len) |k| {
             const m = agent.message(um[um.len - 1 - k]);
-            const t = promptText(agents.field(m, "content", bb));
+            const t = promptText(agents.userText(m, bb));
             const line = std.mem.trim(u8, t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " ");
             text.print("{s}{s}", .{ cutCols(line, @as(usize, sys.termCols()) -| 20), if (k == 0) "  (last)" else "" });
             ends[k] = text.len;
@@ -2362,7 +2425,7 @@ const Editor = struct {
             const opts = [_][]const u8{ "conversation and files: put back the files changed since", "conversation only: files stay as they are now" };
             put_back = (pick("rewind", &opts, "", .{}) orelse return) == 0;
         }
-        const prompt_text = promptText(agents.field(agent.message(i), "content", bb));
+        const prompt_text = promptText(agents.userText(agent.message(i), bb));
         // the conversation as it was stays, as its own session
         var ob: [600]u8 = undefined;
         const old = ob[0..session.path.len];

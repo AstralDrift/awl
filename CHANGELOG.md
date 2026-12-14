@@ -15,6 +15,12 @@ Supervised → Auto-accept edits → Auto → Plan, and from Full access to Supe
 `/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
 status line shows the name. Under `-p` a mode refuses what it would ask about.
 
+**Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
+screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
+as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl
+sends the message again without them and says so. Sessions keep them, so resume sends them again, and
+the context estimate counts an image as about 1,500 tokens, not its base64 size.
+
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network
@@ -31,6 +37,12 @@ all off, `N` sets the length. `notify-send` is looked up in `AWL_TOOL_DIR`, then
 /usr/bin and /bin, never on PATH (a sandboxed command can write a project folder on PATH), so the
 test suites use a fake one: 98 of the last 100 awl notifications on the development machine came
 from test runs.
+
+**Type-ahead shows as you type.** While a turn ran, keys were read only on a 200 ms tick, and while a reply
+streamed the draft was not drawn until a pause. A key now wakes the wait at once, and the draft and queue count
+stay under the line being written (reply or `full` reasoning), and keys reach the agents view at once too. Echo
+p99 (tests/typing_lag.py, 100 keys): streaming 2020 -> 17 ms, reasoning 199 -> 0.5 ms, a running tool
+211 -> 12 ms, against 0.4 ms at an idle prompt.
 
 ## v0.2.0 (2026-12-13)
 

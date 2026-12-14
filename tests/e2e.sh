@@ -1689,6 +1689,8 @@ kill "$WEBPID" 2>/dev/null
 
 # 9. interactive TUI through a pty
 python3 "$HERE/tui.py" "$AWL" >"$W/tui.out" 2>&1 && ok "tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "tui" "$(grep FAIL "$W/tui.out" || { echo "no check failed; it ended with:"; tail -n 15 "$W/tui.out"; })"
+# type-ahead is echoed as fast during a stream, a tool or a /bg agent as at an idle prompt
+python3 "$HERE/typing_lag.py" "$AWL" --keys 30 --check >"$W/lag.out" 2>&1 && ok "typing lag ($(grep -E '^(stream|tool) ' "$W/lag.out" | awk '{print $1, "p99", $8, "ms"}' | paste -sd, -))" || bad "typing lag" "$(grep -E 'FAIL|setup' "$W/lag.out" || tail -n 8 "$W/lag.out")"
 
 echo "e2e: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }

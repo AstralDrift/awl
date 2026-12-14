@@ -64,7 +64,9 @@ srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "
 port = srv.stdout.readline().decode().strip()
 
 # These checks read colors. `zig build` sets NO_COLOR when its own output is not a terminal.
-env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+# No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
+# images() sets WAYLAND_DISPLAY with its own fake wl-paste.
+env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
 env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color")
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
@@ -760,6 +762,96 @@ def mode_key_and_network():
 mode_key_and_network()
 
 
+def images():
+    """Ctrl-V pastes the clipboard's image (wl-paste) and @x.png attaches one: both reach the request as
+    image_url parts; a server that refuses images gets the request again without them; a resumed session
+    sends the image again."""
+    import base64, struct, zlib
+    d = tempfile.mkdtemp()
+    raw = b"\x00\xff\x00\x00"  # one red pixel, filter byte first
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    def chunk(t, b):
+        return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    open(os.path.join(d, "shot.png"), "wb").write(png)
+    url = "data:image/png;base64," + base64.b64encode(png).decode()
+    bindir = os.path.join(d, "bin")
+    os.makedirs(bindir)
+    types = os.path.join(d, "types")
+    open(types, "w").write("text/plain\nimage/png\n")
+    wl = os.path.join(bindir, "wl-paste")
+    open(wl, "w").write(f'#!/bin/sh\nif [ "$1" = --list-types ]; then cat {types}; else cat {os.path.join(d, "shot.png")}; fi\n')
+    os.chmod(wl, 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))  # still the fake
+    sp = os.path.join(d, "s.json")
+    refused = {"status": 400, "content": "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"}
+    json.dump([{"content": "seen"}, {"content": "seen"}, refused, {"content": "seen"}, {"content": "again"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    envi = dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state"),
+                WAYLAND_DISPLAY="wayland-test", AWL_TOOL_DIR=bindir)
+    out = [b""]
+
+    def until(f, pat, t=3.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def reqs():
+        return [json.loads(l) for l in open(log)]
+
+    def parts(r):
+        c = r["messages"][-1]["content"]
+        return c if isinstance(c, list) else [{"type": "text", "text": c}]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], envi)
+    until(f, "› ")
+    os.write(f, b"\x16")  # Ctrl-V
+    check("ctrl-v: the clipboard image is attached as [image 1]", until(f, "attached as [image 1]"), out[0][-200:])
+    os.write(f, b"what is this?\r")
+    until(f, "seen")
+    time.sleep(0.3)
+    ps = parts(reqs()[-1])
+    check("ctrl-v: the request has the text and the image as a data URL",
+          ps[0]["type"] == "text" and ps[0]["text"] == "[image 1] what is this?" and len(ps) == 2 and ps[1] == {"type": "image_url", "image_url": {"url": url}}, str(ps)[:200])
+    out[0] = b""
+    os.write(f, b"describe @shot.png\r")
+    until(f, "seen")
+    time.sleep(0.3)
+    ps = parts(reqs()[-1])
+    check("@x.png: the image file goes as an image", len(ps) == 2 and "[image 1] is shot.png" in ps[0]["text"] and ps[1]["image_url"]["url"] == url, str(ps)[:200])
+    out[0] = b""
+    open(types, "w").write("text/plain\n")
+    os.write(f, b"\x16")
+    check("ctrl-v without an image says so and names the paste keys", until(f, "no image on the clipboard") and until(f, "Ctrl-Shift-V"), out[0][-200:])
+    open(types, "w").write("image/png\n")
+    out[0] = b""
+    os.write(f, b"\x15\x16again\r")
+    until(f, "does not take images", 5)
+    until(f, "seen")
+    time.sleep(0.3)
+    rs = reqs()
+    check("a server that refuses images: the request goes again without them",
+          any(x.get("type") == "image_url" for x in parts(rs[-2])) and not any(x.get("type") == "image_url" for m in rs[-1]["messages"] for x in (m["content"] if isinstance(m["content"], list) else []))
+          and "[image not sent: the model server does not take images]" in json.dumps(rs[-1]["messages"]), json.dumps(parts(rs[-1]))[:300])
+    os.write(f, b"\x04")
+    os.waitpid(p, 0)
+    sess = sorted(glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")))[-1]
+    subprocess.run([AWL, "-r", sess, "-p", "and now?"], env=envi, cwd=d, capture_output=True, timeout=30)
+    first = reqs()[-1]["messages"][1]
+    check("a resumed session sends the pasted image again",
+          isinstance(first["content"], list) and first["content"][1]["image_url"]["url"] == url, json.dumps(first)[:200])
+    srv.kill()
+
 def inputs():
     """@file attach + Tab, !cmd, /model, /new + /resume, history across restarts + Ctrl-R."""
     d = tempfile.mkdtemp()
@@ -884,6 +976,7 @@ def inputs():
 
 
 inputs()
+images()
 
 
 def screens():
@@ -1069,9 +1162,9 @@ todo_hidden()
 
 
 class Screen:
-    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, SGR and DEC modes ignored."""
+    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):
-        self.rows, self.cols, self.lines, self.y, self.x = rows, cols, [""], 0, 0
+        self.rows, self.cols, self.lines, self.y, self.x, self.saved = rows, cols, [""], 0, 0, (0, 0)
 
     def feed(self, data):
         s = data.decode("utf-8", "replace")
@@ -1081,6 +1174,17 @@ class Screen:
             if c == "\x1b" and s[i + 1:i + 2] == "]":  # OSC (the window title): not text
                 m = re.match(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)?", s[i:])
                 i += len(m.group(0))
+                continue
+            if c == "\x1b" and s[i + 1:i + 2] in ("D", "7", "8"):  # IND (down a row, same column), save, restore the cursor
+                if s[i + 1] == "D":
+                    self.y += 1
+                    if self.y == len(self.lines):
+                        self.lines.append("")
+                elif s[i + 1] == "7":
+                    self.saved = (self.y, self.x)
+                else:
+                    self.y, self.x = self.saved
+                i += 2
                 continue
             if c == "\x1b":
                 m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
@@ -1313,6 +1417,130 @@ def think_levels():
 
 
 think_levels()
+
+
+class Term:
+    """A terminal grid that wraps and scrolls: rows x cols, a deferred wrap at the last column (lost by a
+    cursor move, as tmux loses it), ESC 7/8 saving the row on the screen, not in the text. Each row keeps
+    whether text wrapped out of it, so text() joins a wrapped row to the next and breaks the others."""
+    def __init__(self, rows, cols):
+        self.rows, self.cols = rows, cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.wrapped = [False] * rows
+        self.back = []  # rows scrolled off the top: (text, wrapped)
+        self.r = self.c = 0
+        self.pend = False
+        self.saved = (0, 0)
+
+    def down(self):
+        if self.r == self.rows - 1:
+            self.back.append(("".join(self.grid[0]), self.wrapped[0]))
+            self.grid = self.grid[1:] + [[" "] * self.cols]
+            self.wrapped = self.wrapped[1:] + [False]
+        else:
+            self.r += 1
+
+    def feed(self, data):
+        s = data.decode("utf-8", "replace")
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if ch == "\x1b":
+                m = re.match(r"\x1b(\[[?0-9;]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)", s[i:], re.S)
+                seq = m.group(1)
+                i += 1 + len(seq)
+                if seq in ("D", "7", "8"):
+                    self.pend = False
+                    if seq == "D":
+                        self.down()
+                    elif seq == "7":
+                        self.saved = (self.r, self.c)
+                    else:
+                        self.r, self.c = self.saved
+                elif seq[0] == "[" and seq[-1] in "AGJK" and "?" not in seq:
+                    self.pend = False
+                    n = int(seq[1:-1]) if seq[1:-1].isdigit() else (1 if seq[-1] in "AG" else 0)
+                    if seq[-1] == "A":
+                        self.r = max(0, self.r - n)
+                    elif seq[-1] == "G":
+                        self.c = min(self.cols - 1, n - 1)
+                    elif seq[-1] == "K":
+                        self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
+                    else:  # J: to the end of the screen
+                        self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
+                        self.wrapped[self.r] = False
+                        for k in range(self.r + 1, self.rows):
+                            self.grid[k] = [" "] * self.cols
+                            self.wrapped[k] = False
+                continue
+            i += 1
+            if ch == "\r":
+                self.c, self.pend = 0, False
+            elif ch == "\n":
+                self.pend = False
+                self.down()
+            elif ch >= " ":
+                if self.pend:
+                    self.wrapped[self.r] = True
+                    self.down()
+                    self.c, self.pend = 0, False
+                self.grid[self.r][self.c] = ch
+                if self.c == self.cols - 1:
+                    self.pend = True
+                else:
+                    self.c += 1
+
+    def text(self):
+        rows = self.back + [("".join(g), w) for g, w in zip(self.grid, self.wrapped)]
+        return "".join(t if w else t.rstrip() + "\n" for t, w in rows)  # a wrapped row's last space is text
+
+
+def narrow_live_line():
+    """At 40 columns the timer line under a streaming reply (a queued message, a held command, the draft) is
+    cut to one row: a row that wrapped scrolled the screen, and the reply went on one row too low, over it."""
+    d = tempfile.mkdtemp()
+    reply = " ".join("w%d" % i for i in range(400))
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": reply, "pace": 0.01}, {"content": "q ok"}], open(sp, "w"))
+    srv_n = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_n.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto"))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 40, 0, 0))
+    term = Term(12, 40)
+    got = [b""]
+
+    def pump(pat, secs):  # until pat is in the text (the live area cuts the reply's bytes apart)
+        end = time.time() + secs
+        while pat not in term.text().replace("\n", "") and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(f, 65536)
+                except OSError:
+                    return
+                got[0] += chunk
+                term.feed(chunk)
+
+    pump("\u203a ", 3)
+    os.write(f, b"go\r")
+    pump("w20 ", 5)
+    os.write(f, b"one more thing\r")
+    pump("w40 ", 5)
+    os.write(f, b"/help " + b"x" * 30 + b"\r")
+    pump("w60 ", 5)
+    os.write(f, b"and a draft typed now")
+    pump("w399", 20)
+    pump("q ok", 5)
+    text = term.text()
+    check("narrow live line: the reply comes out whole under a long timer line", reply in text.replace("\n", ""), text[-1500:])
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    srv_n.kill()
+
+
+narrow_live_line()
 
 
 def forming_view():

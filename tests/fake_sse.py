@@ -73,7 +73,9 @@ def fill(turn, body):
     """Placeholders in a turn, taken from the request's tool results and user messages: "$VIEW" (the
     session view's path, the newest mention) and "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output)."""
     t = json.dumps(turn)
-    outs = "\n".join(x.get("content") or "" for x in json.loads(body).get("messages", []) if x.get("role") in ("tool", "user"))
+    def text(c):  # content is a string, or a list of parts (text and images)
+        return c if isinstance(c, str) else "\n".join(p.get("text") or "" for p in c or [])
+    outs = "\n".join(text(x.get("content")) for x in json.loads(body).get("messages", []) if x.get("role") in ("tool", "user"))
     if "$VIEW" in t:
         m = re.findall(r'(/[^\s"\\]*/view-\d+\.txt)', outs)
         t = t.replace("$VIEW", m[-1] if m else "/no-view-in-request")
