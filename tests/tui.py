@@ -64,7 +64,9 @@ srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "
 port = srv.stdout.readline().decode().strip()
 
 # These checks read colors. `zig build` sets NO_COLOR when its own output is not a terminal.
-env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+# No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
+# images() sets WAYLAND_DISPLAY with its own fake wl-paste.
+env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
 env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color")
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
