@@ -27,6 +27,11 @@ pub var max_steps: usize = 200;
 var head = Buf.init(1 << 20); // {"model":…,"tools":[…],"messages":[{system}
 var msgs = Buf.init(1 << 30); // ,{msg},{msg}…
 var turn = llm.Turn{};
+/// The text of the last reply (a subagent's answer when its run is done): empty when that reply had
+/// none, not the text of an earlier reply, as ui.reply keeps.
+pub fn lastText() []const u8 {
+    return std.mem.trim(u8, turn.content.items(), " \t\r\n");
+}
 var out = Buf.init(tools.out_cap + 4096);
 pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
@@ -57,6 +62,17 @@ pub const Usage = struct {
     }
 };
 pub var token_use: Usage = .{};
+
+/// A subagent's run (its session file's requests): its tokens are this run's too, on the status
+/// line, in /usage and the token report, the agents view and --output-format json.
+pub fn countSub(input: u64, output: u64, requests: u64) void {
+    tokens_in += input;
+    tokens_out += output;
+    const r = Usage{ .input = input, .output = output, .requests = requests };
+    token_use.add(r);
+    if (n_turns > 0) hist_turn[(n_turns - 1) % max_turns].use.add(r);
+    @import("agents.zig").tokens(token_use.input, token_use.output);
+}
 // /usage history: the last requests (for the chart) and the last turns, each a prompt you sent (for the
 // table). About 7 KB, untouched until the first request.
 const Req = struct { input: u32, cached: u32 };
@@ -206,7 +222,7 @@ pub fn setModel(name: []const u8) void {
 pub fn sessionStart(how: []const u8) void {
     const bo = @import("build_options");
     const w = session.event("start", sys.wallMs()) orelse return;
-    w.print(",\"how\":\"{s}\",\"version\":\"{s}\",\"commit\":\"{s}\",\"pid\":{d},\"ui\":\"{s}\",\"endpoint\":", .{ how, bo.version, bo.commit[0..@min(7, bo.commit.len)], std.os.linux.getpid(), if (!ui.oneshot) "tui" else if (@import("agents.zig").kind == .bg) "bg" else "print" });
+    w.print(",\"how\":\"{s}\",\"version\":\"{s}\",\"commit\":\"{s}\",\"pid\":{d},\"ui\":\"{s}\",\"endpoint\":", .{ how, bo.version, bo.commit[0..@min(7, bo.commit.len)], std.os.linux.getpid(), if (!ui.oneshot) "tui" else if (@import("agents.zig").kind == .bg) "bg" else if (tools.subagent) "sub" else "print" });
     // Scheme and host only: a proxy URL's path or query can carry a token.
     var eb: [300]u8 = undefined;
     bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host }) catch cfg.url.host);
@@ -777,7 +793,11 @@ fn runSteps() Outcome {
             ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
+        defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
+            // Agent calls next to each other start together, once every call before them is done:
+            // a subagent sees an earlier write or command of this reply, and nothing after it runs yet.
+            if (i == 0 or !std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent")) tools.startAgents(turn.calls[i..turn.n]);
             out.reset();
             var ev = ToolEv{ .t = sys.wallMs() };
             const tool_t0 = sys.nowNs();
@@ -1338,6 +1358,28 @@ test "/usage panel: totals, a chart of input per request, a table by turn" {
     try std.testing.expectEqualStrings(want, o.items());
 }
 
+test "a subagent's tokens count where the parent's do: status line, /usage, json usage" {
+    const saved = .{ token_use, tokens_in, tokens_out, n_turns };
+    defer {
+        token_use = saved[0];
+        tokens_in = saved[1];
+        tokens_out = saved[2];
+        n_turns = saved[3];
+    }
+    token_use = .{ .input = 300, .output = 3, .requests = 2 };
+    tokens_in = 300;
+    tokens_out = 3;
+    n_turns = 0;
+    startTurnUse("delegate");
+    countSub(50_000, 5_000, 1);
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("↑50.3k ↓5.0k", usageShort(token_use, &b));
+    try std.testing.expectEqual(@as(u64, 3), token_use.requests);
+    try std.testing.expectEqual(@as(u64, 50_300), tokens_in);
+    try std.testing.expectEqual(@as(u64, 5_003), tokens_out);
+    try std.testing.expectEqual(Usage{ .input = 50_000, .output = 5_000, .requests = 1 }, hist_turn[0].use);
+}
+
 test "token usage: counted from the server, else estimated; shown short and as bars" {
     const saved = token_use;
     defer token_use = saved;
@@ -1834,6 +1876,7 @@ const ToolEv = struct {
     exit: ?u32 = null,
     job: ?usize = null,
     network: bool = false,
+    early: ?u64 = null,
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
     fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
@@ -1841,6 +1884,7 @@ const ToolEv = struct {
         e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
+        e.early = tools.verdict.early_ms;
         e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
         if (!std.mem.eql(u8, name, "bash")) return;
         switch (ran) {
@@ -1862,6 +1906,7 @@ const ToolEv = struct {
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
+        if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
         session.eventEnd();
     }

@@ -1310,6 +1310,110 @@ def todo_hidden():
 todo_hidden()
 
 
+def subagents():
+    """The agent tool in the TUI: Esc stops every running subagent and its command; in ask mode each is asked about first."""
+    d = tempfile.mkdtemp()
+    nap = "sleep 3%d.5" % os.getpid()
+    subs = lambda: subprocess.run(["pgrep", "-fc", "--", "--sub -r " + os.path.join(d, "state") + "/"], capture_output=True, text=True).stdout.strip()
+    naps = lambda: subprocess.run(["pgrep", "-fc", "^%s$" % nap.replace(".", r"\.")], capture_output=True, text=True).stdout.strip()
+    turns = [
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "s1"}}, {"name": "agent", "arguments": {"prompt": "s2"}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": nap}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": nap}}]},
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "ASKED"}}]},
+        {"content": "agent declined"},
+    ]
+    spx = os.path.join(d, "s.json")
+    json.dump(turns, open(spx, "w"))
+    logx = os.path.join(d, "req.jsonl")
+    srvx = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx, "--log", logx], stdout=subprocess.PIPE)
+    portx = srvx.stdout.readline().decode().strip()
+    px, fx = pty.fork()
+    if px == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+    fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([fx], [], [], 0.05)[0]:
+                out[0] += os.read(fx, 65536)
+        return pat.encode() in out[0]
+
+    until("\u203a ")
+    os.write(fx, b"fan out\r")
+    end = time.time() + 5
+    while naps() != "2" and time.time() < end:
+        time.sleep(0.05)
+    before = (naps(), subs())  # subagents: 2 or more (one running a command in the sandbox has a helper with its command line)
+    out[0] = b""
+    t0 = time.time()
+    os.write(fx, b"\x1b")
+    got = until("interrupted", 3)
+    dt = (time.time() - t0) * 1000
+    time.sleep(0.3)
+    check(f"esc stops both running subagents and their commands ({dt:.0f} ms)", got and dt < 1500 and before[0] == "2" and int(before[1] or 0) >= 2 and (naps(), subs()) == ("0", "0"), f"before {before} after {(naps(), subs())} {out[0][-200:]}")
+    until("\u203a ")
+    os.write(fx, b"/mode ask\r")
+    until("mode: ask")
+    out[0] = b""
+    os.write(fx, b"ask first\r")
+    asked = until("allow? y/n")
+    os.write(fx, b"n")
+    done = until("agent declined")
+    reqs = [json.loads(l) for l in open(logx)]
+    check("ask mode: a subagent is asked about before it starts; declined, it never runs", asked and done and not any(r["messages"][-1].get("content") == "ASKED" for r in reqs), out[0][-300:])
+    os.kill(px, signal.SIGKILL)
+    os.waitpid(px, 0)
+    subprocess.run(["pkill", "-f", "^%s$" % nap.replace(".", r"\.")])
+    srvx.kill()
+
+
+subagents()
+
+
+def sub_tokens():
+    """A subagent's tokens are on the status line, not only in --output-format json."""
+    d = tempfile.mkdtemp()
+    turns = [
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "s1"}}], "usage": {"prompt_tokens": 100, "completion_tokens": 1}},
+        {"content": "child answer", "usage": {"prompt_tokens": 50000, "completion_tokens": 5000}},
+        {"content": "parent done", "usage": {"prompt_tokens": 200, "completion_tokens": 2}},
+    ]
+    spx = os.path.join(d, "s.json")
+    json.dump(turns, open(spx, "w"))
+    srvx = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx], stdout=subprocess.PIPE)
+    portx = srvx.stdout.readline().decode().strip()
+    px, fx = pty.fork()
+    if px == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+    fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([fx], [], [], 0.05)[0]:
+                out[0] += os.read(fx, 65536)
+        return pat.encode() in out[0]
+
+    until("\u203a ")
+    os.write(fx, b"go\r")
+    until("parent done")
+    until("\u21935.0k", 2)
+    marks = sorted(set(re.findall(r"\u2191[0-9.k]+ \u2193[0-9.k]+", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
+    check("status line: a subagent's tokens count (100 + 50,000 + 200 in, 1 + 5,000 + 2 out)", marks == ["\u219150.3k \u21935.0k"], marks)
+    os.kill(px, signal.SIGKILL)
+    os.waitpid(px, 0)
+    srvx.kill()
+
+
+sub_tokens()
+
+
 class Screen:
     """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):

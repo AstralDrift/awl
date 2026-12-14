@@ -38,6 +38,17 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
+**Subagents** ([docs/using.md](docs/using.md#subagents)). A new `agent` tool lets the model hand a
+question to a fresh awl (`awl --sub`, the prompt on stdin) in plan mode with no agent tool of its own:
+its commands cannot write the project or the session files, though `/tmp`, the build caches and
+`AWL_SANDBOX_WRITE` stay writable, as for any plan-mode command; only its final reply (or its error) comes back, so what it read stays out of the main context.
+Esc, or the parent dying, stops it and its command. Its session file names the parent's, so `-c`,
+`/resume` and ← skip it (`awl log` marks it `[sub]`); its tokens count as the parent's (status line, `/usage`, `--output-format json`); the
+model can send it a follow-up by session (only a subagent of the current conversation, also after `-r` by another path or a rewind, one call at a time);
+with `AWL_SANDBOX=off` it runs no commands, and it never gets the network. Agent calls next to each other in one
+reply run at once, after the calls before them; each one's `tool` record says who let it (`by`), and
+`early` holds how long it ran before its turn ([docs/log.md](docs/log.md)). The tool list sent with every request grows by 543 bytes (542 and a comma).
+
 **Rate limits wait as long as the server asks.** A 429 or 5xx that names its wait (`Retry-After` in
 seconds, or `retry-after-ms`) is retried after that wait, not at 1, 2, 4, 8, 16 s: a 45 s window used up
 all five retries in 31 s and failed the run; it now takes one retry at 45 s. A wait past 600 s (a daily

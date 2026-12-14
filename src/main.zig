@@ -6,6 +6,7 @@ const llm = @import("llm.zig");
 const tools = @import("tools.zig");
 const ui = @import("ui.zig");
 const agent = @import("agent.zig");
+const Buf = @import("buf.zig").Buf;
 const session = @import("session.zig");
 const tui = @import("tui.zig");
 const bufm = @import("buf.zig");
@@ -45,6 +46,7 @@ const usage =
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
     \\  --bg        with -p: run as a background agent (the TUI's ← view starts these)
+    \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
     \\env: AWL_URL (http:// or https://, name or address; gemini: Gemini Enterprise, the default when run as agy)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
@@ -143,6 +145,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             tui.start_full = true;
         } else if (eq(u8, a, "--bg")) {
             bg = true;
+        } else if (eq(u8, a, "--sub")) {
+            tools.subagent = true;
         } else if (eq(u8, a, "--idle-rss")) {
             idle = true;
         } else if (eq(u8, a, "-h") or eq(u8, a, "--help")) {
@@ -158,15 +162,25 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         return 2;
     }
 
-    if ((bg or json) and prompt == null) {
+    var stdin_b = Buf.init(1 << 30);
+    if (tools.subagent and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
+        while (true) {
+            const dst = stdin_b.extend(1 << 16);
+            const n = sys.read(0, dst) catch 0;
+            stdin_b.truncate(stdin_b.len - (dst.len - n));
+            if (n == 0) break;
+        }
+        if (stdin_b.len > 0) prompt = stdin_b.items();
+    }
+    if ((bg or json or tools.subagent) and prompt == null) {
         sys.writeAll(sys.stderr, usage) catch {};
         return 2;
     }
-    if (prompt != null and !bg) summary.path = sys.getenv("AWL_SUMMARY");
+    if (prompt != null and !bg and !tools.subagent) summary.path = sys.getenv("AWL_SUMMARY"); // the summary is the parent's
     sys.setupSignals();
     tools.detect();
     ui.oneshot = prompt != null;
-    ui.json_out = json;
+    ui.json_out = json or tools.subagent; // a subagent's replies stay off stdout until the last one
     agents.enabled = prompt == null or bg; // plain -p (scripts, benchmarks) leaves no status file
     agents.kind = if (bg) .bg else .tui;
     ui.color = !ui.oneshot and sys.isatty(sys.stdout);
@@ -266,6 +280,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         agent.user(p);
         const o = agent.run();
         if (json) jsonResult(o, t0);
+        if (tools.subagent and !json) sys.writeAll(sys.stdout, switch (o) { // the parent's tool result
+            .done => agent.lastText(), // empty: the parent says it ended without an answer
+            .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
+            .cancelled => "the subagent was stopped",
+            .failed => summary.lastError(),
+        }) catch {};
         const rc: u8 = switch (o) {
             .done => 0,
             .cancelled => 130,
