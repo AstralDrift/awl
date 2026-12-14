@@ -108,8 +108,12 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
 - `$XDG_CONFIG_HOME/awl/AGENTS.md`, else `$HOME/.config/awl/AGENTS.md`: the user's own rules, sent
   before the project's `AGENTS.md` files. This is the place for an embedder's instructions (Hearth
   writes one to say the session is offline).
-- `$XDG_CONFIG_HOME/awl/prompts/`, else `$HOME/.config/awl/prompts/`: slash-command prompts (TUI only).
-- `$HOME/.agents/skills/`: user skills, listed in the system prompt.
+- `$XDG_CONFIG_HOME/awl/prompts/`, else `$HOME/.config/awl/prompts/`: slash-command prompts (the TUI, and `-p "/NAME args"`).
+- `$HOME/.agents/skills/`: user skills, listed in the system prompt. The project's own
+  `.agents/skills/` load only with `--trust` or the project root as a line in
+  `$XDG_CONFIG_HOME/awl/trusted` (else `$HOME/.config/awl/trusted`), and so do its prompt files
+  (`.agents/prompts/`, which can replace `/review` and `/init`); without either, `-p` names how many
+  of each it skipped in one line on stderr.
 - `$HOME/.local/state/omarchy/local-ai/gateway.key`: sent only when `AWL_KEY` is unset and `AWL_URL` is `localhost` or `127.*`.
 - `$HOME/.local/state/omarchy/current/theme/colors.toml`: theme colors (read under `-p` too, unused there).
 
@@ -149,7 +153,8 @@ the run's own exit status stands. Without the variable nothing is written. Field
 One file per run, `$XDG_STATE_HOME/awl/sessions/<YYYYMMDD-HHMMSS>-<pid>.jsonl` (`_1`, `_2` appended
 when the same process starts two in one second: `/new`, a rewind). The newest name sorts last. One JSON object per line:
 
-1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`.
+1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`. Before `"cwd"`, a subagent's has `"parent"` (its
+   parent's session path) and a rewound copy's `"from"` (the file names it was copied from, oldest first).
 2. OpenAI chat messages, in order, as sent to the model:
    - `{"role":"user","content":"…"}`
    - `{"role":"assistant","content":"…","tool_calls":[{"id":"…","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}`.
@@ -178,7 +183,7 @@ may appear; a changed or removed one is a breaking change.
 |---|---|
 | `start` | Once per process that writes to the file. `how`: `new`, `resume` (`-c`, `-r`) or `rewind`. `version`, `commit` (7 digits or `unknown`), `pid`, `ui` (`print` for `-p`, `tui`, `bg`), `endpoint` (scheme and host only: no path, query or key), `model`, `mode`, `sandbox` (`on`, `off`, `missing`), `network` (`ask`, `on`, `off`), `context` (`fresh`, `compact`), `window` (tokens, 0 unknown), `system_bytes`, and in a git repository `git_branch` (empty when detached) and `git_commit`. |
 | `prompt` | `by`: `user`, `steer`, or `awl` (a note awl wrote to the model). |
-| `request` | One model request; a retry is its own record. `t` is when it was sent, `ms` how long it took, `model` the model asked. `in`, `out`, `cached`: tokens as the server counted them, or bytes / 4 with `estimated: true`. `purpose`: `summary` or `report` when it was not a step. On failure: `error` (awl's error name), and for a server's answer `http` and `detail`; no assistant message follows. |
+| `request` | One model request; a retry is its own record. `t` is when it was sent, `ms` how long it took, `ttft_ms` how long until the first thinking, text or call arrived and `last_ms` until the last one (when none did: `"ttft_ms":null` and no `last_ms` on a reply; neither key on a failed request with no token, or on a record from before awl kept them), `model` the model asked. `in`, `out`, `cached`: tokens as the server counted them, or bytes / 4 with `estimated: true`. `reasoning_tokens`: of `out`, the reasoning tokens, when the server counts them; `reasoning_hidden: true` when it streamed less than a byte of reasoning per token, so `ttft_ms` is the first visible token, not the first generated. `purpose`: `summary` or `report` when it was not a step. On failure: `error` (awl's error name), and for a server's answer `http` and `detail`; no assistant message follows. |
 | `tool` | `t` when the call started, `ms` until its result (a wait for approval included), `tool`, `status`, and where they apply `exit` (bash exit code), `job` (the background job it became), `net: true` (ran with the host network), `by` (who decided: `user`, `mode`, `prefix`, `env`, `no_terminal`, `sandbox`, `awl`). |
 | `approval` | A question to the user and the answer (never under `-p`): `for` (`command`, `file`, `guarded`, `network`), `answer` (`yes`, `no`, `always`, `prefix`, `stop`), `prefix`, `ms` waited, `by`. |
 | `mode` | `mode` (`auto`, `ask`, `plan`), `by` (`user`, `approval`). |
@@ -203,9 +208,9 @@ while it ran) is an event with `"status":"unfinished"` and `"t":null`. See [log.
 
 ## Tool results
 
-The tools are `read`, `write`, `edit`, `bash`, `fetch` and `todo`; the model searches through `bash`. A call
+The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`. A call
 to any other name gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
-2026-12, it goes on to point at bash; for any other, it lists the tools). The calls of one reply run one at a time, in call order. A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
+2026-12, it goes on to point at bash; for any other, it lists the tools). The calls of one reply run one at a time, in call order, except `agent` calls next to each other, which start together after the calls before them. A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
 
 A `bash` result is the command's output (stdout and stderr together, the tail kept if it is long),
 then:

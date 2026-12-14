@@ -88,7 +88,8 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
     const deadline = sys.nowNs() + @as(u64, @intCast(@max(timeout_ms, 0))) * std.time.ns_per_ms;
     var ev_off = false; // copy on select waits for the keys: this wait returns for them first
     while (true) {
-        const left: i32 = if (timeout_ms < 0) -1 else @intCast((deadline -| sys.nowNs()) / std.time.ns_per_ms);
+        // rounded up: a wait ends no earlier than asked (a Retry-After of 1 s is not retried at 999 ms)
+        const left: i32 = if (timeout_ms < 0) -1 else @intCast(std.math.divCeil(u64, deadline -| sys.nowNs(), std.time.ns_per_ms) catch unreachable);
         // With a tick hook, wake in slices to let the UI redraw and read keys.
         sys.settleDue();
         const slice0: i32 = if (sys.tick != null and (left < 0 or left > sys.tick_ms)) sys.tick_ms else left;
@@ -187,6 +188,9 @@ pub const Response = struct {
     close: bool = false, // the server ends the connection after this response (Connection: close, or HTTP/1.0)
     location_b: [2048]u8 = undefined, // a redirect's Location (fetch)
     location_n: usize = 0,
+    // How long the server asks to wait before the next request (Retry-After in seconds, or retry-after-ms,
+    // which wins, as in the OpenAI and Anthropic SDKs). A date form is not read: the caller's backoff applies.
+    retry_ms: ?u64 = null,
 
     fn fill(self: *Response) Error!bool {
         if (self.pos == self.end) {
@@ -223,11 +227,32 @@ pub const Response = struct {
         }
     }
 
+    /// A Retry-After style value in `unit` ms (1000 for seconds, 1 for ms): a non-negative decimal number
+    /// ("30", "1.5"). Null for anything else (an HTTP date, garbage).
+    pub fn waitMs(v: []const u8, unit: u64) ?u64 {
+        var ms: u64 = 0;
+        var scale = unit; // what one digit is worth now: unit before the point, unit/10, unit/100... after
+        var point = false;
+        for (v, 0..) |c, i| {
+            if (c == '.' and !point and i > 0) {
+                point = true;
+                continue;
+            }
+            if (!std.ascii.isDigit(c)) return null;
+            if (point) {
+                scale /= 10;
+                ms += (c - '0') * scale;
+            } else ms = @min(ms *| 10 +| (c - '0') * unit, 1 << 40);
+        }
+        return if (v.len == 0) null else ms;
+    }
+
     pub fn readHead(self: *Response) Error!void {
         const st = try self.rawLine();
         if (st.len < 12 or !std.mem.startsWith(u8, st, "HTTP/1.")) return error.Http;
         self.status = std.fmt.parseInt(u16, st[9..12], 10) catch return error.Http;
         self.close = st[7] == '0';
+        var in_ms = false; // retry-after-ms was read: it wins over Retry-After
         while (true) {
             const h = try self.rawLine();
             if (h.len == 0) break;
@@ -238,6 +263,11 @@ pub const Response = struct {
             if (std.ascii.eqlIgnoreCase(name, "content-length")) self.left = std.fmt.parseInt(usize, val, 10) catch null;
             if (std.ascii.eqlIgnoreCase(name, "connection")) self.close = std.ascii.indexOfIgnoreCase(val, "close") != null;
             if (std.ascii.eqlIgnoreCase(name, "content-type")) self.html = std.ascii.indexOfIgnoreCase(val, "html") != null;
+            if (std.ascii.eqlIgnoreCase(name, "retry-after-ms")) if (waitMs(val, 1)) |ms| {
+                self.retry_ms = ms;
+                in_ms = true;
+            };
+            if (std.ascii.eqlIgnoreCase(name, "retry-after") and !in_ms) self.retry_ms = waitMs(val, 1000) orelse self.retry_ms;
             if (std.ascii.eqlIgnoreCase(name, "location") and val.len <= self.location_b.len) {
                 @memcpy(self.location_b[0..val.len], val);
                 self.location_n = val.len;
@@ -384,5 +414,33 @@ test "a response reads the same wherever the network splits it" {
             try std.testing.expectEqual(@as(u16, 200), try linesOf(&.{ wire[0..k], wire[k..] }, &got));
             try std.testing.expectEqualStrings(want, got.items());
         }
+    }
+}
+
+test "Retry-After and retry-after-ms: the wait a refused request asks for" {
+    const cases = [_]struct { head: []const u8, ms: ?u64 }{
+        .{ .head = "Retry-After: 30\r\n", .ms = 30_000 },
+        .{ .head = "retry-after: 1.5\r\n", .ms = 1500 },
+        .{ .head = "Retry-After: 0\r\n", .ms = 0 },
+        .{ .head = "retry-after-ms: 250\r\nRetry-After: 1\r\n", .ms = 250 }, // both: ms wins
+        .{ .head = "Retry-After: 1\r\nretry-after-ms: 250\r\n", .ms = 250 },
+        .{ .head = "Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n", .ms = null }, // a date: the caller's backoff
+        .{ .head = "Retry-After: -5\r\n", .ms = null },
+        .{ .head = "Retry-After: .5\r\n", .ms = null },
+        .{ .head = "Retry-After: 99999999999999999999999\r\n", .ms = 1 << 40 },
+        .{ .head = "", .ms = null },
+    };
+    for (cases) |c| {
+        var buf: [512]u8 = undefined;
+        const wire = try std.fmt.bufPrint(&buf, "HTTP/1.1 429 Too Many Requests\r\n{s}Content-Length: 0\r\n\r\n", .{c.head});
+        var fds: [2]i32 = undefined;
+        if (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.SEQPACKET, 0, &fds)) != .SUCCESS) return error.Connect;
+        try sys.writeAll(fds[1], wire);
+        sys.close(fds[1]);
+        var r = Response{ .fd = fds[0] };
+        defer r.deinit();
+        try r.readHead();
+        try std.testing.expectEqual(@as(u16, 429), r.status);
+        try std.testing.expectEqual(c.ms, r.retry_ms);
     }
 }

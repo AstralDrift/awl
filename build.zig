@@ -23,6 +23,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .strip = release,
+        .unwind_tables = if (release) .none else null, // shortPanic prints no stack trace
         .single_threaded = true,
         .link_libc = false,
     });
@@ -33,22 +34,32 @@ pub fn build(b: *std.Build) void {
     // zig build release: the published binaries. Baseline CPU and ReleaseSmall whatever
     // -Dtarget/-Dcpu/-Doptimize say, so the bytes depend only on the source and the Zig
     // version (scripts/release.sh pins it). zig-out/release/awl-linux-{x86_64,aarch64}.
+    // Beside each, awl-linux-<arch>.debug: the same link with its symbols and DWARF, for
+    // `gdb awl-linux-<arch>.debug core` (scripts/strip.zig cuts the shipped file from it).
     const rel = b.step("release", "Reproducible release binaries in zig-out/release (see scripts/release.sh)");
+    const strip = b.addExecutable(.{ .name = "strip", .root_module = b.createModule(.{
+        .root_source_file = b.path("scripts/strip.zig"),
+        .target = b.graph.host,
+    }) });
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const rel_mod = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .cpu_model = .baseline }),
             .optimize = .ReleaseSmall,
-            .strip = true,
+            .strip = false,
+            .unwind_tables = .none,
             .single_threaded = true,
             .link_libc = false,
         });
         rel_mod.addOptions("build_options", opts);
         const rel_exe = b.addExecutable(.{ .name = "awl", .root_module = rel_mod });
-        rel.dependOn(&b.addInstallArtifact(rel_exe, .{
-            .dest_dir = .{ .override = .{ .custom = "release" } },
-            .dest_sub_path = b.fmt("awl-linux-{s}", .{@tagName(arch)}),
-        }).step);
+        rel_exe.build_id = .initHexString(&@as([16]u8, @splat(0))); // strip.zig writes the id
+        const name = b.fmt("awl-linux-{s}", .{@tagName(arch)});
+        const cut = b.addRunArtifact(strip);
+        cut.addFileArg(rel_exe.getEmittedBin());
+        const debug = b.fmt("{s}.debug", .{name});
+        rel.dependOn(&b.addInstallFileWithDir(cut.addOutputFileArg(name), .{ .custom = "release" }, name).step);
+        rel.dependOn(&b.addInstallFileWithDir(cut.addOutputFileArg(debug), .{ .custom = "release" }, debug).step);
     }
 
     const run = b.addRunArtifact(exe);
