@@ -1518,6 +1518,10 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, log_path: []const u8, a
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
         if (linux.fork() != 0) linux.exit_group(0);
+        // it outlives awl if awl is killed: holding awl's files would keep the session's lock, and a resume refused
+        for (3..1024) |f| if (f != pipe_fd and f != log_fd) {
+            _ = linux.close(@intCast(f));
+        };
         var b: [16384]u8 = undefined;
         while (true) {
             const n = sys.read(pipe_fd, &b) catch 0;

@@ -979,6 +979,109 @@ inputs()
 images()
 
 
+def resume_held():
+    """/resume N on a session awl -p still writes, on one whose lock is taken after the check, on one killed mid-call,
+    and on the one open. On the repo's disk, not tmpfs: btrfs's lock table names a device stat does not."""
+    os.makedirs(os.path.join(HERE, "..", ".zig-cache"), exist_ok=True)
+    d = tempfile.mkdtemp(dir=os.path.join(HERE, "..", ".zig-cache"))
+    proj = os.path.join(d, "proj")
+    os.makedirs(proj)
+    tag = "2.%d5" % (os.getpid() % 10)  # this run's own sleep, 2-3 s
+
+    def server(turns):
+        sp_ = os.path.join(d, "s%d.json" % len(os.listdir(d)))
+        json.dump(turns, open(sp_, "w"))
+        lg = sp_ + ".log"
+        s = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp_, "--log", lg], stdout=subprocess.PIPE)
+        return s, f"http://127.0.0.1:{s.stdout.readline().decode().strip()}", lg
+    base = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_SANDBOX="off")
+    sess = os.path.join(d, "state", "awl", "sessions")
+
+    def run_p(prompt, url):
+        return subprocess.Popen([AWL, "-p", prompt], cwd=proj, env=dict(base, AWL_URL=url), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def called(prompt, t=6.0):  # the session of `prompt` once its call is written
+        end = time.time() + t
+        while time.time() < end:
+            for f in glob.glob(os.path.join(sess, "*.jsonl")):
+                s = open(f).read()
+                if prompt in s and '"tool_calls"' in s:
+                    return f
+            time.sleep(0.05)
+    # killed mid-call: its call has no result
+    s1, u1, _ = server([{"content": "Deploying.", "tool_calls": [{"name": "bash", "arguments": {"command": "sleep 3" + tag}}]}])
+    k = run_p("deploy it", u1)
+    killed = called("deploy it")
+    k.kill()
+    k.wait()
+    subprocess.run(["pkill", "-f", "sleep 3" + tag])
+    s1.kill()
+    time.sleep(1.1)  # session files are named by the second
+    s2, u2, _ = server([{"content": "Waiting.", "tool_calls": [{"name": "bash", "arguments": {"command": "sleep " + tag}}]}, {"content": "done"}])
+    live = run_p("still running", u2)
+    running = called("still running")
+    s3, u3, log3 = server([{"content": "hi there"}, {"content": "still here"}, {"content": "picked up"}])
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(proj)
+        os.execve(AWL, [AWL], dict(base, AWL_URL=u3))
+    out = [b""]
+
+    def until(pat, t=4.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def number(f_):  # /resume N: the sessions newest first, by name
+        return str(sorted(glob.glob(os.path.join(sess, "*.jsonl")), reverse=True).index(f_) + 1)
+    until("› ")
+    os.write(f, b"hello tui\r")
+    until("hi there")
+    time.sleep(0.3)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % number(running)).encode())
+    check("/resume N on a session awl -p still writes: refused, naming its pid", until("in use by another awl (pid %d, awl -p)" % live.pid), out[0][-300:])
+    live.wait()
+    s2.kill()
+    # a lock taken after the check (another awl's writer starting then; here this test): the same words, not "cannot read",
+    # and the conversation at the prompt is kept
+    held = os.open(killed, os.O_RDONLY)
+    fcntl.flock(held, fcntl.LOCK_SH)  # passes the check (a shared probe), refuses the load (exclusive)
+    n = number(killed)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % n).encode())
+    check("/resume N whose lock is taken after the check: in use, not cannot read", until("in use by another awl (pid %d, awl -p)" % os.getpid()) and b"cannot read" not in out[0], out[0][-300:])
+    os.close(held)
+    os.write(f, b"and now\r")
+    until("still here")
+    m = [x["content"] for x in [json.loads(l) for l in open(log3)][-1]["messages"] if x["role"] == "user"]
+    check("... and the conversation at the prompt goes on", m == ["hello tui", "and now"], m)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % n).encode())
+    check("/resume N on a session killed mid-call: resumed, the TUI says a call had no result",
+          until("resumed 2 messages") and until("1 call(s) had no result"), out[0][-300:])
+    os.write(f, b"go on\r")
+    until("picked up")
+    m = [json.loads(l) for l in open(log3)][-1]["messages"]
+    got = [(x["role"], x.get("tool_call_id") or x["content"][:12]) for x in m if x["role"] != "system"]
+    check("... and the request gives that call a result", got == [("user", "deploy it"), ("assistant", "Deploying."), ("tool", "call_0"), ("user", "go on")] and "may have run in part" in m[3]["content"], got)
+    out[0] = b""
+    os.write(f, ("/resume %s\r" % n).encode())  # the conversation open here: this awl's own lock does not refuse it
+    check("/resume N on the conversation open: reloaded, not in use", until("resumed 4 messages") and b"in use" not in out[0], out[0][-300:])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    s3.kill()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+resume_held()
+
+
 def screens():
     """Welcome screen, status line under the prompt, Omarchy theme reloaded live."""
     d = tempfile.mkdtemp()

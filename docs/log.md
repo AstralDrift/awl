@@ -58,6 +58,14 @@ itself is stopped during a run (killed, its terminal closed, the machine off) th
 the call it was running has no result. `awl log` shows each such call as `NO RESULT` (in `--json`:
 `"status":"unfinished"`, `"t":null`), says `no end recorded for this run` where the run breaks off,
 and marks the session `stopped mid-run` in the list. A session that is still running reads the same.
+`awl -c` (or `-r`) on such a session gives each of those calls a result saying awl was stopped and
+the call may have run in part, in the request only, and says how many; a tool result that answers
+no open call (one written late by another awl) is left out of the request. The file is unchanged.
+Each awl holds a lock on the session file it writes, so resuming one that another awl still runs
+is refused, with the pid of the awl that holds it (from the kernel's lock table, btrfs
+included; left out if it cannot be found). If that awl is gone and a process it left
+still holds the file, the note says so. A command awl started keeps no copy of the lock, even one
+that outlives a killed awl. `/resume` on the conversation already open reloads it.
 
 **Redacted.** Tool results are written after credentials in them are replaced with `[REDACTED]`
 ([safety.md](safety.md)); records pass through the same filter. The endpoint's scheme and host are

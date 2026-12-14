@@ -4,7 +4,11 @@ set -u
 AWL=$(realpath "${1:-zig-out/bin/awl}")
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
+# /tmp is tmpfs; the session-lock checks also run on the disk the repo is on (btrfs, ext4), whose lock table
+# names devices as stat does not
+mkdir -p "$HERE/../.zig-cache"
+D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
 export XDG_STATE_HOME=$W/state
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
 unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_AUTH AWL_REASONING
@@ -1360,6 +1364,98 @@ summary
 [ "$got" = "$want" ] && ok "awl log: a session killed mid-command shows the command and that the run has no end" || bad "awl log after kill -9" "$(diff <(echo "$want") <(echo "$got"))"
 out=$(XDG_STATE_HOME=$W/kl/state TZ=UTC NO_COLOR=1 "$AWL" log | tail -1; XDG_STATE_HOME=$W/kl/state "$AWL" log 1 --json | grep -c '"status":"unfinished"'; XDG_STATE_HOME=$W/kl/state "$AWL" log --json | grep -c '"unfinished":2,"no_end":1')
 case "$out" in *"deploy it  [stopped mid-run]"$'\n2\n1') ok "awl log: the list marks it; --json has status unfinished and the counts" ;; *) bad "awl log list after kill -9" "$out" ;; esac
+# ... and -c resumes it: each call with no result gets one saying awl was stopped, right after its call and
+# before the new prompt (OpenAI, Anthropic and others refuse a request with a call and no result)
+echo '[{"content":"resumed after kill"}]' >"$W/klr.json"
+serve "$W/klr.json"
+out=$(cd "$W/kl/proj" && XDG_STATE_HOME=$W/kl/state AWL_SANDBOX=off "$AWL" -c -p "go on" 2>"$W/kl/err" </dev/null)
+python3 - "$LOG" "$out" <<'EOF' && ok "-c after kill -9: each call without a result gets one, before the new prompt" || bad "resume after kill -9" "$out $(tail -3 "$W/kl/err")"
+import json, sys
+m = [x for x in json.loads(open(sys.argv[1]).readline())["messages"] if x["role"] != "system"]
+assert sys.argv[2] == "resumed after kill", sys.argv[2]
+assert [x["role"] for x in m] == ["user", "assistant", "tool", "tool", "user"], [x["role"] for x in m]
+assert [x["tool_call_id"] for x in m[2:4]] == [c["id"] for c in m[1]["tool_calls"]] == ["call_0", "call_1"], m[1:4]
+assert all(x["content"].startswith("[no result: awl was stopped") for x in m[2:4]), m[2]
+assert m[4]["content"] == "go on", m[4]
+EOF
+stop
+# ... resumed again, the gap is now mid-file (the calls, then 'go on'): filled there. A result that comes late
+# (an older awl still running the call appended it after the resume) answers no open call: left out, or call_0
+# would have two results and one would follow no call of its own
+echo '{"role":"tool","tool_call_id":"call_0","content":"late"}' >>"$(ls "$W"/kl/state/awl/sessions/*.jsonl)"
+echo '[{"content":"third"}]' >"$W/klr.json"
+serve "$W/klr.json"
+out=$(cd "$W/kl/proj" && XDG_STATE_HOME=$W/kl/state AWL_SANDBOX=off "$AWL" -c -p "again" 2>"$W/kl/err" </dev/null)
+python3 - "$LOG" "$out" "$(cat "$W/kl/err")" <<'EOF' && ok "-c again: the mid-file gap is filled, a late result is left out" || bad "second resume after kill -9" "$out $(tail -3 "$W/kl/err")"
+import json, sys
+m = [x for x in json.loads(open(sys.argv[1]).readline())["messages"] if x["role"] != "system"]
+assert sys.argv[2] == "third", sys.argv[2]
+got = [(x["role"], x.get("tool_call_id") or x["content"][:25]) for x in m]
+assert got == [("user", "deploy it"), ("assistant", "Deploying."), ("tool", "call_0"), ("tool", "call_1"), ("user", "go on"),
+               ("assistant", "resumed after kill"), ("user", "again")], got
+assert "2 call(s) had no result" in sys.argv[3], sys.argv[3]
+EOF
+stop
+
+# 8e5e2. -c while the awl -p that writes the session still runs a command: refused (its call has no result
+# yet because it is running, not because awl was killed), the file untouched; once it ends, -c resumes it
+mkdir -p "$W/lv/proj"
+lvtag=1.$$ # 1-2 s, this run's own
+echo '[{"content":"Deploying.","tool_calls":[{"name":"bash","arguments":{"command":"sleep '"$lvtag"'; echo deployed"}}]},{"content":"first done"}]' >"$W/lv.json"
+serve "$W/lv.json"
+(cd "$W/lv/proj" && XDG_STATE_HOME=$D/lv/state AWL_SANDBOX=off exec "$AWL" -p "deploy it" >/dev/null 2>&1 </dev/null) &
+lvpid=$!
+for _ in $(seq 100); do grep -qs '"tool_calls"' "$D"/lv/state/awl/sessions/*.jsonl && break; sleep 0.05; done
+before=$(cat "$D"/lv/state/awl/sessions/*.jsonl)
+out=$(cd "$W/lv/proj" && XDG_STATE_HOME=$D/lv/state AWL_SANDBOX=off "$AWL" -c -p "status?" 2>&1 </dev/null); rc=$?
+alive=$(kill -0 "$lvpid" 2>/dev/null && echo yes)
+[ $rc -ne 0 ] && [ "$alive" = yes ] && [[ "$out" == *"in use by another awl (pid $lvpid, awl -p)"* ]] && [ "$before" = "$(cat "$D"/lv/state/awl/sessions/*.jsonl)" ] && ok "-c while awl -p still runs the session's command: refused, file untouched" || bad "-c on a live session" "rc=$rc alive=$alive $out"
+wait "$lvpid"
+stop
+echo '[{"content":"after"}]' >"$W/lvr.json"
+serve "$W/lvr.json"
+out=$(cd "$W/lv/proj" && XDG_STATE_HOME=$D/lv/state AWL_SANDBOX=off "$AWL" -c -p "status?" 2>/dev/null </dev/null)
+python3 - "$LOG" "$out" <<'EOF' && ok "-c after it ends: the real result, nothing filled" || bad "-c after the live session ends" "$out"
+import json, sys
+m = [x for x in json.loads(open(sys.argv[1]).readline())["messages"] if x["role"] != "system"]
+assert sys.argv[2] == "after", sys.argv[2]
+got = [(x["role"], x.get("tool_call_id") or x["content"][:25]) for x in m]
+assert got == [("user", "deploy it"), ("assistant", "Deploying."), ("tool", "call_0"), ("assistant", "first done"), ("user", "status?")], got
+assert "deployed" in m[2]["content"], m[2]
+EOF
+stop
+
+# 8e5e3. a command past its timeout becomes a background job whose log copier outlives a killed awl: it must not
+# hold awl's files (the session's lock among them), or -c is refused as "in use" until the job ends
+mkdir -p "$W/jl/proj"
+jltag=7$$.1 jlwait=8$$.1 # this run's own, never reached
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep '"$jltag"'","timeout":1}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"sleep '"$jlwait"'"}}]},{"content":"never"}]' >"$W/jl.json"
+serve "$W/jl.json"
+(cd "$W/jl/proj" && XDG_STATE_HOME=$D/jl/state AWL_SANDBOX=off exec "$AWL" -p "go" >/dev/null 2>&1 </dev/null) &
+jlpid=$!
+for _ in $(seq 200); do pgrep -f "sleep $jlwait" >/dev/null && break; sleep 0.05; done
+kill -9 "$jlpid"
+wait "$jlpid" 2>/dev/null
+echo '[{"content":"resumed"}]' >"$W/jlr.json"
+serve "$W/jlr.json"
+out=$(cd "$W/jl/proj" && XDG_STATE_HOME=$D/jl/state AWL_SANDBOX=off "$AWL" -c -p "go on" 2>&1 </dev/null); rc=$?
+jobs_alive=$(pgrep -fc "sleep $jltag")
+[ $rc -eq 0 ] && [ "$jobs_alive" -ge 1 ] && [[ "$out" == *resumed* ]] && ok "-c after kill -9 while a timed-out command runs on as a job: resumed" || bad "-c beside an orphaned job" "rc=$rc jobs=$jobs_alive $out"
+pkill -f "sleep ($jltag|$jlwait)"
+stop
+# ... and if something else a dead awl left still holds the lock, -c says so and names the pid that took it
+serve "$W/jlr.json"
+python3 -c '
+import fcntl, os, sys, time
+f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX)
+print(os.getpid(), flush=True)
+if os.fork(): os._exit(0)  # the taker ends, its child keeps the open file and so the lock
+sys.stdout.close(); time.sleep(30)' "$(ls "$D"/jl/state/awl/sessions/*.jsonl)" >"$W/jl/taker" &
+for _ in $(seq 100); do [ -s "$W/jl/taker" ] && ! kill -0 "$(cat "$W/jl/taker")" 2>/dev/null && break; sleep 0.05; done
+out=$(cd "$W/jl/proj" && XDG_STATE_HOME=$D/jl/state AWL_SANDBOX=off "$AWL" -c -p "go on" 2>&1 </dev/null); rc=$?
+[ $rc -ne 0 ] && [[ "$out" == *"locked by a process left by awl pid $(cat "$W/jl/taker"), which is no longer running"* ]] && ok "-c on a session locked by what a dead awl left: says so, with the pid" || bad "-c beside an orphaned lock" "rc=$rc $out"
+pkill -f "fcntl.flock" 2>/dev/null
+stop
 
 # 8e5f. nothing in a session can drive the reader's terminal: escape sequences, C1 controls and line
 # breaks planted in every string a model, a command or a folder name can put there come out of

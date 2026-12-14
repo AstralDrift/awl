@@ -1554,17 +1554,25 @@ fn openSession(p: []const u8) void {
         ui.note("that session is in use by {s} (pid {d}); ← shows it", .{ if (o.kind == .bg) "a background agent" else "awl in another terminal", o.pid });
         return;
     }
+    var bb: [4500]u8 = undefined; // locked by an awl that keeps no status file (awl -p)
+    // the conversation open here is locked by this awl itself, and close below lets it go
+    if (!std.mem.eql(u8, p, session.path) and session.locked(p)) return ui.note("{s}", .{session.busyNote(p, &bb)});
+    var ob: [512]u8 = undefined; // the conversation to go back to if `p` cannot be opened
+    const old = ob[0..session.path.len];
+    @memcpy(old, session.path);
     agent.clear();
     ui.clearPlan();
     session.close();
-    const n = agent.resume_(p) catch {
-        ui.err("cannot read {s}", .{p});
-        session.restart();
+    const n = agent.resume_(p) catch |e| {
+        // Busy: its writer took the lock after the check above
+        if (e == error.Busy) ui.note("{s}", .{session.busyNote(p, &bb)}) else ui.err("cannot read {s}", .{p});
+        if (old.len == 0) session.restart() else _ = agent.resume_(old) catch session.restart();
         return;
     };
     var tb: [160]u8 = undefined;
     var sb: [16384]u8 = undefined;
     ui.note("resumed {d} messages · {s}", .{ n, agents.titleOf(p, &tb, &sb) });
+    if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
 }
 
 // ---- background agents, seen from the prompt ----

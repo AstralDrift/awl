@@ -21,6 +21,11 @@ Supervised → Auto-accept edits → Auto → Plan, and from Full access to Supe
 `/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
 status line shows the name. Under `-p` a mode refuses what it would ask about.
 
+**Resume after a crash mid-command** ([docs/log.md](docs/log.md)). `awl -c` on a session whose awl was
+killed while a command ran gives each call that has no result one saying it may have run in part, so the
+provider accepts the request, and says how many. Resuming a session another awl still writes is refused
+with that awl's pid.
+
 **Images in the prompt** ([docs/using.md](docs/using.md)). Ctrl-V attaches the clipboard's image (a
 screenshot; `wl-paste` or `xclip`) and `@shot.png` attaches an image file, each as `[image N]`. They go
 as OpenAI-style `image_url` parts, so a vision model sees them; a server without vision refuses, and awl

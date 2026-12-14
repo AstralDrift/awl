@@ -1058,6 +1058,26 @@ after=$(pgrep -fc "^sleep ${tag}[78]\$")
 pkill -f "^sleep ${tag}[78]\$" 2>/dev/null
 stop
 
+# A plan-mode command runs in a sandbox of its own and outlives a killed awl; its waiter (forked, never
+# exec'd) must not hold awl's session file, whose lock would refuse -c as "in use" while the command lives.
+tag=7776$$
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep %s9"}}]},{"content":"never"}]' "$tag" >"$W/plankill.json"
+serve "$W/plankill.json"
+(cd "$P6" && exec env HOME="$H2" XDG_STATE_HOME="$W/state-pk" AWL_MODE=plan "$AWL" -p go >/dev/null 2>&1 </dev/null) &
+KPID=$!
+for _ in $(seq 100); do pgrep -f "^sleep ${tag}9\$" >/dev/null && break; sleep 0.1; done
+kill -9 $KPID
+wait $KPID 2>/dev/null
+stop
+echo '[{"content":"resumed"}]' >"$W/plankill.json"
+serve "$W/plankill.json"
+got=$(cd "$P6" && HOME="$H2" XDG_STATE_HOME="$W/state-pk" AWL_MODE=plan "$AWL" -c -p "go on" 2>&1 </dev/null)
+rc=$?
+alive=$(pgrep -fc "^sleep ${tag}9\$")
+[ $rc = 0 ] && [ "$alive" = 1 ] && [[ "$got" == *resumed* ]] && ok "awl killed during a plan-mode command: -c resumes while the command still runs" || bad "plan-mode command holds the session lock" "rc=$rc alive=$alive $got"
+pkill -f "^sleep ${tag}9\$" 2>/dev/null
+stop
+
 # A model connection awl drops reaches the server at once, though a sandboxed background job's waiter
 # (forked, never exec'd) holds a copy of the socket: else a cut-off reply goes on generating, and billing.
 P12=$W/proj12
