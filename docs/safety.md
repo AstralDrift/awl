@@ -54,7 +54,7 @@
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
-  URL and asks `allow? y/n` in every mode, for that call only. `fetch` runs in awl itself, outside the
+  URL and asks `allow? y/n` in every mode but Full access, for that call only. `fetch` runs in awl itself, outside the
   sandbox, so it gets the same question. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on`, or
   `/network on` typed by you (the model cannot), gives every command the network without asking until
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
@@ -71,12 +71,32 @@
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
   repeat it to go further back. The model is told what was undone. Changes made by shell
   commands are not tracked.
-- `/mode auto` (default) runs everything; `/mode ask` shows each edit's diff and each command
-  and waits for y/n (p = always allow this command's prefix, e.g. `zig build`, for the session;
-  a command that chains, substitutes or redirects still asks; a = allow the rest: switches to auto); `/mode plan` keeps files read-only and asks before
-  commands, so the model investigates and proposes; its commands run with the project mounted read-only.
-  `AWL_MODE` sets the starting mode. With no terminal (`awl -p`) nobody can approve, so `ask` refuses
-  every command and file change.
+- **Four permission modes**, least to most allowed. `/mode NAME` or Shift-Tab picks one; `AWL_MODE` sets
+  the first (the value in brackets; the name works too: `supervised`, `auto-accept-edits`, `full-access`).
+
+  | Mode | An edit (write/edit) | A command (bash) | A command with `network: true`, or `fetch` | A write outside the project |
+  |---|---|---|---|---|
+  | **Supervised** (`ask`): ask before commands and file changes | asks | asks | asks | refused |
+  | **Auto-accept edits** (`edits`): auto-approve edits, ask before other actions | runs | asks | asks | refused |
+  | **Auto** (`auto`, the default): commands and edits run in the sandbox without asking; the network and guarded files still ask | runs | runs | asks | refused |
+  | **Full access** (`full`): commands, edits and the network without prompts; the sandbox stays on | runs | runs | runs | refused |
+
+  "Outside the project" means outside what commands may write (the project, `/tmp`, build caches,
+  `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In every mode a write or edit to a
+  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/`) asks, and `AWL_NETWORK=off` refuses the
+  network. Full access keeps bubblewrap: commands still see what the sandbox shows, write only where it
+  lets them, and run offline unless they set `network: true` (or `/network on`); it only stops asking.
+  With `AWL_SANDBOX=off` nothing confines commands or guards files, the network question never comes up, and Auto runs
+  them as Full access does.
+  A question about an edit shows its diff first. At a command's question `p` allows its prefix (e.g.
+  `zig build`) for the session (a command that chains, substitutes or redirects still asks), and in
+  Supervised and Auto-accept edits `a` allows the rest: the mode becomes Auto. With no terminal
+  (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
+  command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto
+  every command with `network: true` and every `fetch`, and every mode a guarded file.
+- **Plan** (`plan`) stands outside the ladder: files are read-only, commands ask and run with the project
+  mounted read-only, so the model investigates and proposes. With no terminal its commands run (read-only)
+  without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Full access → Plan → Supervised.
 - **A question shows all of what it asks about.** Above `allow? y/n` stands the whole command (or the
   file's path), unless the tool line already shows exactly that: `│` starts each of its lines, `┊` goes on
   with a long one. What you could not see is written out: control and invisible characters and direction

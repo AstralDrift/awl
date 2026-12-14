@@ -378,6 +378,43 @@ serve "$W/perm.json"
 [ "$(cat "$W/perm/ran.txt" 2>/dev/null)" = ran ] && ok "--dangerously-skip-permissions runs it" || bad "--dangerously-skip-permissions" "ran.txt: $(cat "$W/perm/ran.txt" 2>&1)"
 stop
 
+# 2g2. The four permission modes under -p, where nobody can answer: what a mode would ask about is
+# refused. One turn: an edit, a command, a network: true command, a write outside the project.
+# (tests/tui.py permission_modes checks the same four calls with a terminal.)
+if [ -x /usr/bin/bwrap ]; then
+  out4=/var/tmp/awl-e2e-outside-$$.txt
+  python3 - "$W/modes.json" "$out4" <<'EOF2'
+import json, sys
+probe = 'curl -s -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat port)/v1/models"'
+json.dump([{"tool_calls": [{"name": "edit", "arguments": {"path": "f.txt", "old_string": "one", "new_string": "two"}},
+                           {"name": "bash", "arguments": {"command": "echo B-RAN"}},
+                           {"name": "bash", "arguments": {"command": probe, "network": True}},
+                           {"name": "write", "arguments": {"path": sys.argv[2], "content": "x"}}]},
+           {"content": "end"}], open(sys.argv[1], "w"))
+EOF2
+  for m in supervised edits auto full; do
+    serve "$W/modes.json"
+    rm -rf "$W/m-$m" && mkdir -p "$W/m-$m/p" && echo one >"$W/m-$m/p/f.txt" && echo "$PORT" >"$W/m-$m/p/port"
+    (cd "$W/m-$m/p" && AWL_MODE=$m "$AWL" -p go >/dev/null 2>&1)
+    got=$(python3 -c '
+import json, sys
+m = json.loads(open(sys.argv[1]).readlines()[-1])["messages"]
+print(" | ".join(x["content"].split("\n")[0][:22] for x in m if x["role"] == "tool"))' "$LOG")
+    case $m in
+      supervised) want="not written: ask mode needs | not run: ask mode needs | not run: the network i | not written: $out4" ;;
+      edits) want="edited f.txt at line 1 | not run: edits mode ne | not run: the network i | not written: $out4" ;;
+      auto) want="edited f.txt at line 1 | B-RAN | not run: the network i | not written: $out4" ;;
+      full) want="edited f.txt at line 1 | B-RAN | REACHED-200 | not written: $out4" ;;
+    esac
+    want=$(python3 -c 'import sys; print(" | ".join(p[:22] for p in sys.argv[1].split(" | ")))' "$want")
+    [ "$got" = "$want" ] && [ ! -e "$out4" ] && ok "AWL_MODE=$m under -p: edit, bash, network, outside: $got" || bad "AWL_MODE=$m under -p" "got '$got' want '$want'"
+    rm -f "$out4"
+  done
+  stop
+else
+  skip "permission modes under -p (no bwrap)"
+fi
+
 # 2h. one connection for the whole run when the server keeps it open (HTTP/1.1 keep-alive):
 # no TCP connect or TLS handshake per turn; the models lookup at start shares it too
 serve "$W/loop.json" --keepalive 1

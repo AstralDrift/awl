@@ -6,8 +6,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Four permission modes** ([docs/safety.md](docs/safety.md)). Supervised (`ask`), Auto-accept edits (`edits`,
+new: edits run, commands ask), Auto (`auto`, the default) and Full access (`full`, new: commands, edits and
+`network: true` without asking; bubblewrap stays on, a write outside the project is still refused and a
+guarded file still asks). Plan stays a mode of its own. Shift-Tab goes through them in that order, then Plan;
+`/mode` and `AWL_MODE` take the value or the name (`supervised`, `auto-accept-edits`, `full-access`), and the
+status line shows the name. Under `-p` a mode refuses what it would ask about.
+
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
-(auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives
+at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network
 off` takes it back, `/online` and `/offline` do the same, and the status line shows “network on”;
 `AWL_NETWORK=off` refuses it. Each change is a `network` record in the session file. The welcome line and
