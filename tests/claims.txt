@@ -41,6 +41,9 @@ tests/sandbox.sh | ESCAPED-githooks | .git/hooks is read-only to commands
 tests/sandbox.sh | ESCAPED-agentsmd | AGENTS.md is read-only to commands
 tests/sandbox.sh | ESCAPED-skills | .agents/ is read-only to commands
 tests/sandbox.sh | a command cannot leave a new AGENTS.md | a guarded path a command creates is moved to <name>.awl-refused
+tests/sandbox.sh | a git update the guard stops says the user can run it | a git command that stops on a guarded path tells the model the user can run it with !command at awl's prompt or without the ! in a terminal, and to check git status
+tests/sandbox.sh | a compound command with git-like output is not quoted back | the guarded-git hint quotes the command only when it is one plain git invocation
+tests/sandbox.sh | options before the subcommand (-c core.fsmonitor) is not quoted back | the guarded-git hint does not quote a git command with options before its subcommand, which can run programs
 tests/sandbox.sh | .git/config unchanged | write/edit to .git need the user's yes; with no terminal, no
 tests/sandbox.sh | AGENTS.md unchanged | write/edit to AGENTS.md need the user's yes; with no terminal, no
 tests/sandbox.sh | read of a FIFO is refused | read refuses what is not a regular file

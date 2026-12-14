@@ -13,6 +13,16 @@ off` takes it back, `/online` and `/offline` do the same, and the status line sh
 `AWL_NETWORK=off` refuses it. Each change is a `network` record in the session file. The welcome line and
 `/help` showed `!cmd`, which read as a command named cmd; they show `!ls` now.
 
+**Fewer, truer desktop notifications.** A background agent no longer notifies when it is stopped,
+ends a run shorter than 15 s, or while an awl TUI has the focus (that TUI shows a note); its
+question says what it asks ("awl agent asks: “task” wants to run a command: …"). Only a TUI whose
+terminal reported focus in mutes them. The TUI also notifies an approval asked while its terminal is
+away, or left 30 s unanswered when the terminal sends no focus reports. `AWL_NOTIFY=off` turns them
+all off, `N` sets the length. `notify-send` is looked up in `AWL_TOOL_DIR`, then /usr/local/bin,
+/usr/bin and /bin, never on PATH (a sandboxed command can write a project folder on PATH), so the
+test suites use a fake one: 98 of the last 100 awl notifications on the development machine came
+from test runs.
+
 ## v0.2.0 (2026-12-13)
 
 **`fetch`: a web page as text** ([docs/safety.md](docs/safety.md)). A sixth tool, `fetch {url}`, does a GET with
