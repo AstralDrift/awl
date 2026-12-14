@@ -1055,9 +1055,22 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     const name = text[1..end];
     var raw = Buf.init(1 << 20);
     defer raw.free();
-    if (!prompts.load(agent.projectRoot(session.start_cwd), name, &raw)) return false;
-    prompts.expand(prompts.split(raw.items()).body, std.mem.trim(u8, text[end..], " \t\n"), dst);
-    ui.note("/{s} · {d} line{s} of prompt", .{ name, std.mem.count(u8, dst.items(), "\n") + 1, if (std.mem.count(u8, dst.items(), "\n") == 0) "" else "s" });
+    const root = agent.projectRoot(session.start_cwd);
+    if (!prompts.load(root, name, &raw)) return false;
+    const s = prompts.split(raw.items());
+    prompts.expand(s.body, std.mem.trim(u8, text[end..], " \t\n"), dst);
+    // Say what is about to happen: the description, then the prompt itself (a long one in brief).
+    ui.note("/{s} · {s}", .{ name, if (s.description.len > 0) s.description else "a saved prompt" });
+    if (std.mem.eql(u8, name, "init")) {
+        var pb: [4200]u8 = undefined;
+        const p = std.fmt.bufPrint(&pb, "{s}/AGENTS.md", .{root}) catch "";
+        ui.note("{s} {s}", .{ p, if (sys.exists(p)) "exists: it is updated, not replaced" else "does not exist yet: it is created" });
+    }
+    const lines = std.mem.count(u8, dst.items(), "\n") + 1;
+    if (lines <= 8) {
+        var it = std.mem.splitScalar(u8, dst.items(), '\n');
+        while (it.next()) |l| ui.note("  {s}", .{l});
+    } else ui.note("  {d} lines of prompt", .{lines});
     return true;
 }
 

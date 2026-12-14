@@ -1460,6 +1460,14 @@ def prompt_commands():
         u = last_user()
         check("/review is built in; the words after it are added", u.startswith("Review the changes in this repository") and u.endswith("Do not change any files.\nfocus on the parser"), u[-200:])
         out[0] = b""
+        n = len(open(lg).readlines())
+        os.write(f, b"/init\r")
+        until("on it")
+        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        check("/init says what it does and where before the request",
+              re.search(r"/init \u00b7 write AGENTS\.md, the project notes agents read at the start of every session\r?\n.*AGENTS\.md does not exist yet: it is created\r?\n  Write AGENTS\.md at the project root", plain), plain[-800:])
+        check("/init still sends its prompt", len(open(lg).readlines()) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
+        out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
         until("session ")

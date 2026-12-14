@@ -18,9 +18,9 @@ const builtin = [_]struct { name: []const u8, body: []const u8 }{
     },
     .{ .name = "init", .body =
     \\---
-    \\description: write an AGENTS.md for this project
+    \\description: write AGENTS.md, the project notes agents read at the start of every session
     \\---
-    \\Create AGENTS.md at the project root for coding agents that work in this repository: how to build, test and run it, the layout of the source, conventions you can see in the code, and anything surprising. Facts only, each checked against the files; under 60 lines. If an AGENTS.md exists, improve it instead.
+    \\Write AGENTS.md at the project root: the notes coding agents read at the start of every session here. Cover how to build, test and run it, the source layout, conventions you can see in the code, and anything surprising. Facts only, each checked against the files; under 60 lines. If AGENTS.md exists, update it in place and keep what is still true. End with a few lines on what you wrote or changed.
     \\$ARGUMENTS
     },
 };
