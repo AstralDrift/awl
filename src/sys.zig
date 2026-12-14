@@ -192,20 +192,36 @@ fn procStatus(key: []const u8) u64 {
 pub var tick: ?*const fn () void = null;
 pub const tick_ms = 200;
 var last_tick: u64 = 0;
+var in_tick = false;
 /// Run the tick hook if one is set and tick_ms have passed since the last run.
 pub fn maybeTick() void {
     const f = tick orelse return;
+    if (in_tick) return; // the hook reads keys through a wait (the agents view)
     const now = nowNs();
     if (now -% last_tick < tick_ms * std.time.ns_per_ms) return;
     last_tick = now;
+    in_tick = true;
+    defer in_tick = false;
     f();
+}
+
+/// Output held for the next frame: waits wake by `settle_at` (ns, 0: nothing due) and run `settle`.
+pub var settle: ?*const fn () void = null;
+pub var settle_at: u64 = 0;
+pub fn settleDue() void {
+    if (settle_at != 0 and nowNs() >= settle_at) if (settle) |f| f();
+}
+/// ms until the settle is due, capped at `ms` (< 0: no cap).
+pub fn settleMs(ms: i32) i32 {
+    if (settle_at == 0) return ms;
+    const left: i32 = @intCast(@min((settle_at -| nowNs()) / std.time.ns_per_ms + 1, std.math.maxInt(i31)));
+    return if (ms < 0) left else @min(ms, left);
 }
 
 /// The terminal while the tick hook is set (-1: none). Waits poll it too: a key runs the hook at
 /// once instead of at the next 200 ms tick, so type-ahead is echoed as it is typed.
 /// The hook itself reads keys through waits (the agents view): there a key must not run it again.
 pub var key_fd: fd_t = -1;
-var in_tick = false;
 pub fn keyTick() void {
     const f = tick orelse return;
     if (in_tick) return;

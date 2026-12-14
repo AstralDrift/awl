@@ -88,7 +88,9 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
     while (true) {
         const left: i32 = if (timeout_ms < 0) -1 else @intCast((deadline -| sys.nowNs()) / std.time.ns_per_ms);
         // With a tick hook, wake in slices to let the UI redraw and read keys.
-        const slice: i32 = if (sys.tick != null and (left < 0 or left > sys.tick_ms)) sys.tick_ms else left;
+        sys.settleDue();
+        const slice0: i32 = if (sys.tick != null and (left < 0 or left > sys.tick_ms)) sys.tick_ms else left;
+        const slice = sys.settleMs(slice0); // held-back output is due before then
         const n = sys.check(linux.poll(&p, 3, slice)) catch |e| {
             if (e == error.Interrupted) continue;
             return e;

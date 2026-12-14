@@ -592,6 +592,12 @@ pub fn tick() void {
     if (!color or oneshot or quiet or capture != null or holding) return;
     if (screen.on) return drawNow(); // the timer, the draft, any output held back
     if (thinking) return drawLive(); // the timer runs on while the reasoning stands still
+    if (on > 0 and draft_changed) { // a key: the held-back text and the draft now, and the next chunk draws too
+        draft_changed = false;
+        frame();
+        last_frame = 0; // (frame() waits out a pending wrap)
+        return;
+    }
     if (on > 0 or (!bol and !draft_changed)) return; // mid-line: only a key draws, under the line
     const now = sys.nowNs();
     const changed = draft_changed;
@@ -599,6 +605,7 @@ pub fn tick() void {
     // Streaming text: stay out of the way unless the user is typing.
     if (!changed and now -| last_out < 700 * std.time.ns_per_ms) return;
     if (!changed and (now - live_t0) < std.time.ns_per_s and queued == 0 and held.len == 0) return;
+    if (changed) last_frame = 0; // a key: the next chunk draws too (this draw waits out a pending wrap)
     drawLive();
 }
 
@@ -617,38 +624,34 @@ fn drawLive() void {
     n += rows.len;
     const trows = thoughtRows(b[n .. b.len - 1024], w);
     n += trows.len;
+    // The timer line never wraps: the room made under a half-written line is one row for it (a
+    // wrapped row scrolled the screen, and the cursor came back to the wrong row).
+    const head_at = n;
     const head = std.fmt.bufPrint(b[n..], "{s}{s} {d}s", .{ muted(), if (thinking) "∴" else "⋯", secs }) catch return;
     n += head.len;
-    var cols: usize = 4 + std.fmt.count("{d}", .{secs});
-    const fl = formingLabel(b[n..]);
-    n += fl.len;
-    cols += fl.len;
-    const tl = tasksLabel(b[n..]);
-    n += tl.len;
-    cols += tl.len -| 2; // "☰" is 3 bytes, 1 column
-    const kl = thinkLabel(b[n..]);
-    n += kl.len;
-    cols += kl.len -| 2; // two "·"
-    if (queued > 0) {
-        const q = std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch "";
-        n += q.len;
-        cols += q.len;
-    }
-    if (held.len > 0) {
-        const q = std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch "";
-        n += q.len;
-        cols += q.len;
-    }
-    if (draft.len > 0) {
+    n += formingLabel(b[n..]).len;
+    n += tasksLabel(b[n..]).len;
+    n += thinkLabel(b[n..]).len;
+    if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
+    if (held.len > 0) n += (std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch b[n..n]).len;
+    const cols = cellsOf(b[head_at..n]);
+    if (cols > w) { // cut, with "…"
+        n = head_at + clipCells(b[head_at..n], w -| 1);
+        @memcpy(b[n .. n + "…".len], "…");
+        n += "…".len;
+    } else if (draft.len > 0 and w > cols + 4) {
         const p = std.fmt.bufPrint(b[n..], "{s}  › {s}", .{ reset(), sgr(&th.fg) }) catch "";
         n += p.len;
-        cols += 4;
-        // show the end of the draft, on one line
-        const room = @min(w -| cols, b.len - n - 8);
-        var start = draft.len -| room;
+        // show the end of the draft, on one line: as much of it as fits
+        const room = w - cols - 4;
+        var start = draft.len -| @min(room * 4, b.len - n - 1024); // never more bytes than 4 per column
         while (start < draft.len and (draft[start] & 0xC0) == 0x80) start += 1;
+        while (start < draft.len and cellsOf(draft[start..]) > room) {
+            start += 1;
+            while (start < draft.len and (draft[start] & 0xC0) == 0x80) start += 1;
+        }
         for (draft[start..]) |c| {
-            b[n] = if (c == '\n') ' ' else c;
+            b[n] = if (c == '\n' or c == '\t') ' ' else c;
             n += 1;
         }
     }
@@ -678,6 +681,48 @@ fn drawLive() void {
     live = true;
     live_below = below;
     live_rows = rows_n;
+}
+
+/// Display columns of a row: escape sequences take none, a wide character two.
+fn cellsOf(s: []const u8) usize {
+    var c: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) i += step(s, i, &c);
+    return c;
+}
+/// The bytes of `s` that fit in `max` columns, cut between characters and outside escape sequences.
+fn clipCells(s: []const u8, max: usize) usize {
+    var c: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        var c2 = c;
+        const k = step(s, i, &c2);
+        if (c2 > max) break;
+        c = c2;
+        i += k;
+    }
+    return i;
+}
+/// One escape sequence or character at s[i]: its length; `cols` grows by its columns.
+fn step(s: []const u8, i: usize, cols: *usize) usize {
+    if (s[i] == 0x1b) {
+        var j = i + 1;
+        if (j < s.len and s[j] == '[') {
+            j += 1;
+            while (j < s.len and !(s[j] >= 0x40 and s[j] <= 0x7e)) j += 1;
+        }
+        return @min(j + 1, s.len) - i;
+    }
+    const len = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
+    cols.* += if (s[i] < 0x20) 0 else if (len == 1) 1 else screen.cells(s[i .. i + len]);
+    return len;
+}
+
+test "clipCells: a status row cut to the width, escapes kept whole, wide characters two columns" {
+    const row = "\x1b[2m⋯ 3s · 漢字 queued\x1b[0m";
+    try tt.expectEqual(@as(usize, 18), cellsOf(row));
+    try tt.expectEqualStrings("\x1b[2m⋯ 3s · 漢", row[0..clipCells(row, 9)]);
+    try tt.expectEqualStrings("\x1b[2m⋯ 3s · ", row[0..clipCells(row, 8)]);
 }
 
 // The model's checklist, from its latest todo call: one line per item, "[x] text".
@@ -861,9 +906,26 @@ pub fn content(s0: []const u8) void {
         if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
         md(c);
     }
-    flush();
     // What the user is typing, or has queued, stays on screen under the streaming text (put() cleared it).
-    if ((draft.len > 0 or queued > 0) and color and !screen.on and !quiet and capture == null) drawLive();
+    // One frame per frame_ms: the text waits in the buffer and goes out with the redrawn area, in one write.
+    if ((draft.len > 0 or queued > 0) and color and !screen.on and !quiet and capture == null and !holding) {
+        const due = last_frame + frame_ms * std.time.ns_per_ms;
+        if (sys.nowNs() >= due) return frame();
+        sys.settle = &frame;
+        sys.settle_at = due;
+        return;
+    }
+    flush();
+}
+const frame_ms = 50;
+var last_frame: u64 = 0;
+
+/// The streamed text held back since the last frame, then the live area under it.
+fn frame() void {
+    sys.settle_at = 0;
+    last_frame = sys.nowNs();
+    flush();
+    if (!holding and !screen.on) drawLive();
 }
 var held_c2 = false; // a 0xC2 lead byte waiting to see whether it starts a C1 control
 

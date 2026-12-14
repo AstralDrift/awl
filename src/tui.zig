@@ -513,6 +513,7 @@ fn runAgent(ed: *Editor) void {
     defer {
         sys.tick = null;
         sys.key_fd = -1;
+        sys.settle_at = 0;
         agent.steer = null;
         ui.draft = "";
         ui.queued = 0;

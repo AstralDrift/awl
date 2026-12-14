@@ -91,7 +91,7 @@ class Run:
         left to settle past a 200 ms tick) before the next: a redraw of the draft then never shows an
         older Q, and any Q after the send is this key's echo."""
         lat, sizes = [], []
-        for _ in range(n):
+        for _ in range(n + 1):
             self.drain(0.03, 0.03)
             got, t0 = b"", time.perf_counter()
             self.send(KEY)
@@ -107,7 +107,7 @@ class Run:
             self.send(b"\x7f")
             t = random.uniform(0.25, 0.45)  # past a 200 ms tick, at a random phase to it
             self.drain(t, t)
-        return lat, sizes
+        return lat[1:], sizes[1:]  # the first key warms up (pages, caches): ~20 ms on its own
 
     def close(self):
         self.send(b"\x03")  # Ctrl-C: a running tool's process group is killed with it
