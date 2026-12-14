@@ -131,6 +131,29 @@ pub fn childEnvp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]cons
     return @ptrCast(buf.ptr);
 }
 
+/// A desktop helper awl runs itself, outside the sandbox (notify-send, wl-paste, xclip): from
+/// $AWL_TOOL_DIR (set by the user or a test), else /usr/local/bin, /usr/bin, /bin. Never from
+/// PATH: it can name folders that sandboxed commands write (a project's .venv/bin).
+pub fn systemTool(name: []const u8, buf: []u8) ?[:0]const u8 {
+    const dirs = [_][]const u8{ getenv("AWL_TOOL_DIR") orelse "", "/usr/local/bin", "/usr/bin", "/bin" };
+    for (dirs) |d| {
+        if (d.len == 0 or d[0] != '/') continue;
+        const p = std.fmt.bufPrintZ(buf, "{s}/{s}", .{ d, name }) catch continue;
+        if (linux.errno(linux.access(p, linux.X_OK)) == .SUCCESS) return p;
+    }
+    return null;
+}
+
+test "systemTool: fixed folders, never PATH" {
+    const saved = envp;
+    defer envp = saved;
+    const e = [_][*:0]const u8{ "PATH=/nonexistent", "AWL_TOOL_DIR=/nonexistent2" };
+    envp = &e;
+    var b: [100]u8 = undefined;
+    try std.testing.expectEqualStrings("/usr/bin/env", systemTool("env", &b) orelse "none");
+    try std.testing.expect(systemTool("awl-no-such-tool", &b) == null);
+}
+
 /// Read a whole small file into `buf`. Returns the filled slice.
 pub fn readFile(path: []const u8, buf: []u8) Error![]u8 {
     const fd = try open(path, .{ .CLOEXEC = true }, 0);

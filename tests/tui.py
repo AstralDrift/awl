@@ -66,6 +66,14 @@ port = srv.stdout.readline().decode().strip()
 # These checks read colors. `zig build` sets NO_COLOR when its own output is not a terminal.
 env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
 env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color")
+# No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
+# there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
+# lib.sh has made one already).
+if not env.get("NOTIFY_LOG"):
+    os.makedirs(os.path.join(W, "fakebin"))
+    open(os.path.join(W, "fakebin", "notify-send"), "w").write('#!/bin/sh\nprintf "%s|" "$@" >>"$NOTIFY_LOG"; echo >>"$NOTIFY_LOG"\n')
+    os.chmod(os.path.join(W, "fakebin", "notify-send"), 0o755)
+    env.update(NOTIFY_LOG=os.path.join(W, "notify.log"), AWL_TOOL_DIR=os.path.join(W, "fakebin"))
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(W)
@@ -2417,8 +2425,182 @@ def approvals():
     p.wait()
 
 
+def notifications():
+    """Desktop notifications only when something waits on the user: a long turn that ended while the
+    terminal said it was not focused, an approval asked then, or a background agent's question or
+    long result while no awl has the focus. Never for a quick turn, a turn watched, or a stop."""
+    d = tempfile.mkdtemp()
+    proj = os.path.join(d, "proj")
+    os.makedirs(proj)
+    nlog = os.path.join(d, "notify.log")
+    calls = lambda: open(nlog).read().splitlines() if os.path.exists(nlog) else []
+    base = dict(env, AWL_SANDBOX="off", XDG_STATE_HOME=os.path.join(d, "state"), NOTIFY_LOG=nlog, AWL_NOTIFY="2")
+
+    def server(turns):
+        sp = os.path.join(d, "s%d.json" % time.time_ns())
+        json.dump(turns, open(sp, "w"))
+        srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        return srv, "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+
+    def tui(turns, **extra):
+        srv, url = server(turns)
+        p9, f9 = pty.fork()
+        if p9 == 0:
+            os.chdir(proj)
+            os.execve(AWL, [AWL], dict(base, AWL_URL=url, **extra))
+        fcntl.ioctl(f9, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        out = [b""]
+
+        def until(pat, t=8.0):
+            end = time.time() + t
+            while pat.encode() not in out[0] and time.time() < end:
+                if select.select([f9], [], [], 0.01)[0]:
+                    try:
+                        out[0] += os.read(f9, 65536)
+                    except OSError:
+                        break
+            return pat.encode() in out[0]
+
+        def close():
+            os.kill(p9, signal.SIGKILL)
+            os.waitpid(p9, 0)
+            os.close(f9)
+            srv.kill()
+            srv.stdout.close()
+        until("\u203a ")
+        return f9, out, until, close
+
+    # Each "sends nothing" below is followed, in the same session, by a case that does send:
+    # the fake notify-send is reachable there, so the silence is awl's.
+    # 1. away: a quick turn sends nothing; a long one watched to its end (focus back) sends nothing;
+    # a long one that ends while away sends one, naming the task
+    f9, out, until, close = tui([{"content": "quick one"}, {"delay": 3, "content": "slow one"}, {"delay": 3, "content": "slow three"}])
+    os.write(f9, b"\x1b[O")
+    os.write(f9, b"build the thing\r")
+    got = until("quick one")
+    time.sleep(0.5)
+    check("notify: a quick turn while away sends nothing", got and calls() == [], calls())
+    os.write(f9, b"take your time\r")
+    time.sleep(1)
+    os.write(f9, b"\x1b[I")
+    got = until("slow one")
+    time.sleep(0.5)
+    check("notify: a long turn watched to its end sends nothing", got and calls() == [], calls())
+    os.write(f9, b"\x1b[O")
+    os.write(f9, b"once more\r")
+    got = until("slow three")
+    time.sleep(0.5)
+    c = calls()
+    check("notify: a long turn ended while away sends one, naming the task", got and len(c) == 1 and c[0].startswith("-a|awl|awl finished|\u201cbuild the thing\u201d after 3s"), c)
+    close()
+    open(nlog, "w").close()
+
+    # 2. no focus report at all (tmux without focus-events): a long turn sends nothing, but an
+    # approval left unanswered for 30 s sends one, once
+    f9, out, until, close = tui([{"delay": 3, "content": "slow two"}, {"tool_calls": [{"name": "bash", "arguments": {"command": "echo unseen-" + "x" * 400}}]}, {"content": "late yes"}], AWL_MODE="ask")
+    os.write(f9, b"no reports\r")
+    got = until("slow two")
+    time.sleep(0.5)
+    check("notify: a long turn with unknown focus sends nothing", got and calls() == [], calls())
+    os.write(f9, b"run it\r")
+    asked = until("allow?")
+    time.sleep(25)
+    early = calls()
+    time.sleep(7)
+    c = calls()
+    os.write(f9, b"y")
+    done = until("late yes")
+    time.sleep(0.3)
+    check("notify: an approval unanswered 30 s with unknown focus sends one, the command cut with \u2026", asked and done and early == [] and len(c) == 1 and c[0].startswith("-a|awl|awl asks|allow? run a command: bash echo unseen-xxx") and "x\u2026|" in c[0] and calls() == c, (early, c, calls()))
+    close()
+    open(nlog, "w").close()
+
+    # 3. an approval asked while away: one at once (and none for the quick turn)
+    f9, out, until, close = tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo approve-me"}}]}, {"content": "approved done"}], AWL_MODE="ask")
+    os.write(f9, b"\x1b[O")
+    os.write(f9, b"run it\r")
+    asked = until("allow?")
+    time.sleep(0.5)
+    c = calls()
+    os.write(f9, b"y")
+    done = until("approved done")
+    time.sleep(0.5)
+    check("notify: an approval asked while away sends one, saying what it asks", asked and done and len(c) == 1 and c[0].startswith("-a|awl|awl asks|allow? run a command: bash echo approve-me") and calls() == c, (c, calls()))
+    close()
+    open(nlog, "w").close()
+
+    # background agents
+    def bg(prompt, turns, **extra):
+        srv, url = server(turns)
+        p = subprocess.Popen([AWL, "--bg", "-p", prompt], cwd=proj, env=dict(base, AWL_URL=url, **extra),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return p, srv
+
+    def ended(p, srv, t=10):
+        try:
+            p.wait(t)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        srv.kill()
+        srv.stdout.close()
+        time.sleep(0.3)  # the notification is a detached process
+
+    def waiting(t=6):
+        end = time.time() + t
+        while time.time() < end:
+            for lf in glob.glob(os.path.join(d, "state", "awl", "sessions", "*.live")):
+                try:
+                    if json.load(open(lf)).get("state") == "waiting":
+                        return True
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.1)
+        return False
+
+    for i in range(3):
+        ended(*bg("quick bg %d" % i, [{"content": "ok"}]))
+    check("notify: quick background agents send nothing", calls() == [], calls())
+    ended(*bg("long bg", [{"delay": 3, "content": "ok"}]))
+    c = calls()
+    check("notify: a long background run with no awl in focus sends one", len(c) == 1 and c[0].startswith("-a|awl|awl agent finished|\u201clong bg\u201d is done"), c)
+    open(nlog, "w").close()
+    p, srv = bg("asks bg", [{"tool_calls": [{"name": "bash", "arguments": {"command": "echo bg-asks"}}]}, {"content": "ok"}], AWL_MODE="ask")
+    asked = waiting()
+    time.sleep(0.5)
+    c = calls()
+    p.send_signal(signal.SIGINT)  # the ← view's stop
+    ended(p, srv)
+    check("notify: a background question with no awl in focus sends one; its stop sends none", asked and len(c) == 1 and c[0].startswith("-a|awl|awl agent asks|\u201casks bg\u201d wants to run a command: bash echo bg-asks") and calls() == c, (c, calls()))
+    open(nlog, "w").close()
+    # an awl TUI whose terminal reported focus in says it itself: no desktop notification. Then
+    # the same TUI reports focus out, and the agents notify again.
+    f9, out, until, close = tui([{"content": "idle"}])
+    os.write(f9, b"\x1b[I")
+    time.sleep(0.3)
+    p, srv = bg("asks watched", [{"tool_calls": [{"name": "bash", "arguments": {"command": "echo w"}}]}], AWL_MODE="ask")
+    waited = waiting()
+    time.sleep(0.3)
+    p.kill()
+    ended(p, srv)
+    ended(*bg("long watched", [{"delay": 3, "content": "ok"}]))
+    check("notify: background agents send nothing while an awl TUI has the focus", waited and calls() == [], calls())
+    os.write(f9, b"\x1b[O")
+    time.sleep(0.3)
+    ended(*bg("long unwatched", [{"delay": 3, "content": "ok"}]))
+    c = calls()
+    check("notify: ... and one once that TUI reports focus out", len(c) == 1 and "\u201clong unwatched\u201d is done" in c[0], c)
+    close()
+    open(nlog, "w").close()
+    # a TUI that never reported its focus (tmux without focus-events) does not mute them
+    f9, out, until, close = tui([{"content": "idle"}])
+    ended(*bg("long unknown", [{"delay": 3, "content": "ok"}]))
+    c = calls()
+    check("notify: a TUI with unknown focus does not mute background agents", len(c) == 1 and "\u201clong unknown\u201d is done" in c[0], c)
+    close()
+
 approvals()
 log_on_a_terminal()
 interrupts()
+notifications()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

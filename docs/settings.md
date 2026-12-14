@@ -37,6 +37,8 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_KEEP_REASONING` | on | send each turn's reasoning back as `reasoning_content`, so the model sees its own plan. Qwen3-style templates re-render every tool-call turn's reasoning into the prompt, so a long run carries all of it (two thirds of each request at medium effort). `N`: only the newest N turns' reasoning goes back (the older turns are rewritten, one short re-prefill per step); `0`: none |
 | `AWL_THINK_ROWS` | `6` | rows of the model's newest reasoning shown live (word-wrapped, above the timer); they fold into one `∴ thought Ns` line when it answers. `0`: timer only |
 | `AWL_DEBUG_KEYS` | unset | file to append every raw input chunk to, escaped (`\e` = Esc): shows exactly what the terminal sends on a keypress or paste |
+| `AWL_NOTIFY` | `15` | desktop notifications (`notify-send`): `off` sends none; `N`: the seconds a turn (or a background agent's run) must last before its end is notified. Only when nobody is looking: the TUI notifies a turn's end only after its terminal reported focus out; an approval question at once then, or after 30 s unanswered when the terminal sends no focus reports. A background agent notifies its question or a long run's end unless an awl TUI reported focus in |
+| `AWL_TOOL_DIR` | unset | where awl finds desktop helpers (notify-send, wl-paste, xclip) before /usr/local/bin, /usr/bin, /bin; never PATH, which sandboxed commands may write |
 | `AWL_TITLE` | on | `off`: leave the terminal's title alone |
 | `AWL_FULL` | unset | `1` starts in full-screen mode (same as `--full`) |
 | `NO_COLOR` | unset | any value drops colors ([no-color.org](https://no-color.org)); bold and layout stay |

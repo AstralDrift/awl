@@ -1070,6 +1070,18 @@ ended=$(sed -n 2p "$W/hold.out")
 kill $HPID 2>/dev/null
 python3 -c "import sys; sys.exit(0 if 0 <= float(sys.argv[1] or 99) < 3.5 else 1)" "$ended" && ok "a dropped model connection ends for the server while a background job runs (${ended} s)" || bad "dropped connection held open" "it ended ${ended:-never} s after the stray byte (awl dropped it at ~1.7 s)"
 
+# A desktop helper awl runs itself, outside the sandbox, never comes from PATH: a project folder on
+# PATH (a .venv/bin) is writable from inside, so a command could plant a notify-send there.
+P13=$W/proj13
+mkdir -p "$P13/.venv/bin" && git -C "$P13" init -q
+: >"$NOTIFY_LOG"
+printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call 'printf "#!/bin/sh\ntouch '"$W"'/planted-ran\n" >.venv/bin/notify-send && chmod +x .venv/bin/notify-send')" >"$W/plant.json"
+serve "$W/plant.json"
+(cd "$P13" && PATH="$P13/.venv/bin:$PATH" HOME="$H2" XDG_STATE_HOME="$W/state13" AWL_NOTIFY=0 exec $quiet timeout 30 "$AWL" --bg -p plant >/dev/null 2>&1 </dev/null)
+sleep 0.5
+[ -x "$P13/.venv/bin/notify-send" ] && [ ! -e "$W/planted-ran" ] && grep -q '|awl agent finished|' "$NOTIFY_LOG" && ok "a notify-send a command planted in a project folder on PATH never runs (awl notified through its own)" || bad "planted notify-send" "planted: $(ls "$P13/.venv/bin"); ran: $(ls "$W/planted-ran" 2>&1); log: $(cat "$NOTIFY_LOG")"
+stop
+
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
 [ $fail -eq 0 ] || { echo "$results" >"${SANDBOX_DUMP:-/dev/null}"; exit 1; }
