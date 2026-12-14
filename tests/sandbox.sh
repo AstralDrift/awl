@@ -279,6 +279,21 @@ got=$(tool_run "$P3b" "$(bash_call 'touch AGENTS.md.awl-refused; for i in $(seq 
 grep -q INSIDE-gitinit <<<"$got" && [ -e "$P3b/.git/config" ] && [ -d "$P3b/.git/hooks" ] && ok "no repository at the start: git init and git config work" || bad "git init in a new folder" "$(ls -A "$P3b/.git" 2>&1 | head -8); $got"
 rm -rf "$P3b"
 
+# A git update that changes AGENTS.md and adds a skill cannot finish in the sandbox (AGENTS.md is a
+# read-only mount, .agents is moved aside). The model is told the one step that ends it: the user runs
+# the same command with ! or in a terminal, and git status shows how far it got. The guard holds.
+P3c=$W/proj3c
+git init -q -b main "$P3c"
+(cd "$P3c" && echo one >AGENTS.md && git add . && git -c user.name=t -c user.email=t@t commit -qm one &&
+  echo two >AGENTS.md && mkdir -p .agents/skills/x && echo skill >.agents/skills/x/SKILL.md && git add . &&
+  git -c user.name=t -c user.email=t@t commit -qm two && git checkout -q HEAD~1)
+two=$(git -C "$P3c" rev-parse main)
+for c in "git reset --hard $two" "git checkout -q $two"; do
+  git -C "$P3c" reset -q --hard && git -C "$P3c" checkout -q "$two~1" && rm -rf "$P3c"/.agents*
+  got=$(tool_run "$P3c" "$(bash_call "$c")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+  [ "$(cat "$P3c/AGENTS.md")" = one ] && [ ! -e "$P3c/.agents" ] && grep -qF "the sandbox keeps it read-only. Ask the user to run it outside the sandbox: !$c at awl's prompt, or in a terminal." <<<"$got" && grep -qF 'git may have stopped halfway: check git status' <<<"$got" && [ "$(grep -c 'sandbox keeps it read-only' <<<"$got")" = 1 ] && ok "${c% *}: a git update the guard stops says the user can run it with ! or in a terminal" || bad "guarded git update hint (${c% *})" "$got"
+done
+
 # With nobody to ask (awl -p): plan mode runs bash with the project read-only, and ask mode
 # refuses what it would have asked about.
 P4=$W/proj4

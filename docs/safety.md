@@ -22,7 +22,9 @@
   A guarded path that does not exist yet cannot be made read-only, so if a command creates it awl moves it
   to `<name>.awl-refused` after that tool call and says so (`.git/commondir`, which normally does not exist;
   and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). A guarded symbolic link that a
-  command replaced is put back the same way. awl's own `/diff` runs git inside a sandbox, with the project read-only
+  command replaced is put back the same way. A git command that stops on one of these (a reset, checkout or
+  pull that changes `AGENTS.md` or adds a skill) tells the model to ask you to run it yourself, with
+  `!command` at awl's prompt or in a terminal, and to check `git status`. awl's own `/diff` runs git inside a sandbox, with the project read-only
   (`.git/lfs` is an empty throwaway folder there, for Git LFS's filter).
   An unfinished rebase or cherry-pick acts on your own `git rebase --continue` or
   `git cherry-pick --continue`: `exec` lines, a merge strategy, which git runs as the program

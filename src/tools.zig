@@ -175,7 +175,7 @@ fn save(path: []const u8) void {
 
 /// A command the user typed with `!`: no approval, same output limits as bash.
 pub fn userShell(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
-    sweepGuarded(null); // a background job may have made one since the last call
+    _ = sweepGuarded(null); // a background job may have made one since the last call
     const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
     return spawn(&argv, 600_000, out, .bash, false);
 }
@@ -265,7 +265,7 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
 /// Run tool `name` with JSON `args`. Output text goes to `out` (bounded).
 pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
     defer argFree();
-    defer sweepGuarded(out);
+    defer _ = sweepGuarded(out);
     verdict = .{};
     guard_ok = false;
     summary.ran = .not_run;
@@ -382,7 +382,10 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         ro_once = ro;
         defer net_once = false;
         defer ro_once = false;
+        const base = out.len;
         r.ok = try spawn(&av, @as(u64, if (p.timeout) |x| x.v else 120) * 1000, out, .bash, true);
+        // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
+        if ((sweepGuarded(out) or busyGuarded(out.items()[base..])) and std.mem.indexOf(u8, p.command.v, "git") != null) guardedHint(out, p.command.v);
         if (online) out.add("\n[ran with network, approved by the user for this command only]");
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -432,11 +435,13 @@ fn outside(path: []const u8, out: *Buf) bool {
 }
 
 /// After every tool call: a guarded path a command created is moved aside (sandbox.sweepGuarded).
-pub fn sweepGuarded(out: ?*Buf) void {
+/// true: one was there.
+pub fn sweepGuarded(out: ?*Buf) bool {
     var moved: [sandbox.guarded.len][]const u8 = undefined;
     var stuck: [sandbox.guarded.len][]const u8 = undefined;
     var n_stuck: usize = 0;
-    for (moved[0..sandbox.sweepGuarded(&moved, &stuck, &n_stuck)]) |g| {
+    const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck);
+    for (moved[0..n_moved]) |g| {
         ui.note("a command created {s}; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions)", .{ g[1..], g[1..] });
         if (out) |o| o.print("\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it. write or edit it instead, in a terminal session, where the user approves it.]", .{ g[1..], g[1..] });
     }
@@ -444,6 +449,23 @@ pub fn sweepGuarded(out: ?*Buf) void {
         ui.note("WARNING: a command created {s} and awl could not move it aside. Check it before you use git here or start another session.", .{g[1..]});
         if (out) |o| o.print("\n[awl could not move {s} aside: a command may not create it. Tell the user to check and remove it.]", .{g[1..]});
     }
+    return n_moved + n_stuck > 0;
+}
+
+/// Did the command fail to replace a guarded file? Replacing a read-only mount (unlink, rename) is EBUSY.
+fn busyGuarded(text: []const u8) bool {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| {
+        if (std.mem.indexOf(u8, line, "Device or resource busy") == null) continue;
+        for (sandbox.guarded) |g| if (std.mem.indexOf(u8, line, g[1..]) != null) return true;
+    }
+    return false;
+}
+
+/// A git command stopped by the guard: the one step that ends it is the user's own run, outside the sandbox.
+fn guardedHint(out: *Buf, cmd: []const u8) void {
+    const shown = if (cmd.len > 300 or std.mem.indexOfScalar(u8, cmd, '\n') != null) "<the same command>" else cmd;
+    out.print("\n[the command needs to change a guarded path (AGENTS.md, skills, git config or hooks), and the sandbox keeps it read-only. Ask the user to run it outside the sandbox: !{s} at awl's prompt, or in a terminal. Do not retype those files with write or edit: git has their exact bytes. git may have stopped halfway: check git status.]", .{shown});
 }
 
 /// Set while the user is asked about a guarded path or the network: y/n only, never "all".
@@ -1429,7 +1451,7 @@ fn opMoved(p: []const u8, moved: bool) void {
 pub fn killJobs() void {
     defer {
         sandbox.stop(); // first: what a command left running could create another
-        sweepGuarded(null);
+        _ = sweepGuarded(null);
         sandbox.sweepOps(opMoved);
     }
     var any = false;
