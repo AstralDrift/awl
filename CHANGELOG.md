@@ -20,6 +20,8 @@ quota) fails at once and says how long the server asked for. A wait shorter than
 A wait named only in the error's text (`Please try again in 1.5s`, in the body or in an error event of the
 stream) counts too. An error whose code says the quota or credit is spent (`insufficient_quota`,
 `usage_limit_reached`, `credit_balance_exhausted`) fails at once, as a 429 or as an error event.
+Every 5xx but 501 and 505 is now retried: a 529 (`overloaded_error`) or a proxy's 520 or 524 failed on the
+first request, where only 500, 502, 503 and 504 were.
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 (auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives

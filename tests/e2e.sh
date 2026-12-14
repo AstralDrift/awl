@@ -420,6 +420,23 @@ out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "503 retry-after-ms: 1500 waited out, one retry (${ms} ms)" || bad "retry-after-ms" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
+# any 5xx a server can recover from: Anthropic's 529 (overloaded), a proxy's 520 or 524
+for st in 529 520 524; do
+  echo '[{"status":'$st',"content":"overloaded","headers":{"Retry-After":"1"},"hold":1},{"content":"recovered"}]' >"$W/r5xx.json"
+  serve "$W/r5xx.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+  [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.0 s" "$W/rerr" && ok "$st Retry-After: 1 retried" || bad "$st retried" "out=$out requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+  stop
+done
+# a 501 or 505 says the server cannot do this request at all: one request
+for st in 501 505; do
+  echo '[{"status":'$st',"content":"not implemented"},{"content":"should not get here"}]' >"$W/r5xx.json"
+  serve "$W/r5xx.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>&1)
+  rc=$?
+  [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && ok "$st not retried" || bad "$st not retried" "rc=$rc $(wc -l <"$LOG") $out"
+  stop
+done
 # a wait shorter than the backoff (0, a few ms) keeps the backoff: it must not spend every retry at once
 echo '[{"status":503,"content":"overloaded","headers":{"Retry-After":"0"},"hold":0.5},{"content":"recovered"}]' >"$W/ra0.json"
 serve "$W/ra0.json"

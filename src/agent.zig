@@ -1050,7 +1050,7 @@ test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" 
 }
 
 /// One model request, retried with backoff (1, 2, 4, 8, 16 s, or the server's Retry-After) on failures that are
-/// usually transient: connection loss, 408/425/429/5xx, provider error events. Only
+/// usually transient: connection loss, 408/425/429/5xx (not 501/505), provider error events. Only
 /// retried while nothing of the reply has arrived, so output is never duplicated.
 /// `with_msgs`: the conversation goes between head and tail. It is read again on each attempt, since a
 /// retry may rebuild it (dropImages).
@@ -1078,7 +1078,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             }
             const transient = switch (e) {
                 error.Status => switch (llm.last_status) {
-                    408, 425, 429, 500, 502, 503, 504 => true,
+                    // any 5xx a server recovers from (529 overloaded, a proxy's 520/524), not 501/505
+                    408, 425, 429, 500, 502...504, 506...599 => true,
                     else => false,
                 },
                 error.Closed, error.Connect, error.Timeout, error.Server => true,
