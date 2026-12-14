@@ -663,7 +663,8 @@ pub fn agentRun(calls: anytype) usize {
 pub fn startAgents(rest: anytype) void {
     if (subagent) return;
     const calls = rest[0..agentRun(rest)];
-    if (calls.len < 2 or !(mode == .auto or (ask == null and mode != .ask))) return;
+    // gate() lets an agent call pass without a question: auto and full, or plan with nobody to ask
+    if (calls.len < 2 or (modeAsks(false) and !(mode == .plan and ask == null))) return;
     var scratch = Buf.init(64 << 10);
     defer scratch.free();
     for (calls) |*c| {

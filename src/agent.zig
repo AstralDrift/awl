@@ -27,6 +27,11 @@ pub var max_steps: usize = 200;
 var head = Buf.init(1 << 20); // {"model":…,"tools":[…],"messages":[{system}
 var msgs = Buf.init(1 << 30); // ,{msg},{msg}…
 var turn = llm.Turn{};
+/// The text of the last reply (a subagent's answer when its run is done): empty when that reply had
+/// none, not the text of an earlier reply, as ui.reply keeps.
+pub fn lastText() []const u8 {
+    return std.mem.trim(u8, turn.content.items(), " \t\r\n");
+}
 var out = Buf.init(tools.out_cap + 4096);
 pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown

@@ -33,7 +33,7 @@ its commands cannot write the project or the session files, though `/tmp`, the b
 `AWL_SANDBOX_WRITE` stay writable, as for any plan-mode command; only its final reply (or its error) comes back, so what it read stays out of the main context.
 Esc, or the parent dying, stops it and its command. Its session file names the parent's, so `-c`,
 `/resume` and ← skip it (`awl log` marks it `[sub]`); its tokens count as the parent's (status line, `/usage`, `--output-format json`); the
-model can send it a follow-up by session (only a subagent of the current session, one call at a time);
+model can send it a follow-up by session (only a subagent of the current conversation, also after `-r` by another path or a rewind, one call at a time);
 with `AWL_SANDBOX=off` it runs no commands, and it never gets the network. Agent calls next to each other in one
 reply run at once, after the calls before them; each one's `tool` record says who let it (`by`), and
 `early` holds how long it ran before its turn ([docs/log.md](docs/log.md)). The tool list sent with every request grows by 543 bytes (542 and a comma).

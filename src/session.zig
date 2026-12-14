@@ -192,23 +192,46 @@ pub fn newChild(buf: []u8, parent: []const u8) ?[]const u8 {
     return p;
 }
 
-/// `p` is a subagent session file in the sessions folder whose meta line names `parent`: a
-/// follow-up may continue only a subagent of the current session (not another project's).
-pub fn isChild(p: []const u8, parent: []const u8) bool {
+/// `p` is a subagent session file in the sessions folder whose meta line names the session file
+/// `current`, or one `current` was rewound from: a follow-up may continue only a subagent of this
+/// conversation (not another project's). Compared by file name: -r may name the same file by
+/// another path (relative, through a symlink).
+pub fn isChild(p: []const u8, current: []const u8) bool {
     var db: [400]u8 = undefined;
     const d = dir(&db) orelse return false;
     if (p.len <= d.len + 1 or !std.mem.startsWith(u8, p, d) or p[d.len] != '/') return false;
     const name = p[d.len + 1 ..];
     if (std.mem.indexOfScalar(u8, name, '/') != null or !std.mem.endsWith(u8, name, ".jsonl")) return false;
-    var fb: [8192]u8 = undefined;
-    const text = sys.readFile(p, &fb) catch return false;
-    const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse return false];
-    var w = Buf.init(parent.len * 6 + 32);
-    defer w.free();
-    w.add(",\"parent\":");
-    bufm.str(&w, parent);
-    w.byte(',');
-    return std.mem.startsWith(u8, meta, "{\"awl\":") and std.mem.indexOf(u8, meta, w.items()) != null;
+    var fb: [16384]u8 = undefined;
+    const meta = firstLine(p, &fb);
+    if (!std.mem.startsWith(u8, meta, "{\"awl\":")) return false;
+    const i = std.mem.indexOf(u8, meta, ",\"parent\":\"") orelse return false;
+    const k = std.mem.lastIndexOf(u8, meta, "\",\"cwd\":") orelse return false; // newChild puts "parent" right before "cwd"
+    if (k < i + 11) return false;
+    const want = baseName(meta[i + 11 .. k]);
+    if (want.len == 0) return false;
+    if (std.mem.eql(u8, want, baseName(current))) return true;
+    var cb: [16384]u8 = undefined;
+    var q: [80]u8 = undefined;
+    return std.mem.indexOf(u8, fromList(firstLine(current, &cb)), std.fmt.bufPrint(&q, "\"{s}\"", .{want}) catch return false) != null;
+}
+
+fn baseName(p: []const u8) []const u8 {
+    return p[if (std.mem.lastIndexOfScalar(u8, p, '/')) |i| i + 1 else 0..];
+}
+
+/// Line 1 of file `p`, or "" (cut at `fb`'s size).
+fn firstLine(p: []const u8, fb: []u8) []const u8 {
+    const text = sys.readFile(p, fb) catch return "";
+    return text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0];
+}
+
+/// A rewound copy's meta line names the files it was copied from, oldest first: `"from":["a.jsonl",…]`
+/// (file names: digits, '-', '_', no escapes). The list's items, or "".
+fn fromList(meta: []const u8) []const u8 {
+    const i = std.mem.indexOf(u8, meta, ",\"from\":[") orelse return "";
+    const v = meta[i + 9 ..];
+    return v[0 .. std.mem.indexOfScalar(u8, v, ']') orelse 0];
 }
 
 pub fn size(p: []const u8) u64 {
@@ -531,8 +554,21 @@ pub fn restartCopy(upto: u32) bool {
         if (n == 0) break;
     }
     sys.close(f);
+    // The copy's meta line names the files it came from ("from"), so the subagents named in the
+    // copied lines stay this conversation's (isChild).
+    const old = fromList(mb.items()[0 .. std.mem.indexOfScalar(u8, mb.items(), '\n') orelse 0]);
+    var w = Buf.init(start_meta.len + old.len + path.len * 6 + 32);
+    defer w.free();
+    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse start_meta.len;
+    w.add(start_meta[0..k]);
+    w.add(",\"from\":[");
+    w.add(old);
+    if (old.len > 0) w.byte(',');
+    bufm.str(&w, baseName(path));
+    w.byte(']');
+    w.add(start_meta[k..]);
     close();
-    if (!open_(start_meta)) return true;
+    if (!open_(if (k < start_meta.len) w.items() else start_meta)) return true;
     var parser = Parser.init();
     defer parser.deinit();
     var it = std.mem.splitScalar(u8, mb.items(), '\n');
@@ -885,4 +921,53 @@ test "Content: a string, or parts with their text joined and images marked" {
     try std.testing.expectEqualStrings("hi", s.content.?.v);
     const p = try std.json.parseFromSliceLeaky(Json, fba.allocator(), "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see [image 1]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}", o);
     try std.testing.expectEqualStrings("see [image 1]\n[image]", p.content.?.v);
+}
+
+test "isChild: a subagent of this conversation, named by any path to it, or after a rewind" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-child-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    setMeta("m", "/w");
+    var made: [5][512]u8 = undefined;
+    var made_n: [5]usize = .{0} ** 5;
+    var n: usize = 0;
+    defer {
+        close();
+        var zb: [520]u8 = undefined;
+        for (made[0..n], made_n[0..n]) |*b, l| _ = linux.unlink(sys.z(&zb, b[0..l]));
+        var pb: [128]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    const keep = struct {
+        fn f(b: *[512]u8, l: *usize, p: []const u8) void {
+            @memcpy(b[0..p.len], p);
+            l.* = p.len;
+        }
+    }.f;
+    create(start_meta);
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    var cb: [512]u8 = undefined;
+    const child = newChild(&cb, path).?;
+    keep(&made[n], &made_n[n], child);
+    n += 1;
+    try std.testing.expect(isChild(child, path));
+    var xb: [600]u8 = undefined;
+    try std.testing.expect(isChild(child, try std.fmt.bufPrint(&xb, "../state/awl/sessions/{s}", .{path[std.mem.lastIndexOfScalar(u8, path, '/').? + 1 ..]}))); // -r by a relative path
+    try std.testing.expect(restartCopy(2)); // /rewind: a new file
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(isChild(child, path));
+    try std.testing.expect(restartCopy(2)); // and again
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(!std.mem.eql(u8, path, made[0][0..made_n[0]]) and isChild(child, path));
+    restart(); // /new: another conversation
+    keep(&made[n], &made_n[n], path);
+    n += 1;
+    try std.testing.expect(!isChild(child, path));
 }

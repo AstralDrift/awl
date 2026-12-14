@@ -146,7 +146,8 @@ the run's own exit status stands. Without the variable nothing is written. Field
 One file per run, `$XDG_STATE_HOME/awl/sessions/<YYYYMMDD-HHMMSS>-<pid>.jsonl` (`_1`, `_2` appended
 when the same process starts two in one second: `/new`, a rewind). The newest name sorts last. One JSON object per line:
 
-1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`.
+1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`. Before `"cwd"`, a subagent's has `"parent"` (its
+   parent's session path) and a rewound copy's `"from"` (the file names it was copied from, oldest first).
 2. OpenAI chat messages, in order, as sent to the model:
    - `{"role":"user","content":"…"}`
    - `{"role":"assistant","content":"…","tool_calls":[{"id":"…","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}`.
