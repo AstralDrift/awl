@@ -539,6 +539,139 @@ def lockdown():
 lockdown()
 
 
+def mode_key_and_network():
+    """Shift-Tab cycles the mode (at the prompt and mid-turn); /network on|off and /online, /offline; AWL_NETWORK=off wins."""
+    d = tempfile.mkdtemp()
+    pf = os.path.join(d, "port")
+    probe = 'curl -s -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat ' + pf + ')/v1/models"'
+    turns = [
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "echo one"}}]},
+        {"content": "asked ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 1.5"}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "echo two"}}]},
+        {"content": "mid ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
+        {"content": "net ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
+        {"content": "plan ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe}}]},
+        {"content": "offline ok"},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": probe, "network": True}}]},
+        {"content": "refused ok"},
+    ]
+    sp = os.path.join(d, "s.json")
+    json.dump(turns, open(sp, "w"))
+    lg = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    open(pf, "w").write(port)
+    state = os.path.join(d, "state")
+
+    def start(**extra):
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE="auto", XDG_STATE_HOME=state, **extra))
+        return p, f
+    p, f = start()
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def last_tool():
+        m = [json.loads(l) for l in open(lg)][-1]["messages"]
+        return [x for x in m if x["role"] == "tool"][-1]["content"]
+    until("› ")
+    def shift_tab(want, n=1):
+        out[0] = b""
+        os.write(f, b"\x1b[Z" * n)
+        return until("mode: " + want)
+    check("Shift-Tab at the prompt: auto -> plan", shift_tab("plan"), out[0][-200:])
+    check("Shift-Tab: plan -> ask", shift_tab("ask"), out[0][-200:])
+    out[0] = b""
+    os.write(f, b"run\r")
+    check("Shift-Tab: the next bash call asks", until("allow? y/n"), out[0][-300:])
+    os.write(f, b"y")
+    check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
+    time.sleep(0.3)
+    check("Shift-Tab: ask -> auto", shift_tab("auto"), out[0][-200:])
+    out[0] = b""
+    os.write(f, b"mid\r")
+    until("sleep 1.5")
+    os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: plan, then ask
+    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: ask" in out[0], out[0][-300:])
+    os.write(f, b"y")
+    check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
+    time.sleep(0.3)
+    shift_tab("auto")
+    out[0] = b""
+    os.write(f, b"/network on\r")
+    said = until("network on: commands reach the host network")
+    until("auto", 2)
+    until("never", 0.6)  # the status line is drawn after the note
+    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    check("/network on: said, and the status line shows it", said and "auto \u00b7 network on".encode() in plain, plain[-300:])
+    out[0] = b""
+    os.write(f, b"net\r")
+    until("net ok")
+    t = last_tool()
+    check("/network on: a bash call reaches the host without asking", re.search(r"REACHED-[1-5]", t) is not None and b"allow?" not in out[0], t[:200])
+    um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
+    check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
+    time.sleep(0.3)
+    shift_tab("plan")
+    out[0] = b""
+    os.write(f, b"plan\r")
+    until("allow? y/n")
+    os.write(f, b"y")
+    until("plan ok")
+    t = last_tool()
+    check("/network on: plan-mode commands stay offline", "REACHED-000" in t, t[:200])
+    time.sleep(0.3)
+    shift_tab("auto", 2)
+    out[0] = b""
+    os.write(f, b"/offline\r")
+    check("/offline: network off", until("network off: commands are offline"), out[0][-200:])
+    os.write(f, b"nonet\r")
+    until("offline ok")
+    t = last_tool()
+    check("/offline: the next command is offline again", "REACHED-000" in t, t[:200])
+    sdir = os.path.join(state, "awl", "sessions")
+    recs = [json.loads(l) for x in sorted(os.listdir(sdir)) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"') and '"t":' in l]
+    got = [(r["network"], r["by"]) for r in recs if r["awl"] == "network"]
+    check("records: each /network change, by the user", got == [("on", "user"), ("off", "user")], got)
+    got = [r["mode"] for r in recs if r["awl"] == "mode"]
+    check("records: each Shift-Tab mode change", got == ["plan", "ask", "auto"] * 3, got)
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    # AWL_NETWORK=off: /network is refused, and a command asking for it still is
+    p, f = start(AWL_NETWORK="off")
+    out[0] = b""
+    until("› ")
+    os.write(f, b"/network on\r")
+    check("/network under AWL_NETWORK=off: refused", until("AWL_NETWORK=off: commands cannot use the network"), out[0][-200:])
+    os.write(f, b"/online\r")
+    time.sleep(0.3)
+    os.write(f, b"try\r")
+    until("refused ok")
+    t = last_tool()
+    check("/online under AWL_NETWORK=off: the command is still refused", t.startswith("not run: AWL_NETWORK=off") and b"network on:" not in out[0], t[:200])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+
+
+mode_key_and_network()
+
 
 def images():
     """Ctrl-V pastes the clipboard's image (wl-paste) and @x.png attaches one: both reach the request as
@@ -799,7 +932,7 @@ def screens():
     until(f5, "of 32k · auto", 2)  # the footer is drawn after the prompt; "auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
     check("welcome: model, window, mode", b"awl " + VERSION + b" \xc2\xb7 fake-model \xc2\xb7 32k context \xc2\xb7 mode auto" in plain, plain[:300])
-    check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !cmd shell \xc2\xb7 / Tab commands \xc2\xb7 /help\r\n" in plain, plain[:400])
+    check("welcome: what each key does, and how to list the commands", b"Enter send \xc2\xb7 Esc stop \xc2\xb7 @file attach \xc2\xb7 !ls runs ls \xc2\xb7 / Tab commands \xc2\xb7 Shift-Tab mode \xc2\xb7 /help\r\n" in plain, plain[:400])
     check("welcome: branch and AGENTS.md", b"\xe2\x8e\x87 feat-x \xc2\xb7 1 AGENTS.md" in plain, plain[:300])
     check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
@@ -1027,7 +1160,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 22 of 22 \u00b7 12 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 23 of 23 \u00b7 13 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)

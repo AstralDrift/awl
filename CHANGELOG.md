@@ -12,6 +12,13 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
+**Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
+(auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives
+every command the host network for the session without asking (the sandbox restarts for it), `/network
+off` takes it back, `/online` and `/offline` do the same, and the status line shows “network on”;
+`AWL_NETWORK=off` refuses it. Each change is a `network` record in the session file. The welcome line and
+`/help` showed `!cmd`, which read as a command named cmd; they show `!ls` now.
+
 **Fewer, truer desktop notifications.** A background agent no longer notifies when it is stopped,
 ends a run shorter than 15 s, or while an awl TUI has the focus (that TUI shows a note); its
 question says what it asks ("awl agent asks: “task” wants to run a command: …"). Only a TUI whose

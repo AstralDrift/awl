@@ -10,6 +10,10 @@ tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes a
 tests/tui.py | def lockdown | network: true asks y/n in every mode; a guarded write asks every time
 tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off refuses and overrides AWL_SANDBOX_NET=on
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
+tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
+tests/tui.py | /network on: plan-mode commands stay offline | after /network on, plan-mode commands stay offline
+tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
+tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces
 tests/sandbox.sh | INSIDE-noprivs | commands hold no capability and cannot gain one (no_new_privs), as root too (CI platforms job)
 tests/sandbox.sh | ESCAPED-env | only allowlisted environment variables reach commands
