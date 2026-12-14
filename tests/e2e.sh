@@ -449,12 +449,29 @@ out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "429 'try again in 1500ms' in the body waited out, one retry (${ms} ms)" || bad "body wait hint" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
-# a spent quota (insufficient_quota) is a 429 that no retry fixes: one request, not 31 s of backoff
-echo '[{"status":429,"content":"You exceeded your current quota, please check your plan and billing details. code: insufficient_quota","hold":100},{"content":"should not get here"}]' >"$W/rquota.json"
+# a spent quota is a 429 that no retry fixes: one request, not 31 s of backoff. Told by its code, read from
+# the whole body: here it comes after a 545-byte message, past the 512 bytes awl keeps to show
+python3 -c 'import json; m = "You exceeded your current quota. " + "x" * 545
+print(json.dumps([{"status": 429, "body": json.dumps({"error": {"message": m, "type": "insufficient_quota", "code": "insufficient_quota"}}), "hold": 100}, {"content": "should not get here"}]))' >"$W/rquota.json"
 serve "$W/rquota.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
 rc=$?
 [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"quota or credit is used up"*) true ;; *) false ;; esac && ok "429 insufficient_quota is not retried" || bad "insufficient_quota" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# ... nor when it comes as an error event in a 200 stream, as gateways send it
+echo '[{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"},"hold":100},{"content":"should not get here"}]' >"$W/rqev.json"
+serve "$W/rqev.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && case "$out" in *"quota or credit is used up"*) true ;; *) false ;; esac && ok "in-stream insufficient_quota is not retried" || bad "in-stream insufficient_quota" "rc=$rc $(wc -l <"$LOG") $out"
+stop
+# the wait an in-stream error event names is waited out, and the note shows what the server said
+echo '[{"error":{"message":"Rate limit reached. Please try again in 1.5s."},"hold":1.4},{"content":"recovered"}]' >"$W/rhev.json"
+serve "$W/rhev.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "failed (Rate limit reached. Please try again in 1.5s.); retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "in-stream 'try again in 1.5s' waited out, one retry (${ms} ms)" || bad "in-stream wait hint" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
 serve "$W/r400.json"

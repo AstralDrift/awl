@@ -4,8 +4,10 @@
 Usage: fake_sse.py SCRIPT.json [--port N] [--log FILE] [--split N] [--mode chunked|length|close] [--comments 1] [--keepalive 1]
 SCRIPT is a list of turns, served in order (the last one repeats):
   {"reasoning": "...", "content": "...", "tool_calls": [{"name": "read", "arguments": {...}}],
-   "status": 200, "delay": 0.0, "hang": false, "pace": 0.0, "headers": {}, "hold": 0.0}
-"headers" are added to a non-200 reply (Retry-After). "hold": the turn is served again to every request that
+   "status": 200, "delay": 0.0, "hang": false, "pace": 0.0, "headers": {}, "hold": 0.0, "body": "", "error": {}, "drop": false}
+"headers" are added to a non-200 reply (Retry-After); "body" replaces its {"error": {"message": content}}.
+"error": a 200 stream whose only event is {"error": that object}, as gateways report a failure mid-stream.
+"drop": the connection is closed with no reply. "hold": the turn is served again to every request that
 arrives within that many seconds of its first serving, like a rate limit window that has not reset.
 "pace" (chunked mode) sends one event per chunk with that many seconds between them, like a live model.
 Prints the bound port on stdout, then serves until killed.
@@ -41,6 +43,9 @@ def events(turn, model, parts=False):
     def ev(delta, finish=None):
         return {"id": "x", "object": "chat.completion.chunk", "model": model,
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+    if turn.get("error"):
+        e = b"data: " + json.dumps({"error": turn["error"]}).encode() + b"\n\n"
+        return [e] if parts else e
     out = [ev({"role": "assistant"})]
     r = turn.get("reasoning", "")
     for i in range(0, len(r), 5):
@@ -148,9 +153,12 @@ def handle(conn, cid=0):
                     f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **({"_conn": cid} if keepalive else {}))) + "\n")
         if turn.get("delay"):
             time.sleep(turn["delay"])
+        if turn.get("drop"):
+            conn.close()
+            return False
         status = turn.get("status", 200)
         if status != 200:
-            body = json.dumps({"error": {"message": turn.get("content", "boom")}}).encode()
+            body = turn["body"].encode() if turn.get("body") else json.dumps({"error": {"message": turn.get("content", "boom")}}).encode()
             extra = "".join(f"{h}: {v}\r\n" for h, v in turn.get("headers", {}).items()).encode()
             conn.sendall(b"HTTP/1.1 %d Err\r\n%sContent-Length: %d\r\n\r\n" % (status, extra, len(body)) + body)
             return

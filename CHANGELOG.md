@@ -17,6 +17,9 @@ seconds, or `retry-after-ms`) is retried after that wait, not at 1, 2, 4, 8, 16 
 all five retries in 31 s and failed the run; it now takes one retry at 45 s. A wait past 600 s (a daily
 quota) fails at once and says how long the server asked for. A wait shorter than the backoff step
 (`Retry-After: 0`, `retry-after-ms: 20`) keeps the backoff, so it cannot spend every retry in milliseconds.
+A wait named only in the error's text (`Please try again in 1.5s`, in the body or in an error event of the
+stream) counts too. An error whose code says the quota or credit is spent (`insufficient_quota`,
+`usage_limit_reached`, `credit_balance_exhausted`) fails at once, as a 429 or as an error event.
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 (auto → plan → ask), at the prompt or while the model works; in a picker it moves up. `/network on` gives

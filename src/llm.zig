@@ -126,6 +126,8 @@ pub var last_status: u16 = 0;
 pub var detail_len: usize = 0;
 /// The wait the last non-200 reply asked for (Retry-After, retry-after-ms), in ms; null when it named none.
 pub var retry_ms: ?u64 = null;
+/// The last failure's error code says the plan's quota or credit is spent: no retry can succeed.
+pub var spent = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
 pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
 var key: []const u8 = ""; // the key of the request in progress
@@ -245,6 +247,7 @@ fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, b
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
     retry_ms = null;
+    spent = false;
     key = cfg.key orelse "";
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
@@ -259,6 +262,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         setDetail(eb.items());
         last_status = r.status;
         retry_ms = r.retry_ms orelse hintMs(eb.items());
+        spent = quotaGone(eb.items()); // the whole body read: detail keeps 512 bytes, the code may come after
         return error.Status;
     }
     var events: usize = 0;
@@ -311,7 +315,8 @@ fn event(data: []const u8, t: *Turn) Error!void {
     };
     if (c.@"error") |e| {
         setDetail(if (e.message) |x| x.v else data);
-        retry_ms = hintMs(detail[0..detail_len]);
+        retry_ms = hintMs(data);
+        spent = quotaGone(data);
         return error.Server;
     }
     if (c.usage) |u| {
@@ -420,6 +425,37 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
         out[i] = .{ .id = ids.items()[start..ids.len], .ctx = if (d.max_model_len orelse d.context_length) |c| c.v else 0 };
     }
     return out[0..k];
+}
+
+/// The plan's quota, credit or usage limit is spent, read from the error's code or type as a JSON string
+/// (OpenAI's insufficient_quota, Codex's usage_limit_reached, Anthropic's credit_balance_exhausted,
+/// OpenCode Zen's Go/FreeUsageLimitError), never from the message: a per-minute throttle's message names
+/// billing and quotas too. It resets in hours or on payment, so a retry only spends the user's time.
+fn quotaGone(body: []const u8) bool {
+    for ([_][]const u8{ "\"insufficient_quota\"", "\"usage_limit_reached\"", "\"credit_balance_exhausted\"", "\"organization_usage_limit_exceeded\"", "\"usage_not_included\"", "UsageLimitError\"" }) |k|
+        if (std.mem.indexOf(u8, body, k) != null) return true;
+    return false;
+}
+
+test "a spent quota is told from a rate limit by its code" {
+    try std.testing.expect(quotaGone(
+        \\HTTP 429: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}
+    ));
+    try std.testing.expect(quotaGone(
+        \\{"type":"error","error":{"type":"FreeUsageLimitError"}}
+    ));
+    try std.testing.expect(quotaGone(
+        \\{"error":{"code":"organization_usage_limit_exceeded"}}
+    ));
+    try std.testing.expect(quotaGone(
+        \\{"error":{"code":"usage_not_included"}}
+    ));
+    // throttles that are waited out: their messages name quotas and billing, their codes do not
+    try std.testing.expect(!quotaGone("HTTP 429: You exceeded your current quota, please check your plan and billing details. Please retry in 33.5s."));
+    try std.testing.expect(!quotaGone(
+        \\{"error":{"message":"Rate limit reached on requests per min. Please try again in 20s. Visit https://platform.openai.com/account/billing.","type":"requests","code":"rate_limit_exceeded"}}
+    ));
+    try std.testing.expect(!quotaGone("HTTP 429: code: insufficient_quota, as a word in the message"));
 }
 
 /// The wait an error's text names when no header does: OpenAI's "Please try again in 1.5s" / "in 20ms" /
