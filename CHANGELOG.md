@@ -30,9 +30,17 @@ the context estimate counts an image as about 1,500 tokens, not its base64 size.
 **A skill runs as `/skill:NAME`** ([docs/using.md](docs/using.md)). `/skill:tdd args` sends the skill
 named `tdd` in its front matter (the project's, else the home one) as written, without its front
 matter (CRLF too), in a `<skill>` block naming its file, the words after it; in the TUI and with `-p`,
-where `/review` and prompt files now expand too. No skill name can clash with a TUI command. The
-picker and `/help` list skills from the index read at startup. A skill marked
+where `/review`, `/init` and prompt files now expand too, and in background agents (`--bg -p`,
+`/bg`). An unknown skill with `-p` exits 2 before any request. No skill name can clash with a TUI
+command. The picker and `/help` list skills from the index read at startup. A skill marked
 `disable-model-invocation: true` was never shown to the model and could not be run either.
+
+**A repository's own skills load only in a trusted folder.** `.agents/skills` in a cloned repository
+went to the model unasked. Now the TUI asks once (y, a: always, kept in `~/.config/awl/trusted`),
+and `-p` loads them only with `--trust` or that line, saying on stderr how many it skipped. A skill
+without `name:` takes its folder's name; a bad name, or two skills of one name, is noted with both
+files. Control bytes in a skill's or a project prompt's name or description show as `?` in `/help`
+and notes (a description could set the window title or clear the screen through `/help`).
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives

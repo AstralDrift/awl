@@ -45,6 +45,8 @@ const usage =
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
     \\  --bg        with -p: run as a background agent (the TUI's ← view starts these)
+    \\  --trust     load this repository's own skills (.agents/skills) for this run; the TUI asks,
+    \\              and an answer of "always" is kept in ~/.config/awl/trusted
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
     \\env: AWL_URL (http:// or https://, name or address; gemini: Gemini Enterprise, the default when run as agy)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
@@ -104,6 +106,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var want_model: ?[]const u8 = null;
     var json = false;
     var skip_perms = false;
+    var trust = false;
     // Installed as (or linked to) `agy`: Gemini Enterprise unless AWL_URL says otherwise.
     const agy = argv.len > 0 and std.mem.eql(u8, std.fs.path.basename(std.mem.span(argv[0])), "agy");
     var i: usize = 1;
@@ -143,6 +146,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             tui.start_full = true;
         } else if (eq(u8, a, "--bg")) {
             bg = true;
+        } else if (eq(u8, a, "--trust")) {
+            trust = true;
         } else if (eq(u8, a, "--idle-rss")) {
             idle = true;
         } else if (eq(u8, a, "-h") or eq(u8, a, "--help")) {
@@ -215,6 +220,11 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_MODE")) |s| tools.mode = tools.parseMode(s) orelse die("AWL_MODE must be ask (supervised), edits, auto, full or plan", .{});
     if (skip_perms) tools.mode = .auto;
 
+    // A repository's own skills (.agents/skills) are text its authors put in front of the model:
+    // they load in a trusted folder only. -p and --bg never ask.
+    const skills = @import("skills.zig");
+    trustProject(agent.projectRoot(cwd), trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
+
     if (idle) { // budget probe: full startup minus the network
         agent.cfg.model = "idle";
         agent.init(cwd);
@@ -260,19 +270,27 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // With no session path its answers and messages would be read from files in the working directory, which
     // the model's commands can write.
     if (bg and session.path.len == 0) die("a background agent needs a session file: set HOME or XDG_STATE_HOME", .{});
-    if (bg) return background(prompt.?);
-    if (prompt) |p| {
+    if (prompt != null and !bg) {
+        var nb: [128]u8 = undefined;
+        if (skills.untrusted > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {d} skill{s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{ skills.untrusted, if (skills.untrusted == 1) "" else "s" }) catch "") catch {};
+        if (skills.notes().len > 0) sys.writeAll(sys.stderr, skills.notes()) catch {};
+    }
+    // `-p "/review"` or `-p "/skill:NAME args"` expands as at the TUI's prompt, in a background
+    // agent too; other text, /etc/hosts included, goes as typed. An unknown skill is exit 2 with
+    // no request.
+    var ex = bufm.Buf.init(8 << 20);
+    var desc = bufm.Buf.init(4096);
+    const p = prompt orelse "";
+    const kind = if (p.len > 1 and p[0] == '/') (@import("prompts.zig").expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch |e| die("{s}: {s}", .{ p[0 .. std.mem.indexOfScalar(u8, p, ' ') orelse p.len], switch (e) {
+        error.UnknownSkill => "no such skill",
+        error.TooBig => "SKILL.md is 1 MiB or more",
+        error.Unreadable => "cannot read its SKILL.md",
+    } })) else null;
+    const sent = if (kind != null) ex.items() else p;
+    if (bg) return background(sent);
+    if (prompt != null) {
         const t0 = sys.nowNs();
-        // `-p "/review"` or `-p "/skill:NAME args"` expands as at the TUI's prompt; other text,
-        // /etc/hosts included, goes as typed.
-        var ex = bufm.Buf.init(8 << 20);
-        var desc = bufm.Buf.init(4096);
-        const kind = if (p.len > 1 and p[0] == '/') (@import("prompts.zig").expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch |e| die("{s}: {s}", .{ p[0 .. std.mem.indexOfScalar(u8, p, ' ') orelse p.len], switch (e) {
-            error.UnknownSkill => "no such skill",
-            error.TooBig => "SKILL.md is 1 MiB or more",
-            error.Unreadable => "cannot read its SKILL.md",
-        } })) else null;
-        agent.user(if (kind != null) ex.items() else p);
+        agent.user(sent);
         const o = agent.run();
         if (json) jsonResult(o, t0);
         const rc: u8 = switch (o) {
@@ -294,6 +312,62 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
     defer session.close(); // a TUI's status file goes with it
     return tui.repl();
+}
+
+/// Whether the project's skills load (skills.project_trusted): --trust, the root's line in the
+/// trust file, or, when `ask`, a yes to the question asked here before the TUI starts. A small
+/// frame and no write for the common case, a project with no .agents/skills: stack and data pages
+/// touched here stay resident (measured: the whole check in one frame cost 24 KB of idle RSS).
+noinline fn trustProject(root: []const u8, flag: bool, ask: bool) void {
+    if (flag) {
+        @import("skills.zig").project_trusted = true;
+        return;
+    }
+    var rb: [4200]u8 = undefined;
+    const proj = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{root}) catch return;
+    if (sys.exists(proj)) trustExisting(root, proj, ask);
+}
+
+noinline fn trustExisting(root: []const u8, proj: []const u8, ask: bool) void {
+    const skills = @import("skills.zig");
+    var hb: [4200]u8 = undefined;
+    const home = if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(&hb, "{s}/.agents/skills", .{h}) catch "") else "";
+    if (std.mem.eql(u8, proj, home)) return; // awl started in the home folder: these are yours
+    var tb: [4200]u8 = undefined;
+    const tp = skills.trustPath(&tb);
+    var fb: [16384]u8 = undefined;
+    skills.project_trusted = tp.len > 0 and skills.trusts(sys.readFile(tp, &fb) catch "", root);
+    if (skills.project_trusted) return;
+    const n = skills.count(proj);
+    if (n > 0 and ask) skills.project_trusted = askTrust(root, proj, n, tp);
+    if (!skills.project_trusted) skills.untrusted = n;
+}
+
+/// Ask whether `dir`'s `n` skills may load: y this run, a always (a line in `trust_path`), anything
+/// else no. Before the TUI takes the terminal, so a plain line read.
+fn askTrust(root: []const u8, dir: []const u8, n: usize, trust_path: []const u8) bool {
+    const skills = @import("skills.zig");
+    var c1: [4200]u8 = undefined;
+    var c2: [4200]u8 = undefined;
+    var qb: [9000]u8 = undefined;
+    const q = std.fmt.bufPrint(&qb, "{s} has {d} skill{s} written by this repository's authors. Loaded, the model is told of them.\nLoad them? y: this time · a: always for {s} · n: no (Enter) ", .{ skills.clean(&c1, dir), n, if (n == 1) "" else "s", skills.clean(&c2, root) }) catch return false;
+    sys.writeAll(sys.stdout, q) catch {};
+    var ab: [64]u8 = undefined;
+    const got = sys.read(sys.stdin, &ab) catch 0;
+    const a = std.mem.trim(u8, ab[0..got], " \t\r\n");
+    if (a.len == 0 or (a[0] != 'y' and a[0] != 'Y' and a[0] != 'a' and a[0] != 'A')) return false;
+    if ((a[0] == 'a' or a[0] == 'A') and trust_path.len > 0) {
+        // ~/.config, then ~/.config/awl: an existing folder is fine
+        var zb: [4200]u8 = undefined;
+        const awl_dir = std.fs.path.dirname(trust_path) orelse return true;
+        if (std.fs.path.dirname(awl_dir)) |cfg| _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, cfg), 0o755);
+        _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, awl_dir), 0o755);
+        const fd = sys.open(trust_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o644) catch return true;
+        defer sys.close(fd);
+        var lb: [4200]u8 = undefined;
+        sys.writeAll(fd, std.fmt.bufPrint(&lb, "{s}\n", .{root}) catch return true) catch {};
+    }
+    return true;
 }
 
 /// --bg: a background agent. Messages sent to it meanwhile (its inbox) run as follow-ups;

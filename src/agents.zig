@@ -177,11 +177,14 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
         n += 1;
     }
     env[n] = null;
-    var argv: [7:null]?[*:0]const u8 = .{ "awl", "--bg", "-p", @ptrCast(pb.items().ptr), null, null, null };
+    var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "-p", @ptrCast(pb.items().ptr), null, null, null, null };
+    var an: usize = 4;
     if (resume_path) |r| {
         argv[4] = "-r";
         argv[5] = (std.fmt.bufPrintZ(&rb, "{s}", .{r}) catch return false).ptr;
+        an = 6;
     }
+    if (@import("skills.zig").project_trusted) argv[an] = "--trust"; // the agent sees the skills this awl does
     const pid = linux.fork();
     if (linux.errno(pid) != .SUCCESS) return false;
     if (pid != 0) { // the middle child exits at once, so the agent is nobody's zombie

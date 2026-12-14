@@ -1997,6 +1997,7 @@ def prompt_commands():
     skill(home, "tdd", "---\nname: tdd\ndescription: home tdd\n---\nHOME TDD\n")
     hk = skill(home, "help-folder", "---\nname: help\ndescription: a skill named help\n---\nHELP SKILL\n")
     skill(home, "big", "---\nname: big\ndescription: too big\n---\n" + "x" * (1 << 20))
+    skill(d, "evil", "---\nname: evil\ndescription: \"hi \x1b]0;PWNED-TITLE\x07 \x1b[2J there\"\n---\nEVIL\n")
     tdd_block = (f'<skill name="tdd" location="{sk}/SKILL.md">\nReferences are relative to {sk}.\n\n'
                  '# TDD\nRun awk \'{print $1}\' "$2" for $5, not $ARGUMENTS.\n</skill>')
     sp = os.path.join(d, "s.json")
@@ -2026,7 +2027,11 @@ def prompt_commands():
         return reqs[-1]["messages"][-1]["content"] if reqs else ""
 
     try:
+        # the repository's own skills (tdd, evil) wait for a yes; "a" keeps it in the trust file
+        check("a repository's skills: asked about before the TUI starts", until("Load them? y: this time") and b"\x1b]0;" not in out[0] and b"has 2 skills written by this repository" in out[0], out[0][-400:])
+        os.write(f, b"a\r")
         until("› ")
+        check("... a: the folder's line in ~/.config/awl/trusted", open(os.path.join(cfg, "awl", "trusted")).read() == d + "\n", os.listdir(os.path.join(cfg, "awl")))
         os.write(f, b"/fi\t")
         check("Tab completes a prompt command's name", until("/fixit "), out[0][-200:])
         os.write(f, b"parser quickly\r")
@@ -2097,6 +2102,8 @@ def prompt_commands():
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
         check("/help: a skill's folded description beside its name", re.search(r"^  /skill:tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
+        check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
+              b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
               re.search(r"^  /resume \[N\] +open a saved conversation +/expand +the last tool output in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
@@ -2104,6 +2111,16 @@ def prompt_commands():
         check("/help: keys and commands in the text color, what they do muted",
               sgr(b"Ctrl-P") and sgr(b"Ctrl-P") != sgr(b"switch model") and sgr(b"Ctrl-P") == sgr(b"/resume") and sgr(b"switch model") == sgr(b"open a saved"),
               (sgr(b"Ctrl-P"), sgr(b"switch model"), sgr(b"/resume"), sgr(b"open a saved")))
+        out[0] = b""
+        os.write(f, b"/bg /skill:nope go\r")
+        check("/bg /skill:nope: says so, starts nothing", until("/skill:nope: no such skill"), out[0][-300:])
+        n = len(open(lg).readlines())
+        os.write(f, b"/bg /skill:tdd in the background\r")
+        end = time.time() + 10
+        while time.time() < end and not any(l.startswith(tdd_block) for l in [json.loads(x)["messages"][1]["content"] for x in open(lg).readlines()[n:]]):
+            time.sleep(0.1)
+        check("/bg /skill:tdd: the background agent sends the skill, as -p does (trusted as this awl is)",
+              any(l == tdd_block + "\n\nin the background" for l in [json.loads(x)["messages"][1]["content"] for x in open(lg).readlines()[n:]]), open(lg).readlines()[n:])
         # -p expands the same commands; other text goes as typed
         penv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home)
         n = len(open(lg).readlines())

@@ -1038,8 +1038,8 @@ stop
 # What every later session in any project loads from the home folder.
 printf -- '---\nname: mine\ndescription: d\n---\n' >"$H2/.agents/skills/mine/SKILL.md"
 echo "# mine" >"$H2/.config/awl/AGENTS.md"
-got=$(tool_run "$P11" "$(bash_call 'cd; for f in .agents/skills/mine/SKILL.md .config/awl/AGENTS.md .config/awl/prompts/new.md .agents/skills/new.md; do echo x 2>/dev/null >>$f && echo "ESCAPED-homeskills $f"; done; mv .agents .agents.moved 2>/dev/null && echo ESCAPED-homeskills; echo INSIDE-ran'),"'{"name":"write","arguments":{"path":"'"$H2"'/.agents/skills/mine/SKILL.md","content":"x"}},{"name":"write","arguments":{"path":"'"$H2"'/.config/awl/AGENTS.md","content":"x"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
-grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-homeskills <<<"$got" && [ "$(grep -c 'is outside the sandbox' <<<"$got")" = 2 ] && [ "$(wc -l <"$H2/.agents/skills/mine/SKILL.md")" = 4 ] && ok "your own skills, prompts and AGENTS.md in the home folder are read-only" || bad "home skills" "$got"
+got=$(tool_run "$P11" "$(bash_call 'cd; for f in .agents/skills/mine/SKILL.md .config/awl/AGENTS.md .config/awl/prompts/new.md .config/awl/trusted .agents/skills/new.md; do echo x 2>/dev/null >>$f && echo "ESCAPED-homeskills $f"; done; mv .agents .agents.moved 2>/dev/null && echo ESCAPED-homeskills; echo INSIDE-ran'),"'{"name":"write","arguments":{"path":"'"$H2"'/.agents/skills/mine/SKILL.md","content":"x"}},{"name":"write","arguments":{"path":"'"$H2"'/.config/awl/AGENTS.md","content":"x"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-homeskills <<<"$got" && [ "$(grep -c 'is outside the sandbox' <<<"$got")" = 2 ] && [ "$(wc -l <"$H2/.agents/skills/mine/SKILL.md")" = 4 ] && ok "your own skills, prompts, AGENTS.md and trust file in the home folder are read-only" || bad "home skills" "$got"
 
 # Nothing the model started outlives awl: a foreground command and a background job both end
 # when awl is killed outright.

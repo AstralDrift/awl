@@ -306,19 +306,62 @@ rc=$?
 # exit 2 alone is what any unknown flag gives: the message must say which values work
 case "$out" in "awl: --output-format takes text or json"*) [ $rc -eq 2 ] && ok "--output-format stream-json is refused (exit 2, names text and json)" || bad "stream-json: exit $rc" "$out" ;; *) bad "stream-json" "$out" ;; esac
 
-# 2d. project skills: name + description listed, body left for the model to read
-mkdir -p "$W/skp/.git" "$W/skp/sub" "$W/skp/.agents/skills/demo"
+# 2d. project skills: name + description listed, body left for the model to read; only in a
+# trusted folder (--trust here; XDG_CONFIG_HOME=/nonexistent holds no trust file)
+mkdir -p "$W/skp/.git" "$W/skp/sub" "$W/skp/.agents/skills/demo" "$W/skp/.agents/skills/noname" "$W/skp/.agents/skills/evil" "$W/skp/.agents/skills/twin"
 printf -- '---\nname: demo\ndescription: >\n  Demo skill for tests.\n  Second line.\n---\nSECRET-BODY\n' >"$W/skp/.agents/skills/demo/SKILL.md"
-echo '[{"content":"ok"}]' >"$W/sk.json"
+printf -- '---\ndescription: no name field\n---\nNONAME-BODY\n' >"$W/skp/.agents/skills/noname/SKILL.md"
+printf -- '---\nname: "ev\033]0;PWNED\007il"\ndescription: "hi \033]0;PWNED-TITLE\007 \033[2J there"\n---\nEVIL\n' >"$W/skp/.agents/skills/evil/SKILL.md"
+printf -- '---\nname: demo\ndescription: a second demo\n---\nTWIN\n' >"$W/skp/.agents/skills/twin/SKILL.md"
+echo '[{"content":"ok"},{"content":"ok"},{"content":"ok"},{"content":"ok"}]' >"$W/sk.json"
 serve "$W/sk.json"
-(cd "$W/skp/sub" && "$AWL" -p hi >/dev/null 2>&1)
-python3 - "$LOG" "$W" <<'EOF' && ok "project skills listed" || bad "project skills listed" "see above"
+mkdir -p "$W/skhome"
+REAL_HOME=$HOME
+export HOME=$W/skhome # no skills of the caller's own; put back below
+untrusted=$(cd "$W/skp/sub" && "$AWL" -p hi 2>&1 >/dev/null)
+trusted=$(cd "$W/skp/sub" && "$AWL" --trust -p hi 2>&1 >/dev/null)
+(cd "$W/skp/sub" && "$AWL" --trust -p "/skill:noname go" >/dev/null 2>&1)
+(cd "$W/skp/sub" && "$AWL" --trust --bg -p "/skill:demo in the background" >/dev/null 2>&1 </dev/null)
+python3 - "$LOG" "$W" "$untrusted" "$trusted" <<'PY' && ok "project skills: off untrusted (one stderr line), listed with --trust; no name takes the folder's; ESC in a name or description never printed; a duplicate named; --bg expands /skill:" || bad "project skills" "see above"
 import json, sys
-s = json.loads(open(sys.argv[1]).readline())["messages"][0]["content"]
-want = f"\nIn {sys.argv[2]}/skp/.agents/skills/<name>/SKILL.md:\n- demo: Demo skill for tests. Second line."
-assert want in s, s[s.find("# Skills"):][:400]
-assert "SECRET-BODY" not in s
-EOF
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 4, len(r)
+s0, s1 = r[0]["messages"][0]["content"], r[1]["messages"][0]["content"]
+w = sys.argv[2]
+assert "# Skills" not in s0 and "demo" not in s0, s0[-400:]
+assert sys.argv[3] == "awl: 4 skills of this repository not loaded: the folder is not trusted (--trust loads them)", repr(sys.argv[3])
+want = f"\nIn {w}/skp/.agents/skills/<name>/SKILL.md:"
+assert want in s1 and "\n- noname: no name field" in s1, s1[s1.find("# Skills"):][:600]
+assert "SECRET-BODY" not in s1 and "\x1b" not in s1 and "PWNED" not in s1, s1[s1.find("# Skills"):][:600]
+assert ("\n- demo: Demo skill for tests. Second line." in s1) != ("\n- demo (folder twin): a second demo" in s1), s1[s1.find("# Skills"):][:600]
+e = sys.argv[4]
+assert "\x1b" not in e and "\x07" not in e, repr(e)
+assert "is not a valid name (1-64 of a-z, 0-9, single inner hyphens); not loaded" in e and "ev?]0;PWNED?il" in e, repr(e)
+demo, twin = f"{w}/skp/.agents/skills/demo/SKILL.md", f"{w}/skp/.agents/skills/twin/SKILL.md"
+assert f"skill demo: {demo} is used, {twin} is hidden" in e or f"skill demo: {twin} is used, {demo} is hidden" in e, repr(e)
+u2 = r[2]["messages"][-1]["content"]
+assert u2 == f'<skill name="noname" location="{w}/skp/.agents/skills/noname/SKILL.md">\nReferences are relative to {w}/skp/.agents/skills/noname.\n\nNONAME-BODY\n</skill>\n\ngo', u2
+u3 = [m for m in r[3]["messages"] if m["role"] == "user"][0]["content"]
+assert u3.startswith('<skill name="demo" location="') and u3.endswith("</skill>\n\nin the background"), u3
+PY
+# an unknown skill: exit 2 (a usage error, like a bad AWL_MODE), the reason on stderr, no request
+n=$(wc -l <"$LOG")
+out=$(cd "$W/skp/sub" && "$AWL" --trust -p "/skill:nope x" 2>/dev/null; echo "rc=$?")
+err=$(cd "$W/skp/sub" && "$AWL" --trust -p "/skill:nope x" 2>&1 >/dev/null | tail -1)
+[ "$out" = "rc=2" ] && [ "$err" = "/skill:nope: no such skill" ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p /skill:nope: exit 2, says so, no request" || bad "-p unknown skill" "$out $err"
+out=$(cd "$W/skp/sub" && "$AWL" -p "/skill:demo x" 2>/dev/null; echo "rc=$?")
+[ "$out" = "rc=2" ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p /skill:demo in an untrusted folder: no such skill, no request" || bad "untrusted /skill:demo" "$out"
+stop
+export HOME=$REAL_HOME
+# -p /init: the built-in prompt, not the literal text
+echo '[{"content":"ok"}]' >"$W/init.json"
+serve "$W/init.json"
+(cd "$W/skp/sub" && "$AWL" -p "/init keep it short" >/dev/null 2>&1)
+python3 - "$LOG" <<'PY' && ok "-p /init runs the built-in /init prompt, the words after it at the end" || bad "-p /init" "see above"
+import json, sys
+u = json.loads(open(sys.argv[1]).readline())["messages"][-1]["content"]
+assert u.startswith("Write AGENTS.md at the project root for coding agents:") and u.endswith("\nkeep it short"), u
+PY
 stop
 
 # 2e. flags and settings that shape the request: --effort, --model, AWL_REASONING=off,

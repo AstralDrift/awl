@@ -127,8 +127,8 @@
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset; a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A
-  resumed session is trusted as it is in the file, and so are the skills, prompts and `AGENTS.md` in your
-  home folder: commands can change them only where you made those places writable (awl started in your home
+  resumed session is trusted as it is in the file, and so are the skills, prompts, `AGENTS.md` and the
+  trust file (`~/.config/awl/trusted`, the folders whose own skills load) in your home folder: commands can change them only where you made those places writable (awl started in your home
   folder, `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project,
   a skill that is a link into the project, `AWL_SANDBOX=off`).
 

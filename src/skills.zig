@@ -15,7 +15,8 @@ pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 
 /// Every skill found at startup, the project's first: a name the project has hides the home one.
 /// `/skill:NAME` (prompts.zig) and the command picker read this, not the disk.
-pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8 };
+/// `id`: the SKILL.md's (device, inode), so one file reached by two links is one skill.
+pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8, id: [2]u64 };
 var table: [64]Skill = undefined;
 var known: usize = 0;
 var store: [64 << 10]u8 = undefined; // the table's strings
@@ -37,7 +38,7 @@ fn keep(s: []const u8) ?[]const u8 {
     return store[stored - s.len .. stored];
 }
 
-/// Parse `name` and `description` from YAML frontmatter. `model` is false for a skill marked
+/// Parse `name` ("" when absent) and `description` from YAML frontmatter. `model` is false for a skill marked
 /// `disable-model-invocation: true`: only the user invokes it (/skill:NAME, prompts.zig). Handles inline values (quoted or
 /// not) and folded/literal blocks (`>`, `>-`, `|`) whose lines are indented. The folded
 /// description is joined into `out` with single spaces.
@@ -70,7 +71,7 @@ pub fn parse(text: []const u8, out: []u8) ?Meta {
             } else n = join(out, n, unquote(v));
         }
     }
-    if (name.len == 0 or n == 0) return null;
+    if (n == 0) return null; // no name: the caller takes the folder's
     return .{ .name = name, .desc = out[0..n], .model = model };
 }
 
@@ -90,12 +91,98 @@ fn join(out: []u8, n0: usize, s: []const u8) usize {
     return n + k;
 }
 
+/// Whether `name` is an Agent Skills name: 1-64 of a-z 0-9 and inner single hyphens.
+pub fn validName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 64 or name[0] == '-' or name[name.len - 1] == '-') return false;
+    for (name, 0..) |c, i| switch (c) {
+        'a'...'z', '0'...'9' => {},
+        '-' => if (name[i - 1] == '-') return false,
+        else => return false,
+    };
+    return true;
+}
+
+/// `s` in `dst` (at least as long) with every control byte as `?`: C0 (tab too), DEL and the
+/// UTF-8 C1 controls U+0080..U+009F. What a repository wrote reaches the terminal only so.
+pub fn clean(dst: []u8, s: []const u8) []u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c == 0xC2 and i + 1 < s.len and s[i + 1] >= 0x80 and s[i + 1] <= 0x9F) {
+            dst[n] = '?';
+            i += 1;
+        } else dst[n] = if (c < 0x20 or c == 0x7f) '?' else c;
+        n += 1;
+    }
+    return dst[0..n];
+}
+
+/// Problems found while loading (an invalid name, a hidden duplicate), one line each, control
+/// bytes made visible. The TUI notes them at start; -p writes them to stderr.
+var note_b: [2048]u8 = undefined;
+var note_n: usize = 0;
+pub fn notes() []const u8 {
+    return note_b[0..note_n];
+}
+
+fn note(comptime f: []const u8, a: anytype) void {
+    var lb: [1200]u8 = undefined;
+    const l = std.fmt.bufPrint(&lb, f ++ "\n", a) catch return;
+    if (note_n + l.len > note_b.len) return;
+    note_n += clean(note_b[note_n..], l).len;
+    note_b[note_n - 1] = '\n';
+}
+
+/// Project skills come from whoever wrote the repository: they load only when the folder is
+/// trusted (--trust, a line in ~/.config/awl/trusted, or a yes to the TUI's question).
+pub var project_trusted = false;
+/// Project skills found but not loaded because the folder is not trusted.
+pub var untrusted: usize = 0;
+
+/// Whether `trust_file` (one project root per line) names `root`.
+pub fn trusts(trust_file: []const u8, root: []const u8) bool {
+    var it = std.mem.splitScalar(u8, trust_file, '\n');
+    while (it.next()) |l| if (std.mem.eql(u8, std.mem.trimEnd(u8, l, "\r"), root)) return true;
+    return false;
+}
+
+/// The trust file: $XDG_CONFIG_HOME/awl/trusted, else ~/.config/awl/trusted ("" when neither).
+pub fn trustPath(buf: []u8) []const u8 {
+    if (sys.getenv("XDG_CONFIG_HOME")) |x| if (x.len > 0) return std.fmt.bufPrint(buf, "{s}/awl/trusted", .{x}) catch "";
+    if (sys.getenv("HOME")) |h| if (h.len > 0) return std.fmt.bufPrint(buf, "{s}/.config/awl/trusted", .{h}) catch "";
+    return "";
+}
+
+/// How many folders in `dir` hold a SKILL.md.
+pub fn count(dir: []const u8) usize {
+    var n: usize = 0;
+    const dfd = sys.open(dir, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return 0;
+    defer sys.close(dfd);
+    var b: [8192]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch break;
+        if (got == 0) break;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            off += e.reclen;
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+            if (name.len == 0 or name[0] == '.') continue;
+            var pb: [1024]u8 = undefined;
+            if (sys.exists(std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, name }) catch continue)) n += 1;
+        }
+    }
+    return n;
+}
+
 /// Append a "# Skills" section for every skill found in `dirs` (missing dirs are skipped), and
-/// fill the table all() returns.
+/// fill the table all() returns. The first name wins; a later skill of that name is noted, unless
+/// it is the same file reached by another link.
 pub fn add(head: *Buf, dirs: []const []const u8) usize {
     known = 0;
     stored = 0;
-    var count: usize = 0;
+    var listed: usize = 0;
     for (dirs) |dir| {
         if (dir.len == 0) continue;
         const dfd = sys.open(dir, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch continue;
@@ -109,24 +196,41 @@ pub fn add(head: *Buf, dirs: []const []const u8) usize {
             while (off < got and known < table.len) {
                 const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
                 off += e.reclen;
-                const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
-                if (name.len == 0 or name[0] == '.') continue;
+                const folder = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+                if (folder.len == 0 or folder[0] == '.') continue;
                 var pb: [1024]u8 = undefined;
-                const path = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, name }) catch continue;
+                const path = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, folder }) catch continue;
                 var fb: [4096]u8 = undefined; // the frontmatter sits at the top
-                const text = sys.readFile(path, &fb) catch continue;
+                const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch continue;
+                var st: linux.Statx = undefined;
+                const id: [2]u64 = if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st)) == .SUCCESS) .{ @as(u64, st.dev_major) << 32 | st.dev_minor, st.ino } else .{ 0, 0 };
+                const text = fb[0 .. sys.read(fd, &fb) catch 0];
+                sys.close(fd);
                 @import("sandbox.zig").showSkill(path[0 .. path.len - "/SKILL.md".len]);
                 var db: [1024]u8 = undefined;
-                const m = parse(text, &db) orelse continue;
-                if (find(m.name) != null) continue; // the project's comes first
+                var m = parse(text, &db) orelse continue;
+                if (m.name.len == 0) m.name = folder; // the Agent Skills layout: the folder names it
+                if (!validName(m.name)) {
+                    // Still usable when it can be typed after /skill: (pi loads such names too).
+                    const typable = m.name.len <= 64 and for (m.name) |c| (if (c <= ' ' or c >= 0x7f) break false) else true;
+                    note("skill {s}: {s} is not a valid name (1-64 of a-z, 0-9, single inner hyphens){s}", .{ path, m.name[0..@min(m.name.len, 80)], if (typable) "" else "; not loaded" });
+                    if (!typable) continue;
+                }
+                m.desc = clean(&db, m.desc); // in place: never longer
+                const won = for (table[0..known], 0..) |sk, i| (if (std.mem.eql(u8, sk.name, m.name)) break i) else null;
+                if (won) |i| { // the same file by another link is no clash
+                    if (id[1] == 0 or !std.mem.eql(u64, &table[i].id, &id)) note("skill {s}: {s} is used, {s} is hidden", .{ m.name, table[i].path, path });
+                    continue;
+                }
                 table[known] = .{
                     .name = keep(m.name) orelse continue,
                     .desc = keep(m.desc) orelse continue,
                     .path = keep(path) orelse continue,
+                    .id = id,
                 };
                 known += 1;
-                if (!m.model or count == max_skills) continue;
-                if (count == 0) bufm.escape(head, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool before you start, then follow it.");
+                if (!m.model or listed == max_skills) continue;
+                if (listed == 0) bufm.escape(head, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool before you start, then follow it.");
                 var lb: [1600]u8 = undefined;
                 if (!listed_dir) {
                     bufm.escape(head, std.fmt.bufPrint(&lb, "\nIn {s}/<name>/SKILL.md:", .{dir}) catch continue);
@@ -135,13 +239,13 @@ pub fn add(head: *Buf, dirs: []const []const u8) usize {
                 const desc = cut(m.desc, max_desc);
                 // The model reads <dir>/<name>/SKILL.md: a folder named otherwise is given.
                 var fb2: [300]u8 = undefined;
-                const folder = if (std.mem.eql(u8, name, m.name)) "" else std.fmt.bufPrint(&fb2, " (folder {s})", .{name}) catch "";
-                bufm.escape(head, std.fmt.bufPrint(&lb, "\n- {s}{s}: {s}{s}", .{ m.name, folder, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
-                count += 1;
+                const named = if (std.mem.eql(u8, folder, m.name)) "" else std.fmt.bufPrint(&fb2, " (folder {s})", .{folder}) catch "";
+                bufm.escape(head, std.fmt.bufPrint(&lb, "\n- {s}{s}: {s}{s}", .{ m.name, named, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
+                listed += 1;
             }
         }
     }
-    return count;
+    return listed;
 }
 
 pub fn cut(s: []const u8, w: usize) []const u8 {
@@ -165,7 +269,25 @@ test "skill frontmatter: inline, quoted and folded descriptions" {
     var b3: [256]u8 = undefined;
     try t.expect(parse("no frontmatter here", &b3) == null);
     try t.expect(parse("---\nname: x\n---\n", &b3) == null); // no description
+    try t.expectEqualStrings("", parse("---\ndescription: d\n---\n", &b3).?.name); // add() takes the folder's
     // user-invoked only (Agent Skills spec): never listed for the model
     try t.expect(!parse("---\nname: tdd\ndescription: x\ndisable-model-invocation: true\n---\n", &b3).?.model);
     try t.expect(parse("---\nname: tdd\ndescription: x\ndisable-model-invocation: false\n---\n", &b3).?.model);
+}
+
+test "skill names: the Agent Skills rule" {
+    for ([_][]const u8{ "tdd", "a", "pdf-2-text", "x" ** 64 }) |n| try t.expect(validName(n));
+    for ([_][]const u8{ "", "-a", "a-", "a--b", "Tdd", "a_b", "a b", "x" ** 65, "a\x1b" }) |n| try t.expect(!validName(n));
+}
+
+test "clean: control bytes and C1 become ?, text stays" {
+    var b: [64]u8 = undefined;
+    try t.expectEqualStrings("hi ?]0;T? ?[2J \xc3\xa9 ?2J x?y", clean(&b, "hi \x1b]0;T\x07 \x1b[2J \xc3\xa9 \xc2\x9b2J x\ty"));
+}
+
+test "trust file: whole lines only" {
+    try t.expect(trusts("/a/b\n/c\n", "/c"));
+    try t.expect(trusts("/a/b\r\n", "/a/b"));
+    try t.expect(!trusts("/a/b\n", "/a"));
+    try t.expect(!trusts("/a/bc\n", "/a/b"));
 }

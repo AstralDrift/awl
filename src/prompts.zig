@@ -81,7 +81,13 @@ pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) err
         if (!readAll(sk.path, &t)) return error.Unreadable;
         if (t.full()) return error.TooBig;
         const body = std.mem.trim(u8, split(lf(t.items())).body, " \t\r\n");
-        out.print("<skill name=\"{s}\" location=\"{s}\">\nReferences are relative to {s}.\n\n", .{ sk.name, sk.path, sk.path[0 .. sk.path.len - "/SKILL.md".len] });
+        out.add("<skill name=\"");
+        xml(out, sk.name);
+        out.add("\" location=\"");
+        xml(out, sk.path);
+        out.add("\">\nReferences are relative to ");
+        xml(out, sk.path[0 .. sk.path.len - "/SKILL.md".len]);
+        out.add(".\n\n");
         out.add(body);
         out.add("\n</skill>");
         if (args.len > 0) {
@@ -98,6 +104,17 @@ pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) err
     expand(s.body, args, out);
     desc.add(s.description);
     return if (builtIn(name, raw.items())) .builtin else .prompt;
+}
+
+/// `s` for an XML attribute: & < > " as entities.
+fn xml(out: *Buf, s: []const u8) void {
+    for (s) |c| switch (c) {
+        '&' => out.add("&amp;"),
+        '<' => out.add("&lt;"),
+        '>' => out.add("&gt;"),
+        '"' => out.add("&quot;"),
+        else => out.byte(c),
+    };
 }
 
 /// `text` with each CRLF made LF, in place.
@@ -192,7 +209,7 @@ pub fn list(root: []const u8, out: *Buf) void {
         }
     }
     for (builtin) |bi| add(out, root, bi.name);
-    for (skills.all()) |sk| out.print("/skill:{s}\t{s}\n", .{ sk.name, skills.cut(sk.desc, 80) });
+    for (skills.all()) |sk| out.print("/skill:{s}\t{s}\n", .{ sk.name, skills.cut(sk.desc, 80) }); // made clean at load
 }
 
 fn add(out: *Buf, root: []const u8, name: []const u8) void {
@@ -203,7 +220,10 @@ fn add(out: *Buf, root: []const u8, name: []const u8) void {
     defer t.free();
     if (!load(root, name, &t)) return;
     const d = split(t.items()).description;
-    out.print("{s}{s}\n", .{ line[1..], skills.cut(d, 80) });
+    // A project's prompt is untrusted: its name and description reach /help, so control bytes show as ?.
+    var cb: [80]u8 = undefined;
+    var db: [80]u8 = undefined;
+    out.print("/{s}\t{s}\n", .{ skills.clean(&cb, name), skills.clean(&db, skills.cut(d, 80)) });
 }
 
 test "expand fills arguments" {
@@ -224,6 +244,13 @@ test "front matter gives the description" {
     try std.testing.expectEqualStrings("say hi", s.description);
     try std.testing.expectEqualStrings("hello $ARGUMENTS\n", s.body);
     try std.testing.expectEqualStrings("plain", split("plain").body);
+}
+
+test "xml attribute escaping" {
+    var b = Buf.init(256);
+    defer b.free();
+    xml(&b, "/a\"b/<c>&d");
+    try std.testing.expectEqualStrings("/a&quot;b/&lt;c&gt;&amp;d", b.items());
 }
 
 test "a skill's body: CRLF front matter dropped, `$` left alone" {

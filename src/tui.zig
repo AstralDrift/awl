@@ -265,6 +265,9 @@ pub fn repl() u8 {
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
     if (start_full) enterFull();
     welcome();
+    // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
+    var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
+    while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
     var ed = Editor{ .text = text_mem };
     editor = &ed;
     session.loadHistory(&ed.hist);
@@ -368,6 +371,8 @@ fn welcome() void {
     if (br.len > 0) rest.print(" · ⎇ {s}", .{br});
     if (agent.n_agents_md > 0) rest.print(" · {d} AGENTS.md", .{agent.n_agents_md});
     if (agent.n_skills > 0) rest.print(" · {d} skill{s}", .{ agent.n_skills, if (agent.n_skills == 1) "" else "s" });
+    const sk = @import("skills.zig");
+    if (sk.untrusted > 0) rest.print(" · {d} repo skill{s} off (untrusted)", .{ sk.untrusted, if (sk.untrusted == 1) "" else "s" });
     const sx = @import("sandbox.zig");
     rest.print(" · {s}", .{if (sx.on) (if (sx.net) "sandboxed, network on" else "sandboxed, offline") else if (sx.missing) "no bwrap: commands refused" else "no sandbox"});
     const rest_w = std.unicode.utf8CountCodepoints(rest.items()) catch rest.len;
@@ -1450,6 +1455,8 @@ fn command(text: []const u8) ?bool {
         const task = std.mem.trim(u8, text[3..], " ");
         if (task.len == 0) {
             ui.note("/bg TASK starts a background agent on TASK in this folder; ← shows it", .{});
+        } else if (std.mem.startsWith(u8, task, "/skill:") and @import("skills.zig").find(task[7 .. std.mem.indexOfAny(u8, task, " \t\n") orelse task.len]) == null) {
+            ui.note("{s}: no such skill (/help lists the skills)", .{task[0 .. std.mem.indexOfAny(u8, task, " \t\n") orelse task.len]});
         } else if (agents.spawn(task, null, agent.cfg.model, @tagName(tools.mode))) {
             ui.note("◆ background agent started · ← to watch it", .{});
             watch_until = sys.nowNs() + 15 * std.time.ns_per_s;

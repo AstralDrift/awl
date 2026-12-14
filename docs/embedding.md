@@ -106,7 +106,10 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
   before the project's `AGENTS.md` files. This is the place for an embedder's instructions (Hearth
   writes one to say the session is offline).
 - `$XDG_CONFIG_HOME/awl/prompts/`, else `$HOME/.config/awl/prompts/`: slash-command prompts (TUI only).
-- `$HOME/.agents/skills/`: user skills, listed in the system prompt.
+- `$HOME/.agents/skills/`: user skills, listed in the system prompt. The project's own
+  `.agents/skills/` load only with `--trust` or the project root as a line in
+  `$XDG_CONFIG_HOME/awl/trusted` (else `$HOME/.config/awl/trusted`); without either, `-p` names how
+  many it skipped in one line on stderr.
 - `$HOME/.local/state/omarchy/local-ai/gateway.key`: sent only when `AWL_KEY` is unset and `AWL_URL` is `localhost` or `127.*`.
 - `$HOME/.local/state/omarchy/current/theme/colors.toml`: theme colors (read under `-p` too, unused there).
 
