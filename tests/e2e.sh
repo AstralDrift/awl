@@ -455,7 +455,8 @@ import json, re, sys
 line, row = sys.argv[1].split("\n", 1)
 assert re.fullmatch(r"  time: model \S+ \(\S+ to first tokens\) · tools 0ms \(0ms waiting for you\) · retry waits 3\.[0-9]s · other [0-9]+ms", line), line
 r = json.loads(row)
-assert 2990 <= r["retry_ms"] < 3500 and r["other_ms"] < 500 and r["worked_ms"] == r["model_ms"] + r["retry_ms"] + r["other_ms"], r
+# the parts add up to the whole within the rounding: each record's start and duration are whole ms
+assert 2990 <= r["retry_ms"] < 3500 and r["other_ms"] < 500 and abs(r["worked_ms"] - (r["model_ms"] + r["retry_ms"] + r["other_ms"])) <= r["requests"], r
 EOF2
 stop
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
@@ -1541,12 +1542,16 @@ t.append({"tool_calls": [{"name": "bash", "arguments": {"command": f"rm {sys.arg
 t.append({"content": "all done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-  serve "$W/full.json"
-  : >"$W/full/state/filler"
   # tmpfs fills by 4 KB pages: a file that ends exactly on one has no room left to tear the next line
-  # in, so the prompt's length keeps it off a boundary (with 'fill the disk' it was 24576 B, 6 pages)
-  out=$(unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/full/state' && head -c 20000 /dev/zero >'$W/full/state/filler' && cd '$W/full/proj' && XDG_STATE_HOME='$W/full/state' AWL_SANDBOX=off '$AWL' -p 'fill the disk now' 2>'$W/full/err'; cp '$W'/full/state/awl/sessions/*.jsonl '$W/full/copy.jsonl'")
-  python3 - "$W/full/copy.jsonl" "$out" "$W/full/err" <<'EOF' && ok "disk full mid-session: the run goes on, awl says once that it is not saved, later lines stand alone" || bad "disk full" "$out / $(grep -v '^▸' "$W/full/err" | head -3)"
+  # in, and where the records end depends on the machine (paths, times), so the run is made with two
+  # prompt lengths, 4 bytes apart: neither may tear more than one line, and at least one must tear.
+  torn=0
+  for fp in 'fill the disk' 'fill the disk now'; do
+    serve "$W/full.json"
+    rm -rf "$W/full/state"/* "$W/full/copy.jsonl"
+    : >"$W/full/state/filler"
+    out=$(unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/full/state' && head -c 20000 /dev/zero >'$W/full/state/filler' && cd '$W/full/proj' && XDG_STATE_HOME='$W/full/state' AWL_SANDBOX=off '$AWL' -p '$fp' 2>'$W/full/err'; cp '$W'/full/state/awl/sessions/*.jsonl '$W/full/copy.jsonl'")
+    if n=$(python3 - "$W/full/copy.jsonl" "$out" "$W/full/err" <<'EOF2'
 import json, sys
 assert sys.argv[2] == "all done", sys.argv[2]
 err = open(sys.argv[3]).read()
@@ -1559,10 +1564,14 @@ for i, l in enumerate(lines[:-1]):
         json.loads(l)
     except ValueError:
         bad.append(i)
-assert len(bad) == 1, bad  # the one line the disk tore
-assert any(b'"all done"' in l for l in lines[bad[0] + 1:]), "nothing was written after room came back"
-EOF
-  stop
+assert len(bad) <= 1, bad  # the one line the disk tore, or none when the file ended on a page
+assert any(b'"all done"' in l for l in lines[(bad[0] + 1 if bad else 0):-1]), "nothing was written after room came back"
+print(len(bad))
+EOF2
+    ); then torn=$((torn + n)); else torn=-99; echo "  ($fp) $out / $(grep -v '^▸' "$W/full/err" | head -3)"; fi
+    stop
+  done
+  [ $torn -ge 1 ] && ok "disk full mid-session: the run goes on, awl says once that it is not saved, later lines stand alone ($torn of 2 runs tore a line)" || bad "disk full" "torn=$torn (each run: at most one torn line, and some run must tear one)"
 else
   skip "disk full (no user namespaces for a small tmpfs)"
 fi
