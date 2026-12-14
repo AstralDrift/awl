@@ -6,6 +6,7 @@ const llm = @import("llm.zig");
 const tools = @import("tools.zig");
 const ui = @import("ui.zig");
 const agent = @import("agent.zig");
+const Buf = @import("buf.zig").Buf;
 const session = @import("session.zig");
 const tui = @import("tui.zig");
 const bufm = @import("buf.zig");
@@ -45,7 +46,7 @@ const usage =
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
     \\  --bg        with -p: run as a background agent (the TUI's ← view starts these)
-    \\  --sub       with -p: run as a subagent (the agent tool starts these): only the final reply on stdout
+    \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
     \\env: AWL_URL (http:// or https://, name or address; gemini: Gemini Enterprise, the default when run as agy)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
@@ -161,6 +162,16 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         return 2;
     }
 
+    var stdin_b = Buf.init(1 << 30);
+    if (tools.subagent and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
+        while (true) {
+            const dst = stdin_b.extend(1 << 16);
+            const n = sys.read(0, dst) catch 0;
+            stdin_b.truncate(stdin_b.len - (dst.len - n));
+            if (n == 0) break;
+        }
+        if (stdin_b.len > 0) prompt = stdin_b.items();
+    }
     if ((bg or json or tools.subagent) and prompt == null) {
         sys.writeAll(sys.stderr, usage) catch {};
         return 2;

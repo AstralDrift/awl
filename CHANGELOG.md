@@ -28,12 +28,13 @@ sends the message again without them and says so. Sessions keep them, so resume 
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
 **Subagents** ([docs/using.md](docs/using.md#subagents)). A new `agent` tool lets the model hand a
-question to a fresh awl (`awl --sub -p PROMPT`) that runs read-only in plan mode with no agent tool of
+question to a fresh awl (`awl --sub`, the prompt on stdin) that runs read-only in plan mode with no agent tool of
 its own; only its final reply (or its error) comes back, so what it read stays out of the main context.
 Esc, or the parent dying, stops it and its command. Its session file names the parent's, so `-c`,
 `/resume` and ← skip it (`awl log` marks it `[sub]`); its tokens count in `--output-format json`; the
-model can send it a follow-up by session; with `AWL_SANDBOX=off` it runs no commands, and it never gets
-the network. The tool list sent with every request grows by 543 bytes.
+model can send it a follow-up by session (only a subagent of the current session, one call at a time);
+with `AWL_SANDBOX=off` it runs no commands, and it never gets the network. Several agent calls in one
+reply run at once. The tool list sent with every request grows by 543 bytes (542 and a comma).
 
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives

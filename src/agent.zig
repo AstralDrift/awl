@@ -776,6 +776,8 @@ fn runSteps() Outcome {
             ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
+        tools.startAgents(turn.calls[0..turn.n]); // several agent calls run at once
+        defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
             out.reset();
             var ev = ToolEv{ .t = sys.wallMs() };

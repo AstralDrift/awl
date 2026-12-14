@@ -181,8 +181,9 @@ pub fn newChild(buf: []u8, parent: []const u8) ?[]const u8 {
     return p;
 }
 
-/// `p` is a subagent session file in the sessions folder (a follow-up may continue only those).
-pub fn isChild(p: []const u8) bool {
+/// `p` is a subagent session file in the sessions folder whose meta line names `parent`: a
+/// follow-up may continue only a subagent of the current session (not another project's).
+pub fn isChild(p: []const u8, parent: []const u8) bool {
     var db: [400]u8 = undefined;
     const d = dir(&db) orelse return false;
     if (p.len <= d.len + 1 or !std.mem.startsWith(u8, p, d) or p[d.len] != '/') return false;
@@ -191,7 +192,12 @@ pub fn isChild(p: []const u8) bool {
     var fb: [8192]u8 = undefined;
     const text = sys.readFile(p, &fb) catch return false;
     const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse return false];
-    return std.mem.startsWith(u8, meta, "{\"awl\":") and std.mem.indexOf(u8, meta, ",\"parent\":") != null;
+    var w = Buf.init(parent.len * 6 + 32);
+    defer w.free();
+    w.add(",\"parent\":");
+    bufm.str(&w, parent);
+    w.byte(',');
+    return std.mem.startsWith(u8, meta, "{\"awl\":") and std.mem.indexOf(u8, meta, w.items()) != null;
 }
 
 pub fn size(p: []const u8) u64 {
