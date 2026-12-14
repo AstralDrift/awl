@@ -168,11 +168,16 @@ working.
 ## Subagents
 
 The model can hand a question to a subagent with the agent tool: the same awl binary, started as
-`awl --sub -p PROMPT` in this folder with the current model. It sees none of the conversation, runs
-in plan mode (the project read-only, no network, nothing to approve), and has no agent tool of its
-own. Only its final reply comes back as the tool result, so the files it read cost the main
-conversation nothing. Esc stops it and the command it is running. In ask and plan mode, awl asks
-before it starts one. Its conversation is saved like any other, so `awl log` and ← show it.
+`awl --sub -r FILE -p PROMPT` in this folder with the current model. It sees none of the conversation,
+runs in plan mode (the project read-only, nothing to approve), never gets the network
+(`AWL_NETWORK=off`), and has no agent tool of its own. Its commands run only in the OS sandbox: with
+`AWL_SANDBOX=off` it runs none and has read alone. Only its final reply, or its error, comes back as
+the tool result, so the files it read cost the main conversation nothing. A last line gives its
+requests, its tokens and its session file, which holds the whole answer when the result is cut; the
+model passes that file as `session` to ask a follow-up. Its tokens count in the parent's
+`--output-format json` usage. Esc, or the parent dying (even by SIGKILL), stops it and the command it
+is running. In ask and plan mode, awl asks before it starts one. Its session file names the parent's
+session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
 
 ## Background agents (←)
 

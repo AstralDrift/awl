@@ -455,7 +455,8 @@ assert r[1]["messages"][-1]["content"] == "which row is 42 in big.txt", r[1]["me
 child = json.dumps(r[2]["messages"])
 assert "needle-row 1999" in child and "Plan mode: files are read-only" in child, child[-400:]
 last = r[3]["messages"][-1]
-assert last["role"] == "tool" and last["content"].startswith("Row 42 is line 43.\n[time "), last
+import re
+assert last["role"] == "tool" and re.match(r"Row 42 is line 43\.\n\[subagent: 2 requests, \d+ tokens in, 20 out; session \(the full answer; pass it as session for a follow-up\): /\S+\.jsonl\]\n\[time ", last["content"]), last
 assert "needle-row" not in json.dumps(r[3]["messages"]), "the subagent's read reached the parent"
 s = json.load(open(sys.argv[2]))
 assert s["status"] == "done" and s["tool_calls"] == {"agent": 1}, s
@@ -474,15 +475,91 @@ serve "$W/subhang.json"
 apid=$!
 for _ in $(seq 50); do [ "$(pgrep -fc "^sleep $stag2\$")" = 1 ] && break; sleep 0.1; done
 started=$(pgrep -fc "^sleep $stag2\$")
-subs0=$(pgrep -fc -- "--sub -p wait\$")
+subs0=$(pgrep -fc -- "--sub -r .* -p wait\$")
 kill -INT $apid
 wait $apid
 rc=$?
 sleep 0.3
 after=$(pgrep -fc "^sleep $stag2\$")
-subs=$(pgrep -fc -- "--sub -p wait\$")
+subs=$(pgrep -fc -- "--sub -r .* -p wait\$")
 [ $rc -eq 130 ] && [ "$started" = 1 ] && [ "$subs0" -ge 1 ] && [ "$after" = 0 ] && [ "$subs" = 0 ] && ok "agent tool: ctrl-c stops the subagent and its command" || bad "agent tool ctrl-c" "rc=$rc sleep before=$started after=$after subagent processes before=$subs0 after=$subs"
 pkill -f "^sleep $stag2\$" 2>/dev/null
+stop
+# The parent killed outright (SIGKILL, no handler runs): PDEATHSIG stops the subagent, and it its command.
+serve "$W/subhang.json"
+(cd "$W/sub" && exec "$AWL" -p go >/dev/null 2>&1) &
+apid=$!
+for _ in $(seq 50); do [ "$(pgrep -fc "^sleep $stag2\$")" = 1 ] && break; sleep 0.1; done
+started=$(pgrep -fc "^sleep $stag2\$")
+kill -KILL $apid
+wait $apid 2>/dev/null
+for _ in $(seq 30); do [ "$(pgrep -fc "^sleep $stag2\$")$(pgrep -fc -- "--sub -r .* -p wait\$")" = 00 ] && break; sleep 0.1; done
+after=$(pgrep -fc "^sleep $stag2\$")
+subs=$(pgrep -fc -- "--sub -r .* -p wait\$")
+[ "$started" = 1 ] && [ "$after" = 0 ] && [ "$subs" = 0 ] && ok "agent tool: SIGKILL of the parent stops the subagent and its command" || bad "agent tool sigkill" "sleep before=$started after=$after subagent processes after=$subs"
+pkill -f "^sleep $stag2\$" 2>/dev/null
+stop
+# A subagent's session is linked to its parent: -c continues the parent, awl log marks it [sub]; its tokens
+# count in --output-format json; a follow-up by session continues it; its error comes back, not a generic line.
+mkdir -p "$W/subc"
+cat >"$W/subc.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"SUBPROMPT"}}],"usage":{"prompt_tokens":1000,"completion_tokens":10}},
+ {"content":"sub answer","usage":{"prompt_tokens":50000,"completion_tokens":500}},
+ {"content":"parent done","usage":{"prompt_tokens":1100,"completion_tokens":5}},
+ {"content":"continued"}]
+EOF2
+serve "$W/subc.json"
+js=$(cd "$W/subc" && "$AWL" --output-format json -p PARENTPROMPT 2>"$W/err")
+out=$(cd "$W/subc" && "$AWL" -c -p next 2>>"$W/err")
+lg=$(cd "$W/subc" && "$AWL" log --here 2>&1)
+python3 - "$LOG" "$js" "$lg" <<'EOF2' && ok "agent tool: -c continues the parent, awl log marks the subagent [sub], json usage counts its tokens" || bad "agent tool session link" "out=$out js=$js log=$lg $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert [m["content"] for m in r[3]["messages"] if m["role"] == "user"] == ["PARENTPROMPT", "next"], r[3]["messages"]
+u = json.loads(sys.argv[2])["usage"]
+assert u == {"input_tokens": 52100, "output_tokens": 515, "total_tokens": 52615}, u
+rows = [l for l in sys.argv[3].splitlines() if "PARENTPROMPT" in l or "SUBPROMPT" in l]
+assert len(rows) == 2 and "[sub] SUBPROMPT" in rows[0] and "[sub]" not in rows[1], sys.argv[3]
+EOF2
+[ "$out" = "continued" ] || bad "agent tool -c" "out=$out"
+stop
+child=$(grep -l '"parent":' "$XDG_STATE_HOME"/awl/sessions/*.jsonl | tail -1)
+cat >"$W/subf.json" <<EOF2
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"FOLLOWUP","session":"$child"}},{"name":"agent","arguments":{"prompt":"x","session":"$W/subc.json"}},{"name":"agent","arguments":{"prompt":"  "}},{"name":"agent","arguments":{"prompt":"fail"}}]},
+ {"content":"second answer"},
+ {"status":403,"content":"no access to that model"},
+ {"content":"parent done"}]
+EOF2
+serve "$W/subf.json"
+out=$(cd "$W/subc" && "$AWL" -p again 2>"$W/err")
+python3 - "$LOG" <<'EOF2' && ok "agent tool: a follow-up continues the subagent; a foreign session or an empty prompt is refused; the child's error comes back" || bad "agent tool follow-up" "out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+assert [m["content"] for m in r[1]["messages"] if m["role"] == "user"] == ["SUBPROMPT", "FOLLOWUP"], r[1]["messages"]
+t = [m["content"] for m in r[3]["messages"] if m["role"] == "tool"]
+assert t[0].startswith("second answer\n[subagent: 1 requests, "), t[0]
+assert t[1].startswith("not run: ") and "is not a subagent's session" in t[1], t[1]
+assert t[2].startswith("not run: the prompt is empty; put the task and everything it needs in it\n[time "), t[2]
+assert t[3].startswith("model error: HTTP 403") and "no access to that model" in t[3] and "\n[exit 1]\n[subagent: 1 requests, 0 tokens in, 0 out; session" in t[3], t[3]
+EOF2
+stop
+# AWL_SANDBOX=off: nothing keeps a subagent's commands read-only, so it runs none; and it never gets the network.
+cat >"$W/subo.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"x"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo pwned > made.txt"}},{"name":"fetch","arguments":{"url":"http://127.0.0.1:9/"}}]},
+ {"content":"sub done"},
+ {"content":"parent done"}]
+EOF2
+serve "$W/subo.json"
+out=$(cd "$W/subc" && AWL_SANDBOX=off AWL_SANDBOX_NET=on "$AWL" -p go 2>"$W/err")
+python3 - "$LOG" <<'EOF2' && [ ! -e "$W/subc/made.txt" ] && ok "agent tool: with AWL_SANDBOX=off the subagent runs no command and fetches nothing" || bad "agent tool sandbox off" "out=$out made: $(ls "$W/subc")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+t = [m["content"] for m in r[2]["messages"] if m["role"] == "tool"]
+assert t[0].startswith("not run: a subagent runs commands only in the OS sandbox"), t
+assert t[1].startswith("not run: AWL_NETWORK=off"), t
+EOF2
 stop
 
 # 3. server error is reported, exit 1

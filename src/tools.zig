@@ -311,7 +311,7 @@ const schema_todo =
     \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
 const schema_agent =
-    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain.","parameters":{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}}}
+    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"}},"required":["prompt"]}}}
 ;
 /// awl --sub: this awl is a subagent, and gets no agent tool of its own (one level deep).
 pub var subagent = false;
@@ -450,6 +450,11 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             defer ask_command = "";
             if (!try gate(name, false, p.command.v, out)) return r;
         }
+        if (subagent and !sandbox.on) { // nothing would keep the project read-only, and nobody approves each command
+            out.add("not run: a subagent runs commands only in the OS sandbox, which is off (AWL_SANDBOX=off). Use read.");
+            refuse(.env);
+            return r;
+        }
         if (!sandboxReady(out)) return r;
         // Plan mode: files are read-only for commands too (a sandbox of its own, the project
         // mounted read-only). Without the sandbox (AWL_SANDBOX=off) nothing can enforce that.
@@ -477,13 +482,32 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
     } else if (eq(u8, name, "agent") and !subagent) {
-        const p = std.json.parseFromSliceLeaky(struct { prompt: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
+        const p = std.json.parseFromSliceLeaky(struct { prompt: Str, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.prompt.v});
+        const empty = std.mem.trim(u8, p.prompt.v, " \t\r\n").len == 0;
+        if (empty or (p.session != null and !session.isChild(p.session.?.v))) {
+            if (empty) out.add("not run: the prompt is empty; put the task and everything it needs in it") else out.print("not run: {s} is not a subagent's session; pass the path an agent result named, or leave session out", .{p.session.?.v});
+            verdict.status = .invalid;
+            return r;
+        }
         if (!try gate(name, false, p.prompt.v, out)) return r;
+        // Its session file: the one named (a follow-up), else a new one made here, linked to ours.
+        var cb: [512]u8 = undefined;
+        const file = if (p.session) |sp| sp.v else session.newChild(&cb, session.path) orelse {
+            out.add("not run: the subagent's session file could not be made (set HOME or XDG_STATE_HOME)");
+            return r;
+        };
+        const from = session.size(file);
         const prompt = a.dupeZ(u8, p.prompt.v) catch return badArgs(out, name, args, &r);
-        // The same binary, read-only (plan mode), its progress on stderr dropped: stdout is its final answer.
-        const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-p", prompt };
+        const file_z = a.dupeZ(u8, file) catch return badArgs(out, name, args, &r);
+        // The same binary, read-only (plan mode), its progress on stderr dropped: stdout is its final answer or its error.
+        const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z, "-p", prompt };
         r.ok = try spawn(&av, 30 * 60 * 1000, out, .agent, false);
+        // Its tokens count as this run's (--output-format json); the model learns where the full answer is.
+        const u = session.usageSince(file, from);
+        @import("agent.zig").tokens_in += u.in;
+        @import("agent.zig").tokens_out += u.out;
+        out.print("\n[subagent: {d} requests, {d} tokens in, {d} out; session (the full answer; pass it as session for a follow-up): {s}]", .{ u.requests, u.in, u.out, file });
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -1636,7 +1660,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
         if (kind == .agent) {
             var ce: agents.ChildEnv = .{};
-            if (agents.childEnv(&ce, @import("agent.zig").cfg.model, "plan")) |e| _ = linux.execve(argv[0].?, argv, e);
+            if (agents.childEnv(&ce, @import("agent.zig").cfg.model, "plan", true)) |e| _ = linux.execve(argv[0].?, argv, e);
+            sys.writeAll(1, "the subagent could not start (its environment or the model name is too large)") catch {};
         } else if (model) {
             const e = sandbox.envp(sys.envp, &env);
             if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
@@ -1807,7 +1832,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         out.add("no files found");
         return true;
     }
-    if (kind == .agent and code != 0 and out.len == base) out.add("the subagent ended without an answer (its session file has the run: awl log)");
+    if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
     if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
     if (code != 0) out.print("\n[exit {d}]", .{code});
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);

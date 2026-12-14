@@ -159,6 +159,81 @@ pub fn newFile(buf: []u8, out: *[]const u8) ?sys.fd_t {
     return null;
 }
 
+// ---- subagents ----
+// A subagent's session file is made by its parent awl, which writes the meta line with
+// "parent" (the parent's session path) before "cwd", then runs `awl --sub -r FILE`. `list`
+// (so -c and /resume) skips such a file; `awl log` marks it [sub].
+
+/// A new subagent session file whose meta line names `parent`; its path in `buf`.
+pub fn newChild(buf: []u8, parent: []const u8) ?[]const u8 {
+    var p: []const u8 = "";
+    const f = newFile(buf, &p) orelse return null;
+    defer sys.close(f);
+    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse return null;
+    var w = Buf.init(start_meta.len + parent.len * 6 + 32);
+    defer w.free();
+    w.add(start_meta[0..k]);
+    w.add(",\"parent\":");
+    bufm.str(&w, parent);
+    w.add(start_meta[k..]);
+    w.byte('\n');
+    sys.writeAll(f, w.items()) catch return null;
+    return p;
+}
+
+/// `p` is a subagent session file in the sessions folder (a follow-up may continue only those).
+pub fn isChild(p: []const u8) bool {
+    var db: [400]u8 = undefined;
+    const d = dir(&db) orelse return false;
+    if (p.len <= d.len + 1 or !std.mem.startsWith(u8, p, d) or p[d.len] != '/') return false;
+    const name = p[d.len + 1 ..];
+    if (std.mem.indexOfScalar(u8, name, '/') != null or !std.mem.endsWith(u8, name, ".jsonl")) return false;
+    var fb: [8192]u8 = undefined;
+    const text = sys.readFile(p, &fb) catch return false;
+    const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse return false];
+    return std.mem.startsWith(u8, meta, "{\"awl\":") and std.mem.indexOf(u8, meta, ",\"parent\":") != null;
+}
+
+pub fn size(p: []const u8) u64 {
+    var zb: [512]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), 0, .{ .SIZE = true }, &st)) != .SUCCESS) return 0;
+    return st.size;
+}
+
+pub const Usage = struct { requests: u64 = 0, in: u64 = 0, out: u64 = 0 };
+
+/// The model requests recorded in session file `p` from byte `from` on, and their tokens.
+pub fn usageSince(p: []const u8, from: u64) Usage {
+    var u = Usage{};
+    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return u;
+    defer sys.close(f);
+    _ = linux.lseek(f, @intCast(from), linux.SEEK.SET);
+    var mb = Buf.init(1 << 30);
+    defer mb.free();
+    while (true) {
+        const dst = mb.extend(1 << 16);
+        const n = sys.read(f, dst) catch 0;
+        mb.truncate(mb.len - (dst.len - n));
+        if (n == 0) break;
+    }
+    var it = std.mem.splitScalar(u8, mb.items(), '\n');
+    while (it.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "{\"awl\":\"request\"")) continue;
+        u.requests += 1;
+        u.in += field(line, ",\"in\":");
+        u.out += field(line, ",\"out\":");
+    }
+    return u;
+}
+
+fn field(line: []const u8, key: []const u8) u64 {
+    const k = std.mem.indexOf(u8, line, key) orelse return 0;
+    var e = k + key.len;
+    while (e < line.len and std.ascii.isDigit(line[e])) e += 1;
+    return std.fmt.parseInt(u64, line[k + key.len .. e], 10) catch 0;
+}
+
 /// Lines in the session file: the next record is line `lines + 1`. A line's number never
 /// changes (the file is append-only), so the model and the view can cite it.
 pub var lines: u32 = 0;
@@ -499,7 +574,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     if (fd < 0) notSaved();
     if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') torn = true; // the next line closes it
     @import("agents.zig").begin();
-    if (on_start) |start| start("resume");
+    if (on_start) |start| start(if (count == 0) "new" else "resume"); // 0: a subagent's first run
     return count;
 }
 
@@ -606,6 +681,7 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     @import("buf.zig").str(&cw, cwd);
     cw.byte('}');
     if (!std.mem.endsWith(u8, meta, cw.items())) return false;
+    if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
     while (it.next()) |line| {
         const body = @import("agents.zig").promptBody(line) orelse continue;
         var c = unescape(body, &e.first);

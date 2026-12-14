@@ -269,7 +269,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         agent.user(p);
         const o = agent.run();
         if (json) jsonResult(o, t0);
-        if (tools.subagent and !json) sys.writeAll(sys.stdout, ui.reply.items()) catch {};
+        if (tools.subagent and !json) sys.writeAll(sys.stdout, switch (o) { // the parent's tool result
+            .done => ui.reply.items(),
+            .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
+            .cancelled => "the subagent was stopped",
+            .failed => summary.lastError(),
+        }) catch {};
         const rc: u8 = switch (o) {
             .done => 0,
             .cancelled => 130,
