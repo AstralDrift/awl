@@ -6,6 +6,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**The sandbox shuts the kernel keyring, io_uring and vsock** ([docs/safety.md](docs/safety.md)). A seccomp
+filter in every sandboxed command and in the sandbox's own processes makes `add_key`, `keyctl`,
+`request_key`, `io_uring_*` and `socket(AF_VSOCK)` fail with EPERM, for 32-bit and x32 programs too, and
+`/proc/keys` and `/proc/key-users` are unreadable. The keyring is not namespaced: a command could list
+your other sessions' keys, plant keys that outlived awl, and make the kernel run the host's root
+`request-key` helper; and with `vsock_loopback` loaded an offline command reached host vsock listeners.
+Other 32-bit calls work; a 32-bit program whose libc makes sockets through `socketcall` makes none.
+
 **Copy on select, inline** ([docs/using.md](docs/using.md)). Text you highlight in awl's terminal now
 goes on the clipboard too, and the status line says “copied N lines”, without taking the mouse: the
 wheel still scrolls the terminal's scrollback and its selection works as before. On Wayland a

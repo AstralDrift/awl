@@ -18,6 +18,15 @@ tests/tui.py | /network on: plan-mode commands stay offline | after /network on,
 tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces
+tests/sandbox.sh | ESCAPED-keyring | commands cannot use the kernel keyring: add_key, keyctl and request_key fail with EPERM
+tests/sandbox.sh | ESCAPED-prockeys | /proc/keys and /proc/key-users are unreadable to commands
+tests/sandbox.sh | INSIDE-netkeys | the keyring filter and the hidden /proc/keys hold with AWL_SANDBOX_NET=on in a one-command sandbox too
+src/sandbox.zig | test "sandbox: the filter denies the key, io_uring and vsock calls of every ABI on both architectures, and nothing else" | the keyring, io_uring and vsock calls are refused for 32-bit and x32 programs too, on x86_64 and aarch64, with the kernel headers' numbers
+tests/sandbox_abi.py | ESCAPED-abi | the keyring calls, io_uring, socket(AF_VSOCK) and socketcall(SYS_SOCKET) fail with EPERM through the real kernel's 32-bit (int 0x80) and x32 entry points
+tests/sandbox_abi.py | BROKEN-abi | other 32-bit calls still work in the sandbox (a 32-bit getpid and socket(AF_UNIX))
+tests/sandbox.sh | ESCAPED-holder | the sandbox's own long-lived processes (its init and the holder) carry the filter too
+tests/sandbox.sh | ESCAPED-uring | io_uring fails with EPERM in commands
+tests/sandbox.sh | ESCAPED-vsock | commands cannot make an AF_VSOCK socket, so an offline command cannot reach host vsock listeners
 tests/sandbox.sh | INSIDE-noprivs | commands hold no capability and cannot gain one (no_new_privs), as root too (CI platforms job)
 tests/sandbox.sh | ESCAPED-env | only allowlisted environment variables reach commands
 src/sandbox.zig | test "sandbox: environment allowlist" | names with TOKEN, KEY, SECRET, PASS, AUTH never pass
