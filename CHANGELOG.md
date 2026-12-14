@@ -27,6 +27,9 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
+**An unknown tool's result names the tools** ([docs/embedding.md](docs/embedding.md)): `unknown tool: NAME. The
+tools are read, write, edit, bash, fetch and todo.`, so a model that guessed a name can pick a real one.
+
 **Shift-Tab, `/network`, and the `!` hint** ([docs/using.md](docs/using.md)). Shift-Tab cycles the mode
 at the prompt or while the model works; in a picker it moves up. `/network on` gives
 every command the host network for the session without asking (the sandbox restarts for it), `/network

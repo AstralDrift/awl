@@ -487,7 +487,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         out.print("unknown tool: {s}", .{name});
         verdict.status = .unknown;
         // grep and find were tools until 2026-12; a model may still call them from an old session
-        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.");
+        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else out.add(". The tools are read, write, edit, bash, fetch" ++ (if (with_todo) " and todo." else "."));
         sum(&r, name, "?", .{});
     }
     return r;
@@ -1975,7 +1975,7 @@ test "a grep or find call (no longer tools) is pointed at bash" {
     try t.expectEqualStrings("unknown tool: find. Search with bash instead: grep -rn, rg or find.", out.items());
     out.reset();
     _ = try run("nope", "{}", &out);
-    try t.expectEqualStrings("unknown tool: nope", out.items());
+    try t.expectEqualStrings("unknown tool: nope. The tools are read, write, edit, bash, fetch" ++ (if (with_todo) " and todo." else "."), out.items());
 }
 
 test "the tools sent to the model are read, write, edit, bash, fetch, todo" {

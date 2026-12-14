@@ -554,6 +554,23 @@ after=$(pgrep -fc "^sleep $stag\$")
 pkill -f "^sleep $stag\$" 2>/dev/null
 stop
 
+# 6a. the calls of one reply run one after another, in order: a bash command that writes cannot run
+# while an earlier one still reads (a read-only parser of bash let these through: &> splits nothing,
+# and a quoted [ -v subscript runs a command); git add then git commit in one reply: the commit sees the add
+printf 'l1\nl2\n' >"$W/pr.txt"; rm -f "$W/pwned"
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.5; cat pr.txt; test -e pwned && echo P || echo N"}},{"name":"bash","arguments":{"command":"sed -n 1p &>/dev/null cat -i pr.txt"}},{"name":"bash","arguments":{"command":"[ -v '"'a[\$(touch pwned)]'"' ]"}}]},{"content":"done"}]' >"$W/pr.json"
+serve "$W/pr.json"
+out=$(cd "$W" && AWL_MODE=auto "$AWL" -p go 2>"$W/err")
+res=$(python3 -c 'import json,sys; m=json.loads(open(sys.argv[1]).readlines()[-1])["messages"]; print(" ".join(m[[i for i,x in enumerate(m) if x["role"]=="tool"][0]]["content"].split("\n")[:3]))' "$LOG")
+[ "$out" = "done" ] && [ "$res" = "l1 l2 N" ] && [ -e "$W/pwned" ] && ok "a writing bash call waits for the reader before it" || bad "bash calls in order" "out=$out first result: $res"
+rm -f "$W/pr.txt" "$W/pwned"
+rm -rf "$W/pg" && mkdir "$W/pg" && (cd "$W/pg" && git init -q && echo a >a.txt)
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"git add -A"}},{"name":"bash","arguments":{"command":"git -c user.email=a@b -c user.name=a commit -qm m && git log --oneline | wc -l"}}]},{"content":"done"}]' >"$W/pg.json"
+serve "$W/pg.json"
+out=$(cd "$W/pg" && AWL_MODE=auto "$AWL" -p go 2>"$W/err")
+[ "$out" = "done" ] && [ "$(git -C "$W/pg" log --oneline | wc -l)" = 1 ] && ok "git add then git commit in one reply: the commit sees the add" || bad "dependent git calls" "out=$out $(git -C "$W/pg" status --short | head -3)"
+stop
+
 # 6b. background jobs: started through the model, killed when awl exits
 # The job leaves a file when it starts, and a second command sees it: "not running afterwards"
 # alone would pass if the job never ran.
@@ -864,7 +881,7 @@ python3 - "$LOG" "$out" "$W/runaway.txt" <<'EOF2' && ok "runaway reply: 16 calls
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "calmer", sys.argv[2]
-assert open(sys.argv[3]).read().split() == ["run%d" % i for i in range(16)]
+assert open(sys.argv[3]).read().split() == ["run%d" % i for i in range(16)]  # they append: one after another
 m = r[1]["messages"]
 a = [x for x in m if x["role"] == "assistant"][-1]
 assert len(a["tool_calls"]) == 16, len(a["tool_calls"])
