@@ -572,14 +572,17 @@ def permission_modes():
             os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE=mode, XDG_STATE_HOME=state))
         out = b""
         end = time.time() + 5
-        while b"\xe2\x80\xba " not in out and time.time() < end:  # the prompt
+        named = ("\u00b7 " + name + "\r").encode()
+        # the prompt, then the status line under it: drawn after the prompt, so reading only up to the
+        # prompt missed it on a busy runner
+        while not (b"\xe2\x80\xba " in out and named in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)) and time.time() < end:
             if select.select([f], [], [], 0.05)[0]:
                 try:
                     out += os.read(f, 65536)
                 except OSError:  # awl exited
                     break
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
-        check(f"AWL_MODE={mode}: the status line names {name}", ("\u00b7 " + name + "\r").encode() in plain, plain[-300:])
+        check(f"AWL_MODE={mode}: the status line names {name}", named in plain, plain[-300:])
         try:
             os.write(f, b"go\r")
         except OSError:
