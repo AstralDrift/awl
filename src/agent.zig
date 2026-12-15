@@ -105,7 +105,7 @@ var offs: [max_index]usize = undefined;
 var recs: [max_index]session.Rec = undefined;
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act.
 ;
 
 pub fn init(cwd: []const u8) void {

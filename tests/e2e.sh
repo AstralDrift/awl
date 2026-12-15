@@ -100,7 +100,7 @@ bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"][
 assert "search files too (ls, grep, rg, find)" in bash, bash
 # the system prompt says what awl is and where it runs; how to work is left to the model
 lines = m[0]["content"].split("\n")
-assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools." and lines[1].startswith("Working directory: "), m[0]["content"]
+assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act." and lines[1].startswith("Working directory: "), m[0]["content"]
 assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
 assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
 rd = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "read"][0]
