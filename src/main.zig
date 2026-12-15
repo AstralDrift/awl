@@ -40,9 +40,9 @@ const usage =
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
-    \\  --model M   the model (AWL_MODEL); with Gemini, agy's slugs work: gemini-3.8-flash-high
+    \\  --model M   the model (AWL_MODEL)
     \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, off
-    \\  --output-format text|json  with -p: the reply as text, or agy's JSON result on stdout
+    \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
     \\  --bg        with -p: run as a background agent (the TUI's ← view starts these)
@@ -50,10 +50,9 @@ const usage =
     \\              and an answer of "always" is kept in ~/.config/awl/trusted
     \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
-    \\env: AWL_URL (http:// or https://, name or address; gemini: Gemini Enterprise, the default when run as agy)
+    \\env: AWL_URL (http:// or https://, name or address)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
-    \\     AWL_AUTH (google: Google Cloud tokens for a host that is not aiplatform.googleapis.com)
-    \\     GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION GEMINI_API_KEY (with AWL_URL=gemini; docs/gemini.md)
+    \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL
     \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS AWL_MAX_STEPS
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
@@ -109,8 +108,6 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var json = false;
     var skip_perms = false;
     var trust = false;
-    // Installed as (or linked to) `agy`: Gemini Enterprise unless AWL_URL says otherwise.
-    const agy = argv.len > 0 and std.mem.eql(u8, std.fs.path.basename(std.mem.span(argv[0])), "agy");
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = std.mem.span(argv[i]);
@@ -140,8 +137,6 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             }
         } else if (eq(u8, a, "--dangerously-skip-permissions")) {
             skip_perms = true; // network use still asks: the sandbox decides that, not a flag
-        } else if (eq(u8, a, "--sandbox")) {
-            // agy's opt-in sandbox: awl's commands always run in one
         } else if (eq(u8, a, "-c") or eq(u8, a, "--continue")) {
             cont = true;
         } else if (eq(u8, a, "--full")) {
@@ -197,17 +192,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     const cwd_rc = linux.getcwd(&cwd_b, cwd_b.len);
     const cwd = if (linux.errno(cwd_rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
+    @import("agy.zig").find(); // after the sandbox: an agy the model's commands can write is skipped
 
-    var url_s = sys.getenv("AWL_URL") orelse if (agy) "gemini" else "http://127.0.0.1:12434";
-    if (std.mem.eql(u8, url_s, "gemini")) url_s = auth.geminiUrl() catch die("Gemini Enterprise needs a Google Cloud project: set GOOGLE_CLOUD_PROJECT (or run `gcloud config set project ID`), or GEMINI_API_KEY for the Gemini API", .{});
-    agent.cfg = .{ .url = http.parseUrl(url_s) catch die("AWL_URL must look like http://127.0.0.1:12434, https://host/prefix or gemini", .{}) };
-    auth.detect(agent.cfg.url);
-    var want = want_model orelse sys.getenv("AWL_MODEL");
-    var gm_b: [256]u8 = undefined;
-    if (auth.google) {
-        // Gemini does not choose for you: Agent Platform lists no models, the Gemini API lists every kind.
-        want = geminiModel(want orelse die("pick a Gemini model with --model or AWL_MODEL (for example {s}gemini-3.5-flash; docs/gemini.md)", .{if (auth.platform) "google/" else ""}), &gm_b);
-    }
+    agent.cfg = .{ .url = http.parseUrl(sys.getenv("AWL_URL") orelse "http://127.0.0.1:12434") catch die("AWL_URL must look like http://127.0.0.1:12434 or https://host/prefix", .{}) };
+    const want = want_model orelse sys.getenv("AWL_MODEL");
     http.resolve(&agent.cfg.url) catch die("cannot resolve {s} (checked /etc/hosts and the resolv.conf nameservers)", .{agent.cfg.url.name});
     var key_b: [512]u8 = undefined;
     if (!auth.init(agent.cfg.url, &agent.cfg.key, gatewayKey(&key_b))) die("no token for {s}: {s}", .{ agent.cfg.url.name, auth.detail });
@@ -248,14 +236,13 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
 
     var model_b: [256]u8 = undefined;
-    const info: ?llm.ModelInfo = if (auth.platform) null else llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
+    const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
         error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),
         else => null,
     };
     if (want == null and info == null and llm.last_status == 401 and agent.cfg.key == null) die("{s}", .{llm.need_key});
     agent.cfg.model = want orelse if (info) |m| m.id else die("no model at {s}. Start one with Omarchy Local AI, or set AWL_URL / AWL_MODEL.", .{agent.cfg.url.host});
     if (info) |m| agent.ctx_limit = m.ctx;
-    if (auth.google and agent.ctx_limit == 0) agent.ctx_limit = 1_048_576; // Gemini's window; the servers do not say
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.ctx_limit = ctx_override;
     agent.init(cwd);
@@ -438,28 +425,7 @@ fn background(prompt: []const u8) u8 {
     };
 }
 
-/// A Gemini model as the server takes it. agy's slugs carry the effort ("gemini-3.8-flash-high"): it
-/// becomes reasoning_effort unless --effort set one. Agent Platform names Google's models "google/…".
-fn geminiModel(m0: []const u8, buf: []u8) []const u8 {
-    var m = m0;
-    if (std.mem.indexOfScalar(u8, m, '/') == null) {
-        for ([_][]const u8{ "minimal", "low", "medium", "high", "xhigh", "max" }) |e| {
-            if (m.len > e.len + 1 and m[m.len - e.len - 1] == '-' and std.mem.endsWith(u8, m, e)) {
-                m = m[0 .. m.len - e.len - 1];
-                if (agent.effort == null and sys.getenv("AWL_REASONING") == null) agent.effort = e;
-                break;
-            }
-        }
-        if (auth.platform) m = std.fmt.bufPrint(buf, "google/{s}", .{m}) catch m;
-    }
-    // Gemini's reasoning_effort stops at high.
-    if (agent.effort) |e| if (std.mem.eql(u8, e, "xhigh") or std.mem.eql(u8, e, "max")) {
-        agent.effort = "high";
-    };
-    return m;
-}
-
-/// --output-format json: agy's result object, one line on stdout (the reply was not printed).
+/// --output-format json: the result object, one line on stdout (the reply was not printed).
 fn jsonResult(o: agent.Outcome, t0: u64) void {
     var w = bufm.Buf.init(ui.reply.len * 6 + 8192);
     defer w.free();
@@ -516,6 +482,7 @@ test {
     _ = @import("tls.zig");
     _ = @import("summary.zig");
     _ = @import("auth.zig");
+    _ = @import("agy.zig");
     _ = @import("log.zig");
     _ = @import("image.zig");
     _ = @import("owl.zig");

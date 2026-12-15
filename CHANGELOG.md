@@ -6,6 +6,22 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**The agy tool: Antigravity's CLI as a subagent** ([docs/agy.md](docs/agy.md)). When Google's `agy` is
+installed and signed in, the model can hand it a task: awl runs the real agy headless
+(`agy -p … --output-format json --sandbox`), in plan mode when awl is, and gives the model agy's answer
+and its conversation ID for a follow-up. The work runs on your Antigravity sign-in, such as a Gemini
+Enterprise seat's credits, which awl's own requests cannot use under Google's terms. awl finds agy through
+`AWL_AGY`, `~/.local/bin`, `/usr/local/bin` or `/usr/bin`, never `PATH`, and skips one the model's commands
+could write. The call is gated like a command. `/agy` shows which agy, whether it is signed in, and its quota.
+
+**Removed: the Gemini Enterprise backend and awl as `agy`** (added in v0.2.0). `AWL_URL=gemini`,
+`GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` and the `us` / `eu` hosts, `AWL_AUTH=google`, tokens from
+Application Default Credentials and gcloud, picking up `GEMINI_API_KEY` / `GOOGLE_API_KEY`, the `google/`
+model prefix, agy's effort-suffixed model slugs, the 1M-token default window for Google hosts, running as
+`agy` by its name, and the ignored `--sandbox` flag are gone. They billed per token and never reached a seat.
+A Google endpoint still works as any OpenAI-compatible server (`AWL_URL` with `AWL_KEY` or `AWL_KEY_CMD`),
+and thought signatures still go back with their calls.
+
 **The system prompt asks for short reasoning.** It now ends "Be concise: keep your reasoning short and act."
 A/B on the local model (qwen4-35b-a3b), t3 x2 + t4 x2 + t6 x1: model time 993 -> 653 s, reasoning 861k -> 518k
 characters, prompt tokens 6.41M -> 4.53M, 35/36 -> 36/36 passed; t5 x2 6/6.

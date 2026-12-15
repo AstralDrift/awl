@@ -134,6 +134,12 @@
   prompt or message changes its mode. Its questions wait until you answer. Commands of one agent cannot
   read another's session or answer its questions. What agents do share is the project and `/tmp`: a command
   in one can read and change another's `/tmp/awl-<pid>-*.log`, the full output of its long commands and jobs.
+- **The agy tool** runs Google's Antigravity CLI as you, outside the sandbox, with agy's own permissions
+  and sandbox ([docs/agy.md](agy.md)). It is gated like a command, and awl finds agy only in fixed places
+  (`AWL_AGY`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`), never on `PATH`, and skips one the model's
+  commands could write (the project, `/tmp`, `AWL_SANDBOX_WRITE`), so a command cannot plant a program
+  that then runs unsandboxed. agy's file changes are not covered by `/undo`, and awl's guarded files are not
+  guarded from it.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset; a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A

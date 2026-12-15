@@ -17,7 +17,7 @@ AWL=$(realpath -m "${AWL:-$HERE/../zig-out/bin/awl}")
 command -v tmux >/dev/null || { echo "FAIL tmux is not installed"; exit 2; }
 [ -x "$AWL" ] || { echo "FAIL no awl at $AWL (zig build -Doptimize=ReleaseSmall, or AWL=path)"; exit 2; }
 # shellcheck disable=SC2086 # one name per word
-unset ${!AWL_@} GOOGLE_CLOUD_PROJECT CLOUDSDK_CORE_PROJECT GOOGLE_CLOUD_LOCATION GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS
+unset ${!AWL_@}
 W=$(mktemp -d)
 S=awl-screen-$$
 tm() { tmux -S "$W/tmux" -f /dev/null "$@"; } # its own server: the caller's sessions and tmux.conf stay out of it

@@ -139,20 +139,18 @@ fn write() void {
 // ---- background agents ----
 
 /// The environment of an awl started from this one (a background agent, a subagent): ours, with
-/// the current model and `mode`, the endpoint AWL_URL=gemini found (or running as agy chose) and
+/// the current model and `mode`, and
 /// --effort, since the child starts as plain `awl`; a subagent (`sub`) also gets AWL_NETWORK=off.
 /// The strings live in `c`.
 pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined };
 pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[*:null]const ?[*:0]const u8 {
     const model_e = std.fmt.bufPrintZ(&c.mb, "AWL_MODEL={s}", .{model}) catch return null;
     const mode_e = std.fmt.bufPrintZ(&c.ob, "AWL_MODE={s}", .{mode}) catch return null;
-    const url_e = @import("auth.zig").url_env;
     const effort_e: ?[:0]const u8 = if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
         if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
-        if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
         if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
         if (sub and std.mem.startsWith(u8, s, "AWL_NETWORK=")) continue;
         if (n + 6 >= c.env.len) break;
@@ -160,7 +158,7 @@ pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[
         n += 1;
     }
     const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
-    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e }) |e| if (e) |v| {
+    for ([_]?[:0]const u8{ model_e, mode_e, effort_e, net_e }) |e| if (e) |v| {
         c.env[n] = v.ptr;
         n += 1;
     };

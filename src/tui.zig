@@ -1426,6 +1426,11 @@ fn command(text: []const u8) ?bool {
         showDiff();
     } else if (eq(u8, text, "/rewind")) {
         if (editor) |e| e.rewind() else ui.note("/rewind needs a terminal", .{});
+    } else if (eq(u8, text, "/agy")) {
+        var o = Buf.init(64 << 10);
+        defer o.free();
+        tools.agyInfo(&o);
+        ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
     } else if (eq(u8, text, "/agents")) {
         if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
     } else if (eq(u8, text, "/bg") or std.mem.startsWith(u8, text, "/bg ")) {
@@ -1932,6 +1937,7 @@ const commands = [_]Cmd{
     .{ .name = "/rewind", .desc = "go back to an earlier prompt" },
     .{ .name = "/diff", .desc = "show the uncommitted changes" },
     .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
+    .{ .name = "/agy", .desc = "Antigravity's agy: found, signed in, quota" },
     .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },

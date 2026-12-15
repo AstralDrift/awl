@@ -1,0 +1,70 @@
+# agy: Antigravity as a subagent
+
+The agy tool hands a task to Google's own Antigravity CLI, `agy`, and brings back its answer.
+agy runs on your Antigravity sign-in, so the work draws on what that account includes, such as a
+Gemini Enterprise seat's weekly credits, instead of being billed by awl's model server.
+awl's own model still plans and decides; agy is one more tool it can call, like the agent tool.
+
+awl never reads agy's credentials and never calls Google in agy's name: it runs the real `agy`
+binary, unmodified, through its documented headless mode. Antigravity's terms allow calling agy
+as a tool or subagent from another harness this way. They do not allow other software to use
+agy's sign-in or entitlement directly, so awl's own requests cannot run on the seat.
+
+## Set up
+
+1. Install Antigravity CLI and sign in once, in a terminal: run `agy`, and for a Gemini Enterprise
+   seat choose Use Business Account. Headless runs reuse that login.
+2. Start awl. If it finds agy, the model gets the agy tool. `/agy` shows which agy awl found,
+   whether it is signed in (`agy login --status`) and its quota (`agy usage`).
+
+Then ask for it, for example: `› have agy write the migration for the new column, then review it`.
+The model calls agy when you ask for agy, Antigravity or Gemini, or for work on your seat.
+
+## Which agy
+
+| Setting | Effect |
+|---|---|
+| `AWL_AGY` | an absolute path to agy, or `off` for no agy tool. Unset: the first of `~/.local/bin/agy` (where agy's installer puts it), `/usr/local/bin/agy`, `/usr/bin/agy` |
+| `AWL_AGY_MODEL` | passed to agy as `--model` (`agy models` lists them). Unset: agy's own default |
+
+awl never looks for agy on `PATH`: the model's commands can write folders that are often on it
+(a project's `.venv/bin`). agy runs as you, outside awl's sandbox, so awl skips an agy that the
+model's commands could write or replace (inside the project, under `/tmp`, or in an
+`AWL_SANDBOX_WRITE` folder), and it skips itself (an awl that was once installed as `agy`).
+`/agy` says why one was skipped. A subagent (`awl --sub`) gets no agy tool.
+
+## A call
+
+awl runs, in the folder it started in:
+
+    agy -p PROMPT --output-format json --sandbox --mode accept-edits [--conversation ID] [--model M]
+
+- **Modes.** In awl's plan mode agy gets `--mode plan` and only reads. In every other mode agy may
+  edit files (`accept-edits`). agy's `auto` mode is never asked for: it is not offered to business
+  and enterprise accounts. `--sandbox` turns on agy's own terminal sandbox where the machine has one.
+- **Approval.** The call is gated like a command: Supervised and Auto-accept edits ask first, Auto and
+  Full access run it. With no terminal (`awl -p`), Supervised and Auto-accept edits refuse it.
+- **agy's own permissions.** Headless agy cannot ask you, so it declines what its settings
+  (`~/.gemini/antigravity-cli/settings.json`, `permissions.allow`) do not allow. awl does not change them.
+- **The result** is agy's answer, then `[agy: N turns, X tokens in, Y out; conversation …: ID]`.
+  The model passes that ID as `conversation` to follow up in the same agy conversation.
+- **Limits.** The prompt goes as one argument, so over 100 KB is refused (the model can write details
+  to a file and name it). A call runs up to 30 minutes; Esc or Ctrl-C stops agy with SIGINT.
+- **Errors.** Not signed in: the model is told you need to run `agy` and sign in. A quota error
+  (exit 3): it is told to check `agy usage`. Anything else: agy's status, error and what it printed.
+
+## What to know
+
+- agy's file changes are its own: `/undo` and `/rewind` do not put them back, and awl's guarded
+  files (`.git`, `AGENTS.md`, `.agents/`) are not guarded from agy. Use git.
+- agy's commands run in agy's sandbox (if any), not awl's, with your network and your home folder.
+- The model's own commands still cannot read `~/.gemini`, where agy keeps its login.
+- A folder with no `AGENTS.md` gives awl its `GEMINI.md` (Gemini CLI's and agy's name) instead.
+
+## Gemini through an API
+
+awl can also talk to Gemini directly as an OpenAI-compatible server, billed per token by Google:
+set `AWL_URL` to `https://generativelanguage.googleapis.com/v1beta/openai` with `AWL_KEY` (a Gemini
+API key), or to your Google Cloud project's endpoint with `AWL_KEY_CMD='gcloud auth print-access-token'`.
+Gemini's thought signatures go back with their tool calls on any `*.googleapis.com` host. That route
+does not use a seat; the agy tool does.
