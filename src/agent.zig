@@ -123,6 +123,9 @@ pub fn init(cwd: []const u8) void {
     const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
     ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
     session.view_on = ctx_mode != .compact; // compact never points the model at the session
+    // AWL_ELIDE=off: no elision; only the reset frees context, so the server's cached prefix lasts until then.
+    // AWL_RESET_AT (main.zig reads it): the reset point in percent of the window, 50 to 95.
+    elide_on = !std.mem.eql(u8, sys.getenv("AWL_ELIDE") orelse "", "off");
     const re = effort orelse sys.getenv("AWL_REASONING") orelse "medium";
     if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
         head.add(",\"reasoning_effort\":");
@@ -269,6 +272,7 @@ pub fn sessionStart(how: []const u8) void {
         ctx_limit,
         head.len,
     });
+    w.print(",\"elide\":\"{s}\",\"reset_at\":{d}", .{ if (elide_on) "on" else "off", reset_at });
     var bb: [128]u8 = undefined;
     var cb: [64]u8 = undefined;
     if (gitHead(projectRoot(session.start_cwd), &bb, &cb)) |g| {
@@ -555,11 +559,12 @@ const elided_at = "[old tool output elided to save context; it is in {s} lines {
 /// 8 messages are never touched. The session log keeps the full text.
 /// Editing an old message makes the server's prefix cache miss from there on
 /// (the oldest output sits near the top, so nearly the whole prompt is read
-/// again), so below 80% it only happens when it frees at least 10% of the
-/// window; from 80% on, where the alternative is a context reset, any saving goes.
+/// again), so below the reset point it only happens when it frees at least 10% of the
+/// window; from there on, where the alternative is a context reset, any saving goes.
+/// AWL_ELIDE=off skips it: nothing old is edited and the one reset frees the context.
 var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if it goes ahead
 fn elide() void {
-    if (ctx_limit == 0 or n_msgs > max_index) return;
+    if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
     if (ctx_tokens * 10 < ctx_limit * 6) return;
     const before = msgs.len;
     const target = ctx_limit * 4 / 10;
@@ -596,7 +601,7 @@ fn elide() void {
         nb.add(items[start..end]);
     }
     const freed = ctx_tokens * saved / before;
-    if (count == 0 or (freed * 10 < ctx_limit and ctx_tokens * 10 < ctx_limit * 8)) {
+    if (count == 0 or (freed * 10 < ctx_limit and !overReset())) {
         nb.free();
         if (ctx_tokens * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ ctx_tokens / 1000, ctx_limit / 1000 });
         return;
@@ -1549,18 +1554,25 @@ test "compaction transcript: turn labels inside content are defused" {
 }
 
 /// What happens when the context fills up (AWL_CTX_MODE). fresh (default): elide old tool output at
-/// 60%, each elided output naming its lines in the session view, every tool result carrying the time
-/// and context used, and at 80% a fresh context that points at the view (no summary request).
+/// 60% (AWL_ELIDE=off: none), each elided output naming its lines in the session view, every tool result carrying the time
+/// and context used, and at 80% (AWL_RESET_AT) a fresh context that points at the view (no summary request).
 /// compact: the old path, the same elision with the old marker and a model-written summary at 80%;
 /// it stays only until the full Terminal-Bench run confirms fresh.
 pub const CtxMode = enum { compact, fresh };
 pub var ctx_mode: CtxMode = .fresh;
+pub var elide_on = true; // AWL_ELIDE
+pub var reset_at: u64 = 80; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
+
+/// The prompt is at or past the reset point.
+fn overReset() bool {
+    return ctx_limit > 0 and ctx_tokens * 100 >= ctx_limit * reset_at;
+}
 
 const reset_note =
     \\[Context reset: the context window filled up, so the earlier messages of this task were dropped from your context, not summarized. All of them are in the plain-text log {s}: each message starts with a line {{"n":…,"role":…}} and its text follows unchanged. Before you redo anything, grep that file for the exact errors, paths, values and decisions you need, then read around a hit with offset and limit.]
 ;
 
-/// When the prompt is still over 80% of the window after elision (or the server said it
+/// When the prompt is still over the reset point (AWL_RESET_AT, 80% of the window) after elision (or the server said it
 /// is too long: `force`), start a fresh context: first user message, then one note that names
 /// the session view (where every earlier message is, verbatim) with the latest checklist, the
 /// files read/changed and the newest user message if it was dropped, then the newest messages
@@ -1569,7 +1581,7 @@ const reset_note =
 /// summary the model writes from the conversation serialized to text instead.
 fn compact(force: bool) bool {
     if (n_msgs < 4 or n_msgs > max_index) return false;
-    if (!force and (ctx_limit == 0 or ctx_tokens * 10 < ctx_limit * 8)) return false;
+    if (!force and !overReset()) return false;
     const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ ctx_tokens / 1000, ctx_limit / 1000, session.view_path })

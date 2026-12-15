@@ -128,6 +128,35 @@ if len(harnesses) > 1:
             b_only = sum(y > x for x, y in pairs)
             print(f"  {a} vs {b}: " + stats.verdict(a_only, b_only, a, b))
 
+if len(harnesses) > 1:  # deepagents' harness comparison: tasks every harness passed, or every one failed, tell them nothing
+    split = [t for t in tasks if len({task_rate(h, t) for h in harnesses} - {None}) > 1]
+    if split and len(split) < len(tasks):
+        print(f"\non the {len(split)} of {len(tasks)} tasks that split the harnesses")
+        for h in harnesses:
+            sc = scored([r for r in rows if r["harness"] == h and r["task"] in split])
+            k, n = sum(r["success"] for r in sc), len(sc)
+            print(f"  {h:8} {k}/{n} = {k / n if n else 0:.0%}")
+        print("  (leaving out tasks all passed or all failed overstates the gaps; the full set above is the headline)")
+
+# Efficiency against each task's expected count (arena/tasks/<id>/expected.json, written by
+# arena/expected.py): pooled sum actual / sum expected over passing runs (deepagents' step_ratio),
+# so the number reads the same whatever mix of short and long tasks a run had.
+expected = {}
+for t in tasks:
+    ef = os.path.join(ROOT, "tasks", t, "expected.json")
+    if os.path.exists(ef):
+        expected[t] = json.load(open(ef))
+if expected:
+    print(f"\nagainst expected steps ({len(expected)} of {len(tasks)} tasks have expected.json; passing runs only; 1.00 = as expected)")
+    for h in harnesses:
+        ok = [r for r in rows if r["harness"] == h and r["success"] and r["task"] in expected]
+        cells = []
+        for key, label in (("turns", "turn ratio"), ("tool_calls", "call ratio")):
+            exp = sum(expected[r["task"]].get(key, 0) for r in ok)
+            if exp:
+                cells.append(f"{label} {sum(r.get(key, 0) or 0 for r in ok) / exp:.2f}")
+        print(f"  {h:8} " + ("  ".join(cells) if cells else "no passing runs"))
+
 print("\nper task (passes / runs)")
 w = max([8] + [len(h) + 2 for h in harnesses])
 print(f"{'task':12}" + "".join(f"{h:>{w}}" for h in harnesses))

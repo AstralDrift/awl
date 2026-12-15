@@ -27,6 +27,10 @@ id, text added to the end of the system prompt and its own tool descriptions, so
 model need not cost the others. The table is empty: each entry will be its own A/B (#75). `AWL_PROFILE=FILE` adds
 a file's text instead, `off` turns it off; `arena/evolve.py profile NAME` writes an adopted edit as such a file.
 The `start` record and `/context` name the profile.
+**`AWL_ELIDE` and `AWL_RESET_AT`** ([docs/settings.md](docs/settings.md)). `AWL_ELIDE=off` stops trimming old
+tool outputs at 60% of the window, so no old message changes and the server's cached prompt prefix holds until
+the one context reset; `AWL_RESET_AT=N` moves that reset from 80% to N% (50 to 95; another value is exit 2, like the other numeric settings). The defaults are unchanged
+until an A/B on the local model settles them (#73). The session's `start` record names both.
 
 **The system prompt asks for short reasoning.** It now ends "Be concise: keep your reasoning short and act."
 A/B on the local model (qwen4-35b-a3b), t3 x2 + t4 x2 + t6 x1: model time 993 -> 653 s, reasoning 861k -> 518k

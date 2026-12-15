@@ -16,6 +16,8 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_TIMEOUT` | 600 | seconds without data from the model before a request is given up (`0`: never) |
 | `AWL_CTX` | from the server | context window in tokens, when the server does not report it or reports it for another model |
 | `AWL_CTX_MODE` | fresh | when the context fills: `fresh` (fresh context + session view) or `compact` (model-written summary; kept until the full Terminal-Bench run confirms fresh) |
+| `AWL_ELIDE` | on | `off`: old tool outputs are never trimmed, so the server's cached prompt prefix holds until the one context reset ([using.md](using.md#long-sessions)) |
+| `AWL_RESET_AT` | 80 | the context reset point in percent of the window, 50 to 95 (another value is exit 2) |
 | `AWL_REASONING` | `medium` | `reasoning_effort` to send (`minimal`, `low`, `medium`, `high`, `xhigh`, ...; `off` sends none); `--effort` sets it for one run. Local AI's Qwen defaults to xhigh, about twice the tokens per turn; dropped automatically if a server rejects it |
 | `AWL_MAX_TOKENS` | `65536` | output cap per reply (`max_tokens`; `0` sends none). Generous so heavy thinkers are not cut off. A reply cut off before any tool call gets a note asking the model to continue; one cut off inside a tool call runs nothing and asks for the call again |
 | `AWL_SUMMARY` | unset | with `-p`: a file awl writes one JSON object to when the run ends (status, exit, steps, tool calls, each command's outcome, files written; [docs/embedding.md](embedding.md#run-summary)) |

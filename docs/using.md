@@ -285,11 +285,13 @@ gone when awl exits.
 ## Long sessions
 
 - Old tool outputs are trimmed when the prompt passes 60% of the window; the checklist is never trimmed.
+  Each trim edits an old message, so the server rereads the prompt from there; `AWL_ELIDE=off` trims
+  nothing and leaves the context reset as the only thing that frees room.
 - By default (`AWL_CTX_MODE=fresh`), while awl runs, the session is
   also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
-  limit=…)`), every tool result ends with the run's time and the context used, and at 80% (or when
+  limit=…)`), every tool result ends with the run's time and the context used, and at 80% (`AWL_RESET_AT`; or when
   the server says the request is too long) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the newest user message, and the newest messages. A resumed session that is
   already over the window does this before its first request.
