@@ -1,0 +1,6 @@
+# Client settings.
+
+[retry]
+tries = 8          # attempts in all, the first one included
+base_delay = 0.5   # seconds before the first retry; doubles after each failure
+max_delay = 30     # seconds: no wait between retries is ever longer than this

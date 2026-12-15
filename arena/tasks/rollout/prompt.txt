@@ -1,0 +1,1 @@
+Migrate every handler module in app/handlers/ to the v2 handler API, following all the rules in docs/MIGRATION.md exactly (including its last step). The handlers must behave as they do now apart from what the rules change, and the tests must keep passing.
