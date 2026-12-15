@@ -571,9 +571,9 @@ assert len(r) == 4, len(r)
 assert "agent" in names(r[0]) and "agent" not in names(r[1]) and "agent" not in names(r[2]), [names(q) for q in r]
 assert r[1]["messages"][-1]["content"] == "which row is 42 in big.txt", r[1]["messages"][-1]
 child = json.dumps(r[2]["messages"])
-assert "needle-row 1999" in child and "Plan mode: files are read-only" in child, child[-400:]
-last = r[3]["messages"][-1]
 import re
+assert re.search(r"needle-row 1051\\n\[lines 1-1052 of 3000 \(\d+ bytes\); grep for what you need", child) and "Plan mode: files are read-only" in child, child[-400:]
+last = r[3]["messages"][-1]
 assert last["role"] == "tool" and re.match(r"Row 42 is line 43\.\n\[subagent: 2 requests, \d+ tokens in, 20 out; session \(pass it as session for a follow-up\): /\S+\.jsonl\]\n\[time ", last["content"]), last
 assert "needle-row" not in json.dumps(r[3]["messages"]), "the subagent's read reached the parent"
 s = json.load(open(sys.argv[2]))

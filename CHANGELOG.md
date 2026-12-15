@@ -4,6 +4,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+**`read` without a limit shows about 16 KB.** A larger file stops at the last whole line that fits and ends
+with `[lines 1-N of M (B bytes); grep for what you need, or read on with offset=N+1 limit=2000]`; an explicit
+`limit` still returns up to 2000 lines (64 KiB). On the local model (arena `needle`, a value in a 58 KB
+config), runs that read the whole file sent ~43k tokens on every later turn: median prompt tokens over 10 runs
+89.6k -> 25.8-41.6k, with t1-t4 all passing. Lines that do not fit are no longer skipped while later ones
+print, so the range a note names is always the range shown.
+
 ## v0.3.0 (2026-12-14)
 
 **Release debug files.** Each release also attaches `awl-linux-<arch>.debug`, the same link as the binary with its
