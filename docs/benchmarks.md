@@ -26,6 +26,14 @@ can be trusted (`arena/stats.py`, tested by `python3 arena/test_stats.py`):
 - **Baseline flags:** a median is marked `!` only when it is more than 10% worse than the
   baseline and the gap is larger than the run-to-run spread.
 
+- **Tasks that split the harnesses:** a second pass line over only the tasks where the harnesses
+  differ. Tasks every harness passed or every one failed say nothing about the gap, but leaving
+  them out also overstates it, so the full set stays the headline.
+- **Against expected steps:** where a task has `expected.json` (`{"turns": N, "tool_calls": M}`),
+  each harness's pooled turn and call ratio over its passing runs; 1.00 is as expected.
+  `python3 arena/expected.py RESULTS.jsonl --write` writes them from a run's passing awl runs
+  (at least two per task). Check them by hand before committing: they define "as expected".
+
 `arena/tb_report.py` does the same for Harbor jobs: a trial that errored before the tests ran
 (`E`) is left out of the score and counted, and each pass rate has its interval.
 

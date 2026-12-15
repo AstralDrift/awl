@@ -104,3 +104,16 @@ if len(rs) > len(agents) or len(agents) > 1:
     for a in agents:
         group = [r for r in rs if r["agent"] == a]
         print(line(f"{a:<{aw}}  {len(group)} jobs  ", group))
+
+if len(agents) > 1:  # tasks every agent passed, or every one failed, tell the agents nothing apart
+    def rate(a, t):
+        m = [r["trials"][t] for r in rs if r["agent"] == a and t in r["trials"] and r["trials"][t] != "E"]
+        return m.count("pass") / len(m) if m else None
+
+    split = [t for t in tasks if len({rate(a, t) for a in agents} - {None}) > 1]
+    if split and len(split) < len(tasks):
+        print(f"\non the {len(split)} of {len(tasks)} tasks that split the agents")
+        for a in agents:
+            m = [r["trials"][t] for r in rs if r["agent"] == a for t in split if t in r["trials"] and r["trials"][t] != "E"]
+            print(f"{a:<{aw}}  {m.count('pass')}/{len(m)} pass")
+        print("(leaving out tasks all passed or all failed overstates the gaps; the full set above is the headline)")
