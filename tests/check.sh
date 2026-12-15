@@ -6,12 +6,62 @@ fail() { echo "CHECK FAIL: $*"; exit 1; }
 ok() { echo "ok  $*"; }
 
 size=$(stat -c %s "$B")
-echo "    size $size B (reported, not checked)"
+budget=904000 # release builds; raise it in the commit that earns the bytes (860000 -> 904000: #57-#66 merged, release x86_64 888192 B)
+echo "    size $size B (release: budget $budget B)"
 
 # Source rules ('== {}', test imports) moved to tests/lint.sh (zig build lint).
 
 file "$B" | grep -q 'statically linked' || fail "not static"
 ok "static"
+
+# Release builds (stripped) panic through shortPanic: one line, exit 134, no stack trace, so
+# unwind tables would be dead bytes. A Debug build keeps them for std's full panic trace, and
+# neither check applies to it. A core is unwound with the .debug file `zig build release` writes
+# beside the binary: it must be the same link.
+if file "$B" | grep -q 'not stripped'; then
+  echo "skip unwind tables, short panic and size (Debug build)"
+else
+  [ "$size" -le $budget ] || fail "release binary is $size B, over the $budget B budget in tests/check.sh"
+  ok "release binary within the $budget B budget"
+  # A program header, not a section: the shipped awl-linux-* file has no section headers.
+  if command -v readelf >/dev/null; then
+    ! readelf -lW "$B" | grep -q GNU_EH_FRAME || fail "unwind tables (PT_GNU_EH_FRAME) in a release binary"
+    ok "no unwind tables"
+  else
+    [ "${CI:-}" = true ] && fail "no readelf: the unwind-table and build-id checks cannot run"
+    echo "skip unwind tables (no readelf)"
+  fi
+  case $(basename "$B") in awl-linux-*)
+    D=$B.debug
+    [ -f "$D" ] || fail "no $D beside a release binary"
+    # The shipped file is the .debug file's first $size bytes, but for the section header
+    # fields (e_shoff at 40, e_shnum and e_shstrndx at 60).
+    cmp -s -n 40 "$B" "$D" && cmp -s -i 48 -n 12 "$B" "$D" && cmp -s -i 64 -n $((size - 64)) "$B" "$D" ||
+      fail "$D is not the link $B was cut from"
+    if command -v readelf >/dev/null; then
+      readelf -SW "$D" | grep -q ' \.debug_frame ' && readelf -SW "$D" | grep -q ' \.symtab ' ||
+        fail "$D has no .debug_frame or .symtab"
+    fi
+    ok "$(basename "$D") is the same link, with symbols and .debug_frame"
+    # gdb matches a core to its .debug by this id; it hashes only the shipped bytes, which
+    # are the same on every machine (scripts/strip.zig).
+    if command -v readelf >/dev/null; then
+      id=$(readelf -n "$B" | sed -n 's/^ *Build ID: //p')
+      python3 -c 'import hashlib,sys
+b=bytearray(open(sys.argv[1],"rb").read()); i=bytes.fromhex(sys.argv[2]); n=b.find(i,0,4096)
+assert len(i)==16 and n>0 and any(i); b[n:n+16]=bytes(16)
+sys.exit(hashlib.sha256(b).digest()[:16]!=i)' "$B" "$id" 2>/dev/null ||
+        fail "build id '$id' is not the SHA-256 of the shipped bytes"
+      ok "build id $id, from the shipped bytes"
+    fi
+    ;;
+  esac
+  # 4 MB of address space is less than the arena reserves at start: the mmap fails and panics.
+  code=0
+  msg=$(bash -c 'ulimit -c 0; ulimit -v 4000; exec "$0" -p hi' "$B" 2>&1 >/dev/null) || code=$?
+  [ "$code" = 134 ] && [ "$msg" = "awl: panic: mmap" ] || fail "release panic: exit $code, stderr '$msg' (want 134, 'awl: panic: mmap')"
+  ok "release panic prints one line and exits 134"
+fi
 
 idle=$("$B" --idle-rss)
 echo "    idle RSS ${idle} KB (reported, not checked)"

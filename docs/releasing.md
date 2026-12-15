@@ -36,13 +36,24 @@ a cross build from any host. A plain `zig build` targets your own CPU, so its by
 `(unknown)` in place of the commit, so build from a git checkout of the tag to match. The Release
 workflow builds on x86_64 and arm64 runners and publishes only if all four builds are identical.
 
+Each binary also has `awl-linux-<arch>.debug` beside it: the same link before
+`scripts/strip.zig` cut it to its loaded bytes, with the symbol table, DWARF and `.debug_frame`.
+The binary has no symbols and no unwind tables, so gdb unwinds a core from it only with this
+file: `gdb awl-linux-x86_64.debug core` (names, lines and arguments). It holds build
+paths, so its bytes differ between machines and it is not in `SHA256SUMS`; the attestation
+covers it. Both files carry the same GNU build-id, the SHA-256 of the binary with the id
+zeroed, so it is the same on every machine: `readelf -n` prints it, and gdb warns that the core
+may not match when the `.debug` is from another build. In the Release workflow's build job,
+`tests/check.sh` checks on each runner, before upload, that the binary is the `.debug` file's
+first bytes and that its build-id is that hash.
+
 ## Checks
 
 | Command | What it checks | Where it runs |
 |---|---|---|
 | `zig build lint` | `zig fmt`, the `== {}` and test-import rules, the Zig version matches in its four places, no arena/LOG.md promise older than two weeks, every src commit over main names a size/RSS/startup figure, shellcheck, ruff (pyflakes), actionlint | CI `lint` job; locally, `mise install` gives the pinned tools |
 | `zig build test` | unit tests in Debug (overflow, bounds and `unreachable` checks on) | CI on x86_64 and aarch64 |
-| `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; reports size and idle RSS | CI, numbers in each run's summary |
+| `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary within the size budget, with no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports idle RSS | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
 | `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64, aarch64) and 22.04, for the host build and for the release binary (needs Linux and bubblewrap) |
 | CI `platforms` job | the sandbox suite as root, on Fedora and on Debian; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI; `arch` runs the sandbox suite on Arch Linux |
 

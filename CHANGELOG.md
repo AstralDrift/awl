@@ -6,6 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Release debug files.** Each release also attaches `awl-linux-<arch>.debug`, the same link as the binary with its
+symbols and DWARF, so `gdb awl-linux-x86_64.debug core` names the frames of a crash. Both carry one GNU build-id, the
+hash of the shipped bytes, and gdb warns when a `.debug` from another build is paired with a core. Release binaries no
+longer carry unwind tables nothing read: x86_64 898968 -> 844104 B, aarch64 828224 -> 726688 B.
+
 **The sandbox shuts the kernel keyring, io_uring and vsock** ([docs/safety.md](docs/safety.md)). A seccomp
 filter in every sandboxed command and in the sandbox's own processes makes `add_key`, `keyctl`,
 `request_key`, `io_uring_*` and `socket(AF_VSOCK)` fail with EPERM, for 32-bit and x32 programs too, and

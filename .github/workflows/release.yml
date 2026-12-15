@@ -1,7 +1,8 @@
 name: Release
 
 # Push a tag vX.Y.Z (matching build.zig.zon's version) on a main commit that passed CI to
-# publish awl-linux-x86_64, awl-linux-aarch64 and SHA256SUMS. Both runners build both
+# publish awl-linux-x86_64, awl-linux-aarch64 and SHA256SUMS (and each binary's .debug file
+# for crash cores, from the same link but not byte-reproducible). Both runners build both
 # binaries with scripts/release.sh; the release goes out only if all four builds are
 # byte-identical, with a signed build provenance attestation. Run it by hand
 # (workflow_dispatch) on a branch to check reproducibility without publishing; on a tag it
@@ -61,7 +62,7 @@ jobs:
       - run: echo "XDG_CACHE_HOME=$RUNNER_TEMP/cache" >>"$GITHUB_ENV" # where release.sh keeps the pinned Zig
       - name: Release build (pinned Zig, checked against ziglang.org's sha256)
         run: scripts/release.sh
-      - name: The unit tests pass (a Debug build of the same source), and the release bytes pass every suite
+      - name: The unit tests pass (a Debug build of the same source), and the release bytes pass every suite and budget
         env:
           CI: "true" # no check may skip
         run: |
@@ -70,11 +71,12 @@ jobs:
           "$rel" --version
           "$XDG_CACHE_HOME/awl-release/zig-$arch-linux-0.16.0/zig" build test
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo >/dev/null # cargo: the sandbox test builds with it
+          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo hyperfine >/dev/null # cargo: the sandbox test builds with it
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts >/dev/null
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
+          sh tests/check.sh "$rel" # budgets, and the .debug beside it is the link it was cut from
           bash tests/e2e.sh "$rel"
           bash tests/embed.sh "$rel"
           PATH="$XDG_CACHE_HOME/awl-release/zig-$arch-linux-0.16.0:$PATH" bash tests/sandbox.sh "$rel" # zig: the sandbox test builds with it
@@ -140,4 +142,5 @@ jobs:
             echo "Both binaries were built on x86_64 and on aarch64 runners and were identical."
           } >notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "awl $GITHUB_REF_NAME" \
-            --verify-tag --notes-file notes.md --generate-notes awl-linux-x86_64 awl-linux-aarch64 SHA256SUMS
+            --verify-tag --notes-file notes.md --generate-notes awl-linux-x86_64 awl-linux-aarch64 SHA256SUMS \
+            awl-linux-x86_64.debug awl-linux-aarch64.debug
