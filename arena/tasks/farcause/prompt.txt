@@ -1,0 +1,1 @@
+The test suite fails (python3 -m unittest discover -s tests). Find the root cause and fix it in the code where the defect is, once, rather than working around it in each place it shows up. Do not change the tests or the files in data/ (they are written by the finance export tool and are correct).

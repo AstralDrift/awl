@@ -24,7 +24,9 @@ no model.
     python3 arena/report.py [results.jsonl] [--accept]        # the table for a finished run
 
 - Tiers (`arena/tiers.txt`): `t1` and `t2` are short fixes, `t3` real coding and build tasks,
-  `t4` long tasks, `t5` 40 to 100 steps in a small context window.
+  `t4` long tasks, `t5` 40 to 100 steps in a small context window, `t6` tasks that stress the
+  harness itself (edit precision, small-window recall, buried failures, long-running commands,
+  output floods, homonym renames).
 - `--h` names the harnesses to run on the same tasks (default `"awl pi"`; `all` adds `omp` and
   `grok`). A second harness is there as a reference point: it shows whether a task or the model
   got harder, as opposed to awl getting worse. Each must be installed; adapters are in
