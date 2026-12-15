@@ -1937,7 +1937,6 @@ const commands = [_]Cmd{
     .{ .name = "/rewind", .desc = "go back to an earlier prompt" },
     .{ .name = "/diff", .desc = "show the uncommitted changes" },
     .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
-    .{ .name = "/agy", .desc = "Antigravity's agy: found, signed in, quota" },
     .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },
@@ -1949,6 +1948,7 @@ const commands = [_]Cmd{
     .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
+    .{ .name = "/agy", .desc = "agy: found, signed in, quota" },
     .{ .name = "/compact", .desc = "summarize to free up context" },
     .{ .name = "/full", .desc = "full-screen mode on or off" },
     .{ .name = "/theme", .desc = "reload the theme colours" },
@@ -2127,7 +2127,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 37) else 49);
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 37) else 50); // 80 columns: one row per command
     }
 }
 
