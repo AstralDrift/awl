@@ -4,7 +4,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
-## Unreleased
+## v0.3.0 (2026-12-14)
 
 **Release debug files.** Each release also attaches `awl-linux-<arch>.debug`, the same link as the binary with its
 symbols and DWARF, so `gdb awl-linux-x86_64.debug core` names the frames of a crash. Both carry one GNU build-id, the
