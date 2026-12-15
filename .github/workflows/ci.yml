@@ -79,6 +79,8 @@ jobs:
         run: zig build sandbox
       - name: Offline arena proxy test
         run: python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
+      - name: Offline arena statistics test
+        run: python3 arena/test_stats.py
       - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
         run: bash arena/test_night.sh
 
