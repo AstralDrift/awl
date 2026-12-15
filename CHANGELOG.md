@@ -22,6 +22,11 @@ model prefix, agy's effort-suffixed model slugs, the 1M-token default window for
 A Google endpoint still works as any OpenAI-compatible server (`AWL_URL` with `AWL_KEY` or `AWL_KEY_CMD`),
 and thought signatures still go back with their calls.
 
+**Per-model profiles (`AWL_PROFILE`).** A table in `src/prompts.zig` can give a model, matched by a part of its
+id, text added to the end of the system prompt and its own tool descriptions, so a prompt edit that helps one
+model need not cost the others. The table is empty: each entry will be its own A/B (#75). `AWL_PROFILE=FILE` adds
+a file's text instead, `off` turns it off; `arena/evolve.py profile NAME` writes an adopted edit as such a file.
+The `start` record and `/context` name the profile.
 **`AWL_ELIDE` and `AWL_RESET_AT`** ([docs/settings.md](docs/settings.md)). `AWL_ELIDE=off` stops trimming old
 tool outputs at 60% of the window, so no old message changes and the server's cached prompt prefix holds until
 the one context reset; `AWL_RESET_AT=N` moves that reset from 80% to N% (50 to 95; another value is exit 2, like the other numeric settings). The defaults are unchanged

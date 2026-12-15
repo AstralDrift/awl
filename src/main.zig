@@ -56,6 +56,7 @@ const usage =
     \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS AWL_MAX_STEPS
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
+    \\     AWL_PROFILE (auto: by model id; off; FILE: its text ends the system prompt)
     \\     AWL_AGENTS (off) AWL_WELCOME (off: one line)
     \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,tokens,branch,dir,session,agents or off)
     \\     AWL_SANDBOX (off: no sandbox) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir

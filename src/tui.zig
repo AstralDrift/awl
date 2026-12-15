@@ -1412,6 +1412,7 @@ fn command(text: []const u8) ?bool {
         o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctx_tokens)) / 1000});
         if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctx_tokens * 100 / agent.ctx_limit });
         o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, tools.modeName(tools.mode) });
+        if (!std.mem.eql(u8, agent.profile, "none")) o.print(" · profile {s}", .{agent.profile});
         agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
