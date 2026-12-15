@@ -71,6 +71,8 @@ const usage =
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
     \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
+    \\     AWL_ELIDE (off: never trim old tool outputs; the cache prefix lasts to the reset)
+    \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 80)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
     \\     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
     \\     AWL_TOOL_DIR (desktop helpers like notify-send: looked for here, then /usr/local/bin, /usr/bin, /bin; never PATH)
