@@ -29,6 +29,8 @@ var why_b: [700]u8 = undefined;
 
 /// A prompt goes to agy as one argument: Linux caps one at 128 KiB.
 pub const max_prompt = 100 * 1024;
+/// The exit status the tool reports for an agy that awl stopped at its time limit.
+pub const timed_out: u32 = 124;
 
 pub fn find() void {
     path = "";
@@ -82,6 +84,13 @@ fn take(p: []const u8) bool {
     return true;
 }
 
+/// A conversation id as agy names one (letters, digits, - _ . :), so it cannot be a flag.
+pub fn validConversation(c: []const u8) bool {
+    if (c.len == 0 or c.len > 200 or c[0] == '-') return false;
+    for (c) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.' or ch == ':')) return false;
+    return true;
+}
+
 /// agy's argv for one call, the strings in `a`: headless, its JSON result on stdout, its terminal
 /// sandbox on. awl's plan mode is agy's (it only reads); otherwise agy may edit files and asks
 /// nobody about commands (headless agy declines what its settings do not allow). agy's auto mode
@@ -89,7 +98,9 @@ fn take(p: []const u8) bool {
 pub fn argv(a: std.mem.Allocator, prompt: []const u8, conversation: ?[]const u8, plan: bool) ![*:null]const ?[*:0]const u8 {
     var l: [12]?[*:0]const u8 = undefined;
     var n: usize = 0;
-    for ([_][]const u8{ "-p", prompt, "--output-format", "json", "--sandbox", "--mode", if (plan) "plan" else "accept-edits" }) |s| {
+    // A prompt that starts with "-" could read as one of agy's flags: a space in front keeps it text.
+    const p = if (prompt.len > 0 and prompt[0] == '-') try std.mem.concat(a, u8, &.{ " ", prompt }) else prompt;
+    for ([_][]const u8{ "-p", p, "--output-format", "json", "--sandbox", "--mode", if (plan) "plan" else "accept-edits" }) |s| {
         l[n] = (try a.dupeZ(u8, s)).ptr;
         n += 1;
     }
@@ -145,11 +156,13 @@ pub fn report(r: ?Result, stdout: []const u8, stderr: []const u8, code: u32, out
             out.add("agy is not signed in. The user runs `agy` once in a terminal and signs in (a Gemini Enterprise seat: Use Business Account); then call again.");
         } else if (code == 3) {
             out.add("agy reported a quota error: the seat's usage is used up, or not allowed for now (`agy usage` shows it; /agy in awl too).");
+        } else if (code == timed_out) {
+            out.add("agy ran past awl's 30 minutes for a subagent and was stopped; ask for a smaller step, or follow up in its conversation if it named one");
         } else if (code == 127) {
             out.add("agy could not be started");
         } else out.add("agy gave no result");
         if (said.len > 0) out.print("\nagy said: {s}", .{said[0..@min(said.len, 2000)]});
-        if (code != 0) out.print("\n[exit {d}]", .{code});
+        if (code != 0 and code != timed_out) out.print("\n[exit {d}]", .{code});
         return false;
     };
     const status = sv(res.status);
@@ -232,6 +245,10 @@ test "argv: headless JSON, sandboxed, plan only in plan mode, follow-up and mode
     const pv = try argv(fba.allocator(), "look", null, true);
     try t.expectEqualStrings("plan", std.mem.span(pv[7].?));
     try t.expect(pv[8] == null or !std.mem.eql(u8, std.mem.span(pv[8].?), "--conversation"));
+    const dv = try argv(fba.allocator(), "--dangerously-skip-permissions", null, false);
+    try t.expectEqualStrings(" --dangerously-skip-permissions", std.mem.span(dv[2].?));
+    try t.expect(validConversation("c-9") and validConversation("8f3e2a1c-77b0_x.y:z"));
+    try t.expect(!validConversation("--dangerously-skip-permissions") and !validConversation("a b") and !validConversation(""));
 }
 
 test "find: AWL_AGY off, relative, missing; never awl itself" {

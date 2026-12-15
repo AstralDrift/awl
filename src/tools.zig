@@ -513,8 +513,13 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             verdict.status = .invalid;
             return r;
         }
-        if (!try gate(name, false, p.prompt.v, out)) return r;
         const conv: ?[]const u8 = if (p.conversation) |x| (if (x.v.len > 0) x.v else null) else null;
+        if (conv) |c| if (!agy.validConversation(c)) {
+            out.add("not run: conversation must be the id an earlier agy result named (letters, digits, - _ . :)");
+            verdict.status = .invalid;
+            return r;
+        };
+        if (!try gate(name, false, p.prompt.v, out)) return r;
         const av = agy.argv(a, p.prompt.v, conv, mode == .plan) catch return badArgs(out, name, args, &r);
         r.ok = try runAgy(a, av, out);
     } else if (eq(u8, name, "fetch")) {
@@ -2075,6 +2080,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         return error.Cancel;
     }
     if (timed_out) {
+        last_exit = agy.timed_out;
         if (kind == .bash) summary.ran = .timed_out;
         out.print("\n[timed out after {d} s; process group killed]", .{timeout_ms / 1000});
         return false;
