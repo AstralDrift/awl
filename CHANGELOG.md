@@ -24,7 +24,7 @@ and thought signatures still go back with their calls.
 
 **`AWL_ELIDE` and `AWL_RESET_AT`** ([docs/settings.md](docs/settings.md)). `AWL_ELIDE=off` stops trimming old
 tool outputs at 60% of the window, so no old message changes and the server's cached prompt prefix holds until
-the one context reset; `AWL_RESET_AT=N` moves that reset from 80% to N% (50 to 95). The defaults are unchanged
+the one context reset; `AWL_RESET_AT=N` moves that reset from 80% to N% (50 to 95; another value is exit 2, like the other numeric settings). The defaults are unchanged
 until an A/B on the local model settles them (#73). The session's `start` record names both.
 
 **The system prompt asks for short reasoning.** It now ends "Be concise: keep your reasoning short and act."

@@ -1262,13 +1262,18 @@ EOF
 for at in "" 85; do
   want=5; [ "$at" = 85 ] && want=6
   serve "$W/rat.json" --ctx 3000
-  (cd "$W" && AWL_ELIDE=off AWL_RESET_AT=$at "$AWL" -p go >/dev/null 2>"$W/o")
+  (cd "$W" && env AWL_ELIDE=off ${at:+AWL_RESET_AT=$at} "$AWL" -p go >/dev/null 2>"$W/o")
   got=$(python3 -c "
 import json, sys
 reqs = [json.loads(l)['messages'] for l in open('$LOG')]
 print(next((i for i, r in enumerate(reqs) if any(m['role'] == 'user' and m['content'].startswith('[Context reset:') for m in r)), -1))")
   [ "$got" = "$want" ] && ok "AWL_RESET_AT=${at:-unset}: the reset comes before request $want" || bad "AWL_RESET_AT=${at:-unset}" "reset before request $got, want $want; $(tail -3 "$W/o")"
   stop
+done
+for v in 96 85%; do
+  (cd "$W" && AWL_RESET_AT=$v "$AWL" -p go >/dev/null 2>"$W/o")
+  rc=$?
+  [ $rc -eq 2 ] && grep -q "AWL_RESET_AT" "$W/o" && ok "AWL_RESET_AT=$v: exit 2 before any request" || bad "AWL_RESET_AT=$v" "rc=$rc $(cat "$W/o")"
 done
 
 # 8c. compaction (AWL_CTX_MODE=compact): over 80% after elision -> summary request (no tools), history rebuilt

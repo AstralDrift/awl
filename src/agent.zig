@@ -120,9 +120,8 @@ pub fn init(cwd: []const u8) void {
     ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
     session.view_on = ctx_mode != .compact; // compact never points the model at the session
     // AWL_ELIDE=off: no elision; only the reset frees context, so the server's cached prefix lasts until then.
-    // AWL_RESET_AT: the reset point in percent of the window (50 to 95; default 80).
+    // AWL_RESET_AT (main.zig reads it): the reset point in percent of the window, 50 to 95.
     elide_on = !std.mem.eql(u8, sys.getenv("AWL_ELIDE") orelse "", "off");
-    reset_at = resetAt(sys.getenv("AWL_RESET_AT"));
     const re = effort orelse sys.getenv("AWL_REASONING") orelse "medium";
     if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
         head.add(",\"reasoning_effort\":");
@@ -1531,28 +1530,11 @@ test "compaction transcript: turn labels inside content are defused" {
 pub const CtxMode = enum { compact, fresh };
 pub var ctx_mode: CtxMode = .fresh;
 pub var elide_on = true; // AWL_ELIDE
-pub var reset_at: u64 = 80; // AWL_RESET_AT: percent of the window
-
-/// AWL_RESET_AT's value: a whole percent from 50 to 95; anything else is the default 80.
-fn resetAt(v: ?[]const u8) u64 {
-    const n = std.fmt.parseInt(u64, v orelse return 80, 10) catch return 80;
-    return if (n >= 50 and n <= 95) n else 80;
-}
+pub var reset_at: u64 = 80; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
 
 /// The prompt is at or past the reset point.
 fn overReset() bool {
     return ctx_limit > 0 and ctx_tokens * 100 >= ctx_limit * reset_at;
-}
-
-test "AWL_RESET_AT: 50 to 95, else 80" {
-    try std.testing.expectEqual(@as(u64, 80), resetAt(null));
-    try std.testing.expectEqual(@as(u64, 85), resetAt("85"));
-    try std.testing.expectEqual(@as(u64, 50), resetAt("50"));
-    try std.testing.expectEqual(@as(u64, 95), resetAt("95"));
-    try std.testing.expectEqual(@as(u64, 80), resetAt("96"));
-    try std.testing.expectEqual(@as(u64, 80), resetAt("49"));
-    try std.testing.expectEqual(@as(u64, 80), resetAt("85%"));
-    try std.testing.expectEqual(@as(u64, 80), resetAt(""));
 }
 
 const reset_note =

@@ -207,6 +207,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     agent.max_steps = num("AWL_MAX_STEPS", usize, 200);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
+    agent.reset_at = num("AWL_RESET_AT", u64, 80);
+    if (agent.reset_at < 50 or agent.reset_at > 95) die("AWL_RESET_AT must be 50 to 95 (percent of the window)", .{});
     _ = num("AWL_MAX_TOKENS", u32, 65536); // agent.zig reads it again (0: no cap)
     _ = num("AWL_THINK_BUDGET", u32, 0); // agent.zig reads it again
     const timeout_s = num("AWL_TIMEOUT", u32, 600);
