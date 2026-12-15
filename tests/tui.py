@@ -1625,7 +1625,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 24 of 24 \u00b7 14 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 25 of 25 \u00b7 15 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)

@@ -34,6 +34,12 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_MODE` | `auto` | `ask` (Supervised: approve commands and edits), `edits` (Auto-accept edits: approve commands), `auto` (Auto: approve the network), `full` (Full access: no prompts but guarded files) or `plan` (read-only); the names work too (`supervised`, `auto-accept-edits`, `full-access`). [safety.md](safety.md) has what each allows |
 | `AWL_STATUS` | `model,ctx,mode,net,tokens,branch,agents` | items of the status line under the prompt, in order (one that does not fit is left out): `model`, `ctx`, `mode`, `net` (“network on” while commands have the network), `tokens` (input ↑ and output ↓ tokens since awl started; `~` when much of it is estimated), `branch`, `dir`, `session`, `agents` (background agents running or waiting); `off` hides it |
 | `AWL_WELCOME` | on | `off`: no owl emblem, and the startup text is one line. The emblem shows on a fresh start in a terminal at least 28 rows by 29 columns, animated for about 1.6 s (a key ends it); `NO_COLOR` and `--full` draw it still, resume leaves it out |
+| `AWL_ADVISOR` | unset | a stronger model that the `advisor` tool asks for a second opinion ([docs/advisor.md](advisor.md)) |
+| `AWL_ADVISOR_URL` | awl's server | the advisor's server, in `AWL_URL`'s form; awl's own key does not go there |
+| `AWL_ADVISOR_KEY` | unset | the advisor's bearer token |
+| `AWL_ADVISOR_KEY_CMD` | unset | a command that prints the advisor's token |
+| `AWL_ADVISOR_CMD` | unset | a headless command used as the advisor instead (`gemini -p`, `claude -p`): the prompt on stdin, the answer on stdout |
+| `AWL_ADVISOR_MAX` | `3` | advisor calls per prompt |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |
 | `AWL_THINK_MAX` | unset | `N`: a reply that has thought past N tokens is stopped, its reasoning so far stays in the history, and the next request asks the model to act without thinking (opt-in; cut one first think from ~16 min to ~3 min on a 33B model) |

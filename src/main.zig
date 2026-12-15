@@ -58,6 +58,9 @@ const usage =
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
     \\     AWL_PROFILE (auto: by model id; off; FILE: its text ends the system prompt)
     \\     AWL_AGENTS (off) AWL_WELCOME (off: one line)
+    \\     AWL_ADVISOR (a stronger model the advisor tool asks) AWL_ADVISOR_URL (its server)
+    \\     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
+    \\     AWL_ADVISOR_MAX (advisor calls per prompt, default 3; docs/advisor.md)
     \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,tokens,branch,dir,session,agents or off)
     \\     AWL_SANDBOX (off: no sandbox) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
@@ -86,6 +89,25 @@ const usage =
 fn num(comptime name: []const u8, comptime T: type, default: T) T {
     const s = sys.getenv(name) orelse return default;
     return std.fmt.parseInt(T, s, 10) catch die(name ++ " must be a whole number, not \"{s}\"", .{s});
+}
+
+/// AWL_ADVISOR*: the model (or headless command) the advisor tool asks; checked at start, as AWL_MODE is.
+fn advisorSettings() void {
+    const getenv = struct { // a blank value is unset
+        fn f(name: []const u8) ?[]const u8 {
+            const v = sys.getenv(name) orelse return null;
+            return if (std.mem.trim(u8, v, " \t").len == 0) null else v;
+        }
+    }.f;
+    const t = &tools.advisor;
+    t.model = getenv("AWL_ADVISOR");
+    t.cmd = getenv("AWL_ADVISOR_CMD");
+    t.server = .{ .url = getenv("AWL_ADVISOR_URL"), .key = getenv("AWL_ADVISOR_KEY"), .key_cmd = getenv("AWL_ADVISOR_KEY_CMD") };
+    t.max = num("AWL_ADVISOR_MAX", usize, 3);
+    if (t.server.url) |u| {
+        if (t.model == null) die("AWL_ADVISOR_URL needs AWL_ADVISOR, the advisor's model", .{});
+        _ = http.parseUrl(u) catch die("AWL_ADVISOR_URL must look like http://127.0.0.1:12434 or https://host/prefix", .{});
+    }
 }
 
 fn die(comptime f: []const u8, a: anytype) noreturn {
@@ -226,6 +248,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
     if (sys.getenv("AWL_MODE")) |s| tools.mode = tools.parseMode(s) orelse die("AWL_MODE must be ask (supervised), edits, auto, full or plan", .{});
     if (skip_perms) tools.mode = .auto;
+    advisorSettings();
 
     // A repository's own skills (.agents/skills) are text its authors put in front of the model:
     // they load in a trusted folder only. -p and --bg never ask.

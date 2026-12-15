@@ -11,7 +11,7 @@ D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
 export XDG_STATE_HOME=$W/state
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL
+unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -102,6 +102,7 @@ assert "search files too (ls, grep, rg, find)" in bash, bash
 lines = m[0]["content"].split("\n")
 assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act." and lines[1].startswith("Working directory: "), m[0]["content"]
 assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
+assert "advisor" not in m[0]["content"], m[0]["content"]  # no AWL_ADVISOR: no advisor line, no advisor tool
 assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
 rd = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "read"][0]
 assert "Up to 2000 lines per call" in rd and "first 8 KB and last 12 KB" in bash, (rd, bash)
@@ -627,6 +628,65 @@ s = json.load(open(sys.argv[2]))
 assert s["status"] == "done" and s["tool_calls"] == {"agent": 1}, s
 EOF2
 [ $rc -eq 0 ] && [ "$out" = "parent done" ] && [ ! -e "$W/sub/made.txt" ] && ok "agent tool: parent exit 0, its own reply, nothing written" || bad "agent tool run" "rc=$rc out=$out made: $(ls "$W/sub")"
+stop
+# 2j. the advisor tool (AWL_ADVISOR): a child awl on another model at its own server and key. The
+# parent's key never reaches that server; the files named are attached; AWL_ADVISOR_MAX caps the calls.
+mkdir -p "$W/adv"
+printf 'def check(a, b):\n    return a == b\n' >"$W/adv/auth.py"
+echo '[{"content":"Use hmac.compare_digest."}]' >"$W/adv-big.json"
+serve "$W/adv-big.json"
+ALOG=$LOG APORT=$PORT APID=$SPID
+keep
+cat >"$W/adv-small.json" <<'EOF2'
+[{"tool_calls":[{"name":"advisor","arguments":{"question":"is this token check safe?","files":["auth.py"]}}]},
+ {"tool_calls":[{"name":"advisor","arguments":{"question":"and now?"}},{"name":"advisor","arguments":{"question":"one more"}}]},
+ {"content":"small done"}]
+EOF2
+serve "$W/adv-small.json"
+out=$(cd "$W/adv" && AWL_KEY=parent-key AWL_ADVISOR=big-model AWL_ADVISOR_URL=http://127.0.0.1:$APORT AWL_ADVISOR_KEY=adv-key AWL_ADVISOR_MAX=2 "$AWL" -p "harden auth" 2>"$W/err")
+rc=$?
+python3 - "$LOG" "$ALOG" <<'EOF2' && ok "advisor tool: another model, server and key; files attached; the parent's key stays home; capped per prompt" || bad "advisor tool" "rc=$rc out=$out $(tail -3 "$W/err")"
+import json, re, sys
+small = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+big = [json.loads(l) for l in open(sys.argv[2]) if "/chat/completions" in l]
+tool = [t for t in small[0]["tools"] if t["function"]["name"] == "advisor"]
+assert tool and "At most 2 calls per prompt" in tool[0]["function"]["description"], [t["function"]["name"] for t in small[0]["tools"]]
+assert len(big) == 2, len(big)
+assert all(q["model"] == "big-model" and q["_auth"] == "Bearer adv-key" for q in big), [(q["model"], q["_auth"]) for q in big]
+assert "parent-key" not in open(sys.argv[2]).read()
+assert all(q["_auth"] == "Bearer parent-key" for q in small)
+assert "advisor" not in [t["function"]["name"] for t in big[0]["tools"]] and "agent" not in [t["function"]["name"] for t in big[0]["tools"]]
+ask = big[0]["messages"][-1]["content"]
+assert ask.startswith("You are advising another coding agent") and "<question>\nis this token check safe?\n</question>" in ask and '<file path="auth.py">' in ask and "return a == b" in ask, ask
+r1 = small[1]["messages"][-1]["content"]
+assert re.match(r"Use hmac\.compare_digest\.\n\[subagent: 1 requests, \d+ tokens in, \d+ out; session .*\]\n\[advisor: 1 of 2 calls left for this prompt\]", r1), r1
+t2 = [m["content"] for m in small[2]["messages"] if m["role"] == "tool"][-2:]
+assert "[advisor: 0 of 2 calls left" in t2[0] and t2[1].startswith("not run: the advisor has answered 2 times"), t2
+EOF2
+[ $rc -eq 0 ] && [ "$out" = "small done" ] || bad "advisor tool run" "rc=$rc out=$out"
+stop
+kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
+# AWL_ADVISOR_CMD: any headless command; the prompt on its stdin, its stdout the advice.
+cat >"$W/adv-cmd.json" <<'EOF2'
+[{"tool_calls":[{"name":"advisor","arguments":{"question":"review this","files":["auth.py"]}}]},
+ {"tool_calls":[{"name":"advisor","arguments":{"question":"FAILME"}}]},
+ {"content":"cmd done"}]
+EOF2
+serve "$W/adv-cmd.json"
+out=$(cd "$W/adv" && AWL_ADVISOR_CMD="cat >>$W/adv/stdin; echo login-expires-soon >&2; if grep -q FAILME $W/adv/stdin; then echo not-logged-in >&2; exit 3; fi; echo ADVICE-CMD" "$AWL" -p go 2>"$W/err")
+rc=$?
+python3 - "$LOG" "$W/adv/stdin" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "cmd done" ] && ok "advisor tool: AWL_ADVISOR_CMD gets the prompt on stdin, its stdout comes back; its stderr only when it fails" || bad "advisor command" "rc=$rc out=$out $(tail -3 "$W/err")"
+import json, sys
+small = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+got = open(sys.argv[2]).read()
+assert "<question>\nreview this\n</question>" in got and "return a == b" in got, got
+r = small[1]["messages"][-1]["content"]
+assert r.startswith("ADVICE-CMD\n[advisor: 2 of 3 calls left for this prompt]") and "login-expires" not in r, r
+r2 = small[2]["messages"][-1]["content"]
+assert "[AWL_ADVISOR_CMD stderr]\nlogin-expires-soon\nnot-logged-in" in r2 and "[advisor: 1 of 3" in r2, r2
+sysmsg = small[0]["messages"][0]["content"]
+assert "A stronger model is on call through the advisor tool." in sysmsg, sysmsg[-400:]
+EOF2
 stop
 # Ctrl-C while the subagent's command runs: the parent stops at once, and the subagent and its command go too.
 stag2=2$$.5
