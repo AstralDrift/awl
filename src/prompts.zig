@@ -286,3 +286,62 @@ test "a skill's body: CRLF front matter dropped, `$` left alone" {
     const body = std.mem.trim(u8, split(lf(&raw)).body, " \t\r\n");
     try std.testing.expectEqualStrings("awk '{print $1}' \"$2\" $ARGUMENTS", body);
 }
+
+// --- Per-model profiles (AWL_PROFILE) ---
+
+/// What one model gets on top of the shared prompt: a system-prompt suffix and tool descriptions
+/// that replace the built-in ones, for every model whose id contains `match` (case ignored; the
+/// longest match wins). Each entry is its own A/B on that model, so the table starts empty.
+pub const Profile = struct { match: []const u8, suffix: []const u8 = "", tools: []const ToolDesc = &.{} };
+pub const ToolDesc = struct { name: []const u8, description: []const u8 };
+pub const profiles = [_]Profile{};
+
+/// The profile for `model` in `table`: the entry with the longest `match` found in the id.
+pub fn pick(table: []const Profile, model: []const u8) ?*const Profile {
+    var best: ?*const Profile = null;
+    for (table) |*p| {
+        if (p.match.len == 0 or std.ascii.indexOfIgnoreCase(model, p.match) == null) continue;
+        if (best == null or p.match.len > best.?.match.len) best = p;
+    }
+    return best;
+}
+
+/// In the tools JSON from `from` on (tools.schema's), replace tool `name`'s description with
+/// `desc`. False when that tool is not there (a subagent has no agent tool).
+pub fn overrideTool(j: *Buf, from: usize, name: []const u8, desc: []const u8) bool {
+    var kb: [96]u8 = undefined;
+    const key = std.fmt.bufPrint(&kb, "\"name\":\"{s}\",\"description\":\"", .{name}) catch return false;
+    const it = j.items();
+    const at = from + (std.mem.indexOf(u8, it[from..], key) orelse return false) + key.len;
+    var end = at;
+    while (end < it.len and it[end] != '"') end += if (it[end] == '\\') 2 else 1;
+    if (end >= it.len) return false;
+    var tail = Buf.init(it.len);
+    defer tail.free();
+    tail.add(it[end..]);
+    j.len = at;
+    @import("buf.zig").escape(j, desc);
+    j.add(tail.items());
+    return true;
+}
+
+test "profiles: the longest match wins, case ignored; none for another model" {
+    const t = [_]Profile{
+        .{ .match = "qwen", .suffix = "a" },
+        .{ .match = "Qwen4-35B", .suffix = "b" },
+        .{ .match = "", .suffix = "never" },
+    };
+    try std.testing.expectEqualStrings("b", pick(&t, "local/qwen4-35b-a3b").?.suffix);
+    try std.testing.expectEqualStrings("a", pick(&t, "qwen3.8-27b").?.suffix);
+    try std.testing.expect(pick(&t, "deepseek-v4.1-flash") == null);
+    try std.testing.expect(pick(&profiles, "any-model") == null); // the built-in table is empty
+}
+
+test "profiles: a tool's description is replaced and escaped; the rest is untouched" {
+    var j = Buf.init(4096);
+    defer j.free();
+    j.add("x[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Old \\\"one\\\".\",\"parameters\":{}}},{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run.\",\"parameters\":{}}}]");
+    try std.testing.expect(overrideTool(&j, 1, "read", "New \"two\"\nlines."));
+    try std.testing.expectEqualStrings("x[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"New \\\"two\\\"\\nlines.\",\"parameters\":{}}},{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run.\",\"parameters\":{}}}]", j.items());
+    try std.testing.expect(!overrideTool(&j, 1, "agent", "x"));
+}

@@ -11,7 +11,7 @@ D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
 export XDG_STATE_HOME=$W/state
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX
+unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -470,6 +470,28 @@ assert sysmsg[2].startswith(builtin), sysmsg[2][:600]
 assert sysmsg[3].startswith("CUSTOM-SYSTEM-PROMPT\n") and builtin not in sysmsg[3], sysmsg[3][:300]
 assert 1024 <= r[3]["max_tokens"] <= 8000 - 256, r[3]["max_tokens"]  # AWL_CTX: the reply cap fits the window it names
 EOF2
+stop
+
+# 2e2. AWL_PROFILE: the built-in table is empty, so auto sends exactly what off sends; a file's text
+# ends the system prompt (before the facts), and a file that cannot be read is said and ignored
+echo '[{"content":"ok"}]' >"$W/pf.json"
+printf 'PROFILE-SUFFIX-LINE\n' >"$W/prof.txt"
+serve "$W/pf.json"
+(cd "$W" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_PROFILE=off "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && XDG_STATE_HOME=$W/pstate AWL_PROFILE=$W/prof.txt "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_PROFILE=$W/no-such-profile "$AWL" -p hi >/dev/null 2>"$W/o")
+python3 - "$LOG" "$W"/pstate/awl/sessions/*.jsonl <<'EOF' 2>"$W/pe" && grep -q "AWL_PROFILE: cannot read" "$W/o" && ok "AWL_PROFILE: auto sends what off sends; a file ends the system prompt; a missing file is said" || bad "AWL_PROFILE" "$(tail -1 "$W/pe") $(cat "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 4, len(r)
+assert r[0] == r[1], "auto and off differ"
+assert r[3] == r[0], "an unreadable profile changed the request"
+s = r[2]["messages"][0]["content"]
+assert s.startswith("You are awl, a coding agent in a terminal.") and "act.\nPROFILE-SUFFIX-LINE\nWorking directory: " in s, s[:400]
+start = [j for j in map(json.loads, open(sys.argv[2])) if j.get("awl") == "start"]
+assert len(start) == 1 and start[0]["profile"] == "file", start
+EOF
 stop
 
 # 2f. -r FILE resumes that session, not the newest one in the folder
@@ -1285,6 +1307,55 @@ print(sum(x['content'].startswith('[old tool output elided') for x in m if x['ro
   stop
   want=0; [ "$last" = 1250 ] && want=3
   [ "$n" = "$want" ] && ok "small elision at prompt $last of 1500: $want elided" || bad "small elision at prompt $last of 1500" "elided $n, want $want; $(cat "$W/o")"
+done
+
+# 8b3. AWL_ELIDE=off: past 60% nothing old is edited, so each request's messages start with the
+# previous request's, byte for byte (the server's cached prefix holds)
+python3 - "$W/noel.json" <<'EOF'
+import json, sys
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(500 + 100 * i, 1150), "completion_tokens": 5}} for i in range(12)]
+t.append({"content": "done"})
+json.dump(t, open(sys.argv[1], "w"))
+EOF
+for el in on off; do
+  serve "$W/noel.json" --ctx 1500
+  (cd "$W" && AWL_ELIDE=$el "$AWL" -p go >/dev/null 2>"$W/o")
+  python3 - "$LOG" "$el" <<'EOF' && ok "AWL_ELIDE=$el past 60%: $([ "$el" = off ] && echo 'nothing elided, every request extends the last' || echo 'old outputs elided (the control)')" || bad "AWL_ELIDE=$el" "$(tail -3 "$W/o")"
+import json, sys
+reqs = [json.loads(l)["messages"] for l in open(sys.argv[1])]
+el = sum(m["content"].startswith("[old tool output elided") for r in reqs for m in r if m["role"] == "tool")
+prefix = all(reqs[i + 1][:len(reqs[i])] == reqs[i] for i in range(len(reqs) - 1))
+assert len(reqs) == 13, len(reqs)
+if sys.argv[2] == "off":
+    assert el == 0 and prefix, (el, prefix)
+else:
+    assert el > 0 and not prefix, (el, prefix)
+EOF
+  stop
+done
+
+# 8b4. AWL_RESET_AT moves the reset: at 83% of the window the default (80) resets, 85 waits for 90%
+python3 - "$W/rat.json" <<'EOF'
+import json, sys
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (500, 1000, 1500, 2000, 2500, 2700)]
+t.append({"content": "done"})
+json.dump(t, open(sys.argv[1], "w"))
+EOF
+for at in "" 85; do
+  want=5; [ "$at" = 85 ] && want=6
+  serve "$W/rat.json" --ctx 3000
+  (cd "$W" && env AWL_ELIDE=off ${at:+AWL_RESET_AT=$at} "$AWL" -p go >/dev/null 2>"$W/o")
+  got=$(python3 -c "
+import json, sys
+reqs = [json.loads(l)['messages'] for l in open('$LOG')]
+print(next((i for i, r in enumerate(reqs) if any(m['role'] == 'user' and m['content'].startswith('[Context reset:') for m in r)), -1))")
+  [ "$got" = "$want" ] && ok "AWL_RESET_AT=${at:-unset}: the reset comes before request $want" || bad "AWL_RESET_AT=${at:-unset}" "reset before request $got, want $want; $(tail -3 "$W/o")"
+  stop
+done
+for v in 96 85%; do
+  (cd "$W" && AWL_RESET_AT=$v "$AWL" -p go >/dev/null 2>"$W/o")
+  rc=$?
+  [ $rc -eq 2 ] && grep -q "AWL_RESET_AT" "$W/o" && ok "AWL_RESET_AT=$v: exit 2 before any request" || bad "AWL_RESET_AT=$v" "rc=$rc $(cat "$W/o")"
 done
 
 # 8c. compaction (AWL_CTX_MODE=compact): over 80% after elision -> summary request (no tools), history rebuilt
