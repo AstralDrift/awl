@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**The system prompt asks for short reasoning.** It now ends "Be concise: keep your reasoning short and act."
+A/B on the local model (qwen4-35b-a3b), t3 x2 + t4 x2 + t6 x1: model time 993 -> 653 s, reasoning 861k -> 518k
+characters, prompt tokens 6.41M -> 4.53M, 35/36 -> 36/36 passed; t5 x2 6/6.
+
 **`read` without a limit shows about 16 KB.** A larger file stops at the last whole line that fits and ends
 with `[lines 1-N of M (B bytes); grep for what you need, or read on with offset=N+1 limit=2000]`; an explicit
 `limit` still returns up to 2000 lines (64 KiB). On the local model (arena `needle`, a value in a 58 KB
