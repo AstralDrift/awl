@@ -45,7 +45,7 @@ follow-up question can continue that session (`session` in the call), as an agen
 | `AWL_ADVISOR_CMD` | any headless command instead of a child awl: the prompt arrives on its stdin, and its stdout (and stderr) is the answer |
 | `AWL_ADVISOR_MAX` | calls per prompt, default 3; after that the tool says no and the model decides alone |
 
-When `AWL_ADVISOR_URL` names another server, awl's own `AWL_KEY`, `AWL_KEY_CMD`, `AWL_AUTH` and
+When `AWL_ADVISOR_URL` names another server, awl's own `AWL_KEY`, `AWL_KEY_CMD` and
 `AWL_CTX` are not passed to the advisor: a key goes only to the server it was given for.
 `--effort` applies to awl's model, not the advisor's.
 
