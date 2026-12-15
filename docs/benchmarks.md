@@ -9,6 +9,26 @@ Results are not kept in this file. Every experiment gets a dated row in
 [arena/LOG.md](../arena/LOG.md): hypothesis, change, result, decision. One run of a task set is
 noisy, so repeat a run before reading a small difference as real.
 
+## Reading a result
+
+Decide on three runs per task (`--repeat 3`), not one or two. The reports say how far a number
+can be trusted (`arena/stats.py`, tested by `python3 arena/test_stats.py`):
+
+- **Pass rate** comes with its 95% Wilson interval. Two arms whose intervals overlap widely are
+  not told apart by this run.
+- **Noise line:** the smallest gap in pass rate that this many runs can detect (5% test, 80%
+  power). With 40 runs per arm it is about 31 points, so a gap of one to three tasks is noise.
+- **Paired by task:** for every two harnesses, the tasks only one of them passed, with an exact
+  sign test. "within noise" means the split could be chance.
+- **Failure classes:** `infra` (stalled, or no model request at all) is left out of the pass rate
+  and counted apart, since it says nothing about the harness; `runaway` (one endless reply),
+  `timeout` and `check` (the task's check said no) are model or harness failures.
+- **Baseline flags:** a median is marked `!` only when it is more than 10% worse than the
+  baseline and the gap is larger than the run-to-run spread.
+
+`arena/tb_report.py` does the same for Harbor jobs: a trial that errored before the tests ran
+(`E`) is left out of the score and counted, and each pass rate has its interval.
+
 All of these need a model: the Omarchy Local AI server on this machine (the default), or
 OpenRouter with a key in `~/.local/state/awl-arena/openrouter.key` (which costs money; each
 script takes a budget in dollars and stops at it). `arena/run.py t0` is the exception: it needs

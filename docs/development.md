@@ -27,6 +27,7 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 | `zig build e2e` | `tests/e2e.sh`: `awl -p` against the fake server (streaming, https, the tool loop, retries, Ctrl-C, sessions, context trimming, redaction), then `tests/tui.py`: the TUI driven through a pseudo-terminal (57 s of it); then `tests/embed.sh`: the contract in [embedding.md](embedding.md) (68 s) | 141 s | `openssl`; one check needs the `/etc/hosts` line below |
 | `zig build sandbox` | `tests/sandbox.sh`: a fake model tries each way out of the sandbox through awl's real tools; `tests/nosandbox.sh`: `AWL_SANDBOX=off`, and a sandbox that cannot start | 6 s | bubblewrap that can start (not stock Ubuntu 24.04, see [safety.md](safety.md)) |
 | `python3 arena/test_proxy.py zig-out/bin/awl` | the benchmark proxy, offline | 3 s | |
+| `python3 arena/test_stats.py` | the arena reports' statistics: Wilson intervals, the noise line, the sign test, failure classes | under 1 s | |
 
 One suite alone, against any binary:
 
