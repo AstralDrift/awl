@@ -126,7 +126,7 @@ assert results[8].startswith("(no output)\n[awl: you have made this exact call 9
 ' && ok "step limit: wrap-up note on a result, then one report request with tool_choice none" || bad "step limit" "see above"
 stop
 PORT=1
-run -- "x"
+run AWL_RETRIES=0 -- "x" # nothing listens: no point waiting out 31 s of backoff
 [ $RC -eq 1 ] && ok "model unreachable: exit 1" || bad "unreachable exit" "rc=$RC"
 run AWL_MODE=yolo -- "x"
 [ $RC -eq 2 ] && ok "bad setting (AWL_MODE=yolo): exit 2" || bad "bad setting exit" "rc=$RC"
@@ -275,7 +275,7 @@ run AWL_SUMMARY="$W/sum.json" AWL_MAX_STEPS=10 -- "loop"
 sumpy "assert s['status'] == 'step_limit' and s['exit'] == 1 and s['steps'] == 11 and len(s['commands']) == 10, (s['status'], s['steps'])" && ok "AWL_SUMMARY: step_limit, exit 1" || bad "AWL_SUMMARY step limit" "$(head -c 300 "$W/sum.json")"
 stop
 PORT=1
-run AWL_SUMMARY="$W/sum.json" -- "x"
+run AWL_SUMMARY="$W/sum.json" AWL_RETRIES=0 -- "x"
 sumpy "assert s['status'] == 'error' and s['exit'] == 1 and 'cannot reach the model' in s['error'], s" && ok "AWL_SUMMARY: error with its message, exit 1" || bad "AWL_SUMMARY error" "$(cat "$W/sum.json")"
 run AWL_SUMMARY="$W/sum.json" AWL_MODE=yolo -- "x"
 sumpy "assert s['status'] == 'error' and s['exit'] == 2 and s['steps'] == 0 and 'AWL_MODE' in s['error'], s" && ok "AWL_SUMMARY: bad setting is an error, exit 2" || bad "AWL_SUMMARY exit 2" "$(cat "$W/sum.json")"
