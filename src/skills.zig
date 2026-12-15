@@ -279,7 +279,7 @@ fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
                 l[1] += 1;
                 continue;
             }
-            if (l[0] == 0) bufm.escape(h, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool before you start, then follow it.");
+            if (l[0] == 0) bufm.escape(h, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool (limit 2000) before you start, then follow it.");
             var lb: [1600]u8 = undefined;
             if (!listed_dir) {
                 bufm.escape(h, std.fmt.bufPrint(&lb, "\nIn {s}/<name>/SKILL.md:", .{dir}) catch continue);

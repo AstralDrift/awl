@@ -300,11 +300,11 @@ pub fn detect() void {
 }
 
 const schema_core =
-    \\{"type":"function","function":{"name":"read","description":"Read a text file. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, a file over 16 KB shows its first 16 KB. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
+    \\{"type":"function","function":{"name":"read","description":"Read a text file. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
     \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
-    \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (the first 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
+    \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
 ++ (if (with_todo) schema_todo else "");
 const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
 const schema_todo =
@@ -1258,6 +1258,7 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
     const base = out.len;
     const cap: usize = if (limit == null) read_budget else out_cap;
     var last: usize = 0;
+    var full = false; // the first line that does not fit ends what is shown: the range stays whole
     while (it.next()) |line0| {
         ln += 1;
         if (it.index == null and line0.len == 0) {
@@ -1265,7 +1266,11 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
             break;
         }
         if (ln < start) continue;
-        if (shown == max or out.len - base + @min(line0.len, 2000) + 24 > cap) continue;
+        if (full or shown == max) continue;
+        if (out.len - base + @min(line0.len, 2000) + 24 > cap) {
+            full = true;
+            continue;
+        }
         if (shown == 0 or ln % 10 == 0) out.print("{d}→", .{ln});
         const line = std.mem.trimEnd(u8, line0, "\r");
         if (line.len > 2000) {
@@ -1281,7 +1286,7 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         return false;
     }
     if (last < ln and limit == null) {
-        out.print("[lines {d}-{d} of {d} ({d} bytes); grep for what you need, or read on with offset={d} and a limit]", .{ start, last, ln, b.len, last + 1 });
+        out.print("[lines {d}-{d} of {d} ({d} bytes); grep for what you need, or read on with offset={d} limit=2000]", .{ start, last, ln, b.len, last + 1 });
     } else if (last < ln) out.print("[lines {d}-{d} of {d}; use offset={d} to continue]", .{ start, last, ln, last + 1 });
     return true;
 }
@@ -2102,15 +2107,36 @@ test "read without a limit stops at 16 KB of a large file; an explicit limit doe
     try t.expect(write(f, &.{content.items()}, &out));
     out.reset();
     try t.expect(read(f, 1, null, &out));
-    try t.expectEqual(16348 + 99, out.len); // 16 KB of lines and the closing line
+    try t.expectEqual(16348 + 98, out.len); // 16 KB of lines and the closing line
     try t.expect(std.mem.startsWith(u8, out.items(), "1→  \"key_0001\": \"value\",\n"));
-    try t.expect(std.mem.endsWith(u8, out.items(), "  \"key_0693\": \"value\",\n[lines 1-693 of 2000 (46000 bytes); grep for what you need, or read on with offset=694 and a limit]"));
+    try t.expect(std.mem.endsWith(u8, out.items(), "  \"key_0693\": \"value\",\n[lines 1-693 of 2000 (46000 bytes); grep for what you need, or read on with offset=694 limit=2000]"));
     out.reset();
     try t.expect(read(f, 1, 1500, &out));
     try t.expect(std.mem.endsWith(u8, out.items(), "  \"key_1500\": \"value\",\n[lines 1-1500 of 2000; use offset=1501 to continue]"));
     out.reset();
     try t.expect(read(f, 1990, 2000, &out));
     try t.expect(std.mem.endsWith(u8, out.items(), "2000→  \"key_2000\": \"value\",\n"));
+}
+
+test "read without a limit: a line that does not fit ends what is shown, no gap" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var pb: [128]u8 = undefined;
+    const f = try std.fmt.bufPrint(&pb, "{s}/gap.json", .{d});
+    var content = Buf.init(1 << 20);
+    for (1..631) |i| content.print("  \"key_{d:0>4}\": \"value\",\n", .{i}); // 630 lines, 14490 bytes
+    for (0..1800) |_| content.byte('x'); // line 631 does not fit in what is left of 16 KB
+    content.byte('\n');
+    for (632..682) |i| content.print("  \"key_{d:0>4}\": \"value\",\n", .{i}); // short lines that would fit
+    var out = Buf.init(1 << 20);
+    try t.expect(write(f, &.{content.items()}, &out));
+    out.reset();
+    try t.expect(read(f, 1, null, &out));
+    try t.expect(std.mem.endsWith(u8, out.items(), "  \"key_0630\": \"value\",\n[lines 1-630 of 681 (17441 bytes); grep for what you need, or read on with offset=631 limit=2000]"));
+    try t.expect(std.mem.indexOf(u8, out.items(), "key_0632") == null);
+    out.reset();
+    try t.expect(read(f, 631, 1, &out));
+    try t.expect(std.mem.startsWith(u8, out.items(), "631→xxx"));
 }
 
 test "edit: several changes in one call, all or nothing" {

@@ -16,7 +16,7 @@ const builtin = [_]struct { name: []const u8, body: []const u8 }{
     \\---
     \\description: review the uncommitted changes (reads only)
     \\---
-    \\Review the changes in this repository that are not committed yet: run git status and git diff (and git diff --cached), and read new files whole. Look for bugs, security problems, broken behavior for existing callers and missing tests. Report what you find ordered by severity, each with file:line and a one-line fix; say plainly if you find nothing. Do not change any files.
+    \\Review the changes in this repository that are not committed yet: run git status and git diff (and git diff --cached), and read new files whole (read with limit 2000). Look for bugs, security problems, broken behavior for existing callers and missing tests. Report what you find ordered by severity, each with file:line and a one-line fix; say plainly if you find nothing. Do not change any files.
     \\$ARGUMENTS
     },
     .{ .name = "init", .body =
