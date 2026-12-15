@@ -181,3 +181,4 @@ tests/tui.py | a question is on the screen when the view was scrolled up | --ful
 tests/tui.py | the question is asked again at the window's new size | --full: a question is asked again when the window changes size
 tests/tui.py | a key pressed while the command is still being written | a key pressed before the question stands is not its answer
 tests/tui.py | opens it instead, pressed twice too | agents view: a y within half a second of opening a question is no answer
+src/agy.zig | test "find: an agy the model's commands can write (under /tmp, the project) is skipped" | the agy tool never runs an agy the model's commands could write or plant (the project, /tmp, AWL_SANDBOX_WRITE), and never searches PATH

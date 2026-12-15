@@ -15,8 +15,7 @@ Each request body is appended to --log as one JSON line, plus "_path" and "_auth
 Authorization header), and with --keepalive 1 "_conn" (which connection carried it, from 1:
 --keepalive 1 serves request after request on one connection). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
-"sig" becomes extra_content.google.thought_signature). POST .../token is an OAuth token endpoint:
-it answers {"access_token": "tok-N"} (N counts from 1) and logs the request with "_path".
+"sig" becomes extra_content.google.thought_signature).
 """
 import json
 import re
@@ -35,7 +34,6 @@ split = int(opt["--split"])
 mode = opt["--mode"]
 served = 0
 held = {}  # script index -> when it was first served ("hold")
-tokens = 0
 lock = threading.Lock()
 
 
@@ -128,16 +126,6 @@ def handle(conn, cid=0):
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return
         req = json.loads(rest)
-        if path.endswith("/token"):
-            global tokens
-            with lock:
-                tokens += 1
-                if opt["--log"]:
-                    with open(opt["--log"], "a") as f:
-                        f.write(json.dumps(dict(req, _path=path)) + "\n")
-            body = json.dumps({"access_token": f"tok-{tokens}", "expires_in": 3599, "token_type": "Bearer"}).encode()
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
-            return
         with lock:
             while True:
                 k = min(served, len(script) - 1)
