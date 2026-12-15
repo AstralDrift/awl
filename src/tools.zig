@@ -9,6 +9,7 @@ const ui = @import("ui.zig");
 const undo = @import("undo.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
+const agy = @import("agy.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -313,6 +314,9 @@ const schema_todo =
 const schema_agent =
     \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"}},"required":["prompt"]}}}
 ;
+const schema_agy =
+    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"}},"required":["prompt"]}}}
+;
 // The advisor tool's text is the only place the model learns when to ask: the system prompt is
 // unchanged, so with no advisor set the request is byte for byte what it was.
 const schema_advisor_a =
@@ -321,11 +325,12 @@ const schema_advisor_a =
 const schema_advisor_b =
     \\ calls per prompt you get. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"question":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"session":{"type":"string"}},"required":["question"]}}}
 ;
-/// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep).
+/// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
 pub fn schema(out: *Buf) void {
     out.add(schema_core);
     if (!subagent) out.add(schema_agent);
+    if (!subagent and agy.path.len > 0) out.add(schema_agy);
     if (advisorOn()) out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b });
 }
 
@@ -594,6 +599,23 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         }
         while (out.len > 0 and out.items()[out.len - 1] == '\n') out.truncate(out.len - 1); // a command's last newline
         out.print("\n[advisor: {d} of {d} calls left for this prompt]", .{ advisor.max - advisor.used, advisor.max });
+    } else if (eq(u8, name, "agy") and !subagent and agy.path.len > 0) {
+        const p = std.json.parseFromSliceLeaky(struct { prompt: Str, conversation: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
+        sum(&r, name, "{s}", .{p.prompt.v});
+        if (std.mem.trim(u8, p.prompt.v, " \t\r\n").len == 0 or p.prompt.v.len > agy.max_prompt) {
+            out.add(if (p.prompt.v.len > agy.max_prompt) "not run: the prompt is over 100 KB; agy takes it as one argument. Shorten it, or write the details to a file in the project and name the file." else "not run: the prompt is empty; put the task and everything it needs in it");
+            verdict.status = .invalid;
+            return r;
+        }
+        const conv: ?[]const u8 = if (p.conversation) |x| (if (x.v.len > 0) x.v else null) else null;
+        if (conv) |c| if (!agy.validConversation(c)) {
+            out.add("not run: conversation must be the id an earlier agy result named (letters, digits, - _ . :)");
+            verdict.status = .invalid;
+            return r;
+        };
+        if (!try gate(name, false, p.prompt.v, out)) return r;
+        const av = agy.argv(a, p.prompt.v, conv, mode == .plan) catch return badArgs(out, name, args, &r);
+        r.ok = try runAgy(a, av, out);
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -612,12 +634,72 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         verdict.status = .unknown;
         // grep and find were tools until 2026-12; a model may still call them from an old session
         if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else out.add(toolList(subagent));
+        if (eq(u8, name, "agy") and !subagent) out.add(" agy is not set up here: the user installs Antigravity's agy CLI (or sets AWL_AGY) and starts awl again.");
         sum(&r, name, "?", .{});
     }
     return r;
 }
 
 /// Say what is wrong so the model can fix the call in one step: not JSON (cut off?), or which fields are missing.
+// ---- agy (Antigravity's CLI as a subagent; agy.zig finds it and reads its result) ----
+
+/// agy's stderr for the call under way (a memfd), apart from its JSON on stdout.
+var agy_err_fd: i32 = -1;
+/// The exit status of the last command spawn waited for.
+var last_exit: u32 = 0;
+var agy_out = Buf.init(16 << 20);
+
+/// Run agy (`av`) in this folder as the user, up to sub_ms; its result, or why none, into `out`.
+fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, out: *Buf) error{Cancel}!bool {
+    const m_rc = linux.memfd_create("awl-agy-stderr", linux.MFD.CLOEXEC);
+    agy_err_fd = if (linux.errno(m_rc) == .SUCCESS) @intCast(m_rc) else -1;
+    defer {
+        if (agy_err_fd >= 0) sys.close(agy_err_fd);
+        agy_err_fd = -1;
+    }
+    defer agy_out.reset();
+    last_exit = 0;
+    _ = spawn(av, sub_ms, &agy_out, .agy, false, null) catch |e| {
+        out.add("[interrupted by user]");
+        return e;
+    };
+    var eb: [4096]u8 = undefined;
+    var en: usize = 0;
+    if (agy_err_fd >= 0) {
+        _ = linux.lseek(agy_err_fd, 0, linux.SEEK.SET);
+        en = sys.read(agy_err_fd, &eb) catch 0;
+    }
+    var fb: [1 << 16]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fb);
+    const stdout = agy_out.items();
+    // A long answer: parsed again with room for it (the arg region is reserved, not committed).
+    const parsed = agy.parse(fba.allocator(), stdout) orelse agy.parse(a, stdout);
+    const base = out.len;
+    const ok = agy.report(parsed, stdout, eb[0..en], last_exit, out);
+    if (out.len >= out.cap) { // Buf stops at its capacity
+        out.len = @min(out.len, base + out_cap - 400);
+        out.add("\n[… agy's answer was cut here; ask it for the rest in a follow-up (its conversation) …]");
+    }
+    return ok;
+}
+
+/// /agy: which agy, whether it is signed in, and its quota.
+pub fn agyInfo(out: *Buf) void {
+    if (agy.path.len == 0) {
+        out.print("no agy: {s}", .{if (agy.why_not.len > 0) agy.why_not else "Antigravity's agy CLI is not in ~/.local/bin, /usr/local/bin or /usr/bin (AWL_AGY=path names another)"});
+        return;
+    }
+    out.print("agy: {s}{s}\n", .{ agy.path, if (subagent) " (not offered to a subagent)" else "" });
+    const login = [_:null]?[*:0]const u8{ agy.path.ptr, "login", "--status" };
+    const usage = [_:null]?[*:0]const u8{ agy.path.ptr, "usage" };
+    for ([_][*:null]const ?[*:0]const u8{ &login, &usage }, 0..) |av, i| {
+        const base = out.len;
+        _ = spawn(av, 15_000, out, .agy, false, null) catch return;
+        if (out.len == base) out.add(if (i == 0) (if (last_exit == 0) "signed in" else "not signed in: run agy once and sign in") else "(no usage shown)");
+        if (out.len > 0 and out.items()[out.len - 1] != '\n') out.byte('\n');
+    }
+}
+
 // ---- subagents (the agent tool) ----
 // One is a child awl (`awl --sub -r FILE`, the prompt on stdin) that runs in plan mode in a
 // session file of its own; stdout is its final answer. When a reply asks for several, they all
@@ -1793,7 +1875,7 @@ fn quoted(out: *Buf, s: []const u8) void {
     if (std.mem.trim(u8, s, " \t").len == 0) out.add("an empty line") else out.print("`{s}`", .{s});
 }
 
-const Kind = enum { bash, find, agent }; // find: the @file picker's fd listing; agent: a subagent (awl --sub)
+const Kind = enum { bash, find, agent, agy }; // find: the @file picker's fd listing; agent: a subagent (awl --sub); agy: Antigravity's CLI
 /// Paths the model read or changed this session (for compaction summaries). Up to 64 each.
 pub const PathSet = struct {
     buf: [64][200]u8 = undefined,
@@ -2001,7 +2083,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         const devnull = linux.open("/dev/null", .{}, 0);
         _ = linux.dup2(@intCast(devnull), 0);
         _ = linux.dup2(p[1], 1);
-        _ = linux.dup2(p[1], 2);
+        _ = linux.dup2(if (kind == .agy and agy_err_fd >= 0) agy_err_fd else p[1], 2); // agy: stdout is its JSON result
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
         if (model) {
@@ -2017,7 +2099,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (pp[1] >= 0) sys.close(pp[1]);
     defer if (pp[0] >= 0) sys.close(pp[0]);
 
-    const head_cap: usize = if (kind == .bash) 8 * 1024 else out_cap / 2;
+    const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy) out.cap - out.len else out_cap / 2;
     const tail_cap: usize = if (kind == .bash) 12 * 1024 else tail_ring.len;
     const base = out.len;
     // bash: tee everything into a log file; kept only if the output gets cut.
@@ -2109,7 +2191,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
     var reaped = false;
-    if (kill_it and kind == .agent) reaped = interrupt(pid, &status);
+    if (kill_it and (kind == .agent or kind == .agy)) reaped = interrupt(pid, &status);
     if (kill_it and !reaped) {
         // The group, and the process itself: a Ctrl-C that was already pending when the child
         // was forked gets here before the child has made its own session, and a kill of a
@@ -2156,11 +2238,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         return error.Cancel;
     }
     if (timed_out) {
+        last_exit = agy.timed_out;
         if (kind == .bash) summary.ran = .timed_out;
         out.print("\n[timed out after {d} s; process group killed]", .{timeout_ms / 1000});
         return false;
     }
     const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
+    last_exit = code;
+    if (kind == .agy) return code == 0; // agy.report says what happened
     if (kind == .bash) summary.ran = .{ .exited = code };
     if (kind == .find and code == 0 and out.len == base) {
         out.add("no files found");

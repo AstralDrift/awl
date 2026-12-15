@@ -5,7 +5,8 @@ Everything the TUI does. `/help` inside awl shows the keys and commands.
 The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
 killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
-(a checklist that survives context trimming) and agent (a subagent, below). There is no search tool: the model
+(a checklist that survives context trimming) and agent (a subagent, below), and an eighth, agy, when
+Antigravity's agy CLI is installed ([agy.md](agy.md)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
 where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
@@ -45,6 +46,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/rewind` | go back to an earlier prompt |
 | `/diff` | show the uncommitted changes |
 | `/agents` | agents and sessions (same as ←) |
+| `/agy` | the agy tool: which agy awl found (or why none), whether it is signed in, its quota ([agy.md](agy.md)) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
@@ -196,6 +198,9 @@ status line, in `/usage` and in `--output-format json`, also when it was stopped
 stops every running subagent and the command it is running. Its session file names the parent's
 session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
 
+The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your
+Antigravity sign-in, outside awl's sandbox and with its own permissions ([agy.md](agy.md)).
+
 ## Background agents (←)
 
 Press ← at an empty prompt (or `/agents`) for a full-screen view of this folder's conversations
@@ -237,7 +242,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 ## What awl saves
 
 Your conversation goes to the server in `AWL_URL` and to no one else: there is no telemetry and
-no update check. (With Gemini on Google Cloud awl also fetches access tokens from Google.) On disk it writes:
+no update check. (The agy tool runs Antigravity's agy, which talks to Google itself: [agy.md](agy.md).) On disk it writes:
 
 | Where | What |
 |---|---|

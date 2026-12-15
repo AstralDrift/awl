@@ -7,7 +7,7 @@ your files, edits them and runs commands until the task is done. You can watch, 
 at any time.
 
 It is one static binary under 1 MB. It works with any OpenAI-compatible server: a model on your
-own GPU, a hosted API such as OpenRouter, or Gemini. The commands the model runs are sandboxed.
+own GPU, or a hosted API such as OpenRouter. The commands the model runs are sandboxed.
 
 ## Install
 
@@ -50,7 +50,8 @@ where it is first:
     export AWL_MODEL=your-model-name     # if not set: the first model the server lists
     awl
 
-Gemini on Google Cloud has its own page: [docs/gemini.md](docs/gemini.md).
+With Google's Antigravity CLI installed and signed in, the model can hand tasks to it, on your
+Antigravity or Gemini Enterprise seat: [docs/agy.md](docs/agy.md).
 
 Then type what you want and press Enter:
 
@@ -167,7 +168,7 @@ by reading a file-format spec with its web tool. On tasks both solved, awl was f
 - [docs/safety.md](docs/safety.md): the sandbox in full
 - [docs/settings.md](docs/settings.md): every setting
 - [docs/embedding.md](docs/embedding.md): running awl from a script or another program
-- [docs/gemini.md](docs/gemini.md), [docs/wsl.md](docs/wsl.md): Gemini, Windows
+- [docs/agy.md](docs/agy.md), [docs/wsl.md](docs/wsl.md): Antigravity's agy as a subagent, Windows
 - [docs/advisor.md](docs/advisor.md): a small model that asks a stronger one
 - [docs/development.md](docs/development.md): building, testing, contributing
 - [docs/benchmarks.md](docs/benchmarks.md), [docs/releasing.md](docs/releasing.md): measuring a change, cutting a release

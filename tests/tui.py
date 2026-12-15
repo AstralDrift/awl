@@ -1625,7 +1625,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 24 of 24 \u00b7 14 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 25 of 25 \u00b7 15 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -2472,7 +2472,7 @@ def prompt_commands():
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/copy code +copy its last code block\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/expand +the last tool output in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",

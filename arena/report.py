@@ -4,14 +4,20 @@
   arena/report.py [results.jsonl] [--accept]
 
 --accept stores this run's per-harness medians as arena/baseline.json (t1/t2) or baseline-<tier>.json.
-Medians use passing runs only (a timeout would otherwise dominate); pass is over all runs.
-Deltas against the baseline are shown; a metric more than 10% worse is flagged.
+Medians use passing runs only (a timeout would otherwise dominate); pass is over all runs but
+infra failures (a run that stalled or sent no model request: arena/stats.py), which are counted
+apart. A metric more than 10% worse than the baseline is flagged only when the gap is also larger
+than the run-to-run spread (median absolute deviation for medians, the minimum detectable effect
+for the pass rate), so one slow run does not turn a cell red. Under the table: each pass rate with
+its 95% Wilson interval, and for every pair of harnesses, the tasks only one of them passed.
 """
 import glob
 import json
 import os
 import statistics
 import sys
+
+import stats
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 files = [a for a in sys.argv[1:] if a.endswith(".jsonl")] or [max(glob.glob(os.path.join(ROOT, "results", "*.jsonl")))]
@@ -41,17 +47,26 @@ METRICS = [
 ]
 
 
+def scored(rs):
+    """The runs that say something about the harness: all but infra failures."""
+    return [r for r in rs if stats.failure_class(r) != "infra"] or rs
+
+
 def summarize(rs):
-    out = {}
+    out, spread = {}, {}
+    rs = scored(rs)
     ok = [r for r in rs if r["success"]] or rs
     for k, *_ in METRICS:
         vals = [float(r.get(k, 0) or 0) for r in (rs if k == "success" else ok)]
         out[k] = sum(vals) / len(vals) if k == "success" else statistics.median(vals)
-    return out
+        spread[k] = stats.mde(len(vals)) if k == "success" else stats.mad(vals)
+    return out, spread
 
 
 harnesses = list(dict.fromkeys(r["harness"] for r in rows))
-summary = {h: summarize([r for r in rows if r["harness"] == h]) for h in harnesses}
+summary, spread = {}, {}
+for h in harnesses:
+    summary[h], spread[h] = summarize([r for r in rows if r["harness"] == h])
 tier = meta.get("tier", "t2")
 hosted = meta.get("upstream", "").startswith("https")
 if hosted:  # one baseline per hosted model, never mixed with the local Qwen numbers
@@ -74,7 +89,7 @@ for h in harnesses:
         flag = ""
         if b:
             worse = (v - b) / b if lower else (b - v) / b
-            if worse > 0.10:
+            if worse > 0.10 and abs(v - b) > spread[h][k]:
                 flag = "!"
         cell += flag
         if flag and color:
@@ -84,7 +99,64 @@ for h in harnesses:
             line += f"{cell:>12}"
     print(line)
 
+print("\npass rate (95% Wilson interval; infra failures left out and counted apart)")
+for h in harnesses:
+    rs = [r for r in rows if r["harness"] == h]
+    sc = scored(rs)
+    k, n = sum(r["success"] for r in sc), len(sc)
+    lo, hi = stats.wilson(k, n)
+    infra = len(rs) - len(sc) if len(sc) < len(rs) else 0
+    print(f"  {h:8} {k}/{n} = {k / n if n else 0:.0%}  ({lo:.0%} to {hi:.0%})" + (f"  infra {infra}" if infra else ""))
+n_min = min((len(scored([r for r in rows if r["harness"] == h])) for h in harnesses), default=0)
+print(f"  with {n_min} runs per harness, gaps under {stats.mde(n_min):.0%} in pass rate are noise (5% test, 80% power)")
+
 tasks = list(dict.fromkeys(r["task"] for r in rows))
+
+
+def task_rate(h, t):
+    rs = scored([r for r in rows if r["task"] == t and r["harness"] == h])
+    return sum(r["success"] for r in rs) / len(rs) if rs else None
+
+
+if len(harnesses) > 1:
+    print("\npaired by task (a task counts for the harness that passed more of its runs)")
+    for i, a in enumerate(harnesses):
+        for b in harnesses[i + 1:]:
+            pairs = [(task_rate(a, t), task_rate(b, t)) for t in tasks]
+            pairs = [(x, y) for x, y in pairs if x is not None and y is not None]
+            a_only = sum(x > y for x, y in pairs)
+            b_only = sum(y > x for x, y in pairs)
+            print(f"  {a} vs {b}: " + stats.verdict(a_only, b_only, a, b))
+
+if len(harnesses) > 1:  # deepagents' harness comparison: tasks every harness passed, or every one failed, tell them nothing
+    split = [t for t in tasks if len({task_rate(h, t) for h in harnesses} - {None}) > 1]
+    if split and len(split) < len(tasks):
+        print(f"\non the {len(split)} of {len(tasks)} tasks that split the harnesses")
+        for h in harnesses:
+            sc = scored([r for r in rows if r["harness"] == h and r["task"] in split])
+            k, n = sum(r["success"] for r in sc), len(sc)
+            print(f"  {h:8} {k}/{n} = {k / n if n else 0:.0%}")
+        print("  (leaving out tasks all passed or all failed overstates the gaps; the full set above is the headline)")
+
+# Efficiency against each task's expected count (arena/tasks/<id>/expected.json, written by
+# arena/expected.py): pooled sum actual / sum expected over passing runs (deepagents' step_ratio),
+# so the number reads the same whatever mix of short and long tasks a run had.
+expected = {}
+for t in tasks:
+    ef = os.path.join(ROOT, "tasks", t, "expected.json")
+    if os.path.exists(ef):
+        expected[t] = json.load(open(ef))
+if expected:
+    print(f"\nagainst expected steps ({len(expected)} of {len(tasks)} tasks have expected.json; passing runs only; 1.00 = as expected)")
+    for h in harnesses:
+        ok = [r for r in rows if r["harness"] == h and r["success"] and r["task"] in expected]
+        cells = []
+        for key, label in (("turns", "turn ratio"), ("tool_calls", "call ratio")):
+            exp = sum(expected[r["task"]].get(key, 0) for r in ok)
+            if exp:
+                cells.append(f"{label} {sum(r.get(key, 0) or 0 for r in ok) / exp:.2f}")
+        print(f"  {h:8} " + ("  ".join(cells) if cells else "no passing runs"))
+
 print("\nper task (passes / runs)")
 w = max([8] + [len(h) + 2 for h in harnesses])
 print(f"{'task':12}" + "".join(f"{h:>{w}}" for h in harnesses))
@@ -102,10 +174,15 @@ fails = [r for r in rows if not r["success"]]
 if fails:
     print("\nfailures")
     for r in fails:
-        print(f"  {r['harness']:5} {r['task']:12} rep {r['rep']}  {r.get('why') or ('timeout' if r['timed_out'] else '?')}")
-print("\nmain MB = harness process only; tree MB = harness + its children (tools, workers). ! = >10% worse than baseline.")
+        print(f"  {r['harness']:5} {r['task']:12} rep {r['rep']}  {stats.failure_class(r):8} {r.get('why') or ('timeout' if r['timed_out'] else '?')}")
+    from collections import Counter
+    for h in harnesses:
+        c = Counter(stats.failure_class(r) for r in fails if r["harness"] == h)
+        if c:
+            print(f"  {h}: " + ", ".join(f"{n} {k}" for k, n in c.most_common()))
+print("\nmain MB = harness process only; tree MB = harness + its children (tools, workers). ! = >10% worse than baseline and past the run-to-run spread.")
 
 if "--accept" in sys.argv:
-    base.update(summary)
+    base.update(summary)  # medians and pass rate only; the spread is recomputed from each run
     json.dump(base, open(bpath, "w"), indent=1)
     print(f"baseline updated: {', '.join(harnesses)}")

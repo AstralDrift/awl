@@ -18,9 +18,9 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 
 pub var cfg: llm.Cfg = undefined;
-/// Tokens over the whole run, as the server counted them (agy's --output-format json "usage").
-/// --effort (agy's flag, or a Gemini model slug's suffix): reasoning_effort, before AWL_REASONING.
+/// --effort: reasoning_effort, before AWL_REASONING.
 pub var effort: ?[]const u8 = null;
+/// Tokens over the whole run, as the server counted them (--output-format json's "usage").
 pub var tokens_in: u64 = 0;
 pub var tokens_out: u64 = 0;
 pub var max_steps: usize = 200;
@@ -105,7 +105,7 @@ var offs: [max_index]usize = undefined;
 var recs: [max_index]session.Rec = undefined;
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act.
 ;
 
 pub fn init(cwd: []const u8) void {
@@ -199,11 +199,8 @@ pub fn setModel(name: []const u8) void {
     bufm.escape(&from, "\nModel: ");
     bufm.escape(&from, cfg.model);
     bufm.escape(&from, "\n");
-    // Agent Platform names Google's models "google/…" (as --model does at start).
-    const pre: []const u8 = if (auth.platform and std.mem.indexOfScalar(u8, name, '/') == null) "google/" else "";
-    const k = @min(pre.len + name.len, model_b.len);
-    @memcpy(model_b[0..pre.len], pre);
-    @memcpy(model_b[pre.len..k], name[0 .. k - pre.len]);
+    const k = @min(name.len, model_b.len);
+    @memcpy(model_b[0..k], name[0..k]);
     cfg.model = model_b[0..k];
     const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse return;
     var tail = Buf.init(head.len);
@@ -1093,7 +1090,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     fitCap(sent);
     while (true) : (attempt += 1) {
         turn.reset();
-        // A token about to expire (Gemini Enterprise's last an hour) is fetched again first.
+        // A token about to expire (AWL_KEY_CMD's) is fetched again first.
         if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
         const t_wall = sys.wallMs();
         const t0 = sys.nowNs();

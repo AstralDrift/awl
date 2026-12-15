@@ -139,7 +139,7 @@ fn write() void {
 // ---- background agents ----
 
 /// The environment of an awl started from this one (a background agent, a subagent): ours, with
-/// the current model and `mode`, the endpoint AWL_URL=gemini found (or running as agy chose) and
+/// the current model and `mode`, the advisor's server and key when `srv` names them, and
 /// --effort, since the child starts as plain `awl`; a subagent (`sub`) also gets AWL_NETWORK=off.
 /// The strings live in `c`.
 pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined };
@@ -154,7 +154,7 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
     const model_e = std.fmt.bufPrintZ(&c.mb, "AWL_MODEL={s}", .{model}) catch return null;
     const mode_e = std.fmt.bufPrintZ(&c.ob, "AWL_MODE={s}", .{mode}) catch return null;
     const own_url = if (srv) |x| x.url != null else false;
-    const url_e: ?[:0]const u8 = if (srv) |x| (if (x.url) |u| std.fmt.bufPrintZ(&c.ub, "AWL_URL={s}", .{u}) catch return null else @import("auth.zig").url_env) else @import("auth.zig").url_env;
+    const url_e: ?[:0]const u8 = if (srv) |x| (if (x.url) |u| std.fmt.bufPrintZ(&c.ub, "AWL_URL={s}", .{u}) catch return null else null) else null;
     const key_e: ?[:0]const u8 = if (srv) |x| (if (x.key) |k| std.fmt.bufPrintZ(&c.kb, "AWL_KEY={s}", .{k}) catch return null else null) else null;
     const cmd_e: ?[:0]const u8 = if (srv) |x| (if (x.key_cmd) |k| std.fmt.bufPrintZ(&c.cb, "AWL_KEY_CMD={s}", .{k}) catch return null else null) else null;
     const effort_e: ?[:0]const u8 = if (srv != null) null else if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
@@ -978,7 +978,7 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
     const e = [_][*:0]const u8{ "AWL_URL=http://small:1", "AWL_KEY=parent-key", "AWL_KEY_CMD=echo p", "AWL_AUTH=google", "AWL_CTX=32768", "HOME=/h", "AWL_REASONING=high" };
     sys.envp = &e;
     var c: ChildEnv = .{};
-    const env = childEnvAt(&c, "big", "plan", true, .{ .url = "gemini", .key_cmd = "echo a" }).?;
+    const env = childEnvAt(&c, "big", "plan", true, .{ .url = "https://big.example/v1", .key_cmd = "echo a" }).?;
     var got = Buf.init(1 << 16);
     defer got.free();
     var i: usize = 0;
@@ -986,7 +986,7 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.add(std.mem.span(v));
         got.byte('\n');
     }
-    try std.testing.expectEqualStrings("HOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_URL=gemini\nAWL_NETWORK=off\nAWL_KEY_CMD=echo a\n", got.items());
+    try std.testing.expectEqualStrings("HOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_URL=https://big.example/v1\nAWL_NETWORK=off\nAWL_KEY_CMD=echo a\n", got.items());
     // the same server: its key stays, an advisor key replaces it
     got.reset();
     const env2 = childEnvAt(&c, "big", "plan", true, .{ .key = "adv" }).?;

@@ -4,8 +4,9 @@ Run awl on a small or local model and give it a stronger model to ask. When the 
 a task needs a second opinion, it calls the `advisor` tool with a question and the files that
 matter. The stronger model answers, and the small model carries on with the answer.
 
-    export AWL_ADVISOR=google/gemini-3.5-pro       # the advisor's model
-    export AWL_ADVISOR_URL=gemini                  # its server: Gemini Enterprise (docs/gemini.md)
+    export AWL_ADVISOR=gemini-3.5-pro                                        # the advisor's model
+    export AWL_ADVISOR_URL=https://generativelanguage.googleapis.com/v1beta/openai   # its server
+    export AWL_ADVISOR_KEY_CMD='pass show gemini-api-key'                    # its key
     awl                                            # the local model does the work
 
 ## When the model asks
@@ -39,7 +40,7 @@ follow-up question can continue that session (`session` in the call), as an agen
 | Variable | Meaning |
 |---|---|
 | `AWL_ADVISOR` | the advisor's model; setting it offers the tool |
-| `AWL_ADVISOR_URL` | the advisor's server, in `AWL_URL`'s form (`gemini` works). Default: awl's own server |
+| `AWL_ADVISOR_URL` | the advisor's server, in `AWL_URL`'s form. Default: awl's own server |
 | `AWL_ADVISOR_KEY`, `AWL_ADVISOR_KEY_CMD` | the advisor's key, or a command that prints one |
 | `AWL_ADVISOR_CMD` | any headless command instead of a child awl: the prompt arrives on its stdin, and its stdout (and stderr) is the answer |
 | `AWL_ADVISOR_MAX` | calls per prompt, default 3; after that the tool says no and the model decides alone |
