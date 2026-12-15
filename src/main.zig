@@ -71,6 +71,8 @@ const usage =
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
     \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
+    \\     AWL_ELIDE (off: never trim old tool outputs; the cache prefix lasts to the reset)
+    \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 80)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
     \\     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
     \\     AWL_TOOL_DIR (desktop helpers like notify-send: looked for here, then /usr/local/bin, /usr/bin, /bin; never PATH)
@@ -205,6 +207,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     agent.max_steps = num("AWL_MAX_STEPS", usize, 200);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
+    agent.reset_at = num("AWL_RESET_AT", u64, 80);
+    if (agent.reset_at < 50 or agent.reset_at > 95) die("AWL_RESET_AT must be 50 to 95 (percent of the window)", .{});
     _ = num("AWL_MAX_TOKENS", u32, 65536); // agent.zig reads it again (0: no cap)
     _ = num("AWL_THINK_BUDGET", u32, 0); // agent.zig reads it again
     const timeout_s = num("AWL_TIMEOUT", u32, 600);
