@@ -701,6 +701,18 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
     return s;
 }
 
+/// One read-only subagent run outside a tool call (awl -p --done-when's check): its final
+/// answer, or why it has none, in `out`; its tokens count as this run's.
+pub fn askSubagent(prompt: []const u8, out: *Buf) error{Cancel}!bool {
+    var s = startSub("", prompt, null, out) orelse return false;
+    const ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
+        endSub(&s, null);
+        return e;
+    };
+    endSub(&s, null);
+    return ok;
+}
+
 /// A started subagent's run is over: count its tokens as this run's
 /// (--output-format json), also when it was stopped. With `out`, the result names the session.
 fn endSub(s: *Sub, out: ?*Buf) void {

@@ -22,6 +22,11 @@ model prefix, agy's effort-suffixed model slugs, the 1M-token default window for
 A Google endpoint still works as any OpenAI-compatible server (`AWL_URL` with `AWL_KEY` or `AWL_KEY_CMD`),
 and thought signatures still go back with their calls.
 
+**`awl -p --done-when FILE`: an opt-in check before the run ends** ([docs/embedding.md](docs/embedding.md)).
+FILE says what done means for the task. At the final reply a read-only subagent checks the work against it and
+answers `DONE`, `REVISE: …` (the words go back to the model, at most `AWL_DONE_ROUNDS` times, default 2) or
+`FAIL: …` (exit 1). After deepagents' rubric check; for headless runs where nobody reviews the result (#77).
+
 **The system prompt asks for short reasoning.** It now ends "Be concise: keep your reasoning short and act."
 A/B on the local model (qwen4-35b-a3b), t3 x2 + t4 x2 + t6 x1: model time 993 -> 653 s, reasoning 861k -> 518k
 characters, prompt tokens 6.41M -> 4.53M, 35/36 -> 36/36 passed; t5 x2 6/6.

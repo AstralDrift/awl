@@ -11,7 +11,7 @@ D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
 export XDG_STATE_HOME=$W/state
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL
+unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_DONE_WHEN AWL_DONE_ROUNDS
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -916,6 +916,65 @@ assert t[0].startswith("not run: a subagent runs commands only in the OS sandbox
 assert t[1].startswith("not run: AWL_NETWORK=off"), t
 EOF2
 stop
+
+# 2j. --done-when FILE: at the final reply a read-only subagent checks the work against FILE. DONE ends
+# the run; REVISE sends its words back and the run goes on; the rounds are capped (AWL_DONE_ROUNDS);
+# FAIL is exit 1; an answer with no verdict ends the run as it was
+mkdir -p "$W/dw"
+echo "The tests in test_x.py pass." >"$W/dw/rubric.txt"
+dw() { # SCRIPT ARGS...: run -p with the rubric against SCRIPT; sets out, rc
+  local s=$1
+  shift
+  serve "$W/dw/$s"
+  out=$(cd "$W/dw" && XDG_STATE_HOME=$W/dw/state "$@" "$AWL" -p "fix test_x" --done-when rubric.txt 2>"$W/err")
+  rc=$?
+}
+echo '[{"content":"fixed"},{"content":"DONE"}]' >"$W/dw/done.json"
+dw done.json env
+python3 - "$LOG" "$W"/dw/state/awl/sessions/*.jsonl <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "fixed" ] && grep -q "done-when: done" "$W/err" && ok "--done-when: DONE ends the run (one check, read-only, task and rubric in it)" || bad "--done-when DONE" "rc=$rc out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 2, len(r)
+c = r[1]["messages"]
+u = c[-1]["content"]
+assert "<task>\nfix test_x\n</task>" in u and "<done-when>\nThe tests in test_x.py pass.\n</done-when>" in u and "<reply>\nfixed\n</reply>" in u, u
+assert "agent" not in [t["function"]["name"] for t in r[1]["tools"]], "the check is not a subagent"
+starts = [json.loads(l) for f in sys.argv[2:] for l in open(f) if l.startswith('{"awl":"start"')]
+assert any(s["ui"] == "sub" and s["mode"] == "plan" for s in starts), starts
+EOF2
+echo '[{"content":"first try"},{"content":"REVISE: test_y is still failing"},{"content":"second try"},{"content":"DONE"}]' >"$W/dw/rev.json"
+dw rev.json env
+python3 - "$LOG" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "$(printf 'first try\nsecond try')" ] && ok "--done-when: REVISE goes back to the agent as a user message, then DONE" || bad "--done-when REVISE" "rc=$rc out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+m = r[2]["messages"][-1]
+assert m["role"] == "user" and "not done yet: test_y is still failing" in m["content"], m
+assert "<reply>\nsecond try\n</reply>" in r[3]["messages"][-1]["content"], r[3]["messages"][-1]["content"][-200:]
+EOF2
+echo '[{"content":"a"},{"content":"REVISE: x"},{"content":"b"},{"content":"REVISE: y"}]' >"$W/dw/cap.json"
+serve "$W/dw/cap.json"
+js=$(cd "$W/dw" && AWL_DONE_ROUNDS=1 "$AWL" --output-format json -p "fix test_x" --done-when rubric.txt 2>"$W/err")
+rc=$?
+python3 - "$LOG" "$js" <<'EOF2' && [ $rc -eq 0 ] && grep -q "still not done after 1 rounds: y" "$W/err" && ok "--done-when: AWL_DONE_ROUNDS caps the rounds; json names the last verdict" || bad "--done-when cap" "rc=$rc js=$js $(tail -3 "$W/err")"
+import json, sys
+r = [l for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+j = json.loads(sys.argv[2])
+assert j["response"] == "b" and j["done_when"] == {"verdict": "revise", "rounds": 1}, j
+EOF2
+echo '[{"content":"tried"},{"content":"FAIL: test_x needs a network it does not have"}]' >"$W/dw/fail.json"
+dw fail.json env
+[ $rc -eq 1 ] && [ "$out" = "tried" ] && grep -q "done-when: failed: test_x needs a network" "$W/err" && ok "--done-when: FAIL is exit 1" || bad "--done-when FAIL" "rc=$rc out=$out $(tail -3 "$W/err")"
+echo '[{"content":"fine"},{"content":"Looks good to me overall."}]' >"$W/dw/odd.json"
+dw odd.json env AWL_DONE_WHEN=rubric.txt
+[ $rc -eq 0 ] && [ "$out" = "fine" ] && grep -q "the check gave no verdict" "$W/err" && ok "--done-when: an answer with no verdict ends the run as it was" || bad "--done-when no verdict" "rc=$rc out=$out $(tail -3 "$W/err")"
+stop
+out=$(cd "$W/dw" && "$AWL" -p x --done-when missing.txt 2>&1)
+rc=$?
+out2=$(cd "$W/dw" && "$AWL" --done-when rubric.txt 2>&1 </dev/null)
+rc2=$?
+[ $rc -eq 2 ] && [[ $out == *"cannot read missing.txt"* ]] && [ $rc2 -eq 2 ] && ok "--done-when: an unreadable file, or no -p, is exit 2" || bad "--done-when usage" "rc=$rc $out / rc2=$rc2 $out2"
 
 # 3. server error is reported, exit 1
 echo '[{"status":500,"content":"model exploded"}]' >"$W/err.json"

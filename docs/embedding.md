@@ -32,10 +32,20 @@ the model gets says why (see [Tool results](#tool-results)).
 | Status | Meaning |
 |---|---|
 | 0 | The model finished: a reply with no tool calls. |
-| 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), or the model could not be reached or kept failing after retries. At the step limit awl first asks for one last report with tools off. |
+| 1 | `--done-when`'s check answered `FAIL`, or the run stopped early: it hit the step limit (`AWL_MAX_STEPS`), or the model could not be reached or kept failing after retries. At the step limit awl first asks for one last report with tools off. |
 | 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
 | 130 | SIGINT: the running command was stopped and the run ended. |
 | 134 | awl itself failed (a panic); the message is on stderr. Please report it. |
+
+`--done-when FILE` (or `AWL_DONE_WHEN`) is an opt-in acceptance check for runs nobody watches. FILE
+says in plain text what done means for this task. When the model gives its final reply, a read-only
+subagent (as the `agent` tool starts) gets the task, FILE and that reply. Its first line decides:
+`DONE` ends the run; `REVISE: …` goes back to the model as a user message and the run goes on, at most
+`AWL_DONE_ROUNDS` times (default 2), after which the run ends; `FAIL: …` ends it with exit 1. An answer
+with none of the three ends the run as it was. Each reply, the revised ones too, is on stdout; stderr
+names each verdict; `--output-format json` adds `done_when`: `verdict` (`done`, `revise`, `fail` or
+`error`) and `rounds` (the times it went back). The check's tokens count in the run's usage. Off by
+default: a check costs a subagent run each time the model finishes.
 
 awl handles SIGINT only. SIGTERM and SIGKILL end it at once, and the session file then ends wherever
 the run had reached. Background jobs the model started are stopped when awl exits, unless it is

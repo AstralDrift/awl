@@ -11,6 +11,7 @@ const session = @import("session.zig");
 const tui = @import("tui.zig");
 const bufm = @import("buf.zig");
 const agents = @import("agents.zig");
+const done = @import("done.zig");
 const summary = @import("summary.zig");
 const auth = @import("auth.zig");
 
@@ -43,6 +44,8 @@ const usage =
     \\  --model M   the model (AWL_MODEL)
     \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, off
     \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
+    \\  --done-when FILE  with -p: before finishing, a read-only subagent checks the work against FILE
+    \\              (what done means); it may send it back (AWL_DONE_ROUNDS, default 2) or fail it (exit 1)
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
     \\  --bg        with -p: run as a background agent (the TUI's ← view starts these)
@@ -56,6 +59,7 @@ const usage =
     \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS AWL_MAX_STEPS
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
+    \\     AWL_DONE_WHEN=FILE (as --done-when) AWL_DONE_ROUNDS=N (times it may send the work back)
     \\     AWL_AGENTS (off) AWL_WELCOME (off: one line)
     \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,tokens,branch,dir,session,agents or off)
     \\     AWL_SANDBOX (off: no sandbox) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
@@ -106,6 +110,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var bg = false;
     var want_model: ?[]const u8 = null;
     var json = false;
+    var done_when: ?[]const u8 = null;
     var skip_perms = false;
     var trust = false;
     var i: usize = 1;
@@ -135,6 +140,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
                 sys.writeAll(sys.stderr, "awl: --output-format takes text or json (stream-json is not supported; AWL_SUMMARY=FILE writes a JSON summary of a run)\n") catch {};
                 return 2;
             }
+        } else if (eq(u8, a, "--done-when") and value) {
+            i += 1;
+            done_when = std.mem.span(argv[i]);
         } else if (eq(u8, a, "--dangerously-skip-permissions")) {
             skip_perms = true; // network use still asks: the sandbox decides that, not a flag
         } else if (eq(u8, a, "-c") or eq(u8, a, "--continue")) {
@@ -177,6 +185,25 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         return 2;
     }
     if (prompt != null and !bg and !tools.subagent) summary.path = sys.getenv("AWL_SUMMARY"); // the summary is the parent's
+    // --done-when FILE (AWL_DONE_WHEN): only a plain -p run checks its work; a subagent or background agent never does.
+    if (done_when == null and !bg and !tools.subagent) done_when = sys.getenv("AWL_DONE_WHEN");
+    var rubric_b: [16384]u8 = undefined;
+    const rubric: ?[]const u8 = if (done_when) |f| blk: {
+        if (prompt == null or bg or tools.subagent) {
+            sys.writeAll(sys.stderr, "awl: --done-when goes with -p\n") catch {};
+            return 2;
+        }
+        const t = std.mem.trim(u8, sys.readFile(f, &rubric_b) catch {
+            var eb: [600]u8 = undefined;
+            sys.writeAll(sys.stderr, std.fmt.bufPrint(&eb, "awl: --done-when: cannot read {s} (a text file under 16 KB)\n", .{f}) catch "awl: --done-when: cannot read the file\n") catch {};
+            return 2;
+        }, " \r\n\t");
+        if (t.len == 0) {
+            sys.writeAll(sys.stderr, "awl: --done-when: the file is empty\n") catch {};
+            return 2;
+        }
+        break :blk t;
+    } else null;
     sys.setupSignals();
     tools.detect();
     ui.oneshot = prompt != null;
@@ -205,6 +232,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     agent.max_steps = num("AWL_MAX_STEPS", usize, 200);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
+    done.rounds_max = num("AWL_DONE_ROUNDS", u32, 2);
     _ = num("AWL_MAX_TOKENS", u32, 65536); // agent.zig reads it again (0: no cap)
     _ = num("AWL_THINK_BUDGET", u32, 0); // agent.zig reads it again
     const timeout_s = num("AWL_TIMEOUT", u32, 600);
@@ -295,7 +323,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (prompt != null) {
         const t0 = sys.nowNs();
         agent.user(sent);
-        const o = agent.run();
+        var o = agent.run();
+        if (rubric) |r| o = done.check(o, sent, r);
         if (json) jsonResult(o, t0);
         if (tools.subagent and !json) sys.writeAll(sys.stdout, switch (o) { // the parent's tool result
             .done => agent.lastText(), // empty: the parent says it ended without an answer
@@ -304,7 +333,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             .failed => summary.lastError(),
         }) catch {};
         const rc: u8 = switch (o) {
-            .done => 0,
+            .done => if (done.last.verdict == .fail) 1 else 0,
             .cancelled => 130,
             else => 1,
         };
@@ -443,6 +472,7 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
         w.add(",\"error\":");
         bufm.str(&w, if (o == .max_steps) "the step limit was reached (AWL_MAX_STEPS)" else summary.lastError());
     }
+    if (done.last.verdict != .none) w.print(",\"done_when\":{{\"verdict\":\"{s}\",\"rounds\":{d}}}", .{ @tagName(done.last.verdict), done.last.rounds });
     const ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
     w.print(",\"duration_seconds\":{d}.{d:0>2},\"num_turns\":1,\"usage\":{{\"input_tokens\":{d},\"output_tokens\":{d},\"total_tokens\":{d}}}}}\n", .{
         ms / 1000, ms % 1000 / 10, agent.tokens_in, agent.tokens_out, agent.tokens_in + agent.tokens_out,
@@ -478,6 +508,7 @@ test {
     _ = @import("agents.zig");
     _ = @import("dash.zig");
     _ = @import("prompts.zig");
+    _ = @import("done.zig");
     _ = @import("dns.zig");
     _ = @import("tls.zig");
     _ = @import("summary.zig");
