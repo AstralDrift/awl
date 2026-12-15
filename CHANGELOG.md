@@ -22,6 +22,10 @@ model prefix, agy's effort-suffixed model slugs, the 1M-token default window for
 A Google endpoint still works as any OpenAI-compatible server (`AWL_URL` with `AWL_KEY` or `AWL_KEY_CMD`),
 and thought signatures still go back with their calls.
 
+**The `agent` tool says what not to delegate.** Its description adds "Not for checking your own work, small
+lookups or one file you could read yourself: do those with your own tools.", after deepagents found frontier
+models hand off checks and one-file reads to subagents (#76). 113 more bytes in every request's tool list.
+
 **The system prompt asks for short reasoning.** It now ends "Be concise: keep your reasoning short and act."
 A/B on the local model (qwen4-35b-a3b), t3 x2 + t4 x2 + t6 x1: model time 993 -> 653 s, reasoning 861k -> 518k
 characters, prompt tokens 6.41M -> 4.53M, 35/36 -> 36/36 passed; t5 x2 6/6.
