@@ -1398,6 +1398,11 @@ fn command(text: []const u8) ?bool {
             return false;
         }
         if (arg.len > 0) switchModel(arg, 0) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
+    } else if (eq(u8, text, "/advisor") or std.mem.startsWith(u8, text, "/advisor ")) {
+        var o = Buf.init(16 << 10);
+        defer o.free();
+        tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
+        ui.note("{s}", .{o.items()});
     } else if (eq(u8, text, "/compact")) {
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
@@ -1934,6 +1939,7 @@ const commands = [_]Cmd{
     .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
     .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
+    .{ .name = "/advisor", .arg = "[MODEL]", .desc = "model the advisor asks; on, off" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },
     .{ .name = "/network", .desc = "on, off (also /online, /offline)" },
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
@@ -2121,7 +2127,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 37) else 49);
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 37) else 50); // 50: /advisor
     }
 }
 

@@ -77,6 +77,8 @@ To run one task and exit, for a script or CI:
   (the sandbox still confines files). **Plan** keeps files read-only, so the model only investigates and
   proposes. Shift-Tab cycles all but Full access ([Safety](docs/safety.md)).
 - **`/model`** switches model.
+- **`AWL_ADVISOR=MODEL`** lets the model ask a stronger one (another server, Gemini, or any
+  headless CLI) before it finishes risky work ([docs/advisor.md](docs/advisor.md)).
 - **`/bg TASK`** starts a second agent in the background. **←** at an empty prompt shows all of
   them, and your saved conversations.
 - **Ctrl-D** quits.
@@ -166,6 +168,7 @@ by reading a file-format spec with its web tool. On tasks both solved, awl was f
 - [docs/settings.md](docs/settings.md): every setting
 - [docs/embedding.md](docs/embedding.md): running awl from a script or another program
 - [docs/gemini.md](docs/gemini.md), [docs/wsl.md](docs/wsl.md): Gemini, Windows
+- [docs/advisor.md](docs/advisor.md): a small model that asks a stronger one
 - [docs/development.md](docs/development.md): building, testing, contributing
 - [docs/benchmarks.md](docs/benchmarks.md), [docs/releasing.md](docs/releasing.md): measuring a change, cutting a release
 - [PLAN.md](PLAN.md), [CHANGELOG.md](CHANGELOG.md): what is next, what changed

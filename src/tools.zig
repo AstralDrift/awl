@@ -313,11 +313,61 @@ const schema_todo =
 const schema_agent =
     \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"}},"required":["prompt"]}}}
 ;
-/// awl --sub: this awl is a subagent, and gets no agent tool of its own (one level deep).
+// The advisor tool's text is the only place the model learns when to ask: the system prompt is
+// unchanged, so with no advisor set the request is byte for byte what it was.
+const schema_advisor_a =
+    \\,{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most
+;
+const schema_advisor_b =
+    \\ calls per prompt you get. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"question":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"session":{"type":"string"}},"required":["question"]}}}
+;
+/// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep).
 pub var subagent = false;
 pub fn schema(out: *Buf) void {
     out.add(schema_core);
     if (!subagent) out.add(schema_agent);
+    if (advisorOn()) out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b });
+}
+
+/// AWL_ADVISOR*: a second model the model may ask (the advisor tool). main.zig fills it.
+pub const Advisor = struct {
+    model: ?[]const u8 = null, // AWL_ADVISOR: a child awl on this model, read-only
+    server: agents.Server = .{}, // AWL_ADVISOR_URL, _KEY, _KEY_CMD
+    cmd: ?[]const u8 = null, // AWL_ADVISOR_CMD: a headless command instead (prompt on stdin, advice on stdout)
+    max: usize = 3, // AWL_ADVISOR_MAX: calls per prompt
+    used: usize = 0, // this prompt's calls (agent.zig resets it when a prompt starts)
+    off: bool = false, // /advisor off: the tool stays in the request (no cache miss) and refuses
+};
+pub var advisor: Advisor = .{};
+/// /advisor: the advisor setting, or a change to it (`arg`: MODEL, on, off); the reply in `out`.
+/// The tool is in the request only when awl started with an advisor set: that request is built once.
+pub fn advisorCommand(arg: []const u8, out: *Buf) void {
+    const S = struct {
+        var b: [256]u8 = undefined;
+    };
+    if (!advisorOn()) {
+        out.add("advisor: none. Start awl with AWL_ADVISOR=MODEL (and AWL_ADVISOR_URL for another server) or AWL_ADVISOR_CMD; see docs/advisor.md");
+        return;
+    }
+    if (std.mem.eql(u8, arg, "off")) advisor.off = true else if (std.mem.eql(u8, arg, "on")) advisor.off = false else if (arg.len > 0) {
+        if (arg.len > S.b.len) {
+            out.add("advisor: that model name is too long");
+            return;
+        }
+        @memcpy(S.b[0..arg.len], arg);
+        advisor.model = S.b[0..arg.len];
+        advisor.cmd = null;
+        advisor.off = false;
+    }
+    if (advisor.cmd) |c| out.print("advisor: command `{s}`", .{c}) else out.print("advisor: {s} at {s}", .{ advisor.model.?, advisor.server.url orelse "this server" });
+    if (advisor.off) out.add(" · off (/advisor on)") else out.print(" · {d} of {d} calls left for this prompt (/advisor MODEL, off)", .{ advisor.max -| advisor.used, advisor.max });
+}
+
+/// The system prompt's line when an advisor is set (agent.zig).
+pub const advisor_hint = "A stronger model is on call through the advisor tool. Before you call a change done that touches security (auth, tokens, crypto, file paths from users, permissions, secrets) or code many callers depend on, ask it to review, and act on what it finds.";
+
+pub fn advisorOn() bool {
+    return !subagent and advisor.max > 0 and (advisor.model != null or advisor.cmd != null);
 }
 
 // Argument parsing scratch: a reserved region, reset after each tool call.
@@ -493,13 +543,57 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         // One startAgents started passes here without a question (it starts only those); gate sets `by`.
         if (!try gate(name, false, p.prompt.v, out)) return r;
         // Started already with the others of this reply (startAgents), else now.
-        var s = takeSub(args) orelse startSub(args, p.prompt.v, sp, out) orelse return r;
+        var s = takeSub(args) orelse startSub(args, p.prompt.v, sp, out, false) orelse return r;
         if (s.t0 < turn_t0) verdict.early_ms = (turn_t0 - s.t0) / std.time.ns_per_ms;
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
             return e;
         };
         endSub(&s, out);
+    } else if (eq(u8, name, "advisor") and advisorOn()) {
+        const p = std.json.parseFromSliceLeaky(struct { question: Str, files: ?[]const Str = null, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
+        sum(&r, name, "{s}", .{p.question.v});
+        if (std.mem.trim(u8, p.question.v, " \t\r\n").len == 0) {
+            out.add("not run: the question is empty; put the goal, what you did and what you are unsure of in it");
+            verdict.status = .invalid;
+            return r;
+        }
+        if (advisor.off) {
+            out.add("not run: the user turned the advisor off for now (/advisor off). Decide with what you have.");
+            verdict.status = .invalid;
+            return r;
+        }
+        if (advisor.used >= advisor.max) {
+            out.print("not run: the advisor has answered {d} times for this prompt, the most it may (AWL_ADVISOR_MAX). Decide with what you have.", .{advisor.max});
+            verdict.status = .invalid;
+            return r;
+        }
+        const sp: ?[]const u8 = if (advisor.cmd != null) null else if (p.session) |x| x.v else null;
+        if (sp != null and agentInvalid(p.question.v, sp, out)) {
+            verdict.status = .invalid;
+            return r;
+        }
+        var q = Buf.init(1 << 20);
+        defer q.free();
+        advisorPrompt(p.question.v, p.files orelse &.{}, &q);
+        advisor.used += 1;
+        var s = startSub(args, q.items(), sp, out, true) orelse return r;
+        defer if (s.err >= 0) sys.close(s.err);
+        r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
+            endSub(&s, null);
+            return e;
+        };
+        endSub(&s, out);
+        if (!r.ok and s.err >= 0) { // the command failed: its stderr says why
+            var eb: [4096]u8 = undefined;
+            const n = linux.pread(s.err, &eb, eb.len, 0);
+            if (linux.errno(n) == .SUCCESS and n > 0) {
+                out.add("\n[AWL_ADVISOR_CMD stderr]\n");
+                out.add(std.mem.trimEnd(u8, eb[0..n], "\n"));
+            }
+        }
+        while (out.len > 0 and out.items()[out.len - 1] == '\n') out.truncate(out.len - 1); // a command's last newline
+        out.print("\n[advisor: {d} of {d} calls left for this prompt]", .{ advisor.max - advisor.used, advisor.max });
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -532,14 +626,49 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
 // lock on its file that every awl holds on the session it writes (session.load).
 
 const sub_ms = 30 * 60 * 1000;
-const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0 };
+const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0, err: i32 = -1 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
 
 /// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
 fn toolList(sub: bool) []const u8 {
     const l = ". The tools are read, write, edit, bash, fetch";
+    if (!sub and advisorOn()) return if (with_todo) l ++ ", todo, agent and advisor." else l ++ ", agent and advisor.";
     return if (with_todo) (if (sub) l ++ " and todo." else l ++ ", todo and agent.") else (if (sub) l ++ "." else l ++ " and agent.");
+}
+
+const advisor_preamble =
+    \\You are advising another coding agent, a smaller model working in this project, which asked you the question below. You see only what it wrote here and the files attached; you may read more of the project, read-only. Answer directly: your recommendation, the risks or bugs you see (with file:line where you can), and what it should verify before calling the work done. Say plainly if its plan is sound. Do not edit files.
+;
+
+/// The advisor's prompt: the preamble, the question, then each of `files` as read shows it (the same
+/// path checks, redaction and size cap), up to 8 files.
+fn advisorPrompt(question: []const u8, files: []const Str, out: *Buf) void {
+    out.add(advisor_preamble);
+    out.add("\n\n<question>\n");
+    out.add(question);
+    out.add("\n</question>");
+    var tb = Buf.init(1 << 20);
+    defer tb.free();
+    for (files[0..@min(files.len, 8)]) |f| {
+        tb.reset();
+        _ = read(f.v, 1, null, &tb); // a failure says why, and that goes along too
+        out.add("\n\n<file path=\"");
+        xmlAttr(out, f.v);
+        out.add("\">\n");
+        out.add(tb.items());
+        out.add("\n</file>");
+    }
+    if (files.len > 8) out.print("\n\n({d} more files were named; only the first 8 are attached)", .{files.len - 8});
+}
+
+fn xmlAttr(out: *Buf, s: []const u8) void {
+    for (s) |c| switch (c) {
+        '&' => out.add("&amp;"),
+        '<' => out.add("&lt;"),
+        '"' => out.add("&quot;"),
+        else => out.byte(c),
+    };
 }
 
 /// Why an agent call cannot run (into `out`), or false.
@@ -557,9 +686,11 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
 /// Fork the subagent for one agent call: its session file (`sess`, else a new one linked to ours),
 /// refused while another run of it is under way; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
 /// /proc/PID/cmdline). Null when it cannot start; why is in `out`.
-fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) ?Sub {
+/// `adv`: the advisor, a child awl on AWL_ADVISOR at its own server, or AWL_ADVISOR_CMD (no session).
+fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, adv: bool) ?Sub {
     var s = Sub{ .args = args, .pid = 0, .fd = -1, .from = 0, .t0 = sys.nowNs() };
-    if (sess) |x| {
+    const cmd: ?[]const u8 = if (adv) advisor.cmd else null;
+    if (cmd != null) {} else if (sess) |x| {
         if (x.len >= s.file_b.len) return null; // isChild passed: a path in the sessions folder
         @memcpy(s.file_b[0..x.len], x);
         s.file_n = x.len;
@@ -568,16 +699,23 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
         return null;
     }).len;
     const file = s.file_b[0..s.file_n];
+    var cb: [4200]u8 = undefined;
+    const cmd_z: [:0]const u8 = if (cmd) |c| std.fmt.bufPrintZ(&cb, "{s}", .{c}) catch {
+        out.add("not run: AWL_ADVISOR_CMD is too long");
+        return null;
+    } else "";
     // Two runs at once would interleave its turns (user, user, assistant, assistant). The subagent locks
     // its file as it loads it, so the parent holds no lock of its own (the child would be refused): a run
     // under way holds it, and one started by this reply may not have taken it yet.
-    var busy = session.locked(file);
-    for (subs[0..subs_n]) |*o| busy = busy or std.mem.eql(u8, o.file_b[0..o.file_n], file);
+    var busy = cmd == null and session.locked(file);
+    if (cmd == null) for (subs[0..subs_n]) |*o| {
+        busy = busy or std.mem.eql(u8, o.file_b[0..o.file_n], file);
+    };
     if (busy) {
         out.add("not run: that subagent is answering another call; ask it again once that result is back");
         return null;
     }
-    s.from = session.size(file);
+    s.from = if (cmd == null) session.size(file) else 0;
     var zb: [513]u8 = undefined;
     const file_z = sys.z(&zb, file);
     const m_rc = linux.memfd_create("awl-prompt", linux.MFD.CLOEXEC);
@@ -589,12 +727,19 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
     }
     const m: i32 = @intCast(m_rc);
     defer sys.close(m);
+    // AWL_ADVISOR_CMD's stderr: kept aside, and shown only when the command fails (a CLI's notices,
+    // such as a login that expires soon, are not advice).
+    if (cmd != null) {
+        const e_rc = linux.memfd_create("awl-advisor-err", linux.MFD.CLOEXEC);
+        if (linux.errno(e_rc) == .SUCCESS) s.err = @intCast(e_rc);
+    }
     sys.writeAll(m, prompt) catch {};
     _ = linux.lseek(m, 0, linux.SEEK.SET);
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
         sys.close(p[1]);
+        if (s.err >= 0) sys.close(s.err);
         out.add("not run: fork failed");
         return null;
     }
@@ -603,13 +748,25 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
         const devnull = linux.open("/dev/null", .{}, 0);
         _ = linux.dup2(m, 0);
         _ = linux.dup2(p[1], 1);
-        _ = linux.dup2(@intCast(devnull), 2); // its progress; stdout is its final answer or its error
+        // its progress; stdout is its final answer or its error
+        _ = linux.dup2(if (s.err >= 0) s.err else @intCast(devnull), 2);
         // A subagent whose parent awl dies (even by SIGKILL) gets SIGINT: it stops its command and exits.
         _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.INT), 0, 0, 0);
         sys.unblockAll();
+        if (cmd != null) {
+            // The user's own command (AWL_ADVISOR_CMD), run as they would run it: their environment
+            // without awl's settings, outside the sandbox. The model's text reaches it on stdin only.
+            const sh = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd_z.ptr };
+            var envb: [1024]?[*:0]const u8 = undefined;
+            _ = linux.execve(sh[0].?, &sh, sys.childEnvp(sys.envp, &envb));
+            sys.writeAll(1, "AWL_ADVISOR_CMD could not start: /bin/sh is missing") catch {};
+            linux.exit_group(127);
+        }
         const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z };
         var ce: agents.ChildEnv = .{};
-        if (agents.childEnv(&ce, @import("agent.zig").cfg.model, "plan", true)) |e| _ = linux.execve(av[0].?, &av, e);
+        const me = @import("agent.zig").cfg.model;
+        const env = if (adv) agents.childEnvAt(&ce, advisor.model orelse me, "plan", true, advisor.server) else agents.childEnv(&ce, me, "plan", true);
+        if (env) |e| _ = linux.execve(av[0].?, &av, e);
         sys.writeAll(1, "the subagent could not start (its environment or the model name is too large)") catch {};
         linux.exit_group(127);
     }
@@ -622,6 +779,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf) 
 /// A started subagent's run is over: count its tokens as this run's
 /// (--output-format json), also when it was stopped. With `out`, the result names the session.
 fn endSub(s: *Sub, out: ?*Buf) void {
+    if (s.file_n == 0) return; // AWL_ADVISOR_CMD: no session, no count
     const file = s.file_b[0..s.file_n];
     const u = session.usageSince(file, s.from);
     @import("agent.zig").countSub(u.in, u.out, u.requests);
@@ -678,7 +836,7 @@ pub fn startAgents(rest: anytype) void {
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
         scratch.reset();
         if (agentInvalid(p.prompt.v, sp, &scratch)) continue;
-        subs[subs_n] = startSub(args, p.prompt.v, sp, &scratch) orelse continue;
+        subs[subs_n] = startSub(args, p.prompt.v, sp, &scratch, false) orelse continue;
         subs_n += 1;
     }
 }

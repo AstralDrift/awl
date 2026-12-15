@@ -142,12 +142,22 @@ fn write() void {
 /// the current model and `mode`, the endpoint AWL_URL=gemini found (or running as agy chose) and
 /// --effort, since the child starts as plain `awl`; a subagent (`sub`) also gets AWL_NETWORK=off.
 /// The strings live in `c`.
-pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined };
+pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined };
+/// The advisor's server and key (AWL_ADVISOR_URL, AWL_ADVISOR_KEY, AWL_ADVISOR_KEY_CMD), for childEnv.
+/// With a url of its own, none of this awl's server settings or keys reach the child: a key goes
+/// only to the server it was given for. --effort was for this awl's model, so the child gets none.
+pub const Server = struct { url: ?[]const u8 = null, key: ?[]const u8 = null, key_cmd: ?[]const u8 = null };
 pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[*:null]const ?[*:0]const u8 {
+    return childEnvAt(c, model, mode, sub, null);
+}
+pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, srv: ?Server) ?[*:null]const ?[*:0]const u8 {
     const model_e = std.fmt.bufPrintZ(&c.mb, "AWL_MODEL={s}", .{model}) catch return null;
     const mode_e = std.fmt.bufPrintZ(&c.ob, "AWL_MODE={s}", .{mode}) catch return null;
-    const url_e = @import("auth.zig").url_env;
-    const effort_e: ?[:0]const u8 = if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
+    const own_url = if (srv) |x| x.url != null else false;
+    const url_e: ?[:0]const u8 = if (srv) |x| (if (x.url) |u| std.fmt.bufPrintZ(&c.ub, "AWL_URL={s}", .{u}) catch return null else @import("auth.zig").url_env) else @import("auth.zig").url_env;
+    const key_e: ?[:0]const u8 = if (srv) |x| (if (x.key) |k| std.fmt.bufPrintZ(&c.kb, "AWL_KEY={s}", .{k}) catch return null else null) else null;
+    const cmd_e: ?[:0]const u8 = if (srv) |x| (if (x.key_cmd) |k| std.fmt.bufPrintZ(&c.cb, "AWL_KEY_CMD={s}", .{k}) catch return null else null) else null;
+    const effort_e: ?[:0]const u8 = if (srv != null) null else if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
@@ -155,12 +165,16 @@ pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[
         if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
         if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
         if (sub and std.mem.startsWith(u8, s, "AWL_NETWORK=")) continue;
-        if (n + 6 >= c.env.len) break;
+        // Another server: this one's keys, auth kind and window are not the child's.
+        if (own_url) if (std.mem.startsWith(u8, s, "AWL_KEY=") or std.mem.startsWith(u8, s, "AWL_KEY_CMD=") or std.mem.startsWith(u8, s, "AWL_AUTH=") or std.mem.startsWith(u8, s, "AWL_CTX=")) continue;
+        if (key_e != null and std.mem.startsWith(u8, s, "AWL_KEY=")) continue;
+        if (cmd_e != null and std.mem.startsWith(u8, s, "AWL_KEY_CMD=")) continue;
+        if (n + 8 >= c.env.len) break;
         c.env[n] = e;
         n += 1;
     }
     const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
-    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e }) |e| if (e) |v| {
+    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e }) |e| if (e) |v| {
         c.env[n] = v.ptr;
         n += 1;
     };
@@ -956,4 +970,30 @@ test "userText: the content string, or the text part of a message with images" {
     try std.testing.expectEqualStrings("hi there", userText("{\"role\":\"user\",\"content\":\"hi there\"}", &b));
     try std.testing.expectEqualStrings("[image 1] what is this?", userText("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[image 1] what is this?\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}", &b));
     try std.testing.expectEqualStrings("", userText("{\"role\":\"assistant\",\"content\":\"no\"}", &b));
+}
+
+test "childEnvAt: an advisor on another server gets its own key, never this awl's" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    const e = [_][*:0]const u8{ "AWL_URL=http://small:1", "AWL_KEY=parent-key", "AWL_KEY_CMD=echo p", "AWL_AUTH=google", "AWL_CTX=32768", "HOME=/h", "AWL_REASONING=high" };
+    sys.envp = &e;
+    var c: ChildEnv = .{};
+    const env = childEnvAt(&c, "big", "plan", true, .{ .url = "gemini", .key_cmd = "echo a" }).?;
+    var got = Buf.init(1 << 16);
+    defer got.free();
+    var i: usize = 0;
+    while (env[i]) |v| : (i += 1) {
+        got.add(std.mem.span(v));
+        got.byte('\n');
+    }
+    try std.testing.expectEqualStrings("HOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_URL=gemini\nAWL_NETWORK=off\nAWL_KEY_CMD=echo a\n", got.items());
+    // the same server: its key stays, an advisor key replaces it
+    got.reset();
+    const env2 = childEnvAt(&c, "big", "plan", true, .{ .key = "adv" }).?;
+    i = 0;
+    while (env2[i]) |v| : (i += 1) {
+        got.add(std.mem.span(v));
+        got.byte('\n');
+    }
+    try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
 }

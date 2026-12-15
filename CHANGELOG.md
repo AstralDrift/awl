@@ -6,6 +6,16 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**The advisor** ([docs/advisor.md](docs/advisor.md)). With `AWL_ADVISOR=MODEL` (and `AWL_ADVISOR_URL` for
+another server, `gemini` included) the model gets an `advisor` tool. It asks a stronger model for a second
+opinion before it calls non-trivial work done, when the work touches security or widely used code, after two
+failed attempts, or before a design choice that is hard to undo. The advisor is a read-only child awl with
+its own key (this awl's key never goes to its server), or any headless command (`AWL_ADVISOR_CMD`, prompt on
+stdin). Calls are capped per prompt (`AWL_ADVISOR_MAX`, default 3). `/advisor` shows it, switches its model,
+or turns it off. With an advisor set, the system prompt gets one line about it: on a security task a local
+Qwen then asked in 5 of 5 runs (0 of 1 with the tool description alone). Without an advisor set,
+requests are unchanged.
+
 **`read` without a limit shows about 16 KB.** A larger file stops at the last whole line that fits and ends
 with `[lines 1-N of M (B bytes); grep for what you need, or read on with offset=N+1 limit=2000]`; an explicit
 `limit` still returns up to 2000 lines (64 KiB). On the local model (arena `needle`, a value in a 58 KB

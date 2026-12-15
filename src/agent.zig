@@ -149,6 +149,9 @@ pub fn init(cwd: []const u8) void {
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
     var sb: [512]u8 = undefined;
     if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "") else if (!sandbox.missing) bufm.escape(&head, if (sandbox.no_net) "\nCommands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)." else "\nCommands run without a sandbox; network on."); // missing bwrap: every command is refused, so no network fact
+    // AWL_ADVISOR: one line, only then, so the request without an advisor is unchanged. The tool's
+    // description alone did not get a local Qwen to ask (0 of 1 unprompted runs on a security task).
+    if (tools.advisorOn()) bufm.escape(&head, "\n" ++ tools.advisor_hint);
     addAgentsMd(cwd);
     var hb: [1024]u8 = undefined;
     var rb: [1024]u8 = undefined;
@@ -726,6 +729,7 @@ fn runSteps() Outcome {
     const run_t0 = sys.nowNs();
     const use0 = token_use;
     const changed0 = tools.files_changed.n;
+    tools.advisor.used = 0; // AWL_ADVISOR_MAX counts per prompt
     defer run_secs = @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9;
     var step: usize = 0;
     var forced = false; // one forced compaction per run after a "too long" rejection
