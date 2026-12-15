@@ -56,6 +56,9 @@ as OpenAI-style `image_url` parts, so a vision model sees them; a server without
 sends the message again without them and says so. Sessions keep them, so resume sends them again, and
 the context estimate counts an image as about 1,500 tokens, not its base64 size.
 
+**An unknown tool's result names the tools** ([docs/embedding.md](docs/embedding.md)): `unknown tool: NAME. The
+tools are read, write, edit, bash, fetch and todo.`, so a model that guessed a name can pick a real one.
+
 **Time to first token** ([docs/log.md](docs/log.md)). Each `request` record has `ttft_ms`, the wait until the
 first thinking, text or call arrived (connecting, the server's queue, reading the prompt), and `awl log` shows
 it with the generating speed after it: `m · 1.1s (first token 650ms, 35 tok/s) · ↑101 ↓10`. A slow reply

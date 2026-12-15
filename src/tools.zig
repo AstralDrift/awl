@@ -517,7 +517,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         out.print("unknown tool: {s}", .{name});
         verdict.status = .unknown;
         // grep and find were tools until 2026-12; a model may still call them from an old session
-        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.");
+        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else out.add(toolList(subagent));
         sum(&r, name, "?", .{});
     }
     return r;
@@ -535,6 +535,12 @@ const sub_ms = 30 * 60 * 1000;
 const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
+
+/// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
+fn toolList(sub: bool) []const u8 {
+    const l = ". The tools are read, write, edit, bash, fetch";
+    return if (with_todo) (if (sub) l ++ " and todo." else l ++ ", todo and agent.") else (if (sub) l ++ "." else l ++ " and agent.");
+}
 
 /// Why an agent call cannot run (into `out`), or false.
 fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
@@ -2190,7 +2196,8 @@ test "a grep or find call (no longer tools) is pointed at bash" {
     try t.expectEqualStrings("unknown tool: find. Search with bash instead: grep -rn, rg or find.", out.items());
     out.reset();
     _ = try run("nope", "{}", &out);
-    try t.expectEqualStrings("unknown tool: nope", out.items());
+    var eb: [128]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&eb, "unknown tool: nope{s}", .{toolList(subagent)}), out.items());
 }
 
 test "the tools sent to the model are read, write, edit, bash, fetch, todo, agent; a subagent gets no agent" {
@@ -2212,7 +2219,8 @@ test "the tools sent to the model are read, write, edit, bash, fetch, todo, agen
         if (as_sub) {
             out.reset();
             _ = try run("agent", "{\"prompt\":\"x\"}", &out);
-            try t.expectEqualStrings("unknown tool: agent", out.items());
+            var eb: [128]u8 = undefined;
+            try t.expectEqualStrings(try std.fmt.bufPrint(&eb, "unknown tool: agent{s}", .{toolList(true)}), out.items());
         }
     }
 }

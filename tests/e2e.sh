@@ -531,6 +531,24 @@ out=$(cd "$W/proj" && "$AWL" -p "fix hello" 2>"$W/err")
 rc=$?
 conns=$(python3 -c 'import json,sys; c=[json.loads(l)["_conn"] for l in open(sys.argv[1])]; print(len(c), sorted(set(c)))' "$LOG")
 [ $rc -eq 0 ] && [ "$conns" = "3 [1]" ] && ok "keep-alive: 3 requests on one connection" || bad "keep-alive" "rc=$rc connections=$conns $(tail -2 "$W/err")"
+# fake_sse.py has no TCP_NODELAY: it writes the headers and the body
+# separately, and the body waits for awl's ACK of the headers. A delayed ACK cost 40 ms a turn.
+python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"read","arguments":{"path":"hello.txt"}}]}]*20+[{"content":"done"}]))' >"$W/acks.json"
+serve "$W/acks.json" --keepalive 1
+t0=$(date +%s%N)
+out=$(cd "$W/proj" && "$AWL" -p go 2>"$W/err")
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ "$out" = "done" ] && [ "$(wc -l <"$LOG")" -eq 21 ] && [ $ms -lt 400 ] && ok "keep-alive: 21 turns in ${ms} ms, no delayed-ACK stall" || bad "keep-alive turn gap" "out=$out ms=$ms (40 ms a turn is a delayed ACK) $(tail -2 "$W/err")"
+# the same over TLS: tls.zig reads the socket itself, and must ACK at once too (920 ms for 20 turns without)
+if [ -r "$W/c.pem" ]; then
+  serve "$W/acks.json" --keepalive 1 --cert "$W/c.pem" --key "$W/k.pem"
+  t0=$(date +%s%N)
+  out=$(cd "$W/proj" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem "$AWL" -p go 2>"$W/err")
+  ms=$((($(date +%s%N) - t0) / 1000000))
+  [ "$out" = "done" ] && [ "$(wc -l <"$LOG")" -eq 21 ] && [ $ms -lt 400 ] && ok "keep-alive over https: 21 turns in ${ms} ms, no delayed-ACK stall" || bad "https keep-alive turn gap" "out=$out ms=$ms (40 ms a turn is a delayed ACK) $(tail -2 "$W/err")"
+else
+  skip "https keep-alive turn gap (no openssl)"
+fi
 
 # 2i. the agent tool: a subagent (awl --sub, the same binary) answers in its own context, read-only and one
 # level deep. Its reads stay out of the parent's next request; only its final reply comes back.
@@ -623,7 +641,8 @@ assert len(rows) == 2 and "[sub] SUBPROMPT" in rows[0] and "[sub]" not in rows[1
 EOF2
 [ "$out" = "continued" ] || bad "agent tool -c" "out=$out"
 stop
-child=$(grep -l '"parent":' "$XDG_STATE_HOME"/awl/sessions/*.jsonl | tail -1)
+# the subagent written last, by time: names hold the pid, and by name 976 sorts after 1203 (a pid namespace)
+child=$(grep -l '"parent":' "$XDG_STATE_HOME"/awl/sessions/*.jsonl | xargs ls -t | head -1)
 cat >"$W/subf.json" <<EOF2
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"FOLLOWUP","session":"$child"}},{"name":"agent","arguments":{"prompt":"x","session":"$W/subc.json"}},{"name":"agent","arguments":{"prompt":"  "}}]},
  {"content":"second answer"},
@@ -1073,6 +1092,23 @@ after=$(pgrep -fc "^sleep $stag\$")
 pkill -f "^sleep $stag\$" 2>/dev/null
 stop
 
+# 6a. the calls of one reply run one after another, in order: a bash command that writes cannot run
+# while an earlier one still reads (a read-only parser of bash let these through: &> splits nothing,
+# and a quoted [ -v subscript runs a command); git add then git commit in one reply: the commit sees the add
+printf 'l1\nl2\n' >"$W/pr.txt"; rm -f "$W/pwned"
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.5; cat pr.txt; test -e pwned && echo P || echo N"}},{"name":"bash","arguments":{"command":"sed -n 1p &>/dev/null cat -i pr.txt"}},{"name":"bash","arguments":{"command":"[ -v '"'a[\$(touch pwned)]'"' ]"}}]},{"content":"done"}]' >"$W/pr.json"
+serve "$W/pr.json"
+out=$(cd "$W" && AWL_MODE=auto "$AWL" -p go 2>"$W/err")
+res=$(python3 -c 'import json,sys; m=json.loads(open(sys.argv[1]).readlines()[-1])["messages"]; print(" ".join(m[[i for i,x in enumerate(m) if x["role"]=="tool"][0]]["content"].split("\n")[:3]))' "$LOG")
+[ "$out" = "done" ] && [ "$res" = "l1 l2 N" ] && [ -e "$W/pwned" ] && ok "a writing bash call waits for the reader before it" || bad "bash calls in order" "out=$out first result: $res"
+rm -f "$W/pr.txt" "$W/pwned"
+rm -rf "$W/pg" && mkdir "$W/pg" && (cd "$W/pg" && git init -q && echo a >a.txt)
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"git add -A"}},{"name":"bash","arguments":{"command":"git -c user.email=a@b -c user.name=a commit -qm m && git log --oneline | wc -l"}}]},{"content":"done"}]' >"$W/pg.json"
+serve "$W/pg.json"
+out=$(cd "$W/pg" && AWL_MODE=auto "$AWL" -p go 2>"$W/err")
+[ "$out" = "done" ] && [ "$(git -C "$W/pg" log --oneline | wc -l)" = 1 ] && ok "git add then git commit in one reply: the commit sees the add" || bad "dependent git calls" "out=$out $(git -C "$W/pg" status --short | head -3)"
+stop
+
 # 6b. background jobs: started through the model, killed when awl exits
 # The job leaves a file when it starts, and a second command sees it: "not running afterwards"
 # alone would pass if the job never ran.
@@ -1383,7 +1419,7 @@ python3 - "$LOG" "$out" "$W/runaway.txt" <<'EOF2' && ok "runaway reply: 16 calls
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "calmer", sys.argv[2]
-assert open(sys.argv[3]).read().split() == ["run%d" % i for i in range(16)]
+assert open(sys.argv[3]).read().split() == ["run%d" % i for i in range(16)]  # they append: one after another
 m = r[1]["messages"]
 a = [x for x in m if x["role"] == "assistant"][-1]
 assert len(a["tool_calls"]) == 16, len(a["tool_calls"])
