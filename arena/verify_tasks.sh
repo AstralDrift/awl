@@ -10,6 +10,9 @@ mkdir -p /tmp/awl-arena
 [ $# -gt 0 ] || set -- */
 for t in "$@"; do
   t=${t%/}
+  if [ -f "$t/expected.json" ] && ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); assert all(isinstance(d.get(k, 0), int) and d.get(k, 0) >= 0 for k in ("turns", "tool_calls"))' "$t/expected.json" 2>/dev/null; then
+    echo "FAIL $t: expected.json is not {\"turns\": N, \"tool_calls\": M}"; rc=1
+  fi
   w=$(mktemp -d -p /tmp/awl-arena verify.XXXX)
   cp -r "$t/setup/." "$w/"
   export SETUP="$T/$t/setup" TASK="$T/$t"
