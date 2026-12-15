@@ -214,16 +214,21 @@ pub fn report(r: ?Result, model: []const u8, stdout: []const u8, stderr: []const
         return false;
     };
     const status = sv(res.status);
-    const ok = std.mem.eql(u8, status, "SUCCESS");
-    if (!ok) {
+    const answer = std.mem.trim(u8, sv(res.response), " \r\n\t");
+    const success = std.mem.eql(u8, status, "SUCCESS");
+    // Headless agy cannot ask, so it cancels a tool call its permissions do not allow, and may then end
+    // with SUCCESS and no answer: that is not work done.
+    const ok = success and answer.len > 0;
+    if (!success) {
         out.print("agy ended with {s}", .{if (status.len > 0) status else "no status"});
         if (sv(res.@"error").len > 0) out.print(": {s}", .{sv(res.@"error")});
         if (signedOut(sv(res.@"error")) or signedOut(errs)) out.add("\nThe user runs `agy` once in a terminal and signs in; then call again.");
         if (std.mem.eql(u8, status, "WAITING")) out.add("\nagy stopped at a question it could not ask here; say in the follow-up what to do, or do that step yourself.");
         out.add("\n");
     }
-    out.add(sv(res.response));
-    if (ok and sv(res.response).len == 0) out.add("agy ended without an answer");
+    if (success and answer.len == 0) {
+        out.add("agy ended without an answer. Headless agy declines a tool call its permissions do not allow (permissions.allow in ~/.gemini/antigravity-cli/settings.json) and can end that way: follow up in its conversation saying what to do instead, or do that step yourself.");
+    } else out.add(sv(res.response));
     out.add("\n[agy");
     if (model.len > 0) {
         out.add(" on ");
@@ -277,6 +282,14 @@ test "report: signed out, quota, and a failed run say what to do" {
     try t.expect(!report(r, "", "", "", 1, &o));
     try t.expect(std.mem.startsWith(u8, o.items(), "agy ended with ERROR: tool failed"));
     try t.expect(std.mem.indexOf(u8, o.items(), "c-2") != null);
+}
+
+test "report: SUCCESS with no answer (headless agy declined a tool call) is not a success" {
+    var o = Buf.init(4096);
+    defer o.free();
+    const r = Result{ .status = .{ .v = "SUCCESS" }, .response = .{ .v = " \n" }, .conversation_id = .{ .v = "c-3" }, .num_turns = .{ .v = 2 } };
+    try t.expect(!report(r, "", "", "", 0, &o));
+    try t.expectEqualStrings("agy ended without an answer. Headless agy declines a tool call its permissions do not allow (permissions.allow in ~/.gemini/antigravity-cli/settings.json) and can end that way: follow up in its conversation saying what to do instead, or do that step yourself.\n[agy: 2 turns; conversation (pass it as conversation for a follow-up): c-3]", o.items());
 }
 
 test "argv: headless JSON, sandboxed, plan only in plan mode, follow-up and model" {
