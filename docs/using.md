@@ -258,6 +258,11 @@ gone when awl exits.
 
 ## What it loads
 
+- A per-model profile (`AWL_PROFILE`): text added to the end of the system prompt, and tool
+  descriptions replaced, for models whose id contains a name in awl's built-in table (the longest
+  match wins). The table is empty until an A/B earns a model an entry. `AWL_PROFILE=FILE` adds that
+  file's text instead (an `arena/evolve.py profile` result), `off` adds nothing. It is picked for the
+  model awl starts with; `/context` names it.
 - `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
   down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
   repository; outside one, only the working directory's file. A folder with no `AGENTS.md` gives its

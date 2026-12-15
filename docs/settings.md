@@ -20,6 +20,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_MAX_TOKENS` | `65536` | output cap per reply (`max_tokens`; `0` sends none). Generous so heavy thinkers are not cut off. A reply cut off before any tool call gets a note asking the model to continue; one cut off inside a tool call runs nothing and asks for the call again |
 | `AWL_SUMMARY` | unset | with `-p`: a file awl writes one JSON object to when the run ends (status, exit, steps, tool calls, each command's outcome, files written; [docs/embedding.md](embedding.md#run-summary)) |
 | `AWL_SYSTEM` | built in | file with a replacement system prompt |
+| `AWL_PROFILE` | auto | the per-model profile: `auto` (awl's built-in table, by model id; empty for now), `off`, or a file whose text is added to the end of the system prompt ([using.md](using.md#what-it-loads)) |
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
 | `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
 | `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are, and `awl log` prints those it finds. See [safety.md](safety.md) |

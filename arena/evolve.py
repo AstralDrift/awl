@@ -5,6 +5,7 @@
     arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S]
     arena/evolve.py heldout NAME [--upstream URL]       held-out tier (t5): best vs the starting prompt, never shown to the proposer
     arena/evolve.py show  NAME
+    arena/evolve.py profile NAME                        write the adopted lines as NAME/profile.txt, for AWL_PROFILE
 
 What evolves: the system prompt (AWL_SYSTEM). One step:
   1. Evidence: the best prompt's latest arena results on the TUNE tasks (pass, wall time, turns, the end of each log).
@@ -17,6 +18,10 @@ What evolves: the system prompt (AWL_SYSTEM). One step:
      decision (rejected) stands as recorded.
   4. Lessons: adopted and rejected edits go to lessons.md with their numbers; the proposer sees them next time.
 The held-out tier is never used for decisions inside a step. State lives in arena/evolve/NAME/.
+
+profile: an evolved prompt is tuned on one model. When the best prompt is the starting prompt with lines added at
+the end, those lines can ship as that model's profile (AWL_PROFILE=FILE, or an entry in src/prompts.zig after its
+own A/B) instead of changing the prompt every model gets. An edit inside the starting prompt cannot be a suffix.
 """
 import hashlib
 import json
@@ -163,6 +168,17 @@ def better(c, b):
     return c["pass"] > b["pass"] or (c["pass"] == b["pass"] and c["wall"] <= 0.95 * b["wall"])
 
 
+def profile_text(start, best, out):
+    """Write best's lines added after start to out; say what was written, or why nothing was."""
+    if best.strip() == start.strip():
+        return "no adopted edit: the best prompt is the starting prompt"
+    if not best.startswith(start.rstrip()):
+        return "the adopted edits change the starting prompt itself, so they cannot be a profile suffix; use AWL_SYSTEM"
+    extra = best[len(start.rstrip()):].strip()
+    open(out, "w").write(extra + "\n")
+    return f"wrote {out} ({len(extra)} bytes): AWL_PROFILE={out} adds it for this model alone"
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -227,6 +243,9 @@ def main():
             res[label] = score(rows)
         log(d, {"event": "heldout", **res})
         print(json.dumps(res, indent=1))
+    elif cmd == "profile":
+        start, best = open(os.path.join(d, "start.txt")).read(), open(best_p).read()
+        print(profile_text(start, best, os.path.join(d, "profile.txt")))
     elif cmd == "show":
         print(open(best_p).read(), "\n---")
         for l in open(os.path.join(d, "log.jsonl")):

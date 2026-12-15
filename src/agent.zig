@@ -15,6 +15,7 @@ const skills = @import("skills.zig");
 const undo = @import("undo.zig");
 const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
+const prompts = @import("prompts.zig");
 const Buf = bufm.Buf;
 
 pub var cfg: llm.Cfg = undefined;
@@ -104,6 +105,9 @@ var offs: [max_index]usize = undefined;
 // Where each message is in the session file and its view (for the elision marker; 0 = nowhere).
 var recs: [max_index]session.Rec = undefined;
 
+/// The per-model profile in use (AWL_PROFILE): its match, "file", "off", or "none".
+pub var profile: []const u8 = "none";
+
 const base_prompt =
     \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act.
 ;
@@ -133,12 +137,37 @@ pub fn init(cwd: []const u8) void {
     // AWL_THINK_BUDGET=N: SGLang's per-request thinking cap (server started with --enable-strict-thinking forces
     // </think> after N reasoning tokens). Off by default: other servers may not accept custom_params.
     if (sys.getenv("AWL_THINK_BUDGET")) |v| if (std.fmt.parseInt(u32, v, 10) catch null) |n| head.print(",\"custom_params\":{{\"thinking_budget\":{d}}}", .{n});
+    // AWL_PROFILE: auto (the built-in table in prompts.zig, by model id), off, or a file whose text is
+    // the system-prompt suffix (for evolve.py and A/Bs without a rebuild).
+    const pv = sys.getenv("AWL_PROFILE") orelse "auto";
+    var suffix: []const u8 = "";
+    var over: []const prompts.ToolDesc = &.{};
+    var fb_: [16384]u8 = undefined;
+    if (std.mem.eql(u8, pv, "off")) {
+        profile = "off";
+    } else if (std.mem.eql(u8, pv, "auto") or pv.len == 0) {
+        if (prompts.pick(&prompts.profiles, cfg.model)) |p| {
+            suffix = p.suffix;
+            over = p.tools;
+            profile = p.match;
+        }
+    } else if (sys.readFile(pv, &fb_)) |t| {
+        suffix = t;
+        profile = "file";
+    } else |_| ui.note("AWL_PROFILE: cannot read {s}; no profile", .{pv});
     head.add(",\"tools\":[");
+    const tools_at = head.len;
     tools.schema(&head);
+    for (over) |o| _ = prompts.overrideTool(&head, tools_at, o.name, o.description);
     head.add("],\"messages\":[{\"role\":\"system\",\"content\":\"");
     var pb: [16384]u8 = undefined;
     const base = if (sys.getenv("AWL_SYSTEM")) |p| (sys.readFile(p, &pb) catch base_prompt) else base_prompt;
     bufm.escape(&head, base);
+    const sfx = std.mem.trim(u8, suffix, " \n\r\t");
+    if (sfx.len > 0) {
+        bufm.escape(&head, "\n");
+        bufm.escape(&head, sfx);
+    }
     const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
@@ -230,6 +259,8 @@ pub fn sessionStart(how: []const u8) void {
     bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host }) catch cfg.url.host);
     w.add(",\"model\":");
     bufm.str(w, cfg.model);
+    w.add(",\"profile\":");
+    bufm.str(w, profile);
     w.print(",\"mode\":\"{s}\",\"sandbox\":\"{s}\",\"network\":\"{s}\",\"context\":\"{s}\",\"window\":{d},\"system_bytes\":{d}", .{
         @tagName(tools.mode),
         if (sandbox.missing) "missing" else if (sandbox.on) "on" else "off",

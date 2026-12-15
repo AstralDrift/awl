@@ -11,7 +11,7 @@ D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
 export XDG_STATE_HOME=$W/state
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL
+unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -469,6 +469,28 @@ assert sysmsg[2].startswith(builtin), sysmsg[2][:600]
 assert sysmsg[3].startswith("CUSTOM-SYSTEM-PROMPT\n") and builtin not in sysmsg[3], sysmsg[3][:300]
 assert 1024 <= r[3]["max_tokens"] <= 8000 - 256, r[3]["max_tokens"]  # AWL_CTX: the reply cap fits the window it names
 EOF2
+stop
+
+# 2e2. AWL_PROFILE: the built-in table is empty, so auto sends exactly what off sends; a file's text
+# ends the system prompt (before the facts), and a file that cannot be read is said and ignored
+echo '[{"content":"ok"}]' >"$W/pf.json"
+printf 'PROFILE-SUFFIX-LINE\n' >"$W/prof.txt"
+serve "$W/pf.json"
+(cd "$W" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_PROFILE=off "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && XDG_STATE_HOME=$W/pstate AWL_PROFILE=$W/prof.txt "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_PROFILE=$W/no-such-profile "$AWL" -p hi >/dev/null 2>"$W/o")
+python3 - "$LOG" "$W"/pstate/awl/sessions/*.jsonl <<'EOF' 2>"$W/pe" && grep -q "AWL_PROFILE: cannot read" "$W/o" && ok "AWL_PROFILE: auto sends what off sends; a file ends the system prompt; a missing file is said" || bad "AWL_PROFILE" "$(tail -1 "$W/pe") $(cat "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 4, len(r)
+assert r[0] == r[1], "auto and off differ"
+assert r[3] == r[0], "an unreadable profile changed the request"
+s = r[2]["messages"][0]["content"]
+assert s.startswith("You are awl, a coding agent in a terminal.") and "act.\nPROFILE-SUFFIX-LINE\nWorking directory: " in s, s[:400]
+start = [j for j in map(json.loads, open(sys.argv[2])) if j.get("awl") == "start"]
+assert len(start) == 1 and start[0]["profile"] == "file", start
+EOF
 stop
 
 # 2f. -r FILE resumes that session, not the newest one in the folder
