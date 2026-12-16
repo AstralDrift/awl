@@ -123,9 +123,10 @@ pub fn init(cwd: []const u8) void {
     const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
     ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
     session.view_on = ctx_mode != .compact; // compact never points the model at the session
-    // AWL_ELIDE=off: no elision; only the reset frees context, so the server's cached prefix lasts until then.
+    // No elision by default: only the reset frees context, so the server's cached prefix lasts until then
+    // (arena 2026-12-16: same passes, -69% uncached prefill, -41% model time). AWL_ELIDE=on trims old outputs.
     // AWL_RESET_AT (main.zig reads it): the reset point in percent of the window, 50 to 95.
-    elide_on = !std.mem.eql(u8, sys.getenv("AWL_ELIDE") orelse "", "off");
+    elide_on = std.mem.eql(u8, sys.getenv("AWL_ELIDE") orelse "", "on");
     // AWL_VISION=0 (or off): read attaches no images, and says so, for a model that cannot see them
     const vis = sys.getenv("AWL_VISION") orelse "";
     vision_env = !(std.mem.eql(u8, vis, "0") or std.mem.eql(u8, vis, "off"));
@@ -593,7 +594,7 @@ const elided_at = "[old tool output elided to save context; it is in {s} lines {
 /// (the oldest output sits near the top, so nearly the whole prompt is read
 /// again), so below the reset point it only happens when it frees at least 10% of the
 /// window; from there on, where the alternative is a context reset, any saving goes.
-/// AWL_ELIDE=off skips it: nothing old is edited and the one reset frees the context.
+/// Only with AWL_ELIDE=on: by default nothing old is edited and the one reset frees the context.
 var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if it goes ahead
 fn elide() void {
     if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
@@ -1752,14 +1753,14 @@ test "compaction transcript: turn labels inside content are defused" {
 }
 
 /// What happens when the context fills up (AWL_CTX_MODE). fresh (default): elide old tool output at
-/// 60% (AWL_ELIDE=off: none), each elided output naming its lines in the session view, every tool result carrying the time
-/// and context used, and at 80% (AWL_RESET_AT) a fresh context that points at the view (no summary request).
-/// compact: the old path, the same elision with the old marker and a model-written summary at 80%;
+/// 60% (only with AWL_ELIDE=on), each elided output naming its lines in the session view, every tool result carrying the time
+/// and context used, and at 85% (AWL_RESET_AT) a fresh context that points at the view (no summary request).
+/// compact: the old path, the same elision with the old marker and a model-written summary at the reset point;
 /// it stays only until the full Terminal-Bench run confirms fresh.
 pub const CtxMode = enum { compact, fresh };
 pub var ctx_mode: CtxMode = .fresh;
-pub var elide_on = true; // AWL_ELIDE
-pub var reset_at: u64 = 80; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
+pub var elide_on = false; // AWL_ELIDE=on
+pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
 
 /// The prompt is at or past the reset point.
 fn overReset() bool {
@@ -1770,7 +1771,7 @@ const reset_note =
     \\[Context reset: the context window filled up, so the earlier messages of this task were dropped from your context, not summarized. All of them are in the plain-text log {s}: each message starts with a line {{"n":…,"role":…}} and its text follows unchanged. Before you redo anything, grep that file for the exact errors, paths, values and decisions you need, then read around a hit with offset and limit.]
 ;
 
-/// When the prompt is still over the reset point (AWL_RESET_AT, 80% of the window) after elision (or the server said it
+/// When the prompt is still over the reset point (AWL_RESET_AT, 85% of the window) after elision (or the server said it
 /// is too long: `force`), start a fresh context: first user message, then one note that names
 /// the session view (where every earlier message is, verbatim) with the latest checklist, the
 /// files read/changed and the newest user message if it was dropped, then the newest messages

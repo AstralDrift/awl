@@ -90,8 +90,8 @@ working.
 - On start awl shows the model and its context window, the mode, the folder and git branch, how
   many AGENTS.md files and skills it loaded, whether commands are sandboxed, and the last
   conversation held in this folder.
-- A status line under the prompt shows the model, context use (amber from 60%, when old tool
-  output starts being trimmed; red from 80%), the mode, the thinking view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
+- A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
+  the context reset), the mode, the thinking view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own
   memory. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
@@ -297,14 +297,14 @@ gone when awl exits.
 
 ## Long sessions
 
-- Old tool outputs are trimmed when the prompt passes 60% of the window; the checklist is never trimmed.
-  Each trim edits an old message, so the server rereads the prompt from there; `AWL_ELIDE=off` trims
-  nothing and leaves the context reset as the only thing that frees room.
+- Old tool outputs stay as they are, so the server's cached prompt prefix holds until the context reset,
+  the only thing that frees room. `AWL_ELIDE=on` trims them once the prompt passes 60% of the window
+  (never the checklist); each trim edits an old message, so the server rereads the prompt from there.
 - By default (`AWL_CTX_MODE=fresh`), while awl runs, the session is
   also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
-  limit=…)`), every tool result ends with the run's time and the context used, and at 80% (`AWL_RESET_AT`; or when
+  limit=…)`), every tool result ends with the run's time and the context used, and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the newest user message, and the newest messages. A resumed session that is
   already over the window does this before its first request.
