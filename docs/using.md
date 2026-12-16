@@ -155,9 +155,10 @@ working.
 - The model can look too: `read` on a PNG, JPEG, GIF or WebP file attaches it to the request, in a
   message after that step's tool results. `read` on a PDF returns its text (poppler's `pdftotext`,
   run in the sandbox) with a `--- page N ---` line where each page starts; a scanned PDF comes back
-  as page images, three per call. An image an old step read becomes a marker as the context fills.
-  `AWL_VISION=0` makes `read` refuse images for a model without vision; a server that refuses one
-  turns it off for the session.
+  as page images, three per call. `fetch` of an image or a PDF shows it the same way. An image an
+  old step read becomes a marker as the context fills, or when a request would carry over 20 MB of
+  images. `AWL_VISION=0` makes `read` refuse images for a model without vision; a server that
+  refuses the first one turns them off until the next `/model`.
 - `/compact` starts a fresh context now that points at the session view (a summary with
   `AWL_CTX_MODE=compact`).
 - `/model` and `/resume` without an argument open a picker (the server's models, or this

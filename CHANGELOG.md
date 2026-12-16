@@ -12,11 +12,17 @@ OpenAI-compatible servers take image parts in user messages, not in tool results
 each). `read` on a PDF returns its text by `pdftotext -layout` (poppler, run in the sandbox on the PDF's
 bytes, 30 s at most), with a `--- page N ---` line where each page starts and the same 16 KB, offset and
 limit as a text file; a PDF with no text layer comes back as page images (`pdftoppm -r 100`), pages
-offset..offset+2 per call. Without poppler, read says what to install. A server that refuses images now
-turns them off for the rest of the session, also when it answers 500 as llama.cpp without `--mmproj` does
-(it was retried five times, as a transient error), and `AWL_VISION=0` turns them off from the start: read
-then says the model cannot see images. An old image becomes a text marker when old tool outputs are
-elided, and the first message's images do at a context reset. A session saves and resumes them.
+offset..offset+2 per call; Ctrl-C stops poppler. Without poppler, read says what to install. `fetch` of
+an image or a PDF shows it the same way. A message typed while the model works goes in the same user
+message as the step's images.
+
+A server that refuses images (400, 404, 415, 422 or 500 with a message that says it does not support
+images, not one that only names a vision model) now turns them off until the next `/model`, also when it
+answers 500 as llama.cpp without `--mmproj` does (it was retried five times, as a transient error); once
+an image has gone through, a refusal drops only the newest image. `AWL_VISION=0` turns them off from the
+start: read then says the model cannot see images. Old images become text markers when old tool outputs
+are elided, the first message's at a context reset, and the oldest whenever a request would carry over
+20 MB of images (a resumed session too). A session saves and resumes them.
 
 **The advisor** ([docs/advisor.md](docs/advisor.md)). With `AWL_ADVISOR=MODEL` (and `AWL_ADVISOR_URL` for
 another server) the model gets an `advisor` tool. It asks a stronger model for a second

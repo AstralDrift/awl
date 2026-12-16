@@ -422,7 +422,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, offset: ?Int(usize) = null, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         sum(&r, name, "{s}", .{path});
-        r.ok = read(path, if (p.offset) |o| o.v else 1, if (p.limit) |l| l.v else null, out);
+        r.ok = try read(path, if (p.offset) |o| o.v else 1, if (p.limit) |l| l.v else null, out, true);
         if (r.ok) files_read.note(path);
     } else if (eq(u8, name, "write")) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, content: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -581,7 +581,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         }
         var q = Buf.init(1 << 20);
         defer q.free();
-        advisorPrompt(p.question.v, p.files orelse &.{}, &q);
+        try advisorPrompt(p.question.v, p.files orelse &.{}, &q);
         advisor.used += 1;
         var s = startSub(args, q.items(), sp, out, true) orelse return r;
         defer if (s.err >= 0) sys.close(s.err);
@@ -776,7 +776,7 @@ const advisor_preamble =
 
 /// The advisor's prompt: the preamble, the question, then each of `files` as read shows it (the same
 /// path checks, redaction and size cap), up to 8 files.
-fn advisorPrompt(question: []const u8, files: []const Str, out: *Buf) void {
+fn advisorPrompt(question: []const u8, files: []const Str, out: *Buf) error{Cancel}!void {
     out.add(advisor_preamble);
     out.add("\n\n<question>\n");
     out.add(question);
@@ -785,7 +785,7 @@ fn advisorPrompt(question: []const u8, files: []const Str, out: *Buf) void {
     defer tb.free();
     for (files[0..@min(files.len, 8)]) |f| {
         tb.reset();
-        _ = read(f.v, 1, null, &tb); // a failure says why, and that goes along too
+        _ = try read(f.v, 1, null, &tb, false); // a failure says why, and that goes along too
         out.add("\n\n<file path=\"");
         xmlAttr(out, f.v);
         out.add("\">\n");
@@ -1207,7 +1207,7 @@ fn fetch(url0: []const u8, out: *Buf) error{Cancel}!bool {
     sys.writeAll(fd, text.items()) catch {};
     sys.close(fd);
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}]\n", .{ status, url, text.len, if (html) " as text" else "", path });
-    _ = read(path, 1, null, out);
+    _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
 }
 
@@ -1521,7 +1521,9 @@ fn mapFile(path: []const u8) !Map {
 /// re-sent on every later turn. An explicit limit gets up to 2000 lines and out_cap.
 const read_budget = 16 * 1024;
 
-fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
+/// `see`: an image (or a scanned PDF's pages) goes to the model (image.attach); false for awl's own
+/// callers (the advisor's files), which get the line without it.
+fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) error{Cancel}!bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
     if (sandbox.hidden(sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb))) {
@@ -1537,8 +1539,8 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         out.add("(empty file)");
         return true;
     }
-    if (image.mimeOf(b)) |mime| return readImage(path, mime, b, out);
-    if (std.mem.startsWith(u8, b, "%PDF-")) return readPdf(path, b, offset, limit, out);
+    if (image.mimeOf(b)) |mime| return readImage(path, mime, b, out, see);
+    if (std.mem.startsWith(u8, b, "%PDF-")) return readPdf(path, b, offset, limit, out, see);
     if (std.mem.indexOfScalar(u8, b[0..@min(b.len, 8192)], 0) != null) {
         out.print("(binary file, {d} bytes)", .{b.len});
         return true;
@@ -1590,8 +1592,12 @@ fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
 }
 
 /// An image file goes to the model in the user message after this step's results (image.attach).
-fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf) bool {
+fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf, see: bool) bool {
     out.print("{s}: {s}, {d} bytes; ", .{ path, mime, b.len });
+    if (!see) {
+        out.add(not_seen);
+        return false;
+    }
     if (!image.vision) {
         out.print("not shown: {s}", .{image.no_vision});
         return false;
@@ -1607,13 +1613,14 @@ fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf) bool 
     return true;
 }
 
+const not_seen = "not attached here (only the model's own read attaches an image)";
 const poppler_hint = "it needs poppler's {s}, which is not installed (Arch: pacman -S poppler; Debian/Ubuntu: apt install poppler-utils; Fedora: dnf install poppler-utils)";
 const pdf_pages = 3; // page images per call, for a PDF without text
 
 /// A PDF: its text (pdftotext -layout, in the sandbox), shown like a text file with a
 /// `--- page N ---` line where each page starts. One without text (scanned) is rendered instead
 /// (pdftoppm), pages offset.. as images, three per call.
-fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
+fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) error{Cancel}!bool {
     var eb: [4096]u8 = undefined;
     const exe = sys.systemTool("pdftotext", &eb) orelse {
         out.print("{s} is a PDF; " ++ poppler_hint, .{ path, "pdftotext" });
@@ -1625,16 +1632,20 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
     var raw = Buf.init(64 << 20);
     defer raw.free();
     const av = [_:null]?[*:0]const u8{ exe.ptr, "-layout", "-q", "-", "-" };
-    if (!image.capture(&av, fd, sandbox.on, &raw, raw.cap, 30_000)) {
+    if (!(try pdfRun(&av, fd, &raw, out))) {
         out.print("{s}: pdftotext could not read this PDF (damaged, encrypted, over 64 MB of text, or over 30 s)", .{path});
         return false;
     }
-    var text = Buf.init(raw.len + 64 * 1024);
+    var text = Buf.init(raw.len + (std.mem.count(u8, raw.items(), "\x0c") + 1) * 32); // a page line each
     defer text.free();
     const pages = pdfPages(raw.items(), &text);
     if (!scanned(raw.items(), pages)) return showLines(text.items(), offset, limit, out);
     // no text layer: the pages as images
     out.print("{s}: a PDF of {d} pages with no text layer (scanned); ", .{ path, pages });
+    if (!see) {
+        out.add(not_seen);
+        return false;
+    }
     if (!image.vision) {
         out.print("not shown: {s}", .{image.no_vision});
         return false;
@@ -1652,24 +1663,40 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
     var png = Buf.init(image.max_bytes + 1);
     defer png.free();
     var n: usize = 0;
+    var why: []const u8 = "pdftoppm could not render its pages";
     for (first..last + 1) |pg| {
+        if (image.seenCount() == image.max_images) {
+            why = "not shown: this step already attached 8 images; read it again in the next step";
+            break;
+        }
         var fb: [24]u8 = undefined;
         const f = std.fmt.bufPrintZ(&fb, "{d}", .{pg}) catch break;
         const pv = [_:null]?[*:0]const u8{ ppm.ptr, "-png", "-r", "100", "-f", f, "-l", f, "-" };
         png.reset();
         _ = linux.lseek(fd, 0, linux.SEEK.SET);
         var nb: [4200]u8 = undefined;
-        if (!image.capture(&pv, fd, sandbox.on, &png, png.cap, 30_000)) break;
-        image.attach(png.items(), std.fmt.bufPrint(&nb, "{s} page {d}", .{ path, pg }) catch path) catch break;
+        if (!(try pdfRun(&pv, fd, &png, out))) break;
+        image.attach(png.items(), std.fmt.bufPrint(&nb, "{s} page {d}", .{ path, pg }) catch path) catch |e| {
+            if (e == error.TooLarge) why = "a page image is over the 10 MB an image may be";
+            break;
+        };
         n += 1;
     }
     if (n == 0) {
-        out.add("pdftoppm could not render its pages");
+        out.add(why);
         return false;
     }
     out.print("pages {d}-{d} are attached below as images", .{ first, first + n - 1 });
     if (first + n - 1 < pages) out.print("; read with offset={d} for the next pages", .{first + n});
     return true;
+}
+
+/// A poppler tool on the PDF (`fd`), in the sandbox when it is on, 30 s at most; Ctrl-C stops it.
+fn pdfRun(argv: [*:null]const ?[*:0]const u8, fd: sys.fd_t, into: *Buf, out: *Buf) error{Cancel}!bool {
+    return image.capture(argv, fd, sandbox.on, into, into.cap, 30_000) catch {
+        out.add("[interrupted by user]");
+        return error.Cancel;
+    };
 }
 
 /// The PDF's bytes in a memfd for poppler's stdin: the bytes the sandbox rules were checked on, not
@@ -2485,7 +2512,7 @@ test "edit and read on a CRLF file" {
     out.reset();
     try t.expect(edit(f, "def f():\n    return 1", "def f():\n    return 2", &out));
     out.reset();
-    try t.expect(read(f, 1, 10, &out));
+    try t.expect(try read(f, 1, 10, &out, true));
     try t.expectEqualStrings("1→def f():\n    return 2\n", out.items());
     var fb: [64]u8 = undefined;
     try t.expectEqualStrings("def f():\r\n    return 2\r\n", try sys.readFile(f, &fb));
@@ -2499,7 +2526,7 @@ test "write, read, edit" {
     var out = Buf.init(1 << 20);
     try t.expect(write(f, &.{"one\ntwo\ntwo\nthree\n"}, &out));
     out.reset();
-    try t.expect(read(f, 2, 2, &out));
+    try t.expect(try read(f, 2, 2, &out, true));
     try t.expectEqualStrings("2→two\ntwo\n[lines 2-3 of 4; use offset=4 to continue]", out.items());
     out.reset();
     try t.expect(!edit(f, "two", "2", &out));
@@ -2509,10 +2536,10 @@ test "write, read, edit" {
     out.reset();
     try t.expect(edit(f, "two\nthree", "3", &out));
     out.reset();
-    try t.expect(read(f, 1, 2000, &out));
+    try t.expect(try read(f, 1, 2000, &out, true));
     try t.expectEqualStrings("1→one\ntwo\n3\n", out.items());
     out.reset();
-    try t.expect(!read("/nonexistent/x", 1, 10, &out));
+    try t.expect(!try read("/nonexistent/x", 1, 10, &out, true));
     try t.expectEqualStrings("read /nonexistent/x: no such file or directory", out.items());
 }
 
@@ -2526,15 +2553,15 @@ test "read without a limit stops at 16 KB of a large file; an explicit limit doe
     var out = Buf.init(1 << 20);
     try t.expect(write(f, &.{content.items()}, &out));
     out.reset();
-    try t.expect(read(f, 1, null, &out));
+    try t.expect(try read(f, 1, null, &out, true));
     try t.expectEqual(16348 + 98, out.len); // 16 KB of lines and the closing line
     try t.expect(std.mem.startsWith(u8, out.items(), "1→  \"key_0001\": \"value\",\n"));
     try t.expect(std.mem.endsWith(u8, out.items(), "  \"key_0693\": \"value\",\n[lines 1-693 of 2000 (46000 bytes); grep for what you need, or read on with offset=694 limit=2000]"));
     out.reset();
-    try t.expect(read(f, 1, 1500, &out));
+    try t.expect(try read(f, 1, 1500, &out, true));
     try t.expect(std.mem.endsWith(u8, out.items(), "  \"key_1500\": \"value\",\n[lines 1-1500 of 2000; use offset=1501 to continue]"));
     out.reset();
-    try t.expect(read(f, 1990, 2000, &out));
+    try t.expect(try read(f, 1990, 2000, &out, true));
     try t.expect(std.mem.endsWith(u8, out.items(), "2000→  \"key_2000\": \"value\",\n"));
 }
 
@@ -2551,11 +2578,11 @@ test "read without a limit: a line that does not fit ends what is shown, no gap"
     var out = Buf.init(1 << 20);
     try t.expect(write(f, &.{content.items()}, &out));
     out.reset();
-    try t.expect(read(f, 1, null, &out));
+    try t.expect(try read(f, 1, null, &out, true));
     try t.expect(std.mem.endsWith(u8, out.items(), "  \"key_0630\": \"value\",\n[lines 1-630 of 681 (17441 bytes); grep for what you need, or read on with offset=631 limit=2000]"));
     try t.expect(std.mem.indexOf(u8, out.items(), "key_0632") == null);
     out.reset();
-    try t.expect(read(f, 631, 1, &out));
+    try t.expect(try read(f, 631, 1, &out, true));
     try t.expect(std.mem.startsWith(u8, out.items(), "631→xxx"));
 }
 
@@ -2709,7 +2736,7 @@ test "read marks the first line and every 10th line" {
     var out = Buf.init(1 << 20);
     try t.expect(write(f, &.{"a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n"}, &out));
     out.reset();
-    try t.expect(read(f, 8, 4, &out));
+    try t.expect(try read(f, 8, 4, &out, true));
     try t.expectEqualStrings("8→h\ni\n10→j\nk\n[lines 8-11 of 12; use offset=12 to continue]", out.items());
 }
 
@@ -2927,4 +2954,23 @@ test "scanned: under 8 characters of text a page" {
     try std.testing.expect(scanned("\x0c\x0c", 2));
     try std.testing.expect(scanned("  12\n\x0c  13\n\x0c", 2)); // page numbers only
     try std.testing.expect(!scanned("hello page one\n\x0c", 1));
+}
+
+test "read: an image goes to the model's next message; the advisor's files never attach one" {
+    defer image.dropSeen();
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var pb: [128]u8 = undefined;
+    const f = try std.fmt.bufPrint(&pb, "{s}/dot.gif", .{d});
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    try t.expect(write(f, &.{"GIF89a"}, &out));
+    out.reset();
+    try advisorPrompt("q", &.{.{ .v = f }}, &out);
+    try t.expect(std.mem.indexOf(u8, out.items(), "dot.gif: image/gif, 6 bytes; not attached here") != null);
+    try t.expectEqual(@as(usize, 0), image.seenCount());
+    out.reset();
+    try t.expect(try read(f, 1, null, &out, true));
+    try t.expect(std.mem.endsWith(u8, out.items(), "dot.gif: image/gif, 6 bytes; the image is attached below"));
+    try t.expectEqual(@as(usize, 1), image.seenCount());
 }

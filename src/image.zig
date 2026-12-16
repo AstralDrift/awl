@@ -96,6 +96,8 @@ var seen = Buf.init(max_images * (max_bytes / 3 * 4 + 256));
 var seen_names = Buf.init(max_images * 4200);
 var n_seen: usize = 0;
 pub const seen_prefix = "[Images from read: ";
+/// How the message that carries only read's images starts.
+pub const seen_json = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++ seen_prefix;
 
 /// Hold image `bytes` (`name`: its file, a PDF page) for the user message after this step's results.
 pub fn attach(bytes: []const u8, name: []const u8) AddError!void {
@@ -118,15 +120,21 @@ pub fn seenCount() usize {
 
 /// The user message that carries the held images (JSON, into `out`); then forgets them.
 pub fn takeSeen(out: *Buf) void {
+    out.add("{\"role\":\"user\",\"content\":[");
+    writeSeen(out);
+    out.add("]}");
+}
+
+/// The held images as content parts (a text part naming them first), into `out`; then forgets them.
+pub fn writeSeen(out: *Buf) void {
     defer dropSeen();
-    out.add("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":");
+    out.add("{\"type\":\"text\",\"text\":");
     var txt = Buf.init(seen_names.len + 64);
     defer txt.free();
     seenText(&txt);
     @import("buf.zig").str(out, txt.items());
     out.byte('}');
     out.add(seen.items());
-    out.add("]}");
 }
 
 /// The text of that message: which files the images are.
@@ -194,7 +202,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     defer types.free();
     const list_wl = [_:null]?[*:0]const u8{ exe, "--list-types" };
     const list_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", "TARGETS", "-o" };
-    if (!capture(if (wayland) &list_wl else &list_x, -1, false, &types, 64 << 10, 5000)) {
+    if (!(capture(if (wayland) &list_wl else &list_x, -1, false, &types, 64 << 10, 5000) catch false)) {
         why.* = "the clipboard could not be read";
         return false;
     }
@@ -207,7 +215,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     };
     const get_wl = [_:null]?[*:0]const u8{ exe, "--no-newline", "--type", mime };
     const get_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", mime, "-o" };
-    if (!capture(if (wayland) &get_wl else &get_x, -1, false, out, max_bytes + 1, 5000)) {
+    if (!(capture(if (wayland) &get_wl else &get_x, -1, false, out, max_bytes + 1, 5000) catch false)) {
         why.* = "the clipboard image could not be read";
         return false;
     }
@@ -222,8 +230,9 @@ fn hasLine(list: []const u8, want: []const u8) bool {
 
 /// Run argv and keep its stdout, at most `cap` bytes; false if it failed or took more than `ms`.
 /// `in_fd`: its stdin (-1: /dev/null). `jail`: in the session sandbox (a PDF the model may have
-/// written goes through poppler there); else outside it (the user's own clipboard tool).
-pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: *Buf, cap: usize, ms: u64) bool {
+/// written goes through poppler there); else outside it (the user's own clipboard tool). Ctrl-C
+/// kills it: error.Cancel.
+pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: *Buf, cap: usize, ms: u64) error{Cancel}!bool {
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return false;
     const pid_rc = linux.fork();
@@ -248,6 +257,7 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: 
     defer sys.close(p[0]);
     const deadline = sys.nowNs() + ms * std.time.ns_per_ms;
     var ok = true;
+    var cancelled = false;
     var chunk: [65536]u8 = undefined;
     while (true) {
         const now = sys.nowNs();
@@ -255,13 +265,22 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: 
             ok = false;
             break;
         }
-        var fds = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
-        const n_ready = sys.check(linux.poll(&fds, 1, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
+        var fds = [2]linux.pollfd{
+            .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
+        };
+        const n_ready = sys.check(linux.poll(&fds, 2, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;
         };
         if (n_ready == 0) continue;
+        if (fds[1].revents != 0) {
+            sys.drainSignals();
+            ok = false;
+            cancelled = true;
+            break;
+        }
         const n = sys.read(p[0], &chunk) catch 0;
         if (n == 0) break;
         if (out.len + n > cap) {
@@ -273,6 +292,7 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: 
     if (!ok) _ = linux.kill(pid, .KILL);
     var status: u32 = 0;
     while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+    if (cancelled) return error.Cancel;
     return ok and status == 0;
 }
 
