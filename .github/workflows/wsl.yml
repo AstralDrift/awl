@@ -2,22 +2,15 @@ name: WSL
 
 # awl's sandbox on Windows Subsystem for Linux: the Linux suite unchanged, then the WSL-only
 # escape probes (tests/wsl.sh). What it covers and what it cannot: docs/wsl.md.
-# It starts on changes to its own files and to the sandbox (src/sandbox.zig, src/tools.zig,
-# tests/sandbox.sh), so the Windows minutes are only spent when WSL could be affected.
+# It runs weekly and by hand (Actions > WSL > Run workflow), not on each pull request.
 on:
   workflow_dispatch:
     inputs:
       runner:
         description: Windows runner label (a self-hosted one if hosted runners stop offering WSL2)
         default: windows-2025
-  pull_request:
-    paths:
-      - .github/workflows/wsl.yml
-      - tests/wsl.sh
-      - docs/wsl.md
-      - src/sandbox.zig
-      - src/tools.zig
-      - tests/sandbox.sh
+  schedule:
+    - cron: "43 7 * * 0" # weekly; not on pull requests (a Windows run is 30-60 min)
 
 permissions:
   contents: read
