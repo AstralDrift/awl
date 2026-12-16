@@ -1323,6 +1323,7 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
         var st: u32 = 0;
         const rc = linux.wait4(git_holder, &st, 1, null); // WNOHANG
         if (git_gen == gen and linux.errno(rc) == .SUCCESS and rc == 0) return null;
+        if (linux.errno(rc) == .SUCCESS and rc == @as(usize, @intCast(git_holder))) git_holder = 0; // reaped: its pid is not ours to kill
         gitStop();
     }
     // ready() starts the sandbox its globals describe: the session's are set aside meanwhile
@@ -1339,7 +1340,7 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
 }
 
 fn gitStop() void {
-    if (git_holder == 0) return;
+    if (git_pidfd < 0) return;
     const saved = .{ holder, holder_out, pidfd, gen };
     holder, holder_out, pidfd = .{ git_holder, git_out, git_pidfd };
     stop();
@@ -1890,4 +1891,12 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
     try t.expect(gitReady(shadow_dir) == null and git_holder == first);
     stop();
     try t.expect(gitReady(shadow_dir) == null and git_holder != first and git_holder != 0);
+    // a git sandbox that died is reaped by gitReady and started again
+    const second = git_holder;
+    _ = linux.kill(second, .KILL);
+    const ts = linux.timespec{ .sec = 0, .nsec = 200 * std.time.ns_per_ms };
+    _ = linux.nanosleep(&ts, null);
+    try t.expect(gitReady(shadow_dir) == null and git_holder != second and git_holder != 0);
+    testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "echo again >{s}/git", .{shadow_dir}) }, true);
+    try t.expectEqualStrings("again\n", try sys.readFile(try std.fmt.bufPrint(&fb, "{s}/git", .{shadow_dir}), &gb));
 }
