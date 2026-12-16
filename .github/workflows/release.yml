@@ -71,7 +71,7 @@ jobs:
           "$rel" --version
           "$XDG_CACHE_HOME/awl-release/zig-$arch-linux-0.16.0/zig" build test
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo hyperfine >/dev/null # cargo: the sandbox test builds with it
+          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo hyperfine poppler-utils >/dev/null # cargo: the sandbox test builds with it; poppler: read on a PDF
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts >/dev/null
