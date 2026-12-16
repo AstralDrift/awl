@@ -15,7 +15,7 @@ agy's sign-in or entitlement directly, so awl's own requests cannot run on the s
 1. Install Antigravity CLI and sign in once, in a terminal: run `agy`, and for a Gemini Enterprise
    seat choose Use Business Account. Headless runs reuse that login.
 2. Start awl. If it finds agy, the model gets the agy tool. `/agy` shows which agy awl found,
-   whether it is signed in (`agy login --status`) and its quota (`agy usage`).
+   the model its calls run on, whether it is signed in (`agy login --status`) and its quota (`agy usage`).
 
 Then ask for it, for example: `› have agy write the migration for the new column, then review it`.
 The model calls agy when you ask for agy, Antigravity or Gemini, or for work on your seat.
@@ -25,7 +25,7 @@ The model calls agy when you ask for agy, Antigravity or Gemini, or for work on 
 | Setting | Effect |
 |---|---|
 | `AWL_AGY` | an absolute path to agy, or `off` for no agy tool. Unset: the first of `~/.local/bin/agy` (where agy's installer puts it), `/usr/local/bin/agy`, `/usr/bin/agy` |
-| `AWL_AGY_MODEL` | passed to agy as `--model` (`agy models` lists them). Unset: agy's own default |
+| `AWL_AGY_MODEL` | passed to agy as `--model` (`agy models` lists them). Unset: agy's own default. `/agy model NAME` replaces it until awl exits (background agents too), and a call's own `model` replaces both for that call |
 
 awl never looks for agy on `PATH`: the model's commands can write folders that are often on it
 (a project's `.venv/bin`). agy runs as you, outside awl's sandbox, so awl skips an agy that the
@@ -42,6 +42,15 @@ awl runs, in the folder it started in:
 - **Modes.** In awl's plan mode agy gets `--mode plan` and only reads. In every other mode agy may
   edit files (`accept-edits`). agy's `auto` mode is never asked for: it is not offered to business
   and enterprise accounts. `--sandbox` turns on agy's own terminal sandbox where the machine has one.
+- **Model.** A call can name its own agy model (`model`), so the model can hand a review to a stronger
+  one and a quick search to a faster one mid-session when you say, for example, "have agy use
+  gemini-4-carbon-high for this". The model is told to name only a model you gave. Without one the
+  call runs on the session's model: `/agy model NAME`, else `AWL_AGY_MODEL`, else agy's default. A name
+  must be letters, digits and `- _ . : /`, starting with a letter or digit, so it cannot pass agy a
+  flag. The approval and the result name the model when there is one (`[agy on M: …]`).
+  `/agy model` shows the session's model and `agy models`; `/agy model none` uses agy's own default;
+  `/agy model default` goes back to `AWL_AGY_MODEL` (so `none` and `default` are not model names there; a
+  call's `model` can still be either). Background agents (`/bg`) get the session's model.
 - **Approval.** The call is gated like a command: Supervised and Auto-accept edits ask first, Auto and
   Full access run it. With no terminal (`awl -p`), Supervised and Auto-accept edits refuse it.
 - **agy's own permissions.** Headless agy cannot ask you, so it declines what its settings

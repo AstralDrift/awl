@@ -1432,10 +1432,15 @@ fn command(text: []const u8) ?bool {
         showDiff();
     } else if (eq(u8, text, "/rewind")) {
         if (editor) |e| e.rewind() else ui.note("/rewind needs a terminal", .{});
-    } else if (eq(u8, text, "/agy")) {
+    } else if (eq(u8, text, "/agy") or std.mem.startsWith(u8, text, "/agy ") or std.mem.startsWith(u8, text, "/agy\t")) {
+        const arg = std.mem.trim(u8, text[4..], " \t");
         var o = Buf.init(64 << 10);
         defer o.free();
-        tools.agyInfo(&o);
+        if (arg.len == 0) {
+            tools.agyInfo(&o);
+        } else if (eq(u8, arg, "model") or std.mem.startsWith(u8, arg, "model ") or std.mem.startsWith(u8, arg, "model\t")) {
+            tools.agyModel(std.mem.trim(u8, arg[5..], " \t"), &o);
+        } else o.print("unknown: /agy {s} (/agy, or /agy model [NAME])", .{arg});
         ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
     } else if (eq(u8, text, "/agents")) {
         if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
@@ -1955,7 +1960,7 @@ const commands = [_]Cmd{
     .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
-    .{ .name = "/agy", .desc = "agy: found, signed in, quota" },
+    .{ .name = "/agy", .arg = "[model NAME]", .desc = "agy: signed in, quota, model" },
     .{ .name = "/compact", .desc = "summarize to free up context" },
     .{ .name = "/full", .desc = "full-screen mode on or off" },
     .{ .name = "/theme", .desc = "reload the theme colours" },
