@@ -1280,15 +1280,15 @@ m=json.loads(open('$LOG').readline())['messages']
 assert len(m) > 3 and m[-1]['content']=='again', [x['role'] for x in m]" && [ "$out" = "resumed ok" ] && ok "resume -c" || bad "resume -c" "$out"
 stop
 
-# 8. old tool outputs are elided as the context fills; the newest stay
+# 8. AWL_ELIDE=on: old tool outputs are elided as the context fills; the newest stay
 seq 1 300 >"$W/big.txt"
 python3 "$HERE/ctx_script.py" "$W/ctx.json"
 serve "$W/ctx.json" --ctx 1500
-(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
+(cd "$W" && AWL_ELIDE=on AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
 python3 "$HERE/ctx_check.py" "$LOG" compact 2>"$W/o2" && ok "context elision (compact: old marker, no view)" || bad "context elision (compact)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
 serve "$W/ctx.json" --ctx 1500
-(cd "$W" && "$AWL" -p go >/dev/null 2>"$W/o")
+(cd "$W" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/o")
 python3 "$HERE/ctx_check.py" "$LOG" fresh 2>"$W/o2" && ok "context elision (fresh, the default: marker points into the view)" || bad "context elision (fresh)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
 
@@ -1303,7 +1303,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/ctodo.json" --ctx 1500
-(cd "$W" && "$AWL" -p go >/dev/null 2>"$W/o")
+(cd "$W" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "checklist survives elision" || bad "checklist survives elision" "see above"
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
@@ -1326,7 +1326,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
   serve "$W/small.json" --ctx 1500
-  (cd "$W" && "$AWL" -p go >/dev/null 2>"$W/o")
+  (cd "$W" && AWL_ELIDE=on AWL_RESET_AT=80 "$AWL" -p go >/dev/null 2>"$W/o")
   n=$(python3 -c "
 import json, sys
 m = [json.loads(l) for l in open('$LOG')][-1]['messages']
@@ -1336,7 +1336,7 @@ print(sum(x['content'].startswith('[old tool output elided') for x in m if x['ro
   [ "$n" = "$want" ] && ok "small elision at prompt $last of 1500: $want elided" || bad "small elision at prompt $last of 1500" "elided $n, want $want; $(cat "$W/o")"
 done
 
-# 8b3. AWL_ELIDE=off: past 60% nothing old is edited, so each request's messages start with the
+# 8b3. AWL_ELIDE=off (and unset, the default): past 60% nothing old is edited, so each request's messages start with the
 # previous request's, byte for byte (the server's cached prefix holds)
 python3 - "$W/noel.json" <<'EOF'
 import json, sys
@@ -1344,16 +1344,16 @@ t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-for el in on off; do
+for el in on off ""; do
   serve "$W/noel.json" --ctx 1500
-  (cd "$W" && AWL_ELIDE=$el "$AWL" -p go >/dev/null 2>"$W/o")
-  python3 - "$LOG" "$el" <<'EOF' && ok "AWL_ELIDE=$el past 60%: $([ "$el" = off ] && echo 'nothing elided, every request extends the last' || echo 'old outputs elided (the control)')" || bad "AWL_ELIDE=$el" "$(tail -3 "$W/o")"
+  (cd "$W" && env ${el:+AWL_ELIDE=$el} "$AWL" -p go >/dev/null 2>"$W/o")
+  python3 - "$LOG" "$el" <<'EOF' && ok "AWL_ELIDE=${el:-unset} past 60%: $([ "$el" = on ] && echo 'old outputs elided (the control)' || echo 'nothing elided, every request extends the last')" || bad "AWL_ELIDE=${el:-unset}" "$(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l)["messages"] for l in open(sys.argv[1])]
 el = sum(m["content"].startswith("[old tool output elided") for r in reqs for m in r if m["role"] == "tool")
 prefix = all(reqs[i + 1][:len(reqs[i])] == reqs[i] for i in range(len(reqs) - 1))
 assert len(reqs) == 13, len(reqs)
-if sys.argv[2] == "off":
+if sys.argv[2] != "on":  # off, or unset (the default)
     assert el == 0 and prefix, (el, prefix)
 else:
     assert el > 0 and not prefix, (el, prefix)
@@ -1361,15 +1361,15 @@ EOF
   stop
 done
 
-# 8b4. AWL_RESET_AT moves the reset: at 83% of the window the default (80) resets, 85 waits for 90%
+# 8b4. AWL_RESET_AT moves the reset: at 83% of the window 80 resets, the default (85) waits for 90%
 python3 - "$W/rat.json" <<'EOF'
 import json, sys
 t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (500, 1000, 1500, 2000, 2500, 2700)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-for at in "" 85; do
-  want=5; [ "$at" = 85 ] && want=6
+for at in "" 80; do
+  want=6; [ "$at" = 80 ] && want=5
   serve "$W/rat.json" --ctx 3000
   (cd "$W" && env AWL_ELIDE=off ${at:+AWL_RESET_AT=$at} "$AWL" -p go >/dev/null 2>"$W/o")
   got=$(python3 -c "
@@ -1430,7 +1430,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/cmp2.json" --ctx 9000
-out=$(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p "loop" 2>"$W/o")
+out=$(cd "$W" && AWL_CTX_MODE=compact AWL_RESET_AT=80 "$AWL" -p "loop" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "compaction keeps a valid recent tail" || bad "compaction tail" "$out $(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -1688,7 +1688,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/rr2.json" --ctx 9000
-out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p "loop" 2>"$W/o")
+out=$(cd "$W" && AWL_CTX_MODE=fresh AWL_RESET_AT=80 "$AWL" -p "loop" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "retrieval keeps a valid recent tail" || bad "retrieval tail" "$out $(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -2757,8 +2757,8 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/mimg.json" --ctx 1500
-(cd "$W/media" && "$AWL" -p go >/dev/null 2>"$W/media.err")
-python3 - "$LOG" <<'EOF' && ok "an old image read is elided to a marker as the context fills" || bad "image elision" "$(tail -3 "$W/media.err")"
+(cd "$W/media" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "AWL_ELIDE=on: an old image read is elided to a marker as the context fills" || bad "image elision" "$(tail -3 "$W/media.err")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert "image_url" in json.dumps(r[1]["messages"])

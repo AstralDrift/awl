@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Old tool outputs are no longer trimmed by default, and the context reset moves from 80% to 85%.** Each
+trim edited an old message, so the server reread the prompt from there. Kept whole, the cached prefix
+holds until the one reset. In the arena (Qwen4-35B-A3B, 18 runs an arm on recall, migrate, issues, logapi,
+calc and rollout) passes were equal (10/18 each), uncached prefill fell 69%, the prompt cache hit rose
+from 47% to 64% and model time fell 41% (arena/LOG.md, 2026-12-16). `AWL_ELIDE=on` and `AWL_RESET_AT=80`
+bring back the old behavior; images read earlier are kept until the reset too, unless `AWL_ELIDE=on`.
+
 **Ctrl-O cycles the thinking view everywhere, and the status line shows it.** At the prompt Ctrl-O printed the
 last tool output again on every press; now it cycles `off`, `peek`, `full` there too (for the next turn), and
 the status line under the prompt names the view (`think`, a new `AWL_STATUS` item, on by default).
