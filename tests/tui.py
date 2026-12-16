@@ -236,7 +236,7 @@ check("continues after esc", read_until("final", 3), buf[-300:])
 # a paste taller than the screen (24 rows here): windowed while typing, sent and shown once
 rows = "".join(f"row-{i:03d}\n" for i in range(60))
 send("\x1b[200~" + rows.replace("\n", "\r") + "\x1b[201~tail")
-check("tall input is windowed", read_until("more lines · Ctrl-O shows all", 2), buf[-300:])
+check("tall input is windowed", read_until("more lines · Ctrl-G shows all", 2), buf[-300:])
 read_until("tail", 1)
 time.sleep(0.3)
 read_until("never", 0.3)  # drain the last redraw
@@ -247,15 +247,15 @@ check("tall paste printed once on send", buf.count(b"row-") == 60, buf.count(b"r
 got = requests()[-1]["messages"][-1]["content"]
 check("tall paste sent whole", got == rows + "tail", repr(got[:80]) + " ... " + repr(got[-40:]))
 
-# /copy sends the last reply to the terminal clipboard (OSC 52); Ctrl-O at an empty
-# prompt prints the last tool output in full
+# /copy sends the last reply to the terminal clipboard (OSC 52); /expand prints the last
+# tool output in full
 import base64
 buf = b""
 send("/copy\r")
 check("/copy emits OSC 52", read_until("copied 1 lines", 2) and b"\x1b]52;c;" + base64.b64encode(b"pasted ok") + b"\x07" in buf, buf[-200:])
 buf = b""
-send("\x0f")
-check("ctrl-o shows the last tool output", read_until("+ BETA", 2) or read_until("edited", 2), buf[-200:])
+send("/expand\r")
+check("/expand shows the last tool output", read_until("+ BETA", 2) or read_until("edited", 2), buf[-200:])
 
 # pastes beyond the old fixed buffers: idle (was cut to 64 KiB) and while a turn runs (was cut to 8 KiB, dropped past 16 KiB)
 bigtxt = ("0123456789abcdef" * 8 + "\n") * 2400  # 309,600 chars
@@ -572,7 +572,7 @@ def permission_modes():
             os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE=mode, XDG_STATE_HOME=state))
         out = b""
         end = time.time() + 5
-        named = ("\u00b7 " + name + "\r").encode()
+        named = ("\u00b7 " + name + " \u00b7 thinking peek\r").encode()
         # the prompt, then the status line under it: drawn after the prompt, so reading only up to the
         # prompt missed it on a busy runner
         while not (b"\xe2\x80\xba " in out and named in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)) and time.time() < end:
@@ -704,7 +704,7 @@ def mode_key_and_network():
     until("Auto", 2)
     until("never", 0.6)  # the status line is drawn after the note
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("/network on: said, and the status line shows it", said and "Auto \u00b7 network on".encode() in plain, plain[-300:])
+    check("/network on: said, and the status line shows it", said and "Auto \u00b7 thinking peek \u00b7 network on".encode() in plain, plain[-300:])
     out[0] = b""
     os.write(f, b"net\r")
     until("net ok")
@@ -1168,7 +1168,7 @@ def screens():
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
     check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 fake-model\r\n" in plain, plain[:300])
     check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
-    check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
+    check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 thinking peek \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
     time.sleep(0.05)
     open(colors, "w").write('accent = "#445566"\n')
@@ -1754,6 +1754,16 @@ def think_levels():
             check("/think: names the current view", "thinking off" in strip(got[0]), strip(got[0])[-200:])
         else:
             check("think Ctrl-O: peek turns to full mid-thought, and the whole thought is printed", set(first.split()) <= shown, sorted(set(first.split()) - shown)[:8])
+            pump(b"never", 0.5)  # the last redraw after the reply
+            check("think Ctrl-O: the status line under the prompt names the view", any("thinking full" in l for l in scr.lines[-3:]), scr.lines[-4:])
+            # at the prompt, after the turn: Ctrl-O cycles the view in place, prints nothing above the prompt
+            above = scr.lines[:-4]
+            for want in ("off", "peek", "full", "off"):
+                got[0] = b""
+                os.write(f, b"\x0f")
+                pump(b"never", 0.4)
+                check(f"think Ctrl-O at the prompt: cycles to {want} on the status line", any(f"thinking {want}" in l for l in scr.lines[-3:]), scr.lines[-4:])
+            check("think Ctrl-O at the prompt: no output is printed again above the prompt", scr.lines[:-4] == above and "true" not in strip(got[0]), scr.lines[-12:])
         os.kill(p, signal.SIGKILL)
         os.waitpid(p, 0)
         srv_t.kill()
@@ -2580,18 +2590,18 @@ def prompt_commands():
         until("on it", 10)
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/init: one line says what it does before the request",
-              re.search(r"› /init\r*\n/init \u00b7 write AGENTS\.md \(creates it\) \u00b7 Ctrl-O shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
+              re.search(r"› /init\r*\n/init \u00b7 write AGENTS\.md \(creates it\) \u00b7 /expand shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
         check("/init still sends its prompt", len(open(lg).readlines()) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
         turn_over()
         out[0] = b""
-        os.write(f, b"\x0f")
-        check("Ctrl-O then shows the prompt that was sent", until("fix only what the files contradict"), out[0][-400:])
+        os.write(f, b"/expand\r")
+        check("/expand then shows the prompt that was sent", until("fix only what the files contradict"), out[0][-400:])
         open(os.path.join(d, "AGENTS.md"), "w").write("# notes\n")
         os.makedirs(os.path.join(d, ".agents", "prompts"))
         open(os.path.join(d, ".agents", "prompts", "evil.md"), "w").write("---\ndescription: bad\x1b]0;pwned\x07 one\n---\nhi\x1b]52;c;cHduZWQ=\x07 there\nline two\n")
         out[0] = b""
         os.write(f, b"/init\r")
-        check("/init: an existing AGENTS.md is updated", until("/init \u00b7 update AGENTS.md (it exists) \u00b7 Ctrl-O shows the prompt"), out[0][-400:])
+        check("/init: an existing AGENTS.md is updated", until("/init \u00b7 update AGENTS.md (it exists) \u00b7 /expand shows the prompt"), out[0][-400:])
         turn_over()
         out[0] = b""
         os.write(f, b"/evil\r")
@@ -2599,7 +2609,7 @@ def prompt_commands():
         turn_over()
         os.write(f, b"\x0f")
         until("line two")
-        check("a project prompt's escapes are not echoed raw", b"\x1b]0;" not in out[0] and b"\x1b]52;" not in out[0] and "/evil \u00b7 bad^[]0;pwned^G one \u00b7 2 lines \u00b7 Ctrl-O shows the prompt".encode() in out[0], out[0][-600:])
+        check("a project prompt's escapes are not echoed raw", b"\x1b]0;" not in out[0] and b"\x1b]52;" not in out[0] and "/evil \u00b7 bad^[]0;pwned^G one \u00b7 2 lines \u00b7 /expand shows the prompt".encode() in out[0], out[0][-600:])
         out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
@@ -2610,7 +2620,7 @@ def prompt_commands():
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/expand +the last tool output in full\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/expand +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",

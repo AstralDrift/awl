@@ -19,7 +19,7 @@ answers with the keys that paste text. awl asks for
 - The markers may arrive cut anywhere across reads, any time apart. A paste that is still arriving
   when a turn ends continues in the prompt.
 - Up to 4 MiB; more is dropped with a notice. A paste taller than the screen shows as a window
-  around the cursor; Ctrl-O prints it whole.
+  around the cursor; Ctrl-G opens it whole in `$EDITOR`.
 - Without markers (a terminal with no bracketed paste, tmux `paste-buffer` without `-p`): Enter or
   Tab with more input right behind it (same read, or within 8 ms) is taken as pasted, so the lines
   stay one text. The **last** newline of such a paste cannot be told from Enter and sends.

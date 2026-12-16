@@ -6,6 +6,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Ctrl-O cycles the thinking view everywhere, and the status line shows it.** At the prompt Ctrl-O printed the
+last tool output again on every press; now it cycles `off`, `peek`, `full` there too (for the next turn), and
+the status line under the prompt names the view (`think`, a new `AWL_STATUS` item, on by default).
+`/expand` prints the last tool output or the prompt a `/command` sent, and Ctrl-G opens a draft taller than
+the screen in `$EDITOR`.
+
 **`/undo` and rewind put back what commands changed.** Before and after each of a turn's commands, awl
 records the working directory as a tree in a git repository of its own (`~/.local/state/awl/sessions/undo/`,
 hidden from commands; the project's `.git` is left as it is; `.gitignore`d files are left out; bytes stored as
@@ -65,6 +71,7 @@ stdin). Calls are capped per prompt (`AWL_ADVISOR_MAX`, default 3). `/advisor` s
 or turns it off. With an advisor set, the system prompt gets one line about it: on a security task a local
 Qwen then asked in 5 of 5 runs (0 of 1 with the tool description alone). Without an advisor set,
 requests are unchanged.
+
 **The agy tool: Antigravity's CLI as a subagent** ([docs/agy.md](docs/agy.md)). When Google's `agy` is
 installed and signed in, the model can hand it a task: awl runs the real agy headless
 (`agy -p … --output-format json --sandbox`), in plan mode when awl is, and gives the model agy's answer

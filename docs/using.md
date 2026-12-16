@@ -26,7 +26,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
 | ← | at an empty prompt, or while a turn runs with nothing typed: agents and sessions |
 | Ctrl-P | switch model |
-| Ctrl-O | show a long draft in full, or the last tool output; while the model works, cycle the thinking view (`off`, `peek`, `full`) |
+| Ctrl-O | cycle the thinking view (`off`, `peek`, `full`), at the prompt or while the model works; the status line names it |
 | Ctrl-T | show or hide the task checklist |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
@@ -68,8 +68,9 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 While the model reasons, awl shows one of three views. `peek` (the default) shows the newest few
 rows above the timer, then folds them into one `∴ thought 2.1s` line. `full` prints the whole
 reasoning, dimmed, into the scrollback as it streams, and keeps it. `off` shows only the
-`∴ thought` line. Press Ctrl-O while the model works to cycle the view, or set it with `/think VIEW`
-or `AWL_THINK_VIEW`. `/think last` prints every thought of the last turn in full, numbered, so a
+`∴ thought` line. Press Ctrl-O to cycle the view, at the prompt (for the next turn) or while the model
+works; the status line under the prompt shows the current one (“thinking peek”). Or set it with
+`/think VIEW` or `AWL_THINK_VIEW`. `/think last` prints every thought of the last turn in full, numbered, so a
 thought that folded or scrolled past before a tool call can still be read. The view is a display
 choice only: what the model is sent and its token budget do not change.
 
@@ -90,7 +91,7 @@ working.
   many AGENTS.md files and skills it loaded, whether commands are sandboxed, and the last
   conversation held in this folder.
 - A status line under the prompt shows the model, context use (amber from 60%, when old tool
-  output starts being trimmed; red from 80%), the mode, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
+  output starts being trimmed; red from 80%), the mode, the thinking view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own
   memory. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
@@ -124,8 +125,8 @@ working.
   off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
-  or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all
-  of it so you can scroll up and read it, and sending prints it once.
+  or dictation taller than the screen is shown as a window around the cursor; Ctrl-G opens all
+  of it in `$EDITOR`, and sending prints it once.
 - `/copy` goes through the terminal (OSC 52), so it works in kitty, foot, ghostty and alacritty,
   and over ssh.
 - Colors follow the active Omarchy theme and change with it (from the next prompt). `NO_COLOR`
@@ -173,7 +174,7 @@ working.
   what each used.
 - Your own commands: `~/.config/awl/prompts/NAME.md` or `<project>/.agents/prompts/NAME.md` runs
   as `/NAME args` (`$ARGUMENTS`, `$1`..`$9`; an optional `description:` front matter shows in the
-  picker and `/help`). As it is sent, one line shows the description; Ctrl-O shows the prompt.
+  picker and `/help`). As it is sent, one line shows the description; `/expand` shows the prompt.
   `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
   notes agents read at the start of every session, or edits the one there, and ends with what it
   wrote) are built in; a file with the same name replaces them. A project's prompt files load only
