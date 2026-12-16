@@ -10,14 +10,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 records the working directory as a tree in a git repository of its own (`~/.local/state/awl/sessions/undo/`,
 hidden from commands; the project's `.git` is left as it is; `.gitignore`d files are left out; bytes stored as
 they are, whatever `.gitattributes` says). In the sandbox that git runs in a sandbox of its own that sees what
-commands see (started once a session; 1-2 ms a command over plain git), so a folder swapped for a link while it
+commands see (no network; started once, and again when the commands' sandbox restarts; 1-2 ms a
+command over plain git), so a folder swapped for a link while it
 reads leads nowhere. Undo puts back every file the turn's
 commands changed and removes the ones they created, listed like the write and edit changes; a file the edit
 tool and then a command changed is put back once, as it was before both. It leaves alone a file that changed
 between the turn's commands or since the turn without them (your editor, a background job; a change made while
 a command runs counts as the command's), a file unreadable during the session, a guarded file and what the guard
 moved aside, names the files a `.gitignore` the turn changed hides, and never removes one that was there untracked (ignored, unreadable, a nested
-repository's). What it undid, as it was at `/undo`, stays in that repository for 7 days; if git fails, nothing changes, and rewind goes
+repository's). What it undid, as it was at `/undo`, and what it wrote back stay in that repository for 7 days; if git fails, nothing changes, and rewind goes
 on with the older turns. The git awl runs there can run no other git, so it never looks inside a nested
 repository (whose fsmonitor or filters would run outside the sandbox). Not tracked: without `git`, in your home
 folder, `/` or a folder holding awl's state, files over 16 MB, unreadable files, files inside a nested

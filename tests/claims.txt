@@ -200,3 +200,6 @@ src/undo.zig | test "X4: a file a command made unreadable is left alone | /undo 
 src/undo.zig | test "X6: a blob missing from the shadow repository: nothing changes | if git fails, /undo changes nothing
 src/undo.zig | test "a first snapshot over its time limit, before any command ran, skips the folder for a day | the session's first: the folder is then skipped for a day
 src/undo.zig | test "files a turn's new .gitignore hides are named | a file the turn created that a .gitignore the turn changed then ignores is named, not removed
+src/sandbox.zig | test "sandbox: /undo's git has no network | /undo's git has no network even when commands have it, and starts again whenever the commands' sandbox restarts
+src/undo.zig | test "a folder a command replaced with a file comes back whole | a folder a command replaced with a file or a link is not unreadable: its files come back
+src/undo.zig | test "refs/undo keeps what undo overwrote | what /undo overwrote, and what it wrote back, stay in the shadow repository for 7 days

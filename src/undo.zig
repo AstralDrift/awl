@@ -392,6 +392,8 @@ fn spawnWait(argv: []const [*:0]const u8) void {
 /// Run git on the shadow repository, in the working directory, outside the sandbox; its stdout
 /// into `out` (if given; a full `out` is a failure). The exit code, or null if it could not
 /// run, filled `out` or was still running at `deadline` (then killed). Its stdin is the file `in`.
+var timed_out = false; // a git call ran past its deadline (and was killed)
+
 fn runGit(args: []const [*:0]const u8, in: ?[*:0]const u8, out: ?*Buf, deadline: u64) ?u8 {
     var argv: [12:null]?[*:0]const u8 = @splat(null);
     argv[0] = git.ptr;
@@ -429,6 +431,7 @@ fn runGit(args: []const [*:0]const u8, in: ?[*:0]const u8, out: ?*Buf, deadline:
         const now = sys.nowNs();
         if (now >= deadline) {
             failed = true;
+            timed_out = true;
             break;
         }
         var fds = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
@@ -462,6 +465,12 @@ fn runGit(args: []const [*:0]const u8, in: ?[*:0]const u8, out: ?*Buf, deadline:
 /// The working directory as a tree (its 40 hex digits). On failure or over the time limit,
 /// the session stops tracking commands and its index is dropped (nothing half-done is reused).
 fn tree(tb: *[40]u8) bool {
+    // the git sandbox first: its start (up to 20 s) is not the snapshot's time
+    if (sandbox.on) if (sandbox.gitReady(shadow)) |why| {
+        stopShell(why);
+        return false;
+    };
+    timed_out = false;
     const deadline = sys.nowNs() + @as(u64, if (first_snap) first_ms else next_ms) * std.time.ns_per_ms;
     const was_first = first_snap;
     first_snap = false;
@@ -486,8 +495,8 @@ fn tree(tb: *[40]u8) bool {
     _ = linux.unlink(own(&pb, "index"));
     // the session's first snapshot, before any of its commands ran (none could have made it
     // slow): sessions in the next day skip this folder rather than wait as long
-    if (was_first and sys.nowNs() >= deadline) _ = writeFile(inShadow(&pb, "too-big"), "", false);
-    stopShell(if (sys.nowNs() >= deadline) "a snapshot of the working directory took too long (it is too big)" else "git could not snapshot the working directory");
+    if (was_first and timed_out) _ = writeFile(inShadow(&pb, "too-big"), "", false);
+    stopShell(if (timed_out) "a snapshot of the working directory took too long (it is too big)" else "git could not snapshot the working directory");
     return false;
 }
 
@@ -507,15 +516,11 @@ fn leaveOut(deadline: u64) bool {
         if (p.len == 0) continue;
         const nested = p[p.len - 1] == '/';
         if (!nested) {
-            var ab: [4200]u8 = undefined;
-            var st: linux.Statx = undefined;
-            const abs = std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ work, p }) catch return false;
-            const se = linux.errno(linux.statx(linux.AT.FDCWD, abs, linux.AT.SYMLINK_NOFOLLOW, .{ .SIZE = true, .TYPE = true }, &st));
-            if (se == .NOENT) continue;
             // unreadable (or its folder is): add would keep the index's old entry for it, and undo
             // would write that back
-            const unreadable = se != .SUCCESS or (st.mode & linux.S.IFMT == linux.S.IFREG and linux.errno(linux.faccessat(linux.AT.FDCWD, abs, linux.R_OK, 0)) != .SUCCESS);
-            if (!unreadable and st.size <= max_file) continue;
+            const pr = probe(p);
+            if (pr == .gone or pr == .small) continue;
+            const unreadable = pr == .unreadable;
             rm.add(p);
             rm.byte(0);
             if (unreadable and !inList(unread.items(), p)) {
@@ -534,6 +539,40 @@ fn leaveOut(deadline: u64) bool {
     if (rm.len == 0) return true;
     if (!writeFile(own(&pb, "in"), rm.items(), false)) return false;
     return runGit(&.{ "update-index", "-z", "--force-remove", "--stdin" }, own(&pb, "in").ptr, null, deadline) == 0;
+}
+
+/// A path ls-files named, looked at without following a link on the way (a folder a command
+/// replaced with a file or a link is gone, not unreadable).
+fn probe(p: []const u8) enum { gone, small, big, unreadable } {
+    if (!plainPath(p)) return .small; // git's to judge
+    const path_flags: linux.O = .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true };
+    var rc = linux.openat(linux.AT.FDCWD, work.ptr, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return .small;
+    var fd: i32 = @intCast(rc);
+    defer sys.close(fd);
+    var it = std.mem.splitScalar(u8, p, '/');
+    var part = it.next().?;
+    var cb: [256]u8 = undefined;
+    while (it.next()) |next| {
+        rc = linux.openat(fd, sys.z(&cb, part), path_flags, 0);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {},
+            .ACCES, .PERM => return .unreadable, // fd, a real folder, cannot be searched
+            else => return .gone, // not a folder (any more), or a link
+        }
+        sys.close(fd);
+        fd = @intCast(rc);
+        part = next;
+    }
+    const leaf = sys.z(&cb, part);
+    var st: linux.Statx = undefined;
+    switch (linux.errno(linux.statx(fd, leaf, linux.AT.SYMLINK_NOFOLLOW, .{ .SIZE = true, .TYPE = true }, &st))) {
+        .SUCCESS => {},
+        .ACCES, .PERM => return .unreadable,
+        else => return .gone,
+    }
+    if (st.mode & linux.S.IFMT == linux.S.IFREG and linux.errno(linux.faccessat(fd, leaf, linux.R_OK, 0)) != .SUCCESS) return .unreadable;
+    return if (st.size > max_file) .big else .small;
 }
 
 /// An exclude line that matches exactly `p` ("dir/" a folder): anchored, glob characters escaped.
@@ -795,7 +834,8 @@ fn deadlineFor(s: u64) u64 {
 /// - a guarded file (AGENTS.md, .agents, the git folder) or one the guard moved aside.
 /// All git work happens before any file changes: if git fails, nothing changes and the turn's
 /// commands are passed over on the next /undo (null). What it removes or overwrites stays in the
-/// shadow repository for `keep_days` (refs/undo/<time>-<pid>-<turn>, the turn's last tree).
+/// shadow repository for `keep_days` (refs/undo/<time>-<pid>-<turn>-now, the tree at undo; -b<n>,
+/// each command's tree before).
 fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
     const a = plan.a;
     var recs: [4096]usize = undefined; // the turn's shell records, oldest first
@@ -899,10 +939,16 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
     var ib: [700]u8 = undefined;
     var blobs = Buf.init(4096);
     defer blobs.free();
-    var rb: [100]u8 = undefined;
-    const ref = std.fmt.bufPrintZ(&rb, "refs/undo/{d}-{d}-{d}", .{ sys.wallSec(), linux.getpid(), tn }) catch return giveUp(first, tn, out);
-    var lt: [41]u8 = undefined;
-    if (runGit(&.{ "update-ref", ref, sys.z(&lt, &nb) }, null, null, deadlineFor(60)) != 0) return giveUp(first, tn, out);
+    // kept: the tree now (what undo overwrites) and each command's tree before (what it writes back)
+    {
+        var refs = Buf.init(1 << 20);
+        defer refs.free();
+        const ref = .{ sys.wallSec(), linux.getpid(), tn };
+        refs.print("update refs/undo/{d}-{d}-{d}-now {s}\n", .{ ref[0], ref[1], ref[2], &nb });
+        for (recs[0..nr], 0..) |ro, i| refs.print("update refs/undo/{d}-{d}-{d}-b{d} {s}\n", .{ ref[0], ref[1], ref[2], i, at(ro).bytes[0..40] });
+        if (refs.full() or !writeFile(own(&ib, "in"), refs.items(), false) or
+            runGit(&.{ "update-ref", "--stdin" }, own(&ib, "in").ptr, null, deadlineFor(60)) != 0) return giveUp(first, tn, out);
+    }
     if (want.len > 0) {
         var sizes = Buf.init(64 << 20);
         defer sizes.free();
@@ -1563,7 +1609,7 @@ test "a first snapshot over its time limit, before any command ran, skips the fo
     try t.expectEqual(.on, shell);
 }
 
-test "what undo overwrote is kept in refs/undo as it was at undo time" {
+test "refs/undo keeps what undo overwrote, as it was at undo time, and what it wrote back" {
     var f = Fix{};
     try f.init("keep");
     defer f.deinit();
@@ -1582,9 +1628,22 @@ test "what undo overwrote is kept in refs/undo as it was at undo time" {
     _ = undo(&fakeWrite, &out);
     var o = Buf.init(1 << 20);
     defer o.free();
-    try t.expectEqual(@as(?u8, 0), runGit(&.{ "for-each-ref", "--format=%(objectname)", "refs/undo/" }, null, &o, sys.nowNs() + 5 * std.time.ns_per_s));
-    var rb: [64]u8 = undefined;
-    const ref = try std.fmt.bufPrintZ(&rb, "{s}:k", .{std.mem.trimEnd(u8, o.items(), "\n")});
+    try t.expectEqual(@as(?u8, 0), runGit(&.{ "for-each-ref", "--format=%(refname) %(objectname)", "refs/undo/" }, null, &o, sys.nowNs() + 5 * std.time.ns_per_s));
+    var rb: [128]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, o.items(), '\n');
+    var now: []const u8 = "";
+    var before: []const u8 = "";
+    while (lines.next()) |l| if (l.len > 41) {
+        if (std.mem.endsWith(u8, l[0 .. l.len - 41], "-now")) now = l[l.len - 40 ..];
+        if (std.mem.endsWith(u8, l[0 .. l.len - 41], "-b0")) before = l[l.len - 40 ..];
+    };
+    var bb: [128]u8 = undefined;
+    const bref = try std.fmt.bufPrintZ(&bb, "{s}:k", .{before});
+    const ref = try std.fmt.bufPrintZ(&rb, "{s}:k", .{now});
+    var o2 = Buf.init(4096);
+    defer o2.free();
+    try t.expectEqual(@as(?u8, 0), runGit(&.{ "cat-file", "-p", bref }, null, &o2, sys.nowNs() + 5 * std.time.ns_per_s));
+    try t.expectEqualStrings("v1\n", o2.items());
     o.reset();
     try t.expectEqual(@as(?u8, 0), runGit(&.{ "cat-file", "-p", ref }, null, &o, sys.nowNs() + 5 * std.time.ns_per_s));
     try t.expectEqualStrings("edited-after-command\n", o.items());
@@ -1606,6 +1665,34 @@ test "files a turn's new .gitignore hides are named, not left behind silently" {
     try t.expectEqualStrings("*.log\n", try f.read(".gitignore", &rb));
     try t.expect(std.mem.indexOf(u8, out.items(), "left in place (new since that turn's command changed a .gitignore that ignores it): notes/new.txt\n") != null);
     try t.expect(std.mem.indexOf(u8, out.items(), "old.log") == null and std.mem.indexOf(u8, out.items(), ": a.txt") == null);
+}
+
+test "a folder a command replaced with a file comes back whole (its files are not unreadable)" {
+    var f = Fix{};
+    try f.init("r3");
+    defer f.deinit();
+    f.sh("mkdir d; echo keep-x >d/x; echo keep-y >d/y");
+    var out = Buf.init(8192);
+    defer out.free();
+    _ = f.turnUndo("rm -r d; echo now-a-file >d", &out);
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("keep-x\n", try f.read("d/x", &rb));
+    try t.expectEqualStrings("keep-y\n", try f.read("d/y", &rb));
+}
+
+test "a folder a command replaced with a link to an unreadable folder comes back" {
+    var f = Fix{};
+    try f.init("r4");
+    defer f.deinit();
+    var cb: [600]u8 = undefined;
+    defer shTest(std.fmt.bufPrintZ(&cb, "chmod 755 {s}.locked; rm -rf {s}.locked", .{ f.d, f.d }) catch unreachable);
+    f.sh(try std.fmt.bufPrint(&cb, "mkdir d; echo keep-x >d/x; mkdir -p {s}.locked/x; chmod 000 {s}.locked", .{ f.d, f.d }));
+    var out = Buf.init(8192);
+    defer out.free();
+    var lb: [600]u8 = undefined;
+    _ = f.turnUndo(try std.fmt.bufPrint(&lb, "rm -r d; ln -s {s}.locked d", .{f.d}), &out);
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("keep-x\n", try f.read("d/x", &rb));
 }
 
 fn shTest(cmd: [*:0]const u8) void {

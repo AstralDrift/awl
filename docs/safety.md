@@ -90,13 +90,15 @@
   out; no line-ending or filter conversion). That git finds no other git to run, so it never runs
   one in a nested repository, whose config could run commands outside the sandbox. In the sandbox
   that git runs in a bubblewrap of its own with the commands' view (secrets hidden, no network,
-  the working directory read-only, that repository writable; started once a session, each git
-  call joins it), so a command that swaps a folder for
+  the working directory read-only, that repository writable, no network even when commands
+  have it; started once and again whenever the commands' sandbox restarts, each git call joins
+  it), so a command that swaps a folder for
   a link to `~/.ssh` while git reads gets nothing into the repository. Undo puts each file the
   commands changed back as it was before the first command that changed it, but leaves alone a
   file that changed between the turn's commands or since the turn without a write or edit of
   the turn (by you, another session or a background job), a file that was unreadable during the
-  session, a guarded file (`AGENTS.md`, `.agents`,
+  session (no permission on it or a folder above it; a folder a command replaced with a file or
+  a link is not that: its files come back), a guarded file (`AGENTS.md`, `.agents`,
   the git folder) and its `.awl-refused` copy, and never removes a file that was there before the
   command without being in its record (ignored, unreadable, in a nested repository).
   Each record is a pair of trees, before and after a command: a change made while a command runs
@@ -105,7 +107,7 @@
   reaches a tree: undo names it ("left in place") and does not remove it.
   It acts in each folder through a handle opened without following links, so a link swapped in
   meanwhile does not move it outside the working directory. What it removed or overwrote, as it
-  was when you ran `/undo`, stays in that repository for 7 days (`refs/undo/*`). If git fails, nothing changes; that turn's commands
+  was when you ran `/undo`, and what it wrote back stay in that repository for 7 days (`refs/undo/*`). If git fails, nothing changes; that turn's commands
   are passed over by the next `/undo`, and rewind goes on with the turns before. One undo puts
   back at most 256 MB. Not tracked: without `git`, when the working directory is your home
   folder, `/` or holds awl's state folder, files over 16 MB (`/undo` names them), unreadable
