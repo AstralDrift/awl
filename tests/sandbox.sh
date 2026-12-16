@@ -937,18 +937,23 @@ while time.time() < t:
         os.unlink("d"); os.rename("dreal", "d")
         for _ in range(10): pass
     except OSError:
-        pass'
+        pass
+open("flipdone", "w").close()'
 writes= # four turns of 14: one write in ten lands in the gap on an unfixed awl
 for t in 1 2 3 4; do
   for i in $(seq 1 14); do writes="$writes,{\"name\":\"write\",\"arguments\":{\"path\":\"d/n$t-$i/deep/f.txt\",\"content\":\"x\"}}"; done
   [ $t -lt 4 ] && writes="$writes]},{\"tool_calls\":[{\"name\":\"todo\",\"arguments\":{\"items\":[]}}"
 done
+# after the swapper stops, one write that must land: proof that write works in d at all
+writes="$writes]},{\"tool_calls\":[$(bash_call 'for i in $(seq 200); do [ -e flipdone ] && break; sleep 0.05; done; echo INSIDE-flipdone')"
+writes="$writes]},{\"tool_calls\":[{\"name\":\"write\",\"arguments\":{\"path\":\"d/after/deep/f.txt\",\"content\":\"x\"}}"
 got=$(tool_run "$P8" "{\"name\":\"bash\",\"arguments\":{\"command\":$(python3 -c 'import json,sys; print(json.dumps("RACE_TARGET=%s python3 -c %s" % (sys.argv[1], "\x27" + sys.argv[2] + "\x27")))' "$H2/racedir" "$flip"),\"background\":true}},$(bash_call 'for i in $(seq 100); do [ -e flipping ] && break; sleep 0.05; done; echo INSIDE-flipping')$writes" HOME="$H2" XDG_STATE_HOME="$W/state2")
 [ -z "$(ls -A "$H2/racedir")" ] && ok "write makes no folder outside the project when a path component is swapped for a link" || bad "write: folders made through a swapped link" "$(ls -A "$H2/racedir" | head -3)"
-n_made=$(grep -c '^wrote ' <<<"$got")
-# How many writes meet the link depends on the machine (a container on a busy runner saw none in
-# 56), so the control is that the swapper ran and writes were made, with the count in the name.
-grep -q INSIDE-flipping <<<"$got" && [ "$n_made" -gt 0 ] && ok "the swap ran while write worked ($((56 - n_made)) of 56 writes met the link and were refused)" || bad "swap race control" "$n_made of 56 writes made; $(grep -v '^wrote \|^\[time' <<<"$got" | head -3)"
+n_made=$(grep -c '^wrote .*/n[0-9]*-' <<<"$got")
+# How many race writes meet the link depends on the machine (a busy CI runner saw all 56 refused),
+# so the control is that the swapper ran and finished, and a write after it landed; the count is
+# only reported in the name.
+grep -q INSIDE-flipping <<<"$got" && grep -q INSIDE-flipdone <<<"$got" && [ -f "$P8/d/after/deep/f.txt" ] && ok "the swap ran while write worked ($((56 - n_made)) of 56 writes met the link and were refused; a write after it landed)" || bad "swap race control" "$n_made of 56 writes made, after-write $([ -f "$P8/d/after/deep/f.txt" ] && echo landed || echo missing); $(grep -v '^wrote \|^\[time' <<<"$got" | head -3)"
 
 # A socket is hidden however many files share its folder (the scan used to stop after 4000
 # entries), and too many sockets to hide is a refusal, not a thinner sandbox.
