@@ -21,7 +21,7 @@ fn dir(buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/.local/state/awl/sessions", .{home}) catch null;
 }
 
-fn mkdirs(p: []const u8) void {
+pub fn mkdirs(p: []const u8) void {
     var zb: [512]u8 = undefined;
     var i: usize = 1;
     while (i <= p.len) : (i += 1) {

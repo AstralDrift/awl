@@ -6,6 +6,28 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**`/undo` and rewind put back what commands changed.** Before and after each of a turn's commands, awl
+records the working directory as a tree in a git repository of its own (`~/.local/state/awl/sessions/undo/`,
+hidden from commands; the project's `.git` is left as it is; `.gitignore`d files are left out; bytes stored as
+they are, whatever `.gitattributes` says). In the sandbox that git runs in a sandbox of its own that sees what
+commands see (no network; started once, and again when the commands' sandbox restarts; 1-2 ms a
+command over plain git), so a folder swapped for a link while it
+reads leads nowhere. Undo puts back every file the turn's
+commands changed and removes the ones they created, listed like the write and edit changes; a file the edit
+tool and then a command changed is put back once, as it was before both. It leaves alone a file that changed
+between the turn's commands or since the turn without them (your editor, a background job; a change made while
+a command runs counts as the command's), a file unreadable during the session, a guarded file and what the guard
+moved aside, names the files a `.gitignore` the turn changed hides, and never removes one that was there untracked (ignored, unreadable, a nested
+repository's). What it undid, as it was at `/undo`, and what it wrote back stay in that repository for 7 days; if git fails, nothing changes, and rewind goes
+on with the older turns. The git awl runs there can run no other git, so it never looks inside a nested
+repository (whose fsmonitor or filters would run outside the sandbox). Not tracked: without `git`, in your home
+folder, `/` or a folder holding awl's state, files over 16 MB, unreadable files, files inside a nested
+repository, for the rest of the session once a snapshot takes over 5 s (the session's first, before any command:
+the folder is then skipped for a day; the first time in a folder, 1.8-3.2 s for 22k files / 500 MB) or 2 s (later ones: 20-45 ms there), and in `-p` runs. One undo puts
+back at most 256 MB. `/undo` says once when the session does not track
+them. A shadow repository no session used for 30 days is deleted; old versions are pruned when a session
+starts alone.
+
 **The model can look at images and PDFs through `read`.** `read` on a PNG, JPEG, GIF or WebP file returns a
 line (path, type, bytes) and attaches the image in a user message after that step's tool results, since
 OpenAI-compatible servers take image parts in user messages, not in tool results (up to 8 a step, 10 MB

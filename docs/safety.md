@@ -82,8 +82,39 @@
   are refused (install bubblewrap); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
-  repeat it to go further back. The model is told what was undone. Changes made by shell
-  commands are not tracked.
+  repeat it to go further back. The model is told what was undone. What the turn's commands
+  changed in the working directory goes back too: before and after each command, awl records
+  the working directory in a git
+  repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can
+  neither read nor change it; the project's `.git` is left as it is; `.gitignore`d files are left
+  out; no line-ending or filter conversion). That git finds no other git to run, so it never runs
+  one in a nested repository, whose config could run commands outside the sandbox. In the sandbox
+  that git runs in a bubblewrap of its own with the commands' view (secrets hidden, no network,
+  the working directory read-only, that repository writable, no network even when commands
+  have it; started once and again whenever the commands' sandbox restarts, each git call joins
+  it), so a command that swaps a folder for
+  a link to `~/.ssh` while git reads gets nothing into the repository. Undo puts each file the
+  commands changed back as it was before the first command that changed it, but leaves alone a
+  file that changed between the turn's commands or since the turn without a write or edit of
+  the turn (by you, another session or a background job), a file that was unreadable during the
+  session (no permission on it or a folder above it; a folder a command replaced with a file or
+  a link is not that: its files come back), a guarded file (`AGENTS.md`, `.agents`,
+  the git folder) and its `.awl-refused` copy, and never removes a file that was there before the
+  command without being in its record (ignored, unreadable, in a nested repository).
+  Each record is a pair of trees, before and after a command: a change made while a command runs
+  (your editor, a background job, another session) counts as the command's, and undo puts it
+  back too. A file the turn created that a `.gitignore` the turn changed then ignores never
+  reaches a tree: undo names it ("left in place") and does not remove it.
+  It acts in each folder through a handle opened without following links, so a link swapped in
+  meanwhile does not move it outside the working directory. What it removed or overwrote, as it
+  was when you ran `/undo`, and what it wrote back stay in that repository for 7 days (`refs/undo/*`). If git fails, nothing changes; that turn's commands
+  are passed over by the next `/undo`, and rewind goes on with the turns before. One undo puts
+  back at most 256 MB. Not tracked: without `git`, when the working directory is your home
+  folder, `/` or holds awl's state folder, files over 16 MB (`/undo` names them), unreadable
+  files, files inside a nested git repository, for the rest of the session once a snapshot takes
+  over 5 s (the session's first: the folder is then skipped for a day, as no command of that
+  session had run yet) or 2 s (later ones), and in `-p` runs. `/undo` says once
+  when the session does not track commands.
 - **Four permission modes**, least to most allowed. `/mode NAME` picks one (Shift-Tab cycles all but Full access); `AWL_MODE` sets
   the first (the value in brackets; the name works too: `supervised`, `auto-accept-edits`, `full-access`).
 

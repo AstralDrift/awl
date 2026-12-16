@@ -20,6 +20,7 @@ pub var missing = false; // wanted but no bwrap: the model's commands are refuse
 pub var enforce = false; // path rules apply (everything but AWL_SANDBOX=off)
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
+var extra_rw: []const u8 = ""; // gitReady: /undo's shadow repository, writable in that sandbox
 pub var no_net = false; // AWL_NETWORK=off: commands never get the network, not even with approval
 var root_b: [4096]u8 = undefined;
 pub var root: []const u8 = "";
@@ -707,6 +708,7 @@ fn options(a: *Args, with_net: bool) void {
         a.addAll(&.{ "--tmpfs", a.zs.z(sessions) });
         if (session.view_path.len > 0) a.bindIf("--ro-bind", session.view_path);
     }
+    if (extra_rw.len > 0) a.bindIf("--bind", extra_rw);
     // The git folder is a mount point, which nothing can rename or replace: without it a command
     // moves the repository aside and puts one with its own config and hooks in its place, and
     // git runs those outside the sandbox. A .git file (a linked worktree, a submodule) names
@@ -1118,6 +1120,7 @@ pub fn ready() ?[]const u8 {
         stop();
         return "the sandbox did not start: cannot turn off user namespaces inside it";
     }
+    gen +%= 1;
     return null;
 }
 
@@ -1140,6 +1143,7 @@ fn noNestedUserns() bool {
 
 /// End the session sandbox (everything in it dies with it).
 pub fn stop() void {
+    gen +%= 1;
     if (pidfd >= 0) {
         // its first process is gone only when every other one is: nothing in it writes after this
         _ = linux.pidfd_send_signal(pidfd, .KILL, null, 0);
@@ -1301,6 +1305,55 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
         linux.exit_group(126);
     }
     execIn(argv, env, cwd, -1, false); // bwrap's --die-with-parent ends the sandbox when we exit
+}
+
+/// /undo's git sandbox: like a plan-mode command's (no network, the project read-only) with
+/// the shadow repository `repo` writable, started once and kept (each git call only joins it).
+/// git walks the project outside awl's control (a folder swapped for a link meanwhile is
+/// followed): in here it can read only what commands can. Null when it runs, else why not.
+/// It lives no longer than the session sandbox it was started with (`gen`): a restart there (a
+/// new view: a secret masked since, the network) starts it again.
+var git_holder: linux.pid_t = 0;
+var git_out: i32 = -1;
+var git_pidfd: i32 = -1;
+var git_gen: u32 = 0;
+var gen: u32 = 0; // bumped by every start and stop of the session sandbox
+pub fn gitReady(repo: []const u8) ?[]const u8 {
+    if (git_holder != 0) {
+        var st: u32 = 0;
+        const rc = linux.wait4(git_holder, &st, 1, null); // WNOHANG
+        if (git_gen == gen and linux.errno(rc) == .SUCCESS and rc == 0) return null;
+        if (linux.errno(rc) == .SUCCESS and rc == @as(usize, @intCast(git_holder))) git_holder = 0; // reaped: its pid is not ours to kill
+        gitStop();
+    }
+    // ready() starts the sandbox its globals describe: the session's are set aside meanwhile
+    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen };
+    defer {
+        holder, holder_out, pidfd, net, ro_root, gen = saved;
+        extra_rw = "";
+    }
+    holder, holder_out, pidfd, net, ro_root = .{ 0, -1, -1, false, true };
+    extra_rw = repo;
+    if (ready()) |why| return why;
+    git_holder, git_out, git_pidfd, git_gen = .{ holder, holder_out, pidfd, saved[5] };
+    return null;
+}
+
+fn gitStop() void {
+    if (git_pidfd < 0) return;
+    const saved = .{ holder, holder_out, pidfd, gen };
+    holder, holder_out, pidfd = .{ git_holder, git_out, git_pidfd };
+    stop();
+    holder, holder_out, pidfd, gen = saved;
+    git_holder, git_out, git_pidfd = .{ 0, -1, -1 };
+}
+
+/// In a forked child, after gitReady: run git in that sandbox (its namespaces, the network's
+/// too, whatever the session's sandbox shares). Never returns.
+pub fn execGit(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8) noreturn {
+    pidfd = git_pidfd;
+    net = false;
+    execIn(argv, env, cwd, -1, false);
 }
 
 fn root_z() [*:0]const u8 {
@@ -1792,4 +1845,58 @@ test "sandbox: a folder of nothing but sockets is one to hide whole" {
     const f = sys.open(std.fmt.bufPrint(&pb, "{s}/file", .{dir}) catch unreachable, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600) catch unreachable;
     sys.close(f);
     try t.expect(!only(dir)); // a file in it: shown
+}
+
+fn testRun(argv: [*:null]const ?[*:0]const u8, git_sb: bool) void {
+    const pid = linux.fork();
+    if (pid == 0) {
+        const env = [_:null]?[*:0]const u8{"PATH=/usr/bin:/bin"};
+        if (git_sb) execGit(argv, &env, "/");
+        _ = linux.execve(argv[0].?, argv, &env);
+        linux.exit_group(127);
+    }
+    var st: u32 = 0;
+    _ = linux.wait4(@intCast(pid), &st, 0, null);
+}
+
+test "sandbox: /undo's git has no network, whatever the session's sandbox shares; a session restart starts it again" {
+    var db: [128]u8 = undefined;
+    const d = try std.fmt.bufPrintZ(&db, "/tmp/awl-gitsb-{d}", .{linux.getpid()});
+    var cb: [400]u8 = undefined;
+    testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "rm -rf {s}; mkdir -p {s}/proj {s}/shadow; readlink /proc/self/ns/net >{s}/host", .{ d, d, d, d }) }, false);
+    defer testRun(&.{ "/bin/rm", "-rf", d }, false);
+    defer gitStop();
+    var pb: [160]u8 = undefined;
+    setup(try std.fmt.bufPrint(&pb, "{s}/proj", .{d}));
+    if (!on) return error.SkipZigTest;
+    const saved_net = net;
+    defer net = saved_net;
+    net = true; // /network on, or AWL_SANDBOX_NET=on
+    var sb: [160]u8 = undefined;
+    const shadow_dir = try std.fmt.bufPrint(&sb, "{s}/shadow", .{d});
+    if (gitReady(shadow_dir)) |why| {
+        std.debug.print("gitReady: {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    try t.expect(net and pidfd == -1); // the session's own, untouched
+    testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "readlink /proc/self/ns/net >{s}/git", .{shadow_dir}) }, true);
+    var hb: [128]u8 = undefined;
+    var gb: [128]u8 = undefined;
+    var fb: [200]u8 = undefined;
+    const host = try sys.readFile(try std.fmt.bufPrint(&fb, "{s}/host", .{d}), &hb);
+    const in_git = try sys.readFile(try std.fmt.bufPrint(&fb, "{s}/git", .{shadow_dir}), &gb);
+    try t.expect(in_git.len > 0 and !std.mem.eql(u8, host, in_git));
+    // kept while the session's sandbox is the same; started again after it stops
+    const first = git_holder;
+    try t.expect(gitReady(shadow_dir) == null and git_holder == first);
+    stop();
+    try t.expect(gitReady(shadow_dir) == null and git_holder != first and git_holder != 0);
+    // a git sandbox that died is reaped by gitReady and started again
+    const second = git_holder;
+    _ = linux.kill(second, .KILL);
+    const ts = linux.timespec{ .sec = 0, .nsec = 200 * std.time.ns_per_ms };
+    _ = linux.nanosleep(&ts, null);
+    try t.expect(gitReady(shadow_dir) == null and git_holder != second and git_holder != 0);
+    testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "echo again >{s}/git", .{shadow_dir}) }, true);
+    try t.expectEqualStrings("again\n", try sys.readFile(try std.fmt.bufPrint(&fb, "{s}/git", .{shadow_dir}), &gb));
 }

@@ -521,10 +521,14 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             return r;
         }
         const cmd = a.dupeZ(u8, p.command.v) catch return badArgs(out, name, args, &r);
+        // /undo of the turn puts back what its commands changed (only the TUI has /undo)
+        const track = !ro and !ui.oneshot;
+        if (track) undo.shellBefore();
         if (p.background) {
             r.ok = startJob(cmd, out);
             return r;
         }
+        defer if (track) undo.shellAfter();
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
         verdict.network = online; // the host network, for this command, by the user's yes
