@@ -31,4 +31,5 @@ Open:
 
 ## Later
 
-An Omarchy Local AI agent entry (`local-ai/agents/awl`) and MCP.
+An Omarchy Local AI agent entry (`local-ai/agents/awl`). MCP over Streamable HTTP (stdio is in), and a
+per-server choice to let a trusted server's calls run in Auto mode without asking.

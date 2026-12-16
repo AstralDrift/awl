@@ -53,6 +53,7 @@ const usage =
     \\env: AWL_URL (http:// or https://, name or address)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
     \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL
+    \\     AWL_MCP (MCP servers' config file, or off; docs/settings.md) AWL_MCP_TIMEOUT (s, default 60)
     \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS AWL_MAX_STEPS
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
@@ -255,6 +256,11 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // they load in a trusted folder only. -p and --bg never ask.
     const skills = @import("skills.zig");
     trustProject(agent.projectRoot(cwd), trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
+    // MCP servers: read the configs now (nothing found costs a failed open), start them after the
+    // probe below, so they boot while awl asks the model server for its models. A subagent has none.
+    const mcp = @import("mcp.zig");
+    mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
+    if (!tools.subagent) mcp.load(agent.projectRoot(cwd), skills.project_trusted);
 
     if (idle) { // budget probe: full startup minus the network
         agent.cfg.model = "idle";
@@ -263,6 +269,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         sys.writeAll(sys.stdout, std.fmt.bufPrint(&b, "{d}\n", .{sys.peakRssKb()}) catch "0\n") catch {};
         return 0;
     }
+    mcp.start();
+    defer mcp.stop(); // servers never outlive awl (PDEATHSIG covers an exit without this)
 
     var model_b: [256]u8 = undefined;
     const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
@@ -365,8 +373,9 @@ noinline fn trustProject(root: []const u8, flag: bool, ask: bool) void {
         return;
     }
     var rb: [4200]u8 = undefined;
+    if (!sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents", .{root}) catch return)) return; // one look for the common case
     const sk = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{root}) catch return;
-    if (sys.exists(sk) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/prompts", .{root}) catch return)) trustExisting(root, ask);
+    if (sys.exists(sk) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/prompts", .{root}) catch return) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/mcp.json", .{root}) catch return)) trustExisting(root, ask);
 }
 
 noinline fn trustExisting(root: []const u8, ask: bool) void {
@@ -385,7 +394,9 @@ noinline fn trustExisting(root: []const u8, ask: bool) void {
     if (skills.project_trusted) return;
     const n = skills.count(sk);
     const np = @import("prompts.zig").count(pr);
-    if (n + np > 0 and ask) skills.project_trusted = askTrust(root, n, np, tp);
+    var mb: [4200]u8 = undefined;
+    const mcp = sys.exists(std.fmt.bufPrint(&mb, "{s}/.agents/mcp.json", .{root}) catch "");
+    if ((n + np > 0 or mcp) and ask) skills.project_trusted = askTrust(root, n, np, mcp, tp);
     if (!skills.project_trusted) {
         skills.untrusted = n;
         skills.untrusted_prompts = np;
@@ -394,7 +405,7 @@ noinline fn trustExisting(root: []const u8, ask: bool) void {
 
 /// Ask whether the project's `n` skills and `np` prompt files may load: y this run, a always (a line in `trust_path`; this run
 /// only when `root` holds a line break), anything else no. Before the TUI takes the terminal, so a plain line read.
-fn askTrust(root: []const u8, n: usize, np: usize, trust_path: []const u8) bool {
+fn askTrust(root: []const u8, n: usize, np: usize, mcp: bool, trust_path: []const u8) bool {
     const skills = @import("skills.zig");
     var c1: [4200]u8 = undefined;
     var c2: [4200]u8 = undefined;
@@ -403,7 +414,9 @@ fn askTrust(root: []const u8, n: usize, np: usize, trust_path: []const u8) bool 
     // the trust file is one root a line: a path with a line break would trust another folder
     const keep = std.mem.indexOfAny(u8, root, "\r\n") == null;
     const always: [2][]const u8 = if (keep) .{ "a: always for ", skills.clean(&c2, root) } else .{ "a: this time only, a path with a line break is not kept", "" };
-    const q = std.fmt.bufPrint(&qb, "{s}/.agents has {s} written by this repository's authors. Loaded, the model is told of the skills, and /NAME sends a prompt file.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np), always[0], always[1] }) catch return false;
+    const has = if (n + np > 0) skills.offText(&ob, n, np) else "";
+    const mcp_t = if (!mcp) "" else if (n + np > 0) " and MCP servers (mcp.json: programs that run as you, outside the sandbox)" else "MCP servers (mcp.json: programs that run as you, outside the sandbox)";
+    const q = std.fmt.bufPrint(&qb, "{s}/.agents has {s}{s} written by this repository's authors. Loaded, the model is told of the skills{s}.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), has, mcp_t, if (mcp) ", /NAME sends a prompt file, and the servers start" else ", and /NAME sends a prompt file", always[0], always[1] }) catch return false;
     sys.writeAll(sys.stdout, q) catch {};
     var ab: [64]u8 = undefined;
     const got = sys.read(sys.stdin, &ab) catch 0;
@@ -513,6 +526,7 @@ test {
     _ = @import("summary.zig");
     _ = @import("auth.zig");
     _ = @import("agy.zig");
+    _ = @import("mcp.zig");
     _ = @import("log.zig");
     _ = @import("image.zig");
     _ = @import("owl.zig");

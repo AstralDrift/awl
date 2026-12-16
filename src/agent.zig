@@ -789,6 +789,7 @@ pub var run_secs: f64 = 0;
 /// One run: from a prompt until the model stops, is stopped or fails. Its `end` record says how.
 pub fn run() Outcome {
     const t0 = sys.nowNs();
+    addMcpTools();
     const o = runSteps();
     if (session.event("end", sys.wallMs())) |w| {
         w.print(",\"outcome\":\"{s}\",\"ms\":{d}", .{ @tagName(o), (sys.nowNs() - t0) / std.time.ns_per_ms });
@@ -799,6 +800,28 @@ pub fn run() Outcome {
         session.eventEnd();
     }
     return o;
+}
+
+/// The MCP servers' tools join the request before its first send: the servers started with awl
+/// and have had the time since to boot (mcp.ready waits for the rest). Once; the request's tool
+/// list stays the same from then on, so the server's cached prefix holds.
+var mcp_added = false;
+fn addMcpTools() void {
+    if (mcp_added) return;
+    mcp_added = true;
+    const mcp = @import("mcp.zig");
+    mcp.ready();
+    if (mcp.count() == 0) return;
+    var t = Buf.init(1 << 20);
+    defer t.free();
+    mcp.schema(&t);
+    // the end of the tools array: the first `],"messages":[` (a description's quotes are escaped)
+    const i = std.mem.indexOf(u8, head.items(), "],\"messages\":[") orelse return;
+    const n = t.len;
+    _ = head.extend(n);
+    const h = head.items();
+    std.mem.copyBackwards(u8, h[i + n ..], h[i .. h.len - n]);
+    @memcpy(h[i..][0..n], t.items());
 }
 
 fn runSteps() Outcome {

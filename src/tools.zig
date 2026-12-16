@@ -11,6 +11,7 @@ const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
 const agy = @import("agy.zig");
 const image = @import("image.zig");
+const mcp = @import("mcp.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -645,12 +646,17 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             verdict.network = true;
         } else if (!try gate(name, false, p.url.v, out)) return r;
         r.ok = try fetch(p.url.v, out);
+    } else if (mcp.tool(name)) |i| {
+        sum(&r, name, "{s}", .{args});
+        if (!try mcpApproved(name, args, out)) return r;
+        r.ok = try mcp.call(i, args, out);
     } else {
         out.print("unknown tool: {s}", .{name});
         verdict.status = .unknown;
         // grep and find were tools until 2026-12; a model may still call them from an old session
         if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else out.add(toolList(subagent));
         if (eq(u8, name, "agy") and !subagent) out.add(" agy is not set up here: the user installs Antigravity's agy CLI (or sets AWL_AGY) and starts awl again.");
+        if (std.mem.indexOf(u8, name, "__") != null) out.add(" MCP tools are offered only when their server started; the user's /mcp shows why one did not.");
         sum(&r, name, "?", .{});
     }
     return r;
@@ -1141,6 +1147,39 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         .no => blk: {
             refuse(.user);
             out.add("The user declined network access for this command. Do without it, or ask the user.");
+            break :blk false;
+        },
+        .cancel => blk: {
+            out.add("[interrupted by user]");
+            break :blk error.Cancel;
+        },
+    };
+}
+
+/// An MCP server's tool: the server runs as the user, outside the sandbox, often with the network
+/// and credentials, so each call is asked about as a command with the network is, in every mode but
+/// Full access (plan too), and refused with nobody to ask. /network on does not cover it.
+/// AWL_NETWORK=off starts no server at all (mcp.load).
+fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool {
+    if (mode == .full) {
+        verdict.by = .mode;
+        return true;
+    }
+    const f = ask orelse {
+        out.add("not run: an MCP tool runs outside the sandbox, and only the user can approve each call, in a terminal session (or with AWL_MODE=full). Do without it.");
+        refuse(.no_terminal);
+        return false;
+    };
+    ui.note("this calls an MCP server's tool, which runs outside the sandbox (this call only)", .{});
+    ask_reason = "run an MCP tool";
+    asking_once = true;
+    defer asking_once = false;
+    const text = std.mem.concat(arg_fba.allocator(), u8, &.{ name, " ", args }) catch name;
+    return switch (askFor(f, "mcp", name, text)) {
+        .yes, .always => true,
+        .no => blk: {
+            refuse(.user);
+            out.add("The user declined this MCP call. Ask what they want, or do without it.");
             break :blk false;
         },
         .cancel => blk: {

@@ -203,3 +203,16 @@ src/undo.zig | test "files a turn's new .gitignore hides are named | a file the 
 src/sandbox.zig | test "sandbox: /undo's git has no network | /undo's git has no network even when commands have it, and starts again whenever the commands' sandbox restarts
 src/undo.zig | test "a folder a command replaced with a file comes back whole | a folder a command replaced with a file or a link is not unreadable: its files come back
 src/undo.zig | test "refs/undo keeps what undo overwrote | what /undo overwrote, and what it wrote back, stay in the shadow repository for 7 days
+tests/tui.py | mcp: a call asks in Auto mode, y/n only | an MCP tool call asks y/n for that call in Auto mode, with no prefix and no "all", and shows the tool and its arguments
+tests/tui.py | mcp: declined, the server never got the call | a declined MCP call never reaches the server
+tests/e2e.sh | under -p refuses the call | with no terminal, every MCP call is refused in every mode but Full access (Plan included), and the server never sees it
+tests/e2e.sh | a call round-trips in Full access | Full access runs MCP calls unasked
+tests/e2e.sh | starts no server and offers no tool | AWL_NETWORK=off and AWL_MCP=off start no MCP server and offer no MCP tool
+tests/e2e.sh | a config the model's commands can write is not read | an MCP config the model's commands can write is refused
+tests/e2e.sh | a server program the model's commands can write does not start | an MCP server program the model's commands can write does not start
+src/mcp.zig | test "program: a command on PATH the model's commands can write is skipped | a command found on PATH skips the folders commands can write
+tests/e2e.sh | an untrusted project's .agents/mcp.json is not loaded | the project's .agents/mcp.json loads only in a trusted folder
+tests/e2e.sh | a result that prints awl's own lines stays one tool result | an MCP result cannot forge a message
+tests/e2e.sh | the config's env goes to the server only | an MCP server's env from its config does not reach the model
+tests/e2e.sh | the server's stderr goes to its log, not the terminal | an MCP server's stderr goes to a log in awl's session folder
+tests/e2e.sh | the server ends with awl | MCP servers end with awl

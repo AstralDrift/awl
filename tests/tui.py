@@ -539,6 +539,70 @@ def lockdown():
 lockdown()
 
 
+def mcp_approval():
+    """An MCP tool call asks in Auto mode, y/n only (no prefix, no "all"); n declines it and the server
+    never sees it, y runs it. /mcp lists the server and its tools."""
+    d = tempfile.mkdtemp()
+    cache = os.path.join(HERE, "..", ".zig-cache")
+    os.makedirs(cache, exist_ok=True)
+    m = tempfile.mkdtemp(dir=cache)  # not under /tmp or the project: a config the model's commands cannot write
+    calls = os.path.join(m, "fx.log")
+    json.dump({"mcpServers": {"fx": {"command": "python3", "args": [os.path.join(HERE, "fake_mcp.py"), "--log", calls]}}}, open(os.path.join(m, "mcp.json"), "w"))
+    turns = [{"tool_calls": [{"name": "fx__echo", "arguments": {"x": 7}}]}, {"content": "mcp declined"},
+             {"tool_calls": [{"name": "fx__echo", "arguments": {"x": 8}}]}, {"content": "mcp used"}]
+    sp9 = os.path.join(d, "s.json")
+    json.dump(turns, open(sp9, "w"))
+    log9 = os.path.join(d, "req.jsonl")
+    srv9 = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp9, "--log", log9], stdout=subprocess.PIPE)
+    port9 = srv9.stdout.readline().decode().strip()
+    p9, f9 = pty.fork()
+    if p9 == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port9}", AWL_MODE="auto", AWL_MCP=os.path.join(m, "mcp.json")))
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f9], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f9, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def last_tool():
+        msgs = [json.loads(l) for l in open(log9)][-1]["messages"]
+        return [x for x in msgs if x["role"] == "tool"][-1]["content"]
+    until("\u203a ")
+    os.write(f9, b"go\r")
+    asked = until("allow? y/n")
+    q = out[0].split(b"outside the sandbox")[-1]
+    check("mcp: a call asks in Auto mode, y/n only, and shows the tool and its arguments", asked and b"a = all" not in q and b"p = always" not in q and b'fx__echo {"x": 7}' in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]), out[0][-300:])
+    time.sleep(0.6)
+    os.write(f9, b"n")
+    check("mcp: declined, the server never got the call", until("mcp declined") and "declined this MCP call" in last_tool() and "tools/call" not in open(calls).read(), last_tool()[:200])
+    time.sleep(0.3)
+    out[0] = b""
+    os.write(f9, b"again\r")
+    until("allow? y/n")
+    time.sleep(0.6)
+    os.write(f9, b"y")
+    check("mcp: allowed, the call ran", until("mcp used") and last_tool().startswith('echo: {"x": 8}'), last_tool()[:200])
+    time.sleep(0.3)
+    out[0] = b""
+    os.write(f9, b"/mcp\r")
+    check("/mcp: the server, its state and tool count", until("fx: 4 tools"), out[0][-300:])
+    os.kill(p9, signal.SIGKILL)
+    os.waitpid(p9, 0)
+    srv9.kill()
+    shutil.rmtree(m, ignore_errors=True)
+
+
+mcp_approval()
+
+
 def permission_modes():
     """The four permission modes with a terminal: which of an edit, a command, a network: true command
     and a write outside the project are asked, run unasked, or refused. Every question is answered y."""
@@ -1626,7 +1690,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 25 of 25 \u00b7 15 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 26 of 26 \u00b7 16 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
