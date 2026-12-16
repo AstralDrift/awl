@@ -2,6 +2,7 @@
 """Drive the awl TUI through a pseudo-terminal against fake_sse.py.
 Usage: tui.py path/to/awl"""
 import glob
+import hashlib
 import json
 import re
 import os
@@ -593,7 +594,7 @@ def mcp_approval():
     time.sleep(0.3)
     out[0] = b""
     os.write(f9, b"/mcp\r")
-    check("/mcp: the server, its state and tool count", until("fx: 4 tools"), out[0][-300:])
+    check("/mcp: the server, its state and tool count", until("fx: 6 tools"), out[0][-300:])
     os.kill(p9, signal.SIGKILL)
     os.waitpid(p9, 0)
     srv9.kill()
@@ -2803,6 +2804,67 @@ def trust_no_final_newline():
 
 
 trust_no_final_newline()
+
+
+def mcp_trust():
+    """A project's .agents/mcp.json asks on its own question, naming what would run, even in a folder
+    trusted for its skills (a line from before MCP); 'a' keeps this text's hash, so the next start does
+    not ask, and a changed file (a pull) asks again."""
+    d = tempfile.mkdtemp()
+    repo = os.path.join(d, "repo")
+    os.makedirs(os.path.join(repo, ".git"))
+    os.makedirs(os.path.join(repo, ".agents"))
+    mj = os.path.join(repo, ".agents", "mcp.json")
+    json.dump({"mcpServers": {"fx": {"command": "python3", "args": [os.path.join(HERE, "fake_mcp.py"), "--name", "fx"]}}}, open(mj, "w"))
+    cfg = os.path.join(d, "cfg")
+    os.makedirs(os.path.join(cfg, "awl"))
+    tf = os.path.join(cfg, "awl", "trusted")
+    open(tf, "w").write(repo + "\n")
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "on it"}] * 3, open(sp, "w"))
+    srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_t.stdout.readline().decode().strip()
+
+    def start(answer):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(repo)
+            os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=os.path.join(d, "home")))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        out = b""
+        try:
+            end = time.time() + 4
+            while b"(Enter) " not in out and "\u203a ".encode() not in out and time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 1 << 20)
+            if b"(Enter) " in out:
+                os.write(f, answer)
+            end = time.time() + 4
+            while "\u203a ".encode() not in out and time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 1 << 20)
+            return out
+        finally:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+    try:
+        out = start(b"a\r")
+        q = out.split(b"Start them?")[0]
+        check("mcp.json in a folder trusted for skills: its own question, with the server and what it runs",
+              b"Start them? y: this time" in out and b"run this repository's code" in q and b"fx: " in q and b"fake_mcp.py --name fx" in q, out[-400:])
+        line = "mcp:" + hashlib.sha256(open(mj, "rb").read()).hexdigest() + " " + repo + "\n"
+        check("... 'a' keeps the hash of this mcp.json with the folder", open(tf).read() == repo + "\n" + line, repr(open(tf).read()))
+        out = start(b"n\r")
+        check("... the next start does not ask", b"Start them?" not in out and "\u203a ".encode() in out, out[-300:])
+        open(mj, "a").write(" ")
+        out = start(b"n\r")
+        check("... a changed mcp.json asks again", b"Start them?" in out, out[-300:])
+    finally:
+        srv_t.kill()
+        shutil.rmtree(d)
+
+
+mcp_trust()
 
 
 def prefix_diff_title():

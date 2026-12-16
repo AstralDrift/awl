@@ -178,23 +178,46 @@
   as free as outside it. So awl guards the calls instead, as a command with the network:
   - *Every call asks* `allow? y/n`, for that call only, in every mode but Full access, Plan included;
     the question shows the tool and all of its arguments, offers no prefix and no "all", and
-    `/network on` does not answer it. With no terminal (`awl -p`) every call is refused; a background
-    agent's waits in the agents view. **Full access runs them unasked**, as it runs the network.
+    `/network on` does not answer it. With no terminal (`awl -p`) no server starts at all, as no call
+    could be approved; a background agent's calls wait in the agents view. **Full access runs them
+    unasked**, as it runs the network.
   - *`AWL_NETWORK=off` starts no server* and offers no MCP tool (nor does `AWL_MCP=off`, nor a
     subagent).
   - *What starts is what you wrote where the model cannot*: the user's config, read only if commands
     cannot write it (a config in the project, `/tmp` or `AWL_SANDBOX_WRITE` is refused, with a note,
-    and so is one there through a link), and the project's `.agents/mcp.json`, which is guarded like
-    the rest of `.agents/` and loads only in a trusted folder. A `command` found on `PATH` skips the
-    folders commands can write (a project's `.venv/bin`; a relative entry is the project), and a
-    program there, or one a link there leads to, does not start.
+    and so is one there through a link). A `command` found on `PATH` skips the folders commands can
+    write (a project's `.venv/bin`; a relative entry is the project), and a program there, or one a
+    link there leads to, does not start.
+  - *A server loads nothing from where commands write*, as far as awl can tell it where to look:
+    - it runs in its config file's folder, not awl's working directory, so `python3 -m NAME` does not
+      import a module in the project and `npx` does not run the project's `node_modules/.bin`;
+    - its `PATH` is awl's (or its config's) without relative folders and folders commands can write,
+      so a `#!/usr/bin/env node` does not find a `node` planted in a project's venv;
+    - variables that point code loading at a folder (`PYTHONPATH` and every `PYTHON*`, `NODE_PATH`,
+      `NODE_OPTIONS`, `LD_*`, `PERL5*`, `RUBYLIB`, `RUBYOPT`, `GEM_*`, `BUNDLE_*`, `VIRTUAL_ENV`,
+      `CONDA_PREFIX`, `npm_config_*`, `UV_*`, `BASH_ENV`, `ENV`, `CLASSPATH`, `JAVA_TOOL_OPTIONS`,
+      `GOFLAGS`, `DENO_DIR`) are dropped unless its config's `env` sets them;
+    - it gets its own caches (`XDG_CACHE_HOME`, `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`) in
+      `mcp-cache` in awl's session folder, which commands can neither read nor write, instead of
+      `~/.npm` and `~/.cache`, which they write. Its config's `env` can name others.
+  - *The project's `.agents/mcp.json` runs the project's code as you*: its servers run in the project
+    folder. It is guarded like the rest of `.agents/`, and it loads only as the text you trusted:
+    trust is its own (a folder trusted for its skills, before MCP or since, and the home folder do not
+    count), kept as the file's SHA-256 with the folder, and a changed file (a pull) asks again. The
+    question names each server and what it runs. `--trust` loads it for that run.
+  - *A server that stops answering is stopped*: one that does not answer at start, or answers a call
+    neither within `AWL_MCP_TIMEOUT` (writing lines that are not its answer does not count), is ended
+    and its tools are not called again that session.
   - *A result is tool output*: credentials in it are withheld like any other, and it cannot forge a
     message (below). Its text, and the tools' descriptions, reach the model as the server wrote them:
-    trust a server's words as far as its author.
+    trust a server's words as far as its author. What awl prints of a config or a server (names,
+    errors) has its control bytes replaced.
   - Not covered: what a server does (its file changes are not undone by `/undo` and guarded files are
     not guarded from it), and the files its `args` name: a script in the project, run by `node` or
-    `python3`, is a file commands can change, so keep servers out of the project. A server's stderr
-    goes to a log in awl's session folder, which commands cannot read.
+    `python3`, is a file commands can change, so keep servers out of the project. A server that
+    finds code its own way (a config file of its own in the project, an absolute path in a variable
+    not listed above) is not held back. A server's stderr goes to a log in awl's session folder,
+    which commands cannot read.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset; a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A

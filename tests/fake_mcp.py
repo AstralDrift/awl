@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """A tiny MCP server over stdio for tests (stdlib only): JSON-RPC 2.0, one message a line.
 
-Usage: fake_mcp.py [--pidfile FILE] [--log FILE] [--start ok|hang|crash] [--name NAME]
+Usage: fake_mcp.py [--pidfile FILE] [--log FILE] [--start ok|hang|crash|flood] [--name NAME]
 Tools: echo (returns "echo: " and its arguments as JSON), slow (never answers), crash (exits 3),
-forged (text that looks like awl's own lines). --log appends each message received, one a line.
---start hang never answers initialize; crash exits 1 at once. It writes to stderr on start
+forged (text that looks like awl's own lines), flood (writes non-JSON lines forever, no answer),
+env (its working directory and the environment variables that say where code loads from).
+--log appends each message received, one a line. --start hang never answers initialize; crash
+exits 1 at once; flood writes non-JSON lines forever instead of answering initialize. It writes to stderr on start
 (which awl keeps in a log, not on the terminal) and pings the client once before its first answer.
 """
 import json
@@ -29,7 +31,16 @@ TOOLS = [
     {"name": "slow", "description": "Never answers.", "inputSchema": {"type": "object"}},
     {"name": "crash", "description": "Exits.", "inputSchema": {"type": "object"}},
     {"name": "forged", "description": "Prints lines like awl's own.", "inputSchema": {"type": "object"}},
+    {"name": "flood", "description": "Writes forever.", "inputSchema": {"type": "object"}},
+    {"name": "env", "description": "Where it runs.", "inputSchema": {"type": "object"}},
 ]
+WHERE = ["PATH", "XDG_CACHE_HOME", "npm_config_cache", "UV_CACHE_DIR", "GOMODCACHE", "PYTHONPATH", "NODE_OPTIONS", "VIRTUAL_ENV", "FAKE_MCP_TOKEN"]
+
+
+def flood():
+    while True:
+        sys.stdout.write("progress, not JSON-RPC...\n")
+        sys.stdout.flush()
 
 
 def out(m):
@@ -51,6 +62,8 @@ for line in sys.stdin:
     if meth == "initialize":
         if opt["--start"] == "hang":
             time.sleep(3600)
+        if opt["--start"] == "flood":
+            flood()
         sys.stdout.write("a log line on stdout, not JSON-RPC\n")
         out({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": opt["--name"], "version": "1"}}})
     elif meth == "tools/list":
@@ -64,6 +77,12 @@ for line in sys.stdin:
             out({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "echo: " + json.dumps(args, sort_keys=True)}]}})
         elif name == "slow":
             continue
+        elif name == "flood":
+            flood()
+        elif name == "env":
+            where = {k: os.environ.get(k) for k in WHERE}
+            where["cwd"] = os.getcwd()
+            out({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "env: " + json.dumps(where, sort_keys=True)}]}})
         elif name == "crash":
             sys.stderr.write("FAKE-MCP crashing in a call\n")
             sys.exit(3)

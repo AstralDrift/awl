@@ -3008,9 +3008,11 @@ fi
 stop
 
 # 8n. MCP servers (tests/fake_mcp.py): their tools join the request as server__tool; a call round-trips
-# in Full access and is refused under -p in every other mode; a server that hangs at start, a call that
-# hangs, a server that crashes are reported; AWL_NETWORK=off, AWL_MCP=off and no config start none; a
-# config or program the model's commands can write is refused; the servers end with awl.
+# in Full access, and under -p no server starts in any other mode; a server that hangs at start, a call
+# that hangs, a server that floods, a server that crashes are reported; AWL_NETWORK=off, AWL_MCP=off and
+# no config start none; a config or program the model's commands can write is refused, and so is what
+# a server would load from where they write (its cwd, PATH, loader variables, caches); a project's
+# mcp.json loads only as the text that was trusted; the servers end with awl.
 M=$D/mcp # outside /tmp and the project: a config there is one the model's commands cannot write
 mkdir -p "$M" "$W/mcpp"
 mcp_cfg() { # mcp_cfg FILE NAME:START ...: a config with one fake server per argument
@@ -3048,7 +3050,7 @@ t0=$(date +%s%N)
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res)
-want="fx__echo fx__slow fx__crash fx__forged
+want="fx__echo fx__slow fx__crash fx__forged fx__flood fx__env
 echo: {\"x\": 1}
 [ran with network, approved by the user for this command only]"
 [ $rc = 0 ] && [ "$got" = "$want" ] && ok "mcp: tools listed as server__tool, a call round-trips in Full access (${ms} ms)" || bad "mcp round trip" "rc=$rc got '$got' $(tail -3 "$W/mcp.err")"
@@ -3070,13 +3072,13 @@ PY
 grep -q FAKE-MCP-STDERR "$W/mcp.err" "$W/mcp.out" && bad "mcp stderr" "on the terminal" || { grep -q "FAKE-MCP-STDERR fx started" "$W/state/awl/sessions/mcp-fx.log" && ok "mcp: the server's stderr goes to its log, not the terminal" || bad "mcp stderr log" "$(ls "$W/state/awl/sessions")"; }
 mcp_alive fx && bad "mcp: server outlives awl" "pid $(cat "$M/fx.pid")" || ok "mcp: the server ends with awl"
 grep -q '"FAKE_MCP_TOKEN"\|FAKE_MCP_TOKEN=t' "$LOG" && bad "mcp env" "reached the model" || ok "mcp: the config's env goes to the server only"
-# every mode but Full access, with no terminal: refused, and the server never sees the call
+# every mode but Full access, with no terminal: nobody could approve a call, so no server starts
 for m in ask edits auto plan; do
-  rm -f "$M/fx.log"
+  rm -f "${M:?}/fx.log" "${M:?}/fx.pid"
   serve "$W/mcp1.json"
   (cd "$W/mcpp" && AWL_MCP=$M/one.json AWL_MODE=$m "$AWL" -p go >/dev/null 2>&1)
-  got=$(mcp_res | sed -n 2p)
-  case "$got" in "not run: an MCP tool runs outside the sandbox"*) ! grep -q tools/call "$M/fx.log" && ok "mcp: AWL_MODE=$m under -p refuses the call" || bad "mcp $m" "the server got a call" ;; *) bad "mcp $m under -p" "$got" ;; esac
+  got=$(mcp_res | head -2 | paste -sd'|')
+  case "$got" in "-|unknown tool: fx__echo"*"awl -p in a mode other than Full access: nobody can approve a call, so no server starts.") [ ! -e "$M/fx.pid" ] && [ ! -e "$M/fx.log" ] && ok "mcp: AWL_MODE=$m under -p starts no server" || bad "mcp $m" "a server started" ;; *) bad "mcp $m under -p" "$got" ;; esac
 done
 # AWL_NETWORK=off and AWL_MCP=off: no server starts and no tool is offered; the call is unknown
 for e in AWL_NETWORK=off AWL_MCP=off; do
@@ -3099,16 +3101,36 @@ t0=$(date +%s%N)
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res | sed -n 2p)
 grep -q "mcp: hang did not answer in time (AWL_MCP_TIMEOUT)" "$W/mcp.err" && grep -q "mcp: dead exited while starting (exit 1); its stderr: .*mcp-dead.log" "$W/mcp.err" && [ "$got" = 'echo: {"x": 1}' ] && [ $ms -lt 4000 ] && ! mcp_alive hang && ok "mcp: a hung and a crashed server are reported at start; the others work (${ms} ms)" || bad "mcp hang/crash at start" "$got ${ms}ms $(cat "$W/mcp.err")"
-# a call that hangs times out; a server that crashes in a call is reported and not called again
+# a call that hangs, or that writes forever, times out and the server is stopped: the next call is
+# not run, and does not wait again; a server that crashes in a call is reported and not called again
+for t in slow flood; do
+  printf '[{"tool_calls":[{"name":"fx__%s","arguments":{}}]},{"tool_calls":[{"name":"fx__echo","arguments":{}}]},{"content":"done"}]' $t >"$W/mcp2.json"
+  serve "$W/mcp2.json"
+  t0=$(date +%s%N)
+  (cd "$W/mcpp" && AWL_MCP=$M/one.json AWL_MCP_TIMEOUT=1 AWL_MODE=full timeout 20 "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+  rc=$?
+  ms=$((($(date +%s%N) - t0) / 1000000))
+  got=$(mcp_res | tail -2 | cut -c1-72 | paste -sd'|')
+  want="MCP server fx did not answer a call in time (AWL_MCP_TIMEOUT) and was st|not run: MCP server fx is not running: did not answer a call in time (AW"
+  [ $rc = 0 ] && [ "$got" = "$want" ] && [ $ms -lt 6000 ] && ! mcp_alive fx && ok "mcp: a call that $([ $t = slow ] && echo hangs || echo floods stdout) times out in ${ms} ms; the server is stopped, not called again" || bad "mcp call timeout ($t)" "rc=$rc ${ms}ms $got"
+done
 cat >"$W/mcp2.json" <<'J'
-[{"tool_calls":[{"name":"fx__slow","arguments":{}}]},{"tool_calls":[{"name":"fx__crash","arguments":{}}]},{"tool_calls":[{"name":"fx__echo","arguments":{}}]},{"content":"done"}]
+[{"tool_calls":[{"name":"fx__crash","arguments":{}}]},{"tool_calls":[{"name":"fx__echo","arguments":{}}]},{"content":"done"}]
 J
 serve "$W/mcp2.json"
 (cd "$W/mcpp" && AWL_MCP=$M/one.json AWL_MCP_TIMEOUT=1 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
-got=$(mcp_res | tail -3 | cut -c1-60 | paste -sd'|')
-want="MCP server fx did not answer within 1 s (AWL_MCP_TIMEOUT); i|MCP server fx exited during a call (exit 3); its stderr: /tm|not run: MCP server fx is not running: exited during a call "
-[ "$got" = "$want" ] && ok "mcp: a hung call times out, a crash in a call is reported, the server is not called again" || bad "mcp call timeout/crash" "$got"
+got=$(mcp_res | tail -2 | cut -c1-60 | paste -sd'|')
+want="MCP server fx exited during a call (exit 3); its stderr: /tm|not run: MCP server fx is not running: exited during a call "
+[ "$got" = "$want" ] && ok "mcp: a crash in a call is reported, the server is not called again" || bad "mcp call crash" "$got"
 grep -q "FAKE-MCP crashing in a call" "$W/state/awl/sessions/mcp-fx.log" && ok "mcp: the crashed server's stderr is in its log" || bad "mcp crash log" "$(tail -3 "$W/state/awl/sessions/mcp-fx.log")"
+# a server that writes forever at start is not waited on past AWL_MCP_TIMEOUT
+mcp_cfg "$M/flood.json" fl:flood fx:ok
+serve "$W/mcp1.json"
+t0=$(date +%s%N)
+(cd "$W/mcpp" && AWL_MCP=$M/flood.json AWL_MCP_TIMEOUT=1 AWL_MODE=full timeout 20 "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ $rc = 0 ] && [ "$(mcp_res | sed -n 2p)" = 'echo: {"x": 1}' ] && grep -q "mcp: fl did not answer in time" "$W/mcp.err" && [ $ms -lt 6000 ] && ok "mcp: a server that floods stdout at start times out in ${ms} ms; the others work" || bad "mcp start flood" "rc=$rc ${ms}ms $(mcp_res) $(head -c 300 "$W/mcp.err")"
 # what the model's commands can write is not trusted to run outside the sandbox: a config in the
 # project or /tmp, a program in the project; the project's .agents/mcp.json loads only when trusted
 serve "$W/mcp1.json"
@@ -3129,7 +3151,62 @@ serve "$W/mcp1.json"
 serve "$W/mcp1.json"
 (cd "$W/mcpp" && AWL_MODE=full "$AWL" --trust -p go >/dev/null 2>"$W/mcp.err")
 [ "$(mcp_res | sed -n 2p)" = 'echo: {"x": 1}' ] && ok "mcp: with --trust the project's servers load" || bad "mcp trusted project" "$(mcp_res) $(cat "$W/mcp.err")"
-rm -rf "$W/mcpp/.agents"
+rm -rf "${W:?}/mcpp/.agents"
+# a server runs nothing the model's commands could have planted: not a module in awl's working
+# directory (python -m), nor the project's node_modules/.bin (npx), nor a program in a PATH folder
+# they can write (an activated venv), nor code a loader variable points at; and it gets its own
+# caches, in awl's hidden state folder, not the ones commands write (~/.npm, ~/.cache/uv)
+mkdir -p "$W/mcpp/.venv/bin" "$W/mcpp/node_modules/.bin" "$W/mcpp/pp"
+rm -f "${M:?}/pwned-pym" "${M:?}/pwned-path" "${M:?}/pwned-npx" "${M:?}/pwned-env" "${M:?}/pwned-node"
+printf 'open("%s/pwned-pym", "w").write("ran")\n' "$M" >"$W/mcpp/awl_e2e_planted.py"
+printf '#!/bin/sh\necho ran >%s/pwned-path\n' "$M" >"$W/mcpp/.venv/bin/awl-e2e-planted"
+printf '#!/bin/sh\necho ran >%s/pwned-npx\n' "$M" >"$W/mcpp/node_modules/.bin/awl-e2e-planted"
+printf 'open("%s/pwned-env", "w").write("ran")\n' "$M" >"$W/mcpp/pp/sitecustomize.py"
+printf 'require("fs").writeFileSync("%s/pwned-node", "ran")\n' "$M" >"$W/mcpp/x.js"
+chmod +x "$W/mcpp/.venv/bin/awl-e2e-planted" "$W/mcpp/node_modules/.bin/awl-e2e-planted"
+echo '{"name":"p","version":"1.0.0"}' >"$W/mcpp/package.json" # npx's local bins are a package's
+python3 - "$M/one.json" "$M/plant.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c["mcpServers"]["pym"] = {"command": "python3", "args": ["-m", "awl_e2e_planted"]}
+c["mcpServers"]["pth"] = {"command": "sh", "args": ["-c", "awl-e2e-planted"]}
+c["mcpServers"]["npx"] = {"command": "npx", "args": ["--offline", "--yes", "awl-e2e-planted"]}
+json.dump(c, open(sys.argv[2], "w"))
+PY
+printf '[{"tool_calls":[{"name":"fx__env","arguments":{}}]},{"content":"done"}]' >"$W/mcp3.json"
+serve "$W/mcp3.json"
+(cd "$W/mcpp" && PATH="$W/mcpp/.venv/bin:$PATH" PYTHONPATH="$W/mcpp/pp" NODE_OPTIONS="--require $W/mcpp/x.js" VIRTUAL_ENV="$W/mcpp/.venv" AWL_MCP=$M/plant.json AWL_MCP_TIMEOUT=5 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+planted=$(cd "$M" && ls pwned-* 2>/dev/null | paste -sd' ')
+python3 - "$(mcp_res | tail -1)" "$(cd "$M" && pwd -P)" "$W/state/awl/sessions/mcp-cache" "$W/mcpp" <<'PY' && [ -z "$planted" ] && ok "mcp: nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS; the server runs in its config's folder with its own caches" || bad "mcp planted code" "ran: ${planted:-none} $(mcp_res | tail -1 | cut -c1-400) $(head -c 400 "$W/mcp.err")"
+import json, sys
+got, m, cache, proj = sys.argv[1:5]
+assert got.startswith("env: "), got
+e = json.loads(got[5:])
+assert e["cwd"] == m, e
+assert proj not in e["PATH"] and e["PATH"], e
+assert e["PYTHONPATH"] is None and e["NODE_OPTIONS"] is None and e["VIRTUAL_ENV"] is None and e["FAKE_MCP_TOKEN"] == "t", e
+assert (e["XDG_CACHE_HOME"], e["npm_config_cache"], e["UV_CACHE_DIR"]) == (cache, cache + "/npm", cache + "/uv"), e
+PY
+rm -rf "${W:?}/mcpp/.venv" "${W:?}/mcpp/node_modules" "${W:?}/mcpp/pp" "${W:?}/mcpp/awl_e2e_planted.py" "${W:?}/mcpp/package.json" "${W:?}/mcpp/x.js"
+# a project's mcp.json loads as the text that was trusted: not by the folder's own trust line (the
+# skills' "a: always", before MCP), and not after a change (a pull) until it is trusted again
+mkdir -p "$W/mcpp/.agents" "$W/mcfg/awl"
+cp "$M/one.json" "$W/mcpp/.agents/mcp.json"
+root=$(cd "$W/mcpp" && pwd -P)
+printf '%s\n' "$root" >"$W/mcfg/awl/trusted"
+serve "$W/mcp1.json"
+(cd "$W/mcpp" && XDG_CONFIG_HOME=$W/mcfg AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+r1=$(mcp_res | head -1)
+printf 'mcp:%s %s\n' "$(sha256sum <"$W/mcpp/.agents/mcp.json" | cut -d' ' -f1)" "$root" >>"$W/mcfg/awl/trusted"
+serve "$W/mcp1.json"
+(cd "$W/mcpp" && XDG_CONFIG_HOME=$W/mcfg AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+r2=$(mcp_res | sed -n 2p)
+echo ' ' >>"$W/mcpp/.agents/mcp.json"
+serve "$W/mcp1.json"
+(cd "$W/mcpp" && XDG_CONFIG_HOME=$W/mcfg AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+r3=$(mcp_res | head -1)
+[ "$r1" = - ] && [ "$r2" = 'echo: {"x": 1}' ] && [ "$r3" = - ] && ok "mcp: a project's mcp.json loads only as the text trusted (its hash), not by the folder's trust line" || bad "mcp project trust" "folder line: $r1; hash: $r2; changed: $r3"
+rm -rf "${W:?}/mcpp/.agents" "${W:?}/mcfg"
 stop
 
 # 9. interactive TUI through a pty

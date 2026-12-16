@@ -183,6 +183,37 @@ pub fn trustedIn(path: []const u8, root: []const u8) bool {
     return false;
 }
 
+/// Ask `q` on the terminal before the TUI takes it (a plain line read): 'y', 'a' or 'n'.
+pub fn askLine(q: []const u8) u8 {
+    sys.writeAll(sys.stdout, q) catch {};
+    var ab: [64]u8 = undefined;
+    const got = sys.read(sys.stdin, &ab) catch 0;
+    const a = std.mem.trim(u8, ab[0..got], " \t\r\n");
+    return if (a.len == 0) 'n' else switch (a[0] | 0x20) {
+        'y' => 'y',
+        'a' => 'a',
+        else => 'n',
+    };
+}
+
+/// Add `line` to the trust file at `path` (made with its folders). `line` holds no line break.
+pub fn keepTrust(path: []const u8, line: []const u8) void {
+    if (path.len == 0) return;
+    // ~/.config, then ~/.config/awl: an existing folder is fine
+    var zb: [4200]u8 = undefined;
+    const awl_dir = std.fs.path.dirname(path) orelse return;
+    if (std.fs.path.dirname(awl_dir)) |cfg| _ = std.os.linux.mkdirat(std.os.linux.AT.FDCWD, sys.z(&zb, cfg), 0o755);
+    _ = std.os.linux.mkdirat(std.os.linux.AT.FDCWD, sys.z(&zb, awl_dir), 0o755);
+    const fd = sys.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o644) catch return;
+    defer sys.close(fd);
+    // a last line with no newline (a hand edit) would join this one into a line naming neither
+    const size: i64 = @bitCast(std.os.linux.lseek(fd, 0, std.os.linux.SEEK.END));
+    var last: [1]u8 = .{'\n'};
+    if (size > 0) _ = std.os.linux.pread(fd, &last, 1, size - 1);
+    var lb: [4200]u8 = undefined;
+    sys.writeAll(fd, std.fmt.bufPrint(&lb, "{s}{s}\n", .{ if (last[0] == '\n') "" else "\n", line }) catch return) catch {};
+}
+
 /// The trust file: $XDG_CONFIG_HOME/awl/trusted, else ~/.config/awl/trusted ("" when neither).
 pub fn trustPath(buf: []u8) []const u8 {
     if (sys.getenv("XDG_CONFIG_HOME")) |x| if (x.len > 0) return std.fmt.bufPrint(buf, "{s}/awl/trusted", .{x}) catch "";

@@ -656,7 +656,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         // grep and find were tools until 2026-12; a model may still call them from an old session
         if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else out.add(toolList(subagent));
         if (eq(u8, name, "agy") and !subagent) out.add(" agy is not set up here: the user installs Antigravity's agy CLI (or sets AWL_AGY) and starts awl again.");
-        if (std.mem.indexOf(u8, name, "__") != null) out.add(" MCP tools are offered only when their server started; the user's /mcp shows why one did not.");
+        if (std.mem.indexOf(u8, name, "__") != null) out.print(" MCP tools are offered only when their server started; {s}.", .{if (mcp.off_why.len > 0) mcp.off_why else "the user's /mcp shows why one did not"});
         sum(&r, name, "?", .{});
     }
     return r;
