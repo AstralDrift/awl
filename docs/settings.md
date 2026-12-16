@@ -25,6 +25,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_PROFILE` | auto | the per-model profile: `auto` (awl's built-in table, by model id; empty for now), `off`, or a file whose text is added to the end of the system prompt ([using.md](using.md#what-it-loads)) |
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
 | `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
+| `AWL_VISION` | on | `0`: `read` refuses images (and scanned PDFs) instead of attaching them, for a model without vision. A server that refuses an image turns this off for the session ([using.md](using.md)) |
 | `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are, and `awl log` prints those it finds. See [safety.md](safety.md) |
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking. `/network on` or `off` changes it for the session from inside awl |
 | `AWL_NETWORK` | unset | `off`: a command that asks for the network is refused without asking anyone, and `AWL_SANDBOX_NET=on` and `/network on` are ignored (CI, sandboxes) |

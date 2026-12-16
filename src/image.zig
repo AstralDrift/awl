@@ -5,6 +5,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
+const sandbox = @import("sandbox.zig");
 const Buf = @import("buf.zig").Buf;
 
 /// Larger images are refused: a 4K screenshot is ~3 MB as PNG; servers cap a request at 20 MB or so.
@@ -74,11 +75,92 @@ pub fn writeParts(text: []const u8, out: *Buf) usize {
     for (pending[0..n_pending], 1..) |*p, i| {
         var mb: [16]u8 = undefined;
         if (std.mem.indexOf(u8, text, marker(i, &mb)) == null) continue;
-        out.add(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
+        out.add(part_open);
         out.add(p.url.items()); // base64 and a data: prefix: nothing to escape
         out.add("\"}}");
         k += 1;
     }
+    return k;
+}
+
+const part_open = ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"";
+
+/// AWL_VISION=0, or the server refused an image: `read` then attaches none.
+pub var vision = true;
+pub const no_vision = "this model cannot see images here (AWL_VISION=0, or the server refused them)";
+
+/// Images the model's `read` calls opened in this step, as image_url parts. They go to the model in
+/// one user message after the step's tool results: OpenAI-compatible servers (OpenAI's own) take
+/// image parts in user messages only, not in tool results.
+var seen = Buf.init(max_images * (max_bytes / 3 * 4 + 256));
+var seen_names = Buf.init(max_images * 4200);
+var n_seen: usize = 0;
+pub const seen_prefix = "[Images from read: ";
+
+/// Hold image `bytes` (`name`: its file, a PDF page) for the user message after this step's results.
+pub fn attach(bytes: []const u8, name: []const u8) AddError!void {
+    const mime = mimeOf(bytes) orelse return error.NotImage;
+    if (bytes.len > max_bytes) return error.TooLarge;
+    if (n_seen == max_images) return error.TooMany;
+    const enc = std.base64.standard.Encoder;
+    seen.add(part_open);
+    seen.print("data:{s};base64,", .{mime});
+    _ = enc.encode(seen.extend(enc.calcSize(bytes.len)), bytes);
+    seen.add("\"}}");
+    if (n_seen > 0) seen_names.add(", ");
+    seen_names.add(name);
+    n_seen += 1;
+}
+
+pub fn seenCount() usize {
+    return n_seen;
+}
+
+/// The user message that carries the held images (JSON, into `out`); then forgets them.
+pub fn takeSeen(out: *Buf) void {
+    defer dropSeen();
+    out.add("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":");
+    var txt = Buf.init(seen_names.len + 64);
+    defer txt.free();
+    seenText(&txt);
+    @import("buf.zig").str(out, txt.items());
+    out.byte('}');
+    out.add(seen.items());
+    out.add("]}");
+}
+
+/// The text of that message: which files the images are.
+pub fn seenText(out: *Buf) void {
+    out.add(seen_prefix);
+    out.add(seen_names.items());
+    out.byte(']');
+}
+
+pub fn seenLen() usize {
+    return seen.len + seen_names.len * 6 + 128;
+}
+
+pub fn dropSeen() void {
+    seen.reset();
+    seen_names.reset();
+    n_seen = 0;
+}
+
+/// Message `m` with each image part replaced by a text part saying `note` (plain text, no quotes or
+/// backslashes), appended to `out`. Returns how many it replaced.
+pub fn strip(m: []const u8, note: []const u8, out: *Buf) usize {
+    var rest = m;
+    var k: usize = 0;
+    while (std.mem.indexOf(u8, rest, "{\"type\":\"image_url\"")) |at| {
+        const close = std.mem.indexOfPos(u8, rest, at, "\"}}") orelse break;
+        out.add(rest[0..at]);
+        out.add("{\"type\":\"text\",\"text\":\"");
+        out.add(note);
+        out.add("\"}");
+        rest = rest[close + 3 ..];
+        k += 1;
+    }
+    out.add(rest);
     return k;
 }
 
@@ -112,7 +194,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     defer types.free();
     const list_wl = [_:null]?[*:0]const u8{ exe, "--list-types" };
     const list_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", "TARGETS", "-o" };
-    if (!capture(if (wayland) &list_wl else &list_x, &types, 64 << 10)) {
+    if (!capture(if (wayland) &list_wl else &list_x, -1, false, &types, 64 << 10, 5000)) {
         why.* = "the clipboard could not be read";
         return false;
     }
@@ -125,7 +207,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     };
     const get_wl = [_:null]?[*:0]const u8{ exe, "--no-newline", "--type", mime };
     const get_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", mime, "-o" };
-    if (!capture(if (wayland) &get_wl else &get_x, out, max_bytes + 1)) {
+    if (!capture(if (wayland) &get_wl else &get_x, -1, false, out, max_bytes + 1, 5000)) {
         why.* = "the clipboard image could not be read";
         return false;
     }
@@ -138,9 +220,10 @@ fn hasLine(list: []const u8, want: []const u8) bool {
     return false;
 }
 
-/// Run argv (the user's own tool, outside the sandbox: their clipboard) and keep its stdout, at
-/// most `cap` bytes; false if it failed or took more than 5 s.
-fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
+/// Run argv and keep its stdout, at most `cap` bytes; false if it failed or took more than `ms`.
+/// `in_fd`: its stdin (-1: /dev/null). `jail`: in the session sandbox (a PDF the model may have
+/// written goes through poppler there); else outside it (the user's own clipboard tool).
+pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: *Buf, cap: usize, ms: u64) bool {
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return false;
     const pid_rc = linux.fork();
@@ -151,18 +234,19 @@ fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
     }
     if (pid_rc == 0) {
         const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-        _ = linux.dup2(@intCast(devnull), 0);
+        _ = linux.dup2(if (in_fd >= 0) in_fd else @intCast(devnull), 0);
         _ = linux.dup2(p[1], 1);
         _ = linux.dup2(@intCast(devnull), 2);
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
+        if (jail) sandbox.execIn(argv, sandbox.envp(sys.envp, &env), "/", -1, false);
         _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
         linux.exit_group(127);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(p[1]);
     defer sys.close(p[0]);
-    const deadline = sys.nowNs() + 5 * std.time.ns_per_s;
+    const deadline = sys.nowNs() + ms * std.time.ns_per_ms;
     var ok = true;
     var chunk: [65536]u8 = undefined;
     while (true) {
@@ -225,4 +309,30 @@ test "urlBytes: counts data URLs in a user message with parts, nothing elsewhere
     try t.expectEqual(@as(usize, 1), r.n);
     try t.expectEqual(@as(usize, "data:image/png;base64,QUJD".len), r.bytes);
     try t.expectEqual(@as(usize, 0), urlBytes("{\"role\":\"user\",\"content\":\"data:x\"}").n);
+}
+
+test "attach, takeSeen: read's images as one user message, named, then forgotten" {
+    defer dropSeen();
+    try attach("\x89PNG\r\n\x1a\nA", "a.png");
+    try attach("GIF89a", "b \"x\".gif");
+    try t.expectError(error.NotImage, attach("%PDF-1.4", "c.pdf"));
+    var out = Buf.init(4096);
+    defer out.free();
+    takeSeen(&out);
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Images from read: a.png, b \\\"x\\\".gif]\"}" ++
+        ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgpB\"}}" ++
+        ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/gif;base64,R0lGODlh\"}}]}", out.items());
+    try t.expectEqual(@as(usize, 0), seenCount());
+    try t.expectEqual(@as(usize, 2), urlBytes(out.items()).n);
+}
+
+test "strip: each image part becomes a text part; other messages unchanged" {
+    var out = Buf.init(4096);
+    defer out.free();
+    const m = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/gif;base64,Rw==\"}}]}";
+    try t.expectEqual(@as(usize, 2), strip(m, "[gone]", &out));
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see\"},{\"type\":\"text\",\"text\":\"[gone]\"},{\"type\":\"text\",\"text\":\"[gone]\"}]}", out.items());
+    out.reset();
+    try t.expectEqual(@as(usize, 0), strip("{\"role\":\"tool\",\"content\":\"x\"}", "[gone]", &out));
+    try t.expectEqualStrings("{\"role\":\"tool\",\"content\":\"x\"}", out.items());
 }

@@ -66,6 +66,7 @@ const usage =
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
     \\     AWL_REDACT (off: send credentials found in tool output to the model as they are)
+    \\     AWL_VISION (0: read refuses images, for a model without vision)
     \\     AWL_SANDBOX_SOCKETS=path:path (sockets under /tmp that commands may still reach)
     \\     AWL_SUMMARY=FILE (with -p: write a JSON summary of the run there; docs/embedding.md)
     \\     AWL_THINK_BUDGET=N (SGLang --enable-strict-thinking: cap reasoning per reply)

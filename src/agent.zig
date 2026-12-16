@@ -126,6 +126,9 @@ pub fn init(cwd: []const u8) void {
     // AWL_ELIDE=off: no elision; only the reset frees context, so the server's cached prefix lasts until then.
     // AWL_RESET_AT (main.zig reads it): the reset point in percent of the window, 50 to 95.
     elide_on = !std.mem.eql(u8, sys.getenv("AWL_ELIDE") orelse "", "off");
+    // AWL_VISION=0 (or off): read attaches no images, and says so, for a model that cannot see them
+    const vis = sys.getenv("AWL_VISION") orelse "";
+    image.vision = !(std.mem.eql(u8, vis, "0") or std.mem.eql(u8, vis, "off"));
     const re = effort orelse sys.getenv("AWL_REASONING") orelse "medium";
     if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
         head.add(",\"reasoning_effort\":");
@@ -554,6 +557,7 @@ fn isChecklist(i: usize, m: []const u8) bool {
     return recs[i].todo and std.mem.indexOf(u8, m[0..@min(m.len, 200)], "\"content\":\"" ++ tools.todo_marker) != null;
 }
 
+const image_gone = "[image elided to save context; read its file again to see it]";
 const elided = "[old tool output elided to save context; rerun the tool if you need it]"; // no view (sessions off)
 const elided_at = "[old tool output elided to save context; it is in {s} lines {d}-{d}: read it there (offset={d}, limit={d}) instead of rerunning the tool]";
 
@@ -569,7 +573,7 @@ var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if i
 fn elide() void {
     if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
     if (ctx_tokens * 10 < ctx_limit * 6) return;
-    const before = msgs.len;
+    const before = estBytes(msgs.len); // images as their estimate (msgEst), not their base64
     const target = ctx_limit * 4 / 10;
     var nb = Buf.init(msgs.cap);
     const items = msgs.items();
@@ -601,6 +605,13 @@ fn elide() void {
                 continue;
             };
         }
+        if (i + 8 < n_msgs and est > target and image.urlBytes(m).n > 0) { // an old image: a marker
+            const before_len = nb.len;
+            nb.byte(',');
+            count += image.strip(m, image_gone, &nb);
+            saved += msgEst(m) -| (nb.len - before_len);
+            continue;
+        }
         nb.add(items[start..end]);
     }
     const freed = ctx_tokens * saved / before;
@@ -612,6 +623,7 @@ fn elide() void {
     msgs.free();
     msgs = nb;
     @memcpy(offs[0..n_msgs], new_offs[0..n_msgs]);
+    recountImages();
     ui.note("elided {d} old tool outputs (~{d}k tokens) to stay inside the context window", .{ count, freed / 1000 });
     ctx_tokens -|= freed;
     if (session.event("context", sys.wallMs())) |w| {
@@ -857,6 +869,7 @@ fn runSteps() Outcome {
                 if (shown.len > 0) ui.toolOutput(shown, false);
                 pushResult(c, step, i, out.items(), ev);
                 for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
+                image.dropSeen();
                 ui.note("interrupted", .{});
                 return .cancelled;
             };
@@ -873,6 +886,7 @@ fn runSteps() Outcome {
             if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(&out, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
             pushResult(c, step, i, out.items(), ev);
         }
+        if (image.seenCount() > 0) pushSeen();
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
     }
     ui.err("stopped after {d} steps (AWL_MAX_STEPS); asking the model for a final report", .{max_steps});
@@ -1050,25 +1064,18 @@ fn dropImages() bool {
     for (hints) |h| {
         if (std.ascii.indexOfIgnoreCase(d, h) != null) break;
     } else return false;
-    const note = "{\"type\":\"text\",\"text\":\"[image not sent: the model server does not take images]\"}";
     var nb = Buf.init(msgs.cap);
     const items = msgs.items();
     for (0..n_msgs) |i| {
         const start = offs[i];
         const end = if (i + 1 < n_msgs) offs[i + 1] else items.len;
         offs[i] = nb.len;
-        var m = items[start..end];
-        while (std.mem.indexOf(u8, m, "{\"type\":\"image_url\"")) |at| {
-            const close = std.mem.indexOfPos(u8, m, at, "\"}}") orelse break;
-            nb.add(m[0..at]);
-            nb.add(note);
-            m = m[close + 3 ..];
-        }
-        nb.add(m);
+        _ = image.strip(items[start..end], "[image not sent: the model server does not take images]", &nb);
     }
     msgs.free();
     msgs = nb;
     recountImages();
+    image.vision = false; // read attaches no more: it says so instead
     ui.note("the model server does not take images ({s}); sent without them", .{d[0..@min(d.len, 120)]});
     return true;
 }
@@ -1150,7 +1157,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 else => false, // Cancel; Tls, Http, Resolve, Sys: the same request would fail the same way
             };
             // only a request that carries the conversation: compaction holds slices into msgs
-            if (e == error.Status and llm.last_status == 400 and with_msgs and dropImages()) {
+            // llama.cpp without --mmproj answers 500 ("image input is not supported"), others 400 or 404
+            if (e == error.Status and llm.last_status >= 400 and with_msgs and dropImages()) {
                 attempt -|= 1;
                 continue;
             }
@@ -1690,7 +1698,7 @@ fn compact(force: bool) bool {
             if (!std.mem.startsWith(u8, m, "{\"role\":\"user\"")) continue;
             const t = std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true }) catch continue;
             const c = if (t.content) |c| c.v else "";
-            if (std.mem.startsWith(u8, c, "[Context reset:")) continue; // an earlier reset's note
+            if (std.mem.startsWith(u8, c, "[Context reset:") or std.mem.startsWith(u8, c, image.seen_prefix)) continue; // an earlier reset's note, read's images
             carried = c;
             break;
         }
@@ -1744,7 +1752,7 @@ fn compact(force: bool) bool {
     offs[noffs] = nb.len;
     noffs += 1;
     nb.byte(',');
-    nb.add(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len]);
+    _ = image.strip(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len], image_gone, &nb); // the first message's images: markers
     offs[noffs] = nb.len;
     // the reset note is derived from the session file, so it is not added to it; a summary is
     if (!retrieve) promptRecord("awl");
@@ -1970,6 +1978,18 @@ const ToolEv = struct {
         session.eventEnd();
     }
 };
+
+/// The images this step's `read` calls opened, in one user message after its tool results.
+fn pushSeen() void {
+    var m = Buf.init(image.seenLen() + 256);
+    defer m.free();
+    var v = Buf.init(image.seenLen());
+    defer v.free();
+    image.seenText(&v);
+    image.takeSeen(&m);
+    promptRecord("awl");
+    push(&m, .{ .role = "user", .text = v.items() });
+}
 
 fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
     @import("summary.zig").call(c.name.get(), c.args.items(), text);

@@ -152,6 +152,12 @@ working.
   `[image N]` in the message (up to 8, 10 MB each). They go to the model as image parts, so it needs
   vision (on llama.cpp, a model loaded with its `mmproj`). A server that refuses them gets the
   message again without them, with a note. A resumed session sends them again.
+- The model can look too: `read` on a PNG, JPEG, GIF or WebP file attaches it to the request, in a
+  message after that step's tool results. `read` on a PDF returns its text (poppler's `pdftotext`,
+  run in the sandbox) with a `--- page N ---` line where each page starts; a scanned PDF comes back
+  as page images, three per call. An image an old step read becomes a marker as the context fills.
+  `AWL_VISION=0` makes `read` refuse images for a model without vision; a server that refuses one
+  turns it off for the session.
 - `/compact` starts a fresh context now that points at the session view (a summary with
   `AWL_CTX_MODE=compact`).
 - `/model` and `/resume` without an argument open a picker (the server's models, or this

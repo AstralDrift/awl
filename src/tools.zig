@@ -10,6 +10,7 @@ const undo = @import("undo.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
 const agy = @import("agy.zig");
+const image = @import("image.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -301,7 +302,7 @@ pub fn detect() void {
 }
 
 const schema_core =
-    \\{"type":"function","function":{"name":"read","description":"Read a text file. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
+    \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
     \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
@@ -1536,10 +1537,17 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         out.add("(empty file)");
         return true;
     }
+    if (image.mimeOf(b)) |mime| return readImage(path, mime, b, out);
+    if (std.mem.startsWith(u8, b, "%PDF-")) return readPdf(path, b, offset, limit, out);
     if (std.mem.indexOfScalar(u8, b[0..@min(b.len, 8192)], 0) != null) {
         out.print("(binary file, {d} bytes)", .{b.len});
         return true;
     }
+    return showLines(b, offset, limit, out);
+}
+
+/// Lines `offset`.. of text `b`, numbered, as `read` shows them (see read_budget).
+fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
     var it = std.mem.splitScalar(u8, b, '\n');
     var ln: usize = 0;
     var shown: usize = 0;
@@ -1579,6 +1587,125 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         out.print("[lines {d}-{d} of {d} ({d} bytes); grep for what you need, or read on with offset={d} limit=2000]", .{ start, last, ln, b.len, last + 1 });
     } else if (last < ln) out.print("[lines {d}-{d} of {d}; use offset={d} to continue]", .{ start, last, ln, last + 1 });
     return true;
+}
+
+/// An image file goes to the model in the user message after this step's results (image.attach).
+fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf) bool {
+    out.print("{s}: {s}, {d} bytes; ", .{ path, mime, b.len });
+    if (!image.vision) {
+        out.print("not shown: {s}", .{image.no_vision});
+        return false;
+    }
+    image.attach(b, path) catch |e| {
+        out.add(switch (e) {
+            error.TooLarge => "not shown: over the 10 MB an image may be",
+            else => "not shown: at most 8 images per step; read it again in the next step",
+        });
+        return false;
+    };
+    out.add("the image is attached below");
+    return true;
+}
+
+const poppler_hint = "it needs poppler's {s}, which is not installed (Arch: pacman -S poppler; Debian/Ubuntu: apt install poppler-utils; Fedora: dnf install poppler-utils)";
+const pdf_pages = 3; // page images per call, for a PDF without text
+
+/// A PDF: its text (pdftotext -layout, in the sandbox), shown like a text file with a
+/// `--- page N ---` line where each page starts. One without text (scanned) is rendered instead
+/// (pdftoppm), pages offset.. as images, three per call.
+fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
+    var eb: [4096]u8 = undefined;
+    const exe = sys.systemTool("pdftotext", &eb) orelse {
+        out.print("{s} is a PDF; " ++ poppler_hint, .{ path, "pdftotext" });
+        return false;
+    };
+    if (!sandboxReady(out)) return false;
+    const fd = pdfFd(b) orelse return errMsg(out, "read", path, error.Sys);
+    defer sys.close(fd);
+    var raw = Buf.init(64 << 20);
+    defer raw.free();
+    const av = [_:null]?[*:0]const u8{ exe.ptr, "-layout", "-q", "-", "-" };
+    if (!image.capture(&av, fd, sandbox.on, &raw, raw.cap, 30_000)) {
+        out.print("{s}: pdftotext could not read this PDF (damaged, encrypted, over 64 MB of text, or over 30 s)", .{path});
+        return false;
+    }
+    var text = Buf.init(raw.len + 64 * 1024);
+    defer text.free();
+    const pages = pdfPages(raw.items(), &text);
+    if (!scanned(raw.items(), pages)) return showLines(text.items(), offset, limit, out);
+    // no text layer: the pages as images
+    out.print("{s}: a PDF of {d} pages with no text layer (scanned); ", .{ path, pages });
+    if (!image.vision) {
+        out.print("not shown: {s}", .{image.no_vision});
+        return false;
+    }
+    const ppm = sys.systemTool("pdftoppm", &eb) orelse {
+        out.print(poppler_hint, .{"pdftoppm"});
+        return false;
+    };
+    const first = @max(offset, 1);
+    if (first > pages) {
+        out.print("offset {d} is past the last page", .{first});
+        return false;
+    }
+    const last = @min(first + pdf_pages - 1, pages);
+    var png = Buf.init(image.max_bytes + 1);
+    defer png.free();
+    var n: usize = 0;
+    for (first..last + 1) |pg| {
+        var fb: [24]u8 = undefined;
+        const f = std.fmt.bufPrintZ(&fb, "{d}", .{pg}) catch break;
+        const pv = [_:null]?[*:0]const u8{ ppm.ptr, "-png", "-r", "100", "-f", f, "-l", f, "-" };
+        png.reset();
+        _ = linux.lseek(fd, 0, linux.SEEK.SET);
+        var nb: [4200]u8 = undefined;
+        if (!image.capture(&pv, fd, sandbox.on, &png, png.cap, 30_000)) break;
+        image.attach(png.items(), std.fmt.bufPrint(&nb, "{s} page {d}", .{ path, pg }) catch path) catch break;
+        n += 1;
+    }
+    if (n == 0) {
+        out.add("pdftoppm could not render its pages");
+        return false;
+    }
+    out.print("pages {d}-{d} are attached below as images", .{ first, first + n - 1 });
+    if (first + n - 1 < pages) out.print("; read with offset={d} for the next pages", .{first + n});
+    return true;
+}
+
+/// The PDF's bytes in a memfd for poppler's stdin: the bytes the sandbox rules were checked on, not
+/// a path a link could move.
+fn pdfFd(b: []const u8) ?sys.fd_t {
+    const rc = linux.memfd_create("awl-pdf", linux.MFD.CLOEXEC);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    const fd: sys.fd_t = @intCast(rc);
+    sys.writeAll(fd, b) catch {
+        sys.close(fd);
+        return null;
+    };
+    _ = linux.lseek(fd, 0, linux.SEEK.SET);
+    return fd;
+}
+
+/// pdftotext's output (a form feed ends each page) with a `--- page N ---` line where each page
+/// starts, into `out`. Returns the page count.
+fn pdfPages(raw: []const u8, out: *Buf) usize {
+    var it = std.mem.splitScalar(u8, raw, '\x0c');
+    var n: usize = 0;
+    while (it.next()) |pg| {
+        if (it.index == null and std.mem.trim(u8, pg, " \n").len == 0) break; // after the last form feed
+        n += 1;
+        out.print("--- page {d} ---\n", .{n});
+        out.add(std.mem.trimEnd(u8, pg, "\n"));
+        out.byte('\n');
+    }
+    return n;
+}
+
+/// Too little text for its pages: a scan (a page number or a stamp is not a text layer).
+fn scanned(raw: []const u8, pages: usize) bool {
+    var k: usize = 0;
+    for (raw) |c| k += @intFromBool(!std.ascii.isWhitespace(c));
+    return k < 8 * @max(pages, 1);
 }
 
 /// The folders above `path` (resolved: no link in it), made one inside the other and never
@@ -2784,4 +2911,20 @@ test "number arguments: plain, quoted and 1.0" {
     out.reset();
     _ = try run("read", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"offset\":1.5}}", .{f}), &out);
     try t.expect(std.mem.startsWith(u8, out.items(), "invalid arguments for read"));
+}
+
+test "pdfPages: a page line where each page starts; the form feed after the last page adds none" {
+    var b = Buf.init(4096);
+    defer b.free();
+    try std.testing.expectEqual(@as(usize, 2), pdfPages("one\n  two\n\x0cthree\n\x0c", &b));
+    try std.testing.expectEqualStrings("--- page 1 ---\none\n  two\n--- page 2 ---\nthree\n", b.items());
+    b.reset();
+    try std.testing.expectEqual(@as(usize, 3), pdfPages("\x0c\x0clast", &b)); // empty pages keep their numbers
+    try std.testing.expectEqualStrings("--- page 1 ---\n\n--- page 2 ---\n\n--- page 3 ---\nlast\n", b.items());
+}
+
+test "scanned: under 8 characters of text a page" {
+    try std.testing.expect(scanned("\x0c\x0c", 2));
+    try std.testing.expect(scanned("  12\n\x0c  13\n\x0c", 2)); // page numbers only
+    try std.testing.expect(!scanned("hello page one\n\x0c", 1));
 }
