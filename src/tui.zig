@@ -829,6 +829,7 @@ fn takeQueued() ?[]const u8 {
 }
 
 fn pump() void {
+    countSubs();
     if (dash_busy) return busyDash();
     var b: [1024]u8 = undefined;
     var got_any = false;
@@ -1626,6 +1627,18 @@ fn pollAgentsAs(quiet: bool) bool {
         }
     }
     return changed or r.events.len > 0;
+}
+
+/// While the agent tool's subagents may run: their count for the timer line, once a second.
+var subs_at: u64 = 0;
+fn countSubs() void {
+    if (!tools.subsStarted()) {
+        ui.subs = 0;
+        return;
+    }
+    if (sys.nowNs() -| subs_at < std.time.ns_per_s) return;
+    subs_at = sys.nowNs();
+    ui.subs = agents.subsRunning(session.path);
 }
 
 /// The dashboard reads keys through the editor's input buffer.

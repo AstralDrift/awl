@@ -6,6 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Subagents show while they run** ([docs/using.md](docs/using.md#subagents)). While the agent tool's subagents
+work, the timer line says `◆ 2 subagents running · ←`, and the ← view lists each one indented under its parent
+session (`└ agent: <its prompt>`), finished ones of past turns too. `⏎` on one shows its live transcript, `x` stops it.
+A subagent keeps a `.live` status file while it runs, as a background agent does.
+
 **Old tool outputs are no longer trimmed by default, and the context reset moves from 80% to 85%.** Each
 trim edited an old message, so the server reread the prompt from there. Kept whole, the cached prefix
 holds until the one reset. In the arena (Qwen4-35B-A3B, 18 runs an arm on recall, migrate, issues, logapi,

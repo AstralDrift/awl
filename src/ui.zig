@@ -310,6 +310,7 @@ pub fn liveRows(b: *@import("buf.zig").Buf, w: usize) void {
     var fb: [64]u8 = undefined;
     b.add(formingLabel(&fb));
     b.add(tasksLabel(&fb));
+    b.add(subsLabel(&fb));
     b.add(thinkLabel(&fb));
     if (queued > 0) {
         b.print(" · {d} queued", .{queued});
@@ -636,6 +637,7 @@ fn drawLive() void {
     n += head.len;
     n += formingLabel(b[n..]).len;
     n += tasksLabel(b[n..]).len;
+    n += subsLabel(b[n..]).len;
     n += thinkLabel(b[n..]).len;
     if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
     if (sys.nowNs() < sel_until) n += (std.fmt.bufPrint(b[n..], " · {s}", .{sel_hint}) catch b[n..n]).len;
@@ -755,6 +757,15 @@ fn tasksLabel(b: []u8) []const u8 {
     const c = planCounts();
     if (c[0] == c[1]) return b[0..0];
     return std.fmt.bufPrint(b, " · ☰ {d}/{d}", .{ c[0], c[1] }) catch b[0..0];
+}
+
+/// The agent tool's subagents running now (the TUI counts their status files while a turn runs).
+pub var subs: usize = 0;
+
+/// " · ◆ 2 subagents running · ←" on the timer line: ← shows them.
+fn subsLabel(b: []u8) []const u8 {
+    if (subs == 0) return b[0..0];
+    return std.fmt.bufPrint(b, " · ◆ {d} subagent{s} running · ←", .{ subs, if (subs == 1) "" else "s" }) catch b[0..0];
 }
 
 /// Ctrl-T. Returns the new state (true: shown).

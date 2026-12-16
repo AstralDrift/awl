@@ -208,7 +208,14 @@ named it, or one it was rewound from), and one
 call at a time (a second is refused while it answers). Its tokens count as the parent's, on the
 status line, in `/usage` and in `--output-format json`, also when it was stopped. Esc, or the parent dying (even by SIGKILL),
 stops every running subagent and the command it is running. Its session file names the parent's
-session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
+session: `-c` and `/resume` skip it, ← lists it under its parent (`└ agent: <its prompt>`), and
+`awl log` lists it marked `[sub]`.
+
+While subagents run, the timer line under the turn says `◆ 2 subagents running · ←`. ← (with
+nothing typed) opens the agents view with each one under this session; `⏎` on one shows its live
+transcript (its prompt, the step it is on, what it reads and runs, then its reply), and `x` stops
+it. A finished one stays under its parent, and `⏎` shows its transcript; it is continued only by
+its parent's agent tool, so the view does not open, message or fork it.
 
 The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your
 Antigravity sign-in, outside awl's sandbox and with its own permissions ([agy.md](agy.md)).
@@ -247,7 +254,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   terminal cannot be resumed (`-r`, `-c`, `/resume`, the view) until that one is done. A plain
   `awl -p` run neither holds nor checks that lock (it leaves no status file; scripts that resume
   the same session from two `-p` runs at once must not).
-- How it works: every running awl keeps a small `<session>.live` status file and holds a lock
+- How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
 
