@@ -226,7 +226,12 @@ then:
 
 A background command's result is `started background job N (pid P); output goes to /tmp/awl-…log. …`.
 When a background job ends, the next tool result starts with one line per finished job:
-`[background job N (CMD) exited with code C; output in LOG]`.
+`[background job N (CMD) exited with code C; output in LOG]`. When the model's reply has ended, those
+lines come instead as a user message of their own (a `prompt` record with `"by":"awl"`) and the run goes on;
+under `-p` a reply that ends while a job runs waits for one to finish: up to 10 minutes while a background agent runs, 30 s for bash jobs alone (a server never exits: past that the run ends and awl stops them) (stdout then holds
+the text of every final reply, in order). An `agent` call with `background: true` returns
+`started background agent N; …`, and its answer arrives the same way, as
+`[background agent N (PROMPT) is done; its answer:]\nANSWER\n[subagent: …]`; `{"stop": N}` stops it.
 
 In the default context mode (`fresh`), every tool result except `todo`'s then ends with one more
 line, after the endings above: `\n[time T, context C of W]` (time since the run started, the context

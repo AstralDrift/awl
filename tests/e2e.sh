@@ -656,6 +656,52 @@ assert s["status"] == "done" and s["tool_calls"] == {"agent": 1}, s
 EOF2
 [ $rc -eq 0 ] && [ "$out" = "parent done" ] && [ ! -e "$W/sub/made.txt" ] && ok "agent tool: parent exit 0, its own reply, nothing written" || bad "agent tool run" "rc=$rc out=$out made: $(ls "$W/sub")"
 stop
+# 2i2. agent with background: the call returns an id at once and the parent works on; the subagent's answer
+# comes later as a message (with its session, for a follow-up). The parent's second request arrives before the
+# subagent's first: it did not wait.
+cat >"$W/subbg.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look in the background","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}}]},
+ {"content":"BG ANSWER"},
+ {"content":"parent ended its reply"},
+ {"content":"parent heard"}]
+EOF2
+serve "$W/subbg.json"
+out=$(cd "$W/sub" && "$AWL" -p go 2>"$W/err")
+rc=$?
+python3 - "$LOG" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "parent ended its reply
+parent heard" ] && ok "agent tool, background: an id at once; the answer arrives later as a message naming its session" || bad "agent background" "rc=$rc out=$out $(tail -3 "$W/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+assert r[1]["messages"][-1]["content"] == "look in the background", r[1]["messages"][-1]  # the subagent, while the parent's sleep runs
+t = [m["content"] for m in r[2]["messages"] if m["role"] == "tool"]
+assert t[0].startswith("started background agent 1; its answer comes as a message when it is done: do not wait or poll for it. Stop it with agent stop=1."), t[0]
+last = r[3]["messages"][-1]
+assert last["role"] == "user" and re.fullmatch(r"\[background agent 1 \(look in the background\) is done; its answer:\]\nBG ANSWER\n\[subagent: 1 requests, \d+ tokens in, 10 out; session \(pass it as session for a follow-up\): /\S+\.jsonl\]", last["content"]), last
+EOF2
+stop
+# agent stop: a background subagent stopped by id goes, and so does its command.
+stag3=3$$.5
+cat >"$W/subbgstop.json" <<EOF2
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"hang","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep $stag3"}}]},
+ {"tool_calls":[{"name":"agent","arguments":{"stop":1}},{"name":"agent","arguments":{"stop":1}}]},
+ {"content":"stopped it"}]
+EOF2
+serve "$W/subbgstop.json"
+out=$(cd "$W/sub" && "$AWL" -p go 2>"$W/err")
+rc=$?
+sleep 0.2
+left=$(pgrep -fc "^sleep $stag3\$")
+python3 - "$LOG" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "stopped it" ] && [ "$left" = 0 ] && ok "agent tool, background: stop by id ends the subagent and its command; a second stop says it is gone" || bad "agent background stop" "rc=$rc out=$out sleep left=$left $(tail -3 "$W/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+t = [m["content"] for m in r[-1]["messages"] if m["role"] == "tool"][-2:]
+assert re.match(r"stopped background agent 1\n\[subagent: 1 requests, \d+ tokens in, 10 out; session ", t[0]), t[0]
+assert t[1].startswith("no background agent 1 is running"), t[1]
+EOF2
+pkill -f "^sleep $stag3\$" 2>/dev/null
+stop
 # 2j. the advisor tool (AWL_ADVISOR): a child awl on another model at its own server and key. The
 # parent's key never reaches that server; the files named are attached; AWL_ADVISOR_MAX caps the calls.
 mkdir -p "$W/adv"
@@ -1248,15 +1294,19 @@ stop
 
 # 6b. background jobs: started through the model, killed when awl exits
 # The job leaves a file when it starts, and a second command sees it: "not running afterwards"
-# alone would pass if the job never ran.
+# alone would pass if the job never ran. -p waits for a job still running when the reply ends; Ctrl-C ends the wait and awl.
 btag=7$$.5
 echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo up >bg-marker.txt; sleep '"$btag"'","background":true}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; cat bg-marker.txt"}}]},{"content":"started"}]' >"$W/bg.json"
 serve "$W/bg.json"
-(cd "$W" && exec "$AWL" -p go >"$W/bg.out" 2>/dev/null) &
+(cd "$W" && exec "$AWL" -p go >"$W/bg.out" 2>"$W/bg.err") &
 apid=$!
 for _ in $(seq 250); do [ "$(pgrep -fc "^sleep $btag\$")" = 1 ] && break; sleep 0.02; done
 bstarted=$(pgrep -fc "^sleep $btag\$")
+for _ in $(seq 250); do grep -q "waiting for 1 background job" "$W/bg.err" && break; sleep 0.02; done
+kill -INT $apid
 wait $apid
+brc=$?
+[ $brc -eq 130 ] && grep -q "waiting for 1 background job(s) or agent(s) to finish" "$W/bg.err" && ok "-p waits for a job still running when the reply ends; ctrl-c stops the wait" || bad "-p job wait" "rc=$brc $(cat "$W/bg.err")"
 out=$(cat "$W/bg.out")
 python3 - "$LOG" <<'EOF' && ok "background job started" || bad "background job" "$out"
 import json, sys
@@ -1269,6 +1319,44 @@ sleep 0.3
 after=$(pgrep -fc "^sleep $btag\$")
 [ "$out" = started ] && [ "$bstarted" = 1 ] && [ "$after" = 0 ] && ok "background job killed on exit" || bad "background job killed on exit" "out=$out; the job's sleep: $bstarted running while awl ran (want 1), $after after it exited (want 0)"
 pkill -f "^sleep $btag\$" 2>/dev/null
+stop
+
+# 6c. a job that exits after the model's reply ended: -p waits for it, and its exit comes to the model as a
+# message of its own (no polling); the model then answers again.
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 1; echo JOBDONE","background":true}}]},{"content":"waiting"},{"content":"heard"}]' >"$W/bgn.json"
+serve "$W/bgn.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p go 2>"$W/err")
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+python3 - "$LOG" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "waiting
+heard" ] && [ $ms -ge 900 ] && ok "background job: its exit after the reply ended is a message to the model, and -p waits for it" || bad "background job notice" "rc=$rc out=$out ms=$ms $(tail -3 "$W/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 3, len(r)
+assert "you are told when it exits" in [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["background"]["description"]
+t0 = r[1]["messages"][-1]["content"]
+assert re.match(r"started background job 1 \(pid \d+\); output goes to /tmp/awl-\d+-job1\.log\. You are told when it exits: do not sleep or poll for it\. Stop it with: kill", t0), t0
+last = r[2]["messages"][-1]
+assert last["role"] == "user" and re.fullmatch(r"\[background job 1 \(sleep 1; echo JOBDONE\) exited with code 0; output in (/tmp/awl-\d+-job1\.log)\]", last["content"]), last
+assert r[2]["messages"][-2] == {"role": "assistant", "content": "waiting"}, r[2]["messages"][-2]
+EOF2
+stop
+
+# 6c2. a job that never exits (a server): -p waits 30 s for it, then ends as before, with no request
+# to say so, and stops it
+stag=$((RANDOM + 900000))
+echo "[{\"tool_calls\":[{\"name\":\"bash\",\"arguments\":{\"command\":\"sleep $stag\",\"background\":true}}]},{\"content\":\"served\"},{\"content\":\"extra\"}]" >"$W/bgs.json"
+serve "$W/bgs.json"
+t0=$(date +%s%N)
+out=$(cd "$W" && "$AWL" -p go 2>"$W/err")
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+sleep 0.3
+left=$(pgrep -fc "^sleep $stag\$")
+n=$(wc -l <"$LOG")
+[ $rc -eq 0 ] && [ "$out" = served ] && [ "$n" = 2 ] && [ "$left" = 0 ] && [ $ms -ge 29000 ] && [ $ms -lt 40000 ] && ok "a job that never exits: -p waits 30 s, ends with no extra request, and stops it (${ms} ms)" || bad "-p with a server left running" "rc=$rc out=$out requests=$n left=$left ms=$ms $(tail -3 "$W/err")"
+pkill -f "^sleep $stag\$" 2>/dev/null
 stop
 
 # 7. session written and resumable
@@ -1965,7 +2053,7 @@ cat >"$W/lg.json" <<'EOF'
    {"name":"bash","arguments":{"command":"echo tests failed; exit 3"}},
    {"name":"bash","arguments":{"command":"rm -rf build"}},
    {"name":"bash","arguments":{"command":"curl https://example.com","network":true}},
-   {"name":"bash","arguments":{"command":"echo begun; sleep 30","timeout":1}},
+   {"name":"bash","arguments":{"command":"echo begun; sleep 3","timeout":1}},
    {"name":"write","arguments":{"path":"notes.txt","content":"done\n"}}]},
  {"content":"All done."}]
 EOF
@@ -1985,7 +2073,7 @@ answer() {
 answer "echo ok" y
 answer "tests failed" y
 answer "rm -rf build" n
-answer "sleep 30" y
+answer "sleep 3" y
 answer "change a file" a
 wait "$lgpid"
 stop
@@ -1997,7 +2085,7 @@ mask() {
 }
 got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1 | mask)
 want='   #  started           took    project           model               turns tools files  tokens  first prompt
-   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]'
+   1  DATE TIME  DUR proj              fake-model              1     6     1     336  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]'
 [ "$got" = "$want" ] && ok "awl log: the list, one line per session" || bad "awl log list" "$(diff <(echo "$want") <(echo "$got"))"
 got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | mask)
 want='session SESSION
@@ -2040,7 +2128,7 @@ HH:MM:SS  bash curl https://example.com · REFUSED by a setting · DUR
 
 HH:MM:SS  asked the user: run this command? yes · after DUR
 
-HH:MM:SS  bash echo begun; sleep 30 · TIMED OUT, continues as job 1 · DUR · allowed by the user
+HH:MM:SS  bash echo begun; sleep 3 · TIMED OUT, continues as job 1 · DUR · allowed by the user
     begun
 
     [still running after 1 s: it continues as background job 1 (pid P); its output goes on in /tmp/awl-P-N.log. Read or tail that file when you need the rest; stop it with: kill -- -P]
@@ -2055,14 +2143,20 @@ HH:MM:SS  write notes.txt · ok · DUR · allowed by the user
 HH:MM:SS  fake-model · DUR · ↑102 ↓10
     All done.
 
-HH:MM:SS  run finished · DUR · ↑203 ↓20
+HH:MM:SS  awl (a note to the model)
+    [background job 1 (echo begun; sleep 3) exited with code 0; output in /tmp/awl-P-N.log]
+
+HH:MM:SS  fake-model · DUR · ↑103 ↓10
+    All done.
+
+HH:MM:SS  run finished · DUR · ↑306 ↓30
 
 summary
   commands run: 3 (1 failed, 1 timed out)
   refused: 1 · declined by the user: 1
   approvals: 4 yes, 1 no · network approvals: 0
   files written: 1 (notes.txt)
-  totals: 1 prompt, 6 tool calls, 2 model requests, ↑203 ↓20 tokens, worked DUR
+  totals: 1 prompt, 6 tool calls, 3 model requests, ↑306 ↓30 tokens, worked DUR
   time: model DUR (DUR to first tokens) · tools DUR (DUR waiting for you) · other DUR'
 [ "$got" = "$want" ] && ok "awl log SESSION: the timeline (allowed, failed, declined, refused, timed out; approvals; totals)" || bad "awl log timeline" "$(diff <(echo "$want") <(echo "$got"))"
 XDG_STATE_HOME=$W/lg/state "$AWL" log 1 --json >"$W/lg/events.json" 2>&1
@@ -2071,7 +2165,7 @@ python3 - "$W/lg/events.json" "$W/lg/list.json" "$LG" <<'EOF' && ok "awl log --j
 import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1])]
 assert [e["type"] for e in ev] == ["session", "start", "prompt", "reply", "approval", "tool", "approval", "tool", "approval", "tool", "tool",
-                                   "approval", "tool", "approval", "mode", "tool", "reply", "end"], [e["type"] for e in ev]
+                                   "approval", "tool", "approval", "mode", "tool", "reply", "prompt", "reply", "end"], [e["type"] for e in ev]
 tools = [e for e in ev if e["type"] == "tool"]
 assert [(e["tool"], e["status"], e.get("exit"), e.get("by")) for e in tools] == [
     ("bash", "ok", 0, "user"), ("bash", "failed", 3, "user"), ("bash", "declined", None, "user"),
@@ -2085,11 +2179,11 @@ assert ev[-1]["outcome"] == "done", ev[-1]
 (row,) = [json.loads(l) for l in open(sys.argv[2])]
 assert row["file"] == sys.argv[3] and row["prompts"] == 1 and row["tool_calls"] == 6 and row["commands"] == 3 and row["failed"] == 1, row
 assert row["timed_out"] == 1 and row["refused"] == 1 and row["declined"] == 1 and row["files_written"] == ["notes.txt"], row
-assert row["tokens_in"] == 203 and row["tokens_out"] == 20 and row["ui"] == "bg" and row["first_prompt"] == "tidy the project", row
+assert row["tokens_in"] == 306 and row["tokens_out"] == 30 and row["ui"] == "bg" and row["first_prompt"] == "tidy the project", row
 EOF
 # filters: a day, this folder, text
 out=$(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log today --here -g "RM -RF" | mask | tail -n +2)
-want='   1  DATE TIME  DUR proj              fake-model              1     6     1     223  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]
+want='   1  DATE TIME  DUR proj              fake-model              1     6     1     336  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]
        HH:MM:SS  bash: {"command": "rm -rf build"}'
 [ "$out" = "$want" ] && ok "awl log today --here -g TEXT: the session and the line that matched" || bad "awl log filters" "$out"
 out=$(cd "$W" && XDG_STATE_HOME=$W/lg/state "$AWL" log --here; XDG_STATE_HOME=$W/lg/state "$AWL" log yesterday; XDG_STATE_HOME=$W/lg/state "$AWL" log -g nosuchtext; XDG_STATE_HOME=$W/lg/state "$AWL" log 2020-01-01)

@@ -217,6 +217,18 @@ transcript (its prompt, the step it is on, what it reads and runs, then its repl
 it. A finished one stays under its parent, and `⏎` shows its transcript; it is continued only by
 its parent's agent tool, so the view does not open, message or fork it.
 
+With `background: true` the agent call returns at once (`started background agent N; …`) and the model
+works on while the subagent runs; up to 8 run at once, and Esc leaves them running. Its answer, with the
+same last line, comes later as a message of its own: `[background agent N (PROMPT) is done; its answer:]`.
+`{"stop": N}` stops one (its session can still be continued). A background bash job's exit comes the same
+way: `[background job N (CMD) exited with code C; output in LOG]`, at the top of the next tool result, or,
+when the model's reply has ended, as a message and the model goes on, with no polling. In the TUI what
+finished while awl waited for you goes with your next prompt. With `-p` (and for `--bg` agents and
+subagents) a reply that ends while jobs or background agents run waits for the next one to finish: up to
+10 minutes while a background agent runs (past that the model is told once, and the run ends when it next
+stops), 30 s for bash jobs alone, since a server never exits (past that the run ends). awl then stops what
+still runs. Ctrl-C ends the wait.
+
 The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your
 Antigravity sign-in, outside awl's sandbox and with its own permissions ([agy.md](agy.md)).
 
