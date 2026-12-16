@@ -66,6 +66,7 @@ const usage =
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
     \\     AWL_REDACT (off: send credentials found in tool output to the model as they are)
+    \\     AWL_VISION (0: read refuses images, for a model without vision)
     \\     AWL_SANDBOX_SOCKETS=path:path (sockets under /tmp that commands may still reach)
     \\     AWL_SUMMARY=FILE (with -p: write a JSON summary of the run there; docs/embedding.md)
     \\     AWL_THINK_BUDGET=N (SGLang --enable-strict-thinking: cap reasoning per reply)
@@ -271,6 +272,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (want == null and info == null and llm.last_status == 401 and agent.cfg.key == null) die("{s}", .{llm.need_key});
     agent.cfg.model = want orelse if (info) |m| m.id else die("no model at {s}. Start one with Omarchy Local AI, or set AWL_URL / AWL_MODEL.", .{agent.cfg.url.host});
     if (info) |m| agent.ctx_limit = m.ctx;
+    if (info) |m| agent.listed_vision = m.vision;
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.ctx_limit = ctx_override;
     agent.init(cwd);

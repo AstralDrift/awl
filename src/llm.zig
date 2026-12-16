@@ -395,7 +395,9 @@ fn event(data: []const u8, t: *Turn) Error!void {
     }
 }
 
-pub const ModelInfo = struct { id: []const u8, ctx: u64 };
+/// `vision`: whether the listing says the model takes images (llama.cpp's "capabilities", OpenRouter's
+/// "input_modalities"); null when it does not say.
+pub const ModelInfo = struct { id: []const u8, ctx: u64, vision: ?bool = null };
 
 /// The model to use, from GET /v1/models: `want` (AWL_MODEL) when the server lists it, else the first
 /// one. The id is copied into `out`; ctx is the context length the server reports for that model, or 0.
@@ -409,6 +411,7 @@ pub fn pickModel(cfg: Cfg, want: ?[]const u8, out: []u8) Error!ModelInfo {
     var pick = l[0];
     if (want) |w| {
         pick.ctx = if (l.len == 1) l[0].ctx else 0;
+        pick.vision = if (l.len == 1) l[0].vision else null;
         for (l) |m| if (std.mem.eql(u8, m.id, w)) {
             pick = m;
             break;
@@ -416,7 +419,7 @@ pub fn pickModel(cfg: Cfg, want: ?[]const u8, out: []u8) Error!ModelInfo {
     }
     const n = @min(out.len, pick.id.len);
     @memcpy(out[0..n], pick.id[0..n]);
-    return .{ .id = out[0..n], .ctx = pick.ctx };
+    return .{ .id = out[0..n], .ctx = pick.ctx, .vision = pick.vision };
 }
 
 /// Every model GET /v1/models lists (at most out.len); ids are copied into `ids`.
@@ -428,18 +431,102 @@ pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
     while (try r.body()) |x| b.add(x);
     last_status = r.status;
     if (r.status != 200) return error.Status;
-    var fba = std.heap.FixedBufferAllocator.init(&scratch);
-    const M = struct { data: []const struct { id: Str, max_model_len: ?Int(u64) = null, context_length: ?Int(u64) = null } = &.{} };
-    const m = std.json.parseFromSliceLeaky(M, fba.allocator(), b.items(), .{ .ignore_unknown_fields = true }) catch return error.Server;
+    return parseModels(b.items(), ids, out);
+}
+
+/// A list of strings in a model listing: whether it names one of `yes` (null: not such a list).
+/// Any other shape is skipped, not an error: the listing still gives its models.
+const Says = struct {
+    v: ?bool = null,
+    pub fn jsonParse(a: std.mem.Allocator, src: anytype, o: std.json.ParseOptions) !Says {
+        if (try src.peekNextTokenType() != .array_begin) {
+            try src.skipValue();
+            return .{};
+        }
+        _ = try src.next();
+        var r: ?bool = false;
+        while (try src.peekNextTokenType() != .array_end) {
+            if (try src.peekNextTokenType() != .string) {
+                try src.skipValue();
+                r = null;
+                continue;
+            }
+            const x = (try Str.jsonParse(a, src, o)).v;
+            for ([_][]const u8{ "image", "multimodal", "vision" }) |y| {
+                if (r != null and std.mem.eql(u8, x, y)) r = true;
+            }
+        }
+        _ = try src.next();
+        return .{ .v = r };
+    }
+};
+
+/// OpenRouter's "architecture": its input_modalities; anything else (a string) says nothing.
+const Arch = struct {
+    v: ?bool = null,
+    pub fn jsonParse(a: std.mem.Allocator, src: anytype, o: std.json.ParseOptions) !Arch {
+        if (try src.peekNextTokenType() != .object_begin) {
+            try src.skipValue();
+            return .{};
+        }
+        _ = try src.next();
+        var r = Arch{};
+        while (try src.peekNextTokenType() != .object_end) {
+            if (std.mem.eql(u8, (try Str.jsonParse(a, src, o)).v, "input_modalities")) r.v = (try Says.jsonParse(a, src, o)).v else try src.skipValue();
+        }
+        _ = try src.next();
+        return r;
+    }
+};
+
+fn parseModels(body: []const u8, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
+    // heap pages for this one parse: a long listing (OpenRouter's hundreds) does not fit the scratch
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const M = struct {
+        data: []const struct { id: Str, max_model_len: ?Int(u64) = null, context_length: ?Int(u64) = null, architecture: Arch = .{} } = &.{},
+        models: ?[]const struct { name: Str = .{ .v = "" }, model: Str = .{ .v = "" }, capabilities: Says = .{} } = null, // llama.cpp
+    };
+    const m = std.json.parseFromSliceLeaky(M, arena.allocator(), body, .{ .ignore_unknown_fields = true }) catch return error.Server;
     if (m.data.len == 0) return error.Server;
+    const ms = m.models orelse &.{};
     const k = @min(out.len, m.data.len);
     for (m.data[0..k], 0..) |d, i| {
         const start = ids.len;
         // The Gemini API lists "models/gemini-…" and takes the bare name.
         ids.add(if (std.mem.startsWith(u8, d.id.v, "models/")) d.id.v[7..] else d.id.v);
-        out[i] = .{ .id = ids.items()[start..ids.len], .ctx = if (d.max_model_len orelse d.context_length) |c| c.v else 0 };
+        var vision = d.architecture.v;
+        for (ms) |x| {
+            const same = std.mem.eql(u8, x.name.v, d.id.v) or std.mem.eql(u8, x.model.v, d.id.v) or (ms.len == 1 and m.data.len == 1);
+            if (vision == null and same) vision = x.capabilities.v;
+        }
+        out[i] = .{ .id = ids.items()[start..ids.len], .ctx = if (d.max_model_len orelse d.context_length) |c| c.v else 0, .vision = vision };
     }
     return out[0..k];
+}
+
+test "parseModels: whether a model takes images, when the listing says" {
+    var ids = Buf.init(1 << 16);
+    defer ids.free();
+    var out: [4]ModelInfo = undefined;
+    // llama.cpp: a "models" list beside "data", with capabilities
+    var l = try parseModels("{\"models\":[{\"name\":\"q.gguf\",\"model\":\"q.gguf\",\"capabilities\":[\"completion\"]}],\"data\":[{\"id\":\"q\"}]}", &ids, &out);
+    try std.testing.expectEqual(@as(?bool, false), l[0].vision);
+    l = try parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[\"completion\",\"multimodal\"]}],\"data\":[{\"id\":\"q\"}]}", &ids, &out);
+    try std.testing.expectEqual(@as(?bool, true), l[0].vision);
+    // OpenRouter: architecture.input_modalities
+    l = try parseModels("{\"data\":[{\"id\":\"a\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"]}},{\"id\":\"b\",\"architecture\":{\"input_modalities\":[\"text\"]}}]}", &ids, &out);
+    try std.testing.expectEqual(@as(?bool, true), l[0].vision);
+    try std.testing.expectEqual(@as(?bool, false), l[1].vision);
+    // most servers: id, object, owned_by
+    l = try parseModels("{\"data\":[{\"id\":\"qwen4_fast\",\"object\":\"model\",\"owned_by\":\"x\"}]}", &ids, &out);
+    try std.testing.expectEqual(@as(?bool, null), l[0].vision);
+    // another shape: the models are still listed, vision unknown
+    l = try parseModels("{\"data\":[{\"id\":\"a\",\"architecture\":\"llama\"}],\"models\":null}", &ids, &out);
+    try std.testing.expectEqualStrings("a", l[0].id);
+    try std.testing.expectEqual(@as(?bool, null), l[0].vision);
+    l = try parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[1,2]}],\"data\":[{\"id\":\"q\"}]}", &ids, &out);
+    try std.testing.expectEqual(@as(?bool, null), l[0].vision);
 }
 
 /// The plan's quota, credit or usage limit is spent, read from the error's code or type as a JSON string

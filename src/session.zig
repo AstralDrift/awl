@@ -591,13 +591,9 @@ pub fn restartCopy(upto: u32) bool {
     var mb = Buf.init(1 << 30);
     defer mb.free();
     const f = sys.open(path, .{ .CLOEXEC = true }, 0) catch return false;
-    while (true) {
-        const dst = mb.extend(1 << 16);
-        const n = sys.read(f, dst) catch 0;
-        mb.truncate(mb.len - (dst.len - n));
-        if (n == 0) break;
-    }
+    const whole = slurp(f, &mb) catch false;
     sys.close(f);
+    if (!whole) return false; // a cut copy would lose the end: start a new file instead
     // The copy's meta line names the files it came from ("from"), so the subagents named in the
     // copied lines stay this conversation's (isChild).
     const old = fromList(mb.items()[0 .. std.mem.indexOfScalar(u8, mb.items(), '\n') orelse 0]);
@@ -695,6 +691,35 @@ pub fn busyNote(p: []const u8, buf: []u8) []const u8 {
 /// What the last `load` repaired in the request (the file is unchanged): calls given the result they never got
 /// (awl was stopped while they ran), and tool results left out because they answer no open call.
 pub var filled: usize = 0;
+/// The last load stopped at its buffer's 1 GiB: the rest of the file was not read.
+pub var cut = false;
+
+/// Read all of `f` into `mb`; false when `mb` filled up first (the rest is not read).
+fn slurp(f: sys.fd_t, mb: *Buf) !bool {
+    while (true) {
+        const dst = mb.extend(1 << 16);
+        if (dst.len == 0) {
+            var one: [1]u8 = undefined;
+            return try sys.read(f, &one) == 0;
+        }
+        const n = try sys.read(f, dst);
+        mb.truncate(mb.len - (dst.len - n));
+        if (n == 0) return true;
+    }
+}
+
+test "slurp: a file that fits is read whole; one that does not is reported cut" {
+    var p: [2]i32 = undefined;
+    try std.testing.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) == .SUCCESS);
+    sys.writeAll(p[1], "x" ** 5000) catch unreachable;
+    sys.close(p[1]);
+    var small = Buf.init(4096); // rounded to a page: 4096 B on x86_64, 64 KB on aarch64
+    defer small.free();
+    const whole = try slurp(p[0], &small);
+    sys.close(p[0]);
+    try std.testing.expectEqual(small.cap >= 5000, whole);
+    try std.testing.expectEqual(@min(small.cap, 5000), small.len);
+}
 pub var dropped: usize = 0;
 
 /// Feed each message line of `p` to `onMsg`, with where it is. Reopens the file for append
@@ -714,13 +739,8 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     var mb = Buf.init(1 << 30);
     defer mb.free();
     const f = try sys.open(p, .{ .CLOEXEC = true }, 0);
-    while (true) {
-        const dst = mb.extend(1 << 16);
-        const n = try sys.read(f, dst);
-        mb.truncate(mb.len - (dst.len - n));
-        if (n == 0) break;
-    }
-    sys.close(f);
+    defer sys.close(f);
+    cut = !try slurp(f, &mb);
     // a session written before redaction, or with AWL_REDACT=off: its keys stay on disk, not in the request
     if (redact.on) mb.truncate(redact.scan(mb.items()).len);
     viewReset();

@@ -6,7 +6,7 @@ fail() { echo "CHECK FAIL: $*"; exit 1; }
 ok() { echo "ok  $*"; }
 
 size=$(stat -c %s "$B")
-budget=920000 # release builds; raise it in the commit that earns the bytes (860000 -> 904000: #57-#66 merged, release x86_64 888192 B; 904000 -> 910000: #87, a per-call agy model, 903704 -> 907568 B; 910000 -> 916000: /undo of what commands changed, with its safety fixes, 894528 -> 913016 B; 916000 -> 920000: its git in a sandbox, per-command trees, 913016 -> 917312 B)
+budget=952000 # release builds; raise it in the commit that earns the bytes (860000 -> 904000: #57-#66 merged, release x86_64 888192 B; 904000 -> 910000: #87, a per-call agy model, 903704 -> 907568 B; 910000 -> 926000: read on images and PDFs (#89), 907528 -> 922864 B; 926000 -> 952000: /undo of what commands changed (shadow git in its own sandbox, per-command trees, safety fixes), merged over #89: 922864 -> 948008 B)
 echo "    size $size B (release: budget $budget B)"
 
 # Source rules ('== {}', test imports) moved to tests/lint.sh (zig build lint).

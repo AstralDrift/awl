@@ -223,19 +223,20 @@ that shows the path. To show one project for one run:
 
 ## Where the sandbox is tested
 
-Each row is a CI job or step (`.github/workflows/ci.yml`) that runs on every change, with no check
-allowed to skip.
+Each row is a CI job or step (`.github/workflows/ci.yml`), with no check allowed to skip. Ubuntu 24.04
+runs on every change; the other rows run nightly and by hand (Actions > CI > Run workflow), so a
+mirror or registry outage does not block a merge.
 
 | Where | What is checked |
 |---|---|
-| Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build and for the release binary |
+| Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; the release binary on x86_64 (nightly also aarch64) |
 | Ubuntu 22.04 (bubblewrap 0.6) | every suite |
 | Fedora, Debian 12, Arch Linux | the sandbox suite |
 | root in a container | the sandbox suite: no capability survives into a command |
 | Stock Ubuntu 24.04 | commands are refused with the reason; see below |
 | A container without privileges, a host without bubblewrap | commands are refused with the reason; read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
-| WSL2 (Ubuntu 24.04 on a Windows runner; `wsl.yml`, on sandbox changes) | every suite on the release binary, and the WSL-only ways out: Windows programs through `/run/WSL`, the Windows drives, WSLg ([docs/wsl.md](wsl.md)) |
+| WSL2 (Ubuntu 24.04 on a Windows runner; `wsl.yml`, weekly) | every suite on the release binary, and the WSL-only ways out: Windows programs through `/run/WSL`, the Windows drives, WSLg ([docs/wsl.md](wsl.md)) |
 | WSL1 (`wsl.yml`) | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2 |
 
 Ubuntu 24.04 and later block unprivileged user namespaces through AppArmor, which stops bubblewrap.

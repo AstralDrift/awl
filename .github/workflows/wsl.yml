@@ -2,22 +2,15 @@ name: WSL
 
 # awl's sandbox on Windows Subsystem for Linux: the Linux suite unchanged, then the WSL-only
 # escape probes (tests/wsl.sh). What it covers and what it cannot: docs/wsl.md.
-# It starts on changes to its own files and to the sandbox (src/sandbox.zig, src/tools.zig,
-# tests/sandbox.sh), so the Windows minutes are only spent when WSL could be affected.
+# It runs weekly and by hand (Actions > WSL > Run workflow), not on each pull request.
 on:
   workflow_dispatch:
     inputs:
       runner:
         description: Windows runner label (a self-hosted one if hosted runners stop offering WSL2)
         default: windows-2025
-  pull_request:
-    paths:
-      - .github/workflows/wsl.yml
-      - tests/wsl.sh
-      - docs/wsl.md
-      - src/sandbox.zig
-      - src/tools.zig
-      - tests/sandbox.sh
+  schedule:
+    - cron: "43 7 * * 0" # weekly; not on pull requests (a Windows run is 30-60 min)
 
 permissions:
   contents: read
@@ -108,7 +101,7 @@ jobs:
           apt-get update -q
           if [ "${{ matrix.wsl }}" = 2 ]; then
             # and the toolchains the sandbox test builds with (Zig: scripts/release.sh --fetch-zig)
-            apt-get install -yq bubblewrap ripgrep fd-find python3 python3-venv curl iproute2 git file openssl procps util-linux xz-utils cargo golang-go npm
+            apt-get install -yq bubblewrap ripgrep fd-find python3 python3-venv curl iproute2 git file openssl procps util-linux xz-utils cargo golang-go npm poppler-utils
             ln -sf "$(command -v fdfind)" /usr/bin/fd
           else
             # WSL1 runs only tests/wsl.sh. Nothing that touches systemd: its package scripts fail
