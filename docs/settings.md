@@ -10,7 +10,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_KEY` | Local AI gateway key, if `AWL_URL` is `localhost` or `127.*` | bearer token |
 | `AWL_KEY_CMD` | unset | shell command that prints a bearer token; run at start, again before 30 minutes are up and when the server answers 401 (e.g. `gcloud auth print-access-token`) |
 | `AWL_AGY` | `~/.local/bin/agy`, `/usr/local/bin/agy`, `/usr/bin/agy` | the agy tool: an absolute path to Antigravity's `agy` CLI, or `off` for none; never `PATH`, and never a path the model's commands can write ([agy.md](agy.md)) |
-| `AWL_AGY_MODEL` | agy's default | `--model` for the agy tool's calls |
+| `AWL_AGY_MODEL` | agy's default | `--model` for the agy tool's calls; `/agy model NAME` or a call's own `model` overrides it |
 | `AWL_MAX_STEPS` | 200 | model calls per prompt (at least 1) |
 | `AWL_RETRIES` | 5 | retries for transient model errors |
 | `AWL_TIMEOUT` | 600 | seconds without data from the model before a request is given up (`0`: never) |

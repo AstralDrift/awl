@@ -21,7 +21,10 @@ installed and signed in, the model can hand it a task: awl runs the real agy hea
 and its conversation ID for a follow-up. The work runs on your Antigravity sign-in, such as a Gemini
 Enterprise seat's credits, which awl's own requests cannot use under Google's terms. awl finds agy through
 `AWL_AGY`, `~/.local/bin`, `/usr/local/bin` or `/usr/bin`, never `PATH`, and skips one the model's commands
-could write. The call is gated like a command. `/agy` shows which agy, whether it is signed in, and its quota.
+could write. The call is gated like a command. `/agy` shows which agy, its model, whether it is signed in,
+and its quota. A call can name its own agy model (`model`), so the model can send one task to a stronger or
+faster agy model without a restart; `/agy model NAME` sets the session's (background agents too), over
+`AWL_AGY_MODEL`. A model name a call or `/agy model` gives that could be a flag is refused.
 
 **Removed: the Gemini Enterprise backend and awl as `agy`** (added in v0.2.0). `AWL_URL=gemini`,
 `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` and the `us` / `eu` hosts, `AWL_AUTH=google`, tokens from

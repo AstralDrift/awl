@@ -315,7 +315,7 @@ const schema_agent =
     \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"}},"required":["prompt"]}}}
 ;
 const schema_agy =
-    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"}},"required":["prompt"]}}}
+    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a model name the user gave (an unknown name fails); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
 // The advisor tool's text is the only place the model learns when to ask: the system prompt is
 // unchanged, so with no advisor set the request is byte for byte what it was.
@@ -600,8 +600,12 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         while (out.len > 0 and out.items()[out.len - 1] == '\n') out.truncate(out.len - 1); // a command's last newline
         out.print("\n[advisor: {d} of {d} calls left for this prompt]", .{ advisor.max - advisor.used, advisor.max });
     } else if (eq(u8, name, "agy") and !subagent and agy.path.len > 0) {
-        const p = std.json.parseFromSliceLeaky(struct { prompt: Str, conversation: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
-        sum(&r, name, "{s}", .{p.prompt.v});
+        const p = std.json.parseFromSliceLeaky(struct { prompt: Str, conversation: ?Str = null, model: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
+        // The call's own model, else the session's (/agy model, AWL_AGY_MODEL); "" is agy's default.
+        const own_t = if (p.model) |x| std.mem.trim(u8, x.v, " \t\r\n") else "";
+        const own: ?[]const u8 = if (own_t.len > 0) own_t else null;
+        const model = own orelse agy.defaultModel().name;
+        sum(&r, name, "{s}{s}{s}", .{ model, if (model.len > 0) ": " else "", p.prompt.v });
         if (std.mem.trim(u8, p.prompt.v, " \t\r\n").len == 0 or p.prompt.v.len > agy.max_prompt) {
             out.add(if (p.prompt.v.len > agy.max_prompt) "not run: the prompt is over 100 KB; agy takes it as one argument. Shorten it, or write the details to a file in the project and name the file." else "not run: the prompt is empty; put the task and everything it needs in it");
             verdict.status = .invalid;
@@ -613,9 +617,16 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             verdict.status = .invalid;
             return r;
         };
-        if (!try gate(name, false, p.prompt.v, out)) return r;
-        const av = agy.argv(a, p.prompt.v, conv, mode == .plan) catch return badArgs(out, name, args, &r);
-        r.ok = try runAgy(a, av, out);
+        if (own) |m| if (!agy.validModel(m)) {
+            out.add("not run: model must be an agy model name (letters, digits, - _ . : /, not starting with -); `agy models` lists them. Leave it out for the session's default.");
+            verdict.status = .invalid;
+            return r;
+        };
+        // The approval shows the model the call runs on: it is what the seat is billed for.
+        const shown = if (model.len > 0) (std.mem.concat(a, u8, &.{ model, ": ", p.prompt.v }) catch p.prompt.v) else p.prompt.v;
+        if (!try gate(name, false, shown, out)) return r;
+        const av = agy.argv(a, p.prompt.v, conv, own, mode == .plan) catch return badArgs(out, name, args, &r);
+        r.ok = try runAgy(a, av, model, out);
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -650,7 +661,7 @@ var last_exit: u32 = 0;
 var agy_out = Buf.init(16 << 20);
 
 /// Run agy (`av`) in this folder as the user, up to sub_ms; its result, or why none, into `out`.
-fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, out: *Buf) error{Cancel}!bool {
+fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, model: []const u8, out: *Buf) error{Cancel}!bool {
     const m_rc = linux.memfd_create("awl-agy-stderr", linux.MFD.CLOEXEC);
     agy_err_fd = if (linux.errno(m_rc) == .SUCCESS) @intCast(m_rc) else -1;
     defer {
@@ -675,7 +686,7 @@ fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, out: *Buf) err
     // A long answer: parsed again with room for it (the arg region is reserved, not committed).
     const parsed = agy.parse(fba.allocator(), stdout) orelse agy.parse(a, stdout);
     const base = out.len;
-    const ok = agy.report(parsed, stdout, eb[0..en], last_exit, out);
+    const ok = agy.report(parsed, model, stdout, eb[0..en], last_exit, out);
     if (out.len >= out.cap) { // Buf stops at its capacity
         out.len = @min(out.len, base + out_cap - 400);
         out.add("\n[… agy's answer was cut here; ask it for the rest in a follow-up (its conversation) …]");
@@ -683,13 +694,14 @@ fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, out: *Buf) err
     return ok;
 }
 
-/// /agy: which agy, whether it is signed in, and its quota.
+/// /agy: which agy, its model, whether it is signed in, and its quota.
 pub fn agyInfo(out: *Buf) void {
     if (agy.path.len == 0) {
         out.print("no agy: {s}", .{if (agy.why_not.len > 0) agy.why_not else "Antigravity's agy CLI is not in ~/.local/bin, /usr/local/bin or /usr/bin (AWL_AGY=path names another)"});
         return;
     }
     out.print("agy: {s}{s}\n", .{ agy.path, if (subagent) " (not offered to a subagent)" else "" });
+    agyModelLine(out);
     const login = [_:null]?[*:0]const u8{ agy.path.ptr, "login", "--status" };
     const usage = [_:null]?[*:0]const u8{ agy.path.ptr, "usage" };
     for ([_][*:null]const ?[*:0]const u8{ &login, &usage }, 0..) |av, i| {
@@ -698,6 +710,44 @@ pub fn agyInfo(out: *Buf) void {
         if (out.len == base) out.add(if (i == 0) (if (last_exit == 0) "signed in" else "not signed in: run agy once and sign in") else "(no usage shown)");
         if (out.len > 0 and out.items()[out.len - 1] != '\n') out.byte('\n');
     }
+}
+
+fn agyModelLine(out: *Buf) void {
+    const d = agy.defaultModel();
+    if (d.name.len > 0) out.print("model: {s} ({s}; a call can name another)\n", .{ d.name, d.from }) else out.print("model: {s} (a call can name one; /agy model NAME sets one)\n", .{d.from});
+}
+
+/// /agy model [NAME]: the model agy runs a call on when the call names none, for this session.
+/// No NAME: that model and agy's list (`agy models`). `none`: agy's own default (no --model);
+/// `default` goes back to AWL_AGY_MODEL.
+pub fn agyModel(arg: []const u8, out: *Buf) void {
+    if (arg.len == 0) {
+        agyModelLine(out);
+        if (agy.path.len == 0) {
+            out.print("no agy: {s}", .{if (agy.why_not.len > 0) agy.why_not else "Antigravity's agy CLI is not installed"});
+            return;
+        }
+        const models = [_:null]?[*:0]const u8{ agy.path.ptr, "models" };
+        const base = out.len;
+        const ran = if (spawn(&models, 15_000, out, .agy, false, null)) |_| true else |_| false;
+        if (!ran) {
+            out.add("agy models could not run");
+        } else if (out.len == base) {
+            if (last_exit == 0) out.add("(agy models listed none)") else out.print("agy models failed (exit {d}; /agy shows whether it is signed in)", .{last_exit});
+        }
+        if (out.items()[out.len - 1] != '\n') out.byte('\n');
+        out.add("/agy model NAME sets one for this session; /agy model none uses agy's own; /agy model default goes back to AWL_AGY_MODEL");
+        return;
+    }
+    if (std.mem.eql(u8, arg, "default")) {
+        _ = agy.setModel(null);
+    } else if (std.mem.eql(u8, arg, "none")) {
+        _ = agy.setModel("");
+    } else if (!agy.setModel(arg)) {
+        out.print("not a model name: {s} (letters, digits, - _ . : /, not starting with -; /agy model lists them)", .{arg});
+        return;
+    }
+    agyModelLine(out);
 }
 
 // ---- subagents (the agent tool) ----

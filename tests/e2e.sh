@@ -289,7 +289,8 @@ EOF2
 stop
 
 # 2c5. the agy tool: Antigravity's CLI run headless (a fake agy here), its JSON result back to the
-# model, a follow-up by conversation, plan mode for agy in awl's plan mode; never offered to a subagent
+# model, a follow-up by conversation on a model of the call's own, a flag-like model refused, plan
+# mode for agy in awl's plan mode; never offered to a subagent
 mkdir -p "$W/agybin"
 cat >"$W/agybin/agy" <<EOF2
 #!/bin/sh
@@ -300,7 +301,8 @@ EOF2
 chmod +x "$W/agybin/agy"
 cat >"$W/agy.json" <<'EOF2'
 [{"tool_calls":[{"name":"agy","arguments":{"prompt":"write the migration"}}]},
- {"tool_calls":[{"name":"agy","arguments":{"prompt":"now the test","conversation":"conv-7"}}]},
+ {"tool_calls":[{"name":"agy","arguments":{"prompt":"now the test","conversation":"conv-7","model":" gem-fast "}}]},
+ {"tool_calls":[{"name":"agy","arguments":{"prompt":"and this","model":"--dangerously-skip-permissions"}}]},
  {"content":"both done"}]
 EOF2
 serve "$W/agy.json"
@@ -313,10 +315,16 @@ assert sys.argv[2] == "both done", sys.argv[2]
 assert "agy" in [t["function"]["name"] for t in chat[0]["tools"]], [t["function"]["name"] for t in chat[0]["tools"]]
 res = [m for m in chat[1]["messages"] if m["role"] == "tool"][-1]["content"]
 assert res.startswith("agy did it") and "conversation (pass it as conversation for a follow-up): conv-7" in res and "50 tokens in" in res, res
+assert "[agy on gem-9: 3 turns" in res, res
 assert "progress" not in res, res
+res2 = [m for m in chat[2]["messages"] if m["role"] == "tool"][-1]["content"]
+assert "[agy on gem-fast: 3 turns" in res2, res2
+res3 = [m for m in chat[3]["messages"] if m["role"] == "tool"][-1]["content"]
+assert res3.startswith("not run: model must be an agy model name"), res3
 runs = open(sys.argv[3]).read().split("---\n")
+assert len(runs) == 3 and runs[2] == "", runs  # the refused call never ran agy
 assert runs[0].split("\n")[:-1] == ["-p", "write the migration", "--output-format", "json", "--sandbox", "--mode", "accept-edits", "--model", "gem-9"], runs[0]
-assert "--conversation\nconv-7\n" in runs[1], runs[1]
+assert "--conversation\nconv-7\n" in runs[1] and runs[1].endswith("--model\ngem-fast\n") and "gem-9" not in runs[1], runs[1]
 EOF2
 rm -f "$W/agy.args"
 serve "$W/agy.json"
