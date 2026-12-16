@@ -20,7 +20,7 @@ pub var missing = false; // wanted but no bwrap: the model's commands are refuse
 pub var enforce = false; // path rules apply (everything but AWL_SANDBOX=off)
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
-var extra_rw: []const u8 = ""; // execGit: /undo's shadow repository, writable in that sandbox
+var extra_rw: []const u8 = ""; // gitReady: /undo's shadow repository, writable in that sandbox
 pub var no_net = false; // AWL_NETWORK=off: commands never get the network, not even with approval
 var root_b: [4096]u8 = undefined;
 pub var root: []const u8 = "";
@@ -1305,13 +1305,39 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
     execIn(argv, env, cwd, -1, false); // bwrap's --die-with-parent ends the sandbox when we exit
 }
 
-/// In a forked child: git on /undo's shadow repository `repo`, in a sandbox of its own like a
-/// plan-mode command's (no network, the project read-only) with `repo` writable. git walks the
-/// project outside awl's control (a folder swapped for a link meanwhile is followed): in here
-/// it can read only what commands can.
-pub fn execGit(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, repo: []const u8) noreturn {
+/// /undo's git sandbox: like a plan-mode command's (no network, the project read-only) with
+/// the shadow repository `repo` writable, started once and kept (each git call only joins it).
+/// git walks the project outside awl's control (a folder swapped for a link meanwhile is
+/// followed): in here it can read only what commands can. Null when it runs, else why not.
+var git_holder: linux.pid_t = 0;
+var git_out: i32 = -1;
+var git_pidfd: i32 = -1;
+pub fn gitReady(repo: []const u8) ?[]const u8 {
+    if (git_holder != 0) {
+        var st: u32 = 0;
+        const rc = linux.wait4(git_holder, &st, 1, null); // WNOHANG
+        if (linux.errno(rc) == .SUCCESS and rc == 0) return null;
+        sys.close(git_pidfd);
+        sys.close(git_out);
+        git_holder = 0;
+    }
+    // ready() starts the sandbox its globals describe: the session's are set aside meanwhile
+    const saved = .{ holder, holder_out, pidfd, net, ro_root };
+    defer {
+        holder, holder_out, pidfd, net, ro_root = saved;
+        extra_rw = "";
+    }
+    holder, holder_out, pidfd, net, ro_root = .{ 0, -1, -1, false, true };
     extra_rw = repo;
-    execOnce(argv, env, cwd, false, true);
+    if (ready()) |why| return why;
+    git_holder, git_out, git_pidfd = .{ holder, holder_out, pidfd };
+    return null;
+}
+
+/// In a forked child, after gitReady: run git in that sandbox. Never returns.
+pub fn execGit(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8) noreturn {
+    pidfd = git_pidfd;
+    execIn(argv, env, cwd, -1, false);
 }
 
 fn root_z() [*:0]const u8 {

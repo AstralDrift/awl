@@ -90,21 +90,28 @@
   out; no line-ending or filter conversion). That git finds no other git to run, so it never runs
   one in a nested repository, whose config could run commands outside the sandbox. In the sandbox
   that git runs in a bubblewrap of its own with the commands' view (secrets hidden, no network,
-  only the working directory and that repository writable), so a command that swaps a folder for
+  the working directory read-only, that repository writable; started once a session, each git
+  call joins it), so a command that swaps a folder for
   a link to `~/.ssh` while git reads gets nothing into the repository. Undo puts each file the
   commands changed back as it was before the first command that changed it, but leaves alone a
   file that changed between the turn's commands or since the turn without a write or edit of
-  the turn (by you, another session or a background job), a guarded file (`AGENTS.md`, `.agents`,
+  the turn (by you, another session or a background job), a file that was unreadable during the
+  session, a guarded file (`AGENTS.md`, `.agents`,
   the git folder) and its `.awl-refused` copy, and never removes a file that was there before the
   command without being in its record (ignored, unreadable, in a nested repository).
+  Each record is a pair of trees, before and after a command: a change made while a command runs
+  (your editor, a background job, another session) counts as the command's, and undo puts it
+  back too. A file the turn created that a `.gitignore` the turn changed then ignores never
+  reaches a tree: undo names it ("left in place") and does not remove it.
   It acts in each folder through a handle opened without following links, so a link swapped in
-  meanwhile does not move it outside the working directory. What it removed or overwrote stays in
-  that repository for 7 days (`refs/undo/*`). If git fails, nothing changes; that turn's commands
+  meanwhile does not move it outside the working directory. What it removed or overwrote, as it
+  was when you ran `/undo`, stays in that repository for 7 days (`refs/undo/*`). If git fails, nothing changes; that turn's commands
   are passed over by the next `/undo`, and rewind goes on with the turns before. One undo puts
   back at most 256 MB. Not tracked: without `git`, when the working directory is your home
   folder, `/` or holds awl's state folder, files over 16 MB (`/undo` names them), unreadable
   files, files inside a nested git repository, for the rest of the session once a snapshot takes
-  over 5 s (the session's first) or 2 s (later ones), and in `-p` runs. `/undo` says once
+  over 5 s (the session's first: the folder is then skipped for a day, as no command of that
+  session had run yet) or 2 s (later ones), and in `-p` runs. `/undo` says once
   when the session does not track commands.
 - **Four permission modes**, least to most allowed. `/mode NAME` picks one (Shift-Tab cycles all but Full access); `AWL_MODE` sets
   the first (the value in brackets; the name works too: `supervised`, `auto-accept-edits`, `full-access`).

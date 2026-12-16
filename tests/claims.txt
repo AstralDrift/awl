@@ -196,3 +196,7 @@ src/undo.zig | test "R6: a guarded file the guard moved aside | /undo leaves alo
 src/undo.zig | test "R2: a file made unreadable | unreadable files are not tracked
 src/undo.zig | test "rewind goes on past a turn | rewind goes on with the older turns
 src/undo.zig | test "a snapshot over its time limit stops tracking for this session only | for the rest of the session once a snapshot takes over 5 s
+src/undo.zig | test "X4: a file a command made unreadable is left alone | /undo leaves alone a file that was unreadable during the session
+src/undo.zig | test "X6: a blob missing from the shadow repository: nothing changes | if git fails, /undo changes nothing
+src/undo.zig | test "a first snapshot over its time limit, before any command ran, skips the folder for a day | the session's first: the folder is then skipped for a day
+src/undo.zig | test "files a turn's new .gitignore hides are named | a file the turn created that a .gitignore the turn changed then ignores is named, not removed
