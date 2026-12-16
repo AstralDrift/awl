@@ -2329,6 +2329,65 @@ def shell_undo():
 shell_undo()
 
 
+def shell_undo_reads_like_commands():
+    """/undo's git reads the project in a sandbox like the commands': a background job that swaps a
+    folder for a link to ~/.ssh while git walks never gets the key into a snapshot."""
+    base = tempfile.mkdtemp()
+    home, proj, state = os.path.join(base, "home"), os.path.join(base, "home", "proj"), os.path.join(base, "state")
+    os.makedirs(os.path.join(home, ".ssh"))
+    open(os.path.join(home, ".ssh", "key"), "w").write("TOPSECRET-undo\n")
+    os.makedirs(os.path.join(proj, "d"))
+    open(os.path.join(proj, "d", "key"), "w").write("harmless\n")
+    os.symlink(os.path.join(home, ".ssh"), os.path.join(proj, "dl"))
+    swap = ("python3 -I -c 'import ctypes,platform;l=ctypes.CDLL(None);n=276 if platform.machine()==\"aarch64\" else 316\n"
+            "while 1: l.syscall(n,-100,b\"d\",-100,b\"dl\",2)'")
+    turns = [{"tool_calls": [{"name": "bash", "arguments": {"command": swap, "background": True}}]}, {"content": "swapping"}]
+    for i in range(8):
+        turns += [{"tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]}, {"content": "ran %d" % i}]
+    sp5 = os.path.join(base, "s.json")
+    json.dump(turns, open(sp5, "w"))
+    srv5 = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp5], stdout=subprocess.PIPE)
+    port5 = srv5.stdout.readline().decode().strip()
+    pid5, fd5 = pty.fork()
+    if pid5 == 0:
+        os.chdir(proj)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port5}", HOME=home, XDG_STATE_HOME=state))
+    out = [b""]
+
+    def until(pat, t=10.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([fd5], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(fd5, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+    until("› ")
+    os.write(fd5, b"start\r")
+    ok = until("swapping")
+    for i in range(8):
+        os.write(fd5, b"go\r")
+        ok = until("ran %d" % i) and ok
+    os.kill(pid5, signal.SIGKILL)
+    os.waitpid(pid5, 0)
+    srv5.kill()
+    subprocess.run(["pkill", "-f", "l.syscall(n,-100,b.d."], capture_output=True)
+    repos = glob.glob(os.path.join(state, "awl", "sessions", "undo", "*"))
+    leaked = []
+    for r in repos:
+        objs = subprocess.run(["git", "--git-dir", r, "cat-file", "--batch-all-objects", "--batch"], capture_output=True).stdout
+        leaked += [r] if b"TOPSECRET-undo" in objs else []
+    trees = sum(len(subprocess.run(["git", "--git-dir", r, "cat-file", "--batch-all-objects", "--batch-check"], capture_output=True, text=True).stdout.split("\n")) for r in repos)
+    check("shell undo: snapshots ran while a job swapped a folder for a link to ~/.ssh", ok and repos and trees > 3, (ok, repos, out[0][-300:]))
+    check("shell undo: git for /undo never read ~/.ssh (it runs in a sandbox like the commands')", not leaked, leaked)
+    shutil.rmtree(base, ignore_errors=True)
+
+
+shell_undo_reads_like_commands()
+
+
 def rewind_and_editor():
     """Ctrl-G writes the prompt in $EDITOR; Esc Esc rewinds to an earlier prompt, puts files back, keeps the old conversation."""
     d = tempfile.mkdtemp()

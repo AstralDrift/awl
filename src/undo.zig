@@ -50,11 +50,9 @@ fn live(r: Rec) bool {
 /// Undo every turn from `from` on, newest first (rewind). Returns files restored or removed.
 pub fn undoFrom(from: u32, write: *const fn ([]const u8, []const []const u8, *Buf) bool, out: *Buf) usize {
     var n: usize = 0;
-    while (from > 0 and log.len > 0 and newest() >= from) {
-        const before = log.len;
-        n += undo(write, out);
-        if (log.len == before) break; // it could not (see shellUndo)
-    }
+    // a turn whose commands' part could not be undone is passed over on the next call (giveUp)
+    var guard: usize = 0;
+    while (from > 0 and log.len > 0 and newest() >= from and guard < 1 << 20) : (guard += 1) n += undo(write, out);
     return n;
 }
 
@@ -129,20 +127,21 @@ pub fn undo(write: *const fn ([]const u8, []const []const u8, *Buf) bool, out: *
     }
     const last = newest();
     if (last == 0) return 0;
-    // where the turn's records start, and its shell trees
     var first: ?usize = null;
-    var sh: ?usize = null;
+    var live_sh = false;
     var off: usize = 0;
     while (off < log.len) {
         const r = at(off);
         if (r.turn == last and first == null) first = off;
-        if (r.turn == last and r.shell and live(r)) sh = off;
+        if (r.turn == last and r.shell and live(r)) live_sh = true;
         off = r.end;
     }
-    var diff = Buf.init(256 << 20); // what the turn's commands changed (diff-tree)
-    defer diff.free();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    var plan = Plan.init(arena.allocator());
+    defer plan.d.free();
     var n: usize = 0;
-    if (sh) |so| n = shellUndo(first.?, so, &diff, out) orelse return 0;
+    if (live_sh) n = shellUndo(first.?, last, &plan, out) orelse return 0;
     var tmp = Buf.init(4096);
     defer tmp.free();
     off = first.?;
@@ -150,9 +149,9 @@ pub fn undo(write: *const fn ([]const u8, []const []const u8, *Buf) bool, out: *
         const r = at(off);
         defer off = r.end;
         if (r.turn != last or r.shell) continue; // shell trees: done above
-        // saved after the turn's first tree: that tree is older, and puts the file back
+        // saved after a command first changed the file: that command's tree is older
         var rb: [4096]u8 = undefined;
-        if (sh != null and off > sh.? and changed(diff.items(), relPath(r.path, &rb))) continue;
+        if (plan.paths.get(relPath(r.path, &rb))) |e| if (e.rec) |c| if (off > c) continue;
         if (r.existed) {
             tmp.reset();
             if (write(r.path, &.{r.bytes}, &tmp)) {
@@ -171,6 +170,16 @@ pub fn undo(write: *const fn ([]const u8, []const []const u8, *Buf) bool, out: *
             } else out.print("could not remove {s}\n", .{r.path});
         }
     }
+    // each command's list of what its first tree left out
+    off = first.?;
+    while (off < log.len) {
+        const r = at(off);
+        if (r.shell) {
+            var lb: [700]u8 = undefined;
+            _ = linux.unlink(leftFile(&lb, r));
+        }
+        off = r.end;
+    }
     log.truncate(first.?);
     return n;
 }
@@ -181,13 +190,12 @@ pub fn undo(write: *const fn ([]const u8, []const []const u8, *Buf) bool, out: *
 /// copies every file into the shadow repository: 1.8-3.2 s for 22k files / 500 MB, 0.9 s for
 /// 9.6k files; the session's first gets more time for it. Later ones look only at what changed
 /// (20-45 ms there) and run around every command, so they must stay short. Over the limit the
-/// session stops tracking commands, and the folder is remembered as too big for `too_big_days`.
+/// session stops tracking commands (that session only: a command could cause a timeout).
 const first_ms = 5000;
 const next_ms = 2000;
 const list_max = 100; // paths listed per turn; the rest are counted
 const keep_days = 7; // what an undo undid stays in the shadow repository (refs/undo/*)
 const stale_days = 30; // a shadow repository no session used for this long is deleted
-const too_big_days = 7;
 const day = 86400;
 
 var shell: enum { unknown, on, off } = .unknown;
@@ -243,12 +251,6 @@ fn own(buf: []u8, name: []const u8) [:0]const u8 {
     return std.fmt.bufPrintZ(buf, "{s}/s-{d}-{s}", .{ shadow, linux.getpid(), name }) catch buf[0..0 :0];
 }
 
-fn ageDays(path: [*:0]const u8) ?i64 {
-    var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(linux.AT.FDCWD, path, 0, .{ .MTIME = true }, &st)) != .SUCCESS) return null;
-    return @divFloor(sys.wallSec() - st.mtime.sec, day);
-}
-
 /// The shadow repository for `work` under `state` (awl's session folder, which commands cannot
 /// see: the sandbox hides it, so nothing they do reaches git's config or hooks there).
 fn setup(state: []const u8) void {
@@ -256,7 +258,6 @@ fn setup(state: []const u8) void {
     shadow = std.fmt.bufPrint(&dir_b, "{s}/undo/{x:0>16}", .{ state, std.hash.Wyhash.hash(0, work) }) catch return;
     var pb: [700]u8 = undefined;
     var qb: [700]u8 = undefined;
-    if (ageDays(inShadow(&pb, "too-big"))) |d| if (d < too_big_days) return stopShell("an earlier session found the working directory too big to snapshot in time");
     session.mkdirs(inShadow(&pb, "empty"));
     session.mkdirs(inShadow(&pb, "info"));
     // git finds no other git to run, so it never runs one in a nested repository (with that
@@ -405,7 +406,12 @@ fn runGit(args: []const [*:0]const u8, in: ?[*:0]const u8, out: ?*Buf, deadline:
         _ = linux.dup2(p[1], 1);
         _ = linux.dup2(@intCast(devnull), 2);
         sys.unblockAll();
-        if (linux.errno(stdin) == .SUCCESS and linux.errno(linux.chdir(work.ptr)) == .SUCCESS) _ = linux.execve(git.ptr, &argv, &env);
+        if (linux.errno(stdin) == .SUCCESS and linux.errno(linux.chdir(work.ptr)) == .SUCCESS) {
+            // in the sandbox, git reads only what commands can (a folder swapped for a link to
+            // ~/.ssh while it walks leads nowhere); without one there is nothing to keep it from
+            if (sandbox.on) sandbox.execGit(&argv, &env, work.ptr, shadow);
+            _ = linux.execve(git.ptr, &argv, &env);
+        }
         linux.exit_group(127);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
@@ -471,15 +477,13 @@ fn tree(tb: *[40]u8) bool {
         }
     }
     _ = linux.unlink(own(&pb, "index"));
-    const slow = sys.nowNs() >= deadline;
-    if (slow) _ = writeFile(inShadow(&pb, "too-big"), "", false);
-    stopShell(if (slow) "a snapshot of the working directory took too long (it is too big)" else "git could not snapshot the working directory");
+    stopShell(if (sys.nowNs() >= deadline) "a snapshot of the working directory took too long (it is too big)" else "git could not snapshot the working directory");
     return false;
 }
 
 /// Before add: nested repositories (never added: a gitlink in the index makes git look inside
-/// it) and files over 16 MB (not copied on every command) go into this session's excludes,
-/// and out of the index if they are in it.
+/// it), files over 16 MB (not copied on every command) and unreadable files go into this
+/// session's excludes, and out of the index if they are in it.
 fn leaveOut(deadline: u64) bool {
     var o = Buf.init(256 << 20);
     defer o.free();
@@ -496,10 +500,13 @@ fn leaveOut(deadline: u64) bool {
             var ab: [4200]u8 = undefined;
             var st: linux.Statx = undefined;
             const abs = std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ work, p }) catch return false;
-            if (linux.errno(linux.statx(linux.AT.FDCWD, abs, linux.AT.SYMLINK_NOFOLLOW, .{ .SIZE = true }, &st)) != .SUCCESS or st.size <= max_file) continue;
+            if (linux.errno(linux.statx(linux.AT.FDCWD, abs, linux.AT.SYMLINK_NOFOLLOW, .{ .SIZE = true, .TYPE = true }, &st)) != .SUCCESS) continue;
+            // unreadable: add would keep the index's old entry for it, and undo would write that back
+            const unreadable = st.mode & linux.S.IFMT == linux.S.IFREG and linux.errno(linux.faccessat(linux.AT.FDCWD, abs, linux.R_OK, 0)) != .SUCCESS;
+            if (st.size <= max_file and !unreadable) continue;
             rm.add(p);
             rm.byte(0);
-            if (!inList(skipped.items(), p)) {
+            if (!unreadable and !inList(skipped.items(), p)) {
                 skipped.add(p);
                 skipped.byte(0);
             }
@@ -558,24 +565,38 @@ fn emptyDir(rel: []const u8) bool {
     return true;
 }
 
+/// The turn's newest shell record.
 fn shellRec(tn: u32) ?usize {
     var o: usize = 0;
+    var found: ?usize = null;
     while (o < log.len) {
         const r = at(o);
-        if (r.turn == tn and r.shell) return o;
+        if (r.turn == tn and r.shell) found = o;
         o = r.end;
     }
-    return null;
+    return found;
 }
 
-/// Before a command: the turn's first records the working directory as it is, and what that
-/// tree leaves out (ignored, unreadable, too big, nested repositories, empty folders): undo
-/// never removes a path that was there.
+var left_seq: u32 = 0;
+
+/// The file that holds what a shell record's first tree left out.
+fn leftFile(buf: []u8, r: Rec) [:0]const u8 {
+    var nb: [32]u8 = undefined;
+    return own(buf, std.fmt.bufPrint(&nb, "left-{d}", .{std.mem.readInt(u32, r.bytes[80..84], .little)}) catch "left");
+}
+
+/// Before a command: the working directory as it is. A turn keeps one record per stretch of
+/// commands with nothing else between them: when the tree is what the last command left, that
+/// stretch goes on; else (an editor saved, a background job wrote) a new one starts, and what
+/// changed in between is not the turn's to undo. A new stretch also records what its first tree
+/// leaves out (ignored, unreadable, too big, nested repositories, empty folders), in the shadow
+/// repository: undo never removes a path that was there.
 pub fn shellBefore() void {
     if (shell == .unknown) shellInit();
-    if (shell != .on or shellRec(turn) != null) return;
+    if (shell != .on) return;
     var tb: [40]u8 = undefined;
     if (!tree(&tb)) return;
+    if (shellRec(turn)) |o| if (std.mem.eql(u8, at(o).bytes[40..80], &tb)) return;
     var lo = Buf.init(256 << 20);
     defer lo.free();
     if (runGit(&.{ "ls-files", "-z", "-o", "--directory" }, null, &lo, sys.nowNs() + next_ms * std.time.ns_per_ms) != 0) return stopShell("git could not list what the snapshot leaves out");
@@ -590,40 +611,30 @@ pub fn shellBefore() void {
         w += keep.len + 1;
     }
     lo.truncate(w);
+    left_seq += 1;
+    var bytes: [84]u8 = undefined;
+    @memcpy(bytes[0..40], &tb);
+    @memcpy(bytes[40..80], &tb);
+    std.mem.writeInt(u32, bytes[80..84], left_seq, .little);
+    var lb: [700]u8 = undefined;
+    if (!writeFile(leftFile(&lb, .{ .turn = turn, .existed = false, .shell = true, .path = "", .bytes = &bytes, .end = 0 }), lo.items(), false)) return stopShell("could not write to the shadow repository");
     const start = log.len;
     var hdr: [11]u8 = undefined;
     std.mem.writeInt(u32, hdr[0..4], turn, .little);
     hdr[4] = 2;
     std.mem.writeInt(u16, hdr[5..7], 0, .little);
-    std.mem.writeInt(u32, hdr[7..11], @intCast(80 + lo.len), .little);
+    std.mem.writeInt(u32, hdr[7..11], bytes.len, .little);
     log.add(&hdr);
-    log.add(&tb);
-    log.add(&tb);
-    log.add(lo.items());
-    if (log.len != start + 91 + lo.len) log.truncate(start); // log full
+    log.add(&bytes);
+    if (log.len != start + hdr.len + bytes.len) log.truncate(start); // log full
 }
 
-/// After a command, or a write or edit in a turn that ran one: the turn's last tree.
+/// After a command: where the turn's stretch of commands has got to.
 pub fn shellAfter() void {
     if (shell != .on) return;
     const o = shellRec(turn) orelse return;
     var tb: [40]u8 = undefined;
     if (tree(&tb)) @memcpy(log.items()[o + 11 + 40 ..][0..40], &tb);
-}
-
-/// The next entry of `git diff-tree -z --name-status` output.
-fn nextEntry(diff: []const u8, pos: *usize) ?struct { status: u8, path: []const u8 } {
-    const a = pos.*;
-    const s_end = std.mem.indexOfScalarPos(u8, diff, a, 0) orelse return null;
-    const p_end = std.mem.indexOfScalarPos(u8, diff, s_end + 1, 0) orelse return null;
-    pos.* = p_end + 1;
-    return .{ .status = if (s_end > a) diff[a] else '?', .path = diff[s_end + 1 .. p_end] };
-}
-
-fn changed(diff: []const u8, path: []const u8) bool {
-    var pos: usize = 0;
-    while (nextEntry(diff, &pos)) |e| if (std.mem.eql(u8, e.path, path)) return true;
-    return false;
 }
 
 /// A path the write and edit tools saved, as git names it: resolved like the tools resolve it
@@ -714,130 +725,242 @@ fn removeAt(path: []const u8, dir: bool) bool {
     return linux.errno(linux.unlinkat(dfd, leafOf(path, &lb), if (dir) linux.AT.REMOVEDIR else 0)) == .SUCCESS;
 }
 
-/// Put back what the turn's commands changed. Every path that differs between the turn's first
-/// and last tree goes back to the first, except: one a write or edit saved before that first
-/// tree (that record is older), one that changed again since the turn (someone else's: left
-/// alone), and, among paths that are new in the last tree, one the first tree left out (it was
-/// there: an ignored file, a nested repository). All git work happens before any file changes:
-/// if git fails, nothing changes and the turn stays (null). Removed and overwritten files stay
-/// in the shadow repository for `keep_days` (refs/undo/<time>-<pid>-<turn>, the turn's last tree).
-fn shellUndo(first: usize, sh: usize, p: *Buf, out: *Buf) ?usize {
-    const r = at(sh);
-    var trees: [3][41]u8 = undefined;
-    const pre = sys.z(&trees[0], r.bytes[0..40]);
-    const post = sys.z(&trees[1], r.bytes[40..80]);
-    const left = r.bytes[80..];
-    var cb: [40]u8 = undefined;
-    if (!tree(&cb)) return giveUp(sh, out);
-    const now = sys.z(&trees[2], &cb);
-    var c = Buf.init(256 << 20); // changed since the turn
-    defer c.free();
-    var ls = Buf.init(256 << 20); // the first tree: modes, objects and folders
-    defer ls.free();
-    const dl = sys.nowNs() + 60 * std.time.ns_per_s;
-    var rb: [100]u8 = undefined;
-    const ref = std.fmt.bufPrintZ(&rb, "refs/undo/{d}-{d}-{d}", .{ sys.wallSec(), linux.getpid(), r.turn }) catch return giveUp(sh, out);
-    if (runGit(&.{ "diff-tree", "-r", "-z", "--no-renames", "--name-status", pre, post }, null, p, dl) != 0 or
-        runGit(&.{ "diff-tree", "-r", "-z", "--no-renames", "--name-status", post, now }, null, &c, dl) != 0 or
-        runGit(&.{ "ls-tree", "-r", "-t", "-z", "--full-tree", pre }, null, &ls, dl) != 0 or
-        runGit(&.{ "update-ref", ref, post }, null, null, dl) != 0) return giveUp(sh, out);
-    // the objects to write back, in diff order
+/// What a turn's commands changed, path by path: the first stretch that changed each one, and
+/// the file's mode and object before it (all zeros: it did not exist).
+/// What happened to one path in a turn: the first command that changed it (its record, and the
+/// file's mode and object before: all zeros, it did not exist), the turn's first write or edit of
+/// it, and whether it changed between the turn's commands or since the turn.
+const Info = struct { rec: ?usize = null, ri: usize = 0, mode: []const u8 = "", sha: []const u8 = "", write: ?usize = null, between: bool = false, since: bool = false };
+const Plan = struct {
+    a: std.mem.Allocator,
+    paths: std.StringHashMap(Info), // its keys and values point into d
+    d: Buf = Buf.init(256 << 20), // the trees' diffs
+    fn init(a: std.mem.Allocator) Plan {
+        return .{ .a = a, .paths = std.StringHashMap(Info).init(a) };
+    }
+    fn at(p: *Plan, path: []const u8) ?*Info {
+        const g = p.paths.getOrPut(path) catch return null;
+        if (!g.found_existing) g.value_ptr.* = .{};
+        return g.value_ptr;
+    }
+};
+
+const Action = enum { restore, remove, changed, between, existed, big, guarded, skip };
+const Item = struct { path: []const u8, act: Action, mode: []const u8, sha: []const u8, ri: usize };
+
+/// `git diff-tree -r -z --raw` entries: ":<mode> <mode> <sha> <sha> <status>\0<path>\0".
+fn nextRaw(d: []const u8, pos: *usize) ?struct { mode: []const u8, sha: []const u8, path: []const u8 } {
+    const h_end = std.mem.indexOfScalarPos(u8, d, pos.*, 0) orelse return null;
+    const p_end = std.mem.indexOfScalarPos(u8, d, h_end + 1, 0) orelse return null;
+    const h = d[pos.*..h_end];
+    pos.* = p_end + 1;
+    if (h.len < 1 + 7 + 7 + 41) return null;
+    return .{ .mode = h[1..7], .sha = h[15..55], .path = d[h_end + 1 .. p_end] };
+}
+
+/// Diff two trees into `into` (appended); false if git failed.
+fn diffInto(into: *Buf, a: []const u8, b: []const u8, deadline: u64) bool {
+    var ab: [41]u8 = undefined;
+    var bb: [41]u8 = undefined;
+    return runGit(&.{ "diff-tree", "-r", "-z", "--no-renames", "--raw", sys.z(&ab, a), sys.z(&bb, b) }, null, into, deadline) == 0;
+}
+
+fn deadlineFor(s: u64) u64 {
+    return sys.nowNs() + s * std.time.ns_per_s;
+}
+
+/// Put back what the turn's commands changed: each path one of its commands changed goes back as
+/// it was before the first command that changed it, except:
+/// - a write or edit saved it before that command (that record is older);
+/// - it also changed between the turn's commands, or since the turn, and not by a write or edit
+///   of the turn (someone else's: an editor, a background job, another session): left alone;
+/// - it is new, and the command's first tree left it out (it was there: ignored, a nested
+///   repository): left alone;
+/// - a guarded file (AGENTS.md, .agents, the git folder) or one the guard moved aside.
+/// All git work happens before any file changes: if git fails, nothing changes and the turn's
+/// commands are passed over on the next /undo (null). What it removes or overwrites stays in the
+/// shadow repository for `keep_days` (refs/undo/<time>-<pid>-<turn>, the turn's last tree).
+fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
+    const a = plan.a;
+    var recs: [4096]usize = undefined; // the turn's shell records, oldest first
+    var nr: usize = 0;
+    var o = first;
+    while (o < log.len and nr < recs.len) {
+        const r = at(o);
+        if (r.turn == tn and r.shell) {
+            recs[nr] = o;
+            nr += 1;
+        }
+        o = r.end;
+    }
+    var nb: [40]u8 = undefined;
+    if (!tree(&nb)) return giveUp(first, tn, out);
+    const last_tree = at(recs[nr - 1]).bytes[40..80];
+    // the turn's writes and edits, by path as git names it
+    o = first;
+    while (o < log.len) {
+        const r = at(o);
+        if (r.turn == tn and !r.shell) {
+            var rb: [4096]u8 = undefined;
+            const e = plan.at(a.dupe(u8, relPath(r.path, &rb)) catch return giveUp(first, tn, out)) orelse return giveUp(first, tn, out);
+            if (e.write == null) e.write = o;
+        }
+        o = r.end;
+    }
+    const d = &plan.d;
+    // what each command changed, what changed between them, and what changed since
+    for (0..nr + 1) |i| {
+        const from = if (i == 0) null else at(recs[i - 1]).bytes[40..80];
+        const to = if (i < nr) at(recs[i]).bytes[0..40] else &nb;
+        if (from) |f| {
+            const start = d.len;
+            if (!diffInto(d, f, to, deadlineFor(60))) return giveUp(first, tn, out);
+            var pos = start;
+            while (nextRaw(d.items(), &pos)) |e| {
+                const x = plan.at(e.path) orelse return giveUp(first, tn, out);
+                if (i < nr) x.between = true else x.since = true;
+            }
+        }
+        if (i == nr) break;
+        const start = d.len;
+        if (!diffInto(d, to, at(recs[i]).bytes[40..80], deadlineFor(60))) return giveUp(first, tn, out);
+        var pos = start;
+        while (nextRaw(d.items(), &pos)) |e| {
+            const x = plan.at(e.path) orelse return giveUp(first, tn, out);
+            if (x.rec == null) x.* = .{ .rec = recs[i], .ri = i, .mode = e.mode, .sha = e.sha, .write = x.write, .between = x.between };
+        }
+    }
+    var lefts: [recs.len]?[]const u8 = @splat(null);
+    // decide once per path, in path order
+    var items: std.ArrayList(Item) = .empty;
+    var it = plan.paths.iterator();
+    while (it.next()) |kv| {
+        const p = kv.key_ptr.*;
+        const e = kv.value_ptr.*;
+        const rec = e.rec orelse continue;
+        const act: Action = blk: {
+            if (e.write) |wo| if (wo < rec) break :blk .skip;
+            if (std.mem.indexOf(u8, p, ".awl-refused") != null or guarded(p)) break :blk .guarded;
+            if (inList(skipped.items(), p)) break :blk .big;
+            if (e.write == null and e.between) break :blk .between;
+            if (e.write == null and e.since) break :blk .changed;
+            if (std.mem.allEqual(u8, e.sha, '0')) {
+                if (lefts[e.ri] == null) {
+                    var lb: [700]u8 = undefined;
+                    lefts[e.ri] = readAll(a, leftFile(&lb, at(rec))) orelse return giveUp(first, tn, out);
+                }
+                break :blk if (covered(lefts[e.ri].?, p)) .existed else .remove;
+            }
+            break :blk .restore;
+        };
+        items.append(a, .{ .path = p, .act = act, .mode = e.mode, .sha = e.sha, .ri = e.ri }) catch return giveUp(first, tn, out);
+    }
+    std.sort.heap(Item, items.items, {}, struct {
+        fn lt(_: void, x: Item, y: Item) bool {
+            return std.mem.lessThan(u8, x.path, y.path);
+        }
+    }.lt);
+    // the objects to write back: their sizes first, so the buffer is just big enough
     var want = Buf.init(64 << 20);
     defer want.free();
-    var pos: usize = 0;
-    while (nextEntry(p.items(), &pos)) |e| if (decide(first, sh, e.status, e.path, c.items(), left) == .restore) {
-        const ent = lookup(ls.items(), e.path) orelse return giveUp(sh, out);
-        want.add(ent.sha);
+    for (items.items) |x| if (x.act == .restore) {
+        want.add(x.sha);
         want.byte('\n');
     };
-    var blobs = Buf.init(4 << 30);
-    defer blobs.free();
     var ib: [700]u8 = undefined;
-    if (want.len > 0 and (want.full() or !writeFile(own(&ib, "in"), want.items(), false) or
-        runGit(&.{ "cat-file", "--batch" }, own(&ib, "in").ptr, &blobs, dl) != 0)) return giveUp(sh, out);
+    var blobs = Buf.init(4096);
+    defer blobs.free();
+    var rb: [100]u8 = undefined;
+    const ref = std.fmt.bufPrintZ(&rb, "refs/undo/{d}-{d}-{d}", .{ sys.wallSec(), linux.getpid(), tn }) catch return giveUp(first, tn, out);
+    var lt: [41]u8 = undefined;
+    if (runGit(&.{ "update-ref", ref, sys.z(&lt, last_tree) }, null, null, deadlineFor(60)) != 0) return giveUp(first, tn, out);
+    if (want.len > 0) {
+        var sizes = Buf.init(64 << 20);
+        defer sizes.free();
+        if (want.full() or !writeFile(own(&ib, "in"), want.items(), false) or
+            runGit(&.{ "cat-file", "--batch-check" }, own(&ib, "in").ptr, &sizes, deadlineFor(60)) != 0) return giveUp(first, tn, out);
+        var total: usize = 0;
+        var lines = std.mem.splitScalar(u8, sizes.items(), '\n');
+        while (lines.next()) |l| total += 70 + (std.fmt.parseInt(usize, l[(std.mem.lastIndexOfScalar(u8, l, ' ') orelse continue) + 1 ..], 10) catch 0);
+        if (total > restore_max) {
+            out.print("more than {d} MB to put back at once\n", .{restore_max >> 20});
+            return giveUp(first, tn, out);
+        }
+        blobs = Buf.init(total + 4096);
+        if (runGit(&.{ "cat-file", "--batch" }, own(&ib, "in").ptr, &blobs, deadlineFor(120)) != 0) return giveUp(first, tn, out);
+    }
     // removals first: a folder that became a file (or a link) frees its place
     var n: usize = 0;
-    pos = 0;
-    while (nextEntry(p.items(), &pos)) |e| switch (decide(first, sh, e.status, e.path, c.items(), left)) {
+    for (items.items) |x| switch (x.act) {
         .remove => {
-            if (!removeAt(e.path, false)) {
-                out.print("could not remove {s}\n", .{e.path});
+            if (!removeAt(x.path, false)) {
+                out.print("could not remove {s}\n", .{x.path});
                 continue;
             }
-            if (n < list_max) out.print("removed {s} (created by that turn)\n", .{e.path});
+            if (n < list_max) out.print("removed {s} (created by that turn)\n", .{x.path});
             n += 1;
-            // and the folders that held only it, unless they were there before
-            var d = e.path;
-            while (std.mem.lastIndexOfScalar(u8, d, '/')) |k| {
-                d = d[0..k];
-                var db: [4097]u8 = undefined;
-                const slash = std.fmt.bufPrint(&db, "{s}/", .{d}) catch break;
-                if (isTree(ls.items(), d) or covered(left, d) or covered(left, slash) or !removeAt(d, true)) break;
+            // and the folders that held only it, unless they were there (empty: in the left-out list)
+            var dp = x.path;
+            while (std.mem.lastIndexOfScalar(u8, dp, '/')) |k| {
+                dp = dp[0..k];
+                if (covered(lefts[x.ri].?, dp) or !removeAt(dp, true)) break;
             }
         },
-        .changed => out.print("left alone (changed since that turn): {s}\n", .{e.path}),
-        .existed => out.print("left alone (it was there before that turn, untracked): {s}\n", .{e.path}),
-        .big => out.print("left alone (over 16 MB, not tracked): {s}\n", .{e.path}),
+        .changed => out.print("left alone (changed since that turn): {s}\n", .{x.path}),
+        .between => out.print("left alone (changed between that turn's commands, not by them): {s}\n", .{x.path}),
+        .existed => out.print("left alone (it was there before that turn, untracked): {s}\n", .{x.path}),
+        .big => out.print("left alone (over 16 MB, not tracked): {s}\n", .{x.path}),
+        .guarded => out.print("left alone (guarded): {s}\n", .{x.path}),
         .restore, .skip => {},
     };
     var bpos: usize = 0;
-    pos = 0;
-    while (nextEntry(p.items(), &pos)) |e| if (decide(first, sh, e.status, e.path, c.items(), left) == .restore) {
-        const ent = lookup(ls.items(), e.path).?;
+    for (items.items) |x| if (x.act == .restore) {
         const body = nextBlob(blobs.items(), &bpos) orelse {
-            out.print("could not restore {s}\n", .{e.path});
+            out.print("could not restore {s}\n", .{x.path});
             break;
         };
-        if (putBack(e.path, ent.mode, body)) {
-            if (n < list_max) out.print("restored {s}\n", .{e.path});
+        if (putBack(x.path, x.mode, body)) {
+            if (n < list_max) out.print("restored {s}\n", .{x.path});
             n += 1;
-        } else out.print("could not restore {s}\n", .{e.path});
+        } else out.print("could not restore {s}\n", .{x.path});
     };
     if (n > list_max) out.print("and {d} more\n", .{n - list_max});
     return n;
 }
 
+const restore_max = 256 << 20; // bytes one undo puts back at once
+
+fn guarded(rel: []const u8) bool {
+    var ab: [4200]u8 = undefined;
+    return sandbox.guardedPath(std.fmt.bufPrint(&ab, "{s}/{s}", .{ work, rel }) catch return true);
+}
+
+fn readAll(a: std.mem.Allocator, path: []const u8) ?[]const u8 {
+    const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch return null;
+    defer sys.close(fd);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return null;
+    const b = a.alloc(u8, st.size) catch return null;
+    var got: usize = 0;
+    while (got < b.len) {
+        const k = sys.read(fd, b[got..]) catch return null;
+        if (k == 0) return null;
+        got += k;
+    }
+    return b;
+}
+
 /// git failed before any file changed: say so, and let the next /undo pass over the commands'
 /// part of that turn (its trees made equal) rather than block every older turn.
-fn giveUp(sh: usize, out: *Buf) ?usize {
+fn giveUp(first: usize, tn: u32, out: *Buf) ?usize {
     out.print("could not undo what commands changed in that turn ({s}); nothing was changed. /undo again to undo the rest of that turn without it\n", .{if (shell == .off) shell_why else "git failed"});
-    @memcpy(log.items()[sh + 11 + 40 ..][0..40], log.items()[sh + 11 ..][0..40]);
-    return null;
-}
-
-const Action = enum { restore, remove, changed, existed, big, skip };
-
-fn decide(first: usize, sh: usize, status: u8, path: []const u8, since: []const u8, left: []const u8) Action {
-    if (savedBefore(first, sh, path)) return .skip;
-    if (inList(skipped.items(), path)) return .big;
-    if (changed(since, path)) return .changed;
-    if (status == 'A') return if (covered(left, path)) .existed else .remove;
-    return .restore;
-}
-
-/// The entry for `path` in `ls-tree -r -t -z` output: "<mode> <type> <sha>\t<path>".
-fn lookup(ls: []const u8, path: []const u8) ?struct { mode: []const u8, sha: []const u8 } {
-    var it = std.mem.splitScalar(u8, ls, 0);
-    while (it.next()) |e| {
-        const tab = std.mem.indexOfScalar(u8, e, '\t') orelse continue;
-        if (!std.mem.eql(u8, e[tab + 1 ..], path)) continue;
-        var f = std.mem.splitScalar(u8, e[0..tab], ' ');
-        const mode = f.next() orelse return null;
-        const kind = f.next() orelse return null;
-        const sha = f.next() orelse return null;
-        if (!std.mem.eql(u8, kind, "blob")) return null;
-        return .{ .mode = mode, .sha = sha };
+    var o = first;
+    while (o < log.len) {
+        const r = at(o);
+        if (r.turn == tn and r.shell) @memcpy(log.items()[o + 11 + 40 ..][0..40], log.items()[o + 11 ..][0..40]);
+        o = r.end;
     }
     return null;
-}
-
-fn isTree(ls: []const u8, path: []const u8) bool {
-    var it = std.mem.splitScalar(u8, ls, 0);
-    while (it.next()) |e| {
-        const tab = std.mem.indexOfScalar(u8, e, '\t') orelse continue;
-        if (std.mem.eql(u8, e[tab + 1 ..], path) and std.mem.indexOf(u8, e[0..tab], " tree ") != null) return true;
-    }
-    return false;
 }
 
 /// The next object of `cat-file --batch` output: "<sha> blob <size>\n<bytes>\n".
@@ -850,18 +973,6 @@ fn nextBlob(b: []const u8, pos: *usize) ?[]const u8 {
     if (nl + 1 + size + 1 > b.len) return null;
     pos.* = nl + 1 + size + 1;
     return b[nl + 1 .. nl + 1 + size];
-}
-
-/// `path` has a write or edit record of this turn older than its first tree.
-fn savedBefore(first: usize, sh: usize, path: []const u8) bool {
-    var o = first;
-    while (o < sh) {
-        const r = at(o);
-        var rb: [4096]u8 = undefined;
-        if (!r.shell and std.mem.eql(u8, relPath(r.path, &rb), path)) return true;
-        o = r.end;
-    }
-    return false;
 }
 
 const t = std.testing;
@@ -920,15 +1031,17 @@ test "skipDir: /, the home folder and a folder holding awl's state are not track
 }
 
 test "diff-tree and cat-file output, covered, excludeLine and plainPath" {
-    const d = "M\x00a.txt\x00A\x00sub/new\x00D\x00gone\x00";
+    const z = "0000000000000000000000000000000000000000";
+    const d = ":100644 100755 " ++ "a" ** 40 ++ " " ++ "b" ** 40 ++ " M\x00a.txt\x00:000000 100644 " ++ z ++ " " ++ "c" ** 40 ++ " A\x00sub/new\x00";
     var pos: usize = 0;
-    const e1 = nextEntry(d, &pos).?;
-    try t.expectEqual(@as(u8, 'M'), e1.status);
+    const e1 = nextRaw(d, &pos).?;
+    try t.expectEqualStrings("100644", e1.mode);
+    try t.expectEqualStrings("a" ** 40, e1.sha);
     try t.expectEqualStrings("a.txt", e1.path);
-    try t.expectEqualStrings("sub/new", nextEntry(d, &pos).?.path);
-    try t.expectEqual(@as(u8, 'D'), nextEntry(d, &pos).?.status);
-    try t.expect(nextEntry(d, &pos) == null);
-    try t.expect(changed(d, "gone") and !changed(d, "sub"));
+    const e2 = nextRaw(d, &pos).?;
+    try t.expectEqualStrings("sub/new", e2.path);
+    try t.expectEqualStrings(z, e2.sha);
+    try t.expect(nextRaw(d, &pos) == null);
     var bp: usize = 0;
     const b = "aa blob 3\nx\ny\nbb blob 0\n\n";
     try t.expectEqualStrings("x\ny", nextBlob(b, &bp).?);
@@ -1040,7 +1153,7 @@ test "1: git never runs in a nested repository, even with a gitlink left in the 
     try f.init("nested");
     defer f.deinit();
     var cb: [600]u8 = undefined;
-    f.sh(try std.fmt.bufPrint(&cb, "mkdir sub && cd sub && git init -q && echo x >x && git add x && git -c user.name=t -c user.email=t@t commit -qm m && git config core.fsmonitor 'touch {s}/ran; false'", .{f.d}));
+    f.sh(try std.fmt.bufPrint(&cb, "mkdir sub && cd sub && git init -q && echo x >x && git add x && git -c user.name=t -c user.email=t@t commit -qm m && git config core.fsmonitor ': >{s}/ran; false'", .{f.d}));
     var tb: [40]u8 = undefined;
     try t.expect(tree(&tb));
     f.sh("echo changed >sub/x");
@@ -1186,10 +1299,153 @@ test "7: when git fails nothing changes and the turn stays; a killed git leaves 
     try t.expect(sys.exists(inShadow(&lb, "index.lock")));
 }
 
+test "R2: a file made unreadable between turns is left out, not written back with its old bytes" {
+    var f = Fix{};
+    try f.init("stale");
+    defer f.deinit();
+    f.sh("echo v1 >x");
+    var tb: [40]u8 = undefined;
+    try t.expect(tree(&tb)); // an earlier turn (or session) recorded x
+    f.sh("sleep 1; echo v2-user >x; chmod 000 x"); // the user, between turns
+    var out = Buf.init(8192);
+    defer out.free();
+    _ = f.turnUndo("chmod 644 x", &out);
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("v2-user\n", try f.read("x", &rb));
+}
+
+test "R3: what changes between a turn's commands, not by them, is left alone" {
+    var f = Fix{};
+    try f.init("between");
+    defer f.deinit();
+    f.sh("echo one >a.txt");
+    newTurn();
+    shellBefore();
+    f.sh("echo cmd >>a.txt; echo cmd >b.txt");
+    shellAfter();
+    f.sh("echo user-edit >a.txt; echo user-new >notes.txt"); // the user's editor, between two commands
+    shellBefore();
+    f.sh("echo cmd2 >c.txt");
+    shellAfter();
+    var out = Buf.init(8192);
+    defer out.free();
+    try t.expectEqual(@as(usize, 2), undo(&fakeWrite, &out));
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("user-edit\n", try f.read("a.txt", &rb));
+    try t.expect(f.has("notes.txt") and !f.has("b.txt") and !f.has("c.txt"));
+}
+
+test "R5: command, write, command back: the file is as before the turn, not as the write found it" {
+    var f = Fix{};
+    try f.init("cwc");
+    defer f.deinit();
+    f.sh("echo v0 >p.txt");
+    var tmp = Buf.init(4096);
+    defer tmp.free();
+    var pb: [200]u8 = undefined;
+    newTurn();
+    shellBefore();
+    f.sh("echo v1 >p.txt");
+    shellAfter();
+    try t.expect(snapshot(f.path("p.txt", &pb)));
+    _ = fakeWrite(f.path("p.txt", &pb), &.{"v2\n"}, &tmp);
+    shellBefore();
+    f.sh("echo v0 >p.txt; echo z >other.txt");
+    shellAfter();
+    var out = Buf.init(4096);
+    defer out.free();
+    _ = undo(&fakeWrite, &out);
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("v0\n", try f.read("p.txt", &rb));
+    try t.expect(!f.has("other.txt"));
+}
+
+test "R6: a guarded file the guard moved aside stays moved aside" {
+    var f = Fix{};
+    try f.init("guard");
+    defer f.deinit();
+    f.sh("echo good >AGENTS.md");
+    const saved = .{ sandbox.enforce, sandbox.root };
+    sandbox.enforce = true;
+    sandbox.root = work;
+    defer sandbox.enforce = saved[0];
+    defer sandbox.root = saved[1];
+    newTurn();
+    shellBefore();
+    // a command rewrote AGENTS.md; the guard (sweepGuarded, before the tree after it) moved it aside
+    f.sh("echo evil >AGENTS.md; mv AGENTS.md AGENTS.md.awl-refused; echo y >b.txt");
+    shellAfter();
+    var out = Buf.init(4096);
+    defer out.free();
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expect(!f.has("AGENTS.md") and f.has("AGENTS.md.awl-refused") and !f.has("b.txt"));
+}
+
+test "rewind goes on past a turn whose commands could not be undone" {
+    var f = Fix{};
+    try f.init("rewind");
+    defer f.deinit();
+    f.sh("echo one >a.txt");
+    var tmp = Buf.init(4096);
+    defer tmp.free();
+    var pb: [200]u8 = undefined;
+    newTurn();
+    const from = turn;
+    try t.expect(snapshot(f.path("a.txt", &pb)));
+    _ = fakeWrite(f.path("a.txt", &pb), &.{"two\n"}, &tmp);
+    newTurn();
+    shellBefore();
+    f.sh("echo new >b.txt");
+    shellAfter();
+    const saved = git;
+    git = "/nonexistent/git";
+    defer git = saved;
+    var out = Buf.init(4096);
+    defer out.free();
+    _ = undoFrom(from, &fakeWrite, &out);
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("one\n", try f.read("a.txt", &rb)); // the older turn was undone
+    try t.expectEqual(@as(u32, 0), newest());
+}
+
+test "what a first tree leaves out is kept in the shadow repository, not in the undo log" {
+    var f = Fix{};
+    try f.init("leftlog");
+    defer f.deinit();
+    f.sh("echo 'ign*/' >.gitignore; i=0; while [ $i -lt 300 ]; do mkdir ign$i; echo x >ign$i/f; i=$((i+1)); done");
+    newTurn();
+    shellBefore();
+    try t.expectEqual(@as(usize, 11 + 84), log.len);
+}
+
+test "a snapshot over its time limit stops tracking for this session only" {
+    var f = Fix{};
+    try f.init("slow");
+    defer f.deinit();
+    var pb: [200]u8 = undefined;
+    var cb: [400]u8 = undefined;
+    const fake = f.path("slowgit", &pb);
+    shTest(try std.fmt.bufPrintZ(&cb, "printf '#!/bin/sh\\nexec /bin/sleep 5\\n' >{s}; chmod +x {s}", .{ fake, fake }));
+    const saved = git;
+    var gb: [200]u8 = undefined;
+    git = try std.fmt.bufPrintZ(&gb, "{s}", .{fake});
+    first_snap = false;
+    var tb: [40]u8 = undefined;
+    try t.expect(!tree(&tb) and shell == .off);
+    try t.expect(std.mem.indexOf(u8, shell_why, "too long") != null);
+    git = saved;
+    var sb: [128]u8 = undefined;
+    setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d})); // the next session
+    try t.expectEqual(.on, shell);
+}
+
 fn shTest(cmd: [*:0]const u8) void {
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd };
     const pid = linux.fork();
     if (pid == 0) {
+        const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+        _ = linux.dup2(@intCast(devnull), 0);
+        _ = linux.dup2(@intCast(devnull), 1); // the test runner talks to the build on stdout
         const env_ = [_:null]?[*:0]const u8{ "PATH=/usr/bin:/bin", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1" };
         _ = linux.execve("/bin/sh", &argv, &env_);
         linux.exit_group(127);

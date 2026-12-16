@@ -251,13 +251,6 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
     }
 }
 
-/// After a write or edit: in a turn that ran a command, /undo's last tree moves with it (a file
-/// changed after the turn's commands is not "changed since the turn").
-fn noteChange(path: []const u8) void {
-    files_changed.note(path);
-    undo.shellAfter();
-}
-
 /// Snapshot `path` for /undo before it changes.
 fn save(path: []const u8) void {
     if (!undo.snapshot(path)) ui.note("{s} is too large for /undo; the change goes ahead", .{path});
@@ -440,7 +433,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
-        if (r.ok) noteChange(path);
+        if (r.ok) files_changed.note(path);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
     } else if (eq(u8, name, "edit")) {
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
@@ -473,7 +466,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             if (!try gate(name, true, path, out)) return r;
             save(path);
             r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
-            if (r.ok) noteChange(path);
+            if (r.ok) files_changed.note(path);
             if (r.ok and !preview) ui.diff(pairs[0].old, pairs[0].new);
             return r;
         }
@@ -483,7 +476,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = editFile(path, pairs[0..n], out);
-        if (r.ok) noteChange(path);
+        if (r.ok) files_changed.note(path);
         if (r.ok and !preview) for (pairs[0..n]) |pp| ui.diff(pp.old, pp.new);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);

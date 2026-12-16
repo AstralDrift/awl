@@ -20,6 +20,7 @@ pub var missing = false; // wanted but no bwrap: the model's commands are refuse
 pub var enforce = false; // path rules apply (everything but AWL_SANDBOX=off)
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
+var extra_rw: []const u8 = ""; // execGit: /undo's shadow repository, writable in that sandbox
 pub var no_net = false; // AWL_NETWORK=off: commands never get the network, not even with approval
 var root_b: [4096]u8 = undefined;
 pub var root: []const u8 = "";
@@ -707,6 +708,7 @@ fn options(a: *Args, with_net: bool) void {
         a.addAll(&.{ "--tmpfs", a.zs.z(sessions) });
         if (session.view_path.len > 0) a.bindIf("--ro-bind", session.view_path);
     }
+    if (extra_rw.len > 0) a.bindIf("--bind", extra_rw);
     // The git folder is a mount point, which nothing can rename or replace: without it a command
     // moves the repository aside and puts one with its own config and hooks in its place, and
     // git runs those outside the sandbox. A .git file (a linked worktree, a submodule) names
@@ -1301,6 +1303,15 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
         linux.exit_group(126);
     }
     execIn(argv, env, cwd, -1, false); // bwrap's --die-with-parent ends the sandbox when we exit
+}
+
+/// In a forked child: git on /undo's shadow repository `repo`, in a sandbox of its own like a
+/// plan-mode command's (no network, the project read-only) with `repo` writable. git walks the
+/// project outside awl's control (a folder swapped for a link meanwhile is followed): in here
+/// it can read only what commands can.
+pub fn execGit(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, repo: []const u8) noreturn {
+    extra_rw = repo;
+    execOnce(argv, env, cwd, false, true);
 }
 
 fn root_z() [*:0]const u8 {
