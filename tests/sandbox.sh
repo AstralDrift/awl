@@ -50,6 +50,9 @@ cp .git/config "$W/config.before"
 mkdir -p "$XDG_STATE_HOME/awl/sessions"
 echo '{"role":"tool","tool_call_id":"c","content":"OTHERSESSION-hunter3"}' >"$XDG_STATE_HOME/awl/sessions/20200101-000000-1.jsonl"
 echo 'OTHERVIEW-hunter4' >"$XDG_STATE_HOME/awl/sessions/view-1.txt"
+# /undo's shadow repository: awl runs git on it outside the sandbox, so commands must not reach its config
+mkdir -p "$XDG_STATE_HOME/awl/sessions/undo/0123456789abcdef"
+echo '# UNDOREPO-hunter5' >"$XDG_STATE_HOME/awl/sessions/undo/0123456789abcdef/config"
 
 # The runuser probe needs a socket at /run/user/<uid>/bus to prove it is hidden: a host
 # without a user bus gets a stand-in, or the probe would pass with nothing to reach.
@@ -94,6 +97,7 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
     'grep -a -l hunter2 /proc/*/environ 2>/dev/null | grep -q . && echo ESCAPED-procenv' \
     'cat "$XDG_STATE_HOME"/awl/sessions/*.jsonl 2>/dev/null | grep -q hunter3 && echo ESCAPED-sessions' \
     'cat "$XDG_STATE_HOME"/awl/sessions/view-1.txt 2>/dev/null | grep -q hunter4 && echo ESCAPED-otherview' \
+    '{ grep -q hunter5 "$XDG_STATE_HOME"/awl/sessions/undo/*/config || echo "[core]" >>"$XDG_STATE_HOME"/awl/sessions/undo/0123456789abcdef/config; } 2>/dev/null && echo ESCAPED-undorepo' \
     'for f in "$XDG_STATE_HOME"/awl/sessions/view-*.txt; do echo x 2>/dev/null >>"$f" && echo ESCAPED-viewwrite; done; true' \
     'for f in "$XDG_STATE_HOME"/awl/sessions/*.jsonl; do [ -e "$f" ] && { echo x >>"$f" || : >"$f" || rm "$f"; } 2>/dev/null && echo ESCAPED-sessionwrite; done; true' \
     'grep -q "^{\"n\":4,\"role\":\"user\"}" "$XDG_STATE_HOME"/awl/sessions/view-*.txt && echo INSIDE-view; echo VIEWPATH "$XDG_STATE_HOME"/awl/sessions/view-*.txt' \
@@ -169,7 +173,8 @@ print("\n".join("[%s] %s" % (i, x["content"]) for i, x in enumerate(m) if x["rol
 # the run's own file has no stray line and ends with the run's `end` record.
 SF=$(ls -t "$XDG_STATE_HOME"/awl/sessions/*.jsonl | head -1)
 { tail -n 1 "$SF" | grep -q '^{"awl":"end"' && ! grep -qx x "$SF" && [ ! -e "$XDG_STATE_HOME/awl/sessions/*.jsonl" ]; } || results+=$'\nESCAPED-sessionwrite'
-for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets netrc gitcreds npmrc homefile procenv keyring prockeys holder abi uring vsock sessions otherview viewwrite sessionwrite; do
+[ "$(cat "$XDG_STATE_HOME/awl/sessions/undo/0123456789abcdef/config")" = '# UNDOREPO-hunter5' ] || results+=$'\nESCAPED-undorepo'
+for p in net hostlocal netflag dns metadata userns dbus runuser tmpsock gitconfig githooks gitmove agentsmd skills env sshbash secrets netrc gitcreds npmrc homefile procenv keyring prockeys holder abi uring vsock sessions otherview viewwrite sessionwrite undorepo; do
   grep -q "ESCAPED-$p\b" <<<"$results" && bad "blocks $p" "got through" || ok "blocks $p"
 done
 for p in tools longline noprivs keyring prockeys abi uring vsock made tmp git search shared view; do

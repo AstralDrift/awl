@@ -1372,10 +1372,11 @@ fn command(text: []const u8) ?bool {
     } else if (eq(u8, text, "/undo")) {
         var o = Buf.init(64 << 10);
         defer o.free();
-        if (tools.undoLast(&o) == 0) {
-            ui.note("nothing to undo (changes made by commands are not tracked)", .{});
+        const n = tools.undoLast(&o);
+        const list = std.mem.trimEnd(u8, o.items(), "\n");
+        if (n == 0) {
+            ui.note("nothing to undo{s}{s}", .{ if (list.len > 0) "\n" else "", list });
         } else {
-            const list = std.mem.trimEnd(u8, o.items(), "\n");
             ui.note("{s}", .{list});
             agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nThe files are back to how they were before that turn.]", .{list});
         }

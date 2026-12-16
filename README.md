@@ -68,7 +68,7 @@ To run one task and exit, for a script or CI:
 - **Esc** stops the turn. What you typed comes back in the prompt.
 - **`@path`** attaches a file to your message. **`!command`** runs a shell command yourself and
   shows the model its output.
-- **`/undo`** puts back the files the last turn wrote or edited (not what its commands changed).
+- **`/undo`** puts back the files the last turn wrote, edited or changed with commands.
   **`/diff`** shows every uncommitted change.
 - **`awl -c`** continues the last conversation in this folder. **`/resume`** picks an older one.
 - **`/mode`** picks how much awl asks: **Supervised** asks before each edit and command,
