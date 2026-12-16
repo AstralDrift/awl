@@ -8,14 +8,19 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 **`/undo` and rewind put back what commands changed.** Before a turn's first command and after each, awl
 records the working directory as a tree in a git repository of its own (`~/.local/state/awl/sessions/undo/`,
-hidden from commands; the project's `.git` is left as it is; `.gitignore`d files are left out). Undo
-restores every file that differs between the turn's first and last tree and removes the files its commands
-created, listed like the write and edit changes; a file the edit tool and then a command changed is put back
-once, as it was before both. Not tracked: without `git`, in your home folder or `/`, once a snapshot takes over
-5 s (the session's first: the first time in a folder, 1.8-3.2 s for 22k files / 500 MB) or 2 s (later ones:
-20 ms there), a background job's changes after the turn's last command, files inside a nested git repository (git
-never runs in one), and in `-p` runs. `/undo` says once when
-the session does not track them.
+hidden from commands; the project's `.git` is left as it is; `.gitignore`d files are left out; bytes stored as
+they are, whatever `.gitattributes` says). Undo puts back every file the turn's commands changed and removes
+the ones they created, listed like the write and edit changes; a file the edit tool and then a command changed
+is put back once, as it was before both. It leaves alone a file changed again since the turn, and never removes
+one that was there untracked (ignored, unreadable, a nested repository's). What it undid stays in that
+repository for 7 days; if git fails, nothing changes. The git awl runs there can run no other git, so it never
+looks inside a nested repository (whose fsmonitor or filters would run outside the sandbox). Not tracked:
+without `git`, in your home folder, `/` or a folder holding awl's state, files over 16 MB, files inside a nested
+repository, once a snapshot takes over 5 s (the session's first: the first time in a folder, 1.8-3.2 s for 22k
+files / 500 MB) or 2 s (later ones: 20-45 ms there; the folder is then skipped for 7 days), a background job's
+changes after the turn's last command, and in `-p` runs. `/undo` says once when the session does not track
+them. A shadow repository no session used for 30 days is deleted; old versions are pruned when a session
+starts alone.
 
 **The advisor** ([docs/advisor.md](docs/advisor.md)). With `AWL_ADVISOR=MODEL` (and `AWL_ADVISOR_URL` for
 another server) the model gets an `advisor` tool. It asks a stronger model for a second

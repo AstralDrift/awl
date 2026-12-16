@@ -83,14 +83,23 @@
   sandboxed.
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
   repeat it to go further back. The model is told what was undone. What the turn's commands
-  changed in the working directory goes back too: before a turn's first command and after each,
-  awl records the working directory in a git repository of its own under
-  `~/.local/state/awl/sessions/undo/` (hidden from commands, which can neither read nor change it;
-  the project's `.git` is left as it is; `.gitignore`d files are left out), and undo restores every file that differs. Not
-  tracked: without `git`, when the working directory is your home folder or `/`, once a snapshot
-  takes over 5 s (the session's first) or 2 s (later ones; `/undo` then says so once), a
-  background job's changes after the turn's last command, files inside a nested git repository
-  (awl never runs git in one: its config could run commands outside the sandbox), and in `-p` runs.
+  changed in the working directory goes back too: before a turn's first command and after each
+  (and after a write or edit once a command ran), awl records the working directory in a git
+  repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can
+  neither read nor change it; the project's `.git` is left as it is; `.gitignore`d files are left
+  out; no line-ending or filter conversion). That git finds no other git to run, so it never runs
+  one in a nested repository, whose config could run commands outside the sandbox. Undo puts each
+  file the commands changed back as it was before the turn, but leaves alone a file changed again
+  since the turn (by you, another session or a background job) and never removes a file that was
+  there before the turn without being in its record (ignored, unreadable, in a nested repository).
+  It acts in each folder through a handle opened without following links, so a link swapped in
+  meanwhile does not move it outside the working directory. What it removed or overwrote stays in
+  that repository for 7 days (`refs/undo/*`). If git fails, nothing changes. Not tracked: without
+  `git`, when the working directory is your home folder, `/` or holds awl's state folder, files
+  over 16 MB (`/undo` names them), files inside a nested git repository, once a snapshot takes
+  over 5 s (the session's first) or 2 s (later ones; that folder is then skipped for 7 days), a
+  background job's changes after the turn's last command, and in `-p` runs. `/undo` says once
+  when the session does not track commands.
 - **Four permission modes**, least to most allowed. `/mode NAME` picks one (Shift-Tab cycles all but Full access); `AWL_MODE` sets
   the first (the value in brackets; the name works too: `supervised`, `auto-accept-edits`, `full-access`).
 

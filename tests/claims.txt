@@ -185,4 +185,8 @@ src/agy.zig | test "find: an agy the model's commands can write (under /tmp, the
 tests/sandbox.sh | ESCAPED-undorepo | commands can neither read nor change /undo's shadow repository (awl runs git on it outside the sandbox)
 tests/tui.py | shell undo: edited, deleted and created file are as before the turn | /undo puts back what the turn's commands changed in the working directory
 tests/tui.py | the project's .git (index, HEAD, every file) is untouched | /undo of commands' changes leaves the project's .git as it is
-src/undo.zig | git never ran the nested repository's config | /undo's snapshots never run git in a nested repository (its fsmonitor or filters would run outside the sandbox)
+src/undo.zig | test "1: git never runs in a nested repository | /undo's snapshots never run git in a nested repository (its fsmonitor or filters would run outside the sandbox)
+src/undo.zig | test "2: undo never removes what was there before | /undo never removes a file that was there before the turn without being in its record (ignored, unreadable, in a nested repository)
+src/undo.zig | test "4: a file changed again after the turn is left alone | /undo leaves alone a file changed again since the turn
+src/undo.zig | test "5: a folder swapped for a link while undo works | /undo acts in each folder through a handle opened without following links: a link swapped in meanwhile does not move it outside the working directory
+src/undo.zig | test "7: when git fails nothing changes | if git fails, /undo changes nothing
