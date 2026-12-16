@@ -230,7 +230,7 @@ const Held = struct {
             const tl = h.tail.items();
             const b = tl[if (std.mem.indexOfScalar(u8, tl, '\n')) |i| i + 1 else 0..]; // no line end at all: keep it whole
             o.add(a);
-            o.print("\x1b[0m\x1b]8;;\x1b\\{s}\u{2026} {d} KB not shown (Ctrl-O / the session view){s}\r\n", .{ muted(), (h.total - a.len - b.len + 1023) / 1024, reset() });
+            o.print("\x1b[0m\x1b]8;;\x1b\\{s}\u{2026} {d} KB not shown (/expand / the session view){s}\r\n", .{ muted(), (h.total - a.len - b.len + 1023) / 1024, reset() });
             o.add(b);
         }
         h.head.free();
@@ -342,7 +342,7 @@ var tail_n: usize = 0;
 pub var think_rows: usize = 6; // AWL_THINK_ROWS: reasoning rows shown while the model thinks in `peek`
 var thought_rows: usize = 0; // rows the last thoughtRows() wrote
 
-/// How much of the model's reasoning shows (AWL_THINK_VIEW, /think, Ctrl-O while it works). A view
+/// How much of the model's reasoning shows (AWL_THINK_VIEW, /think, Ctrl-O). A view
 /// only: what the model is sent and its token budget do not change.
 pub const ThinkView = enum { off, peek, full };
 pub var think_view: ThinkView = .peek;
@@ -469,7 +469,7 @@ fn breakLine() void {
     flush();
 }
 
-/// Ctrl-O while the model works: off → peek → full → off. Going to `full` mid-thought prints
+/// Ctrl-O, at the prompt or while the model works: off → peek → full → off. Going to `full` mid-thought prints
 /// what came so far; leaving it ends the line so the live rows start on their own.
 pub fn cycleThink() void {
     setThink(switch (think_view) {
@@ -871,7 +871,7 @@ fn endThinking() void {
     think_c2 = false;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
     thought_hinted = thought_hinted or hint;
-    print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · Ctrl-O while thinking · /think last" else "", reset() });
+    print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · Ctrl-O cycles the view · /think last" else "", reset() });
 }
 
 var started = false; // has this message printed any text yet

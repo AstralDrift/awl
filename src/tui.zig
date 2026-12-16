@@ -418,9 +418,9 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, net, tokens, branch, dir, session, agents (default "model,ctx,mode,net,tokens,branch,agents"); "off" hides it.
+/// model, ctx, mode, think, net, tokens, branch, dir, session, agents (default "model,ctx,mode,think,net,tokens,branch,agents"); "off" hides it.
 /// An item that does not fit is left out and the ones after it still get their turn.
-var status_items: []const u8 = "model,ctx,mode,net,tokens,branch,agents";
+var status_items: []const u8 = "model,ctx,mode,think,net,tokens,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -451,7 +451,8 @@ fn footer(b: *Buf, w: usize) void {
             else if (eq(u8, name, "mode")) blk: {
                 color = modeColor();
                 break :blk tools.modeName(tools.mode);
-            } else if (eq(u8, name, "net")) blk: {
+            } else if (eq(u8, name, "think")) (std.fmt.bufPrint(&item_b, "thinking {s}", .{@tagName(ui.think_view)}) catch "") //
+            else if (eq(u8, name, "net")) blk: {
                 const sx = @import("sandbox.zig");
                 color = ui.yellow();
                 break :blk if (sx.on and sx.net) "network on" else "";
@@ -1209,9 +1210,9 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
         } });
         return true; // handled: nothing is sent
     }) orelse return false;
-    // One line on what is about to happen; the prompt itself waits behind Ctrl-O. A project's
+    // One line on what is about to happen; the prompt itself waits behind /expand. A project's
     // prompt file is untrusted: its description is shown with control bytes made visible, and
-    // Ctrl-O prints the prompt through putSafe.
+    // /expand prints the prompt through putSafe.
     var desc = Buf.init(256);
     defer desc.free();
     if (kind == .builtin and std.mem.eql(u8, name, "init")) {
@@ -1222,7 +1223,7 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     const lines = std.mem.count(u8, dst.items(), "\n") + 1;
     var lb: [32]u8 = undefined;
     const n = if (lines > 1) std.fmt.bufPrint(&lb, " · {d} lines", .{lines}) catch "" else "";
-    ui.note("/{s} · {s}{s} · Ctrl-O shows the prompt", .{ name, desc.items(), n });
+    ui.note("/{s} · {s}{s} · /expand shows the prompt", .{ name, desc.items(), n });
     ui.last_tool.reset();
     ui.last_tool.add(dst.items());
     return true;
@@ -1470,7 +1471,7 @@ fn command(text: []const u8) ?bool {
             ui.setThink(v);
             ui.think_chosen = true;
             ui.note("thinking {s}", .{@tagName(v)});
-        } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles while it works · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
+        } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles it · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
     } else if (eq(u8, text, "/theme")) {
         ui.loadTheme();
         ui.note("theme reloaded", .{});
@@ -1959,7 +1960,7 @@ const commands = [_]Cmd{
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
-    .{ .name = "/expand", .desc = "the last tool output in full" },
+    .{ .name = "/expand", .desc = "last output or prompt in full" },
     .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
@@ -2021,9 +2022,9 @@ const help_keys = [_][2][]const u8{
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
     .{ "←", "empty prompt, or while it works: agents & sessions" },
     .{ "Ctrl-P", "switch model" },
-    .{ "Ctrl-O", "the draft or last tool output; mid-turn: cycle thinking" },
+    .{ "Ctrl-O", "thinking view: off, peek, full" },
     .{ "Ctrl-T", "show or hide the task checklist" },
-    .{ "Ctrl-G", "write the prompt in $EDITOR" },
+    .{ "Ctrl-G", "write or read the prompt in $EDITOR" },
     .{ "Ctrl-L", "clear the screen" },
     .{ "@file", "attach a file or an image (Ctrl-V: the clipboard's)" },
     .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
@@ -2316,7 +2317,7 @@ const Editor = struct {
                     }
                     self.cur = self.len;
                     if (!screen.on and self.layout(sys.termCols(), 0, 0, null).rows > @max(@as(usize, sys.termRows()) -| 3, 3)) {
-                        self.showAll(false);
+                        self.showAll();
                     } else self.leave();
                     const t = self.text[0..self.len];
                     if (std.mem.trim(u8, t, " \n").len > 0) {
@@ -2378,14 +2379,7 @@ const Editor = struct {
                     cycleModel();
                 },
                 '\t' => if (self.burst()) self.insert("\t") else self.complete(),
-                15 => if (self.len == 0) { // Ctrl-O: the whole draft, or the last tool output
-                    out("\r\x1b[J");
-                    ui.expand();
-                    self.row = 0;
-                } else if (screen.on) {
-                    ui.note("{s}", .{self.text[0..self.len]});
-                    ui.note("── end of draft ──", .{});
-                } else self.showAll(true),
+                15 => ui.cycleThink(), // Ctrl-O: how much reasoning shows, now and in later turns (the status line names it)
                 12 => { // Ctrl-L
                     out("\x1b[H\x1b[2J");
                     self.row = 0;
@@ -2873,7 +2867,7 @@ const Editor = struct {
 
     /// Redraw the prompt in place and park the cursor. Input taller than the screen
     /// shows a window around the cursor (a cursor-up past the top would spill copies
-    /// into the scrollback); Ctrl-O prints all of it, and so does sending it.
+    /// into the scrollback); Ctrl-G opens all of it in $EDITOR, and sending it prints it.
     /// Take the prompt off the screen so something can print in its place; the next
     /// render draws it again below.
     fn aside(self: *Editor) void {
@@ -2914,7 +2908,7 @@ const Editor = struct {
         defer b.free();
         if (self.row > 0) b.print("\x1b[{d}A", .{self.row});
         b.add("\r\x1b[J");
-        if (lo > 0) b.print("{s}  ↑ {d} more lines · Ctrl-O shows all{s}\r\n", .{ ui.muted(), lo, ui.plain() });
+        if (lo > 0) b.print("{s}  ↑ {d} more lines · Ctrl-G shows all{s}\r\n", .{ ui.muted(), lo, ui.plain() });
         const r = self.layout(w, lo, hi, &b);
         const top: usize = @intFromBool(lo > 0); // the header row
         var last = hi - 1 - lo + top; // screen row (from the prompt top) where output ended
@@ -2931,8 +2925,8 @@ const Editor = struct {
         out(b.items());
     }
 
-    /// Print the whole input as a plain block (scrolls normally), then a fresh prompt.
-    fn showAll(self: *Editor, then_prompt: bool) void {
+    /// Print the whole input as a plain block (scrolls normally), as it is sent.
+    fn showAll(self: *Editor) void {
         var b = Buf.init(self.len * 2 + 4096);
         defer b.free();
         if (self.row > 0) b.print("\x1b[{d}A", .{self.row});
@@ -2942,10 +2936,6 @@ const Editor = struct {
         b.add("\r\n");
         out(b.items());
         self.row = 0;
-        if (then_prompt) {
-            ui.note("── end of draft ({d} lines) ──", .{std.mem.count(u8, self.text[0..self.len], "\n") + 1});
-            self.render();
-        }
     }
 
     const Layout = struct { rows: usize, cur_row: usize, cur_col: usize };
