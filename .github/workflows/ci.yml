@@ -5,7 +5,9 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "17 6 * * 1" # weekly: catches runner image changes (apparmor, apt) on an unchanged tree
+    # nightly: the slow and network-heavy jobs (Ubuntu 22.04, every release build, other distributions,
+    # Arch) run here and by hand, not on each pull request, so mirror and registry outages do not block a merge
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -36,8 +38,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # x86_64 and aarch64; 22.04 for its older bubblewrap (0.6) and kernel
-        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-22.04]
+        # x86_64 and aarch64; nightly also 22.04, for its older bubblewrap (0.6) and kernel
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-22.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30 # the release binary's run of the same suites is the release job, beside this one
     steps:
@@ -47,9 +49,9 @@ jobs:
           install_args: zig hyperfine # the lint tools are the lint job's
       - name: Tools the tests use
         run: |
-          sudo apt-get update -q
+          sudo apt-get -o Acquire::Retries=5 update -q
           # cargo: the sandbox test builds with cargo, npm, go and zig (the runner has the others)
-          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find cargo
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           # Ubuntu 24.04 blocks unprivileged user namespaces; awl's sandbox (bubblewrap) needs them.
           # (The "stock" job below runs without this, as a fresh install does.)
@@ -92,7 +94,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-22.04]
+        # each pull request: x86_64 (the size and speed budgets on the shipped bytes); nightly: all three
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-22.04"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -102,9 +105,9 @@ jobs:
           install_args: zig hyperfine
       - name: Tools the tests use
         run: |
-          sudo apt-get update -q
+          sudo apt-get -o Acquire::Retries=5 update -q
           # cargo: the sandbox test builds with cargo, npm, go and zig (the runner has the others)
-          sudo apt-get install -yq bubblewrap ripgrep fd-find cargo
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find cargo
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           # Ubuntu 24.04 blocks unprivileged user namespaces; awl's sandbox (bubblewrap) needs them.
           # (The "stock" job below runs without this, as a fresh install does.)
@@ -129,6 +132,7 @@ jobs:
   # hosts where bubblewrap cannot start or is not installed. The binary is static, so one
   # build runs in every container.
   platforms:
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -140,8 +144,8 @@ jobs:
         run: zig build -Doptimize=ReleaseSmall
       - name: Stock Ubuntu 24.04 (AppArmor blocks bubblewrap) refuses commands, never runs them unsandboxed
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq bubblewrap ripgrep fd-find
+          sudo apt-get -o Acquire::Retries=5 update -q
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
           bash tests/nosandbox.sh zig-out/bin/awl off blocked
@@ -167,6 +171,7 @@ jobs:
 
   # Arch (the developer's desktop is Arch-based). x86_64 only: there is no arm64 image.
   arch:
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -186,7 +191,7 @@ jobs:
   # flags as a release, but the Zig comes from mise, not release.sh's checked download).
   binaries:
     if: github.event_name == 'push'
-    needs: [lint, test, release, platforms, arch]
+    needs: [lint, test, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
