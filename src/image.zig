@@ -185,6 +185,16 @@ pub fn merge(seen_msg: []const u8, next: []const u8, out: *Buf) bool {
     return true;
 }
 
+/// The images part of a message merge() made, as a message of its own, into `out` (nothing for any
+/// other message).
+pub fn unmerge(m: []const u8, out: *Buf) void {
+    const head = "{\"role\":\"user\",\"content\":[";
+    if (!std.mem.startsWith(u8, m, head) or std.mem.startsWith(u8, m, seen_json)) return;
+    const at = std.mem.indexOf(u8, m, ",{\"type\":\"text\",\"text\":\"" ++ seen_prefix) orelse return;
+    out.add(head);
+    out.add(m[at + 1 ..]);
+}
+
 /// Message `m` with each image part replaced by a text part saying `note` (plain text, no quotes or
 /// backslashes), appended to `out`. Returns how many it replaced.
 pub fn strip(m: []const u8, note: []const u8, out: *Buf) usize {
@@ -401,6 +411,16 @@ test "merge: a user message after read's images joins them, its text first" {
     try t.expect(!merge(seen_msg, "{\"role\":\"assistant\",\"content\":\"x\"}", &out));
     try t.expect(!merge("{\"role\":\"user\",\"content\":\"x\"}", "{\"role\":\"user\",\"content\":\"y\"}", &out));
     try t.expectEqual(@as(usize, 0), out.len);
+    // unmerge gives the images message back
+    try t.expect(merge(seen_msg, "{\"role\":\"user\",\"content\":\"next\"}", &out));
+    var back = Buf.init(4096);
+    defer back.free();
+    unmerge(out.items(), &back);
+    try t.expectEqualStrings(seen_msg, back.items());
+    back.reset();
+    unmerge(seen_msg, &back);
+    unmerge("{\"role\":\"user\",\"content\":\"x\"}", &back);
+    try t.expectEqual(@as(usize, 0), back.len);
 }
 
 test "capture: Ctrl-C stops a poppler run (int), never a clipboard read" {

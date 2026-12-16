@@ -494,6 +494,7 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
 
 pub fn resume_(path: []const u8) !usize {
     const n = try session.load(path, add);
+    if (session.cut) ui.note("the session file is over 1 GB: only its first 1 GB was read", .{});
     resumed = true;
     dropOldReasoning();
     ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
@@ -538,13 +539,12 @@ fn add(json: []const u8, rec: session.Rec) void {
         var m = Buf.init(json.len + message(last).len + 64);
         defer m.free();
         if (image.merge(message(last), json, &m)) {
-            const r = recs[last]; // its line: a rewind to here drops both
             msgs.truncate(offs[last]);
             n_msgs = last;
             recountImages();
             countImages(m.items());
             offs[last] = msgs.len;
-            recs[last] = r;
+            recs[last] = rec; // the user line's: a rewind to it keeps the images line before it (see rewind)
             msgs.byte(',');
             msgs.add(m.items());
             n_msgs += 1;
@@ -719,8 +719,13 @@ pub fn restartSessionAt(i: usize) void {
 /// Drop message `i` and everything after it.
 pub fn rewind(i: usize) void {
     if (i >= n_msgs or i >= max_index) return;
+    // A prompt that joined read's images (add): the images stay, for the tool results before them.
+    var seen = Buf.init(message(i).len + 64);
+    defer seen.free();
+    image.unmerge(message(i), &seen);
     msgs.truncate(offs[i]);
     n_msgs = i;
+    if (seen.len > 0) add(seen.items(), .{});
     recountImages();
     image.dropSeen();
     var k: usize = 0;
@@ -1099,6 +1104,31 @@ const image_refused = "[image not sent: the model server does not take images]";
 
 const ImageError = enum { none, image, no_vision };
 
+/// The statuses an image can cause.
+fn imageStatus(status: u16) bool {
+    return switch (status) {
+        400, 404, 413, 415, 422, 500 => true,
+        else => false,
+    };
+}
+
+/// N in vLLM's "At most N image(s) may be provided in one request" (N > 0: 0 is no vision).
+fn imageLimit(d: []const u8) ?usize {
+    const at = std.ascii.indexOfIgnoreCase(d, "at most ") orelse return null;
+    var e = at + 8;
+    var n: usize = 0;
+    while (e < d.len and std.ascii.isDigit(d[e]) and n < 1000) : (e += 1) n = n * 10 + d[e] - '0';
+    if (!std.ascii.startsWithIgnoreCase(d[e..], " image")) return null;
+    return if (n > 0) n else null;
+}
+
+test "imageLimit: vLLM's count of images per request" {
+    try std.testing.expectEqual(@as(?usize, 2), imageLimit("At most 2 image(s) may be provided in one request."));
+    try std.testing.expectEqual(@as(?usize, null), imageLimit("At most 0 image(s) may be provided"));
+    try std.testing.expectEqual(@as(?usize, null), imageLimit("at most 5 tools"));
+    try std.testing.expectEqual(@as(?usize, null), imageLimit("too long"));
+}
+
 /// What the server's error says about the request's images. `no_vision`: the model takes none
 /// (llama.cpp without --mmproj answers 500 "image input is not supported", OpenAI 400 "image_url is
 /// only supported by certain models", vLLM "is not a multimodal model"). `image`: one image is the
@@ -1106,10 +1136,7 @@ const ImageError = enum { none, image, no_vision };
 /// failed before (`again`). Never a 429 or a 503, whatever model it names: the model's own id
 /// ("qwen-vision") is taken out of the text first.
 fn imageError(status: u16, detail: []const u8, model: []const u8, again: bool) ImageError {
-    switch (status) {
-        400, 404, 413, 415, 422, 500 => {},
-        else => return .none, // 429, 502, 503: a limit or an outage
-    }
+    if (!imageStatus(status)) return .none; // 429, 502, 503: a limit or an outage
     var b: [512]u8 = undefined;
     var n: usize = 0;
     var i: usize = 0;
@@ -1129,7 +1156,7 @@ fn imageError(status: u16, detail: []const u8, model: []const u8, again: bool) I
             return false;
         }
     }.f;
-    if (has(d, &.{ "image input is not supported", "only supported by certain models", "not a multimodal", "mmproj", "endpoints found that support image", "at most 0 image" })) return .no_vision;
+    if (has(d, &.{ "image input is not supported", "only supported by certain models", "not a multimodal", "mmproj", "endpoints found that support image", "at most 0 image", "unknown variant `image_url`" })) return .no_vision;
     if (status == 413 or again or has(d, &.{ "image", "pixel", "multimodal", "vision" })) return .image;
     return .none;
 }
@@ -1149,22 +1176,23 @@ test "imageError: no vision, one image's trouble, or not about images" {
         .{ .status = 503, .d = "qwen-vision is overloaded", .model = "qwen-vision", .want = .none },
         .{ .status = 400, .d = "context too long for qwen-vision", .model = "qwen-vision", .want = .none },
         .{ .status = 400, .d = "unknown field reasoning_effort", .want = .none },
+        .{ .status = 400, .d = "Failed to deserialize the JSON body into the target type: messages[1]: unknown variant `image_url`, expected `text`", .want = .no_vision }, // DeepSeek
     };
     for (cases) |c| try std.testing.expectEqual(c.want, imageError(c.status, c.d, c.model, c.again));
 }
 
-const Strip = enum { all, newest, oldest };
+const Strip = enum { all, newest, oldest, count };
 
 /// Rebuild the conversation with image parts as `note`: in every message (`all`), in the newest
-/// message that has any, or in the oldest ones (never the newest) until the rest fit low_water.
-/// Returns how many.
-fn stripImages(how: Strip, note: []const u8) usize {
+/// message that has any, or in the oldest ones (never the newest) until the rest fit low_water
+/// (`oldest`) or are at most `limit` images (`count`). Returns how many.
+fn stripImages(how: Strip, note: []const u8, limit: usize) usize {
     if (img_n == 0 or n_msgs > max_index) return 0;
     var newest: usize = n_msgs;
     for (0..n_msgs) |i| {
         if (image.urlBytes(message(i)).n > 0) newest = i;
     }
-    var excess = img_bytes -| low_water;
+    var excess = if (how == .count) img_n -| limit else img_bytes -| low_water;
     var nb = Buf.init(msgs.cap);
     var k: usize = 0;
     for (0..n_msgs) |i| {
@@ -1173,12 +1201,12 @@ fn stripImages(how: Strip, note: []const u8) usize {
         const go = r.n > 0 and switch (how) {
             .all => true,
             .newest => i == newest,
-            .oldest => excess > 0 and i != newest,
+            .oldest, .count => excess > 0 and i != newest,
         };
         new_offs[i] = nb.len;
         nb.byte(',');
         if (go) {
-            excess -|= r.bytes;
+            excess -|= if (how == .count) r.n else r.bytes;
             k += image.strip(m, note, &nb);
         } else nb.add(m);
     }
@@ -1189,24 +1217,34 @@ fn stripImages(how: Strip, note: []const u8) usize {
     return k;
 }
 
+/// What dropImages did in one request's retries.
+const ImgTry = struct { failed: bool = false, dropped: bool = false, no_vision: bool = false };
+
 /// The server refused the request because of its images. Wording that says the model takes none,
-/// before any image went through (a model without vision, llama.cpp without --mmproj): every image
-/// part becomes a text note, and read attaches no more until /model. Any other image error (or a
-/// second failure of a request with images: `again`): the newest image message is dropped, once.
-fn dropImages(again: bool, dropped: *bool) bool {
+/// before any image went through (a model without vision, llama.cpp without --mmproj), or again
+/// after the newest was dropped (the server swapped to a model without vision): every image part
+/// becomes a text note, and read attaches no more until /model. A count limit ("At most N
+/// image(s)"): the oldest go until N are left. Any other image error (or a second failure of a
+/// request with images: `st.failed`): the newest image message is dropped, once.
+fn dropImages(st: *ImgTry) bool {
     if (img_n == 0) return false;
     const d = llm.detail[0..llm.detail_len];
-    const e = imageError(llm.last_status, d, cfg.model, again);
+    const e = imageError(llm.last_status, d, cfg.model, st.failed);
     if (e == .none) return false;
-    if (e == .no_vision and !images_ok) {
-        if (stripImages(.all, image_refused) == 0) return false;
+    if (e == .no_vision and (!images_ok or st.dropped or st.no_vision)) {
+        if (stripImages(.all, image_refused, 0) == 0) return false;
         image.vision = false; // read attaches no more: it says so instead
         ui.note("the model server does not take images ({s}); sent without them", .{d[0..@min(d.len, 120)]});
         return true;
     }
-    if (dropped.*) return false;
-    if (stripImages(.newest, "[image not sent: the model server refused this one]") == 0) return false;
-    dropped.* = true;
+    st.no_vision = e == .no_vision;
+    if (imageLimit(d)) |n| if (stripImages(.count, image_gone, n) > 0) {
+        ui.note("the model server takes at most {d} images a request; the oldest were left out", .{n});
+        return true;
+    };
+    if (st.dropped) return false;
+    if (stripImages(.newest, "[image not sent: the model server refused this one]", 0) == 0) return false;
+    st.dropped = true;
     ui.note("the model server refused an image ({s}); sent without it", .{d[0..@min(d.len, 120)]});
     return true;
 }
@@ -1217,7 +1255,7 @@ fn dropImages(again: bool, dropped: *bool) bool {
 const low_water: usize = 12 << 20;
 fn capImages() void {
     if (img_bytes <= image.max_request_bytes) return;
-    const k = stripImages(.oldest, image_gone);
+    const k = stripImages(.oldest, image_gone, 0);
     if (k > 0) ui.note("{d} old images left out of the request (over {d} MB of images)", .{ k, image.max_request_bytes >> 20 });
 }
 
@@ -1269,8 +1307,7 @@ test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" 
 fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     var attempt: u32 = 0;
     var shrunk = false;
-    var img_failed = false; // a request with images failed once: a second failure drops the newest
-    var img_dropped = false;
+    var img = ImgTry{}; // a request with images failed once: a second failure drops the newest
     if (with_msgs) capImages();
     const sent = estBytes(head.len + (if (with_msgs) msgs.len else 0) + tail.len);
     var reauth = false;
@@ -1302,16 +1339,19 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             };
             // only a request that carries the conversation: compaction holds slices into msgs
             // llama.cpp without --mmproj answers 500 ("image input is not supported"), others 400 or 404
-            if (e == error.Status and with_msgs and dropImages(img_failed, &img_dropped)) {
+            if (e == error.Status and with_msgs and dropImages(&img)) {
+                img.failed = false; // the request changed: its next failure is judged afresh
                 attempt -|= 1;
                 continue;
             }
-            if (e == error.Status and with_msgs and img_n > 0) img_failed = true;
+            img.failed = e == error.Status and with_msgs and img_n > 0 and imageStatus(llm.last_status);
             if (e == error.Status and llm.last_status == 400 and dropReasoning()) {
+                img.failed = false; // that was the trouble, not the images
                 attempt -|= 1;
                 continue;
             }
             if (e == error.Status and llm.last_status == 400 and !shrunk and shrinkCap()) {
+                img.failed = false;
                 shrunk = true;
                 attempt -|= 1;
                 continue;
@@ -2212,4 +2252,21 @@ test "a call stopped at its approval question did not run: skipped by the user, 
         try std.testing.expectEqual(tools.Status.skipped, ev.status);
         try std.testing.expectEqual(tools.By.user, ev.by);
     }
+}
+
+test "a prompt after read's images joins them; a rewind to it keeps the images for the results before" {
+    defer clear();
+    clear();
+    const seen_msg = image.seen_json ++ "a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}";
+    add("{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"a.png: attached below\"}", .{});
+    add(seen_msg, .{});
+    add("{\"role\":\"user\",\"content\":\"next\"}", .{ .n = 9 });
+    try std.testing.expectEqual(@as(usize, 2), n_msgs);
+    try std.testing.expect(std.mem.startsWith(u8, message(1), "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"next\"},"));
+    try std.testing.expectEqual(@as(u32, 9), recs[1].n); // the prompt's line: a rewind copies the images line before it
+    try std.testing.expectEqual(@as(usize, 1), img_n);
+    rewind(1);
+    try std.testing.expectEqual(@as(usize, 2), n_msgs);
+    try std.testing.expectEqualStrings(seen_msg, message(1));
+    try std.testing.expectEqual(@as(usize, 1), img_n);
 }

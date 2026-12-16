@@ -2825,8 +2825,8 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $ms -lt 5000 ] && [ $rc -ne 0 ] && grep -q interrupted "$W/media.err" && ok "Ctrl-C stops a running pdftotext (${ms} ms, exit $rc)" || bad "Ctrl-C during pdftotext" "${ms} ms, exit $rc: $(tail -3 "$W/media.err")"
 # Image errors that are not "no vision" drop one image, and vision stays on: OpenAI's "unsupported
-# image" on the first one, vLLM's "At most 1 image(s)", a proxy's 413.
-for err in '400|You uploaded an unsupported image. Please make sure your image is valid.' '400|At most 1 image(s) may be provided in one request.' '413|Request Entity Too Large'; do
+# image" on the first one, a pixel limit, a proxy's 413.
+for err in '400|You uploaded an unsupported image. Please make sure your image is valid.' '422|image exceeds the 2048x2048 pixel limit' '413|Request Entity Too Large'; do
   python3 - "$W/imgerr.json" "${err%%|*}" "${err#*|}" <<'EOF'
 import json, sys
 read = lambda p: {"tool_calls": [{"name": "read", "arguments": {"path": p}}]}
@@ -2933,6 +2933,55 @@ m = [json.loads(l) for l in open(sys.argv[1]) if '"role"' in l]
 t = [x for x in m if x.get("role") == "tool"][0]["content"]
 assert t.startswith("doc.pdf: a PDF of 3 pages with no text layer (scanned); pages 1-1 are attached below; [interrupted by user]"), t
 assert m[-1]["role"] == "user" and m[-1]["content"][1]["type"] == "image_url", m[-1]
+EOF
+# The server swaps to a model without vision mid-session: dropping the newest image is not enough,
+# so the same wording again drops them all and turns images off
+cat >"$W/swap.json" <<'EOF'
+[{"tool_calls":[{"name":"read","arguments":{"path":"dot.png"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"path":"dot2.png"}}]},
+ {"status":500,"content":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"},
+ {"status":500,"content":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"},
+ {"tool_calls":[{"name":"read","arguments":{"path":"dot.png"}}]},
+ {"content":"ok"}]
+EOF
+serve "$W/swap.json"
+(cd "$W/media" && "$AWL" -p "look" >/dev/null 2>"$W/media.err")
+rc=$?
+python3 - "$LOG" <<'EOF' && [ $rc -eq 0 ] && ok "a swap to a model without vision after images worked: all images dropped, read refuses them" || bad "swap to no vision" "exit $rc $(tail -3 "$W/media.err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+n = lambda q: json.dumps(q).count('"type": "image_url"')
+assert [n(q) for q in r] == [0, 1, 2, 1, 0, 0], [n(q) for q in r]
+assert "not shown: this model cannot see images here" in r[5]["messages"][-1]["content"], r[5]["messages"][-1]
+EOF
+# A count limit keeps the newest images, at most N
+cat >"$W/count.json" <<'EOF'
+[{"tool_calls":[{"name":"read","arguments":{"path":"dot.png"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"path":"dot2.png"}}]},
+ {"status":400,"content":"At most 1 image(s) may be provided in one request."},
+ {"content":"ok"}]
+EOF
+serve "$W/count.json"
+(cd "$W/media" && "$AWL" -p "look" >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "\"At most 1 image(s)\": the oldest image goes, the newest stays" || bad "image count limit" "$(tail -3 "$W/media.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+assert json.dumps(m).count('"type": "image_url"') == 1
+assert m[4]["content"][1]["type"] == "text" and m[-1]["content"][1]["type"] == "image_url", (m[4], m[-1])
+EOF
+# A 429 then an unrelated 500 is not an image's second failure: the image stays
+cat >"$W/s3.json" <<'EOF'
+[{"tool_calls":[{"name":"read","arguments":{"path":"dot.png"}}]},
+ {"status":429,"content":"rate limited"},
+ {"status":500,"content":"upstream connect error"},
+ {"content":"done"}]
+EOF
+serve "$W/s3.json"
+(cd "$W/media" && "$AWL" -p "look" >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "a 429 then an unrelated 500: retried with the image" || bad "429 then 500" "$(tail -3 "$W/media.err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 4 and all('"type": "image_url"' in json.dumps(q) for q in r[1:]), len(r)
 EOF
 if [ -x /usr/bin/pdftotext ] && [ -x /usr/bin/pdftoppm ]; then
   cat >"$W/pdf.json" <<'EOF'

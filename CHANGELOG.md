@@ -19,10 +19,12 @@ message as the step's images.
 Images are turned off until the next `/model` when the server's model list says the model takes none
 (llama.cpp's `capabilities`, OpenRouter's `input_modalities`), or when the first image is refused in
 words that mean no vision ("image input is not supported", "only supported by certain models", "not a
-multimodal model", mmproj), also as the 500 llama.cpp without `--mmproj` answers (it was retried five times,
-as a transient error). Any other image error (400, 413 or 422 that names an image: a format, "At most 1
-image(s)", a size; or a second failure of a request with images) drops the newest image and retries once,
-instead of failing every later request. A 429 or 503 never touches images, whatever model it names.
+multimodal model", mmproj, DeepSeek's "unknown variant `image_url`"), also as the 500 llama.cpp without
+`--mmproj` answers (it was retried five times, as a transient error), and when that wording comes again
+after the newest image was dropped (the server swapped to a model without vision). A count limit ("At
+most N image(s)") drops the oldest images until N are left. Any other image error (400, 413 or 422 that
+names an image: a format, a size; or a second image-status failure of a request with images) drops the
+newest image and retries once, instead of failing every later request. A 429 or 503 never touches images, whatever model it names.
 `AWL_VISION=0` turns images off from the start. Where the model list does not say (most servers; one
 without vision answered 200 and dropped the image), read's result adds "if you see no image, the server
 dropped it: say so". Old images become text markers when old tool outputs are elided, the first
