@@ -2727,7 +2727,7 @@ python3 - "$LOG" <<'EOF' && ok "AWL_VISION=0: read refuses an image and says why
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 assert [x["role"] for x in m] == ["system", "user", "assistant", "tool"] and "image_url" not in json.dumps(m)
-assert "not shown: this model cannot see images here (AWL_VISION=0" in m[3]["content"], m[3]["content"]
+assert "not shown: this model cannot see images here (its server says so, or AWL_VISION=0)" in m[3]["content"], m[3]["content"]
 EOF
 seq 1 300 >"$W/media/big.txt"
 python3 - "$W/mimg.json" <<'EOF'
@@ -2824,6 +2824,116 @@ wait $apid
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $ms -lt 5000 ] && [ $rc -ne 0 ] && grep -q interrupted "$W/media.err" && ok "Ctrl-C stops a running pdftotext (${ms} ms, exit $rc)" || bad "Ctrl-C during pdftotext" "${ms} ms, exit $rc: $(tail -3 "$W/media.err")"
+# Image errors that are not "no vision" drop one image, and vision stays on: OpenAI's "unsupported
+# image" on the first one, vLLM's "At most 1 image(s)", a proxy's 413.
+for err in '400|You uploaded an unsupported image. Please make sure your image is valid.' '400|At most 1 image(s) may be provided in one request.' '413|Request Entity Too Large'; do
+  python3 - "$W/imgerr.json" "${err%%|*}" "${err#*|}" <<'EOF'
+import json, sys
+read = lambda p: {"tool_calls": [{"name": "read", "arguments": {"path": p}}]}
+json.dump([read("dot.png"), read("dot2.png"), {"status": int(sys.argv[2]), "content": sys.argv[3]}, read("dot.png"), {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+  serve "$W/imgerr.json"
+  (cd "$W/media" && "$AWL" -p "look" >/dev/null 2>"$W/media.err")
+  rc=$?
+  python3 - "$LOG" <<'EOF' && [ $rc -eq 0 ] && ok "image error '${err#*|}': the newest image is dropped, vision stays on" || bad "image error ${err%%|*}" "exit $rc $(tail -3 "$W/media.err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+n = lambda q: json.dumps(q).count('"type": "image_url"')
+assert len(r) == 5 and [n(q) for q in r] == [0, 1, 2, 1, 2], [n(q) for q in r]
+assert "[image not sent: the model server refused this one]" in json.dumps(r[3]["messages"][-1])
+EOF
+done
+# --caps: a server whose model list says the model takes no images (llama.cpp without --mmproj)
+serve "$W/vis0.json" --caps completion
+(cd "$W/media" && "$AWL" -p "look at dot.png" >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "the model list says no images: read refuses them up front" || bad "model list without images" "$(tail -3 "$W/media.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+assert "image_url" not in json.dumps(m) and "not shown: this model cannot see images here (its server says so" in m[3]["content"], m[3]["content"]
+EOF
+serve "$W/vis0.json" --caps completion,multimodal
+(cd "$W/media" && "$AWL" -p "look at dot.png" >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "the model list says images: attached, with no hedge in the result" || bad "model list with images" "$(tail -3 "$W/media.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+assert m[3]["content"].startswith("dot.png: image/png, 69 bytes; the image is attached below\n"), m[3]["content"]
+assert m[4]["content"][1]["type"] == "image_url"
+EOF
+# The step limit's note after an image read, and a session killed right after one, give one user message.
+echo '[{"tool_calls":[{"name":"read","arguments":{"path":"dot.png"}}]},{"content":"report"}]' >"$W/last.json"
+serve "$W/last.json"
+(cd "$W/media" && AWL_MAX_STEPS=1 "$AWL" -p look >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "an image read on the last step: the step limit's note joins its message" || bad "image on the last step" "$(tail -3 "$W/media.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+assert [x["role"] for x in m] == ["system", "user", "assistant", "tool", "user"], [x["role"] for x in m]
+assert m[4]["content"][0]["type"] == "text" and m[4]["content"][1]["text"] == "[Images from read: dot.png]" and m[4]["content"][2]["type"] == "image_url", m[4]
+EOF
+echo '[{"tool_calls":[{"name":"read","arguments":{"path":"dot.png"}}]},{"content":"late","delay":20}]' >"$W/kill.json"
+serve "$W/kill.json"
+(cd "$W/media" && exec "$AWL" -p look >/dev/null 2>"$W/media.err") &
+apid=$!
+for _ in $(seq 100); do [ "$(wc -l <"$LOG")" -ge 2 ] && break; sleep 0.05; done
+kill -9 $apid; wait $apid 2>/dev/null
+sess=$(ls -t "$W"/state/awl/sessions/*.jsonl | head -1)
+serve "$W/media2.json"
+(cd "$W/media" && "$AWL" -r "$sess" -p "and now?" >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "a session that ends at read's images: the next prompt joins that message on resume" || bad "resume after images" "$(tail -3 "$W/media.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+assert [x["role"] for x in m] == ["system", "user", "assistant", "tool", "user"], [x["role"] for x in m]
+assert m[4]["content"][0] == {"type": "text", "text": "and now?"} and m[4]["content"][2]["type"] == "image_url", m[4]
+EOF
+# 3 x 8 MB in one step: the third would pass 20 MB, so read says to read it in the next step
+echo '[{"tool_calls":[{"name":"read","arguments":{"path":"big1.png"}},{"name":"read","arguments":{"path":"big2.png"}},{"name":"read","arguments":{"path":"big1.png"}}]},{"content":"ok"}]' >"$W/step.json"
+serve "$W/step.json"
+(cd "$W/media" && "$AWL" -p look >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "a step's images over 20 MB: the one that does not fit is refused, the others sent" || bad "a step's images over 20 MB" "$(tail -3 "$W/media.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+t = [x["content"] for x in m if x["role"] == "tool"]
+assert "attached below" in t[0] and "too much image data in one step; read it in the next step" in t[1], t
+assert json.dumps(m[-1]).count('"type": "image_url"') == 1
+EOF
+# Over 20 MB the oldest images go down to 12 MB, so the next image does not rewrite an early message
+python3 - "$W/media" <<'EOF'
+import os, random, struct, sys, zlib
+def chunk(t, b):
+    return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+random.seed(2)
+for i in range(4):  # 5.5 MB each, stored: 7.4 MB of base64
+    raw = b"".join(b"\x00" + random.randbytes(3072) for _ in range(1800))
+    open(os.path.join(sys.argv[1], "mid%d.png" % i), "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1024, 1800, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 0)) + chunk(b"IEND", b""))
+EOF
+python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"read","arguments":{"path":"mid%d.png" % i}}]} for i in range(4)] + [{"content":"ok"}]))' >"$W/mid.json"
+serve "$W/mid.json"
+(cd "$W/media" && "$AWL" -p look >/dev/null 2>"$W/media.err")
+python3 - "$LOG" <<'EOF' && ok "over 20 MB of images: trimmed to 12 MB, so the next request extends the last one" || bad "image low-water mark" "$(tail -3 "$W/media.err")"
+import json, sys
+r = [json.loads(l)["messages"] for l in open(sys.argv[1])]
+n = [json.dumps(m).count('"type": "image_url"') for m in r]
+assert n == [0, 1, 2, 1, 2], n
+assert r[4][:len(r[3])] == r[3]  # the 4th image did not rewrite an earlier message
+EOF
+# Ctrl-C between a scanned PDF's pages: the result says which pages were attached
+mkdir -p "$W/ppmbin"
+printf '#!/bin/sh\nprintf "\\f\\f\\f"\n' >"$W/ppmbin/pdftotext"
+printf '#!/bin/sh\nif [ "$5" = 1 ]; then cat %s; else sleep 30; fi\n' "$W/media/dot.png" >"$W/ppmbin/pdftoppm"
+chmod +x "$W/ppmbin/pdftotext" "$W/ppmbin/pdftoppm"
+serve "$W/slow.json"
+(cd "$W/media" && AWL_TOOL_DIR=$W/ppmbin exec "$AWL" -p "read it" >/dev/null 2>"$W/media.err") &
+apid=$!
+sleep 1.5
+kill -INT $apid
+wait $apid
+sess=$(ls -t "$W"/state/awl/sessions/*.jsonl | head -1)
+python3 - "$sess" <<'EOF' && ok "Ctrl-C between a scanned PDF's pages: the result names the pages attached" || bad "Ctrl-C between PDF pages" "$(tail -3 "$W/media.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1]) if '"role"' in l]
+t = [x for x in m if x.get("role") == "tool"][0]["content"]
+assert t.startswith("doc.pdf: a PDF of 3 pages with no text layer (scanned); pages 1-1 are attached below; [interrupted by user]"), t
+assert m[-1]["role"] == "user" and m[-1]["content"][1]["type"] == "image_url", m[-1]
+EOF
 if [ -x /usr/bin/pdftotext ] && [ -x /usr/bin/pdftoppm ]; then
   cat >"$W/pdf.json" <<'EOF'
 [{"tool_calls":[{"name":"read","arguments":{"path":"doc.pdf"}},{"name":"read","arguments":{"path":"scan.pdf","offset":2}}]},

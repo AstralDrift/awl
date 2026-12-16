@@ -1605,11 +1605,13 @@ fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf, see: 
     image.attach(b, path) catch |e| {
         out.add(switch (e) {
             error.TooLarge => "not shown: over the 10 MB an image may be",
+            error.TooMuch => "not shown: too much image data in one step; read it in the next step",
             else => "not shown: at most 8 images per step; read it again in the next step",
         });
         return false;
     };
     out.add("the image is attached below");
+    if (!image.listed) out.add(image.unsure);
     return true;
 }
 
@@ -1675,9 +1677,18 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
         png.reset();
         _ = linux.lseek(fd, 0, linux.SEEK.SET);
         var nb: [4200]u8 = undefined;
-        if (!(try pdfRun(&pv, fd, &png, out))) break;
+        const done = image.capture(&pv, fd, sandbox.on, true, &png, png.cap, 30_000) catch {
+            if (n > 0) out.print("pages {d}-{d} are attached below; ", .{ first, first + n - 1 });
+            out.add("[interrupted by user]");
+            return error.Cancel;
+        };
+        if (!done) break;
         image.attach(png.items(), std.fmt.bufPrint(&nb, "{s} page {d}", .{ path, pg }) catch path) catch |e| {
-            if (e == error.TooLarge) why = "a page image is over the 10 MB an image may be";
+            why = switch (e) {
+                error.TooLarge => "a page image is over the 10 MB an image may be",
+                error.TooMuch => "not shown: too much image data in one step; read it in the next step",
+                else => why,
+            };
             break;
         };
         n += 1;
@@ -1688,12 +1699,13 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
     }
     out.print("pages {d}-{d} are attached below as images", .{ first, first + n - 1 });
     if (first + n - 1 < pages) out.print("; read with offset={d} for the next pages", .{first + n});
+    if (!image.listed) out.add(image.unsure);
     return true;
 }
 
 /// A poppler tool on the PDF (`fd`), in the sandbox when it is on, 30 s at most; Ctrl-C stops it.
 fn pdfRun(argv: [*:null]const ?[*:0]const u8, fd: sys.fd_t, into: *Buf, out: *Buf) error{Cancel}!bool {
-    return image.capture(argv, fd, sandbox.on, into, into.cap, 30_000) catch {
+    return image.capture(argv, fd, sandbox.on, true, into, into.cap, 30_000) catch {
         out.add("[interrupted by user]");
         return error.Cancel;
     };
@@ -2971,6 +2983,6 @@ test "read: an image goes to the model's next message; the advisor's files never
     try t.expectEqual(@as(usize, 0), image.seenCount());
     out.reset();
     try t.expect(try read(f, 1, null, &out, true));
-    try t.expect(std.mem.endsWith(u8, out.items(), "dot.gif: image/gif, 6 bytes; the image is attached below"));
+    try t.expect(std.mem.endsWith(u8, out.items(), "dot.gif: image/gif, 6 bytes; the image is attached below" ++ image.unsure)); // the model list did not say
     try t.expectEqual(@as(usize, 1), image.seenCount());
 }

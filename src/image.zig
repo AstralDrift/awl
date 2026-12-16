@@ -87,7 +87,11 @@ const part_open = ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"";
 
 /// AWL_VISION=0, or the server refused an image: `read` then attaches none.
 pub var vision = true;
-pub const no_vision = "this model cannot see images here (AWL_VISION=0, or the server refused them)";
+/// The server's model list says the model takes images. Else a server without vision may drop them
+/// without an error (one llama.cpp-based server answered 200), so read's result hedges: `unsure`.
+pub var listed = false;
+pub const unsure = " (if you see no image, the server dropped it: say so)";
+pub const no_vision = "this model cannot see images here (its server says so, or AWL_VISION=0)";
 
 /// Images the model's `read` calls opened in this step, as image_url parts. They go to the model in
 /// one user message after the step's tool results: OpenAI-compatible servers (OpenAI's own) take
@@ -99,12 +103,17 @@ pub const seen_prefix = "[Images from read: ";
 /// How the message that carries only read's images starts.
 pub const seen_json = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++ seen_prefix;
 
+/// The most image data (base64) one request carries: servers cap a request at about 20 MB.
+pub const max_request_bytes: usize = 20 << 20;
+
 /// Hold image `bytes` (`name`: its file, a PDF page) for the user message after this step's results.
-pub fn attach(bytes: []const u8, name: []const u8) AddError!void {
+/// TooMuch: the step's images would pass max_request_bytes, and the request could carry none of them.
+pub fn attach(bytes: []const u8, name: []const u8) (AddError || error{TooMuch})!void {
     const mime = mimeOf(bytes) orelse return error.NotImage;
     if (bytes.len > max_bytes) return error.TooLarge;
     if (n_seen == max_images) return error.TooMany;
     const enc = std.base64.standard.Encoder;
+    if (seen.len + enc.calcSize(bytes.len) > max_request_bytes) return error.TooMuch;
     seen.add(part_open);
     seen.print("data:{s};base64,", .{mime});
     _ = enc.encode(seen.extend(enc.calcSize(bytes.len)), bytes);
@@ -152,6 +161,28 @@ pub fn dropSeen() void {
     seen.reset();
     seen_names.reset();
     n_seen = 0;
+}
+
+/// `seen_msg` (a message with only read's images) and the user message `next` after it as one
+/// message, into `out`: next's text or parts first, then the images. False (nothing written) when
+/// seen_msg is not such a message or next is not a user message as awl writes them.
+pub fn merge(seen_msg: []const u8, next: []const u8, out: *Buf) bool {
+    const head = "{\"role\":\"user\",\"content\":";
+    if (!std.mem.startsWith(u8, seen_msg, seen_json) or !std.mem.endsWith(u8, seen_msg, "]}")) return false;
+    if (!std.mem.startsWith(u8, next, head) or !std.mem.endsWith(u8, next, "}")) return false;
+    const v = next[head.len .. next.len - 1];
+    if (v.len < 2) return false;
+    const text = v[0] == '"' and v[v.len - 1] == '"';
+    if (!text and !(v[0] == '[' and v[v.len - 1] == ']')) return false;
+    out.add(head);
+    if (text) {
+        out.add("[{\"type\":\"text\",\"text\":");
+        out.add(v);
+        out.byte('}');
+    } else out.add(v[0 .. v.len - 1]);
+    out.byte(',');
+    out.add(seen_msg[head.len + 1 ..]); // its parts, then "]}"
+    return true;
 }
 
 /// Message `m` with each image part replaced by a text part saying `note` (plain text, no quotes or
@@ -202,7 +233,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     defer types.free();
     const list_wl = [_:null]?[*:0]const u8{ exe, "--list-types" };
     const list_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", "TARGETS", "-o" };
-    if (!(capture(if (wayland) &list_wl else &list_x, -1, false, &types, 64 << 10, 5000) catch false)) {
+    if (!(capture(if (wayland) &list_wl else &list_x, -1, false, false, &types, 64 << 10, 5000) catch false)) {
         why.* = "the clipboard could not be read";
         return false;
     }
@@ -215,7 +246,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     };
     const get_wl = [_:null]?[*:0]const u8{ exe, "--no-newline", "--type", mime };
     const get_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", mime, "-o" };
-    if (!(capture(if (wayland) &get_wl else &get_x, -1, false, out, max_bytes + 1, 5000) catch false)) {
+    if (!(capture(if (wayland) &get_wl else &get_x, -1, false, false, out, max_bytes + 1, 5000) catch false)) {
         why.* = "the clipboard image could not be read";
         return false;
     }
@@ -230,9 +261,9 @@ fn hasLine(list: []const u8, want: []const u8) bool {
 
 /// Run argv and keep its stdout, at most `cap` bytes; false if it failed or took more than `ms`.
 /// `in_fd`: its stdin (-1: /dev/null). `jail`: in the session sandbox (a PDF the model may have
-/// written goes through poppler there); else outside it (the user's own clipboard tool). Ctrl-C
-/// kills it: error.Cancel.
-pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: *Buf, cap: usize, ms: u64) error{Cancel}!bool {
+/// written goes through poppler there); else outside it (the user's own clipboard tool). `int`:
+/// Ctrl-C kills it (error.Cancel); the clipboard's 5 s leave Ctrl-C to the turn it would interrupt.
+pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: bool, out: *Buf, cap: usize, ms: u64) error{Cancel}!bool {
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return false;
     const pid_rc = linux.fork();
@@ -267,7 +298,7 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, out: 
         }
         var fds = [2]linux.pollfd{
             .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
-            .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
+            .{ .fd = if (int) sys.sigfd else -1, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
         };
         const n_ready = sys.check(linux.poll(&fds, 2, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
             if (e == error.Interrupted) continue;
@@ -355,4 +386,36 @@ test "strip: each image part becomes a text part; other messages unchanged" {
     out.reset();
     try t.expectEqual(@as(usize, 0), strip("{\"role\":\"tool\",\"content\":\"x\"}", "[gone]", &out));
     try t.expectEqualStrings("{\"role\":\"tool\",\"content\":\"x\"}", out.items());
+}
+
+test "merge: a user message after read's images joins them, its text first" {
+    var out = Buf.init(4096);
+    defer out.free();
+    const seen_msg = seen_json ++ "a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}";
+    try t.expect(merge(seen_msg, "{\"role\":\"user\",\"content\":\"and \\\"this\\\"?\"}", &out));
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"and \\\"this\\\"?\"},{\"type\":\"text\",\"text\":\"[Images from read: a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}", out.items());
+    out.reset();
+    try t.expect(merge(seen_msg, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[image 1]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/gif;base64,Rw==\"}}]}", &out));
+    try t.expectEqual(@as(usize, 2), urlBytes(out.items()).n);
+    out.reset();
+    try t.expect(!merge(seen_msg, "{\"role\":\"assistant\",\"content\":\"x\"}", &out));
+    try t.expect(!merge("{\"role\":\"user\",\"content\":\"x\"}", "{\"role\":\"user\",\"content\":\"y\"}", &out));
+    try t.expectEqual(@as(usize, 0), out.len);
+}
+
+test "capture: Ctrl-C stops a poppler run (int), never a clipboard read" {
+    var p: [2]i32 = undefined;
+    try t.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true, .NONBLOCK = true })) == .SUCCESS);
+    defer sys.close(p[1]);
+    const saved = sys.sigfd;
+    defer sys.sigfd = saved;
+    sys.sigfd = p[0]; // a pending Ctrl-C
+    var out = Buf.init(4096);
+    defer out.free();
+    const av = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "sleep 0.2; echo hi" };
+    _ = linux.write(p[1], "x", 1);
+    try t.expect(try capture(&av, -1, false, false, &out, 4096, 5000));
+    try t.expectEqualStrings("hi\n", out.items());
+    try t.expectError(error.Cancel, capture(&av, -1, false, true, &out, 4096, 5000));
+    sys.close(p[0]);
 }

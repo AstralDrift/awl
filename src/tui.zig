@@ -1397,7 +1397,7 @@ fn command(text: []const u8) ?bool {
             modelPicker();
             return false;
         }
-        if (arg.len > 0) switchModel(arg, 0) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
+        if (arg.len > 0) switchModel(arg, 0, null) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
     } else if (eq(u8, text, "/advisor") or std.mem.startsWith(u8, text, "/advisor ")) {
         var o = Buf.init(16 << 10);
         defer o.free();
@@ -1894,22 +1894,24 @@ fn modelPicker() void {
         start = ends[k];
     }
     const k = pick("switch model", names[0..l.len], "", .{ .start = cur }) orelse return;
-    switchModel(l[k].id, l[k].ctx);
+    switchModel(l[k].id, l[k].ctx, l[k].vision);
 }
 
 /// Switch model. `ctx` 0: ask the server for this model's window (kept as is when it
-/// does not say), so trimming and compaction follow the new model.
-fn switchModel(id: []const u8, ctx: u64) void {
+/// does not say) and whether it takes images, so trimming, compaction and read follow the new model.
+fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
     agent.setModel(id);
     if (ctx > 0) {
         agent.ctx_limit = ctx;
+        agent.listedVision(vision);
     } else {
         var ids = Buf.init(1 << 20);
         defer ids.free();
         var infos: [1024]llm.ModelInfo = undefined;
         const l = llm.models(agent.cfg, &ids, &infos) catch &.{};
-        for (l) |m| if (std.mem.eql(u8, m.id, agent.cfg.model) and m.ctx > 0) {
-            agent.ctx_limit = m.ctx;
+        for (l) |m| if (std.mem.eql(u8, m.id, agent.cfg.model)) {
+            if (m.ctx > 0) agent.ctx_limit = m.ctx;
+            agent.listedVision(m.vision);
         };
     }
     ui.note("model: {s}", .{agent.cfg.model});
@@ -1924,10 +1926,10 @@ fn cycleModel() void {
     while (it.next()) |m0| {
         const m = std.mem.trim(u8, m0, " ");
         if (first == null) first = m;
-        if (take_next) return switchModel(m, 0);
+        if (take_next) return switchModel(m, 0, null);
         take_next = std.mem.eql(u8, m, agent.cfg.model);
     }
-    if (first) |m| switchModel(m, 0);
+    if (first) |m| switchModel(m, 0, null);
 }
 
 test "picker ranking" {

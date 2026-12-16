@@ -16,13 +16,21 @@ offset..offset+2 per call; Ctrl-C stops poppler. Without poppler, read says what
 an image or a PDF shows it the same way. A message typed while the model works goes in the same user
 message as the step's images.
 
-A server that refuses images (400, 404, 415, 422 or 500 with a message that says it does not support
-images, not one that only names a vision model) now turns them off until the next `/model`, also when it
-answers 500 as llama.cpp without `--mmproj` does (it was retried five times, as a transient error); once
-an image has gone through, a refusal drops only the newest image. `AWL_VISION=0` turns them off from the
-start: read then says the model cannot see images. Old images become text markers when old tool outputs
-are elided, the first message's at a context reset, and the oldest whenever a request would carry over
-20 MB of images (a resumed session too). A session saves and resumes them.
+Images are turned off until the next `/model` when the server's model list says the model takes none
+(llama.cpp's `capabilities`, OpenRouter's `input_modalities`), or when the first image is refused in
+words that mean no vision ("image input is not supported", "only supported by certain models", "not a
+multimodal model", mmproj), also as the 500 llama.cpp without `--mmproj` answers (it was retried five times,
+as a transient error). Any other image error (400, 413 or 422 that names an image: a format, "At most 1
+image(s)", a size; or a second failure of a request with images) drops the newest image and retries once,
+instead of failing every later request. A 429 or 503 never touches images, whatever model it names.
+`AWL_VISION=0` turns images off from the start. Where the model list does not say (most servers; one
+without vision answered 200 and dropped the image), read's result adds "if you see no image, the server
+dropped it: say so". Old images become text markers when old tool outputs are elided, the first
+message's at a context reset, and over 20 MB of images in a request the oldest go, down to 12 MB, so the
+next image does not rewrite an early message; one step's images stop at 20 MB ("read it in the next
+step"). A user message right after read's images (a steer, the step limit's note, the prompt after an
+interrupt or a resume) joins their message: two user messages in a row break some chat templates. A
+session saves and resumes them.
 
 **The advisor** ([docs/advisor.md](docs/advisor.md)). With `AWL_ADVISOR=MODEL` (and `AWL_ADVISOR_URL` for
 another server) the model gets an `advisor` tool. It asks a stronger model for a second
