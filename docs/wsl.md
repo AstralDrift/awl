@@ -167,6 +167,5 @@ user names are replaced by `<user>`.
 - One distro (Ubuntu-24.04), default `wsl.conf` (interop on, Windows `PATH` appended, drives
   auto-mounted under `/mnt`). A custom `automount.root`, mirrored networking, or drives mounted
   elsewhere are not covered; the drive probes look under `/mnt/<letter>` only.
-- The workflow starts on changes to its own three files and to `src/sandbox.zig`,
-  `src/tools.zig` and `tests/sandbox.sh`. Any other change that could matter on WSL needs a
-  manual dispatch (possible once `wsl.yml` is on `main`).
+- The workflow runs weekly and by hand (Actions > WSL > Run workflow), not on pull requests: a
+  Windows run takes 30 to 60 minutes. Run it by hand before merging a sandbox change.

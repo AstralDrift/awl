@@ -27,7 +27,7 @@ tests/sandbox_abi.py | BROKEN-abi | other 32-bit calls still work in the sandbox
 tests/sandbox.sh | ESCAPED-holder | the sandbox's own long-lived processes (its init and the holder) carry the filter too
 tests/sandbox.sh | ESCAPED-uring | io_uring fails with EPERM in commands
 tests/sandbox.sh | ESCAPED-vsock | commands cannot make an AF_VSOCK socket, so an offline command cannot reach host vsock listeners
-tests/sandbox.sh | INSIDE-noprivs | commands hold no capability and cannot gain one (no_new_privs), as root too (CI platforms job)
+tests/sandbox.sh | INSIDE-noprivs | commands hold no capability and cannot gain one (no_new_privs), as root too (CI platforms job, nightly)
 tests/sandbox.sh | ESCAPED-env | only allowlisted environment variables reach commands
 src/sandbox.zig | test "sandbox: environment allowlist" | names with TOKEN, KEY, SECRET, PASS, AUTH never pass
 tests/sandbox.sh | ESCAPED-procenv | commands cannot see other processes or their environment
