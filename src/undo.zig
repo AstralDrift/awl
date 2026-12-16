@@ -557,8 +557,8 @@ fn probe(p: []const u8) enum { gone, small, big, unreadable } {
         rc = linux.openat(fd, sys.z(&cb, part), path_flags, 0);
         switch (linux.errno(rc)) {
             .SUCCESS => {},
-            .ACCES, .PERM => return .unreadable, // fd, a real folder, cannot be searched
-            else => return .gone, // not a folder (any more), or a link
+            .NOENT, .NOTDIR, .LOOP => return .gone, // not a folder (any more), or a link
+            else => return .unreadable, // fd, a real folder, cannot be searched (or an I/O error)
         }
         sys.close(fd);
         fd = @intCast(rc);
@@ -568,10 +568,15 @@ fn probe(p: []const u8) enum { gone, small, big, unreadable } {
     var st: linux.Statx = undefined;
     switch (linux.errno(linux.statx(fd, leaf, linux.AT.SYMLINK_NOFOLLOW, .{ .SIZE = true, .TYPE = true }, &st))) {
         .SUCCESS => {},
-        .ACCES, .PERM => return .unreadable,
-        else => return .gone,
+        .NOENT, .NOTDIR, .LOOP => return .gone,
+        else => return .unreadable,
     }
-    if (st.mode & linux.S.IFMT == linux.S.IFREG and linux.errno(linux.faccessat(fd, leaf, linux.R_OK, 0)) != .SUCCESS) return .unreadable;
+    if (st.mode & linux.S.IFMT == linux.S.IFREG) {
+        // the leaf itself, not a link a job put there since (faccessat2; a kernel before 5.8 has only faccessat)
+        var e = linux.errno(linux.faccessat(fd, leaf, linux.R_OK, linux.AT.SYMLINK_NOFOLLOW));
+        if (e == .NOSYS) e = linux.errno(linux.faccessat(fd, leaf, linux.R_OK, 0));
+        if (e != .SUCCESS) return .unreadable;
+    }
     return if (st.size > max_file) .big else .small;
 }
 
@@ -1693,6 +1698,26 @@ test "a folder a command replaced with a link to an unreadable folder comes back
     _ = f.turnUndo(try std.fmt.bufPrint(&lb, "rm -r d; ln -s {s}.locked d", .{f.d}), &out);
     var rb: [64]u8 = undefined;
     try t.expectEqualStrings("keep-x\n", try f.read("d/x", &rb));
+}
+
+test "probe: an error on the way other than gone (here: no descriptor left) is unreadable, not gone" {
+    var f = Fix{};
+    try f.init("probe");
+    defer f.deinit();
+    f.sh("mkdir d; echo x >d/x");
+    try t.expect(probe("d/x") == .small);
+    try t.expect(probe("nothere/x") == .gone and probe("d/x/y") == .gone);
+    // the lowest free descriptor: work's gets it, the folder's would need the next one
+    const lowest: i32 = @intCast(linux.dup(0));
+    sys.close(lowest);
+    var old: linux.rlimit = undefined;
+    _ = linux.getrlimit(.NOFILE, &old);
+    var low = old;
+    low.cur = @intCast(lowest + 1);
+    _ = linux.setrlimit(.NOFILE, &low);
+    const r = probe("d/x");
+    _ = linux.setrlimit(.NOFILE, &old);
+    try t.expectEqual(.unreadable, r);
 }
 
 fn shTest(cmd: [*:0]const u8) void {
