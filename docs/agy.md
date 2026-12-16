@@ -61,6 +61,9 @@ awl runs, in the folder it started in:
   to a file and name it). A call runs up to 30 minutes; Esc or Ctrl-C stops agy with SIGINT.
 - **Errors.** Not signed in: the model is told you need to run `agy` and sign in. A quota error
   (exit 3): it is told to check `agy usage`. Anything else: agy's status, error and what it printed.
+  `SUCCESS` with an empty answer, which headless agy can give after declining a tool call its
+  permissions do not allow, is a failed call: the model is told to follow up in agy's conversation
+  saying what to do instead, or to do that step itself.
 
 ## What to know
 

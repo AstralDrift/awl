@@ -74,7 +74,9 @@ Enterprise seat's credits, which awl's own requests cannot use under Google's te
 could write. The call is gated like a command. `/agy` shows which agy, its model, whether it is signed in,
 and its quota. A call can name its own agy model (`model`), so the model can send one task to a stronger or
 faster agy model without a restart; `/agy model NAME` sets the session's (background agents too), over
-`AWL_AGY_MODEL`. A model name a call or `/agy model` gives that could be a flag is refused.
+`AWL_AGY_MODEL`. A model name a call or `/agy model` gives that could be a flag is refused. An agy run that ends `SUCCESS` with no
+answer (headless agy declined a tool call its permissions do not allow) is a failed call, and the model is
+told why and how to go on.
 
 **Removed: the Gemini Enterprise backend and awl as `agy`** (added in v0.2.0). `AWL_URL=gemini`,
 `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` and the `us` / `eu` hosts, `AWL_AUTH=google`, tokens from

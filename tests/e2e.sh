@@ -338,6 +338,25 @@ import json, sys
 chat = [json.loads(l) for l in open(sys.argv[1])]
 assert "agy" not in [t["function"]["name"] for t in chat[0]["tools"]], [t["function"]["name"] for t in chat[0]["tools"]]
 EOF2
+# headless agy that declined a tool call can end with SUCCESS and an empty response: a failed call, not a success
+cat >"$W/agybin/agy" <<'EOF2'
+#!/bin/sh
+printf '{"conversation_id":"conv-8","status":"SUCCESS","response":"","num_turns":2}\n'
+EOF2
+cat >"$W/agy1.json" <<'EOF2'
+[{"tool_calls":[{"name":"agy","arguments":{"prompt":"run the migration"}}]}, {"content":"noted"}]
+EOF2
+serve "$W/agy1.json"
+out=$(cd "$W" && XDG_STATE_HOME=$W/agystate AWL_SANDBOX=off AWL_MODE=auto AWL_AGY=$W/agybin/agy "$AWL" -p hi 2>&1)
+python3 - "$LOG" "$W/agystate" <<'EOF2' && ok "agy tool: SUCCESS with no answer is a failed call that says why" || bad "agy empty success" "$out"
+import glob, json, sys
+chat = [json.loads(l) for l in open(sys.argv[1])]
+res = [m for m in chat[1]["messages"] if m["role"] == "tool"][-1]["content"]
+assert res.startswith("agy ended without an answer. Headless agy declines a tool call") and "conv-8" in res, res
+recs = [json.loads(l) for f in glob.glob(sys.argv[2] + "/awl/sessions/*.jsonl") for l in open(f)]
+st = [r["status"] for r in recs if r.get("awl") == "tool" and r.get("tool") == "agy"]
+assert st == ["failed"], st
+EOF2
 stop
 out=$(cd "$W" && "$AWL" -p hi --output-format stream-json 2>&1)
 rc=$?
