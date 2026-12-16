@@ -101,7 +101,7 @@ jobs:
           apt-get update -q
           if [ "${{ matrix.wsl }}" = 2 ]; then
             # and the toolchains the sandbox test builds with (Zig: scripts/release.sh --fetch-zig)
-            apt-get install -yq bubblewrap ripgrep fd-find python3 python3-venv curl iproute2 git file openssl procps util-linux xz-utils cargo golang-go npm
+            apt-get install -yq bubblewrap ripgrep fd-find python3 python3-venv curl iproute2 git file openssl procps util-linux xz-utils cargo golang-go npm poppler-utils
             ln -sf "$(command -v fdfind)" /usr/bin/fd
           else
             # WSL1 runs only tests/wsl.sh. Nothing that touches systemd: its package scripts fail

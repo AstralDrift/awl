@@ -5,6 +5,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
+const sandbox = @import("sandbox.zig");
 const Buf = @import("buf.zig").Buf;
 
 /// Larger images are refused: a 4K screenshot is ~3 MB as PNG; servers cap a request at 20 MB or so.
@@ -74,11 +75,141 @@ pub fn writeParts(text: []const u8, out: *Buf) usize {
     for (pending[0..n_pending], 1..) |*p, i| {
         var mb: [16]u8 = undefined;
         if (std.mem.indexOf(u8, text, marker(i, &mb)) == null) continue;
-        out.add(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
+        out.add(part_open);
         out.add(p.url.items()); // base64 and a data: prefix: nothing to escape
         out.add("\"}}");
         k += 1;
     }
+    return k;
+}
+
+const part_open = ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"";
+
+/// AWL_VISION=0, or the server refused an image: `read` then attaches none.
+pub var vision = true;
+/// The server's model list says the model takes images. Else a server without vision may drop them
+/// without an error (one llama.cpp-based server answered 200), so read's result hedges: `unsure`.
+pub var listed = false;
+pub const unsure = " (if you see no image, the server dropped it: say so)";
+pub const no_vision = "this model cannot see images here (its server says so, or AWL_VISION=0)";
+
+/// Images the model's `read` calls opened in this step, as image_url parts. They go to the model in
+/// one user message after the step's tool results: OpenAI-compatible servers (OpenAI's own) take
+/// image parts in user messages only, not in tool results.
+var seen = Buf.init(max_images * (max_bytes / 3 * 4 + 256));
+var seen_names = Buf.init(max_images * 4200);
+var n_seen: usize = 0;
+pub const seen_prefix = "[Images from read: ";
+/// How the message that carries only read's images starts.
+pub const seen_json = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++ seen_prefix;
+
+/// The most image data (base64) one request carries: servers cap a request at about 20 MB.
+pub const max_request_bytes: usize = 20 << 20;
+
+/// Hold image `bytes` (`name`: its file, a PDF page) for the user message after this step's results.
+/// TooMuch: the step's images would pass max_request_bytes, and the request could carry none of them.
+pub fn attach(bytes: []const u8, name: []const u8) (AddError || error{TooMuch})!void {
+    const mime = mimeOf(bytes) orelse return error.NotImage;
+    if (bytes.len > max_bytes) return error.TooLarge;
+    if (n_seen == max_images) return error.TooMany;
+    const enc = std.base64.standard.Encoder;
+    if (seen.len + enc.calcSize(bytes.len) > max_request_bytes) return error.TooMuch;
+    seen.add(part_open);
+    seen.print("data:{s};base64,", .{mime});
+    _ = enc.encode(seen.extend(enc.calcSize(bytes.len)), bytes);
+    seen.add("\"}}");
+    if (n_seen > 0) seen_names.add(", ");
+    seen_names.add(name);
+    n_seen += 1;
+}
+
+pub fn seenCount() usize {
+    return n_seen;
+}
+
+/// The user message that carries the held images (JSON, into `out`); then forgets them.
+pub fn takeSeen(out: *Buf) void {
+    out.add("{\"role\":\"user\",\"content\":[");
+    writeSeen(out);
+    out.add("]}");
+}
+
+/// The held images as content parts (a text part naming them first), into `out`; then forgets them.
+pub fn writeSeen(out: *Buf) void {
+    defer dropSeen();
+    out.add("{\"type\":\"text\",\"text\":");
+    var txt = Buf.init(seen_names.len + 64);
+    defer txt.free();
+    seenText(&txt);
+    @import("buf.zig").str(out, txt.items());
+    out.byte('}');
+    out.add(seen.items());
+}
+
+/// The text of that message: which files the images are.
+pub fn seenText(out: *Buf) void {
+    out.add(seen_prefix);
+    out.add(seen_names.items());
+    out.byte(']');
+}
+
+pub fn seenLen() usize {
+    return seen.len + seen_names.len * 6 + 128;
+}
+
+pub fn dropSeen() void {
+    seen.reset();
+    seen_names.reset();
+    n_seen = 0;
+}
+
+/// `seen_msg` (a message with only read's images) and the user message `next` after it as one
+/// message, into `out`: next's text or parts first, then the images. False (nothing written) when
+/// seen_msg is not such a message or next is not a user message as awl writes them.
+pub fn merge(seen_msg: []const u8, next: []const u8, out: *Buf) bool {
+    const head = "{\"role\":\"user\",\"content\":";
+    if (!std.mem.startsWith(u8, seen_msg, seen_json) or !std.mem.endsWith(u8, seen_msg, "]}")) return false;
+    if (!std.mem.startsWith(u8, next, head) or !std.mem.endsWith(u8, next, "}")) return false;
+    const v = next[head.len .. next.len - 1];
+    if (v.len < 2) return false;
+    const text = v[0] == '"' and v[v.len - 1] == '"';
+    if (!text and !(v[0] == '[' and v[v.len - 1] == ']')) return false;
+    out.add(head);
+    if (text) {
+        out.add("[{\"type\":\"text\",\"text\":");
+        out.add(v);
+        out.byte('}');
+    } else out.add(v[0 .. v.len - 1]);
+    out.byte(',');
+    out.add(seen_msg[head.len + 1 ..]); // its parts, then "]}"
+    return true;
+}
+
+/// The images part of a message merge() made, as a message of its own, into `out` (nothing for any
+/// other message).
+pub fn unmerge(m: []const u8, out: *Buf) void {
+    const head = "{\"role\":\"user\",\"content\":[";
+    if (!std.mem.startsWith(u8, m, head) or std.mem.startsWith(u8, m, seen_json)) return;
+    const at = std.mem.indexOf(u8, m, ",{\"type\":\"text\",\"text\":\"" ++ seen_prefix) orelse return;
+    out.add(head);
+    out.add(m[at + 1 ..]);
+}
+
+/// Message `m` with each image part replaced by a text part saying `note` (plain text, no quotes or
+/// backslashes), appended to `out`. Returns how many it replaced.
+pub fn strip(m: []const u8, note: []const u8, out: *Buf) usize {
+    var rest = m;
+    var k: usize = 0;
+    while (std.mem.indexOf(u8, rest, "{\"type\":\"image_url\"")) |at| {
+        const close = std.mem.indexOfPos(u8, rest, at, "\"}}") orelse break;
+        out.add(rest[0..at]);
+        out.add("{\"type\":\"text\",\"text\":\"");
+        out.add(note);
+        out.add("\"}");
+        rest = rest[close + 3 ..];
+        k += 1;
+    }
+    out.add(rest);
     return k;
 }
 
@@ -112,7 +243,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     defer types.free();
     const list_wl = [_:null]?[*:0]const u8{ exe, "--list-types" };
     const list_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", "TARGETS", "-o" };
-    if (!capture(if (wayland) &list_wl else &list_x, &types, 64 << 10)) {
+    if (!(capture(if (wayland) &list_wl else &list_x, -1, false, false, &types, 64 << 10, 5000) catch false)) {
         why.* = "the clipboard could not be read";
         return false;
     }
@@ -125,7 +256,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     };
     const get_wl = [_:null]?[*:0]const u8{ exe, "--no-newline", "--type", mime };
     const get_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", mime, "-o" };
-    if (!capture(if (wayland) &get_wl else &get_x, out, max_bytes + 1)) {
+    if (!(capture(if (wayland) &get_wl else &get_x, -1, false, false, out, max_bytes + 1, 5000) catch false)) {
         why.* = "the clipboard image could not be read";
         return false;
     }
@@ -138,9 +269,11 @@ fn hasLine(list: []const u8, want: []const u8) bool {
     return false;
 }
 
-/// Run argv (the user's own tool, outside the sandbox: their clipboard) and keep its stdout, at
-/// most `cap` bytes; false if it failed or took more than 5 s.
-fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
+/// Run argv and keep its stdout, at most `cap` bytes; false if it failed or took more than `ms`.
+/// `in_fd`: its stdin (-1: /dev/null). `jail`: in the session sandbox (a PDF the model may have
+/// written goes through poppler there); else outside it (the user's own clipboard tool). `int`:
+/// Ctrl-C kills it (error.Cancel); the clipboard's 5 s leave Ctrl-C to the turn it would interrupt.
+pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: bool, out: *Buf, cap: usize, ms: u64) error{Cancel}!bool {
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return false;
     const pid_rc = linux.fork();
@@ -151,19 +284,21 @@ fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
     }
     if (pid_rc == 0) {
         const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-        _ = linux.dup2(@intCast(devnull), 0);
+        _ = linux.dup2(if (in_fd >= 0) in_fd else @intCast(devnull), 0);
         _ = linux.dup2(p[1], 1);
         _ = linux.dup2(@intCast(devnull), 2);
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
+        if (jail) sandbox.execIn(argv, sandbox.envp(sys.envp, &env), "/", -1, false);
         _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
         linux.exit_group(127);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(p[1]);
     defer sys.close(p[0]);
-    const deadline = sys.nowNs() + 5 * std.time.ns_per_s;
+    const deadline = sys.nowNs() + ms * std.time.ns_per_ms;
     var ok = true;
+    var cancelled = false;
     var chunk: [65536]u8 = undefined;
     while (true) {
         const now = sys.nowNs();
@@ -171,13 +306,22 @@ fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
             ok = false;
             break;
         }
-        var fds = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
-        const n_ready = sys.check(linux.poll(&fds, 1, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
+        var fds = [2]linux.pollfd{
+            .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = if (int) sys.sigfd else -1, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
+        };
+        const n_ready = sys.check(linux.poll(&fds, 2, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;
         };
         if (n_ready == 0) continue;
+        if (fds[1].revents != 0) {
+            sys.drainSignals();
+            ok = false;
+            cancelled = true;
+            break;
+        }
         const n = sys.read(p[0], &chunk) catch 0;
         if (n == 0) break;
         if (out.len + n > cap) {
@@ -189,6 +333,7 @@ fn capture(argv: [*:null]const ?[*:0]const u8, out: *Buf, cap: usize) bool {
     if (!ok) _ = linux.kill(pid, .KILL);
     var status: u32 = 0;
     while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+    if (cancelled) return error.Cancel;
     return ok and status == 0;
 }
 
@@ -225,4 +370,72 @@ test "urlBytes: counts data URLs in a user message with parts, nothing elsewhere
     try t.expectEqual(@as(usize, 1), r.n);
     try t.expectEqual(@as(usize, "data:image/png;base64,QUJD".len), r.bytes);
     try t.expectEqual(@as(usize, 0), urlBytes("{\"role\":\"user\",\"content\":\"data:x\"}").n);
+}
+
+test "attach, takeSeen: read's images as one user message, named, then forgotten" {
+    defer dropSeen();
+    try attach("\x89PNG\r\n\x1a\nA", "a.png");
+    try attach("GIF89a", "b \"x\".gif");
+    try t.expectError(error.NotImage, attach("%PDF-1.4", "c.pdf"));
+    var out = Buf.init(4096);
+    defer out.free();
+    takeSeen(&out);
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Images from read: a.png, b \\\"x\\\".gif]\"}" ++
+        ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgpB\"}}" ++
+        ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/gif;base64,R0lGODlh\"}}]}", out.items());
+    try t.expectEqual(@as(usize, 0), seenCount());
+    try t.expectEqual(@as(usize, 2), urlBytes(out.items()).n);
+}
+
+test "strip: each image part becomes a text part; other messages unchanged" {
+    var out = Buf.init(4096);
+    defer out.free();
+    const m = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/gif;base64,Rw==\"}}]}";
+    try t.expectEqual(@as(usize, 2), strip(m, "[gone]", &out));
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see\"},{\"type\":\"text\",\"text\":\"[gone]\"},{\"type\":\"text\",\"text\":\"[gone]\"}]}", out.items());
+    out.reset();
+    try t.expectEqual(@as(usize, 0), strip("{\"role\":\"tool\",\"content\":\"x\"}", "[gone]", &out));
+    try t.expectEqualStrings("{\"role\":\"tool\",\"content\":\"x\"}", out.items());
+}
+
+test "merge: a user message after read's images joins them, its text first" {
+    var out = Buf.init(4096);
+    defer out.free();
+    const seen_msg = seen_json ++ "a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}";
+    try t.expect(merge(seen_msg, "{\"role\":\"user\",\"content\":\"and \\\"this\\\"?\"}", &out));
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"and \\\"this\\\"?\"},{\"type\":\"text\",\"text\":\"[Images from read: a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}]}", out.items());
+    out.reset();
+    try t.expect(merge(seen_msg, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[image 1]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/gif;base64,Rw==\"}}]}", &out));
+    try t.expectEqual(@as(usize, 2), urlBytes(out.items()).n);
+    out.reset();
+    try t.expect(!merge(seen_msg, "{\"role\":\"assistant\",\"content\":\"x\"}", &out));
+    try t.expect(!merge("{\"role\":\"user\",\"content\":\"x\"}", "{\"role\":\"user\",\"content\":\"y\"}", &out));
+    try t.expectEqual(@as(usize, 0), out.len);
+    // unmerge gives the images message back
+    try t.expect(merge(seen_msg, "{\"role\":\"user\",\"content\":\"next\"}", &out));
+    var back = Buf.init(4096);
+    defer back.free();
+    unmerge(out.items(), &back);
+    try t.expectEqualStrings(seen_msg, back.items());
+    back.reset();
+    unmerge(seen_msg, &back);
+    unmerge("{\"role\":\"user\",\"content\":\"x\"}", &back);
+    try t.expectEqual(@as(usize, 0), back.len);
+}
+
+test "capture: Ctrl-C stops a poppler run (int), never a clipboard read" {
+    var p: [2]i32 = undefined;
+    try t.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true, .NONBLOCK = true })) == .SUCCESS);
+    defer sys.close(p[1]);
+    const saved = sys.sigfd;
+    defer sys.sigfd = saved;
+    sys.sigfd = p[0]; // a pending Ctrl-C
+    var out = Buf.init(4096);
+    defer out.free();
+    const av = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "sleep 0.2; echo hi" };
+    _ = linux.write(p[1], "x", 1);
+    try t.expect(try capture(&av, -1, false, false, &out, 4096, 5000));
+    try t.expectEqualStrings("hi\n", out.items());
+    try t.expectError(error.Cancel, capture(&av, -1, false, true, &out, 4096, 5000));
+    sys.close(p[0]);
 }

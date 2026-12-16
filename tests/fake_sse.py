@@ -13,7 +13,8 @@ arrives within that many seconds of its first serving, like a rate limit window 
 Prints the bound port on stdout, then serves until killed.
 Each request body is appended to --log as one JSON line, plus "_path" and "_auth" (the
 Authorization header), and with --keepalive 1 "_conn" (which connection carried it, from 1:
---keepalive 1 serves request after request on one connection). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
+--keepalive 1 serves request after request on one connection). --caps a,b lists the model's capabilities
+as llama.cpp does ("completion", "multimodal"). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
 "sig" becomes extra_content.google.thought_signature).
 """
@@ -27,7 +28,7 @@ import time
 args = sys.argv[1:]
 script = json.load(open(args[0]))
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
-       "--cert": "", "--key": "", "--keepalive": "0"}  # --cert/--key: serve HTTPS with this certificate
+       "--cert": "", "--key": "", "--keepalive": "0", "--caps": ""}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -122,7 +123,10 @@ def handle(conn, cid=0):
             if int(opt["--ctx"]):
                 m["max_model_len"] = int(opt["--ctx"])
             extra = [{"id": x, "context_length": 64000} for x in opt["--models"].split(",") if x]
-            body = json.dumps({"data": [m] + extra}).encode()
+            listing = {"data": [m] + extra}
+            if opt["--caps"]:  # llama.cpp's "models" list beside "data": what the model takes
+                listing["models"] = [{"name": "fake-model", "model": "fake-model", "capabilities": opt["--caps"].split(",")}]
+            body = json.dumps(listing).encode()
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return
         req = json.loads(rest)

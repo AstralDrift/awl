@@ -767,7 +767,7 @@ mode_key_and_network()
 
 def images():
     """Ctrl-V pastes the clipboard's image (wl-paste) and @x.png attaches one: both reach the request as
-    image_url parts; a server that refuses images gets the request again without them; a resumed session
+    image_url parts; a server that refuses one gets the request again without it; a resumed session
     sends the image again."""
     import base64, struct, zlib
     d = tempfile.mkdtemp()
@@ -839,13 +839,14 @@ def images():
     open(types, "w").write("image/png\n")
     out[0] = b""
     os.write(f, b"\x15\x16again\r")
-    until(f, "does not take images", 5)
+    until(f, "refused an image", 5)
     until(f, "seen")
     time.sleep(0.3)
     rs = reqs()
-    check("a server that refuses images: the request goes again without them",
-          any(x.get("type") == "image_url" for x in parts(rs[-2])) and not any(x.get("type") == "image_url" for m in rs[-1]["messages"] for x in (m["content"] if isinstance(m["content"], list) else []))
-          and "[image not sent: the model server does not take images]" in json.dumps(rs[-1]["messages"]), json.dumps(parts(rs[-1]))[:300])
+    # images went through before: the server refused this one image, not images (e2e has the server without vision)
+    check("a server that refuses an image after others went through: the request goes again without that one",
+          any(x.get("type") == "image_url" for x in parts(rs[-2])) and parts(rs[-1])[1] == {"type": "text", "text": "[image not sent: the model server refused this one]"}
+          and any(x.get("type") == "image_url" for m in rs[-1]["messages"][:-1] for x in (m["content"] if isinstance(m["content"], list) else [])), json.dumps(parts(rs[-1]))[:300])
     os.write(f, b"\x04")
     os.waitpid(p, 0)
     sess = sorted(glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")))[-1]
