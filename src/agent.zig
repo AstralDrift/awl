@@ -132,7 +132,9 @@ pub fn init(cwd: []const u8) void {
     vision_env = !(std.mem.eql(u8, vis, "0") or std.mem.eql(u8, vis, "off"));
     listedVision(listed_vision);
     const re = effort orelse sys.getenv("AWL_REASONING") orelse "medium";
-    if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
+    if (std.mem.indexOfAny(u8, re, "\"\\") != null) { // a JSON string as written: effortAt() finds its end
+        ui.note("effort {s} not sent: it has a quote or backslash", .{re});
+    } else if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
         head.add(",\"reasoning_effort\":");
         bufm.str(&head, re);
     }
@@ -833,6 +835,7 @@ fn runSteps() Outcome {
     var step: usize = 0;
     var forced = false; // one forced compaction per run after a "too long" rejection
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
+    no_think_effort = false;
     var waited_out = false; // waited for background work with none finishing
     ui.newTurn();
     while (step < max_steps) : (step += 1) {
@@ -1307,6 +1310,10 @@ fn capImages() void {
     if (k > 0) ui.note("{d} old images left out of the request (over {d} MB of images)", .{ k, image.max_request_bytes >> 20 });
 }
 
+/// A no-think request got a template error for carrying reasoning_effort: no-think requests of this run
+/// leave it out. Not from the start: OpenAI-shaped servers read the effort and ignore enable_thinking.
+var no_think_effort = false;
+
 /// Where `,"reasoning_effort":"…"` is in the request head: its start and end.
 fn effortAt(h: []const u8) ?[2]usize {
     const i = std.mem.indexOf(u8, h, ",\"reasoning_effort\":\"") orelse return null;
@@ -1372,10 +1379,12 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
         const t_wall = sys.wallMs();
         const t0 = sys.nowNs();
-        // A no-think request leaves reasoning_effort out: the Qwen4 template in llama.cpp raises on the pair (HTTP 500)
+        // A no-think request leaves reasoning_effort out once the server's template raised on the pair (no_think_effort)
         const h = head.items();
-        const re = if (std.mem.indexOf(u8, tail, "\"enable_thinking\":false") != null) effortAt(h) else null;
-        const cut = re orelse .{ h.len, h.len };
+        const no_think = std.mem.indexOf(u8, tail, "\"enable_thinking\":false") != null;
+        const at = effortAt(h);
+        const with_effort = at != null and !(no_think and no_think_effort);
+        const cut = (if (with_effort) null else at) orelse [2]usize{ h.len, h.len };
         llm.stream(cfg, &.{ h[0..cut[0]], h[cut[1]..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
@@ -1383,6 +1392,13 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
                 reauth = true; // refused: the token expired early or was revoked; one fresh one
                 if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
+                attempt -|= 1;
+                continue;
+            }
+            // the Qwen4 template in llama.cpp raises on enable_thinking=false with an effort (HTTP 500): once without it
+            if (e == error.Status and llm.template_err and no_think and with_effort) {
+                no_think_effort = true;
+                ui.note("the server's template refused reasoning_effort without thinking: left out", .{});
                 attempt -|= 1;
                 continue;
             }
@@ -1404,7 +1420,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 continue;
             }
             img.failed = e == error.Status and with_msgs and img_n > 0 and imageStatus(llm.last_status);
-            if (e == error.Status and llm.last_status == 400 and dropReasoning()) {
+            if (e == error.Status and llm.last_status == 400 and with_effort and dropReasoning()) {
                 img.failed = false; // that was the trouble, not the images
                 attempt -|= 1;
                 continue;
