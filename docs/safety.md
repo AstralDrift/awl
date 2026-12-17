@@ -22,6 +22,9 @@
   `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
 - **Your home folder** is empty to the model, commands and `read` alike, except for the project and what
   is listed under [Your home folder](#your-home-folder). `AWL_SANDBOX_HOME=path:path` shows more.
+- **Files you hide** with `AWL_SANDBOX_HIDE=path:path` (a `.env`, a `keys/` folder) are unreadable to
+  commands and refused by `read`, `write` and `edit`, also with `AWL_SANDBOX=off`, where commands can still
+  read them and awl says so at the start. What it does and does not cover: [Hiding files from the model](#hiding-files-from-the-model).
 - **Git on your side of the sandbox.** git runs programs its config names, so a command may not decide
   which config your git reads. One rule: in the project's `.git`, every file that names a config, hooks
   or another git folder is read-only to commands, and neither it nor a folder above it can be moved. That covers
@@ -340,6 +343,69 @@ that shows the path. To show one project for one run:
 - A link inside a writable place is not followed when awl decides what to show: a command could have made it.
 - Other folders outside the home keep the rules above: readable, not writable. So does the home of
   your account when `HOME` names another folder.
+
+## Hiding files from the model
+
+`AWL_SANDBOX_HIDE=path:path` names files and folders of the project the model must not see. A relative
+path is in the project (the git root, even when awl starts in a subfolder: the welcome lists each path as
+resolved); an absolute one must be in it too. A name with `:` in it cannot be listed. awl does not start
+(exit 2) when an entry starts with `~` (it is not expanded, as in `AWL_SANDBOX_WRITE` and
+`AWL_SANDBOX_HOME`), holds the project or awl's session folder, is outside the project, is reached through
+a link that leads outside it, or does not fit (at most 32 paths, 8 KB in all): never with part of the list.
+
+**Every hidden path must be there when awl starts**, and where a link to it leads too: create it first,
+even empty (`touch .env.local`, `mkdir keys`). awl exits 2 otherwise. **A hidden folder may hold no
+symbolic link and no file with a second name** (a hard link, anywhere): awl exits 2 and names each one,
+as a command could read it under the other name. Remove them, or hide less. A folder with more than
+10000 entries, or 32 folders deep, is refused the same way.
+Outside the project commands already cannot see your home folder (except what `AWL_SANDBOX_HOME` or
+`AWL_SANDBOX_WRITE` shows), but they can read `/tmp` and the rest of the system: keep secrets in the
+project or your home.
+
+- **Commands** (bash, background jobs, subagents, plan mode, `/diff`, `/undo`'s git) find a hidden file
+  replaced by a character device they cannot open (`/dev/null`, mounted read-only), and a hidden folder empty
+  and read-only. They cannot write, remove, rename or link it, nor rename a folder above it (each is a mount
+  point). A link elsewhere in the project that points at it leads to the same device.
+- **git and hidden files.** To git the device is not a file: in the sandbox `git add -A`, `git commit -a`,
+  `git stash` and `git reset --hard` fail on a hidden path git tracks or would add (untracked and not in
+  `.gitignore`). awl says at the start when git tracks or would add one; list it in `.gitignore`. The model is
+  told that git commands on hidden paths fail, to add files by name, and never to remove a hidden path from git.
+- **read, write and edit** refuse the path and anything under it, after resolving links, and say it
+  `is hidden by AWL_SANDBOX_HIDE`; so do the advisor's attached files and an `@file` you type. A hard link
+  to a hidden file, or a folder around one moved by other means, is refused too (it is the same file).
+  `/undo` never writes or removes a hidden path, and its snapshots leave them out. AGENTS.md, GEMINI.md,
+  skills and prompt files inside a hidden path are not loaded.
+- **Links.** Your own symbolic links from before awl started (`.env -> .env.development`, a folder on
+  the way) are fine: where each leads is hidden too, to commands and to the tools, and awl names each at
+  the start (`.env leads to .env.development`), so a link left by a model in an earlier session is seen.
+  A link at a hidden path or on the way to it that is made, changed or removed while awl runs, or a second
+  name (hard link) of a hidden file, stops every command: the model and you are told each such path, and
+  to remove it (or put your own link back), or to start awl again. So a model cannot plant a link at a
+  hidden path, nor remove yours, and read what you put there later. `read`, `write`
+  and `edit` refuse where a link leads. A link on the way whose target has `..` in it
+  (`.env -> sub/../real.env`), or that leads on through a second link, stops awl at the start (exit 2): a
+  command could swap the folder before the `..`, or the second link, and send it elsewhere. Make the link
+  point straight at its file.
+- **A hidden path gone while awl runs** (you removed it, a branch switch) stops every command, with
+  `... is hidden but no longer there`, until it is back or you start awl again: so the model cannot make
+  it while it is gone. When it is back, or replaced, a hidden folder is checked again for links and
+  second names before the next command, and one found stops commands until you remove it. The folders
+  above a hidden path are pinned, so a command cannot move them away and make new ones; so are the
+  folders above a link on the way to a hidden path, and above where it leads.
+- **Hiding guards a file as it is, and against later reads; not against a reader racing a save.** When
+  a hidden file is replaced from outside awl (an editor that saves by renaming, `git checkout`), the
+  mask stays on the old file and nothing unprivileged can stop the rename. awl stops the sandbox when it
+  sees the name change (inotify on the folder that holds it): the running command and background jobs
+  end, the model's tool result says `[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed ...]`, you
+  get a note, and the next command starts a new sandbox with the new file hidden. A command already
+  running when you save can read the new contents before awl stops it (a tight loop does, in
+  milliseconds). Save secrets while the agent is idle, or before you start awl. If awl cannot start the
+  process that watches, no command runs.
+- **What it does not cover.** What git has committed is in the repository, which commands read:
+  `git show HEAD:.env` prints it. Remove it from history, or keep such files out of the repository. Copies
+  are not hidden. With `AWL_SANDBOX=off` nothing confines commands. agy and MCP servers run outside the
+  sandbox and see what you see, as does your own `!command`. A hidden path the sandbox already hides (in the
+  home folder) needs no mount.
 
 ## Where the sandbox is tested
 

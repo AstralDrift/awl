@@ -406,6 +406,23 @@ fn welcome() void {
     if (sandbox.missing) {
         ui.note("no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)", .{});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
+    const hp = sandbox.hiddenPaths();
+    if (hp.len == 0) return;
+    // each as resolved: started in a subfolder, `.env` is the project's (git root's) .env
+    b.reset();
+    for (hp, 0..) |h, i| {
+        if (i == 8) {
+            b.print(" and {d} more", .{hp.len - 8});
+            break;
+        }
+        b.print("{s}{s}", .{ if (i > 0) ", " else "", h });
+    }
+    if (!sandbox.enforce) {
+        ui.note("AWL_SANDBOX_HIDE: read, write and edit refuse {s}; with AWL_SANDBOX=off commands can still read them", .{b.items()});
+    } else ui.note("AWL_SANDBOX_HIDE: hidden from the model: {s}", .{b.items()});
+    if (sandbox.hideLinks().len > 0) ui.note("{s}", .{sandbox.hideLinks()});
+    if (sandbox.hiddenInGit().len > 0) ui.note("{s}", .{sandbox.hiddenInGit()});
+    if (sandbox.on) if (sandbox.hideProblem()) |why| ui.note("{s}", .{why});
 }
 
 fn modeColor() []const u8 {
@@ -1296,6 +1313,10 @@ fn attach(text: []const u8, msg: *Buf) void {
     while (it.next()) |w0| {
         if (w0.len < 2 or w0[0] != '@') continue;
         const w = std.mem.trimEnd(u8, w0[1..], ".,;:!?)\"'");
+        if (sandbox.userHidden(w)) {
+            ui.note("@{s}: hidden by AWL_SANDBOX_HIDE; not attached", .{w});
+            continue;
+        }
         if (isImagePath(w)) {
             var ib = Buf.init(image.max_bytes + 1);
             defer ib.free();

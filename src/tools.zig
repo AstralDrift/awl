@@ -1124,6 +1124,12 @@ fn outside(path: []const u8, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
     const abs = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb);
+    if (sandbox.userHidden(abs)) {
+        var wb: [4400]u8 = undefined;
+        out.print("not written: {s} {s}", .{ path, sandbox.whyHidden(abs, &wb) });
+        refuse(.sandbox);
+        return true;
+    }
     if (sandbox.writable(abs)) return false;
     out.print("not written: {s} is outside the sandbox (writable: the project {s}, /tmp, build caches; the user can add AWL_SANDBOX_WRITE=dir)", .{ abs, sandbox.root });
     refuse(.sandbox);
@@ -1443,6 +1449,15 @@ test "htmlText keeps the words, drops the markup" {
     try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
 }
 
+/// A command or job killed: say so when it was AWL_SANDBOX_HIDE's watcher (a hidden path changed),
+/// to the model and, once, to the user.
+fn hideStopped(out: *Buf) void {
+    var note = false;
+    if (!sandbox.hideStopped(&note)) return;
+    out.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
+    if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
+}
+
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
 fn sandboxReady(out: *Buf) bool {
     if (sandbox.missing) {
@@ -1451,6 +1466,13 @@ fn sandboxReady(out: *Buf) bool {
         return false;
     }
     if (!sandbox.on) return true;
+    if (sandbox.hideProblem()) |why| { // the user's to fix: AWL_SANDBOX=off would not help
+        out.print("not run: {s}. Tell the user; do not try to work around it.", .{why});
+        ui.note("{s}", .{why});
+        sandbox.stop(); // and nothing started before it goes on
+        refuse(.sandbox);
+        return false;
+    }
     if (sandbox.ready()) |why| {
         out.print("not run: {s}. Tell the user; AWL_SANDBOX=off runs commands unsandboxed.", .{why});
         refuse(.sandbox);
@@ -1926,6 +1948,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     const slash = std.mem.lastIndexOfScalar(u8, real, '/') orelse return errMsg(out, "write", path, error.Sys);
     const leaf = real[slash + 1 ..];
     if (leaf.len == 0 or leaf.len > 255) return errMsg(out, "write", path, error.Sys);
+    if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     mkdirs(real);
     const dir = if (slash == 0) "/" else real[0..slash];
@@ -1935,6 +1958,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     var fb: [4400]u8 = undefined;
     const dreal = sandbox.fdPath(dfd, &db) orelse return errMsg(out, "write", path, error.Access);
     const freal = std.fmt.bufPrint(&fb, "{s}/{s}", .{ if (dreal.len == 1) "" else dreal, leaf }) catch return errMsg(out, "write", path, error.Sys);
+    if (sandbox.userHidden(freal)) return errMsg(out, "write", path, error.Hidden);
     if (!sandbox.writable(freal)) return errMsg(out, "write", path, error.Access);
     // the path was checked before the directory was opened: a link swapped in since then
     // must not turn an ordinary write into one to a guarded file
@@ -2374,6 +2398,7 @@ pub fn reapJobs(out: *Buf) void {
         if (linux.errno(rc) != .SUCCESS or rc == 0) continue;
         const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
         out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
+        if (code > 128) hideStopped(out);
         j.pid = 0;
     }
     for (&bg) |*b| if (b.id != 0 and bgReady(b)) finishBg(b, out);
@@ -2678,6 +2703,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
     if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
     if (code != 0) out.print("\n[exit {d}]", .{code});
+    if (code > 128) hideStopped(out);
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
@@ -3232,4 +3258,80 @@ test "read: an image goes to the model's next message; the advisor's files never
     try t.expect(try read(f, 1, null, &out, true));
     try t.expect(std.mem.endsWith(u8, out.items(), "dot.gif: image/gif, 6 bytes; the image is attached below" ++ image.unsure)); // the model list did not say
     try t.expectEqual(@as(usize, 1), image.seenCount());
+}
+
+test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox" {
+    ui.quiet = true;
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var cb: [512]u8 = undefined;
+    var out = Buf.init(1 << 20);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm -rf hp && mkdir -p hp/keys && echo SECRET >hp/secret.txt && echo KEY >hp/keys/a && ln -s secret.txt hp/link && ln -s keys hp/klink && echo fine >hp/ok.txt && touch hp/a1 hp/a2\"}}", .{d}), &out);
+    var pb: [128]u8 = undefined;
+    const proj = try std.fmt.bufPrint(&pb, "{s}/hp", .{d});
+    const saved = .{ sandbox.root, sys.envp };
+    var hwb: [4400]u8 = undefined;
+    defer {
+        sandbox.root = saved[0];
+        sys.envp = &.{};
+        _ = sandbox.findHidden(&hwb);
+        sys.envp = saved[1];
+    }
+    sandbox.root = proj;
+    sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys"};
+    try t.expect(sandbox.findHidden(&hwb) == null);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln secret.txt hardlink\"}}", .{proj}), &out); // (made since: the same file)
+    var fb: [64]u8 = undefined;
+    var ab: [512]u8 = undefined;
+    for ([_]bool{ false, true }) |e| {
+        sandbox.enforce = e;
+        defer sandbox.enforce = false;
+        for ([_][]const u8{ "secret.txt", "link", "hardlink", "keys/a", "klink/a" }) |f| {
+            out.reset();
+            try t.expect(!(try run("read", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/{s}\"}}", .{ proj, f }), &out)).ok);
+            try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+            out.reset();
+            try t.expect(!(try run("write", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/{s}\",\"content\":\"planted\"}}", .{ proj, f }), &out)).ok);
+            try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+            out.reset();
+            try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/{s}\",\"old_string\":\"SECRET\",\"new_string\":\"planted\"}}", .{ proj, f }), &out)).ok);
+            try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+        }
+        out.reset();
+        try t.expect(!write(try std.fmt.bufPrint(&ab, "{s}/keys/new/b", .{proj}), &.{"x"}, &out)); // no folder made in one either
+        try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+        out.reset();
+        try t.expect((try run("read", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/ok.txt\"}}", .{proj}), &out)).ok);
+    }
+    try t.expectEqualStrings("SECRET\n", try sys.readFile(try std.fmt.bufPrint(&ab, "{s}/secret.txt", .{proj}), &fb));
+    try t.expect(!sys.exists(try std.fmt.bufPrint(&ab, "{s}/keys/new", .{proj})));
+    // links made since awl started stop commands, every one named; the user's own from before do not
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm hardlink\"}}", .{proj}), &out);
+    sys.envp = &.{"AWL_SANDBOX_HIDE=klink:a1:a2"};
+    try t.expect(sandbox.findHidden(&hwb) == null);
+    try t.expect(sandbox.hideProblem() == null);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm a1 a2 && ln -s ok.txt a1 && ln -s keys a2\"}}", .{proj}), &out);
+    const why = sandbox.hideProblem() orelse return error.TestExpectedProblem;
+    try t.expect(std.mem.indexOf(u8, why, "a1 is a symbolic link") != null and std.mem.indexOf(u8, why, "a2 is a symbolic link") != null);
+    try t.expect(std.mem.indexOf(u8, sandbox.hideLinks(), "klink leads to keys") != null);
+    // the user's own link removed (a folder in its place, where the user would write), a hidden path
+    // gone: no commands either
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm a1 a2 klink && mkdir klink\"}}", .{proj}), &out);
+    const why2 = sandbox.hideProblem() orelse return error.TestExpectedProblem;
+    try t.expect(std.mem.indexOf(u8, why2, "klink that was there when awl started was removed or replaced") != null);
+    try t.expect(std.mem.indexOf(u8, why2, "/a1 is hidden but no longer there") != null);
+    // a hidden folder with a link or a second name in it: awl does not start
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && mkdir -p f1/d f2/d && ln -s ../../ok.txt f1/d/l && ln ok.txt f2/d/h\"}}", .{proj}), &out);
+    for ([_][*:0]const u8{ "AWL_SANDBOX_HIDE=f1", "AWL_SANDBOX_HIDE=f2" }, [_][]const u8{ "/f1/d/l in a hidden folder is a symbolic link", "/f2/d/h has another name (hard link)" }) |en, want| {
+        sys.envp = &.{en};
+        const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
+        try t.expect(std.mem.indexOf(u8, bad, want) != null and std.mem.endsWith(u8, bad, "awl does not start until then"));
+    }
+    // a link whose text has ".." (a command could swap the folder before it): awl does not start
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln -s keys/../ok.txt dl && ln -s dl dl2\"}}", .{proj}), &out);
+    for ([_][*:0]const u8{ "AWL_SANDBOX_HIDE=dl", "AWL_SANDBOX_HIDE=dl2" }) |en| {
+        sys.envp = &.{en};
+        const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
+        try t.expect(std.mem.indexOf(u8, bad, "/dl, which leads on through another link or a \"..\"") != null);
+    }
 }

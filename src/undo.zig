@@ -297,6 +297,14 @@ fn setup(state: []const u8) void {
     const ign = if (xdg) |x| std.fmt.bufPrint(&ib, "{s}/git/ignore", .{x}) catch "" else std.fmt.bufPrint(&ib, "{s}/.config/git/ignore", .{sys.getenv("HOME") orelse "/nonexistent"}) catch "";
     const user_ign = sys.readFile(ign, &gb) catch gb[0..0];
     if (!writeFile(own(&qb, "exclude"), user_ign, false)) return;
+    // AWL_SANDBOX_HIDE: never read into the shadow repository (an empty file or folder in the sandbox)
+    var ex = Buf.init(64 << 10);
+    defer ex.free();
+    ex.byte('\n');
+    for (sandbox.hiddenPaths()) |h| if (h.len > work.len + 1 and std.mem.startsWith(u8, h, work) and h[work.len] == '/') {
+        _ = excludeLine(&ex, h[work.len + 1 ..]);
+    };
+    if (ex.len > 1 and (ex.full() or !writeFile(own(&qb, "exclude"), ex.items(), true))) return;
     shell = .on;
 }
 
@@ -1025,7 +1033,8 @@ const restore_max = 256 << 20; // bytes one undo puts back at once
 
 fn guarded(rel: []const u8) bool {
     var ab: [4200]u8 = undefined;
-    return sandbox.guardedPath(std.fmt.bufPrint(&ab, "{s}/{s}", .{ work, rel }) catch return true);
+    const p = std.fmt.bufPrint(&ab, "{s}/{s}", .{ work, rel }) catch return true;
+    return sandbox.guardedPath(p) or sandbox.userHidden(p); // never written or removed by undo
 }
 
 fn readAll(a: std.mem.Allocator, path: []const u8) ?[]const u8 {
@@ -1153,10 +1162,16 @@ test "diff-tree and cat-file output, covered, excludeLine and plainPath" {
 const Fix = struct {
     b: [96]u8 = undefined,
     d: []const u8 = "",
+    pre: []const u8 = "", // run in it first, then AWL_SANDBOX_HIDE read
     fn init(f: *Fix, name: []const u8) !void {
         f.d = try std.fmt.bufPrint(&f.b, "/tmp/awl-undo-{d}-{s}", .{ linux.getpid(), name });
         var cb: [400]u8 = undefined;
         shTest(try std.fmt.bufPrintZ(&cb, "rm -rf {s} {s}.state; mkdir -p {s}", .{ f.d, f.d, f.d }));
+        if (f.pre.len > 0) { // files AWL_SANDBOX_HIDE names are there before it is read, as it needs
+            f.sh(f.pre);
+            var hb: [4400]u8 = undefined;
+            _ = sandbox.findHidden(&hb);
+        }
         @memcpy(work_b[0..f.d.len], f.d);
         work_b[f.d.len] = 0;
         work = work_b[0..f.d.len :0];
@@ -1733,4 +1748,34 @@ fn shTest(cmd: [*:0]const u8) void {
     }
     var status: u32 = 0;
     _ = linux.wait4(@intCast(pid), &status, 0, null);
+}
+
+test "AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never writes or removes them" {
+    var nb: [96]u8 = undefined;
+    const saved = .{ sandbox.root, sys.envp };
+    var hwb: [4400]u8 = undefined;
+    defer {
+        sandbox.root = saved[0];
+        sys.envp = &.{};
+        _ = sandbox.findHidden(&hwb);
+        sys.envp = saved[1];
+    }
+    sandbox.root = try std.fmt.bufPrint(&nb, "/tmp/awl-undo-{d}-hide", .{linux.getpid()});
+    sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys"};
+    var f = Fix{ .pre = "echo s1 >secret.txt; mkdir keys; echo k1 >keys/a; echo x1 >x.txt" };
+    try f.init("hide");
+    defer f.deinit();
+    try t.expectEqual(@as(usize, 2), sandbox.hiddenPaths().len);
+    var out = Buf.init(4096);
+    defer out.free();
+    _ = f.turnUndo("echo s2 >secret.txt; rm keys/a; echo k2 >keys/b; echo x2 >x.txt", &out);
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("x1\n", try f.read("x.txt", &rb));
+    try t.expectEqualStrings("s2\n", try f.read("secret.txt", &rb));
+    try t.expect(f.has("keys/b") and !f.has("keys/a"));
+    try t.expect(std.mem.indexOf(u8, out.items(), "secret") == null and std.mem.indexOf(u8, out.items(), "keys") == null);
+    var o = Buf.init(4096);
+    defer o.free();
+    try t.expectEqual(@as(?u8, 0), runGit(&.{"ls-files"}, null, &o, sys.nowNs() + 10 * std.time.ns_per_s));
+    try t.expectEqualStrings("x.txt\n", o.items());
 }

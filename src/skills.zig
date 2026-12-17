@@ -242,6 +242,7 @@ fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
             if (folder.len == 0 or folder[0] == '.') continue;
             var pb: [1024]u8 = undefined;
             const path = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, folder }) catch continue;
+            if (@import("sandbox.zig").userHidden(path)) continue; // AWL_SANDBOX_HIDE: not listed, not read
             var fb: [4096]u8 = undefined; // the frontmatter sits at the top
             const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch continue;
             var st: linux.Statx = undefined;
