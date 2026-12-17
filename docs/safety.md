@@ -364,17 +364,23 @@ project or awl's session folder, or does not fit (at most 32 paths, 8 KB in all)
   to a hidden file, or a folder around one moved by other means, is refused too (it is the same file).
   `/undo` never writes or removes a hidden path, and its snapshots leave them out. AGENTS.md, GEMINI.md,
   skills and prompt files inside a hidden path are not loaded.
-- **Links fail closed.** When a hidden path, or a folder on the way to it in the project, is a symbolic
-  link, or a hidden file has a second name (hard link), no command runs: the model and you are told which
-  path, and that you must remove the link. That holds at the start and before every command, so a model
-  cannot plant a link at a hidden path that is not there yet and read what you put there later. `read`,
-  `write` and `edit` refuse where such a link leads.
+- **Links.** Your own symbolic links from before awl started (`.env -> .env.development`, a folder on
+  the way) are fine: where each leads is hidden too, to commands and to the tools. A link at a hidden path
+  or on the way to it that is made or changed while awl runs, or a second name (hard link) of a hidden
+  file, stops every command: the model and you are told each such path, and to remove it, or to list where
+  it leads in `AWL_SANDBOX_HIDE` and start awl again. So a model cannot plant a link at a hidden path that
+  is not there yet and read what you put there later. `read`, `write` and `edit` refuse where it leads.
 - **A path that does not exist yet** is hidden from the tools at once, and from commands as soon as it
-  appears: awl makes nothing in the project for it. When a hidden path is made, removed or replaced while awl
-  runs (an editor that saves by renaming, `git checkout`), the old mount stays on the old file, so awl ends the
-  sandbox the moment the name changes (inotify on the folder that holds it), background jobs and a running
-  command included, and the next command starts a new one. A command that reads the path in the
-  milliseconds between the change and that end can still get the new bytes.
+  appears: awl makes nothing in the project for it.
+- **Hiding guards a file as it is, and against later reads; not against a reader racing a save.** When
+  a hidden file is replaced from outside awl (an editor that saves by renaming, `git checkout`), the
+  mask stays on the old file and nothing unprivileged can stop the rename. awl stops the sandbox when it
+  sees the name change (inotify on the folder that holds it): the running command and background jobs
+  end, the model's tool result says `[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed ...]`, you
+  get a note, and the next command starts a new sandbox with the new file hidden. A command already
+  running when you save can read the new contents before awl stops it (a tight loop does, in
+  milliseconds). Save secrets while the agent is idle, or before you start awl. If awl cannot start the
+  process that watches, no command runs.
 - **What it does not cover.** What git has committed is in the repository, which commands read:
   `git show HEAD:.env` prints it. Remove it from history, or keep such files out of the repository. Copies
   are not hidden. With `AWL_SANDBOX=off` nothing confines commands. agy and MCP servers run outside the

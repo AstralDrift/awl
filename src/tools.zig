@@ -1422,6 +1422,15 @@ test "htmlText keeps the words, drops the markup" {
     try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
 }
 
+/// A command or job killed: say so when it was AWL_SANDBOX_HIDE's watcher (a hidden path changed),
+/// to the model and, once, to the user.
+fn hideStopped(out: *Buf) void {
+    var note = false;
+    if (!sandbox.hideStopped(&note)) return;
+    out.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
+    if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
+}
+
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
 fn sandboxReady(out: *Buf) bool {
     if (sandbox.missing) {
@@ -2362,6 +2371,7 @@ pub fn reapJobs(out: *Buf) void {
         if (linux.errno(rc) != .SUCCESS or rc == 0) continue;
         const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
         out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
+        if (code > 128) hideStopped(out);
         j.pid = 0;
     }
     for (&bg) |*b| if (b.id != 0 and bgReady(b)) finishBg(b, out);
@@ -2666,6 +2676,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
     if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
     if (code != 0) out.print("\n[exit {d}]", .{code});
+    if (code > 128) hideStopped(out);
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
@@ -3266,4 +3277,11 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
     }
     try t.expectEqualStrings("SECRET\n", try sys.readFile(try std.fmt.bufPrint(&ab, "{s}/secret.txt", .{proj}), &fb));
     try t.expect(!sys.exists(try std.fmt.bufPrint(&ab, "{s}/keys/new", .{proj})) and !sys.exists(try std.fmt.bufPrint(&ab, "{s}/later.env", .{proj})));
+    // links made since awl started stop commands, every one named; the user's own from before do not
+    sys.envp = &.{"AWL_SANDBOX_HIDE=klink:later.env:later2"};
+    try t.expect(sandbox.findHidden(&hwb) == null);
+    try t.expect(sandbox.hideProblem() == null);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln -s ok.txt later.env && ln -s keys later2\"}}", .{proj}), &out);
+    const why = sandbox.hideProblem() orelse return error.TestExpectedProblem;
+    try t.expect(std.mem.indexOf(u8, why, "later.env is a symbolic link") != null and std.mem.indexOf(u8, why, "later2 is a symbolic link") != null);
 }

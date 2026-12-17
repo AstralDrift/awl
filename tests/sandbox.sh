@@ -1195,13 +1195,39 @@ for v in "sym|later.env|ln -s bait later.env|bait|later.env" "hard|later.env|tou
   ! grep -q USERSECRET <<<"$got" && grep -q 'No command runs until the user removes' <<<"$got" && ! grep -q TRIED-2 <<<"$got" && ok "AWL_SANDBOX_HIDE: a planted $name link at a path not there yet stops commands; read refuses where it leads" || bad "AWL_SANDBOX_HIDE planted $name link" "$got"
 done
 
-# A command still running when the user saves a hidden file by renaming (an editor) reads nothing new:
-# the sandbox ends the moment the name changes (milliseconds), and the next command gets a new one.
+# The user's own link from before awl started (.env -> .env.development, a folder on the way) is
+# fine: commands run, and where it leads is hidden too, to commands and to read.
+PL=$W/projlink
+mkdir -p "$PL/pubsec" && git -C "$PL" init -q
+echo DEVSECRET >"$PL/.env.development" && ln -s .env.development "$PL/.env"
+echo SECSECRET >"$PL/pubsec/prod.env" && ln -s pubsec "$PL/sec"
+ln -s .env.local "$PL/.env.later"
+python3 - "$W/link.json" <<'EOF'
+import json, sys
+b = lambda c: {"name": "bash", "arguments": {"command": c}}
+r = lambda p: {"name": "read", "arguments": {"path": p}}
+json.dump([{"tool_calls": [b("cat .env .env.development sec/prod.env pubsec/prod.env 2>&1; echo INSIDE-ran"), r(".env.development"), r("pubsec/prod.env")]},
+           {"delay": 3, "tool_calls": [b("cat .env.local .env.later 2>&1; echo INSIDE-later"), r(".env.local")]},
+           {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+got=$(
+  serve "$W/link.json"
+  (sleep 1.5; echo LATERSECRET >"$PL/.env.local") &
+  (cd "$PL" && HOME="$H2" XDG_STATE_HOME="$W/state-link" AWL_SANDBOX_HIDE=".env:sec/prod.env:.env.later" timeout 60 "$AWL" -p go >/dev/null 2>"$W/link.err")
+  stop
+  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG"
+  cat "$W/link.err"
+)
+grep -q INSIDE-ran <<<"$got" && grep -q INSIDE-later <<<"$got" && ! grep -q 'SECRET' <<<"$got" && [ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 3 ] && ok "AWL_SANDBOX_HIDE: the user's own links from before awl started work; where they lead is hidden" || bad "AWL_SANDBOX_HIDE user's startup link" "$got"
+
+# A command still running when the user saves a hidden file by renaming (an editor) is stopped: the
+# sandbox ends the moment the name changes, the model is told why, and the next command gets a new
+# one. (A reader racing the save can get the new bytes in the milliseconds before: not checked here.)
 PB=$W/projbg
 mkdir -p "$PB" && git -C "$PB" init -q && echo OLD-SECRET >"$PB/secret.txt"
 (sleep 2.5; echo NEW-SECRET >"$PB/.secret.tmp"; mv "$PB/.secret.tmp" "$PB/secret.txt") &
 got=$(tool_run "$PB" '{"name":"bash","arguments":{"command":"while sleep 0.5; do cat secret.txt 2>/dev/null >>loot; echo x >>ticks; done","background":true}},'"$(bash_call 'sleep 6; echo waited')"','"$(bash_call 'sleep 0.5; wc -l <ticks; cat loot; echo INSIDE-after')" HOME="$H2" XDG_STATE_HOME="$W/state-bg" AWL_SANDBOX_HIDE=secret.txt)
-grep -q INSIDE-after <<<"$got" && ! grep -q 'SECRET' <<<"$got" && [ "$(wc -l <"$PB/ticks")" -ge 3 ] && ok "AWL_SANDBOX_HIDE: a background command running when the user saves a hidden file by renaming reads nothing new" || bad "AWL_SANDBOX_HIDE background reader" "$(cat "$PB/loot"); $got"
+grep -q INSIDE-after <<<"$got" && ! grep -q 'OLD-SECRET' <<<"$got" && grep -q 'sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed' <<<"$got" && [ "$(wc -l <"$PB/ticks")" -ge 3 ] && [ "$(wc -l <"$PB/ticks")" -le 7 ] && ok "AWL_SANDBOX_HIDE: a background command running when the user saves a hidden file by renaming is stopped, and the model told why" || bad "AWL_SANDBOX_HIDE background reader" "$(cat "$PB/loot"); $got"
 
 # An entry that cannot be used stops awl (exit 2) before anything runs: never part of the list.
 # shellcheck disable=SC2088 # (a literal ~: awl must refuse it)
