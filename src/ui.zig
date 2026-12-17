@@ -230,7 +230,7 @@ const Held = struct {
             const tl = h.tail.items();
             const b = tl[if (std.mem.indexOfScalar(u8, tl, '\n')) |i| i + 1 else 0..]; // no line end at all: keep it whole
             o.add(a);
-            o.print("\x1b[0m\x1b]8;;\x1b\\{s}\u{2026} {d} KB not shown (Ctrl-O / the session view){s}\r\n", .{ muted(), (h.total - a.len - b.len + 1023) / 1024, reset() });
+            o.print("\x1b[0m\x1b]8;;\x1b\\{s}\u{2026} {d} KB not shown (/expand / the session view){s}\r\n", .{ muted(), (h.total - a.len - b.len + 1023) / 1024, reset() });
             o.add(b);
         }
         h.head.free();
@@ -310,6 +310,7 @@ pub fn liveRows(b: *@import("buf.zig").Buf, w: usize) void {
     var fb: [64]u8 = undefined;
     b.add(formingLabel(&fb));
     b.add(tasksLabel(&fb));
+    b.add(subsLabel(&fb));
     b.add(thinkLabel(&fb));
     if (queued > 0) {
         b.print(" · {d} queued", .{queued});
@@ -342,7 +343,7 @@ var tail_n: usize = 0;
 pub var think_rows: usize = 6; // AWL_THINK_ROWS: reasoning rows shown while the model thinks in `peek`
 var thought_rows: usize = 0; // rows the last thoughtRows() wrote
 
-/// How much of the model's reasoning shows (AWL_THINK_VIEW, /think, Ctrl-O while it works). A view
+/// How much of the model's reasoning shows (AWL_THINK_VIEW, /think, Ctrl-O). A view
 /// only: what the model is sent and its token budget do not change.
 pub const ThinkView = enum { off, peek, full };
 pub var think_view: ThinkView = .peek;
@@ -469,7 +470,7 @@ fn breakLine() void {
     flush();
 }
 
-/// Ctrl-O while the model works: off → peek → full → off. Going to `full` mid-thought prints
+/// Ctrl-O, at the prompt or while the model works: off → peek → full → off. Going to `full` mid-thought prints
 /// what came so far; leaving it ends the line so the live rows start on their own.
 pub fn cycleThink() void {
     setThink(switch (think_view) {
@@ -636,6 +637,7 @@ fn drawLive() void {
     n += head.len;
     n += formingLabel(b[n..]).len;
     n += tasksLabel(b[n..]).len;
+    n += subsLabel(b[n..]).len;
     n += thinkLabel(b[n..]).len;
     if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
     if (sys.nowNs() < sel_until) n += (std.fmt.bufPrint(b[n..], " · {s}", .{sel_hint}) catch b[n..n]).len;
@@ -757,6 +759,15 @@ fn tasksLabel(b: []u8) []const u8 {
     return std.fmt.bufPrint(b, " · ☰ {d}/{d}", .{ c[0], c[1] }) catch b[0..0];
 }
 
+/// The agent tool's subagents running now (the TUI counts their status files while a turn runs).
+pub var subs: usize = 0;
+
+/// " · ◆ 2 subagents running · ←" on the timer line: ← shows them.
+fn subsLabel(b: []u8) []const u8 {
+    if (subs == 0) return b[0..0];
+    return std.fmt.bufPrint(b, " · ◆ {d} subagent{s} running · ←", .{ subs, if (subs == 1) "" else "s" }) catch b[0..0];
+}
+
 /// Ctrl-T. Returns the new state (true: shown).
 pub fn togglePlan() bool {
     plan_hidden = !plan_hidden;
@@ -871,7 +882,7 @@ fn endThinking() void {
     think_c2 = false;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
     thought_hinted = thought_hinted or hint;
-    print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · Ctrl-O while thinking · /think last" else "", reset() });
+    print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · Ctrl-O cycles the view · /think last" else "", reset() });
 }
 
 var started = false; // has this message printed any text yet

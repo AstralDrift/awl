@@ -6,6 +6,30 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Background work tells the model when it is done** ([docs/using.md](docs/using.md#subagents)), as in Claude
+Code. A background bash job's exit reaches the model with no polling: when the model's reply has ended,
+the exit comes as a message and the model goes on (before, it heard only if it called another tool, and
+`-p` killed the job as it exited). `-p` waits for one still running when the reply ends (up to 10 minutes for a background agent, 30 s for bash jobs alone: a server never exits). The agent tool takes `background: true` (an id at once, the answer later as a message, several
+at a time) and `stop: N`.
+
+**Subagents show while they run** ([docs/using.md](docs/using.md#subagents)). While the agent tool's subagents
+work, the timer line says `◆ 2 subagents running · ←`, and the ← view lists each one indented under its parent
+session (`└ agent: <its prompt>`), finished ones of past turns too. `⏎` on one shows its live transcript, `x` stops it.
+A subagent keeps a `.live` status file while it runs, as a background agent does.
+
+**Old tool outputs are no longer trimmed by default, and the context reset moves from 80% to 85%.** Each
+trim edited an old message, so the server reread the prompt from there. Kept whole, the cached prefix
+holds until the one reset. In the arena (Qwen4-35B-A3B, 18 runs an arm on recall, migrate, issues, logapi,
+calc and rollout) passes were equal (10/18 each), uncached prefill fell 69%, the prompt cache hit rose
+from 47% to 64% and model time fell 41% (arena/LOG.md, 2026-12-16). `AWL_ELIDE=on` and `AWL_RESET_AT=80`
+bring back the old behavior; images read earlier are kept until the reset too, unless `AWL_ELIDE=on`.
+
+**Ctrl-O cycles the thinking view everywhere, and the status line shows it.** At the prompt Ctrl-O printed the
+last tool output again on every press; now it cycles `off`, `peek`, `full` there too (for the next turn), and
+the status line under the prompt names the view (`think`, a new `AWL_STATUS` item, on by default).
+`/expand` prints the last tool output or the prompt a `/command` sent, and Ctrl-G opens a draft taller than
+the screen in `$EDITOR`.
+
 **MCP servers.** awl uses the tools of Model Context Protocol servers over stdio (JSON-RPC 2.0, one message a
 line: initialize, initialized, tools/list with its pages, tools/call; a ping from the server is answered). The
 config is the `mcpServers` shape Claude Desktop and Cursor use (`command`, `args`, `env`, `disabled`), in
@@ -83,6 +107,7 @@ stdin). Calls are capped per prompt (`AWL_ADVISOR_MAX`, default 3). `/advisor` s
 or turns it off. With an advisor set, the system prompt gets one line about it: on a security task a local
 Qwen then asked in 5 of 5 runs (0 of 1 with the tool description alone). Without an advisor set,
 requests are unchanged.
+
 **The agy tool: Antigravity's CLI as a subagent** ([docs/agy.md](docs/agy.md)). When Google's `agy` is
 installed and signed in, the model can hand it a task: awl runs the real agy headless
 (`agy -p … --output-format json --sandbox`), in plan mode when awl is, and gives the model agy's answer
@@ -92,7 +117,9 @@ Enterprise seat's credits, which awl's own requests cannot use under Google's te
 could write. The call is gated like a command. `/agy` shows which agy, its model, whether it is signed in,
 and its quota. A call can name its own agy model (`model`), so the model can send one task to a stronger or
 faster agy model without a restart; `/agy model NAME` sets the session's (background agents too), over
-`AWL_AGY_MODEL`. A model name a call or `/agy model` gives that could be a flag is refused.
+`AWL_AGY_MODEL`. A model name a call or `/agy model` gives that could be a flag is refused. An agy run that ends `SUCCESS` with no
+answer (headless agy declined a tool call its permissions do not allow) is a failed call, and the model is
+told why and how to go on.
 
 **Removed: the Gemini Enterprise backend and awl as `agy`** (added in v0.2.0). `AWL_URL=gemini`,
 `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` and the `us` / `eu` hosts, `AWL_AUTH=google`, tokens from

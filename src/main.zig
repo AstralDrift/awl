@@ -62,7 +62,7 @@ const usage =
     \\     AWL_ADVISOR (a stronger model the advisor tool asks) AWL_ADVISOR_URL (its server)
     \\     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
     \\     AWL_ADVISOR_MAX (advisor calls per prompt, default 3; docs/advisor.md)
-    \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,tokens,branch,dir,session,agents or off)
+    \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,think,tokens,branch,dir,session,agents or off)
     \\     AWL_SANDBOX (off: no sandbox) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
@@ -77,8 +77,8 @@ const usage =
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
     \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
-    \\     AWL_ELIDE (off: never trim old tool outputs; the cache prefix lasts to the reset)
-    \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 80)
+    \\     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
+    \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
     \\     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
     \\     AWL_TOOL_DIR (desktop helpers like notify-send: looked for here, then /usr/local/bin, /usr/bin, /bin; never PATH)
@@ -208,8 +208,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     tools.detect();
     ui.oneshot = prompt != null;
     ui.json_out = json or tools.subagent; // a subagent's replies stay off stdout until the last one
-    agents.enabled = prompt == null or bg; // plain -p (scripts, benchmarks) leaves no status file
-    agents.kind = if (bg) .bg else .tui;
+    agents.enabled = prompt == null or bg or tools.subagent; // plain -p (scripts, benchmarks) leaves no status file
+    agents.kind = if (bg) .bg else if (tools.subagent) .sub else .tui;
     ui.color = !ui.oneshot and sys.isatty(sys.stdout);
     // no-color.org: any non-empty NO_COLOR turns hues off.
     ui.no_color = if (sys.getenv("NO_COLOR")) |v| v.len > 0 else false;
@@ -232,7 +232,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     agent.max_steps = num("AWL_MAX_STEPS", usize, 200);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
-    agent.reset_at = num("AWL_RESET_AT", u64, 80);
+    agent.reset_at = num("AWL_RESET_AT", u64, 85);
     if (agent.reset_at < 50 or agent.reset_at > 95) die("AWL_RESET_AT must be 50 to 95 (percent of the window)", .{});
     _ = num("AWL_MAX_TOKENS", u32, 65536); // agent.zig reads it again (0: no cap)
     _ = num("AWL_THINK_BUDGET", u32, 0); // agent.zig reads it again
@@ -330,8 +330,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         error.Unreadable => "cannot read its SKILL.md",
     } })) else null;
     const sent = if (kind != null) ex.items() else p;
+    agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
     if (bg) return background(sent);
     if (prompt != null) {
+        defer agents.end(); // a subagent's status file goes when it does
         const t0 = sys.nowNs();
         agent.user(sent);
         const o = agent.run();

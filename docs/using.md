@@ -26,7 +26,7 @@ where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the re
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
 | ← | at an empty prompt, or while a turn runs with nothing typed: agents and sessions |
 | Ctrl-P | switch model |
-| Ctrl-O | show a long draft in full, or the last tool output; while the model works, cycle the thinking view (`off`, `peek`, `full`) |
+| Ctrl-O | cycle the thinking view (`off`, `peek`, `full`), at the prompt or while the model works; the status line names it |
 | Ctrl-T | show or hide the task checklist |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
@@ -69,8 +69,9 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 While the model reasons, awl shows one of three views. `peek` (the default) shows the newest few
 rows above the timer, then folds them into one `∴ thought 2.1s` line. `full` prints the whole
 reasoning, dimmed, into the scrollback as it streams, and keeps it. `off` shows only the
-`∴ thought` line. Press Ctrl-O while the model works to cycle the view, or set it with `/think VIEW`
-or `AWL_THINK_VIEW`. `/think last` prints every thought of the last turn in full, numbered, so a
+`∴ thought` line. Press Ctrl-O to cycle the view, at the prompt (for the next turn) or while the model
+works; the status line under the prompt shows the current one (“thinking peek”). Or set it with
+`/think VIEW` or `AWL_THINK_VIEW`. `/think last` prints every thought of the last turn in full, numbered, so a
 thought that folded or scrolled past before a tool call can still be read. The view is a display
 choice only: what the model is sent and its token budget do not change.
 
@@ -90,8 +91,8 @@ working.
 - On start awl shows the model and its context window, the mode, the folder and git branch, how
   many AGENTS.md files and skills it loaded, whether commands are sandboxed, and the last
   conversation held in this folder.
-- A status line under the prompt shows the model, context use (amber from 60%, when old tool
-  output starts being trimmed; red from 80%), the mode, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
+- A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
+  the context reset), the mode, the thinking view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own
   memory. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
@@ -125,8 +126,8 @@ working.
   off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
-  or dictation taller than the screen is shown as a window around the cursor; Ctrl-O prints all
-  of it so you can scroll up and read it, and sending prints it once.
+  or dictation taller than the screen is shown as a window around the cursor; Ctrl-G opens all
+  of it in `$EDITOR`, and sending prints it once.
 - `/copy` goes through the terminal (OSC 52), so it works in kitty, foot, ghostty and alacritty,
   and over ssh.
 - Colors follow the active Omarchy theme and change with it (from the next prompt). `NO_COLOR`
@@ -174,7 +175,7 @@ working.
   what each used.
 - Your own commands: `~/.config/awl/prompts/NAME.md` or `<project>/.agents/prompts/NAME.md` runs
   as `/NAME args` (`$ARGUMENTS`, `$1`..`$9`; an optional `description:` front matter shows in the
-  picker and `/help`). As it is sent, one line shows the description; Ctrl-O shows the prompt.
+  picker and `/help`). As it is sent, one line shows the description; `/expand` shows the prompt.
   `/review` (the uncommitted changes, read only) and `/init` (writes AGENTS.md, the project
   notes agents read at the start of every session, or edits the one there, and ends with what it
   wrote) are built in; a file with the same name replaces them. A project's prompt files load only
@@ -208,7 +209,26 @@ named it, or one it was rewound from), and one
 call at a time (a second is refused while it answers). Its tokens count as the parent's, on the
 status line, in `/usage` and in `--output-format json`, also when it was stopped. Esc, or the parent dying (even by SIGKILL),
 stops every running subagent and the command it is running. Its session file names the parent's
-session: `-c`, `/resume` and ← skip it, and `awl log` lists it marked `[sub]`.
+session: `-c` and `/resume` skip it, ← lists it under its parent (`└ agent: <its prompt>`), and
+`awl log` lists it marked `[sub]`.
+
+While subagents run, the timer line under the turn says `◆ 2 subagents running · ←`. ← (with
+nothing typed) opens the agents view with each one under this session; `⏎` on one shows its live
+transcript (its prompt, the step it is on, what it reads and runs, then its reply), and `x` stops
+it. A finished one stays under its parent, and `⏎` shows its transcript; it is continued only by
+its parent's agent tool, so the view does not open, message or fork it.
+
+With `background: true` the agent call returns at once (`started background agent N; …`) and the model
+works on while the subagent runs; up to 8 run at once, and Esc leaves them running. Its answer, with the
+same last line, comes later as a message of its own: `[background agent N (PROMPT) is done; its answer:]`.
+`{"stop": N}` stops one (its session can still be continued). A background bash job's exit comes the same
+way: `[background job N (CMD) exited with code C; output in LOG]`, at the top of the next tool result, or,
+when the model's reply has ended, as a message and the model goes on, with no polling. In the TUI what
+finished while awl waited for you goes with your next prompt. With `-p` (and for `--bg` agents and
+subagents) a reply that ends while jobs or background agents run waits for the next one to finish: up to
+10 minutes while a background agent runs (past that the model is told once, and the run ends when it next
+stops), 30 s for bash jobs alone, since a server never exits (past that the run ends). awl then stops what
+still runs. Ctrl-C ends the wait.
 
 The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your
 Antigravity sign-in, outside awl's sandbox and with its own permissions ([agy.md](agy.md)).
@@ -247,7 +267,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   terminal cannot be resumed (`-r`, `-c`, `/resume`, the view) until that one is done. A plain
   `awl -p` run neither holds nor checks that lock (it leaves no status file; scripts that resume
   the same session from two `-p` runs at once must not).
-- How it works: every running awl keeps a small `<session>.live` status file and holds a lock
+- How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
 
@@ -297,14 +317,14 @@ gone when awl exits.
 
 ## Long sessions
 
-- Old tool outputs are trimmed when the prompt passes 60% of the window; the checklist is never trimmed.
-  Each trim edits an old message, so the server rereads the prompt from there; `AWL_ELIDE=off` trims
-  nothing and leaves the context reset as the only thing that frees room.
+- Old tool outputs stay as they are, so the server's cached prompt prefix holds until the context reset,
+  the only thing that frees room. `AWL_ELIDE=on` trims them once the prompt passes 60% of the window
+  (never the checklist); each trim edits an old message, so the server rereads the prompt from there.
 - By default (`AWL_CTX_MODE=fresh`), while awl runs, the session is
   also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
-  limit=…)`), every tool result ends with the run's time and the context used, and at 80% (`AWL_RESET_AT`; or when
+  limit=…)`), every tool result ends with the run's time and the context used, and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the newest user message, and the newest messages. A resumed session that is
   already over the window does this before its first request.
