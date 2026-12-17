@@ -1457,6 +1457,13 @@ fn command(text: []const u8) ?bool {
             tools.agyModel(std.mem.trim(u8, arg[5..], " \t"), &o);
         } else o.print("unknown: /agy {s} (/agy, or /agy model [NAME])", .{arg});
         ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
+    } else if (eq(u8, text, "/mcp")) {
+        const mcp = @import("mcp.zig");
+        mcp.ready();
+        var o = Buf.init(64 << 10);
+        defer o.free();
+        mcp.info(&o);
+        ui.note("{s}", .{o.items()});
     } else if (eq(u8, text, "/agents")) {
         if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
     } else if (eq(u8, text, "/bg") or std.mem.startsWith(u8, text, "/bg ")) {
@@ -1990,6 +1997,7 @@ const commands = [_]Cmd{
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
     .{ .name = "/agy", .arg = "[model NAME]", .desc = "agy: signed in, quota, model" },
+    .{ .name = "/mcp", .desc = "MCP servers and their tools" },
     .{ .name = "/compact", .desc = "summarize to free up context" },
     .{ .name = "/full", .desc = "full-screen mode on or off" },
     .{ .name = "/theme", .desc = "reload the theme colours" },
@@ -2168,7 +2176,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 38) else 51); // 80 columns: one row per command; 38 and 51 with /agy and /advisor
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 38) else 52); // 80 columns: one row per command; 38 and 52 with /agy, /advisor and /mcp
     }
 }
 

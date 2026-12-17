@@ -14,6 +14,14 @@ is after awl started (a command changed it), and `<last-progress>` holds the mod
 reset (its text, else its reasoning; 400 bytes at most, the note's own markers defused). Both come from the
 session itself, with no model request.
 
+**A request without thinking no longer fails on llama.cpp's Qwen4 template.** After a reply cut off
+mid-thought, past `AWL_THINK_MAX`, or under `AWL_THINKING=off`, awl sent `enable_thinking: false` with its
+`reasoning_effort`; that template raises on the pair (HTTP 500), awl retried it five times and the run failed
+(12 arena sessions on 12-16). Now that 500 sends the request once more without the effort, and later no-think
+requests leave it out until `/model`; servers that take the pair (vLLM, OpenAI-shaped) still get the effort. A 500
+from any other chat template exception (`Jinja Exception`) is not retried, and an effort with a quote or
+backslash is not sent.
+
 **A background job or agent that finishes while the prompt sits empty wakes the model.** Before, the TUI
 told the model only with your next prompt. Now its notice starts a turn of its own, as awl's message, and
 the model goes on, as under `-p`. While you are typing a draft it still waits for that prompt.
@@ -41,6 +49,27 @@ last tool output again on every press; now it cycles `off`, `peek`, `full` there
 the status line under the prompt names the view (`think`, a new `AWL_STATUS` item, on by default).
 `/expand` prints the last tool output or the prompt a `/command` sent, and Ctrl-G opens a draft taller than
 the screen in `$EDITOR`.
+
+**MCP servers.** awl uses the tools of Model Context Protocol servers over stdio (JSON-RPC 2.0, one message a
+line: initialize, initialized, tools/list with its pages, tools/call; a ping from the server is answered). The
+config is the `mcpServers` shape Claude Desktop and Cursor use (`command`, `args`, `env`, `disabled`), in
+`~/.config/awl/mcp.json` (a project's `.agents/mcp.json` is not read: its servers would run the project's
+code); `AWL_MCP=FILE` reads another file, `AWL_MCP=off` none, and `AWL_MCP_TIMEOUT` (60 s) bounds a start and a
+call, a server that writes forever included. Servers start with awl and the first request waits for them; their
+tools join it as `server__tool` with the server's description and input schema, up to 32 KB of schemas a
+request (`/mcp` names what was left out). Results come back as text (48 KB at most), images attached as `read`
+attaches them. A server that hangs, exits or answers nonsense is stopped and noted once, and so is one whose
+call times out; Esc cancels a call; stderr goes to `~/.local/state/awl/sessions/mcp-NAME.log`; servers end with
+awl. The servers run as you, outside the sandbox, so every call asks y/n in every mode but Full access, `awl
+-p` starts none unless in Full access, and `AWL_NETWORK=off` starts none. Nothing the model's commands write is
+run: a config or program they can write is refused; a server runs in its config's folder with a `PATH` without
+their folders, without code-loading variables (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `GIT_*`, ...) or
+variables naming a place they write, and with its own temporary folder and caches; none starts while awl's
+session folder is in a folder commands can write, and the config, which holds tokens, is hidden from them in
+every mode, awl's own config folder whole (from `read` too, and made where commands would see it), so a config saved there by a rename or made while awl runs stays hidden; no command can
+write the config or swap its folder for a later session, and no server starts through a link in a folder of
+yours on the way to the config or awl's state (docs/safety.md). `/mcp` lists the servers, their state and
+tools. No HTTP transport yet.
 
 **`/undo` and rewind put back what commands changed.** Before and after each of a turn's commands, awl
 records the working directory as a tree in a git repository of its own (`~/.local/state/awl/sessions/undo/`,

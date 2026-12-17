@@ -11,6 +11,8 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_KEY_CMD` | unset | shell command that prints a bearer token; run at start, again before 30 minutes are up and when the server answers 401 (e.g. `gcloud auth print-access-token`) |
 | `AWL_AGY` | `~/.local/bin/agy`, `/usr/local/bin/agy`, `/usr/bin/agy` | the agy tool: an absolute path to Antigravity's `agy` CLI, or `off` for none; never `PATH`, and never a path the model's commands can write ([agy.md](agy.md)) |
 | `AWL_AGY_MODEL` | agy's default | `--model` for the agy tool's calls; `/agy model NAME` or a call's own `model` overrides it |
+| `AWL_MCP` | `~/.config/awl/mcp.json` | the MCP servers' config file (an absolute path to a file; anything else starts none), read instead of `~/.config/awl/mcp.json`; `off` starts none ([below](#mcp-servers)) |
+| `AWL_MCP_TIMEOUT` | 60 | seconds an MCP server may take to start (initialize, then tools/list) and to answer one call |
 | `AWL_MAX_STEPS` | 200 | model calls per prompt (at least 1) |
 | `AWL_RETRIES` | 5 | retries for transient model errors |
 | `AWL_TIMEOUT` | 600 | seconds without data from the model before a request is given up (`0`: never) |
@@ -18,7 +20,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_CTX_MODE` | fresh | when the context fills: `fresh` (fresh context + session view) or `compact` (model-written summary; kept until the full Terminal-Bench run confirms fresh) |
 | `AWL_ELIDE` | off | `on`: old tool outputs are trimmed from 60% of the window; off, they stay, so the server's cached prompt prefix holds until the one context reset ([using.md](using.md#long-sessions)) |
 | `AWL_RESET_AT` | 85 | the context reset point in percent of the window, 50 to 95 (another value is exit 2) |
-| `AWL_REASONING` | `medium` | `reasoning_effort` to send (`minimal`, `low`, `medium`, `high`, `xhigh`, ...; `off` sends none); `--effort` sets it for one run. Local AI's Qwen defaults to xhigh, about twice the tokens per turn; dropped automatically if a server rejects it |
+| `AWL_REASONING` | `medium` | `reasoning_effort` to send (`minimal`, `low`, `medium`, `high`, `xhigh`, ...; `off` sends none); `--effort` sets it for one run; one with a quote or backslash is not sent. Local AI's Qwen defaults to xhigh, about twice the tokens per turn; dropped automatically if a server rejects it. A request without thinking (`AWL_THINKING=off`, `AWL_THINK_MAX`, after a reply cut off mid-thought) still sends it; if the server's chat template raises on that pair (llama.cpp's Qwen4: HTTP 500), it is sent again once without it, and no-think requests leave it out until `/model` |
 | `AWL_MAX_TOKENS` | `65536` | output cap per reply (`max_tokens`; `0` sends none). Generous so heavy thinkers are not cut off. A reply cut off before any tool call gets a note asking the model to continue; one cut off inside a tool call runs nothing and asks for the call again |
 | `AWL_SUMMARY` | unset | with `-p`: a file awl writes one JSON object to when the run ends (status, exit, steps, tool calls, each command's outcome, files written; [docs/embedding.md](embedding.md#run-summary)) |
 | `AWL_SYSTEM` | built in | file with a replacement system prompt |
@@ -43,8 +45,8 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_ADVISOR_MAX` | `3` | advisor calls per prompt |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |
-| `AWL_THINK_MAX` | unset | `N`: a reply that has thought past N tokens is stopped, its reasoning so far stays in the history, and the next request asks the model to act without thinking (opt-in; cut one first think from ~16 min to ~3 min on a 33B model) |
-| `AWL_THINKING` | on | `off`: every request sends `chat_template_kwargs: {enable_thinking: false}` (Nanbeige4.3, Qwen3.x templates); faster, less deliberate |
+| `AWL_THINK_MAX` | unset | `N`: a reply that has thought past N tokens is stopped, its reasoning so far stays in the history, and the next request asks the model to act without thinking (`enable_thinking: false`; the effort as `AWL_REASONING` says) (opt-in; cut one first think from ~16 min to ~3 min on a 33B model) |
+| `AWL_THINKING` | on | `off`: every request sends `chat_template_kwargs: {enable_thinking: false}` (Nanbeige4.3, Qwen3.x templates), with the effort as usual (a template that raises on the pair: see `AWL_REASONING`); faster, less deliberate |
 | `AWL_KEEP_REASONING` | on | send each turn's reasoning back as `reasoning_content`, so the model sees its own plan. Qwen3-style templates re-render every tool-call turn's reasoning into the prompt, so a long run carries all of it (two thirds of each request at medium effort). `N`: only the newest N turns' reasoning goes back (the older turns are rewritten, one short re-prefill per step); `0`: none |
 | `AWL_THINK_VIEW` | `peek` | how much reasoning shows: `peek` (the newest rows live, folded into one `∴ thought Ns` line when it answers), `full` (all of it, dimmed, kept in the scrollback) or `off` (the `∴ thought` line only). Display only; `/think` and Ctrl-O change it in a session |
 | `AWL_THINK_ROWS` | `6` | rows of the model's newest reasoning shown live in `peek` (word-wrapped, above the timer). `0`: the `off` view |
@@ -58,3 +60,64 @@ Environment variables only; `awl -h` lists them too.
 
 A numeric setting that is not a whole number (`AWL_MAX_STEPS=many`) is refused at start, exit 2,
 like a bad `AWL_MODE`; nothing runs.
+
+## MCP servers
+
+awl can use the tools of [Model Context Protocol](https://modelcontextprotocol.io) servers that run
+on this machine (stdio). Their config is the `mcpServers` shape that Claude Desktop, Cursor and
+others use, so an existing one can be pasted as it is:
+
+    {
+      "mcpServers": {
+        "github": {
+          "command": "npx",
+          "args": ["-y", "@modelcontextprotocol/server-github"],
+          "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "..." }
+        },
+        "fs": { "command": "/usr/local/bin/mcp-fs", "args": ["/home/me/notes"] }
+      }
+    }
+
+- **Where.** `$XDG_CONFIG_HOME/awl/mcp.json`, else `~/.config/awl/mcp.json`. `AWL_MCP=FILE` reads
+  that file instead; `AWL_MCP=off` starts nothing. A project's `.agents/mcp.json` is not read, even
+  with `--trust`: its servers would run the project's code as you, outside the sandbox, and the
+  model's commands can change that code between sessions (`/mcp` says so when there is one).
+- **Each server**: `command` (a program name, found on `PATH`, or an absolute path), `args`, `env`
+  (added to awl's environment; a `PATH` there is also where `command` is looked for), and
+  `"disabled": true` to keep one without starting it; at most 256 `env` variables. A server runs in
+  its config file's folder, with awl's environment less the `AWL_` variables, those that point code
+  loading at a folder (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `npm_config_*`, `UV_*`, `GIT_*`
+  and others, listed in [safety.md](safety.md)) and any whose value names a place the model's
+  commands can write; a `PATH` without those places; its temporary files in a folder of this run's
+  own in `~/.local/state/awl/sessions`; and caches of its own in `.../sessions/mcp-cache`
+  (`XDG_CACHE_HOME`, `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`, and the browser caches of
+  puppeteer, Cypress, Selenium and Playwright): the first `npx -y` or `uvx` downloads its package
+  there once. Its `env` can set any of these. Names are 1 to 32 letters,
+  digits, `-` or `_`. Up to 16 servers. A `url` server (Streamable HTTP or SSE) is skipped with a note:
+  awl speaks stdio only for now.
+- **Tools.** The model sees each tool as `SERVER__TOOL` (other characters become `_`, at most 64), with
+  the server's description (up to 2 KB) and input schema as written. The servers' tools add at most
+  32 KB to every request (about 8k tokens); tools past that, in config order and then each server's
+  own order, are left out and `/mcp` says how many. A result's text parts go to the model as tool
+  output (48 KB at most, the rest counted), an image part is attached as `read` attaches one, other
+  parts are named.
+- **When.** Servers start with awl, while it asks the model server for its models; the first request
+  waits for their answers (`AWL_MCP_TIMEOUT` for initialize, as much again for the tool lists) and
+  carries their tools from then on. A server that does not answer in time, exits, or sends what awl
+  cannot read, or that a message to was cut off, is stopped and noted once; the rest go on; past
+  0.5 s awl says which it waits for, and
+  Ctrl-C goes on without them. A call that does not answer in time (lines that are not its answer do
+  not count) stops the server, and the model is told; Esc or Ctrl-C stops a call
+  (`notifications/cancelled`) and the server goes on. A server that is stopped or exits is not
+  restarted in that session.
+- **Approval.** Every call asks `allow? y/n` in every mode but Full access, plan included. With no
+  terminal (`awl -p`), no server starts unless the mode is Full access. See MCP servers in
+  [safety.md](safety.md).
+- **Logs.** A server's stderr goes to `~/.local/state/awl/sessions/mcp-NAME.log` (appended to,
+  emptied past 1 MB), never to the terminal. `/mcp` lists the servers, their state, tool counts and
+  why one failed.
+- **Not started**: in a subagent (the agent and advisor tools), under `AWL_NETWORK=off`, and when a
+  config, a program or its `#!` interpreter is somewhere the model's commands can write (as this
+  session's sandbox sees it: see [safety.md](safety.md) for a server under another project), and
+  while awl's session folder is in a folder they can write (a project that is the home, a state
+  folder under `/tmp`). The config is hidden from them: it holds tokens.

@@ -929,7 +929,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             clock(o, opts, e.t, day);
             const what = r.str("for");
             const ans = r.str("answer");
-            o.print("asked the user: {s}? ", .{if (eq(u8, what, "command")) "run this command" else if (eq(u8, what, "file")) "change this file" else if (eq(u8, what, "guarded")) "change this guarded file" else if (eq(u8, what, "network")) "give this command the network" else what});
+            o.print("asked the user: {s}? ", .{if (eq(u8, what, "command")) "run this command" else if (eq(u8, what, "file")) "change this file" else if (eq(u8, what, "guarded")) "change this guarded file" else if (eq(u8, what, "network")) "give this command the network" else if (eq(u8, what, "mcp")) "run this MCP tool, outside the sandbox" else what});
             paint(o, opts, if (eq(u8, ans, "no")) red else "", if (eq(u8, ans, "no")) "NO" else if (eq(u8, ans, "stop")) "stopped the run" else if (eq(u8, ans, "always")) "yes, and all from now on" else if (eq(u8, ans, "prefix")) "yes, and always for" else ans);
             if (r.opt("prefix")) |p| o.print(" `{s}`", .{p});
             if (r.num("ms")) |m| o.print(" · after {s}", .{fmtDur(m, &db)});
