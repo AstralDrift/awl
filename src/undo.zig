@@ -1162,10 +1162,16 @@ test "diff-tree and cat-file output, covered, excludeLine and plainPath" {
 const Fix = struct {
     b: [96]u8 = undefined,
     d: []const u8 = "",
+    pre: []const u8 = "", // run in it first, then AWL_SANDBOX_HIDE read
     fn init(f: *Fix, name: []const u8) !void {
         f.d = try std.fmt.bufPrint(&f.b, "/tmp/awl-undo-{d}-{s}", .{ linux.getpid(), name });
         var cb: [400]u8 = undefined;
         shTest(try std.fmt.bufPrintZ(&cb, "rm -rf {s} {s}.state; mkdir -p {s}", .{ f.d, f.d, f.d }));
+        if (f.pre.len > 0) { // files AWL_SANDBOX_HIDE names are there before it is read, as it needs
+            f.sh(f.pre);
+            var hb: [4400]u8 = undefined;
+            _ = sandbox.findHidden(&hb);
+        }
         @memcpy(work_b[0..f.d.len], f.d);
         work_b[f.d.len] = 0;
         work = work_b[0..f.d.len :0];
@@ -1756,11 +1762,10 @@ test "AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never 
     }
     sandbox.root = try std.fmt.bufPrint(&nb, "/tmp/awl-undo-{d}-hide", .{linux.getpid()});
     sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys"};
-    _ = sandbox.findHidden(&hwb);
-    var f = Fix{};
+    var f = Fix{ .pre = "echo s1 >secret.txt; mkdir keys; echo k1 >keys/a; echo x1 >x.txt" };
     try f.init("hide");
     defer f.deinit();
-    f.sh("echo s1 >secret.txt; mkdir keys; echo k1 >keys/a; echo x1 >x.txt");
+    try t.expectEqual(@as(usize, 2), sandbox.hiddenPaths().len);
     var out = Buf.init(4096);
     defer out.free();
     _ = f.turnUndo("echo s2 >secret.txt; rm keys/a; echo k2 >keys/b; echo x2 >x.txt", &out);

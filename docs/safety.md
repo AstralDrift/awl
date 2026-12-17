@@ -352,6 +352,12 @@ resolved); an absolute one must be in it too. A name with `:` in it cannot be li
 (exit 2) when an entry starts with `~` (it is not expanded, as in `AWL_SANDBOX_WRITE` and
 `AWL_SANDBOX_HOME`), holds the project or awl's session folder, is outside the project, is reached through
 a link that leads outside it, or does not fit (at most 32 paths, 8 KB in all): never with part of the list.
+
+**Every hidden path must be there when awl starts**, and where a link to it leads too: create it first,
+even empty (`touch .env.local`, `mkdir keys`). awl exits 2 otherwise. **A hidden folder may hold no
+symbolic link and no file with a second name** (a hard link, anywhere): awl exits 2 and names each one,
+as a command could read it under the other name. Remove them, or hide less. A folder with more than
+10000 entries, or 32 folders deep, is refused the same way.
 Outside the project commands already cannot see your home folder (except what `AWL_SANDBOX_HOME` or
 `AWL_SANDBOX_WRITE` shows), but they can read `/tmp` and the rest of the system: keep secrets in the
 project or your home.
@@ -375,15 +381,17 @@ project or your home.
   A link at a hidden path or on the way to it that is made, changed or removed while awl runs, or a second
   name (hard link) of a hidden file, stops every command: the model and you are told each such path, and
   to remove it (or put your own link back), or to start awl again. So a model cannot plant a link at a
-  hidden path that is not there yet, nor remove yours, and read what you put there later. `read`, `write`
+  hidden path, nor remove yours, and read what you put there later. `read`, `write`
   and `edit` refuse where a link leads. A link on the way whose target has `..` in it
   (`.env -> sub/../real.env`), or that leads on through a second link, stops awl at the start (exit 2): a
   command could swap the folder before the `..`, or the second link, and send it elsewhere. Make the link
   point straight at its file.
-- **A path that does not exist yet** is hidden from the tools at once, and from commands as soon as it
-  appears: awl makes nothing in the project for it. The folders above it that are there are pinned, as for
-  one that exists, so a command cannot move them away and make new ones; so are the folders above a link
-  on the way to a hidden path, and above where it leads.
+- **A hidden path gone while awl runs** (you removed it, a branch switch) stops every command, with
+  `... is hidden but no longer there`, until it is back or you start awl again: so the model cannot make
+  it while it is gone. When it is back, or replaced, a hidden folder is checked again for links and
+  second names before the next command, and one found stops commands until you remove it. The folders
+  above a hidden path are pinned, so a command cannot move them away and make new ones; so are the
+  folders above a link on the way to a hidden path, and above where it leads.
 - **Hiding guards a file as it is, and against later reads; not against a reader racing a save.** When
   a hidden file is replaced from outside awl (an editor that saves by renaming, `git checkout`), the
   mask stays on the old file and nothing unprivileged can stop the rename. awl stops the sandbox when it

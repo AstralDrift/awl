@@ -11,7 +11,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 or an empty read-only folder there, and cannot change, remove or move it or a folder above it; `read`,
 `write`, `edit`, `@file`, `/undo` and the AGENTS.md and skill loaders skip it, through links too. Your own links
 from before awl started are followed, and where they lead hidden too; a link made, changed or removed at a hidden path while awl
-runs (or a second name of a hidden file) stops every command until you undo it or start awl again. A hidden path made or
+runs (or a second name of a hidden file, or a hidden path gone) stops every command until you undo it or start awl again.
+Every hidden path must be there at the start (create it first, even empty), and a hidden folder may hold no link
+and no file with a second name: else awl exits 2 and names them. A hidden path
 replaced while awl runs stops the sandbox and the model is told why; a command already running then can read
 the new contents first, so save secrets while the agent is idle. An entry awl cannot
 use stops it (exit 2), and so does a path outside the project; the welcome lists the hidden paths, and says when git tracks one. With

@@ -3266,7 +3266,7 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
     const d = tmpdir(&db);
     var cb: [512]u8 = undefined;
     var out = Buf.init(1 << 20);
-    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm -rf hp && mkdir -p hp/keys && echo SECRET >hp/secret.txt && echo KEY >hp/keys/a && ln -s secret.txt hp/link && ln -s keys hp/klink && ln hp/secret.txt hp/hardlink && echo fine >hp/ok.txt\"}}", .{d}), &out);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm -rf hp && mkdir -p hp/keys && echo SECRET >hp/secret.txt && echo KEY >hp/keys/a && ln -s secret.txt hp/link && ln -s keys hp/klink && echo fine >hp/ok.txt && touch hp/a1 hp/a2\"}}", .{d}), &out);
     var pb: [128]u8 = undefined;
     const proj = try std.fmt.bufPrint(&pb, "{s}/hp", .{d});
     const saved = .{ sandbox.root, sys.envp };
@@ -3278,14 +3278,15 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
         sys.envp = saved[1];
     }
     sandbox.root = proj;
-    sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys:later.env"};
-    _ = sandbox.findHidden(&hwb);
+    sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys"};
+    try t.expect(sandbox.findHidden(&hwb) == null);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln secret.txt hardlink\"}}", .{proj}), &out); // (made since: the same file)
     var fb: [64]u8 = undefined;
     var ab: [512]u8 = undefined;
     for ([_]bool{ false, true }) |e| {
         sandbox.enforce = e;
         defer sandbox.enforce = false;
-        for ([_][]const u8{ "secret.txt", "link", "hardlink", "keys/a", "klink/a", "later.env" }) |f| {
+        for ([_][]const u8{ "secret.txt", "link", "hardlink", "keys/a", "klink/a" }) |f| {
             out.reset();
             try t.expect(!(try run("read", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/{s}\"}}", .{ proj, f }), &out)).ok);
             try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
@@ -3303,19 +3304,29 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
         try t.expect((try run("read", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/ok.txt\"}}", .{proj}), &out)).ok);
     }
     try t.expectEqualStrings("SECRET\n", try sys.readFile(try std.fmt.bufPrint(&ab, "{s}/secret.txt", .{proj}), &fb));
-    try t.expect(!sys.exists(try std.fmt.bufPrint(&ab, "{s}/keys/new", .{proj})) and !sys.exists(try std.fmt.bufPrint(&ab, "{s}/later.env", .{proj})));
+    try t.expect(!sys.exists(try std.fmt.bufPrint(&ab, "{s}/keys/new", .{proj})));
     // links made since awl started stop commands, every one named; the user's own from before do not
-    sys.envp = &.{"AWL_SANDBOX_HIDE=klink:later.env:later2"};
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm hardlink\"}}", .{proj}), &out);
+    sys.envp = &.{"AWL_SANDBOX_HIDE=klink:a1:a2"};
     try t.expect(sandbox.findHidden(&hwb) == null);
     try t.expect(sandbox.hideProblem() == null);
-    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln -s ok.txt later.env && ln -s keys later2\"}}", .{proj}), &out);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm a1 a2 && ln -s ok.txt a1 && ln -s keys a2\"}}", .{proj}), &out);
     const why = sandbox.hideProblem() orelse return error.TestExpectedProblem;
-    try t.expect(std.mem.indexOf(u8, why, "later.env is a symbolic link") != null and std.mem.indexOf(u8, why, "later2 is a symbolic link") != null);
+    try t.expect(std.mem.indexOf(u8, why, "a1 is a symbolic link") != null and std.mem.indexOf(u8, why, "a2 is a symbolic link") != null);
     try t.expect(std.mem.indexOf(u8, sandbox.hideLinks(), "klink leads to keys") != null);
-    // the user's own link removed (a folder in its place, where the user would write): no commands either
-    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm later.env later2 klink && mkdir klink\"}}", .{proj}), &out);
+    // the user's own link removed (a folder in its place, where the user would write), a hidden path
+    // gone: no commands either
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm a1 a2 klink && mkdir klink\"}}", .{proj}), &out);
     const why2 = sandbox.hideProblem() orelse return error.TestExpectedProblem;
     try t.expect(std.mem.indexOf(u8, why2, "klink that was there when awl started was removed or replaced") != null);
+    try t.expect(std.mem.indexOf(u8, why2, "/a1 is hidden but no longer there") != null);
+    // a hidden folder with a link or a second name in it: awl does not start
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && mkdir -p f1/d f2/d && ln -s ../../ok.txt f1/d/l && ln ok.txt f2/d/h\"}}", .{proj}), &out);
+    for ([_][*:0]const u8{ "AWL_SANDBOX_HIDE=f1", "AWL_SANDBOX_HIDE=f2" }, [_][]const u8{ "/f1/d/l in a hidden folder is a symbolic link", "/f2/d/h has another name (hard link)" }) |en, want| {
+        sys.envp = &.{en};
+        const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
+        try t.expect(std.mem.indexOf(u8, bad, want) != null and std.mem.endsWith(u8, bad, "awl does not start until then"));
+    }
     // a link whose text has ".." (a command could swap the folder before it): awl does not start
     _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln -s keys/../ok.txt dl && ln -s dl dl2\"}}", .{proj}), &out);
     for ([_][*:0]const u8{ "AWL_SANDBOX_HIDE=dl", "AWL_SANDBOX_HIDE=dl2" }) |en| {
