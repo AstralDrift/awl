@@ -256,10 +256,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // they load in a trusted folder only. -p and --bg never ask.
     const skills = @import("skills.zig");
     trustProject(agent.projectRoot(cwd), trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
-    // MCP servers: read the configs now (nothing found costs a failed open), start them after the
-    // probe below, so they boot while awl asks the model server for its models. A subagent has none.
+    // MCP servers: read the config now (nothing found costs a failed open), start them once the
+    // model and the session are settled. A subagent has none. The config is hidden from commands
+    // in every case.
     const mcp = @import("mcp.zig");
     mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
+    mcp.hide();
     // Under -p nobody can approve a call, so in any mode but Full access no server starts.
     if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd));
 
@@ -270,9 +272,6 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         sys.writeAll(sys.stdout, std.fmt.bufPrint(&b, "{d}\n", .{sys.peakRssKb()}) catch "0\n") catch {};
         return 0;
     }
-    mcp.start();
-    defer mcp.stop(); // servers never outlive awl (PDEATHSIG covers an exit without this)
-
     var model_b: [256]u8 = undefined;
     const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
         error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),
@@ -312,6 +311,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // With no session path its answers and messages would be read from files in the working directory, which
     // the model's commands can write.
     if (bg and session.path.len == 0) die("a background agent needs a session file: set HOME or XDG_STATE_HOME", .{});
+    mcp.start();
+    defer mcp.stop(); // servers never outlive awl (PDEATHSIG covers an exit without this)
     if (prompt != null and !bg) {
         var nb: [128]u8 = undefined;
         var ob: [80]u8 = undefined;

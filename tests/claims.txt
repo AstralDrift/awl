@@ -221,7 +221,11 @@ tests/e2e.sh | no server starts while awl's session folder is in a folder comman
 tests/e2e.sh | a state folder in AWL_SANDBOX_WRITE or /tmp cannot be moved aside by commands | commands cannot move awl's state folder aside where AWL_SANDBOX_WRITE or /tmp holds it
 tests/e2e.sh | with the project the home, the state folder cannot be moved aside or planted | commands cannot move awl's state folder aside or plant its MCP caches, even with the project the home
 tests/e2e.sh | the config, which holds tokens, is hidden from commands and read | the MCP config is hidden from commands and read, at ~/.config/awl/mcp.json and at AWL_MCP's path
-src/mcp.zig | test "interpreter: a script whose #! (or the program its env runs) commands can write does not start | an MCP server script whose #! interpreter, or env's program, commands can write does not start
+tests/e2e.sh | no command plants the user's config for the next session | no command can plant the user's MCP config for a later session, with AWL_SANDBOX_WRITE=~/.config or with the project the home
+tests/e2e.sh | in Plan mode with the project the home, the pinned folders stay read-only | in Plan mode with the project the home, the folders pinned around the session folder stay read-only
+tests/e2e.sh | with a link on the way to the session folder, commands still run | commands still run when a link is on the way to awl's session folder
+src/mcp.zig | test "config: servers run in the folder of the file a linked config resolves to | an MCP server runs in the folder of the file its config resolves to, not a link's
+src/mcp.zig | test "interpreter: a script whose #! interpreter commands can write does not start | an MCP server script whose #! interpreter commands can write does not start
 src/mcp.zig | test "envFor: awl's environment without AWL_* and code-loading variables | variables that point code loading at a folder are dropped from an MCP server's environment unless its config sets them
 src/mcp.zig | test "setup: PATH without folders commands can write, own caches | an MCP server's PATH skips folders commands can write, and its caches are its own
 tests/e2e.sh | floods stdout at start times out | an MCP server that writes lines forever is stopped at AWL_MCP_TIMEOUT, at start or in a call

@@ -178,24 +178,30 @@
   as free as outside it. So awl guards the calls instead, as a command with the network:
   - *Every call asks* `allow? y/n`, for that call only, in every mode but Full access, Plan included;
     the question shows the tool and all of its arguments, offers no prefix and no "all", and
-    `/network on` does not answer it. With no terminal (`awl -p`) no server starts at all, as no call
-    could be approved; a background agent's calls wait in the agents view. **Full access runs them
+    `/network on` does not answer it. With no terminal (`awl -p`, or a prompt given as an argument)
+    no server starts at all, as no call could be approved; a background agent's calls wait in the
+    agents view. **Full access runs them
     unasked**, as it runs the network.
   - *`AWL_NETWORK=off` starts no server* and offers no MCP tool (nor does `AWL_MCP=off`, nor a
     subagent).
   - *What starts is what you wrote where the model cannot*: your own config only, read only if
-    commands cannot write it (a config in the project, `/tmp` or `AWL_SANDBOX_WRITE` is refused, with a
-    note, and so is one there through a link). A project's `.agents/mcp.json` is not read, `--trust`
+    commands can neither write it nor put another in its place: a config in the project, `/tmp` or
+    `AWL_SANDBOX_WRITE`, or in a folder inside one (a project that is the home holds
+    `~/.config/awl`), or behind a link in one, is refused with a note. Its servers run in the folder
+    of the file the config resolves to. `~/.config/awl` itself is read-only to commands, and where
+    a folder around it is one they write, it is pinned like the session folder (below), so no
+    command makes a config there or swaps the folder for the next session. A project's `.agents/mcp.json` is not read, `--trust`
     or not: pinning that file would not pin the code its servers run (a script in the project, its
     `node_modules/.bin`, `.npmrc`, `uv.toml`, `pyproject.toml`, the modules `python3 -m` imports),
     which the model's commands can change between sessions. `.agents/` stays guarded, so a command
     cannot add one. A `command` found on `PATH` skips the folders commands can write (a project's
     `.venv/bin`; a relative entry is the project), and a program there, or one a link there leads
-    to, does not start; nor does a script whose `#!` interpreter is there, or whose
-    `#!/usr/bin/env X` finds `X` there first.
-  - *The config is a secret*: `~/.config/awl/mcp.json`, and the file awl read (`AWL_MCP`'s, or
-    under `XDG_CONFIG_HOME`), are hidden from commands and from `read` like `~/.ssh`, even where
-    the home is shown (`AWL_SANDBOX_HOME`, a project that is the home): their `env` holds tokens.
+    to, does not start; nor does a script whose `#!` interpreter is there (a `#!/usr/bin/env X`
+    looks on the server's `PATH`, below).
+  - *The config is a secret*: `~/.config/awl/mcp.json`, `AWL_MCP`'s file and the one under
+    `XDG_CONFIG_HOME` are hidden from commands and from `read` like `~/.ssh`, even where the home is
+    shown (`AWL_SANDBOX_HOME`, a project that is the home), and whether or not servers start (`-p`,
+    `AWL_NETWORK=off`, a subagent): their `env` holds tokens.
   - *A server loads nothing from where commands write*, as far as awl can tell it where to look:
     - it runs in its config file's folder, not awl's working directory, so `python3 -m NAME` does not
       import a module in the project and `npx` does not run the project's `node_modules/.bin`;
@@ -213,7 +219,7 @@
       project or `/tmp`. Certificate settings (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`,
       `REQUESTS_CA_BUNDLE`) are kept when they name a file commands cannot write; an
       `SSH_AUTH_SOCK` under `/tmp` is not (set it in the config's `env` if a server needs it);
-    - its temporary files go to a folder of this run's own, `mcp-tmp-PID-N` (`TMPDIR`, `TMP`,
+    - its temporary files go to a folder of this run's own, `mcp-tmp-PID-HEX` (`TMPDIR`, `TMP`,
       `TEMP`; removed when awl exits), and its caches to `mcp-cache` (`XDG_CACHE_HOME`,
       `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`, `PUPPETEER_CACHE_DIR`,
       `CYPRESS_CACHE_FOLDER`, `SE_CACHE_PATH`, `PLAYWRIGHT_BROWSERS_PATH`), both in awl's session
@@ -222,11 +228,12 @@
   - *The session folder holds what servers load, so it is guarded*: commands see it empty (a
     tmpfs over it), and every folder around it that they can write (a project that is the home, a
     state folder under `/tmp`) is a mount point in their sandbox, so they cannot rename it aside
-    and put their own in its place. A session with other rules (or an older awl) had no such pins,
-    so **no server starts while a folder around the session folder is one commands can write**, and none starts
-    when the session folder or its `mcp-cache` is not a folder of yours only you can write (a link,
-    another owner, writable by others). An awl from before this check, run with such rules, could
-    have left a cache there.
+    and put their own in its place (a link on the way cannot be pinned). A session with other rules
+    (or an older awl) had no such pins, so **no server starts while a folder around the session
+    folder is one commands can write**, and none starts when the session folder or its `mcp-cache`
+    is not a folder of yours only you can write (a link, another owner, writable by others). An awl
+    from before this check, run with such rules, could have left a cache there. Temporary folders
+    of runs that are gone are removed when servers next start.
   - *A server that stops answering is stopped*: one that does not answer within `AWL_MCP_TIMEOUT`,
     at start or in a call, is ended (writing lines that are not its answer does not count as
     answering), and its tools are not called again that session; so is one a message to was cut

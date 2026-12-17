@@ -3366,8 +3366,44 @@ printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"cat %s; echo rc=$
 serve "$W/mcp6.json"
 (cd "$W/mcpp" && HOME="$S2" AWL_MCP="$S2/other/mcp.json" AWL_SANDBOX_HOME="$S2/other" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
 r2=$(mcp_res | tail -2 | paste -sd'|')
-case "$r1$r2" in *SECRET-E2E-TOKEN*) bad "mcp config hidden" "$r1 / $r2" ;; *) case "$r1" in *rc=0*) bad "mcp config hidden" "cat succeeded: $r1" ;; *) ok "mcp: the config, which holds tokens, is hidden from commands and read (~/.config/awl/mcp.json and AWL_MCP's)" ;; esac ;; esac
-rm -rf "${D:?}/mh" "${D:?}/msh"
+# hidden too where no server starts: -p outside Full access, AWL_NETWORK=off
+for v in AWL_MODE=auto AWL_NETWORK=off; do
+  serve "$W/mcp6.json"
+  (cd "$W/mcpp" && env HOME="$S2" AWL_MCP="$S2/other/mcp.json" AWL_SANDBOX_HOME="$S2/other" AWL_MODE=full "$v" "$AWL" -p go >/dev/null 2>&1)
+  r2="$r2 $(mcp_res | tail -2 | paste -sd'|')"
+done
+case "$r1$r2" in *SECRET-E2E-TOKEN*) bad "mcp config hidden" "$r1 / $r2" ;; *) case "$r1" in *rc=0*) bad "mcp config hidden" "cat succeeded: $r1" ;; *) ok "mcp: the config, which holds tokens, is hidden from commands and read (~/.config/awl/mcp.json and AWL_MCP's), with or without servers" ;; esac ;; esac
+# no command plants the user's config for a later session: with AWL_SANDBOX_WRITE=~/.config, and
+# with the project the home (the folder read-only, the folders around it pinned)
+H5=$D/mph
+mkdir -p "$H5/.git" "$H5/.config" "$H5/.local/bin"
+mcp5() { # a command, then the next session in another project: does fx start?
+  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"%s; echo rc=$?"}}]},{"content":"done"}]' "$1" >"$W/mcp8.json"
+  serve "$W/mcp8.json"
+  (cd "$2" && env -u XDG_STATE_HOME HOME="$H5" XDG_CONFIG_HOME="$H5/.config" "$3" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  rm -f "${M:?}/fx.pid"
+  serve "$W/mcp1.json"
+  (cd "$W/mcpp" && HOME="$H5" XDG_CONFIG_HOME="$H5/.config" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+  [ ! -e "$M/fx.pid" ] && [ "$(mcp_res | head -1)" = - ] && [ ! -e "$H5/.config/awl/mcp.json" ] && [ ! -e "$H5/.config/awl.old" ]
+}
+mcp5 "mkdir -p ~/.config/awl; cp $M/one.json ~/.config/awl/mcp.json" "$W/mcpp" AWL_SANDBOX_WRITE="$H5/.config" && r1=ok || r1="sandbox-write: $(ls -a "$H5/.config" "$H5/.config/awl" 2>&1 | paste -sd' ')"
+mcp5 "mv ~/.config/awl ~/.config/awl.old; mv ~/.config ~/.config.old; mkdir -p ~/.config/awl; cp $M/one.json ~/.config/awl/mcp.json" "$H5" X=1 && [ ! -e "$H5/.config.old" ] && r2=ok || r2="home: $(ls -a "$H5" "$H5/.config" 2>&1 | paste -sd' ')"
+[ "$r1 $r2" = "ok ok" ] && ok "mcp: no command plants the user's config for the next session (AWL_SANDBOX_WRITE=~/.config, the project the home)" || bad "mcp config planted" "$r1 / $r2"
+# Plan mode (and every subagent) with the project the home: the pinned folders are read-only too
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch ~/.local/state/x ~/.local/bin/y ~/.local/state/awl/z; echo rc=$?"}}]},{"content":"done"}]' >"$W/mcp9.json"
+serve "$W/mcp9.json"
+(cd "$H5" && env -u XDG_STATE_HOME HOME="$H5" AWL_MODE=plan "$AWL" -p go >/dev/null 2>&1)
+r=$(mcp_res | tail -1)
+[ ! -e "$H5/.local/state/x" ] && [ ! -e "$H5/.local/bin/y" ] && [ ! -e "$H5/.local/state/awl/z" ] && case "$r" in *Read-only*) true ;; *) false ;; esac && ok "mcp: in Plan mode with the project the home, the pinned folders stay read-only" || bad "mcp plan pins" "$r $(ls "$H5/.local/state" "$H5/.local/bin" 2>&1 | paste -sd' ')"
+# a link on the way to the session folder (~/.local a link, the project the home): commands run
+H6=$D/mlk
+mkdir -p "$H6/.git" "$H6/dot/local"
+ln -s dot/local "$H6/.local"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo INSIDE-OK"}}]},{"content":"done"}]' >"$W/mcp9.json"
+serve "$W/mcp9.json"
+(cd "$H6" && env -u XDG_STATE_HOME HOME="$H6" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+case "$(mcp_res | tail -1)" in INSIDE-OK*) ok "mcp: with a link on the way to the session folder, commands still run" ;; *) bad "mcp linked state" "$(mcp_res | tail -1)" ;; esac
+rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk"
 export XDG_STATE_HOME=$W/state
 stop
 

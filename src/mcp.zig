@@ -186,16 +186,32 @@ pub noinline fn load(root: []const u8) void {
         } else readFile(v);
         return;
     };
-    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
-    const user = if (x.len > 0) std.fmt.bufPrint(&pb, "{s}/awl/mcp.json", .{x}) catch "" else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&pb, "{s}/.config/awl/mcp.json", .{h}) catch "" else "";
+    const user = userPath(&pb);
     if (user.len > 0 and sys.exists(user)) readFile(arena().dupe(u8, user) catch return); // (no arena for no config)
+}
+
+fn userPath(b: []u8) []const u8 {
+    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
+    return if (x.len > 0) std.fmt.bufPrint(b, "{s}/awl/mcp.json", .{x}) catch "" else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(b, "{s}/.config/awl/mcp.json", .{h}) catch "" else "";
+}
+
+var user_b: [4200]u8 = undefined;
+/// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
+/// AWL_NETWORK=off, a subagent), and the user's folder pinned. Before the sandbox's first command.
+pub fn hide() void {
+    if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/') sandbox.hideSecret(0, v);
+    const user = userPath(&user_b);
+    if (user.len == 0) return;
+    sandbox.hideSecret(1, user);
+    sandbox.config_dir = std.fs.path.dirname(user) orelse "";
 }
 
 noinline fn readFile(path: []const u8) void {
     if (!sys.exists(path)) return;
-    // A server runs as you, outside the sandbox: a config the model's commands could write would let
-    // a command start any program there (and a link there is held to the same rule).
-    if (sandbox.enforce and sandbox.writable(path)) {
+    // A server runs as you, outside the sandbox: a config the model's commands could write, or put
+    // in place of this one (in a folder they write, or behind a link there), would let a command
+    // start any program.
+    if (sandbox.exposed(path)) {
         note("{s} not read: the model's commands can write it, and its servers would run outside the sandbox", .{path});
         return;
     }
@@ -217,7 +233,6 @@ noinline fn readFile(path: []const u8) void {
         return;
     }
     config_path = path;
-    sandbox.hideSecret(path); // its env holds tokens
     parse(a, path, text[0..n]);
 }
 
@@ -232,7 +247,8 @@ fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
         return;
     };
     // where its servers run: not awl's working directory (python -m, npx, node_modules/.bin look there)
-    const cwd = a.dupeZ(u8, std.fs.path.dirname(path) orelse "/") catch return;
+    var rb: [4096]u8 = undefined;
+    const cwd = a.dupeZ(u8, std.fs.path.dirname(sandbox.resolve(path, &rb)) orelse "/") catch return;
     tmp_sub = std.fmt.bufPrint(&tmp_b, "/mcp-tmp-{d}-{x}", .{ linux.getpid(), sys.nowNs() & 0xffffff }) catch tmp_sub;
     while (o.entry()) |e| {
         const c = e.v;
@@ -311,7 +327,7 @@ fn setup(a: std.mem.Allocator, s: *Server, cmd: []const u8, c: []const u8) ?[]co
         error.Writable => "its program is where the model's commands can write, and it would run outside the sandbox: install it elsewhere",
         else => "command not found (PATH, or an absolute path)",
     };
-    if (interpreter(a, s.path, path_env)) |why| return why;
+    if (interpreter(s.path)) |why| return why;
     var av: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
     av.append(a, s.path.ptr) catch return oom;
     if (get(a, c, "args")) |raw| {
@@ -342,23 +358,16 @@ fn program(a: std.mem.Allocator, cmd: []const u8, path_env: []const u8) error{ R
     return if (skipped) error.Writable else error.NotFound;
 }
 
-/// A script's `#!` interpreter (and the program `#!/usr/bin/env X` runs) is held to the rule its
-/// program is: not where the model's commands can write. Why not, or null.
-fn interpreter(a: std.mem.Allocator, path: []const u8, path_env: []const u8) ?[]const u8 {
+/// A script's `#!` interpreter is held to the rule its program is: not where the model's commands can write. Why not, or null.
+fn interpreter(path: []const u8) ?[]const u8 {
     var b: [512]u8 = undefined;
     const t = sys.readFile(path, &b) catch return null;
     if (!std.mem.startsWith(u8, t, "#!")) return null;
     var it = std.mem.tokenizeAny(u8, t[2 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " \t\r");
     const interp = it.next() orelse return null;
-    const bad = "its #! interpreter is where the model's commands can write";
     var rb: [4096]u8 = undefined;
-    if (sandbox.enforce and (sandbox.writable(interp) or sandbox.writable(sandbox.resolve(interp, &rb)))) return bad;
-    if (!std.mem.eql(u8, std.fs.path.basename(interp), "env")) return null;
-    while (it.next()) |x| {
-        if (x[0] == '-' or std.mem.indexOfScalar(u8, x, '=') != null) continue; // -S, NAME=value
-        _ = program(a, x, path_env) catch |e| if (e == error.Writable) return bad;
-        return null;
-    }
+    // (`#!/usr/bin/env X` finds X on the server's PATH, which has no folder commands write)
+    if (sandbox.enforce and (sandbox.writable(interp) or sandbox.writable(sandbox.resolve(interp, &rb)))) return "its #! interpreter is where the model's commands can write";
     return null;
 }
 
@@ -401,7 +410,7 @@ pub fn start() void {
 fn stateUnsafe() ?[]const u8 {
     var db: [4096]u8 = undefined;
     const dir = @import("session.zig").dirPath(&db) orelse return null;
-    if (sandbox.sessionsExposed()) return "awl's session folder is in a folder the model's commands can write";
+    if (sandbox.exposed(dir)) return "awl's session folder is in a folder the model's commands can write";
     @import("session.zig").mkdirs(dir);
     var pb: [4200]u8 = undefined;
     const cache = sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}/mcp-cache", .{dir}) catch return "no session folder");
@@ -412,6 +421,7 @@ fn stateUnsafe() ?[]const u8 {
         if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .MODE = true, .UID = true }, &st)) != .SUCCESS or
             st.mode & linux.S.IFMT != linux.S.IFDIR or st.uid != linux.getuid() or st.mode & 0o022 != 0) return "awl's session folder or its mcp-cache is not a folder of yours that only you can write";
     }
+    sweep(dir);
     const tmp = sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}{s}", .{ dir, tmp_sub }) catch return "no session folder");
     if (linux.errno(linux.mkdirat(linux.AT.FDCWD, tmp.ptr, 0o700)) != .SUCCESS) return "cannot make this run's temporary folder for them";
     return null;
@@ -788,8 +798,9 @@ fn addTool(a: std.mem.Allocator, s: *Server, si: usize, orig: []const u8, desc0:
     var k = @min(desc0.len, desc_cap);
     while (k > 0 and k < desc0.len and desc0[k] & 0xc0 == 0x80) k -= 1; // a whole character
     const sch = if (schema0.len > 0 and schema0[0] == '{') schema0 else "{\"type\":\"object\",\"properties\":{}}";
-    // the bytes this tool adds to the request, with JSON escapes estimated at none
-    const size = 80 + name.len + k + sch.len;
+    // the bytes this tool adds to the request: its description as escaped (\" or \u001f)
+    var size = 80 + name.len + k + sch.len;
+    for (desc0[0..k]) |c| size += if (c == '"' or c == '\\') 1 else if (c < 0x20) 5 else 0;
     if (s.left > 0 or n_tools == max_tools or schema_bytes + size > schema_cap) {
         s.left += 1;
         return;
@@ -1005,6 +1016,31 @@ pub fn stop() void {
     if (n_servers > 0) rmTree(linux.AT.FDCWD, sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}{s}", .{ dir, tmp_sub }) catch return), 0);
 }
 
+/// Remove the temporary folders of runs that are gone (an awl that died, or exited at once).
+fn sweep(dir: []const u8) void {
+    var zb: [4200]u8 = undefined;
+    const dfd = sys.check(linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0)) catch return;
+    defer sys.close(@intCast(dfd));
+    var b: [4096]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(@intCast(dfd), &b, b.len)) catch return;
+        if (got == 0) return;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const n: [*:0]const u8 = @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")]);
+            off += e.reclen;
+            const ns = std.mem.span(n);
+            if (e.type != linux.DT.DIR or !std.mem.startsWith(u8, ns, "mcp-tmp-")) continue;
+            var it = std.mem.splitScalar(u8, ns["mcp-tmp-".len..], '-');
+            const pid = std.fmt.parseInt(i32, it.first(), 10) catch continue;
+            var st: linux.Statx = undefined;
+            if (linux.errno(linux.statx(@intCast(dfd), n, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true }, &st)) != .SUCCESS or st.uid != linux.getuid()) continue;
+            if (pid > 0 and linux.errno(linux.kill(pid, @enumFromInt(0))) == .SRCH) rmTree(@intCast(dfd), n, 0);
+        }
+    }
+}
+
 /// Remove `name` (in folder `at`) and all in it, not following links; 16 levels at most.
 fn rmTree(at: i32, name: [*:0]const u8, depth: u8) void {
     if (linux.errno(linux.unlinkat(at, name, 0)) != .ISDIR and depth > 0) return; // a file: gone
@@ -1058,6 +1094,20 @@ fn forget() void {
     notes.reset();
     notes_shown = 0;
     config_path = "";
+}
+
+test "config: servers run in the folder of the file a linked config resolves to" {
+    forget();
+    defer forget();
+    var lb: [64]u8 = undefined;
+    const link = try std.fmt.bufPrintZ(&lb, "/tmp/awl-mcp-ln-{d}.json", .{linux.getpid()});
+    _ = linux.symlink("/etc/hostname", link.ptr);
+    defer _ = linux.unlinkat(linux.AT.FDCWD, link.ptr, 0);
+    var b: [16 << 10]u8 = undefined;
+    var fb = std.heap.FixedBufferAllocator.init(&b);
+    parse(fb.allocator(), link, "{\"mcpServers\":{\"s\":{\"command\":\"/bin/sh\"}}}");
+    try tst.expectEqual(@as(usize, 1), n_servers);
+    try tst.expectEqualStrings("/etc", servers[0].cwd);
 }
 
 test "config: the mcpServers shape; a url, a bad name and a disabled one are skipped" {
@@ -1174,37 +1224,28 @@ test "envFor: a variable that names a place commands can write is left out (HOME
     try tst.expectEqual(want.len, i);
 }
 
-test "interpreter: a script whose #! (or the program its env runs) commands can write does not start" {
+test "interpreter: a script whose #! interpreter commands can write does not start" {
     var db: [64]u8 = undefined;
     const dir = try std.fmt.bufPrint(&db, "/tmp/awl-mcp-sb-{d}", .{linux.getpid()});
     var zb: [80]u8 = undefined;
     _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o755);
     defer _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, dir), linux.AT.REMOVEDIR);
-    var b: [8192]u8 = undefined;
-    var f = std.heap.FixedBufferAllocator.init(&b);
     const cases = [_]struct { first: []const u8, bad: bool }{
         .{ .first = "#!/bin/sh\n", .bad = false },
         .{ .first = "#! /tmp/venv/bin/python -u\n", .bad = true }, // (it need not exist: /tmp is writable)
         .{ .first = "#!/usr/bin/env sh\n", .bad = false },
-        .{ .first = "#!/usr/bin/env -S X=1 awl-mcp-sb-tool\n", .bad = true }, // found first in the folder commands write
         .{ .first = "no shebang\n", .bad = false },
     };
-    var tb: [96]u8 = undefined;
-    const prog = try std.fmt.bufPrint(&tb, "{s}/awl-mcp-sb-tool", .{dir});
-    sys.close(try sys.open(prog, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o755));
-    defer _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, prog), 0);
     var pb: [96]u8 = undefined;
     const script = try std.fmt.bufPrint(&pb, "{s}/script", .{dir});
     defer _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, script), 0);
-    var path_b: [128]u8 = undefined;
-    const path_env = try std.fmt.bufPrint(&path_b, "{s}:/usr/bin:/bin", .{dir});
     sandbox.enforce = true;
     defer sandbox.enforce = false;
     for (cases) |c| {
         const fd = try sys.open(script, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o755);
         try sys.writeAll(fd, c.first);
         sys.close(fd);
-        try tst.expectEqual(c.bad, interpreter(f.allocator(), script, path_env) != null);
+        try tst.expectEqual(c.bad, interpreter(script) != null);
     }
 }
 
