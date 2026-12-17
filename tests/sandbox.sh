@@ -1235,6 +1235,27 @@ PD=$W/projdeep
 mkdir -p "$PD/a/b" && git -C "$PD" init -q
 got=$(tool_run "$PD" "$(bash_call 'mv a a2 2>&1; mv a/b a/c 2>&1; echo INSIDE-tried')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE=a/b/secret)
 grep -q INSIDE-tried <<<"$got" && [ "$(grep -c 'Device or resource busy' <<<"$got")" = 2 ] && [ -d "$PD/a/b" ] && [ ! -e "$PD/a2" ] && [ ! -e "$PD/a/c" ] && ok "AWL_SANDBOX_HIDE: a folder above a hidden path not there yet cannot be moved" || bad "AWL_SANDBOX_HIDE folder above a missing path" "$got"
+# and the folders above a link on the way to a hidden path (y/x/sec -> shared), as for any other
+mkdir -p "$PD/y/x" "$PD/x" "$PD/shared" && echo ORIG >"$PD/shared/prod.env" && ln -s "$PD/shared" "$PD/y/x/sec" && ln -s "$PD/shared" "$PD/x/sec"
+got=$(tool_run "$PD" "$(bash_call 'mv y y2 2>&1; mv y/x y/z 2>&1; mv x x2 2>&1; echo INSIDE-tried')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE=y/x/sec/prod.env:x/sec/prod.env)
+grep -q INSIDE-tried <<<"$got" && [ "$(grep -c 'Device or resource busy' <<<"$got")" = 3 ] && [ -L "$PD/y/x/sec" ] && [ -L "$PD/x/sec" ] && [ ! -e "$PD/y2" ] && [ ! -e "$PD/x2" ] && ok "AWL_SANDBOX_HIDE: a folder above a link on the way to a hidden path cannot be moved" || bad "AWL_SANDBOX_HIDE folder above a link" "$got"
+# a hidden path outside the project that is a link to nothing: where it points is hidden too
+mkdir -p "$W/hext" && ln -s missing.env "$W/hext/.env"
+python3 - "$W/hext.json" "$W/hext" <<'EOF'
+import json, sys
+b = lambda c: {"name": "bash", "arguments": {"command": c}}
+json.dump([{"tool_calls": [b("echo INSIDE-first")]},
+           {"delay": 3, "tool_calls": [b("cat %s/missing.env %s/.env 2>&1; echo INSIDE-later" % (sys.argv[2], sys.argv[2]))]},
+           {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+got=$(
+  serve "$W/hext.json"
+  (sleep 1.5; echo HEXTSECRET >"$W/hext/.env") &
+  (cd "$PD" && HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE="$W/hext/.env" timeout 60 "$AWL" -p go >/dev/null 2>&1)
+  stop
+  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG"
+)
+grep -q INSIDE-later <<<"$got" && ! grep -q HEXTSECRET <<<"$got" && ok "AWL_SANDBOX_HIDE: a hidden link to nothing outside the project: what the user writes through it stays hidden" || bad "AWL_SANDBOX_HIDE outside link to nothing" "$got"
 mkdir -p "$PD/sub" && echo DOTSECRET >"$PD/real.env" && ln -s sub/../real.env "$PD/.env"
 rm -f "$PD/ran"
 got=$(tool_run "$PD" "$(bash_call 'touch ran')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE=.env)

@@ -206,19 +206,21 @@ pub fn findHidden(why: []u8) ?[]const u8 {
         var sb: [4096]u8 = undefined;
         const ses = if (sessions.len > 0) resolve(sessions, &sb) else "";
         if (under(root, lex) or under(root, real) or under(ses, lex) or under(ses, real)) return hideBad(why, e, "holds the project or awl's session folder");
-        const in_root = under(lex, root);
+        // kept as named (links on the way checked before each command): one in the project, or one
+        // outside it that ends in a link to nothing; else where its links lead now
+        const as_named = under(lex, root) or std.mem.eql(u8, real, "/nonexistent");
         var db: [4096]u8 = undefined;
-        if (in_root) if (dotLink(lex, &db)) |q| {
+        if (as_named) if (dotLink(lex, &db)) |q| {
             var mb: [4400]u8 = undefined;
             return hideBad(why, e, std.fmt.bufPrint(&mb, "is reached through the link {s}, whose target has \"..\" in it: a command could send it elsewhere by swapping the folder before the \"..\". Make the link point straight at its file (ln -sfn <path> {s})", .{ q, q }) catch "is reached through a link whose target has \"..\" in it");
         };
-        if (in_root and linkSig(lex) != 0) { // the user's link: where it leads is hidden too
+        if (as_named and linkSig(lex) != 0) { // the user's link: where it leads is hidden too
             var tb: [4096]u8 = undefined;
             const to = follow(lex, &tb);
             if (under(root, to) or under(ses, to)) return hideBad(why, e, "leads to the project or awl's session folder");
             if (!addHidden(to, &used)) return hideBad(why, e, "does not fit (at most 32 paths, 8 KB in all)");
         }
-        if (!addHidden(if (in_root or std.mem.eql(u8, real, "/nonexistent")) lex else real, &used)) return hideBad(why, e, "does not fit (at most 32 paths, 8 KB in all)");
+        if (!addHidden(if (as_named) lex else real, &used)) return hideBad(why, e, "does not fit (at most 32 paths, 8 KB in all)");
     }
     for (hide_ids[0..hide_n], hide_links[0..hide_n], hide[0..hide_n]) |*x, *l, h| {
         x.* = .{ 0, 0 };
@@ -542,10 +544,18 @@ fn hideAt(a: *Args, p: []const u8, at: []const u8, kind: u32) void {
 /// Also above one not there yet: a folder on the way renamed and made again would leave the watcher
 /// watching the old one. (A path reached through a link: where it leads is listed and pinned, and the
 /// link itself is checked before each command.)
+/// One reached through a link: the folders above the first link on the way (where the link leads is
+/// listed and pinned itself; the link is checked before each command, and a mount cannot go on it).
 fn pinHidden(a: *Args, rw: [*:0]const u8) void {
     for (hide[0..hide_n], hide_links[0..hide_n]) |h, l| {
-        if (l != 0 or ruleHidden(h)) continue;
-        if (under(h, root)) pinParents(a, rw, h) else pin(a, h);
+        if (ruleHidden(h)) continue;
+        var i: usize = h.len;
+        if (l != 0) {
+            i = 1;
+            while (i < h.len and !(h[i] == '/' and kindOf(h[0..i]) == linux.S.IFLNK)) i += 1;
+        }
+        const q = h[0..i]; // (h itself, or its first link: the folders above it are pinned)
+        if (under(q, root)) pinParents(a, rw, q) else if (l == 0) pin(a, q) else pinResolved(a, q);
     }
 }
 
@@ -1254,7 +1264,11 @@ fn maskAt(a: *Args, f: []const u8, at: []const u8, whole: bool) void {
 /// the way has no mount point: exposed() keeps MCP off then.
 fn pin(a: *Args, dir: []const u8) void {
     var rb: [4096]u8 = undefined;
-    const r = resolve(dir, &rb);
+    pinResolved(a, resolve(dir, &rb));
+}
+
+/// The writable folders above `r`, which has no link on the way.
+fn pinResolved(a: *Args, r: []const u8) void {
     var i: usize = 1;
     while (std.mem.indexOfScalarPos(u8, r, i, '/')) |e| : (i = e + 1) {
         const d = r[0..e];

@@ -262,3 +262,5 @@ src/tools.zig | AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths a
 tests/sandbox.sh | link removed while awl runs stops commands | AWL_SANDBOX_HIDE: a link the user had on the way to a hidden path, removed or replaced while awl runs, stops every command until the user puts it back or starts awl again
 tests/sandbox.sh | a folder above a hidden path not there yet cannot be moved | AWL_SANDBOX_HIDE: commands cannot rename a folder above a hidden path, also one not there yet
 tests/sandbox.sh | in its target stops awl, nothing runs | AWL_SANDBOX_HIDE: a link on the way to a hidden path whose target has ".." in it stops awl (exit 2)
+tests/sandbox.sh | a folder above a link on the way to a hidden path cannot be moved | AWL_SANDBOX_HIDE: commands cannot rename a folder above a link on the way to a hidden path
+tests/sandbox.sh | a hidden link to nothing outside the project: what the user writes through it stays hidden | AWL_SANDBOX_HIDE: a hidden path outside the project that is a link to nothing: where it points is hidden too

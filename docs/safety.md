@@ -376,7 +376,8 @@ project or awl's session folder, or does not fit (at most 32 paths, 8 KB in all)
   `..` and send it elsewhere. Make the link point straight at its file.
 - **A path that does not exist yet** is hidden from the tools at once, and from commands as soon as it
   appears: awl makes nothing in the project for it. The folders above it that are there are pinned, as for
-  one that exists, so a command cannot move them away and make new ones.
+  one that exists, so a command cannot move them away and make new ones; so are the folders above a link
+  on the way to a hidden path, and above where it leads.
 - **Hiding guards a file as it is, and against later reads; not against a reader racing a save.** When
   a hidden file is replaced from outside awl (an editor that saves by renaming, `git checkout`), the
   mask stays on the old file and nothing unprivileged can stop the rename. awl stops the sandbox when it
