@@ -40,7 +40,68 @@ var keep_sockets: []const u8 = "";
 /// to grow: what is not in `mounts` is hidden without being named here.
 const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens" };
 /// Where each of them really is (findMounts): ~/.netrc or ~/.config can be a link into ~/dotfiles.
-var secrets_at: [secrets.len][]const u8 = @splat("");
+/// (and two more: the MCP configs at AWL_MCP and in awl's config folder, wherever they are: hideSecret)
+var secrets_at: [secrets.len + 2][]const u8 = @splat("");
+var extra_secret_b: [2][4096]u8 = undefined;
+/// The MCP configs' folders (~/.config/awl, AWL_MCP's), resolved, where commands could change
+/// them: read-only to commands and write/edit, and pinned (options). Not one that is or holds the
+/// project, the home, the session folder or a folder commands write, nor one in the project but
+/// where the project is the home: MCP is off there (exposed), and those stay as they are.
+var ro_dirs: [2][]const u8 = .{ "", "" };
+var ro_dirs_b: [2][4096]u8 = undefined;
+
+pub fn configDir(i: u1, d: []const u8) void {
+    ro_dirs[i] = "";
+    // awl's own, where a mount or an open home shows it: made, so that it is hidden whole (a
+    // config made in it while awl runs stays hidden)
+    var mb: [4096]u8 = undefined;
+    const m0 = resolve(d, &mb);
+    if (i == 0 and kindOf(m0) == 0 and wholeOk(m0) and under(m0, home)) {
+        var seen = !closed or under(m0, root);
+        for (mounts[0..n_mounts]) |m| seen = seen or under(m0, m.real);
+        if (seen) session.mkdirs(m0);
+    }
+    if (d.len == 0 or !exposed(d)) return;
+    var rb: [4096]u8 = undefined;
+    const r0 = resolve(d, &rb);
+    if (under(root, r0) or under(home, r0) or under(sessions, r0) or under(extra_rw, r0) or (under(r0, root) and !std.mem.eql(u8, root, home)) or under(r0, "/tmp")) return;
+    for (mounts[0..n_mounts]) |m| if (m.rw and under(m.real, r0)) return;
+    // nor /tmp or a cache: commands write them in every session, so no config there is read
+    var cb: [4200]u8 = undefined;
+    for (caches) |c| if (under(r0, inHome(&cb, c) orelse continue)) return;
+    if (i == 0) session.mkdirs(d); // else a command could make it, and a config in it, for the next session
+    const r = resolve(d, &ro_dirs_b[i]);
+    if (kindOf(r) == linux.S.IFDIR and !under(root, r)) ro_dirs[i] = r;
+}
+
+/// AWL_MCP's `p` is a file, or nothing yet: not a folder, a device or a file of /proc or /sys,
+/// which a mask would break (`>/dev/null`, the project) or the sandbox could not mount over.
+pub fn plainFile(p: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    const r = resolve(p, &rb);
+    const k = kindOf(r);
+    return (k == 0 or k == linux.S.IFREG) and !under(r, "/proc") and !under(r, "/sys");
+}
+
+/// awl's own config folder (`cd`, resolved) may be hidden whole: it is not and does not hold the
+/// project, the home, the session folder or a folder commands write, and is in no project other
+/// than the home. Nothing in the sandbox reads it (awl and its subagents read it outside).
+fn wholeOk(cd: []const u8) bool {
+    if (cd.len < 2 or under(root, cd) or under(home, cd) or under(sessions, cd) or under(extra_rw, cd) or (under(cd, root) and !std.mem.eql(u8, root, home))) return false;
+    for (mounts[0..n_mounts]) |m| if (m.rw and (under(m.real, cd) or under(m.at, cd))) return false;
+    return true;
+}
+
+/// awl's config folder when it is hidden whole, from commands (options) and from read (hidden); "" when not.
+fn wholeDir() []const u8 {
+    const cd = std.fs.path.dirname(secrets_at[secrets.len + 1]) orelse return "";
+    return if (kindOf(cd) == linux.S.IFDIR and wholeOk(cd)) cd else "";
+}
+
+/// `p` holds secrets (the MCP config's tokens): hidden from commands and read, like `secrets`.
+pub fn hideSecret(i: u1, p: []const u8) void {
+    secrets_at[secrets.len + i] = resolve(p, &extra_secret_b[i]);
+}
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
 /// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, the
 /// user's skills, and which configs mise trusts (else a trusted project's [env] stops every shim). Each names the part without credentials (~/.local/share/uv/credentials).
@@ -110,7 +171,7 @@ fn findMounts() void {
     n_mounts = 0;
     mounts_used = 0;
     var pb: [4200]u8 = undefined;
-    for (secrets, &secrets_at) |c, *at| {
+    for (secrets, secrets_at[0..secrets.len]) |c, *at| {
         at.* = "";
         if (home.len == 0) continue;
         const p = inHome(&pb, c) orelse continue;
@@ -695,10 +756,24 @@ fn options(a: *Args, with_net: bool) void {
     for (mounts[0..n_mounts]) |m| if (!m.rw) a.bindAt("--ro-bind", m.real, m.at);
     a.bindIf("--bind", root);
     for (mounts[0..n_mounts]) |m| if (m.rw) a.bindAt("--bind", m.real, m.at);
+    // The session folder and the MCP config's folder hold what servers load and run, and the
+    // folders they are in that commands could rename are mount points (pin): else a command moves
+    // one aside and puts its own in its place, for the next session. The config's folder is
+    // read-only too, so that no command makes a config there (the file itself is a secret).
+    if (sessions.len > 0) session.mkdirs(sessions); // else a command could make it, and fill it
+    pin(a, sessions);
+    // awl's own config folder is hidden whole (wholeDir): a config saved there by a rename, or
+    // made, while awl runs stays hidden
+    const whole = wholeDir().len > 0;
+    for (ro_dirs, 0..) |d, i| if (d.len > 0) {
+        pin(a, d);
+        if (i == 1 or !whole) a.bindIf("--ro-bind", d); // (else the tmpfs below)
+    };
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
-    for (secrets_at) |s| {
-        if (!closed or !under(s, home) or under(s, root)) a.mask(s, s);
-        for (mounts[0..n_mounts]) |m| if (under(s, m.real)) a.mask(s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue);
+    for (secrets_at, 0..) |s, i| {
+        const w = whole and i == secrets.len + 1;
+        if (!closed or !under(s, home) or under(s, root)) maskAt(a, s, s, w);
+        for (mounts[0..n_mounts]) |m| if (under(s, m.real)) maskAt(a, s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue, w);
     }
     for (mounts[0..n_mounts]) |m| if (m.named and inSecrets(m.real)) a.bindAt("--ro-bind", m.real, m.at);
     // Session files hold every tool output of every project: none of them, except this run's view
@@ -750,6 +825,31 @@ fn options(a: *Args, with_net: bool) void {
     // The home too: a file written there would be gone with the sandbox, not in the user's home.
     if (closed) a.addAll(&.{ "--remount-ro", a.zs.z(home) });
     if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
+}
+
+/// A secret, hidden at `at`; awl's own MCP config (`whole`) with its folder: an empty read-only tmpfs.
+fn maskAt(a: *Args, f: []const u8, at: []const u8, whole: bool) void {
+    if (!whole) return a.mask(f, at);
+    const d = a.zs.z(std.fs.path.dirname(at) orelse return);
+    a.addAll(&.{ "--tmpfs", d, "--remount-ro", d });
+}
+
+/// Each folder of `dir` (resolved) that commands could rename, in a folder they can write, made
+/// a mount point (the mounts in it go on top again); read-only in a read-only project. A link on
+/// the way has no mount point: exposed() keeps MCP off then.
+fn pin(a: *Args, dir: []const u8) void {
+    var rb: [4096]u8 = undefined;
+    const r = resolve(dir, &rb);
+    var i: usize = 1;
+    while (std.mem.indexOfScalarPos(u8, r, i, '/')) |e| : (i = e + 1) {
+        const d = r[0..e];
+        if (!writable(r[0 .. i - 1 + @intFromBool(i == 1)]) or std.mem.eql(u8, d, root) or kindOf(d) != linux.S.IFDIR) continue;
+        a.bindIf(if (ro_root and under(d, root)) "--ro-bind" else "--bind", d);
+        if (std.mem.eql(u8, std.fs.path.dirname(d) orelse "", "/tmp")) scanSockets(a, d, 0, false, false); // as maskTmpSockets did
+        for (mounts[0..n_mounts]) |m| if (!m.rw and under(m.at, d)) a.bindAt("--ro-bind", m.real, m.at);
+        if (under(root, d)) a.bindIf("--bind", root);
+        for (mounts[0..n_mounts]) |m| if (m.rw and under(m.at, d)) a.bindAt("--bind", m.real, m.at);
+    }
 }
 
 /// The user's git settings that a commit needs: who they are, what they ignore, line endings and
@@ -1501,9 +1601,28 @@ pub fn writable(abs: []const u8) bool {
     // Secrets and session files (this run's view too, and a background agent's approval file)
     // stay unwritable when a writable place contains them: a project that is the home folder,
     // AWL_SANDBOX_WRITE=$HOME, a state folder under /tmp.
-    if (inSecrets(p) or inSessions(p)) return false;
+    for (ro_dirs) |d| if (under(p, d)) return false;
+    return !inSecrets(p) and !inSessions(p) and rawWritable(p);
+}
+
+fn rawWritable(p: []const u8) bool {
     if (under(p, root) or under(p, "/tmp")) return true;
     for (mounts[0..n_mounts]) |m| if (m.rw and under(p, m.real)) return true;
+    return false;
+}
+
+/// Commands could write `p` or swap it for their own: it, or a folder it is in (along its path as
+/// given or resolved), is one they can write, secrets and session files not excepted.
+pub fn exposed(p: []const u8) bool {
+    if (!enforce) return false;
+    var rb: [4096]u8 = undefined;
+    for ([_][]const u8{ p, resolve(p, &rb) }) |q| {
+        var i: usize = 1;
+        while (i <= q.len) : (i += 1) if (i == q.len or q[i] == '/') {
+            var qb: [4096]u8 = undefined;
+            if (rawWritable(resolve(q[0..i], &qb))) return true;
+        };
+    }
     return false;
 }
 
@@ -1533,6 +1652,7 @@ pub fn hidden(abs: []const u8) bool {
     if (under(p, "/proc") or under(p, "/run/user") or wslMasked(p)) return true;
     var vb: [4096]u8 = undefined;
     if (inSessions(p) and (session.view_path.len == 0 or !std.mem.eql(u8, p, resolve(session.view_path, &vb)))) return true;
+    if (under(p, wholeDir())) return true; // (backup and swap files of the config too)
     return secret(p) or (closed and under(p, home) and !inSessions(p) and !shown(p));
 }
 
@@ -1637,7 +1757,23 @@ test "sandbox: write rule and path normalization" {
     // a writable place that contains secrets or session files does not make them writable
     try t.expect(!writable("/home/u/.local/state/awl/sessions/20261030-120000-7.answer"));
     try t.expect(!writable("/home/u/.local/state/awl/sessions/view-42.txt"));
+    // MCP: the config holds tokens; servers load from the session folder, so none may start while
+    // a folder around it is one commands write
+    try t.expect(!hidden("/srv/cfg/mcp.json"));
+    hideSecret(0, "/srv/cfg/mcp.json");
+    defer secrets_at[secrets.len] = "";
+    hideSecret(1, "/home/u/.config/awl/mcp.json");
+    defer secrets_at[secrets.len + 1] = "";
+    try t.expect(hidden("/home/u/.config/awl/mcp.json"));
+    try t.expect(hidden("/srv/cfg/mcp.json") and !writable("/srv/cfg/mcp.json") and !hidden("/srv/cfg/x"));
+    try t.expect(!exposed(sessions));
+    try t.expect(!exposed("/home/u/.config/awl/mcp.json"));
+    testHome("/home/u", "/home/u/proj", &.{"AWL_SANDBOX_WRITE=/home/u/.local/state:/home/u/.config"});
+    try t.expect(exposed(sessions));
+    // a secret is not writable, but one in a folder commands write can be made or swapped
+    try t.expect(!writable("/home/u/.config/awl/mcp.json") and exposed("/home/u/.config/awl/mcp.json"));
     testHome("/home/u", "/home/u", &.{});
+    try t.expect(exposed(sessions));
     try t.expect(writable("/home/u/notes.txt"));
     try t.expect(!hidden("/home/u/notes.txt"));
     try t.expect(hidden("/home/u/.netrc"));

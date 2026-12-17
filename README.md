@@ -130,7 +130,7 @@ every rule and its limits, and where each one is tested are in [docs/safety.md](
 
 ## Settings
 
-awl has no config file. Every setting is an environment variable, and `awl -h` lists them. The
+awl has no settings file. Every setting is an environment variable, and `awl -h` lists them. The
 ones you are most likely to want:
 
     AWL_URL, AWL_KEY, AWL_MODEL    which server, which key, which model
@@ -141,6 +141,11 @@ All of them, with defaults: [docs/settings.md](docs/settings.md).
 
 awl also reads `AGENTS.md` files (your project's instructions for agents) and Agent Skills from
 `.agents/skills/`. See [docs/using.md](docs/using.md#what-it-loads).
+
+MCP servers (stdio) go in `~/.config/awl/mcp.json`, in the `mcpServers` shape Claude Desktop and
+Cursor use, so an existing config can be pasted. Their tools reach the model as `server__tool`; the
+servers run as you, outside the sandbox, so every call asks first unless you chose Full access
+([docs/settings.md](docs/settings.md#mcp-servers)).
 
 ## Compared with pi and opencode
 

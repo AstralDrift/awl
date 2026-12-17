@@ -31,4 +31,7 @@ Open:
 
 ## Later
 
-An Omarchy Local AI agent entry (`local-ai/agents/awl`) and MCP.
+An Omarchy Local AI agent entry (`local-ai/agents/awl`). MCP over Streamable HTTP (stdio is in), a
+per-server choice to let a trusted server's calls run in Auto mode without asking, and project MCP
+configs (`.agents/mcp.json`, kept guarded for it): their servers run the project's code, so they need
+servers held in the sandbox, or a question at every start.

@@ -11,6 +11,8 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_KEY_CMD` | unset | shell command that prints a bearer token; run at start, again before 30 minutes are up and when the server answers 401 (e.g. `gcloud auth print-access-token`) |
 | `AWL_AGY` | `~/.local/bin/agy`, `/usr/local/bin/agy`, `/usr/bin/agy` | the agy tool: an absolute path to Antigravity's `agy` CLI, or `off` for none; never `PATH`, and never a path the model's commands can write ([agy.md](agy.md)) |
 | `AWL_AGY_MODEL` | agy's default | `--model` for the agy tool's calls; `/agy model NAME` or a call's own `model` overrides it |
+| `AWL_MCP` | `~/.config/awl/mcp.json` | the MCP servers' config file (an absolute path to a file; anything else starts none), read instead of `~/.config/awl/mcp.json`; `off` starts none ([below](#mcp-servers)) |
+| `AWL_MCP_TIMEOUT` | 60 | seconds an MCP server may take to start (initialize, then tools/list) and to answer one call |
 | `AWL_MAX_STEPS` | 200 | model calls per prompt (at least 1) |
 | `AWL_RETRIES` | 5 | retries for transient model errors |
 | `AWL_TIMEOUT` | 600 | seconds without data from the model before a request is given up (`0`: never) |
@@ -58,3 +60,64 @@ Environment variables only; `awl -h` lists them too.
 
 A numeric setting that is not a whole number (`AWL_MAX_STEPS=many`) is refused at start, exit 2,
 like a bad `AWL_MODE`; nothing runs.
+
+## MCP servers
+
+awl can use the tools of [Model Context Protocol](https://modelcontextprotocol.io) servers that run
+on this machine (stdio). Their config is the `mcpServers` shape that Claude Desktop, Cursor and
+others use, so an existing one can be pasted as it is:
+
+    {
+      "mcpServers": {
+        "github": {
+          "command": "npx",
+          "args": ["-y", "@modelcontextprotocol/server-github"],
+          "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "..." }
+        },
+        "fs": { "command": "/usr/local/bin/mcp-fs", "args": ["/home/me/notes"] }
+      }
+    }
+
+- **Where.** `$XDG_CONFIG_HOME/awl/mcp.json`, else `~/.config/awl/mcp.json`. `AWL_MCP=FILE` reads
+  that file instead; `AWL_MCP=off` starts nothing. A project's `.agents/mcp.json` is not read, even
+  with `--trust`: its servers would run the project's code as you, outside the sandbox, and the
+  model's commands can change that code between sessions (`/mcp` says so when there is one).
+- **Each server**: `command` (a program name, found on `PATH`, or an absolute path), `args`, `env`
+  (added to awl's environment; a `PATH` there is also where `command` is looked for), and
+  `"disabled": true` to keep one without starting it; at most 256 `env` variables. A server runs in
+  its config file's folder, with awl's environment less the `AWL_` variables, those that point code
+  loading at a folder (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `npm_config_*`, `UV_*`, `GIT_*`
+  and others, listed in [safety.md](safety.md)) and any whose value names a place the model's
+  commands can write; a `PATH` without those places; its temporary files in a folder of this run's
+  own in `~/.local/state/awl/sessions`; and caches of its own in `.../sessions/mcp-cache`
+  (`XDG_CACHE_HOME`, `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`, and the browser caches of
+  puppeteer, Cypress, Selenium and Playwright): the first `npx -y` or `uvx` downloads its package
+  there once. Its `env` can set any of these. Names are 1 to 32 letters,
+  digits, `-` or `_`. Up to 16 servers. A `url` server (Streamable HTTP or SSE) is skipped with a note:
+  awl speaks stdio only for now.
+- **Tools.** The model sees each tool as `SERVER__TOOL` (other characters become `_`, at most 64), with
+  the server's description (up to 2 KB) and input schema as written. The servers' tools add at most
+  32 KB to every request (about 8k tokens); tools past that, in config order and then each server's
+  own order, are left out and `/mcp` says how many. A result's text parts go to the model as tool
+  output (48 KB at most, the rest counted), an image part is attached as `read` attaches one, other
+  parts are named.
+- **When.** Servers start with awl, while it asks the model server for its models; the first request
+  waits for their answers (`AWL_MCP_TIMEOUT` for initialize, as much again for the tool lists) and
+  carries their tools from then on. A server that does not answer in time, exits, or sends what awl
+  cannot read, or that a message to was cut off, is stopped and noted once; the rest go on; past
+  0.5 s awl says which it waits for, and
+  Ctrl-C goes on without them. A call that does not answer in time (lines that are not its answer do
+  not count) stops the server, and the model is told; Esc or Ctrl-C stops a call
+  (`notifications/cancelled`) and the server goes on. A server that is stopped or exits is not
+  restarted in that session.
+- **Approval.** Every call asks `allow? y/n` in every mode but Full access, plan included. With no
+  terminal (`awl -p`), no server starts unless the mode is Full access. See MCP servers in
+  [safety.md](safety.md).
+- **Logs.** A server's stderr goes to `~/.local/state/awl/sessions/mcp-NAME.log` (appended to,
+  emptied past 1 MB), never to the terminal. `/mcp` lists the servers, their state, tool counts and
+  why one failed.
+- **Not started**: in a subagent (the agent and advisor tools), under `AWL_NETWORK=off`, and when a
+  config, a program or its `#!` interpreter is somewhere the model's commands can write (as this
+  session's sandbox sees it: see [safety.md](safety.md) for a server under another project), and
+  while awl's session folder is in a folder they can write (a project that is the home, a state
+  folder under `/tmp`). The config is hidden from them: it holds tokens.

@@ -33,7 +33,7 @@ run() {
   while [ "$1" != -- ]; do envs+=("$1") && shift; done
   shift
   rm -rf "$W/state"
-  OUT=$(cd "$W/proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" \
+  OUT=$(cd "$W/proj" && env -i XDG_RUNTIME_DIR="$W" PATH=/usr/local/bin:/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" \
     AWL_URL="http://127.0.0.1:$PORT" AWL_KEY= AWL_MODE=auto AWL_MODEL=m "${envs[@]}" \
     "$AWL" -p "$1" </dev/null 2>"$W/err")
   RC=$?
@@ -110,7 +110,7 @@ stop
 
 # 2. Without AWL_KEY the key file is the fallback (what embedders avoid by always setting it).
 serve "$W/one.json"
-OUT=$(cd "$W/proj" && env -i PATH=/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" AWL_URL="http://127.0.0.1:$PORT" AWL_MODE=auto AWL_MODEL=m "$AWL" -p x </dev/null 2>&1)
+OUT=$(cd "$W/proj" && env -i XDG_RUNTIME_DIR="$W" PATH=/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" AWL_URL="http://127.0.0.1:$PORT" AWL_MODE=auto AWL_MODEL=m "$AWL" -p x </dev/null 2>&1)
 py 'assert reqs[0]["_auth"] == "Bearer planted-key", reqs[0]["_auth"]' && ok "AWL_KEY unset: the key file under \$HOME is used" || bad "key fallback" "see above"
 stop
 
@@ -140,7 +140,7 @@ cli() {
   local envs=()
   while [ "$1" != -- ]; do envs+=("$1") && shift; done
   shift
-  OUT=$(cd "$W/proj" && env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" \
+  OUT=$(cd "$W/proj" && env -i XDG_RUNTIME_DIR="$W" PATH=/usr/local/bin:/usr/bin:/bin HOME="$H" XDG_STATE_HOME="$W/state" \
     AWL_URL="http://127.0.0.1:$PORT" AWL_KEY= AWL_MODE=auto AWL_MODEL=m "${envs[@]}" "$AWL" "$@" </dev/null 2>"$W/err")
   RC=$?
   ERR=$(cat "$W/err")
