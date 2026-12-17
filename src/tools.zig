@@ -3284,4 +3284,9 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
     _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln -s ok.txt later.env && ln -s keys later2\"}}", .{proj}), &out);
     const why = sandbox.hideProblem() orelse return error.TestExpectedProblem;
     try t.expect(std.mem.indexOf(u8, why, "later.env is a symbolic link") != null and std.mem.indexOf(u8, why, "later2 is a symbolic link") != null);
+    try t.expect(std.mem.indexOf(u8, sandbox.hideLinks(), "klink leads to keys") != null);
+    // the user's own link removed (a folder in its place, where the user would write): no commands either
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm later.env later2 klink && mkdir klink\"}}", .{proj}), &out);
+    const why2 = sandbox.hideProblem() orelse return error.TestExpectedProblem;
+    try t.expect(std.mem.indexOf(u8, why2, "klink that was there when awl started was removed or replaced") != null);
 }

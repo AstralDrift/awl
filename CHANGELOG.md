@@ -10,7 +10,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 ([docs/safety.md](docs/safety.md#hiding-files-from-the-model)). Commands find a device they cannot open
 or an empty read-only folder there, and cannot change, remove or move it or a folder above it; `read`,
 `write`, `edit`, `@file`, `/undo` and the AGENTS.md and skill loaders skip it, through links too. Your own links
-from before awl started are followed, and where they lead hidden too; a link made at a hidden path while awl
+from before awl started are followed, and where they lead hidden too; a link made, changed or removed at a hidden path while awl
 runs (or a second name of a hidden file) stops every command until you remove it. A hidden path made or
 replaced while awl runs stops the sandbox and the model is told why; a command already running then can read
 the new contents first, so save secrets while the agent is idle. An entry awl cannot

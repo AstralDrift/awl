@@ -420,6 +420,7 @@ fn welcome() void {
     if (!sandbox.enforce) {
         ui.note("AWL_SANDBOX_HIDE: read, write and edit refuse {s}; with AWL_SANDBOX=off commands can still read them", .{b.items()});
     } else ui.note("AWL_SANDBOX_HIDE: hidden from the model: {s}", .{b.items()});
+    if (sandbox.hideLinks().len > 0) ui.note("{s}", .{sandbox.hideLinks()});
     if (sandbox.hiddenInGit().len > 0) ui.note("{s}", .{sandbox.hiddenInGit()});
     if (sandbox.on) if (sandbox.hideProblem()) |why| ui.note("{s}", .{why});
 }

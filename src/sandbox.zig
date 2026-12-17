@@ -297,7 +297,9 @@ pub fn hideProblem() ?[]const u8 {
     var w: std.Io.Writer = .fixed(&S.b);
     for (hide[0..hide_n], hide_links[0..hide_n]) |h, was| {
         const now = linkSig(h);
-        if (now != 0 and now != was) {
+        if (now == 0 and was != 0) {
+            w.print("{s}AWL_SANDBOX_HIDE: a symbolic link on the way to {s} that was there when awl started was removed or replaced: a command could read what is put at the hidden path. No command runs until the user puts the link back, or starts awl again", .{ if (w.end > 0) "; " else "", h }) catch break;
+        } else if (now != was) {
             var i: usize = 1;
             while (i < h.len and !(h[i] == '/' and kindOf(h[0..i]) == linux.S.IFLNK)) i += 1;
             const q = h[0..i];
@@ -363,6 +365,25 @@ fn noteIds() void {
     for (hide[0..hide_n], hide_ids[0..hide_n]) |h, *x| if (fileId(h)) |id| {
         x.* = id;
     };
+}
+
+/// The links the user had on the way to hidden paths when awl started, and where each leads
+/// (hidden too): said at the start, so that one a model planted in an earlier session is seen.
+pub fn hideLinks() []const u8 {
+    const S = struct {
+        var b: [1024]u8 = undefined;
+    };
+    var w: std.Io.Writer = .fixed(&S.b);
+    for (hide[0..hide_n], hide_links[0..hide_n]) |h, l| if (l != 0) {
+        var tb: [4096]u8 = undefined;
+        const to = follow(h, &tb);
+        w.print("{s}{s} leads to {s}", .{ if (w.end > 0) ", " else "AWL_SANDBOX_HIDE: links followed (where they lead is hidden too): ", inProject(h), inProject(to) }) catch break;
+    };
+    return w.buffered();
+}
+
+fn inProject(p: []const u8) []const u8 {
+    return if (p.len > root.len + 1 and under(p, root)) p[root.len + 1 ..] else p;
 }
 
 /// A warning for the user when git tracks a hidden path, or would add it (untracked, not ignored);
@@ -704,10 +725,10 @@ pub fn setup(project_root: []const u8) void {
         if (writable(d) and kindOf(d) == linux.S.IFDIR) gitdir = d;
     }
     hide_git = if (hide_n > 0 and kind != 0) gitKnows() else "";
-    if (hide_git.len > 0) {
+    for ([_][]const u8{ hideLinks(), hide_git }) |m| if (m.len > 0) {
         var gb: [4400]u8 = undefined;
-        sys.writeAll(sys.stderr, std.fmt.bufPrint(&gb, "awl: {s}\n", .{hide_git}) catch "") catch {};
-    }
+        sys.writeAll(sys.stderr, std.fmt.bufPrint(&gb, "awl: {s}\n", .{m}) catch "") catch {};
+    };
     if (on) if (hideProblem()) |why| {
         sys.writeAll(sys.stderr, "awl: ") catch {};
         sys.writeAll(sys.stderr, why) catch {};

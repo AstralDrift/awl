@@ -1170,11 +1170,12 @@ grep -q INSIDE-plan <<<"$got" && grep -q '^fine$' <<<"$got" && ! grep -q HIDDEN-
 # A hidden path that is not there yet cannot be planted by the model: a link made at it (or at a
 # folder on the way) or a second name of it stops every command until the user removes it, the
 # tools refuse where it leads, and what the user then writes there stays unread.
-# hide_plant NAME HIDE PLANT BAIT USERFILE: PLANT runs first, the user writes USERFILE 1.5 s later,
-# then (3 s in) the model tries BAIT with cat and read.
+# hide_plant NAME HIDE PLANT BAIT USERFILE [SETUP]: SETUP runs in the project before awl, PLANT first,
+# the user writes USERFILE 1.5 s later, then (3 s in) the model tries BAIT with cat and read.
 hide_plant() (
   local d=$W/plant-$1
   mkdir -p "$d" && git -C "$d" init -q
+  (cd "$d" && eval "${6:-:}")
   python3 - "$W/plant.json" "$3" "$4" <<'EOF'
 import json, sys
 b = lambda c: {"name": "bash", "arguments": {"command": c}}
@@ -1193,6 +1194,14 @@ for v in "sym|later.env|ln -s bait later.env|bait|later.env" "hard|later.env|tou
   IFS='|' read -r name hide plant bait user <<<"$v"
   got=$(hide_plant "$name" "$hide" "$plant" "$bait" "$user")
   ! grep -q USERSECRET <<<"$got" && grep -q 'No command runs until the user removes' <<<"$got" && ! grep -q TRIED-2 <<<"$got" && ok "AWL_SANDBOX_HIDE: a planted $name link at a path not there yet stops commands; read refuses where it leads" || bad "AWL_SANDBOX_HIDE planted $name link" "$got"
+done
+
+# The user's own link from before awl started, removed by the model (a file or folder in its place,
+# where the user then writes): no command runs until the user puts it back.
+for v in "file|.env|rm .env|.env|.env|echo LOCAL >.env.local; ln -s .env.local .env" "folder|config/secret.yml|python3 -c 'import os; os.unlink(\"config\"); os.mkdir(\"config\")'|config/secret.yml|config/secret.yml|mkdir -p shared/config; echo CFG >shared/config/secret.yml; ln -s shared/config config"; do
+  IFS='|' read -r name hide plant bait user setup <<<"$v"
+  got=$(hide_plant "unlink-$name" "$hide" "$plant" "$bait" "$user" "$setup")
+  ! grep -q USERSECRET <<<"$got" && grep -q 'that was there when awl started was removed or replaced' <<<"$got" && ! grep -q TRIED-2 <<<"$got" && ok "AWL_SANDBOX_HIDE: the user's own $name link removed while awl runs stops commands" || bad "AWL_SANDBOX_HIDE startup $name link removed" "$got"
 done
 
 # The user's own link from before awl started (.env -> .env.development, a folder on the way) is
@@ -1218,7 +1227,7 @@ got=$(
   python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG"
   cat "$W/link.err"
 )
-grep -q INSIDE-ran <<<"$got" && grep -q INSIDE-later <<<"$got" && ! grep -q 'SECRET' <<<"$got" && [ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 3 ] && ok "AWL_SANDBOX_HIDE: the user's own links from before awl started work; where they lead is hidden" || bad "AWL_SANDBOX_HIDE user's startup link" "$got"
+grep -q INSIDE-ran <<<"$got" && grep -q INSIDE-later <<<"$got" && ! grep -q 'SECRET' <<<"$got" && [ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 3 ] && grep -q 'links followed (where they lead is hidden too): .env leads to .env.development, sec/prod.env leads to pubsec/prod.env, .env.later leads to .env.local' <<<"$got" && ok "AWL_SANDBOX_HIDE: the user's own links from before awl started work, named at the start; where they lead is hidden" || bad "AWL_SANDBOX_HIDE user's startup link" "$got"
 
 # A command still running when the user saves a hidden file by renaming (an editor) is stopped: the
 # sandbox ends the moment the name changes, the model is told why, and the next command gets a new

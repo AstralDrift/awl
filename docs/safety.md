@@ -365,11 +365,13 @@ project or awl's session folder, or does not fit (at most 32 paths, 8 KB in all)
   `/undo` never writes or removes a hidden path, and its snapshots leave them out. AGENTS.md, GEMINI.md,
   skills and prompt files inside a hidden path are not loaded.
 - **Links.** Your own symbolic links from before awl started (`.env -> .env.development`, a folder on
-  the way) are fine: where each leads is hidden too, to commands and to the tools. A link at a hidden path
-  or on the way to it that is made or changed while awl runs, or a second name (hard link) of a hidden
-  file, stops every command: the model and you are told each such path, and to remove it, or to list where
-  it leads in `AWL_SANDBOX_HIDE` and start awl again. So a model cannot plant a link at a hidden path that
-  is not there yet and read what you put there later. `read`, `write` and `edit` refuse where it leads.
+  the way) are fine: where each leads is hidden too, to commands and to the tools, and awl names each at
+  the start (`.env leads to .env.development`), so a link left by a model in an earlier session is seen.
+  A link at a hidden path or on the way to it that is made, changed or removed while awl runs, or a second
+  name (hard link) of a hidden file, stops every command: the model and you are told each such path, and
+  to remove it (or put your own link back), or to start awl again. So a model cannot plant a link at a
+  hidden path that is not there yet, nor remove yours, and read what you put there later. `read`, `write`
+  and `edit` refuse where a link leads.
 - **A path that does not exist yet** is hidden from the tools at once, and from commands as soon as it
   appears: awl makes nothing in the project for it.
 - **Hiding guards a file as it is, and against later reads; not against a reader racing a save.** When
