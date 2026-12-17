@@ -15,6 +15,8 @@ Each request body is appended to --log as one JSON line, plus "_path" and "_auth
 Authorization header), and with --keepalive 1 "_conn" (which connection carried it, from 1:
 --keepalive 1 serves request after request on one connection). --caps a,b lists the model's capabilities
 as llama.cpp does ("completion", "multimodal"). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
+A request with chat_template_kwargs.enable_thinking false and a reasoning_effort other than "off" gets the
+HTTP 500 llama.cpp sends when the Qwen4 chat template raises on that pair; it uses up no turn.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
 "sig" becomes extra_content.google.thought_signature).
 """
@@ -130,6 +132,18 @@ def handle(conn, cid=0):
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return
         req = json.loads(rest)
+        if (req.get("chat_template_kwargs") or {}).get("enable_thinking") is False and req.get("reasoning_effort") not in (None, "off"):
+            with lock:
+                if opt["--log"]:
+                    with open(opt["--log"], "a") as f:
+                        f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""))) + "\n")
+            msg = ("\n------------\nWhile executing CallExpression at line 116, column 28 in source:\n"
+                   "...{{- raise_exception('Conflicting thinking settings: enable_...\n                ^\n"
+                   "Error: Jinja Exception: Conflicting thinking settings: enable_thinking=false with reasoning_effort="
+                   + str(req["reasoning_effort"]) + ".")
+            body = json.dumps({"error": {"code": 500, "message": msg, "type": "server_error"}}).encode()
+            conn.sendall(b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            return True
         with lock:
             while True:
                 k = min(served, len(script) - 1)

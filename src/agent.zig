@@ -1307,15 +1307,21 @@ fn capImages() void {
     if (k > 0) ui.note("{d} old images left out of the request (over {d} MB of images)", .{ k, image.max_request_bytes >> 20 });
 }
 
+/// Where `,"reasoning_effort":"…"` is in the request head: its start and end.
+fn effortAt(h: []const u8) ?[2]usize {
+    const i = std.mem.indexOf(u8, h, ",\"reasoning_effort\":\"") orelse return null;
+    const end = std.mem.indexOfScalarPos(u8, h, i + 21, '"') orelse return null;
+    return .{ i, end + 1 };
+}
+
 /// The server refused the request because of reasoning_effort: stop sending it.
 fn dropReasoning() bool {
     const d = llm.detail[0..llm.detail_len];
     if (std.ascii.indexOfIgnoreCase(d, "reasoning") == null) return false;
     const h = head.items();
-    const i = std.mem.indexOf(u8, h, ",\"reasoning_effort\":\"") orelse return false;
-    const end = std.mem.indexOfScalarPos(u8, h, i + 21, '"') orelse return false;
-    const n = end + 1 - i;
-    std.mem.copyForwards(u8, h[i .. h.len - n], h[end + 1 ..]);
+    const at = effortAt(h) orelse return false;
+    const n = at[1] - at[0];
+    std.mem.copyForwards(u8, h[at[0] .. h.len - n], h[at[1]..]);
     head.len -= n;
     ui.note("the server does not take reasoning_effort ({s}); continuing without it", .{d[0..@min(d.len, 120)]});
     return true;
@@ -1366,7 +1372,11 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
         const t_wall = sys.wallMs();
         const t0 = sys.nowNs();
-        llm.stream(cfg, &.{ head.items(), if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
+        // A no-think request leaves reasoning_effort out: the Qwen4 template in llama.cpp raises on the pair (HTTP 500)
+        const h = head.items();
+        const re = if (std.mem.indexOf(u8, tail, "\"enable_thinking\":false") != null) effortAt(h) else null;
+        const cut = re orelse .{ h.len, h.len };
+        llm.stream(cfg, &.{ h[0..cut[0]], h[cut[1]..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
@@ -1379,7 +1389,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             const transient = switch (e) {
                 error.Status => switch (llm.last_status) {
                     // any 5xx a server recovers from (529 overloaded, a proxy's 520/524), not 501/505
-                    408, 425, 429, 500, 502...504, 506...599 => true,
+                    500 => !llm.template_err, // a chat template's exception: the same request raises it again
+                    408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
                 error.Closed, error.Connect, error.Timeout, error.Server => true,

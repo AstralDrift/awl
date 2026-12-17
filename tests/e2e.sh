@@ -1559,6 +1559,8 @@ assert sys.argv[2] == "finished", sys.argv[2]
 assert r[0]["max_tokens"] == 65536, r[0].get("max_tokens")
 assert "output token limit" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
 assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_template_kwargs" not in r[0], [x.get("chat_template_kwargs") for x in r]
+# the Qwen4 template raises on enable_thinking=false with an effort (fake_sse.py answers it with a 500)
+assert len(r) == 2 and r[0]["reasoning_effort"] == "medium" and "reasoning_effort" not in r[1], [x.get("reasoning_effort") for x in r]
 assert all("reasoning_content" not in m for m in r[1]["messages"] if m["role"] == "assistant"), "cut-off reasoning was sent back"
 EOF2
 stop
@@ -1573,6 +1575,7 @@ assert sys.argv[2] == "acted", sys.argv[2]
 assert len(r) == 2, len(r)
 assert "budget" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
 assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_template_kwargs" not in r[0]
+assert "reasoning_effort" not in r[1], r[1]["reasoning_effort"]
 a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
 assert a.get("reasoning_content", "").startswith("plan step") and 40 < len(a["reasoning_content"]) < 100, a
 EOF2
@@ -1596,7 +1599,14 @@ stop
 # AWL_THINKING=off asks every request for no thinking
 serve "$W/hi.json"
 out=$(cd "$W" && AWL_THINKING=off "$AWL" -p go 2>/dev/null)
-python3 -c "import json,sys; r=json.loads(open(sys.argv[1]).readline()); assert r.get('chat_template_kwargs') == {'enable_thinking': False}, r.get('chat_template_kwargs')" "$LOG" && ok "AWL_THINKING=off sends enable_thinking false" || bad "thinking off" "$out"
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1 and r[0].get('chat_template_kwargs') == {'enable_thinking': False} and 'reasoning_effort' not in r[0], r" "$LOG" && [ "$out" = "héllo ✓ there" ] && ok "AWL_THINKING=off sends enable_thinking false, no reasoning_effort" || bad "thinking off" "$out"
+stop
+# a chat template's exception (llama.cpp: HTTP 500 "Jinja Exception") fails the same way every time: not retried
+python3 -c "import json; print(json.dumps([{'status': 500, 'body': json.dumps({'error': {'code': 500, 'message': '\\n------------\\nWhile executing CallExpression at line 9, column 4 in source:\\n...{{- raise_exception(\\'bad role\\') -}}\\n   ^\\nError: Jinja Exception: bad role', 'type': 'server_error'}})}, {'content': 'never'}]))" > "$W/jinja.json"
+serve "$W/jinja.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && ! grep -q "retry 1/" "$W/o" && grep -q "model error: HTTP 500: .*Jinja Exception: bad role" "$W/o" && ok "template 500 fails at once, not retried" || bad "template 500" "rc=$rc requests=$(wc -l <"$LOG") $(cat "$W/o")"
 stop
 # a call cut off mid-arguments goes back to the server as {} (templates iterate arguments as a mapping)
 echo '[{"tool_calls": [{"name": "write", "arguments": "{\"path\": \"cut2.txt\""}], "finish": "length"}, {"content": "finished"}]' > "$W/cutargs.json"

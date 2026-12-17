@@ -135,6 +135,9 @@ pub var detail_len: usize = 0;
 pub var retry_ms: ?u64 = null;
 /// The last failure's error code says the plan's quota or credit is spent: no retry can succeed.
 pub var spent = false;
+/// The last failure was the server's chat template raising (llama.cpp: HTTP 500 "Jinja Exception"): the same
+/// request raises it again, so it is no transient 500.
+pub var template_err = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
 pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
 var key: []const u8 = ""; // the key of the request in progress
@@ -255,6 +258,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
     retry_ms = null;
     spent = false;
+    template_err = false;
     key = cfg.key orelse "";
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
@@ -270,6 +274,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         last_status = r.status;
         retry_ms = r.retry_ms orelse hintMs(eb.items());
         spent = quotaGone(eb.items()); // the whole body read: detail keeps 512 bytes, the code may come after
+        template_err = std.mem.indexOf(u8, eb.items(), "Jinja Exception") != null;
         return error.Status;
     }
     var events: usize = 0;
