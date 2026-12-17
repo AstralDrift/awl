@@ -6,6 +6,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Background work tells the model when it is done** ([docs/using.md](docs/using.md#subagents)), as in Claude
+Code. A background bash job's exit reaches the model with no polling: when the model's reply has ended,
+the exit comes as a message and the model goes on (before, it heard only if it called another tool, and
+`-p` killed the job as it exited). `-p` waits for one still running when the reply ends (up to 10 minutes for a background agent, 30 s for bash jobs alone: a server never exits). The agent tool takes `background: true` (an id at once, the answer later as a message, several
+at a time) and `stop: N`.
+
 **Subagents show while they run** ([docs/using.md](docs/using.md#subagents)). While the agent tool's subagents
 work, the timer line says `◆ 2 subagents running · ←`, and the ← view lists each one indented under its parent
 session (`└ agent: <its prompt>`), finished ones of past turns too. `⏎` on one shows its live transcript, `x` stops it.

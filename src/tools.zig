@@ -305,7 +305,7 @@ const schema_core =
     \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
     \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
+    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file; you are told when it exits"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
     \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
 ++ (if (with_todo) schema_todo else "");
 const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
@@ -313,7 +313,7 @@ const schema_todo =
     \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
 const schema_agent =
-    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"}},"required":["prompt"]}}}
+    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
 ;
 const schema_agy =
     \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a model name the user gave (an unknown name fails); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
@@ -543,17 +543,27 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
     } else if (eq(u8, name, "agent") and !subagent) {
         const turn_t0 = sys.nowNs();
-        const p = std.json.parseFromSliceLeaky(struct { prompt: Str, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
-        sum(&r, name, "{s}", .{p.prompt.v});
+        const p = std.json.parseFromSliceLeaky(struct { prompt: ?Str = null, session: ?Str = null, background: bool = false, stop: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
+        if (p.stop) |id| {
+            sum(&r, name, "stop {d}", .{id.v});
+            r.ok = stopBg(id.v, out);
+            return r;
+        }
+        const prompt = if (p.prompt) |x| x.v else "";
+        if (p.background) sum(&r, name, "&{s}", .{prompt}) else sum(&r, name, "{s}", .{prompt});
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
-        if (agentInvalid(p.prompt.v, sp, out)) {
+        if (agentInvalid(prompt, sp, out)) {
             verdict.status = .invalid;
             return r;
         }
         // One startAgents started passes here without a question (it starts only those); gate sets `by`.
-        if (!try gate(name, false, p.prompt.v, out)) return r;
+        if (!try gate(name, false, prompt, out)) return r;
         // Started already with the others of this reply (startAgents), else now.
-        var s = takeSub(args) orelse startSub(args, p.prompt.v, sp, out, false) orelse return r;
+        var s = takeSub(args) orelse startSub(args, prompt, sp, out, false) orelse return r;
+        if (p.background) {
+            r.ok = keepBg(&s, prompt, out);
+            return r;
+        }
         if (s.t0 < turn_t0) verdict.early_ms = (turn_t0 - s.t0) / std.time.ns_per_ms;
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
@@ -854,6 +864,9 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     if (cmd == null) for (subs[0..subs_n]) |*o| {
         busy = busy or std.mem.eql(u8, o.file_b[0..o.file_n], file);
     };
+    if (cmd == null) for (&bg) |*o| {
+        busy = busy or (o.id != 0 and std.mem.eql(u8, o.sub.file_b[0..o.sub.file_n], file));
+    };
     if (busy) {
         out.add("not run: that subagent is answering another call; ask it again once that result is back");
         return null;
@@ -989,17 +1002,75 @@ pub fn startAgents(rest: anytype) void {
 pub fn stopAgents() void {
     while (subs_n > 0) {
         subs_n -= 1;
-        const s = &subs[subs_n];
-        var status: u32 = 0;
-        if (!interrupt(s.pid, &status)) {
-            _ = linux.kill(-s.pid, .KILL);
-            _ = linux.kill(s.pid, .KILL);
-            while (linux.errno(linux.wait4(s.pid, &status, 0, null)) == .INTR) {}
-        }
-        _ = linux.kill(-s.pid, .KILL);
-        sys.close(s.fd);
-        endSub(s, null);
+        halt(&subs[subs_n]);
+        endSub(&subs[subs_n], null);
     }
+}
+
+/// Stop a started subagent (SIGINT, then SIGKILL) and reap it.
+fn halt(s: *Sub) void {
+    var status: u32 = 0;
+    if (!interrupt(s.pid, &status)) {
+        _ = linux.kill(-s.pid, .KILL);
+        _ = linux.kill(s.pid, .KILL);
+        while (linux.errno(linux.wait4(s.pid, &status, 0, null)) == .INTR) {}
+    }
+    _ = linux.kill(-s.pid, .KILL);
+    sys.close(s.fd);
+}
+
+// Background agents (agent with background=true): the subagent runs while the model works on; its
+// answer is a notice like a background job's exit (reapJobs). They share the jobs' ids.
+const Bg = struct { sub: Sub = undefined, id: usize = 0, what: [60]u8 = undefined, what_n: usize = 0 };
+var bg: [8]Bg = [_]Bg{.{}} ** 8;
+
+fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
+    const slot = for (&bg) |*b| {
+        if (b.id == 0) break b;
+    } else {
+        halt(s);
+        endSub(s, null);
+        out.print("not run: too many background agents ({d}); stop one with agent stop first", .{bg.len});
+        refuse(.awl);
+        return false;
+    };
+    job_seq += 1;
+    s.args = ""; // the call's arguments are freed after the call; takeSub must never match it
+    slot.* = .{ .sub = s.*, .id = job_seq, .what_n = @min(prompt.len, 60) };
+    @memcpy(slot.what[0..slot.what_n], prompt[0..slot.what_n]);
+    for (slot.what[0..slot.what_n]) |*c| if (c.* == '\n') {
+        c.* = ' ';
+    };
+    out.print("started background agent {d}; its answer comes as a message when it is done: do not wait or poll for it. Stop it with agent stop={d}.", .{ job_seq, job_seq });
+    return true;
+}
+
+fn stopBg(id: usize, out: *Buf) bool {
+    for (&bg) |*b| if (b.id == id and id != 0) {
+        halt(&b.sub);
+        out.print("stopped background agent {d}", .{id});
+        endSub(&b.sub, out);
+        b.id = 0;
+        return true;
+    };
+    out.print("no background agent {d} is running (a finished one's answer has already come)", .{id});
+    return false;
+}
+
+/// A background agent whose answer is ready (its pipe readable or closed): read it into `out`.
+fn finishBg(b: *Bg, out: *Buf) void {
+    var s = b.sub;
+    s.t0 = sys.nowNs(); // spawn's deadline counts from here: the answer is already written
+    out.print("[background agent {d} ({s}) is done; its answer:]\n", .{ b.id, b.what[0..b.what_n] });
+    _ = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch {};
+    endSub(&s, out);
+    out.add("\n");
+    b.id = 0;
+}
+
+fn bgReady(b: *const Bg) bool {
+    var f = [1]linux.pollfd{.{ .fd = b.sub.fd, .events = linux.POLL.IN, .revents = 0 }};
+    return (sys.check(linux.poll(&f, 1, 0)) catch 0) > 0;
 }
 
 const sandbox = @import("sandbox.zig");
@@ -2189,7 +2260,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     slot.* = .{ .pid = pid, .id = job_seq, .log = slot.log, .log_n = path.len, .cmd_n = @min(c.len, 60) };
     @memcpy(slot.cmd[0..slot.cmd_n], c[0..slot.cmd_n]);
     summary.ran = .{ .background = job_seq };
-    out.print("started background job {d} (pid {d}); output goes to {s}. Read it with read or tail; stop it with: kill -- -{d}", .{ job_seq, shown, path, shown });
+    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. Stop it with: kill -- -{d}", .{ job_seq, shown, path, shown });
     return true;
 }
 
@@ -2227,8 +2298,9 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, log_path: []const u8, a
     return true;
 }
 
-/// Note finished background jobs at the top of the next tool result (and reap them).
-fn reapJobs(out: *Buf) void {
+/// Note finished background jobs and agents in `out` (and reap them): at the top of the next tool
+/// result, or as a message of their own when the model's reply ends (agent.zig).
+pub fn reapJobs(out: *Buf) void {
     for (&jobs) |*j| {
         if (j.pid == 0) continue;
         var status: u32 = 0;
@@ -2237,6 +2309,59 @@ fn reapJobs(out: *Buf) void {
         const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
         out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
         j.pid = 0;
+    }
+    for (&bg) |*b| if (b.id != 0 and bgReady(b)) finishBg(b, out);
+}
+
+/// Background jobs and agents still running.
+/// Background agents still running (they always end, unlike a server a bash job may be).
+pub fn agentsRunning() usize {
+    var n: usize = 0;
+    for (bg) |b| n += @intFromBool(b.id != 0);
+    return n;
+}
+
+pub fn jobsRunning() usize {
+    var n: usize = 0;
+    for (jobs) |j| n += @intFromBool(j.pid != 0);
+    for (bg) |b| n += @intFromBool(b.id != 0);
+    return n;
+}
+
+/// The model's reply ended while jobs or agents run: wait up to `ms` for one to finish, and put its
+/// notice in `out` (empty when none finished in time). Ctrl-C (SIGINT) stops the wait.
+pub fn waitJobs(ms: u64, out: *Buf) error{Cancel}!void {
+    var fds: [jobs.len + bg.len + 1]linux.pollfd = undefined;
+    var n: usize = 0;
+    for (jobs) |j| if (j.pid != 0) {
+        const rc = linux.pidfd_open(j.pid, 0);
+        if (linux.errno(rc) != .SUCCESS) continue;
+        fds[n] = .{ .fd = @intCast(rc), .events = linux.POLL.IN, .revents = 0 };
+        n += 1;
+    };
+    const pidfds = n;
+    for (bg) |b| if (b.id != 0) {
+        fds[n] = .{ .fd = b.sub.fd, .events = linux.POLL.IN, .revents = 0 };
+        n += 1;
+    };
+    fds[n] = .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 };
+    defer for (fds[0..pidfds]) |f| sys.close(f.fd);
+    const end = sys.nowNs() + ms * std.time.ns_per_ms;
+    while (out.len == 0) {
+        const now = sys.nowNs();
+        if (now >= end) return;
+        const left: i32 = @intCast(@min((end - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
+        const k = sys.check(linux.poll(&fds, @intCast(n + 1), left)) catch |e| {
+            if (e == error.Interrupted) continue;
+            return;
+        };
+        if (k == 0) continue;
+        if (fds[n].revents != 0) {
+            sys.drainSignals();
+            return error.Cancel;
+        }
+        reapJobs(out);
+        if (out.len == 0) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }, null); // a pidfd is readable a moment before wait4 can reap
     }
 }
 
@@ -2253,6 +2378,11 @@ pub fn killJobs() void {
         _ = sweepGuarded(null, false);
         sandbox.sweepOps(opMoved);
     }
+    for (&bg) |*b| if (b.id != 0) {
+        halt(&b.sub);
+        endSub(&b.sub, null);
+        b.id = 0;
+    };
     var any = false;
     for (jobs) |j| if (j.pid != 0) {
         _ = linux.kill(-j.pid, .TERM);
@@ -2801,7 +2931,7 @@ test "background jobs: start, log, exit notice, kill on exit" {
     try t.expect(r.ok);
     try t.expect(std.mem.startsWith(u8, out.items(), "started background job "));
     const ps = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
-    const pe = std.mem.indexOfPos(u8, out.items(), ps, ". Read").?;
+    const pe = std.mem.indexOfPos(u8, out.items(), ps, ". You").?;
     var lp: [96]u8 = undefined;
     const log = lp[0 .. pe - ps];
     @memcpy(log, out.items()[ps..pe]);
@@ -2829,9 +2959,48 @@ test "background jobs: start, log, exit notice, kill on exit" {
     killJobs();
     try t.expect(sys.nowNs() - t0 < 1 * std.time.ns_per_s);
     try t.expect(linux.errno(linux.kill(pid, @enumFromInt(0))) == .SRCH);
-    const pe2 = std.mem.indexOf(u8, out.items(), ". Read").?;
+    const pe2 = std.mem.indexOf(u8, out.items(), ". You").?;
     const ps2 = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, out.items()[ps2..pe2]), 0);
+}
+
+test "background jobs: waitJobs returns the exit notice, or nothing at its limit" {
+    ui.quiet = true;
+    var out = Buf.init(1 << 20);
+    _ = try run("bash", "{\"command\":\"sleep 0.2; exit 3\",\"background\":true}", &out);
+    try t.expectEqual(@as(usize, 1), jobsRunning());
+    out.reset();
+    const t0 = sys.nowNs();
+    try waitJobs(5000, &out);
+    try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
+    try t.expect(std.mem.startsWith(u8, out.items(), "[background job "));
+    try t.expect(std.mem.indexOf(u8, out.items(), " (sleep 0.2; exit 3) exited with code 3; output in /tmp/awl-") != null);
+    try t.expectEqual(@as(usize, 0), jobsRunning());
+    var zb: [128]u8 = undefined;
+    const ps = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, out.items()[ps .. out.len - 2]), 0);
+    out.reset();
+    _ = try run("bash", "{\"command\":\"sleep 30\",\"background\":true}", &out);
+    const ps2 = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
+    const pe2 = std.mem.indexOf(u8, out.items(), ". You").?;
+    var lb: [96]u8 = undefined;
+    const log = lb[0 .. pe2 - ps2];
+    @memcpy(log, out.items()[ps2..pe2]);
+    out.reset();
+    try waitJobs(100, &out);
+    try t.expectEqualStrings("", out.items());
+    try t.expectEqual(@as(usize, 1), jobsRunning());
+    killJobs();
+    try t.expectEqual(@as(usize, 0), jobsRunning());
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log), 0);
+}
+
+test "agent stop: an id that is not running" {
+    ui.quiet = true;
+    var out = Buf.init(1 << 20);
+    const r = try run("agent", "{\"stop\":99}", &out);
+    try t.expect(!r.ok);
+    try t.expectEqualStrings("no background agent 99 is running (a finished one's answer has already come)", out.items());
 }
 
 test "edit: not-found hint when only whitespace differs" {

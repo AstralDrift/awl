@@ -659,10 +659,22 @@ fn elide() void {
 }
 
 /// Said to the model with the next user message (e.g. what /undo restored).
-pub var pending_note = Buf.init(64 << 10);
+pub var pending_note = Buf.init((64 << 10) + tools.out_cap); // room for a background agent's answer
 pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 
+/// Wait for background jobs and agents when the model's reply ends (no user will come back: -p, --bg, --sub).
+pub var wait_jobs = false;
+/// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
+/// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
+const agent_wait_ms = 10 * std.time.ms_per_min;
+const job_wait_ms = 30 * std.time.ms_per_s;
+
 pub fn user(text: []const u8) void {
+    // what finished since the last run (the TUI does not wait) goes with the prompt
+    var nb = Buf.init(tools.out_cap + 4096);
+    defer nb.free();
+    tools.reapJobs(&nb);
+    if (nb.len > 0) pending_note.add(nb.items());
     startTurnUse(text);
     undo.newTurn();
     if (n_starts < starts.len) {
@@ -811,6 +823,7 @@ fn runSteps() Outcome {
     var step: usize = 0;
     var forced = false; // one forced compaction per run after a "too long" rejection
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
+    var waited_out = false; // waited for background work with none finishing
     ui.newTurn();
     while (step < max_steps) : (step += 1) {
         if (step > 0) if (steer) |f| if (f()) |text| {
@@ -875,6 +888,30 @@ fn runSteps() Outcome {
             continue;
         }
         if (turn.n == 0) {
+            // A background job or agent that finished is told now, and the model goes on (as Claude
+            // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
+            out.reset();
+            tools.reapJobs(&out);
+            if (out.len == 0 and wait_jobs and !waited_out and tools.jobsRunning() > 0) {
+                ui.note("waiting for {d} background job(s) or agent(s) to finish", .{tools.jobsRunning()});
+                const wait_ms: u64 = if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
+                tools.waitJobs(wait_ms, &out) catch {
+                    ui.note("interrupted", .{});
+                    return .cancelled;
+                };
+                waited_out = out.len == 0;
+                // Bash jobs alone: the run ends here, as before, and awl stops them (no request to say so).
+                // An agent: said once, and the next reply that ends the run ends it.
+                if (out.len == 0 and wait_ms == agent_wait_ms) {
+                    out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops them.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s });
+                }
+            }
+            if (out.len > 0) {
+                const note = std.mem.trimEnd(u8, out.items(), "\n");
+                ui.note("{s}", .{note});
+                addUser(note, "awl");
+                continue;
+            }
             _ = secs;
             var ub: [48]u8 = undefined;
             ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));

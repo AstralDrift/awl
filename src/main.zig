@@ -321,6 +321,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         error.Unreadable => "cannot read its SKILL.md",
     } })) else null;
     const sent = if (kind != null) ex.items() else p;
+    agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
     if (bg) return background(sent);
     if (prompt != null) {
         defer agents.end(); // a subagent's status file goes when it does
