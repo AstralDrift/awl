@@ -207,8 +207,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     tools.detect();
     ui.oneshot = prompt != null;
     ui.json_out = json or tools.subagent; // a subagent's replies stay off stdout until the last one
-    agents.enabled = prompt == null or bg; // plain -p (scripts, benchmarks) leaves no status file
-    agents.kind = if (bg) .bg else .tui;
+    agents.enabled = prompt == null or bg or tools.subagent; // plain -p (scripts, benchmarks) leaves no status file
+    agents.kind = if (bg) .bg else if (tools.subagent) .sub else .tui;
     ui.color = !ui.oneshot and sys.isatty(sys.stdout);
     // no-color.org: any non-empty NO_COLOR turns hues off.
     ui.no_color = if (sys.getenv("NO_COLOR")) |v| v.len > 0 else false;
@@ -323,6 +323,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     const sent = if (kind != null) ex.items() else p;
     if (bg) return background(sent);
     if (prompt != null) {
+        defer agents.end(); // a subagent's status file goes when it does
         const t0 = sys.nowNs();
         agent.user(sent);
         const o = agent.run();

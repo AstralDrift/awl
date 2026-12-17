@@ -1527,6 +1527,140 @@ def sub_tokens():
 sub_tokens()
 
 
+def grid(data, rows, cols):
+    """The screen a full-screen view leaves after `data`: cursor moves (H), erases (K, J), text; colors ignored."""
+    g = [[" "] * cols for _ in range(rows)]
+    y = x = 0
+    s = data.decode("utf-8", "replace")
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if c == "\x1b":
+            m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
+            if not m:
+                o = re.match(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)?", s[i:])
+                i += len(o.group(0)) if o else 2
+                continue
+            arg, op = m.group(1), m.group(2)
+            if op == "H":
+                p = [int(v) if v else 1 for v in arg.split(";")] if arg else [1, 1]
+                y, x = min(p[0], rows) - 1, (p[1] if len(p) > 1 else 1) - 1
+            elif op == "K" or (op == "J" and arg in ("", "0")):
+                g[y][x:] = [" "] * (cols - x)
+                if op == "J":
+                    g[y + 1:] = [[" "] * cols for _ in range(rows - y - 1)]
+            elif (op == "J" and arg == "2") or (op == "h" and arg == "?1049"):
+                g = [[" "] * cols for _ in range(rows)]
+            i += len(m.group(0))
+            continue
+        if c == "\r":
+            x = 0
+        elif c == "\n":
+            y = min(y + 1, rows - 1)
+        elif c >= " ":
+            if x < cols:
+                g[y][x] = c
+            x += 1
+        i += 1
+    return ["".join(r).rstrip() for r in g]
+
+
+def sub_view():
+    """A subagent the model started: the timer line counts it, ← lists it under its parent and shows its work."""
+    d = tempfile.mkdtemp()
+    nap = "sleep 4.%d" % os.getpid()
+    naps = lambda: subprocess.run(["pgrep", "-fc", "^%s$" % nap.replace(".", r"\.")], capture_output=True, text=True).stdout.strip()
+    turns = [
+        {"tool_calls": [{"name": "agent", "arguments": {"prompt": "look around the repo and count files"}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": nap}}]},  # the subagent's
+        {"content": "child found 3 files"},
+        {"content": "parent done"},
+    ]
+    spx = os.path.join(d, "s.json")
+    json.dump(turns, open(spx, "w"))
+    srvx = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx], stdout=subprocess.PIPE)
+    portx = srvx.stdout.readline().decode().strip()
+    R, C = 30, 120
+    px, fx = pty.fork()
+    if px == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+    fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", R, C, 0, 0))
+    out = [b""]
+    import threading
+
+    def drain():
+        while True:
+            try:
+                if select.select([fx], [], [], 0.05)[0]:
+                    out[0] += os.read(fx, 1 << 20)
+            except OSError:
+                return
+
+    threading.Thread(target=drain, daemon=True).start()
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            time.sleep(0.03)
+        return pat.encode() in out[0]
+
+    def view(start):  # the ← view's rows: the parent's and its subagent's line numbers
+        time.sleep(0.6)
+        scr = grid(out[0][start:], R, C)
+        go = next((i for i, l in enumerate(scr) if re.match(r"^ [▌ ] \S go +now", l)), None)
+        kid = next((i for i, l in enumerate(scr) if re.match(r"^ [▌ ]   └ \S agent: look around the repo", l)), None)
+        return scr, go, kid
+
+    try:
+        until("› ")
+        os.write(fx, b"go\r")
+        end = time.time() + 6
+        while naps() != "1" and time.time() < end:
+            time.sleep(0.05)
+        out[0] = b""
+        time.sleep(1.5)
+        line = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").split("\r")[-1].strip()
+        check("timer line while a subagent runs: '◆ 1 subagent running · ←'", re.fullmatch(r"⋯ \d+s · ◆ 1 subagent running · ←", line) is not None, repr(line))
+        start = len(out[0])
+        os.write(fx, b"\x1b[D")
+        until("agents & sessions")
+        scr, go, kid = view(start)
+        check("← view: the running subagent, indented, right under its parent", go is not None and kid == go + 1 and "◆ 1 running" in scr[0], "\n".join(scr[:8]))
+        os.write(fx, b"\x1b[B")  # down to it
+        time.sleep(0.4)
+        start = len(out[0])
+        os.write(fx, b"\r")
+        time.sleep(0.8)
+        scr = grid(out[0][start:], R, C)
+        rows = [l.strip() for l in scr]
+        check("⏎ on it: its prompt, its step and the command it runs", rows[2] == "look around the repo and count files" and rows[4] == "step 1 · bash " + nap
+              and "› look around the repo and count files" in rows and "▸ bash " + nap in rows, "\n".join(scr[:10]))
+        until("child found 3 files", 8)
+        time.sleep(0.6)
+        scr = grid(out[0][start:], R, C)
+        check("…and its reply when it lands, the view still up", "agents & sessions" in scr[0] and "child found 3 files" in [l.strip() for l in scr], "\n".join(scr[:12]))
+        os.write(fx, b"\x1b")  # back to the list
+        time.sleep(0.3)
+        os.write(fx, b"\x1b")  # out of the view
+        until("parent done", 8)
+        until("› ")
+        time.sleep(0.5)
+        start = len(out[0])
+        os.write(fx, b"\x1b[D")
+        until("agents & sessions")
+        scr, go, kid = view(start)
+        check("after the turn: the finished subagent is still under its parent, not a session of its own", go is not None and kid == go + 1 and sum("look around the repo" in l for l in scr[:R - 2]) == 1, "\n".join(scr[:8]))
+    finally:
+        os.kill(px, signal.SIGKILL)
+        os.waitpid(px, 0)
+        subprocess.run(["pkill", "-f", "^%s$" % nap.replace(".", r"\.")])
+        srvx.kill()
+
+
+sub_view()
+
+
 class Screen:
     """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):

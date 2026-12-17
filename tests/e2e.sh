@@ -775,6 +775,9 @@ assert len(rows) == 2 and "[sub] SUBPROMPT" in rows[0] and "[sub]" not in rows[1
 EOF2
 [ "$out" = "continued" ] || bad "agent tool -c" "out=$out"
 stop
+# a subagent's status file (the parent's ← view and timer line read it) goes when the subagent ends
+left=$(for f in $(grep -l '"parent":' "$XDG_STATE_HOME"/awl/sessions/*.jsonl); do [ -e "${f%.jsonl}.live" ] && echo "$f"; done)
+[ -z "$left" ] && ok "agent tool: no subagent leaves its status file behind" || bad "agent tool: subagent status file left" "$left"
 # the subagent written last, by time: names hold the pid, and by name 976 sorts after 1203 (a pid namespace)
 child=$(grep -l '"parent":' "$XDG_STATE_HOME"/awl/sessions/*.jsonl | xargs ls -t | head -1)
 cat >"$W/subf.json" <<EOF2

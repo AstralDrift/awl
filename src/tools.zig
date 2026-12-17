@@ -766,6 +766,12 @@ const sub_ms = 30 * 60 * 1000;
 const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0, err: i32 = -1 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
+var sub_waiting = false; // spawn is waiting on a subagent
+
+/// A subagent of this awl may be running: the TUI then looks for their status files.
+pub fn subsStarted() bool {
+    return subs_n > 0 or sub_waiting;
+}
 
 /// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
 fn toolList(sub: bool) []const u8 {
@@ -2285,6 +2291,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     // A model command may outlive its timeout as a background job; inside the sandbox the model needs the inner pid to stop it.
     const adoptable = model and kind == .bash and !net_once and !ro_once;
     var pp: [2]i32 = .{ -1, -1 };
+    sub_waiting = sub != null;
+    defer sub_waiting = false;
     // A subagent was forked by startSub; here awl only reads its answer and waits.
     const pid: linux.pid_t = if (sub) |x| x.pid else blk: {
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);

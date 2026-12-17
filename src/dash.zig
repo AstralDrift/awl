@@ -1,7 +1,8 @@
 //! The ← view: agents and sessions, full screen and live. Background agents report through
 //! their status files (agents.zig), so the list and the preview move as they work. From
 //! here: open a session at the prompt, start a background agent, message one, answer its
-//! questions, stop it, rename, fork or delete a session.
+//! questions, stop it, rename, fork or delete a session. A subagent's session (the agent tool's)
+//! is listed under its parent's, and while it runs it can be watched as a background agent can.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -21,7 +22,7 @@ pub const Next = *const fn (ms: i32) Key;
 const max_rows = 400;
 var rows_mem = Buf.init(max_rows * @sizeOf(Row));
 var rows: []Row = &.{};
-const Line = struct { row: u16 = 0, header: u8 = 0 }; // header 0: a session; 1-3: a section title
+const Line = struct { row: u16 = 0, header: u8 = 0, child: bool = false }; // header 0: a session; 1-3: a section title; child: a subagent's, under its parent
 var lines: [max_rows + 3]Line = undefined;
 var n_lines: usize = 0;
 var sel: usize = 0; // index into lines; always a session line when there is one
@@ -177,6 +178,18 @@ fn group(r: *const Row) u8 {
     return 2;
 }
 
+/// A subagent's session whose parent is in the list: it is shown under that one.
+fn underParent(r: *const Row) bool {
+    if (r.parent_n == 0) return false;
+    for (rows) |*p| if (std.mem.eql(u8, p.name(), r.parent())) return true;
+    return false;
+}
+
+/// A subagent while it runs, or a background agent: its own process, watched here.
+fn watchable(r: *const Row) bool {
+    return r.has_live and r.live.alive and r.live.kind != .tui;
+}
+
 fn matches(r: *const Row) bool {
     if (filter_n == 0) return true;
     const q = filter_b[0..filter_n];
@@ -187,7 +200,7 @@ fn matches(r: *const Row) bool {
 fn rebuild() void {
     var idx: [max_rows]u16 = undefined;
     var k: usize = 0;
-    for (rows, 0..) |*r, i| if (matches(r)) {
+    for (rows, 0..) |*r, i| if (!underParent(r) and matches(r)) {
         idx[k] = @intCast(i);
         k += 1;
     };
@@ -215,6 +228,13 @@ fn rebuild() void {
         }
         lines[n_lines] = .{ .row = i };
         n_lines += 1;
+        var j = rows.len; // its subagents, oldest first (rows are newest first)
+        while (j > 0) {
+            j -= 1;
+            if (rows[j].parent_n == 0 or !std.mem.eql(u8, rows[j].parent(), rows[i].name())) continue;
+            lines[n_lines] = .{ .row = @intCast(j), .child = true };
+            n_lines += 1;
+        }
     }
     sel = 0;
     var found = false;
@@ -310,6 +330,11 @@ fn key(k: Key) ?Action {
         },
         .enter, .right => if (r) |x| {
             if (isThis(x)) return .close;
+            if (lines[sel].child) { // a subagent's session is its parent's to continue: watch it here
+                zoom = !zoom;
+                scroll = 0;
+                return null;
+            }
             if (x.has_live and x.live.alive) {
                 if (x.live.kind == .bg) {
                     zoom = !zoom;
@@ -342,12 +367,18 @@ fn key(k: Key) ?Action {
             'm' => if (r) |x| {
                 if (isThis(x)) {
                     flash(true, "this is the session at your prompt: type there", .{});
+                } else if (lines[sel].child) {
+                    flash(true, "a subagent is continued by its parent only", .{});
                 } else if (x.has_live and x.live.alive and x.live.kind == .tui) {
                     flash(true, "open in another terminal (pid {d}): type there", .{x.live.pid});
                 } else startInput(.message, "");
             },
             'r' => if (r) |x| startInput(.rename, x.title()),
             'f' => if (r) |x| {
+                if (lines[sel].child) {
+                    flash(true, "a subagent is continued by its parent only", .{});
+                    return null;
+                }
                 if (busy) {
                     flash(true, "this session is still working: fork when its turn ends", .{});
                     return null;
@@ -359,7 +390,7 @@ fn key(k: Key) ?Action {
                 return .{ .open = p };
             },
             'x' => if (r) |x| {
-                if (x.has_live and x.live.alive and x.live.kind == .bg and x.live.pid > 0) {
+                if (watchable(x) and x.live.pid > 0) {
                     _ = linux.kill(x.live.pid, .INT);
                     flash(false, "stopping “{s}”…", .{short(x.title(), 40)});
                 } else flash(true, "not running", .{});
@@ -643,7 +674,7 @@ fn draw() void {
         o.text("  agents & sessions", 19);
         var run_n: usize = 0;
         var wait_n: usize = 0;
-        for (rows) |*r| if (r.has_live and r.live.alive and r.live.kind == .bg) {
+        for (rows) |*r| if (watchable(r)) {
             if (r.live.state == .running) run_n += 1;
             if (r.live.state == .waiting) wait_n += 1;
         };
@@ -686,7 +717,7 @@ fn draw() void {
     // the detail column starts after the longest title shown (at most 60% of the room)
     var title_col: usize = 0;
     for (lines[top..@min(n_lines, top + list_h)]) |l| if (l.header == 0) {
-        title_col = @max(title_col, cols(shownTitle(&rows[l.row])) + 2);
+        title_col = @max(title_col, cols(shownTitle(&rows[l.row])) + 2 + if (l.child) child_mark.len else 0);
     };
     title_col = @min(title_col, (list_w -| 11) * 6 / 10);
     for (0..body_h) |i| {
@@ -779,6 +810,10 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
     const lk = look(r, &lb);
     o.sgr(ui.accent());
     o.text(if (is_sel) " ▌" else "  ", 2);
+    if (l.child) {
+        o.sgr(ui.muted());
+        o.text("   └", 4);
+    }
     o.sgr(lk.color);
     o.text(" ", 1);
     o.text(lk.icon, 1);
@@ -799,7 +834,8 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
     o.sgr(if (is_sel) ui.fg() else ui.fg());
     if (is_sel) o.sgr(bold());
     const start = o.col;
-    o.text(shownTitle(r), title_w -| 2);
+    if (l.child) o.text(child_mark, title_w);
+    o.text(shownTitle(r), title_w -| (2 + o.col - start));
     o.sgr(ui.plain());
     o.pad(start + title_w);
     if (detail_w > 0) {
@@ -812,10 +848,12 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
     o.sgr(ui.plain());
 }
 
+const child_mark = "agent: "; // before a subagent's title
+
 fn hints(o: *Out, w: usize) void {
     const r = selected();
     const waiting = if (r) |x| x.has_live and x.live.alive and x.live.state == .waiting else false;
-    const running = if (r) |x| x.has_live and x.live.alive and x.live.kind == .bg else false;
+    const running = if (r) |x| watchable(x) else false;
     // zig fmt: off
     const all = [_][2][]const u8{
         .{ "y", "allow" },  .{ "d", "deny" },    .{ "⏎", "open" },    .{ "n", "new agent" }, .{ "m", "message" },

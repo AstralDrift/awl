@@ -4,7 +4,8 @@
 //! trusted. Background agents are detached `awl --bg -p PROMPT` processes: they read
 //! steering messages from `<session>.inbox` and approval answers from `<session>.answer`.
 //! Other sidecars: `<session>.title` (a name the user gave it), `<session>.log` (a background
-//! agent's own output).
+//! agent's own output). A subagent (`awl --sub`, the agent tool's) keeps a status file while it runs,
+//! so its parent's status line and ← view can show it.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -17,7 +18,7 @@ const LOCK_SH = 1;
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 
-pub const Kind = enum { tui, bg };
+pub const Kind = enum { tui, bg, sub };
 pub const State = enum { idle, running, waiting, done, failed, stopped };
 
 /// `<session path minus .jsonl><ext>` in `buf`.
@@ -64,14 +65,14 @@ pub fn begin() void {
             sys.close(l);
         } else |_| {}
     }
-    set(if (kind == .bg) .running else .idle);
+    set(if (kind == .tui) .idle else .running);
 }
 
-/// The session file is being closed. A TUI's status file goes away; a background agent's
-/// stays with its final state, for the dashboard.
+/// The session file is being closed. A TUI's or a subagent's status file goes away; a background
+/// agent's stays with its final state, for the dashboard.
 pub fn end() void {
     if (live_fd < 0) return;
-    if (kind == .tui) {
+    if (kind != .bg) {
         var zb: [600]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, live_path), 0);
     }
@@ -647,6 +648,8 @@ pub const Row = struct {
     cwd_n: usize = 0,
     model_b: [80]u8 = undefined,
     model_n: usize = 0,
+    parent_b: [72]u8 = undefined, // a subagent's: its parent session's file name
+    parent_n: usize = 0,
     mtime: i64 = 0,
     size: u64 = 0,
     has_live: bool = false,
@@ -663,6 +666,9 @@ pub const Row = struct {
     pub fn model(r: *const Row) []const u8 {
         return r.model_b[0..r.model_n];
     }
+    pub fn parent(r: *const Row) []const u8 {
+        return r.parent_b[0..r.parent_n];
+    }
     pub fn path(r: *const Row, buf: []u8) []const u8 {
         var db: [400]u8 = undefined;
         const d = session.dirPath(&db) orelse return "";
@@ -671,9 +677,14 @@ pub const Row = struct {
     /// Re-read only the status file (cheap; the dashboard does it several times a second).
     pub fn refreshLive(r: *Row) void {
         var pb: [600]u8 = undefined;
-        r.has_live = readLive(r.path(&pb), &r.live);
+        r.has_live = readRowLive(r.path(&pb), &r.live);
     }
 };
+
+/// readLive for a list row: a subagent's status file left by one that was killed says nothing.
+fn readRowLive(jsonl: []const u8, out: *Info) bool {
+    return readLive(jsonl, out) and (out.alive or out.kind != .sub);
+}
 
 /// Sessions newest first (at most out.len), only those started in `cwd` unless it is null.
 /// Sessions with no prompt yet are skipped unless something is running in them.
@@ -743,9 +754,13 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
         r.cwd_n = field(meta, "cwd", &r.cwd_b).len;
         if (cwd) |c| if (!std.mem.eql(u8, r.cwd(), c)) continue;
-        if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) continue; // a subagent's: awl log lists it
+        var parent_b: [600]u8 = undefined; // a subagent's: listed under its parent
+        const parent = field(meta, "parent", &parent_b);
+        const pn = parent[if (std.mem.lastIndexOfScalar(u8, parent, '/')) |i| i + 1 else 0..];
+        r.parent_n = @min(pn.len, r.parent_b.len);
+        @memcpy(r.parent_b[0..r.parent_n], pn[0..r.parent_n]);
         r.model_n = field(meta, "model", &r.model_b).len;
-        r.has_live = readLive(p, &r.live);
+        r.has_live = readRowLive(p, &r.live);
         var tb: [600]u8 = undefined;
         var title_b: [160]u8 = undefined;
         const t = if (sys.readFile(sidecar(p, ".title", &tb), &title_b)) |x| std.mem.trim(u8, x, " \r\n\t") else |_| "";
@@ -820,6 +835,32 @@ pub fn poll(events: []Event) struct { sum: Summary, events: []Event } {
         }
     }
     return .{ .sum = s, .events = events[0..ne] };
+}
+
+/// Subagents of the session at `parent` (its agent tool's) running now.
+pub fn subsRunning(parent: []const u8) usize {
+    if (parent.len == 0) return 0;
+    var db: [400]u8 = undefined;
+    const d = session.dirPath(&db) orelse return 0;
+    const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return 0;
+    defer sys.close(dfd);
+    var n: usize = 0;
+    var b: [8192]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return n;
+        if (got == 0) return n;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            off += e.reclen;
+            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+            if (!std.mem.endsWith(u8, nm, ".live") or nm.len > 72) continue;
+            var pb: [600]u8 = undefined;
+            const jsonl = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, nm[0 .. nm.len - 5] }) catch continue;
+            var info: Info = .{};
+            if (readLive(jsonl, &info) and info.alive and info.kind == .sub and session.isChild(jsonl, parent)) n += 1;
+        }
+    }
 }
 
 /// The state to show: a status file says running, but nobody holds its lock → the agent died.
@@ -1026,4 +1067,54 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.byte('\n');
     }
     try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+}
+
+test "a subagent's session: listed with its parent's name; counted for that parent while it runs" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-subrow-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", "/w");
+    session.create(session.start_meta);
+    session.append("{\"role\":\"user\",\"content\":\"the parent asks\"}\n");
+    var pb: [512]u8 = undefined;
+    const parent = pb[0..session.path.len];
+    @memcpy(parent, session.path);
+    var cb: [512]u8 = undefined;
+    const child = session.newChild(&cb, parent).?;
+    var lb: [600]u8 = undefined;
+    const live = sidecar(child, ".live", &lb);
+    defer {
+        session.close();
+        var zb: [600]u8 = undefined;
+        for ([_][]const u8{ parent, child, live }) |p| _ = linux.unlink(sys.z(&zb, p));
+        var db: [128]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&db, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    const f = try sys.open(child, .{ .ACCMODE = .WRONLY, .APPEND = true }, 0);
+    try sys.writeAll(f, "{\"role\":\"user\",\"content\":\"look around\"}\n");
+    sys.close(f);
+    var rows: [8]Row = undefined;
+    const got = scan(null, &rows);
+    try t.expectEqual(@as(usize, 2), got.len);
+    var kid: ?*Row = null;
+    for (got) |*r| if (std.mem.eql(u8, r.title(), "look around")) {
+        kid = r;
+    };
+    try t.expectEqualStrings(std.fs.path.basename(parent), kid.?.parent());
+    try t.expectEqual(@as(usize, 0), subsRunning(parent));
+    // its status file while it runs: kind sub, its lock held
+    const l = try sys.open(live, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(l, LOCK_EX)));
+    try sys.writeAll(l, "{\"pid\":1,\"kind\":\"sub\",\"state\":\"running\",\"doing\":\"\"}\n");
+    try t.expectEqual(@as(usize, 1), subsRunning(parent));
+    try t.expectEqual(@as(usize, 0), subsRunning(child)); // another session's
+    sys.close(l); // it ended (killed: the file stays) and nothing says running
+    try t.expectEqual(@as(usize, 0), subsRunning(parent));
+    var info: Info = .{};
+    try t.expect(!readRowLive(child, &info));
 }
