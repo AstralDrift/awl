@@ -10,6 +10,8 @@ mkdir -p "$HERE/../.zig-cache"
 D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
 export XDG_STATE_HOME=$W/state
+export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
+mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
 unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
@@ -3417,12 +3419,14 @@ lnk() { # lnk HOME CWD COMMAND [AWL_MCP]: a command runs, then a session in anot
   (cd "$O" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
   [ ! -e "$M/fx.pid" ] && [ "$(mcp_res | head -1)" = - ]
 }
-# 1a: ~/.config a link into ~/dotfiles, the project the home: replaced by a real folder
+# 1a: ~/.config a link into ~/dotfiles, the project the home: replaced by a real folder (and the
+# runtime folder's record of a link whose folder is gone is dropped)
+printf '/nonexistent-awl-e2e/x\tgone\n' >"$XDG_RUNTIME_DIR/awl-mcp-links"
 L=$D/ml1
 mkdir -p "$L/.git" "$L/dotfiles/config/awl"
 ln -s dotfiles/config "$L/.config"
 echo '{"mcpServers":{}}' >"$L/dotfiles/config/awl/mcp.json"
-lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -d "$L/.config.old" ] && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
+lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -d "$L/.config.old" ] && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && ! grep -q nonexistent-awl-e2e "$XDG_RUNTIME_DIR/awl-mcp-links" && grep -q "ml1/.config	dotfiles/config" "$XDG_RUNTIME_DIR/awl-mcp-links" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
 # 1b, stow: ~/.config/awl/mcp.json a link into ~/dotfiles: refused with a clear note, before and
 # after a command in the project ~/dotfiles swaps what it leads to
 L=$D/ml2

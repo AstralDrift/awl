@@ -15,6 +15,7 @@ W=$(mktemp -d -p "$(realpath "$HERE/../.zig-cache")")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
 unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_MODE AWL_SANDBOX AWL_SANDBOX_NET AWL_SANDBOX_WRITE AWL_NETWORK
 export XDG_STATE_HOME=$W/state XDG_CONFIG_HOME=/nonexistent HOME=$W/home PROBE_SECRET_TOKEN=hunter2
+export XDG_RUNTIME_DIR=$W/run # awl writes nothing to the real /run/user/UID
 pass=0
 fail=0
 skips=0

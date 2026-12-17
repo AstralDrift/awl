@@ -22,6 +22,7 @@ AWL = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = tempfile.mkdtemp()
 fails = 0
+os.environ["XDG_RUNTIME_DIR"] = W  # awl writes nothing to the real /run/user/UID
 
 
 def check(name, cond, detail=""):

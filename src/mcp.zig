@@ -439,28 +439,47 @@ fn links(p: []const u8, record: bool) ?[]const u8 {
                 var fb: [4200]u8 = undefined;
                 var tb: [8192]u8 = undefined;
                 const w = watchFile(f, &fb);
+                if (w.len == 0) continue;
                 const old = sys.readFile(w, &tb) catch "";
                 var eb: [8400]u8 = undefined;
                 const e = std.fmt.bufPrint(&eb, "{s}\t{s}\n", .{ q, lb[0..n] }) catch continue;
-                if (w.len == 0 or std.mem.indexOf(u8, old, e) != null) continue;
-                const fd = sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch continue;
-                sys.writeAll(fd, e) catch {};
+                // the records kept: not those whose link's folder is gone (an old project, a test)
+                var nb: [tb.len + eb.len]u8 = undefined;
+                var k: usize = 0;
+                var it = std.mem.splitScalar(u8, old, '\n');
+                while (it.next()) |l| {
+                    const t = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+                    if (!sys.exists(std.fs.path.dirname(l[0..t]) orelse "/") or std.mem.eql(u8, l, e[0 .. e.len - 1])) continue;
+                    @memcpy(nb[k..][0..l.len], l);
+                    nb[k + l.len] = '\n';
+                    k += l.len + 1;
+                }
+                @memcpy(nb[k..][0..e.len], e);
+                k += e.len;
+                // as it was, or more than fits (8 KB of links still there: not cut)
+                if (old.len == tb.len or (k == old.len and std.mem.indexOf(u8, old, e) != null)) continue;
+                const fd = sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600) catch continue;
+                sys.writeAll(fd, nb[0..k]) catch {};
                 sys.close(fd);
             };
             continue;
         }
         var st: linux.Statx = undefined;
         if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, parent), 0, .{ .UID = true }, &st)) == .SUCCESS and st.uid == 0) continue; // /home -> /var/home
-        return std.fmt.bufPrint(&why_b, "{s} is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links", .{q}) catch "a link on the way to the MCP config or awl's state";
+        return std.fmt.bufPrint(&why_b, "{s} is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links", .{q}) catch "a link on the way";
     };
     return null;
 }
 
-/// Where links are written down: in awl's session folder, and in /run/user/UID (gone at a reboot,
-/// but no session folder behind a replaced link can hide it).
+/// Where links are written down: in awl's session folder, and in the runtime folder
+/// (/run/user/UID: gone at a reboot, but no session folder behind a replaced link can hide it).
 fn watchFile(i: usize, b: []u8) []const u8 {
     var db: [4096]u8 = undefined;
-    return if (i == 0) std.fmt.bufPrint(b, "{s}/mcp-links", .{@import("session.zig").dirPath(&db) orelse return ""}) catch "" else std.fmt.bufPrint(b, "/run/user/{d}/awl-mcp-links", .{linux.getuid()}) catch "";
+    if (i == 0) return std.fmt.bufPrint(b, "{s}/mcp-links", .{@import("session.zig").dirPath(&db) orelse return ""}) catch "";
+    // XDG_RUNTIME_DIR's, else /run/user/UID's; not one commands can write (they could clear it)
+    const r = sys.getenv("XDG_RUNTIME_DIR") orelse std.fmt.bufPrint(&db, "/run/user/{d}", .{linux.getuid()}) catch return "";
+    if (r.len == 0 or r[0] != '/' or sandbox.writable(r)) return "";
+    return std.fmt.bufPrint(b, "{s}/awl-mcp-links", .{r}) catch "";
 }
 
 /// Why no server starts: a link written down, on the way to `paths`, is not the link it was.
@@ -479,7 +498,7 @@ fn linksChanged(paths: []const []const u8) ?[]const u8 {
             var lb: [4096]u8 = undefined;
             const n = sys.check(linux.readlink(sys.z(&zb, l[0..t]), &lb, lb.len)) catch 0;
             if (!sys.exists(std.fs.path.dirname(l[0..t]) orelse "/")) continue; // its folder is gone: an old one
-            if (!std.mem.eql(u8, lb[0..n], l[t + 1 ..])) return std.fmt.bufPrint(&why_b, "{s} was a link to {s} while commands could replace it, and is not now: check what is there, then remove {s}", .{ l[0..t], l[t + 1 ..], w }) catch "a link on the way was replaced";
+            if (!std.mem.eql(u8, lb[0..n], l[t + 1 ..])) return std.fmt.bufPrint(&why_b, "{s} was a link to {s} while commands could replace it, and is not now: check it, then remove {s}", .{ l[0..t], l[t + 1 ..], w }) catch "a link on the way was replaced";
         }
     }
     return null;
