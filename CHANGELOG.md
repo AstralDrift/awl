@@ -11,11 +11,27 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 or an empty read-only folder there, and cannot change, remove or move it or a folder above it; `read`,
 `write`, `edit`, `@file`, `/undo` and the AGENTS.md and skill loaders skip it, through links too. Your own links
 from before awl started are followed, and where they lead hidden too; a link made, changed or removed at a hidden path while awl
-runs (or a second name of a hidden file) stops every command until you remove it. A hidden path made or
+runs (or a second name of a hidden file) stops every command until you undo it or start awl again. A hidden path made or
 replaced while awl runs stops the sandbox and the model is told why; a command already running then can read
 the new contents first, so save secrets while the agent is idle. An entry awl cannot
 use stops it (exit 2); the welcome lists the hidden paths, and says when git tracks one. With
 `AWL_SANDBOX=off` only the file tools refuse, and awl says so at the start.
+
+**The note after a context reset carries progress** ([docs/using.md](docs/using.md#long-sessions)). It
+listed only the files changed by write and edit, so a run that edits with bash heredocs showed none, and in
+the arena the model spent most turns after each reset rereading (rollout: 74% of its turns, `docs/MIGRATION.md`
+reread 6–29 times a run). Now `<modified-files>` also lists each file read in the project whose time stamp
+is after awl started (a command changed it), and `<last-progress>` holds the model's newest words before the
+reset (its text, else its reasoning; 400 bytes at most, the note's own markers defused). Both come from the
+session itself, with no model request.
+
+**A request without thinking no longer fails on llama.cpp's Qwen4 template.** After a reply cut off
+mid-thought, past `AWL_THINK_MAX`, or under `AWL_THINKING=off`, awl sent `enable_thinking: false` with its
+`reasoning_effort`; that template raises on the pair (HTTP 500), awl retried it five times and the run failed
+(12 arena sessions on 12-16). Now that 500 sends the request once more without the effort, and later no-think
+requests leave it out until `/model`; servers that take the pair (vLLM, OpenAI-shaped) still get the effort. A 500
+from any other chat template exception (`Jinja Exception`) is not retried, and an effort with a quote or
+backslash is not sent.
 
 **A background job or agent that finishes while the prompt sits empty wakes the model.** Before, the TUI
 told the model only with your next prompt. Now its notice starts a turn of its own, as awl's message, and

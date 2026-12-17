@@ -300,6 +300,33 @@ const fd_path = "/usr/bin/fd";
 
 pub fn detect() void {
     have_fd = sys.exists(fd_path);
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.REALTIME, &ts);
+    t0_ns = @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+}
+
+/// When awl started (wall clock, ns): a file modified at or after it was changed this session.
+var t0_ns: i128 = 0;
+
+/// `path` is in the project, not in awl's own sessions folder (both compared as real paths), and was modified since awl started (by write,
+/// edit, a command; a command that keeps the old time, as cp -p, tar x and rsync -a do, is not seen).
+pub fn changedHere(path: []const u8) bool {
+    var ab: [4096]u8 = undefined;
+    var nb: [4096]u8 = undefined;
+    var sb: [4096]u8 = undefined;
+    const cwd = workdir(); // getcwd: already the real path
+    const abs = sandbox.resolve(sandbox.absolute(path, cwd, &ab), &nb); // links followed, as the kernel would
+    const sess = sandbox.resolve(std.fs.path.dirname(session.view_path) orelse "/nonexistent", &sb);
+    const in = struct {
+        fn f(p: []const u8, d: []const u8) bool {
+            return d.len > 1 and std.mem.startsWith(u8, p, d) and (p.len == d.len or p[d.len] == '/');
+        }
+    }.f;
+    if (!in(abs, cwd) or abs.len == cwd.len or in(abs, sess)) return false;
+    var zb: [256]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, path), 0, .{ .MTIME = true }, &st)) != .SUCCESS) return false;
+    return @as(i128, st.mtime.sec) * std.time.ns_per_s + st.mtime.nsec >= t0_ns;
 }
 
 const schema_core =
