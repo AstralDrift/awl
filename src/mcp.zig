@@ -183,6 +183,8 @@ pub noinline fn load(root: []const u8) void {
             off_why = "AWL_MCP=off";
         } else if (v[0] != '/') {
             note("AWL_MCP must be an absolute path or off, not \"{s}\"", .{v});
+        } else if (!sandbox.plainFile(v)) {
+            note("AWL_MCP={s} is not a file: no server starts", .{v});
         } else readFile(v);
         return;
     };
@@ -199,7 +201,7 @@ var user_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
 /// AWL_NETWORK=off, a subagent), and the user's folder pinned. Before the sandbox's first command.
 pub fn hide() void {
-    if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/') {
+    if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/' and sandbox.plainFile(v)) {
         sandbox.hideSecret(0, v);
         var rb: [4096]u8 = undefined;
         sandbox.configDir(1, std.fs.path.dirname(sandbox.resolve(v, &rb)) orelse "");

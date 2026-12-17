@@ -3522,6 +3522,45 @@ $L/srv/p /etc/awl-mcp.json
 $L/srv/p /usr/bin/awl-mcp.json
 EOF
 [ -z "$r" ] && ok "mcp: AWL_MCP beside the project, around the home, in a system folder or in a shown home shows no other secret, keeps the project writable and Plan mode working, and adds at most 2 mounts" || bad "mcp config folder" "$r"
+# read refuses all of awl's config folder where commands see it hidden whole (backup and swap
+# files of the config), with the project the home and with the home shown
+L=$D/ml8
+mkdir -p "$L/h/.git" "$L/h/.config/awl" "$L/h/p/.git"
+for f in mcp.json mcp.json~ .mcp.json.swp; do echo '{"mcpServers":{},"x":"SECRET-BAK"}' >"$L/h/.config/awl/$f"; done
+printf '[{"tool_calls":[{"name":"read","arguments":{"path":"%s~"}},{"name":"read","arguments":{"path":"%s"}}]},{"content":"done"}]' "$L/h/.config/awl/mcp.json" "$L/h/.config/awl/.mcp.json.swp" >"$W/mcp11.json"
+r=""
+for c in "$L/h" "$L/h/p AWL_SANDBOX_HOME=$L/h"; do
+  set -- $c
+  serve "$W/mcp11.json"
+  (cd "$1" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" ${2:-} AWL_MODE=auto "$AWL" -p go </dev/null >/dev/null 2>&1)
+  r="$r$(mcp_res | tail -2 | cut -c1-9 | paste -sd'|') "
+done
+[ "$r" = "not read:|not read: not read:|not read: " ] && ok "mcp: read refuses the config's backup and swap files where awl's config folder is hidden whole" || bad "mcp config backup read" "$r"
+# with the home shown and no ~/.config/awl at the start, awl makes it (0700), so that a config
+# made in it while a command runs stays hidden
+L=$D/ml9
+mkdir -p "$L/h/p/.git" "$L/h/.config"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; cat ~/.config/awl/mcp.json 2>/dev/null || echo GONE"}}]},{"content":"done"}]' >"$W/mcp11.json"
+serve "$W/mcp11.json"
+(sleep 1; mkdir -p "$L/h/.config/awl"; echo '{"x":"MADE-LATER"}' >"$L/h/.config/awl/mcp.json") &
+sp=$!
+(cd "$L/h/p" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_SANDBOX_HOME="$L/h" AWL_MODE=auto "$AWL" -p go </dev/null >/dev/null 2>&1)
+wait $sp
+r=$(mcp_res | tail -1)
+[ "$r $(stat -c %a "$L/h/.config/awl")" = "GONE 700" ] && ok "mcp: with the home shown, awl makes its config folder (0700), so a config made while awl runs stays hidden" || bad "mcp config made later" "$r $(stat -c %a "$L/h/.config/awl")"
+# AWL_MCP that is not a file (a device, a folder, a file of /proc): refused with a note, no
+# server, and the sandbox starts as without it
+L=$D/ml10
+mkdir -p "$L/p/.git"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo x >/dev/null && touch w && echo WROTE"}}]},{"content":"done"}]' >"$W/mcp11.json"
+r=""
+for v in /dev/null "$L/p/" // /usr "$L/.." /proc/self/environ; do
+  serve "$W/mcp11.json"
+  (cd "$L/p" && AWL_MCP="$v" AWL_MODE=full "$AWL" -p go </dev/null >/dev/null 2>"$W/mcp.err")
+  res=$(mcp_res | tail -1)
+  [ "$res" = WROTE ] && grep -qF "mcp: AWL_MCP=$v is not a file: no server starts" "$W/mcp.err" || r="$r [$v: $res $(head -c 200 "$W/mcp.err")]"
+done
+[ -z "$r" ] && ok "mcp: AWL_MCP that is not a file (/dev/null, a folder, /proc) is refused with a note, and commands run as without it" || bad "mcp odd AWL_MCP" "$r"
 # AWL_MCP in /tmp or a cache: refused, and the folder stays writable for commands
 L=$D/ml6
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch %s/w1 ~/.cache/w2 && echo WROTE"}}]},{"content":"done"}]' "$W" >"$W/mcp9.json"
@@ -3534,7 +3573,7 @@ for c in "$W/x.json" "$L/h/.cache/mcp.json"; do
   [ "$r" = WROTE ] || break
 done
 [ "$r" = WROTE ] && ok "mcp: AWL_MCP in /tmp or a cache leaves that folder writable" || bad "mcp config in tmp" "$c: $r"
-rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-7] "${D:?}/pad"
+rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-9] "${D:?}/ml10" "${D:?}/pad"
 export XDG_STATE_HOME=$W/state
 stop
 

@@ -213,12 +213,15 @@
     `AWL_MCP`'s file are hidden from commands and from `read` like `~/.ssh`, even where the home is
     shown (`AWL_SANDBOX_HOME`, a project that is the home), and whether or not servers start (`-p`,
     `AWL_NETWORK=off`, a subagent): their `env` holds tokens. awl's own config folder is hidden
-    whole, as an empty read-only folder, so a config saved there by a rename (`sed -i`, an editor)
-    or made while awl runs stays hidden too; nothing in the sandbox reads it (awl and its
-    subagents read `AGENTS.md`, `prompts/` and `trusted` outside). Not where that folder is or
-    holds the project, the home, the session folder or a folder commands write, nor in a project
-    other than the home: there, and for `AWL_MCP` anywhere else, a mount on the file. Keep tokens
-    in `~/.config/awl/mcp.json`.
+    whole, as an empty read-only folder, from commands and from `read` (backup and swap files
+    too), so a config saved there by a rename (`sed -i`, an editor) or made while awl runs stays
+    hidden too; where a mount or a shown home would show it and it is not there, awl makes it
+    (0700). Nothing in the sandbox reads it (awl and its subagents read `AGENTS.md`, `prompts/`
+    and `trusted` outside). Not where that folder is or holds the project, the home, the session
+    folder or a folder commands write, nor in a project other than the home: there, and for
+    `AWL_MCP` anywhere else, a mount on the file. An `AWL_MCP` that is not a file or nothing yet
+    (`/dev/null`, a folder, a file of `/proc`) is refused with a note and starts no server. Keep
+    tokens in `~/.config/awl/mcp.json`.
   - *A server loads nothing from where commands write*, as far as awl can tell it where to look:
     - it runs in its config file's folder, not awl's working directory, so `python3 -m NAME` does not
       import a module in the project and `npx` does not run the project's `node_modules/.bin`;

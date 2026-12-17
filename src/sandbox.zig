@@ -52,6 +52,15 @@ var ro_dirs_b: [2][4096]u8 = undefined;
 
 pub fn configDir(i: u1, d: []const u8) void {
     ro_dirs[i] = "";
+    // awl's own, where a mount or an open home shows it: made, so that it is hidden whole (a
+    // config made in it while awl runs stays hidden)
+    var mb: [4096]u8 = undefined;
+    const m0 = resolve(d, &mb);
+    if (i == 0 and kindOf(m0) == 0 and wholeOk(m0) and under(m0, home)) {
+        var seen = !closed or under(m0, root);
+        for (mounts[0..n_mounts]) |m| seen = seen or under(m0, m.real);
+        if (seen) session.mkdirs(m0);
+    }
     if (d.len == 0 or !exposed(d)) return;
     var rb: [4096]u8 = undefined;
     const r0 = resolve(d, &rb);
@@ -63,6 +72,30 @@ pub fn configDir(i: u1, d: []const u8) void {
     if (i == 0) session.mkdirs(d); // else a command could make it, and a config in it, for the next session
     const r = resolve(d, &ro_dirs_b[i]);
     if (kindOf(r) == linux.S.IFDIR and !under(root, r)) ro_dirs[i] = r;
+}
+
+/// AWL_MCP's `p` is a file, or nothing yet: not a folder, a device or a file of /proc or /sys,
+/// which a mask would break (`>/dev/null`, the project) or the sandbox could not mount over.
+pub fn plainFile(p: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    const r = resolve(p, &rb);
+    const k = kindOf(r);
+    return (k == 0 or k == linux.S.IFREG) and !under(r, "/proc") and !under(r, "/sys");
+}
+
+/// awl's own config folder (`cd`, resolved) may be hidden whole: it is not and does not hold the
+/// project, the home, the session folder or a folder commands write, and is in no project other
+/// than the home. Nothing in the sandbox reads it (awl and its subagents read it outside).
+fn wholeOk(cd: []const u8) bool {
+    if (cd.len < 2 or under(root, cd) or under(home, cd) or under(sessions, cd) or under(extra_rw, cd) or (under(cd, root) and !std.mem.eql(u8, root, home))) return false;
+    for (mounts[0..n_mounts]) |m| if (m.rw and (under(m.real, cd) or under(m.at, cd))) return false;
+    return true;
+}
+
+/// awl's config folder when it is hidden whole, from commands (options) and from read (hidden); "" when not.
+fn wholeDir() []const u8 {
+    const cd = std.fs.path.dirname(secrets_at[secrets.len + 1]) orelse return "";
+    return if (kindOf(cd) == linux.S.IFDIR and wholeOk(cd)) cd else "";
 }
 
 /// `p` holds secrets (the MCP config's tokens): hidden from commands and read, like `secrets`.
@@ -729,15 +762,9 @@ fn options(a: *Args, with_net: bool) void {
     // read-only too, so that no command makes a config there (the file itself is a secret).
     if (sessions.len > 0) session.mkdirs(sessions); // else a command could make it, and fill it
     pin(a, sessions);
-    // awl's own config folder is hidden whole (whole): nothing in the sandbox reads it (awl and
-    // its subagents read it outside), and a config saved there by a rename, or made, while awl
-    // runs stays hidden. Not one that is or holds the project, the home, the session folder or a
-    // folder commands write, nor one in a project other than the home.
-    const cd = std.fs.path.dirname(secrets_at[secrets.len + 1]) orelse "";
-    var whole = cd.len > 1 and kindOf(cd) == linux.S.IFDIR and !under(root, cd) and !under(home, cd) and !under(sessions, cd) and !under(extra_rw, cd) and (!under(cd, root) or std.mem.eql(u8, root, home));
-    for (mounts[0..n_mounts]) |m| if (m.rw and (under(m.real, cd) or under(m.at, cd))) {
-        whole = false;
-    };
+    // awl's own config folder is hidden whole (wholeDir): a config saved there by a rename, or
+    // made, while awl runs stays hidden
+    const whole = wholeDir().len > 0;
     for (ro_dirs, 0..) |d, i| if (d.len > 0) {
         pin(a, d);
         if (i == 1 or !whole) a.bindIf("--ro-bind", d); // (else the tmpfs below)
@@ -1625,6 +1652,7 @@ pub fn hidden(abs: []const u8) bool {
     if (under(p, "/proc") or under(p, "/run/user") or wslMasked(p)) return true;
     var vb: [4096]u8 = undefined;
     if (inSessions(p) and (session.view_path.len == 0 or !std.mem.eql(u8, p, resolve(session.view_path, &vb)))) return true;
+    if (under(p, wholeDir())) return true; // (backup and swap files of the config too)
     return secret(p) or (closed and under(p, home) and !inSessions(p) and !shown(p));
 }
 
