@@ -46,7 +46,7 @@ run: a config or program they can write is refused; a server runs in its config'
 their folders, without code-loading variables (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `GIT_*`, ...) or
 variables naming a place they write, and with its own temporary folder and caches; none starts while awl's
 session folder is in a folder commands can write, and the config, which holds tokens, is hidden from them in
-every mode, with its folder, so a config saved by a rename or made while awl runs stays hidden; no command can
+every mode, awl's own config folder whole, so a config saved there by a rename or made while awl runs stays hidden; no command can
 write the config or swap its folder for a later session, and no server starts through a link in a folder of
 yours on the way to the config or awl's state (docs/safety.md). `/mcp` lists the servers, their state and
 tools. No HTTP transport yet.

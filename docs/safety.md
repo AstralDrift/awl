@@ -191,8 +191,9 @@
     of the file the config resolves to. Where commands could change it, `~/.config/awl` (and
     `AWL_MCP`'s folder, unless it is `/tmp` or a cache) is read-only to them and to `write` and `edit`, and pinned like the session
     folder (below), so no command makes a config there or swaps the folder for the next session;
-    not where that folder is the project or holds it, or is in a project other than the home (no
-    server starts there, and the project stays writable). **No server starts through a link** in
+    not where that folder is or holds the project, the home, the session folder or a folder
+    commands write, or is in a project other than the home (no server starts there, and those stay
+    as they are). **No server starts through a link** in
     a folder of yours on the way to the config or the session folder (a stow or dotfiles setup):
     a command that can write that folder in some session moves the link aside and puts a real
     folder in its place, which no mount stops; give both real files and folders. A link a session's
@@ -208,12 +209,16 @@
     to, does not start; nor does a script whose `#!` interpreter is there (a `#!/usr/bin/env X`
     looks on the server's `PATH`, below; a `#!/usr/bin/env /path/X` runs that path, held to the
     same rule).
-  - *The config is a secret*: `~/.config/awl/mcp.json`, `AWL_MCP`'s file and the one under
-    `XDG_CONFIG_HOME` are hidden from commands and from `read` like `~/.ssh`, even where the home is
+  - *The config is a secret*: `~/.config/awl/mcp.json` (`$XDG_CONFIG_HOME/awl/mcp.json`) and
+    `AWL_MCP`'s file are hidden from commands and from `read` like `~/.ssh`, even where the home is
     shown (`AWL_SANDBOX_HOME`, a project that is the home), and whether or not servers start (`-p`,
-    `AWL_NETWORK=off`, a subagent): their `env` holds tokens. The folder is hidden, not the file:
-    a tmpfs over it with its other files put back read-only, so a config saved by a rename (`sed
-    -i`, an editor) or made while awl runs stays hidden too.
+    `AWL_NETWORK=off`, a subagent): their `env` holds tokens. awl's own config folder is hidden
+    whole, as an empty read-only folder, so a config saved there by a rename (`sed -i`, an editor)
+    or made while awl runs stays hidden too; nothing in the sandbox reads it (awl and its
+    subagents read `AGENTS.md`, `prompts/` and `trusted` outside). Not where that folder is or
+    holds the project, the home, the session folder or a folder commands write, nor in a project
+    other than the home: there, and for `AWL_MCP` anywhere else, a mount on the file. Keep tokens
+    in `~/.config/awl/mcp.json`.
   - *A server loads nothing from where commands write*, as far as awl can tell it where to look:
     - it runs in its config file's folder, not awl's working directory, so `python3 -m NAME` does not
       import a module in the project and `npx` does not run the project's `node_modules/.bin`;
@@ -271,6 +276,10 @@
     - other secret files (`~/.npmrc`, `~/.netrc`, `~/.git-credentials`, cargo's and Hugging
       Face's tokens) are hidden by a mount on the file, made when the session starts: one saved by
       a rename while it runs is readable by its commands until awl restarts;
+    - the same for an MCP config outside awl's own config folder (`AWL_MCP` elsewhere) or in one
+      commands can write (awl run in `~/.config/awl`): saved by a rename or made while awl runs,
+      it is readable until awl restarts, and so are backup and swap files next to it (`mcp.json~`,
+      `.mcp.json.swp`); keep tokens in `~/.config/awl/mcp.json`;
     - another awl session: "can commands write it" is judged against this session's sandbox. A
       server installed under another project you run awl in (`~/src/foo-mcp`) can be rewritten by a
       session there, and then runs here as you.

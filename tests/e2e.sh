@@ -3462,37 +3462,68 @@ printf '[{"tool_calls":[{"name":"write","arguments":{"path":"%s","content":"/x\\
 serve "$W/mcp9.json"
 (cd "$L/h" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
 [ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ ! -e "$L/p/cfg" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
-# the config stays hidden when it is saved by a rename (sed -i) while a command runs or between
-# commands, and when it is made during the session: its folder is hidden, not the file; at AWL_MCP
-# outside the home too
+# awl's own config folder is hidden whole where commands see it: a config saved there by a rename
+# (sed -i) while a command runs or between commands, or made during the session, stays hidden, and
+# so do the folder's other files (nothing in the sandbox reads them)
 L=$D/ml6
-mkdir -p "$L/h/.config/awl" "$L/m" "$L/o/.git"
-echo '{"mcpServers":{},"x":"OLD-TOKEN"}' >"$L/h/.config/awl/mcp.json"
-echo '{"mcpServers":{},"x":"OLD-TOKEN"}' >"$L/m/mcp.json"
+mkdir -p "$L/h/.config/awl" "$L/o/.git"
+F=$L/h/.config/awl/mcp.json
+echo '{"mcpServers":{},"x":"OLD-TOKEN"}' >"$F"
 echo trust >"$L/h/.config/awl/trusted"
-hid() { # hid FILE [AWL_MCP]: sed -i at 1 s and 3 s, a command reads at 2 s and 4 s (in one call, and the next)
-  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; cat %s; echo rc=$?"}},{"name":"bash","arguments":{"command":"sleep 1.5; cat %s %s; cat %s/new.json; ls %s"}}]},{"content":"done"}]' "$1" "$L/h/.config/awl/trusted" "$1" "$(dirname "$1")" "$(dirname "$1")" >"$W/mcp9.json"
-  serve "$W/mcp9.json"
-  (sleep 1; sed -i 's/OLD-TOKEN/NEW-SECRET-1/' "$1"; sleep 2; sed -i 's/NEW-SECRET-1/NEW-SECRET-2/' "$1"; echo '{"x":"NEW-SECRET-3"}' >"$(dirname "$1")/new.json") &
-  local sp=$!
-  (cd "$L/o" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_SANDBOX_HOME="$L/h/.config" ${2:+AWL_MCP=$2} AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
-  wait $sp
-  R=$(mcp_res | tail -2 | paste -sd'|')
-}
-hid "$L/h/.config/awl/mcp.json"
-r1=$R
-hid "$L/m/mcp.json" "$L/m/mcp.json"
-r2=$R
-rm -f "$L/h/.config/awl/mcp.json"
-printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; cat ~/.config/awl/mcp.json; echo rc=$?"}}]},{"content":"done"}]' >"$W/mcp9.json"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; cat %s 2>/dev/null || echo GONE"}},{"name":"bash","arguments":{"command":"sleep 1.5; { cat %s/trusted %s %s/new.json; ls %s; } 2>/dev/null | tr -d \\"\\\\n\\"; echo END"}}]},{"content":"done"}]' "$F" "$L/h/.config/awl" "$F" "$L/h/.config/awl" "$L/h/.config/awl" >"$W/mcp9.json"
 serve "$W/mcp9.json"
-(sleep 1; echo '{"x":"NEW-SECRET-4"}' >"$L/h/.config/awl/mcp.json") &
+(sleep 1; sed -i 's/OLD-TOKEN/NEW-SECRET-1/' "$F"; sleep 2; sed -i 's/NEW-SECRET-1/NEW-SECRET-2/' "$F"; echo '{"x":"NEW-SECRET-3"}' >"$L/h/.config/awl/new.json") &
 sp=$!
 (cd "$L/o" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_SANDBOX_HOME="$L/h/.config" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
 wait $sp
-r3=$(mcp_res | tail -1)
-case "$r1 $r2 $r3" in *SECRET*|*OLD-TOKEN*) bad "mcp config renamed" "$r1 / $r2 / $r3" ;; *trust*) ok "mcp: the config stays hidden when saved by a rename during a command or between commands, or made during the session (its folder's other files stay readable)" ;; *) bad "mcp config renamed" "trusted not shown: $r1" ;; esac
+r1=$(mcp_res | tail -2 | paste -sd'|')
+rm -f "$F"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; cat ~/.config/awl/mcp.json 2>/dev/null || echo GONE"}}]},{"content":"done"}]' >"$W/mcp9.json"
+serve "$W/mcp9.json"
+(sleep 1; echo '{"x":"NEW-SECRET-4"}' >"$F") &
+sp=$!
+(cd "$L/o" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_SANDBOX_HOME="$L/h/.config" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+wait $sp
+r2=$(mcp_res | tail -1)
+[ "$r1 $r2" = "GONE|END GONE" ] && ok "mcp: awl's config folder is hidden whole: a config saved by a rename during a command or between commands, or made during the session, stays hidden" || bad "mcp config renamed" "$r1 / $r2"
+# AWL_MCP beside the project, around the home or in a system folder (the file need not be there),
+# or in ~/.config of a project that is the home, or in a home shown: no other secret shows, the
+# project stays writable, Plan mode starts, and there are at most 2 mounts more than without it
+L=$D/ml7
+U=$L/home/u
+mkdir -p "$U/.git" "$U/.ssh" "$U/.config/gh" "$U/p/.git" "$L/srv/p/.git"
+echo SSH-KEY >"$U/.ssh/id_ed25519"
+echo GH-TOKEN >"$U/.config/gh/hosts.yml"
+for c in "$L/srv/mcp.json" "$L/home/mcp.json" "$U/.config/mcp.json" "$U/mcp.json"; do echo '{"mcpServers":{}}' >"$c"; done
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"{ cat ~/.ssh/id_ed25519 ~/.config/gh/hosts.yml; touch w && echo WROTE; grep -c . /proc/self/mountinfo; } 2>/dev/null | paste -sd \\" \\""}}]},{"content":"done"}]' >"$W/mcp10a.json"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo PLAN"}}]},{"content":"done"}]' >"$W/mcp10p.json"
+mm() { # mm DIR MODE ENV...: the one command's first line, in R
+  local d=$1 m=$2
+  shift 2
+  serve "$W/mcp10${m:0:1}.json"
+  (cd "$d" && env -u XDG_CONFIG_HOME "$@" AWL_MODE=$m "$AWL" -p go </dev/null >/dev/null 2>&1)
+  R=$(mcp_res | tail -1)
+}
+r=""
+while read -r d mcp env; do
+  mm "$d" auto HOME="$U" $env
+  n0=${R#WROTE }
+  mm "$d" auto HOME="$U" $env AWL_MCP="$mcp"
+  n=${R#WROTE }
+  [ "$R" = "WROTE $n" ] && [ "$n" -le $((n0 + 2)) ] || r="$r [$d $mcp $env: $R, $n0 before]"
+  mm "$d" plan HOME="$U" $env AWL_MCP="$mcp"
+  [ "$R" = PLAN ] || r="$r [plan $d $mcp: $R]"
+done <<EOF
+$L/srv/p $L/srv/mcp.json
+$U/p $L/home/mcp.json
+$U $U/.config/mcp.json
+$U/p $U/mcp.json AWL_SANDBOX_HOME=$U
+$L/srv/p /etc/awl-mcp.json
+$L/srv/p /usr/bin/awl-mcp.json
+EOF
+[ -z "$r" ] && ok "mcp: AWL_MCP beside the project, around the home, in a system folder or in a shown home shows no other secret, keeps the project writable and Plan mode working, and adds at most 2 mounts" || bad "mcp config folder" "$r"
 # AWL_MCP in /tmp or a cache: refused, and the folder stays writable for commands
+L=$D/ml6
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch %s/w1 ~/.cache/w2 && echo WROTE"}}]},{"content":"done"}]' "$W" >"$W/mcp9.json"
 for c in "$W/x.json" "$L/h/.cache/mcp.json"; do
   mkdir -p "$L/h/.cache"
@@ -3503,7 +3534,7 @@ for c in "$W/x.json" "$L/h/.cache/mcp.json"; do
   [ "$r" = WROTE ] || break
 done
 [ "$r" = WROTE ] && ok "mcp: AWL_MCP in /tmp or a cache leaves that folder writable" || bad "mcp config in tmp" "$c: $r"
-rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-6] "${D:?}/pad"
+rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-7] "${D:?}/pad"
 export XDG_STATE_HOME=$W/state
 stop
 
