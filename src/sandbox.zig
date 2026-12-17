@@ -198,12 +198,12 @@ fn ignored(name: []const u8, e: []const u8, why: []const u8) void {
     sys.writeAll(sys.stderr, std.fmt.bufPrint(&wb, "awl: {s}: {s} {s}; ignored\n", .{ name, e, why }) catch return) catch {};
 }
 
-/// AWL_SANDBOX_HIDE=path:path. A relative entry is in the project, kept as named (a link on the way
-/// is refused when commands would run: hideProblem); an absolute one outside it may be anywhere, kept
-/// where its links lead now (where commands cannot see it anyway, only the tools' refusal is added).
-/// "~" is not expanded, as in AWL_SANDBOX_WRITE and AWL_SANDBOX_HOME. Never part of the list: an entry
-/// that starts with "~", holds the project or the session folder (it would hide what the sandbox mounts
-/// in it), or does not fit is why (awl exits 2); one in another is that one. null: all of it is in.
+/// AWL_SANDBOX_HIDE=path:path: paths in the project, kept as named (the links on the way signed and
+/// checked before each command: hideProblem; where the one link leads listed too). "~" is not
+/// expanded, as in AWL_SANDBOX_WRITE and AWL_SANDBOX_HOME. Never part of the list: an entry that starts
+/// with "~", holds the project or the session folder (it would hide what the sandbox mounts in it), is
+/// outside the project or reached through a link that leads outside it (a link there a command could
+/// repoint, unsigned), or does not fit is why (awl exits 2); one in another is that one. null: all in.
 pub fn findHidden(why: []u8) ?[]const u8 {
     hide_n = 0;
     var used: usize = 0;
@@ -229,36 +229,34 @@ pub fn findHidden(why: []u8) ?[]const u8 {
 /// One entry of AWL_SANDBOX_HIDE into the list (findHidden); why it cannot be, or null. Out of line:
 /// its buffers stay off the stack when the setting is unset (awl starts in 4 MB: tests/check.sh).
 noinline fn hideEntry(e: []const u8, why: []u8, used: *usize) ?[]const u8 {
-    if (e[0] == '~') return hideBad(why, e, "starts with ~, which is not expanded (give the path in the project, or an absolute one)");
+    if (e[0] == '~') return hideBad(why, e, "starts with ~, which is not expanded (give the path in the project)");
     var ab: [8300]u8 = undefined;
     var lb: [4096]u8 = undefined;
-    var rb: [4096]u8 = undefined;
     const lex = normalize(absolute(e, if (root.len > 0) root else "/", &ab), "/", &lb);
-    const real = resolve(lex, &rb);
     var sb: [4096]u8 = undefined;
     const ses = if (sessions.len > 0) resolve(sessions, &sb) else "";
-    if (under(root, lex) or under(root, real) or under(ses, lex) or under(ses, real)) return hideBad(why, e, "holds the project or awl's session folder");
-    // kept as named (links on the way checked before each command): one in the project, or one
-    // outside it that ends in a link to nothing; else where its links lead now
-    const as_named = under(lex, root) or std.mem.eql(u8, real, "/nonexistent");
-    var db: [4096]u8 = undefined;
-    if (as_named) if (dotLink(lex, &db)) |q| {
+    if (under(root, lex) or under(ses, lex)) return hideBad(why, e, "holds the project or awl's session folder");
+    if (!under(lex, root)) return hideBad(why, e, "is outside the project: only files in it can be hidden (commands cannot see your home anyway, but can read /tmp)");
+    if (linkSig(lex) != 0) { // the user's link: where it leads is hidden too
         var mb: [4400]u8 = undefined;
-        return hideBad(why, e, std.fmt.bufPrint(&mb, "is reached through the link {s}, whose target has \"..\" in it: a command could send it elsewhere by swapping the folder before the \"..\". Make the link point straight at its file (ln -sfn <path> {s})", .{ q, q }) catch "is reached through a link whose target has \"..\" in it");
-    };
-    if (as_named and linkSig(lex) != 0) { // the user's link: where it leads is hidden too
         var tb: [4096]u8 = undefined;
-        const to = follow(lex, &tb);
+        const w = walkLinks(lex, &tb);
+        const to = w.path;
+        if (w.bad) return hideBad(why, e, std.fmt.bufPrint(&mb, "is reached through the link {s}, which leads on through another link or a \"..\": make it point straight at its file", .{to}) catch "");
         if (under(root, to) or under(ses, to)) return hideBad(why, e, "leads to the project or awl's session folder");
+        if (!under(to, root)) return hideBad(why, e, std.fmt.bufPrint(&mb, "leads outside the project ({s})", .{to}) catch "");
         if (!addHidden(to, used)) return hideBad(why, e, "does not fit (at most 32 paths, 8 KB in all)");
     }
-    if (!addHidden(if (as_named) lex else real, used)) return hideBad(why, e, "does not fit (at most 32 paths, 8 KB in all)");
+    if (!addHidden(lex, used)) return hideBad(why, e, "does not fit (at most 32 paths, 8 KB in all)");
     return null;
 }
 
-/// A link met on the way to `p`, each followed, whose text has a ".." in it (`.env -> sub/../real.env`):
-/// a command could swap the folder before it and send the link elsewhere, its text unchanged. null: none.
-noinline fn dotLink(p: []const u8, out: []u8) ?[]const u8 {
+/// Where `p` leads, each link met followed (`bad` false); or (`bad` true) the link on the way that is
+/// not the only one met, or whose text has a ".." in it (`.env -> sub/../real.env`): the user's link is
+/// signed (linkSig) and the folders above it pinned, but a second link, or a folder before a "..", a
+/// command could swap, the first link's text unchanged.
+const Walk = struct { bad: bool, path: []const u8 };
+noinline fn walkLinks(p: []const u8, out: []u8) Walk {
     var cur: [4096]u8 = undefined;
     var n: usize = @min(p.len, cur.len);
     @memcpy(cur[0..n], p[0..n]);
@@ -269,47 +267,28 @@ noinline fn dotLink(p: []const u8, out: []u8) ?[]const u8 {
         var zb: [4200]u8 = undefined;
         var lb: [4096]u8 = undefined;
         const rc = linux.readlink(sys.z(&zb, cur[0..i]), &lb, lb.len);
-        if (linux.errno(rc) != .SUCCESS) return null;
+        if (linux.errno(rc) != .SUCCESS) break;
         const text = lb[0..rc];
         var parts = std.mem.splitScalar(u8, text, '/');
         hops += 1;
-        while (parts.next()) |c| if (std.mem.eql(u8, c, "..") or hops > 32) {
+        while (parts.next()) |c| if (std.mem.eql(u8, c, "..") or hops > 1) {
             const k = @min(i, out.len);
             @memcpy(out[0..k], cur[0..k]);
-            return out[0..k];
+            return .{ .bad = true, .path = out[0..k] };
         };
         // go on from where it points: the rest of the path after it
         var ab: [8300]u8 = undefined;
         var nb: [4096]u8 = undefined;
         const to = normalize(absolute(text, std.fs.path.dirname(cur[0..i]) orelse "/", &ab), "/", &nb);
         var tb: [4096]u8 = undefined;
-        const joined = std.fmt.bufPrint(&tb, "{s}{s}", .{ to, cur[i..n] }) catch return null;
+        const joined = std.fmt.bufPrint(&tb, "{s}{s}", .{ to, cur[i..n] }) catch break;
         n = joined.len;
         @memcpy(cur[0..n], joined);
         i = 0;
     };
-    return null;
-}
-
-/// Where `p` leads, links on the way and at its end followed (a link to nothing: where it points).
-noinline fn follow(p: []const u8, out: []u8) []const u8 {
-    var cur: [4096]u8 = undefined;
-    var n = @min(p.len, cur.len);
-    @memcpy(cur[0..n], p[0..n]);
-    for (0..16) |_| {
-        const r = resolve(cur[0..n], out);
-        if (!std.mem.eql(u8, r, "/nonexistent")) return r;
-        // a link to nothing at the end: read it, and go on from where it points
-        var zb: [4200]u8 = undefined;
-        var lb: [4096]u8 = undefined;
-        const rc = linux.readlink(sys.z(&zb, cur[0..n]), &lb, lb.len);
-        if (linux.errno(rc) != .SUCCESS) return "/nonexistent";
-        var ab: [8300]u8 = undefined;
-        const to = normalize(absolute(lb[0..rc], std.fs.path.dirname(cur[0..n]) orelse "/", &ab), "/", out);
-        n = @min(to.len, cur.len);
-        @memcpy(cur[0..n], to[0..n]);
-    }
-    return "/nonexistent";
+    const k = @min(n, out.len);
+    @memcpy(out[0..k], cur[0..k]);
+    return .{ .bad = false, .path = out[0..k] };
 }
 
 /// Store `p` in the list unless one listed holds it (one it holds goes). false: no room.
@@ -367,17 +346,17 @@ noinline fn hideProblems() ?[]const u8 { // (out of line: see hideEntry)
     for (hide[0..hide_n], hide_links[0..hide_n]) |h, was| {
         const now = linkSig(h);
         if (now == 0 and was != 0) {
-            w.print("{s}AWL_SANDBOX_HIDE: a symbolic link on the way to {s} that was there when awl started was removed or replaced: a command could read what is put at the hidden path. No command runs until the user puts the link back, or starts awl again", .{ if (w.end > 0) "; " else "", h }) catch break;
+            w.print("{s}AWL_SANDBOX_HIDE: a symbolic link on the way to {s} that was there when awl started was removed or replaced. No command runs until the user puts it back or starts awl again", .{ if (w.end > 0) "; " else "", h }) catch break;
         } else if (now != was) {
             var i: usize = 1;
             while (i < h.len and !(h[i] == '/' and kindOf(h[0..i]) == linux.S.IFLNK)) i += 1;
             const q = h[0..i];
-            w.print("{s}AWL_SANDBOX_HIDE: {s} is a symbolic link{s}{s} made or changed since awl started: a command could read what is put at the hidden path through it. No command runs until the user removes it (rm {s}), or lists where it leads in AWL_SANDBOX_HIDE and starts awl again", .{ if (w.end > 0) "; " else "", q, if (i < h.len) " on the way to " else "", if (i < h.len) h else "", q }) catch break;
+            w.print("{s}AWL_SANDBOX_HIDE: {s} is a symbolic link{s}{s} made or changed since awl started: a command could read the hidden path through it. No command runs until the user removes it (rm {s}) or starts awl again", .{ if (w.end > 0) "; " else "", q, if (i < h.len) " on the way to " else "", if (i < h.len) h else "", q }) catch break;
         }
         var zb: [4200]u8 = undefined;
         var st: linux.Statx = undefined;
         if (h.len < zb.len and linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, h), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .NLINK = true }, &st)) == .SUCCESS and linux.S.ISREG(st.mode) and st.nlink > 1)
-            w.print("{s}AWL_SANDBOX_HIDE: the hidden file {s} has {d} names (hard links): a command could read it under another. No command runs until the user removes the others (find / -xdev -samefile {s})", .{ if (w.end > 0) "; " else "", h, st.nlink, h }) catch break;
+            w.print("{s}AWL_SANDBOX_HIDE: the hidden file {s} has {d} names (hard links). No command runs until the user removes the others (find / -xdev -samefile {s})", .{ if (w.end > 0) "; " else "", h, st.nlink, h }) catch break;
     }
     return if (w.end == 0) null else w.buffered();
 }
@@ -446,7 +425,7 @@ noinline fn linksFollowed() []const u8 { // (out of line: see hideEntry)
     var w: std.Io.Writer = .fixed(&hide_mem.followed);
     for (hide[0..hide_n], hide_links[0..hide_n]) |h, l| if (l != 0) {
         var tb: [4096]u8 = undefined;
-        const to = follow(h, &tb);
+        const to = walkLinks(h, &tb).path;
         w.print("{s}{s} leads to {s}", .{ if (w.end > 0) ", " else "AWL_SANDBOX_HIDE: links followed (where they lead is hidden too): ", inProject(h), inProject(to) }) catch break;
     };
     return w.buffered();
@@ -522,9 +501,9 @@ fn gitKnows() []const u8 {
     if (tw.end + uw.end == 0) return "";
     var hw: std.Io.Writer = .fixed(&hide_mem.git);
     hw.writeAll("AWL_SANDBOX_HIDE: ") catch {};
-    if (tw.end > 0) hw.print("git tracks {s}: what is committed is readable from the repository's history. ", .{tw.buffered()}) catch {};
+    if (tw.end > 0) hw.print("git tracks {s}: its history is readable. ", .{tw.buffered()}) catch {};
     if (uw.end > 0) hw.print("{s} {s} not in .gitignore. ", .{ uw.buffered(), if (std.mem.indexOf(u8, uw.buffered(), ", ") == null) "is" else "are" }) catch {};
-    hw.writeAll("In the sandbox git commands that touch a hidden path (add -A, commit -a, stash, reset --hard) fail: list it in .gitignore, and remove a tracked one from git yourself if it should not be there") catch {};
+    hw.writeAll("git add -A, commit -a, stash and reset --hard fail on a hidden path in the sandbox: list it in .gitignore") catch {};
     return hw.buffered();
 }
 
@@ -581,8 +560,7 @@ fn pinHidden(a: *Args, rw: [*:0]const u8) void {
             i = 1;
             while (i < h.len and !(h[i] == '/' and kindOf(h[0..i]) == linux.S.IFLNK)) i += 1;
         }
-        const q = h[0..i]; // (h itself, or its first link: the folders above it are pinned)
-        if (under(q, root)) pinParents(a, rw, q) else if (l == 0) pin(a, q) else pinResolved(a, q);
+        pinParents(a, rw, h[0..i]); // (h itself, or its first link: the folders above it)
     }
 }
 
@@ -1302,11 +1280,7 @@ fn maskAt(a: *Args, f: []const u8, at: []const u8, whole: bool) void {
 /// the way has no mount point: exposed() keeps MCP off then.
 fn pin(a: *Args, dir: []const u8) void {
     var rb: [4096]u8 = undefined;
-    pinResolved(a, resolve(dir, &rb));
-}
-
-/// The writable folders above `r`, which has no link on the way.
-fn pinResolved(a: *Args, r: []const u8) void {
+    const r = resolve(dir, &rb);
     var i: usize = 1;
     while (std.mem.indexOfScalarPos(u8, r, i, '/')) |e| : (i = e + 1) {
         const d = r[0..e];
@@ -2618,7 +2592,7 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
     try t.expectEqualStrings("again\n", try sys.readFile(try std.fmt.bufPrint(&fb, "{s}/git", .{shadow_dir}), &gb));
 }
 
-test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~, the project or too many stop awl" {
+test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~, the project, a path outside it or too many stop awl" {
     const saved = .{ root, sessions };
     var wb: [4400]u8 = undefined;
     defer {
@@ -2628,15 +2602,15 @@ test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~
     }
     root = "/nonexistent-awl/p";
     sessions = "/nonexistent-awl/state/sessions";
-    sys.envp = &.{"AWL_SANDBOX_HIDE=a/b:/nonexistent-awl/p/c::a/b/inner:/nonexistent-awl/elsewhere/f:d/../e:x/y:x"};
+    sys.envp = &.{"AWL_SANDBOX_HIDE=a/b:/nonexistent-awl/p/c::a/b/inner:d/../e:x/y:x"};
     try t.expect(findHidden(&wb) == null);
-    try t.expectEqual(@as(usize, 5), hide_n);
-    for ([_][]const u8{ "/nonexistent-awl/p/a/b", "/nonexistent-awl/p/c", "/nonexistent-awl/elsewhere/f", "/nonexistent-awl/p/e", "/nonexistent-awl/p/x" }, hide[0..hide_n]) |want, got| try t.expectEqualStrings(want, got);
+    try t.expectEqual(@as(usize, 4), hide_n);
+    for ([_][]const u8{ "/nonexistent-awl/p/a/b", "/nonexistent-awl/p/c", "/nonexistent-awl/p/e", "/nonexistent-awl/p/x" }, hide[0..hide_n]) |want, got| try t.expectEqualStrings(want, got);
     // the tools refuse them with or without the sandbox
     for ([_]bool{ false, true }) |e| {
         enforce = e;
         defer enforce = false;
-        for ([_][]const u8{ "/nonexistent-awl/p/a/b", "/nonexistent-awl/p/a/b/k", "/nonexistent-awl/p/x/y", "/nonexistent-awl/elsewhere/f", "/nonexistent-awl/p/d/../e" }) |p| try t.expect(hidden(p));
+        for ([_][]const u8{ "/nonexistent-awl/p/a/b", "/nonexistent-awl/p/a/b/k", "/nonexistent-awl/p/x/y", "/nonexistent-awl/p/d/../e" }) |p| try t.expect(hidden(p));
         for ([_][]const u8{ "/nonexistent-awl/p/a/bc", "/nonexistent-awl/p/a", "/nonexistent-awl/p/d" }) |p| try t.expect(!hidden(p) and !userHidden(p));
         try t.expect(userHidden("/nonexistent-awl/p/c/z"));
         var b: [300]u8 = undefined;
@@ -2648,8 +2622,8 @@ test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~
     try w.writeAll("AWL_SANDBOX_HIDE=");
     for (0..33) |i| try w.print("f{d}:", .{i});
     try w.writeByte(0);
-    const entries = [_][*:0]const u8{ "AWL_SANDBOX_HIDE=a:~/x", "AWL_SANDBOX_HIDE=a:/nonexistent-awl", "AWL_SANDBOX_HIDE=..", "AWL_SANDBOX_HIDE=/nonexistent-awl/state", @ptrCast(w.buffered().ptr) };
-    const want = [_][]const u8{ "~/x starts with ~", "/nonexistent-awl holds the project", ".. holds the project", "/nonexistent-awl/state holds the project or awl's session folder", "f32 does not fit" };
+    const entries = [_][*:0]const u8{ "AWL_SANDBOX_HIDE=a:~/x", "AWL_SANDBOX_HIDE=a:/nonexistent-awl", "AWL_SANDBOX_HIDE=..", "AWL_SANDBOX_HIDE=/nonexistent-awl/elsewhere/f", @ptrCast(w.buffered().ptr) };
+    const want = [_][]const u8{ "~/x starts with ~", "/nonexistent-awl holds the project", ".. holds the project", "/nonexistent-awl/elsewhere/f is outside the project", "f32 does not fit" };
     for (entries, want) |en, x| {
         sys.envp = &.{en};
         const why = findHidden(&wb) orelse return error.TestExpectedRefusal;

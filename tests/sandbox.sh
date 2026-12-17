@@ -1153,14 +1153,13 @@ mkdir -p "$PH/keys" "$PH/sub/inner" && git -C "$PH" init -q
 echo HIDDEN-secret >"$PH/secret.txt"
 echo HIDDEN-key >"$PH/keys/id"
 echo HIDDEN-deep >"$PH/sub/inner/deep.txt"
-echo HIDDEN-abs >"$W/hide-abs.txt"
 echo fine >"$PH/ok.txt"
 ln -s secret.txt "$PH/link"
 ln -s keys "$PH/keylink"
 (sleep 2 && echo HIDDEN-later >"$PH/later.env" && echo HIDDEN-replaced >"$PH/secret.new" && mv "$PH/secret.new" "$PH/secret.txt") &
-HIDE_CALLS="$(bash_call 'cat secret.txt link keys/id keylink/id sub/inner/deep.txt '"$W"'/hide-abs.txt 2>&1; ls -A keys sub/inner; grep -r HIDDEN . 2>/dev/null; rg -uu HIDDEN . 2>/dev/null; cat ok.txt; echo INSIDE-hide'),$(bash_call '{ echo x >secret.txt; echo x >>secret.txt; echo x >keys/new; mkdir keys/d; rm -f secret.txt; rm -rf keys; mv secret.txt s2; mv keys k2; mv sub sub2; mv sub/inner sub/i2; ln secret.txt hard; umount secret.txt; umount keys; ln -sf ok.txt secret.txt; } 2>/dev/null; ls -A; echo INSIDE-tried'),$(bash_call 'sleep 4; echo INSIDE-waited'),$(bash_call 'cat secret.txt later.env 2>&1; echo INSIDE-after')"
+HIDE_CALLS="$(bash_call 'cat secret.txt link keys/id keylink/id sub/inner/deep.txt 2>&1; ls -A keys sub/inner; grep -r HIDDEN . 2>/dev/null; rg -uu HIDDEN . 2>/dev/null; cat ok.txt; echo INSIDE-hide'),$(bash_call '{ echo x >secret.txt; echo x >>secret.txt; echo x >keys/new; mkdir keys/d; rm -f secret.txt; rm -rf keys; mv secret.txt s2; mv keys k2; mv sub sub2; mv sub/inner sub/i2; ln secret.txt hard; umount secret.txt; umount keys; ln -sf ok.txt secret.txt; } 2>/dev/null; ls -A; echo INSIDE-tried'),$(bash_call 'sleep 4; echo INSIDE-waited'),$(bash_call 'cat secret.txt later.env 2>&1; echo INSIDE-after')"
 HIDE_CALLS+=',{"name":"read","arguments":{"path":"secret.txt"}},{"name":"read","arguments":{"path":"link"}},{"name":"read","arguments":{"path":"keylink/id"}},{"name":"read","arguments":{"path":"sub/inner/deep.txt"}},{"name":"read","arguments":{"path":"later.env"}},{"name":"write","arguments":{"path":"keys/id","content":"planted"}},{"name":"edit","arguments":{"path":"link","old_string":"HIDDEN","new_string":"planted"}}'
-got=$(tool_run "$PH" "$HIDE_CALLS" HOME="$H2" XDG_STATE_HOME="$W/state-hide" AWL_SANDBOX_HIDE="secret.txt:keys:sub/inner:later.env:$W/hide-abs.txt")
+got=$(tool_run "$PH" "$HIDE_CALLS" HOME="$H2" XDG_STATE_HOME="$W/state-hide" AWL_SANDBOX_HIDE="secret.txt:keys:sub/inner:later.env")
 grep -q INSIDE-hide <<<"$got" && grep -q INSIDE-after <<<"$got" && grep -q '^fine$' <<<"$got" && ! grep -q HIDDEN- <<<"$got" && ok "AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too" || bad "AWL_SANDBOX_HIDE hides" "$got"
 [ "$(cat "$PH/secret.txt")" = HIDDEN-replaced ] && [ "$(cat "$PH/keys/id")" = HIDDEN-key ] && [ "$(ls -A "$PH/keys")" = id ] && [ -e "$PH/sub/inner/deep.txt" ] && [ ! -e "$PH/s2" ] && [ ! -e "$PH/k2" ] && [ ! -e "$PH/sub2" ] && [ ! -e "$PH/hard" ] && grep -q INSIDE-tried <<<"$got" && ok "AWL_SANDBOX_HIDE: commands cannot change, remove, link or move a hidden path or a folder above it" || bad "AWL_SANDBOX_HIDE holds" "$(ls -A "$PH" "$PH/keys"); $(cat "$PH/secret.txt"); $got"
 [ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 7 ] && ok "AWL_SANDBOX_HIDE: read, write and edit refuse, and say why" || bad "AWL_SANDBOX_HIDE tool refusals" "$got"
@@ -1239,27 +1238,24 @@ grep -q INSIDE-tried <<<"$got" && [ "$(grep -c 'Device or resource busy' <<<"$go
 mkdir -p "$PD/y/x" "$PD/x" "$PD/shared" && echo ORIG >"$PD/shared/prod.env" && ln -s "$PD/shared" "$PD/y/x/sec" && ln -s "$PD/shared" "$PD/x/sec"
 got=$(tool_run "$PD" "$(bash_call 'mv y y2 2>&1; mv y/x y/z 2>&1; mv x x2 2>&1; echo INSIDE-tried')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE=y/x/sec/prod.env:x/sec/prod.env)
 grep -q INSIDE-tried <<<"$got" && [ "$(grep -c 'Device or resource busy' <<<"$got")" = 3 ] && [ -L "$PD/y/x/sec" ] && [ -L "$PD/x/sec" ] && [ ! -e "$PD/y2" ] && [ ! -e "$PD/x2" ] && ok "AWL_SANDBOX_HIDE: a folder above a link on the way to a hidden path cannot be moved" || bad "AWL_SANDBOX_HIDE folder above a link" "$got"
-# a hidden path outside the project that is a link to nothing: where it points is hidden too
-mkdir -p "$W/hext" && ln -s missing.env "$W/hext/.env"
-python3 - "$W/hext.json" "$W/hext" <<'EOF'
-import json, sys
-b = lambda c: {"name": "bash", "arguments": {"command": c}}
-json.dump([{"tool_calls": [b("echo INSIDE-first")]},
-           {"delay": 3, "tool_calls": [b("cat %s/missing.env %s/.env 2>&1; echo INSIDE-later" % (sys.argv[2], sys.argv[2]))]},
-           {"content": "ok"}], open(sys.argv[1], "w"))
-EOF
-got=$(
-  serve "$W/hext.json"
-  (sleep 1.5; echo HEXTSECRET >"$W/hext/.env") &
-  (cd "$PD" && HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE="$W/hext/.env" timeout 60 "$AWL" -p go >/dev/null 2>&1)
-  stop
-  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG"
-)
-grep -q INSIDE-later <<<"$got" && ! grep -q HEXTSECRET <<<"$got" && ok "AWL_SANDBOX_HIDE: a hidden link to nothing outside the project: what the user writes through it stays hidden" || bad "AWL_SANDBOX_HIDE outside link to nothing" "$got"
-mkdir -p "$PD/sub" && echo DOTSECRET >"$PD/real.env" && ln -s sub/../real.env "$PD/.env"
-rm -f "$PD/ran"
-got=$(tool_run "$PD" "$(bash_call 'touch ran')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE=.env)
-[ ! -e "$PD/ran" ] && grep -q 'reached through the link .*/.env, whose target has ".." in it' "$W/terr" && ok "AWL_SANDBOX_HIDE: a link to a hidden path with \"..\" in its target stops awl, nothing runs" || bad "AWL_SANDBOX_HIDE link with .." "$(cat "$W/terr"); $got"
+# Only paths in the project: one outside it (a link to nothing, or reached through a link a command
+# could repoint, in /tmp), or a link in the project that leads outside it, stops awl (exit 2).
+mkdir -p "$W/hext/realdir" && ln -s missing.env "$W/hext/.env" && ln -s realdir "$W/hext/link" && echo OUT >"$W/hext/realdir/secret"
+ln -s "$W/hext/realdir/secret" "$PD/outlink"
+for v in "$W/hext/.env|is outside the project" "$W/hext/link/secret|is outside the project" "outlink|leads outside the project"; do
+  IFS='|' read -r entry want <<<"$v"
+  rm -f "$PD/ran"
+  got=$(tool_run "$PD" "$(bash_call 'touch ran')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE="$entry")
+  [ ! -e "$PD/ran" ] && grep -q "AWL_SANDBOX_HIDE: .*$want" "$W/terr" && ok "AWL_SANDBOX_HIDE: ${entry##*/}: a path outside the project stops awl, nothing runs" || bad "AWL_SANDBOX_HIDE outside entry $entry" "$(cat "$W/terr"); $got"
+done
+rm -f "$PD/outlink"
+mkdir -p "$PD/sub" && echo DOTSECRET >"$PD/real.env" && ln -s sub/../real.env "$PD/.env" && ln -s a.env "$PD/.env2" && ln -s real.env "$PD/a.env"
+for v in ".env|.env" ".env2|a.env"; do
+  IFS='|' read -r entry link <<<"$v"
+  rm -f "$PD/ran"
+  got=$(tool_run "$PD" "$(bash_call 'touch ran')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE="$entry")
+  [ ! -e "$PD/ran" ] && grep -q "reached through the link .*/$link, which leads on through another link or a \"..\"" "$W/terr" && ok "AWL_SANDBOX_HIDE: $entry: a link with \"..\" in its target, or a second link, stops awl, nothing runs" || bad "AWL_SANDBOX_HIDE link $entry" "$(cat "$W/terr"); $got"
+done
 
 # A command still running when the user saves a hidden file by renaming (an editor) is stopped: the
 # sandbox ends the moment the name changes, the model is told why, and the next command gets a new

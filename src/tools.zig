@@ -3321,6 +3321,6 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
     for ([_][*:0]const u8{ "AWL_SANDBOX_HIDE=dl", "AWL_SANDBOX_HIDE=dl2" }) |en| {
         sys.envp = &.{en};
         const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
-        try t.expect(std.mem.indexOf(u8, bad, "/dl, whose target has \"..\" in it") != null);
+        try t.expect(std.mem.indexOf(u8, bad, "/dl, which leads on through another link or a \"..\"") != null);
     }
 }

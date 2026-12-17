@@ -65,7 +65,7 @@ const usage =
     \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,think,tokens,branch,dir,session,agents or off)
     \\     AWL_SANDBOX (off: no sandbox) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
-    \\     AWL_SANDBOX_HIDE=path:path (files and folders hidden from the model; relative: in the project)
+    \\     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
     \\     AWL_REDACT (off: send credentials found in tool output to the model as they are)
     \\     AWL_VISION (0: read refuses images, for a model without vision)

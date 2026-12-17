@@ -346,11 +346,15 @@ that shows the path. To show one project for one run:
 
 ## Hiding files from the model
 
-`AWL_SANDBOX_HIDE=path:path` names files and folders the model must not see. A relative path is in the
-project (the git root, even when awl starts in a subfolder: the welcome lists each path as resolved); an
-absolute one may be anywhere. A name with `:` in it cannot be listed. awl does not start (exit 2) when an
-entry starts with `~` (it is not expanded, as in `AWL_SANDBOX_WRITE` and `AWL_SANDBOX_HOME`), holds the
-project or awl's session folder, or does not fit (at most 32 paths, 8 KB in all): never with part of the list.
+`AWL_SANDBOX_HIDE=path:path` names files and folders of the project the model must not see. A relative
+path is in the project (the git root, even when awl starts in a subfolder: the welcome lists each path as
+resolved); an absolute one must be in it too. A name with `:` in it cannot be listed. awl does not start
+(exit 2) when an entry starts with `~` (it is not expanded, as in `AWL_SANDBOX_WRITE` and
+`AWL_SANDBOX_HOME`), holds the project or awl's session folder, is outside the project, is reached through
+a link that leads outside it, or does not fit (at most 32 paths, 8 KB in all): never with part of the list.
+Outside the project commands already cannot see your home folder (except what `AWL_SANDBOX_HOME` or
+`AWL_SANDBOX_WRITE` shows), but they can read `/tmp` and the rest of the system: keep secrets in the
+project or your home.
 
 - **Commands** (bash, background jobs, subagents, plan mode, `/diff`, `/undo`'s git) find a hidden file
   replaced by a character device they cannot open (`/dev/null`, mounted read-only), and a hidden folder empty
@@ -373,8 +377,9 @@ project or awl's session folder, or does not fit (at most 32 paths, 8 KB in all)
   to remove it (or put your own link back), or to start awl again. So a model cannot plant a link at a
   hidden path that is not there yet, nor remove yours, and read what you put there later. `read`, `write`
   and `edit` refuse where a link leads. A link on the way whose target has `..` in it
-  (`.env -> sub/../real.env`) stops awl at the start (exit 2): a command could swap the folder before the
-  `..` and send it elsewhere. Make the link point straight at its file.
+  (`.env -> sub/../real.env`), or that leads on through a second link, stops awl at the start (exit 2): a
+  command could swap the folder before the `..`, or the second link, and send it elsewhere. Make the link
+  point straight at its file.
 - **A path that does not exist yet** is hidden from the tools at once, and from commands as soon as it
   appears: awl makes nothing in the project for it. The folders above it that are there are pinned, as for
   one that exists, so a command cannot move them away and make new ones; so are the folders above a link

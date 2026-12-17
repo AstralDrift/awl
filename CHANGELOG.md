@@ -14,7 +14,7 @@ from before awl started are followed, and where they lead hidden too; a link mad
 runs (or a second name of a hidden file) stops every command until you undo it or start awl again. A hidden path made or
 replaced while awl runs stops the sandbox and the model is told why; a command already running then can read
 the new contents first, so save secrets while the agent is idle. An entry awl cannot
-use stops it (exit 2); the welcome lists the hidden paths, and says when git tracks one. With
+use stops it (exit 2), and so does a path outside the project; the welcome lists the hidden paths, and says when git tracks one. With
 `AWL_SANDBOX=off` only the file tools refuse, and awl says so at the start.
 
 **The note after a context reset carries progress** ([docs/using.md](docs/using.md#long-sessions)). It
