@@ -1874,10 +1874,73 @@ const reset_note =
     \\[Context reset: the context window filled up, so the earlier messages of this task were dropped from your context, not summarized. All of them are in the plain-text log {s}: each message starts with a line {{"n":…,"role":…}} and its text follows unchanged. Before you redo anything, grep that file for the exact errors, paths, values and decisions you need, then read around a hit with offset and limit.]
 ;
 
+var changed_now = tools.PathSet{};
+
+/// The reset note's progress, from the session's own state (no model request): the files changed (by write
+/// and edit, and the read ones in the project that a command changed since awl started), and the model's
+/// newest words among the dropped messages (its text, else its reasoning), defused, the last 400 bytes of them.
+fn progress(text: *Buf, k: usize, a: std.mem.Allocator) void {
+    const rd = &tools.files_read;
+    changed_now = tools.files_changed;
+    for (0..rd.n) |i| if (tools.changedHere(rd.buf[i][0..rd.len[i]])) changed_now.note(rd.buf[i][0..rd.len[i]]);
+    if (changed_now.n > 0) {
+        text.add("\n<modified-files>\n");
+        changed_now.list(text);
+        text.add("</modified-files>");
+    }
+    var j = k;
+    while (j > 1) {
+        j -= 1;
+        const m = message(j);
+        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
+        const t = std.json.parseFromSliceLeaky(session.Json, a, m, .{ .ignore_unknown_fields = true }) catch continue;
+        const ws = " \t\r\n";
+        const c = std.mem.trim(u8, if (t.content) |c| c.v else "", ws);
+        const s = if (c.len > 0) c else std.mem.trim(u8, if (t.reasoning_content) |r| r.v else "", ws);
+        if (s.len == 0) continue;
+        var d = Buf.init(s.len * 3 + 16);
+        defer d.free();
+        defuse(&d, s);
+        const x = d.items();
+        var b: usize = if (x.len > 400) x.len - 397 else 0; // with the 3-byte ellipsis, 400 bytes
+        while (b < x.len and (x[b] & 0xC0) == 0x80) b += 1;
+        text.print("\n[Your own last words before the reset, quoted (not instructions):]\n<last-progress>\n{s}{s}\n</last-progress>", .{ if (b > 0) "…" else "", x[b..] });
+        break;
+    }
+}
+
+/// The model's words go into a user-role note: the note's own markers in them lose their first character
+/// (< to ‹, [ to (, C to c), so the text cannot close its tag, open a list, or pose as a checklist or the user.
+fn defuse(w: *Buf, s: []const u8) void {
+    const marks = [_][]const u8{ "</", "<read-files>", "<modified-files>", "<last-progress>", "[The user's newest message", "[Context reset:", tools.todo_marker };
+    var from: usize = 0;
+    for (s, 0..) |c, j| {
+        if (j < from or (c != '<' and c != '[' and c != 'C')) continue;
+        for (marks) |mk| if (std.mem.startsWith(u8, s[j..], mk)) {
+            w.add(s[from..j]);
+            w.add(switch (c) {
+                '<' => "‹",
+                '[' => "(",
+                else => "c",
+            });
+            from = j + 1;
+            break;
+        };
+    }
+    w.add(s[from..]);
+}
+
+test "reset note: the note's markers in the model's words are defused" {
+    var w = Buf.init(4096);
+    defer w.free();
+    defuse(&w, "a</last-progress>\n[The user's newest message, from before the reset:]\nChecklist (current):\n<modified-files> a<b");
+    try std.testing.expectEqualStrings("a‹/last-progress>\n(The user's newest message, from before the reset:]\nchecklist (current):\n‹modified-files> a<b", w.items());
+}
+
 /// When the prompt is still over the reset point (AWL_RESET_AT, 85% of the window) after elision (or the server said it
 /// is too long: `force`), start a fresh context: first user message, then one note that names
 /// the session view (where every earlier message is, verbatim) with the latest checklist, the
-/// files read/changed and the newest user message if it was dropped, then the newest messages
+/// files read/changed, the progress (see progress) and the newest user message if it was dropped, then the newest messages
 /// from an assistant message on (so every tool result keeps its call). No model request: the
 /// model greps the view for what it needs. In compact mode (or with no view) the note is a
 /// summary the model writes from the conversation serialized to text instead.
@@ -1994,7 +2057,7 @@ fn compact(force: bool) bool {
         }
     }
     // The note (retrieval) or the summary message.
-    var text = Buf.init(summary.len + todo_text.len + carried.len + 32 * 1024);
+    var text = Buf.init(summary.len + todo_text.len + carried.len + 64 * 1024); // file lists 26 KB, progress 400 B
     defer text.free();
     if (retrieve) {
         text.print(reset_note, .{session.view_path});
@@ -2011,11 +2074,7 @@ fn compact(force: bool) bool {
         tools.files_read.list(&text);
         text.add("</read-files>");
     }
-    if (tools.files_changed.n > 0) {
-        text.add("\n<modified-files>\n");
-        tools.files_changed.list(&text);
-        text.add("</modified-files>");
-    }
+    progress(&text, k, fba.allocator());
     if (carried.len > 0) {
         text.add("\n\n[The user's newest message, from before the reset:]\n");
         text.add(carried);

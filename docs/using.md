@@ -328,6 +328,12 @@ gone when awl exits.
   the server says the request is too long) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the newest user message, and the newest messages. A resumed session that is
   already over the window does this before its first request.
+- The note carries progress. The changed files are those written or edited, and the files read in the project
+  (not in awl's own sessions folder; both compared as real paths, links followed) whose time stamp is after awl started, so a file a command changed (a
+  heredoc, `sed -i`, a script) is listed. Not listed: a file a command created that the model never read, and
+  one a command wrote with its old time stamp kept (`cp -p`, `tar x`, `rsync -a`). The model's newest words
+  among the dropped messages (its text, or its reasoning when it wrote none) come last in `<last-progress>`,
+  introduced as quoted words, not instructions, up to 400 bytes, cut at the front, with the note's own markers in them defused. The lists hold up to 64 files each.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
 - Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). Ctrl-C stops a wait.

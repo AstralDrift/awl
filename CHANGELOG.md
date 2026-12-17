@@ -6,6 +6,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**The note after a context reset carries progress** ([docs/using.md](docs/using.md#long-sessions)). It
+listed only the files changed by write and edit, so a run that edits with bash heredocs showed none, and in
+the arena the model spent most turns after each reset rereading (rollout: 74% of its turns, `docs/MIGRATION.md`
+reread 6–29 times a run). Now `<modified-files>` also lists each file read in the project whose time stamp
+is after awl started (a command changed it), and `<last-progress>` holds the model's newest words before the
+reset (its text, else its reasoning; 400 bytes at most, the note's own markers defused). Both come from the
+session itself, with no model request.
+
 **A request without thinking no longer fails on llama.cpp's Qwen4 template.** After a reply cut off
 mid-thought, past `AWL_THINK_MAX`, or under `AWL_THINKING=off`, awl sent `enable_thinking: false` with its
 `reasoning_effort`; that template raises on the pair (HTTP 500), awl retried it five times and the run failed

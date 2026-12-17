@@ -288,7 +288,8 @@
       session there, and then runs here as you.
     A server's stderr goes to a log in awl's session folder, which commands cannot read.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
-  message to a resumed session, or put a checklist into the note after a context reset; a line close to a header
+  message to a resumed session, or put a checklist into the note after a context reset (that note does quote the model's
+  last words, 400 bytes at most, with the note's own markers and the checklist header defused); a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A
   resumed session is trusted as it is in the file, and so are the skills, prompts, `AGENTS.md` and the
   trust file (`~/.config/awl/trusted`, the folders whose own skills load) in your home folder: commands can
