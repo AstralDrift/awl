@@ -46,8 +46,8 @@ const usage =
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
     \\  --bg        with -p: run as a background agent (the TUI's ← view starts these)
-    \\  --trust     load this repository's own skills and MCP servers (.agents) for this run; the TUI
-    \\              asks, and an answer of "always" is kept in ~/.config/awl/trusted
+    \\  --trust     load this repository's own skills (.agents/skills) for this run; the TUI asks,
+    \\              and an answer of "always" is kept in ~/.config/awl/trusted
     \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
     \\env: AWL_URL (http:// or https://, name or address)
@@ -255,14 +255,13 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // A repository's own skills (.agents/skills) are text its authors put in front of the model:
     // they load in a trusted folder only. -p and --bg never ask.
     const skills = @import("skills.zig");
-    const can_ask = prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout);
-    trustProject(agent.projectRoot(cwd), trust, can_ask);
+    trustProject(agent.projectRoot(cwd), trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
     // MCP servers: read the configs now (nothing found costs a failed open), start them after the
     // probe below, so they boot while awl asks the model server for its models. A subagent has none.
     const mcp = @import("mcp.zig");
     mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
     // Under -p nobody can approve a call, so in any mode but Full access no server starts.
-    if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd), trust, can_ask);
+    if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd));
 
     if (idle) { // budget probe: full startup minus the network
         agent.cfg.model = "idle";
@@ -414,9 +413,28 @@ fn askTrust(root: []const u8, n: usize, np: usize, trust_path: []const u8) bool 
     const keep = std.mem.indexOfAny(u8, root, "\r\n") == null;
     const always: [2][]const u8 = if (keep) .{ "a: always for ", skills.clean(&c2, root) } else .{ "a: this time only, a path with a line break is not kept", "" };
     const q = std.fmt.bufPrint(&qb, "{s}/.agents has {s} written by this repository's authors. Loaded, the model is told of the skills, and /NAME sends a prompt file.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np), always[0], always[1] }) catch return false;
-    const a = skills.askLine(q);
-    if (a == 'a' and keep) skills.keepTrust(trust_path, root);
-    return a == 'y' or a == 'a';
+    sys.writeAll(sys.stdout, q) catch {};
+    var ab: [64]u8 = undefined;
+    const got = sys.read(sys.stdin, &ab) catch 0;
+    const a = std.mem.trim(u8, ab[0..got], " \t\r\n");
+    if (a.len == 0 or (a[0] != 'y' and a[0] != 'Y' and a[0] != 'a' and a[0] != 'A')) return false;
+    if ((a[0] == 'a' or a[0] == 'A') and keep and trust_path.len > 0) {
+        // ~/.config, then ~/.config/awl: an existing folder is fine
+        var zb: [4200]u8 = undefined;
+        const awl_dir = std.fs.path.dirname(trust_path) orelse return true;
+        if (std.fs.path.dirname(awl_dir)) |cfg| _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, cfg), 0o755);
+        _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, awl_dir), 0o755);
+        const fd = sys.open(trust_path, .{ .ACCMODE = .RDWR, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o644) catch return true;
+        defer sys.close(fd);
+        // a last line with no newline (a hand edit) would join this root into one line naming
+        // neither folder
+        const size: i64 = @bitCast(linux.lseek(fd, 0, linux.SEEK.END));
+        var last: [1]u8 = .{'\n'};
+        if (size > 0) _ = linux.pread(fd, &last, 1, size - 1);
+        var lb: [4200]u8 = undefined;
+        sys.writeAll(fd, std.fmt.bufPrint(&lb, "{s}{s}\n", .{ if (last[0] == '\n') "" else "\n", root }) catch return true) catch {};
+    }
+    return true;
 }
 
 /// --bg: a background agent. Messages sent to it meanwhile (its inbox) run as follow-ups;

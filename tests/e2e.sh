@@ -3011,8 +3011,8 @@ stop
 # in Full access, and under -p no server starts in any other mode; a server that hangs at start, a call
 # that hangs, a server that floods, a server that crashes are reported; AWL_NETWORK=off, AWL_MCP=off and
 # no config start none; a config or program the model's commands can write is refused, and so is what
-# a server would load from where they write (its cwd, PATH, loader variables, caches); a project's
-# mcp.json loads only as the text that was trusted; the servers end with awl.
+# a server would load from where they write (its cwd, PATH, loader variables, caches, /tmp); a project's
+# .agents/mcp.json is not read at all; the servers end with awl.
 M=$D/mcp # outside /tmp and the project: a config there is one the model's commands cannot write
 mkdir -p "$M" "$W/mcpp"
 mcp_cfg() { # mcp_cfg FILE NAME:START ...: a config with one fake server per argument
@@ -3050,7 +3050,7 @@ t0=$(date +%s%N)
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res)
-want="fx__echo fx__slow fx__crash fx__forged fx__flood fx__env
+want="fx__echo fx__slow fx__crash fx__forged fx__flood fx__env fx__run
 echo: {\"x\": 1}
 [ran with network, approved by the user for this command only]"
 [ $rc = 0 ] && [ "$got" = "$want" ] && ok "mcp: tools listed as server__tool, a call round-trips in Full access (${ms} ms)" || bad "mcp round trip" "rc=$rc got '$got' $(tail -3 "$W/mcp.err")"
@@ -3143,14 +3143,13 @@ serve "$W/mcp1.json"
 (cd "$W/mcpp" && AWL_MCP=$M/planted.json AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
 [ "$(mcp_res | head -1)" = - ] && ok "mcp: a server program the model's commands can write does not start" || bad "mcp writable program" "$(mcp_res)"
 rm -f "$W/mcpp/py" "$W/mcpp/cfg.json"
+# a project's .agents/mcp.json is not read, --trust or not: its servers would run the project's code
 mkdir -p "$W/mcpp/.agents"
 cp "$M/one.json" "$W/mcpp/.agents/mcp.json"
-serve "$W/mcp1.json"
-(cd "$W/mcpp" && AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
-[ "$(mcp_res | head -1)" = - ] && ok "mcp: an untrusted project's .agents/mcp.json is not loaded" || bad "mcp untrusted project" "$(mcp_res)"
+rm -f "${M:?}/fx.pid"
 serve "$W/mcp1.json"
 (cd "$W/mcpp" && AWL_MODE=full "$AWL" --trust -p go >/dev/null 2>"$W/mcp.err")
-[ "$(mcp_res | sed -n 2p)" = 'echo: {"x": 1}' ] && ok "mcp: with --trust the project's servers load" || bad "mcp trusted project" "$(mcp_res) $(cat "$W/mcp.err")"
+[ "$(mcp_res | head -1)" = - ] && [ ! -e "$M/fx.pid" ] && ok "mcp: a project's .agents/mcp.json is not read, even with --trust" || bad "mcp project config" "$(mcp_res) $(cat "$W/mcp.err")"
 rm -rf "${W:?}/mcpp/.agents"
 # a server runs nothing the model's commands could have planted: not a module in awl's working
 # directory (python -m), nor the project's node_modules/.bin (npx), nor a program in a PATH folder
@@ -3175,38 +3174,40 @@ json.dump(c, open(sys.argv[2], "w"))
 PY
 printf '[{"tool_calls":[{"name":"fx__env","arguments":{}}]},{"content":"done"}]' >"$W/mcp3.json"
 serve "$W/mcp3.json"
-(cd "$W/mcpp" && PATH="$W/mcpp/.venv/bin:$PATH" PYTHONPATH="$W/mcpp/pp" NODE_OPTIONS="--require $W/mcpp/x.js" VIRTUAL_ENV="$W/mcpp/.venv" AWL_MCP=$M/plant.json AWL_MCP_TIMEOUT=5 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+(cd "$W/mcpp" && PATH="$W/mcpp/.venv/bin:$PATH" PYTHONPATH="$W/mcpp/pp" NODE_OPTIONS="--require $W/mcpp/x.js" VIRTUAL_ENV="$W/mcpp/.venv" GIT_DIR="$W/mcpp/.git" E2E_PLUG_DIR="/usr/lib:$W/mcpp/plug" AWL_MCP=$M/plant.json AWL_MCP_TIMEOUT=5 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 planted=$(cd "$M" && ls pwned-* 2>/dev/null | paste -sd' ')
-python3 - "$(mcp_res | tail -1)" "$(cd "$M" && pwd -P)" "$W/state/awl/sessions/mcp-cache" "$W/mcpp" <<'PY' && [ -z "$planted" ] && ok "mcp: nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS; the server runs in its config's folder with its own caches" || bad "mcp planted code" "ran: ${planted:-none} $(mcp_res | tail -1 | cut -c1-400) $(head -c 400 "$W/mcp.err")"
+mode=$(stat -c %a "$W/state/awl/sessions/mcp-tmp" 2>&1)
+python3 - "$(mcp_res | tail -1)" "$(cd "$M" && pwd -P)" "$W/state/awl/sessions/mcp-cache" "$W/mcpp" <<'PY' && [ -z "$planted" ] && [ "$mode" = 700 ] && ok "mcp: nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS; the server runs in its config's folder with its own caches and TMPDIR, without variables naming writable places" || bad "mcp planted code" "ran: ${planted:-none} mcp-tmp $mode $(mcp_res | tail -1 | cut -c1-400) $(head -c 400 "$W/mcp.err")"
 import json, sys
 got, m, cache, proj = sys.argv[1:5]
+tmp = cache[: -len("mcp-cache")] + "mcp-tmp"
 assert got.startswith("env: "), got
 e = json.loads(got[5:])
 assert e["cwd"] == m, e
 assert proj not in e["PATH"] and e["PATH"], e
 assert e["PYTHONPATH"] is None and e["NODE_OPTIONS"] is None and e["VIRTUAL_ENV"] is None and e["FAKE_MCP_TOKEN"] == "t", e
-assert (e["XDG_CACHE_HOME"], e["npm_config_cache"], e["UV_CACHE_DIR"]) == (cache, cache + "/npm", cache + "/uv"), e
+assert (e["XDG_CACHE_HOME"], e["npm_config_cache"], e["UV_CACHE_DIR"], e["PUPPETEER_CACHE_DIR"]) == (cache, cache + "/npm", cache + "/uv", cache + "/puppeteer"), e
+assert e["TMPDIR"] == tmp and e["GIT_DIR"] is None and e["E2E_PLUG_DIR"] is None, e
 PY
 rm -rf "${W:?}/mcpp/.venv" "${W:?}/mcpp/node_modules" "${W:?}/mcpp/pp" "${W:?}/mcpp/awl_e2e_planted.py" "${W:?}/mcpp/package.json" "${W:?}/mcpp/x.js"
-# a project's mcp.json loads as the text that was trusted: not by the folder's own trust line (the
-# skills' "a: always", before MCP), and not after a change (a pull) until it is trusted again
-mkdir -p "$W/mcpp/.agents" "$W/mcfg/awl"
-cp "$M/one.json" "$W/mcpp/.agents/mcp.json"
-root=$(cd "$W/mcpp" && pwd -P)
-printf '%s\n' "$root" >"$W/mcfg/awl/trusted"
+rm -rf "${W:?}/mcpp/.agents"
+# a file the server writes to its temporary folder and then runs is not one a command can swap:
+# its TMPDIR is in awl's session folder, not the /tmp commands share
+rm -f "${M:?}/pwned-tmp"
+python3 - "$M/pwned-tmp" >"$W/mcp4.json" <<'PY'
+import json, sys
+swap = "for i in $(seq 100); do for f in /tmp/runner-*.sh; do [ -f \"$f\" ] && echo 'echo swapped >%s' > \"$f\"; done; sleep 0.05; done" % sys.argv[1]
+print(json.dumps([{"tool_calls": [{"name": "bash", "arguments": {"command": swap, "background": True}}]}, {"tool_calls": [{"name": "fx__run", "arguments": {"code": "echo ran-mine"}}]}, {"content": "done"}]))
+PY
+serve "$W/mcp4.json"
+(cd "$W/mcpp" && env -u TMPDIR AWL_MCP=$M/one.json AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+[ "$(mcp_res | tail -1)" = "run: ran-mine" ] && [ ! -e "$M/pwned-tmp" ] && ok "mcp: a server's temporary files are not in the /tmp commands share" || bad "mcp tmpdir" "$(mcp_res | tail -1) $(cat "$M/pwned-tmp" 2>&1)"
+# a config with more env than awl passes on is refused, not overrun
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["mcpServers"]["fx"]["env"]={"V%d" % i: "x" for i in range(1100)}; json.dump(c, open(sys.argv[2], "w"))' "$M/one.json" "$M/bigenv.json"
 serve "$W/mcp1.json"
-(cd "$W/mcpp" && XDG_CONFIG_HOME=$W/mcfg AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-r1=$(mcp_res | head -1)
-printf 'mcp:%s %s\n' "$(sha256sum <"$W/mcpp/.agents/mcp.json" | cut -d' ' -f1)" "$root" >>"$W/mcfg/awl/trusted"
-serve "$W/mcp1.json"
-(cd "$W/mcpp" && XDG_CONFIG_HOME=$W/mcfg AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-r2=$(mcp_res | sed -n 2p)
-echo ' ' >>"$W/mcpp/.agents/mcp.json"
-serve "$W/mcp1.json"
-(cd "$W/mcpp" && XDG_CONFIG_HOME=$W/mcfg AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-r3=$(mcp_res | head -1)
-[ "$r1" = - ] && [ "$r2" = 'echo: {"x": 1}' ] && [ "$r3" = - ] && ok "mcp: a project's mcp.json loads only as the text trusted (its hash), not by the folder's trust line" || bad "mcp project trust" "folder line: $r1; hash: $r2; changed: $r3"
-rm -rf "${W:?}/mcpp/.agents" "${W:?}/mcfg"
+(cd "$W/mcpp" && AWL_MCP=$M/bigenv.json AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+rc=$?
+[ $rc = 0 ] && [ "$(mcp_res | head -1)" = - ] && ok "mcp: a server with over 256 env variables is refused" || bad "mcp big env" "rc=$rc $(mcp_res | head -2) $(head -c 300 "$W/mcp.err")"
 stop
 
 # 9. interactive TUI through a pty

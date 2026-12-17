@@ -78,22 +78,21 @@ others use, so an existing one can be pasted as it is:
       }
     }
 
-- **Where.** `$XDG_CONFIG_HOME/awl/mcp.json`, else `~/.config/awl/mcp.json`; then the project's
-  `.agents/mcp.json`. The project's servers run the project's code as you, so that file has a trust
-  of its own, not the skills': at start awl names each server and what it runs and asks `y` (this
-  time), `a` (always for this text: its SHA-256 goes in `~/.config/awl/trusted` with the folder, and
-  a changed file asks again) or `n`. `--trust` loads it for that run; with no terminal it is not
-  loaded. A name in both is the user's. `AWL_MCP=FILE` reads that file alone; `AWL_MCP=off` starts
-  nothing.
+- **Where.** `$XDG_CONFIG_HOME/awl/mcp.json`, else `~/.config/awl/mcp.json`. `AWL_MCP=FILE` reads
+  that file instead; `AWL_MCP=off` starts nothing. A project's `.agents/mcp.json` is not read, even
+  with `--trust`: its servers would run the project's code as you, outside the sandbox, and the
+  model's commands can change that code between sessions (`/mcp` says so when there is one).
 - **Each server**: `command` (a program name, found on `PATH`, or an absolute path), `args`, `env`
   (added to awl's environment; a `PATH` there is also where `command` is looked for), and
-  `"disabled": true` to keep one without starting it. A server runs in its config file's folder (the
-  project's, in the project), with awl's environment less the `AWL_` variables and those that point
-  code loading at a folder (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `npm_config_*`, `UV_*` and
-  others, listed in [safety.md](safety.md)), a `PATH` without the folders the model's commands can
-  write, and caches of its own in `~/.local/state/awl/sessions/mcp-cache` (`XDG_CACHE_HOME`,
-  `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`): the first `npx -y` or `uvx` downloads its
-  package there once. Its `env` can set any of these. Names are 1 to 32 letters,
+  `"disabled": true` to keep one without starting it; at most 256 `env` variables. A server runs in
+  its config file's folder, with awl's environment less the `AWL_` variables, those that point code
+  loading at a folder (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `npm_config_*`, `UV_*`, `GIT_*`,
+  `SSL_CERT_FILE` and others, listed in [safety.md](safety.md)) and any whose value names a place the
+  model's commands can write; a `PATH` without those places; its temporary files in
+  `~/.local/state/awl/sessions/mcp-tmp`; and caches of its own in `.../sessions/mcp-cache`
+  (`XDG_CACHE_HOME`, `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`, and the browser caches of
+  puppeteer, Cypress, Selenium and Playwright): the first `npx -y` or `uvx` downloads its package
+  there once. Its `env` can set any of these. Names are 1 to 32 letters,
   digits, `-` or `_`. Up to 16 servers. A `url` server (Streamable HTTP or SSE) is skipped with a note:
   awl speaks stdio only for now.
 - **Tools.** The model sees each tool as `SERVER__TOOL` (other characters become `_`, at most 64), with
@@ -105,7 +104,8 @@ others use, so an existing one can be pasted as it is:
 - **When.** Servers start with awl, while it asks the model server for its models; the first request
   waits for their answers (`AWL_MCP_TIMEOUT` for initialize, as much again for the tool lists) and
   carries their tools from then on. A server that does not answer in time, exits, or sends what awl
-  cannot read is stopped and noted once; the rest go on; past 0.5 s awl says which it waits for, and
+  cannot read, or that a message to was cut off, is stopped and noted once; the rest go on; past
+  0.5 s awl says which it waits for, and
   Ctrl-C goes on without them. A call that does not answer in time (lines that are not its answer do
   not count) stops the server, and the model is told; Esc or Ctrl-C stops a call
   (`notifications/cancelled`) and the server goes on. A server that is stopped or exits is not
@@ -117,4 +117,5 @@ others use, so an existing one can be pasted as it is:
   emptied past 1 MB), never to the terminal. `/mcp` lists the servers, their state, tool counts and
   why one failed.
 - **Not started**: in a subagent (the agent and advisor tools), under `AWL_NETWORK=off`, and when a
-  config or a program is somewhere the model's commands can write.
+  config or a program is somewhere the model's commands can write (as this session's sandbox sees
+  it: see [safety.md](safety.md) for a server under another project).

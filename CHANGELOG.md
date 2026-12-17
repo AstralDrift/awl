@@ -6,23 +6,22 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-**MCP servers.** awl uses the tools of Model Context Protocol servers over stdio (JSON-RPC 2.0, one message
-a line: initialize, initialized, tools/list with its pages, tools/call; a ping from the server is answered).
-The config is the `mcpServers` shape Claude Desktop and Cursor use (`command`, `args`, `env`, `disabled`), in
-`~/.config/awl/mcp.json`, plus the project's `.agents/mcp.json`; `AWL_MCP=FILE` reads one file, `AWL_MCP=off`
-none, and `AWL_MCP_TIMEOUT` (60 s) bounds a start and a call, a server that writes forever included. Servers
-start with awl and the first request waits for them; their tools join it as `server__tool` with the server's
-description and input schema, up to 32 KB of schemas a request (`/mcp` names what was left out). Results come
-back as text (48 KB at most), images attached as `read` attaches them. A server that hangs, exits or answers
-nonsense is stopped and noted once, and so is one whose call times out; Esc cancels a call; stderr goes to
-`~/.local/state/awl/sessions/mcp-NAME.log`; servers end with awl. The servers run as you, outside the
-sandbox, so every call asks y/n in every mode but Full access, `awl -p` starts none unless in Full access,
-and `AWL_NETWORK=off` starts none. Nothing the model's commands write is run: a config or program they can
-write is refused; a server runs in its config's folder with a `PATH` without their folders, without
-code-loading variables (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, ...) and with caches of its own; the
-project's `mcp.json` asks its own question, naming what would run, and is trusted as its SHA-256, so a
-changed file asks again (docs/safety.md). `/mcp` lists the servers, their state and tools. No HTTP
-transport yet.
+**MCP servers.** awl uses the tools of Model Context Protocol servers over stdio (JSON-RPC 2.0, one message a
+line: initialize, initialized, tools/list with its pages, tools/call; a ping from the server is answered). The
+config is the `mcpServers` shape Claude Desktop and Cursor use (`command`, `args`, `env`, `disabled`), in
+`~/.config/awl/mcp.json` (a project's `.agents/mcp.json` is not read: its servers would run the project's
+code); `AWL_MCP=FILE` reads another file, `AWL_MCP=off` none, and `AWL_MCP_TIMEOUT` (60 s) bounds a start and a
+call, a server that writes forever included. Servers start with awl and the first request waits for them; their
+tools join it as `server__tool` with the server's description and input schema, up to 32 KB of schemas a
+request (`/mcp` names what was left out). Results come back as text (48 KB at most), images attached as `read`
+attaches them. A server that hangs, exits or answers nonsense is stopped and noted once, and so is one whose
+call times out; Esc cancels a call; stderr goes to `~/.local/state/awl/sessions/mcp-NAME.log`; servers end with
+awl. The servers run as you, outside the sandbox, so every call asks y/n in every mode but Full access, `awl
+-p` starts none unless in Full access, and `AWL_NETWORK=off` starts none. Nothing the model's commands write is
+run: a config or program they can write is refused; a server runs in its config's folder with a `PATH` without
+their folders, without code-loading variables (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `GIT_*`, ...) or
+variables naming a place they write, and with its own temporary folder and caches (docs/safety.md). `/mcp`
+lists the servers, their state and tools. No HTTP transport yet.
 
 **`/undo` and rewind put back what commands changed.** Before and after each of a turn's commands, awl
 records the working directory as a tree in a git repository of its own (`~/.local/state/awl/sessions/undo/`,

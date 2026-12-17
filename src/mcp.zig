@@ -7,8 +7,9 @@
 //!
 //! Config, the shape Claude Desktop, Cursor and others use:
 //!   {"mcpServers": {"NAME": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "V"}}}}
-//! from AWL_MCP (a file, or off), else $XDG_CONFIG_HOME/awl/mcp.json (~/.config/awl/mcp.json), and
-//! the project's .agents/mcp.json (guarded: commands cannot write it) when the folder is trusted.
+//! from AWL_MCP (a file, or off), else $XDG_CONFIG_HOME/awl/mcp.json (~/.config/awl/mcp.json). A
+//! project's .agents/mcp.json is not read: its servers would run the project's code (a script, its
+//! node_modules, its pyproject), which the model's commands can change between sessions.
 //!
 //! Servers start with awl (start: fork, exec and the initialize request, no wait). The first model
 //! request waits for their answers (ready) and adds their tools to it, as `<server>__<tool>`.
@@ -37,10 +38,9 @@ pub const State = enum { off, starting, ready, failed };
 const Server = struct {
     name: []const u8 = "",
     path: [:0]const u8 = "",
-    cwd: [:0]const u8 = "/", // the config's folder; the project for the project's servers
+    cwd: [:0]const u8 = "/", // the config's folder
     argv: [*:null]const ?[*:0]const u8 = undefined,
     env: []const [*:0]const u8 = &.{},
-    project: bool = false,
     pid: linux.pid_t = 0,
     to: i32 = -1, // its stdin
     from: i32 = -1, // its stdout
@@ -68,8 +68,8 @@ pub var pending = false;
 pub var off_why: []const u8 = "";
 /// The files read, for /mcp.
 var files = Buf.init(8192);
-/// The project has .agents/mcp.json, but the folder is not trusted.
-pub var project_skipped = false;
+/// The project has .agents/mcp.json, which awl does not read.
+var project_ignored = false;
 /// What was wrong in a config or at a start, one line each: shown once (ready) and by /mcp.
 var notes = Buf.init(64 << 10);
 var notes_shown: usize = 0;
@@ -166,100 +166,43 @@ fn validName(n: []const u8) bool {
     return true;
 }
 
-/// Read the configs: AWL_MCP's file, else the user's and the project's. Nothing runs yet. The
-/// project's servers run its code as you: they load when this exact mcp.json was trusted (a line
-/// `mcp:SHA256 ROOT` in the trust file), with --trust (`flag`), or at a yes to the question (`ask`).
-/// A small frame, and a look at most for each file: this runs at every start.
-pub noinline fn load(root: []const u8, flag: bool, ask: bool) void {
+/// Read the user's config: AWL_MCP's file, else ~/.config/awl/mcp.json. Nothing runs yet. A small
+/// frame, and a look at most for each file: this runs at every start.
+pub noinline fn load(root: []const u8) void {
     if (sandbox.no_net) {
         off_why = "AWL_NETWORK=off: MCP servers use the network as you, so none start";
         return;
     }
+    var pb: [4200]u8 = undefined;
+    project_ignored = sys.exists(std.fmt.bufPrint(&pb, "{s}/.agents/mcp.json", .{root}) catch "");
     if (sys.getenv("AWL_MCP")) |v| if (v.len > 0) {
         if (std.mem.eql(u8, v, "off")) {
             off_why = "AWL_MCP=off";
         } else if (v[0] != '/') {
             note("AWL_MCP must be an absolute path or off, not \"{s}\"", .{v});
-        } else if (readFile(v, false)) |t| parse(arena(), v, t, false);
+        } else readFile(v);
         return;
     };
-    var pb: [4200]u8 = undefined;
     const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
     const user = if (x.len > 0) std.fmt.bufPrint(&pb, "{s}/awl/mcp.json", .{x}) catch "" else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&pb, "{s}/.config/awl/mcp.json", .{h}) catch "" else "";
-    if (user.len > 0 and sys.exists(user)) if (readFile(user, false)) |t| parse(arena(), user, t, false);
-    const proj = std.fmt.bufPrint(&pb, "{s}/.agents/mcp.json", .{root}) catch return;
-    if (!sys.exists(proj)) return;
-    loadProject(root, proj, readFile(proj, true) orelse return, flag, ask);
+    if (user.len > 0) readFile(user);
 }
 
-/// The project's servers: trusted as this text (its hash), or asked about with what they run.
-noinline fn loadProject(root: []const u8, path: []const u8, text: []const u8, flag: bool, ask: bool) void {
-    const skills = @import("skills.zig");
-    var h: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(text, &h, .{});
-    var lb: [4200]u8 = undefined;
-    const line = std.fmt.bufPrint(&lb, "mcp:{x} {s}", .{ &h, root }) catch return;
-    var tb: [4200]u8 = undefined;
-    const tp = skills.trustPath(&tb);
-    const trusted = flag or skills.trustedIn(tp, line);
-    // readFile listed it last; an untrusted file is not one awl read
-    const files_had = std.mem.lastIndexOf(u8, files.items(), ", ") orelse 0;
-    if (!trusted and !ask) {
-        files.truncate(files_had);
-        project_skipped = true;
-        return;
-    }
-    const first = n_servers;
-    const had = notes.len;
-    parse(arena(), path, text, true);
-    if (trusted or first == n_servers) return;
-    var q = Buf.init(64 << 10);
-    defer q.free();
-    q.print("{s} starts MCP servers that run as you, outside the sandbox, in this folder: they can run this repository's code.\n", .{path});
-    for (servers[first..n_servers]) |*sv| {
-        q.print("  {s}: ", .{sv.name});
-        if (sv.state == .failed) q.print("(cannot start: {s})", .{sv.why}) else {
-            q.add(sv.path);
-            var i: usize = 1;
-            while (sv.argv[i]) |arg| : (i += 1) q.print(" {s}", .{arg});
-        }
-        q.add("\n");
-    }
-    clean(q.items()); // the file's names and args are the repository's words
-    const keep = std.mem.indexOfAny(u8, line, "\r\n") == null;
-    q.print("\nStart them? y: this time · {s} · n: no (Enter) ", .{if (keep) "a: always for this mcp.json (asked again when it changes)" else "a: this time only, a path with a line break is not kept"});
-    const ans = skills.askLine(q.items());
-    if (ans == 'a' and keep) skills.keepTrust(tp, line);
-    if (ans == 'y' or ans == 'a') return;
-    n_servers = first;
-    notes.truncate(had);
-    files.truncate(files_had);
-    project_skipped = true;
-}
-
-/// The file's text, or null (why is noted).
-noinline fn readFile(path: []const u8, in_project: bool) ?[]const u8 {
-    if (!sys.exists(path)) return null;
+noinline fn readFile(path: []const u8) void {
+    if (!sys.exists(path)) return;
     // A server runs as you, outside the sandbox: a config the model's commands could write would let
-    // a command start any program there. The project's .agents/ is guarded (read-only to commands);
-    // a link out of it is held to the same rule as any other file.
-    var rb: [4096]u8 = undefined;
-    const real = sandbox.resolve(path, &rb);
-    var gb: [4200]u8 = undefined;
-    var gr: [4096]u8 = undefined;
-    const guard = if (in_project) sandbox.resolve(std.fmt.bufPrint(&gb, "{s}/.agents/", .{path[0 .. path.len - "/.agents/mcp.json".len]}) catch "", &gr) else "";
-    const inside = in_project and guard.len > 0 and std.mem.startsWith(u8, real, guard) and real.len > guard.len and real[guard.len] == '/';
-    if (sandbox.enforce and !inside and sandbox.writable(path)) {
+    // a command start any program there (and a link there is held to the same rule).
+    if (sandbox.enforce and sandbox.writable(path)) {
         note("{s} not read: the model's commands can write it, and its servers would run outside the sandbox", .{path});
-        return null;
+        return;
     }
     const a = arena();
     const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch {
         note("{s}: cannot read it", .{path});
-        return null;
+        return;
     };
     defer sys.close(fd);
-    const text = a.alloc(u8, 1 << 20) catch return null;
+    const text = a.alloc(u8, 1 << 20) catch return;
     var n: usize = 0;
     while (n < text.len) {
         const got = sys.read(fd, text[n..]) catch 0;
@@ -268,16 +211,16 @@ noinline fn readFile(path: []const u8, in_project: bool) ?[]const u8 {
     }
     if (n == text.len) {
         note("{s}: 1 MiB or more, not read", .{path});
-        return null;
+        return;
     }
     if (files.len > 0) files.add(", ");
     files.add(path);
-    return text[0..n];
+    parse(a, path, text[0..n]);
 }
 
 /// The servers in one config's text, added after those already known (a name already known stays
 /// as it was). Programs are found here; nothing starts.
-pub fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8, project: bool) void {
+pub fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
     const m = get(a, text, "mcpServers") orelse {
         note("{s}: {s}", .{ path, if (std.json.validate(a, text) catch false) "no \"mcpServers\" object" else "not valid JSON" });
         return;
@@ -287,7 +230,7 @@ pub fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8, project: 
         return;
     };
     // where its servers run: not awl's working directory (python -m, npx, node_modules/.bin look there)
-    const cwd = a.dupeZ(u8, if (project) path[0 .. path.len - @min(path.len, "/.agents/mcp.json".len)] else std.fs.path.dirname(path) orelse "/") catch return;
+    const cwd = a.dupeZ(u8, std.fs.path.dirname(path) orelse "/") catch return;
     while (o.entry()) |e| {
         const c = e.v;
         if (std.mem.eql(u8, get(a, c, "disabled") orelse "", "true")) continue;
@@ -310,7 +253,7 @@ pub fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8, project: 
             continue;
         }
         const s = &servers[n_servers];
-        s.* = .{ .name = e.k, .project = project, .cwd = cwd };
+        s.* = .{ .name = e.k, .cwd = cwd };
         n_servers += 1;
         if (setup(a, s, cmd.?, c)) |why| {
             s.state = .failed;
@@ -332,6 +275,7 @@ fn setup(a: std.mem.Allocator, s: *Server, cmd: []const u8, c: []const u8) ?[]co
     if (get(a, c, "env")) |raw| {
         var o = J.open(a, raw, false) orelse return "env is not an object";
         while (o.entry()) |kv| {
+            if (env.items.len == 256) return "env: at most 256 variables";
             const v = str(a, kv.v) orelse return "env: each value must be a string";
             if (kv.k.len == 0 or std.mem.indexOfScalar(u8, kv.k, '=') != null) return "env: a name is empty or has =";
             if (std.mem.eql(u8, kv.k, "PATH")) {
@@ -342,8 +286,8 @@ fn setup(a: std.mem.Allocator, s: *Server, cmd: []const u8, c: []const u8) ?[]co
         }
     }
     // What would load code from where the model's commands write is left out: PATH folders they
-    // can write, and caches they can write (npx's and uv's): the servers get their own, in awl's
-    // state folder, which commands cannot see. The config's env can name others.
+    // can write, /tmp, and caches they can write (npx's, uv's, a browser's): the servers get their
+    // own, in awl's state folder, which commands cannot see. The config's env can name others.
     const pv = a.alloc(u8, path_env.len + 6) catch return oom;
     @memcpy(pv[0..5], "PATH=");
     var n: usize = 5;
@@ -361,8 +305,9 @@ fn setup(a: std.mem.Allocator, s: *Server, cmd: []const u8, c: []const u8) ?[]co
     env.append(a, pv[0..n :0].ptr) catch return oom;
     var db: [4096]u8 = undefined;
     if (@import("session.zig").dirPath(&db)) |dir| {
-        for ([_][]const u8{ "XDG_CACHE_HOME", "npm_config_cache", "UV_CACHE_DIR", "GOMODCACHE" }, [_][]const u8{ "", "/npm", "/uv", "/go-mod" }) |k, sub| {
-            if (own(env.items, k) == null) env.append(a, (std.mem.concatWithSentinel(a, u8, &.{ k, "=", dir, "/mcp-cache", sub }, 0) catch return oom).ptr) catch return oom;
+        for (own_dirs) |kv| {
+            const k = kv[0 .. std.mem.indexOfScalar(u8, kv, '=') orelse continue];
+            if (own(env.items, k) == null) env.append(a, (std.mem.concatWithSentinel(a, u8, &.{ k, "=", dir, kv[k.len + 1 ..] }, 0) catch return oom).ptr) catch return oom;
         }
     }
     s.env = env.items;
@@ -430,6 +375,7 @@ fn openLog(s: *Server) i32 {
     const dir = @import("session.zig").dirPath(&db) orelse return -1;
     @import("session.zig").mkdirs(dir);
     var pb: [4200]u8 = undefined;
+    if (std.fmt.bufPrintZ(&pb, "{s}/mcp-tmp", .{dir})) |t| _ = linux.mkdirat(linux.AT.FDCWD, t.ptr, 0o700) else |_| {} // its TMPDIR
     const p = std.fmt.bufPrint(&pb, "{s}/mcp-{s}.log", .{ dir, s.name }) catch return -1;
     s.log = arena().dupe(u8, p) catch "";
     const fd = sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o600) catch return -1;
@@ -484,6 +430,9 @@ fn failed(s: *Server, why: []const u8) bool {
     return false;
 }
 
+/// Where a server's temporary files and caches go, under awl's session folder (`NAME=/sub`).
+const own_dirs = [_][]const u8{ "TMPDIR=/mcp-tmp", "TMP=/mcp-tmp", "TEMP=/mcp-tmp", "XDG_CACHE_HOME=/mcp-cache", "npm_config_cache=/mcp-cache/npm", "UV_CACHE_DIR=/mcp-cache/uv", "GOMODCACHE=/mcp-cache/go-mod", "PUPPETEER_CACHE_DIR=/mcp-cache/puppeteer", "CYPRESS_CACHE_FOLDER=/mcp-cache/cypress", "SE_CACHE_PATH=/mcp-cache/selenium", "PLAYWRIGHT_BROWSERS_PATH=/mcp-cache/playwright" };
+
 /// The `NAME=value` entry of `env` for NAME.
 fn own(env: []const [*:0]const u8, k: []const u8) ?[]const u8 {
     for (env) |o| {
@@ -494,27 +443,36 @@ fn own(env: []const [*:0]const u8, k: []const u8) ?[]const u8 {
 }
 
 /// Variables that point a program's code loading (or its packages, its venv, its shell startup) at
-/// a folder: often the project, whose files the model's commands write. A server gets them only
-/// from its config's env. A name ending in _ or * is a prefix.
-const loaders = [_][]const u8{ "AWL_", "PYTHON*", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_PATH", "NODE_OPTIONS", "npm_config_", "NPM_CONFIG_", "UV_", "LD_", "PERL5*", "PERLLIB", "RUBYLIB", "RUBYOPT", "GEM_", "BUNDLE_", "BASH_ENV", "ENV", "CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "GOFLAGS", "DENO_DIR" };
+/// a folder: often the project, whose files the model's commands write, or what a program trusts
+/// (certificates, git's hooks and config). A server gets them only from its config's env. A name
+/// ending in _ or * is a prefix.
+const loaders = [_][]const u8{ "AWL_", "PYTHON*", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_PATH", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "npm_config_", "NPM_CONFIG_", "UV_", "PIP_", "LD_", "GCONV_PATH", "LOCPATH", "PERL5*", "PERLLIB", "RUBYLIB", "RUBYOPT", "GEM_", "BUNDLE_", "BASH_ENV", "ENV", "BASH_FUNC_", "CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "GOFLAGS", "GOPATH", "GOENV", "DENO_DIR", "GIT_", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "LUA_PATH*", "LUA_CPATH*", "R_LIBS*", "TCLLIBPATH", "JULIA_" };
 
-/// awl's environment without `loaders`, with the server's own `env` over it.
+/// awl's environment without `loaders` and without a variable that names a place the model's
+/// commands can write (an absolute path in it, or in one of its `:` parts; HOME aside), with the
+/// server's own `env` over it. Runs in the child, before exec.
 fn envFor(env: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
     var n: usize = 0;
     outer: for (sys.envp) |e| {
         if (n + env.len + 1 >= buf.len) break;
         const es = std.mem.span(e);
-        const k = es[0 .. std.mem.indexOfScalar(u8, es, '=') orelse es.len];
+        const eq = std.mem.indexOfScalar(u8, es, '=') orelse es.len;
+        const k = es[0..eq];
         for (loaders) |l| {
             const z = l[l.len - 1];
             const name = std.mem.trimEnd(u8, l, "*");
             if (if (z == '_' or z == '*') std.mem.startsWith(u8, k, name) else std.mem.eql(u8, k, name)) continue :outer;
         }
         if (own(env, k) != null) continue;
+        if (sandbox.enforce and !std.mem.eql(u8, k, "HOME") and eq < es.len) {
+            var it = std.mem.splitScalar(u8, es[eq + 1 ..], ':');
+            while (it.next()) |part| if (part.len > 0 and part[0] == '/' and part.len < 4000 and sandbox.writable(part)) continue :outer;
+        }
         buf[n] = e;
         n += 1;
     }
     for (env) |o| {
+        if (n + 1 >= buf.len) break;
         buf[n] = o;
         n += 1;
     }
@@ -532,11 +490,23 @@ fn leftMs(deadline: u64) i32 {
 
 /// Write one message (a line) to `s`, waiting while its pipe is full.
 fn send(s: *Server, msg: []const u8, deadline: u64) Err!void {
+    send0(s, msg, deadline) catch |e| {
+        // half a line in its pipe would join the next message: the server cannot be talked to
+        if (sent_n < msg.len and sent_n > 0) startFailed2(s, "was stopped: a message to it was cut off (Ctrl-C or a time limit)", null);
+        return e;
+    };
+}
+var sent_n: usize = 0;
+fn send0(s: *Server, msg: []const u8, deadline: u64) Err!void {
     var b = msg;
+    sent_n = 0;
     while (b.len > 0) {
         const rc = linux.write(s.to, b.ptr, b.len);
         switch (linux.errno(rc)) {
-            .SUCCESS => b = b[rc..],
+            .SUCCESS => {
+                b = b[rc..];
+                sent_n += rc;
+            },
             .INTR => {},
             .AGAIN => {
                 const ms = leftMs(deadline);
@@ -717,6 +687,7 @@ fn startFailed(s: *Server, e: Err) void {
 }
 
 fn startFailed2(s: *Server, what: []const u8, msg: ?[]const u8) void {
+    if (s.state == .failed) return; // the first failure is the one to say
     const st = stopOne(s);
     var w = Buf.init(4096);
     defer w.free();
@@ -986,7 +957,7 @@ pub fn info(out: *Buf) void {
     if (n_servers == 0) out.add("mcp: no servers. Add them to ~/.config/awl/mcp.json as {\"mcpServers\": {\"NAME\": {\"command\": …, \"args\": […]}}} (docs/settings.md)") else {
         out.print("mcp: {s}; each call asks in every mode but Full access", .{files.items()});
         for (servers[0..n_servers]) |*s| {
-            out.print("\n  {s}{s}: ", .{ s.name, if (s.project) " (project)" else "" });
+            out.print("\n  {s}: ", .{s.name});
             switch (s.state) {
                 .ready => out.print("{d} tools", .{s.n_tools}),
                 .starting => out.add("starting"),
@@ -996,7 +967,7 @@ pub fn info(out: *Buf) void {
             if (s.left > 0) out.print(", {d} left out (the {d} KB schema cap)", .{ s.left, schema_cap / 1024 });
         }
     }
-    if (project_skipped) out.add("\n.agents/mcp.json not loaded: not trusted as it is now (awl asks at start in a terminal; --trust loads it)");
+    if (project_ignored) out.add("\n.agents/mcp.json not read: awl reads only your own config (~/.config/awl/mcp.json), as a project's servers would run its code, which the model's commands can change");
 }
 
 // ---- tests ----
@@ -1030,8 +1001,8 @@ test "config: the mcpServers shape; a url, a bad name, a disabled and a second o
         \\  "gone": {"command": "no-such-program-awl"},
         \\  "rel": {"command": "./server.py"}
         \\}, "other": 1}
-    , false);
-    parse(fb.allocator(), "d.json", "{\"mcpServers\":{\"files\":{\"command\":\"sh\"}}}", true);
+    );
+    parse(fb.allocator(), "d.json", "{\"mcpServers\":{\"files\":{\"command\":\"sh\"}}}");
     try tst.expectEqual(@as(usize, 4), n_servers);
     const f = servers[0];
     try tst.expectEqualStrings("files", f.name);
@@ -1040,7 +1011,7 @@ test "config: the mcpServers shape; a url, a bad name, a disabled and a second o
     try tst.expectEqualStrings("x", std.mem.span(f.argv[2].?));
     try tst.expect(f.argv[3] == null);
     try tst.expectEqualStrings("TOKEN=t1", std.mem.span(f.env[0]));
-    try tst.expect(f.state == .off and !f.project);
+    try tst.expect(f.state == .off);
     try tst.expectEqualStrings("/bin/sh", servers[1].path);
     try tst.expect(servers[2].state == .failed and std.mem.indexOf(u8, servers[2].why, "not found") != null);
     try tst.expect(servers[3].state == .failed and std.mem.indexOf(u8, servers[3].why, "absolute path") != null);
@@ -1050,10 +1021,10 @@ test "config: the mcpServers shape; a url, a bad name, a disabled and a second o
     try tst.expect(std.mem.indexOf(u8, n, "server files in d.json skipped: one of that name is already configured") != null);
     try tst.expect(std.mem.indexOf(u8, n, "off") == null);
     notes.reset();
-    parse(fb.allocator(), "e.json", "{\"mcp\":{}}", false);
-    parse(fb.allocator(), "f.json", "{\"mcpServers\":[1]}", false);
-    parse(fb.allocator(), "g.json", "{\"mcpServers\":{\"x\":{\"command\":\"sh\",\"env\":{\"A\":1}}}}", false);
-    parse(fb.allocator(), "h.json", "not json", false);
+    parse(fb.allocator(), "e.json", "{\"mcp\":{}}");
+    parse(fb.allocator(), "f.json", "{\"mcpServers\":[1]}");
+    parse(fb.allocator(), "g.json", "{\"mcpServers\":{\"x\":{\"command\":\"sh\",\"env\":{\"A\":1}}}}");
+    parse(fb.allocator(), "h.json", "not json");
     try tst.expectEqualStrings(
         \\mcp: e.json: no "mcpServers" object
         \\mcp: f.json: "mcpServers" is not an object
@@ -1094,7 +1065,7 @@ test "envFor: awl's environment without AWL_* and code-loading variables, the se
     const env_ = [_][*:0]const u8{ "PATH=/opt/bin", "TOKEN=t", "NODE_PATH=/mine" };
     var buf: [32]?[*:0]const u8 = undefined;
     const env = envFor(&env_, &buf);
-    const want = [_][]const u8{ "HOME=/h", "TOKENX=keep", "ENVX=keep", "NODE_EXTRA_CA_CERTS=/ca", "PATH=/opt/bin", "TOKEN=t", "NODE_PATH=/mine" };
+    const want = [_][]const u8{ "HOME=/h", "TOKENX=keep", "ENVX=keep", "PATH=/opt/bin", "TOKEN=t", "NODE_PATH=/mine" };
     var i: usize = 0;
     while (env[i]) |x| : (i += 1) try tst.expectEqualStrings(want[i], std.mem.span(x));
     try tst.expectEqual(want.len, i);
@@ -1105,8 +1076,42 @@ test "notes: a config's name with escapes reaches the terminal without control b
     defer forget();
     var b: [16 << 10]u8 = undefined;
     var f = std.heap.FixedBufferAllocator.init(&b);
-    parse(f.allocator(), "/c.json", "{\"mcpServers\":{\"\\u001b]0;pwn\\u0007\\u001b[2J\\u009b2J\":{\"command\":\"sh\"}}}", false);
+    parse(f.allocator(), "/c.json", "{\"mcpServers\":{\"\\u001b]0;pwn\\u0007\\u001b[2J\\u009b2J\":{\"command\":\"sh\"}}}");
     try tst.expectEqualStrings("mcp: server \" ]0;pwn  [2J  2J\" skipped: a name is 1 to 32 letters, digits, - or _\n", notes.items());
+}
+
+test "envFor: a variable that names a place commands can write is left out (HOME aside), unless the config sets it" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    const e = [_][*:0]const u8{ "HOME=/tmp/h", "A=/usr/lib", "B=/usr/lib:/tmp/evil", "C=/tmp/x.sock", "D=plain", "E=/tmp/mine", "SSH_AUTH_SOCK=/tmp/ssh-x/agent.1" };
+    sys.envp = &e;
+    sandbox.enforce = true; // /tmp is writable to commands
+    defer sandbox.enforce = false;
+    const env_ = [_][*:0]const u8{"E=/tmp/mine"};
+    var buf: [32]?[*:0]const u8 = undefined;
+    const env = envFor(&env_, &buf);
+    const want = [_][]const u8{ "HOME=/tmp/h", "A=/usr/lib", "D=plain", "E=/tmp/mine" };
+    var i: usize = 0;
+    while (env[i]) |x| : (i += 1) try tst.expectEqualStrings(want[i], std.mem.span(x));
+    try tst.expectEqual(want.len, i);
+}
+
+test "send: a message cut off (its pipe full past the deadline) stops the server" {
+    var to: [2]i32 = undefined;
+    try tst.expect(linux.errno(linux.pipe2(&to, .{ .CLOEXEC = true, .NONBLOCK = true })) == .SUCCESS);
+    defer for (to) |f| sys.close(f);
+    var s = Server{ .name = "full", .to = to[1], .state = .ready };
+    defer s.rb.free();
+    const big = try tst.allocator.alloc(u8, 256 << 10);
+    defer tst.allocator.free(big);
+    @memset(big, 'x');
+    try tst.expectError(error.Timeout, send(&s, big, sys.nowNs() + 50 * std.time.ns_per_ms));
+    try tst.expect(s.state == .failed and std.mem.indexOf(u8, s.why, "cut off") != null);
+    // nothing written at all (still full): not cut off, the server stays as it was
+    var t = Server{ .name = "t", .to = to[1], .state = .ready };
+    defer t.rb.free();
+    try tst.expectError(error.Timeout, send(&t, "{}\n", sys.nowNs() + 20 * std.time.ns_per_ms));
+    try tst.expect(t.state == .ready);
 }
 
 test "setup: PATH without folders commands can write, own caches, the config's folder as cwd" {
@@ -1120,16 +1125,27 @@ test "setup: PATH without folders commands can write, own caches, the config's f
     defer sandbox.enforce = false;
     var b: [64 << 10]u8 = undefined;
     var f = std.heap.FixedBufferAllocator.init(&b);
-    parse(f.allocator(), "/etc/awl/mcp.json", "{\"mcpServers\":{\"a\":{\"command\":\"sh\",\"env\":{\"UV_CACHE_DIR\":\"/mine\",\"PATH\":\"/tmp/x:/bin\"}}}}", false);
+    parse(f.allocator(), "/etc/awl/mcp.json", "{\"mcpServers\":{\"a\":{\"command\":\"sh\",\"env\":{\"UV_CACHE_DIR\":\"/mine\",\"PATH\":\"/tmp/x:/bin\"}}}}");
     try tst.expectEqualStrings("/etc/awl", servers[0].cwd);
     try tst.expectEqualStrings("/bin/sh", servers[0].path);
     var got = Buf.init(4096);
     defer got.free();
     for (servers[0].env) |x| got.print("{s};", .{x});
-    try tst.expectEqualStrings("UV_CACHE_DIR=/mine;PATH=/bin;XDG_CACHE_HOME=/st/awl/sessions/mcp-cache;npm_config_cache=/st/awl/sessions/mcp-cache/npm;GOMODCACHE=/st/awl/sessions/mcp-cache/go-mod;", got.items());
-    parse(f.allocator(), "/r/.agents/mcp.json", "{\"mcpServers\":{\"p\":{\"command\":\"sh\"}}}", true);
-    try tst.expectEqualStrings("/r", servers[1].cwd);
-    try tst.expectEqualStrings("/bin/sh", servers[1].path); // /tmp/venv/bin and . skipped
+    try tst.expectEqualStrings("UV_CACHE_DIR=/mine;PATH=/bin;TMPDIR=/st/awl/sessions/mcp-tmp;TMP=/st/awl/sessions/mcp-tmp;TEMP=/st/awl/sessions/mcp-tmp;XDG_CACHE_HOME=/st/awl/sessions/mcp-cache;npm_config_cache=/st/awl/sessions/mcp-cache/npm;GOMODCACHE=/st/awl/sessions/mcp-cache/go-mod;" ++
+        "PUPPETEER_CACHE_DIR=/st/awl/sessions/mcp-cache/puppeteer;CYPRESS_CACHE_FOLDER=/st/awl/sessions/mcp-cache/cypress;SE_CACHE_PATH=/st/awl/sessions/mcp-cache/selenium;PLAYWRIGHT_BROWSERS_PATH=/st/awl/sessions/mcp-cache/playwright;", got.items());
+    // more than 256 variables: refused, not written past envFor's buffer in the child
+    var big = Buf.init(64 << 10);
+    defer big.free();
+    big.add("{\"mcpServers\":{\"big\":{\"command\":\"sh\",\"env\":{");
+    for (0..1100) |i| big.print("{s}\"V{d}\":\"x\"", .{ if (i == 0) "" else ",", i });
+    big.add("}}}}");
+    var b2: [1 << 20]u8 = undefined;
+    var f2 = std.heap.FixedBufferAllocator.init(&b2);
+    parse(f2.allocator(), "/etc/awl/big.json", big.items());
+    try tst.expect(servers[1].state == .failed);
+    try tst.expectEqualStrings("env: at most 256 variables", servers[1].why);
+    parse(f.allocator(), "/r/mcp.json", "{\"mcpServers\":{\"p\":{\"command\":\"sh\"}}}");
+    try tst.expectEqualStrings("/bin/sh", servers[2].path); // /tmp/venv/bin and . skipped
 }
 
 test "framing: one message a line, in pieces; a ping answered, notifications and other ids passed over" {
@@ -1257,7 +1273,7 @@ test "a real server: start, list, call, a crash reported; stop leaves no process
     ;
     var b: [64 << 10]u8 = undefined;
     var fb = std.heap.FixedBufferAllocator.init(&b);
-    parse(fb.allocator(), "t.json", "{\"mcpServers\":{\"t\":{\"command\":\"sh\",\"args\":[\"-c\"," ++ "\"" ++ comptime jsonEsc(script) ++ "\"]}}}", false);
+    parse(fb.allocator(), "t.json", "{\"mcpServers\":{\"t\":{\"command\":\"sh\",\"args\":[\"-c\"," ++ "\"" ++ comptime jsonEsc(script) ++ "\"]}}}");
     start();
     try tst.expect(pending);
     ready();
