@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A background job or agent that finishes while the prompt sits empty wakes the model.** Before, the TUI
+told the model only with your next prompt. Now its notice starts a turn of its own, as awl's message, and
+the model goes on, as under `-p`. While you are typing a draft it still waits for that prompt.
+
 **Background work tells the model when it is done** ([docs/using.md](docs/using.md#subagents)), as in Claude
 Code. A background bash job's exit reaches the model with no polling: when the model's reply has ended,
 the exit comes as a message and the model goes on (before, it heard only if it called another tool, and
