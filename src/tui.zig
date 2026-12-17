@@ -406,6 +406,10 @@ fn welcome() void {
     if (sandbox.missing) {
         ui.note("no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)", .{});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
+    const hid = sandbox.hiddenPaths().len;
+    if (hid > 0 and !sandbox.enforce) {
+        ui.note("AWL_SANDBOX_HIDE: read, write and edit refuse {d} path{s}, but with AWL_SANDBOX=off commands can still read them", .{ hid, if (hid == 1) "" else "s" });
+    } else if (hid > 0) ui.note("AWL_SANDBOX_HIDE: {d} path{s} hidden from the model", .{ hid, if (hid == 1) "" else "s" });
 }
 
 fn modeColor() []const u8 {
@@ -1296,6 +1300,10 @@ fn attach(text: []const u8, msg: *Buf) void {
     while (it.next()) |w0| {
         if (w0.len < 2 or w0[0] != '@') continue;
         const w = std.mem.trimEnd(u8, w0[1..], ".,;:!?)\"'");
+        if (sandbox.userHidden(w)) {
+            ui.note("@{s}: hidden by AWL_SANDBOX_HIDE; not attached", .{w});
+            continue;
+        }
         if (isImagePath(w)) {
             var ib = Buf.init(image.max_bytes + 1);
             defer ib.free();

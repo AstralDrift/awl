@@ -65,6 +65,11 @@ for mode in "$@"; do
     [ -e "$W/ran.txt" ] && [ -e "$W/bg.txt" ] && grep -q BASH-ran <<<"$got" && grep -q 'file.txt:1:needle here' <<<"$got" && ok "AWL_SANDBOX=off: commands run" || bad "AWL_SANDBOX=off: commands run" "$got"
     grep -qx 0 <<<"$got" && ok "AWL_SANDBOX=off: the environment allowlist still applies" || bad "AWL_SANDBOX=off: env" "$got"
     [ -e "$W/outside.txt" ] && grep -q SECRETKEY <<<"$got" && ok "AWL_SANDBOX=off: no path rules (as documented)" || bad "AWL_SANDBOX=off: path rules" "$got"
+    # AWL_SANDBOX_HIDE without the sandbox: read, write and edit still refuse; commands are not held, and awl says so
+    reset
+    got=$(tool_run AWL_SANDBOX=off AWL_SANDBOX_HIDE=file.txt)
+    [ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 1 ] && ! grep -q '1→needle here' <<<"$got" && grep -q 'file.txt:1:needle here' <<<"$got" && ok "AWL_SANDBOX=off: AWL_SANDBOX_HIDE still holds for read, not for commands" || bad "AWL_SANDBOX=off with AWL_SANDBOX_HIDE" "$got"
+    grep -q 'AWL_SANDBOX_HIDE.*commands can still read' "$W/out" && ok "AWL_SANDBOX=off: awl warns that commands can read the hidden paths" || bad "AWL_SANDBOX=off: AWL_SANDBOX_HIDE warning" "$(cat "$W/out")"
     ;;
   blocked)
     # An outer sandbox that forbids nested user namespaces: what a container or a stock

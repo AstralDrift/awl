@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**`AWL_SANDBOX_HIDE=path:path` hides files and folders of the project from the model**
+([docs/safety.md](docs/safety.md#hiding-files-from-the-model)). Commands see an empty file or an empty
+read-only folder there, and cannot change, remove or move it or a folder above it; `read`, `write`,
+`edit`, `@file` and `/undo` refuse it, through links too. A path made or replaced while awl runs is hidden
+from the next command on (the sandbox restarts). With `AWL_SANDBOX=off` only the file tools refuse, and awl
+says so at the start.
+
 **A background job or agent that finishes while the prompt sits empty wakes the model.** Before, the TUI
 told the model only with your next prompt. Now its notice starts a turn of its own, as awl's message, and
 the model goes on, as under `-p`. While you are typing a draft it still waits for that prompt.

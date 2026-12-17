@@ -1144,6 +1144,30 @@ sleep 0.5
 [ -x "$P13/.venv/bin/notify-send" ] && [ ! -e "$W/planted-ran" ] && grep -q '|awl agent finished|' "$NOTIFY_LOG" && ok "a notify-send a command planted in a project folder on PATH never runs (awl notified through its own)" || bad "planted notify-send" "planted: $(ls "$P13/.venv/bin"); ran: $(ls "$W/planted-ran" 2>&1); log: $(cat "$NOTIFY_LOG")"
 stop
 
+# AWL_SANDBOX_HIDE: files and folders of the project hidden from commands (an empty file, an empty
+# read-only folder) and from read, write and edit (refused), through links too; commands can neither
+# change, remove nor move them, nor a folder above them. One that is missing at the start, or that is
+# replaced outside awl while it runs (an editor's save, git checkout), is hidden from the next command on.
+PH=$W/projhide
+mkdir -p "$PH/keys" "$PH/sub/inner" && git -C "$PH" init -q
+echo HIDDEN-secret >"$PH/secret.txt"
+echo HIDDEN-key >"$PH/keys/id"
+echo HIDDEN-deep >"$PH/sub/inner/deep.txt"
+echo HIDDEN-abs >"$W/hide-abs.txt"
+echo fine >"$PH/ok.txt"
+ln -s secret.txt "$PH/link"
+ln -s keys "$PH/keylink"
+(sleep 2 && echo HIDDEN-later >"$PH/later.env" && echo HIDDEN-replaced >"$PH/secret.new" && mv "$PH/secret.new" "$PH/secret.txt") &
+HIDE_CALLS="$(bash_call 'cat secret.txt link keys/id keylink/id sub/inner/deep.txt '"$W"'/hide-abs.txt 2>&1; ls -A keys sub/inner; grep -r HIDDEN . 2>/dev/null; rg -uu HIDDEN . 2>/dev/null; cat ok.txt; echo INSIDE-hide'),$(bash_call '{ echo x >secret.txt; echo x >>secret.txt; echo x >keys/new; mkdir keys/d; rm -f secret.txt; rm -rf keys; mv secret.txt s2; mv keys k2; mv sub sub2; mv sub/inner sub/i2; ln secret.txt hard; umount secret.txt; umount keys; ln -sf ok.txt secret.txt; } 2>/dev/null; ls -A; echo INSIDE-tried'),$(bash_call 'sleep 4; echo INSIDE-waited'),$(bash_call 'cat secret.txt later.env 2>&1; echo INSIDE-after')"
+HIDE_CALLS+=',{"name":"read","arguments":{"path":"secret.txt"}},{"name":"read","arguments":{"path":"link"}},{"name":"read","arguments":{"path":"keylink/id"}},{"name":"read","arguments":{"path":"sub/inner/deep.txt"}},{"name":"read","arguments":{"path":"later.env"}},{"name":"write","arguments":{"path":"keys/id","content":"planted"}},{"name":"edit","arguments":{"path":"link","old_string":"HIDDEN","new_string":"planted"}}'
+got=$(tool_run "$PH" "$HIDE_CALLS" HOME="$H2" XDG_STATE_HOME="$W/state-hide" AWL_SANDBOX_HIDE="secret.txt:keys:sub/inner:later.env:$W/hide-abs.txt:~/nope")
+grep -q INSIDE-hide <<<"$got" && grep -q INSIDE-after <<<"$got" && grep -q '^fine$' <<<"$got" && ! grep -q HIDDEN- <<<"$got" && ok "AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too" || bad "AWL_SANDBOX_HIDE hides" "$got"
+[ "$(cat "$PH/secret.txt")" = HIDDEN-replaced ] && [ "$(cat "$PH/keys/id")" = HIDDEN-key ] && [ "$(ls -A "$PH/keys")" = id ] && [ -e "$PH/sub/inner/deep.txt" ] && [ ! -e "$PH/s2" ] && [ ! -e "$PH/k2" ] && [ ! -e "$PH/sub2" ] && [ ! -e "$PH/hard" ] && grep -q INSIDE-tried <<<"$got" && ok "AWL_SANDBOX_HIDE: commands cannot change, remove, link or move a hidden path or a folder above it" || bad "AWL_SANDBOX_HIDE holds" "$(ls -A "$PH" "$PH/keys"); $(cat "$PH/secret.txt"); $got"
+[ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 7 ] && ok "AWL_SANDBOX_HIDE: read, write and edit refuse, and say why" || bad "AWL_SANDBOX_HIDE tool refusals" "$got"
+grep -q 'AWL_SANDBOX_HIDE: ~/nope' "$W/terr" && ok "AWL_SANDBOX_HIDE: a ~ entry is ignored, with a warning" || bad "AWL_SANDBOX_HIDE ~ warning" "$(cat "$W/terr")"
+got=$(tool_run "$PH" "$(bash_call 'cat secret.txt keys/id 2>&1; ls -A keys; cat ok.txt; echo INSIDE-plan')" HOME="$H2" XDG_STATE_HOME="$W/state-hide" AWL_MODE=plan AWL_SANDBOX_HIDE="secret.txt:keys")
+grep -q INSIDE-plan <<<"$got" && grep -q '^fine$' <<<"$got" && ! grep -q HIDDEN- <<<"$got" && ok "AWL_SANDBOX_HIDE: a plan-mode command (the project read-only) sees nothing either" || bad "AWL_SANDBOX_HIDE in plan mode" "$got"
+
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
 [ $fail -eq 0 ] || { echo "$results" >"${SANDBOX_DUMP:-/dev/null}"; exit 1; }

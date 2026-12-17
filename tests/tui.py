@@ -3183,6 +3183,53 @@ def diff_in_sandbox():
 diff_in_sandbox()
 
 
+def hidden_attach():
+    """AWL_SANDBOX_HIDE: the welcome says how many paths are hidden; an @file of one is not attached."""
+    d = os.path.realpath(tempfile.mkdtemp())
+    proj = os.path.join(d, "proj")
+    os.makedirs(proj)
+    subprocess.run(["git", "init", "-q", proj])
+    open(os.path.join(proj, "secret.txt"), "w").write("HIDDEN-attach\n")
+    open(os.path.join(proj, "ok.txt"), "w").write("plain-attach\n")
+    sp, lg = os.path.join(d, "s.json"), os.path.join(d, "req.jsonl")
+    json.dump([{"content": "ok"}], open(sp, "w"))
+    srv_h = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_h.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(proj)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), HOME=d, AWL_URL=url, AWL_SANDBOX_HIDE="secret.txt"))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 1 << 20)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+    try:
+        check("AWL_SANDBOX_HIDE: the welcome says how many paths are hidden", until("AWL_SANDBOX_HIDE: 1 path hidden from the model"), out[0][-400:])
+        until("\u203a ")
+        os.write(f, b"look @secret.txt @ok.txt\r")
+        check("AWL_SANDBOX_HIDE: an @file of a hidden path is not attached, and awl says so", until("@secret.txt: hidden by AWL_SANDBOX_HIDE; not attached"), out[0][-400:])
+        until("ok", 5)
+        time.sleep(0.3)
+        c = [json.loads(l) for l in open(lg)][-1]["messages"][-1]["content"]
+        check("AWL_SANDBOX_HIDE: ... the other file is, and the hidden one's text never reaches the model", "plain-attach" in c and "HIDDEN-attach" not in c, c[:300])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_h.kill()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+hidden_attach()
+
+
 def pastes():
     """Issue #3: what a terminal sends for a paste is text. Nothing in it is a key, a command or an answer,
     wherever awl's read() calls happen to cut it: at the prompt, while a turn runs, at an approval question,

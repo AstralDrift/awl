@@ -1097,6 +1097,12 @@ fn outside(path: []const u8, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
     const abs = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb);
+    if (sandbox.userHidden(abs)) {
+        var wb: [4400]u8 = undefined;
+        out.print("not written: {s} {s}", .{ path, sandbox.whyHidden(abs, &wb) });
+        refuse(.sandbox);
+        return true;
+    }
     if (sandbox.writable(abs)) return false;
     out.print("not written: {s} is outside the sandbox (writable: the project {s}, /tmp, build caches; the user can add AWL_SANDBOX_WRITE=dir)", .{ abs, sandbox.root });
     refuse(.sandbox);
@@ -1899,6 +1905,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     const slash = std.mem.lastIndexOfScalar(u8, real, '/') orelse return errMsg(out, "write", path, error.Sys);
     const leaf = real[slash + 1 ..];
     if (leaf.len == 0 or leaf.len > 255) return errMsg(out, "write", path, error.Sys);
+    if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     mkdirs(real);
     const dir = if (slash == 0) "/" else real[0..slash];
@@ -1908,6 +1915,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     var fb: [4400]u8 = undefined;
     const dreal = sandbox.fdPath(dfd, &db) orelse return errMsg(out, "write", path, error.Access);
     const freal = std.fmt.bufPrint(&fb, "{s}/{s}", .{ if (dreal.len == 1) "" else dreal, leaf }) catch return errMsg(out, "write", path, error.Sys);
+    if (sandbox.userHidden(freal)) return errMsg(out, "write", path, error.Hidden);
     if (!sandbox.writable(freal)) return errMsg(out, "write", path, error.Access);
     // the path was checked before the directory was opened: a link swapped in since then
     // must not turn an ordinary write into one to a guarded file
@@ -3205,4 +3213,49 @@ test "read: an image goes to the model's next message; the advisor's files never
     try t.expect(try read(f, 1, null, &out, true));
     try t.expect(std.mem.endsWith(u8, out.items(), "dot.gif: image/gif, 6 bytes; the image is attached below" ++ image.unsure)); // the model list did not say
     try t.expectEqual(@as(usize, 1), image.seenCount());
+}
+
+test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox" {
+    ui.quiet = true;
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var cb: [512]u8 = undefined;
+    var out = Buf.init(1 << 20);
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm -rf hp && mkdir -p hp/keys && echo SECRET >hp/secret.txt && echo KEY >hp/keys/a && ln -s secret.txt hp/link && ln -s keys hp/klink && ln hp/secret.txt hp/hardlink && echo fine >hp/ok.txt\"}}", .{d}), &out);
+    var pb: [128]u8 = undefined;
+    const proj = try std.fmt.bufPrint(&pb, "{s}/hp", .{d});
+    const saved = .{ sandbox.root, sys.envp };
+    defer {
+        sandbox.root = saved[0];
+        sys.envp = &.{};
+        sandbox.findHidden();
+        sys.envp = saved[1];
+    }
+    sandbox.root = proj;
+    sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys:later.env"};
+    sandbox.findHidden();
+    var fb: [64]u8 = undefined;
+    var ab: [512]u8 = undefined;
+    for ([_]bool{ false, true }) |e| {
+        sandbox.enforce = e;
+        defer sandbox.enforce = false;
+        for ([_][]const u8{ "secret.txt", "link", "hardlink", "keys/a", "klink/a", "later.env" }) |f| {
+            out.reset();
+            try t.expect(!(try run("read", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/{s}\"}}", .{ proj, f }), &out)).ok);
+            try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+            out.reset();
+            try t.expect(!(try run("write", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/{s}\",\"content\":\"planted\"}}", .{ proj, f }), &out)).ok);
+            try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+            out.reset();
+            try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/{s}\",\"old_string\":\"SECRET\",\"new_string\":\"planted\"}}", .{ proj, f }), &out)).ok);
+            try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+        }
+        out.reset();
+        try t.expect(!write(try std.fmt.bufPrint(&ab, "{s}/keys/new/b", .{proj}), &.{"x"}, &out)); // no folder made in one either
+        try t.expect(std.mem.indexOf(u8, out.items(), "is hidden by AWL_SANDBOX_HIDE") != null);
+        out.reset();
+        try t.expect((try run("read", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}/ok.txt\"}}", .{proj}), &out)).ok);
+    }
+    try t.expectEqualStrings("SECRET\n", try sys.readFile(try std.fmt.bufPrint(&ab, "{s}/secret.txt", .{proj}), &fb));
+    try t.expect(!sys.exists(try std.fmt.bufPrint(&ab, "{s}/keys/new", .{proj})) and !sys.exists(try std.fmt.bufPrint(&ab, "{s}/later.env", .{proj})));
 }

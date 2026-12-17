@@ -243,3 +243,12 @@ tests/e2e.sh | a result that prints awl's own lines stays one tool result | an M
 tests/e2e.sh | the config's env goes to the server only | an MCP server's env from its config does not reach the model
 tests/e2e.sh | the server's stderr goes to its log, not the terminal | an MCP server's stderr goes to a log in awl's session folder
 tests/e2e.sh | the server ends with awl | MCP servers end with awl
+tests/sandbox.sh | AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too | AWL_SANDBOX_HIDE: a hidden file or folder is empty to commands (cat, ls, grep -r, a link to it, a missing one made or one replaced outside awl while it runs) and refused by read
+tests/sandbox.sh | AWL_SANDBOX_HIDE: commands cannot change, remove, link or move a hidden path or a folder above it | AWL_SANDBOX_HIDE: commands cannot write, remove, rename, hard-link or unmount a hidden path, nor rename a folder above it
+tests/sandbox.sh | AWL_SANDBOX_HIDE: read, write and edit refuse, and say why | AWL_SANDBOX_HIDE: read, write and edit refuse a hidden path, through links, and say it is hidden by AWL_SANDBOX_HIDE
+tests/sandbox.sh | AWL_SANDBOX_HIDE: a ~ entry is ignored, with a warning | AWL_SANDBOX_HIDE: ~ is not expanded; such an entry is ignored with a warning
+tests/sandbox.sh | AWL_SANDBOX_HIDE: a plan-mode command (the project read-only) sees nothing either | AWL_SANDBOX_HIDE holds in plan mode's one-command sandbox
+src/tools.zig | AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox | AWL_SANDBOX_HIDE: the file tools refuse hidden paths also with AWL_SANDBOX=off
+src/undo.zig | AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never writes or removes them | /undo never writes or removes a hidden path, and its snapshots leave them out
+tests/nosandbox.sh | AWL_SANDBOX=off: awl warns that commands can read the hidden paths | with AWL_SANDBOX=off and AWL_SANDBOX_HIDE awl says at the start that commands can still read the hidden paths
+tests/tui.py | AWL_SANDBOX_HIDE: an @file of a hidden path is not attached, and awl says so | AWL_SANDBOX_HIDE: an @file you type of a hidden path is not attached
