@@ -3289,4 +3289,11 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
     _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && rm later.env later2 klink && mkdir klink\"}}", .{proj}), &out);
     const why2 = sandbox.hideProblem() orelse return error.TestExpectedProblem;
     try t.expect(std.mem.indexOf(u8, why2, "klink that was there when awl started was removed or replaced") != null);
+    // a link whose text has ".." (a command could swap the folder before it): awl does not start
+    _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cd {s} && ln -s keys/../ok.txt dl && ln -s dl dl2\"}}", .{proj}), &out);
+    for ([_][*:0]const u8{ "AWL_SANDBOX_HIDE=dl", "AWL_SANDBOX_HIDE=dl2" }) |en| {
+        sys.envp = &.{en};
+        const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
+        try t.expect(std.mem.indexOf(u8, bad, "/dl, whose target has \"..\" in it") != null);
+    }
 }

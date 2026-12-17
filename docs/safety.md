@@ -371,9 +371,12 @@ project or awl's session folder, or does not fit (at most 32 paths, 8 KB in all)
   name (hard link) of a hidden file, stops every command: the model and you are told each such path, and
   to remove it (or put your own link back), or to start awl again. So a model cannot plant a link at a
   hidden path that is not there yet, nor remove yours, and read what you put there later. `read`, `write`
-  and `edit` refuse where a link leads.
+  and `edit` refuse where a link leads. A link on the way whose target has `..` in it
+  (`.env -> sub/../real.env`) stops awl at the start (exit 2): a command could swap the folder before the
+  `..` and send it elsewhere. Make the link point straight at its file.
 - **A path that does not exist yet** is hidden from the tools at once, and from commands as soon as it
-  appears: awl makes nothing in the project for it.
+  appears: awl makes nothing in the project for it. The folders above it that are there are pinned, as for
+  one that exists, so a command cannot move them away and make new ones.
 - **Hiding guards a file as it is, and against later reads; not against a reader racing a save.** When
   a hidden file is replaced from outside awl (an editor that saves by renaming, `git checkout`), the
   mask stays on the old file and nothing unprivileged can stop the rename. awl stops the sandbox when it

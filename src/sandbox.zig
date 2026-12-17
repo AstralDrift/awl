@@ -207,6 +207,11 @@ pub fn findHidden(why: []u8) ?[]const u8 {
         const ses = if (sessions.len > 0) resolve(sessions, &sb) else "";
         if (under(root, lex) or under(root, real) or under(ses, lex) or under(ses, real)) return hideBad(why, e, "holds the project or awl's session folder");
         const in_root = under(lex, root);
+        var db: [4096]u8 = undefined;
+        if (in_root) if (dotLink(lex, &db)) |q| {
+            var mb: [4400]u8 = undefined;
+            return hideBad(why, e, std.fmt.bufPrint(&mb, "is reached through the link {s}, whose target has \"..\" in it: a command could send it elsewhere by swapping the folder before the \"..\". Make the link point straight at its file (ln -sfn <path> {s})", .{ q, q }) catch "is reached through a link whose target has \"..\" in it");
+        };
         if (in_root and linkSig(lex) != 0) { // the user's link: where it leads is hidden too
             var tb: [4096]u8 = undefined;
             const to = follow(lex, &tb);
@@ -220,6 +225,41 @@ pub fn findHidden(why: []u8) ?[]const u8 {
         l.* = linkSig(h);
     }
     noteIds();
+    return null;
+}
+
+/// A link met on the way to `p`, each followed, whose text has a ".." in it (`.env -> sub/../real.env`):
+/// a command could swap the folder before it and send the link elsewhere, its text unchanged. null: none.
+fn dotLink(p: []const u8, out: []u8) ?[]const u8 {
+    var cur: [4096]u8 = undefined;
+    var n: usize = @min(p.len, cur.len);
+    @memcpy(cur[0..n], p[0..n]);
+    var hops: usize = 0;
+    var i: usize = 1;
+    while (i <= n) : (i += 1) if (i == n or cur[i] == '/') {
+        if (kindOf(cur[0..i]) != linux.S.IFLNK) continue;
+        var zb: [4200]u8 = undefined;
+        var lb: [4096]u8 = undefined;
+        const rc = linux.readlink(sys.z(&zb, cur[0..i]), &lb, lb.len);
+        if (linux.errno(rc) != .SUCCESS) return null;
+        const text = lb[0..rc];
+        var parts = std.mem.splitScalar(u8, text, '/');
+        hops += 1;
+        while (parts.next()) |c| if (std.mem.eql(u8, c, "..") or hops > 32) {
+            const k = @min(i, out.len);
+            @memcpy(out[0..k], cur[0..k]);
+            return out[0..k];
+        };
+        // go on from where it points: the rest of the path after it
+        var ab: [8300]u8 = undefined;
+        var nb: [4096]u8 = undefined;
+        const to = normalize(absolute(text, std.fs.path.dirname(cur[0..i]) orelse "/", &ab), "/", &nb);
+        var tb: [4096]u8 = undefined;
+        const joined = std.fmt.bufPrint(&tb, "{s}{s}", .{ to, cur[i..n] }) catch return null;
+        n = joined.len;
+        @memcpy(cur[0..n], joined);
+        i = 0;
+    };
     return null;
 }
 
@@ -499,9 +539,12 @@ fn hideAt(a: *Args, p: []const u8, at: []const u8, kind: u32) void {
 
 /// Before the masks: every folder above a hidden path that commands could rename a mount point,
 /// so that the path stays where read and write refuse it.
+/// Also above one not there yet: a folder on the way renamed and made again would leave the watcher
+/// watching the old one. (A path reached through a link: where it leads is listed and pinned, and the
+/// link itself is checked before each command.)
 fn pinHidden(a: *Args, rw: [*:0]const u8) void {
     for (hide[0..hide_n], hide_links[0..hide_n]) |h, l| {
-        if (kindOf(h) == 0 or l != 0 or ruleHidden(h)) continue;
+        if (l != 0 or ruleHidden(h)) continue;
         if (under(h, root)) pinParents(a, rw, h) else pin(a, h);
     }
 }

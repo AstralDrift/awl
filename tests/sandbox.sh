@@ -1229,6 +1229,17 @@ got=$(
 )
 grep -q INSIDE-ran <<<"$got" && grep -q INSIDE-later <<<"$got" && ! grep -q 'SECRET' <<<"$got" && [ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 3 ] && grep -q 'links followed (where they lead is hidden too): .env leads to .env.development, sec/prod.env leads to pubsec/prod.env, .env.later leads to .env.local' <<<"$got" && ok "AWL_SANDBOX_HIDE: the user's own links from before awl started work, named at the start; where they lead is hidden" || bad "AWL_SANDBOX_HIDE user's startup link" "$got"
 
+# A folder above a hidden path not there yet cannot be moved away (and made again, the watcher left on
+# the old one); a link to a hidden path whose text has ".." stops awl, as a command could redirect it.
+PD=$W/projdeep
+mkdir -p "$PD/a/b" && git -C "$PD" init -q
+got=$(tool_run "$PD" "$(bash_call 'mv a a2 2>&1; mv a/b a/c 2>&1; echo INSIDE-tried')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE=a/b/secret)
+grep -q INSIDE-tried <<<"$got" && [ "$(grep -c 'Device or resource busy' <<<"$got")" = 2 ] && [ -d "$PD/a/b" ] && [ ! -e "$PD/a2" ] && [ ! -e "$PD/a/c" ] && ok "AWL_SANDBOX_HIDE: a folder above a hidden path not there yet cannot be moved" || bad "AWL_SANDBOX_HIDE folder above a missing path" "$got"
+mkdir -p "$PD/sub" && echo DOTSECRET >"$PD/real.env" && ln -s sub/../real.env "$PD/.env"
+rm -f "$PD/ran"
+got=$(tool_run "$PD" "$(bash_call 'touch ran')" HOME="$H2" XDG_STATE_HOME="$W/state-deep" AWL_SANDBOX_HIDE=.env)
+[ ! -e "$PD/ran" ] && grep -q 'reached through the link .*/.env, whose target has ".." in it' "$W/terr" && ok "AWL_SANDBOX_HIDE: a link to a hidden path with \"..\" in its target stops awl, nothing runs" || bad "AWL_SANDBOX_HIDE link with .." "$(cat "$W/terr"); $got"
+
 # A command still running when the user saves a hidden file by renaming (an editor) is stopped: the
 # sandbox ends the moment the name changes, the model is told why, and the next command gets a new
 # one. (A reader racing the save can get the new bytes in the milliseconds before: not checked here.)
