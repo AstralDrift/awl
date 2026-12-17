@@ -1205,6 +1205,13 @@ for v in "hard|ln bait st/id" "sym|ln -s ../bait st/id"; do
   got=$(hide_plant "$name" keys "mkdir st && touch bait && $plant && mv -T st keys 2>&1" bait keys/id "mkdir keys")
   ! grep -q USERSECRET <<<"$got" && grep -q TRIED-2 <<<"$got" && grep -q 'Device or resource busy' <<<"$got" && ok "AWL_SANDBOX_HIDE: a folder of the model's ($name link to its file) cannot replace a hidden one" || bad "AWL_SANDBOX_HIDE plant $name" "$got"
 done
+# A hidden folder with thousands of names git would list (past what a pipe holds) does not hang the start.
+PK=$W/projmany
+mkdir -p "$PK/k" && git -C "$PK" init -q && python3 -c 'import os,sys; [open(os.path.join(sys.argv[1], "f%05d" % i), "w").close() for i in range(7000)]' "$PK/k"
+s=$(date +%s%N)
+got=$(tool_run "$PK" "$(bash_call 'ls k | wc -l; echo INSIDE-many')" HOME="$H2" XDG_STATE_HOME="$W/state-many" AWL_SANDBOX_HIDE=k)
+ms=$((($(date +%s%N) - s) / 1000000))
+grep -q INSIDE-many <<<"$got" && grep -q '^0$' <<<"$got" && [ "$ms" -lt 10000 ] && ok "AWL_SANDBOX_HIDE: a hidden folder of 7000 untracked files starts at once (${ms} ms), hidden" || bad "AWL_SANDBOX_HIDE many files" "${ms} ms; $(cat "$W/terr"); $got"
 # A hidden path gone while awl runs (the user removed it, a branch switch) stops commands until it is back.
 PG=$W/projgone
 mkdir -p "$PG/keys" && git -C "$PG" init -q && echo GONE-SECRET >"$PG/keys/id"

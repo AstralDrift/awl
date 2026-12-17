@@ -371,7 +371,10 @@ noinline fn hideProblems() ?[]const u8 { // (out of line: see hideEntry)
         var count: usize = 0;
         if (h.len < pb.len) {
             @memcpy(pb[0..h.len], h);
-            if (!walkHidden(linux.AT.FDCWD, h, &pb, h.len, 0, &count, &w)) break;
+            if (!walkHidden(linux.AT.FDCWD, h, &pb, h.len, 0, &count, &w)) {
+                if (count > 10000) say(&w, &.{ h, " has more than 10000 entries, or folders 32 deep. No command runs until the user hides less" });
+                break;
+            }
         }
     }
     return if (w.end == 0) null else w.buffered();
@@ -389,19 +392,23 @@ fn put(w: *std.Io.Writer, parts: []const []const u8) bool {
 }
 
 fn walkFailed(w: *std.Io.Writer, p: []const u8) bool {
-    say(w, &.{ p, " is past 10000 entries or 32 folders deep, or cannot be read. No command runs until the user hides less" });
+    say(w, &.{ p, " cannot be read. No command runs until the user hides less" });
     return false;
 }
 
 /// Said in `w`: `name` (in `dfd`, its path pb[0..n]) or what is under it, if a command could read it
 /// under another name: a symbolic link in a hidden folder, or a file with a second name (hard link).
-/// false: stop, past the cap (10000 entries, 32 folders deep) or not read, also said: fail closed.
+/// false: stop, past the cap (10000 entries, 32 folders deep: the caller says so) or not read (said): fail closed.
 fn walkHidden(dfd: i32, name: []const u8, pb: *[4096]u8, n: usize, depth: usize, count: *usize, w: *std.Io.Writer) bool {
     const p = pb[0..n];
     var zb: [4200]u8 = undefined;
     var st: linux.Statx = undefined;
     count.* += 1;
-    if (count.* > 10000 or depth > 32 or linux.errno(linux.statx(dfd, sys.z(&zb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .NLINK = true }, &st)) != .SUCCESS) return walkFailed(w, p);
+    if (count.* > 10000 or depth > 32) {
+        count.* = std.math.maxInt(usize); // (said by the caller, of the hidden folder)
+        return false;
+    }
+    if (linux.errno(linux.statx(dfd, sys.z(&zb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .NLINK = true }, &st)) != .SUCCESS) return walkFailed(w, p);
     if ((depth > 0 and linux.S.ISLNK(st.mode)) or (linux.S.ISREG(st.mode) and st.nlink > 1))
         say(w, &.{ p, if (linux.S.ISLNK(st.mode)) " in a hidden folder is a symbolic link" else " has another name (hard link)", ": a command could read it under another name. No command runs until the user removes it" });
     if (!linux.S.ISDIR(st.mode)) return true;
@@ -504,7 +511,7 @@ pub fn hiddenInGit() []const u8 {
 /// outside the sandbox as the user would (no fsmonitor): the first one named, as a warning.
 fn gitKnows() []const u8 {
     var args: [hide_max + 16:null]?[*:0]const u8 = @splat(null);
-    const head = [_][*:0]const u8{ "/usr/bin/git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", root_z(), "ls-files", "-z", "-t", "-c", "-o", "--exclude-standard", "--" };
+    const head = [_][*:0]const u8{ "/usr/bin/git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", root_z(), "ls-files", "-z", "-t", "-c", "-o", "--directory", "--exclude-standard", "--" };
     for (head, 0..) |x, i| args[i] = x;
     var n: usize = head.len;
     var lb: [8192 + hide_max * 11]u8 = undefined; // each ":(literal)<path>\0", in hide_b's room
@@ -539,6 +546,8 @@ fn gitKnows() []const u8 {
         if (k == 0) break;
         got += k;
     }
+    var rest: [512]u8 = undefined; // the rest unread, so git is not left blocked on the pipe
+    while ((sys.read(p[0], &rest) catch 0) > 0) {}
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
     // "H path" tracked, "? path" untracked and not ignored
