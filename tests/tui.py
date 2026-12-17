@@ -3184,7 +3184,7 @@ diff_in_sandbox()
 
 
 def hidden_attach():
-    """AWL_SANDBOX_HIDE: the welcome says how many paths are hidden; an @file of one is not attached."""
+    """AWL_SANDBOX_HIDE: the welcome lists the hidden paths; an @file of one is not attached."""
     d = os.path.realpath(tempfile.mkdtemp())
     proj = os.path.join(d, "proj")
     os.makedirs(proj)
@@ -3212,7 +3212,7 @@ def hidden_attach():
                     break
         return pat.encode() in out[0]
     try:
-        check("AWL_SANDBOX_HIDE: the welcome says how many paths are hidden", until("AWL_SANDBOX_HIDE: 1 path hidden from the model"), out[0][-400:])
+        check("AWL_SANDBOX_HIDE: the welcome lists the hidden paths, resolved", until("AWL_SANDBOX_HIDE: hidden from the model: secret.txt"), out[0][-400:])
         until("\u203a ")
         os.write(f, b"look @secret.txt @ok.txt\r")
         check("AWL_SANDBOX_HIDE: an @file of a hidden path is not attached, and awl says so", until("@secret.txt: hidden by AWL_SANDBOX_HIDE; not attached"), out[0][-400:])

@@ -65,6 +65,7 @@ fn usable(name: []const u8) bool {
 
 /// Append file `p` whole to `out`; false when it cannot be opened.
 fn readAll(p: []const u8, out: *Buf) bool {
+    if (@import("sandbox.zig").userHidden(p)) return false; // AWL_SANDBOX_HIDE: never into a message
     const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
     defer sys.close(f);
     while (true) {

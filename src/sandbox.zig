@@ -182,33 +182,28 @@ fn ignored(name: []const u8, e: []const u8, why: []const u8) void {
     sys.writeAll(sys.stderr, std.fmt.bufPrint(&wb, "awl: {s}: {s} {s}; ignored\n", .{ name, e, why }) catch return) catch {};
 }
 
-/// AWL_SANDBOX_HIDE=path:path. A relative entry is in the project; an absolute one may be anywhere
-/// (where commands cannot see it anyway, only the tools' refusal is added). "~" is not expanded, as in
-/// AWL_SANDBOX_WRITE and AWL_SANDBOX_HOME. Not one that holds the project or the session folder (it
-/// would hide what the sandbox mounts in it), nor one in another (that one hides it already).
-pub fn findHidden() void {
+/// AWL_SANDBOX_HIDE=path:path. A relative entry is in the project, kept as named (a link on the way
+/// is refused when commands would run: hideProblem); an absolute one outside it may be anywhere, kept
+/// where its links lead now (where commands cannot see it anyway, only the tools' refusal is added).
+/// "~" is not expanded, as in AWL_SANDBOX_WRITE and AWL_SANDBOX_HOME. Never part of the list: an entry
+/// that starts with "~", holds the project or the session folder (it would hide what the sandbox mounts
+/// in it), or does not fit is why (awl exits 2); one in another is that one. null: all of it is in.
+pub fn findHidden(why: []u8) ?[]const u8 {
     hide_n = 0;
     var used: usize = 0;
-    const name = "AWL_SANDBOX_HIDE";
     var it = std.mem.splitScalar(u8, sys.getenv("AWL_SANDBOX_HIDE") orelse "", ':');
     while (it.next()) |e| {
         if (e.len == 0) continue;
-        if (e[0] == '~') {
-            ignored(name, e, "starts with ~, which is not expanded (give the path in the project, or an absolute one)");
-            continue;
-        }
+        if (e[0] == '~') return hideBad(why, e, "starts with ~, which is not expanded (give the path in the project, or an absolute one)");
         var ab: [8300]u8 = undefined;
+        var lb: [4096]u8 = undefined;
         var rb: [4096]u8 = undefined;
-        const p = resolve(absolute(e, if (root.len > 0) root else "/", &ab), &rb);
-        if (std.mem.eql(u8, p, "/nonexistent") and !std.mem.eql(u8, e, p)) {
-            ignored(name, e, "is a link to nothing");
-            continue;
-        }
+        const lex = normalize(absolute(e, if (root.len > 0) root else "/", &ab), "/", &lb);
+        const real = resolve(lex, &rb);
         var sb: [4096]u8 = undefined;
-        if (under(root, p) or (sessions.len > 0 and under(resolve(sessions, &sb), p))) {
-            ignored(name, e, "holds the project or awl's session folder");
-            continue;
-        }
+        const ses = if (sessions.len > 0) resolve(sessions, &sb) else "";
+        if (under(root, lex) or under(root, real) or under(ses, lex) or under(ses, real)) return hideBad(why, e, "holds the project or awl's session folder");
+        const p = if (under(lex, root) or std.mem.eql(u8, real, "/nonexistent")) lex else real;
         var i: usize = 0;
         var dup = false;
         while (i < hide_n) if (under(p, hide[i])) {
@@ -221,10 +216,7 @@ pub fn findHidden() void {
             i += 1;
         };
         if (dup) continue;
-        if (hide_n == hide.len or used + p.len > hide_b.len) {
-            ignored(name, e, "does not fit (too many paths)");
-            continue;
-        }
+        if (hide_n == hide.len or used + p.len > hide_b.len) return hideBad(why, e, "does not fit (at most 32 paths, 8 KB in all)");
         @memcpy(hide_b[used..][0..p.len], p);
         hide[hide_n] = hide_b[used..][0..p.len];
         hide_n += 1;
@@ -232,6 +224,34 @@ pub fn findHidden() void {
     }
     for (hide_ids[0..hide_n]) |*x| x.* = .{ 0, 0 };
     noteIds();
+    return null;
+}
+
+fn hideBad(why: []u8, e: []const u8, what: []const u8) []const u8 {
+    hide_n = 0;
+    return std.fmt.bufPrint(why, "AWL_SANDBOX_HIDE: {s} {s}; awl does not start with part of the list", .{ e, what }) catch "AWL_SANDBOX_HIDE: an entry is not usable";
+}
+
+/// Why no command may run while the hidden paths are as they are now, or null. A link at a hidden
+/// path or on the way to it (one a command planted before the user wrote there, or a folder swapped
+/// for one) would let a command read what the user puts there under the name it points from, past
+/// every mount; so would a second name (hard link) of a hidden file. Only the user can remove them.
+pub fn hideProblem() ?[]const u8 {
+    const S = struct {
+        var b: [2048]u8 = undefined; // (.bss: see hide_b)
+    };
+    for (hide[0..hide_n]) |h| {
+        var i: usize = 1;
+        while (i <= h.len) : (i += 1) if (i == h.len or h[i] == '/') {
+            const q = h[0..i];
+            var zb: [4200]u8 = undefined;
+            var st: linux.Statx = undefined;
+            if (q.len >= zb.len or linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, q), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .NLINK = true }, &st)) != .SUCCESS) break; // not there: nothing below it is
+            if (linux.S.ISLNK(st.mode)) return std.fmt.bufPrint(&S.b, "AWL_SANDBOX_HIDE: {s} is a symbolic link{s}{s}: a command could read what is put at the hidden path {s} through it. No command runs until the user removes the link (rm {s})", .{ q, if (i < h.len) " on the way to " else "", if (i < h.len) h else "", h, q }) catch "AWL_SANDBOX_HIDE: a hidden path is reached through a symbolic link; no command runs until the user removes it";
+            if (i == h.len and linux.S.ISREG(st.mode) and st.nlink > 1) return std.fmt.bufPrint(&S.b, "AWL_SANDBOX_HIDE: the hidden file {s} has {d} names (hard links): a command could read it under another. No command runs until the user removes the others (find / -xdev -samefile {s})", .{ h, st.nlink, h }) catch "AWL_SANDBOX_HIDE: a hidden file has a second name (hard link); no command runs until the user removes it";
+        };
+    }
+    return null;
 }
 
 /// `abs` (absolute, or relative to the working directory) is, or is in, a path AWL_SANDBOX_HIDE
@@ -247,13 +267,28 @@ pub fn userHidden(abs: []const u8) bool {
 
 fn inHide(p: []const u8) bool {
     for (hide[0..hide_n]) |h| if (under(p, h)) return true;
+    // and where a link at a hidden path, or on the way to it, leads (hideProblem stops commands then)
+    for (hide[0..hide_n]) |h| {
+        var rb: [4096]u8 = undefined;
+        const r = resolve(h, &rb);
+        if (!std.mem.eql(u8, r, h) and !std.mem.eql(u8, r, "/nonexistent") and under(p, r)) return true;
+    }
+    // the same file under another name: as each was when noted, and as each is now (a hard link a
+    // command made to a hidden path that was not there yet, which the user then wrote)
+    var now: [hide.len][2]u64 = undefined;
     var any = false;
-    for (hide_ids[0..hide_n]) |x| any = any or x[1] != 0;
+    for (hide[0..hide_n], hide_ids[0..hide_n], now[0..hide_n]) |h, x, *n| {
+        n.* = fileId(h) orelse .{ 0, 0 };
+        any = any or x[1] != 0 or n[1] != 0;
+    }
     if (!any) return false;
     var i: usize = 1;
     while (i <= p.len) : (i += 1) if (i == p.len or p[i] == '/') {
         const id = fileId(p[0..i]) orelse return false; // (nothing below it is there either)
-        for (hide_ids[0..hide_n]) |x| if (x[1] != 0 and x[0] == id[0] and x[1] == id[1]) return true;
+        for (hide_ids[0..hide_n], now[0..hide_n]) |x, n| {
+            if (x[1] != 0 and x[0] == id[0] and x[1] == id[1]) return true;
+            if (n[1] != 0 and n[0] == id[0] and n[1] == id[1]) return true;
+        }
     };
     return false;
 }
@@ -271,6 +306,68 @@ fn noteIds() void {
     for (hide[0..hide_n], hide_ids[0..hide_n]) |h, *x| if (fileId(h)) |id| {
         x.* = id;
     };
+}
+
+/// A warning for the user when git tracks a hidden path, or would add it (untracked, not ignored);
+/// "" when not. In the sandbox git meets a device there: `git add -A`, `commit -a`, `stash` and
+/// `reset --hard` fail on it, and its committed bytes are in the repository's history anyway.
+var hide_git: []const u8 = "";
+var hide_git_b: [700]u8 = undefined;
+
+pub fn hiddenInGit() []const u8 {
+    return hide_git;
+}
+
+/// git ls-files of the hidden paths in the project (tracked, and untracked but not ignored), run
+/// outside the sandbox as the user would (no fsmonitor): the first one named, as a warning.
+fn gitKnows() []const u8 {
+    var args: [hide.len + 16:null]?[*:0]const u8 = @splat(null);
+    const head = [_][*:0]const u8{ "/usr/bin/git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", root_z(), "ls-files", "-z", "-c", "-o", "--exclude-standard", "--" };
+    for (head, 0..) |x, i| args[i] = x;
+    var n: usize = head.len;
+    var lb: [8192 + hide.len * 11]u8 = undefined; // each ":(literal)<path>\0", in hide_b's room
+    var used: usize = 0;
+    for (hide[0..hide_n]) |h| if (h.len > root.len + 1 and under(h, root)) {
+        const a = std.fmt.bufPrintZ(lb[used..], ":(literal){s}", .{h[root.len + 1 ..]}) catch continue;
+        args[n] = a.ptr;
+        used += a.len + 1;
+        n += 1;
+    };
+    if (n == head.len) return "";
+    var p: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return "";
+    const pid_rc = linux.fork();
+    if (pid_rc == 0) {
+        const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+        _ = linux.dup2(@intCast(devnull), 0);
+        _ = linux.dup2(p[1], 1);
+        _ = linux.dup2(@intCast(devnull), 2);
+        var env: [1024]?[*:0]const u8 = undefined;
+        _ = linux.execve(args[0].?, &args, sys.childEnvp(sys.envp, &env));
+        linux.exit_group(127);
+    }
+    sys.close(p[1]);
+    defer sys.close(p[0]);
+    if (linux.errno(pid_rc) != .SUCCESS) return "";
+    var ob: [4096]u8 = undefined;
+    var got: usize = 0;
+    while (got < ob.len) {
+        const k = sys.read(p[0], ob[got..]) catch break;
+        if (k == 0) break;
+        got += k;
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+    var names = std.mem.splitScalar(u8, std.mem.trimEnd(u8, ob[0..got], "\x00"), 0);
+    var nb: [320]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&nb);
+    while (names.next()) |x| if (x.len > 0) w.print("{s}{s}", .{ if (w.end > 0) ", " else "", x }) catch {
+        w.end = @min(w.end, nb.len - 4);
+        w.writeAll("...") catch {};
+        break;
+    };
+    if (w.end == 0) return "";
+    return std.fmt.bufPrint(&hide_git_b, "AWL_SANDBOX_HIDE: git tracks {s}, or would add it (not in .gitignore): what is committed is readable from the repository's history, and git commands that touch a hidden path (add -A, commit -a, stash, reset --hard) fail in the sandbox. List it in .gitignore, and remove it from git yourself if it should not be there", .{w.buffered()}) catch "";
 }
 
 /// How many paths AWL_SANDBOX_HIDE hides (the welcome note, the system prompt), and which.
@@ -520,7 +617,13 @@ pub fn setup(project_root: []const u8) void {
     root = root_b[0..n];
     sessions = session.dirPath(&sessions_b) orelse "";
     keep_sockets = sys.getenv("AWL_SANDBOX_SOCKETS") orelse "";
-    findHidden(); // the tools refuse these with or without the sandbox
+    var wb: [4400]u8 = undefined;
+    if (findHidden(&wb)) |why| { // the tools refuse these with or without the sandbox
+        sys.writeAll(sys.stderr, "awl: ") catch {};
+        sys.writeAll(sys.stderr, why) catch {};
+        sys.writeAll(sys.stderr, "\n") catch {};
+        linux.exit_group(2);
+    }
     if (hide_n > 0 and !enforce) sys.writeAll(sys.stderr, "awl: AWL_SANDBOX_HIDE: with AWL_SANDBOX=off read, write and edit refuse the hidden paths, but the model's commands can still read them\n") catch {};
     gitdir = "";
     if (enforce) findWsl();
@@ -532,6 +635,16 @@ pub fn setup(project_root: []const u8) void {
         const d = resolve(dotgit, &gitdir_b);
         if (writable(d) and kindOf(d) == linux.S.IFDIR) gitdir = d;
     }
+    hide_git = if (hide_n > 0 and kind != 0) gitKnows() else "";
+    if (hide_git.len > 0) {
+        var gb: [4400]u8 = undefined;
+        sys.writeAll(sys.stderr, std.fmt.bufPrint(&gb, "awl: {s}\n", .{hide_git}) catch "") catch {};
+    }
+    if (on) if (hideProblem()) |why| {
+        sys.writeAll(sys.stderr, "awl: ") catch {};
+        sys.writeAll(sys.stderr, why) catch {};
+        sys.writeAll(sys.stderr, "\n") catch {};
+    };
     // A project with no .git yet: a repository the model creates (git init) is its own work,
     // so git's files are only watched where a repository already exists.
     var used: usize = 0;
@@ -854,8 +967,8 @@ pub fn describe(buf: []u8) []const u8 {
     if (missing) return "no sandbox: install bubblewrap to let the model run commands (or AWL_SANDBOX=off)";
     if (!on) return "sandbox off";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
-    var hb: [96]u8 = undefined;
-    const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) look empty and cannot be read or changed;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
+    var hb: [300]u8 = undefined;
+    const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
     return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches;{s}{s} network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox: on";
 }
 
@@ -1282,9 +1395,10 @@ pub fn ready() ?[]const u8 {
     if (holder != 0) {
         var status: u32 = 0;
         const rc = linux.wait4(holder, &status, 1, null); // WNOHANG
-        if (linux.errno(rc) == .SUCCESS and rc == 0 and hide_sum == hideSum()) return null;
+        if (linux.errno(rc) == .SUCCESS and rc == 0 and hide_sum == hideSum() and hideProblem() == null) return null;
         stop();
     }
+    if (hideProblem()) |why| return why; // (stop() above ended one that ran)
     const sum = hideSum(); // before the mounts are chosen: a change while it starts restarts it next time
     noteIds();
     const S = struct {
@@ -1394,7 +1508,78 @@ pub fn ready() ?[]const u8 {
     }
     gen +%= 1;
     hide_sum = sum;
+    if (extra_rw.len == 0) watchHidden(sum); // (not /undo's git sandbox: its output never reaches the model)
     return null;
+}
+
+/// A process that ends the sandbox (pidfd) the moment a hidden path, or a folder on the way to it,
+/// is made, removed, renamed or replaced: a mount stays on the file it was put on, so a command
+/// still running (a background loop) would read what an editor saves there by renaming. ready()
+/// starts the next sandbox, with the mask on the new file, before the next command. It watches the
+/// folder that holds each hidden path (or the nearest one there) for the next name on the way.
+/// What a command reads in the milliseconds between the change and the kill is not covered.
+var watch_pid: linux.pid_t = 0;
+fn watchHidden(sum: u64) void {
+    if (hide_n == 0 or pidfd < 0) return;
+    const rc = linux.fork();
+    if (linux.errno(rc) != .SUCCESS) return;
+    if (rc != 0) {
+        watch_pid = @intCast(rc);
+        return;
+    }
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+    _ = linux.setsid(); // out of the terminal's foreground group: Ctrl-C is awl's
+    _ = linux.dup2(pidfd, 3);
+    // none of awl's files: the session's lock would keep a resume refused
+    if (linux.errno(linux.close_range(4, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS) for (4..1024) |fd| sys.close(@intCast(fd));
+    const ino_rc = linux.inotify_init1(0);
+    if (linux.errno(ino_rc) != .SUCCESS) watchKill();
+    const ino: i32 = @intCast(ino_rc);
+    const IN = linux.IN;
+    var wds: [hide.len]i32 = @splat(-1);
+    var dirs: [hide.len]usize = @splat(0); // hide[i][0..dirs[i]] is the folder watched for hide[i]
+    for (hide[0..hide_n], 0..) |h, i| {
+        var d = std.fs.path.dirname(h) orelse "/";
+        while (kindOf(d) != linux.S.IFDIR) d = std.fs.path.dirname(d) orelse "/";
+        var zb: [4200]u8 = undefined;
+        const w = linux.inotify_add_watch(ino, sys.z(&zb, d), IN.CREATE | IN.DELETE | IN.MOVED_FROM | IN.MOVED_TO | IN.DELETE_SELF | IN.MOVE_SELF | IN.DONT_FOLLOW | IN.ONLYDIR);
+        if (linux.errno(w) != .SUCCESS) watchKill(); // unwatched: closed, not open
+        wds[i] = @intCast(w);
+        dirs[i] = d.len;
+    }
+    if (hideSum() != sum or hideProblem() != null) watchKill(); // changed while the sandbox started
+    var b: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined;
+    while (true) {
+        const got = sys.read(ino, &b) catch watchKill();
+        if (got == 0) watchKill();
+        var off: usize = 0;
+        while (off + @sizeOf(linux.inotify_event) <= got) {
+            const ev: *const linux.inotify_event = @ptrCast(@alignCast(&b[off]));
+            off += @sizeOf(linux.inotify_event) + ev.len;
+            // a watched folder itself moved or gone, or events lost
+            if (ev.mask & (IN.Q_OVERFLOW | IN.DELETE_SELF | IN.MOVE_SELF | IN.IGNORED) != 0) watchKill();
+            const name = ev.getName() orelse continue;
+            for (hide[0..hide_n], wds[0..hide_n], dirs[0..hide_n]) |h, w, dl| {
+                if (w != ev.wd) continue;
+                const rest = h[@min(dl + @intFromBool(dl > 1), h.len)..];
+                const next = rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse rest.len];
+                if (std.mem.eql(u8, next, name)) watchKill();
+            }
+        }
+    }
+}
+
+fn watchKill() noreturn {
+    _ = linux.pidfd_send_signal(3, .KILL, null, 0);
+    linux.exit_group(0);
+}
+
+fn watchStop() void {
+    if (watch_pid == 0) return;
+    _ = linux.kill(watch_pid, .KILL);
+    var status: u32 = 0;
+    _ = linux.wait4(watch_pid, &status, 0, null);
+    watch_pid = 0;
 }
 
 /// No user namespaces inside the sandbox (`unshare -Ur` was how a model got around a refused
@@ -1417,6 +1602,7 @@ fn noNestedUserns() bool {
 /// End the session sandbox (everything in it dies with it).
 pub fn stop() void {
     gen +%= 1;
+    watchStop();
     if (pidfd >= 0) {
         // its first process is gone only when every other one is: nothing in it writes after this
         _ = linux.pidfd_send_signal(pidfd, .KILL, null, 0);
@@ -1569,6 +1755,7 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
     holder = 0;
     pidfd = -1;
     holder_out = -1;
+    watch_pid = 0;
     net = with_net;
     ro_root = read_only;
     if (ready()) |why| {
@@ -1601,12 +1788,12 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
         gitStop();
     }
     // ready() starts the sandbox its globals describe: the session's are set aside meanwhile
-    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum };
+    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid };
     defer {
-        holder, holder_out, pidfd, net, ro_root, gen, hide_sum = saved;
+        holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid = saved;
         extra_rw = "";
     }
-    holder, holder_out, pidfd, net, ro_root = .{ 0, -1, -1, false, true };
+    holder, holder_out, pidfd, net, ro_root, watch_pid = .{ 0, -1, -1, false, true, 0 };
     extra_rw = repo;
     if (ready()) |why| return why;
     git_holder, git_out, git_pidfd, git_gen, git_sum = .{ holder, holder_out, pidfd, saved[5], hide_sum };
@@ -1615,10 +1802,10 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
 
 fn gitStop() void {
     if (git_pidfd < 0) return;
-    const saved = .{ holder, holder_out, pidfd, gen };
-    holder, holder_out, pidfd = .{ git_holder, git_out, git_pidfd };
+    const saved = .{ holder, holder_out, pidfd, gen, watch_pid };
+    holder, holder_out, pidfd, watch_pid = .{ git_holder, git_out, git_pidfd, 0 };
     stop();
-    holder, holder_out, pidfd, gen = saved;
+    holder, holder_out, pidfd, gen, watch_pid = saved;
     git_holder, git_out, git_pidfd = .{ 0, -1, -1 };
 }
 
@@ -2216,17 +2403,18 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
     try t.expectEqualStrings("again\n", try sys.readFile(try std.fmt.bufPrint(&fb, "{s}/git", .{shadow_dir}), &gb));
 }
 
-test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once, never the project or ~" {
+test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~, the project or too many stop awl" {
     const saved = .{ root, sessions };
+    var wb: [4400]u8 = undefined;
     defer {
         root, sessions = saved;
         sys.envp = &.{};
-        findHidden();
+        _ = findHidden(&wb);
     }
     root = "/nonexistent-awl/p";
     sessions = "/nonexistent-awl/state/sessions";
-    sys.envp = &.{"AWL_SANDBOX_HIDE=a/b:/nonexistent-awl/p/c::~/x:/nonexistent-awl:a/b/inner:/nonexistent-awl/elsewhere/f:d/../e:x/y:x:/nonexistent-awl/state:.."};
-    findHidden();
+    sys.envp = &.{"AWL_SANDBOX_HIDE=a/b:/nonexistent-awl/p/c::a/b/inner:/nonexistent-awl/elsewhere/f:d/../e:x/y:x"};
+    try t.expect(findHidden(&wb) == null);
     try t.expectEqual(@as(usize, 5), hide_n);
     for ([_][]const u8{ "/nonexistent-awl/p/a/b", "/nonexistent-awl/p/c", "/nonexistent-awl/elsewhere/f", "/nonexistent-awl/p/e", "/nonexistent-awl/p/x" }, hide[0..hide_n]) |want, got| try t.expectEqualStrings(want, got);
     // the tools refuse them with or without the sandbox
@@ -2238,5 +2426,19 @@ test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once, n
         try t.expect(userHidden("/nonexistent-awl/p/c/z"));
         var b: [300]u8 = undefined;
         try t.expect(std.mem.indexOf(u8, whyHidden("/nonexistent-awl/p/c/z", &b), "AWL_SANDBOX_HIDE") != null);
+    }
+    // never part of the list: awl does not start (and nothing stays hidden half-way)
+    var many: [400]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&many);
+    try w.writeAll("AWL_SANDBOX_HIDE=");
+    for (0..33) |i| try w.print("f{d}:", .{i});
+    try w.writeByte(0);
+    const entries = [_][*:0]const u8{ "AWL_SANDBOX_HIDE=a:~/x", "AWL_SANDBOX_HIDE=a:/nonexistent-awl", "AWL_SANDBOX_HIDE=..", "AWL_SANDBOX_HIDE=/nonexistent-awl/state", @ptrCast(w.buffered().ptr) };
+    const want = [_][]const u8{ "~/x starts with ~", "/nonexistent-awl holds the project", ".. holds the project", "/nonexistent-awl/state holds the project or awl's session folder", "f32 does not fit" };
+    for (entries, want) |en, x| {
+        sys.envp = &.{en};
+        const why = findHidden(&wb) orelse return error.TestExpectedRefusal;
+        try t.expect(std.mem.indexOf(u8, why, x) != null and std.mem.endsWith(u8, why, "awl does not start with part of the list"));
+        try t.expectEqual(@as(usize, 0), hide_n);
     }
 }

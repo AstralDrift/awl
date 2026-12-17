@@ -184,7 +184,7 @@ pub fn init(cwd: []const u8) void {
     var ob: [4096]u8 = undefined;
     var nb: [160]u8 = undefined;
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
-    var sb: [512]u8 = undefined;
+    var sb: [1024]u8 = undefined;
     if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "") else if (!sandbox.missing) bufm.escape(&head, if (sandbox.no_net) "\nCommands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)." else "\nCommands run without a sandbox; network on."); // missing bwrap: every command is refused, so no network fact
     // AWL_ADVISOR: one line, only then, so the request without an advisor is unchanged. The tool's
     // description alone did not get a local Qwen to ask (0 of 1 unprompted runs on a security task).
@@ -479,9 +479,12 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
     const sep: []const u8 = if (dir.len > 0 and dir[dir.len - 1] == '/') "" else "/";
     // A folder without AGENTS.md may have Gemini CLI's / agy's GEMINI.md instead.
     var name: []const u8 = "AGENTS.md";
-    const t = sys.readFile(std.fmt.bufPrint(&pb, "{s}{s}AGENTS.md", .{ dir, sep }) catch return, &fb) catch blk: {
+    // AWL_SANDBOX_HIDE: a hidden one is not read, as if it were not there (nor is GEMINI.md then)
+    const t = (if (sandbox.userHidden(std.fmt.bufPrint(&pb, "{s}{s}AGENTS.md", .{ dir, sep }) catch return)) error.Hidden else sys.readFile(pb[0 .. dir.len + sep.len + "AGENTS.md".len], &fb)) catch blk: {
         name = "GEMINI.md";
-        break :blk sys.readFile(std.fmt.bufPrint(&pb, "{s}{s}GEMINI.md", .{ dir, sep }) catch return, &fb) catch return;
+        const g = std.fmt.bufPrint(&pb, "{s}{s}GEMINI.md", .{ dir, sep }) catch return;
+        if (sandbox.userHidden(g)) return;
+        break :blk sys.readFile(g, &fb) catch return;
     };
     var hb: [4300]u8 = undefined;
     if (used.* + t.len > 24 * 1024) {

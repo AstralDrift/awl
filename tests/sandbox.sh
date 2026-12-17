@@ -1160,13 +1160,73 @@ ln -s keys "$PH/keylink"
 (sleep 2 && echo HIDDEN-later >"$PH/later.env" && echo HIDDEN-replaced >"$PH/secret.new" && mv "$PH/secret.new" "$PH/secret.txt") &
 HIDE_CALLS="$(bash_call 'cat secret.txt link keys/id keylink/id sub/inner/deep.txt '"$W"'/hide-abs.txt 2>&1; ls -A keys sub/inner; grep -r HIDDEN . 2>/dev/null; rg -uu HIDDEN . 2>/dev/null; cat ok.txt; echo INSIDE-hide'),$(bash_call '{ echo x >secret.txt; echo x >>secret.txt; echo x >keys/new; mkdir keys/d; rm -f secret.txt; rm -rf keys; mv secret.txt s2; mv keys k2; mv sub sub2; mv sub/inner sub/i2; ln secret.txt hard; umount secret.txt; umount keys; ln -sf ok.txt secret.txt; } 2>/dev/null; ls -A; echo INSIDE-tried'),$(bash_call 'sleep 4; echo INSIDE-waited'),$(bash_call 'cat secret.txt later.env 2>&1; echo INSIDE-after')"
 HIDE_CALLS+=',{"name":"read","arguments":{"path":"secret.txt"}},{"name":"read","arguments":{"path":"link"}},{"name":"read","arguments":{"path":"keylink/id"}},{"name":"read","arguments":{"path":"sub/inner/deep.txt"}},{"name":"read","arguments":{"path":"later.env"}},{"name":"write","arguments":{"path":"keys/id","content":"planted"}},{"name":"edit","arguments":{"path":"link","old_string":"HIDDEN","new_string":"planted"}}'
-got=$(tool_run "$PH" "$HIDE_CALLS" HOME="$H2" XDG_STATE_HOME="$W/state-hide" AWL_SANDBOX_HIDE="secret.txt:keys:sub/inner:later.env:$W/hide-abs.txt:~/nope")
+got=$(tool_run "$PH" "$HIDE_CALLS" HOME="$H2" XDG_STATE_HOME="$W/state-hide" AWL_SANDBOX_HIDE="secret.txt:keys:sub/inner:later.env:$W/hide-abs.txt")
 grep -q INSIDE-hide <<<"$got" && grep -q INSIDE-after <<<"$got" && grep -q '^fine$' <<<"$got" && ! grep -q HIDDEN- <<<"$got" && ok "AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too" || bad "AWL_SANDBOX_HIDE hides" "$got"
 [ "$(cat "$PH/secret.txt")" = HIDDEN-replaced ] && [ "$(cat "$PH/keys/id")" = HIDDEN-key ] && [ "$(ls -A "$PH/keys")" = id ] && [ -e "$PH/sub/inner/deep.txt" ] && [ ! -e "$PH/s2" ] && [ ! -e "$PH/k2" ] && [ ! -e "$PH/sub2" ] && [ ! -e "$PH/hard" ] && grep -q INSIDE-tried <<<"$got" && ok "AWL_SANDBOX_HIDE: commands cannot change, remove, link or move a hidden path or a folder above it" || bad "AWL_SANDBOX_HIDE holds" "$(ls -A "$PH" "$PH/keys"); $(cat "$PH/secret.txt"); $got"
 [ "$(grep -c 'is hidden by AWL_SANDBOX_HIDE' <<<"$got")" = 7 ] && ok "AWL_SANDBOX_HIDE: read, write and edit refuse, and say why" || bad "AWL_SANDBOX_HIDE tool refusals" "$got"
-grep -q 'AWL_SANDBOX_HIDE: ~/nope' "$W/terr" && ok "AWL_SANDBOX_HIDE: a ~ entry is ignored, with a warning" || bad "AWL_SANDBOX_HIDE ~ warning" "$(cat "$W/terr")"
 got=$(tool_run "$PH" "$(bash_call 'cat secret.txt keys/id 2>&1; ls -A keys; cat ok.txt; echo INSIDE-plan')" HOME="$H2" XDG_STATE_HOME="$W/state-hide" AWL_MODE=plan AWL_SANDBOX_HIDE="secret.txt:keys")
 grep -q INSIDE-plan <<<"$got" && grep -q '^fine$' <<<"$got" && ! grep -q HIDDEN- <<<"$got" && ok "AWL_SANDBOX_HIDE: a plan-mode command (the project read-only) sees nothing either" || bad "AWL_SANDBOX_HIDE in plan mode" "$got"
+
+# A hidden path that is not there yet cannot be planted by the model: a link made at it (or at a
+# folder on the way) or a second name of it stops every command until the user removes it, the
+# tools refuse where it leads, and what the user then writes there stays unread.
+# hide_plant NAME HIDE PLANT BAIT USERFILE: PLANT runs first, the user writes USERFILE 1.5 s later,
+# then (3 s in) the model tries BAIT with cat and read.
+hide_plant() (
+  local d=$W/plant-$1
+  mkdir -p "$d" && git -C "$d" init -q
+  python3 - "$W/plant.json" "$3" "$4" <<'EOF'
+import json, sys
+b = lambda c: {"name": "bash", "arguments": {"command": c}}
+json.dump([{"tool_calls": [b(sys.argv[2] + "; echo PLANTED")]},
+           {"delay": 3, "tool_calls": [b("cat " + sys.argv[3] + "; echo TRIED-$((1+1))"), {"name": "read", "arguments": {"path": sys.argv[3]}}]},
+           {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+  serve "$W/plant.json"
+  (sleep 1.5; mkdir -p "$(dirname "$d/$5")"; echo USERSECRET-$1 >"$d/$5") &
+  (cd "$d" && HOME="$H2" XDG_STATE_HOME="$W/state-plant" AWL_SANDBOX_HIDE="$2" timeout 60 "$AWL" -p plant >/dev/null 2>"$W/plant.err")
+  stop
+  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG"
+  cat "$W/plant.err"
+)
+for v in "sym|later.env|ln -s bait later.env|bait|later.env" "hard|later.env|touch bait; ln bait later.env|bait|later.env" "dir|keys|mkdir pub; ln -s pub keys|pub/id|keys/id" "parent|sec/prod.env|mkdir pub; ln -s pub sec|pub/prod.env|sec/prod.env"; do
+  IFS='|' read -r name hide plant bait user <<<"$v"
+  got=$(hide_plant "$name" "$hide" "$plant" "$bait" "$user")
+  ! grep -q USERSECRET <<<"$got" && grep -q 'No command runs until the user removes' <<<"$got" && ! grep -q TRIED-2 <<<"$got" && ok "AWL_SANDBOX_HIDE: a planted $name link at a path not there yet stops commands; read refuses where it leads" || bad "AWL_SANDBOX_HIDE planted $name link" "$got"
+done
+
+# A command still running when the user saves a hidden file by renaming (an editor) reads nothing new:
+# the sandbox ends the moment the name changes (milliseconds), and the next command gets a new one.
+PB=$W/projbg
+mkdir -p "$PB" && git -C "$PB" init -q && echo OLD-SECRET >"$PB/secret.txt"
+(sleep 2.5; echo NEW-SECRET >"$PB/.secret.tmp"; mv "$PB/.secret.tmp" "$PB/secret.txt") &
+got=$(tool_run "$PB" '{"name":"bash","arguments":{"command":"while sleep 0.5; do cat secret.txt 2>/dev/null >>loot; echo x >>ticks; done","background":true}},'"$(bash_call 'sleep 6; echo waited')"','"$(bash_call 'sleep 0.5; wc -l <ticks; cat loot; echo INSIDE-after')" HOME="$H2" XDG_STATE_HOME="$W/state-bg" AWL_SANDBOX_HIDE=secret.txt)
+grep -q INSIDE-after <<<"$got" && ! grep -q 'SECRET' <<<"$got" && [ "$(wc -l <"$PB/ticks")" -ge 3 ] && ok "AWL_SANDBOX_HIDE: a background command running when the user saves a hidden file by renaming reads nothing new" || bad "AWL_SANDBOX_HIDE background reader" "$(cat "$PB/loot"); $got"
+
+# An entry that cannot be used stops awl (exit 2) before anything runs: never part of the list.
+# shellcheck disable=SC2088 # (a literal ~: awl must refuse it)
+for list in "~/x:secret.txt" "$(for i in $(seq 1 32); do printf 'f%d:' "$i"; done)secret.txt" ".."; do
+  rm -f "$PB/ran"
+  got=$(tool_run "$PB" "$(bash_call 'touch ran')" HOME="$H2" XDG_STATE_HOME="$W/state-bg" AWL_SANDBOX_HIDE="$list")
+  [ ! -e "$PB/ran" ] && grep -q 'awl does not start with part of the list' "$W/terr" && ok "AWL_SANDBOX_HIDE: ${list:0:12}...: awl exits, nothing runs" || bad "AWL_SANDBOX_HIDE unusable entry ${list:0:12}" "$(cat "$W/terr"); $got"
+done
+
+# Instructions in a hidden path never reach the model; git tracking a hidden file is said at the start.
+PA=$W/projagents
+mkdir -p "$PA/private/sub" "$PA/.agents/skills/deploy" && git -C "$PA" init -q
+echo "AGENTSECRET root" >"$PA/AGENTS.md"
+echo "AGENTSECRET private" >"$PA/private/AGENTS.md"
+printf -- '---\nname: deploy\ndescription: SKILLSECRET\n---\nbody\n' >"$PA/.agents/skills/deploy/SKILL.md"
+echo tracked >"$PA/secret.txt" && git -C "$PA" add secret.txt && git -C "$PA" -c user.name=t -c user.email=t@t commit -qm x
+got=$(
+  printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call 'echo INSIDE-ran')" >"$W/ag.json"
+  serve "$W/ag.json"
+  (cd "$PA/private/sub" && HOME="$H2" XDG_STATE_HOME="$W/state-ag" AWL_SANDBOX_HIDE="AGENTS.md:private:.agents:secret.txt" timeout 60 "$AWL" -p go >/dev/null 2>"$W/ag.err")
+  stop
+  cat "$LOG"
+)
+! grep -q 'AGENTSECRET\|SKILLSECRET' <<<"$got" && grep -q INSIDE-ran <<<"$got" && ok "AWL_SANDBOX_HIDE: a hidden AGENTS.md or skill is not loaded into the prompt" || bad "AWL_SANDBOX_HIDE instructions" "$(grep -o 'AGENTSECRET[^\\]*\|SKILLSECRET' <<<"$got" | head -3)"
+grep -q 'AWL_SANDBOX_HIDE: git tracks .*secret.txt' "$W/ag.err" && grep -q 'never remove a hidden path from git' <<<"$got" && ok "AWL_SANDBOX_HIDE: a hidden path git tracks is named at the start; the model is told not to remove it from git" || bad "AWL_SANDBOX_HIDE git warning" "$(cat "$W/ag.err")"
 
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }

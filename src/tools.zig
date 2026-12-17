@@ -1430,6 +1430,13 @@ fn sandboxReady(out: *Buf) bool {
         return false;
     }
     if (!sandbox.on) return true;
+    if (sandbox.hideProblem()) |why| { // the user's to fix: AWL_SANDBOX=off would not help
+        out.print("not run: {s}. Tell the user; do not try to work around it.", .{why});
+        ui.note("{s}", .{why});
+        sandbox.stop(); // and nothing started before it goes on
+        refuse(.sandbox);
+        return false;
+    }
     if (sandbox.ready()) |why| {
         out.print("not run: {s}. Tell the user; AWL_SANDBOX=off runs commands unsandboxed.", .{why});
         refuse(.sandbox);
@@ -3225,15 +3232,16 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
     var pb: [128]u8 = undefined;
     const proj = try std.fmt.bufPrint(&pb, "{s}/hp", .{d});
     const saved = .{ sandbox.root, sys.envp };
+    var hwb: [4400]u8 = undefined;
     defer {
         sandbox.root = saved[0];
         sys.envp = &.{};
-        sandbox.findHidden();
+        _ = sandbox.findHidden(&hwb);
         sys.envp = saved[1];
     }
     sandbox.root = proj;
     sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys:later.env"};
-    sandbox.findHidden();
+    _ = sandbox.findHidden(&hwb);
     var fb: [64]u8 = undefined;
     var ab: [512]u8 = undefined;
     for ([_]bool{ false, true }) |e| {

@@ -406,10 +406,22 @@ fn welcome() void {
     if (sandbox.missing) {
         ui.note("no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)", .{});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
-    const hid = sandbox.hiddenPaths().len;
-    if (hid > 0 and !sandbox.enforce) {
-        ui.note("AWL_SANDBOX_HIDE: read, write and edit refuse {d} path{s}, but with AWL_SANDBOX=off commands can still read them", .{ hid, if (hid == 1) "" else "s" });
-    } else if (hid > 0) ui.note("AWL_SANDBOX_HIDE: {d} path{s} hidden from the model", .{ hid, if (hid == 1) "" else "s" });
+    const hp = sandbox.hiddenPaths();
+    if (hp.len == 0) return;
+    // each as resolved: started in a subfolder, `.env` is the project's (git root's) .env
+    b.reset();
+    for (hp, 0..) |h, i| {
+        if (i == 8) {
+            b.print(" and {d} more", .{hp.len - 8});
+            break;
+        }
+        b.print("{s}{s}", .{ if (i > 0) ", " else "", h });
+    }
+    if (!sandbox.enforce) {
+        ui.note("AWL_SANDBOX_HIDE: read, write and edit refuse {s}; with AWL_SANDBOX=off commands can still read them", .{b.items()});
+    } else ui.note("AWL_SANDBOX_HIDE: hidden from the model: {s}", .{b.items()});
+    if (sandbox.hiddenInGit().len > 0) ui.note("{s}", .{sandbox.hiddenInGit()});
+    if (sandbox.on) if (sandbox.hideProblem()) |why| ui.note("{s}", .{why});
 }
 
 fn modeColor() []const u8 {

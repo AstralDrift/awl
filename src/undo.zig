@@ -1747,15 +1747,16 @@ fn shTest(cmd: [*:0]const u8) void {
 test "AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never writes or removes them" {
     var nb: [96]u8 = undefined;
     const saved = .{ sandbox.root, sys.envp };
+    var hwb: [4400]u8 = undefined;
     defer {
         sandbox.root = saved[0];
         sys.envp = &.{};
-        sandbox.findHidden();
+        _ = sandbox.findHidden(&hwb);
         sys.envp = saved[1];
     }
     sandbox.root = try std.fmt.bufPrint(&nb, "/tmp/awl-undo-{d}-hide", .{linux.getpid()});
     sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys"};
-    sandbox.findHidden();
+    _ = sandbox.findHidden(&hwb);
     var f = Fix{};
     try f.init("hide");
     defer f.deinit();
