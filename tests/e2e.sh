@@ -1561,6 +1561,9 @@ assert sys.argv[2] == "finished", sys.argv[2]
 assert r[0]["max_tokens"] == 65536, r[0].get("max_tokens")
 assert "output token limit" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
 assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_template_kwargs" not in r[0], [x.get("chat_template_kwargs") for x in r]
+# the Qwen4 template raises on enable_thinking=false with an effort (fake_sse.py: a 500): sent again once without it
+assert len(r) == 3 and [x.get("reasoning_effort") for x in r] == ["medium", "medium", None], [x.get("reasoning_effort") for x in r]
+assert r[2]["messages"] == r[1]["messages"] and r[2].get("chat_template_kwargs") == {"enable_thinking": False}
 assert all("reasoning_content" not in m for m in r[1]["messages"] if m["role"] == "assistant"), "cut-off reasoning was sent back"
 EOF2
 stop
@@ -1572,9 +1575,10 @@ python3 - "$LOG" "$out" <<'EOF2' && ok "AWL_THINK_MAX stops long thinking, keeps
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "acted", sys.argv[2]
-assert len(r) == 2, len(r)
+assert len(r) == 3, len(r)  # the no-think request is refused by the template once (fake_sse.py), then sent without the effort
 assert "budget" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
 assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_template_kwargs" not in r[0]
+assert [x.get("reasoning_effort") for x in r] == ["medium", "medium", None], [x.get("reasoning_effort") for x in r]
 a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
 assert a.get("reasoning_content", "").startswith("plan step") and 40 < len(a["reasoning_content"]) < 100, a
 EOF2
@@ -1596,9 +1600,36 @@ out=$(cd "$W" && AWL_THINK_BUDGET=1024 "$AWL" -p go 2>/dev/null)
 python3 -c "import json,sys; r=json.loads(open(sys.argv[1]).readline()); assert r.get('custom_params') == {'thinking_budget': 1024}, r.get('custom_params')" "$LOG" && ok "AWL_THINK_BUDGET sends custom_params" || bad "think budget" "$out"
 stop
 # AWL_THINKING=off asks every request for no thinking
+# a server that takes enable_thinking=false with an effort (vLLM, OpenAI-shaped) keeps getting the effort: low stays low
+serve "$W/hi.json" --pair 1
+out=$(cd "$W" && AWL_THINKING=off AWL_REASONING=low "$AWL" -p go 2>/dev/null)
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1 and r[0].get('chat_template_kwargs') == {'enable_thinking': False} and r[0].get('reasoning_effort') == 'low', r[0].get('reasoning_effort')" "$LOG" && [ "$out" = "héllo ✓ there" ] && ok "AWL_THINKING=off sends enable_thinking false, keeps the effort" || bad "thinking off" "$out"
+stop
+# a template that raises on the pair (llama.cpp's Qwen4, a 500): sent again once without the effort, and later
+# no-think requests leave it out (until /model)
+echo '[{"tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]}, {"content": "done"}]' > "$W/pair.json"
+serve "$W/pair.json"
+out=$(cd "$W" && AWL_THINKING=off "$AWL" -p go 2>"$W/o")
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert [x.get('reasoning_effort') for x in r] == ['medium', None, None], [x.get('reasoning_effort') for x in r]" "$LOG" && [ "$out" = "done" ] && grep -q "template refused reasoning_effort without thinking" "$W/o" && ok "template 500 on the no-think pair: once more without the effort, then always without" || bad "no-think pair" "$out $(tail -3 "$W/o")"
+stop
+# another template exception on a no-think request ("bad role") keeps the effort: no note, no resend
+python3 -c "import json; print(json.dumps([{'status': 500, 'body': json.dumps({'error': {'code': 500, 'message': 'Error: Jinja Exception: bad role'}})}, {'content': 'never'}]))" > "$W/role.json"
+serve "$W/role.json" --pair 1
+out=$(cd "$W" && AWL_THINKING=off "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert [x.get('reasoning_effort') for x in r] == ['medium'], [x.get('reasoning_effort') for x in r]" "$LOG" && [ $rc -eq 1 ] && ! grep -q "template refused" "$W/o" && ok "another template 500 on a no-think request: the effort stays, no resend" || bad "no-think other template error" "rc=$rc $(tail -3 "$W/o")"
+stop
+# a quote in the effort is refused where it is read: the request stays valid JSON
 serve "$W/hi.json"
-out=$(cd "$W" && AWL_THINKING=off "$AWL" -p go 2>/dev/null)
-python3 -c "import json,sys; r=json.loads(open(sys.argv[1]).readline()); assert r.get('chat_template_kwargs') == {'enable_thinking': False}, r.get('chat_template_kwargs')" "$LOG" && ok "AWL_THINKING=off sends enable_thinking false" || bad "thinking off" "$out"
+out=$(cd "$W" && "$AWL" --effort 'lo"w' -p go 2>"$W/o")
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1 and 'reasoning_effort' not in r[0], r[0].get('reasoning_effort')" "$LOG" && [ "$out" = "héllo ✓ there" ] && ok "an effort with a quote is not sent" || bad "effort quote" "$out $(tail -2 "$W/o")"
+stop
+# a chat template's exception (llama.cpp: HTTP 500 "Jinja Exception") fails the same way every time: not retried
+python3 -c "import json; print(json.dumps([{'status': 500, 'body': json.dumps({'error': {'code': 500, 'message': '\\n------------\\nWhile executing CallExpression at line 9, column 4 in source:\\n...{{- raise_exception(\\'bad role\\') -}}\\n   ^\\nError: Jinja Exception: bad role', 'type': 'server_error'}})}, {'content': 'never'}]))" > "$W/jinja.json"
+serve "$W/jinja.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 1 ] && ! grep -q "retry 1/" "$W/o" && grep -q "model error: HTTP 500: .*Jinja Exception: bad role" "$W/o" && ok "template 500 fails at once, not retried" || bad "template 500" "rc=$rc requests=$(wc -l <"$LOG") $(cat "$W/o")"
 stop
 # a call cut off mid-arguments goes back to the server as {} (templates iterate arguments as a mapping)
 echo '[{"tool_calls": [{"name": "write", "arguments": "{\"path\": \"cut2.txt\""}], "finish": "length"}, {"content": "finished"}]' > "$W/cutargs.json"
