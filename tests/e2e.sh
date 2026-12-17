@@ -1604,11 +1604,18 @@ out=$(cd "$W" && AWL_THINKING=off AWL_REASONING=low "$AWL" -p go 2>/dev/null)
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1 and r[0].get('chat_template_kwargs') == {'enable_thinking': False} and r[0].get('reasoning_effort') == 'low', r[0].get('reasoning_effort')" "$LOG" && [ "$out" = "héllo ✓ there" ] && ok "AWL_THINKING=off sends enable_thinking false, keeps the effort" || bad "thinking off" "$out"
 stop
 # a template that raises on the pair (llama.cpp's Qwen4, a 500): sent again once without the effort, and later
-# no-think requests of the run leave it out
+# no-think requests leave it out (until /model)
 echo '[{"tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]}, {"content": "done"}]' > "$W/pair.json"
 serve "$W/pair.json"
 out=$(cd "$W" && AWL_THINKING=off "$AWL" -p go 2>"$W/o")
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert [x.get('reasoning_effort') for x in r] == ['medium', None, None], [x.get('reasoning_effort') for x in r]" "$LOG" && [ "$out" = "done" ] && grep -q "template refused reasoning_effort without thinking" "$W/o" && ok "template 500 on the no-think pair: once more without the effort, then always without" || bad "no-think pair" "$out $(tail -3 "$W/o")"
+stop
+# another template exception on a no-think request ("bad role") keeps the effort: no note, no resend
+python3 -c "import json; print(json.dumps([{'status': 500, 'body': json.dumps({'error': {'code': 500, 'message': 'Error: Jinja Exception: bad role'}})}, {'content': 'never'}]))" > "$W/role.json"
+serve "$W/role.json" --pair 1
+out=$(cd "$W" && AWL_THINKING=off "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert [x.get('reasoning_effort') for x in r] == ['medium'], [x.get('reasoning_effort') for x in r]" "$LOG" && [ $rc -eq 1 ] && ! grep -q "template refused" "$W/o" && ok "another template 500 on a no-think request: the effort stays, no resend" || bad "no-think other template error" "rc=$rc $(tail -3 "$W/o")"
 stop
 # a quote in the effort is refused where it is read: the request stays valid JSON
 serve "$W/hi.json"

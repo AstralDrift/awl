@@ -10,7 +10,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 mid-thought, past `AWL_THINK_MAX`, or under `AWL_THINKING=off`, awl sent `enable_thinking: false` with its
 `reasoning_effort`; that template raises on the pair (HTTP 500), awl retried it five times and the run failed
 (12 arena sessions on 12-16). Now that 500 sends the request once more without the effort, and later no-think
-requests of the run leave it out; servers that take the pair (vLLM, OpenAI-shaped) still get the effort. A 500
+requests leave it out until `/model`; servers that take the pair (vLLM, OpenAI-shaped) still get the effort. A 500
 from any other chat template exception (`Jinja Exception`) is not retried, and an effort with a quote or
 backslash is not sent.
 

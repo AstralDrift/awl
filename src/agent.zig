@@ -242,6 +242,7 @@ pub fn setModel(name: []const u8) void {
     @memcpy(model_b[0..k], name[0..k]);
     cfg.model = model_b[0..k];
     listedVision(null); // another model may see: try again (AWL_VISION=0 still holds)
+    no_think_effort = false; // another model's template may take the pair
     images_ok = false;
     const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse return;
     var tail = Buf.init(head.len);
@@ -835,7 +836,6 @@ fn runSteps() Outcome {
     var step: usize = 0;
     var forced = false; // one forced compaction per run after a "too long" rejection
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
-    no_think_effort = false;
     var waited_out = false; // waited for background work with none finishing
     ui.newTurn();
     while (step < max_steps) : (step += 1) {
@@ -1310,9 +1310,15 @@ fn capImages() void {
     if (k > 0) ui.note("{d} old images left out of the request (over {d} MB of images)", .{ k, image.max_request_bytes >> 20 });
 }
 
-/// A no-think request got a template error for carrying reasoning_effort: no-think requests of this run
-/// leave it out. Not from the start: OpenAI-shaped servers read the effort and ignore enable_thinking.
+/// A no-think request got a template error for carrying reasoning_effort: no-think requests leave it out
+/// until /model. Not from the start: OpenAI-shaped servers read the effort and ignore enable_thinking.
 var no_think_effort = false;
+
+/// The last error names the effort or thinking (a template's other exceptions, "bad role", do not).
+fn aboutThinking() bool {
+    const d = llm.detail[0..llm.detail_len];
+    return std.ascii.indexOfIgnoreCase(d, "reasoning") != null or std.ascii.indexOfIgnoreCase(d, "thinking") != null;
+}
 
 /// Where `,"reasoning_effort":"…"` is in the request head: its start and end.
 fn effortAt(h: []const u8) ?[2]usize {
@@ -1396,7 +1402,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 continue;
             }
             // the Qwen4 template in llama.cpp raises on enable_thinking=false with an effort (HTTP 500): once without it
-            if (e == error.Status and llm.template_err and no_think and with_effort) {
+            if (e == error.Status and llm.template_err and no_think and with_effort and aboutThinking()) {
                 no_think_effort = true;
                 ui.note("the server's template refused reasoning_effort without thinking: left out", .{});
                 attempt -|= 1;
