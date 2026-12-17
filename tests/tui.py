@@ -558,7 +558,7 @@ def mcp_approval():
     p9, f9 = pty.fork()
     if p9 == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port9}", AWL_MODE="auto", AWL_MCP=os.path.join(m, "mcp.json")))
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port9}", AWL_MODE="auto", AWL_MCP=os.path.join(m, "mcp.json"), XDG_STATE_HOME=os.path.join(m, "state")))  # (a state folder under /tmp starts no server)
     out = [b""]
 
     def until(pat, t=5.0):

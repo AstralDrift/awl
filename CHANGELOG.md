@@ -20,8 +20,9 @@ awl. The servers run as you, outside the sandbox, so every call asks y/n in ever
 -p` starts none unless in Full access, and `AWL_NETWORK=off` starts none. Nothing the model's commands write is
 run: a config or program they can write is refused; a server runs in its config's folder with a `PATH` without
 their folders, without code-loading variables (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `GIT_*`, ...) or
-variables naming a place they write, and with its own temporary folder and caches (docs/safety.md). `/mcp`
-lists the servers, their state and tools. No HTTP transport yet.
+variables naming a place they write, and with its own temporary folder and caches; none starts while awl's
+session folder is in a folder commands can write, and the config, which holds tokens, is hidden from them
+(docs/safety.md). `/mcp` lists the servers, their state and tools. No HTTP transport yet.
 
 **`/undo` and rewind put back what commands changed.** Before and after each of a turn's commands, awl
 records the working directory as a tree in a git repository of its own (`~/.local/state/awl/sessions/undo/`,

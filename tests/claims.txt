@@ -217,6 +217,11 @@ tests/e2e.sh | a server's temporary files are not in the /tmp commands share | a
 src/mcp.zig | test "envFor: a variable that names a place commands can write is left out | a variable naming a place commands can write is dropped from an MCP server's environment unless its config sets it
 src/mcp.zig | test "send: a message cut off | an MCP server a message to was cut off is stopped
 tests/e2e.sh | a server with over 256 env variables is refused | an MCP server with over 256 env variables is refused
+tests/e2e.sh | no server starts while awl's session folder is in a folder commands can write | no MCP server starts while a folder around awl's session folder is one commands can write
+tests/e2e.sh | a state folder in AWL_SANDBOX_WRITE or /tmp cannot be moved aside by commands | commands cannot move awl's state folder aside where AWL_SANDBOX_WRITE or /tmp holds it
+tests/e2e.sh | with the project the home, the state folder cannot be moved aside or planted | commands cannot move awl's state folder aside or plant its MCP caches, even with the project the home
+tests/e2e.sh | the config, which holds tokens, is hidden from commands and read | the MCP config is hidden from commands and read, at ~/.config/awl/mcp.json and at AWL_MCP's path
+src/mcp.zig | test "interpreter: a script whose #! (or the program its env runs) commands can write does not start | an MCP server script whose #! interpreter, or env's program, commands can write does not start
 src/mcp.zig | test "envFor: awl's environment without AWL_* and code-loading variables | variables that point code loading at a folder are dropped from an MCP server's environment unless its config sets them
 src/mcp.zig | test "setup: PATH without folders commands can write, own caches | an MCP server's PATH skips folders commands can write, and its caches are its own
 tests/e2e.sh | floods stdout at start times out | an MCP server that writes lines forever is stopped at AWL_MCP_TIMEOUT, at start or in a call

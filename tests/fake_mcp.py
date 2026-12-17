@@ -86,6 +86,7 @@ for line in sys.stdin:
         elif name == "env":
             where = {k: os.environ.get(k) for k in WHERE}
             where["cwd"] = os.getcwd()
+            where["tmpmode"] = oct(os.stat(os.environ["TMPDIR"]).st_mode & 0o777) if os.path.isdir(os.environ.get("TMPDIR", "")) else None
             out({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "env: " + json.dumps(where, sort_keys=True)}]}})
         elif name == "run":
             fd, p = tempfile.mkstemp(prefix="runner-", suffix=".sh")

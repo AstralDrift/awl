@@ -38,9 +38,16 @@ var keep_sockets: []const u8 = "";
 
 /// Known secrets in the home folder, for where a mount or an open home would show them. Not a list
 /// to grow: what is not in `mounts` is hidden without being named here.
-const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens" };
+const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens", "/.config/awl/mcp.json" };
 /// Where each of them really is (findMounts): ~/.netrc or ~/.config can be a link into ~/dotfiles.
-var secrets_at: [secrets.len][]const u8 = @splat("");
+/// (and one more: the MCP config awl read, wherever it is: hideSecret)
+var secrets_at: [secrets.len + 1][]const u8 = @splat("");
+var extra_secret_b: [4096]u8 = undefined;
+
+/// `p` holds secrets (the MCP config's tokens): hidden from commands and read, like `secrets`.
+pub fn hideSecret(p: []const u8) void {
+    secrets_at[secrets.len] = resolve(p, &extra_secret_b);
+}
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
 /// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, the
 /// user's skills, and which configs mise trusts (else a trusted project's [env] stops every shim). Each names the part without credentials (~/.local/share/uv/credentials).
@@ -110,7 +117,7 @@ fn findMounts() void {
     n_mounts = 0;
     mounts_used = 0;
     var pb: [4200]u8 = undefined;
-    for (secrets, &secrets_at) |c, *at| {
+    for (secrets, secrets_at[0..secrets.len]) |c, *at| {
         at.* = "";
         if (home.len == 0) continue;
         const p = inHome(&pb, c) orelse continue;
@@ -695,6 +702,21 @@ fn options(a: *Args, with_net: bool) void {
     for (mounts[0..n_mounts]) |m| if (!m.rw) a.bindAt("--ro-bind", m.real, m.at);
     a.bindIf("--bind", root);
     for (mounts[0..n_mounts]) |m| if (m.rw) a.bindAt("--bind", m.real, m.at);
+    // The session folder's folders that commands could rename (in a folder they write: a project
+    // that is the home, a state folder under /tmp) are mount points, which no rename moves: else
+    // a command moves the state folder aside and puts its own in its place, with what the next
+    // session's MCP servers load. The mounts in one go on top of it again; the masks come after.
+    if (sessions.len > 0) session.mkdirs(sessions); // else a command could make it, and fill it
+    var i: usize = 1;
+    while (std.mem.indexOfScalarPos(u8, sessions, i, '/')) |e| : (i = e + 1) {
+        const d = sessions[0..e];
+        if (!writable(sessions[0 .. i - 1 + @intFromBool(i == 1)]) or std.mem.eql(u8, d, root)) continue;
+        a.bindIf("--bind", d);
+        if (std.mem.eql(u8, std.fs.path.dirname(d) orelse "", "/tmp")) scanSockets(a, d, 0, false, false); // as maskTmpSockets did
+        for (mounts[0..n_mounts]) |m| if (!m.rw and under(m.at, d)) a.bindAt("--ro-bind", m.real, m.at);
+        if (under(root, d)) a.bindIf("--bind", root);
+        for (mounts[0..n_mounts]) |m| if (m.rw and under(m.at, d)) a.bindAt("--bind", m.real, m.at);
+    }
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     for (secrets_at) |s| {
         if (!closed or !under(s, home) or under(s, root)) a.mask(s, s);
@@ -1547,6 +1569,14 @@ fn inSecrets(p: []const u8) bool {
     return false;
 }
 
+/// A folder around awl's session folder that commands can write (this session's sandbox).
+pub fn sessionsExposed() bool {
+    if (!enforce or sessions.len == 0) return false;
+    var i: usize = 1;
+    while (std.mem.indexOfScalarPos(u8, sessions, i, '/')) |e| : (i = e + 1) if (writable(sessions[0..e])) return true;
+    return false;
+}
+
 /// `p` (resolved) is in awl's session folder.
 fn inSessions(p: []const u8) bool {
     if (sessions.len == 0) return false;
@@ -1637,7 +1667,18 @@ test "sandbox: write rule and path normalization" {
     // a writable place that contains secrets or session files does not make them writable
     try t.expect(!writable("/home/u/.local/state/awl/sessions/20261030-120000-7.answer"));
     try t.expect(!writable("/home/u/.local/state/awl/sessions/view-42.txt"));
+    // MCP: the config holds tokens; servers load from the session folder, so none may start while
+    // a folder around it is one commands write
+    try t.expect(hidden("/home/u/.config/awl/mcp.json"));
+    try t.expect(!hidden("/srv/cfg/mcp.json"));
+    hideSecret("/srv/cfg/mcp.json");
+    defer secrets_at[secrets.len] = "";
+    try t.expect(hidden("/srv/cfg/mcp.json") and !writable("/srv/cfg/mcp.json") and !hidden("/srv/cfg/x"));
+    try t.expect(!sessionsExposed());
+    testHome("/home/u", "/home/u/proj", &.{"AWL_SANDBOX_WRITE=/home/u/.local/state"});
+    try t.expect(sessionsExposed());
     testHome("/home/u", "/home/u", &.{});
+    try t.expect(sessionsExposed());
     try t.expect(writable("/home/u/notes.txt"));
     try t.expect(!hidden("/home/u/notes.txt"));
     try t.expect(hidden("/home/u/.netrc"));

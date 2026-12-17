@@ -11,7 +11,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_KEY_CMD` | unset | shell command that prints a bearer token; run at start, again before 30 minutes are up and when the server answers 401 (e.g. `gcloud auth print-access-token`) |
 | `AWL_AGY` | `~/.local/bin/agy`, `/usr/local/bin/agy`, `/usr/bin/agy` | the agy tool: an absolute path to Antigravity's `agy` CLI, or `off` for none; never `PATH`, and never a path the model's commands can write ([agy.md](agy.md)) |
 | `AWL_AGY_MODEL` | agy's default | `--model` for the agy tool's calls; `/agy model NAME` or a call's own `model` overrides it |
-| `AWL_MCP` | `~/.config/awl/mcp.json` | the MCP servers' config file (an absolute path), read instead of the user's and the project's; `off` starts none ([below](#mcp-servers)) |
+| `AWL_MCP` | `~/.config/awl/mcp.json` | the MCP servers' config file (an absolute path), read instead of `~/.config/awl/mcp.json`; `off` starts none ([below](#mcp-servers)) |
 | `AWL_MCP_TIMEOUT` | 60 | seconds an MCP server may take to start (initialize, then tools/list) and to answer one call |
 | `AWL_MAX_STEPS` | 200 | model calls per prompt (at least 1) |
 | `AWL_RETRIES` | 5 | retries for transient model errors |
@@ -86,10 +86,10 @@ others use, so an existing one can be pasted as it is:
   (added to awl's environment; a `PATH` there is also where `command` is looked for), and
   `"disabled": true` to keep one without starting it; at most 256 `env` variables. A server runs in
   its config file's folder, with awl's environment less the `AWL_` variables, those that point code
-  loading at a folder (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `npm_config_*`, `UV_*`, `GIT_*`,
-  `SSL_CERT_FILE` and others, listed in [safety.md](safety.md)) and any whose value names a place the
-  model's commands can write; a `PATH` without those places; its temporary files in
-  `~/.local/state/awl/sessions/mcp-tmp`; and caches of its own in `.../sessions/mcp-cache`
+  loading at a folder (`PYTHONPATH`, `NODE_OPTIONS`, `VIRTUAL_ENV`, `npm_config_*`, `UV_*`, `GIT_*`
+  and others, listed in [safety.md](safety.md)) and any whose value names a place the model's
+  commands can write; a `PATH` without those places; its temporary files in a folder of this run's
+  own in `~/.local/state/awl/sessions`; and caches of its own in `.../sessions/mcp-cache`
   (`XDG_CACHE_HOME`, `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`, and the browser caches of
   puppeteer, Cypress, Selenium and Playwright): the first `npx -y` or `uvx` downloads its package
   there once. Its `env` can set any of these. Names are 1 to 32 letters,
@@ -117,5 +117,7 @@ others use, so an existing one can be pasted as it is:
   emptied past 1 MB), never to the terminal. `/mcp` lists the servers, their state, tool counts and
   why one failed.
 - **Not started**: in a subagent (the agent and advisor tools), under `AWL_NETWORK=off`, and when a
-  config or a program is somewhere the model's commands can write (as this session's sandbox sees
-  it: see [safety.md](safety.md) for a server under another project).
+  config, a program or its `#!` interpreter is somewhere the model's commands can write (as this
+  session's sandbox sees it: see [safety.md](safety.md) for a server under another project), and
+  while awl's session folder is in a folder they can write (a project that is the home, a state
+  folder under `/tmp`). The config is hidden from them: it holds tokens.

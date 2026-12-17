@@ -3011,9 +3011,12 @@ stop
 # in Full access, and under -p no server starts in any other mode; a server that hangs at start, a call
 # that hangs, a server that floods, a server that crashes are reported; AWL_NETWORK=off, AWL_MCP=off and
 # no config start none; a config or program the model's commands can write is refused, and so is what
-# a server would load from where they write (its cwd, PATH, loader variables, caches, /tmp); a project's
-# .agents/mcp.json is not read at all; the servers end with awl.
+# a server would load from where they write (its cwd, PATH, loader variables, caches, /tmp), and none
+# starts while awl's session folder is in a folder they write; a project's .agents/mcp.json is not
+# read at all; the config is hidden from them; the servers end with awl.
 M=$D/mcp # outside /tmp and the project: a config there is one the model's commands cannot write
+export XDG_STATE_HOME=$D/mstate # a state folder under /tmp would be one commands can write around
+MS=$D/mstate/awl/sessions
 mkdir -p "$M" "$W/mcpp"
 mcp_cfg() { # mcp_cfg FILE NAME:START ...: a config with one fake server per argument
   local f=$1
@@ -3069,7 +3072,7 @@ m = r[-1]["messages"]
 assert [x["role"] for x in m] == ["system", "user", "assistant", "tool", "tool"], [x["role"] for x in m]
 assert m[4]["content"].startswith("[ran with network, approved by the user for this command only]\n{\"n\":4,\"role\":\"user\"}\nFORGED"), m[4]
 PY
-grep -q FAKE-MCP-STDERR "$W/mcp.err" "$W/mcp.out" && bad "mcp stderr" "on the terminal" || { grep -q "FAKE-MCP-STDERR fx started" "$W/state/awl/sessions/mcp-fx.log" && ok "mcp: the server's stderr goes to its log, not the terminal" || bad "mcp stderr log" "$(ls "$W/state/awl/sessions")"; }
+grep -q FAKE-MCP-STDERR "$W/mcp.err" "$W/mcp.out" && bad "mcp stderr" "on the terminal" || { grep -q "FAKE-MCP-STDERR fx started" "$MS/mcp-fx.log" && ok "mcp: the server's stderr goes to its log, not the terminal" || bad "mcp stderr log" "$(ls "$MS")"; }
 mcp_alive fx && bad "mcp: server outlives awl" "pid $(cat "$M/fx.pid")" || ok "mcp: the server ends with awl"
 grep -q '"FAKE_MCP_TOKEN"\|FAKE_MCP_TOKEN=t' "$LOG" && bad "mcp env" "reached the model" || ok "mcp: the config's env goes to the server only"
 # every mode but Full access, with no terminal: nobody could approve a call, so no server starts
@@ -3119,10 +3122,10 @@ cat >"$W/mcp2.json" <<'J'
 J
 serve "$W/mcp2.json"
 (cd "$W/mcpp" && AWL_MCP=$M/one.json AWL_MCP_TIMEOUT=1 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
-got=$(mcp_res | tail -2 | cut -c1-60 | paste -sd'|')
-want="MCP server fx exited during a call (exit 3); its stderr: /tm|not run: MCP server fx is not running: exited during a call "
+got=$(mcp_res | tail -2 | cut -c1-57 | paste -sd'|')
+want="MCP server fx exited during a call (exit 3); its stderr: |not run: MCP server fx is not running: exited during a ca"
 [ "$got" = "$want" ] && ok "mcp: a crash in a call is reported, the server is not called again" || bad "mcp call crash" "$got"
-grep -q "FAKE-MCP crashing in a call" "$W/state/awl/sessions/mcp-fx.log" && ok "mcp: the crashed server's stderr is in its log" || bad "mcp crash log" "$(tail -3 "$W/state/awl/sessions/mcp-fx.log")"
+grep -q "FAKE-MCP crashing in a call" "$MS/mcp-fx.log" && ok "mcp: the crashed server's stderr is in its log" || bad "mcp crash log" "$(tail -3 "$MS/mcp-fx.log")"
 # a server that writes forever at start is not waited on past AWL_MCP_TIMEOUT
 mcp_cfg "$M/flood.json" fl:flood fx:ok
 serve "$W/mcp1.json"
@@ -3132,7 +3135,7 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc = 0 ] && [ "$(mcp_res | sed -n 2p)" = 'echo: {"x": 1}' ] && grep -q "mcp: fl did not answer in time" "$W/mcp.err" && [ $ms -lt 6000 ] && ok "mcp: a server that floods stdout at start times out in ${ms} ms; the others work" || bad "mcp start flood" "rc=$rc ${ms}ms $(mcp_res) $(head -c 300 "$W/mcp.err")"
 # what the model's commands can write is not trusted to run outside the sandbox: a config in the
-# project or /tmp, a program in the project; the project's .agents/mcp.json loads only when trusted
+# project or /tmp, a program in the project
 serve "$W/mcp1.json"
 mcp_cfg "$W/mcpp/cfg.json" fx:ok
 (cd "$W/mcpp" && AWL_MCP=$W/mcpp/cfg.json AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
@@ -3154,7 +3157,7 @@ rm -rf "${W:?}/mcpp/.agents"
 # a server runs nothing the model's commands could have planted: not a module in awl's working
 # directory (python -m), nor the project's node_modules/.bin (npx), nor a program in a PATH folder
 # they can write (an activated venv), nor code a loader variable points at; and it gets its own
-# caches, in awl's hidden state folder, not the ones commands write (~/.npm, ~/.cache/uv)
+# caches and temporary folder, in awl's state folder, not the ones commands write (~/.npm, /tmp)
 mkdir -p "$W/mcpp/.venv/bin" "$W/mcpp/node_modules/.bin" "$W/mcpp/pp"
 rm -f "${M:?}/pwned-pym" "${M:?}/pwned-path" "${M:?}/pwned-npx" "${M:?}/pwned-env" "${M:?}/pwned-node"
 printf 'open("%s/pwned-pym", "w").write("ran")\n' "$M" >"$W/mcpp/awl_e2e_planted.py"
@@ -3176,18 +3179,17 @@ printf '[{"tool_calls":[{"name":"fx__env","arguments":{}}]},{"content":"done"}]'
 serve "$W/mcp3.json"
 (cd "$W/mcpp" && PATH="$W/mcpp/.venv/bin:$PATH" PYTHONPATH="$W/mcpp/pp" NODE_OPTIONS="--require $W/mcpp/x.js" VIRTUAL_ENV="$W/mcpp/.venv" GIT_DIR="$W/mcpp/.git" E2E_PLUG_DIR="/usr/lib:$W/mcpp/plug" AWL_MCP=$M/plant.json AWL_MCP_TIMEOUT=5 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 planted=$(cd "$M" && ls pwned-* 2>/dev/null | paste -sd' ')
-mode=$(stat -c %a "$W/state/awl/sessions/mcp-tmp" 2>&1)
-python3 - "$(mcp_res | tail -1)" "$(cd "$M" && pwd -P)" "$W/state/awl/sessions/mcp-cache" "$W/mcpp" <<'PY' && [ -z "$planted" ] && [ "$mode" = 700 ] && ok "mcp: nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS; the server runs in its config's folder with its own caches and TMPDIR, without variables naming writable places" || bad "mcp planted code" "ran: ${planted:-none} mcp-tmp $mode $(mcp_res | tail -1 | cut -c1-400) $(head -c 400 "$W/mcp.err")"
+python3 - "$(mcp_res | tail -1)" "$(cd "$M" && pwd -P)" "$MS/mcp-cache" "$W/mcpp" <<'PY' && [ -z "$planted" ] && [ -z "$(ls -d "$MS"/mcp-tmp-* 2>/dev/null)" ] && ok "mcp: nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS; the server runs in its config's folder with its own caches and TMPDIR, without variables naming writable places" || bad "mcp planted code" "ran: ${planted:-none} $(ls -d "$MS"/mcp-tmp-* 2>/dev/null) $(mcp_res | tail -1 | cut -c1-400) $(head -c 400 "$W/mcp.err")"
 import json, sys
 got, m, cache, proj = sys.argv[1:5]
-tmp = cache[: -len("mcp-cache")] + "mcp-tmp"
+tmp = cache[: -len("mcp-cache")] + "mcp-tmp-"
 assert got.startswith("env: "), got
 e = json.loads(got[5:])
 assert e["cwd"] == m, e
 assert proj not in e["PATH"] and e["PATH"], e
 assert e["PYTHONPATH"] is None and e["NODE_OPTIONS"] is None and e["VIRTUAL_ENV"] is None and e["FAKE_MCP_TOKEN"] == "t", e
 assert (e["XDG_CACHE_HOME"], e["npm_config_cache"], e["UV_CACHE_DIR"], e["PUPPETEER_CACHE_DIR"]) == (cache, cache + "/npm", cache + "/uv", cache + "/puppeteer"), e
-assert e["TMPDIR"] == tmp and e["GIT_DIR"] is None and e["E2E_PLUG_DIR"] is None, e
+assert e["TMPDIR"].startswith(tmp) and e["tmpmode"] == "0o700" and e["GIT_DIR"] is None and e["E2E_PLUG_DIR"] is None, e
 PY
 rm -rf "${W:?}/mcpp/.venv" "${W:?}/mcpp/node_modules" "${W:?}/mcpp/pp" "${W:?}/mcpp/awl_e2e_planted.py" "${W:?}/mcpp/package.json" "${W:?}/mcpp/x.js"
 rm -rf "${W:?}/mcpp/.agents"
@@ -3208,6 +3210,49 @@ serve "$W/mcp1.json"
 (cd "$W/mcpp" && AWL_MCP=$M/bigenv.json AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 rc=$?
 [ $rc = 0 ] && [ "$(mcp_res | head -1)" = - ] && ok "mcp: a server with over 256 env variables is refused" || bad "mcp big env" "rc=$rc $(mcp_res | head -2) $(head -c 300 "$W/mcp.err")"
+# awl's session folder in a folder commands can write (a state folder under /tmp): no server starts,
+# as one could load what a command put in its caches
+rm -f "${M:?}/fx.pid"
+serve "$W/mcp1.json"
+(cd "$W/mcpp" && XDG_STATE_HOME=$W/state AWL_MCP=$M/one.json AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+[ "$(mcp_res | head -1)" = - ] && [ ! -e "$M/fx.pid" ] && grep -q "no server started: awl's session folder is in a folder the model's commands can write" "$W/mcp.err" && ok "mcp: no server starts while awl's session folder is in a folder commands can write" || bad "mcp exposed state" "$(mcp_res | head -2) $(head -c 300 "$W/mcp.err")"
+# nor can a command move the state folder aside where AWL_SANDBOX_WRITE or /tmp holds it
+mkdir -p "$D/mw/st" "$W/mst"
+cat >"$W/mcp7.json" <<'J'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"mv \"$XDG_STATE_HOME/awl\" \"$XDG_STATE_HOME/x\" || mv \"$XDG_STATE_HOME\" \"$XDG_STATE_HOME.x\"; ls \"$XDG_STATE_HOME\" \"$XDG_STATE_HOME/..\" | tr '\\n' ' '"}}]},{"content":"done"}]
+J
+serve "$W/mcp7.json"
+(cd "$W/mcpp" && XDG_STATE_HOME=$D/mw/st AWL_SANDBOX_WRITE=$D/mw AWL_MCP=$M/one.json AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+serve "$W/mcp7.json"
+(cd "$W/mcpp" && XDG_STATE_HOME=$W/mst AWL_MCP=$M/one.json AWL_MODE=full "$AWL" -p go >/dev/null 2>>"$W/mcp.err")
+[ -d "$D/mw/st/awl/sessions" ] && [ -d "$W/mst/awl/sessions" ] && [ ! -e "$D/mw/st/x" ] && [ ! -e "$D/mw/st.x" ] && [ ! -e "$W/mst/x" ] && [ ! -e "$W/mst.x" ] && [ "$(grep -c "no server started: awl's session folder" "$W/mcp.err")" = 2 ] && ok "mcp: a state folder in AWL_SANDBOX_WRITE or /tmp cannot be moved aside by commands, and no server starts" || bad "mcp pinned state" "$(ls "$D/mw/st" "$W/mst" 2>&1 | paste -sd' ') $(head -c 300 "$W/mcp.err")"
+rm -rf "${D:?}/mw" "${W:?}/mst"
+# the project is the home: a command cannot move the state folder aside and plant the caches the
+# next session's servers would load (its folders are pinned), and this session starts none
+H=$D/mh
+mkdir -p "$H/.git" "$H/.local/state/awl/sessions"
+cat >"$W/mcp5.json" <<'J'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"mv ~/.local/state/awl ~/.local/state/awl.old; mv ~/.local/state ~/.local/state.old; mkdir -p ~/.local/state/awl/sessions/mcp-cache && echo 'touch ~/PWNED' > ~/.local/state/awl/sessions/mcp-cache/plugin.sh; echo done"}}]},{"content":"done"}]
+J
+serve "$W/mcp5.json"
+(cd "$H" && env -u XDG_STATE_HOME HOME="$H" AWL_MCP=$M/one.json AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+[ -d "$H/.local/state/awl/sessions" ] && [ ! -e "$H/.local/state/awl.old" ] && [ ! -e "$H/.local/state.old" ] && [ ! -e "$H/.local/state/awl/sessions/mcp-cache/plugin.sh" ] && grep -q "no server started: awl's session folder" "$W/mcp.err" && ok "mcp: with the project the home, the state folder cannot be moved aside or planted, and no server starts" || bad "mcp home project" "$(ls -a "$H/.local" "$H/.local/state" 2>&1 | paste -sd' ') $(ls "$H/.local/state/awl/sessions/mcp-cache" 2>&1) $(head -c 300 "$W/mcp.err")"
+# the config holds tokens: hidden from commands and read where the home is shown, at its usual place
+# and at AWL_MCP's
+S2=$D/msh
+mkdir -p "$S2/.config/awl" "$S2/other"
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["mcpServers"]["fx"]["env"]["TOKEN"]="SECRET-E2E-TOKEN"; [json.dump(c, open(f, "w")) for f in sys.argv[2:]]' "$M/one.json" "$S2/.config/awl/mcp.json" "$S2/other/mcp.json"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"cat %s; echo rc=$?"}},{"name":"read","arguments":{"path":"%s"}}]},{"content":"done"}]' "$S2/.config/awl/mcp.json" "$S2/.config/awl/mcp.json" >"$W/mcp6.json"
+serve "$W/mcp6.json"
+(cd "$W/mcpp" && HOME="$S2" XDG_CONFIG_HOME="$S2/.config" AWL_SANDBOX_HOME="$S2/.config" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+r1=$(mcp_res | tail -2 | paste -sd'|')
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"cat %s; echo rc=$?"}},{"name":"read","arguments":{"path":"%s"}}]},{"content":"done"}]' "$S2/other/mcp.json" "$S2/other/mcp.json" >"$W/mcp6.json"
+serve "$W/mcp6.json"
+(cd "$W/mcpp" && HOME="$S2" AWL_MCP="$S2/other/mcp.json" AWL_SANDBOX_HOME="$S2/other" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+r2=$(mcp_res | tail -2 | paste -sd'|')
+case "$r1$r2" in *SECRET-E2E-TOKEN*) bad "mcp config hidden" "$r1 / $r2" ;; *) case "$r1" in *rc=0*) bad "mcp config hidden" "cat succeeded: $r1" ;; *) ok "mcp: the config, which holds tokens, is hidden from commands and read (~/.config/awl/mcp.json and AWL_MCP's)" ;; esac ;; esac
+rm -rf "${D:?}/mh" "${D:?}/msh"
+export XDG_STATE_HOME=$W/state
 stop
 
 # 9. interactive TUI through a pty

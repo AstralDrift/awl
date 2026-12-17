@@ -191,31 +191,46 @@
     which the model's commands can change between sessions. `.agents/` stays guarded, so a command
     cannot add one. A `command` found on `PATH` skips the folders commands can write (a project's
     `.venv/bin`; a relative entry is the project), and a program there, or one a link there leads
-    to, does not start.
+    to, does not start; nor does a script whose `#!` interpreter is there, or whose
+    `#!/usr/bin/env X` finds `X` there first.
+  - *The config is a secret*: `~/.config/awl/mcp.json`, and the file awl read (`AWL_MCP`'s, or
+    under `XDG_CONFIG_HOME`), are hidden from commands and from `read` like `~/.ssh`, even where
+    the home is shown (`AWL_SANDBOX_HOME`, a project that is the home): their `env` holds tokens.
   - *A server loads nothing from where commands write*, as far as awl can tell it where to look:
     - it runs in its config file's folder, not awl's working directory, so `python3 -m NAME` does not
       import a module in the project and `npx` does not run the project's `node_modules/.bin`;
     - its `PATH` is awl's (or its config's) without relative folders and folders commands can write,
       so a `#!/usr/bin/env node` does not find a `node` planted in a project's venv;
-    - variables that point code loading, or trust, at a folder are dropped unless its config's `env`
-      sets them: `PYTHONPATH` and every `PYTHON*`, `NODE_PATH`, `NODE_OPTIONS`,
-      `NODE_EXTRA_CA_CERTS`, `LD_*`, `GCONV_PATH`, `LOCPATH`, `PERL5*`, `PERLLIB`, `RUBYLIB`,
-      `RUBYOPT`, `GEM_*`, `BUNDLE_*`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `npm_config_*`, `UV_*`, `PIP_*`,
-      `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `CLASSPATH`, `JAVA_TOOL_OPTIONS`, `GOFLAGS`, `GOPATH`, `GOENV`,
-      `DENO_DIR`, `GIT_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `LUA_PATH*`,
-      `LUA_CPATH*`, `R_LIBS*`, `TCLLIBPATH`, `JULIA_*`;
-    - so is any other variable (`HOME` aside) whose value, or one of its `:` parts, is an absolute
-      path commands can write: one naming the project or `/tmp` (an `SSH_AUTH_SOCK` under `/tmp`
-      too: set it in the config's `env` if a server needs it);
-    - its temporary files go to `mcp-tmp` (`TMPDIR`, `TMP`, `TEMP`), and its caches to `mcp-cache`
-      (`XDG_CACHE_HOME`, `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`, `PUPPETEER_CACHE_DIR`,
+    - variables that point code loading at a folder are dropped unless its config's `env` sets
+      them: `PYTHONPATH` and every `PYTHON*`, `NODE_PATH`, `NODE_OPTIONS`, `LD_*`, `GCONV_PATH`,
+      `LOCPATH`, `PERL5*`, `PERLLIB`, `RUBYLIB`, `RUBYOPT`, `GEM_*`, `BUNDLE_*`, `VIRTUAL_ENV`,
+      `CONDA_PREFIX`, `npm_config_*`, `NPM_CONFIG_*`, `UV_*`, `PIP_*`, `BASH_ENV`, `ENV`,
+      `BASH_FUNC_*`, `CLASSPATH`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`,
+      `GOFLAGS`, `GOPATH`, `GOENV`, `DENO_DIR`, `GIT_*`, `LUA_PATH*`, `LUA_CPATH*`, `R_LIBS*`,
+      `TCLLIBPATH`, `JULIA_*`;
+    - so is any other variable (`HOME` aside) whose value, or one of its `:` parts, is a path
+      commands can write (`/path`, `~/path`, `@/path`), or one too long to check: one naming the
+      project or `/tmp`. Certificate settings (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`,
+      `REQUESTS_CA_BUNDLE`) are kept when they name a file commands cannot write; an
+      `SSH_AUTH_SOCK` under `/tmp` is not (set it in the config's `env` if a server needs it);
+    - its temporary files go to a folder of this run's own, `mcp-tmp-PID-N` (`TMPDIR`, `TMP`,
+      `TEMP`; removed when awl exits), and its caches to `mcp-cache` (`XDG_CACHE_HOME`,
+      `npm_config_cache`, `UV_CACHE_DIR`, `GOMODCACHE`, `PUPPETEER_CACHE_DIR`,
       `CYPRESS_CACHE_FOLDER`, `SE_CACHE_PATH`, `PLAYWRIGHT_BROWSERS_PATH`), both in awl's session
-      folder, which commands can neither read nor write, instead of `/tmp`, `~/.npm` and `~/.cache`,
-      which they write. Its config's `env` can name others.
-  - *A server that stops answering is stopped*: one that does not answer at start, or answers a call
-    neither within `AWL_MCP_TIMEOUT` (writing lines that are not its answer does not count), is ended
-    and its tools are not called again that session; so is one a message to was cut off (Ctrl-C or
-    a time limit in the middle of writing it).
+      folder, instead of `/tmp`, `~/.npm` and `~/.cache`, which commands write. Its config's `env`
+      can name others.
+  - *The session folder holds what servers load, so it is guarded*: commands see it empty (a
+    tmpfs over it), and every folder around it that they can write (a project that is the home, a
+    state folder under `/tmp`) is a mount point in their sandbox, so they cannot rename it aside
+    and put their own in its place. A session with other rules (or an older awl) had no such pins,
+    so **no server starts while a folder around the session folder is one commands can write**, and none starts
+    when the session folder or its `mcp-cache` is not a folder of yours only you can write (a link,
+    another owner, writable by others). An awl from before this check, run with such rules, could
+    have left a cache there.
+  - *A server that stops answering is stopped*: one that does not answer within `AWL_MCP_TIMEOUT`,
+    at start or in a call, is ended (writing lines that are not its answer does not count as
+    answering), and its tools are not called again that session; so is one a message to was cut
+    off (Ctrl-C or a time limit in the middle of writing it).
   - *A result is tool output*: credentials in it are withheld like any other, and it cannot forge a
     message (below). Its text, and the tools' descriptions, reach the model as the server wrote them:
     trust a server's words as far as its author. What awl prints of a config or a server (names,

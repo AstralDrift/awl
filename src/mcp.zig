@@ -66,8 +66,11 @@ var schema_bytes: usize = 0;
 pub var pending = false;
 /// Why there is no MCP at all ("" when servers may run): AWL_MCP=off, AWL_NETWORK=off.
 pub var off_why: []const u8 = "";
-/// The files read, for /mcp.
-var files = Buf.init(8192);
+/// The config read, for /mcp.
+var config_path: []const u8 = "";
+/// This run's folder for the servers' temporary files, in the session folder: `/mcp-tmp-PID-TIME`.
+var tmp_b: [48]u8 = undefined;
+var tmp_sub: []const u8 = "/mcp-tmp";
 /// The project has .agents/mcp.json, which awl does not read.
 var project_ignored = false;
 /// What was wrong in a config or at a start, one line each: shown once (ready) and by /mcp.
@@ -185,7 +188,7 @@ pub noinline fn load(root: []const u8) void {
     };
     const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
     const user = if (x.len > 0) std.fmt.bufPrint(&pb, "{s}/awl/mcp.json", .{x}) catch "" else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&pb, "{s}/.config/awl/mcp.json", .{h}) catch "" else "";
-    if (user.len > 0) readFile(user);
+    if (user.len > 0 and sys.exists(user)) readFile(arena().dupe(u8, user) catch return); // (no arena for no config)
 }
 
 noinline fn readFile(path: []const u8) void {
@@ -213,14 +216,13 @@ noinline fn readFile(path: []const u8) void {
         note("{s}: 1 MiB or more, not read", .{path});
         return;
     }
-    if (files.len > 0) files.add(", ");
-    files.add(path);
+    config_path = path;
+    sandbox.hideSecret(path); // its env holds tokens
     parse(a, path, text[0..n]);
 }
 
-/// The servers in one config's text, added after those already known (a name already known stays
-/// as it was). Programs are found here; nothing starts.
-pub fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
+/// The servers in the config's text. Programs are found here; nothing starts.
+fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
     const m = get(a, text, "mcpServers") orelse {
         note("{s}: {s}", .{ path, if (std.json.validate(a, text) catch false) "no \"mcpServers\" object" else "not valid JSON" });
         return;
@@ -231,15 +233,12 @@ pub fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
     };
     // where its servers run: not awl's working directory (python -m, npx, node_modules/.bin look there)
     const cwd = a.dupeZ(u8, std.fs.path.dirname(path) orelse "/") catch return;
+    tmp_sub = std.fmt.bufPrint(&tmp_b, "/mcp-tmp-{d}-{x}", .{ linux.getpid(), sys.nowNs() & 0xffffff }) catch tmp_sub;
     while (o.entry()) |e| {
         const c = e.v;
         if (std.mem.eql(u8, get(a, c, "disabled") orelse "", "true")) continue;
         if (!validName(e.k)) {
             note("server \"{s}\" skipped: a name is 1 to 32 letters, digits, - or _", .{e.k});
-            continue;
-        }
-        if (find(e.k)) |_| {
-            note("server {s} in {s} skipped: one of that name is already configured", .{ e.k, path });
             continue;
         }
         const stdio = std.mem.eql(u8, str(a, get(a, c, "type")) orelse "stdio", "stdio");
@@ -260,11 +259,6 @@ pub fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
             s.why = why;
         }
     }
-}
-
-fn find(name: []const u8) ?*Server {
-    for (servers[0..n_servers]) |*s| if (std.mem.eql(u8, s.name, name)) return s;
-    return null;
 }
 
 /// The program, argv and env of `s` (`c`: its config entry); why not, when it cannot run.
@@ -307,7 +301,8 @@ fn setup(a: std.mem.Allocator, s: *Server, cmd: []const u8, c: []const u8) ?[]co
     if (@import("session.zig").dirPath(&db)) |dir| {
         for (own_dirs) |kv| {
             const k = kv[0 .. std.mem.indexOfScalar(u8, kv, '=') orelse continue];
-            if (own(env.items, k) == null) env.append(a, (std.mem.concatWithSentinel(a, u8, &.{ k, "=", dir, kv[k.len + 1 ..] }, 0) catch return oom).ptr) catch return oom;
+            const sub = kv[k.len + 1 ..];
+            if (own(env.items, k) == null) env.append(a, (std.mem.concatWithSentinel(a, u8, &.{ k, "=", dir, if (std.mem.eql(u8, sub, "/mcp-tmp")) tmp_sub else sub }, 0) catch return oom).ptr) catch return oom;
         }
     }
     s.env = env.items;
@@ -316,6 +311,7 @@ fn setup(a: std.mem.Allocator, s: *Server, cmd: []const u8, c: []const u8) ?[]co
         error.Writable => "its program is where the model's commands can write, and it would run outside the sandbox: install it elsewhere",
         else => "command not found (PATH, or an absolute path)",
     };
+    if (interpreter(a, s.path, path_env)) |why| return why;
     var av: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
     av.append(a, s.path.ptr) catch return oom;
     if (get(a, c, "args")) |raw| {
@@ -346,6 +342,26 @@ fn program(a: std.mem.Allocator, cmd: []const u8, path_env: []const u8) error{ R
     return if (skipped) error.Writable else error.NotFound;
 }
 
+/// A script's `#!` interpreter (and the program `#!/usr/bin/env X` runs) is held to the rule its
+/// program is: not where the model's commands can write. Why not, or null.
+fn interpreter(a: std.mem.Allocator, path: []const u8, path_env: []const u8) ?[]const u8 {
+    var b: [512]u8 = undefined;
+    const t = sys.readFile(path, &b) catch return null;
+    if (!std.mem.startsWith(u8, t, "#!")) return null;
+    var it = std.mem.tokenizeAny(u8, t[2 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " \t\r");
+    const interp = it.next() orelse return null;
+    const bad = "its #! interpreter is where the model's commands can write";
+    var rb: [4096]u8 = undefined;
+    if (sandbox.enforce and (sandbox.writable(interp) or sandbox.writable(sandbox.resolve(interp, &rb)))) return bad;
+    if (!std.mem.eql(u8, std.fs.path.basename(interp), "env")) return null;
+    while (it.next()) |x| {
+        if (x[0] == '-' or std.mem.indexOfScalar(u8, x, '=') != null) continue; // -S, NAME=value
+        _ = program(a, x, path_env) catch |e| if (e == error.Writable) return bad;
+        return null;
+    }
+    return null;
+}
+
 fn usable(p: []const u8, skipped: *bool) !bool {
     var zb: [4200]u8 = undefined;
     if (linux.errno(linux.access(sys.z(&zb, p), linux.X_OK)) != .SUCCESS) return false;
@@ -359,6 +375,15 @@ fn usable(p: []const u8, skipped: *bool) !bool {
 
 /// Start every configured server and send each its initialize request; ready() reads the answers.
 pub fn start() void {
+    if (n_servers == 0) return;
+    if (stateUnsafe()) |why| {
+        for (servers[0..n_servers]) |*s| if (s.state == .off) {
+            s.state = .failed;
+            s.why = why;
+        };
+        note("no server started: {s}", .{why});
+        return;
+    }
     for (servers[0..n_servers]) |*s| {
         if (s.state != .off) continue;
         if (!spawn(s)) continue;
@@ -369,13 +394,35 @@ pub fn start() void {
     }
 }
 
+/// Why the session folder cannot hold the servers' caches and temporary files, or null. A command
+/// that can write a folder around it could put its own there (sandbox.zig pins those folders for
+/// this session's commands, but an earlier session may have had other rules); a cache awl did not
+/// make (another owner, writable by others, a link) is not used either. This run's tmp is new.
+fn stateUnsafe() ?[]const u8 {
+    var db: [4096]u8 = undefined;
+    const dir = @import("session.zig").dirPath(&db) orelse return null;
+    if (sandbox.sessionsExposed()) return "awl's session folder is in a folder the model's commands can write";
+    @import("session.zig").mkdirs(dir);
+    var pb: [4200]u8 = undefined;
+    const cache = sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}/mcp-cache", .{dir}) catch return "no session folder");
+    _ = linux.mkdirat(linux.AT.FDCWD, cache.ptr, 0o700);
+    var zb: [4200]u8 = undefined;
+    for ([_][]const u8{ dir, cache }) |p| {
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .MODE = true, .UID = true }, &st)) != .SUCCESS or
+            st.mode & linux.S.IFMT != linux.S.IFDIR or st.uid != linux.getuid() or st.mode & 0o022 != 0) return "awl's session folder or its mcp-cache is not a folder of yours that only you can write";
+    }
+    const tmp = sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}{s}", .{ dir, tmp_sub }) catch return "no session folder");
+    if (linux.errno(linux.mkdirat(linux.AT.FDCWD, tmp.ptr, 0o700)) != .SUCCESS) return "cannot make this run's temporary folder for them";
+    return null;
+}
+
 /// Its stderr goes here, not to the terminal: the folder of awl's sessions, which commands cannot read.
 fn openLog(s: *Server) i32 {
     var db: [4096]u8 = undefined;
     const dir = @import("session.zig").dirPath(&db) orelse return -1;
     @import("session.zig").mkdirs(dir);
     var pb: [4200]u8 = undefined;
-    if (std.fmt.bufPrintZ(&pb, "{s}/mcp-tmp", .{dir})) |t| _ = linux.mkdirat(linux.AT.FDCWD, t.ptr, 0o700) else |_| {} // its TMPDIR
     const p = std.fmt.bufPrint(&pb, "{s}/mcp-{s}.log", .{ dir, s.name }) catch return -1;
     s.log = arena().dupe(u8, p) catch "";
     const fd = sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o600) catch return -1;
@@ -446,7 +493,7 @@ fn own(env: []const [*:0]const u8, k: []const u8) ?[]const u8 {
 /// a folder: often the project, whose files the model's commands write, or what a program trusts
 /// (certificates, git's hooks and config). A server gets them only from its config's env. A name
 /// ending in _ or * is a prefix.
-const loaders = [_][]const u8{ "AWL_", "PYTHON*", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_PATH", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "npm_config_", "NPM_CONFIG_", "UV_", "PIP_", "LD_", "GCONV_PATH", "LOCPATH", "PERL5*", "PERLLIB", "RUBYLIB", "RUBYOPT", "GEM_", "BUNDLE_", "BASH_ENV", "ENV", "BASH_FUNC_", "CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "GOFLAGS", "GOPATH", "GOENV", "DENO_DIR", "GIT_", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "LUA_PATH*", "LUA_CPATH*", "R_LIBS*", "TCLLIBPATH", "JULIA_" };
+const loaders = [_][]const u8{ "AWL_", "PYTHON*", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_PATH", "NODE_OPTIONS", "npm_config_", "NPM_CONFIG_", "UV_", "PIP_", "LD_", "GCONV_PATH", "LOCPATH", "PERL5*", "PERLLIB", "RUBYLIB", "RUBYOPT", "GEM_", "BUNDLE_", "BASH_ENV", "ENV", "BASH_FUNC_", "CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GOFLAGS", "GOPATH", "GOENV", "DENO_DIR", "GIT_", "LUA_PATH*", "LUA_CPATH*", "R_LIBS*", "TCLLIBPATH", "JULIA_" };
 
 /// awl's environment without `loaders` and without a variable that names a place the model's
 /// commands can write (an absolute path in it, or in one of its `:` parts; HOME aside), with the
@@ -466,7 +513,13 @@ fn envFor(env: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0
         if (own(env, k) != null) continue;
         if (sandbox.enforce and !std.mem.eql(u8, k, "HOME") and eq < es.len) {
             var it = std.mem.splitScalar(u8, es[eq + 1 ..], ':');
-            while (it.next()) |part| if (part.len > 0 and part[0] == '/' and part.len < 4000 and sandbox.writable(part)) continue :outer;
+            var hb: [4200]u8 = undefined;
+            while (it.next()) |part0| {
+                var part = std.mem.trimStart(u8, part0, "@"); // @/path: a file of arguments (javac, curl)
+                if (std.mem.startsWith(u8, part, "~/")) part = std.fmt.bufPrint(&hb, "{s}{s}", .{ sys.getenv("HOME") orelse "", part[1..] }) catch continue :outer;
+                if (part.len == 0 or part[0] != '/') continue;
+                if (part.len >= 4000 or sandbox.writable(part)) continue :outer; // too long to check: left out
+            }
         }
         buf[n] = e;
         n += 1;
@@ -573,7 +626,7 @@ fn answer(s: *Server, id: u32, a: std.mem.Allocator, deadline: u64) Err!Msg {
                 std.fmt.bufPrint(&rb, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{{}}}}\n", .{m.id})
             else
                 std.fmt.bufPrint(&rb, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":\"awl does not offer this\"}}}}\n", .{m.id});
-            send(s, reply catch continue, deadline) catch |e| if (e == error.Cancel) return e;
+            send(s, reply catch continue, deadline) catch |e| if (e == error.Cancel) return e else if (s.state == .failed) return error.Closed;
             continue;
         }
         if (std.mem.eql(u8, m.id, want)) return m;
@@ -666,7 +719,7 @@ fn list(s: *Server, si: usize, deadline: u64) void {
         var l = J.open(sa, get(sa, r.result, "tools") orelse "[]", true) orelse return startFailed2(s, "sent a tool list awl cannot read", null);
         while (l.item()) |t| addTool(a, s, si, str(sa, get(sa, t, "name")) orelse continue, str(sa, get(sa, t, "description")) orelse "", get(sa, t, "inputSchema") orelse "");
         const c = str(sa, get(sa, r.result, "nextCursor")) orelse break;
-        if (c.len == 0 or c.len > 500 or std.mem.indexOfAny(u8, c, "\"\\") != null) break;
+        if (c.len == 0 or c.len > 500 or for (c) |x| (if (x < 0x20 or x == '"' or x == '\\') break true) else false) break;
         s.id += 1;
         wb.reset();
         wb.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/list\",\"params\":{{\"cursor\":\"{s}\"}}}}\n", .{ s.id, c });
@@ -946,6 +999,31 @@ pub fn stop() void {
         _ = linux.kill(-s.pid, .TERM);
     };
     for (servers[0..n_servers]) |*s| _ = stopOne(s);
+    var db: [4096]u8 = undefined;
+    var pb: [4200]u8 = undefined;
+    const dir = @import("session.zig").dirPath(&db) orelse return;
+    if (n_servers > 0) rmTree(linux.AT.FDCWD, sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}{s}", .{ dir, tmp_sub }) catch return), 0);
+}
+
+/// Remove `name` (in folder `at`) and all in it, not following links; 16 levels at most.
+fn rmTree(at: i32, name: [*:0]const u8, depth: u8) void {
+    if (linux.errno(linux.unlinkat(at, name, 0)) != .ISDIR and depth > 0) return; // a file: gone
+    const fd = sys.check(linux.openat(at, name, .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0)) catch return;
+    defer sys.close(@intCast(fd));
+    var b: [4096]u8 align(8) = undefined;
+    while (depth < 16) {
+        const got = sys.check(linux.getdents64(@intCast(fd), &b, b.len)) catch break;
+        if (got == 0) break;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const n: [*:0]const u8 = @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")]);
+            off += e.reclen;
+            const ns = std.mem.span(n);
+            if (!std.mem.eql(u8, ns, ".") and !std.mem.eql(u8, ns, "..")) rmTree(@intCast(fd), n, depth + 1);
+        }
+    }
+    _ = linux.unlinkat(at, name, linux.AT.REMOVEDIR);
 }
 
 /// /mcp: the servers, their state and tools.
@@ -955,7 +1033,7 @@ pub fn info(out: *Buf) void {
         return;
     }
     if (n_servers == 0) out.add("mcp: no servers. Add them to ~/.config/awl/mcp.json as {\"mcpServers\": {\"NAME\": {\"command\": …, \"args\": […]}}} (docs/settings.md)") else {
-        out.print("mcp: {s}; each call asks in every mode but Full access", .{files.items()});
+        out.print("mcp: {s}; each call asks in every mode but Full access", .{config_path});
         for (servers[0..n_servers]) |*s| {
             out.print("\n  {s}: ", .{s.name});
             switch (s.state) {
@@ -967,7 +1045,7 @@ pub fn info(out: *Buf) void {
             if (s.left > 0) out.print(", {d} left out (the {d} KB schema cap)", .{ s.left, schema_cap / 1024 });
         }
     }
-    if (project_ignored) out.add("\n.agents/mcp.json not read: awl reads only your own config (~/.config/awl/mcp.json), as a project's servers would run its code, which the model's commands can change");
+    if (project_ignored) out.add("\n.agents/mcp.json not read: its servers would run the project's code, which the model's commands change");
 }
 
 // ---- tests ----
@@ -979,10 +1057,10 @@ fn forget() void {
     schema_bytes = 0;
     notes.reset();
     notes_shown = 0;
-    files.reset();
+    config_path = "";
 }
 
-test "config: the mcpServers shape; a url, a bad name, a disabled and a second of a name are skipped" {
+test "config: the mcpServers shape; a url, a bad name and a disabled one are skipped" {
     forget();
     defer forget();
     const saved = sys.envp;
@@ -1002,7 +1080,6 @@ test "config: the mcpServers shape; a url, a bad name, a disabled and a second o
         \\  "rel": {"command": "./server.py"}
         \\}, "other": 1}
     );
-    parse(fb.allocator(), "d.json", "{\"mcpServers\":{\"files\":{\"command\":\"sh\"}}}");
     try tst.expectEqual(@as(usize, 4), n_servers);
     const f = servers[0];
     try tst.expectEqualStrings("files", f.name);
@@ -1018,7 +1095,6 @@ test "config: the mcpServers shape; a url, a bad name, a disabled and a second o
     const n = notes.items();
     try tst.expect(std.mem.indexOf(u8, n, "server web skipped: awl runs stdio servers") != null);
     try tst.expect(std.mem.indexOf(u8, n, "\"bad name\" skipped") != null);
-    try tst.expect(std.mem.indexOf(u8, n, "server files in d.json skipped: one of that name is already configured") != null);
     try tst.expect(std.mem.indexOf(u8, n, "off") == null);
     notes.reset();
     parse(fb.allocator(), "e.json", "{\"mcp\":{}}");
@@ -1065,7 +1141,7 @@ test "envFor: awl's environment without AWL_* and code-loading variables, the se
     const env_ = [_][*:0]const u8{ "PATH=/opt/bin", "TOKEN=t", "NODE_PATH=/mine" };
     var buf: [32]?[*:0]const u8 = undefined;
     const env = envFor(&env_, &buf);
-    const want = [_][]const u8{ "HOME=/h", "TOKENX=keep", "ENVX=keep", "PATH=/opt/bin", "TOKEN=t", "NODE_PATH=/mine" };
+    const want = [_][]const u8{ "HOME=/h", "TOKENX=keep", "ENVX=keep", "NODE_EXTRA_CA_CERTS=/ca", "PATH=/opt/bin", "TOKEN=t", "NODE_PATH=/mine" };
     var i: usize = 0;
     while (env[i]) |x| : (i += 1) try tst.expectEqualStrings(want[i], std.mem.span(x));
     try tst.expectEqual(want.len, i);
@@ -1083,17 +1159,53 @@ test "notes: a config's name with escapes reaches the terminal without control b
 test "envFor: a variable that names a place commands can write is left out (HOME aside), unless the config sets it" {
     const saved = sys.envp;
     defer sys.envp = saved;
-    const e = [_][*:0]const u8{ "HOME=/tmp/h", "A=/usr/lib", "B=/usr/lib:/tmp/evil", "C=/tmp/x.sock", "D=plain", "E=/tmp/mine", "SSH_AUTH_SOCK=/tmp/ssh-x/agent.1" };
+    const long = "L=/" ++ "a" ** 4100;
+    const e = [_][*:0]const u8{ "HOME=/tmp/h", "A=/usr/lib", "B=/usr/lib:/tmp/evil", "C=/tmp/x.sock", "D=plain", "E=/tmp/mine", "SSH_AUTH_SOCK=/tmp/ssh-x/agent.1", "SSL_CERT_FILE=/etc/ssl/corp.pem", "F=~/x", "G=@/tmp/args", long };
     sys.envp = &e;
     sandbox.enforce = true; // /tmp is writable to commands
     defer sandbox.enforce = false;
     const env_ = [_][*:0]const u8{"E=/tmp/mine"};
     var buf: [32]?[*:0]const u8 = undefined;
     const env = envFor(&env_, &buf);
-    const want = [_][]const u8{ "HOME=/tmp/h", "A=/usr/lib", "D=plain", "E=/tmp/mine" };
+    // F: ~/x is under HOME=/tmp/h; G: @/tmp/args; L: too long to check
+    const want = [_][]const u8{ "HOME=/tmp/h", "A=/usr/lib", "D=plain", "SSL_CERT_FILE=/etc/ssl/corp.pem", "E=/tmp/mine" };
     var i: usize = 0;
     while (env[i]) |x| : (i += 1) try tst.expectEqualStrings(want[i], std.mem.span(x));
     try tst.expectEqual(want.len, i);
+}
+
+test "interpreter: a script whose #! (or the program its env runs) commands can write does not start" {
+    var db: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-mcp-sb-{d}", .{linux.getpid()});
+    var zb: [80]u8 = undefined;
+    _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o755);
+    defer _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, dir), linux.AT.REMOVEDIR);
+    var b: [8192]u8 = undefined;
+    var f = std.heap.FixedBufferAllocator.init(&b);
+    const cases = [_]struct { first: []const u8, bad: bool }{
+        .{ .first = "#!/bin/sh\n", .bad = false },
+        .{ .first = "#! /tmp/venv/bin/python -u\n", .bad = true }, // (it need not exist: /tmp is writable)
+        .{ .first = "#!/usr/bin/env sh\n", .bad = false },
+        .{ .first = "#!/usr/bin/env -S X=1 awl-mcp-sb-tool\n", .bad = true }, // found first in the folder commands write
+        .{ .first = "no shebang\n", .bad = false },
+    };
+    var tb: [96]u8 = undefined;
+    const prog = try std.fmt.bufPrint(&tb, "{s}/awl-mcp-sb-tool", .{dir});
+    sys.close(try sys.open(prog, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o755));
+    defer _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, prog), 0);
+    var pb: [96]u8 = undefined;
+    const script = try std.fmt.bufPrint(&pb, "{s}/script", .{dir});
+    defer _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, script), 0);
+    var path_b: [128]u8 = undefined;
+    const path_env = try std.fmt.bufPrint(&path_b, "{s}:/usr/bin:/bin", .{dir});
+    sandbox.enforce = true;
+    defer sandbox.enforce = false;
+    for (cases) |c| {
+        const fd = try sys.open(script, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o755);
+        try sys.writeAll(fd, c.first);
+        sys.close(fd);
+        try tst.expectEqual(c.bad, interpreter(f.allocator(), script, path_env) != null);
+    }
 }
 
 test "send: a message cut off (its pipe full past the deadline) stops the server" {
@@ -1131,8 +1243,13 @@ test "setup: PATH without folders commands can write, own caches, the config's f
     var got = Buf.init(4096);
     defer got.free();
     for (servers[0].env) |x| got.print("{s};", .{x});
-    try tst.expectEqualStrings("UV_CACHE_DIR=/mine;PATH=/bin;TMPDIR=/st/awl/sessions/mcp-tmp;TMP=/st/awl/sessions/mcp-tmp;TEMP=/st/awl/sessions/mcp-tmp;XDG_CACHE_HOME=/st/awl/sessions/mcp-cache;npm_config_cache=/st/awl/sessions/mcp-cache/npm;GOMODCACHE=/st/awl/sessions/mcp-cache/go-mod;" ++
-        "PUPPETEER_CACHE_DIR=/st/awl/sessions/mcp-cache/puppeteer;CYPRESS_CACHE_FOLDER=/st/awl/sessions/mcp-cache/cypress;SE_CACHE_PATH=/st/awl/sessions/mcp-cache/selenium;PLAYWRIGHT_BROWSERS_PATH=/st/awl/sessions/mcp-cache/playwright;", got.items());
+    var w = Buf.init(4096);
+    defer w.free();
+    w.print("UV_CACHE_DIR=/mine;PATH=/bin;TMPDIR=/st/awl/sessions{0s};TMP=/st/awl/sessions{0s};TEMP=/st/awl/sessions{0s};", .{tmp_sub});
+    try tst.expect(std.mem.startsWith(u8, tmp_sub, "/mcp-tmp-"));
+    try tst.expect(std.mem.startsWith(u8, got.items(), w.items()));
+    try tst.expectEqualStrings("XDG_CACHE_HOME=/st/awl/sessions/mcp-cache;npm_config_cache=/st/awl/sessions/mcp-cache/npm;GOMODCACHE=/st/awl/sessions/mcp-cache/go-mod;" ++
+        "PUPPETEER_CACHE_DIR=/st/awl/sessions/mcp-cache/puppeteer;CYPRESS_CACHE_FOLDER=/st/awl/sessions/mcp-cache/cypress;SE_CACHE_PATH=/st/awl/sessions/mcp-cache/selenium;PLAYWRIGHT_BROWSERS_PATH=/st/awl/sessions/mcp-cache/playwright;", got.items()[w.len..]);
     // more than 256 variables: refused, not written past envFor's buffer in the child
     var big = Buf.init(64 << 10);
     defer big.free();
