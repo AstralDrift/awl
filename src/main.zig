@@ -53,6 +53,7 @@ const usage =
     \\env: AWL_URL (http:// or https://, name or address)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
     \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL
+    \\     AWL_MCP (MCP servers' config file, or off; docs/settings.md) AWL_MCP_TIMEOUT (s, default 60)
     \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS AWL_MAX_STEPS
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
@@ -255,6 +256,14 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // they load in a trusted folder only. -p and --bg never ask.
     const skills = @import("skills.zig");
     trustProject(agent.projectRoot(cwd), trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
+    // MCP servers: read the config now (nothing found costs a failed open), start them once the
+    // model and the session are settled. A subagent has none. The config is hidden from commands
+    // in every case.
+    const mcp = @import("mcp.zig");
+    mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
+    mcp.hide();
+    // Under -p nobody can approve a call, so in any mode but Full access no server starts.
+    if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd));
 
     if (idle) { // budget probe: full startup minus the network
         agent.cfg.model = "idle";
@@ -263,7 +272,6 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         sys.writeAll(sys.stdout, std.fmt.bufPrint(&b, "{d}\n", .{sys.peakRssKb()}) catch "0\n") catch {};
         return 0;
     }
-
     var model_b: [256]u8 = undefined;
     const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
         error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),
@@ -303,6 +311,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // With no session path its answers and messages would be read from files in the working directory, which
     // the model's commands can write.
     if (bg and session.path.len == 0) die("a background agent needs a session file: set HOME or XDG_STATE_HOME", .{});
+    mcp.start();
+    defer mcp.stop(); // servers never outlive awl (PDEATHSIG covers an exit without this)
     if (prompt != null and !bg) {
         var nb: [128]u8 = undefined;
         var ob: [80]u8 = undefined;
@@ -515,6 +525,7 @@ test {
     _ = @import("summary.zig");
     _ = @import("auth.zig");
     _ = @import("agy.zig");
+    _ = @import("mcp.zig");
     _ = @import("log.zig");
     _ = @import("image.zig");
     _ = @import("owl.zig");
