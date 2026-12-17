@@ -1659,6 +1659,69 @@ def sub_view():
 
 
 sub_view()
+def job_wake():
+    """A background job that finishes while the prompt sits empty wakes the model at once; with a draft
+    being typed it waits for that prompt instead."""
+    d = tempfile.mkdtemp()
+    turns = [
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 1.5; echo A", "background": True}}]},
+        {"content": "started A"},
+        {"content": "heard A"},  # no prompt typed: the job's exit started this turn
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 1; echo B", "background": True}}]},
+        {"content": "started B"},
+        {"content": "heard B"},
+    ]
+    spx = os.path.join(d, "w.json")
+    json.dump(turns, open(spx, "w"))
+    srvx = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx], stdout=subprocess.PIPE)
+    portx = srvx.stdout.readline().decode().strip()
+    px, fx = pty.fork()
+    if px == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+    fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+    out = [b""]
+    import threading
+
+    def drain():
+        while True:
+            try:
+                if select.select([fx], [], [], 0.05)[0]:
+                    out[0] += os.read(fx, 1 << 20)
+            except OSError:
+                return
+
+    threading.Thread(target=drain, daemon=True).start()
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            time.sleep(0.03)
+        return pat.encode() in out[0]
+
+    try:
+        until("› ")
+        os.write(fx, b"go\r")
+        check("background job's exit at an empty prompt: the model hears it and answers, nothing typed",
+              until("started A") and until("(sleep 1.5; echo A) exited with code 0", 6) and until("heard A", 4), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
+        until("› ")
+        time.sleep(0.3)
+        os.write(fx, b"again\r")
+        until("started B")
+        time.sleep(0.3)
+        os.write(fx, b"draft")
+        time.sleep(2.5)  # job B has exited by now
+        held = b"heard B" not in out[0]
+        os.write(fx, b"\r")
+        check("…with a draft being typed it does not wake: the notice goes with that prompt", held and until("heard B", 5), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
+    finally:
+        os.kill(px, signal.SIGKILL)
+        os.waitpid(px, 0)
+        srvx.kill()
+
+
+job_wake()
+
 
 
 class Screen:

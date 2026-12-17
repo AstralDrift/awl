@@ -252,6 +252,9 @@ fn selected() bool {
     return true;
 }
 
+/// What background work finished while the prompt sat empty (Editor.woken), for the turn it starts.
+var wake_note = Buf.init(tools.out_cap + 4096);
+
 pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
@@ -276,6 +279,15 @@ pub fn repl() u8 {
         if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
         const line = if (cmd_n > 0) heldCommand() else ed.read() orelse return 0;
         setMode(true);
+        if (wake_note.len > 0) { // background work finished at an empty prompt: the model hears it now
+            const note = std.mem.trimEnd(u8, wake_note.items(), "\n");
+            ui.note("{s}", .{note});
+            agent.wake(note);
+            wake_note.reset();
+            runAgent(&ed);
+            if (screen.on) ui.raw("") else ui.write("\n");
+            continue;
+        }
         var text = std.mem.trim(u8, line, " \t\r\n");
         if (text.len == 0) continue;
         if (text[0] == '/') if (command(text)) |quit| {
@@ -2250,6 +2262,7 @@ const Editor = struct {
             if (screen.on) { // full screen: redraw when the window changes size
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(sys.stdin, 250) catch return 3)) {
+                    if (self.woken()) return null;
                     selcopy.expire();
                     sys.event_fd = selcopy.pollFd();
                     const now = [2]u16{ sys.termRows(), sys.termCols() };
@@ -2258,7 +2271,8 @@ const Editor = struct {
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(sys.stdin, if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+            } else while (!(http.wait(sys.stdin, if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+                if (self.woken()) return null;
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
                 if (modal) continue;
@@ -2275,6 +2289,19 @@ const Editor = struct {
         }
         self.in_i += 1;
         return self.in[self.in_i - 1];
+    }
+
+    /// At an empty prompt with background jobs or agents running, the wait wakes to look for one that finished.
+    fn wakeable(self: *Editor) bool {
+        return self.len == 0 and !modal and !self.pasting and tools.jobsRunning() > 0;
+    }
+
+    /// One finished: its notice is in wake_note, and read() returns so the model hears it at once
+    /// (a draft being typed keeps it for the next prompt instead, as agent.user does).
+    fn woken(self: *Editor) bool {
+        if (!self.wakeable()) return false;
+        tools.reapJobs(&wake_note);
+        return wake_note.len > 0;
     }
 
     /// See inBurst: more input is right behind the byte just read.
@@ -2309,7 +2336,11 @@ const Editor = struct {
         setTitle(if (agent_sum.waiting > 0) "?" else "");
         self.render();
         while (true) {
-            const c = self.byte() orelse return null;
+            const c = self.byte() orelse {
+                if (wake_note.len == 0) return null;
+                self.leave();
+                return "";
+            };
             if (self.pasting and !(c == 3 and self.in_n == 1)) { // (Ctrl-C on its own: a key, the way out of a paste whose end never came)
                 if (paste.feed(c)) |t| self.insert(t) else self.pasteEnd();
                 if (self.in_i == self.in_n) self.render();

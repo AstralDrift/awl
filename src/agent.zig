@@ -675,13 +675,23 @@ pub fn user(text: []const u8) void {
     defer nb.free();
     tools.reapJobs(&nb);
     if (nb.len > 0) pending_note.add(nb.items());
+    begin(text, "user");
+}
+
+/// A background job or agent finished while the TUI sat at an empty prompt: its notice (reapJobs's
+/// text) starts a turn of its own, as awl's message, and the model goes on.
+pub fn wake(note: []const u8) void {
+    begin(note, "awl");
+}
+
+fn begin(text: []const u8, by: []const u8) void {
     startTurnUse(text);
     undo.newTurn();
     if (n_starts < starts.len) {
         starts[n_starts] = .{ .msg = n_msgs, .turn = undo.current() };
         n_starts += 1;
     }
-    addUser(text, "user");
+    addUser(text, by);
 }
 
 /// Where each turn of this run started: its first message and its /undo group (for rewind).

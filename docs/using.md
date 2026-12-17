@@ -223,7 +223,7 @@ same last line, comes later as a message of its own: `[background agent N (PROMP
 `{"stop": N}` stops one (its session can still be continued). A background bash job's exit comes the same
 way: `[background job N (CMD) exited with code C; output in LOG]`, at the top of the next tool result, or,
 when the model's reply has ended, as a message and the model goes on, with no polling. In the TUI what
-finished while awl waited for you goes with your next prompt. With `-p` (and for `--bg` agents and
+finishes while the prompt is empty starts a turn at once; while you type a draft it goes with that prompt. With `-p` (and for `--bg` agents and
 subagents) a reply that ends while jobs or background agents run waits for the next one to finish: up to
 10 minutes while a background agent runs (past that the model is told once, and the run ends when it next
 stops), 30 s for bash jobs alone, since a server never exits (past that the run ends). awl then stops what
