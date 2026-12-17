@@ -188,16 +188,25 @@
     commands can neither write it nor put another in its place: a config in the project, `/tmp` or
     `AWL_SANDBOX_WRITE`, or in a folder inside one (a project that is the home holds
     `~/.config/awl`), or behind a link in one, is refused with a note. Its servers run in the folder
-    of the file the config resolves to. `~/.config/awl` itself is read-only to commands, and where
-    a folder around it is one they write, it is pinned like the session folder (below), so no
-    command makes a config there or swaps the folder for the next session. A project's `.agents/mcp.json` is not read, `--trust`
-    or not: pinning that file would not pin the code its servers run (a script in the project, its
+    of the file the config resolves to. Where commands could change it, `~/.config/awl` (and
+    `AWL_MCP`'s folder) is read-only to them and to `write` and `edit`, and pinned like the session
+    folder (below), so no command makes a config there or swaps the folder for the next session;
+    not where that folder is the project or holds it, or is in a project other than the home (no
+    server starts there, and the project stays writable). **No server starts through a link** in
+    a folder of yours on the way to the config or the session folder (a stow or dotfiles setup):
+    a command that can write that folder in some session moves the link aside and puts a real
+    folder in its place, which no mount stops; give both real files and folders. A link a session's
+    commands could replace is written down (in the session folder and `/run/user/UID`, which
+    commands cannot reach), and a later session that finds a real folder in its place starts no
+    server and says what to check. Root's links (`/home -> /var/home`) are fine. A project's
+    `.agents/mcp.json` is not read, `--trust` or not: pinning that file would not pin the code its servers run (a script in the project, its
     `node_modules/.bin`, `.npmrc`, `uv.toml`, `pyproject.toml`, the modules `python3 -m` imports),
     which the model's commands can change between sessions. `.agents/` stays guarded, so a command
     cannot add one. A `command` found on `PATH` skips the folders commands can write (a project's
     `.venv/bin`; a relative entry is the project), and a program there, or one a link there leads
     to, does not start; nor does a script whose `#!` interpreter is there (a `#!/usr/bin/env X`
-    looks on the server's `PATH`, below).
+    looks on the server's `PATH`, below; a `#!/usr/bin/env /path/X` runs that path, held to the
+    same rule).
   - *The config is a secret*: `~/.config/awl/mcp.json`, `AWL_MCP`'s file and the one under
     `XDG_CONFIG_HOME` are hidden from commands and from `read` like `~/.ssh`, even where the home is
     shown (`AWL_SANDBOX_HOME`, a project that is the home), and whether or not servers start (`-p`,
@@ -233,7 +242,8 @@
     folder is one commands can write**, and none starts when the session folder or its `mcp-cache`
     is not a folder of yours only you can write (a link, another owner, writable by others). An awl
     from before this check, run with such rules, could have left a cache there. Temporary folders
-    of runs that are gone are removed when servers next start.
+    of runs that are gone are removed when servers next start (an awl in another pid namespace that
+    shares this home looks gone too).
   - *A server that stops answering is stopped*: one that does not answer within `AWL_MCP_TIMEOUT`,
     at start or in a call, is ended (writing lines that are not its answer does not count as
     answering), and its tools are not called again that session; so is one a message to was cut
@@ -251,6 +261,10 @@
       a variable that names no writable place now, a cache it finds from `$HOME` that commands write
       (`~/.cache`, `~/.npm`, `~/.cargo/registry` with the sources cargo builds from, `~/go/pkg`), which
       the variables above do not move;
+    - a script that starts its interpreter itself: pip's and uv's launchers for a long path are
+      `#!/bin/sh` and an `'''exec' /path/to/python` line, whose python is not checked;
+    - a link replaced in a session awl did not see (an older awl, `AWL_SANDBOX=off`), or before a
+      reboot cleared `/run/user` when the session folder was itself behind it;
     - another awl session: "can commands write it" is judged against this session's sandbox. A
       server installed under another project you run awl in (`~/src/foo-mcp`) can be rewritten by a
       session there, and then runs here as you.
@@ -259,9 +273,12 @@
   message to a resumed session, or put a checklist into the note after a context reset; a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A
   resumed session is trusted as it is in the file, and so are the skills, prompts, `AGENTS.md` and the
-  trust file (`~/.config/awl/trusted`, the folders whose own skills load) in your home folder: commands can change them only where you made those places writable (awl started in your home
-  folder, `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project,
-  a skill that is a link into the project, `AWL_SANDBOX=off`).
+  trust file (`~/.config/awl/trusted`, the folders whose own skills load) in your home folder: commands can
+  change them only where you made those places writable (awl started in your home folder,
+  `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project, a
+  skill that is a link into the project, `AWL_SANDBOX=off`). `~/.config/awl` is the exception: where
+  commands could write it, it is read-only to them and to `write` and `edit` (its `trusted`,
+  `AGENTS.md` and prompts too), unless it is the project or holds it.
 
 ## Your home folder
 

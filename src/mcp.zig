@@ -199,11 +199,15 @@ var user_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
 /// AWL_NETWORK=off, a subagent), and the user's folder pinned. Before the sandbox's first command.
 pub fn hide() void {
-    if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/') sandbox.hideSecret(0, v);
+    if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/') {
+        sandbox.hideSecret(0, v);
+        var rb: [4096]u8 = undefined;
+        sandbox.configDir(1, std.fs.path.dirname(sandbox.resolve(v, &rb)) orelse "");
+    };
     const user = userPath(&user_b);
     if (user.len == 0) return;
     sandbox.hideSecret(1, user);
-    sandbox.config_dir = std.fs.path.dirname(user) orelse "";
+    sandbox.configDir(0, std.fs.path.dirname(user) orelse "");
 }
 
 noinline fn readFile(path: []const u8) void {
@@ -365,10 +369,17 @@ fn interpreter(path: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, t, "#!")) return null;
     var it = std.mem.tokenizeAny(u8, t[2 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " \t\r");
     const interp = it.next() orelse return null;
-    var rb: [4096]u8 = undefined;
-    // (`#!/usr/bin/env X` finds X on the server's PATH, which has no folder commands write)
-    if (sandbox.enforce and (sandbox.writable(interp) or sandbox.writable(sandbox.resolve(interp, &rb)))) return "its #! interpreter is where the model's commands can write";
-    return null;
+    var x = interp;
+    while (true) {
+        var rb: [4096]u8 = undefined;
+        if (sandbox.enforce and (sandbox.writable(x) or sandbox.writable(sandbox.resolve(x, &rb)))) return "its #! interpreter is where the model's commands can write";
+        if (x.ptr != interp.ptr or !std.mem.eql(u8, std.fs.path.basename(interp), "env")) return null;
+        // `#!/usr/bin/env X`: a bare X is found on the server's PATH, which has no folder commands
+        // write; an X that is a path runs as it is (after -S, -u NAME and NAME=value)
+        x = while (it.next()) |y| {
+            if (std.mem.eql(u8, y, "-u")) _ = it.next() else if (y[0] == '/') break y else if (y[0] != '-' and std.mem.indexOfScalar(u8, y, '=') == null) return null;
+        } else return null;
+    }
 }
 
 fn usable(p: []const u8, skipped: *bool) !bool {
@@ -384,8 +395,14 @@ fn usable(p: []const u8, skipped: *bool) !bool {
 
 /// Start every configured server and send each its initialize request; ready() reads the answers.
 pub fn start() void {
+    var db: [4096]u8 = undefined;
+    var cb: [4200]u8 = undefined;
+    const paths = [_][]const u8{ @import("session.zig").dirPath(&db) orelse "", if (sys.getenv("AWL_MCP")) |v| (if (v.len > 0 and v[0] == '/') v else "") else userPath(&cb) };
+    if (sandbox.enforce) for (paths) |p| {
+        _ = links(p, true); // in every session: its commands may replace them
+    };
     if (n_servers == 0) return;
-    if (stateUnsafe()) |why| {
+    if (linksChanged(&paths) orelse for (paths) |p| (if (links(p, false)) |l| break l) else null orelse stateUnsafe()) |why| {
         for (servers[0..n_servers]) |*s| if (s.state == .off) {
             s.state = .failed;
             s.why = why;
@@ -401,6 +418,71 @@ pub fn start() void {
         s.id = 1;
         send(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"awl\",\"version\":\"" ++ @import("build_options").version ++ "\"}}}\n", sys.nowNs() + 1000 * std.time.ns_per_ms) catch {};
     }
+}
+
+var why_b: [4400]u8 = undefined;
+/// Each link on the way along `p`. `record`: one in a folder commands can write this session, with
+/// where it leads, in the watch files, so that a later session sees it replaced by a real folder
+/// with a config of a command's. Else why one in a folder not root's (dotfiles, stow) is refused:
+/// a command that can write that folder in some session moves the link aside and puts a real one
+/// in its place, which no mount stops.
+fn links(p: []const u8, record: bool) ?[]const u8 {
+    var i: usize = 1;
+    while (i <= p.len) : (i += 1) if (i == p.len or p[i] == '/') {
+        const q = p[0..i];
+        var zb: [4200]u8 = undefined;
+        var lb: [4096]u8 = undefined;
+        const n = sys.check(linux.readlink(sys.z(&zb, q), &lb, lb.len)) catch continue; // not a link
+        const parent = std.fs.path.dirname(q) orelse "/";
+        if (record) {
+            if (sandbox.writable(parent)) for (0..2) |f| {
+                var fb: [4200]u8 = undefined;
+                var tb: [8192]u8 = undefined;
+                const w = watchFile(f, &fb);
+                const old = sys.readFile(w, &tb) catch "";
+                var eb: [8400]u8 = undefined;
+                const e = std.fmt.bufPrint(&eb, "{s}\t{s}\n", .{ q, lb[0..n] }) catch continue;
+                if (w.len == 0 or std.mem.indexOf(u8, old, e) != null) continue;
+                const fd = sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch continue;
+                sys.writeAll(fd, e) catch {};
+                sys.close(fd);
+            };
+            continue;
+        }
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, parent), 0, .{ .UID = true }, &st)) == .SUCCESS and st.uid == 0) continue; // /home -> /var/home
+        return std.fmt.bufPrint(&why_b, "{s} is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links", .{q}) catch "a link on the way to the MCP config or awl's state";
+    };
+    return null;
+}
+
+/// Where links are written down: in awl's session folder, and in /run/user/UID (gone at a reboot,
+/// but no session folder behind a replaced link can hide it).
+fn watchFile(i: usize, b: []u8) []const u8 {
+    var db: [4096]u8 = undefined;
+    return if (i == 0) std.fmt.bufPrint(b, "{s}/mcp-links", .{@import("session.zig").dirPath(&db) orelse return ""}) catch "" else std.fmt.bufPrint(b, "/run/user/{d}/awl-mcp-links", .{linux.getuid()}) catch "";
+}
+
+/// Why no server starts: a link written down, on the way to `paths`, is not the link it was.
+fn linksChanged(paths: []const []const u8) ?[]const u8 {
+    for (0..2) |f| {
+        var fb: [4200]u8 = undefined;
+        var tb: [8192]u8 = undefined;
+        const w = watchFile(f, &fb);
+        var it = std.mem.splitScalar(u8, sys.readFile(w, &tb) catch continue, '\n');
+        while (it.next()) |l| {
+            const t = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+            for (paths) |p| {
+                if (std.mem.startsWith(u8, p, l[0..t]) and (p.len == t or p[t] == '/')) break;
+            } else continue;
+            var zb: [4200]u8 = undefined;
+            var lb: [4096]u8 = undefined;
+            const n = sys.check(linux.readlink(sys.z(&zb, l[0..t]), &lb, lb.len)) catch 0;
+            if (!sys.exists(std.fs.path.dirname(l[0..t]) orelse "/")) continue; // its folder is gone: an old one
+            if (!std.mem.eql(u8, lb[0..n], l[t + 1 ..])) return std.fmt.bufPrint(&why_b, "{s} was a link to {s} while commands could replace it, and is not now: check what is there, then remove {s}", .{ l[0..t], l[t + 1 ..], w }) catch "a link on the way was replaced";
+        }
+    }
+    return null;
 }
 
 /// Why the session folder cannot hold the servers' caches and temporary files, or null. A command
@@ -1016,7 +1098,8 @@ pub fn stop() void {
     if (n_servers > 0) rmTree(linux.AT.FDCWD, sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}{s}", .{ dir, tmp_sub }) catch return), 0);
 }
 
-/// Remove the temporary folders of runs that are gone (an awl that died, or exited at once).
+/// Remove the temporary folders of runs that are gone (an awl that died, or exited at once). (An
+/// awl in another pid namespace with this home looks gone: its servers' folder goes too.)
 fn sweep(dir: []const u8) void {
     var zb: [4200]u8 = undefined;
     const dfd = sys.check(linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0)) catch return;
@@ -1031,11 +1114,11 @@ fn sweep(dir: []const u8) void {
             const n: [*:0]const u8 = @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")]);
             off += e.reclen;
             const ns = std.mem.span(n);
-            if (e.type != linux.DT.DIR or !std.mem.startsWith(u8, ns, "mcp-tmp-")) continue;
+            if (!std.mem.startsWith(u8, ns, "mcp-tmp-")) continue;
             var it = std.mem.splitScalar(u8, ns["mcp-tmp-".len..], '-');
             const pid = std.fmt.parseInt(i32, it.first(), 10) catch continue;
             var st: linux.Statx = undefined;
-            if (linux.errno(linux.statx(@intCast(dfd), n, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true }, &st)) != .SUCCESS or st.uid != linux.getuid()) continue;
+            if (linux.errno(linux.statx(@intCast(dfd), n, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .UID = true }, &st)) != .SUCCESS or st.uid != linux.getuid() or st.mode & linux.S.IFMT != linux.S.IFDIR) continue;
             if (pid > 0 and linux.errno(linux.kill(pid, @enumFromInt(0))) == .SRCH) rmTree(@intCast(dfd), n, 0);
         }
     }
@@ -1234,6 +1317,8 @@ test "interpreter: a script whose #! interpreter commands can write does not sta
         .{ .first = "#!/bin/sh\n", .bad = false },
         .{ .first = "#! /tmp/venv/bin/python -u\n", .bad = true }, // (it need not exist: /tmp is writable)
         .{ .first = "#!/usr/bin/env sh\n", .bad = false },
+        .{ .first = "#!/usr/bin/env -S -u X Y=1 /tmp/venv/bin/python -u\n", .bad = true }, // env runs a path as it is
+        .{ .first = "#!/usr/bin/env -S python3 /tmp/x.py\n", .bad = false }, // (the script is an argument: not covered)
         .{ .first = "no shebang\n", .bad = false },
     };
     var pb: [96]u8 = undefined;

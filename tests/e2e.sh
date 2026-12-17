@@ -3403,7 +3403,60 @@ printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo INSIDE-OK"}}
 serve "$W/mcp9.json"
 (cd "$H6" && env -u XDG_STATE_HOME HOME="$H6" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
 case "$(mcp_res | tail -1)" in INSIDE-OK*) ok "mcp: with a link on the way to the session folder, commands still run" ;; *) bad "mcp linked state" "$(mcp_res | tail -1)" ;; esac
-rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk"
+# links on the way to the config or the state: one in a folder of yours is refused (a command
+# could move it aside and put a real folder there), and one commands could replace this session
+# is written down, so that a later session sees a real folder in its place
+O=$D/mother
+mkdir -p "$O/.git"
+lnk() { # lnk HOME CWD COMMAND [AWL_MCP]: a command runs, then a session in another project: fx must not start
+  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"%s; echo rc=$?"}}]},{"content":"done"}]' "$3" >"$W/mcp8.json"
+  serve "$W/mcp8.json"
+  (cd "$2" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  rm -f "${M:?}/fx.pid"
+  serve "$W/mcp1.json"
+  (cd "$O" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+  [ ! -e "$M/fx.pid" ] && [ "$(mcp_res | head -1)" = - ]
+}
+# 1a: ~/.config a link into ~/dotfiles, the project the home: replaced by a real folder
+L=$D/ml1
+mkdir -p "$L/.git" "$L/dotfiles/config/awl"
+ln -s dotfiles/config "$L/.config"
+echo '{"mcpServers":{}}' >"$L/dotfiles/config/awl/mcp.json"
+lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -d "$L/.config.old" ] && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
+# 1b, stow: ~/.config/awl/mcp.json a link into ~/dotfiles: refused with a clear note, before and
+# after a command in the project ~/dotfiles swaps what it leads to
+L=$D/ml2
+mkdir -p "$L/dotfiles/awl" "$L/dotfiles/.git" "$L/.config/awl"
+cp "$M/one.json" "$L/dotfiles/awl/mcp.json"
+ln -s ../../dotfiles/awl/mcp.json "$L/.config/awl/mcp.json"
+lnk "$L" "$O" true && grep -q "awl/mcp.json is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links" "$W/mcp.err" && lnk "$L" "$L/dotfiles" "mv awl awl.old && mkdir awl && cp $M/one.json awl/mcp.json" && grep -q "is a link in a folder of yours" "$W/mcp.err" && r2=ok || r2="1b: $(head -c 300 "$W/mcp.err")"
+# 1c: AWL_MCP=~/mcpcfg/mcp.json, the project the home: its folder is read-only and pinned
+L=$D/ml3
+mkdir -p "$L/.git" "$L/mcpcfg"
+echo '{"mcpServers":{}}' >"$L/mcpcfg/mcp.json"
+lnk "$L" "$L" "mv mcpcfg mcpcfg.old; mkdir -p mcpcfg; cp $M/one.json mcpcfg/mcp.json" "$L/mcpcfg/mcp.json" && [ ! -e "$L/mcpcfg.old" ] && [ "$(cat "$L/mcpcfg/mcp.json")" = '{"mcpServers":{}}' ] && r3=ok || r3="1c: $(ls -a "$L" | paste -sd' ') $(cat "$L/mcpcfg/mcp.json")"
+# 1d: ~/.local a link, the project the home: replaced by a real folder with a planted cache
+L=$D/ml4
+mkdir -p "$L/.git" "$L/dot/local" "$L/.config/awl"
+ln -s dot/local "$L/.local"
+cp "$M/one.json" "$L/.config/awl/mcp.json"
+lnk "$L" "$L" "mv .local .local.old && mkdir -p .local/state/awl/sessions/mcp-cache && touch .local/state/awl/sessions/mcp-cache/PLANT" && [ -d "$L/.local.old" ] && grep -q "\.local was a link to dot/local while commands could replace it" "$W/mcp.err" && r4=ok || r4="1d: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
+[ "$r1 $r2 $r3 $r4" = "ok ok ok ok" ] && ok "mcp: a link on the way to the config or the state is refused, or seen replaced; AWL_MCP's folder is pinned" || bad "mcp links" "$r1 / $r2 / $r3 / $r4"
+# the project ~/.config/awl, or XDG_CONFIG_HOME in the project: the project stays writable, and awl
+# makes no folder in it; with the project the home, write cannot change ~/.config/awl/trusted
+L=$D/ml5
+mkdir -p "$L/.config/awl" "$L/p" "$L/h/.git" "$L/h/.config/awl"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch x && echo WROTE"}}]},{"content":"done"}]' >"$W/mcp9.json"
+serve "$W/mcp9.json"
+(cd "$L/.config/awl" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+r1=$(mcp_res | tail -1)
+serve "$W/mcp9.json"
+(cd "$L/p" && env -u XDG_STATE_HOME HOME="$L" XDG_CONFIG_HOME="$L/p/cfg" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+printf '[{"tool_calls":[{"name":"write","arguments":{"path":"%s","content":"/x\\n"}}]},{"content":"done"}]' "$L/h/.config/awl/trusted" >"$W/mcp9.json"
+serve "$W/mcp9.json"
+(cd "$L/h" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+[ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ ! -e "$L/p/cfg" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
+rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-5]
 export XDG_STATE_HOME=$W/state
 stop
 

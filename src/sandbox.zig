@@ -43,8 +43,23 @@ const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.co
 /// (and two more: the MCP configs at AWL_MCP and in XDG_CONFIG_HOME, wherever they are: hideSecret)
 var secrets_at: [secrets.len + 2][]const u8 = @splat("");
 var extra_secret_b: [2][4096]u8 = undefined;
-/// The user's MCP config folder (~/.config/awl): read-only to commands, and pinned (options).
-pub var config_dir: []const u8 = "";
+/// The MCP configs' folders (~/.config/awl, AWL_MCP's), resolved, where commands could change
+/// them: read-only to commands and write/edit, and pinned (options). Not one that is or holds the
+/// project, nor one in it but where the project is the home: MCP is off there (exposed), and the
+/// project stays the project.
+var ro_dirs: [2][]const u8 = .{ "", "" };
+var ro_dirs_b: [2][4096]u8 = undefined;
+
+pub fn configDir(i: u1, d: []const u8) void {
+    ro_dirs[i] = "";
+    if (d.len == 0 or !exposed(d)) return;
+    var rb: [4096]u8 = undefined;
+    const r0 = resolve(d, &rb);
+    if (under(root, r0) or (under(r0, root) and !std.mem.eql(u8, root, home))) return;
+    if (i == 0) session.mkdirs(d); // else a command could make it, and a config in it
+    const r = resolve(d, &ro_dirs_b[i]);
+    if (kindOf(r) == linux.S.IFDIR and !under(root, r)) ro_dirs[i] = r;
+}
 
 /// `p` holds secrets (the MCP config's tokens): hidden from commands and read, like `secrets`.
 pub fn hideSecret(i: u1, p: []const u8) void {
@@ -710,12 +725,10 @@ fn options(a: *Args, with_net: bool) void {
     // read-only too, so that no command makes a config there (the file itself is a secret).
     if (sessions.len > 0) session.mkdirs(sessions); // else a command could make it, and fill it
     pin(a, sessions);
-    if (config_dir.len > 0 and exposed(config_dir)) {
-        session.mkdirs(config_dir);
-        var cb: [4096]u8 = undefined;
-        pin(a, config_dir);
-        a.bindIf("--ro-bind", resolve(config_dir, &cb));
-    }
+    for (ro_dirs) |d| if (d.len > 0) {
+        pin(a, d);
+        a.bindIf("--ro-bind", d);
+    };
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     for (secrets_at) |s| {
         if (!closed or !under(s, home) or under(s, root)) a.mask(s, s);
@@ -1540,6 +1553,7 @@ pub fn writable(abs: []const u8) bool {
     // Secrets and session files (this run's view too, and a background agent's approval file)
     // stay unwritable when a writable place contains them: a project that is the home folder,
     // AWL_SANDBOX_WRITE=$HOME, a state folder under /tmp.
+    for (ro_dirs) |d| if (under(p, d)) return false;
     return !inSecrets(p) and !inSessions(p) and rawWritable(p);
 }
 
