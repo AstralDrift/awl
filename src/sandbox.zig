@@ -55,7 +55,10 @@ pub fn configDir(i: u1, d: []const u8) void {
     if (d.len == 0 or !exposed(d)) return;
     var rb: [4096]u8 = undefined;
     const r0 = resolve(d, &rb);
-    if (under(root, r0) or (under(r0, root) and !std.mem.eql(u8, root, home))) return;
+    if (under(root, r0) or (under(r0, root) and !std.mem.eql(u8, root, home)) or under(r0, "/tmp")) return;
+    // nor /tmp or a cache: commands write them in every session, so no config there is read
+    var cb: [4200]u8 = undefined;
+    for (caches) |c| if (under(r0, inHome(&cb, c) orelse continue)) return;
     if (i == 0) session.mkdirs(d); // else a command could make it, and a config in it
     const r = resolve(d, &ro_dirs_b[i]);
     if (kindOf(r) == linux.S.IFDIR and !under(root, r)) ro_dirs[i] = r;
@@ -730,9 +733,10 @@ fn options(a: *Args, with_net: bool) void {
         a.bindIf("--ro-bind", d);
     };
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
-    for (secrets_at) |s| {
-        if (!closed or !under(s, home) or under(s, root)) a.mask(s, s);
-        for (mounts[0..n_mounts]) |m| if (under(s, m.real)) a.mask(s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue);
+    for (secrets_at, 0..) |s, i| {
+        const cfg = i >= secrets.len or std.mem.eql(u8, s, secrets_at[secrets.len + 1]); // an MCP config
+        if (!closed or !under(s, home) or under(s, root)) maskAt(a, s, s, cfg);
+        for (mounts[0..n_mounts]) |m| if (under(s, m.real)) maskAt(a, s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue, cfg);
     }
     for (mounts[0..n_mounts]) |m| if (m.named and inSecrets(m.real)) a.bindAt("--ro-bind", m.real, m.at);
     // Session files hold every tool output of every project: none of them, except this run's view
@@ -784,6 +788,37 @@ fn options(a: *Args, with_net: bool) void {
     // The home too: a file written there would be gone with the sandbox, not in the user's home.
     if (closed) a.addAll(&.{ "--remount-ro", a.zs.z(home) });
     if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
+}
+
+/// A secret file, hidden at `at`. An MCP config (`cfg`) is hidden with its folder: a tmpfs over it,
+/// the other entries bound back read-only. A mount on the file alone goes when the file is saved
+/// by a rename (sed -i, editors) while the session runs, and a config made since would show. (A
+/// folder commands can write keeps the file mask: such a config is refused anyway.)
+fn maskAt(a: *Args, f: []const u8, at: []const u8, cfg: bool) void {
+    const dir = std.fs.path.dirname(f) orelse "/";
+    if (!cfg or writable(dir) or dir.len < 2) return a.mask(f, at);
+    if (kindOf(dir) != linux.S.IFDIR and (!under(dir, root) or std.mem.eql(u8, root, home))) session.mkdirs(dir);
+    var zb: [4200]u8 = undefined;
+    const dfd = sys.check(linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .CLOEXEC = true }, 0)) catch return;
+    defer sys.close(@intCast(dfd));
+    const at_dir = std.fs.path.dirname(at) orelse "/";
+    a.addAll(&.{ "--tmpfs", a.zs.z(at_dir) });
+    var b: [4096]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(@intCast(dfd), &b, b.len)) catch break;
+        if (got == 0) break;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const n = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            if (std.mem.eql(u8, n, ".") or std.mem.eql(u8, n, "..") or std.mem.eql(u8, n, std.fs.path.basename(f))) continue;
+            var pb: [4400]u8 = undefined;
+            var qb: [4400]u8 = undefined;
+            a.bindAt("--ro-bind", std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, n }) catch continue, std.fmt.bufPrint(&qb, "{s}/{s}", .{ at_dir, n }) catch continue);
+        }
+    }
+    a.addAll(&.{ "--remount-ro", a.zs.z(at_dir) });
 }
 
 /// Each folder of `dir` (resolved) that commands could rename, in a folder they can write, made

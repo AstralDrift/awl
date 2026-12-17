@@ -189,15 +189,16 @@
     `AWL_SANDBOX_WRITE`, or in a folder inside one (a project that is the home holds
     `~/.config/awl`), or behind a link in one, is refused with a note. Its servers run in the folder
     of the file the config resolves to. Where commands could change it, `~/.config/awl` (and
-    `AWL_MCP`'s folder) is read-only to them and to `write` and `edit`, and pinned like the session
+    `AWL_MCP`'s folder, unless it is `/tmp` or a cache) is read-only to them and to `write` and `edit`, and pinned like the session
     folder (below), so no command makes a config there or swaps the folder for the next session;
     not where that folder is the project or holds it, or is in a project other than the home (no
     server starts there, and the project stays writable). **No server starts through a link** in
     a folder of yours on the way to the config or the session folder (a stow or dotfiles setup):
     a command that can write that folder in some session moves the link aside and puts a real
     folder in its place, which no mount stops; give both real files and folders. A link a session's
-    commands could replace is written down (in the session folder and `/run/user/UID`, which
-    commands cannot reach), and a later session that finds a real folder in its place starts no
+    commands could replace is written down (in the session folder and `$XDG_RUNTIME_DIR`, else
+    `/run/user/UID`, which commands cannot reach; one that cannot be read whole, up to 1 MiB,
+    starts no server), and a later session that finds a real folder in its place starts no
     server and says what to check. Root's links (`/home -> /var/home`) are fine. A project's
     `.agents/mcp.json` is not read, `--trust` or not: pinning that file would not pin the code its servers run (a script in the project, its
     `node_modules/.bin`, `.npmrc`, `uv.toml`, `pyproject.toml`, the modules `python3 -m` imports),
@@ -210,7 +211,9 @@
   - *The config is a secret*: `~/.config/awl/mcp.json`, `AWL_MCP`'s file and the one under
     `XDG_CONFIG_HOME` are hidden from commands and from `read` like `~/.ssh`, even where the home is
     shown (`AWL_SANDBOX_HOME`, a project that is the home), and whether or not servers start (`-p`,
-    `AWL_NETWORK=off`, a subagent): their `env` holds tokens.
+    `AWL_NETWORK=off`, a subagent): their `env` holds tokens. The folder is hidden, not the file:
+    a tmpfs over it with its other files put back read-only, so a config saved by a rename (`sed
+    -i`, an editor) or made while awl runs stays hidden too.
   - *A server loads nothing from where commands write*, as far as awl can tell it where to look:
     - it runs in its config file's folder, not awl's working directory, so `python3 -m NAME` does not
       import a module in the project and `npx` does not run the project's `node_modules/.bin`;
@@ -265,6 +268,9 @@
       `#!/bin/sh` and an `'''exec' /path/to/python` line, whose python is not checked;
     - a link replaced in a session awl did not see (an older awl, `AWL_SANDBOX=off`), or before a
       reboot cleared `/run/user` when the session folder was itself behind it;
+    - other secret files (`~/.npmrc`, `~/.netrc`, `~/.git-credentials`, cargo's and Hugging
+      Face's tokens) are hidden by a mount on the file, made when the session starts: one saved by
+      a rename while it runs is readable by its commands until awl restarts;
     - another awl session: "can commands write it" is judged against this session's sandbox. A
       server installed under another project you run awl in (`~/src/foo-mcp`) can be rewritten by a
       session there, and then runs here as you.

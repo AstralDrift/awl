@@ -437,14 +437,13 @@ fn links(p: []const u8, record: bool) ?[]const u8 {
         if (record) {
             if (sandbox.writable(parent)) for (0..2) |f| {
                 var fb: [4200]u8 = undefined;
-                var tb: [8192]u8 = undefined;
                 const w = watchFile(f, &fb);
                 if (w.len == 0) continue;
-                const old = sys.readFile(w, &tb) catch "";
+                const old = readWatch(w) catch continue; // (too big: left as it is)
                 var eb: [8400]u8 = undefined;
                 const e = std.fmt.bufPrint(&eb, "{s}\t{s}\n", .{ q, lb[0..n] }) catch continue;
                 // the records kept: not those whose link's folder is gone (an old project, a test)
-                var nb: [tb.len + eb.len]u8 = undefined;
+                const nb = watch_buf.?[watch_cap..];
                 var k: usize = 0;
                 var it = std.mem.splitScalar(u8, old, '\n');
                 while (it.next()) |l| {
@@ -456,8 +455,7 @@ fn links(p: []const u8, record: bool) ?[]const u8 {
                 }
                 @memcpy(nb[k..][0..e.len], e);
                 k += e.len;
-                // as it was, or more than fits (8 KB of links still there: not cut)
-                if (old.len == tb.len or (k == old.len and std.mem.indexOf(u8, old, e) != null)) continue;
+                if (k == old.len and std.mem.indexOf(u8, old, e) != null) continue; // as it was
                 const fd = sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600) catch continue;
                 sys.writeAll(fd, nb[0..k]) catch {};
                 sys.close(fd);
@@ -482,13 +480,24 @@ fn watchFile(i: usize, b: []u8) []const u8 {
     return std.fmt.bufPrint(b, "{s}/awl-mcp-links", .{r}) catch "";
 }
 
+const watch_cap = 1 << 20;
+var watch_buf: ?[]u8 = null; // a file read whole, then what is written back: watch_cap + a line
+/// A watch file whole; "" when there is none (or no such place).
+fn readWatch(w: []const u8) error{Unreadable}![]const u8 {
+    if (w.len == 0) return "";
+    const b = watch_buf orelse std.heap.page_allocator.alloc(u8, 2 * watch_cap + 8400) catch return error.Unreadable;
+    watch_buf = b;
+    const t = sys.readFile(w, b[0 .. watch_cap + 1]) catch |e| return if (e == error.NotFound) "" else error.Unreadable;
+    return if (t.len > watch_cap) error.Unreadable else t;
+}
+
 /// Why no server starts: a link written down, on the way to `paths`, is not the link it was.
 fn linksChanged(paths: []const []const u8) ?[]const u8 {
-    for (0..2) |f| {
-        var fb: [4200]u8 = undefined;
-        var tb: [8192]u8 = undefined;
-        const w = watchFile(f, &fb);
-        var it = std.mem.splitScalar(u8, sys.readFile(w, &tb) catch continue, '\n');
+    var fb: [2][4200]u8 = undefined;
+    const ws = [2][]const u8{ watchFile(0, &fb[0]), watchFile(1, &fb[1]) };
+    for (ws) |w| {
+        const text = readWatch(w) catch return std.fmt.bufPrint(&why_b, "{s} cannot be read whole (1 MiB at most)", .{w}) catch "a watch file cannot be read";
+        var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |l| {
             const t = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
             for (paths) |p| {
@@ -498,7 +507,7 @@ fn linksChanged(paths: []const []const u8) ?[]const u8 {
             var lb: [4096]u8 = undefined;
             const n = sys.check(linux.readlink(sys.z(&zb, l[0..t]), &lb, lb.len)) catch 0;
             if (!sys.exists(std.fs.path.dirname(l[0..t]) orelse "/")) continue; // its folder is gone: an old one
-            if (!std.mem.eql(u8, lb[0..n], l[t + 1 ..])) return std.fmt.bufPrint(&why_b, "{s} was a link to {s} while commands could replace it, and is not now: check it, then remove {s}", .{ l[0..t], l[t + 1 ..], w }) catch "a link on the way was replaced";
+            if (!std.mem.eql(u8, lb[0..n], l[t + 1 ..])) return std.fmt.bufPrint(&why_b, "{s} was a link to {s} while commands could replace it, and is not now: check it, then remove its line from {s} and {s}", .{ l[0..t], l[t + 1 ..], ws[0], ws[1] }) catch "a link on the way was replaced";
         }
     }
     return null;

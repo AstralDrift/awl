@@ -3421,7 +3421,9 @@ lnk() { # lnk HOME CWD COMMAND [AWL_MCP]: a command runs, then a session in anot
 }
 # 1a: ~/.config a link into ~/dotfiles, the project the home: replaced by a real folder (and the
 # runtime folder's record of a link whose folder is gone is dropped)
-printf '/nonexistent-awl-e2e/x\tgone\n' >"$XDG_RUNTIME_DIR/awl-mcp-links"
+# (12 KB of other records first: the one that counts is past 8 KiB)
+mkdir -p "$D/pad"
+{ for i in $(seq 300); do printf '%s/pad/l%03d\tsome/where/far/away/x\n' "$D" "$i"; done; printf '/nonexistent-awl-e2e/x\tgone\n'; } >"$XDG_RUNTIME_DIR/awl-mcp-links"
 L=$D/ml1
 mkdir -p "$L/.git" "$L/dotfiles/config/awl"
 ln -s dotfiles/config "$L/.config"
@@ -3460,7 +3462,48 @@ printf '[{"tool_calls":[{"name":"write","arguments":{"path":"%s","content":"/x\\
 serve "$W/mcp9.json"
 (cd "$L/h" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
 [ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ ! -e "$L/p/cfg" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
-rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-5]
+# the config stays hidden when it is saved by a rename (sed -i) while a command runs or between
+# commands, and when it is made during the session: its folder is hidden, not the file; at AWL_MCP
+# outside the home too
+L=$D/ml6
+mkdir -p "$L/h/.config/awl" "$L/m" "$L/o/.git"
+echo '{"mcpServers":{},"x":"OLD-TOKEN"}' >"$L/h/.config/awl/mcp.json"
+echo '{"mcpServers":{},"x":"OLD-TOKEN"}' >"$L/m/mcp.json"
+echo trust >"$L/h/.config/awl/trusted"
+hid() { # hid FILE [AWL_MCP]: sed -i at 1 s and 3 s, a command reads at 2 s and 4 s (in one call, and the next)
+  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; cat %s; echo rc=$?"}},{"name":"bash","arguments":{"command":"sleep 1.5; cat %s %s; cat %s/new.json; ls %s"}}]},{"content":"done"}]' "$1" "$L/h/.config/awl/trusted" "$1" "$(dirname "$1")" "$(dirname "$1")" >"$W/mcp9.json"
+  serve "$W/mcp9.json"
+  (sleep 1; sed -i 's/OLD-TOKEN/NEW-SECRET-1/' "$1"; sleep 2; sed -i 's/NEW-SECRET-1/NEW-SECRET-2/' "$1"; echo '{"x":"NEW-SECRET-3"}' >"$(dirname "$1")/new.json") &
+  local sp=$!
+  (cd "$L/o" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_SANDBOX_HOME="$L/h/.config" ${2:+AWL_MCP=$2} AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+  wait $sp
+  R=$(mcp_res | tail -2 | paste -sd'|')
+}
+hid "$L/h/.config/awl/mcp.json"
+r1=$R
+hid "$L/m/mcp.json" "$L/m/mcp.json"
+r2=$R
+rm -f "$L/h/.config/awl/mcp.json"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; cat ~/.config/awl/mcp.json; echo rc=$?"}}]},{"content":"done"}]' >"$W/mcp9.json"
+serve "$W/mcp9.json"
+(sleep 1; echo '{"x":"NEW-SECRET-4"}' >"$L/h/.config/awl/mcp.json") &
+sp=$!
+(cd "$L/o" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_SANDBOX_HOME="$L/h/.config" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+wait $sp
+r3=$(mcp_res | tail -1)
+case "$r1 $r2 $r3" in *SECRET*|*OLD-TOKEN*) bad "mcp config renamed" "$r1 / $r2 / $r3" ;; *trust*) ok "mcp: the config stays hidden when saved by a rename during a command or between commands, or made during the session (its folder's other files stay readable)" ;; *) bad "mcp config renamed" "trusted not shown: $r1" ;; esac
+# AWL_MCP in /tmp or a cache: refused, and the folder stays writable for commands
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch %s/w1 ~/.cache/w2 && echo WROTE"}}]},{"content":"done"}]' "$W" >"$W/mcp9.json"
+for c in "$W/x.json" "$L/h/.cache/mcp.json"; do
+  mkdir -p "$L/h/.cache"
+  echo '{"mcpServers":{}}' >"$c"
+  serve "$W/mcp9.json"
+  (cd "$L/o" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_MCP="$c" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+  r=$(mcp_res | tail -1)
+  [ "$r" = WROTE ] || break
+done
+[ "$r" = WROTE ] && ok "mcp: AWL_MCP in /tmp or a cache leaves that folder writable" || bad "mcp config in tmp" "$c: $r"
+rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-6] "${D:?}/pad"
 export XDG_STATE_HOME=$W/state
 stop
 
