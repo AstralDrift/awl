@@ -2,7 +2,7 @@
 """Self-improvement loop for awl's harness (after Harness2's propose / probe / compose, with ground truth).
 
     arena/evolve.py init  NAME                          start from awl's built-in system prompt
-    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S]
+    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S] [--objective wall|tokens] [--env K=V]
     arena/evolve.py heldout NAME [--upstream URL]       held-out tier (t5): best vs the starting prompt, never shown to the proposer
     arena/evolve.py show  NAME
     arena/evolve.py profile NAME                        write the adopted lines as NAME/profile.txt, for AWL_PROFILE
@@ -18,6 +18,13 @@ What evolves: the system prompt (AWL_SYSTEM). One step:
      decision (rejected) stands as recorded.
   4. Lessons: adopted and rejected edits go to lessons.md with their numbers; the proposer sees them next time.
 The held-out tier is never used for decisions inside a step. State lives in arena/evolve/NAME/.
+
+--objective tokens (after HarnessMinusMinus, arXiv 2610.32813, which searches a harness for fewer tokens per task at
+the same success): "faster" above means >= 5% fewer tokens over the whole run instead of less wall time. Tokens are
+every request's prompt plus completion tokens, failed and timed-out tasks included, as the arena proxy counted them.
+A step keeps the objective it was started with: init records it, and step refuses another (the lessons' numbers
+would mix). --env K=V (repeatable) runs every arm with that setting, such as AWL_PLAN=on to tune the prompt for a
+feature (AWL_PLAN=on, say); init records it the same way.
 
 profile: an evolved prompt is tuned on one model. When the best prompt is the starting prompt with lines added at
 the end, those lines can ship as that model's profile (AWL_PROFILE=FILE, or an entry in src/prompts.zig after its
@@ -41,6 +48,22 @@ MAX_PROMPT = 2000
 
 def arg(name, default):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+
+def args(name):
+    """Every value given after `name` (a repeatable option)."""
+    return [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == name]
+
+
+def env_pairs(pairs):
+    """K=V strings to a dict of AWL_* settings; anything else is refused (an arm must differ only by awl's settings)."""
+    out = {}
+    for p in pairs:
+        k, eq, v = p.partition("=")
+        if not eq or not re.fullmatch(r"AWL_[A-Z0-9_]+", k) or k == "AWL_SYSTEM":
+            sys.exit(f"--env takes AWL_NAME=VALUE (not AWL_SYSTEM, which evolve sets): {p!r}")
+        out[k] = v
+    return out
 
 
 def base_prompt():
@@ -68,10 +91,10 @@ def save_prompt(d, text):
     return p, h
 
 
-def arena(prompt_file, tasks, tier, upstream, timeout, repeat=1):
-    """Run awl on `tasks` with this system prompt; return the result rows and the run directory."""
+def arena(prompt_file, tasks, tier, upstream, timeout, repeat=1, extra=None):
+    """Run awl on `tasks` with this system prompt (and `extra` settings); return the result rows and the run directory."""
     before = set(os.listdir(os.path.join(ROOT, "results")))
-    env = dict(os.environ, AWL_SYSTEM=prompt_file)
+    env = dict(os.environ, **(extra or {}), AWL_SYSTEM=prompt_file)
     cmd = [sys.executable, os.path.join(ROOT, "run.py"), tier, "--h", "awl", "--tasks", ",".join(tasks),
            "--repeat", str(repeat), "--upstream", upstream, "--timeout", str(timeout)]
     subprocess.run(cmd, env=env, check=False)
@@ -82,15 +105,21 @@ def arena(prompt_file, tasks, tier, upstream, timeout, repeat=1):
     return [r for r in rows if not r.get("meta")], os.path.join(ROOT, "results", new[-1][:-6])
 
 
+def tokens(r):
+    """A run's tokens, complete-task: every request's prompt and completion, whatever the outcome."""
+    return r.get("prompt_tokens", 0) + r.get("completion_tokens", 0)
+
+
 def score(rows):
     return {"pass": sum(1 for r in rows if r["success"]), "n": len(rows), "wall": round(sum(r["wall_s"] for r in rows), 1),
-            "turns": sum(r["turns"] for r in rows), "per_task": {r["task"]: [r["success"], round(r["wall_s"], 1), r["turns"]] for r in rows}}
+            "turns": sum(r["turns"] for r in rows), "tokens": sum(tokens(r) for r in rows),
+            "per_task": {r["task"]: [r["success"], round(r["wall_s"], 1), r["turns"], tokens(r)] for r in rows}}
 
 
 def evidence(rows, rundir):
     out = []
     for r in rows:
-        line = f"- {'PASS' if r['success'] else 'FAIL'} task {len(out) + 1}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('completion_tokens', 0)} output tokens"
+        line = f"- {'PASS' if r['success'] else 'FAIL'} task {len(out) + 1}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('prompt_tokens', 0)} prompt and {r.get('completion_tokens', 0)} output tokens"
         if r.get("why"):
             line += f" ({r['why']})"
         out.append(line)
@@ -114,7 +143,7 @@ def first_model(upstream):
 
 
 PROPOSER = """You improve the system prompt of awl, a terminal coding agent. The prompt below is sent to a coding model (you) at the start of every task; awl adds the date, the working directory and project notes after it.
-Goal: more tasks solved, then less wall-clock time and fewer turns. Shorter prompts are better: every line costs tokens on every request.
+Goal: {goal} Shorter prompts are better: every line costs tokens on every request.
 
 Current prompt:
 <prompt>
@@ -136,7 +165,7 @@ Answer with exactly:
 
 def propose(d, upstream, model, best, rows, rundir):
     lessons = open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
-    msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT)
+    msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
     text = ask_model(upstream, model, [{"role": "user", "content": msg}])
     m, why = re.search(r"<prompt>\s*(.*?)\s*</prompt>", text, re.S), re.search(r"<rationale>\s*(.*?)\s*</rationale>", text, re.S)
     if not m:
@@ -160,12 +189,34 @@ def lesson(d, text):
         f.write(text.rstrip() + "\n")
 
 
+GOALS = {
+    "wall": "more tasks solved, then less wall-clock time and fewer turns.",
+    "tokens": "more tasks solved, then fewer tokens per task (every request resends the conversation, so each turn saved counts) and fewer turns.",
+}
+
+
 def pooled(a, b):
-    return {"pass": a["pass"] + b["pass"], "n": a["n"] + b["n"], "wall": round(a["wall"] + b["wall"], 1)}
+    return {"pass": a["pass"] + b["pass"], "n": a["n"] + b["n"], "wall": round(a["wall"] + b["wall"], 1),
+            "tokens": a.get("tokens", 0) + b.get("tokens", 0)}
 
 
-def better(c, b):
-    return c["pass"] > b["pass"] or (c["pass"] == b["pass"] and c["wall"] <= 0.95 * b["wall"])
+def better(c, b, by="wall"):
+    """c beats b: more passes, or as many and >= 5% less of the objective (wall seconds or tokens)."""
+    return c["pass"] > b["pass"] or (c["pass"] == b["pass"] and c[by] <= 0.95 * b[by])
+
+
+def setup(d):
+    """The objective and settings this state was started with (older states: wall, none)."""
+    p = os.path.join(d, "setup.json")
+    return json.load(open(p)) if os.path.exists(p) else {"objective": "wall", "env": {}}
+
+
+def objective(d):
+    return setup(d)["objective"]
+
+
+def cost(s, by):
+    return f"{s['wall']} s" if by == "wall" else f"{s.get('tokens', 0)} tokens"
 
 
 def profile_text(start, best, out):
@@ -188,14 +239,24 @@ def main():
     timeout = int(arg("--timeout", "900"))
     tasks = arg("--tasks", ",".join(TUNE)).split(",")
     best_p = os.path.join(d, "best.txt")
+    by = arg("--objective", None)
+    if by not in (None, "wall", "tokens"):
+        sys.exit("--objective is wall or tokens")
+    extra = env_pairs(args("--env"))
     if cmd == "init":
         if os.path.exists(best_p):
             sys.exit(f"{d} exists")
         open(best_p, "w").write(base_prompt())
         open(os.path.join(d, "start.txt"), "w").write(base_prompt())
-        log(d, {"event": "init", "tasks": tasks})
+        json.dump({"objective": by or "wall", "env": extra}, open(os.path.join(d, "setup.json"), "w"))
+        log(d, {"event": "init", "tasks": tasks, "objective": by or "wall", "env": extra})
         print("initialized", d)
-    elif cmd == "step":
+        return
+    su = setup(d)
+    if (by and by != su["objective"]) or (extra and extra != su["env"]):
+        sys.exit(f"{d} was started with objective {su['objective']} and env {su['env']}; start another NAME to change them")
+    by, extra = su["objective"], su["env"]
+    if cmd == "step":
         model = first_model(upstream)
         for _ in range(int(arg("--steps", "1"))):
             best = open(best_p).read()
@@ -203,7 +264,7 @@ def main():
             if os.path.exists(last):
                 rows, rundir = json.load(open(last))
             else:
-                rows, rundir = arena(best_p, tasks, "t3", upstream, timeout)
+                rows, rundir = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
                 json.dump([rows, rundir], open(last, "w"))
                 log(d, {"event": "measure-best", "score": score(rows)})
             got, err = propose(d, upstream, model, best, rows, rundir)
@@ -213,25 +274,25 @@ def main():
                 continue
             cand, why = got
             cp, h = save_prompt(d, cand)
-            crows, crun = arena(cp, tasks, "t3", upstream, timeout)
+            crows, crun = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
             cs, bs = score(crows), score(rows)
             rec = {"event": "probe", "cand": h, "rationale": why, "cand_score": cs, "best_score": bs}
-            if better(cs, bs):  # confirm with a fresh paired rerun of both
-                rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout)
-                crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout)
+            if better(cs, bs, by):  # confirm with a fresh paired rerun of both
+                rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
+                crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
                 cs2, bs2 = score(crows2), score(rows2)
                 pc, pb = pooled(cs, cs2), pooled(bs, bs2)
-                rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb, adopted=better(pc, pb))
+                rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb, adopted=better(pc, pb, by))
                 if rec["adopted"]:
                     open(best_p, "w").write(cand)
                     json.dump([crows2, crun2], open(last, "w"))
-                    lesson(d, f"- ADOPTED ({why}) pass {bs['pass']}->{cs['pass']} and {bs2['pass']}->{cs2['pass']}, wall {bs['wall']}->{cs['wall']} s and {bs2['wall']}->{cs2['wall']} s")
+                    lesson(d, f"- ADOPTED ({why}) pass {bs['pass']}->{cs['pass']} and {bs2['pass']}->{cs2['pass']}, {cost(bs, by)} -> {cost(cs, by)} and {cost(bs2, by)} -> {cost(cs2, by)}")
                 else:
                     json.dump([rows2, run2], open(last, "w"))
-                    lesson(d, f"- rejected on the rerun ({why}): first pass {bs['pass']}->{cs['pass']} wall {bs['wall']}->{cs['wall']} s; rerun {bs2['pass']}->{cs2['pass']} wall {bs2['wall']}->{cs2['wall']} s")
+                    lesson(d, f"- rejected on the rerun ({why}): first pass {bs['pass']}->{cs['pass']} {cost(bs, by)} -> {cost(cs, by)}; rerun {bs2['pass']}->{cs2['pass']} {cost(bs2, by)} -> {cost(cs2, by)}")
             else:
                 rec["adopted"] = False
-                lesson(d, f"- rejected ({why}): pass {bs['pass']}->{cs['pass']}, wall {bs['wall']}->{cs['wall']} s")
+                lesson(d, f"- rejected ({why}): pass {bs['pass']}->{cs['pass']}, {cost(bs, by)} -> {cost(cs, by)}")
             log(d, rec)
             print(json.dumps(rec, indent=1)[:1500])
     elif cmd == "heldout":
@@ -239,7 +300,7 @@ def main():
         ho = [l.split(":", 1)[1].split() for l in tiers.splitlines() if l.startswith(HELD_OUT_TIER + ":")][0]
         res = {}
         for label, p in (("start", os.path.join(d, "start.txt")), ("best", best_p)):
-            rows, _ = arena(p, ho, HELD_OUT_TIER, upstream, int(arg("--timeout", "1500")))
+            rows, _ = arena(p, ho, HELD_OUT_TIER, upstream, int(arg("--timeout", "1500")), extra=extra)
             res[label] = score(rows)
         log(d, {"event": "heldout", **res})
         print(json.dumps(res, indent=1))
@@ -251,7 +312,7 @@ def main():
         for l in open(os.path.join(d, "log.jsonl")):
             r = json.loads(l)
             print(r["ts"], r["event"], {k: v for k, v in r.items() if k in ("adopted", "why", "rationale")},
-                  {k: (v["pass"], v["wall"]) for k, v in r.items() if isinstance(v, dict) and "pass" in v})
+                  {k: (v["pass"], v["wall"], v.get("tokens")) for k, v in r.items() if isinstance(v, dict) and "pass" in v})
     else:
         sys.exit(__doc__)
 

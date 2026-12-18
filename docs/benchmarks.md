@@ -112,6 +112,17 @@ run again, and it is adopted only if that still holds with both runs pooled. Ado
 `lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
 the proposer. State: `arena/evolve/NAME/`.
 
+    python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
+    python3 arena/evolve.py step NAME --steps 3 --upstream URL
+
+`--objective tokens` (after HarnessMinusMinus, [arXiv 2610.32813](https://arxiv.org/abs/2610.32813), which
+searches a harness for fewer tokens per task at the same success) adopts an edit that passes more tasks, or as
+many with at least 5% fewer tokens, instead of 5% less time. Tokens are every request's prompt and completion
+tokens over the whole run, failed and timed-out tasks included, as the proxy counted them; the proposer is told
+the goal and sees each run's prompt and output tokens. `--env` (repeatable, `AWL_*` only) runs every arm with
+that setting, for example to tune the prompt for `AWL_THINKING=off`. Both are fixed at `init` (`setup.json`), so a
+state's lessons never mix objectives; a state from before has the wall-time objective.
+
 ## The plan A/B (`AWL_PLAN`)
 
     arena/run.py t3 --h "awl awl-plan" --repeat 4       # same binary, AWL_PLAN off and on
