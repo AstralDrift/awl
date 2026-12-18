@@ -4450,10 +4450,78 @@ echo "$*" >> {reads}; cat {sel}
     srv_.stdout.close()
 
 
+def quit_signals():
+    """Ctrl-\\ in a turn quits nothing (it once ended awl with SIGQUIT, the terminal left raw);
+    SIGTERM at the prompt and SIGHUP in a full-screen turn put the terminal back and exit 128+N."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"delay": 1.5, "content": "still here"}, {"delay": 8, "content": "never"}], open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    for sig, args in ((signal.SIGTERM, []), (signal.SIGHUP, ["--full"])):
+        name = signal.Signals(sig).name
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL] + args, dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state")))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        out = [b""]
+
+        def until(pat, t=5.0):
+            end = time.time() + t
+            while pat.encode() not in out[0] and time.time() < end:
+                if select.select([f], [], [], 0.02)[0]:
+                    try:
+                        out[0] += os.read(f, 65536)
+                    except OSError:
+                        break
+            return pat.encode() in out[0]
+        until("\u203a ")
+        if sig == signal.SIGTERM:
+            os.write(f, b"slow\r")
+            time.sleep(0.6)
+            os.write(f, b"\x1c")
+            check("Ctrl-\\ during a turn: awl goes on to the reply", until("still here") and os.waitpid(p, os.WNOHANG)[0] == 0, out[0][-200:])
+            time.sleep(0.3)  # back at the prompt
+        else:
+            os.write(f, b"hang\r")
+            time.sleep(0.6)
+        mark = len(out[0])
+        status = None
+        try:
+            os.kill(p, sig)
+            for _ in range(60):
+                q, st = os.waitpid(p, os.WNOHANG)
+                if q:
+                    status = st
+                    break
+                time.sleep(0.05)
+            if status is None:
+                os.kill(p, signal.SIGKILL)
+                os.waitpid(p, 0)
+        except (OSError, ChildProcessError):  # already gone (a Ctrl-\\ that ended it)
+            pass
+        until("never-printed", 0.3)
+        after = out[0][mark:]
+        try:
+            lflag = termios.tcgetattr(f)[3]
+        except termios.error:
+            lflag = 0
+        want = [b"\x1b[?2004l"] + ([b"\x1b[?1049l", b"\x1b[?1000l"] if args else [])
+        check(f"{name}: awl exits {128 + sig} with the terminal put back",
+              status is not None and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 128 + sig
+              and all(w in after for w in want) and lflag & termios.ECHO and lflag & termios.ICANON,
+              f"status {status}, lflag {lflag:#x}, {after[-120:]!r}")
+        os.close(f)
+    srv.kill()
+    srv.stdout.close()
+
+
 approvals()
 view_while_busy()
 log_on_a_terminal()
 interrupts()
+quit_signals()
 notifications()
 copy_on_select()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")

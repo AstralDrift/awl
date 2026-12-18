@@ -536,6 +536,7 @@ fn gitKnows() []const u8 {
         _ = linux.dup2(@intCast(devnull), 0);
         _ = linux.dup2(p[1], 1);
         _ = linux.dup2(@intCast(devnull), 2);
+        sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
         _ = linux.execve(args[0].?, &args, sys.childEnvp(sys.envp, &env));
         linux.exit_group(127);
@@ -1423,6 +1424,7 @@ fn gitIdentity(a: *Args) void {
         _ = linux.dup2(@intCast(devnull), 0);
         _ = linux.dup2(p[1], 1);
         _ = linux.dup2(@intCast(devnull), 2);
+        sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
         const argv = [_:null]?[*:0]const u8{ "/usr/bin/git", "config", "--includes", "--show-scope", "--null", "--get-regexp", "^(user\\.(name|email)|init\\.defaultbranch|core\\.(excludesfile|attributesfile|autocrlf|eol)|safe\\.directory|filter\\..*)$" };
         _ = linux.execve(argv[0].?, &argv, sys.childEnvp(sys.envp, &env));
@@ -1715,6 +1717,7 @@ pub fn ready() ?[]const u8 {
         // A Ctrl-C between the fork and setsid above is pending here too: taken off, or it
         // would end bubblewrap the moment signals are unblocked and the command would be told
         // the sandbox cannot start. awl has the same Ctrl-C and cancels the turn.
+        sys.on_quit = null; // a TERM pending here must not run the TUI's terminal restore in this child
         sys.drainSignals();
         sys.unblockAll();
         const no_env = [_:null]?[*:0]const u8{};

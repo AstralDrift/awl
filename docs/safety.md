@@ -77,8 +77,11 @@
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
   such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
 - **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
-  session file, awl replaces private key blocks, AWS key ids, GitHub tokens, `sk-` API keys, Slack tokens
-  and JWTs with `[REDACTED]` and tells the model and you how many it withheld; files keep the real values.
+  session file, awl replaces private key blocks, AWS key ids and secret keys, GitHub, GitLab, Hugging Face
+  and npm tokens, `sk-` API keys, Stripe and Google API keys, Slack tokens and JWTs with `[REDACTED]` and
+  tells the model and you how many it withheld; files keep the real values. Where a command's output, a
+  line read shows, an agy answer or an MCP result is cut short, a key cut in two goes with the cut; the
+  files the model attaches for the advisor are redacted too.
   This holds for every `AWL_URL` (a localhost URL can be a proxy to a cloud model) and for a resumed
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
