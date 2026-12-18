@@ -237,7 +237,7 @@ def cost(s, by):
     return f"{s['wall']} s" if by == "wall" else f"{s.get('tokens', 0)} tokens"
 
 
-def profile_text(start, best, out):
+def profile_text(start, best, out, env=None):
     """Write best's lines added after start to out; say what was written, or why nothing was."""
     if best.strip() == start.strip():
         return "no adopted edit: the best prompt is the starting prompt"
@@ -245,7 +245,8 @@ def profile_text(start, best, out):
         return "the adopted edits change the starting prompt itself, so they cannot be a profile suffix; use AWL_SYSTEM"
     extra = best[len(start.rstrip()):].strip()
     open(out, "w").write(extra + "\n")
-    return f"wrote {out} ({len(extra)} bytes): AWL_PROFILE={out} adds it for this model alone"
+    tuned = f", tuned with {' '.join(f'{k}={v}' for k, v in env.items())}" if env else ""
+    return f"wrote {out} ({len(extra)} bytes): AWL_PROFILE={out} adds it for this model alone{tuned}"
 
 
 def main():
@@ -262,6 +263,8 @@ def main():
     if by not in (None, "wall", "tokens"):
         sys.exit("--objective is wall or tokens")
     extra = env_pairs(args("--env"))
+    if cmd != "init" and not os.path.exists(os.path.join(ROOT, "evolve", name, "best.txt")):
+        sys.exit(f"no state {name}: start one with init")
     d = state(name)
     best_p = os.path.join(d, "best.txt")
     if cmd == "init":
@@ -327,7 +330,7 @@ def main():
         print(json.dumps(res, indent=1))
     elif cmd == "profile":
         start, best = open(os.path.join(d, "start.txt")).read(), open(best_p).read()
-        print(profile_text(start, best, os.path.join(d, "profile.txt")))
+        print(profile_text(start, best, os.path.join(d, "profile.txt"), extra))
     elif cmd == "show":
         print(open(best_p).read(), "\n---")
         for l in open(os.path.join(d, "log.jsonl")):

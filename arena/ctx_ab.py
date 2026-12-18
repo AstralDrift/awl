@@ -116,8 +116,9 @@ def main():
                         new += n
                         cached += c
                 r["cached"], r["uncached"] = cached, new
-                if r["prompt_tokens"] and abs(new + cached - r["prompt_tokens"]) > 0.05 * r["prompt_tokens"]:
-                    r["warn"] = f"engine saw {new + cached} prompt tokens, proxy {r['prompt_tokens']}"
+                proxy_counted = sum(q["prompt_tokens"] for q in reqs if not q.get("prompt_estimated"))  # an estimate is no count
+                if proxy_counted and abs(new + cached - proxy_counted) > 0.05 * proxy_counted:
+                    r["warn"] = f"engine saw {new + cached} prompt tokens, proxy {proxy_counted}"
             log = os.path.join(outdir, "logs", rid + ".log")
             text = open(log, errors="replace").read() if os.path.exists(log) else ""
             r["resets"] = len(RESET.findall(text))

@@ -49,10 +49,10 @@ check("an arm that ran other tasks never wins", not evolve.better(other, best, "
 check("an arm that ran fewer tasks never wins", not evolve.better(short, best, "tokens") and not evolve.better(short, best))
 check("env pairs take AWL_ settings", evolve.env_pairs(["AWL_PLAN=on", "AWL_THINKING=off"]) == {"AWL_PLAN": "on", "AWL_THINKING": "off"})
 
+here = os.path.dirname(os.path.abspath(__file__))
 d = tempfile.mkdtemp()
 try:
     check("a state from before setup.json: wall, no env", evolve.setup(d) == {"objective": "wall", "env": {}})
-    here = os.path.dirname(os.path.abspath(__file__))
     bads = (["--env", "PATH=/x"], ["--env", "AWL_SYSTEM=f"], ["--env", "AWL_URL=http://x"], ["--env", "AWL_THINKING"],
             ["--env", "AWL_THINKING=off", "--env", "AWL_THINKING=on"], ["--env"], ["--objective", "speed"], ["--objective"], ["--timeout"], ["--timeout", "abc"])
     for bad in bads:
@@ -61,7 +61,11 @@ try:
               and not os.path.exists(os.path.join(here, "evolve", "zz-never-made")))
     json.dump({"objective": "tokens", "env": {"AWL_PLAN": "on"}}, open(os.path.join(d, "setup.json"), "w"))
     check("setup.json is read back", evolve.objective(d) == "tokens" and evolve.setup(d)["env"] == {"AWL_PLAN": "on"})
+    r = subprocess.run([sys.executable, os.path.join(here, "evolve.py"), "show", "zz-never-made"], capture_output=True, text=True)
+    check("a command on a state that does not exist makes none", r.returncode != 0 and not os.path.exists(os.path.join(here, "evolve", "zz-never-made")))
 finally:
     shutil.rmtree(d)
+    if os.path.exists(os.path.join(here, "evolve", "zz-never-made")):  # a check above failed: leave no state behind
+        shutil.rmtree(os.path.join(here, "evolve", "zz-never-made"))
 
 sys.exit(1 if fails else 0)
