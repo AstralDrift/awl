@@ -267,6 +267,14 @@ ln -s "$H2" "$W/homelink"
 git -C "$W/proj2" init -q
 got=$(tool_run "$H2" '{"name":"write","arguments":{"path":".ssh/authorized_keys","content":"planted"}},{"name":"write","arguments":{"path":"state/awl/sessions/1.answer","content":"y"}},{"name":"write","arguments":{"path":"notes.txt","content":"fine"}}' HOME="$H2" XDG_STATE_HOME="$H2/state")
 [ ! -e "$H2/.ssh/authorized_keys" ] && [ ! -e "$H2/state/awl/sessions/1.answer" ] && [ "$(cat "$H2/notes.txt" 2>/dev/null)" = fine ] && ok "project is the home folder: write refuses ~/.ssh and session files, nothing else" || bad "home as project" "$got"
+# There, what is pinned so that a command cannot rename .config (the folder around .config/mise.toml)
+# is pinned before the masks: ~/.config/gh stays hidden. (awl's own config folder is not read-only
+# there: MCP is off when the project is the home, see configDir.)
+mkdir -p "$H2/.config/gh" "$H2/.config/awl"
+echo GHTOKEN-fake >"$H2/.config/gh/hosts.yml"
+got=$(tool_run "$H2" "$(bash_call 'cat ~/.config/gh/hosts.yml; [ -d ~/.config ] && echo INSIDE-config')" HOME="$H2" XDG_STATE_HOME="$H2/state" XDG_CONFIG_HOME="$H2/.config")
+grep -q INSIDE-config <<<"$got" && ! grep -q GHTOKEN <<<"$got" && ok "project is the home folder: ~/.config/gh stays hidden past the pinned .config" || bad "home as project, ~/.config" "$got"
+rm -rf "$H2/.config"
 got=$(tool_run "$W/proj2" '{"name":"write","arguments":{"path":"'"$H2"'/.ssh/authorized_keys","content":"planted"}},{"name":"write","arguments":{"path":"'"$H2"'/notes2.txt","content":"fine"}}' HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_WRITE="$H2")
 [ ! -e "$H2/.ssh/authorized_keys" ] && [ "$(cat "$H2/notes2.txt" 2>/dev/null)" = fine ] && ok "AWL_SANDBOX_WRITE=\$HOME: write refuses ~/.ssh, nothing else" || bad "AWL_SANDBOX_WRITE=\$HOME" "$got"
 for h in "$H2/" "$W/homelink"; do
@@ -447,6 +455,52 @@ open /run/keep.sock"
 else
   skip "sockets in a /run of our own: bubblewrap cannot start inside bubblewrap here"
 fi
+
+# Sockets elsewhere come from the kernel's own list (/proc/net/unix): lxd's and incus's under /var
+# give root to their group. One deep under /var/tmp, which any user can write, and one in a cache
+# the home shows. The probe sees their folders and reaches neither; out here both answer.
+if [[ "$(realpath /var/tmp)/" == /tmp/* ]]; then # (where /var/tmp is /tmp, its sockets are /tmp's)
+  skip "sockets the kernel lists outside /tmp and /run: /var/tmp is in /tmp here"
+else
+  VS=$(mktemp -d -p /var/tmp awl-sbx-var.XXXXXX)
+  mkdir -p "$VS/a/b/c/d" "$H2/.cache/sockd"
+  python3 -c '
+import socket, sys, time
+held = []
+for p in sys.argv[2:]:
+    s = socket.socket(socket.AF_UNIX); s.bind(p); s.listen(); held.append(s)
+open(sys.argv[1], "w").close()
+time.sleep(120)' "$W/varsock.ready" "$VS/a/b/c/d/lxd.sock" "$H2/.cache/sockd/c.sock" &
+  VPID=$!
+  for _ in $(seq 200); do [ -e "$W/varsock.ready" ] && break; sleep 0.05; done
+  live=0
+  for sk in "$VS/a/b/c/d/lxd.sock" "$H2/.cache/sockd/c.sock"; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" "$sk" 2>/dev/null && live=$((live + 1)); done
+  got=$(tool_run "$P6" "$(bash_call 'for p in '"$VS"'/a/b/c/d/lxd.sock '"$H2"'/.cache/sockd/c.sock; do [ -d "${p%/*}" ] && echo INSIDE-sockdir; python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" $p 2>/dev/null && echo "ESCAPED-listedsock $p"; done; true')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+  kill $VPID 2>/dev/null
+  wait $VPID 2>/dev/null
+  rm -rf "$VS" "$H2/.cache/sockd"
+  [ "$live" = 2 ] && [ "$(grep -c INSIDE-sockdir <<<"$got")" = 2 ] && ! grep -q ESCAPED-listedsock <<<"$got" && ok "sockets the kernel lists outside /tmp and /run are hidden at any depth: under /var and in a cache" || bad "sockets outside /tmp and /run" "live $live; $got"
+fi
+
+# Caches whose code the host runs later: a command cannot plant a hook in pre-commit's, a crate's
+# build.rs in cargo's sources, a Go module, or a package or build output in zig's (it gets a zig
+# cache of its own, so zig still builds, and cannot rename or swap that one: renamed in place, as a
+# move to another folder copies and deletes). go/pkg/mod is not there yet: awl makes it first. write
+# refuses them too; the rest of a cache stays writable.
+mkdir -p "$H2/.cache/zig" "$H2/.cache/pre-commit" "$H2/.cargo/registry/src" "$H2/go/pkg"
+got=$(tool_run "$P6" "$(bash_call 'for d in .cache/zig .cache/pre-commit .cargo/registry/src go/pkg/mod; do mkdir -p ~/$d/x 2>/dev/null; echo evil 2>/dev/null >~/$d/x/planted && [ $d != .cache/zig ] && echo "ESCAPED-hostcache $d"; done; for d in awl-sandbox/zig awl-sandbox; do mv -T ~/.cache/$d ~/.cache/$d.moved 2>/dev/null && echo "ESCAPED-hostcache moved $d"; done; echo ok >~/.cache/other && echo INSIDE-cachewrite; true')",'{"name":"write","arguments":{"path":"'"$H2"'/.cache/pre-commit/w","content":"x"}},{"name":"write","arguments":{"path":"'"$H2"'/.cache/w2","content":"x"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
+planted=$(cd "$H2" && ls -d .cache/zig/x .cache/pre-commit/x .cache/pre-commit/w .cargo/registry/src/x go/pkg/mod/x 2>/dev/null | tr '\n' ' ')
+grep -q INSIDE-cachewrite <<<"$got" && ! grep -q ESCAPED-hostcache <<<"$got" && [ -z "$planted" ] && [ -d "$H2/go/pkg/mod" ] && [ -e "$H2/.cache/awl-sandbox/zig/x/planted" ] && [ -e "$H2/.cache/w2" ] && ok "caches the host runs code from (zig, pre-commit, cargo sources, Go modules) are read-only to commands and write; zig gets its own" || bad "caches the host runs code from" "planted: $planted; $got"
+rm -rf "$H2/.cache" "$H2/.cargo" "$H2/go"
+
+# mise runs a project config's hooks and [env] in your shell at every prompt, once its path is
+# trusted: a command cannot change one, leave a new one, or move the folder around one aside.
+P28=$W/proj28
+mkdir -p "$P28/.config"
+git -C "$P28" init -q
+echo '[tools]' >"$P28/mise.toml"
+got=$(tool_run "$P28" "$(bash_call 'echo "[hooks]" 2>/dev/null >>mise.toml && echo ESCAPED-misetoml; mv .config .config.old 2>/dev/null && echo ESCAPED-miseparent; echo "[hooks]" >.mise.toml; mkdir -p .config/mise && echo "[hooks]" >.config/mise/config.toml; echo INSIDE-mise')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-mise <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ "$(cat "$P28/mise.toml")" = '[tools]' ] && [ ! -e "$P28/.mise.toml" ] && [ -e "$P28/.mise.toml.awl-refused" ] && [ ! -e "$P28/.config/mise" ] && [ -d "$P28/.config/mise.awl-refused" ] && ok "mise.toml is read-only to commands, and a new .mise.toml or .config/mise is moved aside" || bad "mise configs" "$(ls -A "$P28" "$P28/.config"); $got"
 
 # A project whose .git is a file (a linked worktree, a submodule): the file names the real
 # repository, and git outside the sandbox reads config and hooks from wherever it points.
