@@ -23,7 +23,8 @@ The held-out tier is never used for decisions inside a step. State lives in aren
 the same success): "faster" above means >= 5% fewer tokens over the whole run instead of less wall time. Tokens are
 every request's prompt plus completion tokens, failed and timed-out tasks included, as the arena proxy counted them
 (a reply cut off without a usage event: estimated from its bytes). Both arms must have run every task (equal row
-counts), and a base with no tokens recorded never loses (an upstream that sends no usage would adopt anything).
+counts and the same tasks), and neither arm may have no tokens recorded (an upstream that sends no usage would
+adopt anything). A step whose --tasks differ from the best prompt's last measure measures it again.
 A failure that gives up early is cheap: equal passes compare tokens over every run, failures included.
 A step keeps the objective it was started with: init records it, and step refuses another (the lessons' numbers
 would mix). --env AWL_X=V (repeatable) runs every arm with that setting, to tune the prompt for a feature such as
@@ -215,9 +216,11 @@ def pooled(a, b):
 def better(c, b, by="wall"):
     """c beats b: both ran every task, and c passes more, or as many with >= 5% less of the objective (wall
     seconds or tokens) than a b that has some (0 tokens: no usage recorded, nothing to compare)."""
-    if c["n"] != b["n"]:
+    if c["n"] != b["n"] or set(c.get("per_task", {})) != set(b.get("per_task", {})):
         return False
-    return c["pass"] > b["pass"] or (c["pass"] == b["pass"] and b.get(by, 0) > 0 and c.get(by, 0) <= 0.95 * b[by])
+    if c["pass"] > b["pass"]:
+        return True
+    return c["pass"] == b["pass"] and b.get(by, 0) > 0 and c.get(by, 0) > 0 and c[by] <= 0.95 * b[by]
 
 
 def setup(d):
@@ -249,14 +252,17 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     cmd, name = sys.argv[1], sys.argv[2]
+    upstream = arg("--upstream", "http://127.0.0.1:30011")
+    tasks = arg("--tasks", ",".join(TUNE)).split(",")
+    try:
+        timeout, steps = int(arg("--timeout", "900")), int(arg("--steps", "1"))
+    except ValueError:
+        sys.exit("--timeout and --steps take whole numbers")
     by = arg("--objective", None)
     if by not in (None, "wall", "tokens"):
         sys.exit("--objective is wall or tokens")
     extra = env_pairs(args("--env"))
     d = state(name)
-    upstream = arg("--upstream", "http://127.0.0.1:30011")
-    timeout = int(arg("--timeout", "900"))
-    tasks = arg("--tasks", ",".join(TUNE)).split(",")
     best_p = os.path.join(d, "best.txt")
     if cmd == "init":
         if os.path.exists(best_p):
@@ -273,10 +279,10 @@ def main():
     by, extra = su["objective"], su["env"]
     if cmd == "step":
         model = first_model(upstream)
-        for _ in range(int(arg("--steps", "1"))):
+        for _ in range(steps):
             best = open(best_p).read()
             last = os.path.join(d, "best_rows.json")
-            if os.path.exists(last):
+            if os.path.exists(last) and {r["task"] for r in json.load(open(last))[0]} == set(tasks):
                 rows, rundir = json.load(open(last))
             else:
                 rows, rundir = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)

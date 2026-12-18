@@ -242,6 +242,7 @@ class H(BaseHTTPRequestHandler):
         status = 0
         retries = 0
         ttfb = None  # first byte of the reply: on a server that does not report cached tokens, a prefix-cache hit shows here
+        answered = False
         cut = False  # the harness closed its side before the reply ended (awl stops a reply past 16 calls, past AWL_THINK_MAX, on Ctrl-C)
         beat_path = os.path.join(OUT, f"{run}.active")  # heartbeat for the runners' stall watchdogs
         last_beat = 0.0
@@ -289,6 +290,7 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
         except (BrokenPipeError, ConnectionResetError, OSError):
+            answered = status == 200  # the upstream's reply had begun (not a retried 429 or 5xx): its prompt was read
             status = status or 599
             cut = True
         self.close_connection = True
@@ -303,13 +305,14 @@ class H(BaseHTTPRequestHandler):
             # No usage event arrives for a reply the harness stopped: count what streamed (~4 chars per token) instead of 0.
             rec["completion_tokens"] = (rec["reasoning_chars"] + meter.content_chars + meter.call_chars) // 4
             rec["completion_estimated"] = True
-        if cut and not meter.prompt and path.endswith("/completions"):
-            # nor a prompt count: a run's last request (a timeout) is its largest, so not 0 either (~4 bytes per token)
-            rec["prompt_tokens"] = len(body) // 4
-            rec["prompt_estimated"] = True
             if meter.call_tail:  # a reply stopped mid tool call: keep what it was writing
                 with open(os.path.join(OUT, f"{run}.cut.txt"), "a") as f:
                     f.write(f"--- {meter.call_name}, {meter.call_chars} chars of arguments, last 4 KB:\n{meter.call_tail}\n")
+        if cut and answered and not meter.prompt and path.endswith(("/chat/completions", "/responses")):
+            # nor a prompt count for a reply that started: a run's last request (a timeout) is its largest, so
+            # not 0 either (~4 bytes per token). A request the upstream never answered spent nothing.
+            rec["prompt_tokens"] = len(body) // 4
+            rec["prompt_estimated"] = True
         with lock:
             spent += meter.cost
             with open(os.path.join(OUT, f"{run}.jsonl"), "a") as f:

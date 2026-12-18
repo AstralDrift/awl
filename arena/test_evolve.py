@@ -42,6 +42,10 @@ check("cost line names the objective", evolve.cost(best, "tokens") == "14500 tok
 zero = evolve.score([row("a", False, 5, 0, 0), row("b", False, 5, 0, 0)])
 check("tokens: a base with no tokens recorded is never beaten on tokens", not evolve.better(zero, zero, "tokens"))
 short = evolve.score([row("a", True, 100, 9000, 1000)])
+nothing = evolve.score([row("a", True, 100, 0, 0), row("b", False, 50, 0, 0)])
+check("tokens: a candidate with no tokens recorded never wins on tokens", not evolve.better(nothing, best, "tokens"))
+other = evolve.score([row("a", True, 100, 8000, 900), row("c", False, 50, 3600, 400)])
+check("an arm that ran other tasks never wins", not evolve.better(other, best, "tokens"))
 check("an arm that ran fewer tasks never wins", not evolve.better(short, best, "tokens") and not evolve.better(short, best))
 check("env pairs take AWL_ settings", evolve.env_pairs(["AWL_PLAN=on", "AWL_THINKING=off"]) == {"AWL_PLAN": "on", "AWL_THINKING": "off"})
 
@@ -50,7 +54,7 @@ try:
     check("a state from before setup.json: wall, no env", evolve.setup(d) == {"objective": "wall", "env": {}})
     here = os.path.dirname(os.path.abspath(__file__))
     bads = (["--env", "PATH=/x"], ["--env", "AWL_SYSTEM=f"], ["--env", "AWL_URL=http://x"], ["--env", "AWL_THINKING"],
-            ["--env", "AWL_THINKING=off", "--env", "AWL_THINKING=on"], ["--env"], ["--objective", "speed"], ["--objective"])
+            ["--env", "AWL_THINKING=off", "--env", "AWL_THINKING=on"], ["--env"], ["--objective", "speed"], ["--objective"], ["--timeout"], ["--timeout", "abc"])
     for bad in bads:
         r = subprocess.run([sys.executable, os.path.join(here, "evolve.py"), "init", "zz-never-made", *bad], capture_output=True, text=True)
         check(f"refused before any state is made: {' '.join(bad)}", r.returncode != 0 and "Traceback" not in r.stderr
