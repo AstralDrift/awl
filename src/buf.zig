@@ -13,7 +13,9 @@ pub const Buf = struct {
     /// largest page size the target can have: 4 KB on x86_64, 64 KB on aarch64. Only
     /// virtual space; pages still become resident one real page at a time.
     pub fn init(cap: usize) Buf {
-        return .{ .cap = std.mem.alignForward(usize, cap, std.heap.page_size_max) };
+        // At least one page: a cap of 0 would ask mmap for 0 bytes, which Linux refuses (EINVAL),
+        // and reserve panics. llm.setDetail sizes its buffer from the text, which can be empty.
+        return .{ .cap = std.mem.alignForward(usize, @max(cap, 1), std.heap.page_size_max) };
     }
 
     fn reserve(self: *Buf) void {
@@ -196,6 +198,14 @@ test "escape" {
     var b = Buf.init(4096);
     str(&b, "a\"b\\\n\x01\xff\xe2\x82\xac");
     try std.testing.expectEqualStrings("\"a\\\"b\\\\\\n\\u0001\u{FFFD}\u{20AC}\"", b.items());
+}
+
+test "a buffer made for no bytes still takes text (no mmap of 0 bytes)" {
+    var b = Buf.init(0);
+    defer b.free();
+    b.add("");
+    b.add("x");
+    try std.testing.expectEqualStrings("x", b.items());
 }
 
 test "truncate keeps content below n" {

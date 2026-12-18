@@ -72,10 +72,14 @@ fn at(off: usize) Rec {
 /// the file is too large to save (the change still happens).
 pub fn snapshot(path: []const u8) bool {
     if (path.len > std.math.maxInt(u16)) return false;
+    // One file named two ways in a turn ("a.zig" and its absolute path, "./a.zig", a link to it) is
+    // saved once: a second copy, taken after the turn's first change, would be put back last and win.
+    var kb: [4096]u8 = undefined;
+    const key = relPath(path, &kb);
     var off: usize = 0;
     while (off < log.len) {
         const r = at(off);
-        if (r.turn == turn and !r.shell and std.mem.eql(u8, r.path, path)) return true;
+        if (r.turn == turn and !r.shell and sameFile(r.path, path, key)) return true;
         off = r.end;
     }
     const start = log.len;
@@ -708,10 +712,25 @@ pub fn shellAfter() void {
 /// A path the write and edit tools saved, as git names it: resolved like the tools resolve it
 /// ("a//b", "x/../b", a link on the way), relative to the working directory.
 fn relPath(p: []const u8, buf: []u8) []const u8 {
+    // `work` is set when commands are first tracked; before that (or without git, or in -p) a
+    // relative path is the process's own, as the file tools open it
+    var cb: [4096]u8 = undefined;
+    const base: []const u8 = if (work.len > 0) work else if (linux.errno(linux.getcwd(&cb, cb.len)) == .SUCCESS) std.mem.sliceTo(&cb, 0) else return p;
     var ab: [4096]u8 = undefined;
-    const r = sandbox.resolve(sandbox.absolute(p, work, &ab), buf);
-    if (work.len > 0 and std.mem.startsWith(u8, r, work) and r.len > work.len and r[work.len] == '/') return r[work.len + 1 ..];
+    const r = sandbox.resolve(sandbox.absolute(p, base, &ab), buf);
+    if (std.mem.startsWith(u8, r, base) and r.len > base.len and r[base.len] == '/') return r[base.len + 1 ..];
     return r;
+}
+
+/// Did this turn save `path` already as `saved`? Compared as written, then resolved (`key` is
+/// relPath of `path`). A path that does not resolve ("/nonexistent": a dangling link) is compared
+/// only as written, so two such paths are never taken for one file. Names resolve as they are now:
+/// a link saved while it led nowhere, written through since, is one file with where it now leads.
+fn sameFile(saved: []const u8, path: []const u8, key: []const u8) bool {
+    if (std.mem.eql(u8, saved, path)) return true;
+    if (std.mem.eql(u8, key, "/nonexistent")) return false;
+    var rb: [4096]u8 = undefined;
+    return std.mem.eql(u8, relPath(saved, &rb), key);
 }
 
 /// A relative path with no ".git", "..", "." or empty part.
@@ -1442,6 +1461,51 @@ test "R3: what changes between a turn's commands, not by them, is left alone" {
     var rb: [64]u8 = undefined;
     try t.expectEqualStrings("user-edit\n", try f.read("a.txt", &rb));
     try t.expect(f.has("notes.txt") and !f.has("b.txt") and !f.has("c.txt"));
+}
+
+test "a file named two ways in one turn is saved once: /undo puts back the turn's start" {
+    log.reset();
+    var db: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-undo-{d}-alias", .{linux.getpid()});
+    var zb: [96]u8 = undefined;
+    _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o755);
+    var ab: [96]u8 = undefined;
+    const a = try std.fmt.bufPrint(&ab, "{s}/a.txt", .{dir});
+    var qb: [96]u8 = undefined;
+    const dot = try std.fmt.bufPrint(&qb, "{s}/./a.txt", .{dir});
+    var lb: [96]u8 = undefined;
+    const link = try std.fmt.bufPrint(&lb, "{s}/l.txt", .{dir});
+    var lz: [96]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&lz, link), 0);
+    _ = linux.symlinkat("a.txt", linux.AT.FDCWD, sys.z(&lz, link));
+    defer {
+        var cz: [96]u8 = undefined;
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&cz, link), 0);
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&cz, a), 0);
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&cz, dir), linux.AT.REMOVEDIR);
+    }
+    var tmp = Buf.init(4096);
+    defer tmp.free();
+    _ = fakeWrite(a, &.{"v0\n"}, &tmp);
+
+    newTurn();
+    try t.expect(snapshot(a));
+    _ = fakeWrite(a, &.{"v1\n"}, &tmp);
+    try t.expect(snapshot(dot));
+    _ = fakeWrite(dot, &.{"v2\n"}, &tmp);
+    try t.expect(snapshot(link));
+    _ = fakeWrite(link, &.{"v3\n"}, &tmp);
+    // relative to the working directory, as the model usually names it
+    @memcpy(work_b[0..dir.len], dir);
+    work_b[dir.len] = 0;
+    work = work_b[0..dir.len :0];
+    try t.expect(snapshot("a.txt"));
+
+    var out = Buf.init(4096);
+    defer out.free();
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out)); // one record: a.txt as the turn found it
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("v0\n", try sys.readFile(a, &rb));
 }
 
 test "R5: command, write, command back: the file is as before the turn, not as the write found it" {

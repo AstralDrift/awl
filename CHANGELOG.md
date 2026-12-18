@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A server's empty error no longer crashes awl.** An event-stream line that is only `data:`, or an error with an
+empty message, ended awl with `awl: panic: mmap`; it is now reported and retried like any other server error.
+
+**`/undo` puts back a file the turn named two ways.** A turn that edited `src/a.zig` and then its absolute path,
+`./src/a.zig` or a link to it saved the file twice, and `/undo` left it as it was after the turn's first edit.
+It is now saved once, as the turn found it.
+
 **`AWL_SANDBOX_HIDE=path:path` hides files and folders of the project from the model**
 ([docs/safety.md](docs/safety.md#hiding-files-from-the-model)). Commands find a device they cannot open
 or an empty read-only folder there, and cannot change, remove or move it or a folder above it; `read`,
