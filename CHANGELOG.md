@@ -33,6 +33,22 @@ other model as they were.
 **An edit keeps a CRLF file's line endings** when the text it replaces is one line: the new text's lines
 ended in a bare `\n` and the file had both endings. The new text takes the ending of the line it lands on.
 
+**Commands no longer reach the host's sockets outside `/tmp` and `/run`** ([docs/safety.md](docs/safety.md)).
+lxd's `/var/snap/lxd/common/lxd/unix.socket` and incus's `/var/lib/incus/unix.socket` were reachable, and give
+root to anyone in their group. Every socket the kernel lists with a path (`/proc/net/unix`) that you could
+connect to is now hidden when the sandbox starts, at any depth, except the project's own and SSSD's
+name lookups; `AWL_SANDBOX_SOCKETS` keeps named ones (the Nix daemon's, for `nix` in a command).
+
+**Commands can no longer plant code in the caches your own builds and hooks run.** `~/.cache/pre-commit`,
+`~/.cargo/registry/src` and `~/go/pkg/mod` are read-only to them and to write and edit: pre-commit, cargo and Go
+use what is there, and a new hook, crate or module needs your own run first. zig builds in a cache of its own,
+`~/.cache/awl-sandbox/zig`, so its first build in the sandbox compiles what your cache already had, and a
+package your cache holds is fetched again (with the network).
+
+**mise's project configs are guarded** like `AGENTS.md`: `mise.toml`, `.mise.toml`, their `.local` twins,
+`.mise/`, `.config/mise/` and `.config/mise.toml` are read-only to commands, one a command creates is moved
+aside, and write and edit ask. mise runs a trusted config's hooks and `[env]` in your shell at every prompt.
+
 **A server's empty error no longer crashes awl.** An event-stream line that is only `data:`, or an error with an
 empty message, ended awl with `awl: panic: mmap`; it is now reported and retried like any other server error.
 

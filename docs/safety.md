@@ -5,7 +5,7 @@
   (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: your home folder, but for the project and the few
   things a build needs ([below](#your-home-folder)), awl's session files (all but this run's
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
-  sockets), sockets under `/tmp` (two levels deep), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), other processes, and any environment variable not on
+  sockets), sockets under `/tmp` (two levels deep), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), every other socket the kernel lists with a path (`/proc/net/unix`) that you could connect to, at any depth (lxd's and incus's under `/var`, which give root to their group; not SSSD's name lookups in `/var/lib/sss/pipes`), other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
   namespaces, and cannot use the kernel keyring: `add_key`, `keyctl` and `request_key` fail with EPERM, for
   32-bit and x32 programs too (other 32-bit calls work), in every mode, in the sandbox's own long-lived processes
@@ -17,8 +17,10 @@
   `socket(AF_VSOCK)`, in every mode: the network namespace does not cover vsock, so with `vsock_loopback`
   or a VM's vsock transport loaded a command with no network could still reach listeners on the host. A
   32-bit program whose C library makes sockets through `socketcall` (glibc built for kernels before 4.3)
-  can make no socket; one that calls `socket` directly can. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md` and `.agents/` are read-only to them,
-  since git runs hooks and fsmonitor outside the sandbox and the next session reads those instructions.
+  can make no socket; one that calls `socket` directly can. The project's `.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md`, `.agents/` and mise's configs
+  (`mise.toml`, `.mise.toml`, their `.local` twins, `.mise/`, `.config/mise/`, `.config/mise.toml`) are read-only to them,
+  since git runs hooks and fsmonitor outside the sandbox, the next session reads those instructions, and mise
+  runs a trusted config's hooks and `[env]` in your shell at every prompt.
   `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
 - **Your home folder** is empty to the model, commands and `read` alike, except for the project and what
   is listed under [Your home folder](#your-home-folder). `AWL_SANDBOX_HOME=path:path` shows more.
@@ -314,6 +316,7 @@ Commands see an empty home folder with these put back, and `read` follows the sa
 |---|---|
 | the project (and, for a linked worktree or submodule, the repository it belongs to) | write (a submodule's repository: read) |
 | caches: `~/.cache`, `~/.npm`, `~/.cargo/registry`, `~/go/pkg`; `AWL_SANDBOX_WRITE` folders | write |
+| in them, what your own builds and hooks later run: `~/.cache/pre-commit`, `~/.cargo/registry/src`, `~/go/pkg/mod`; `~/.cache/zig`, where commands get a cache of their own (`~/.cache/awl-sandbox/zig`) | read |
 | every folder on your `PATH`, with the `lib` beside a `bin`, and all of a version manager whose `shims` folder is on it (pyenv, asdf) | read |
 | where toolchain variables point: `RUSTUP_HOME`, `GOROOT`, `JAVA_HOME`, `NVM_DIR`, `VIRTUAL_ENV`, `PYTHONPATH` and the like (`vars` in `src/sandbox.zig`) | read |
 | `~/.rustup`, `~/.cargo/git`, `~/.local/lib`, `~/.local/go`, `~/.local/share/mise`, mise's trusted configs (`~/.local/state/mise`), uv's and pipx's tools, gems, `~/.m2/repository`, `~/.nuget/packages` | read |
@@ -342,7 +345,12 @@ that shows the path. To show one project for one run:
   `--separate-git-dir`.
 - A cache is writable and shared with your own programs, as before: a command can change what is in `~/.cache`, and
   anything there is readable, a browser's cached pages included. If your shell runs a file from
-  `~/.cache` (some prompt themes do), a command can change that file.
+  `~/.cache` (some prompt themes do), a command can change that file. Not the four above, which hold code your
+  own builds and hooks run: pre-commit, cargo and Go use what is there (a new hook, crate or module needs your
+  own run first), and zig builds in its own cache. Go's build cache (`~/.cache/go-build`) is still shared.
+  Only those default places: one that `XDG_CACHE_HOME`, `ZIG_GLOBAL_CACHE_DIR`, `PRE_COMMIT_HOME`, `CARGO_HOME`
+  or `GOMODCACHE` moves to a place commands write (inside a cache above, `/tmp`, an `AWL_SANDBOX_WRITE` folder)
+  stays writable.
 - Folders on `PATH` are shown whole, so a password written in a script there can be read.
 - A link inside a writable place is not followed when awl decides what to show: a command could have made it.
 - Other folders outside the home keep the rules above: readable, not writable. So does the home of

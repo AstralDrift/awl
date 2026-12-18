@@ -38,7 +38,7 @@ var home: []const u8 = ""; // $HOME as the kernel sees it (see setup), or ""
 var closed = false;
 var sessions_b: [400]u8 = undefined;
 var sessions: []const u8 = ""; // awl's session files: hidden, except this run's view (session.view_path)
-/// AWL_SANDBOX_SOCKETS: ':'-separated socket paths under /tmp that the scan leaves reachable
+/// AWL_SANDBOX_SOCKETS: ':'-separated socket paths, anywhere, that the scans leave reachable
 /// (an embedder's own helper socket). Read straight from the environment, so nothing is copied.
 var keep_sockets: []const u8 = "";
 /// AWL_SANDBOX_HIDE: files and folders the user hides from the model, resolved (findHidden).
@@ -137,6 +137,10 @@ pub fn hideSecret(i: u1, p: []const u8) void {
     secrets_at[secrets.len + i] = resolve(p, &extra_secret_b[i]);
 }
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
+/// In those, what the host runs later: the package sources (zig's build output too) that builds
+/// outside the sandbox compile in, and pre-commit's hooks. Commands get a zig cache of their own and
+/// see the others read-only (hostCaches; pre-commit runs from one); write and edit refuse all four.
+const host_caches = [_][]const u8{ "/.cache/zig", "/.cache/pre-commit", "/.cargo/registry/src", "/go/pkg/mod" };
 /// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches, the
 /// user's skills, and which configs mise trusts (else a trusted project's [env] stops every shim). Each names the part without credentials (~/.local/share/uv/credentials).
 const tools = [_][]const u8{ "/.local/lib", "/.local/go", "/.local/share/mise", "/.local/state/mise", "/.local/share/uv/python", "/.local/share/uv/tools", "/.local/share/pipx", "/.local/share/gem/ruby", "/.gem/ruby", "/.rustup", "/.cargo/git", "/.m2/repository", "/.nuget/packages", "/.config/git/ignore", "/.config/git/attributes", "/.agents/skills" };
@@ -735,7 +739,8 @@ pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
 /// "/.git/..." is in `gitdir`, wherever that is.
 /// /HEAD: with .git/HEAD removed, git takes a project folder that has one for a bare repository
 /// and reads the config next to it. That one is only moved aside (made), never read-only.
-pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents" };
+/// mise's configs: their hooks and [env] run in the user's shell at every prompt once the path is trusted.
+pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml" };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
 /// create one: sweepGuarded moves it aside after every tool call.
@@ -1316,6 +1321,12 @@ fn options(a: *Args, with_net: bool) void {
     // read-only too, so that no command makes a config there (the file itself is a secret).
     const rw = if (ro_root) "--ro-bind" else "--bind"; // each is a mount of its own: --remount-ro of the project does not reach it
     pinHidden(a, rw); // first: a folder bound again here would undo what is hidden or read-only below
+    // so too the folders above a guarded path: the .config of .config/mise.toml, renamed, would take the mount along
+    for (guarded[1..]) |g| {
+        var qb: [4200]u8 = undefined;
+        var lb: [4096]u8 = undefined;
+        if (guardedMount(g, &qb, &lb)) |p| if (gitdir.len == 0 or !under(p, gitdir)) pinParents(a, rw, p); // (in .git: after its bind below)
+    }
     if (sessions.len > 0) session.mkdirs(sessions); // else a command could make it, and fill it
     pin(a, sessions);
     // awl's own config folder is hidden whole (wholeDir): a config saved there by a rename, or
@@ -1360,19 +1371,14 @@ fn options(a: *Args, with_net: bool) void {
         if (kindOf(lfs) == linux.S.IFDIR) a.addAll(&.{ "--tmpfs", a.zs.z(lfs) });
     }
     for (guarded[1..]) |g| { // all but .git itself
-        if (std.mem.eql(u8, g, "/HEAD")) continue;
         var lb: [4096]u8 = undefined;
-        const p = guardedAt(&pb, g) orelse continue;
-        if (kindOf(p) != linux.S.IFLNK) {
+        if (guardedMount(g, &pb, &lb)) |p| {
+            pinParents(a, rw, p); // (those pinned above are skipped: a.has)
             a.bindIf("--ro-bind", p);
-            continue;
         }
-        // bubblewrap refuses to mount on a link: the file behind it, unless that is read-only anyway
-        const real = resolve(p, &lb);
-        if (!writable(real) or under(root, real)) continue;
-        pinParents(a, rw, real);
-        a.bindIf("--ro-bind", real);
     }
+    hostCaches(a);
+    maskListed(a);
     maskHidden(a); // last: no bind after them covers them
     // The WSL masks read-only, now that the binds have made their folders in them: a project on
     // /mnt/c could otherwise write "../x" into the tmpfs and believe it reached the drive. Not
@@ -1383,11 +1389,62 @@ fn options(a: *Args, with_net: bool) void {
     if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
 }
 
+/// Where the guarded path `g` (not /HEAD) is mounted read-only: itself, or with a link on the way
+/// the file behind it (bubblewrap refuses to mount on a link), unless that is read-only anyway.
+fn guardedMount(g: []const u8, pb: []u8, lb: []u8) ?[]const u8 {
+    if (std.mem.eql(u8, g, "/HEAD")) return null;
+    const p = guardedAt(pb, g) orelse return null;
+    const real = resolve(p, lb);
+    if (std.mem.eql(u8, real, p)) return p;
+    return if (!writable(real) or under(root, real)) null else real;
+}
+
 /// A secret, hidden at `at`; awl's own MCP config (`whole`) with its folder: an empty read-only tmpfs.
 fn maskAt(a: *Args, f: []const u8, at: []const u8, whole: bool) void {
     if (!whole) return a.mask(f, at);
     const d = a.zs.z(std.fs.path.dirname(at) orelse return);
     a.addAll(&.{ "--tmpfs", d, "--remount-ro", d });
+}
+
+/// One of `host_caches`, resolved (in `rb`), and where commands see it (in `ab`); null where they
+/// could not write it anyway, or it is or holds the project.
+fn hostCache(c: []const u8, rb: []u8, ab: []u8) ?[2][]const u8 {
+    var pb: [4200]u8 = undefined;
+    if (home.len == 0) return null;
+    const r = resolve(inHome(&pb, c) orelse return null, rb);
+    if (under(root, r) or under(r, root)) return null;
+    for (mounts[0..n_mounts]) |m| if (m.rw and under(r, m.real)) {
+        const at = std.fmt.bufPrint(ab, "{s}{s}", .{ m.at, r[m.real.len..] }) catch return null;
+        return [2][]const u8{ r, at };
+    };
+    return null;
+}
+
+/// Each of `host_caches` commands could write: read-only to them, made first (else a command makes
+/// it, for the host). Zig's is swapped for a folder of their own beside it (awl-sandbox/zig), which
+/// nothing on the host reads: zig writes its cache on every build.
+fn hostCaches(a: *Args) void {
+    for (host_caches, 0..) |c, i| {
+        var rb: [4096]u8 = undefined;
+        var ab: [4200]u8 = undefined;
+        const h = hostCache(c, &rb, &ab) orelse continue;
+        const d = std.fs.path.dirname(h[0]) orelse continue;
+        if (!sys.exists(d)) continue;
+        session.mkdirs(h[0]);
+        var ob: [4200]u8 = undefined;
+        var qb: [4096]u8 = undefined;
+        const own = if (i == 0) std.fmt.bufPrint(&ob, "{s}/awl-sandbox/{s}", .{ d, std.fs.path.basename(h[0]) }) catch "" else "";
+        // not one that a command put a link on the way to (to the host's own cache)
+        const mine = own.len > 0 and std.mem.eql(u8, resolve(own, &qb), own);
+        if (mine) session.mkdirs(own);
+        if (mine and kindOf(own) == linux.S.IFDIR) {
+            // awl-sandbox and its zig made mount points: while any sandbox runs, no command can
+            // swap either for a link to the host's cache before the next sandbox binds it
+            a.bindIf("--bind", std.fs.path.dirname(own).?);
+            a.bindIf("--bind", own);
+            a.bindAt("--bind", own, h[1]);
+        } else a.bindAt("--ro-bind", h[0], h[1]);
+    }
 }
 
 /// Each folder of `dir` (resolved) that commands could rename, in a folder they can write, made
@@ -1664,6 +1721,52 @@ fn kept(p: []const u8) bool {
     return false;
 }
 
+/// Every other socket of the host's with a path (the kernel's list, /proc/net/unix) that commands
+/// would see and this user may connect to, at any depth: lxd's and incus's under /var give root to
+/// their group. Not /tmp and /run (maskTmpSockets, by their own rules), /dev (the sandbox's own),
+/// SSSD's (name lookups of a directory's users) or the project. After the binds, as maskHidden.
+fn maskListed(a: *Args) void {
+    const fd = sys.open("/proc/net/unix", .{ .CLOEXEC = true }, 0) catch return;
+    defer sys.close(fd);
+    var b: [8192]u8 = undefined;
+    var n: usize = 0;
+    // the paths done: each connection a server accepted repeats its path (journald's, hundreds).
+    // (Resolved each, not skipped by name: /run/x can be a link to a folder in /var.)
+    var seen: [256]u64 = @splat(0);
+    var k: usize = 0;
+    while (true) {
+        const got = sys.read(fd, b[n..]) catch 0;
+        n += got;
+        var rest: []const u8 = b[0..n];
+        // "Num: RefCount Protocol Flags Type St Inode Path": the path is all after the first " /"
+        while (std.mem.indexOfScalar(u8, rest, '\n')) |e| : (rest = rest[e + 1 ..]) {
+            const s = std.mem.indexOf(u8, rest[0..e], " /") orelse continue;
+            const h = std.hash.Wyhash.hash(0, rest[s + 1 .. e]);
+            if (std.mem.indexOfScalar(u64, &seen, h) != null) continue;
+            seen[k % seen.len] = h;
+            k += 1;
+            maskSocket(a, rest[s + 1 .. e]);
+        }
+        if (got == 0) return;
+        n = if (rest.len == b.len) 0 else rest.len; // (no socket path is that long)
+        std.mem.copyForwards(u8, b[0..n], rest[0..n]);
+    }
+}
+
+fn maskSocket(a: *Args, p: []const u8) void {
+    var rb: [4096]u8 = undefined;
+    const r = resolve(p, &rb);
+    for ([_][]const u8{ "/tmp", "/run", "/dev", "/var/lib/sss/pipes", root }) |w| if (under(r, w)) return;
+    var zb: [4200]u8 = undefined;
+    if (!linux.S.ISSOCK(kindOf(r)) or kept(p) or kept(r) or hidden(r) or linux.errno(linux.access(sys.z(&zb, r), linux.W_OK)) != .SUCCESS) return;
+    if (ownPath(r) and !a.has(r)) a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(r) });
+    var ab: [4200]u8 = undefined;
+    for (mounts[0..n_mounts]) |m| if (under(r, m.real)) {
+        const at = std.fmt.bufPrint(&ab, "{s}{s}", .{ m.at, r[m.real.len..] }) catch continue;
+        if (!a.has(at)) a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(at) });
+    };
+}
+
 /// Start the session sandbox unless it is running. null: ready; else why it failed.
 pub fn ready() ?[]const u8 {
     if (holder != 0) {
@@ -1696,7 +1799,7 @@ pub fn ready() ?[]const u8 {
     a.addAll(&.{ "--seccomp", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{sfd}) catch unreachable) });
     // "ready" comes from inside, so every mount is in place before the first command joins.
     a.addAll(&.{ "--info-fd", "100", "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
-    if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     a.v[a.n] = null;
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return "pipe failed";
@@ -1806,7 +1909,7 @@ fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
     }
     const M = S.mem.?;
     if (docker.prepare(sessions)) |why| return why;
-    if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     a.v[a.n] = null;
     // what bubblewrap reads from a descriptor (the ~/.gitconfig commands see) is a file of awl's
     // own here, which no command can reach; unlinked once mounted
@@ -1817,7 +1920,7 @@ fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
         var zb: [520]u8 = undefined;
         _ = linux.unlink(sys.z(&zb, data));
     };
-    if (M.m.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    if (M.m.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     var nb: [48]u8 = undefined;
     cname.set(docker.newName(&nb));
     M.d = .{};
@@ -2371,6 +2474,11 @@ pub fn writable(abs: []const u8) bool {
     // stay unwritable when a writable place contains them: a project that is the home folder,
     // AWL_SANDBOX_WRITE=$HOME, a state folder under /tmp.
     for (ro_dirs) |d| if (under(p, d)) return false;
+    for (host_caches) |c| { // (commands see their own, or these read-only)
+        var cb: [4096]u8 = undefined;
+        var ab: [4200]u8 = undefined;
+        if (hostCache(c, &cb, &ab)) |h| if (under(p, h[0])) return false;
+    }
     return !inSecrets(p) and !inSessions(p) and rawWritable(p);
 }
 
@@ -2504,7 +2612,9 @@ test "sandbox: write rule and path normalization" {
     try t.expect(writable("/home/u/proj/src/a.zig"));
     try t.expect(writable("/home/u/proj"));
     try t.expect(writable("/tmp/x"));
-    try t.expect(writable("/home/u/.cache/zig/x"));
+    try t.expect(writable("/home/u/.cache/x") and writable("/home/u/.cache/awl-sandbox/zig/x") and writable("/home/u/.cargo/registry/cache/x"));
+    // caches the host runs code from: commands get their own or see them read-only, write none
+    for ([_][]const u8{ "/home/u/.cache/zig/p/x/build.zig", "/home/u/.cache/pre-commit/x", "/home/u/.cargo/registry/src/i/c/build.rs", "/home/u/go/pkg/mod/x" }) |p| try t.expect(!writable(p));
     try t.expect(!writable("/home/u/proj2/a"));
     try t.expect(!writable("/home/u/.bashrc"));
     try t.expect(!writable("/etc/passwd"));
@@ -2514,6 +2624,11 @@ test "sandbox: write rule and path normalization" {
     try t.expect(!guardedPath("/home/u/proj/src/AGENTS.md.bak"));
     try t.expect(guardedPath("/home/u/proj/GEMINI.md"));
     try t.expect(guardedPath("/home/u/proj/src/GEMINI.md"));
+    for ([_][]const u8{ "mise.toml", ".mise.toml", "mise.local.toml", ".mise/config.toml", ".config/mise/conf.d/a.toml", ".config/mise.toml" }) |g| {
+        var gb: [64]u8 = undefined;
+        try t.expect(guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
+    }
+    try t.expect(!guardedPath("/home/u/proj/mise.lock"));
     try t.expect(hidden("/home/u/.config/gcloud/application_default_credentials.json"));
     try t.expect(hidden("/home/u/.gemini/oauth_creds.json"));
     try t.expect(hidden("/home/u/.ssh/id_ed25519"));
@@ -2596,8 +2711,9 @@ test "sandbox: AWL_SANDBOX=docker mounts what bubblewrap would: the project, the
     const d = try std.fmt.bufPrint(&db0, "{s}/.awl-docker-test-{d}", .{ cwd, linux.getpid() });
     if (under(d, "/tmp") or d.len > 3000) return error.SkipZigTest;
     var db: [3200]u8 = undefined;
-    var pb: [8][3200]u8 = undefined;
-    const paths = [_][]const u8{ "", "/h", "/h/.cache", "/h/.ssh", "/h/p", "/h/p/.git", "/h/p/.git/hooks" };
+    var pb: [12][3200]u8 = undefined;
+    // (with the caches hostCaches makes, so that all of it is removed after)
+    const paths = [_][]const u8{ "", "/h", "/h/.cache", "/h/.cache/zig", "/h/.cache/pre-commit", "/h/.cache/awl-sandbox", "/h/.cache/awl-sandbox/zig", "/h/.ssh", "/h/p", "/h/p/.git", "/h/p/.git/hooks" };
     for (paths, 0..) |p, i| _ = linux.mkdir(sys.z(&pb[i], try std.fmt.bufPrint(&db, "{s}{s}", .{ d, p })), 0o700);
     const files = [_][]const u8{ "/h/.ssh/id", "/h/p/.git/config", "/h/p/AGENTS.md" };
     var fb: [3][3200]u8 = undefined;
@@ -2639,6 +2755,12 @@ test "sandbox: AWL_SANDBOX=docker mounts what bubblewrap would: the project, the
     try t.expect(S.m.find(h).?.tmpfs and S.m.find(h).?.ro); // the home: empty and read-only
     try t.expect(!S.m.find(try std.fmt.bufPrint(&xb, "{s}/.cache", .{h})).?.tmpfs);
     try t.expect(S.m.find(try std.fmt.bufPrint(&xb, "{s}/.ssh", .{h})) == null); // nothing of it there to hide
+    // the host's zig cache swapped for commands' own, which is a mount point too; pre-commit's read-only
+    const zc = S.m.find(try std.fmt.bufPrint(&xb, "{s}/.cache/zig", .{h})).?;
+    try t.expect(!zc.ro and std.mem.endsWith(u8, zc.src, "/.cache/awl-sandbox/zig"));
+    try t.expect(S.m.find(try std.fmt.bufPrint(&xb, "{s}/.cache/awl-sandbox/zig", .{h})) != null);
+    try t.expect(S.m.find(try std.fmt.bufPrint(&xb, "{s}/.cache/awl-sandbox", .{h})) != null);
+    try t.expect(S.m.find(try std.fmt.bufPrint(&xb, "{s}/.cache/pre-commit", .{h})).?.ro);
     try t.expect(!S.m.find("/tmp").?.tmpfs);
     for (S.m.v[0..S.m.n]) |m| try t.expect(!under(m.dst, "/proc") and !under(m.dst, "/dev") and !std.mem.eql(u8, m.dst, "/"));
 }
@@ -2814,6 +2936,47 @@ test "sandbox: a folder of nothing but sockets is one to hide whole" {
     const f = sys.open(std.fmt.bufPrint(&pb, "{s}/file", .{dir}) catch unreachable, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600) catch unreachable;
     sys.close(f);
     try t.expect(!only(dir)); // a file in it: shown
+}
+
+test "sandbox: a socket the kernel lists outside /tmp and /run is hidden at any depth, unless AWL_SANDBOX_SOCKETS keeps it" {
+    var cb: [200]u8 = undefined;
+    if (linux.errno(linux.getcwd(&cb, cb.len)) != .SUCCESS) return error.SkipZigTest;
+    var db: [300]u8 = undefined;
+    const d = std.fmt.bufPrint(&db, "{s}/.awl-sock-{d}", .{ std.mem.sliceTo(&cb, 0), linux.getpid() }) catch unreachable;
+    if (under(d, "/tmp") or under(d, "/run") or d.len > 80) return error.SkipZigTest; // (a socket path fits 107 bytes)
+    var pb: [300]u8 = undefined;
+    var zb: [300]u8 = undefined;
+    const dirs = [_][]const u8{ "", "/a", "/a/b", "/a/b/c", "/a/b/c/d" };
+    for (dirs) |s| _ = linux.mkdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ d, s }) catch unreachable), 0o700);
+    const p = std.fmt.bufPrint(&pb, "{s}/a/b/c/d/s.sock", .{d}) catch unreachable;
+    defer {
+        _ = linux.unlink(sys.z(&zb, p));
+        var i: usize = dirs.len;
+        var rb: [300]u8 = undefined;
+        while (i > 0) : (i -= 1) _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&rb, "{s}{s}", .{ d, dirs[i - 1] }) catch unreachable));
+    }
+    const fd: i32 = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0));
+    defer sys.close(fd);
+    var sa: linux.sockaddr.un = .{ .path = @splat(0) };
+    @memcpy(sa.path[0..p.len], p);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.bind(fd, @ptrCast(&sa), @sizeOf(linux.sockaddr.un))));
+    enforce = true;
+    defer enforce = false;
+    defer testHome("", "", &.{});
+    testHome("", "/nonexistent-root", &.{});
+    const S = struct {
+        var a: Args = .{};
+    };
+    var xb: [4096]u8 = undefined;
+    const r = resolve(p, &xb); // (masked where it really is: the working folder may be reached through a link)
+    S.a = .{};
+    maskListed(&S.a);
+    try t.expect(S.a.has(r));
+    keep_sockets = p;
+    defer keep_sockets = "";
+    S.a = .{};
+    maskListed(&S.a);
+    try t.expect(!S.a.has(r));
 }
 
 fn testRun(argv: [*:null]const ?[*:0]const u8, git_sb: bool) void {

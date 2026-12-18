@@ -95,6 +95,12 @@ names a socket in it).
 `AWL_SANDBOX_SOCKETS` keeps a named one reachable here too, for example
 `/run/postgresql/.s.PGSQL.5432`. As under `/tmp`, a socket created after the sandbox started is not hidden.
 
+Everywhere else commands can see (`/var`, `/srv`, a cache in the home), awl hides every socket the
+kernel lists with a path in `/proc/net/unix` that the user could connect to, at any depth: lxd's and
+incus's sockets under `/var` give root to their group. `AWL_SANDBOX_SOCKETS` keeps named ones here too
+(the Nix daemon's, `/nix/var/nix/daemon-socket/socket`, for `nix` in a command); the project's own
+sockets and SSSD's name lookups (`/var/lib/sss/pipes`) are left alone.
+
 ### What commands see of `HOME`
 
 A scratch `HOME` under `/tmp`, or one that is or is inside the project, is readable to commands but for a
