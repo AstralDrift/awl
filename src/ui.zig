@@ -885,7 +885,7 @@ fn endThinking() void {
     print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · Ctrl-O cycles the view · /think last" else "", reset() });
 }
 
-var started = false; // has this message printed any text yet
+pub var started = false; // has this message printed any text yet
 
 // The newest assistant text and tool output, kept for /copy and /expand.
 pub var reply = @import("buf.zig").Buf.init(4 << 20);
