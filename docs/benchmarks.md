@@ -118,8 +118,10 @@ the proposer. State: `arena/evolve/NAME/`.
 `--objective tokens` (after HarnessMinusMinus, [arXiv 2610.32813](https://arxiv.org/abs/2610.32813), which
 searches a harness for fewer tokens per task at the same success) adopts an edit that passes more tasks, or as
 many with at least 5% fewer tokens, instead of 5% less time. Tokens are every request's prompt and completion
-tokens over the whole run, failed and timed-out tasks included, as the proxy counted them; the proposer is told
-the goal and sees each run's prompt and output tokens. `--env` (repeatable, `AWL_*` only) runs every arm with
+tokens over the whole run, failed and timed-out tasks included, as the proxy counted them (a reply cut off with no
+usage event is estimated from its bytes); the proposer is told the goal and sees each run's prompt and output
+tokens. Both arms must have run every task, and a base with no tokens recorded (an upstream that sends no usage)
+is never beaten on tokens. A failure that gives up early is cheap, so read an adopted edit's failures too. `--env` (repeatable, `AWL_*` only) runs every arm with
 that setting, for example to tune the prompt for `AWL_THINKING=off`. Both are fixed at `init` (`setup.json`), so a
 state's lessons never mix objectives; a state from before has the wall-time objective.
 

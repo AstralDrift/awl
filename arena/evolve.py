@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Self-improvement loop for awl's harness (after Harness2's propose / probe / compose, with ground truth).
 
-    arena/evolve.py init  NAME                          start from awl's built-in system prompt
-    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S] [--objective wall|tokens] [--env K=V]
+    arena/evolve.py init  NAME [--objective wall|tokens] [--env AWL_X=V ...]  (fixed for this state)
+    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S]
     arena/evolve.py heldout NAME [--upstream URL]       held-out tier (t5): best vs the starting prompt, never shown to the proposer
     arena/evolve.py show  NAME
     arena/evolve.py profile NAME                        write the adopted lines as NAME/profile.txt, for AWL_PROFILE
@@ -21,10 +21,13 @@ The held-out tier is never used for decisions inside a step. State lives in aren
 
 --objective tokens (after HarnessMinusMinus, arXiv 2610.32813, which searches a harness for fewer tokens per task at
 the same success): "faster" above means >= 5% fewer tokens over the whole run instead of less wall time. Tokens are
-every request's prompt plus completion tokens, failed and timed-out tasks included, as the arena proxy counted them.
+every request's prompt plus completion tokens, failed and timed-out tasks included, as the arena proxy counted them
+(a reply cut off without a usage event: estimated from its bytes). Both arms must have run every task (equal row
+counts), and a base with no tokens recorded never loses (an upstream that sends no usage would adopt anything).
+A failure that gives up early is cheap: equal passes compare tokens over every run, failures included.
 A step keeps the objective it was started with: init records it, and step refuses another (the lessons' numbers
-would mix). --env K=V (repeatable) runs every arm with that setting, such as AWL_PLAN=on to tune the prompt for a
-feature (AWL_PLAN=on, say); init records it the same way.
+would mix). --env AWL_X=V (repeatable) runs every arm with that setting, to tune the prompt for a feature such as
+AWL_THINKING=off; init records it the same way. AWL_* settings in your own shell reach every arm too, unrecorded.
 
 profile: an evolved prompt is tuned on one model. When the best prompt is the starting prompt with lines added at
 the end, those lines can ship as that model's profile (AWL_PROFILE=FILE, or an entry in src/prompts.zig after its
@@ -47,12 +50,19 @@ MAX_PROMPT = 2000
 
 
 def arg(name, default):
+    if name in sys.argv and sys.argv[-1] == name:
+        sys.exit(f"{name} needs a value")
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
 def args(name):
     """Every value given after `name` (a repeatable option)."""
+    if sys.argv[-1] == name:
+        sys.exit(f"{name} needs a value")
     return [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == name]
+
+
+OWNED = {"AWL_SYSTEM", "AWL_URL", "AWL_MODEL", "AWL_KEY", "AWL_BIN"}  # evolve's prompt, the adapter's endpoint, the binary
 
 
 def env_pairs(pairs):
@@ -60,8 +70,10 @@ def env_pairs(pairs):
     out = {}
     for p in pairs:
         k, eq, v = p.partition("=")
-        if not eq or not re.fullmatch(r"AWL_[A-Z0-9_]+", k) or k == "AWL_SYSTEM":
-            sys.exit(f"--env takes AWL_NAME=VALUE (not AWL_SYSTEM, which evolve sets): {p!r}")
+        if not eq or not re.fullmatch(r"AWL_[A-Z0-9_]+", k) or k in OWNED:
+            sys.exit(f"--env takes AWL_NAME=VALUE, not {', '.join(sorted(OWNED))} (evolve or the arena set those): {p!r}")
+        if k in out:
+            sys.exit(f"--env names {k} twice")
         out[k] = v
     return out
 
@@ -201,8 +213,11 @@ def pooled(a, b):
 
 
 def better(c, b, by="wall"):
-    """c beats b: more passes, or as many and >= 5% less of the objective (wall seconds or tokens)."""
-    return c["pass"] > b["pass"] or (c["pass"] == b["pass"] and c[by] <= 0.95 * b[by])
+    """c beats b: both ran every task, and c passes more, or as many with >= 5% less of the objective (wall
+    seconds or tokens) than a b that has some (0 tokens: no usage recorded, nothing to compare)."""
+    if c["n"] != b["n"]:
+        return False
+    return c["pass"] > b["pass"] or (c["pass"] == b["pass"] and b.get(by, 0) > 0 and c.get(by, 0) <= 0.95 * b[by])
 
 
 def setup(d):
@@ -234,15 +249,15 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     cmd, name = sys.argv[1], sys.argv[2]
+    by = arg("--objective", None)
+    if by not in (None, "wall", "tokens"):
+        sys.exit("--objective is wall or tokens")
+    extra = env_pairs(args("--env"))
     d = state(name)
     upstream = arg("--upstream", "http://127.0.0.1:30011")
     timeout = int(arg("--timeout", "900"))
     tasks = arg("--tasks", ",".join(TUNE)).split(",")
     best_p = os.path.join(d, "best.txt")
-    by = arg("--objective", None)
-    if by not in (None, "wall", "tokens"):
-        sys.exit("--objective is wall or tokens")
-    extra = env_pairs(args("--env"))
     if cmd == "init":
         if os.path.exists(best_p):
             sys.exit(f"{d} exists")

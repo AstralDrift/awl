@@ -39,16 +39,22 @@ check("one more pass wins whatever it costs", evolve.better(won, best, "tokens")
 p = evolve.pooled(fewer, best)
 check("pooled sums tokens", p["tokens"] == 27400 and p["n"] == 4)
 check("cost line names the objective", evolve.cost(best, "tokens") == "14500 tokens" and evolve.cost(best, "wall") == "150 s")
+zero = evolve.score([row("a", False, 5, 0, 0), row("b", False, 5, 0, 0)])
+check("tokens: a base with no tokens recorded is never beaten on tokens", not evolve.better(zero, zero, "tokens"))
+short = evolve.score([row("a", True, 100, 9000, 1000)])
+check("an arm that ran fewer tasks never wins", not evolve.better(short, best, "tokens") and not evolve.better(short, best))
 check("env pairs take AWL_ settings", evolve.env_pairs(["AWL_PLAN=on", "AWL_THINKING=off"]) == {"AWL_PLAN": "on", "AWL_THINKING": "off"})
 
 d = tempfile.mkdtemp()
 try:
     check("a state from before setup.json: wall, no env", evolve.setup(d) == {"objective": "wall", "env": {}})
     here = os.path.dirname(os.path.abspath(__file__))
-    for bad in (["--env", "PATH=/x"], ["--env", "AWL_SYSTEM=f"], ["--env", "AWL_PLAN"], ["--objective", "speed"]):
+    bads = (["--env", "PATH=/x"], ["--env", "AWL_SYSTEM=f"], ["--env", "AWL_URL=http://x"], ["--env", "AWL_THINKING"],
+            ["--env", "AWL_THINKING=off", "--env", "AWL_THINKING=on"], ["--env"], ["--objective", "speed"], ["--objective"])
+    for bad in bads:
         r = subprocess.run([sys.executable, os.path.join(here, "evolve.py"), "init", "zz-never-made", *bad], capture_output=True, text=True)
-        check(f"refused at start: {' '.join(bad)}", r.returncode != 0 and not os.path.exists(os.path.join(here, "evolve", "zz-never-made", "best.txt")))
-    shutil.rmtree(os.path.join(here, "evolve", "zz-never-made"), ignore_errors=True)
+        check(f"refused before any state is made: {' '.join(bad)}", r.returncode != 0 and "Traceback" not in r.stderr
+              and not os.path.exists(os.path.join(here, "evolve", "zz-never-made")))
     json.dump({"objective": "tokens", "env": {"AWL_PLAN": "on"}}, open(os.path.join(d, "setup.json"), "w"))
     check("setup.json is read back", evolve.objective(d) == "tokens" and evolve.setup(d)["env"] == {"AWL_PLAN": "on"})
 finally:

@@ -303,6 +303,10 @@ class H(BaseHTTPRequestHandler):
             # No usage event arrives for a reply the harness stopped: count what streamed (~4 chars per token) instead of 0.
             rec["completion_tokens"] = (rec["reasoning_chars"] + meter.content_chars + meter.call_chars) // 4
             rec["completion_estimated"] = True
+        if cut and not meter.prompt and path.endswith("/completions"):
+            # nor a prompt count: a run's last request (a timeout) is its largest, so not 0 either (~4 bytes per token)
+            rec["prompt_tokens"] = len(body) // 4
+            rec["prompt_estimated"] = True
             if meter.call_tail:  # a reply stopped mid tool call: keep what it was writing
                 with open(os.path.join(OUT, f"{run}.cut.txt"), "a") as f:
                     f.write(f"--- {meter.call_name}, {meter.call_chars} chars of arguments, last 4 KB:\n{meter.call_tail}\n")
