@@ -12,7 +12,7 @@
 //!   binds rprivate and not recursive (Docker 25+), no daemon socket and no home folder but what
 //!   sandbox.options() shows, the environment through a file descriptor (never in argv), and only a
 //!   local unix:// Docker endpoint, pinned when awl starts.
-//! awl itself is mounted read-only at /.awl/awl and is the container's entrypoint (sandbox-hold:
+//! awl itself (a copy made at start, in awl's own folder) is mounted read-only at /.awl/awl and is the container's entrypoint (sandbox-hold:
 //! it ends when awl's end of its stdin closes, so the container dies with awl) and the runner of
 //! every command (sandbox-exec: the seccomp filter of the bubblewrap sandbox, the command's own
 //! process group, its pid for `kill -- -PID`, and the whole group killed when awl's waiter goes).
@@ -82,6 +82,7 @@ fn cpusOk(t: []const u8) bool {
     const dot = std.mem.indexOfScalar(u8, t, '.') orelse t.len;
     if (std.mem.indexOfScalarPos(u8, t, @min(dot + 1, t.len), '.') != null) return false;
     const whole = std.fmt.parseInt(u32, if (dot == 0) "0" else t[0..dot], 10) catch return false;
+    if (whole > 1024) return false;
     const frac = if (dot + 1 < t.len) t[dot + 1 ..] else "";
     if (frac.len > 2) return false;
     var hundredths = whole * 100;
@@ -99,9 +100,22 @@ var image_b: [80]u8 = undefined;
 pub var image_id: []const u8 = "";
 var no_recursive = false; // Docker 25+: --mount bind-recursive=disabled
 
+/// awl's own folder for Docker (`state`/.awl-docker, which no command sees): the docker CLI's
+/// config (empty: the user's ~/.docker/config.json would give every container its proxies, with
+/// their passwords, past the environment allowlist), and the copy of awl that containers run.
+var priv_b: [512]u8 = undefined;
+var priv: []const u8 = "";
+var config_env: [540]u8 = undefined; // "DOCKER_CONFIG=<priv>\0"
+var self_b: [560]u8 = undefined;
+/// The copy of awl that containers run (`priv`/awl-PID): made at start, so a rebuild or upgrade
+/// of awl's file while awl runs does not take it away.
+var self_copy: []const u8 = "";
+
 /// Check the daemon and pin what Berry pins: a local endpoint, a Linux engine that enforces the
-/// limits, an installed Linux image by its ID. null: ready; else why not.
-pub fn prepare() ?[]const u8 {
+/// limits, an installed Linux image by its ID. `state`: awl's session folder (its own folder for
+/// Docker goes there). null: ready; else why not. sandbox.setup() calls it once at start, so every
+/// container of this awl (execOnce's are made in a forked child) uses what it pinned.
+pub fn prepare(state: []const u8) ?[]const u8 {
     if (prepared) return null;
     const S = struct {
         var err: [600]u8 = undefined;
@@ -130,6 +144,7 @@ pub fn prepare() ?[]const u8 {
     @memcpy(endpoint_b[pre.len..][0..ep.len], ep);
     endpoint_b[pre.len + ep.len] = 0;
     endpoint = endpoint_b[pre.len..][0..ep.len];
+    if (privateFolder(state)) |why| return why;
 
     {
         const av = [_:null]?[*:0]const u8{ cli, "info", "--format", "{{.OSType}} {{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}} {{.ServerVersion}} {{range .SecurityOptions}}{{.}} {{end}}" };
@@ -144,14 +159,19 @@ pub fn prepare() ?[]const u8 {
         if (!std.mem.eql(u8, mem, "true") or !std.mem.eql(u8, pids, "true"))
             return "the sandbox did not start: the Docker engine cannot enforce memory and process limits (cgroups)";
         if (config.cpus.len > 0 and !std.mem.eql(u8, cfs, "true")) return "the sandbox did not start: AWL_SANDBOX_CPUS is set but the Docker engine cannot enforce a CPU quota";
-        const major = std.fmt.parseInt(u32, ver[0 .. std.mem.indexOfScalar(u8, ver, '.') orelse ver.len], 10) catch 0;
+        // a version that does not parse (a dev build) is taken as new: an old CLI then refuses
+        // bind-recursive, and nothing starts thinner than asked
+        const major = std.fmt.parseInt(u32, ver[0 .. std.mem.indexOfScalar(u8, ver, '.') orelse ver.len], 10) catch 99;
         no_recursive = major >= 25;
         // The engine's seccomp profile is what keeps commands from making a user namespace (where
         // the bubblewrap sandbox turns them off itself): an engine without one is refused.
         var seccomp = false;
-        while (it.next()) |o| if (std.mem.startsWith(u8, o, "name=seccomp")) {
-            seccomp = std.mem.indexOf(u8, o, "profile=unconfined") == null;
-        };
+        while (it.next()) |o| {
+            if (std.mem.startsWith(u8, o, "name=seccomp")) seccomp = std.mem.indexOf(u8, o, "profile=unconfined") == null;
+            // there --user maps to another host user: commands could not write the project
+            if (std.mem.eql(u8, o, "name=rootless") or std.mem.eql(u8, o, "name=userns"))
+                return "the sandbox did not start: the Docker engine is rootless or remaps user ids (userns-remap), and AWL_SANDBOX=docker needs one that runs containers as your own user id";
+        }
         if (!seccomp) return "the sandbox did not start: the Docker engine runs containers without a seccomp profile (its default one keeps commands from making user namespaces)";
     }
     {
@@ -176,30 +196,138 @@ fn validId(id: []const u8) bool {
     return true;
 }
 
-/// The docker CLI's own environment: where its config is and the pinned endpoint; nothing of the
-/// user's other variables (a loader variable, a proxy) and nothing of the command's.
-/// `user_ctx`: before the endpoint is pinned, the variables that choose it.
+/// Make `state`/.awl-docker (0700, awl's own): an empty docker config, and awl's copy, with the
+/// copies of awls that have ended removed.
+fn privateFolder(state: []const u8) ?[]const u8 {
+    if (state.len == 0) return "the sandbox did not start: AWL_SANDBOX=docker needs awl's state folder (HOME or XDG_STATE_HOME)";
+    priv = std.fmt.bufPrint(&priv_b, "{s}/.awl-docker", .{state}) catch return "the sandbox did not start: awl's state folder path is too long";
+    const session = @import("session.zig");
+    session.mkdirs(priv);
+    // a folder of this user's, not a link: what is in it is mounted into every container
+    const dfd = sys.open(priv, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0) catch return "the sandbox did not start: awl could not make its folder for Docker in its state folder";
+    defer sys.close(dfd);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(dfd, "", linux.AT.EMPTY_PATH, .{ .UID = true, .MODE = true }, &st)) != .SUCCESS or st.uid != linux.getuid() or st.mode & 0o022 != 0)
+        return "the sandbox did not start: awl's folder for Docker (.awl-docker in its state folder) is not the user's own, or others may write it";
+    if (!writeNew(dfd, "config.json", "{}\n", 0o600)) return "the sandbox did not start: awl could not write its docker config";
+    _ = std.fmt.bufPrintZ(&config_env, "DOCKER_CONFIG={s}", .{priv}) catch return "the sandbox did not start: awl's state folder path is too long";
+    pruneCopies(dfd);
+    // awl's copy: from /proc/self/exe, which is awl as it started even if its file was replaced since
+    var nb: [32]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "awl-{d}", .{linux.getpid()}) catch unreachable;
+    const src = sys.open("/proc/self/exe", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return "the sandbox did not start: awl could not read its own program file";
+    defer sys.close(src);
+    if (!copyFd(dfd, name, src)) return "the sandbox did not start: awl could not copy itself to its folder for Docker (a full disk?)";
+    self_copy = std.fmt.bufPrint(&self_b, "{s}/{s}", .{ priv, name }) catch return "the sandbox did not start: awl's state folder path is too long";
+    return null;
+}
+
+/// Write `name` in `dfd` anew (a temporary file renamed over it): true if it is there.
+fn writeNew(dfd: i32, name: []const u8, data: []const u8, mode: linux.mode_t) bool {
+    var tb: [64]u8 = undefined;
+    var nz: [64]u8 = undefined;
+    const tmp = std.fmt.bufPrintZ(&tb, ".tmp-{d}", .{linux.getpid()}) catch return false;
+    _ = linux.unlinkat(dfd, tmp, 0);
+    const rc = linux.openat(dfd, tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, mode);
+    if (linux.errno(rc) != .SUCCESS) return false;
+    const f: i32 = @intCast(rc);
+    const ok = if (sys.writeAll(f, data)) true else |_| false;
+    sys.close(f);
+    if (!ok or linux.errno(linux.renameat(dfd, tmp, dfd, sys.z(&nz, name))) != .SUCCESS) {
+        _ = linux.unlinkat(dfd, tmp, 0);
+        return false;
+    }
+    return true;
+}
+
+/// Copy `src` to `name` in `dfd` (read-only and executable, the user's): true if done.
+fn copyFd(dfd: i32, name: []const u8, src: i32) bool {
+    var tb: [64]u8 = undefined;
+    var nz: [64]u8 = undefined;
+    const tmp = std.fmt.bufPrintZ(&tb, ".tmp-{d}", .{linux.getpid()}) catch return false;
+    _ = linux.unlinkat(dfd, tmp, 0);
+    const rc = linux.openat(dfd, tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o500);
+    if (linux.errno(rc) != .SUCCESS) return false;
+    const f: i32 = @intCast(rc);
+    var ok = true;
+    var b: [65536]u8 = undefined;
+    while (true) {
+        const n = sys.read(src, &b) catch {
+            ok = false;
+            break;
+        };
+        if (n == 0) break;
+        sys.writeAll(f, b[0..n]) catch {
+            ok = false;
+            break;
+        };
+    }
+    sys.close(f);
+    if (!ok or linux.errno(linux.renameat(dfd, tmp, dfd, sys.z(&nz, name))) != .SUCCESS) {
+        _ = linux.unlinkat(dfd, tmp, 0);
+        return false;
+    }
+    return true;
+}
+
+/// Remove the copies (awl-PID) and leftovers (.tmp-PID) of awls that no longer run.
+fn pruneCopies(dfd: i32) void {
+    var b: [4096]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return;
+        if (got == 0) return;
+        var off: usize = 0;
+        while (off < got) {
+            const d: *align(1) const linux.dirent64 = @ptrCast(&b[off]);
+            off += d.reclen;
+            const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&d.name)), 0);
+            const at = if (std.mem.startsWith(u8, name, "awl-")) "awl-".len else if (std.mem.startsWith(u8, name, ".tmp-")) ".tmp-".len else continue;
+            const pid = std.fmt.parseInt(u32, name[at..], 10) catch continue;
+            var pb: [32]u8 = undefined;
+            if (pid == linux.getpid() or sys.exists(std.fmt.bufPrint(&pb, "/proc/{d}", .{pid}) catch continue)) continue;
+            var zb: [300]u8 = undefined;
+            _ = linux.unlinkat(dfd, sys.z(&zb, name), 0);
+        }
+    }
+}
+
+/// The container's first process (Docker's init) as the host sees it, or 0: killing it ends the
+/// container at once, where killing the `docker run` client leaves it to the daemon to notice.
+pub fn initPid(name: []const u8) linux.pid_t {
+    var zb: [64]u8 = undefined;
+    const av = [_:null]?[*:0]const u8{ cli, "inspect", "--type", "container", "--format", "{{.State.Pid}}", "--", sys.z(&zb, name).ptr };
+    var ob: [64]u8 = undefined;
+    const out = run(&av, false, &ob) orelse return 0;
+    return std.fmt.parseInt(linux.pid_t, std.mem.trim(u8, out, " \r\n"), 10) catch 0;
+}
+
+/// The docker CLI's own environment: HOME, a fixed PATH, awl's empty config and the pinned
+/// endpoint; nothing of the user's other variables (a loader variable, a proxy) and nothing of the
+/// command's. `user_ctx`: to find the endpoint, the user's config and the variables that choose it.
 fn clientEnv(buf: []?[*:0]const u8, user_ctx: bool) [*:null]const ?[*:0]const u8 {
     var n: usize = 0;
-    const keep = [_][]const u8{ "HOME", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY" };
-    const ctx = [_][]const u8{ "DOCKER_HOST", "DOCKER_CONTEXT" };
+    const user = [_][]const u8{ "DOCKER_CONFIG", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY" };
     for (sys.envp) |e| {
-        if (n + 3 >= buf.len) break;
+        if (n + 4 >= buf.len) break;
         const s = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
-        for (keep) |k| if (std.mem.eql(u8, s[0..eq], k)) {
+        var take = std.mem.eql(u8, s[0..eq], "HOME");
+        if (user_ctx) for (user) |k| {
+            take = take or std.mem.eql(u8, s[0..eq], k);
+        };
+        if (take) {
             buf[n] = e;
             n += 1;
-        };
-        if (user_ctx) for (ctx) |k| if (std.mem.eql(u8, s[0..eq], k)) {
-            buf[n] = e;
-            n += 1;
-        };
+        }
     }
     buf[n] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     n += 1;
     if (!user_ctx and endpoint.len > 0) {
         buf[n] = @ptrCast(&endpoint_b);
+        n += 1;
+    }
+    if (!user_ctx and priv.len > 0) {
+        buf[n] = @ptrCast(&config_env);
         n += 1;
     }
     buf[n] = null;
@@ -218,6 +346,7 @@ fn run(argv: [*:null]const ?[*:0]const u8, user_ctx: bool, out: []u8) ?[]const u
         return null;
     }
     if (pid_rc == 0) {
+        _ = linux.setsid(); // Ctrl-C is awl's: a docker call it interrupts would read as Docker failing
         const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
         _ = linux.dup2(@intCast(devnull), 0);
         _ = linux.dup2(p[1], 1);
@@ -232,15 +361,16 @@ fn run(argv: [*:null]const ?[*:0]const u8, user_ctx: bool, out: []u8) ?[]const u
     defer sys.close(p[0]);
     var n: usize = 0;
     var waited_ms: u32 = 0;
-    while (n < out.len and waited_ms < 30_000) {
+    var spill: [512]u8 = undefined;
+    while (waited_ms < 30_000) {
         var pf = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
         if ((sys.check(linux.poll(&pf, 1, 100)) catch 0) == 0) {
             waited_ms += 100;
             continue;
         }
-        const r = sys.read(p[0], out[n..]) catch break;
+        const r = sys.read(p[0], if (n < out.len) out[n..] else &spill) catch break; // past out: read on, so it can end
         if (r == 0) break;
-        n += r;
+        if (n < out.len) n += r;
     }
     if (waited_ms >= 30_000) _ = linux.kill(pid, .KILL);
     var status: u32 = 0;
@@ -321,13 +451,16 @@ pub const Mounts = struct {
         for (self.v[0..self.n]) |*m| if (std.mem.eql(u8, m.dst, dst)) return m;
         return null;
     }
-    /// The last one for a path wins, as bubblewrap mounts each on top of the one before.
+    /// The last one for a path wins, as bubblewrap mounts each on top of the one before; and it
+    /// hides what was mounted under its path before it (a folder hidden after its files were
+    /// pinned read-only is empty), where Docker would mount those deeper paths on top of it.
     fn put(self: *Mounts, m: Mnt) void {
-        if (self.find(m.dst)) |old| {
-            const i = (@intFromPtr(old) - @intFromPtr(&self.v[0])) / @sizeOf(Mnt);
-            std.mem.copyForwards(Mnt, self.v[i .. self.n - 1], self.v[i + 1 .. self.n]);
-            self.n -= 1;
-        }
+        var w: usize = 0;
+        for (self.v[0..self.n]) |x| if (!under(x.dst, m.dst)) {
+            self.v[w] = x;
+            w += 1;
+        };
+        self.n = w;
         if (self.n == self.v.len) {
             self.overflow = true;
             return;
@@ -437,8 +570,23 @@ fn copyData(fd: i32, path: []const u8) bool {
     return true;
 }
 
-/// One --mount value, each field CSV-quoted when it holds a comma, a quote or a line break
-/// (Docker reads the value as one CSV record).
+/// A tmpfs as `--tmpfs PATH:OPTIONS`, which (unlike --mount) takes the user as its owner: a folder
+/// awl empties (a socket folder like /tmp/tmux-UID) stays the user's, as with bubblewrap, and
+/// programs run from it (exec), as they do from bubblewrap's. null: the path cannot be written
+/// there (a ':' or ','); mountArg then, whose tmpfs is root's.
+fn tmpfsArg(buf: []u8, m: Mnt) ?[]const u8 {
+    if (!m.tmpfs or std.mem.indexOfAny(u8, m.dst, ":,") != null) return null;
+    var w: std.Io.Writer = .fixed(buf);
+    w.print("{s}:{s}exec,mode={s}", .{ m.dst, if (m.ro) "ro," else "", if (m.mode.len > 0) m.mode else "0755" }) catch return null;
+    // the private /tmp (1777) stays root's, as /tmp is everywhere
+    if (!std.mem.eql(u8, m.mode, "1777")) w.print(",uid={d},gid={d}", .{ linux.getuid(), linux.getgid() }) catch return null;
+    if (m.size_mb > 0) w.print(",size={d}m", .{m.size_mb}) catch return null;
+    return w.buffered();
+}
+
+/// One --mount value, each field CSV-quoted when it holds a comma or a quote (Docker reads the
+/// value as one CSV record). A path with a line break is refused before (runArgv): Docker's CSV
+/// reader turns CR LF into LF, even quoted, which would mount on another path.
 fn mountArg(buf: []u8, m: Mnt) ?[]const u8 {
     var w: std.Io.Writer = .fixed(buf);
     field(&w, "type=", if (m.tmpfs) "tmpfs" else "bind") catch return null;
@@ -446,7 +594,8 @@ fn mountArg(buf: []u8, m: Mnt) ?[]const u8 {
     field(&w, ",target=", m.dst) catch return null;
     if (m.ro) w.writeAll(",readonly") catch return null;
     if (m.tmpfs) {
-        if (m.mode.len > 0) field(&w, ",tmpfs-mode=", m.mode) catch return null;
+        w.writeAll(",tmpfs-mode=") catch return null;
+        w.writeAll(if (m.mode.len > 0) m.mode else "0755") catch return null;
         if (m.size_mb > 0) w.print(",tmpfs-size={d}", .{@as(u64, m.size_mb) * 1048576}) catch return null;
     } else {
         w.writeAll(",bind-propagation=rprivate") catch return null;
@@ -473,7 +622,11 @@ fn field(w: *std.Io.Writer, key: []const u8, value: []const u8) !void {
 
 /// The `docker run` command line of a sandbox (the holder, which awl runs as a child with its
 /// stdin a pipe that only awl holds). `name`: the container's. `with_net`: the bridge network.
-pub fn runArgv(a: *sandbox.Args, mounts: *const Mounts, name: []const u8, with_net: bool, workdir: []const u8) void {
+/// null: done (a.overflow: too long); else why it cannot start.
+pub fn runArgv(a: *sandbox.Args, mounts: *const Mounts, name: []const u8, with_net: bool, workdir: []const u8) ?[]const u8 {
+    for (mounts.v[0..mounts.n]) |m| if (std.mem.indexOfAny(u8, m.dst, "\r\n") != null or std.mem.indexOfAny(u8, m.src, "\r\n") != null)
+        return "the sandbox did not start: a path it would show or hide has a line break in its name (Docker cannot mount it); rename it";
+    if (self_copy.len == 0 or !sys.exists(self_copy)) return "the sandbox did not start: awl's copy of itself for Docker (in .awl-docker in its state folder) is gone; restart awl";
     var nb: [64]u8 = undefined;
     a.addAll(&.{ cli, "run", "-i", "--rm", "--pull=never", "--init", "--log-driver=none", "--name", a.zs.z(name) });
     a.add(if (with_net) "--network=bridge" else "--network=none");
@@ -488,32 +641,24 @@ pub fn runArgv(a: *sandbox.Args, mounts: *const Mounts, name: []const u8, with_n
     if (workdir.len > 0) a.addAll(&.{ "--workdir", a.zs.z(workdir) });
     var mb: [9000]u8 = undefined;
     for (mounts.v[0..mounts.n]) |m| {
+        if (tmpfsArg(&mb, m)) |v| {
+            a.addAll(&.{ "--tmpfs", a.zs.z(v) });
+            continue;
+        }
         const v = mountArg(&mb, m) orelse {
             a.overflow = true;
             continue;
         };
         a.addAll(&.{ "--mount", a.zs.z(v) });
     }
-    var sb: [4096]u8 = undefined;
-    const me = selfPath(&sb) orelse {
-        a.overflow = true;
-        return;
-    };
-    a.addAll(&.{ "--mount", a.zs.z(mountArg(&mb, .{ .tmpfs = false, .src = me, .dst = self_at, .ro = true }) orelse "") });
+    a.addAll(&.{ "--mount", a.zs.z(mountArg(&mb, .{ .tmpfs = false, .src = self_copy, .dst = self_at, .ro = true }) orelse "") });
     a.addAll(&.{ "--entrypoint", self_at, a.zs.z(image_id), "sandbox-hold" });
-}
-
-fn selfPath(buf: []u8) ?[]const u8 {
-    const rc = linux.readlink("/proc/self/exe", buf.ptr, buf.len);
-    if (linux.errno(rc) != .SUCCESS or rc >= buf.len) return null;
-    const p = buf[0..rc];
-    if (std.mem.endsWith(u8, p, " (deleted)")) return null; // awl was replaced under us: nothing to mount
-    return p;
+    return null;
 }
 
 /// The container's environment variables that the docker CLI gets in its own (without -e NAME
-/// in argv): a memfd it reads at /proc/self/fd/N. Variables with a line break cannot be in an
-/// env file and are left out.
+/// in argv): a memfd it reads at /proc/self/fd/N. Variables an env file cannot hold (a line
+/// break, bytes that are not UTF-8, a line over 60 KB: Docker refuses the whole file) are left out.
 fn envFile(env: [*:null]const ?[*:0]const u8) i32 {
     const rc = linux.memfd_create("awl-env", 0); // no CLOEXEC: the docker CLI opens it
     if (linux.errno(rc) != .SUCCESS) return -1;
@@ -522,7 +667,7 @@ fn envFile(env: [*:null]const ?[*:0]const u8) i32 {
     while (env[i]) |e| : (i += 1) {
         const s = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
-        if (eq == 0 or std.mem.indexOfAny(u8, s, "\r\n") != null or s[0] == '#' or std.mem.indexOfAny(u8, s[0..eq], " \t") != null) continue;
+        if (eq == 0 or s.len > 60_000 or std.mem.indexOfAny(u8, s, "\r\n") != null or s[0] == '#' or std.mem.indexOfAny(u8, s[0..eq], " \t") != null or !std.unicode.utf8ValidateSlice(s)) continue;
         sys.writeAll(fd, s) catch return -1;
         sys.writeAll(fd, "\n") catch return -1;
     }
@@ -530,25 +675,27 @@ fn envFile(env: [*:null]const ?[*:0]const u8) i32 {
     return fd;
 }
 
-/// In a forked child (sandbox.execIn): run argv in the container `name` and wait for it. stdin
-/// /dev/null: a pipe instead, which only this process holds, and the command's group is killed
-/// when it closes (this process or awl gone). `pid_fd`: the command's pid in the container goes
-/// there. `keep`: a descriptor this process must hold until it ends (execOnce's own container's
-/// stdin). Never returns.
+/// In a forked child (sandbox.execIn): run argv in the container `name` and wait for it. The exec's
+/// stdin is a pipe only this process holds (the lifeline): when it closes (this process or awl
+/// gone) the command's group is killed. A command with input (not /dev/null) gets it through that
+/// pipe in frames (a 4-byte length, then the bytes; 0 ends it), copied by a child of this process
+/// that dies with it. `pid_fd`: the command's pid in the container goes there. `keep`: a
+/// descriptor this process must hold until it ends (execOnce's own container's stdin). Never returns.
 pub fn execClient(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32, name: []const u8, keep: i32) noreturn {
     const efd = envFile(env);
     if (efd < 0) fail("could not pass the environment to the sandbox");
     var st: linux.Statx = undefined;
     const devnull_in = linux.errno(linux.statx(0, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st)) == .SUCCESS and linux.S.ISCHR(st.mode) and st.rdev_major == 1 and st.rdev_minor == 3;
+    const framed = !devnull_in;
     var life: [2]i32 = .{ -1, -1 };
-    if (devnull_in and linux.errno(linux.pipe2(&life, .{})) != .SUCCESS) fail("pipe failed");
+    if (linux.errno(linux.pipe2(&life, .{})) != .SUCCESS) fail("pipe failed");
     var outp: [2]i32 = .{ -1, -1 };
     if (pid_fd >= 0 and linux.errno(linux.pipe2(&outp, .{})) != .SUCCESS) fail("pipe failed");
 
     var a: sandbox.Args = .{};
     var nb: [32]u8 = undefined;
     a.addAll(&.{ cli, "exec", "-i", "--env-file", a.zs.z(std.fmt.bufPrint(&nb, "/proc/self/fd/{d}", .{efd}) catch unreachable), "--workdir", cwd, a.zs.z(name), self_at, "sandbox-exec" });
-    a.add(if (life[0] >= 0 and pid_fd >= 0) "lp" else if (life[0] >= 0) "l" else if (pid_fd >= 0) "p" else "-");
+    a.add(if (framed and pid_fd >= 0) "lfp" else if (framed) "lf" else if (pid_fd >= 0) "lp" else "l");
     a.add("--");
     var i: usize = 0;
     while (argv[i]) |x| : (i += 1) a.add(x);
@@ -558,7 +705,7 @@ pub fn execClient(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]c
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) fail("fork failed");
     if (pid_rc == 0) {
-        if (life[0] >= 0) _ = linux.dup2(life[0], 0);
+        _ = linux.dup2(life[0], 0);
         if (outp[1] >= 0) _ = linux.dup2(outp[1], 1);
         for ([_]i32{ life[0], life[1], outp[0], outp[1], pid_fd, keep }) |f| if (f > 2) sys.close(f);
         var cenv: [64]?[*:0]const u8 = undefined;
@@ -567,13 +714,39 @@ pub fn execClient(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]c
     }
     // The waiter: holds the lifeline (life[1]) and `keep`, and nothing else of awl's (the session's
     // lock would keep a resume refused).
-    const keepers = [_]i32{ 1, life[1], outp[0], pid_fd, keep };
+    const keepers = [_]i32{ 1, life[1], outp[0], pid_fd, keep, if (framed) 0 else -1 };
     var f: i32 = 0;
     while (f < 1024) : (f += 1) {
         if (std.mem.indexOfScalar(i32, &keepers, f) != null and f >= 0) continue;
         _ = linux.close(f);
     }
     _ = linux.close_range(1024, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false });
+    if (framed) {
+        const me = linux.getpid();
+        const c = linux.fork();
+        if (c == 0) {
+            _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+            if (linux.getppid() != me) linux.exit_group(0);
+            for ([_]i32{ outp[0], pid_fd, keep }) |x| if (x > 2) sys.close(x);
+            blockPipe();
+            var b: [65536]u8 = undefined;
+            while (true) {
+                const n = sys.read(0, b[4..]) catch 0;
+                std.mem.writeInt(u32, b[0..4], @intCast(n), .little);
+                sys.writeAll(life[1], b[0 .. 4 + n]) catch linux.exit_group(0);
+                if (n == 0) break;
+            }
+            sys.close(0);
+            // the lifeline stays open until the waiter is gone (SET_PDEATHSIG)
+            while (true) {
+                const ts: linux.timespec = .{ .sec = 3600, .nsec = 0 };
+                _ = linux.nanosleep(&ts, null);
+            }
+        }
+        if (linux.errno(c) != .SUCCESS) fail("fork failed");
+        sys.close(life[1]);
+        sys.close(0);
+    }
     if (outp[0] >= 0) {
         // the first line is the command's pid in the container (sandbox-exec "p"); the rest is its output
         var b: [16384]u8 = undefined;
@@ -621,6 +794,7 @@ fn fail(msg: []const u8) noreturn {
 /// `awl sandbox-hold`: the container's first process (after Docker's init). Says it is ready
 /// once every mount is in place, then waits for its stdin to close (awl gone, or stop()).
 pub fn holdMain() u8 {
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
     if (!sandbox.restrict()) return 126;
     sys.writeAll(1, "ready\n") catch return 1;
     var b: [256]u8 = undefined;
@@ -633,7 +807,8 @@ pub fn holdMain() u8 {
 /// `awl sandbox-exec FLAGS -- argv...`: the seccomp filter and no_new_privs of the bubblewrap
 /// sandbox's commands, then argv as a child in its own process group. FLAGS: `p` print its pid
 /// (the first line of stdout, before it runs), `l` stdin is the lifeline: the command gets
-/// /dev/null and the group is killed when stdin closes. Exits with the command's status.
+/// /dev/null and the group is killed when stdin closes, `f` with `l`: the command's input comes
+/// first on stdin, in frames (execClient). Exits with the command's status.
 pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8) u8 {
     if (args.len < 3 or !std.mem.eql(u8, std.mem.span(args[1]), "--")) {
         sys.writeAll(2, "usage: awl sandbox-exec FLAGS -- COMMAND...\n") catch {};
@@ -641,16 +816,57 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
     }
     const flags = std.mem.span(args[0]);
     const life = std.mem.indexOfScalar(u8, flags, 'l') != null;
+    const framed = life and std.mem.indexOfScalar(u8, flags, 'f') != null;
     const show = std.mem.indexOfScalar(u8, flags, 'p') != null;
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0); // a command may not ptrace its runner
     if (!sandbox.restrict()) return 126;
     var sync: [2]i32 = .{ -1, -1 };
     if (show and linux.errno(linux.pipe2(&sync, .{ .CLOEXEC = true })) != .SUCCESS) return 126;
+    // framed: a child takes the input out of the frames into a pipe (the command's stdin); it
+    // ends when stdin closes, and that is the lifeline (`watch`)
+    var data: [2]i32 = .{ -1, -1 };
+    var done: [2]i32 = .{ -1, -1 };
+    var watch: i32 = 0;
+    if (framed) {
+        if (linux.errno(linux.pipe2(&data, .{ .CLOEXEC = true })) != .SUCCESS or linux.errno(linux.pipe2(&done, .{ .CLOEXEC = true })) != .SUCCESS) return 126;
+        const me = linux.getpid();
+        const fw = linux.fork();
+        if (linux.errno(fw) != .SUCCESS) return 126;
+        if (fw == 0) {
+            _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+            if (linux.getppid() != me) linux.exit_group(0);
+            sys.close(data[0]);
+            sys.close(done[0]);
+            blockPipe(); // a command that stops reading its input is no reason to end
+            var out = data[1];
+            var b: [65536]u8 = undefined;
+            while (true) {
+                var hdr: [4]u8 = undefined;
+                if (!readFull(0, &hdr)) break;
+                const n = std.mem.readInt(u32, &hdr, .little);
+                if (n > b.len or !readFull(0, b[0..n])) break;
+                if (n == 0) break;
+                if (out >= 0) sys.writeAll(out, b[0..n]) catch {
+                    sys.close(out);
+                    out = -1;
+                };
+            }
+            if (out >= 0) sys.close(out);
+            while ((sys.read(0, &b) catch 0) > 0) {}
+            linux.exit_group(0);
+        }
+        sys.close(data[1]);
+        sys.close(done[1]);
+        watch = done[0];
+    }
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) return 126;
     if (pid_rc == 0) {
         _ = linux.setpgid(0, 0);
         _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
-        if (life) {
+        if (framed) {
+            _ = linux.dup2(data[0], 0);
+        } else if (life) {
             const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDONLY }, 0);
             _ = linux.dup2(@intCast(devnull), 0);
             if (devnull > 2) _ = linux.close(@intCast(devnull));
@@ -668,6 +884,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
         linux.exit_group(127);
     }
     const child: linux.pid_t = @intCast(pid_rc);
+    if (data[0] >= 0) sys.close(data[0]);
     if (show) {
         sys.close(sync[0]);
         var nb: [16]u8 = undefined;
@@ -681,7 +898,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
         var open = true;
         while (true) {
             var pf = [2]linux.pollfd{
-                .{ .fd = if (open) 0 else -1, .events = linux.POLL.IN, .revents = 0 },
+                .{ .fd = if (open) watch else -1, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = pfd, .events = linux.POLL.IN, .revents = 0 },
             };
             _ = linux.poll(&pf, 2, if (pfd < 0) 200 else -1);
@@ -693,7 +910,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
             }
             if (open and pf[0].revents != 0) {
                 var b: [64]u8 = undefined;
-                const r = sys.read(0, &b) catch 0;
+                const r = sys.read(watch, &b) catch 0;
                 if (r == 0) { // awl's waiter is gone: so is the command, with what it started
                     // TERM first, as awl gives its jobs when it exits, then KILL
                     _ = linux.kill(-child, .TERM);
@@ -712,6 +929,22 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
     var st: u32 = 0;
     while (linux.errno(linux.wait4(child, &st, 0, null)) == .INTR) {}
     return code(st);
+}
+
+fn readFull(fd: i32, buf: []u8) bool {
+    var n: usize = 0;
+    while (n < buf.len) {
+        const r = sys.read(fd, buf[n..]) catch return false;
+        if (r == 0) return false;
+        n += r;
+    }
+    return true;
+}
+
+fn blockPipe() void {
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, .PIPE);
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
 }
 
 fn code(st: u32) u8 {
@@ -755,6 +988,26 @@ test "docker: bubblewrap's mounts become Docker's: deeper wins, masks only over 
     try t.expect(m.find("/tmp").?.tmpfs and m.find("/tmp").?.size_mb == 64);
     try t.expect(m.find("/tmp/x.sock") == null);
     try t.expectEqualStrings("type=tmpfs,target=/tmp,tmpfs-mode=1777,tmpfs-size=67108864", mountArg(&b, m.find("/tmp").?.*).?);
+    try t.expectEqualStrings("/tmp:exec,mode=1777,size=64m", tmpfsArg(&b, m.find("/tmp").?.*).?);
+    // a folder emptied by awl is the user's (tmux's socket folder must be), unless its path cannot be said there
+    var ub: [64]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&ub, "/tmp/tmux-1:exec,mode=0700,uid={d},gid={d}", .{ linux.getuid(), linux.getgid() }), tmpfsArg(&b, .{ .tmpfs = true, .dst = "/tmp/tmux-1", .mode = "0700" }).?);
+    try t.expect(tmpfsArg(&b, .{ .tmpfs = true, .dst = "/a:b" }) == null and tmpfsArg(&b, .{ .tmpfs = true, .dst = "/a,b" }) == null);
+}
+
+test "docker: a folder hidden after its files were pinned is empty, as with bubblewrap" {
+    const t = std.testing;
+    config = .{};
+    var src = [_:null]?[*:0]const u8{
+        "/usr/bin/bwrap", "--bind",        "/p",        "/p",           "--ro-bind",    "/p/.git/config", "/p/.git/config", "--ro-bind",
+        "/p/.git/hooks",  "/p/.git/hooks", "--ro-bind", "/p/AGENTS.md", "/p/AGENTS.md", "--perms",        "0000",           "--tmpfs",
+        "/p/.git",        "--",
+    };
+    var m: Mounts = .{};
+    translate(&src, &m, "");
+    try t.expectEqual(@as(usize, 3), m.n);
+    try t.expect(m.find("/p/.git").?.tmpfs and m.find("/p/.git/config") == null and m.find("/p/.git/hooks") == null);
+    try t.expect(m.find("/p/AGENTS.md") != null);
 }
 
 test "docker: settings" {
@@ -771,6 +1024,7 @@ test "docker: settings" {
         .{ .env = &.{"AWL_SANDBOX_CPUS=0.001"}, .ok = false },
         .{ .env = &.{"AWL_SANDBOX_CPUS=1.2.3"}, .ok = false },
         .{ .env = &.{"AWL_SANDBOX_CPUS=2048"}, .ok = false },
+        .{ .env = &.{"AWL_SANDBOX_CPUS=42949673"}, .ok = false },
         .{ .env = &.{"AWL_SANDBOX_CPUS=.5"}, .ok = true },
         .{ .env = &.{"AWL_SANDBOX_IMAGE=--privileged"}, .ok = false },
         .{ .env = &.{"AWL_SANDBOX_IMAGE=a b"}, .ok = false },

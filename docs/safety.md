@@ -437,21 +437,32 @@ bridge network, not the host's, so nothing listening on the host's localhost is 
 root filesystem, no capabilities, `no-new-privileges`, Docker's default seccomp profile (which refuses
 user namespaces) and awl's own filter on top (the keyring, `io_uring`, vsock), its own process and IPC
 namespaces with an init process, a 64 MiB `/dev/shm`, your user and group ids (files it makes in the
-project are yours), binds that do not propagate and do not take along what is mounted under them
-(Docker 25 and later), no Docker socket, and no environment variable beyond the allowlist, which reaches
-the container through a file descriptor, not the command line. Only a local Docker engine is used: awl
-reads `DOCKER_HOST` (unless `DOCKER_CONTEXT` is set) or the current context when it starts, refuses
-anything but a `unix://` socket, and every later docker call goes there whatever a context change says.
-It refuses an engine that cannot enforce the memory and process limits (or a CPU quota when one is set),
-one that runs containers without a seccomp profile, and an image that is not a Linux image. The docker
-CLI must be at `/usr/bin/docker` or `/usr/local/bin/docker` (never found through `PATH`). Docker 23 or
-later.
+project are yours, and so are the folders awl empties, such as a tmux socket folder), binds that do not
+propagate and do not take along what is mounted under them (Docker 25 and later), no Docker socket, and
+no environment variable beyond the allowlist, which reaches the container through a file descriptor,
+not the command line (a value with a line break, bytes that are not UTF-8 or over 60 KB is left out).
+Only a local Docker engine is used: awl reads `DOCKER_HOST` (unless `DOCKER_CONTEXT` is set) or the
+current context when it starts, refuses anything but a `unix://` socket, and every later docker call
+goes there whatever a context change says. Those calls get `HOME`, a fixed `PATH`, the pinned
+`DOCKER_HOST` and an empty docker config of awl's own: proxies and credentials in
+`~/.docker/config.json` reach no container. It refuses an engine that cannot enforce the memory and
+process limits (or a CPU quota when one is set), one that runs containers without a seccomp profile, a
+rootless or `userns-remap` engine (your user id would not be yours there), an image that is not a Linux
+image, and a path to show or hide with a line break in its name. The docker CLI must be at
+`/usr/bin/docker` or `/usr/local/bin/docker` (never found through `PATH`). Docker 23 or later.
+Unlike bubblewrap's sandbox, `/proc/key-users` (how many kernel keys each user id holds) is readable:
+Docker lets no mount be put there.
 
 One container serves the session, as one bubblewrap sandbox does: each command joins it (`docker exec`),
 so a server a background job starts is reachable from the next command. awl itself, read-only at
 `/.awl/awl`, is its first process and runs each command, with the same seccomp filter and its own
 process group; when awl's side of a command is killed (a timeout, Ctrl-C, awl exiting) that group gets
-TERM, then KILL half a second later. The container ends when awl does: its first process waits on a pipe
+TERM, then KILL half a second later. What runs there is a copy of awl made when it starts, in
+`.awl-docker` in its state folder (removed by the next awl once this one has ended), so rebuilding or
+upgrading awl's file while it runs does not stop the sandbox. `read`'s PDF tools (poppler) run in the
+container too: the image needs `poppler-utils` for `read` to open a PDF. When a hidden path changes,
+awl kills the container's first process, so the container ends at once, as the bubblewrap sandbox
+does. The container ends when awl does: its first process waits on a pipe
 only awl holds. A command the user lets use the network, and a plan-mode command, get a container of
 their own, as with bubblewrap, and so does `/undo`'s git.
 
@@ -471,7 +482,7 @@ Berry's settings and awl's:
 | `--user uid:gid` | the same |
 | the workspace at `/workspace`, `bind-propagation=rprivate`, `bind-recursive=disabled`, paths with `,` or a newline refused | the project and the paths awl shows at their own paths, the same bind options (`bind-recursive` from Docker 25), such paths quoted |
 | the environment through a private `--env-file` | through a memory file (`--env-file /proc/self/fd/N`); a value with a line break is left out |
-| a local `unix://` endpoint, pinned; the caller's environment does not configure the client | the same: the docker CLI gets `HOME`, `DOCKER_CONFIG` and the pinned `DOCKER_HOST` only |
+| a local `unix://` endpoint, pinned; the caller's environment does not configure the client | the same: the docker CLI gets `HOME`, a fixed `PATH`, the pinned `DOCKER_HOST` and an empty config of awl's own |
 | `docker info`: Linux, memory, pids and CPU limits | the same (CPU only when `AWL_SANDBOX_CPUS` is set), and a seccomp profile |
 | one container per command, removed after | one per session (commands join it), removed when awl ends |
 | a disk quota for the workspace (optional) | none: the project is your folder, not a volume |

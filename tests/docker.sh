@@ -90,6 +90,36 @@ out=$( (sleep 1) | timeout 20 docker run --rm -i --pull=never --network=none --m
 rc=$?
 [ $rc = 143 ] || [ $rc = 137 ] && grep -Eqx '[0-9]+' <<<"$(head -1 <<<"$out")" && ! grep -q NOT-KILLED <<<"$out" && ok "a command and what it started end when awl's side of it goes" || bad "lifeline" "rc=$rc $out"
 
+# 4b. A command with input (read's PDF tools) gets it in frames on the same lifeline.
+frames() { python3 -c 'import sys,struct; sys.stdout.buffer.write(struct.pack("<I",6)+b"hello\n"+struct.pack("<I",0))'; }
+out=$( (frames; sleep 2) | timeout 20 docker run --rm -i --pull=never --network=none --mount "type=bind,source=$AWL,target=/.awl/awl,readonly" --entrypoint /.awl/awl "$IMAGE" sandbox-exec lf -- /bin/sh -c 'cat; sleep 100; echo NOT-KILLED' 2>&1)
+rc=$?
+[ $rc = 143 ] || [ $rc = 137 ] && grep -qx hello <<<"$out" && ! grep -q NOT-KILLED <<<"$out" && ok "a command's input arrives whole, and the command still ends when awl's side goes" || bad "framed input" "rc=$rc $out"
+
+# 4c. Docker's own config does not configure the containers (its proxies, with their passwords,
+# would reach every command past the allowlist); a folder hidden whole is empty, even where awl
+# pinned files in it; containers run awl's own copy of itself, not the file it was started from.
+mkdir -p "$W/dockercfg"
+echo '{"proxies":{"default":{"httpProxy":"http://user:pw-probe@proxy.invalid:3128"}}}' >"$W/dockercfg/config.json"
+CALLS=$(bash_call 'env | grep -ci proxy; ls -A .git | wc -l; grep -c " /.awl/awl .*" /proc/self/mountinfo; grep " /.awl/awl " /proc/self/mountinfo | grep -c "/.awl-docker/awl-"')
+got=$(tool_run DOCKER_CONFIG="$W/dockercfg" AWL_SANDBOX_HIDE=.git)
+[ "$(grep -v '^\[time' <<<"$got" | head -1)" = 0 ] && ! grep -q pw-probe <<<"$got" && ok "the docker config's proxies do not reach commands" || bad "proxies" "$got"
+[ "$(grep -v '^\[time' <<<"$got" | sed -n 2p)" = 0 ] && ok "AWL_SANDBOX_HIDE=.git: an empty folder, its pinned files included" || bad "hide .git" "$got"
+[ "$(grep -v '^\[time' <<<"$got" | sed -n 4p)" = 1 ] && ok "containers run awl's copy of itself in its state folder" || bad "self copy" "$got"
+got=$(tool_run)
+[ "$(find "$XDG_STATE_HOME/awl/sessions/.awl-docker" -name 'awl-*' | wc -l)" -le 1 ] && ok "the copies of awls that ended are removed" || bad "copies" "$(ls -la "$XDG_STATE_HOME/awl/sessions/.awl-docker")"
+
+# 4d. read's PDF tools run in the container, their input passed whole (a stand-in pdftotext in
+# the project, which is at the same path inside).
+mkdir -p "$W/proj/tools"
+printf '#!/bin/sh\necho "pdf of $(wc -c) bytes"\n' >"$W/proj/tools/pdftotext"
+chmod +x "$W/proj/tools/pdftotext"
+{ echo '%PDF-1.4'; head -c 300000 /dev/zero | tr '\0' x; } >"$W/proj/doc.pdf"
+CALLS='{"name":"read","arguments":{"path":"doc.pdf"}}'
+got=$(tool_run AWL_TOOL_DIR="$W/proj/tools")
+grep -q "pdf of $(stat -c %s "$W/proj/doc.pdf") bytes" <<<"$got" && ok "read's PDF tools get the whole PDF in the container" || bad "pdf input" "$got"
+rm -rf "$W/proj/tools" "$W/proj/doc.pdf"
+
 # 5. What stops awl or refuses commands.
 for bad_setting in AWL_SANDBOX_MEMORY=0 AWL_SANDBOX_CPUS=lots AWL_SANDBOX_IMAGE=--privileged AWL_SANDBOX_TMP=-1; do
   out=$(cd "$W/proj" && env "$bad_setting" "$AWL" -p hi 2>&1)

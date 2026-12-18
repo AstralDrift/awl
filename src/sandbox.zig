@@ -793,10 +793,14 @@ fn findWsl() void {
     const rel = sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "";
     if (!sys.exists("/run/WSL") and !sys.exists("/mnt/wslg") and std.mem.indexOf(u8, rel, "icrosoft") == null) return;
     for ([_][]const u8{ "/run/WSL", "/mnt/wslg" }) |p| if (sys.exists(p)) wslAdd(&used, p);
-    const S = struct {
-        var mounts: [32768]u8 = undefined; // touched on WSL only
-    };
-    var lines = std.mem.splitScalar(u8, sys.readFile("/proc/mounts", &S.mounts) catch "", '\n');
+    wslDrives(&used);
+}
+
+/// On WSL only: the Windows drives in /proc/mounts. Out of line, its buffer on the stack: as a
+/// static it would count against the 4 MB panic check (tests/check.sh) everywhere.
+noinline fn wslDrives(used: *usize) void {
+    var mb: [32768]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, sys.readFile("/proc/mounts", &mb) catch "", '\n');
     while (lines.next()) |l| {
         var f = std.mem.splitScalar(u8, l, ' ');
         const dev = f.next() orelse continue;
@@ -806,7 +810,7 @@ fn findWsl() void {
         // WSL1: type drvfs. WSL2: 9p (or virtiofs) with aname=drvfs; other 9p mounts are WSL's own
         // (/usr/lib/wsl/drivers) and stay. A mount point with an escaped character is skipped.
         const drive = std.mem.eql(u8, fstype, "drvfs") or std.mem.eql(u8, dev, "drvfs") or std.mem.indexOf(u8, opts, "aname=drvfs") != null;
-        if (drive and mp.len > 1 and std.mem.indexOfScalar(u8, mp, '\\') == null) wslAdd(&used, mp);
+        if (drive and mp.len > 1 and std.mem.indexOfScalar(u8, mp, '\\') == null) wslAdd(used, mp);
     }
 }
 
@@ -850,12 +854,7 @@ pub fn setup(project_root: []const u8) void {
     const mode = sys.getenv("AWL_SANDBOX") orelse "on";
     enforce = !std.mem.eql(u8, mode, "off");
     backend = if (std.mem.eql(u8, mode, "docker")) .docker else .bwrap;
-    if (backend == .docker) if (docker.setup()) |why| {
-        sys.writeAll(sys.stderr, "awl: ") catch {};
-        sys.writeAll(sys.stderr, why) catch {};
-        sys.writeAll(sys.stderr, "\n") catch {};
-        linux.exit_group(2);
-    };
+    if (backend == .docker) dockerSetup();
     on = enforce and if (backend == .docker) docker.cli.len > 0 else sys.exists(bwrap);
     missing = enforce and !on;
     no_net = std.mem.eql(u8, sys.getenv("AWL_NETWORK") orelse "", "off");
@@ -895,6 +894,25 @@ pub fn setup(project_root: []const u8) void {
     ops_n = 0;
     ops_full = false;
     eachOp(true, null);
+    // Docker: the endpoint, the image and awl's copy are pinned now, once (the first ready() may
+    // be in a forked child, execOnce's); what fails is said when a command needs the sandbox
+    if (backend == .docker and on) dockerPrepare();
+}
+
+/// AWL_SANDBOX=docker's settings (an invalid one: awl exits 2). Out of line, as hideStart: setup is
+/// inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
+noinline fn dockerSetup() void {
+    if (docker.setup()) |why| {
+        sys.writeAll(sys.stderr, "awl: ") catch {};
+        sys.writeAll(sys.stderr, why) catch {};
+        sys.writeAll(sys.stderr, "\n") catch {};
+        linux.exit_group(2);
+    }
+}
+
+/// Out of line for the same reason (its buffers are on the stack).
+noinline fn dockerPrepare() void {
+    _ = docker.prepare(sessions);
 }
 
 /// A path for a scratch file of awl's own (the Ctrl-G prompt, /diff output) where the model's
@@ -1773,31 +1791,37 @@ pub fn ready() ?[]const u8 {
 
 /// ready() for AWL_SANDBOX=docker: the container of the mounts `a` gives bubblewrap.
 fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
+    // its 200 KB of lists mapped only with AWL_SANDBOX=docker (the 4 MB panic check)
+    const Mem = struct { d: Args, m: docker.Mounts, err: [512]u8 };
     const S = struct {
-        var d: Args = .{};
-        var m: docker.Mounts = .{};
-        var err: [512]u8 = undefined;
+        var mem: ?*Mem = null;
     };
-    if (docker.prepare()) |why| return why;
+    if (S.mem == null) {
+        const rc = linux.mmap(null, @sizeOf(Mem), .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        if (linux.errno(rc) != .SUCCESS) return "the sandbox did not start: awl could not map memory for it";
+        S.mem = @ptrFromInt(rc);
+    }
+    const M = S.mem.?;
+    if (docker.prepare(sessions)) |why| return why;
     if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     a.v[a.n] = null;
     // what bubblewrap reads from a descriptor (the ~/.gitconfig commands see) is a file of awl's
     // own here, which no command can reach; unlinked once mounted
     var gb: [512]u8 = undefined;
     const data: []const u8 = if (sessions.len > 0 and sys.exists(sessions)) std.fmt.bufPrint(&gb, "{s}/.awl-{d}-docker-gitconfig", .{ sessions, linux.getpid() }) catch "" else "";
-    docker.translate(a.v[0..a.n], &S.m, data);
+    docker.translate(a.v[0..a.n], &M.m, data);
     defer if (data.len > 0) {
         var zb: [520]u8 = undefined;
         _ = linux.unlink(sys.z(&zb, data));
     };
-    if (S.m.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    if (M.m.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     var nb: [48]u8 = undefined;
     cname.set(docker.newName(&nb));
-    S.d = .{};
-    docker.runArgv(&S.d, &S.m, cname.s(), net, root);
-    if (S.d.overflow) return "the sandbox did not start: too many paths to mount in the container";
-    S.d.v[S.d.n] = null;
-    const h = docker.start(&S.d.v) orelse return "the sandbox did not start: could not run docker";
+    M.d = .{};
+    if (docker.runArgv(&M.d, &M.m, cname.s(), net, root)) |why| return why;
+    if (M.d.overflow) return "the sandbox did not start: too many paths to mount in the container";
+    M.d.v[M.d.n] = null;
+    const h = docker.start(&M.d.v) orelse return "the sandbox did not start: could not run docker";
     holder, holder_in, holder_out = .{ h.pid, h.in, h.out };
     // "ready" comes from awl inside, once every mount is in place. A first start can take a while.
     var b: [1024]u8 = undefined;
@@ -1817,10 +1841,12 @@ fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
     if (std.mem.indexOf(u8, b[0..n], "ready\n") == null) {
         stop();
         const msg = std.mem.trim(u8, b[0..n], " \r\n");
-        return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}", .{if (msg.len > 0) msg[0..@min(msg.len, 400)] else if (waited_ms >= 60_000) "docker run did not finish in 60 s" else "docker run exited"}) catch "the sandbox did not start";
+        return std.fmt.bufPrint(&M.err, "the sandbox did not start: {s}", .{if (msg.len > 0) msg[0..@min(msg.len, 400)] else if (waited_ms >= 60_000) "docker run did not finish in 60 s" else "docker run exited"}) catch "the sandbox did not start";
     }
-    // the docker client stands for the container: killing it (the watcher, stop) ends it
-    const pfd_rc = linux.pidfd_open(holder, 0);
+    // the container's init, as the host sees it (it runs as the user): killing it (the watcher,
+    // stop) ends the container at once. Else the docker client, whose end the daemon notices.
+    const init = docker.initPid(cname.s());
+    const pfd_rc = linux.pidfd_open(if (init > 0) init else holder, 0);
     if (linux.errno(pfd_rc) != .SUCCESS) {
         stop();
         return "the sandbox did not start: pidfd_open failed";
