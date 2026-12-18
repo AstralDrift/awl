@@ -4,11 +4,14 @@
 Usage: fake_sse.py SCRIPT.json [--port N] [--log FILE] [--split N] [--mode chunked|length|close] [--comments 1] [--keepalive 1]
 SCRIPT is a list of turns, served in order (the last one repeats):
   {"reasoning": "...", "content": "...", "tool_calls": [{"name": "read", "arguments": {...}}],
-   "status": 200, "delay": 0.0, "hang": false, "pace": 0.0, "headers": {}, "hold": 0.0, "body": "", "error": {}, "drop": false}
+   "status": 200, "delay": 0.0, "hang": false, "pace": 0.0, "headers": {}, "hold": 0.0, "body": "", "error": {}, "drop": false,
+   "cut": N}
 "headers" are added to a non-200 reply (Retry-After); "body" replaces its {"error": {"message": content}}.
 "error": a 200 stream whose only event is {"error": that object}, as gateways report a failure mid-stream.
-"drop": the connection is closed with no reply. "hold": the turn is served again to every request that
-arrives within that many seconds of its first serving, like a rate limit window that has not reset.
+"drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
+index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply.
+"hold": the turn is served again to every request that arrives within that many seconds of its first
+serving, like a rate limit window that has not reset.
 "pace" (chunked mode) sends one event per chunk with that many seconds between them, like a live model.
 Prints the bound port on stdout, then serves until killed.
 Each request body is appended to --log as one JSON line, plus "_path" and "_auth" (the
@@ -169,6 +172,12 @@ def handle(conn, cid=0):
             extra = "".join(f"{h}: {v}\r\n" for h, v in turn.get("headers", {}).items()).encode()
             conn.sendall(b"HTTP/1.1 %d Err\r\n%sContent-Length: %d\r\n\r\n" % (status, extra, len(body)) + body)
             return
+        if "cut" in turn:
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+            for part in events(turn, req.get("model", ""), parts=True)[:turn["cut"]]:
+                conn.sendall(b"%x\r\n" % len(part) + part + b"\r\n")
+            conn.close()
+            return False
         if turn.get("pace") and mode == "chunked":
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
             for part in events(turn, req.get("model", ""), parts=True):

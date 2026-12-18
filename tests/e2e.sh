@@ -1190,6 +1190,35 @@ out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "failed (Rate limit reached. Please try again in 1.5s.); retry 1/5 in 1.5 s (the server's wait)" "$W/rerr" && [ $ms -ge 1450 ] && ok "in-stream 'try again in 1.5s' waited out, one retry (${ms} ms)" || bad "in-stream wait hint" "out=$out requests=$(wc -l <"$LOG") ms=$ms $(cat "$W/rerr")"
 stop
+# a reply cut off mid-stream (text came, then the connection closed) was never kept: with --output-format json,
+# which printed none of it, it is asked for again, whole, and the JSON holds the new reply alone
+echo '[{"content":"partial words here","cut":3},{"content":"recovered"}]' >"$W/rcut.json"
+serve "$W/rcut.json"
+out=$(cd "$W" && "$AWL" -p hi --output-format json 2>"$W/rerr")
+rc=$?
+[ $rc -eq 0 ] && [ "$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["response"])')" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && ok "reply cut off mid-stream (json) -> asked for again" || bad "reply cut mid-stream" "rc=$rc out=$out requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+stop
+# ... but awl -p's text output already holds the text so far: no retry, the run fails with stdout as it was
+serve "$W/rcut.json"
+(cd "$W" && "$AWL" -p hi >"$W/rout" 2>"$W/rerr")
+rc=$?
+[ $rc -eq 1 ] && printf 'partial \n' | cmp -s - "$W/rout" && [ "$(wc -l <"$LOG")" -eq 1 ] && ok "reply cut off mid-stream (-p text) -> fails, stdout the text so far" || bad "reply cut mid-stream (text)" "rc=$rc out=$(cat "$W/rout") requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+stop
+# ... and one cut off after a whole tool call (before its finish): the call is not run, nor kept
+echo '[{"tool_calls":[{"name":"write","arguments":{"path":"cutrun.txt","content":"x"}}],"cut":-3},{"content":"recovered"}]' >"$W/rcutc.json"
+serve "$W/rcutc.json"
+rm -f "$W/cutrun.txt"
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+python3 - "$LOG" "$out" "$W/cutrun.txt" "$(cat "$W/rerr")" <<'EOF2' && ok "reply cut off after a tool call -> call not run, asked for again" || bad "tool call cut mid-stream" "$out $(cat "$W/rerr")"
+import json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "recovered", sys.argv[2]
+assert len(r) == 2, len(r)
+assert "the reply so far is dropped" in sys.argv[4], sys.argv[4]
+assert not os.path.exists(sys.argv[3]), "the cut call ran"
+assert not any(m["role"] in ("assistant", "tool") for m in r[1]["messages"]), r[1]["messages"]
+EOF2
+stop
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
 serve "$W/r400.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
@@ -1848,6 +1877,46 @@ too_long, after = reqs[3], reqs[4]
 assert after["messages"][2]["content"].startswith("[Context reset:"), after["messages"][2]["content"][:80]
 assert len(json.dumps(after["messages"])) < len(json.dumps(too_long["messages"]))
 EOF
+stop
+
+# 8e3b. a second "too long" in one run resets again; a 413, a 422 that says so and a "too long" error event
+# in the stream reset too (the event is not retried first); a 422 that does not say so fails, and a server that
+# says "too long" to every request stops the run after at most 3 resets
+python3 - "$W" <<'EOF'
+import json, sys
+reads = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}]} for _ in range(3)]
+tl = {"status": 400, "content": "This model's maximum context length is 8192 tokens. Please reduce the length."}
+ok = {"content": "recovered"}
+for name, t in {"r2x": reads + [tl] + reads[:2] + [tl, ok], "r413": reads + [{"status": 413, "content": "Request Entity Too Large"}, ok],
+                "r422": reads + [{"status": 422, "content": "Input is too long for the model"}, ok],
+                "rev": reads + [{"error": {"message": "context_length_exceeded: 9000 tokens, the limit is 8192"}}, ok],
+                "r422x": reads + [{"status": 422, "content": "unknown field top_k"}, ok], "rloop": reads + [tl]}.items():
+    json.dump(t, open(f"{sys.argv[1]}/{name}.json", "w"))
+EOF
+resets() { # requests that start a fresh context: smaller than the one before, a reset note first
+  python3 -c 'import json, sys
+r = [json.loads(l)["messages"] for l in open(sys.argv[1])]
+print(sum(len(json.dumps(b)) < len(json.dumps(a)) and str(b[2]["content"]).startswith("[Context reset:") for a, b in zip(r, r[1:])))' "$LOG"
+}
+toolong() { # script, requests, resets, check name
+  serve "$W/$1.json"
+  out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p go 2>"$W/o")
+  [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq "$2" ] && [ "$(resets)" -eq "$3" ] && ok "$4" || bad "$4" "out=$out requests=$(wc -l <"$LOG") resets=$(resets) $(tail -3 "$W/o")"
+}
+toolong r2x 8 2 "a second 400 too-long in one run -> reset again -> continue"
+toolong r413 5 1 "413 -> reset -> continue"
+toolong r422 5 1 "422 'too long' -> reset -> continue"
+toolong rev 5 1 "in-stream context-length error -> reset, not retried -> continue"
+serve "$W/r422x.json"
+out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p go 2>"$W/o")
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 4 ] && [ "$(resets)" -eq 0 ] && grep -q "model error: HTTP 422: .*unknown field top_k" "$W/o" && ok "422 not about length -> no reset, fails" || bad "422 other" "rc=$rc requests=$(wc -l <"$LOG") $(tail -3 "$W/o")"
+serve "$W/rloop.json"
+out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p go 2>"$W/o")
+rc=$?
+n=$(wc -l <"$LOG")
+resets=$(resets)
+[ $rc -eq 1 ] && [ "$resets" -ge 1 ] && [ "$resets" -le 3 ] && [ "$n" -eq $((4 + resets)) ] && grep -q "model error: HTTP 400" "$W/o" && ok "too long every time -> $resets reset(s), then fails" || bad "endless too-long" "rc=$rc requests=$n resets=$resets $(tail -3 "$W/o")"
 stop
 
 # 8e4. a resumed session already over the window resets before its first request, and the newest

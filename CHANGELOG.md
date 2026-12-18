@@ -6,6 +6,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A second "context too long" in one run no longer ends it.** awl reset (or, with `AWL_CTX_MODE=compact`,
+summarized) the context once per run after the server said the request was too long; a second such answer
+failed the run. It now does so again each time, while each one shrinks the context, up to 3 a run. A 413, a
+422 whose message says the request is too long, and a "context length" error event in the stream now do it
+too, where they were retried as plain errors or failed the run.
+
+**A reply cut off mid-stream is asked for again.** A connection lost (or an error event) after some of the
+reply had arrived ended the run, though nothing of the reply had been kept or run. It is now retried like a
+failure before the first token, with the same backoff, and the note says the text shown so far is dropped;
+`awl -p` that already printed some of the text still fails, so its output is never the cut text and then the reply.
+
 **A server's empty error no longer crashes awl.** An event-stream line that is only `data:`, or an error with an
 empty message, ended awl with `awl: panic: mmap`; it is now reported and retried like any other server error.
 

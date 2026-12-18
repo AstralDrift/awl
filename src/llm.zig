@@ -138,6 +138,11 @@ pub var spent = false;
 /// The last failure was the server's chat template raising (llama.cpp: HTTP 500 "Jinja Exception"): the same
 /// request raises it again, so it is no transient 500.
 pub var template_err = false;
+/// The last error.Server was an error event in the stream, its message in detail; not a stream that broke
+/// (not SSE, an event that does not parse), whose detail is the server's raw bytes.
+pub var err_event = false;
+/// The last error.Server comes again on the same request (a tool call id or name over 1 MB): not retried.
+pub var lasting = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
 pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
 var key: []const u8 = ""; // the key of the request in progress
@@ -259,6 +264,8 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     retry_ms = null;
     spent = false;
     template_err = false;
+    err_event = false;
+    lasting = false;
     key = cfg.key orelse "";
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
@@ -327,6 +334,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
     };
     if (c.@"error") |e| {
         setDetail(if (e.message) |x| x.v else data);
+        err_event = true;
         retry_ms = hintMs(data);
         spent = quotaGone(data);
         return error.Server;
@@ -391,6 +399,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
             }
             if (!fits) { // nothing a tool call needs is this long: a broken or hostile server
                 setDetail("a tool call id or name longer than 1 MB");
+                lasting = true;
                 return error.Server;
             }
         };
