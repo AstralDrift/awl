@@ -170,7 +170,7 @@ EOF2
 [ $(( $(date +%s) - t0 )) -le 6 ] && ok "the timed-out call returned at its timeout" || bad "timeout to background: slow" "$(( $(date +%s) - t0 )) s"
 stop
 
-# 2b. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
+# 2c. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
 # process lives on (it died on its next write when the pipe closed, #107), and the result says where it goes
 mkdir -p "$W/ampp"
 cat >"$W/amp.json" <<'EOF2'
@@ -186,7 +186,7 @@ import budget, json, re, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "amp done", sys.argv[2]
 t = [budget.strip(x["content"]) for x in r[3]["messages"] if x["role"] == "tool"]
-assert t[0].startswith("early\n\n[a process it started in the background still writes to this output: it goes on in /tmp/awl-"), t[0]
+assert t[0].startswith("early\n\n[a process it started in the background still has this output open: what it writes goes on in /tmp/awl-"), t[0]
 log = re.search(r"(/tmp/awl-\d+-\d+\.log)", t[0]).group(1)
 assert t[1].endswith("alive.txt"), t[1]  # it lived past its first write after the command exited
 assert open(log).read() == "early\nlate\nagain\n", open(log).read()

@@ -2333,7 +2333,7 @@ const Editor = struct {
     /// (a draft being typed keeps it for the next prompt instead, as agent.user does).
     fn woken(self: *Editor) bool {
         if (!self.wakeable()) return false;
-        tools.reapJobs(&wake_note);
+        tools.reapJobs(&wake_note, false);
         return wake_note.len > 0;
     }
 

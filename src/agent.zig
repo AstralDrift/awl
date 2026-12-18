@@ -679,7 +679,7 @@ pub fn user(text: []const u8) void {
     // what finished since the last run (the TUI does not wait) goes with the prompt
     var nb = Buf.init(tools.out_cap + 4096);
     defer nb.free();
-    tools.reapJobs(&nb);
+    tools.reapJobs(&nb, true);
     if (nb.len > 0) pending_note.add(nb.items());
     begin(text, "user");
 }
@@ -934,7 +934,7 @@ fn runSteps() Outcome {
             // A background job or agent that finished is told now, and the model goes on (as Claude
             // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
             out.reset();
-            tools.reapJobs(&out);
+            tools.reapJobs(&out, false);
             if (out.len == 0 and wait_jobs and !waited_out and tools.jobsRunning() > 0) {
                 ui.note("waiting for {d} background job(s) or agent(s) to finish", .{tools.jobsRunning()});
                 const wait_ms: u64 = if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
