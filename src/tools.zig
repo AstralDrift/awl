@@ -2901,7 +2901,11 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
     }
     tail = tail[0..collapseCr(tail)];
     const lines = nl + @intFromBool(!ends_nl);
-    const shown = std.mem.count(u8, tail, "\n") + @intFromBool(!ends_nl) - @intFromBool(mid_line);
+    if (redact.on) if (std.mem.indexOf(u8, tail, "PRIVATE " ++ "KEY-----")) |e| { // the rest of a private key whose start was cut
+        const b = std.mem.indexOf(u8, tail, "-----BEGIN ") orelse tail.len;
+        if (b > e) tail = tail[if (std.mem.indexOfScalarPos(u8, tail, e, '\n')) |x| x + 1 else tail.len..];
+    };
+    const shown = std.mem.count(u8, tail, "\n") + @intFromBool(tail.len > 0 and !ends_nl) -| @intFromBool(mid_line);
     const a = head_nl + 1;
     const b = @max(a, lines -| shown);
     if (a == b) out.print("\n[… part of line {d} of {d} omitted", .{ a, lines }) else out.print("\n[… lines {d}-{d} of {d} omitted", .{ a, b, lines });
@@ -3629,6 +3633,21 @@ test "spawn: a key cut in two at the kept head or tail goes with the cut" {
     const o = out.items();
     try t.expect(std.mem.indexOf(u8, o, "part of line 1 of 1 omitted") != null);
     try t.expect(std.mem.indexOf(u8, o, key[0..6]) == null and std.mem.indexOf(u8, o, key[22..28]) == null);
+    const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
+    var zb: [128]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
+}
+
+test "spawn: the rest of a private key whose start the omission cut goes too" {
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    // BEGIN in the head, 400 body lines of 64 bytes, END and one line after it in the tail
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "echo '-----BEGIN RSA " ++ "PRIVATE KEY-----'; for i in $(seq 400); do printf 'QUJD%.0s' $(seq 16); echo; done; echo '-----END RSA " ++ "PRIVATE KEY-----'; echo after" };
+    try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+    const o = out.items();
+    const m = std.mem.indexOf(u8, o, " omitted").?;
+    try t.expect(std.mem.endsWith(u8, o, "\nafter\n") or std.mem.indexOf(u8, o[m..], "\nafter\n") != null);
+    try t.expect(std.mem.indexOf(u8, o[m..], "QUJDQUJD") == null and std.mem.indexOf(u8, o[m..], "END RSA") == null);
     const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
     var zb: [128]u8 = undefined;
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
