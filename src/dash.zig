@@ -977,6 +977,9 @@ fn loadPreview(r: *Row) void {
                 for ([_][]const u8{ "command", "path", "pattern" }) |k| {
                     s = agents.field(args, k, &sb);
                     if (s.len > 0) break;
+                } else for (tools.arg_aliases[0..7]) |al| { // file_path, cmd …: names awl takes for path and command
+                    s = agents.field(args, al[0], &sb);
+                    if (s.len > 0) break;
                 }
                 var eb: [700]u8 = undefined;
                 var rel: [600]u8 = undefined; // paths under the session's folder read as relative

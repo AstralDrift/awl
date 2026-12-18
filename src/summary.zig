@@ -44,9 +44,10 @@ pub fn call(name: []const u8, args: []const u8, result: []const u8) void {
     if (!std.mem.eql(u8, name, "bash")) return;
     if (cmds.len > 0) cmds.byte(',');
     cmds.add("{\"command\":");
-    const parsed = std.json.parseFromSlice(struct { command: []const u8 }, std.heap.page_allocator, args, .{ .ignore_unknown_fields = true }) catch null;
+    const parsed = std.json.parseFromSlice(struct { command: ?[]const u8 = null, cmd: ?[]const u8 = null, script: ?[]const u8 = null }, std.heap.page_allocator, args, .{ .ignore_unknown_fields = true }) catch null;
     defer if (parsed) |p| p.deinit();
-    if (parsed) |p| bufm.str(&cmds, p.value.command) else cmds.add("null");
+    const cmd_v: ?[]const u8 = if (parsed) |p| p.value.command orelse p.value.cmd orelse p.value.script else null; // awl takes cmd and script too
+    if (cmd_v) |x| bufm.str(&cmds, x) else cmds.add("null");
     switch (ran) {
         .exited => |c| cmds.print(",\"exit\":{d}}}", .{c}),
         .timed_out => cmds.add(",\"timed_out\":true}"),

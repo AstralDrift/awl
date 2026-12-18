@@ -23,6 +23,17 @@ last 12 KB. The log file keeps the bytes as written. Embedders that parsed
 `[… N bytes omitted; full output (M bytes) in LOG …]` should read the new marker
 ([docs/embedding.md](docs/embedding.md#tool-results)).
 
+**An edit's result shows the changed lines** ([#108](https://github.com/AstralDrift/awl/issues/108)). After
+`edited PATH at line L (-A +B lines)` comes each change as the file now reads, with a line before and after,
+numbered as `read` numbers lines (about 3 KB at most; `replace_all` shows its first three places). A model can
+check its edit and anchor the next one without reading the file again.
+
+**Argument names from other harnesses work** ([#109](https://github.com/AstralDrift/awl/issues/109)): `file_path`,
+`cmd`, `old_str`/`new_str`, `oldText`/`newText`, `contents`, `start_line` and the others in
+[docs/embedding.md](docs/embedding.md#tool-results) are taken as awl's own names, unless the call also sends
+those. A call that is still invalid is told every parameter the tool takes and which names it sent that the tool
+does not take, instead of only what is missing.
+
 **A second "context too long" in one run no longer ends it.** awl reset (or, with `AWL_CTX_MODE=compact`,
 summarized) the context once per run after the server said the request was too long; a second such answer
 failed the run. It now does so again each time, while each one shrinks the context, up to 3 a run. A 413, a

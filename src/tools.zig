@@ -436,7 +436,7 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
 }
 
 /// Run tool `name` with JSON `args`. Output text goes to `out` (bounded).
-pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
+pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Result {
     defer argFree();
     defer _ = sweepGuarded(out, false);
     verdict = .{};
@@ -444,9 +444,11 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
     summary.ran = .not_run;
     reapJobs(out, true);
     const a = argAlloc();
+    const eq = std.mem.eql;
+    const awl_tool = eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "bash");
+    const args = if (awl_tool) aliased(args_in, a) else args_in; // an MCP tool's file_path is its own name
     var r = Result{ .ok = false };
     const opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed };
-    const eq = std.mem.eql;
     if (eq(u8, name, "read")) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, offset: ?Int(usize) = null, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
@@ -1539,8 +1541,138 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
         if (m.items.len > 0) m.appendSliceBounded(", ") catch {};
         m.appendSliceBounded("old_string + new_string (or edits)") catch {};
     }
-    if (m.items.len > 0) out.print("invalid arguments for {s}: missing {s}", .{ name, m.items }) else out.print("invalid arguments for {s}: a field has the wrong type; check the tool's parameters", .{name});
+    if (m.items.len > 0) out.print("invalid arguments for {s}: missing {s}", .{ name, m.items }) else out.print("invalid arguments for {s}: a field has the wrong type", .{name});
+    // what the tool takes, from its schema, and what the call sent that it does not
+    var names: [16][]const u8 = undefined;
+    var n: usize = 0;
+    var nb: [48]u8 = undefined;
+    const q = std.fmt.bufPrint(&nb, "\"name\":\"{s}\"", .{name}) catch return r.*;
+    var found = false;
+    for ([_][]const u8{ schema_core, schema_todo, schema_agent, schema_agy, schema_advisor_a }) |sc0| {
+        const i = std.mem.indexOf(u8, sc0, q) orelse continue;
+        const sc = if (sc0.ptr == schema_advisor_a.ptr) schema_advisor_b else sc0[i..]; // advisor's is in two parts
+        const p = std.mem.indexOf(u8, sc, "\"properties\":") orelse break;
+        found = true;
+        var k = Keys{ .s = sc[p + 13 ..] };
+        while (k.next()) |key| : (n += 1) {
+            if (n == names.len) break;
+            names[n] = key;
+        }
+        const rq = sc[p + 13 + k.i ..];
+        const req = rq[0 .. std.mem.indexOfScalar(u8, rq, ']') orelse 0];
+        out.print(". {s} takes ", .{name});
+        for (names[0..n], 0..) |key, j| {
+            var kb: [40]u8 = undefined;
+            const kq = std.fmt.bufPrint(&kb, "\"{s}\"", .{key}) catch key;
+            out.print("{s}{s}{s}", .{ if (j > 0) ", " else "", key, if (std.mem.indexOf(u8, req, kq) != null) " (required)" else "" });
+        }
+        break;
+    }
+    if (!found) return r.*;
+    var k = Keys{ .s = args[std.mem.indexOfScalar(u8, args, '{') orelse return r.* ..] };
+    var other: usize = 0;
+    while (k.next()) |key| {
+        for (names[0..n]) |x| {
+            if (eql(u8, x, key)) break;
+        } else {
+            out.print("{s}{s}", .{ if (other == 0) "; this call also had " else ", ", key });
+            other += 1;
+        }
+    }
     return r.*;
+}
+
+/// The keys of the JSON object that `s` starts with (not those of the objects inside it), as written.
+const Keys = struct {
+    s: []const u8,
+    i: usize = 1,
+    depth: usize = 1,
+    fn next(k: *Keys) ?[]const u8 {
+        while (k.i < k.s.len and k.depth > 0) {
+            const c = k.s[k.i];
+            k.i += 1;
+            switch (c) {
+                '{', '[' => k.depth += 1,
+                '}', ']' => k.depth -= 1,
+                '"' => {
+                    const st = k.i;
+                    while (k.i < k.s.len and k.s[k.i] != '"') k.i += if (k.s[k.i] == '\\') 2 else 1;
+                    const str = k.s[st..@min(k.i, k.s.len)];
+                    k.i += 1;
+                    var j = k.i;
+                    while (j < k.s.len and std.ascii.isWhitespace(k.s[j])) j += 1;
+                    if (k.depth == 1 and j < k.s.len and k.s[j] == ':') return str;
+                },
+                else => {},
+            }
+        }
+        return null;
+    }
+};
+
+/// Argument names that other harnesses' tools use (Claude Code's file_path, old_str, cmd …): read, write, edit and
+/// bash run the call as if it had used awl's own, in every object of it (edits' items too), unless that object also
+/// has awl's name, or an earlier key of it was already renamed to it. The session keeps the call as the model wrote it.
+pub const arg_aliases = [_][2][]const u8{
+    .{ "file_path", "path" },      .{ "filePath", "path" },       .{ "absolute_path", "path" },      .{ "filename", "path" },
+    .{ "file", "path" },           .{ "cmd", "command" },         .{ "script", "command" },          .{ "old_str", "old_string" },
+    .{ "oldText", "old_string" },  .{ "old_text", "old_string" }, .{ "new_str", "new_string" },      .{ "newText", "new_string" },
+    .{ "new_text", "new_string" }, .{ "contents", "content" },    .{ "replaceAll", "replace_all" },  .{ "start_line", "offset" },
+    .{ "line_start", "offset" },   .{ "max_lines", "limit" },     .{ "timeout_seconds", "timeout" }, .{ "timeoutSeconds", "timeout" },
+};
+
+fn awlName(key: []const u8) ?[]const u8 {
+    for (arg_aliases) |al| if (std.mem.eql(u8, al[0], key)) return al[1];
+    return null;
+}
+
+fn aliased(args: []const u8, a: std.mem.Allocator) []const u8 {
+    const Key = struct { st: usize, en: usize, obj: usize, to: ?[]const u8 = null };
+    var keys: std.ArrayListUnmanaged(Key) = .empty;
+    var stack: [64]usize = undefined; // the object each open { or [ is (maxInt: an array)
+    var depth: usize = 0;
+    var objs: usize = 0;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) switch (args[i]) {
+        '{', '[' => {
+            if (depth == stack.len) return args;
+            stack[depth] = if (args[i] == '{') objs else std.math.maxInt(usize);
+            objs += @intFromBool(args[i] == '{');
+            depth += 1;
+        },
+        '}', ']' => depth -|= 1,
+        '"' => {
+            const st = i + 1;
+            i = st;
+            while (i < args.len and args[i] != '"') i += if (args[i] == '\\') 2 else 1;
+            if (i >= args.len) return args;
+            var j = i + 1;
+            while (j < args.len and std.ascii.isWhitespace(args[j])) j += 1;
+            if (depth > 0 and stack[depth - 1] != std.math.maxInt(usize) and j < args.len and args[j] == ':')
+                keys.append(a, .{ .st = st, .en = i, .obj = stack[depth - 1] }) catch return args;
+        },
+        else => {},
+    };
+    var any = false;
+    for (keys.items, 0..) |*k, n| {
+        const to = awlName(args[k.st..k.en]) orelse continue;
+        const taken = for (keys.items, 0..) |o, m| {
+            if (o.obj == k.obj and (std.mem.eql(u8, args[o.st..o.en], to) or (m < n and o.to != null and std.mem.eql(u8, o.to.?, to)))) break true;
+        } else false;
+        if (taken) continue;
+        k.to = to;
+        any = true;
+    }
+    if (!any) return args;
+    var o: std.ArrayListUnmanaged(u8) = .empty;
+    var pos: usize = 0;
+    for (keys.items) |k| if (k.to) |to| {
+        o.appendSlice(a, args[pos..k.st]) catch return args;
+        o.appendSlice(a, to) catch return args;
+        pos = k.en;
+    };
+    o.appendSlice(a, args[pos..]) catch return args;
+    return o.items;
 }
 
 fn errMsg(out: *Buf, what: []const u8, path: []const u8, e: anyerror) bool {
@@ -2094,9 +2226,7 @@ fn editFile(path: []const u8, pairs: []const Pair, out: *Buf) bool {
             unesc = true;
         }
     }
-    const ok = editIn(path, m.bytes, fixed[0..pairs.len], out);
-    if (ok and unesc) out.add(" (matched after removing backslashes before quotes; new_string unescaped the same way)");
-    return ok;
+    return editIn(path, m.bytes, fixed[0..pairs.len], unesc, out);
 }
 
 fn dropQuoteEscapes(s: []const u8, out: *Buf) void {
@@ -2128,15 +2258,23 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
     }
     var body = Buf.init(m.bytes.len + count * (nw.len + 1) + 16);
     defer body.free();
+    var spans: [3]Span = undefined;
+    var ns: usize = 0;
     var pos: usize = 0;
     while (std.mem.indexOfPos(u8, m.bytes, pos, o)) |i| {
         body.add(m.bytes[pos..i]);
+        if (ns < spans.len) {
+            spans[ns] = .{ .at = body.len, .len = nw.len };
+            ns += 1;
+        }
         body.add(nw);
         pos = i + o.len;
     }
     body.add(m.bytes[pos..]);
     if (!write(path, &.{body.items()}, out)) return false;
     out.print("replaced {d} occurrences in {s}", .{ count, path });
+    if (count > ns) out.print(" (the first {d} shown)", .{ns});
+    showChanged(body.items(), spans[0..ns], out);
     return true;
 }
 
@@ -2155,6 +2293,70 @@ fn crlfPair(file: []const u8, p: Pair, conv: *Buf) Pair {
     return .{ .old = if (at == null) conv.items()[o0..n0] else p.old, .new = conv.items()[n0..] };
 }
 
+const Span = struct { at: usize, len: usize };
+
+/// After an edit: the changed lines as the file now reads, with one line around each change, numbered as
+/// read numbers them (the first line of each part and every 10th), so the model can check the result and
+/// anchor its next edit without reading the file again. About 3 KB at most.
+fn showChanged(text: []const u8, spans: []const Span, out: *Buf) void {
+    if (text.len == 0) {
+        out.add("; the file is now empty");
+        return;
+    }
+    const cap = out.len + 3 * 1024;
+    out.add(":\n");
+    var shown_to: usize = 0; // next line not yet shown (1-based), across parts
+    for (spans, 0..) |sp, j| {
+        var first = std.mem.count(u8, text[0..sp.at], "\n") + 1;
+        const end = if (sp.len > 0) sp.at + sp.len - 1 else sp.at;
+        var last = first + std.mem.count(u8, text[sp.at..@min(end, text.len)], "\n");
+        first -|= 1; // a line of context before and after
+        if (first == 0) first = 1;
+        last += 1;
+        if (first < shown_to) first = shown_to;
+        if (first > last) continue;
+        if (j > 0 and first > shown_to) out.add("…\n");
+        // line `first` starts after the (first-1)-th newline
+        var at: usize = 0;
+        var n: usize = 1;
+        while (n < first) : (n += 1) at = (std.mem.indexOfScalarPos(u8, text, at, '\n') orelse return) + 1;
+        while (n <= last and at < text.len) : (n += 1) {
+            if (out.len >= cap) {
+                out.add("[… more changed lines; read the file to see them]\n");
+                return;
+            }
+            const e = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
+            const full = std.mem.trimEnd(u8, text[at..e], "\r");
+            var line = full;
+            var cut = false;
+            var k0: usize = 0;
+            var more = false;
+            if (line.len > 400) { // a minified line: 400 bytes of it, from a little before its first change when that is further in
+                for (spans) |x| if (x.at >= at and x.at <= at + full.len) {
+                    if (x.at - at > 300) k0 = x.at - at - 100;
+                    break;
+                };
+                while (k0 > 0 and full[k0] & 0xc0 == 0x80) k0 -= 1;
+                line = full[k0..];
+                if (line.len > 400) {
+                    var k: usize = 400;
+                    while (k > 0 and line[k] & 0xc0 == 0x80) k -= 1;
+                    line = line[0..k];
+                    cut = true;
+                }
+                for (spans) |x| more = more or (x.at > at + k0 + line.len and x.at <= at + full.len);
+            }
+            if (n == first or n % 10 == 0) out.print("{d}→", .{n});
+            if (k0 > 0) out.add("…");
+            out.add(line);
+            out.add(if (cut) "…" else "");
+            out.add(if (more) " [this line has more changes further on; read it to see them]\n" else "\n");
+            at = e + 1;
+        }
+        shown_to = n;
+    }
+}
+
 fn toCrlf(s: []const u8, out: *Buf) void {
     for (s, 0..) |c, i| {
         if (c == '\n' and (i == 0 or s[i - 1] != '\r')) out.byte('\r');
@@ -2168,7 +2370,7 @@ fn editLabel(k: usize, n: usize, out: *Buf) void {
 
 /// Apply every pair to `bytes` (each matched in the original text) and write the file once.
 /// All or nothing: a missing, ambiguous or overlapping old_string writes nothing.
-fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, out: *Buf) bool {
+fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool, out: *Buf) bool {
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
         const i = std.mem.indexOf(u8, bytes, p.old) orelse {
@@ -2211,7 +2413,20 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, out: *Buf) b
         pos = at[k] + pairs[k].old.len;
     }
     segs[ns] = bytes[pos..];
-    if (!write(path, segs[0 .. ns + 1], out)) return false;
+    var size: usize = 16;
+    for (segs[0 .. ns + 1]) |x| size += x.len;
+    var now = Buf.init(size); // the whole new text: Buf stops adding at its size
+    defer now.free();
+    for (segs[0 .. ns + 1]) |x| now.add(x);
+    if (!write(path, &.{now.items()}, out)) return false;
+    var spans: [max_edits]Span = undefined;
+    var shift: isize = 0; // where each change is in the new text
+    for (ord[0..pairs.len], 0..) |k, j| {
+        spans[j] = .{ .at = @intCast(@as(isize, @intCast(at[k])) + shift), .len = pairs[k].new.len };
+        shift += @as(isize, @intCast(pairs[k].new.len)) - @as(isize, @intCast(pairs[k].old.len));
+    }
+    defer showChanged(now.items(), spans[0..pairs.len], out);
+    defer if (unesc) out.add(" (matched after removing backslashes before quotes; new_string unescaped the same way)");
     var minus: usize = 0;
     var plus: usize = 0;
     for (pairs) |p| {
@@ -3104,7 +3319,7 @@ test "edit: several changes in one call, all or nothing" {
     out.reset();
     try t.expect(editFile(f, &.{ .{ .old = "d = 4", .new = "d = 40" }, .{ .old = "a = 1", .new = "a = 10\na2 = 11" } }, &out));
     try t.expect(std.mem.startsWith(u8, out.items(), "edited /tmp/awl-test-"));
-    try t.expect(std.mem.endsWith(u8, out.items(), ": 2 changes at lines 1, 4 (-2 +3 lines)"));
+    try t.expect(std.mem.endsWith(u8, out.items(), ": 2 changes at lines 1, 4 (-2 +3 lines):\n1→a = 10\na2 = 11\nb = 2\n4→c = 3\nd = 40\n"));
     try t.expectEqualStrings("a = 10\na2 = 11\nb = 2\nc = 3\nd = 40\n", try sys.readFile(f, &fb));
     // one missing old_string: nothing is written
     out.reset();
@@ -3151,7 +3366,7 @@ test "edit tool call with an edits list" {
     const r = try run("edit", args, &out);
     try t.expect(r.ok);
     try t.expectEqualStrings("X\nY\n", try sys.readFile(f, &fb));
-    try t.expect(std.mem.endsWith(u8, out.items(), ": 2 changes at lines 1, 2 (-2 +2 lines)"));
+    try t.expect(std.mem.endsWith(u8, out.items(), ": 2 changes at lines 1, 2 (-2 +2 lines):\n1→X\nY\n"));
 }
 
 test "edit: quotes escaped as in JSON still match once; real escapes are left alone" {
@@ -3170,7 +3385,7 @@ test "edit: quotes escaped as in JSON still match once; real escapes are left al
     const r = try run("edit", args, &out);
     try t.expect(r.ok);
     try t.expectEqualStrings("x = t[\"when\"]\ny = 'a\\'b'\n", try sys.readFile(f, &fb));
-    try t.expect(std.mem.endsWith(u8, out.items(), "new_string unescaped the same way)"));
+    try t.expect(std.mem.endsWith(u8, out.items(), "new_string unescaped the same way):\n1→x = t[\"when\"]\ny = 'a\\'b'\n"));
     // a backslash that is really in the file is matched as sent, untouched
     out.reset();
     const args2 = try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"'a\\\\'b'\",\"new_string\":\"'a\\\\'c'\"}}", .{f});
@@ -3182,16 +3397,58 @@ test "bad tool arguments say what is wrong" {
     ui.quiet = true;
     var out = Buf.init(1 << 16);
     _ = try run("edit", "{\"old_string\":\"a\",\"new_string\":\"b\"}", &out);
-    try t.expectEqualStrings("invalid arguments for edit: missing path", out.items());
+    const takes = ". edit takes path (required), old_string, new_string, replace_all, edits";
+    try t.expectEqualStrings("invalid arguments for edit: missing path" ++ takes, out.items());
     out.reset();
     _ = try run("edit", "{\"path\":\"x\"}", &out);
-    try t.expectEqualStrings("invalid arguments for edit: missing old_string + new_string (or edits)", out.items());
+    try t.expectEqualStrings("invalid arguments for edit: missing old_string + new_string (or edits)" ++ takes, out.items());
+    out.reset();
+    _ = try run("read", "{\"pth\":\"x\",\"limit\":5,\"opts\":{\"a\":1}}", &out);
+    try t.expectEqualStrings("invalid arguments for read: missing path. read takes path (required), offset, limit; this call also had pth, opts", out.items());
+    out.reset();
+    _ = try run("bash", "{\"command\":\"true\",\"timeout\":\"soon\"}", &out);
+    try t.expectEqualStrings("invalid arguments for bash: a field has the wrong type. bash takes command (required), timeout, background, network", out.items());
     out.reset();
     _ = try run("write", "{\"path\":\"x\",\"content\":\"abc", &out);
     try t.expectEqualStrings("invalid arguments for write: not valid JSON (was the call cut off?)", out.items());
     out.reset();
     _ = try run("write", "{}", &out);
-    try t.expectEqualStrings("invalid arguments for write: missing path, content", out.items());
+    try t.expectEqualStrings("invalid arguments for write: missing path, content. write takes path (required), content (required)", out.items());
+}
+
+test "other harnesses' argument names work as awl's own" {
+    ui.quiet = true;
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var pb: [128]u8 = undefined;
+    const f = try std.fmt.bufPrint(&pb, "{s}/alias.py", .{d});
+    var out = Buf.init(1 << 20);
+    var ab: [512]u8 = undefined;
+    try t.expect((try run("write", try std.fmt.bufPrint(&ab, "{{\"file_path\":\"{s}\",\"contents\":\"x = 1\\ny = 1\\n\"}}", .{f}), &out)).ok);
+    out.reset();
+    try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"filePath\" : \"{s}\",\"edits\":[{{\"old_str\":\"x = 1\",\"new_str\":\"x = 2\"}},{{\"oldText\":\"y = 1\",\"newText\":\"y = 3\"}}]}}", .{f}), &out)).ok);
+    out.reset();
+    try t.expect((try run("read", try std.fmt.bufPrint(&ab, "{{\"absolute_path\":\"{s}\",\"start_line\":\"2\"}}", .{f}), &out)).ok);
+    try t.expectEqualStrings("2→y = 3\n", out.items());
+    out.reset();
+    try t.expect((try run("bash", "{\"cmd\":\"echo file_path\",\"timeout_seconds\":5}", &out)).ok);
+    try t.expectEqualStrings("file_path\n", out.items()); // a value is never renamed
+    // awl's own name wins; the alias is then an unknown key
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    try t.expectEqualStrings("{\"path\":\"a\",\"file_path\":\"b\"}", aliased("{\"path\":\"a\",\"file_path\":\"b\"}", al));
+    try t.expectEqualStrings("{\"x\":\"\\\"cmd\\\": 1\"}", aliased("{\"x\":\"\\\"cmd\\\": 1\"}", al));
+    // each object on its own: one edit with awl's names does not stop the next from being renamed
+    try t.expectEqualStrings("{\"path\":\"f\",\"edits\":[{\"old_string\":\"a\",\"new_string\":\"b\"},{\"old_string\":\"c\",\"new_string\":\"d\"}]}", aliased("{\"path\":\"f\",\"edits\":[{\"old_string\":\"a\",\"new_string\":\"b\"},{\"old_str\":\"c\",\"new_str\":\"d\"}]}", al));
+    // two aliases of one name: the first is renamed, the second stays as it was (no key twice)
+    try t.expectEqualStrings("{\"old_string\":\"a\",\"old_text\":\"b\"}", aliased("{\"oldText\":\"a\",\"old_text\":\"b\"}", al));
+    try t.expectEqualStrings("{\"path\" :\"cmd\"}", aliased("{\"file\" :\"cmd\"}", al)); // the value stays
+    // an invalid call: what the tool takes; advisor's schema too
+    out.reset();
+    var r = Result{ .ok = false };
+    _ = badArgs(&out, "advisor", "{\"files\":3}", &r);
+    try t.expect(std.mem.indexOf(u8, out.items(), ". advisor takes question (required), files, session") != null and std.mem.indexOf(u8, out.items(), "also had") == null);
 }
 
 test "a grep or find call (no longer tools) is pointed at bash" {
@@ -3260,7 +3517,45 @@ test "edit replace_all" {
     const r = try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"foo\",\"new_string\":\"baz\",\"replace_all\":true}}", .{f}), &out);
     try t.expect(r.ok);
     try t.expect(std.mem.startsWith(u8, out.items(), "replaced 3 occurrences in "));
+    try t.expect(std.mem.endsWith(u8, out.items(), "ra.txt:\n1→baz(1); baz(2);\nbar(baz);\n"));
     try t.expectEqualStrings("baz(1); baz(2);\nbar(baz);\n", try sys.readFile(f, &fb));
+    out.reset(); // more than three: the first three are shown
+    try t.expect(write(f, &.{"q\n\n\nq\n\n\nq\n\n\nq\n\n\nq\n"}, &out));
+    out.reset();
+    try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\",\"replace_all\":true}}", .{f}), &out)).ok);
+    try t.expect(std.mem.indexOf(u8, out.items(), "replaced 5 occurrences in ") != null and std.mem.indexOf(u8, out.items(), " (the first 3 shown):\n1→Q\n\n3→\nQ\n\n6→\nQ\n\n") != null);
+}
+
+test "an edit's result shows the changed lines as the file now reads" {
+    var out = Buf.init(1 << 20);
+    var text = Buf.init(1 << 20);
+    for (1..31) |i| text.print("l{d}\r\n", .{i});
+    const at5 = std.mem.indexOf(u8, text.items(), "l5\r").?;
+    const at25 = std.mem.indexOf(u8, text.items(), "l25\r").?;
+    showChanged(text.items(), &.{ .{ .at = at5, .len = 2 }, .{ .at = at25, .len = 0 } }, &out);
+    try t.expectEqualStrings(":\n4→l4\nl5\nl6\n…\n24→l24\nl25\nl26\n", out.items());
+    out.reset();
+    showChanged(text.items(), &.{.{ .at = 0, .len = text.len }}, &out); // the whole file: line 10 numbered too
+    try t.expect(std.mem.startsWith(u8, out.items(), ":\n1→l1\nl2\n") and std.mem.indexOf(u8, out.items(), "\n10→l10\n") != null);
+    out.reset();
+    var big = Buf.init(1 << 20);
+    for (0..400) |_| big.add("a fairly long line of new code, repeated\n");
+    showChanged(big.items(), &.{.{ .at = 0, .len = big.len }}, &out);
+    try t.expect(out.len < 3 * 1024 + 200 and std.mem.endsWith(u8, out.items(), "[… more changed lines; read the file to see them]\n"));
+    out.reset(); // a change far into a minified line: shown from a little before it
+    var long = Buf.init(8192);
+    for (0..2000) |_| long.byte('x');
+    const at_c = long.len;
+    long.add("CHANGED");
+    for (0..2000) |_| long.byte('y');
+    showChanged(long.items(), &.{.{ .at = at_c, .len = 7 }}, &out);
+    try t.expect(std.mem.startsWith(u8, out.items(), ":\n1→…xxx") and std.mem.indexOf(u8, out.items(), "CHANGED") != null and std.mem.endsWith(u8, out.items(), "y…\n"));
+    out.reset(); // a second change further on that line: said, not hidden
+    showChanged(long.items(), &.{ .{ .at = at_c, .len = 7 }, .{ .at = at_c + 1500, .len = 1 } }, &out);
+    try t.expect(std.mem.indexOf(u8, out.items(), "CHANGED") != null and std.mem.endsWith(u8, out.items(), "y… [this line has more changes further on; read it to see them]\n"));
+    out.reset();
+    showChanged("", &.{.{ .at = 0, .len = 0 }}, &out);
+    try t.expectEqualStrings("; the file is now empty", out.items());
 }
 
 test "todo renders the checklist and rejects unknown statuses" {
@@ -3357,7 +3652,7 @@ test "agent stop: an id that is not running" {
 
 test "edit: not-found hint when only whitespace differs" {
     var out = Buf.init(1 << 20);
-    try t.expect(!editIn("src/a.zig", "fn main() {\n    const x = foo(1);\n}\n", &.{.{ .old = "\tconst x = foo(1);", .new = "" }}, &out));
+    try t.expect(!editIn("src/a.zig", "fn main() {\n    const x = foo(1);\n}\n", &.{.{ .old = "\tconst x = foo(1);", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in src/a.zig. It occurs at line 2 with different whitespace around it: `    const x = foo(1);`", out.items());
 }
 
@@ -3365,57 +3660,57 @@ test "edit: not-found hint names the first line that differs" {
     var out = Buf.init(1 << 20);
     const file = "}\nfn main() {\n    const x = foo(1);\n    const y = bar(2);\n}\n";
     // the first lines match exactly; a later line's text differs (blaming whitespace here sent models into cat -A loops)
-    try t.expect(!editIn("src/a.zig", file, &.{.{ .old = "fn main() {\n    const x = foo(1);\n    const y = baz(2);", .new = "" }}, &out));
+    try t.expect(!editIn("src/a.zig", file, &.{.{ .old = "fn main() {\n    const x = foo(1);\n    const y = baz(2);", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in src/a.zig. It matches the file up to line 4, where the file has `    const y = bar(2);` and old_string has `    const y = baz(2);`.", out.items());
     out.reset();
     // a later line differs only in indentation
-    try t.expect(!editIn("src/a.zig", file, &.{.{ .old = "fn main() {\n    const x = foo(1);\n\tconst y = bar(2);", .new = "" }}, &out));
+    try t.expect(!editIn("src/a.zig", file, &.{.{ .old = "fn main() {\n    const x = foo(1);\n\tconst y = bar(2);", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in src/a.zig. It matches the file up to line 4, where the file has `    const y = bar(2);` and old_string has `\tconst y = bar(2);` (whitespace differs).", out.items());
     out.reset();
     // a first line that occurs many times (`}`) still finds the right place
-    try t.expect(!editIn("src/a.zig", file, &.{.{ .old = "}\nfn main() {\n    const x = foo(9);", .new = "" }}, &out));
+    try t.expect(!editIn("src/a.zig", file, &.{.{ .old = "}\nfn main() {\n    const x = foo(9);", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in src/a.zig. It matches the file up to line 3, where the file has `    const x = foo(1);` and old_string has `    const x = foo(9);`.", out.items());
 }
 
 test "edit: not-found hint on a near miss" {
     var out = Buf.init(1 << 20);
-    try t.expect(!editIn("src/a.zig", "pub fn readFile(path: []const u8) void\n", &.{.{ .old = "pub fn readFile(path: []const u8, n: usize) void", .new = "" }}, &out));
+    try t.expect(!editIn("src/a.zig", "pub fn readFile(path: []const u8) void\n", &.{.{ .old = "pub fn readFile(path: []const u8, n: usize) void", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in src/a.zig. It matches the file up to line 1, where the file has `pub fn readFile(path: []const u8) void` and old_string has `pub fn readFile(path: []const u8, n: usize) void`.", out.items());
 }
 
 test "edit: not-found hint retries a fragment without its stray leading backtick" {
     var out = Buf.init(1 << 20);
     const file = "const a = 1;\n  return `${n} x @ ${fmt(p, c)} = ${fmt(t)}`;\n";
-    try t.expect(!editIn("a.js", file, &.{.{ .old = "`@ ${fmt(p, c)} = ${fmt(t, c)}`", .new = "" }}, &out));
+    try t.expect(!editIn("a.js", file, &.{.{ .old = "`@ ${fmt(p, c)} = ${fmt(t, c)}`", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in a.js. Without its leading ` it matches the file up to line 2, where the file has `  return `${n} x @ ${fmt(p, c)} = ${fmt(t)}`;` and old_string has `@ ${fmt(p, c)} = ${fmt(t, c)}``.", out.items());
 }
 
 test "edit: not-found hint when a stray leading backtick is the only difference" {
     var out = Buf.init(1 << 20);
-    try t.expect(!editIn("a.js", "  return `${n} @ ${fmt(p)}`;\n", &.{.{ .old = "`@ ${fmt(p)}`;", .new = "" }}, &out));
+    try t.expect(!editIn("a.js", "  return `${n} @ ${fmt(p)}`;\n", &.{.{ .old = "`@ ${fmt(p)}`;", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in a.js. Without its leading ` it occurs at line 1: `  return `${n} @ ${fmt(p)}`;`", out.items());
 }
 
 test "edit: not-found hint keeps a late difference in a long line in view, and names empty lines" {
     var out = Buf.init(1 << 20);
     const long = "y" ** 300;
-    try t.expect(!editIn("a", "a();\n" ++ long ++ "Z\n", &.{.{ .old = "a();\n" ++ long ++ "Q", .new = "" }}, &out));
+    try t.expect(!editIn("a", "a();\n" ++ long ++ "Z\n", &.{.{ .old = "a();\n" ++ long ++ "Q", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in a. It matches the file up to line 2, where the file has `" ++ "y" ** 159 ++ "Z` and old_string has `" ++ "y" ** 159 ++ "Q`.", out.items());
     out.reset();
-    try t.expect(!editIn("a", "fn a() {\n  b();\n}\n", &.{.{ .old = "fn a() {\n\n  b();", .new = "" }}, &out));
+    try t.expect(!editIn("a", "fn a() {\n  b();\n}\n", &.{.{ .old = "fn a() {\n\n  b();", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in a. It matches the file up to line 2, where the file has `  b();` and old_string has an empty line.", out.items());
 }
 
 test "edit: long file line in the hint is cut on a utf-8 boundary" {
     var out = Buf.init(1 << 20);
     const line = "x" ** 159 ++ "é and more";
-    try t.expect(!editIn("a", line ++ "\n", &.{.{ .old = "x" ** 20 ++ "y", .new = "" }}, &out));
+    try t.expect(!editIn("a", line ++ "\n", &.{.{ .old = "x" ** 20 ++ "y", .new = "" }}, false, &out));
     try t.expectEqualStrings("old_string not found in a. It matches the file up to line 1, where the file has `" ++ "x" ** 159 ++ "` and old_string has `" ++ "x" ** 20 ++ "y`.", out.items());
 }
 
 test "edit: no hint without a useful match" {
     var out = Buf.init(1 << 20);
-    try t.expect(!editIn("src/a.zig", "const a = 1;\nconst b = 2;\n", &.{.{ .old = "zzzzzzzzzzzz", .new = "" }}, &out));
+    try t.expect(!editIn("src/a.zig", "const a = 1;\nconst b = 2;\n", &.{.{ .old = "zzzzzzzzzzzz", .new = "" }}, false, &out));
     try t.expectEqualStrings(
         "old_string not found in src/a.zig. Read the file and copy the text exactly, including whitespace.",
         out.items(),
