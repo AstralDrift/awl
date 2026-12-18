@@ -50,7 +50,9 @@ const usage =
     \\              and an answer of "always" is kept in ~/.config/awl/trusted
     \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
-    \\env: AWL_URL (http:// or https://, name or address)
+    \\  quota [doctor] [--window 24h|7d|30d] [--json]  what your model accounts used and have left (docs/quota.md)
+    \\env: AWL_URL (http:// or https://, name or address; gcp: Vertex AI in the accounts file's project)
+    \\     AWL_ACCOUNTS (the accounts file for /quota and AWL_URL=gcp, or off; default ~/.config/awl/accounts.json)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
     \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL
     \\     AWL_MCP (MCP servers' config file, or off; docs/settings.md) AWL_MCP_TIMEOUT (s, default 60)
@@ -126,6 +128,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 
     // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return @import("log.zig").main(argv[2..]);
+    // `awl quota …` reads the accounts' usage APIs: nothing else either.
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "quota")) return @import("quota.zig").main(argv[2..]);
 
     var prompt: ?[]const u8 = null;
     var resume_path: ?[]const u8 = null;
@@ -222,7 +226,15 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
     @import("agy.zig").find(); // after the sandbox: an agy the model's commands can write is skipped
 
-    agent.cfg = .{ .url = http.parseUrl(sys.getenv("AWL_URL") orelse "http://127.0.0.1:12434") catch die("AWL_URL must look like http://127.0.0.1:12434 or https://host/prefix", .{}) };
+    const quota = @import("quota.zig");
+    quota.load(); // after the sandbox: an accounts file the model's commands can write is not read
+    var url_s = sys.getenv("AWL_URL") orelse "http://127.0.0.1:12434";
+    if (std.mem.eql(u8, url_s, "gcp")) url_s = quota.vertexUrl() orelse {
+        var hb = Buf.init(4096);
+        quota.setupHint(&hb);
+        die("AWL_URL=gcp: {s}", .{hb.items()});
+    };
+    agent.cfg = .{ .url = http.parseUrl(url_s) catch die("AWL_URL must look like http://127.0.0.1:12434 or https://host/prefix", .{}) };
     const want = want_model orelse sys.getenv("AWL_MODEL");
     http.resolve(&agent.cfg.url) catch die("cannot resolve {s} (checked /etc/hosts and the resolv.conf nameservers)", .{agent.cfg.url.name});
     var key_b: [512]u8 = undefined;
@@ -531,4 +543,5 @@ test {
     _ = @import("image.zig");
     _ = @import("owl.zig");
     _ = @import("selcopy.zig");
+    _ = @import("quota.zig");
 }

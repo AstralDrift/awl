@@ -4,11 +4,12 @@ Environment variables only; `awl -h` lists them too.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AWL_URL` | `http://127.0.0.1:12434` | OpenAI-compatible server: `http://` or `https://`, an address or a host name (resolved through /etc/hosts and the resolv.conf nameservers), with an optional path (`https://openrouter.ai/api`; a path ending in `/v1`, `/openai` or `/openapi` is used as it is, any other gets `/v1` added) |
+| `AWL_URL` | `http://127.0.0.1:12434` | OpenAI-compatible server: `http://` or `https://`, an address or a host name (resolved through /etc/hosts and the resolv.conf nameservers), with an optional path (`https://openrouter.ai/api`; a path ending in `/v1`, `/openai` or `/openapi` is used as it is, any other gets `/v1` added). `gcp`: Vertex AI in the accounts file's project ([quota.md](quota.md#vertex-ai-as-awls-own-model-server)) |
 | `AWL_CA_FILE` | system bundle | PEM file of trusted CAs for `https://` (default: the first of /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, /etc/ssl/cert.pem) |
 | `AWL_MODEL` | first model the server lists | model id; `--model` sets it for one run |
 | `AWL_KEY` | Local AI gateway key, if `AWL_URL` is `localhost` or `127.*` | bearer token |
 | `AWL_KEY_CMD` | unset | shell command that prints a bearer token; run at start, again before 30 minutes are up and when the server answers 401 (e.g. `gcloud auth print-access-token`) |
+| `AWL_ACCOUNTS` | `~/.config/awl/accounts.json` | the accounts file `/quota`, `awl quota`, the quota tool and `AWL_URL=gcp` read (an absolute path to a file), or `off` for none; not read where the model's commands can write it ([quota.md](quota.md)) |
 | `AWL_AGY` | `~/.local/bin/agy`, `/usr/local/bin/agy`, `/usr/bin/agy` | the agy tool: an absolute path to Antigravity's `agy` CLI, or `off` for none; never `PATH`, and never a path the model's commands can write ([agy.md](agy.md)) |
 | `AWL_AGY_MODEL` | agy's default | `--model` for the agy tool's calls; `/agy model NAME` or a call's own `model` overrides it |
 | `AWL_MCP` | `~/.config/awl/mcp.json` | the MCP servers' config file (an absolute path to a file; anything else starts none), read instead of `~/.config/awl/mcp.json`; `off` starts none ([below](#mcp-servers)) |

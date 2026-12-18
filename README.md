@@ -51,7 +51,8 @@ where it is first:
     awl
 
 With Google's Antigravity CLI installed and signed in, the model can hand tasks to it, on your
-Antigravity or Gemini Enterprise seat: [docs/agy.md](docs/agy.md).
+Antigravity or Gemini Enterprise seat: [docs/agy.md](docs/agy.md). `/quota` shows what your accounts have
+used and how much is left (a Google Cloud project's tokens, limits and throttling): [docs/quota.md](docs/quota.md).
 
 Then type what you want and press Enter:
 
@@ -175,6 +176,7 @@ by reading a file-format spec with its web tool. On tasks both solved, awl was f
 - [docs/embedding.md](docs/embedding.md): running awl from a script or another program
 - [docs/agy.md](docs/agy.md), [docs/wsl.md](docs/wsl.md): Antigravity's agy as a subagent, Windows
 - [docs/advisor.md](docs/advisor.md): a small model that asks a stronger one
+- [docs/quota.md](docs/quota.md): `/quota` and `awl quota`, what your model accounts used and have left
 - [docs/development.md](docs/development.md): building, testing, contributing
 - [docs/benchmarks.md](docs/benchmarks.md), [docs/releasing.md](docs/releasing.md): measuring a change, cutting a release
 - [PLAN.md](PLAN.md), [CHANGELOG.md](CHANGELOG.md): what is next, what changed

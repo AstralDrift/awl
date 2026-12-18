@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_ACCOUNTS
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -3660,6 +3660,93 @@ done
 [ "$r" = WROTE ] && ok "mcp: AWL_MCP in /tmp or a cache leaves that folder writable" || bad "mcp config in tmp" "$c: $r"
 rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-9] "${D:?}/ml10" "${D:?}/pad"
 export XDG_STATE_HOME=$W/state
+stop
+
+# 8b. quota: the accounts file's Google Cloud project, read through a fake of BigQuery, Cloud Monitoring
+# and Service Usage (tests/fake_gcp.py); awl quota, its JSON, doctor, the quota tool, AWL_URL=gcp
+Q=$W/quota
+# the config outside /tmp: a file the model's commands can write is not read (its token_cmd runs as you)
+QC=$D/quota-cfg
+mkdir -p "$Q" "$QC/awl"
+gcp_serve() { # gcp_serve MODE: sets GPORT, GLOG, GPID
+  [ -n "${GPID:-}" ] && { kill "$GPID" 2>/dev/null; wait "$GPID" 2>/dev/null; }
+  GLOG=$(mktemp "$W/gcp.XXXXXX")
+  python3 "$HERE/fake_gcp.py" --log "$GLOG" --mode "$1" >"$Q/port" &
+  GPID=$!
+  for _ in $(seq 250); do [ -s "$Q/port" ] && break; sleep 0.02; done
+  GPORT=$(cat "$Q/port")
+  : >"$Q/port"
+}
+gcp_serve ok
+printf '{"gcp":{"project":"proj-1","region":"us-east4","usage_table":"ds.usage","token_cmd":"echo tok-gcp","endpoint":"http://127.0.0.1:%s"}}\n' "$GPORT" >"$QC/awl/accounts.json"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 7d --json 2>"$Q/err")
+python3 - "$out" "$GLOG" <<'EOF2' && ok "quota --json: tokens by day and model, quotas in the region across pages, peak minute, 429s" || bad "quota json" "$out; $(cat "$Q/err")"
+import json, sys
+g = json.loads(sys.argv[1])["gcp"]
+assert g["project"] == "proj-1" and g["window"] == "7d" and g["errors"] == [], g
+t = g["tokens"]
+assert (t["requests"], t["input"], t["output"], t["thinking"], t["total"]) == (220, 309000, 82000, 14000, 405000), t
+assert [d["day"] for d in g["days"]] == ["2026-12-16", "2026-12-15"] and g["days"][0]["total"] == 290000, g["days"]
+assert [m["model"] for m in g["models"]] == ["gemini-3-pro", "gemini-3-flash"] and g["models"][0]["thinking"] == 14000, g["models"]
+q = {(x["kind"], x["model"]): x for x in g["quotas"]}
+assert set(q) == {("input tokens", "gemini-3-pro"), ("requests", "gemini-3-pro")}, g["quotas"]  # europe-west4 and training jobs left out
+assert q[("input tokens", "gemini-3-pro")]["limit"] == 2000000 and q[("input tokens", "gemini-3-pro")]["peak"] == 41000, q  # input tokens only
+assert q[("requests", "gemini-3-pro")]["limit"] == 600 and q[("requests", "gemini-3-pro")]["peak"] == 38, q
+assert g["throttled"] == {"24h": 3, "7d": 17}, g["throttled"]
+reqs = [json.loads(l) for l in open(sys.argv[2])]
+assert all(r["auth"] == "Bearer tok-gcp" and r["user_project"] == "proj-1" for r in reqs), reqs
+bq = [json.loads(r["body"]) for r in reqs if r["path"] == "/bigquery/v2/projects/proj-1/queries"]
+assert len(bq) == 1 and "`proj-1.ds.usage`" in bq[0]["query"] and not bq[0]["useLegacySql"], bq
+assert {p["name"]: p["parameterValue"]["value"] for p in bq[0]["queryParameters"]}["hours"] == "168", bq
+pages = [r for r in reqs if r["path"].endswith("/consumerQuotaMetrics")]
+assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page2"] and pages[0]["query"]["view"] == ["FULL"], pages
+EOF2
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
+{ grep -q "Google Cloud: proj-1, us-east4, last 7d" <<<"$out" && grep -q "throttled (HTTP 429): 3 in 24h, 17 in 7d" <<<"$out" && grep -qE "input tokens per minute +gemini-3-pro +41.0k of 2.00M +2%" <<<"$out"; } && ok "quota: the panel" || bad "quota panel" "$out"
+# a part that cannot be read says why, the rest still shows, exit 1; doctor names VPC Service Controls
+gcp_serve vpcsc
+sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1); rc=$?
+{ [ $rc = 1 ] && grep -q "VPC Service Controls" <<<"$out" && grep -q "throttled (HTTP 429)" <<<"$out"; } && ok "quota: one part refused, the rest shown, exit 1" || bad "quota degraded" "rc=$rc $out"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota doctor 2>&1); rc=$?
+{ [ $rc = 1 ] && grep -qE "^ok +token" <<<"$out" && grep -qE "^FAIL +BigQuery.*VPC Service Controls" <<<"$out" && grep -qE "^ok +Service Usage" <<<"$out"; } && ok "quota doctor: each step, VPC Service Controls named" || bad "quota doctor" "rc=$rc $out"
+# no account: exit 2 and where the file goes; bad window: exit 2
+out=$("$AWL" quota 2>&1); rc=$?
+{ [ $rc = 2 ] && grep -q "accounts.json" <<<"$out"; } && ok "quota: no account file, exit 2" || bad "quota none" "rc=$rc $out"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 9y 2>&1); rc=$?
+[ $rc = 2 ] && ok "quota: a bad --window, exit 2" || bad "quota window" "rc=$rc $out"
+# the quota tool: offered with an account, never without; its result is the panel
+gcp_serve ok
+sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+echo '[{"tool_calls":[{"name":"quota","arguments":{"window":"24h"}}]},{"content":"done"}]' >"$W/quota.json"
+serve "$W/quota.json"
+(cd "$W" && XDG_CONFIG_HOME=$QC AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>"$Q/err")
+python3 - "$LOG" <<'EOF2' && ok "quota tool: offered with an account, the panel to the model, no approval in plan mode" || bad "quota tool" "$(tail -c 600 "$LOG"); $(cat "$Q/err")"
+import json, sys
+reqs = [json.loads(l) for l in open(sys.argv[1])]
+assert "quota" in [t["function"]["name"] for t in reqs[0]["tools"]]
+res = reqs[1]["messages"][-1]["content"]
+assert "Google Cloud: proj-1, us-east4, last 24h" in res and "throttled (HTTP 429)" in res, res
+EOF2
+serve "$W/quota.json"
+(cd "$W" && AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>&1)
+python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); assert "quota" not in [t["function"]["name"] for t in r["tools"]]' "$LOG" && ok "quota tool: not offered without an account" || bad "quota tool offered" "$(head -c 300 "$LOG")"
+# AWL_URL=gcp: Vertex AI in the account's project and location, with token_cmd's token
+serve "$W/hi.json"
+sed -i "s#http://127.0.0.1:[0-9]*#http://127.0.0.1:$PORT#" "$QC/awl/accounts.json"
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC AWL_URL=gcp "$AWL" -p hi 2>&1)
+python3 -c '
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])][-1]
+assert r["_path"] == "/v1/projects/proj-1/locations/global/endpoints/openapi/chat/completions", r["_path"]
+assert r["_auth"] == "Bearer tok-gcp", r["_auth"]' "$LOG" && [ "$out" = "héllo ✓ there" ] && ok "AWL_URL=gcp: Vertex AI in the project, token from token_cmd" || bad "AWL_URL=gcp" "$out $(tail -c 300 "$LOG")"
+mkdir -p "$Q/cfg/awl" && cp "$QC/awl/accounts.json" "$Q/cfg/awl/"
+out=$(cd "$W" && XDG_CONFIG_HOME=$Q/cfg AWL_URL=gcp "$AWL" -p hi 2>&1); rc=$?
+{ [ $rc != 0 ] && grep -q "the model's commands can write it" <<<"$out"; } && ok "accounts file where commands can write: not read (its token_cmd would run as you)" || bad "accounts exposed" "rc=$rc $out"
+out=$(cd "$W" && AWL_URL=gcp "$AWL" -p hi 2>&1); rc=$?
+{ [ $rc != 0 ] && grep -q "accounts.json" <<<"$out"; } && ok "AWL_URL=gcp without an account: says where it goes" || bad "AWL_URL=gcp none" "rc=$rc $out"
+kill "$GPID" 2>/dev/null
+rm -rf "${D:?}/quota-cfg"
 stop
 
 # 9. interactive TUI through a pty

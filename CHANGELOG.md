@@ -6,6 +6,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**`/quota` and `awl quota`: what your model accounts have used and how much is left** ([docs/quota.md](docs/quota.md)).
+The first source is a Google Cloud project, named in `~/.config/awl/accounts.json` (`AWL_ACCOUNTS`): your tokens by
+day and by model (input, output, thinking) from a BigQuery view of the project's Vertex AI logs, the project's
+per-minute quota limits against its busiest minute of the last 24 hours, and its HTTP 429 count, read with your own
+login (`token_cmd`, default `gcloud auth print-access-token`). `awl quota --json` is for scripts; `/quota doctor`
+checks the token, BigQuery, Cloud Monitoring, Service Usage and agy one by one and names a VPC Service Controls
+refusal as one. With an account set up the model gets a read-only `quota` tool, `/agy` shows the project's busiest
+limit, and a quota error from agy says how close the project is. `AWL_URL=gcp` sends awl's own requests to Vertex AI
+in that project (per-token, not a Gemini Enterprise seat). Nothing is fetched until you ask, and an accounts file
+the model's commands can write is not read.
+
 **A server's empty error no longer crashes awl.** An event-stream line that is only `data:`, or an error with an
 empty message, ended awl with `awl: panic: mmap`; it is now reported and retried like any other server error.
 

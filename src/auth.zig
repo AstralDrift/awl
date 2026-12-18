@@ -15,6 +15,8 @@ var tok_b: [8192]u8 = undefined;
 var tok_n: usize = 0;
 var expires: i64 = 0; // wall seconds when the token stops working
 var source: enum { fixed, cmd } = .fixed;
+/// The token command when AWL_KEY_CMD is unset: an account's (AWL_URL=gcp takes the accounts file's token_cmd).
+pub var default_cmd: ?[]const u8 = null;
 /// Why the last fetch failed (for messages).
 pub var detail: []const u8 = "";
 var detail_b: [600]u8 = undefined;
@@ -32,7 +34,7 @@ pub fn init(u: http.Url, key: *?[]const u8, gateway: ?[]const u8) bool {
         key.* = k;
         return true;
     }
-    if (sys.getenv("AWL_KEY_CMD") != null) {
+    if (sys.getenv("AWL_KEY_CMD") != null or default_cmd != null) {
         source = .cmd;
     } else {
         // The gateway key is this machine's: any other server AWL_URL names must not receive it.
@@ -63,7 +65,7 @@ pub fn refreshable() bool {
 fn fetch() bool {
     return switch (source) {
         .fixed => true,
-        .cmd => fromCmd(sys.getenv("AWL_KEY_CMD").?),
+        .cmd => fromCmd(sys.getenv("AWL_KEY_CMD") orelse default_cmd.?),
     };
 }
 
@@ -86,7 +88,7 @@ fn fromCmd(cmd: []const u8) bool {
 /// Run `cmd` with /bin/sh as the user (not the model: no sandbox, awl's own environment), stdin
 /// from /dev/null; stdout into `out` (its length is returned), stderr's start into `err`. Null when
 /// it could not run, exited non-zero, took over a minute, or Ctrl-C stopped it.
-fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
+pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
     err_n.* = 0;
     var po: [2]i32 = undefined;
     var pe: [2]i32 = undefined;

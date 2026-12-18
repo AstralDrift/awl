@@ -114,18 +114,18 @@ fn note(comptime f: []const u8, a: anytype) void {
 /// A small JSON reader over whole text. Values stay text until a string is asked for: a tool's
 /// inputSchema goes to the model as the server wrote it, and no struct parser is instantiated per
 /// message shape (std.json's costs a few KB of code each).
-const J = struct {
+pub const J = struct {
     sc: std.json.Scanner,
     a: std.mem.Allocator,
     /// `text` as an object (or, `array`, an array); null when it is not one.
-    fn open(a: std.mem.Allocator, text: []const u8, array: bool) ?J {
+    pub fn open(a: std.mem.Allocator, text: []const u8, array: bool) ?J {
         var j = J{ .sc = std.json.Scanner.initCompleteInput(a, text), .a = a };
         const tok = j.sc.next() catch return null;
         if (if (array) tok != .array_begin else tok != .object_begin) return null;
         return j;
     }
     /// The next entry: its key, and its value as text. Null at the end, or at broken JSON.
-    fn entry(j: *J) ?struct { k: []const u8, v: []const u8 } {
+    pub fn entry(j: *J) ?struct { k: []const u8, v: []const u8 } {
         const k = switch (j.sc.nextAllocMax(j.a, .alloc_if_needed, j.sc.input.len) catch return null) {
             .string, .allocated_string => |x| x,
             else => return null,
@@ -133,7 +133,7 @@ const J = struct {
         return .{ .k = k, .v = j.value() orelse return null };
     }
     /// The next item as text; null at the end.
-    fn item(j: *J) ?[]const u8 {
+    pub fn item(j: *J) ?[]const u8 {
         if ((j.sc.peekNextTokenType() catch return null) == .array_end) return null;
         return j.value();
     }
@@ -145,14 +145,14 @@ const J = struct {
 };
 
 /// The value of `key` in object `obj`, as text.
-fn get(a: std.mem.Allocator, obj: ?[]const u8, key: []const u8) ?[]const u8 {
+pub fn get(a: std.mem.Allocator, obj: ?[]const u8, key: []const u8) ?[]const u8 {
     var j = J.open(a, obj orelse return null, false) orelse return null;
     while (j.entry()) |e| if (std.mem.eql(u8, e.k, key)) return e.v;
     return null;
 }
 
 /// A JSON string's text, escapes undone; null for any other value.
-fn str(a: std.mem.Allocator, v: ?[]const u8) ?[]const u8 {
+pub fn str(a: std.mem.Allocator, v: ?[]const u8) ?[]const u8 {
     const x = v orelse return null;
     if (x.len == 0 or x[0] != '"') return null;
     var sc = std.json.Scanner.initCompleteInput(a, x);
