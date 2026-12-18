@@ -15,6 +15,7 @@ const skills = @import("skills.zig");
 const undo = @import("undo.zig");
 const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
+const plan = @import("plan.zig");
 const prompts = @import("prompts.zig");
 const Buf = bufm.Buf;
 
@@ -34,6 +35,8 @@ pub fn lastText() []const u8 {
     return std.mem.trim(u8, turn.content.items(), " \t\r\n");
 }
 var out = Buf.init(tools.out_cap + 4096);
+// A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
+var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
 pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
 /// Tokens this awl process has used, over every model request (steps, compaction summaries, final reports,
@@ -911,6 +914,7 @@ fn runSteps() Outcome {
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
         pushAssistant(step);
+        const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
         if (turn.n == 0 and turn.length_cut) { // cut off mid-thought: the next reply acts without thinking
@@ -986,17 +990,35 @@ fn runSteps() Outcome {
                 return .cancelled;
             };
             ev.finish(c.name.get(), tool_t0, r.ok, false);
-            withhold(&out);
+            var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
+            withholdAt(&out, &own);
             ui.toolOutput(out.items(), r.ok);
-            repeats.note(c.name.get(), c.args.items(), &out);
-            if (turn.overflow and i + 1 == turn.n) out.add(overflow_note);
+            var th = Thens{};
+            var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
+            if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and plan.member(c.args.items(), "then") != null) {
+                res_plan.reset();
+                res_plan.add(out.items());
+                res = &res_plan;
+                defer if (th.whole) Thens.unsay(asst_at, i, if (jsonObject(c.args.items())) c.args.items() else "{}");
+                th.run(c.args.items(), res, own) catch {
+                    pushResult(c, step, i, res.items(), ev);
+                    th.write(res.items());
+                    for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
+                    if (image.seenCount() > 0) pushSeen();
+                    ui.note("interrupted", .{});
+                    return .cancelled;
+                };
+            }
+            repeats.note(c.name.get(), c.args.items(), res);
+            if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
                 var nb: [200]u8 = undefined;
-                out.add(std.fmt.bufPrint(&nb, wrap_note, .{max_steps - step - 1}) catch "");
+                res.add(std.fmt.bufPrint(&nb, wrap_note, .{max_steps - step - 1}) catch "");
                 ui.note("{d} steps left (AWL_MAX_STEPS); the model was told to wrap up", .{max_steps - step - 1});
             }
-            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(&out, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
-            pushResult(c, step, i, out.items(), ev);
+            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
+            pushResult(c, step, i, res.items(), ev);
+            th.write(res.items());
         }
         if (image.seenCount() > 0) pushSeen();
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
@@ -1005,6 +1027,160 @@ fn runSteps() Outcome {
     finalReport();
     return .max_steps;
 }
+
+/// AWL_PLAN (plan.zig): the steps of a bash call's `then`, run after it while their guards hold, each
+/// through tools.run as a bash call of its own; their results follow the call's in `o`. A step that
+/// ran gets its own `tool` record ("then": its number) and run-summary entry, written after the call's.
+const Thens = struct {
+    n: usize = 0,
+    /// Every step ran, and each header shows its command whole: the call's then can leave the history.
+    whole: bool = false,
+    evs: [plan.max_steps]ToolEv = undefined,
+    ran: [plan.max_steps]Summary.Ran = undefined,
+    at: [plan.max_steps][2]usize = undefined, // each step's output in the result text
+    args: [plan.max_steps][]const u8 = undefined, // in args_buf
+    var args_buf = Buf.init(64 << 20); // virtual; reset per call
+    var scratch = Buf.init(1 << 30); // over what aliased and the parse need for the largest arguments
+
+    const Summary = @import("summary.zig");
+
+    fn run(th: *Thens, raw: []const u8, o: *Buf, own0: usize) error{Cancel}!void {
+        // parse scratch: the arguments (aliased: at most twice) and the steps' strings, virtual until used
+        defer scratch.reset();
+        var fba = std.heap.FixedBufferAllocator.init(scratch.extend(scratch.cap)); // virtual: pages only as used
+        const a = fba.allocator();
+        var into: [plan.max_steps]plan.Step = undefined;
+        const steps = switch (plan.parse(tools.aliased(raw, a), a, &into)) {
+            .none => return,
+            .bad => |why| {
+                sep(o);
+                o.print("[then not run: {s}]", .{why});
+                ui.note("then not run: {s}", .{why});
+                return;
+            },
+            .steps => |s| s,
+        };
+        const root_ran = Summary.ran;
+        defer Summary.ran = root_ran; // the call's own record and summary entry come after this
+        var prev_ran = root_ran;
+        var prev_text: []const u8 = o.items()[@min(own0, o.len)..]; // not the job notices before it
+        args_buf.reset();
+        var sbuf = Buf.init(tools.out_cap + 4096);
+        defer sbuf.free();
+        for (steps, 0..) |s, k| {
+            const head_at = o.len;
+            sep(o);
+            o.print("[then {d} not run: ", .{k + 1});
+            const why_at = o.len;
+            if (plan.refused(s, prev_ran, prev_text, o)) {
+                // the reason with a contains text is the model's own bytes: the screen gets the fact only
+                if (s.contains != null and prev_ran == .exited and prev_ran.exited == s.exit) {
+                    ui.note("then {d} not run: the output before it lacks the text its guard wants", .{k + 1});
+                } else ui.note("then {d} not run: {s}", .{ k + 1, o.items()[why_at..] });
+                const left = steps.len - k - 1;
+                if (left > 0) o.print("; the {d} after it neither", .{left});
+                o.add(". Decide the next step from here.]");
+                return;
+            }
+            o.truncate(head_at);
+            const st = args_buf.len;
+            args_buf.add("{\"command\":");
+            bufm.str(&args_buf, s.command);
+            if (s.timeout) |t| args_buf.print(",\"timeout\":{d}", .{t});
+            args_buf.byte('}');
+            const args = args_buf.items()[st..];
+            sbuf.reset();
+            var ev = ToolEv{ .t = sys.wallMs(), .then = k + 1 };
+            const t0 = sys.nowNs();
+            sep(o);
+            o.print("[then {d}: ", .{k + 1});
+            if (s.command.len <= plan.header_max) o.add(s.command) else {
+                var e: usize = plan.header_max; // its start, cut on a character (the call keeps its then in the history)
+                while (e > 0 and s.command[e] & 0xc0 == 0x80) e -= 1;
+                o.add(s.command[0..e]);
+                o.add("…");
+            }
+            o.add("]\n");
+            const at = o.len;
+            var cancelled = false;
+            const r = tools.run("bash", args, &sbuf) catch blk: {
+                cancelled = true;
+                break :blk tools.Result{ .ok = false };
+            };
+            var own = tools.own_at;
+            ev.finish("bash", t0, r.ok, cancelled);
+            const mark = "[interrupted by user]";
+            const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
+            if (was) sbuf.truncate(sbuf.len - mark.len);
+            withholdAt(&sbuf, &own); // its note goes before the marker, which stays last
+            const shown = if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items();
+            if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok);
+            if (was) sbuf.add(mark);
+            o.add(sbuf.items());
+            th.keep(ev, args, .{ at, o.len });
+            if (cancelled) return error.Cancel;
+            prev_ran = Summary.ran;
+            prev_text = o.items()[@min(at + own, o.len)..];
+        }
+        th.whole = for (steps) |s| {
+            if (s.command.len > plan.header_max) break false;
+        } else true;
+    }
+
+    /// The `then` of call `ci` in the last assistant message (message `mi`) is cut out of the
+    /// conversation in memory, before any request carries it: its results name every command. The
+    /// session file keeps the call as the model sent it, as it keeps old reasoning (dropOldReasoning).
+    fn unsay(mi: usize, ci: usize, args: []const u8) void {
+        if (mi >= n_msgs or n_msgs > max_index) return;
+        var cut = Buf.init(args.len + 1);
+        defer cut.free();
+        if (!plan.strip(args, &cut)) return;
+        var was = Buf.init(args.len * 6 + 2);
+        defer was.free();
+        bufm.str(&was, args);
+        var now = Buf.init(cut.len * 6 + 2);
+        defer now.free();
+        bufm.str(&now, cut.items());
+        const m = message(mi);
+        var from: usize = 0;
+        for (0..ci + 1) |_| from = (std.mem.indexOfPos(u8, m, from, ",\"arguments\":") orelse return) + 1;
+        const at = from - 1 + ",\"arguments\":".len;
+        if (!std.mem.startsWith(u8, m[at..], was.items())) return;
+        const start = offs[mi] + 1 + at; // offs[i] is the comma before message i
+        const less = was.len - now.len;
+        const all = msgs.items();
+        @memcpy(all[start..][0..now.len], now.items());
+        std.mem.copyForwards(u8, all[start + now.len .. all.len - less], all[start + was.len ..]);
+        msgs.truncate(msgs.len - less);
+        for (mi + 1..n_msgs) |q| offs[q] -= less;
+    }
+
+    /// One empty line between a result and the next step's header.
+    fn sep(o: *Buf) void {
+        if (o.len > 0 and o.items()[o.len - 1] != '\n') o.byte('\n');
+        if (o.len > 0) o.byte('\n');
+    }
+
+    fn keep(th: *Thens, ev: ToolEv, args: []const u8, at: [2]usize) void {
+        th.evs[th.n] = ev;
+        th.ran[th.n] = Summary.ran;
+        th.at[th.n] = at;
+        th.args[th.n] = args;
+        th.n += 1;
+    }
+
+    /// After the call's own pushResult: the steps' records. `text`: the result the offsets are in.
+    fn write(th: *const Thens, text: []const u8) void {
+        const saved = Summary.ran;
+        defer Summary.ran = saved;
+        for (0..th.n) |k| {
+            Summary.ran = th.ran[k];
+            Summary.then_step = k + 1;
+            Summary.call("bash", th.args[k], text[th.at[k][0]..@min(th.at[k][1], text.len)]);
+            th.evs[k].write("bash");
+        }
+    }
+};
 
 /// Every tool result ends with the time this run has taken and the context used, so the model sees
 /// the window filling before it resets: "[time 3m12s, context 48k of 180k]" (about 15 tokens).
@@ -2217,6 +2393,56 @@ fn dropOldReasoning() void {
     }
 }
 
+test "unsay: a call's then leaves its own arguments only, the messages after it keep their places" {
+    defer clear();
+    clear();
+    const t = std.testing;
+    const a1 = "{\"command\":\"false\",\"then\":[{\"command\":\"x\"}]}";
+    const a2 = "{\"command\":\"make\",\"then\":[{\"command\":\"make test\"}]}";
+    var m = Buf.init(4096);
+    defer m.free();
+    m.add("{\"role\":\"assistant\",\"content\":\"see ,\\\"arguments\\\": here\",\"tool_calls\":[");
+    inline for (.{ a1, a2 }, 0..) |args, i| {
+        if (i > 0) m.byte(',');
+        m.print("{{\"id\":\"c{d}\",\"type\":\"function\",\"function\":{{\"name\":\"bash\",\"arguments\":", .{i});
+        bufm.str(&m, args);
+        m.add("}}");
+    }
+    m.add("]}");
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    add(m.items(), .{});
+    add("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", .{});
+    Thens.unsay(1, 1, a2);
+    const P = struct { tool_calls: []const struct { function: struct { arguments: []const u8 } } };
+    const p = try std.json.parseFromSlice(P, t.allocator, message(1), .{ .ignore_unknown_fields = true });
+    defer p.deinit();
+    try t.expectEqualStrings(a1, p.value.tool_calls[0].function.arguments);
+    try t.expectEqualStrings("{\"command\":\"make\"}", p.value.tool_calls[1].function.arguments);
+    try t.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", message(2));
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":\"go\"}", message(0));
+    Thens.unsay(1, 0, "{\"other\":1}"); // arguments that are not the call's: nothing changes
+    try t.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", message(2));
+}
+
+test "withholdAt: one scan (a key id in a job notice covers the secret after it); own moves with the notices" {
+    const t = std.testing;
+    const saved = redact.on;
+    defer redact.on = saved;
+    redact.on = true;
+    var o = Buf.init(4096);
+    defer o.free();
+    const id = "AKIA" ++ "IOSFODNN7EXAMPLE"; // in pieces: no credential shape in the repository
+    const notice = "[background job 1 (echo " ++ id ++ ") exited with code 0; output in /tmp/awl-job-1.log]\n";
+    o.add(notice);
+    o.add("wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY\nPASS\n");
+    var own: usize = notice.len;
+    withholdAt(&o, &own);
+    try t.expect(std.mem.indexOf(u8, o.items(), id) == null);
+    try t.expect(std.mem.indexOf(u8, o.items(), "wJalrXUtnFEMI") == null);
+    try t.expect(std.mem.startsWith(u8, o.items()[own..], redact.marker ++ "\nPASS\n"));
+    try t.expect(std.mem.endsWith(u8, o.items()[0..own], ") exited with code 0; output in /tmp/awl-job-1.log]\n"));
+}
+
 test "a model switch rewrites the request's model and the system prompt's Model: fact" {
     const saved = cfg.model;
     defer cfg.model = saved;
@@ -2274,7 +2500,7 @@ fn pushAssistant(step: usize) void {
             bufm.str(&m, c.name.get());
             m.add(",\"arguments\":");
             const args = if (jsonObject(c.args.items())) c.args.items() else "{}";
-            bufm.str(&m, args);
+            bufm.str(&m, args); // AWL_PLAN: a then whose steps all ran is cut from this later (Thens.unsay)
             m.byte('}');
             // Gemini: each step's first call goes back with its thought signature, or the request is
             // refused. A call that came without one (a server that drops it) gets the documented
@@ -2299,7 +2525,22 @@ fn pushAssistant(step: usize) void {
 /// view see them (redact.zig); the model and the user are told what was withheld. Also the user's
 /// `!cmd` output and `@path` files (tui.zig): they go to the model too.
 pub fn withhold(o: *Buf) void {
+    withholdAt(o, null);
+}
+
+/// withhold, keeping `own` (a byte offset in `o`: where a command's own output starts, after the job
+/// notices before it) on that same boundary as the text before it shrinks.
+fn withholdAt(o: *Buf, own: ?*usize) void {
     if (!redact.on) return;
+    // One scan of the whole text, as always (a key id in a notice still covers a secret after it). The
+    // notices end with a newline, so no credential crosses `own`: the notices shrink by what a scan of
+    // them alone removes, measured on a copy.
+    if (own) |w| if (w.* > 0 and w.* <= o.len) {
+        var notices = Buf.init(w.* + 1);
+        defer notices.free();
+        notices.add(o.items()[0..w.*]);
+        w.* = redact.scan(notices.items()).len;
+    };
     const r = redact.scan(o.items());
     if (r.hits == 0) return;
     o.truncate(r.len);
@@ -2329,6 +2570,7 @@ const ToolEv = struct {
     job: ?usize = null,
     network: bool = false,
     early: ?u64 = null,
+    then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
     fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
@@ -2359,6 +2601,7 @@ const ToolEv = struct {
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
         if (e.early) |x| w.print(",\"early\":{d}", .{x});
+        if (e.then) |k| w.print(",\"then\":{d}", .{k});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
         session.eventEnd();
     }

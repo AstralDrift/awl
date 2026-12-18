@@ -112,6 +112,15 @@ run again, and it is adopted only if that still holds with both runs pooled. Ado
 `lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
 the proposer. State: `arena/evolve/NAME/`.
 
+## The plan A/B (`AWL_PLAN`)
+
+    arena/run.py t3 --h "awl awl-plan" --repeat 4       # same binary, AWL_PLAN off and on
+    python3 arena/report.py                             # pass rate, turns and prompt tokens per arm
+
+`awl-plan` is awl with `AWL_PLAN=on` ([using.md](using.md#planned-steps-awl_plan)). Keep it only if it passes
+as many tasks with fewer prompt tokens; the steps that ran are the `tool` records with `"then"` in each run's
+session file.
+
 ## Recording a result
 
 Add a row to [arena/LOG.md](../arena/LOG.md) for every experiment, kept or not. A decision that

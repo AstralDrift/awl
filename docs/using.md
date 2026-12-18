@@ -188,6 +188,32 @@ working.
   This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
   used at all. A SKILL.md of 1 MiB or more is refused, not cut.
 
+## Planned steps (AWL_PLAN)
+
+With `AWL_PLAN=on` the bash tool takes `then`: up to 8 commands the model already knows it will run
+next, each `{command, timeout, exit, contains}`. After the call awl runs them in order, each only if the
+command before it exited with `exit` (default 0) and, with `contains`, that text is in its result as the
+model sees it (awl's endings such as `[exit 1]` included, the notices of finished background jobs before it not); the first whose
+guard does not hold stops the rest, and the model decides from its result. No model request is made between
+them, which is what saves tokens: each step that runs would otherwise cost a request that resends the whole
+conversation. Each step is a bash call of its own as far as safety goes: the same approvals (ask mode asks
+for each), sandbox, redaction and output caps; a step cannot ask for the network (it has what any command has
+without asking: none, unless `/network on` or `AWL_SANDBOX=off`), so one that needs it goes in a later call. Their results come back after the call's own, each under `[then N: COMMAND]`, and a stop says why
+(`[then 2 not run: the command before it exited 1, not 0; …]`). When every step ran, the `then` list is left
+out of the call's arguments in the history, since the results name each command (a command over 2000 bytes
+shows only its start there, and its call keeps the list); after a stop, the call keeps it, so the model still
+sees the steps that did not run. A step may also be a bare command string, and the list may come as a JSON
+string. A malformed list (no command, more than 8, a key other than the four, a step that repeats the
+command) runs the call alone and says so: a misnamed guard key never lets a step run unguarded. Each step
+that ran gets a `tool` record with `"then": N` ([log.md](log.md)) and an entry in the run summary; `awl log`
+shows it inside its call's result. A message you type while the steps run reaches the model after them.
+
+This is guarded decision reuse and callback substitution from HarnessMinusMinus (Jiang et al.,
+[arXiv 2610.32813](https://arxiv.org/abs/2610.32813)), the parts that need no training: terminal steps
+only, one chain (so a step commits without a selector request), guards that read only the result before
+it. It is off by default: whether a model writes useful plans, and whether that saves tokens without
+losing tasks, is for an A/B ([benchmarks.md](benchmarks.md)).
+
 ## Subagents
 
 The model can hand a question to a subagent with the agent tool: the same awl binary, started as
