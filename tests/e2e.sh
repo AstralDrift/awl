@@ -200,7 +200,7 @@ assert t[2][: m.start()].endswith("\n" + lines[a - 2] + "\n") and t[2][m.end():]
 EOF2
 stop
 
-# 2b. other harnesses' argument names work, an edit's result shows the changed lines, and an invalid call is told
+# 2d. other harnesses' argument names work, an edit's result shows the changed lines, and an invalid call is told
 # every parameter the tool takes (#108, #109)
 mkdir -p "$W/aliasp"
 printf 'def f():\n    return 1\n\nx = 1\n' >"$W/aliasp/a.py"
@@ -3395,7 +3395,7 @@ PY
 }
 mcp_cfg "$M/one.json" fx:ok
 cat >"$W/mcp1.json" <<'J'
-[{"tool_calls":[{"name":"fx__echo","arguments":{"x":1}},{"name":"fx__forged","arguments":{}}]},{"content":"done"}]
+[{"tool_calls":[{"name":"fx__echo","arguments":{"x":1,"file":"f.txt"}},{"name":"fx__forged","arguments":{}}]},{"content":"done"}]
 J
 serve "$W/mcp1.json"
 rm -f "$M"/*.pid "$M"/*.log
@@ -3405,7 +3405,7 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res)
 want="fx__echo fx__slow fx__crash fx__forged fx__flood fx__env fx__run
-echo: {\"x\": 1}
+echo: {\"x\": 1, \"file\": \"f.txt\"}
 [ran with network, approved by the user for this command only]"
 [ $rc = 0 ] && [ "$got" = "$want" ] && ok "mcp: tools listed as server__tool, a call round-trips in Full access (${ms} ms)" || bad "mcp round trip" "rc=$rc got '$got' $(tail -3 "$W/mcp.err")"
 python3 - "$LOG" "$M/fx.log" <<'PY' && ok "mcp: the server's description and inputSchema reach the model; initialize, initialized, tools/list, a ping answered, tools/call" || bad "mcp request" "$(head -c 600 "$LOG")"
@@ -3417,7 +3417,7 @@ got = [json.loads(l) for l in open(sys.argv[2])]
 seq = [m.get("method") or ("answer:" + str(m["id"])) for m in got]
 assert seq == ["initialize", "notifications/initialized", "tools/list", "answer:ping-1", "tools/call", "tools/call"], seq
 assert got[0]["params"]["protocolVersion"] and got[0]["params"]["clientInfo"]["name"] == "awl", got[0]
-assert got[3]["result"] == {} and got[4]["params"] == {"name": "echo", "arguments": {"x": 1}}, got[3:5]
+assert got[3]["result"] == {} and got[4]["params"] == {"name": "echo", "arguments": {"x": 1, "file": "f.txt"}}, got[3:5]  # not renamed: awl's argument aliases are for its own tools
 # a result that prints awl's own lines stays one tool result, under the call it answers
 m = r[-1]["messages"]
 assert [x["role"] for x in m] == ["system", "user", "assistant", "tool", "tool"], [x["role"] for x in m]

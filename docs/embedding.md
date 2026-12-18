@@ -248,15 +248,19 @@ An `edit` result is `edited PATH at line L (-A +B lines)` (several changes: `edi
 L1, L2 (-A +B lines)`; `replace_all`: `replaced N occurrences in PATH`, with ` (the first 3 shown)` past three),
 then `:\n` and the changed lines as the file now reads, with one line before and after each change, numbered
 as `read` numbers them (the first line of each part and every 10th, `N→`), parts apart joined by `…`; about
-3 KB at most, then `[… more changed lines; read the file to see them]`.
+3 KB at most, then `[… more changed lines; read the file to see them]`. A line over 400 bytes shows 400 of them,
+from 100 bytes before the change when the change is further in (`…` marks a cut end). An edit that leaves the
+file empty ends `; the file is now empty` in place of the lines.
 
 `read`, `write`, `edit` and `bash` also take the argument names other tools use: `file_path`, `filePath`,
 `absolute_path`, `filename` and `file` for `path`; `cmd` and `script` for `command`; `old_str`, `oldText`,
 `old_text` (and the `new_` forms) for `old_string` and `new_string`, in `edits` too; `contents` for `content`;
 `replaceAll`; `start_line` and `line_start` for `offset`; `max_lines` for `limit`; `timeout_seconds` and
-`timeoutSeconds` for `timeout`. A name is taken only when the call does not also send awl's own, and the
-session file keeps the call as the model sent it. An `invalid arguments for TOOL: …` result goes on with
-`. TOOL takes NAME (required), NAME, …` and, for names it does not take, `; this call also had NAME, …`.
+`timeoutSeconds` for `timeout`. A name is taken only when its object (the call, or one of `edits`) does not
+also have awl's own, or another name already taken for it; MCP tools get their arguments as sent. The session
+file keeps the call as the model sent it. An `invalid arguments for TOOL: …` result goes on with
+`. TOOL takes NAME (required), NAME, …` and, for names it does not take, `; this call also had NAME, …`; for an
+MCP tool, with `; check the tool's parameters`.
 
 In the default context mode (`fresh`), every tool result except `todo`'s then ends with one more
 line, after the endings above: `\n[time T, context C of W]` (time since the run started, the context
