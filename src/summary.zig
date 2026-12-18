@@ -23,6 +23,8 @@ var err_n: usize = 0;
 /// How one bash call ended, set by tools.zig as the call runs (not_run unless it started).
 pub const Ran = union(enum) { not_run, exited: u32, timed_out, interrupted, background: usize };
 pub var ran: Ran = .not_run;
+/// The next call is AWL_PLAN step N of the bash call before it (agent.zig sets it, call clears it).
+pub var then_step: usize = 0;
 
 pub fn on() bool {
     return path != null;
@@ -39,6 +41,8 @@ pub fn lastError() []const u8 {
 
 /// One tool call and its result, as the model got it.
 pub fn call(name: []const u8, args: []const u8, result: []const u8) void {
+    const step = then_step;
+    then_step = 0;
     if (!on()) return;
     count(name);
     if (!std.mem.eql(u8, name, "bash")) return;
@@ -48,6 +52,7 @@ pub fn call(name: []const u8, args: []const u8, result: []const u8) void {
     defer if (parsed) |p| p.deinit();
     const cmd_v: ?[]const u8 = if (parsed) |p| p.value.command orelse p.value.cmd orelse p.value.script else null; // awl takes cmd and script too
     if (cmd_v) |x| bufm.str(&cmds, x) else cmds.add("null");
+    if (step > 0) cmds.print(",\"then\":{d}", .{step});
     switch (ran) {
         .exited => |c| cmds.print(",\"exit\":{d}}}", .{c}),
         .timed_out => cmds.add(",\"timed_out\":true}"),

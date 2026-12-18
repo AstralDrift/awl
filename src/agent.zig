@@ -34,8 +34,9 @@ var turn = llm.Turn{};
 pub fn lastText() []const u8 {
     return std.mem.trim(u8, turn.content.items(), " \t\r\n");
 }
-// A bash call's AWL_PLAN steps add their results to its own: room for each (virtual until written).
-var out = Buf.init((tools.out_cap + 4096) * (plan.max_steps + 1));
+var out = Buf.init(tools.out_cap + 4096);
+// A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
+var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
 pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
 /// Tokens this awl process has used, over every model request (steps, compaction summaries, final reports,
@@ -991,24 +992,30 @@ fn runSteps() Outcome {
             withhold(&out);
             ui.toolOutput(out.items(), r.ok);
             var th = Thens{};
-            if (plan.on and std.mem.eql(u8, c.name.get(), "bash")) th.run(c.args.items(), &out) catch {
-                pushResult(c, step, i, out.items(), ev);
-                th.write(out.items());
-                for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
-                if (image.seenCount() > 0) pushSeen();
-                ui.note("interrupted", .{});
-                return .cancelled;
-            };
-            repeats.note(c.name.get(), c.args.items(), &out);
-            if (turn.overflow and i + 1 == turn.n) out.add(overflow_note);
+            var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
+            if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and plan.member(c.args.items(), "then") != null) {
+                res_plan.reset();
+                res_plan.add(out.items());
+                res = &res_plan;
+                th.run(c.args.items(), res) catch {
+                    pushResult(c, step, i, res.items(), ev);
+                    th.write(res.items());
+                    for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
+                    if (image.seenCount() > 0) pushSeen();
+                    ui.note("interrupted", .{});
+                    return .cancelled;
+                };
+            }
+            repeats.note(c.name.get(), c.args.items(), res);
+            if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
                 var nb: [200]u8 = undefined;
-                out.add(std.fmt.bufPrint(&nb, wrap_note, .{max_steps - step - 1}) catch "");
+                res.add(std.fmt.bufPrint(&nb, wrap_note, .{max_steps - step - 1}) catch "");
                 ui.note("{d} steps left (AWL_MAX_STEPS); the model was told to wrap up", .{max_steps - step - 1});
             }
-            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(&out, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
-            pushResult(c, step, i, out.items(), ev);
-            th.write(out.items());
+            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
+            pushResult(c, step, i, res.items(), ev);
+            th.write(res.items());
         }
         if (image.seenCount() > 0) pushSeen();
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
@@ -1028,14 +1035,18 @@ const Thens = struct {
     at: [plan.max_steps][2]usize = undefined, // each step's output in the result text
     args: [plan.max_steps][]const u8 = undefined, // in args_buf
     var args_buf = Buf.init(64 << 20); // virtual; reset per call
-    var scratch = Buf.init(256 << 20);
+    var scratch = Buf.init(1 << 30);
 
     const Summary = @import("summary.zig");
 
     fn run(th: *Thens, raw: []const u8, o: *Buf) error{Cancel}!void {
         // parse scratch: the arguments (aliased: at most twice) and the steps' strings, virtual until used
-        const need = raw.len * 4 + 4096;
-        if (need > scratch.cap) return;
+        const need = raw.len * 12 + 4096; // aliased keeps an entry per key, and parse copies what it unescapes
+        if (need > scratch.cap) {
+            sep(o);
+            o.add("[then not run: the arguments are too large to read the steps from]");
+            return;
+        }
         defer scratch.reset();
         var fba = std.heap.FixedBufferAllocator.init(scratch.extend(need));
         const a = fba.allocator();
@@ -1063,7 +1074,10 @@ const Thens = struct {
             o.print("[then {d} not run: ", .{k + 1});
             const why_at = o.len;
             if (plan.refused(s, prev_ran, prev_text, o)) {
-                ui.note("then {d} not run: {s}", .{ k + 1, o.items()[why_at..] });
+                // the reason with a contains text is the model's own bytes: the screen gets the fact only
+                if (s.contains != null and prev_ran == .exited and prev_ran.exited == s.exit) {
+                    ui.note("then {d} not run: the output before it lacks the text its guard wants", .{k + 1});
+                } else ui.note("then {d} not run: {s}", .{ k + 1, o.items()[why_at..] });
                 const left = steps.len - k - 1;
                 if (left > 0) o.print("; the {d} after it neither", .{left});
                 o.add(". Decide the next step from here.]");
@@ -1080,7 +1094,14 @@ const Thens = struct {
             var ev = ToolEv{ .t = sys.wallMs(), .then = k + 1 };
             const t0 = sys.nowNs();
             sep(o);
-            o.print("[then {d}: {s}]\n", .{ k + 1, s.command });
+            o.print("[then {d}: ", .{k + 1});
+            if (s.command.len <= plan.header_max) o.add(s.command) else {
+                var e: usize = plan.header_max; // its start, cut on a character (the call keeps its then in the history)
+                while (e > 0 and s.command[e] & 0xc0 == 0x80) e -= 1;
+                o.add(s.command[0..e]);
+                o.add("…");
+            }
+            o.add("]\n");
             const at = o.len;
             var cancelled = false;
             const r = tools.run("bash", args, &sbuf) catch blk: {
@@ -1108,6 +1129,17 @@ const Thens = struct {
         if (o.len > 0) o.byte('\n');
     }
 
+    /// plan.strippable with the scratch run uses; false (kept) when it is too large to read.
+    fn strippable(args: []const u8) bool {
+        if (plan.member(args, "then") == null) return false;
+        const need = args.len * 12 + 4096;
+        if (need > scratch.cap) return false;
+        defer scratch.reset();
+        var fba = std.heap.FixedBufferAllocator.init(scratch.extend(need));
+        const a = fba.allocator();
+        return plan.strippable(tools.aliased(args, a), a);
+    }
+
     fn keep(th: *Thens, ev: ToolEv, args: []const u8, at: [2]usize) void {
         th.evs[th.n] = ev;
         th.ran[th.n] = Summary.ran;
@@ -1122,6 +1154,7 @@ const Thens = struct {
         defer Summary.ran = saved;
         for (0..th.n) |k| {
             Summary.ran = th.ran[k];
+            Summary.then_step = k + 1;
             Summary.call("bash", th.args[k], text[th.at[k][0]..@min(th.at[k][1], text.len)]);
             th.evs[k].write("bash");
         }
@@ -2399,7 +2432,7 @@ fn pushAssistant(step: usize) void {
             // AWL_PLAN: the steps go back as their results (each names its command), not as arguments too
             var sb = Buf.init(if (plan.on) args.len + 1 else 1);
             defer sb.free();
-            bufm.str(&m, if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and plan.strip(args, &sb)) sb.items() else args);
+            bufm.str(&m, if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and Thens.strippable(args) and plan.strip(args, &sb)) sb.items() else args);
             m.byte('}');
             // Gemini: each step's first call goes back with its thought signature, or the request is
             // refused. A call that came without one (a server that drops it) gets the documented

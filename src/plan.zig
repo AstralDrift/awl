@@ -36,19 +36,38 @@ const Raw = struct { command: jint.Str, timeout: ?jint.Int(u32) = null, exit: ?j
 pub fn parse(args: []const u8, a: std.mem.Allocator, into: *[max_steps]Step) Parsed {
     if (member(args, "then") == null) return .none;
     const opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed };
-    const p = std.json.parseFromSliceLeaky(struct { command: ?jint.Str = null, then: []const Raw }, a, args, opts) catch
+    const p = std.json.parseFromSliceLeaky(struct { command: ?jint.Str = null, then: ?[]const Raw = null }, a, args, opts) catch
         return .{ .bad = "then must be a list of {command, timeout, exit, contains}" };
-    if (p.then.len == 0) return .none;
-    if (p.then.len > max_steps) return .{ .bad = "then has more than 8 steps; put the rest in a later call" };
+    const then = p.then orelse return .none; // null: a model that sends every optional parameter
+    if (then.len == 0) return .none;
+    if (then.len > max_steps) return .{ .bad = "then has more than 8 steps; put the rest in a later call" };
     const root = if (p.command) |c| std.mem.trim(u8, c.v, " \t\r\n") else "";
-    for (p.then, 0..) |r, i| {
+    for (then, 0..) |r, i| {
         const cmd = std.mem.trim(u8, r.command.v, " \t\r\n");
         if (cmd.len == 0) return .{ .bad = "a step's command is empty" };
         if (std.mem.eql(u8, cmd, root)) return .{ .bad = "a step repeats the command itself" };
         const contains = if (r.contains) |c| (if (c.v.len > 0) c.v else null) else null;
         into[i] = .{ .command = r.command.v, .timeout = if (r.timeout) |t| t.v else null, .exit = if (r.exit) |x| x.v else 0, .contains = contains };
     }
-    return .{ .steps = into[0..p.then.len] };
+    return .{ .steps = into[0..then.len] };
+}
+
+/// A step's command as its result's header shows it: whole up to this many bytes. Longer, the header
+/// shows its start, and the call keeps its `then` in the history so the model can still read it.
+pub const header_max = 2000;
+
+/// Whether bash arguments `args` (aliased) go back in the history without their `then`: only when it
+/// is a list of steps that runs (a malformed one stays, as the model sent it) whose every command its
+/// result's header shows whole.
+pub fn strippable(args: []const u8, a: std.mem.Allocator) bool {
+    var into: [max_steps]Step = undefined;
+    return switch (parse(args, a, &into)) {
+        .none => member(args, "then") != null, // an empty list or null: nothing to keep
+        .bad => false,
+        .steps => |st| for (st) |s| {
+            if (s.command.len > header_max) break false;
+        } else true,
+    };
 }
 
 /// Why step `s` may not run after a command that ended as `ran` and printed `text`, added to `why`;
@@ -119,7 +138,7 @@ fn valueEnd(s: []const u8, from: usize) ?usize {
 
 /// The bytes of top-level member `key` in JSON object text `s` (`"key": value`) with one comma
 /// beside it, so that cutting them leaves a valid object; null when it has no such member.
-fn member(s: []const u8, key: []const u8) ?[2]usize {
+pub fn member(s: []const u8, key: []const u8) ?[2]usize {
     var depth: usize = 0;
     var comma: ?usize = null; // the last comma between top-level members
     var i: usize = 0;
@@ -194,6 +213,21 @@ test "parse: steps, defaults, lenient numbers; bad shapes, too many, a repeated 
     try t.expect(parse("{\"command\":\"make\",\"then\":[{\"command\":\" \"}]}", a, &into) == .bad);
     try t.expect(parse("{\"command\":\"make\",\"then\":[{\"command\":\"make \"}]}", a, &into) == .bad);
     try t.expect(parse("{\"command\":\"a\",\"then\":[{\"command\":\"1\"},{\"command\":\"2\"},{\"command\":\"3\"},{\"command\":\"4\"},{\"command\":\"5\"},{\"command\":\"6\"},{\"command\":\"7\"},{\"command\":\"8\"},{\"command\":\"9\"}]}", a, &into) == .bad);
+}
+
+test "strippable: a list of steps with short commands, null and []; not a malformed list or a long command" {
+    const t = std.testing;
+    var b: [1 << 16]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&b);
+    const a = fba.allocator();
+    try t.expect(strippable("{\"command\":\"a\",\"then\":[{\"command\":\"b\"}]}", a));
+    try t.expect(strippable("{\"command\":\"a\",\"then\":null}", a));
+    try t.expect(strippable("{\"command\":\"a\",\"then\":[]}", a));
+    try t.expect(!strippable("{\"command\":\"a\"}", a));
+    try t.expect(!strippable("{\"command\":\"a\",\"then\":[\"b\"]}", a));
+    try t.expect(!strippable("{\"command\":\"a\",\"then\":[{\"command\":\"a\"}]}", a));
+    const long = "{\"command\":\"a\",\"then\":[{\"command\":\"" ++ "x" ** (header_max + 1) ++ "\"}]}";
+    try t.expect(!strippable(long, a));
 }
 
 test "refused: exit code, contains, and every way the command before can end without one" {

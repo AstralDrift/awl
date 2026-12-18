@@ -152,6 +152,8 @@ pub const Reader = struct {
                     continue;
                 }
                 const is_request = eq(u8, k, "request");
+                // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output
+                if (eq(u8, k, "tool") and l.has("then")) continue;
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
                 if (is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
                     r.redo = line;
