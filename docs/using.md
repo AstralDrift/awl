@@ -192,7 +192,8 @@ working.
 
 With `AWL_PLAN=on` the bash tool takes `then`: up to 8 commands the model already knows it will run
 next, each `{command, timeout, exit, contains}`. After the call awl runs them in order, each only if the
-command before it exited with `exit` (default 0) and, with `contains`, printed that text; the first whose
+command before it exited with `exit` (default 0) and, with `contains`, that text is in its result as the
+model sees it (awl's endings such as `[exit 1]` included, the notices of finished background jobs before it not); the first whose
 guard does not hold stops the rest, and the model decides from its result. No model request is made between
 them, which is what saves tokens: each step that runs would otherwise cost a request that resends the whole
 conversation. Each step is a bash call of its own as far as safety goes: the same approvals (ask mode asks

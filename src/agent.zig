@@ -990,7 +990,8 @@ fn runSteps() Outcome {
                 return .cancelled;
             };
             ev.finish(c.name.get(), tool_t0, r.ok, false);
-            withhold(&out);
+            var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
+            withholdAt(&out, &own);
             ui.toolOutput(out.items(), r.ok);
             var th = Thens{};
             var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
@@ -999,7 +1000,7 @@ fn runSteps() Outcome {
                 res_plan.add(out.items());
                 res = &res_plan;
                 defer if (th.whole) Thens.unsay(asst_at, i, if (jsonObject(c.args.items())) c.args.items() else "{}");
-                th.run(c.args.items(), res) catch {
+                th.run(c.args.items(), res, own) catch {
                     pushResult(c, step, i, res.items(), ev);
                     th.write(res.items());
                     for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
@@ -1043,7 +1044,7 @@ const Thens = struct {
 
     const Summary = @import("summary.zig");
 
-    fn run(th: *Thens, raw: []const u8, o: *Buf) error{Cancel}!void {
+    fn run(th: *Thens, raw: []const u8, o: *Buf, own0: usize) error{Cancel}!void {
         // parse scratch: the arguments (aliased: at most twice) and the steps' strings, virtual until used
         defer scratch.reset();
         var fba = std.heap.FixedBufferAllocator.init(scratch.extend(scratch.cap)); // virtual: pages only as used
@@ -1062,7 +1063,7 @@ const Thens = struct {
         const root_ran = Summary.ran;
         defer Summary.ran = root_ran; // the call's own record and summary entry come after this
         var prev_ran = root_ran;
-        var prev_text: []const u8 = o.items()[@min(tools.own_at, o.len)..]; // not the job notices before it
+        var prev_text: []const u8 = o.items()[@min(own0, o.len)..]; // not the job notices before it
         args_buf.reset();
         var sbuf = Buf.init(tools.out_cap + 4096);
         defer sbuf.free();
@@ -1106,12 +1107,12 @@ const Thens = struct {
                 cancelled = true;
                 break :blk tools.Result{ .ok = false };
             };
-            const own = tools.own_at;
+            var own = tools.own_at;
             ev.finish("bash", t0, r.ok, cancelled);
             const mark = "[interrupted by user]";
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
-            withhold(&sbuf); // its note goes before the marker, which stays last
+            withholdAt(&sbuf, &own); // its note goes before the marker, which stays last
             const shown = if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items();
             if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok);
             if (was) sbuf.add(mark);
@@ -2505,8 +2506,23 @@ fn pushAssistant(step: usize) void {
 /// view see them (redact.zig); the model and the user are told what was withheld. Also the user's
 /// `!cmd` output and `@path` files (tui.zig): they go to the model too.
 pub fn withhold(o: *Buf) void {
+    withholdAt(o, null);
+}
+
+/// withhold, keeping `own` (a byte offset in `o`: where a command's own output starts, after the job
+/// notices before it) on that same boundary as the text before it shrinks.
+fn withholdAt(o: *Buf, own: ?*usize) void {
     if (!redact.on) return;
-    const r = redact.scan(o.items());
+    var r: redact.Result = undefined;
+    if (own != null and own.?.* > 0 and own.?.* < o.len) {
+        const w = own.?;
+        const h = redact.scan(o.items()[0..w.*]);
+        const tail = o.len - w.*;
+        std.mem.copyForwards(u8, o.items()[h.len..][0..tail], o.items()[w.*..][0..tail]);
+        const t = redact.scan(o.items()[h.len..][0..tail]);
+        w.* = h.len;
+        r = .{ .len = h.len + t.len, .hits = h.hits + t.hits, .kinds = h.kinds | t.kinds };
+    } else r = redact.scan(o.items());
     if (r.hits == 0) return;
     o.truncate(r.len);
     var nb: [128]u8 = undefined;

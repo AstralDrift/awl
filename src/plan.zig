@@ -55,7 +55,8 @@ const Raw = struct {
                 else => return error.UnexpectedToken,
             };
             const eq = std.mem.eql;
-            if (try source.peekNextTokenType() == .null and !eq(u8, key, "command")) { // an optional field sent as null
+            const optional = eq(u8, key, "timeout") or eq(u8, key, "exit") or eq(u8, key, "contains");
+            if (optional and try source.peekNextTokenType() == .null) { // an optional field sent as null
                 _ = try source.next();
                 continue;
             }

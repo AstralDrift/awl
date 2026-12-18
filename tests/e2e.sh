@@ -275,8 +275,11 @@ EOF2
 # a finished background job's notice (it names the job's command) starts the next result: a contains guard
 # reads only what the command itself printed; awl log's totals count the steps
 cat >"$W/plan2.json" <<'EOF2'
-[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; : PASS","background":true}}]},
+[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; : PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","background":true}}]},
  {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 1","then":[{"command":"echo x"},{"command":"touch bad","contains":"PASS"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; : PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","background":true}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 1"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo PASS","then":[{"command":"touch good","contains":"PASS"},{"command":"touch bad2","contains":"hf_"}]}}]},
  {"content":"plan2 done"}]
 EOF2
 serve "$W/plan2.json"
@@ -286,10 +289,13 @@ python3 - "$LOG" "$out" "$W/planp" "$logout" <<'EOF2' && ok "AWL_PLAN: a contain
 import json, os, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "plan2 done", sys.argv[2]
-t = [x["content"] for x in r[-1]["messages"] if x["role"] == "tool"][-1]
-assert "(sleep 0.3; : PASS) exited" in t and "[then 2 not run: the output before it does not contain" in t, t
-assert not os.path.exists(sys.argv[3] + "/bad"), os.listdir(sys.argv[3])
-assert "commands run: 3" in sys.argv[4], sys.argv[4]  # the job, the call, its one step that ran
+t = [x["content"] for x in r[-1]["messages"] if x["role"] == "tool"]
+assert "(sleep 0.3; : PASS [REDACTED]) exited" in t[1] and "[then 2 not run: the output before it does not contain" in t[1], t[1]
+# the root's own result: the job notice (redacted, so shorter) comes before PASS, and the guard still finds it
+assert "exited" in t[4] and "[then 1: touch good]" in t[4] and "[then 2 not run" in t[4], t[4]
+d = sys.argv[3]
+assert os.path.exists(d + "/good") and not os.path.exists(d + "/bad") and not os.path.exists(d + "/bad2"), os.listdir(d)
+assert "commands run: 7" in sys.argv[4], sys.argv[4]  # two jobs, three calls, two steps that ran
 EOF2
 serve "$W/plan.json"
 out=$(cd "$W/planp" && rm -f ok1 && "$AWL" -p go 2>/dev/null)
