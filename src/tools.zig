@@ -1568,10 +1568,7 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
         }
         break;
     }
-    if (!found) { // an MCP tool: its schema is the server's
-        out.add("; check the tool's parameters");
-        return r.*;
-    }
+    if (!found) return r.*;
     var k = Keys{ .s = args[std.mem.indexOfScalar(u8, args, '{') orelse return r.* ..] };
     var other: usize = 0;
     while (k.next()) |key| {
@@ -1616,7 +1613,7 @@ const Keys = struct {
 /// Argument names that other harnesses' tools use (Claude Code's file_path, old_str, cmd …): read, write, edit and
 /// bash run the call as if it had used awl's own, in every object of it (edits' items too), unless that object also
 /// has awl's name, or an earlier key of it was already renamed to it. The session keeps the call as the model wrote it.
-const arg_aliases = [_][2][]const u8{
+pub const arg_aliases = [_][2][]const u8{
     .{ "file_path", "path" },      .{ "filePath", "path" },       .{ "absolute_path", "path" },      .{ "filename", "path" },
     .{ "file", "path" },           .{ "cmd", "command" },         .{ "script", "command" },          .{ "old_str", "old_string" },
     .{ "oldText", "old_string" },  .{ "old_text", "old_string" }, .{ "new_str", "new_string" },      .{ "newText", "new_string" },
@@ -2329,27 +2326,31 @@ fn showChanged(text: []const u8, spans: []const Span, out: *Buf) void {
                 return;
             }
             const e = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
-            var line = std.mem.trimEnd(u8, text[at..e], "\r");
+            const full = std.mem.trimEnd(u8, text[at..e], "\r");
+            var line = full;
             var cut = false;
-            var from_mid = false;
-            if (line.len > 400) { // a minified line: 400 bytes of it, from a little before the change when that is in it
-                if (sp.at >= at and sp.at < at + line.len and sp.at - at > 300) {
-                    var k0 = sp.at - at - 100;
-                    while (k0 > 0 and line[k0] & 0xc0 == 0x80) k0 -= 1;
-                    line = line[k0..];
-                    from_mid = true;
-                }
+            var k0: usize = 0;
+            var more = false;
+            if (line.len > 400) { // a minified line: 400 bytes of it, from a little before its first change when that is further in
+                for (spans) |x| if (x.at >= at and x.at <= at + full.len) {
+                    if (x.at - at > 300) k0 = x.at - at - 100;
+                    break;
+                };
+                while (k0 > 0 and full[k0] & 0xc0 == 0x80) k0 -= 1;
+                line = full[k0..];
                 if (line.len > 400) {
                     var k: usize = 400;
                     while (k > 0 and line[k] & 0xc0 == 0x80) k -= 1;
                     line = line[0..k];
                     cut = true;
                 }
+                for (spans) |x| more = more or (x.at > at + k0 + line.len and x.at <= at + full.len);
             }
             if (n == first or n % 10 == 0) out.print("{d}→", .{n});
-            if (from_mid) out.add("…");
+            if (k0 > 0) out.add("…");
             out.add(line);
-            out.add(if (cut) "…\n" else "\n");
+            out.add(if (cut) "…" else "");
+            out.add(if (more) " [this line has more changes further on; read it to see them]\n" else "\n");
             at = e + 1;
         }
         shown_to = n;
@@ -3448,9 +3449,6 @@ test "other harnesses' argument names work as awl's own" {
     var r = Result{ .ok = false };
     _ = badArgs(&out, "advisor", "{\"files\":3}", &r);
     try t.expect(std.mem.indexOf(u8, out.items(), ". advisor takes question (required), files, session") != null and std.mem.indexOf(u8, out.items(), "also had") == null);
-    out.reset();
-    _ = badArgs(&out, "srv__tool", "{\"a\":1}", &r);
-    try t.expect(std.mem.endsWith(u8, out.items(), "; check the tool's parameters"));
 }
 
 test "a grep or find call (no longer tools) is pointed at bash" {
@@ -3552,6 +3550,9 @@ test "an edit's result shows the changed lines as the file now reads" {
     for (0..2000) |_| long.byte('y');
     showChanged(long.items(), &.{.{ .at = at_c, .len = 7 }}, &out);
     try t.expect(std.mem.startsWith(u8, out.items(), ":\n1→…xxx") and std.mem.indexOf(u8, out.items(), "CHANGED") != null and std.mem.endsWith(u8, out.items(), "y…\n"));
+    out.reset(); // a second change further on that line: said, not hidden
+    showChanged(long.items(), &.{ .{ .at = at_c, .len = 7 }, .{ .at = at_c + 1500, .len = 1 } }, &out);
+    try t.expect(std.mem.indexOf(u8, out.items(), "CHANGED") != null and std.mem.endsWith(u8, out.items(), "y… [this line has more changes further on; read it to see them]\n"));
     out.reset();
     showChanged("", &.{.{ .at = 0, .len = 0 }}, &out);
     try t.expectEqualStrings("; the file is now empty", out.items());

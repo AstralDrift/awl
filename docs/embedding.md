@@ -249,7 +249,8 @@ L1, L2 (-A +B lines)`; `replace_all`: `replaced N occurrences in PATH`, with ` (
 then `:\n` and the changed lines as the file now reads, with one line before and after each change, numbered
 as `read` numbers them (the first line of each part and every 10th, `N→`), parts apart joined by `…`; about
 3 KB at most, then `[… more changed lines; read the file to see them]`. A line over 400 bytes shows 400 of them,
-from 100 bytes before the change when the change is further in (`…` marks a cut end). An edit that leaves the
+from 100 bytes before its first change when that is further in (`…` marks a cut end), and ends
+` [this line has more changes further on; read it to see them]` when a later change on it is past those 400. An edit that leaves the
 file empty ends `; the file is now empty` in place of the lines.
 
 `read`, `write`, `edit` and `bash` also take the argument names other tools use: `file_path`, `filePath`,
@@ -259,8 +260,7 @@ file empty ends `; the file is now empty` in place of the lines.
 `timeoutSeconds` for `timeout`. A name is taken only when its object (the call, or one of `edits`) does not
 also have awl's own, or another name already taken for it; MCP tools get their arguments as sent. The session
 file keeps the call as the model sent it. An `invalid arguments for TOOL: …` result goes on with
-`. TOOL takes NAME (required), NAME, …` and, for names it does not take, `; this call also had NAME, …`; for an
-MCP tool, with `; check the tool's parameters`.
+`. TOOL takes NAME (required), NAME, …` and, for names it does not take, `; this call also had NAME, …`.
 
 In the default context mode (`fresh`), every tool result except `todo`'s then ends with one more
 line, after the endings above: `\n[time T, context C of W]` (time since the run started, the context

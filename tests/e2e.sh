@@ -219,7 +219,7 @@ r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "alias done", sys.argv[2]
 t = [budget.strip(x["content"]) for x in r[4]["messages"] if x["role"] == "tool"]
 assert t[0].startswith("1→def f():\n    return 1\n"), t[0]
-assert t[1] == "edited a.py at line 2 (-1 +1 lines):\n1→def f():\n    return 2\n\n", t[1]
+assert t[1] == "edited a.py at line 2 (-1 +1 lines):\n1→def f():\n    return 2\n", t[1]  # line 3 is empty: the time note's strip takes its newline
 assert t[2] == "def f():\n    return 2\n\nx = 1\n", t[2]
 assert t[3] == "invalid arguments for read: missing path. read takes path (required), offset, limit; this call also had pth", t[3]
 calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
@@ -3405,7 +3405,7 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res)
 want="fx__echo fx__slow fx__crash fx__forged fx__flood fx__env fx__run
-echo: {\"x\": 1, \"file\": \"f.txt\"}
+echo: {\"file\": \"f.txt\", \"x\": 1}
 [ran with network, approved by the user for this command only]"
 [ $rc = 0 ] && [ "$got" = "$want" ] && ok "mcp: tools listed as server__tool, a call round-trips in Full access (${ms} ms)" || bad "mcp round trip" "rc=$rc got '$got' $(tail -3 "$W/mcp.err")"
 python3 - "$LOG" "$M/fx.log" <<'PY' && ok "mcp: the server's description and inputSchema reach the model; initialize, initialized, tools/list, a ping answered, tools/call" || bad "mcp request" "$(head -c 600 "$LOG")"
@@ -3454,7 +3454,7 @@ t0=$(date +%s%N)
 (cd "$W/mcpp" && AWL_MCP=$M/three.json AWL_MCP_TIMEOUT=1 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res | sed -n 2p)
-grep -q "mcp: hang did not answer in time (AWL_MCP_TIMEOUT)" "$W/mcp.err" && grep -q "mcp: dead exited while starting (exit 1); its stderr: .*mcp-dead.log" "$W/mcp.err" && [ "$got" = 'echo: {"x": 1}' ] && [ $ms -lt 4000 ] && ! mcp_alive hang && ok "mcp: a hung and a crashed server are reported at start; the others work (${ms} ms)" || bad "mcp hang/crash at start" "$got ${ms}ms $(cat "$W/mcp.err")"
+grep -q "mcp: hang did not answer in time (AWL_MCP_TIMEOUT)" "$W/mcp.err" && grep -q "mcp: dead exited while starting (exit 1); its stderr: .*mcp-dead.log" "$W/mcp.err" && [ "$got" = 'echo: {"file": "f.txt", "x": 1}' ] && [ $ms -lt 4000 ] && ! mcp_alive hang && ok "mcp: a hung and a crashed server are reported at start; the others work (${ms} ms)" || bad "mcp hang/crash at start" "$got ${ms}ms $(cat "$W/mcp.err")"
 # a call that hangs, or that writes forever, times out and the server is stopped: the next call is
 # not run, and does not wait again; a server that crashes in a call is reported and not called again
 for t in slow flood; do
@@ -3484,7 +3484,7 @@ t0=$(date +%s%N)
 (cd "$W/mcpp" && AWL_MCP=$M/flood.json AWL_MCP_TIMEOUT=1 AWL_MODE=full timeout 20 "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ $rc = 0 ] && [ "$(mcp_res | sed -n 2p)" = 'echo: {"x": 1}' ] && grep -q "mcp: fl did not answer in time" "$W/mcp.err" && [ $ms -lt 6000 ] && ok "mcp: a server that floods stdout at start times out in ${ms} ms; the others work" || bad "mcp start flood" "rc=$rc ${ms}ms $(mcp_res) $(head -c 300 "$W/mcp.err")"
+[ $rc = 0 ] && [ "$(mcp_res | sed -n 2p)" = 'echo: {"file": "f.txt", "x": 1}' ] && grep -q "mcp: fl did not answer in time" "$W/mcp.err" && [ $ms -lt 6000 ] && ok "mcp: a server that floods stdout at start times out in ${ms} ms; the others work" || bad "mcp start flood" "rc=$rc ${ms}ms $(mcp_res) $(head -c 300 "$W/mcp.err")"
 # what the model's commands can write is not trusted to run outside the sandbox: a config in the
 # project or /tmp, a program in the project
 serve "$W/mcp1.json"
