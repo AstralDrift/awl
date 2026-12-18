@@ -26,7 +26,13 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_SYSTEM` | built in | file with a replacement system prompt |
 | `AWL_PROFILE` | auto | the per-model profile: `auto` (awl's built-in table, by model id; empty for now), `off`, or a file whose text is added to the end of the system prompt ([using.md](using.md#what-it-loads)) |
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
-| `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
+| `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). `docker`: they run in a Docker container instead of bubblewrap (stock Ubuntu 24.04 without sudo: [safety.md](safety.md#the-docker-sandbox)). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
+| `AWL_SANDBOX_IMAGE` | ubuntu:24.04 | With `AWL_SANDBOX=docker`: the image commands run in; installed already (awl never pulls), run by its ID |
+| `AWL_SANDBOX_MEMORY` | 4096 | With `AWL_SANDBOX=docker`: MiB of memory, no swap |
+| `AWL_SANDBOX_CPUS` | unset | With `AWL_SANDBOX=docker`: CPUs (`1.5`); unset: no limit |
+| `AWL_SANDBOX_PIDS` | 1024 | With `AWL_SANDBOX=docker`: processes and threads at once |
+| `AWL_SANDBOX_FILE_SIZE` | 1024 | With `AWL_SANDBOX=docker`: MiB a command may write to one file |
+| `AWL_SANDBOX_TMP` | unset | With `AWL_SANDBOX=docker`: MiB of a `/tmp` of the container's own; unset: the host's `/tmp` |
 | `AWL_VISION` | on | `0`: `read` refuses images (and scanned PDFs) instead of attaching them, for a model without vision. A server whose model list says no images, or that refuses the first image as a model without vision, turns this off until the next `/model` ([using.md](using.md)) |
 | `AWL_REDACT` | on | `off`: credentials in tool output go to the model and the session file as they are, and `awl log` prints those it finds. See [safety.md](safety.md) |
 | `AWL_SANDBOX_NET` | off | `on`: every command gets the host network without asking. `/network on` or `off` changes it for the session from inside awl |

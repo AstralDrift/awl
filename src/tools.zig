@@ -1489,7 +1489,7 @@ fn hideStopped(out: *Buf) void {
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
 fn sandboxReady(out: *Buf) bool {
     if (sandbox.missing) {
-        out.add("not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing. Tell the user: install bubblewrap, or restart awl with AWL_SANDBOX=off to run commands unsandboxed.");
+        out.add(if (sandbox.backend == .docker) "not run: awl runs the model's commands in a Docker sandbox (AWL_SANDBOX=docker) and the docker CLI is missing. Tell the user: install Docker, or restart awl with AWL_SANDBOX=off to run commands unsandboxed." else "not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing. Tell the user: install bubblewrap, or restart awl with AWL_SANDBOX=off to run commands unsandboxed.");
         refuse(.sandbox);
         return false;
     }

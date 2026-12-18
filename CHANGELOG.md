@@ -27,6 +27,14 @@ bytes as sent.
 **Commands no longer see `__MISE_DIFF`**, mise's encoded record of what it set, which holds the values of
 tokens loaded through mise's `[env]` even though those variables themselves are withheld.
 
+**`AWL_SANDBOX=docker` runs the model's commands in a Docker container** ([docs/safety.md](docs/safety.md#the-docker-sandbox)),
+for machines where bubblewrap cannot start and you cannot change that without sudo (stock Ubuntu 24.04) but
+may run containers. One container per session, with the same mounts as the bubblewrap sandbox and the
+settings of Berry's Docker sandbox: no network (Docker's bridge when allowed), a read-only root, no
+capabilities, `no-new-privileges`, limits on memory, processes and file size (`AWL_SANDBOX_MEMORY`, `_PIDS`,
+`_FILE_SIZE`, and `_CPUS`), your uid, an installed image (`AWL_SANDBOX_IMAGE`, default `ubuntu:24.04`) run by
+its ID and never pulled, and only a local Docker engine. The container ends with awl. bubblewrap stays the default.
+
 **`AWL_SANDBOX_HIDE=path:path` hides files and folders of the project from the model**
 ([docs/safety.md](docs/safety.md#hiding-files-from-the-model)). Commands find a device they cannot open
 or an empty read-only folder there, and cannot change, remove or move it or a folder above it; `read`,

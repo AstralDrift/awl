@@ -408,6 +408,74 @@ project or your home.
   sandbox and see what you see, as does your own `!command`. A hidden path the sandbox already hides (in the
   home folder) needs no mount.
 
+## The Docker sandbox
+
+`AWL_SANDBOX=docker` runs the model's commands in a Docker container instead of bubblewrap, for a
+machine where bubblewrap cannot start and you cannot change that (stock Ubuntu 24.04 without sudo) but
+you may run containers (you are in the `docker` group). Its settings are those of
+[Berry](https://github.com/turing-machines/berry)'s Docker sandbox, with defaults sized for builds and test runs.
+The container shows the same things of the host as the bubblewrap sandbox, worked out by the same code:
+the project, `/tmp`, build caches, toolchains and `AWL_SANDBOX_HOME` paths at their own paths, the home
+folder otherwise empty and read-only, secrets, sockets and `AWL_SANDBOX_HIDE` paths hidden, `.git/config`,
+hooks and `AGENTS.md` read-only. What differs is the rest of the filesystem: commands run the image's
+programs (its `/usr`, `/etc`), not the host's. Toolchains kept in your home folder (mise, rustup, uv,
+`~/.local`) are mounted as with bubblewrap and run if the image's C library suits them: pick an image
+of your own distribution (the default, `ubuntu:24.04`, for Ubuntu 24.04).
+
+| Setting | Default | What it sets |
+|---|---|---|
+| `AWL_SANDBOX_IMAGE` | `ubuntu:24.04` | The image. It must already be installed (`docker pull ubuntu:24.04`): awl never pulls one, and runs the exact image it found at start, by its ID (`--pull=never`) |
+| `AWL_SANDBOX_MEMORY` | 4096 | MiB of memory; the same with swap, so no swap (`--memory`, `--memory-swap`) |
+| `AWL_SANDBOX_CPUS` | unset | CPUs, `0.5` for half of one (`--cpus`); unset: no limit |
+| `AWL_SANDBOX_PIDS` | 1024 | Processes and threads at once (`--pids-limit`) |
+| `AWL_SANDBOX_FILE_SIZE` | 1024 | MiB a command may write to one file (`--ulimit fsize`) |
+| `AWL_SANDBOX_TMP` | unset | MiB of a `/tmp` of the container's own (`--tmpfs`); unset: the host's `/tmp`, as with bubblewrap, so `read` and `write` see what commands put there and job logs are readable from commands |
+
+An invalid value stops awl (exit 2). Every container also gets: no network (`--network=none`;
+`AWL_SANDBOX_NET=on`, `/network on` and a command the user lets use the network get Docker's default
+bridge network, not the host's, so nothing listening on the host's localhost is reachable), a read-only
+root filesystem, no capabilities, `no-new-privileges`, Docker's default seccomp profile (which refuses
+user namespaces) and awl's own filter on top (the keyring, `io_uring`, vsock), its own process and IPC
+namespaces with an init process, a 64 MiB `/dev/shm`, your user and group ids (files it makes in the
+project are yours), binds that do not propagate and do not take along what is mounted under them
+(Docker 25 and later), no Docker socket, and no environment variable beyond the allowlist, which reaches
+the container through a file descriptor, not the command line. Only a local Docker engine is used: awl
+reads `DOCKER_HOST` (unless `DOCKER_CONTEXT` is set) or the current context when it starts, refuses
+anything but a `unix://` socket, and every later docker call goes there whatever a context change says.
+It refuses an engine that cannot enforce the memory and process limits (or a CPU quota when one is set),
+one that runs containers without a seccomp profile, and an image that is not a Linux image. The docker
+CLI must be at `/usr/bin/docker` or `/usr/local/bin/docker` (never found through `PATH`). Docker 23 or
+later.
+
+One container serves the session, as one bubblewrap sandbox does: each command joins it (`docker exec`),
+so a server a background job starts is reachable from the next command. awl itself, read-only at
+`/.awl/awl`, is its first process and runs each command, with the same seccomp filter and its own
+process group; when awl's side of a command is killed (a timeout, Ctrl-C, awl exiting) that group gets
+TERM, then KILL half a second later. The container ends when awl does: its first process waits on a pipe
+only awl holds. A command the user lets use the network, and a plan-mode command, get a container of
+their own, as with bubblewrap, and so does `/undo`'s git.
+
+Berry's settings and awl's:
+
+| Berry | awl |
+|---|---|
+| `--pull=never`, image by immutable ID or digest | `--pull=never`; `AWL_SANDBOX_IMAGE` by name or digest, resolved to its ID at start and run by that ID |
+| `--network=none` | `--network=none`; `bridge` when the network is allowed (Berry has no network option) |
+| `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--init` | the same |
+| `--memory` = `--memory-swap` (512 MiB) | the same, 4096 MiB (`AWL_SANDBOX_MEMORY`) |
+| `--cpus` (1) | `AWL_SANDBOX_CPUS`, no limit by default |
+| `--pids-limit` (64) | 1024 (`AWL_SANDBOX_PIDS`) |
+| `--ulimit fsize` (64 MiB) | 1024 MiB (`AWL_SANDBOX_FILE_SIZE`) |
+| `--tmpfs /tmp` (64 MiB) | the host's `/tmp`, or a tmpfs of `AWL_SANDBOX_TMP` MiB |
+| `--shm-size 1m` | 64 MiB (browsers and test runners need more than 1) |
+| `--user uid:gid` | the same |
+| the workspace at `/workspace`, `bind-propagation=rprivate`, `bind-recursive=disabled`, paths with `,` or a newline refused | the project and the paths awl shows at their own paths, the same bind options (`bind-recursive` from Docker 25), such paths quoted |
+| the environment through a private `--env-file` | through a memory file (`--env-file /proc/self/fd/N`); a value with a line break is left out |
+| a local `unix://` endpoint, pinned; the caller's environment does not configure the client | the same: the docker CLI gets `HOME`, `DOCKER_CONFIG` and the pinned `DOCKER_HOST` only |
+| `docker info`: Linux, memory, pids and CPU limits | the same (CPU only when `AWL_SANDBOX_CPUS` is set), and a seccomp profile |
+| one container per command, removed after | one per session (commands join it), removed when awl ends |
+| a disk quota for the workspace (optional) | none: the project is your folder, not a volume |
+
 ## Where the sandbox is tested
 
 Each row is a CI job or step (`.github/workflows/ci.yml`), with no check allowed to skip. Ubuntu 24.04
@@ -423,6 +491,7 @@ mirror or registry outage does not block a merge.
 | Stock Ubuntu 24.04 | commands are refused with the reason; see below |
 | A container without privileges, a host without bubblewrap | commands are refused with the reason; read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
+| `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
 | WSL2 (Ubuntu 24.04 on a Windows runner; `wsl.yml`, weekly) | every suite on the release binary, and the WSL-only ways out: Windows programs through `/run/WSL`, the Windows drives, WSLg ([docs/wsl.md](wsl.md)) |
 | WSL1 (`wsl.yml`) | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2 |
 
@@ -432,7 +501,8 @@ awl then refuses the model's commands rather than run them unsandboxed. To let b
     echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-awl-userns.conf
     sudo sysctl --system
 
-That setting applies to every program on the machine, not only awl. WSL2 needs none of this:
+That setting applies to every program on the machine, not only awl. Without sudo, and with Docker,
+`AWL_SANDBOX=docker` runs the commands in a container instead ([The Docker sandbox](#the-docker-sandbox)). WSL2 needs none of this:
 bubblewrap works there as installed. Inside the sandbox on WSL the Windows drives (`/mnt/c`),
 `/run/WSL` and `/mnt/wslg` are empty and Windows folders are gone from `PATH`, so the model's
 commands cannot read Windows files or start Windows programs; a project on a Windows drive still
