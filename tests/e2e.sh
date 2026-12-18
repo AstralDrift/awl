@@ -707,7 +707,7 @@ stop
 # 2j. the advisor tool (AWL_ADVISOR): a child awl on another model at its own server and key. The
 # parent's key never reaches that server; the files named are attached; AWL_ADVISOR_MAX caps the calls.
 mkdir -p "$W/adv"
-printf 'def check(a, b):\n    return a == b\n' >"$W/adv/auth.py"
+printf 'def check(a, b):\n    return a == b\nTOKEN = "%s"\n' "gh""p_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A" >"$W/adv/auth.py"
 echo '[{"content":"Use hmac.compare_digest."}]' >"$W/adv-big.json"
 serve "$W/adv-big.json"
 ALOG=$LOG APORT=$PORT APID=$SPID
@@ -750,11 +750,12 @@ EOF2
 serve "$W/adv-cmd.json"
 out=$(cd "$W/adv" && AWL_ADVISOR_CMD="cat >>$W/adv/stdin; echo login-expires-soon >&2; if grep -q FAILME $W/adv/stdin; then echo not-logged-in >&2; exit 3; fi; echo ADVICE-CMD" "$AWL" -p go 2>"$W/err")
 rc=$?
-python3 - "$LOG" "$W/adv/stdin" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "cmd done" ] && ok "advisor tool: AWL_ADVISOR_CMD gets the prompt on stdin, its stdout comes back; its stderr only when it fails" || bad "advisor command" "rc=$rc out=$out $(tail -3 "$W/err")"
+python3 - "$LOG" "$W/adv/stdin" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "cmd done" ] && ok "advisor tool: AWL_ADVISOR_CMD gets the prompt on stdin (a key in a file attached withheld), its stdout comes back; its stderr only when it fails" || bad "advisor command" "rc=$rc out=$out $(tail -3 "$W/err")"
 import json, sys
 small = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
 got = open(sys.argv[2]).read()
 assert "<question>\nreview this\n</question>" in got and "return a == b" in got, got
+assert 'TOKEN = "[REDACTED]"' in got and "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A" not in got, got  # a file attached for the advisor is redacted
 r = small[1]["messages"][-1]["content"]
 assert r.startswith("ADVICE-CMD\n[advisor: 2 of 3 calls left for this prompt]") and "login-expires" not in r, r
 r2 = small[2]["messages"][-1]["content"]
@@ -2795,6 +2796,12 @@ keys = {
     "sk": "sk" + "-proj-" + "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k",
     "slack": "xo" + "xb-" + "2741063" + "-48261957" + "-Zq9VbN3mK7wR",
     "jwt": "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0" + ".dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+    "stripe": "sk" + "_live_" + "51HqZ8kL2mN4pR6sT8vW0xY2zA4bC6",
+    "google": "AI" + "za" + "SyD4kL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k",
+    "gitlab": "gl" + "pat-" + "x7Kq2LmN4pR6sT8vW0yZ",
+    "hf": "hf" + "_" + "QzKpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSd",
+    "npm": "np" + "m_" + "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k",
+    "aws_secret_access_key": "wJalrXUtnFEMI" + "/K7MDENG/" + "bPxRfiCY" + "EXAMPLEKEY",
 }
 safe = [
     "sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
@@ -2846,7 +2853,7 @@ EOF
 sec_script "$W/sec-a"
 serve "$W/sec.json"
 out=$(cd "$W/sec" && XDG_STATE_HOME=$W/sec-a "$AWL" -p "show creds" 2>"$W/sec-err")
-check_secrets "$LOG" "$W/sec-a/awl/sessions" withheld && grep -q "withheld 7 credentials" "$W/sec-err" \
+check_secrets "$LOG" "$W/sec-a/awl/sessions" withheld && grep -q "withheld 13 credentials" "$W/sec-err" \
   && ok "credentials withheld from the model, the session and the view; look-alikes pass" || bad "credentials withheld" "$out $(tail -3 "$W/sec-err")"
 stop
 sec_script "$W/sec-b"

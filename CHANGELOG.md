@@ -17,6 +17,22 @@ reply had arrived ended the run, though nothing of the reply had been kept or ru
 failure before the first token, with the same backoff, and the note says the text shown so far is dropped;
 `awl -p` that already printed some of the text still fails, so its output is never the cut text and then the reply.
 
+**SIGTERM, SIGHUP and SIGQUIT put the terminal back before awl exits**, and `Ctrl-\` no longer ends awl
+during a turn. A closed terminal window, a `kill` or `Ctrl-\` left the shell raw, with no echo and on the
+alternate screen; now awl leaves the full screen and the agents view, turns paste and mouse reports off and
+exits 128 plus the signal's number. `awl -p` is unchanged: those signals still end it at once.
+
+**More keys are withheld from the model** ([docs/safety.md](docs/safety.md)): AWS secret keys (after a name
+such as `aws_secret_access_key=` or `"SecretAccessKey":`, or within 160 bytes after an access key id),
+Stripe (`sk_live_`, `rk_live_` and their test keys) and Google (`AIza`) API keys, and GitLab (`glpat-`),
+Hugging Face (`hf_`) and npm (`npm_`) tokens. A key cut in two where long output is cut short (a command's
+first 8 KB and last 12 KB, a line over 2000 bytes, an MCP result over 48 KB, an agy answer at its cap) no longer gets through in pieces: the key bytes on each
+side of the cut go with it. The files the model attaches for the advisor are redacted too; they went to the
+other model as they were.
+
+**An edit keeps a CRLF file's line endings** when the text it replaces is one line: the new text's lines
+ended in a bare `\n` and the file had both endings. The new text takes the ending of the line it lands on.
+
 **A server's empty error no longer crashes awl.** An event-stream line that is only `data:`, or an error with an
 empty message, ended awl with `awl: panic: mmap`; it is now reported and retried like any other server error.
 

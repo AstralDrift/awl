@@ -12,6 +12,7 @@ const Str = @import("jint.zig").Str;
 const agy = @import("agy.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
+const redact = @import("redact.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -740,6 +741,7 @@ fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, model: []const
     const ok = agy.report(parsed, model, stdout, eb[0..en], last_exit, out);
     if (out.len >= out.cap) { // Buf stops at its capacity
         out.len = @min(out.len, base + out_cap - 400);
+        out.len -= redact.edge(out.items()[base..]); // a key cut in two goes with the cut
         out.add("\n[… agy's answer was cut here; ask it for the rest in a follow-up (its conversation) …]");
     }
     return ok;
@@ -831,7 +833,7 @@ const advisor_preamble =
 ;
 
 /// The advisor's prompt: the preamble, the question, then each of `files` as read shows it (the same
-/// path checks, redaction and size cap), up to 8 files.
+/// path checks and size cap), up to 8 files. Redacted as a tool result is: it leaves for another model.
 fn advisorPrompt(question: []const u8, files: []const Str, out: *Buf) error{Cancel}!void {
     out.add(advisor_preamble);
     out.add("\n\n<question>\n");
@@ -849,6 +851,7 @@ fn advisorPrompt(question: []const u8, files: []const Str, out: *Buf) error{Canc
         out.add("\n</file>");
     }
     if (files.len > 8) out.print("\n\n({d} more files were named; only the first 8 are attached)", .{files.len - 8});
+    if (redact.on) out.len = redact.scan(out.items()).len;
 }
 
 fn xmlAttr(out: *Buf, s: []const u8) void {
@@ -1771,7 +1774,7 @@ fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         if (shown == 0 or ln % 10 == 0) out.print("{d}→", .{ln});
         const line = std.mem.trimEnd(u8, line0, "\r");
         if (line.len > 2000) {
-            out.add(line[0..2000]);
+            out.add(line[0 .. 2000 - redact.edge(line[0..2000])]); // a key cut in two goes with the cut
             out.add("…");
         } else out.add(line);
         out.byte('\n');
@@ -2070,21 +2073,10 @@ fn editFile(path: []const u8, pairs: []const Pair, out: *Buf) bool {
     };
     const m = mapFile(path) catch |e| return errMsg(out, "edit", path, e);
     defer m.deinit();
-    // CRLF files: models write \n; match and replace in the file's own line endings.
     var conv = Buf.init(1 << 30);
     defer conv.free();
     var fixed: [max_edits]Pair = undefined;
-    const crlf = std.mem.indexOf(u8, m.bytes, "\r\n") != null;
-    for (pairs, 0..) |p, k| {
-        fixed[k] = p;
-        if (crlf and std.mem.indexOf(u8, m.bytes, p.old) == null) {
-            const o0 = conv.len;
-            toCrlf(p.old, &conv);
-            const n0 = conv.len;
-            toCrlf(p.new, &conv);
-            fixed[k] = .{ .old = conv.items()[o0..n0], .new = conv.items()[n0..] };
-        }
-    }
+    for (pairs, 0..) |p, k| fixed[k] = crlfPair(m.bytes, p, &conv);
     // Models writing raw tool arguments (XML formats) sometimes escape quotes as if in JSON: t[\"due\"].
     // When the text as sent is not there but the unescaped text occurs exactly once, use that (new text too).
     var unesc = false;
@@ -2122,18 +2114,11 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
     }
     const m = mapFile(path) catch |e| return errMsg(out, "edit", path, e);
     defer m.deinit();
-    var ob = Buf.init(old.len * 2 + 16);
-    var nb_ = Buf.init(new.len * 2 + 16);
-    defer ob.free();
-    defer nb_.free();
-    var o = old;
-    var nw = new;
-    if (std.mem.indexOf(u8, m.bytes, old) == null and std.mem.indexOf(u8, m.bytes, "\r\n") != null) {
-        toCrlf(old, &ob);
-        toCrlf(new, &nb_);
-        o = ob.items();
-        nw = nb_.items();
-    }
+    var conv = Buf.init((old.len + new.len) * 2 + 16);
+    defer conv.free();
+    const f = crlfPair(m.bytes, .{ .old = old, .new = new }, &conv);
+    const o = f.old;
+    const nw = f.new;
     const count = std.mem.count(u8, m.bytes, o);
     if (count == 0) {
         out.print("old_string not found in {s}.", .{path});
@@ -2152,6 +2137,21 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
     if (!write(path, &.{body.items()}, out)) return false;
     out.print("replaced {d} occurrences in {s}", .{ count, path });
     return true;
+}
+
+/// CRLF files: models write \n. The new text takes the ending of the line the old text is found on
+/// as sent; old text not found as sent is looked for with \r\n.
+fn crlfPair(file: []const u8, p: Pair, conv: *Buf) Pair {
+    const at = std.mem.indexOf(u8, file, p.old);
+    if (at) |x| {
+        const e = std.mem.indexOfScalarPos(u8, file, x, '\n') orelse std.mem.lastIndexOfScalar(u8, file[0..x], '\n') orelse return p;
+        if (e == 0 or file[e - 1] != '\r') return p;
+    } else if (std.mem.indexOf(u8, file, "\r\n") == null) return p;
+    const o0 = conv.len;
+    if (at == null) toCrlf(p.old, conv);
+    const n0 = conv.len;
+    toCrlf(p.new, conv);
+    return .{ .old = if (at == null) conv.items()[o0..n0] else p.old, .new = conv.items()[n0..] };
 }
 
 fn toCrlf(s: []const u8, out: *Buf) void {
@@ -2683,6 +2683,15 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
     if (log_fd >= 0) sys.close(log_fd);
     if (tn > 0) {
+        const len = @min(tn, tail_cap);
+        const start = tn - len;
+        var i: usize = 0;
+        if (dropped > 0) { // a key cut in two by the omission matches no shape: both halves go with it
+            const h = redact.edge(out.items()[base..]);
+            out.len -= h;
+            while (redact.on and i < @min(len, 1024) and redact.keyByte(tail_ring[(start + i) % tail_cap])) i += 1;
+            dropped += h + i;
+        }
         if (dropped > 0) {
             if (log_fd >= 0) {
                 out.print("\n[… {d} bytes omitted; full output ({d} bytes) in {s} …]\n", .{ dropped, total, log_path });
@@ -2690,9 +2699,6 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
                 out.print("\n[… {d} bytes of the answer omitted; a follow-up (its session) can ask for that part …]\n", .{dropped});
             } else out.print("\n[… {d} bytes omitted …]\n", .{dropped});
         }
-        const len = @min(tn, tail_cap);
-        const start = tn - len;
-        var i: usize = 0;
         while (i < len) : (i += 1) out.byte(tail_ring[(start + i) % tail_cap]);
     }
     if (adopted) {
@@ -2792,6 +2798,20 @@ test "edit and read on a CRLF file" {
     try t.expectEqualStrings("1→def f():\n    return 2\n", out.items());
     var fb: [64]u8 = undefined;
     try t.expectEqualStrings("def f():\r\n    return 2\r\n", try sys.readFile(f, &fb));
+    // one line found as sent, new text of two lines: they end in \r\n like the rest
+    out.reset();
+    try t.expect(edit(f, "    return 2", "    x = 2\n    return x", &out));
+    try t.expectEqualStrings("def f():\r\n    x = 2\r\n    return x\r\n", try sys.readFile(f, &fb));
+    out.reset();
+    try t.expect(replaceAll(f, "x", "y\n#", &out));
+    try t.expectEqualStrings("def f():\r\n    y\r\n# = 2\r\n    return y\r\n#\r\n", try sys.readFile(f, &fb));
+    // both endings in one file: the new text takes the ending of the line the old text is on
+    var gb: [128]u8 = undefined;
+    const g = try std.fmt.bufPrint(&gb, "{s}/mixed.txt", .{d});
+    try t.expect(write(g, &.{"a\r\nb\nc\r\n"}, &out));
+    try t.expect(edit(g, "b", "b1\nb2", &out));
+    try t.expect(edit(g, "c", "c1\nc2", &out));
+    try t.expectEqualStrings("a\r\nb1\nb2\nc1\r\nc2\r\n", try sys.readFile(g, &fb));
 }
 
 test "write, read, edit" {
@@ -2860,6 +2880,20 @@ test "read without a limit: a line that does not fit ends what is shown, no gap"
     out.reset();
     try t.expect(try read(f, 631, 1, &out, true));
     try t.expect(std.mem.startsWith(u8, out.items(), "631→xxx"));
+}
+
+test "read: a key cut in two at a long line's cut goes with the cut" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var pb: [128]u8 = undefined;
+    const f = try std.fmt.bufPrint(&pb, "{s}/long.txt", .{d});
+    const key = "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A";
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    try t.expect(write(f, &.{" " ** 1990 ++ key ++ " tail\n"}, &out)); // the cut at 2000 is 10 bytes into the key
+    out.reset();
+    try t.expect(try read(f, 1, 1, &out, true));
+    try t.expect(std.mem.startsWith(u8, out.items(), "1→" ++ " " ** 1990 ++ "…\n"));
 }
 
 test "edit: several changes in one call, all or nothing" {
@@ -3227,6 +3261,21 @@ test "spawn: output, exit code, truncation, timeout kills grandchild" {
     try t.expect(!try spawn(&a3, 300, &out, .bash, false, null));
     try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
     try t.expect(std.mem.indexOf(u8, out.items(), "timed out") != null);
+}
+
+test "spawn: a key cut in two at the kept head or tail goes with the cut" {
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    const key = "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A";
+    // the head keeps 8192 bytes: the first key is cut 12 bytes in; the tail keeps 12288: the second, 22 bytes in
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "printf '%8180s' ''; printf " ++ key ++ "; printf '%20000s' ''; printf " ++ key ++ "; printf '%12270s' ''" };
+    try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+    const o = out.items();
+    try t.expect(std.mem.indexOf(u8, o, "bytes omitted") != null);
+    try t.expect(std.mem.indexOf(u8, o, key[0..6]) == null and std.mem.indexOf(u8, o, key[22..28]) == null);
+    const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
+    var zb: [128]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart..std.mem.indexOfPos(u8, o, pstart, " …]").?]), 0);
 }
 
 test "number arguments: plain, quoted and 1.0" {

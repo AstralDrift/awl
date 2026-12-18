@@ -92,6 +92,12 @@ tests/sandbox.sh | a socket among 20000 files is still hidden | sockets under /t
 tests/sandbox.sh | more sockets than can be hidden | the sandbox refuses to start instead of starting with fewer masks
 tests/sandbox.sh | awl killed: its command and its background job die | background jobs never outlive awl
 tests/e2e.sh | credentials withheld from the model, the session and the view | credentials in tool output are withheld from the model and the session file
+src/redact.zig | test "an AWS secret key: after its name, or after a key id" | AWS secret keys are withheld
+src/redact.zig | test "Stripe, Google, GitLab, Hugging Face and npm keys" | Stripe and Google API keys and GitLab, Hugging Face and npm tokens are withheld
+src/tools.zig | test "spawn: a key cut in two at the kept head or tail goes with the cut" | where a command's output is cut short, a key cut in two goes with the cut
+src/tools.zig | test "read: a key cut in two at a long line's cut goes with the cut" | where a line read shows is cut short, a key cut in two goes with the cut
+src/mcp.zig | a key cut in two by the cap goes with the cut | where an MCP result is cut short, a key cut in two goes with the cut
+tests/e2e.sh | a key in a file attached withheld | the files the model attaches for the advisor are redacted too
 tests/e2e.sh | a resumed session written before redaction does not send its keys | a resumed session written before is redacted too
 tests/sandbox.sh | ESCAPED-gitmove | .git cannot be moved or replaced with another repository by a command
 tests/sandbox.sh | ESCAPED-gitfile | a .git file (a linked worktree, a submodule) is read-only to commands

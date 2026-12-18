@@ -259,8 +259,11 @@ pub fn keyTick() void {
     f();
 }
 
-/// SIGINT and SIGPIPE are blocked; SIGINT is read from this fd instead.
+/// SIGINT and SIGPIPE are blocked; SIGINT is read from this fd instead. The TUI adds SIGTERM,
+/// SIGQUIT and SIGHUP (catchQuit): drainSignals then runs `on_quit` (the terminal put back) and
+/// exits 128+N, wherever a wait polled the fd.
 pub var sigfd: fd_t = -1;
+pub var on_quit: ?*const fn () void = null;
 pub fn setupSignals() void {
     var set = linux.sigemptyset();
     linux.sigaddset(&set, .INT);
@@ -270,9 +273,24 @@ pub fn setupSignals() void {
     linux.sigaddset(&only_int, .INT);
     sigfd = @intCast(check(linux.signalfd(-1, &only_int, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC)) catch return);
 }
+pub fn catchQuit(f: *const fn () void) void {
+    var set = linux.sigemptyset();
+    for ([_]linux.SIG{ .INT, .TERM, .QUIT, .HUP }) |g| linux.sigaddset(&set, g);
+    // the same fd, a wider mask; blocked only once the fd reads them, or they would never arrive
+    if (sigfd < 0 or linux.errno(linux.signalfd(sigfd, &set, 0)) != .SUCCESS) return;
+    on_quit = f;
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+}
 pub fn drainSignals() void {
     var info: [4]linux.signalfd_siginfo = undefined;
-    while (linux.errno(linux.read(sigfd, @ptrCast(&info), @sizeOf(@TypeOf(info)))) == .SUCCESS) {}
+    while (true) {
+        const rc = linux.read(sigfd, @ptrCast(&info), @sizeOf(@TypeOf(info)));
+        if (linux.errno(rc) != .SUCCESS or rc == 0) break;
+        for (info[0 .. rc / @sizeOf(linux.signalfd_siginfo)]) |i| if (i.signo != @intFromEnum(linux.SIG.INT)) {
+            if (on_quit) |f| f();
+            exit(@intCast(128 + (i.signo & 63)));
+        };
+    }
 }
 /// Unblock everything; called in a forked child before execve.
 pub fn unblockAll() void {

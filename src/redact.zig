@@ -2,14 +2,17 @@
 //! high-confidence credential shapes with a marker, in place, before they reach the model, the
 //! session file or its view. On every endpoint: a localhost AWL_URL can be a proxy to a cloud model,
 //! and session files stay on disk. AWL_REDACT=off sends tool output as is.
-//! Shapes: PEM private key blocks, AWS access key ids, GitHub tokens, sk- API keys (OpenAI, Anthropic,
-//! OpenRouter), Slack tokens, JWTs. Each must start a word, so "task-…" or a base64 blob never match.
+//! Shapes: PEM private key blocks, AWS access key ids and secret keys, GitHub tokens, sk- API keys (OpenAI,
+//! Anthropic, OpenRouter), Stripe and Google API keys, Slack tokens, JWTs, GitLab, Hugging Face and npm
+//! tokens. Each must start a word, so "task-…" or a base64 blob never match. An AWS secret key is 40
+//! bytes of base64 with no prefix: it counts after a name that says so (aws_secret_access_key=,
+//! "SecretAccessKey": ) or within 160 bytes after an access key id (the CSV the console hands out).
 const std = @import("std");
 
 pub const marker = "[REDACTED]";
 pub var on = true;
 
-pub const kinds = [_][]const u8{ "private key", "AWS key", "GitHub token", "API key", "Slack token", "JWT" };
+pub const kinds = [_][]const u8{ "private key", "AWS key", "GitHub token", "API key", "Slack token", "JWT", "access token" };
 
 pub const Result = struct {
     len: usize,
@@ -17,10 +20,11 @@ pub const Result = struct {
     kinds: u8 = 0, // bit k: kinds[k] was found
 };
 
-/// Bytes that can start a shape: everything else is copied without a look.
+/// Bytes that can start a shape (and any letter that starts a word, for a name ending in secret
+/// access key): everything else is copied without a look.
 const first = blk: {
     var tab = [_]bool{false} ** 256;
-    for ("-Agsxe") |c| tab[c] = true;
+    for ("-AgsxeaShnr") |c| tab[c] = true;
     break :blk tab;
 };
 
@@ -33,18 +37,23 @@ pub fn scan(b: []u8) Result {
     // the two bytes before b[i] as they were (b[w..] is being overwritten behind us)
     var p1: u8 = ' ';
     var p2: u8 = ' ';
+    var near: usize = 0; // an AWS key id ended just before: its secret key may follow, up to here
     while (i < b.len) {
         const c = b[i];
-        if (first[c]) {
+        if (first[c] or i < near or (std.ascii.isAlphabetic(c) and (!word(p1) or p2 == '\\'))) { // any word: a name ending in secret access key
             const start = !word(p1) or (p2 == '\\' and (p1 == 'n' or p1 == 't' or p1 == 'r')); // \n in JSON text (a resumed session)
-            if (match(b, i, start)) |m| {
+            const b64 = p1 == '/' or p1 == '+' or p1 == '='; // in a longer base64 run or a path: no secret key starts here
+            if (match(b, i, start, i < near and !b64)) |m| {
                 p2 = b[i + m.len - 2];
                 p1 = b[i + m.len - 1];
+                std.mem.copyForwards(u8, b[w..][0..m.keep], b[i..][0..m.keep]); // the name before a secret key
+                w += m.keep;
                 @memcpy(b[w..][0..marker.len], marker);
                 w += marker.len;
                 i += m.len;
                 r.hits += 1;
                 r.kinds |= @as(u8, 1) << m.kind;
+                if (m.kind == 1) near = i + 160;
                 continue;
             }
         }
@@ -58,19 +67,38 @@ pub fn scan(b: []u8) Result {
     return r;
 }
 
-const Match = struct { len: usize, kind: u3 };
+/// `keep`: bytes at the start copied as they are (a secret key's name), the rest replaced.
+const Match = struct { len: usize, kind: u3, keep: usize = 0 };
 
-fn match(b: []const u8, i: usize, start: bool) ?Match {
+/// A prefix, then `min` or more letters and digits (with `-` and `_` too where `dash`).
+const Tok = struct { p: []const u8, min: u8, kind: u3, dash: bool = false };
+const toks = [_]Tok{
+    .{ .p = "AIza", .min = 35, .kind = 3, .dash = true }, // Google API key
+    .{ .p = "sk_live_", .min = 20, .kind = 3 }, // Stripe: secret and restricted keys, live and test
+    .{ .p = "sk_test_", .min = 20, .kind = 3 },
+    .{ .p = "rk_live_", .min = 20, .kind = 3 },
+    .{ .p = "rk_test_", .min = 20, .kind = 3 },
+    .{ .p = "glpat-", .min = 20, .kind = 6, .dash = true }, // GitLab
+    .{ .p = "hf_", .min = 30, .kind = 6 }, // Hugging Face
+    .{ .p = "npm_", .min = 36, .kind = 6 },
+};
+
+fn match(b: []const u8, i: usize, start: bool, near: bool) ?Match {
     const s = b[i..];
     if (s[0] == '-') return if (pem(s)) |n| .{ .len = n, .kind = 0 } else null;
     if (!start) return null;
+    for (toks) |k| if (std.mem.startsWith(u8, s, k.p)) {
+        const n = if (k.dash) run(s, k.p.len, b64url) else run(s, k.p.len, std.ascii.isAlphanumeric);
+        if (n >= k.min) return .{ .len = k.p.len + n, .kind = k.kind };
+    };
+    if (near and awsSecret(s)) return .{ .len = 40, .kind = 1 };
     return switch (s[0]) {
-        'A' => if (aws(s)) .{ .len = 20, .kind = 1 } else null,
+        'A' => if (aws(s)) .{ .len = 20, .kind = 1 } else awsNamed(s),
         'g' => if (github(s)) |n| .{ .len = n, .kind = 2 } else null,
-        's' => if (skKey(s)) |n| .{ .len = n, .kind = 3 } else null,
+        's' => if (skKey(s)) |n| .{ .len = n, .kind = 3 } else awsNamed(s),
         'x' => if (slack(s)) |n| .{ .len = n, .kind = 4 } else null,
         'e' => if (jwt(s)) |n| .{ .len = n, .kind = 5 } else null,
-        else => null,
+        else => if (std.ascii.isAlphabetic(s[0])) awsNamed(s) else null, // MY_AWS_SECRET_ACCESS_KEY=, TF_VAR_aws_secret_access_key=
     };
 }
 
@@ -79,6 +107,18 @@ fn word(c: u8) bool {
 }
 fn b64url(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
+}
+/// A byte a key can hold: a cut through a run of these may have cut a key in two.
+pub fn keyByte(c: u8) bool {
+    return b64url(c) or c == '.' or c == '+' or c == '/' or c == '=';
+}
+/// Output cut short (a long command's kept head and tail, a long line) may cut a key in two, and
+/// neither half matches a shape: the key bytes that run up to the end of `s` (at most 1024) go with
+/// what was cut. Returns how many.
+pub fn edge(s: []const u8) usize {
+    var n: usize = 0;
+    while (on and n < @min(s.len, 1024) and keyByte(s[s.len - 1 - n])) n += 1;
+    return n;
 }
 fn run(s: []const u8, from: usize, comptime ok: fn (u8) bool) usize {
     var j = from;
@@ -118,6 +158,40 @@ fn aws(s: []const u8) bool {
     if (s.len < 20 or !(std.mem.startsWith(u8, s, "AKIA") or std.mem.startsWith(u8, s, "ASIA"))) return false;
     for (s[4..20]) |c| if (!(std.ascii.isUpper(c) or std.ascii.isDigit(c))) return false;
     return s.len == 20 or !word(s[20]);
+}
+
+/// An AWS secret access key: 40 bytes of base64 with upper and lower case (a hex digest has one),
+/// then no more of it.
+fn awsSecret(s: []const u8) bool {
+    if (s.len < 40 or (s.len > 40 and (word(s[40]) or s[40] == '/' or s[40] == '+' or s[40] == '='))) return false;
+    var up = false;
+    var low = false;
+    for (s[0..40]) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '/' or c == '+')) return false;
+        up = up or std.ascii.isUpper(c);
+        low = low or std.ascii.isLower(c);
+    }
+    return up and low;
+}
+
+/// A name ending in secret access key, any case, `_` or none (AWS_SECRET_ACCESS_KEY, SecretAccessKey),
+/// then `=` or `:` (quotes and spaces around it), then the key: the name stays.
+fn awsNamed(s: []const u8) ?Match {
+    const id = run(s, 0, word);
+    const want = "secretaccesskey";
+    var k: usize = want.len;
+    var j = id;
+    while (k > 0 and j > 0) : (j -= 1) {
+        const c = std.ascii.toLower(s[j - 1]);
+        if (c == '_') continue;
+        if (c != want[k - 1]) return null;
+        k -= 1;
+    }
+    if (k > 0) return null;
+    var v = id;
+    var set = false;
+    while (v < @min(s.len, id + 8) and std.mem.indexOfScalar(u8, " \t\"'\\:=", s[v]) != null) : (v += 1) set = set or s[v] == '=' or s[v] == ':';
+    return if (set and awsSecret(s[v..])) .{ .len = v + 40, .kind = 1, .keep = v } else null;
 }
 
 /// ghp_/gho_/ghu_/ghs_/ghr_ + 36 or more, or github_pat_ + 22 or more.
@@ -208,6 +282,47 @@ test "each shape is replaced; the text around it is kept" {
     try expectScan("Bearer " ++ jw ++ ".", "Bearer [REDACTED].", 1);
     try expectScan("key:\n" ++ pem_key ++ "\nafter", "key:\n[REDACTED]\nafter", 1);
     try expectScan(aws_id ++ " " ++ ghp, "[REDACTED] [REDACTED]", 2);
+}
+
+const stripe = "sk" ++ "_live_" ++ "51HqZ8kL2mN4pR6sT8vW0xY2zA4bC6";
+const google = "AI" ++ "za" ++ "SyD4kL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k";
+const gitlab = "gl" ++ "pat-" ++ "x7Kq2LmN4pR6sT8vW0yZ";
+const hf = "hf" ++ "_" ++ "QzKpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSd";
+const npm = "np" ++ "m_" ++ "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k";
+const aws_secret = "wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY";
+
+test "Stripe, Google, GitLab, Hugging Face and npm keys" {
+    try expectScan("STRIPE=" ++ stripe ++ " GOOGLE=" ++ google, "STRIPE=[REDACTED] GOOGLE=[REDACTED]", 2);
+    try expectScan("r" ++ stripe[1..] ++ "\n" ++ gitlab ++ "\n" ++ hf ++ "\n" ++ npm, "[REDACTED]\n[REDACTED]\n[REDACTED]\n[REDACTED]", 4);
+    var nb: [128]u8 = undefined;
+    try t.expectEqualStrings("API key, access token", names(0b1001000, &nb));
+    const same = [_][]const u8{ "hf_hub_download huggingface_hub npm_config_cache_folder_for_this_project_build", "sk_live_short AIzaShort glpat-x" };
+    for (same) |x| try expectScan(x, x, 0);
+}
+
+test "an AWS secret key: after its name, or after a key id" {
+    try expectScan("aws_secret_access_key = " ++ aws_secret ++ "\n", "aws_secret_access_key = [REDACTED]\n", 1);
+    try expectScan("export AWS_SECRET_ACCESS_KEY=" ++ aws_secret, "export AWS_SECRET_ACCESS_KEY=[REDACTED]", 1);
+    try expectScan("{\"SecretAccessKey\": \"" ++ aws_secret ++ "\"}", "{\"SecretAccessKey\": \"[REDACTED]\"}", 1);
+    try expectScan("MY_AWS_SECRET_ACCESS_KEY=" ++ aws_secret, "MY_AWS_SECRET_ACCESS_KEY=[REDACTED]", 1);
+    try expectScan("TF_VAR_aws_secret_access_key: " ++ aws_secret, "TF_VAR_aws_secret_access_key: [REDACTED]", 1);
+    try expectScan("user," ++ aws_id ++ "," ++ aws_secret ++ "\n", "user,[REDACTED],[REDACTED]\n", 2);
+    try expectScan(aws_id ++ "\n" ++ aws_secret ++ ".", "[REDACTED]\n[REDACTED].", 2);
+    // 40 bytes of base64 alone, a hex digest beside a key id, a name with no value: kept
+    const same = [_][]const u8{
+        aws_secret ++ " alone",
+        aws_id[0..19] ++ " " ++ aws_secret,
+        "aws_secret_access_key = (unset) secret_access_key",
+    };
+    for (same) |x| try expectScan(x, x, 0);
+    // after a key id, the tail of a longer base64 run or a path is not a secret key
+    try expectScan(aws_id ++ " x/" ++ aws_secret ++ " a+" ++ aws_secret ++ " =" ++ aws_secret, "[REDACTED] x/" ++ aws_secret ++ " a+" ++ aws_secret ++ " =" ++ aws_secret, 1);
+    try expectScan(aws_id ++ " 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "[REDACTED] 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", 1);
+}
+
+test "edge: the key bytes at a cut" {
+    try t.expectEqual(@as(usize, 12), edge("output: " ++ ghp[0..12]));
+    try t.expectEqual(@as(usize, 0), edge("done\n"));
 }
 
 test "a PEM block cut off before END runs to the end of the key body" {

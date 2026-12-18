@@ -19,6 +19,7 @@ const sys = @import("sys.zig");
 const http = @import("http.zig");
 const sandbox = @import("sandbox.zig");
 const bufm = @import("buf.zig");
+const redact = @import("redact.zig");
 const Buf = bufm.Buf;
 
 pub const max_servers = 16;
@@ -1034,18 +1035,21 @@ pub fn render(a: std.mem.Allocator, name: []const u8, result: []const u8, out: *
         } else if (std.mem.eql(u8, ty, "resource_link")) {
             out.print("[link {s}]", .{str(a, get(a, c, "uri")) orelse "?"});
         } else out.print("[{s} content, not shown]", .{ty[0..@min(ty.len, 40)]});
-        const room = (base + result_cap) -| out.len;
-        if (text.len > room) cut += text.len - room;
-        out.add(text[0..@min(text.len, room)]);
+        cut += capped(out, text, (base + result_cap) -| out.len);
     }
     if (parts == 0) if (structured) |sc| {
-        const room = (base + result_cap) -| out.len;
-        if (sc.len > room) cut += sc.len - room;
-        out.add(sc[0..@min(sc.len, room)]);
+        cut += capped(out, sc, (base + result_cap) -| out.len);
     };
     if (cut > 0) out.print("\n[… {d} bytes of the result left out …]", .{cut});
     if (out.len == base) out.add(if (is_error) "the tool reported an error, with no text" else "(no output)");
     return !is_error;
+}
+
+/// As much of `s` as fits in `room`; a key cut in two goes with the cut. Returns the bytes left out.
+fn capped(out: *Buf, s: []const u8, room: usize) usize {
+    const keep = if (s.len > room) room - redact.edge(s[0..room]) else s.len;
+    out.add(s[0..keep]);
+    return s.len - keep;
 }
 
 /// Standard base64 into `dst` (std.base64's decoder is 5 KB of code here); null at a bad byte.
@@ -1513,9 +1517,13 @@ test "render: text, a resource, links and other kinds named, isError, the size c
     try tst.expect(render(fb.allocator(), "s__t", "{}", &o));
     try tst.expectEqualStrings("(no output)", o.items());
     o.reset();
-    const long = "{\"content\":[{\"type\":\"text\",\"text\":\"" ++ "z" ** (result_cap + 10) ++ "\"}]}";
+    const long = "{\"content\":[{\"type\":\"text\",\"text\":\"" ++ "z " ** (result_cap / 2 + 5) ++ "\"}]}";
     try tst.expect(render(fb.allocator(), "s__t", long, &o));
-    try tst.expect(std.mem.endsWith(u8, o.items(), "z\n[… 10 bytes of the result left out …]"));
+    try tst.expect(std.mem.endsWith(u8, o.items(), "z \n[… 10 bytes of the result left out …]"));
+    o.reset(); // a key cut in two by the cap goes with the cut
+    const key = "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A";
+    try tst.expect(render(fb.allocator(), "s__t", "{\"content\":[{\"type\":\"text\",\"text\":\"" ++ " " ** (result_cap - 6) ++ key ++ " end\"}]}", &o));
+    try tst.expect(std.mem.endsWith(u8, o.items(), " \n[… 44 bytes of the result left out …]"));
 }
 
 test "a real server: start, list, call, a crash reported; stop leaves no process" {
