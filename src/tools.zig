@@ -682,7 +682,10 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
             if (!try networkApproved(name, p.url.v, out)) return r;
             verdict.network = true;
         } else if (!try gate(name, false, p.url.v, out)) return r;
-        r.ok = try fetch(p.url.v, out);
+        // The yes above was for this URL: a redirect to another site is followed only where fetch
+        // runs without asking (Full access; the network on, or no sandbox, in a mode that does not ask).
+        const any_site = if (sandbox.on and !sandbox.net) mode == .full else !modeAsks(false);
+        r.ok = try fetch(p.url.v, out, any_site);
     } else if (mcp.tool(name)) |i| {
         sum(&r, name, "{s}", .{args});
         if (!try mcpApproved(name, args, out)) return r;
@@ -1300,8 +1303,10 @@ fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool
 }
 
 /// fetch: GET `url0`, following up to 5 redirects; the body (HTML as plain text) is saved to
-/// /tmp/awl-PID-N.txt and shown the way read shows that file.
-fn fetch(url0: []const u8, out: *Buf) error{Cancel}!bool {
+/// /tmp/awl-PID-N.txt and shown the way read shows that file. A redirect to another site (scheme,
+/// host or port) is followed only when `any_site`; otherwise the model is told where it leads, so a
+/// fetch of that URL is asked about on its own.
+fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     const keep_idle = http.idle_ms;
     http.idle_ms = 30_000; // a stalled site ends the call, not the session
     defer http.idle_ms = keep_idle;
@@ -1329,12 +1334,21 @@ fn fetch(url0: []const u8, out: *Buf) error{Cancel}!bool {
         if (status >= 300 and status < 400 and loc.len > 0) {
             if (hops == 5) return fetchErr(out, url, "more than 5 redirects");
             const nb = &ub[hops % 2]; // url may live in the other one
-            url = if (std.mem.indexOf(u8, loc, "://") != null)
+            // absolute only by its scheme (a query such as /login?next=https://x stays relative);
+            // "//host/path" keeps the scheme and goes to that host
+            const dest = if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://"))
                 std.fmt.bufPrint(nb, "{s}", .{loc}) catch return fetchErr(out, url, "redirect URL too long")
+            else if (std.mem.startsWith(u8, loc, "//"))
+                std.fmt.bufPrint(nb, "{s}:{s}", .{ u_s[0 .. host_at - 3], loc }) catch return fetchErr(out, url, "redirect URL too long")
             else if (std.mem.startsWith(u8, loc, "/"))
                 std.fmt.bufPrint(nb, "{s}{s}", .{ u_s[0..slash], loc }) catch return fetchErr(out, url, "redirect URL too long")
             else
                 std.fmt.bufPrint(nb, "{s}/{s}", .{ u_s[0..if (slash < u_s.len) std.mem.lastIndexOfScalar(u8, u_s, '/').? else slash], loc }) catch return fetchErr(out, url, "redirect URL too long");
+            if (!redirectOk(url0, dest, any_site)) {
+                out.print("not fetched: {s} redirects (HTTP {d}) to another site: {s}. The user allowed only the URL asked about; fetch the new URL to ask for it.", .{ url, status, dest });
+                return false;
+            }
+            url = dest;
             continue;
         }
         html = resp.html;
@@ -1362,6 +1376,20 @@ fn fetch(url0: []const u8, out: *Buf) error{Cancel}!bool {
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}]\n", .{ status, url, text.len, if (html) " as text" else "", path });
     _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
+}
+
+/// "scheme://host[:port]" of an absolute URL, or "" when it has none.
+fn origin(url: []const u8) []const u8 {
+    const hb = (std.mem.indexOf(u8, url, "://") orelse return "") + 3;
+    return url[0 .. std.mem.indexOfAnyPos(u8, url, hb, "/?#") orelse url.len];
+}
+
+/// May fetch follow a redirect from what was asked for (`first`) to `next`? Within the same site
+/// always; to another only when the network runs without asking (`any_site`).
+fn redirectOk(first: []const u8, next: []const u8, any_site: bool) bool {
+    if (any_site) return true;
+    const a = origin(first);
+    return a.len > 0 and std.ascii.eqlIgnoreCase(a, origin(next));
 }
 
 fn tls_detail() []const u8 {
@@ -3334,4 +3362,17 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
         const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
         try t.expect(std.mem.indexOf(u8, bad, "/dl, which leads on through another link or a \"..\"") != null);
     }
+}
+
+test "fetch: a redirect to another site is not followed unless the network runs without asking" {
+    try t.expect(redirectOk("https://example.com/a", "https://EXAMPLE.com/b?x", false));
+    try t.expect(redirectOk("https://example.com", "https://example.com/", false));
+    try t.expect(!redirectOk("https://example.com/a", "https://evil.example/b", false));
+    try t.expect(!redirectOk("https://example.com/a", "http://example.com/a", false)); // scheme
+    try t.expect(!redirectOk("http://example.com/a", "http://example.com:8080/a", false)); // port
+    try t.expect(!redirectOk("https://example.com/a", "http://169.254.169.254/latest", false));
+    try t.expect(!redirectOk("https://example.com@evil.example/", "https://example.com/", false));
+    try t.expect(redirectOk("https://example.com/a", "http://127.0.0.1/", true));
+    try t.expectEqualStrings("https://h:1", origin("https://h:1?q#f"));
+    try t.expectEqualStrings("", origin("/relative"));
 }

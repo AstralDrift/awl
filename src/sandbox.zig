@@ -2085,6 +2085,8 @@ const env_deny = [_][]const u8{ "TOKEN", "KEY", "SECRET", "PASS", "AUTH", "CRED"
 /// May the model's commands see this variable? Allowlisted names, and none that look like secrets.
 pub fn envOk(name: []const u8) bool {
     if (secretName(name)) return false;
+    // mise's encoded record of what it set holds the values, tokens from [env] or _.file included
+    if (std.mem.eql(u8, name, "__MISE_DIFF")) return false;
     for (env_exact) |e| if (std.mem.eql(u8, name, e)) return true;
     for (env_prefix) |p| if (std.mem.startsWith(u8, name, p)) return true;
     return false;
@@ -2536,6 +2538,8 @@ test "sandbox: environment allowlist" {
     try t.expect(envOk("MISE_SHELL"));
     try t.expect(!envOk("GITHUB_TOKEN"));
     try t.expect(!envOk("MISE_GITHUB_TOKEN"));
+    try t.expect(!envOk("__MISE_DIFF"));
+    try t.expect(envOk("__MISE_ORIG_PATH"));
     try t.expect(!envOk("OPENAI_API_KEY"));
     try t.expect(!envOk("DBUS_SESSION_BUS_ADDRESS"));
     try t.expect(!envOk("SSH_AUTH_SOCK"));

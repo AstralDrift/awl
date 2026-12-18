@@ -2808,6 +2808,9 @@ class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/old":
             self.send_response(301); self.send_header("Location", "/spec.html"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if self.path == "/away":
+            port = self.server.server_port
+            self.send_response(301); self.send_header("Location", "http://awl-e2e.invalid:%d/spec.html" % port); self.send_header("Content-Length", "0"); self.end_headers(); return
         open("hits", "a").write(self.path + "\n")
         super().do_GET()
     def log_message(self, *a): pass
@@ -2828,6 +2831,18 @@ assert out.startswith("[HTTP 200 from http://127.0.0.1:"), out
 assert "/spec.html; " in out and "1→Spec\nFile format\nA page & its cells.\n" in out, out
 path = re.search(r"saved in (/tmp/awl-\d+-\d+\.txt)\]", out).group(1)
 assert open(path).read() == "Spec\nFile format\nA page & its cells.\n", open(path).read()
+EOF
+# a redirect to another site is not followed where fetch was allowed for one URL: Plan with no terminal
+# runs fetch without asking, but its yes is not "the network runs without asking"
+rm -f "$W/web/hits"
+printf '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://127.0.0.1:%s/away"}}]},{"content":"ok"}]' "$(cat "$W/web.port")" >"$W/fetchaway.json"
+serve "$W/fetchaway.json"
+(cd "$W" && AWL_SANDBOX=off AWL_MODE=plan "$AWL" -p "read the spec" >/dev/null 2>"$W/fetch.err")
+python3 - "$LOG" <<'EOF' && [ ! -e "$W/web/hits" ] && ok "fetch stops at a redirect to another site and names it" || bad "fetch redirect to another site" "$(ls "$W/web") $(tail -3 "$W/fetch.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+out = [x["content"] for x in m if x["role"] == "tool"][0]
+assert out.startswith("not fetched: http://127.0.0.1:") and "/away redirects (HTTP 301) to another site: http://awl-e2e.invalid:" in out, out
 EOF
 # an image fetched goes to the model as read shows an image file (the saved file is read)
 printf 'GIF89a\001\000\001\000\000\000\000;' >"$W/web/dot.gif"
