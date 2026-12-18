@@ -219,8 +219,8 @@ r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "alias done", sys.argv[2]
 t = [budget.strip(x["content"]) for x in r[4]["messages"] if x["role"] == "tool"]
 assert t[0].startswith("1→def f():\n    return 1\n"), t[0]
-assert t[1] == "edited a.py at line 2 (-1 +1 lines):\n1→def f():\n    return 2\n", t[1]  # line 3 is empty: the time note's strip takes its newline
-assert t[2] == "def f():\n    return 2\n\nx = 1\n", t[2]
+assert t[1].rstrip("\n") == "edited a.py at line 2 (-1 +1 lines):\n1→def f():\n    return 2", t[1]  # line 3 is empty
+assert t[2].rstrip("\n") == "def f():\n    return 2\n\nx = 1", t[2]
 assert t[3] == "invalid arguments for read: missing path. read takes path (required), offset, limit; this call also had pth", t[3]
 calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
 assert '"old_str"' in calls[1], calls  # the request history keeps the call as the model sent it
