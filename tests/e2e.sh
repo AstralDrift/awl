@@ -200,6 +200,33 @@ assert t[2][: m.start()].endswith("\n" + lines[a - 2] + "\n") and t[2][m.end():]
 EOF2
 stop
 
+# 2b. other harnesses' argument names work, an edit's result shows the changed lines, and an invalid call is told
+# every parameter the tool takes (#108, #109)
+mkdir -p "$W/aliasp"
+printf 'def f():\n    return 1\n\nx = 1\n' >"$W/aliasp/a.py"
+cat >"$W/alias.json" <<'EOF2'
+[{"tool_calls":[{"name":"read","arguments":{"file_path":"a.py"}}]},
+ {"tool_calls":[{"name":"edit","arguments":{"filePath":"a.py","old_str":"    return 1","new_str":"    return 2"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"cmd":"cat a.py"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"pth":"a.py"}}]},
+ {"content":"alias done"}]
+EOF2
+serve "$W/alias.json"
+out=$(cd "$W/aliasp" && "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/aliasp/a.py" <<'EOF2' && ok "file_path, filePath, old_str, cmd work; edit shows the changed lines; a bad call lists the parameters" || bad "argument aliases" "$out"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "alias done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[4]["messages"] if x["role"] == "tool"]
+assert t[0].startswith("1→def f():\n    return 1\n"), t[0]
+assert t[1] == "edited a.py at line 2 (-1 +1 lines):\n1→def f():\n    return 2\n\n", t[1]
+assert t[2] == "def f():\n    return 2\n\nx = 1\n", t[2]
+assert t[3] == "invalid arguments for read: missing path. read takes path (required), offset, limit; this call also had pth", t[3]
+calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+assert '"old_str"' in calls[1], calls  # the request history keeps the call as the model sent it
+EOF2
+stop
+
 # 2b. child processes get awl's env minus AWL_*: a bash `env` must not leak the key
 cat >"$W/env.json" <<'EOF'
 [{"tool_calls":[{"name":"bash","arguments":{"command":"env"}}]},
