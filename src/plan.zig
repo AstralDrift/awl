@@ -27,7 +27,7 @@ pub const Parsed = union(enum) { none, bad: []const u8, steps: []const Step };
 
 /// The bash tool's `then` property, spliced into its schema when AWL_PLAN=on (tools.schema).
 pub const schema_then =
-    \\,"then":{"type":"array","description":"commands to run after this one without another reply from you, in order: each runs only if the command before it exited with exit (default 0) and, with contains, printed that text; the first that does not stops the rest and you decide from its result. Only commands whose every word you know now; no network. At most 8; their results come back with this one's.","items":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"exit":{"type":"integer"},"contains":{"type":"string"}},"required":["command"]}}
+    \\,"then":{"type":"array","description":"commands to run after this one without another reply from you, in order: each runs only if the command before it exited with exit (default 0) and, with contains, printed that text; the first that does not stops the rest and you decide from its result. Only commands whose every word you know now; steps cannot ask for the network. At most 8; their results come back with this one's.","items":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"exit":{"type":"integer"},"contains":{"type":"string"}},"required":["command"]}}
 ;
 
 /// One step as the model wrote it: an object of command, timeout, exit and contains (any other key is
@@ -55,6 +55,10 @@ const Raw = struct {
                 else => return error.UnexpectedToken,
             };
             const eq = std.mem.eql;
+            if (try source.peekNextTokenType() == .null and !eq(u8, key, "command")) { // an optional field sent as null
+                _ = try source.next();
+                continue;
+            }
             if (eq(u8, key, "command")) {
                 r.command = (try jint.Str.jsonParse(a, source, o)).v;
             } else if (eq(u8, key, "timeout")) {
@@ -262,6 +266,8 @@ test "parse: steps, defaults, lenient numbers; bad shapes, too many, a repeated 
     try t.expect(p.steps[1].contains == null);
     try t.expect(parse("{\"command\":\"make\",\"then\":\"make test\"}", a, &into) == .bad);
     try t.expect(parse("{\"command\":\"make\",\"then\":null}", a, &into) == .none);
+    const nul = parse("{\"command\":\"make\",\"then\":[{\"command\":\"make test\",\"timeout\":null,\"exit\":null,\"contains\":null}]}", a, &into);
+    try t.expect(nul.steps[0].timeout == null and nul.steps[0].exit == 0 and nul.steps[0].contains == null);
     const bare = parse("{\"command\":\"make\",\"then\":[\"make test\",{\"command\":\"make lint\",\"exit\":2}]}", a, &into);
     try t.expectEqualStrings("make test", bare.steps[0].command);
     try t.expectEqual(@as(u32, 2), bare.steps[1].exit);

@@ -272,6 +272,25 @@ assert len(calls_shown) == 7 and "[then 3: echo four]" in lg, lg
 err = open(sys.argv[7], "rb").read()
 assert b"then 2 not run" in err and b"\x1b[2J" not in err, err  # the model's guard text never reaches the terminal
 EOF2
+# a finished background job's notice (it names the job's command) starts the next result: a contains guard
+# reads only what the command itself printed; awl log's totals count the steps
+cat >"$W/plan2.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; : PASS","background":true}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 1","then":[{"command":"echo x"},{"command":"touch bad","contains":"PASS"}]}}]},
+ {"content":"plan2 done"}]
+EOF2
+serve "$W/plan2.json"
+out=$(cd "$W/planp" && AWL_PLAN=on XDG_STATE_HOME=$W/plan2state "$AWL" -p go 2>/dev/null)
+logout=$(XDG_STATE_HOME=$W/plan2state "$AWL" log 1 2>&1)
+python3 - "$LOG" "$out" "$W/planp" "$logout" <<'EOF2' && ok "AWL_PLAN: a contains guard does not read a background job's notice; awl log counts the steps" || bad "AWL_PLAN job notice" "$out"
+import json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "plan2 done", sys.argv[2]
+t = [x["content"] for x in r[-1]["messages"] if x["role"] == "tool"][-1]
+assert "(sleep 0.3; : PASS) exited" in t and "[then 2 not run: the output before it does not contain" in t, t
+assert not os.path.exists(sys.argv[3] + "/bad"), os.listdir(sys.argv[3])
+assert "commands run: 3" in sys.argv[4], sys.argv[4]  # the job, the call, its one step that ran
+EOF2
 serve "$W/plan.json"
 out=$(cd "$W/planp" && rm -f ok1 && "$AWL" -p go 2>/dev/null)
 python3 - "$LOG" "$W/planp" <<'EOF2' && ok "AWL_PLAN off: no then in the bash schema, steps not run, arguments kept" || bad "AWL_PLAN off" "$out"

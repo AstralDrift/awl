@@ -152,8 +152,13 @@ pub const Reader = struct {
                     continue;
                 }
                 const is_request = eq(u8, k, "request");
-                // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output
-                if (eq(u8, k, "tool") and l.has("then")) continue;
+                // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output,
+                // so it is an event of its own (counted in the totals; the timeline shows it in that result)
+                if (eq(u8, k, "tool") and l.has("then")) {
+                    var e = Event{ .kind = .tool, .t = parseStamp(l.str("t")), .rec = l, .name = "bash", .status = l.str("status") };
+                    if (l.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
+                    return e;
+                }
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
                 if (is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
                     r.redo = line;
@@ -884,6 +889,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             o.byte('\n');
         },
         .tool => {
+            if (e.rec.has("then")) return; // an AWL_PLAN step: its output is in its call's result, shown above
             clock(o, opts, e.t, day);
             paint(o, opts, bold, if (e.name.len > 0) e.name else "tool");
             o.byte(' ');

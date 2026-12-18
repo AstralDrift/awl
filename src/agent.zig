@@ -1062,7 +1062,7 @@ const Thens = struct {
         const root_ran = Summary.ran;
         defer Summary.ran = root_ran; // the call's own record and summary entry come after this
         var prev_ran = root_ran;
-        var prev_text: []const u8 = o.items();
+        var prev_text: []const u8 = o.items()[@min(tools.own_at, o.len)..]; // not the job notices before it
         args_buf.reset();
         var sbuf = Buf.init(tools.out_cap + 4096);
         defer sbuf.free();
@@ -1106,6 +1106,7 @@ const Thens = struct {
                 cancelled = true;
                 break :blk tools.Result{ .ok = false };
             };
+            const own = tools.own_at;
             ev.finish("bash", t0, r.ok, cancelled);
             const mark = "[interrupted by user]";
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
@@ -1118,7 +1119,7 @@ const Thens = struct {
             th.keep(ev, args, .{ at, o.len });
             if (cancelled) return error.Cancel;
             prev_ran = Summary.ran;
-            prev_text = o.items()[at..];
+            prev_text = o.items()[@min(at + own, o.len)..];
         }
         th.whole = for (steps) |s| {
             if (s.command.len > plan.header_max) break false;
@@ -2389,6 +2390,37 @@ fn dropOldReasoning() void {
         msgs.truncate(msgs.len - cut);
         for (i + 1..n_msgs) |q| offs[q] -= cut;
     }
+}
+
+test "unsay: a call's then leaves its own arguments only, the messages after it keep their places" {
+    defer clear();
+    clear();
+    const t = std.testing;
+    const a1 = "{\"command\":\"false\",\"then\":[{\"command\":\"x\"}]}";
+    const a2 = "{\"command\":\"make\",\"then\":[{\"command\":\"make test\"}]}";
+    var m = Buf.init(4096);
+    defer m.free();
+    m.add("{\"role\":\"assistant\",\"content\":\"see ,\\\"arguments\\\": here\",\"tool_calls\":[");
+    inline for (.{ a1, a2 }, 0..) |args, i| {
+        if (i > 0) m.byte(',');
+        m.print("{{\"id\":\"c{d}\",\"type\":\"function\",\"function\":{{\"name\":\"bash\",\"arguments\":", .{i});
+        bufm.str(&m, args);
+        m.add("}}");
+    }
+    m.add("]}");
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    add(m.items(), .{});
+    add("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", .{});
+    Thens.unsay(1, 1, a2);
+    const P = struct { tool_calls: []const struct { function: struct { arguments: []const u8 } } };
+    const p = try std.json.parseFromSlice(P, t.allocator, message(1), .{ .ignore_unknown_fields = true });
+    defer p.deinit();
+    try t.expectEqualStrings(a1, p.value.tool_calls[0].function.arguments);
+    try t.expectEqualStrings("{\"command\":\"make\"}", p.value.tool_calls[1].function.arguments);
+    try t.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", message(2));
+    try t.expectEqualStrings("{\"role\":\"user\",\"content\":\"go\"}", message(0));
+    Thens.unsay(1, 0, "{\"other\":1}"); // arguments that are not the call's: nothing changes
+    try t.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", message(2));
 }
 
 test "a model switch rewrites the request's model and the system prompt's Model: fact" {

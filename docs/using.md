@@ -196,8 +196,8 @@ command before it exited with `exit` (default 0) and, with `contains`, printed t
 guard does not hold stops the rest, and the model decides from its result. No model request is made between
 them, which is what saves tokens: each step that runs would otherwise cost a request that resends the whole
 conversation. Each step is a bash call of its own as far as safety goes: the same approvals (ask mode asks
-for each), sandbox, redaction and output caps; a step never gets the network, so one that needs it goes in a
-later call. Their results come back after the call's own, each under `[then N: COMMAND]`, and a stop says why
+for each), sandbox, redaction and output caps; a step cannot ask for the network (it has what any command has
+without asking: none, unless `/network on` or `AWL_SANDBOX=off`), so one that needs it goes in a later call. Their results come back after the call's own, each under `[then N: COMMAND]`, and a stop says why
 (`[then 2 not run: the command before it exited 1, not 0; …]`). When every step ran, the `then` list is left
 out of the call's arguments in the history, since the results name each command (a command over 2000 bytes
 shows only its start there, and its call keeps the list); after a stop, the call keeps it, so the model still

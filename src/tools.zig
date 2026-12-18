@@ -429,6 +429,9 @@ fn argFree() void {
 }
 
 pub const Result = struct { ok: bool, summary: [160]u8 = undefined, summary_n: usize = 0 };
+/// Where the last run's own output starts in its `out`: after the finished background jobs' notices,
+/// which come first (an AWL_PLAN guard reads only what the command printed).
+pub var own_at: usize = 0;
 
 /// Record a one-line summary of the call and show it before the tool runs.
 fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
@@ -453,6 +456,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     guard_ok = false;
     summary.ran = .not_run;
     reapJobs(out, true);
+    own_at = out.len;
     const a = argAlloc();
     const eq = std.mem.eql;
     const awl_tool = eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "bash");
