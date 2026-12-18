@@ -170,6 +170,36 @@ EOF2
 [ $(( $(date +%s) - t0 )) -le 6 ] && ok "the timed-out call returned at its timeout" || bad "timeout to background: slow" "$(( $(date +%s) - t0 )) s"
 stop
 
+# 2c. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
+# process lives on (it died on its next write when the pipe closed, #107), and the result says where it goes
+mkdir -p "$W/ampp"
+cat >"$W/amp.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"(sleep 1; echo late; echo again; touch alive.txt) & echo early"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; ls alive.txt"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"printf 'a\\rb\\rc\\r\\nd\\n'; seq 1 9000"}}]},
+ {"content":"amp done"}]
+EOF2
+serve "$W/amp.json"
+out=$(cd "$W/ampp" && "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "a process left running with & keeps its output (log, job notice), and long output is cut on lines" || bad "cmd &" "$out"
+import budget, json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "amp done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[3]["messages"] if x["role"] == "tool"]
+assert t[0].startswith("early\n\n[a process it started in the background still has this output open: what it writes goes on in /tmp/awl-"), t[0]
+log = re.search(r"(/tmp/awl-\d+-\d+\.log)", t[0]).group(1)
+assert t[1].endswith("alive.txt"), t[1]  # it lived past its first write after the command exited
+assert open(log).read() == "early\nlate\nagain\n", open(log).read()
+assert t[2].startswith("[background job 1 ((sleep 1; echo late;") and "ended: nothing holds its output any more" in t[2], t[2]
+assert t[2].split("]\n", 1)[1].startswith("c\nd\n1\n2\n"), t[2][:200]
+m = re.search(r"\n\[… lines (\d+)-(\d+) of 9002 omitted: the full output \(\d+ KB\) is in (\S+)\. Read them with sed -n '\1,\2p' \3", t[2])
+assert m, t[2]
+a, b, big = int(m.group(1)), int(m.group(2)), m.group(3)
+lines = open(big, newline="").read().split("\n")  # newline="": the log has raw \r frames, which universal newlines would split
+assert t[2][: m.start()].endswith("\n" + lines[a - 2] + "\n") and t[2][m.end():].split("…]\n", 1)[1].startswith(lines[b] + "\n"), (a, b)
+EOF2
+stop
+
 # 2b. child processes get awl's env minus AWL_*: a bash `env` must not leak the key
 cat >"$W/env.json" <<'EOF'
 [{"tool_calls":[{"name":"bash","arguments":{"command":"env"}}]},

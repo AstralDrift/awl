@@ -6,6 +6,23 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A server started with `&` keeps working** ([#107](https://github.com/AstralDrift/awl/issues/107)). awl stopped
+reading a command's output once the command exited, so a process it left running in the background that still
+wrote to that output (`python3 -m http.server 8000 &`, `nohup … &`) stalled or died at its next write, and every
+request to it hung. awl now keeps reading that output into the command's log file, says so in the result
+(`[a process it started in the background still has this output open: …]`), counts it as a background job and
+stops it when awl ends. `-p` does not wait for it. Up to 16 such processes are kept, apart from the 16 background
+jobs; past that, awl closes the output as before.
+
+**Long bash output is cut on whole lines, and progress bars show only their last frame**
+([#110](https://github.com/AstralDrift/awl/issues/110)). The marker between the first and last part now gives
+the omitted line numbers in the log file and the `sed -n` and `grep -n` commands to read them, instead of a byte
+count; a cut falls between lines, or, inside a line too long to keep whole, between UTF-8 characters. Text that a
+`\r` overwrites on the same line is dropped as it comes, so a progress bar no longer fills the first 8 KB or the
+last 12 KB. The log file keeps the bytes as written. Embedders that parsed
+`[… N bytes omitted; full output (M bytes) in LOG …]` should read the new marker
+([docs/embedding.md](docs/embedding.md#tool-results)).
+
 **A second "context too long" in one run no longer ends it.** awl reset (or, with `AWL_CTX_MODE=compact`,
 summarized) the context once per run after the server said the request was too long; a second such answer
 failed the run. It now does so again each time, while each one shrinks the context, up to 3 a run. A 413, a

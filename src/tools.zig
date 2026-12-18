@@ -442,7 +442,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
     verdict = .{};
     guard_ok = false;
     summary.ran = .not_run;
-    reapJobs(out);
+    reapJobs(out, true);
     const a = argAlloc();
     var r = Result{ .ok = false };
     const opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed };
@@ -2028,6 +2028,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
 /// sandbox, so a command could plant `/tmp/awl-PID-N.log -> ~/.bashrc` for the next command's output.
 const log_flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true };
 const log_cap: usize = 64 << 20;
+const log_capped = "\n[awl: log capped at 64 MB; the command went on]\n";
 
 /// Results start with this; context elision keeps every message that carries it.
 pub const todo_marker = "Checklist (current):";
@@ -2318,14 +2319,24 @@ pub var files_read = PathSet{};
 pub var files_changed = PathSet{};
 
 // Background jobs (bash with background=true): own session, output in a log file.
-const Job = struct { pid: linux.pid_t = 0, id: usize = 0, log: [96]u8 = undefined, log_n: usize = 0, cmd: [60]u8 = undefined, cmd_n: usize = 0 };
-var jobs: [16]Job = [_]Job{.{}} ** 16;
+// grp != 0: what a command left running in the background (`cmd &`) still writes to its output after it exited;
+// pid is then the drainer that copies that output to the log, and grp the command's process group.
+const Job = struct { pid: linux.pid_t = 0, grp: linux.pid_t = 0, id: usize = 0, log: [96]u8 = undefined, log_n: usize = 0, cmd: [60]u8 = undefined, cmd_n: usize = 0 };
+var jobs: [32]Job = [_]Job{.{}} ** 32; // 16 for jobs, 16 for held output: a quiet `cmd &` never takes a job's place
+const job_max = 16;
+
+/// A free slot for a job (held = output a command left behind), or null when 16 of that kind run.
+fn freeSlot(held: bool) ?*Job {
+    var n: usize = 0;
+    for (jobs) |j| n += @intFromBool(j.pid != 0 and (j.grp != 0) == held);
+    if (n >= job_max) return null;
+    for (&jobs) |*j| if (j.pid == 0) return j;
+    return null;
+}
 var job_seq: usize = 0;
 
 fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
-    const slot = for (&jobs) |*j| {
-        if (j.pid == 0) break j;
-    } else {
+    const slot = freeSlot(false) orelse {
         out.add("too many background jobs (16); stop one with kill first");
         refuse(.awl);
         return false;
@@ -2387,47 +2398,89 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
 /// its pipe into the log file (double-forked, so init reaps it), and the job table reports its exit like any job's.
 /// False (caller kills it) when the job table is full or there is no log file.
-fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log_fd < 0 or log_path.len == 0) return false;
-    const slot = for (&jobs) |*j| {
-        if (j.pid == 0) break j;
-    } else return false;
+    const slot = freeSlot(false) orelse return false;
     const d = linux.fork();
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
         if (linux.fork() != 0) linux.exit_group(0);
-        // it outlives awl if awl is killed: holding awl's files would keep the session's lock, and a resume refused
-        for (3..1024) |f| if (f != pipe_fd and f != log_fd) {
-            _ = linux.close(@intCast(f));
-        };
-        var b: [16384]u8 = undefined;
-        while (true) {
-            const n = sys.read(pipe_fd, &b) catch 0;
-            if (n == 0) break;
-            sys.writeAll(log_fd, b[0..n]) catch {};
-        }
-        linux.exit_group(0);
+        drain(pipe_fd, log_fd, logged);
     }
     var st: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(d), &st, 0, null)) == .INTR) {}
-    job_seq += 1;
-    const cmd: []const u8 = if (argv[0] != null and argv[1] != null and argv[2] != null) std.mem.span(argv[2].?) else "command";
-    slot.* = .{ .pid = pid, .id = job_seq, .log_n = @min(log_path.len, slot.log.len), .cmd_n = @min(cmd.len, slot.cmd.len) };
-    @memcpy(slot.log[0..slot.log_n], log_path[0..slot.log_n]);
-    @memcpy(slot.cmd[0..slot.cmd_n], cmd[0..slot.cmd_n]);
+    addJob(slot, pid, 0, log_path, argv);
     return true;
 }
 
+/// The command exited, but something it left running in the background (`cmd &`) still holds its output: a
+/// drainer (awl's child, in a group of its own) copies that output into the log until the last writer closes it,
+/// so a server keeps working instead of dying on a closed pipe. False (the pipe is closed, as before) when the job
+/// table is full or there is no log file.
+fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+    if (log_fd < 0 or log_path.len == 0) return false;
+    const slot = freeSlot(true) orelse return false;
+    const d = linux.fork();
+    if (linux.errno(d) != .SUCCESS) return false;
+    if (d == 0) {
+        _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
+        sys.unblockAll();
+        drain(pipe_fd, log_fd, logged);
+    }
+    _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
+    addJob(slot, @intCast(d), grp, log_path, argv);
+    return true;
+}
+
+/// A drainer: copy the pipe into the log until every writer has closed it (past log_cap it reads and drops).
+/// It can outlive awl if awl is killed: holding awl's files would keep the session's lock, and a resume refused,
+/// and holding awl's stdout would keep whoever reads awl's output waiting. So it keeps only the pipe and the log.
+fn drain(pipe_fd_in: i32, log_fd_in: i32, logged: usize) noreturn {
+    const p_hi = linux.fcntl(pipe_fd_in, linux.F.DUPFD, 10); // above 0-2 first, so neither is lost if one is 0 or 1
+    const l_hi = linux.fcntl(log_fd_in, linux.F.DUPFD, 10);
+    _ = linux.dup2(@intCast(p_hi), 0); // pipe and log become 0 and 1
+    _ = linux.dup2(@intCast(l_hi), 1);
+    const devnull = linux.open("/dev/null", .{ .ACCMODE = .WRONLY }, 0);
+    if (linux.errno(devnull) == .SUCCESS) _ = linux.dup2(@intCast(devnull), 2) else _ = linux.close(2);
+    if (linux.errno(linux.close_range(3, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS) for (3..1024) |f| {
+        _ = linux.close(@intCast(f));
+    };
+    const pipe_fd = 0;
+    const log_fd = 1;
+    var b: [16384]u8 = undefined;
+    var total = logged;
+    while (true) {
+        const n = sys.read(pipe_fd, &b) catch 0;
+        if (n == 0) break;
+        if (total >= log_cap) continue;
+        sys.writeAll(log_fd, b[0..n]) catch {};
+        total += n;
+        if (total >= log_cap) sys.writeAll(log_fd, log_capped) catch {};
+    }
+    linux.exit_group(0);
+}
+
+fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) void {
+    job_seq += 1;
+    const cmd: []const u8 = if (argv[0] != null and argv[1] != null and argv[2] != null) std.mem.span(argv[2].?) else "command";
+    slot.* = .{ .pid = pid, .grp = grp, .id = job_seq, .log_n = @min(log_path.len, slot.log.len), .cmd_n = @min(cmd.len, slot.cmd.len) };
+    @memcpy(slot.log[0..slot.log_n], log_path[0..slot.log_n]);
+    @memcpy(slot.cmd[0..slot.cmd_n], cmd[0..slot.cmd_n]);
+}
+
 /// Note finished background jobs and agents in `out` (and reap them): at the top of the next tool
-/// result, or as a message of their own when the model's reply ends (agent.zig).
-pub fn reapJobs(out: *Buf) void {
+/// result, or as a message of their own when the model's reply ends (agent.zig). held: also held output that
+/// ended, which waits for a tool result or a prompt (false: that alone starts no turn of the model's).
+pub fn reapJobs(out: *Buf, held: bool) void {
     for (&jobs) |*j| {
-        if (j.pid == 0) continue;
+        if (j.pid == 0 or (j.grp != 0 and !held)) continue;
         var status: u32 = 0;
         const rc = linux.wait4(j.pid, &status, 1, null); // WNOHANG
         if (linux.errno(rc) != .SUCCESS or rc == 0) continue;
         const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
-        out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
+        if (j.grp != 0) {
+            out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
+        } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
         if (code > 128) hideStopped(out);
         j.pid = 0;
     }
@@ -2442,9 +2495,10 @@ pub fn agentsRunning() usize {
     return n;
 }
 
+/// Not counted: output a command left behind (`cmd &`); nobody asked to wait for that (a server never ends).
 pub fn jobsRunning() usize {
     var n: usize = 0;
-    for (jobs) |j| n += @intFromBool(j.pid != 0);
+    for (jobs) |j| n += @intFromBool(j.pid != 0 and j.grp == 0);
     for (bg) |b| n += @intFromBool(b.id != 0);
     return n;
 }
@@ -2454,7 +2508,7 @@ pub fn jobsRunning() usize {
 pub fn waitJobs(ms: u64, out: *Buf) error{Cancel}!void {
     var fds: [jobs.len + bg.len + 1]linux.pollfd = undefined;
     var n: usize = 0;
-    for (jobs) |j| if (j.pid != 0) {
+    for (jobs) |j| if (j.pid != 0 and j.grp == 0) { // held output is not waited for (reapJobs leaves it)
         const rc = linux.pidfd_open(j.pid, 0);
         if (linux.errno(rc) != .SUCCESS) continue;
         fds[n] = .{ .fd = @intCast(rc), .events = linux.POLL.IN, .revents = 0 };
@@ -2481,7 +2535,7 @@ pub fn waitJobs(ms: u64, out: *Buf) error{Cancel}!void {
             sys.drainSignals();
             return error.Cancel;
         }
-        reapJobs(out);
+        reapJobs(out, false);
         if (out.len == 0) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }, null); // a pidfd is readable a moment before wait4 can reap
     }
 }
@@ -2490,6 +2544,13 @@ pub fn waitJobs(ms: u64, out: *Buf) error{Cancel}!void {
 fn opMoved(p: []const u8, moved: bool) void {
     const what = "which runs a program on your git rebase --continue or cherry-pick --continue (an exec line, a merge strategy)";
     if (moved) ui.note("a command left {s}, {s}; moved to {s}.awl-refused… Read it before you move it back. Without it git sees no rebase: git switch takes you back to a branch.", .{ p, what, p }) else ui.note("WARNING: a command left {s}, {s}, and awl could not move it aside. Read it, or end it with git rebase --abort (git cherry-pick --abort).", .{ p, what });
+}
+
+/// A held job's group (its command's pid, reaped long ago) is still the command's: no process has that pid now.
+/// Once the group empties (what held the output moved to a group of its own) its number can be a new process's,
+/// and a new group's; awl then leaves it alone.
+fn ownGroup(grp: linux.pid_t) bool {
+    return linux.errno(linux.kill(grp, @enumFromInt(0))) == .SRCH;
 }
 
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
@@ -2505,8 +2566,8 @@ pub fn killJobs() void {
         b.id = 0;
     };
     var any = false;
-    for (jobs) |j| if (j.pid != 0) {
-        _ = linux.kill(-j.pid, .TERM);
+    for (jobs) |j| if (j.pid != 0) { // held output: what writes to the drainer's pipe; the drainer ends after it
+        if (j.grp == 0) _ = linux.kill(-j.pid, .TERM) else if (ownGroup(j.grp)) _ = linux.kill(-j.grp, .TERM);
         any = true;
     };
     if (!any) return;
@@ -2523,6 +2584,7 @@ pub fn killJobs() void {
         _ = linux.nanosleep(&ts, null);
     }
     for (&jobs) |*j| if (j.pid != 0) {
+        if (j.grp != 0 and ownGroup(j.grp)) _ = linux.kill(-j.grp, .KILL);
         _ = linux.kill(-j.pid, .KILL);
         var status: u32 = 0;
         _ = linux.wait4(j.pid, &status, 0, null);
@@ -2531,6 +2593,13 @@ pub fn killJobs() void {
 }
 
 var tail_ring: [out_cap / 2]u8 = undefined;
+var tail_line: [12 * 1024]u8 = undefined;
+
+fn ringPut(byte: u8, tn: *usize, dropped: *usize, cap: usize) void {
+    if (tn.* >= cap) dropped.* += 1;
+    tail_ring[tn.* % cap] = byte;
+    tn.* += 1;
+}
 var log_seq: usize = 0;
 
 /// fork+execve `argv` in its own process group with stdout+stderr on one pipe.
@@ -2608,6 +2677,13 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     const pfd: i32 = if (linux.errno(pfd_rc) == .SUCCESS) @intCast(pfd_rc) else -1;
     defer if (pfd >= 0) sys.close(pfd);
     var exited = false;
+    var exit_t: u64 = 0;
+    var held = false; // exited, yet something it started still holds the pipe (`cmd &`)
+    var nl: usize = 0; // newlines in the whole output: line numbers for the log
+    var cr = false; // bash: a \r whose next byte decides (a progress frame, or \r\n)
+    var line0 = base; // where the head's current line starts
+    var in_tail = false; // bash: the head is full; every later byte goes on in the tail
+    var pend_n: usize = 0; // bash: the tail's current line, held back until its \n so a \r can drop its frame
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     while (true) {
         const now = sys.nowNs();
@@ -2618,6 +2694,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
+        if (exited and kind == .bash and now - exit_t > std.time.ns_per_s) { // still writing a second after the exit
+            held = true;
+            break;
+        }
         var fds = [5]linux.pollfd{
             .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
@@ -2635,38 +2715,78 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             break;
         }
         if (n_ready == 0) {
-            if (exited) break;
+            if (exited) { // quiet for 100 ms with no end of file: a writer is left
+                held = kind == .bash;
+                break;
+            }
             sys.maybeTick();
             continue;
         }
         if (fds[3].revents != 0) sys.keyTick() else sys.maybeTick(); // keys (and focus reports) first
         if (fds[4].revents != 0 and !sys.runEvent()) ev_off = true;
-        if (fds[2].revents != 0) exited = true;
+        if (fds[2].revents != 0 and !exited) {
+            exited = true;
+            exit_t = now;
+        }
         if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;
         if (n == 0) break;
         var c = chunk[0..n];
         total += n;
+        nl += std.mem.count(u8, c, "\n");
         if (log_fd >= 0 and log_total < log_cap) { // a runaway command must not fill a RAM-backed /tmp
             sys.writeAll(log_fd, c) catch {};
             log_total += n;
-            if (log_total >= log_cap) sys.writeAll(log_fd, "\n[awl: log capped at 64 MB; the command went on]\n") catch {};
+            if (log_total >= log_cap) sys.writeAll(log_fd, log_capped) catch {};
         }
-        const room = head_cap -| (out.len - base);
-        if (room > 0) {
-            const k = @min(room, c.len);
-            out.add(c[0..k]);
-            c = c[k..];
+        if (kind == .bash) { // progress frames (text\r) collapse to the last as they come, so they do not fill the head
+            while (c.len > 0 and !in_tail and out.len - base < head_cap) : (c = c[1..]) {
+                if (cr) {
+                    cr = false;
+                    if (c[0] != '\n') out.len = line0;
+                }
+                if (c[0] == '\r') {
+                    cr = true;
+                    continue;
+                }
+                out.byte(c[0]);
+                if (c[0] == '\n') line0 = out.len;
+            }
+            if (c.len > 0) in_tail = true;
+            for (c) |byte| {
+                if (cr) {
+                    cr = false;
+                    if (byte != '\n') { // a progress frame: the line starts again
+                        pend_n = 0;
+                        if (tn == 0) out.len = line0; // the line began in the head
+                    }
+                }
+                if (byte == '\r') {
+                    cr = true;
+                    continue;
+                }
+                tail_line[pend_n] = byte;
+                pend_n += 1;
+                if (byte == '\n' or pend_n == tail_line.len) {
+                    for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap);
+                    pend_n = 0;
+                }
+            }
+            continue;
+        } else {
+            const room = head_cap -| (out.len - base);
+            if (room > 0) {
+                const k = @min(room, c.len);
+                out.add(c[0..k]);
+                c = c[k..];
+            }
         }
-        for (c) |byte| {
-            if (tn >= tail_cap) dropped += 1;
-            tail_ring[tn % tail_cap] = byte;
-            tn += 1;
-        }
+        for (c) |byte| ringPut(byte, &tn, &dropped, tail_cap);
     }
+    for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap); // a last line with no \n
     // Still running at the timeout: keep it as a background job (output so far now, the rest in the log) instead of
     // killing it and losing the work; a full job table or a command run without a log file is killed as before.
-    const adopted = timed_out and adoptable and adoptJob(pid, p[0], log_fd, log_path, argv);
+    const adopted = timed_out and adoptable and adoptJob(pid, p[0], log_fd, log_total, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
     var reaped = false;
@@ -2681,8 +2801,11 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     }
     if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
+    const kept = held and holdOutput(pid, p[0], log_fd, log_total, log_path, argv);
     if (log_fd >= 0) sys.close(log_fd);
-    if (tn > 0) {
+    if (kind == .bash and log_fd >= 0) {
+        shape(out, base, tn, tail_cap, dropped, total, nl, log_path);
+    } else if (tn > 0) {
         const len = @min(tn, tail_cap);
         const start = tn - len;
         var i: usize = 0;
@@ -2693,9 +2816,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             dropped += h + i;
         }
         if (dropped > 0) {
-            if (log_fd >= 0) {
-                out.print("\n[… {d} bytes omitted; full output ({d} bytes) in {s} …]\n", .{ dropped, total, log_path });
-            } else if (kind == .agent) {
+            if (kind == .agent) {
                 out.print("\n[… {d} bytes of the answer omitted; a follow-up (its session) can ask for that part …]\n", .{dropped});
             } else out.print("\n[… {d} bytes omitted …]\n", .{dropped});
         }
@@ -2713,7 +2834,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
     }
-    if (log_fd >= 0 and dropped == 0) {
+    if (log_fd >= 0 and dropped == 0 and !kept) {
         var zb: [96]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log_path), 0);
     }
@@ -2741,8 +2862,83 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (code != 0) out.print("\n[exit {d}]", .{code});
     if (code > 128) hideStopped(out);
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
-    if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
+    if (kept) {
+        out.print("\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). Read or tail that file for the rest; stop the process with kill or pkill -f, as any other]", .{ log_path, job_seq });
+    } else if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
+}
+
+/// bash: put the tail after the head in `out`, as the model sees it. A cut lands on whole lines (or a whole
+/// UTF-8 character when a line is too long), its marker gives the omitted lines' numbers in the log with a
+/// way to read them, and a progress frame (text\r) is replaced by the one after it.
+fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8) void {
+    const len = @min(tn, tail_cap);
+    std.mem.rotate(u8, tail_ring[0..len], tn % tail_cap * @intFromBool(tn > tail_cap)); // oldest first
+    var tail = tail_ring[0..len];
+    if (dropped == 0) { // head and tail meet: nothing was cut
+        out.add(tail);
+        out.len = base + collapseCr(out.items()[base..]);
+        return;
+    }
+    const ends_nl = tail[len - 1] == '\n';
+    const head = out.items()[base..];
+    out.len = base + if (std.mem.lastIndexOfScalar(u8, head, '\n')) |i| i + 1 else blk: { // inside one long line:
+        const k = utf8Floor(head);
+        break :blk k - redact.edge(head[0..k]); // a key cut in two goes with the cut
+    };
+    const head_nl = std.mem.count(u8, out.items()[base..], "\n");
+    out.len = base + collapseCr(out.items()[base..]);
+    var mid_line = true;
+    if (std.mem.indexOfScalar(u8, tail, '\n')) |i| if (i + 1 < tail.len) {
+        tail = tail[i + 1 ..];
+        mid_line = false;
+    };
+    if (mid_line) while (tail.len > 0 and tail[0] & 0xc0 == 0x80) : (tail = tail[1..]) {}; // a character's middle
+    if (mid_line) { // a key cut in two by the omission matches no shape: its tail half goes too
+        var i: usize = 0;
+        while (redact.on and i < @min(tail.len, 1024) and redact.keyByte(tail[i])) i += 1;
+        tail = tail[i..];
+    }
+    tail = tail[0..collapseCr(tail)];
+    const lines = nl + @intFromBool(!ends_nl);
+    if (redact.on) if (std.mem.indexOf(u8, tail, "PRIVATE " ++ "KEY-----")) |e| { // the rest of a private key whose start was cut
+        const b = std.mem.indexOf(u8, tail, "-----BEGIN ") orelse tail.len;
+        if (b > e) tail = tail[if (std.mem.indexOfScalarPos(u8, tail, e, '\n')) |x| x + 1 else tail.len..];
+    };
+    const shown = std.mem.count(u8, tail, "\n") + @intFromBool(tail.len > 0 and !ends_nl) -| @intFromBool(mid_line);
+    const a = head_nl + 1;
+    const b = @max(a, lines -| shown);
+    if (a == b) out.print("\n[… part of line {d} of {d} omitted", .{ a, lines }) else out.print("\n[… lines {d}-{d} of {d} omitted", .{ a, b, lines });
+    if (total > log_cap) { // past the cap the log stops: its last lines are not there
+        out.print(": the output ({d} KB) is in {s} up to its first 64 MB", .{ (total + 1023) / 1024, log_path });
+    } else out.print(": the full output ({d} KB) is in {s}", .{ (total + 1023) / 1024, log_path });
+    out.print(". Read them with sed -n '{d},{d}p' {s}, or search it with grep -n PATTERN {s}; they were not searched, so look there before you conclude something is missing …]\n", .{ a, b, log_path, log_path });
+    out.add(tail);
+}
+
+/// Each line keeps what follows its last \r (a progress bar's last frame); \r\n becomes \n. In place; the new length.
+fn collapseCr(s: []u8) usize {
+    var w: usize = 0;
+    var line0: usize = 0;
+    for (s, 0..) |c, i| {
+        if (c == '\r') {
+            if (i + 1 < s.len and s[i + 1] != '\n') w = line0;
+            continue;
+        }
+        s[w] = c;
+        w += 1;
+        if (c == '\n') line0 = w;
+    }
+    return w;
+}
+
+/// The longest start of `s` that does not end inside a UTF-8 character.
+fn utf8Floor(s: []const u8) usize {
+    var j = s.len;
+    while (j > 0 and s[j - 1] & 0xc0 == 0x80) j -= 1;
+    if (j == 0) return 0; // only continuation bytes: no whole character
+    const need = std.unicode.utf8ByteSequenceLength(s[j - 1]) catch 1;
+    return if (s.len - (j - 1) < need) j - 1 else s.len;
 }
 
 // ---- tests ----
@@ -3232,7 +3428,171 @@ test "spawn returns when the command exits even if a background job holds the pi
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "sleep 5 & echo started" };
     try t.expect(try spawn(&a, 10_000, &out, .bash, false, null));
     try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
-    try t.expectEqualStrings("started\n", out.items());
+    try t.expect(std.mem.startsWith(u8, out.items(), "started\n\n[a process it started in the background still has this output open: what it writes goes on in /tmp/awl-"));
+    try t.expectEqual(@as(usize, 0), jobsRunning()); // nothing to wait for at the end of a run
+    killJobs();
+}
+
+test "spawn: a server started with & keeps its output: it goes on in the log, and the job ends with it" {
+    var out = Buf.init(1 << 20);
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "(echo one; sleep 0.3; echo two; sleep 0.3; echo three) & echo started" };
+    try t.expect(try spawn(&a, 10_000, &out, .bash, false, null));
+    const at = std.mem.indexOf(u8, out.items(), "goes on in ").? + "goes on in ".len;
+    const log = out.items()[at..std.mem.indexOfPos(u8, out.items(), at, " ").?];
+    var lb: [256]u8 = undefined;
+    @memcpy(lb[0..log.len], log);
+    var ob = Buf.init(1 << 16);
+    var tries: usize = 0;
+    while (ob.len == 0 and tries < 100) : (tries += 1) {
+        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 30 * std.time.ns_per_ms }, null);
+        reapJobs(&ob, true);
+    }
+    try t.expect(std.mem.indexOf(u8, ob.items(), "ended: nothing holds its output any more; output in /tmp/awl-") != null);
+    var fb: [256]u8 = undefined;
+    const got = try sys.readFile(lb[0..log.len], &fb);
+    try t.expect(std.mem.indexOf(u8, got, "two\nthree\n") != null); // written after the command had exited
+    var zb: [256]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, lb[0..log.len]), 0);
+}
+
+test "spawn: bash output is cut on whole lines, with line numbers, and progress frames collapse" {
+    var out = Buf.init(1 << 20);
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "printf 'start\\n\\rp 10%%\\rp 50%%\\rp 100%%\\ndone\\r\\n'" };
+    try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+    try t.expectEqualStrings("start\np 100%\ndone\n", out.items());
+    out.reset();
+    const b = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "for i in $(seq 1 5000); do echo \"line $i é\"; done" };
+    try t.expect(try spawn(&b, 5000, &out, .bash, false, null));
+    const o = out.items();
+    const m = std.mem.indexOf(u8, o, "\n[… lines ").?;
+    try t.expect(o[m - 1] == '\n'); // the head ends on a whole line
+    const nums = o[m + "\n[… lines ".len ..];
+    const dash = std.mem.indexOfScalar(u8, nums, '-').?;
+    const a1 = try std.fmt.parseInt(usize, nums[0..dash], 10);
+    const of = std.mem.indexOf(u8, nums, " of ").?;
+    const b1 = try std.fmt.parseInt(usize, nums[dash + 1 .. of], 10);
+    try t.expect(std.mem.startsWith(u8, nums[of..], " of 5000 omitted: the full output ("));
+    var lb: [32]u8 = undefined;
+    try t.expect(std.mem.endsWith(u8, o[0..m], try std.fmt.bufPrint(&lb, "line {d} é\n", .{a1 - 1})));
+    const tail = o[std.mem.indexOf(u8, o, "missing …]\n").? + "missing …]\n".len ..];
+    try t.expect(std.mem.startsWith(u8, tail, try std.fmt.bufPrint(&lb, "line {d} é\n", .{b1 + 1})));
+    try t.expect(std.mem.endsWith(u8, tail, "line 5000 é\n"));
+    const log0 = std.mem.indexOf(u8, o, "/tmp/awl-").?;
+    var zb: [256]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[log0 .. std.mem.indexOfPos(u8, o, log0, ".log").? + 4]), 0);
+}
+
+test "collapseCr and utf8Floor" {
+    var s1 = "a\rb\r\nc\rd\re\n\r".*;
+    try t.expectEqualStrings("b\ne\n", s1[0..collapseCr(&s1)]);
+    try t.expectEqual(@as(usize, 1), utf8Floor("a\xc3"));
+    try t.expectEqual(@as(usize, 3), utf8Floor("a\xc3\xa9"));
+    try t.expectEqual(@as(usize, 1), utf8Floor("a\xe2\x82"));
+    try t.expectEqual(@as(usize, 0), utf8Floor("\xa9\xa9"));
+}
+test "spawn: progress frames collapse in the tail too, so they do not push real lines out of it" {
+    var out = Buf.init(1 << 20);
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "seq 1 6000; for i in $(seq 1 2000); do printf 'p %d\\r' $i; done; echo; echo end" };
+    try t.expect(try spawn(&a, 10_000, &out, .bash, false, null));
+    const o = out.items();
+    try t.expect(std.mem.endsWith(u8, o, "\n5999\n6000\np 2000\nend\n"));
+    try t.expect(std.mem.indexOf(u8, o, "p 1999") == null);
+    const m = std.mem.indexOf(u8, o, "\n[… lines ").?;
+    const nums = o[m + "\n[… lines ".len ..];
+    const dash = std.mem.indexOfScalar(u8, nums, '-').?;
+    const of = std.mem.indexOf(u8, nums, " of ").?;
+    const b1 = try std.fmt.parseInt(usize, nums[dash + 1 .. of], 10);
+    try t.expect(std.mem.startsWith(u8, nums[of..], " of 6002 omitted"));
+    const tail = o[std.mem.indexOf(u8, o, "missing …]\n").? + "missing …]\n".len ..];
+    var lb: [32]u8 = undefined;
+    try t.expect(std.mem.startsWith(u8, tail, try std.fmt.bufPrint(&lb, "{d}\n", .{b1 + 1}))); // line b+1 of the log
+    try t.expect(b1 < 4000); // about 2400 short lines fit in the tail: the frames take none of it
+    const log0 = std.mem.indexOf(u8, o, "/tmp/awl-").?;
+    var zb: [256]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[log0 .. std.mem.indexOfPos(u8, o, log0, ".log").? + 4]), 0);
+}
+/// Running: not gone, and not a zombie waiting for init to reap it.
+fn procAlive(pid: linux.pid_t) bool {
+    var pb: [32]u8 = undefined;
+    var sb: [256]u8 = undefined;
+    const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch return false, &sb) catch return false;
+    const e = std.mem.lastIndexOfScalar(u8, st, ')') orelse return false;
+    return e + 2 < st.len and st[e + 2] != 'Z';
+}
+test "killJobs: what holds a command's output and ignores SIGTERM gets SIGKILL" {
+    var out = Buf.init(1 << 16);
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "(trap '' TERM; exec sleep 20) & echo $!" };
+    try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+    const pid = try std.fmt.parseInt(linux.pid_t, out.items()[0..std.mem.indexOfScalar(u8, out.items(), '\n').?], 10);
+    try t.expect(procAlive(pid));
+    const at = std.mem.indexOf(u8, out.items(), "goes on in ").? + "goes on in ".len;
+    var lb: [128]u8 = undefined;
+    const log = try std.fmt.bufPrint(&lb, "{s}", .{out.items()[at..std.mem.indexOfPos(u8, out.items(), at, " ").?]});
+    killJobs();
+    var tries: usize = 0;
+    while (procAlive(pid) and tries < 50) : (tries += 1) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 20 * std.time.ns_per_ms }, null);
+    try t.expect(!procAlive(pid));
+    var zb: [256]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log), 0);
+}
+test "spawn: held output has 16 places of its own; killJobs stops what holds it" {
+    var out = Buf.init(1 << 16);
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "sleep 30 & echo $!" };
+    var last: linux.pid_t = 0;
+    var i: usize = 0;
+    while (i < job_max) : (i += 1) {
+        out.reset();
+        try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+        try t.expect(std.mem.indexOf(u8, out.items(), "still has this output open") != null);
+        last = try std.fmt.parseInt(linux.pid_t, out.items()[0..std.mem.indexOfScalar(u8, out.items(), '\n').?], 10);
+    }
+    out.reset(); // the 17th: closed as before
+    try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+    const extra = try std.fmt.parseInt(linux.pid_t, std.mem.trimEnd(u8, out.items(), "\n"), 10);
+    _ = linux.kill(extra, .KILL);
+    out.reset(); // a background job still has its place
+    const r = try run("bash", "{\"command\":\"sleep 30\",\"background\":true}", &out);
+    try t.expect(r.ok);
+    try t.expectEqual(@as(usize, 1), jobsRunning());
+    try t.expect(procAlive(last));
+    killJobs();
+    for (jobs) |j| try t.expect(j.pid == 0);
+    var tries: usize = 0;
+    while (procAlive(last) and tries < 50) : (tries += 1) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 20 * std.time.ns_per_ms }, null);
+    try t.expect(!procAlive(last));
+}
+test "spawn: a drainer does not keep awl's own output open after awl dies" {
+    var pp: [2]i32 = undefined;
+    try t.expect(linux.errno(linux.pipe2(&pp, .{ .CLOEXEC = false })) == .SUCCESS);
+    const pid_rc = linux.fork();
+    if (pid_rc == 0) { // awl, its output a pipe, killed while a server holds a command's output
+        _ = linux.dup2(pp[1], 1);
+        _ = linux.dup2(pp[1], 2);
+        _ = linux.close(pp[0]);
+        _ = linux.close(pp[1]);
+        var out = Buf.init(1 << 16);
+        const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "sleep 3 & echo x" };
+        _ = spawn(&a, 5000, &out, .bash, false, null) catch {};
+        sys.writeAll(1, out.items()) catch {};
+        linux.exit_group(0);
+    }
+    _ = linux.close(pp[1]);
+    const t0 = sys.nowNs();
+    var got = Buf.init(1 << 16);
+    var b: [512]u8 = undefined;
+    while (true) {
+        const k = sys.read(pp[0], &b) catch 0;
+        if (k == 0) break;
+        got.add(b[0..k]);
+    }
+    if (std.mem.indexOf(u8, got.items(), "/tmp/awl-")) |l0| if (std.mem.indexOfPos(u8, got.items(), l0, ".log")) |l1| {
+        var zb: [256]u8 = undefined;
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, got.items()[l0 .. l1 + 4]), 0);
+    };
+    _ = linux.close(pp[0]);
+    var st: u32 = 0;
+    _ = linux.wait4(@intCast(pid_rc), &st, 0, null);
+    try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s); // end of file when awl ended, not when sleep 3 did
 }
 
 test "spawn: output, exit code, truncation, timeout kills grandchild" {
@@ -3244,9 +3604,9 @@ test "spawn: output, exit code, truncation, timeout kills grandchild" {
     const a2 = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "head -c 200000 /dev/zero | tr '\\0' x" };
     try t.expect(try spawn(&a2, 5000, &out, .bash, false, null));
     try t.expect(out.len < 21 * 1024 + 200);
-    const omit = std.mem.indexOf(u8, out.items(), "bytes omitted; full output (200000 bytes) in /tmp/awl-") orelse return error.TestUnexpectedResult;
+    const omit = std.mem.indexOf(u8, out.items(), "[… part of line 1 of 1 omitted: the full output (196 KB) is in /tmp/awl-") orelse return error.TestUnexpectedResult;
     const pstart = std.mem.indexOfPos(u8, out.items(), omit, "/tmp/awl-").?;
-    const pend = std.mem.indexOfPos(u8, out.items(), pstart, " …]").?;
+    const pend = std.mem.indexOfPos(u8, out.items(), pstart, ". Read").?;
     var lb: [256 * 1024]u8 = undefined;
     try t.expectEqual(@as(usize, 200000), (try sys.readFile(out.items()[pstart..pend], &lb)).len);
     var zb: [128]u8 = undefined;
@@ -3271,11 +3631,26 @@ test "spawn: a key cut in two at the kept head or tail goes with the cut" {
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "printf '%8180s' ''; printf " ++ key ++ "; printf '%20000s' ''; printf " ++ key ++ "; printf '%12270s' ''" };
     try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
     const o = out.items();
-    try t.expect(std.mem.indexOf(u8, o, "bytes omitted") != null);
+    try t.expect(std.mem.indexOf(u8, o, "part of line 1 of 1 omitted") != null);
     try t.expect(std.mem.indexOf(u8, o, key[0..6]) == null and std.mem.indexOf(u8, o, key[22..28]) == null);
     const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
     var zb: [128]u8 = undefined;
-    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart..std.mem.indexOfPos(u8, o, pstart, " …]").?]), 0);
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
+}
+
+test "spawn: the rest of a private key whose start the omission cut goes too" {
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    // BEGIN in the head, 400 body lines of 64 bytes, END and one line after it in the tail
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "echo '-----BEGIN RSA " ++ "PRIVATE KEY-----'; for i in $(seq 400); do printf 'QUJD%.0s' $(seq 16); echo; done; echo '-----END RSA " ++ "PRIVATE KEY-----'; echo after" };
+    try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+    const o = out.items();
+    const m = std.mem.indexOf(u8, o, " omitted").?;
+    try t.expect(std.mem.endsWith(u8, o, "\nafter\n") or std.mem.indexOf(u8, o[m..], "\nafter\n") != null);
+    try t.expect(std.mem.indexOf(u8, o[m..], "QUJDQUJD") == null and std.mem.indexOf(u8, o[m..], "END RSA") == null);
+    const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
+    var zb: [128]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
 }
 
 test "number arguments: plain, quoted and 1.0" {
