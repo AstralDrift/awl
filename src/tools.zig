@@ -2882,7 +2882,10 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
     }
     const ends_nl = tail[len - 1] == '\n';
     const head = out.items()[base..];
-    out.len = base + if (std.mem.lastIndexOfScalar(u8, head, '\n')) |i| i + 1 else utf8Floor(head);
+    out.len = base + if (std.mem.lastIndexOfScalar(u8, head, '\n')) |i| i + 1 else blk: { // inside one long line:
+        const k = utf8Floor(head);
+        break :blk k - redact.edge(head[0..k]); // a key cut in two goes with the cut
+    };
     const head_nl = std.mem.count(u8, out.items()[base..], "\n");
     out.len = base + collapseCr(out.items()[base..]);
     var mid_line = true;
@@ -2891,6 +2894,11 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
         mid_line = false;
     };
     if (mid_line) while (tail.len > 0 and tail[0] & 0xc0 == 0x80) : (tail = tail[1..]) {}; // a character's middle
+    if (mid_line) { // a key cut in two by the omission matches no shape: its tail half goes too
+        var i: usize = 0;
+        while (redact.on and i < @min(tail.len, 1024) and redact.keyByte(tail[i])) i += 1;
+        tail = tail[i..];
+    }
     tail = tail[0..collapseCr(tail)];
     const lines = nl + @intFromBool(!ends_nl);
     const shown = std.mem.count(u8, tail, "\n") + @intFromBool(!ends_nl) - @intFromBool(mid_line);
@@ -3619,11 +3627,11 @@ test "spawn: a key cut in two at the kept head or tail goes with the cut" {
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "printf '%8180s' ''; printf " ++ key ++ "; printf '%20000s' ''; printf " ++ key ++ "; printf '%12270s' ''" };
     try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
     const o = out.items();
-    try t.expect(std.mem.indexOf(u8, o, "bytes omitted") != null);
+    try t.expect(std.mem.indexOf(u8, o, "part of line 1 of 1 omitted") != null);
     try t.expect(std.mem.indexOf(u8, o, key[0..6]) == null and std.mem.indexOf(u8, o, key[22..28]) == null);
     const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
     var zb: [128]u8 = undefined;
-    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart..std.mem.indexOfPos(u8, o, pstart, " …]").?]), 0);
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
 }
 
 test "number arguments: plain, quoted and 1.0" {
