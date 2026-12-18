@@ -326,7 +326,8 @@ gone when awl exits.
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
   limit=…)`), every tool result ends with the run's time and the context used, and at 85% (`AWL_RESET_AT`; or when
-  the server says the request is too long) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
+  the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
+  again on the next such answer, while each reset shrank the context, up to 3 a run) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the newest user message, and the newest messages. A resumed session that is
   already over the window does this before its first request.
 - The note carries progress. The changed files are those written or edited, and the files read in the project
@@ -337,5 +338,5 @@ gone when awl exits.
   introduced as quoted words, not instructions, up to 400 bytes, cut at the front, with the note's own markers in them defused. The lists hold up to 64 files each.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
-- Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). Ctrl-C stops a wait.
+- Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. Ctrl-C stops a wait.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

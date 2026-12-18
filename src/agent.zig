@@ -860,7 +860,7 @@ fn runSteps() Outcome {
     tools.advisor.used = 0; // AWL_ADVISOR_MAX counts per prompt
     defer run_secs = @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9;
     var step: usize = 0;
-    var forced = false; // one forced compaction per run after a "too long" rejection
+    var forced: u8 = 0; // compactions after a "too long" rejection: again while each shrank the context, at most 3
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
     var waited_out = false; // waited for background work with none finishing
     ui.newTurn();
@@ -875,11 +875,15 @@ fn runSteps() Outcome {
         const t0 = sys.nowNs();
         // chat templates (Nanbeige4.3, Qwen3.x) read enable_thinking; other servers ignore unknown kwargs
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
+            const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
-            if (e == error.Status and llm.last_status == 400 and !forced and tooLong() and compact(true)) {
-                forced = true;
-                step -|= 1;
-                continue;
+            if (forced < 3 and !printed and tooLong(e)) {
+                const was = msgs.len;
+                if (compact(true) and msgs.len < was) {
+                    forced += 1;
+                    step -|= 1;
+                    continue;
+                }
             }
             switch (e) {
                 error.Cancel => {
@@ -1227,14 +1231,8 @@ fn imageError(status: u16, detail: []const u8, model: []const u8, again: bool) I
         i += 1;
     }
     const d = b[0..n];
-    const has = struct {
-        fn f(h: []const u8, list: []const []const u8) bool {
-            for (list) |w| if (std.ascii.indexOfIgnoreCase(h, w) != null) return true;
-            return false;
-        }
-    }.f;
-    if (has(d, &.{ "image input is not supported", "only supported by certain models", "not a multimodal", "mmproj", "endpoints found that support image", "at most 0 image", "unknown variant `image_url`" })) return .no_vision;
-    if (status == 413 or again or has(d, &.{ "image", "pixel", "multimodal", "vision" })) return .image;
+    if (hasAny(d, &.{ "image input is not supported", "only supported by certain models", "not a multimodal", "mmproj", "endpoints found that support image", "at most 0 image", "unknown variant `image_url`" })) return .no_vision;
+    if (status == 413 or again or hasAny(d, &.{ "image", "pixel", "multimodal", "vision" })) return .image;
     return .none;
 }
 
@@ -1393,8 +1391,9 @@ test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" 
 }
 
 /// One model request, retried with backoff (1, 2, 4, 8, 16 s, or the server's Retry-After) on failures that are
-/// usually transient: connection loss, 408/425/429/5xx (not 501/505), provider error events. Only
-/// retried while nothing of the reply has arrived, so output is never duplicated.
+/// usually transient: connection loss, 408/425/429/5xx (not 501/505), provider error events. Also once part
+/// of the reply has arrived: nothing of it is kept or run, and a note says the text shown so far is dropped
+/// (but not once awl -p has printed some of its text).
 /// `with_msgs`: the conversation goes between head and tail. It is read again on each attempt, since a
 /// retry may rebuild it (dropImages).
 fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
@@ -1441,7 +1440,9 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                     408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
-                error.Closed, error.Connect, error.Timeout, error.Server => true,
+                error.Closed, error.Connect, error.Timeout => true,
+                // a "too long" error event: compaction's, as a 400 that says so
+                error.Server => !llm.lasting and !tooLong(e),
                 else => false, // Cancel; Tls, Http, Resolve, Sys: the same request would fail the same way
             };
             // only a request that carries the conversation: compaction holds slices into msgs
@@ -1463,19 +1464,25 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 attempt -|= 1;
                 continue;
             }
-            if (!transient or attempt >= max_retries or turn.content.len > 0 or turn.n > 0) return e;
+            if (!transient or attempt >= max_retries) return e;
+            // awl -p wrote the text so far to stdout, which a retry cannot take back: the run fails, as before
+            if (ui.started and ui.oneshot and !ui.quiet and !ui.json_out) return e;
             if (llm.spent) {
                 ui.endMessage();
                 ui.note("the account's quota or credit is used up, which retrying does not change", .{});
                 return e;
             }
             const asked = if (e == error.Status or e == error.Server) llm.retry_ms else null;
+            if (ui.started) ui.reply.reset(); // this reply's text, dropped: not for /copy or -p's JSON "response"
             ui.endMessage();
             const ms = retryWait(attempt, asked) orelse {
                 ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ (asked.? + 999) / 1000, max_wait_ms / 1000 });
                 return e;
             };
-            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}", .{ if (e == error.Status or e == error.Server) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "" });
+            // A reply cut off mid-stream was never added to the conversation, and none of its calls ran:
+            // it is asked for again whole, and the screen says the text above it is dropped.
+            const partial = turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
+            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ if (e == error.Status or e == error.Server) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };
@@ -1771,13 +1778,39 @@ test "token usage: counted from the server, else estimated; shown short and as b
     try std.testing.expectEqualStrings("123M", fmtTokens(123_456_789, &b));
 }
 
-/// The server rejected the request for its length (wording differs per server).
-fn tooLong() bool {
-    const d = llm.detail[0..llm.detail_len];
-    for ([_][]const u8{ "context length", "context_length", "maximum context", "too long", "too many tokens", "exceeds" }) |k| {
-        if (std.ascii.indexOfIgnoreCase(d, k) != null) return true;
-    }
+/// The server rejected the request for its length: the last error's status and message (see overLength).
+fn tooLong(e: llm.Error) bool {
+    return (e == error.Status or (e == error.Server and llm.err_event)) and overLength(llm.last_status, llm.detail[0..llm.detail_len]);
+}
+
+/// A 413 (a proxy's limit on the body), or a 400, a 422 or an error event in a 200 stream (status 0)
+/// whose message says the request is too long (wording differs per server; TGI's 422: "`inputs` tokens +
+/// `max_new_tokens` must be <= 4096", "`inputs` must have less than 1024 tokens"). Not a rate limit's
+/// "too many tokens per minute", which waiting fixes.
+fn overLength(status: u16, d: []const u8) bool {
+    if (status == 413) return true;
+    if (status != 0 and status != 400 and status != 422) return false;
+    if (hasAny(d, &.{ "rate limit", "rate_limit", "per min" })) return false;
+    return hasAny(d, &.{ "context length", "context_length", "maximum context", "too long", "too many tokens", "exceeds", "tokens + ", "must have less than" });
+}
+
+fn hasAny(h: []const u8, list: []const []const u8) bool {
+    for (list) |w| if (std.ascii.indexOfIgnoreCase(h, w) != null) return true;
     return false;
+}
+
+test "overLength: a 413, or a 400, 422 or in-stream error that says the request is too long" {
+    try std.testing.expect(overLength(413, "Request Entity Too Large"));
+    try std.testing.expect(overLength(400, "This model's maximum context length is 8192 tokens."));
+    try std.testing.expect(overLength(422, "Input is too long for the model"));
+    try std.testing.expect(overLength(0, "context_length_exceeded"));
+    try std.testing.expect(!overLength(422, "unprocessable entity: unknown field"));
+    try std.testing.expect(overLength(422, "Input validation error: `inputs` tokens + `max_new_tokens` must be <= 4096. Given: 4000 `inputs` tokens and 200 `max_new_tokens`"));
+    try std.testing.expect(overLength(422, "Input validation error: `inputs` must have less than 1024 tokens. Given: 2000"));
+    try std.testing.expect(!overLength(0, "Rate limit reached: too many tokens per minute"));
+    try std.testing.expect(!overLength(0, "rate_limit_exceeded: request exceeds the token budget"));
+    try std.testing.expect(!overLength(429, "too many tokens"));
+    try std.testing.expect(!overLength(500, "prompt too long"));
 }
 
 const compact_instructions =

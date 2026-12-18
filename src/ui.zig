@@ -885,7 +885,7 @@ fn endThinking() void {
     print("{s}∴ thought {d:.1}s{s}{s}\n", .{ muted(), secs, if (hint) " · Ctrl-O cycles the view · /think last" else "", reset() });
 }
 
-var started = false; // has this message printed any text yet
+pub var started = false; // has this message printed any text yet
 
 // The newest assistant text and tool output, kept for /copy and /expand.
 pub var reply = @import("buf.zig").Buf.init(4 << 20);
@@ -900,7 +900,11 @@ pub fn content(s0: []const u8) void {
     started = true;
     endThinking();
     if (oneshot) {
-        if (!quiet and !json_out) sys.writeAll(sys.stdout, s) catch {};
+        // On a terminal the reply is filtered as the TUI filters it, so text from a file the model
+        // read cannot drive the terminal (OSC 52, titles); a pipe or a file gets the bytes as sent.
+        if (!quiet and !json_out) {
+            if (stdoutTty()) writeSafe(sys.stdout, s) else sys.writeAll(sys.stdout, s) catch {};
+        }
         bol = s[s.len - 1] == '\n';
         return;
     }
@@ -961,6 +965,55 @@ fn putSafe(s: []const u8) void {
         }
     }
     put(s[start..]);
+}
+
+var stdout_tty: ?bool = null;
+fn stdoutTty() bool {
+    if (stdout_tty == null) stdout_tty = sys.isatty(sys.stdout);
+    return stdout_tty.?;
+}
+var raw_c2 = false; // writeSafe: the last piece ended on a 0xC2 lead byte
+
+/// sys.writeAll for model text: what putSafe leaves out (control bytes but newline and tab, DEL,
+/// C1 controls, also split across pieces) is left out here too.
+fn writeSafe(fd: sys.fd_t, s: []const u8) void {
+    var i: usize = 0;
+    var start: usize = 0;
+    if (raw_c2) {
+        raw_c2 = false;
+        if (s.len > 0 and s[0] >= 0x80 and s[0] <= 0x9F) {
+            i = 1;
+            start = 1;
+        } else sys.writeAll(fd, "\xc2") catch {};
+    }
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c == 0xC2 and i + 1 == s.len) {
+            sys.writeAll(fd, s[start..i]) catch {};
+            raw_c2 = true;
+            return;
+        }
+        const c1 = c == 0xC2 and s[i + 1] >= 0x80 and s[i + 1] <= 0x9F;
+        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f or c1) {
+            sys.writeAll(fd, s[start..i]) catch {};
+            if (c1) i += 1;
+            start = i + 1;
+        }
+    }
+    sys.writeAll(fd, s[start..]) catch {};
+}
+
+test "awl -p on a terminal: the reply's control bytes and C1 controls are left out, also split across pieces" {
+    var pb: [64]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&pb, "/tmp/awl-ui-{d}.txt", .{std.os.linux.getpid()});
+    const fd = try sys.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
+    writeSafe(fd, "a\x1b]52;c;eA==\x07b\xc2");
+    writeSafe(fd, "\x9bc \xc2\xa9\t\n");
+    sys.close(fd);
+    var rb: [64]u8 = undefined;
+    const got = try sys.readFile(path, &rb);
+    _ = std.os.linux.unlinkat(std.os.linux.AT.FDCWD, path.ptr, 0);
+    try std.testing.expectEqualStrings("a]52;c;eA==bc \xc2\xa9\t\n", got);
 }
 
 test "held output: whole when small; head, a note and tail when large, cut at line ends" {
@@ -1465,6 +1518,7 @@ pub fn endMessage() void {
         fence = false;
         put(reset());
     }
+    raw_c2 = false; // a lone 0xC2 at the reply's end is dropped, not carried into the next one
     if (!bol) {
         if (oneshot) {
             if (!quiet and !json_out) sys.writeAll(sys.stdout, "\n") catch {};

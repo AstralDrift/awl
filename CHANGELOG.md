@@ -17,12 +17,45 @@ limit, and a quota error from agy says how close the project is. `AWL_URL=gcp` s
 in that project (per-token, not a Gemini Enterprise seat). Nothing is fetched until you ask, and an accounts file
 the model's commands can write is not read.
 
+**A second "context too long" in one run no longer ends it.** awl reset (or, with `AWL_CTX_MODE=compact`,
+summarized) the context once per run after the server said the request was too long; a second such answer
+failed the run. It now does so again each time, while each one shrinks the context, up to 3 a run. A 413, a
+422 whose message says the request is too long, and a "context length" error event in the stream now do it
+too, where they were retried as plain errors or failed the run.
+
+**A reply cut off mid-stream is asked for again.** A connection lost (or an error event) after some of the
+reply had arrived ended the run, though nothing of the reply had been kept or run. It is now retried like a
+failure before the first token, with the same backoff, and the note says the text shown so far is dropped;
+`awl -p` that already printed some of the text still fails, so its output is never the cut text and then the reply.
+
 **A server's empty error no longer crashes awl.** An event-stream line that is only `data:`, or an error with an
 empty message, ended awl with `awl: panic: mmap`; it is now reported and retried like any other server error.
 
 **`/undo` puts back a file the turn named two ways.** A turn that edited `src/a.zig` and then its absolute path,
 `./src/a.zig` or a link to it saved the file twice, and `/undo` left it as it was after the turn's first edit.
 It is now saved once, as the turn found it.
+
+**A fetch you allowed no longer follows a redirect to another site** ([docs/safety.md](docs/safety.md)).
+The yes was for one URL, but up to 5 redirects went on to any host, the host's localhost and 169.254.169.254
+included, outside the sandbox. Now a redirect to another scheme, host or port stops and the model is told
+where it leads; fetching that URL asks again. Where fetch does not ask (Full access, or Auto with the network on or
+`AWL_SANDBOX=off`) it is still followed. A `Location: //host/path` redirect now goes to that host, not to a path on
+the first one.
+
+**`awl -p` filters the reply on a terminal** as the TUI does: control bytes and C1 controls from a file the
+model read no longer reach the terminal (OSC 52 clipboard writes, titles). A pipe or a file still gets the
+bytes as sent.
+
+**Commands no longer see `__MISE_DIFF`**, mise's encoded record of what it set, which holds the values of
+tokens loaded through mise's `[env]` even though those variables themselves are withheld.
+
+**`AWL_SANDBOX=docker` runs the model's commands in a Docker container** ([docs/safety.md](docs/safety.md#the-docker-sandbox)),
+for machines where bubblewrap cannot start and you cannot change that without sudo (stock Ubuntu 24.04) but
+may run containers. One container per session, with the same mounts as the bubblewrap sandbox and the
+settings of Berry's Docker sandbox: no network (Docker's bridge when allowed), a read-only root, no
+capabilities, `no-new-privileges`, limits on memory, processes and file size (`AWL_SANDBOX_MEMORY`, `_PIDS`,
+`_FILE_SIZE`, and `_CPUS`), your uid, an installed image (`AWL_SANDBOX_IMAGE`, default `ubuntu:24.04`) run by
+its ID and never pulled, and only a local Docker engine. The container ends with awl. bubblewrap stays the default.
 
 **`AWL_SANDBOX_HIDE=path:path` hides files and folders of the project from the model**
 ([docs/safety.md](docs/safety.md#hiding-files-from-the-model)). Commands find a device they cannot open

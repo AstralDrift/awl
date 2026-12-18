@@ -404,7 +404,7 @@ fn welcome() void {
         ui.raw(b.items());
     }
     if (sandbox.missing) {
-        ui.note("no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)", .{});
+        ui.note("{s}", .{if (sandbox.backend == .docker) "no docker CLI: the model's commands are refused (install Docker, or AWL_SANDBOX=off)" else "no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)"});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
     const hp = sandbox.hiddenPaths();
     if (hp.len == 0) return;

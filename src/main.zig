@@ -65,7 +65,8 @@ const usage =
     \\     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
     \\     AWL_ADVISOR_MAX (advisor calls per prompt, default 3; docs/advisor.md)
     \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,think,tokens,branch,dir,session,agents or off)
-    \\     AWL_SANDBOX (off: no sandbox) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
+    \\     AWL_SANDBOX (off: no sandbox; docker: a Docker container, docs/safety.md) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
+    \\     AWL_SANDBOX_IMAGE AWL_SANDBOX_MEMORY AWL_SANDBOX_CPUS AWL_SANDBOX_PIDS AWL_SANDBOX_FILE_SIZE AWL_SANDBOX_TMP (docker's limits)
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
@@ -128,6 +129,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 
     // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return @import("log.zig").main(argv[2..]);
+    // Inside a Docker sandbox (AWL_SANDBOX=docker), awl is the container's first process and each command's runner.
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "sandbox-hold")) return @import("docker.zig").holdMain();
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "sandbox-exec")) return @import("docker.zig").execMain(argv[2..], init.environ.block.slice.ptr);
     // `awl quota …` reads the accounts' usage APIs: nothing else either.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "quota")) return @import("quota.zig").main(argv[2..]);
 
@@ -528,6 +532,7 @@ test {
     _ = @import("tui.zig");
     _ = @import("screen.zig");
     _ = @import("sandbox.zig");
+    _ = @import("docker.zig");
     _ = @import("agent.zig");
     _ = @import("ui.zig");
     _ = @import("agents.zig");

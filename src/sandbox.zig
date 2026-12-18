@@ -15,10 +15,14 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 const session = @import("session.zig");
+const docker = @import("docker.zig");
 
 const bwrap = "/usr/bin/bwrap";
 pub var on = false; // commands run in the sandbox
-pub var missing = false; // wanted but no bwrap: the model's commands are refused
+pub var missing = false; // wanted but no bwrap (or docker CLI): the model's commands are refused
+/// What runs the sandbox: bubblewrap (AWL_SANDBOX=on), or a Docker container (AWL_SANDBOX=docker,
+/// docker.zig) with the same mounts, for hosts that cannot run bubblewrap.
+pub var backend: enum { bwrap, docker } = .bwrap;
 pub var enforce = false; // path rules apply (everything but AWL_SANDBOX=off)
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
@@ -789,10 +793,14 @@ fn findWsl() void {
     const rel = sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "";
     if (!sys.exists("/run/WSL") and !sys.exists("/mnt/wslg") and std.mem.indexOf(u8, rel, "icrosoft") == null) return;
     for ([_][]const u8{ "/run/WSL", "/mnt/wslg" }) |p| if (sys.exists(p)) wslAdd(&used, p);
-    const S = struct {
-        var mounts: [32768]u8 = undefined; // touched on WSL only
-    };
-    var lines = std.mem.splitScalar(u8, sys.readFile("/proc/mounts", &S.mounts) catch "", '\n');
+    wslDrives(&used);
+}
+
+/// On WSL only: the Windows drives in /proc/mounts. Out of line, its buffer on the stack: as a
+/// static it would count against the 4 MB panic check (tests/check.sh) everywhere.
+noinline fn wslDrives(used: *usize) void {
+    var mb: [32768]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, sys.readFile("/proc/mounts", &mb) catch "", '\n');
     while (lines.next()) |l| {
         var f = std.mem.splitScalar(u8, l, ' ');
         const dev = f.next() orelse continue;
@@ -802,7 +810,7 @@ fn findWsl() void {
         // WSL1: type drvfs. WSL2: 9p (or virtiofs) with aname=drvfs; other 9p mounts are WSL's own
         // (/usr/lib/wsl/drivers) and stay. A mount point with an escaped character is skipped.
         const drive = std.mem.eql(u8, fstype, "drvfs") or std.mem.eql(u8, dev, "drvfs") or std.mem.indexOf(u8, opts, "aname=drvfs") != null;
-        if (drive and mp.len > 1 and std.mem.indexOfScalar(u8, mp, '\\') == null) wslAdd(&used, mp);
+        if (drive and mp.len > 1 and std.mem.indexOfScalar(u8, mp, '\\') == null) wslAdd(used, mp);
     }
 }
 
@@ -843,8 +851,11 @@ pub fn setup(project_root: []const u8) void {
     const h = sys.getenv("HOME") orelse "";
     home = if (h.len > 0 and h[0] == '/') resolve(h, &home_b) else "";
     if (kindOf(home) != linux.S.IFDIR) home = ""; // a service user's /nonexistent: nothing there to hide
-    enforce = !std.mem.eql(u8, sys.getenv("AWL_SANDBOX") orelse "on", "off");
-    on = enforce and sys.exists(bwrap);
+    const mode = sys.getenv("AWL_SANDBOX") orelse "on";
+    enforce = !std.mem.eql(u8, mode, "off");
+    backend = if (std.mem.eql(u8, mode, "docker")) .docker else .bwrap;
+    if (backend == .docker) dockerSetup();
+    on = enforce and if (backend == .docker) docker.cli.len > 0 else sys.exists(bwrap);
     missing = enforce and !on;
     no_net = std.mem.eql(u8, sys.getenv("AWL_NETWORK") orelse "", "off");
     net = !no_net and std.mem.eql(u8, sys.getenv("AWL_SANDBOX_NET") orelse "off", "on");
@@ -883,6 +894,25 @@ pub fn setup(project_root: []const u8) void {
     ops_n = 0;
     ops_full = false;
     eachOp(true, null);
+    // Docker: the endpoint, the image and awl's copy are pinned now, once (the first ready() may
+    // be in a forked child, execOnce's); what fails is said when a command needs the sandbox
+    if (backend == .docker and on) dockerPrepare();
+}
+
+/// AWL_SANDBOX=docker's settings (an invalid one: awl exits 2). Out of line, as hideStart: setup is
+/// inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
+noinline fn dockerSetup() void {
+    if (docker.setup()) |why| {
+        sys.writeAll(sys.stderr, "awl: ") catch {};
+        sys.writeAll(sys.stderr, why) catch {};
+        sys.writeAll(sys.stderr, "\n") catch {};
+        linux.exit_group(2);
+    }
+}
+
+/// Out of line for the same reason (its buffers are on the stack).
+noinline fn dockerPrepare() void {
+    _ = docker.prepare(sessions);
 }
 
 /// A path for a scratch file of awl's own (the Ctrl-G prompt, /diff output) where the model's
@@ -1185,17 +1215,38 @@ pub fn sweepOps(report: *const fn ([]const u8, bool) void) void {
 
 /// One line for the welcome screen and the system prompt.
 pub fn describe(buf: []u8) []const u8 {
-    if (missing) return "no sandbox: install bubblewrap to let the model run commands (or AWL_SANDBOX=off)";
+    if (missing) return missingWhy();
     if (!on) return "sandbox off";
+    var db: [400]u8 = undefined;
+    const in_docker = if (backend == .docker) std.fmt.bufPrint(&db, " commands run in a Docker container of the image {s} (its programs, not the host's; the project and the folders awl shows are at their host paths);", .{docker.config.image}) catch "" else "";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
-    return std.fmt.bufPrint(buf, "sandbox: writes only to the project{s}, /tmp and caches;{s}{s} network {s}", .{ if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox: on";
+    return std.fmt.bufPrint(buf, "sandbox:{s} writes only to the project{s}, {s} and caches;{s}{s} network {s}", .{ in_docker, if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (backend == .docker and docker.config.tmp_mb > 0) "a /tmp of its own" else "/tmp", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox: on";
+}
+
+/// Why the model's commands are refused when the sandbox is wanted but cannot run.
+pub fn missingWhy() []const u8 {
+    return if (backend == .docker) "no sandbox: AWL_SANDBOX=docker and the docker CLI is not at /usr/bin/docker or /usr/local/bin/docker (install Docker, or AWL_SANDBOX=off)" else "no sandbox: install bubblewrap to let the model run commands (or AWL_SANDBOX=off)";
 }
 
 // ---- the session sandbox ----
 
-var holder: linux.pid_t = 0; // the bwrap process (our child)
+var holder: linux.pid_t = 0; // the bwrap process (our child); Docker: the `docker run` client
+var holder_in: i32 = -1; // Docker: awl's end of the container's stdin (it ends when this closes)
+/// Docker: the container's name.
+const Name = struct {
+    b: [48]u8 = undefined,
+    n: u8 = 0,
+    fn s(self: *const Name) []const u8 {
+        return self.b[0..self.n];
+    }
+    fn set(self: *Name, v: []const u8) void {
+        self.n = @intCast(@min(v.len, self.b.len));
+        @memcpy(self.b[0..self.n], v[0..self.n]);
+    }
+};
+var cname: Name = .{};
 var holder_out: i32 = -1; // its info/stderr pipe, kept open while it runs
 var pidfd: i32 = -1; // the sandbox's first process; setns on it joins its namespaces at once
 // (one namespace file at a time fails: the kernel refuses the mount namespace with EPERM)
@@ -1206,19 +1257,19 @@ fn joinNs() u32 {
     return if (net) all_ns & ~@as(u32, linux.CLONE.NEWNET) else all_ns;
 }
 
-const Args = struct {
+pub const Args = struct {
     v: [2048:null]?[*:0]const u8 = undefined,
     n: usize = 0,
     overflow: bool = false, // more mounts than fit: the sandbox must not start thinner than asked
     zs: ZStrings = .{},
     git_fd: i32 = 0, // the ~/.gitconfig commands see (gitIdentity); 0: none. (Not -1: all of Args would leave .bss, +300 KB)
-    fn add(self: *Args, s: [*:0]const u8) void {
+    pub fn add(self: *Args, s: [*:0]const u8) void {
         if (self.n < self.v.len - 8 and !self.zs.overflow) {
             self.v[self.n] = s;
             self.n += 1;
         } else self.overflow = true;
     }
-    fn addAll(self: *Args, ss: []const [*:0]const u8) void {
+    pub fn addAll(self: *Args, ss: []const [*:0]const u8) void {
         for (ss) |s| self.add(s);
     }
     fn has(self: *const Args, s: []const u8) bool {
@@ -1630,6 +1681,7 @@ pub fn ready() ?[]const u8 {
     const a = &S.a;
     options(a, net);
     defer if (a.git_fd > 0) sys.close(a.git_fd);
+    if (backend == .docker) return dockerStart(a, sum);
     // The holder gets the keyring filter too: where ptrace is open to the same user
     // (yama ptrace_scope 0), a command could otherwise make it call keyctl.
     const sfd_rc = linux.memfd_create("seccomp", 0);
@@ -1730,6 +1782,78 @@ pub fn ready() ?[]const u8 {
     gen +%= 1;
     hide_sum = sum;
     // (not /undo's git sandbox: its output never reaches the model)
+    if (extra_rw.len == 0 and !watchHidden(sum)) {
+        stop();
+        return "the sandbox did not start: awl could not start the process that watches the paths AWL_SANDBOX_HIDE hides";
+    }
+    return null;
+}
+
+/// ready() for AWL_SANDBOX=docker: the container of the mounts `a` gives bubblewrap.
+fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
+    // its 200 KB of lists mapped only with AWL_SANDBOX=docker (the 4 MB panic check)
+    const Mem = struct { d: Args, m: docker.Mounts, err: [512]u8 };
+    const S = struct {
+        var mem: ?*Mem = null;
+    };
+    if (S.mem == null) {
+        const rc = linux.mmap(null, @sizeOf(Mem), .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        if (linux.errno(rc) != .SUCCESS) return "the sandbox did not start: awl could not map memory for it";
+        S.mem = @ptrFromInt(rc);
+    }
+    const M = S.mem.?;
+    if (docker.prepare(sessions)) |why| return why;
+    if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    a.v[a.n] = null;
+    // what bubblewrap reads from a descriptor (the ~/.gitconfig commands see) is a file of awl's
+    // own here, which no command can reach; unlinked once mounted
+    var gb: [512]u8 = undefined;
+    const data: []const u8 = if (sessions.len > 0 and sys.exists(sessions)) std.fmt.bufPrint(&gb, "{s}/.awl-{d}-docker-gitconfig", .{ sessions, linux.getpid() }) catch "" else "";
+    docker.translate(a.v[0..a.n], &M.m, data);
+    defer if (data.len > 0) {
+        var zb: [520]u8 = undefined;
+        _ = linux.unlink(sys.z(&zb, data));
+    };
+    if (M.m.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets under /tmp or /run, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    var nb: [48]u8 = undefined;
+    cname.set(docker.newName(&nb));
+    M.d = .{};
+    if (docker.runArgv(&M.d, &M.m, cname.s(), net, root)) |why| return why;
+    if (M.d.overflow) return "the sandbox did not start: too many paths to mount in the container";
+    M.d.v[M.d.n] = null;
+    const h = docker.start(&M.d.v) orelse return "the sandbox did not start: could not run docker";
+    holder, holder_in, holder_out = .{ h.pid, h.in, h.out };
+    // "ready" comes from awl inside, once every mount is in place. A first start can take a while.
+    var b: [1024]u8 = undefined;
+    var n: usize = 0;
+    var waited_ms: u32 = 0;
+    while (n < b.len and waited_ms < 60_000) {
+        var pf = [1]linux.pollfd{.{ .fd = holder_out, .events = linux.POLL.IN, .revents = 0 }};
+        if ((sys.check(linux.poll(&pf, 1, 100)) catch 0) == 0) {
+            waited_ms += 100;
+            continue;
+        }
+        const r = sys.read(holder_out, b[n..]) catch break;
+        if (r == 0) break;
+        n += r;
+        if (std.mem.indexOf(u8, b[0..n], "ready\n") != null) break;
+    }
+    if (std.mem.indexOf(u8, b[0..n], "ready\n") == null) {
+        stop();
+        const msg = std.mem.trim(u8, b[0..n], " \r\n");
+        return std.fmt.bufPrint(&M.err, "the sandbox did not start: {s}", .{if (msg.len > 0) msg[0..@min(msg.len, 400)] else if (waited_ms >= 60_000) "docker run did not finish in 60 s" else "docker run exited"}) catch "the sandbox did not start";
+    }
+    // the container's init, as the host sees it (it runs as the user): killing it (the watcher,
+    // stop) ends the container at once. Else the docker client, whose end the daemon notices.
+    const init = docker.initPidfd(cname.s());
+    const pfd_rc: usize = if (init >= 0) @intCast(init) else linux.pidfd_open(holder, 0);
+    if (linux.errno(pfd_rc) != .SUCCESS) {
+        stop();
+        return "the sandbox did not start: pidfd_open failed";
+    }
+    pidfd = @intCast(pfd_rc);
+    gen +%= 1;
+    hide_sum = sum;
     if (extra_rw.len == 0 and !watchHidden(sum)) {
         stop();
         return "the sandbox did not start: awl could not start the process that watches the paths AWL_SANDBOX_HIDE hides";
@@ -1872,6 +1996,10 @@ pub fn stop() void {
         _ = linux.wait4(holder, &status, 0, null);
     }
     holder = 0;
+    if (holder_in >= 0) sys.close(holder_in);
+    holder_in = -1;
+    if (cname.n > 0) docker.remove(cname.s()); // what still runs in it goes now, not once the daemon sees its stdin closed
+    cname.n = 0;
 }
 
 /// On WSL1 the sandbox cannot start (its kernel fails memfd_create before bwrap runs, and bwrap
@@ -1949,11 +2077,27 @@ fn keyFilter(comptime cpu: std.Target.Cpu.Arch) []const SockFilter {
     return &out;
 }
 
+/// Inside a Docker sandbox (awl sandbox-hold, sandbox-exec): what execIn sets for every command
+/// of the bubblewrap sandbox: no_new_privs and the keyring/io_uring/vsock filter. False: it said why.
+pub fn restrict() bool {
+    if (linux.errno(linux.prctl(@intFromEnum(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) != .SUCCESS) {
+        sys.writeAll(2, "awl: could not set no_new_privs in the sandbox\n") catch {};
+        return false;
+    }
+    const prog = extern struct { len: u16, filter: [*]const SockFilter }{ .len = key_filter.len, .filter = key_filter.ptr };
+    if (linux.errno(linux.seccomp(linux.SECCOMP.SET_MODE_FILTER, 0, &prog)) != .SUCCESS) {
+        sys.writeAll(2, "awl: could not shut the kernel keyring off in the sandbox (seccomp)\n") catch {};
+        return false;
+    }
+    return true;
+}
+
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
 /// The child stays outside as the waiter, so the caller's process group and timeouts work;
 /// the command runs as its grandchild. With `pid_fd`, the command leads its own process
 /// group and writes its pid as seen inside the sandbox there (for `kill -- -PID`).
 pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32, own_group: bool) noreturn {
+    if (backend == .docker) docker.execClient(argv, env, cwd, pid_fd, cname.s(), own_holder);
     _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0); // nothing in the sandbox may ptrace us while we hold its capabilities
     const e = linux.errno(linux.setns(pidfd, joinNs()));
     if (e != .SUCCESS) {
@@ -2007,6 +2151,8 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
     holder = 0;
     pidfd = -1;
     holder_out = -1;
+    holder_in = -1;
+    cname.n = 0;
     watch_pid = 0;
     net = with_net;
     ro_root = read_only;
@@ -2016,8 +2162,10 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
         sys.writeAll(2, "\n") catch {};
         linux.exit_group(126);
     }
+    own_holder = holder_in; // Docker: the container ends when this waiter does
     execIn(argv, env, cwd, -1, false); // bwrap's --die-with-parent ends the sandbox when we exit
 }
+var own_holder: i32 = -1;
 
 /// /undo's git sandbox: like a plan-mode command's (no network, the project read-only) with
 /// the shadow repository `repo` writable, started once and kept (each git call only joins it).
@@ -2027,6 +2175,8 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
 /// new view: a secret masked since, the network) starts it again.
 var git_holder: linux.pid_t = 0;
 var git_out: i32 = -1;
+var git_in: i32 = -1;
+var git_name: Name = .{};
 var git_pidfd: i32 = -1;
 var git_gen: u32 = 0;
 var git_sum: u64 = 0; // hideSum() when it started
@@ -2040,31 +2190,32 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
         gitStop();
     }
     // ready() starts the sandbox its globals describe: the session's are set aside meanwhile
-    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid };
+    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname };
     defer {
-        holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid = saved;
+        holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname = saved;
         extra_rw = "";
     }
-    holder, holder_out, pidfd, net, ro_root, watch_pid = .{ 0, -1, -1, false, true, 0 };
+    holder, holder_out, pidfd, net, ro_root, watch_pid, holder_in, cname = .{ 0, -1, -1, false, true, 0, -1, Name{} };
     extra_rw = repo;
     if (ready()) |why| return why;
-    git_holder, git_out, git_pidfd, git_gen, git_sum = .{ holder, holder_out, pidfd, saved[5], hide_sum };
+    git_holder, git_out, git_pidfd, git_gen, git_sum, git_in, git_name = .{ holder, holder_out, pidfd, saved[5], hide_sum, holder_in, cname };
     return null;
 }
 
 fn gitStop() void {
     if (git_pidfd < 0) return;
-    const saved = .{ holder, holder_out, pidfd, gen, watch_pid };
-    holder, holder_out, pidfd, watch_pid = .{ git_holder, git_out, git_pidfd, 0 };
+    const saved = .{ holder, holder_out, pidfd, gen, watch_pid, holder_in, cname };
+    holder, holder_out, pidfd, watch_pid, holder_in, cname = .{ git_holder, git_out, git_pidfd, 0, git_in, git_name };
     stop();
-    holder, holder_out, pidfd, gen, watch_pid = saved;
-    git_holder, git_out, git_pidfd = .{ 0, -1, -1 };
+    holder, holder_out, pidfd, gen, watch_pid, holder_in, cname = saved;
+    git_holder, git_out, git_pidfd, git_in, git_name = .{ 0, -1, -1, -1, Name{} };
 }
 
 /// In a forked child, after gitReady: run git in that sandbox (its namespaces, the network's
 /// too, whatever the session's sandbox shares). Never returns.
 pub fn execGit(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8) noreturn {
     pidfd = git_pidfd;
+    cname = git_name;
     net = false;
     execIn(argv, env, cwd, -1, false);
 }
@@ -2085,6 +2236,8 @@ const env_deny = [_][]const u8{ "TOKEN", "KEY", "SECRET", "PASS", "AUTH", "CRED"
 /// May the model's commands see this variable? Allowlisted names, and none that look like secrets.
 pub fn envOk(name: []const u8) bool {
     if (secretName(name)) return false;
+    // mise's encoded record of what it set holds the values, tokens from [env] or _.file included
+    if (std.mem.eql(u8, name, "__MISE_DIFF")) return false;
     for (env_exact) |e| if (std.mem.eql(u8, name, e)) return true;
     for (env_prefix) |p| if (std.mem.startsWith(u8, name, p)) return true;
     return false;
@@ -2430,6 +2583,63 @@ test "sandbox: the home folder is an allowlist" {
     try t.expect(!hidden("/tmp/h/x") and hidden("/tmp/h/.netrc"));
 }
 
+test "sandbox: AWL_SANDBOX=docker mounts what bubblewrap would: the project, the guarded files read-only, an empty read-only home with its caches" {
+    // (not under /tmp: a home there is not hidden, commands write /tmp anyway)
+    var cb: [3000]u8 = undefined;
+    const cwd_rc = linux.getcwd(&cb, cb.len);
+    if (linux.errno(cwd_rc) != .SUCCESS) return error.SkipZigTest;
+    const cwd = std.mem.sliceTo(&cb, 0);
+    var db0: [3100]u8 = undefined;
+    const d = try std.fmt.bufPrint(&db0, "{s}/.awl-docker-test-{d}", .{ cwd, linux.getpid() });
+    if (under(d, "/tmp") or d.len > 3000) return error.SkipZigTest;
+    var db: [3200]u8 = undefined;
+    var pb: [8][3200]u8 = undefined;
+    const paths = [_][]const u8{ "", "/h", "/h/.cache", "/h/.ssh", "/h/p", "/h/p/.git", "/h/p/.git/hooks" };
+    for (paths, 0..) |p, i| _ = linux.mkdir(sys.z(&pb[i], try std.fmt.bufPrint(&db, "{s}{s}", .{ d, p })), 0o700);
+    const files = [_][]const u8{ "/h/.ssh/id", "/h/p/.git/config", "/h/p/AGENTS.md" };
+    var fb: [3][3200]u8 = undefined;
+    for (files, 0..) |f, i| sys.close(try sys.open(try std.fmt.bufPrint(&fb[i], "{s}{s}", .{ d, f }), .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600));
+    defer {
+        for (files, 0..) |_, i| _ = linux.unlink(sys.z(&db, fb[i][0 .. d.len + files[i].len]));
+        var i: usize = paths.len;
+        while (i > 0) : (i -= 1) _ = linux.rmdir(sys.z(&db, std.mem.sliceTo(&pb[i - 1], 0)));
+    }
+    var hb: [3200]u8 = undefined;
+    var rb: [3200]u8 = undefined;
+    const h = try std.fmt.bufPrint(&hb, "{s}/h", .{d});
+    const r = try std.fmt.bufPrint(&rb, "{s}/h/p", .{d});
+    enforce = true;
+    defer enforce = false;
+    defer testHome("", "", &.{});
+    testHome(h, r, &.{});
+    try t.expect(closed);
+    var gb: [3200]u8 = undefined;
+    gitdir = try std.fmt.bufPrint(&gb, "{s}/.git", .{r});
+    defer gitdir = "";
+    const S = struct {
+        var a: Args = .{};
+        var m: docker.Mounts = .{};
+    };
+    S.a = .{};
+    options(&S.a, false);
+    defer if (S.a.git_fd > 0) sys.close(S.a.git_fd);
+    S.a.v[S.a.n] = null;
+    docker.translate(S.a.v[0..S.a.n], &S.m, "");
+    try t.expect(!S.a.overflow and !S.m.overflow);
+    const proj = S.m.find(r).?;
+    try t.expect(!proj.tmpfs and !proj.ro and std.mem.eql(u8, proj.src, r));
+    var xb: [3300]u8 = undefined;
+    for ([_][]const u8{ "/.git/config", "/AGENTS.md", "/.git/hooks" }) |g| {
+        const m = S.m.find(try std.fmt.bufPrint(&xb, "{s}{s}", .{ r, g })) orelse return error.TestExpectedGuarded;
+        try t.expect(m.ro and !m.tmpfs);
+    }
+    try t.expect(S.m.find(h).?.tmpfs and S.m.find(h).?.ro); // the home: empty and read-only
+    try t.expect(!S.m.find(try std.fmt.bufPrint(&xb, "{s}/.cache", .{h})).?.tmpfs);
+    try t.expect(S.m.find(try std.fmt.bufPrint(&xb, "{s}/.ssh", .{h})) == null); // nothing of it there to hide
+    try t.expect(!S.m.find("/tmp").?.tmpfs);
+    for (S.m.v[0..S.m.n]) |m| try t.expect(!under(m.dst, "/proc") and !under(m.dst, "/dev") and !std.mem.eql(u8, m.dst, "/"));
+}
+
 test "sandbox: a git setting is written so that git reads the same value" {
     var b: [200]u8 = undefined;
     try t.expectEqualStrings("[filter \"a.b\"]\n\tclean = \"x \\\"y\\\" \\\\ #z\"\n", gitSetting("filter.a.b.clean", "x \"y\" \\ #z", &b).?);
@@ -2536,6 +2746,8 @@ test "sandbox: environment allowlist" {
     try t.expect(envOk("MISE_SHELL"));
     try t.expect(!envOk("GITHUB_TOKEN"));
     try t.expect(!envOk("MISE_GITHUB_TOKEN"));
+    try t.expect(!envOk("__MISE_DIFF"));
+    try t.expect(envOk("__MISE_ORIG_PATH"));
     try t.expect(!envOk("OPENAI_API_KEY"));
     try t.expect(!envOk("DBUS_SESSION_BUS_ADDRESS"));
     try t.expect(!envOk("SSH_AUTH_SOCK"));
