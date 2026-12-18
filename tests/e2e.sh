@@ -275,22 +275,22 @@ EOF2
 # a finished background job's notice (it names the job's command) starts the next result: a contains guard
 # reads only what the command itself printed; awl log's totals count the steps
 cat >"$W/plan2.json" <<'EOF2'
-[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; : PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","background":true}}]},
- {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 1","then":[{"command":"echo x"},{"command":"touch bad","contains":"PASS"}]}}]},
- {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; : PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","background":true}}]},
- {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 1"}}]},
+[{"tool_calls":[{"name":"bash","arguments":{"command":": PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; until [ -e g1 ]; do sleep .05; done","background":true}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"touch g1; sleep 1","then":[{"command":"echo x"},{"command":"touch bad","contains":"PASS"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":": PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; until [ -e g2 ]; do sleep .05; done","background":true}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"touch g2; sleep 1"}}]},
  {"tool_calls":[{"name":"bash","arguments":{"command":"echo PASS","then":[{"command":"touch good","contains":"PASS"},{"command":"touch bad2","contains":"hf_"}]}}]},
  {"content":"plan2 done"}]
 EOF2
 serve "$W/plan2.json"
-out=$(cd "$W/planp" && AWL_PLAN=on XDG_STATE_HOME=$W/plan2state "$AWL" -p go 2>/dev/null)
+out=$(cd "$W/planp" && rm -f g1 g2 && AWL_PLAN=on XDG_STATE_HOME=$W/plan2state "$AWL" -p go 2>/dev/null)
 logout=$(XDG_STATE_HOME=$W/plan2state "$AWL" log 1 2>&1)
 python3 - "$LOG" "$out" "$W/planp" "$logout" <<'EOF2' && ok "AWL_PLAN: a contains guard does not read a background job's notice; awl log counts the steps" || bad "AWL_PLAN job notice" "$out"
 import json, os, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "plan2 done", sys.argv[2]
 t = [x["content"] for x in r[-1]["messages"] if x["role"] == "tool"]
-assert "(sleep 0.3; : PASS [REDACTED]) exited" in t[1] and "[then 2 not run: the output before it does not contain" in t[1], t[1]
+assert "(: PASS [REDACTED]" in t[1] and "exited" in t[1].split("[then 1")[1] and "[then 2 not run: the output before it does not contain" in t[1], t[1]
 # the root's own result: the job notice (redacted, so shorter) comes before PASS, and the guard still finds it
 assert "exited" in t[4] and "[then 1: touch good]" in t[4] and "[then 2 not run" in t[4], t[4]
 d = sys.argv[3]

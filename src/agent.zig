@@ -2424,6 +2424,25 @@ test "unsay: a call's then leaves its own arguments only, the messages after it 
     try t.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", message(2));
 }
 
+test "withholdAt: one scan (a key id in a job notice covers the secret after it); own moves with the notices" {
+    const t = std.testing;
+    const saved = redact.on;
+    defer redact.on = saved;
+    redact.on = true;
+    var o = Buf.init(4096);
+    defer o.free();
+    const id = "AKIA" ++ "IOSFODNN7EXAMPLE"; // in pieces: no credential shape in the repository
+    const notice = "[background job 1 (echo " ++ id ++ ") exited with code 0; output in /tmp/awl-job-1.log]\n";
+    o.add(notice);
+    o.add("wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY\nPASS\n");
+    var own: usize = notice.len;
+    withholdAt(&o, &own);
+    try t.expect(std.mem.indexOf(u8, o.items(), id) == null);
+    try t.expect(std.mem.indexOf(u8, o.items(), "wJalrXUtnFEMI") == null);
+    try t.expect(std.mem.startsWith(u8, o.items()[own..], redact.marker ++ "\nPASS\n"));
+    try t.expect(std.mem.endsWith(u8, o.items()[0..own], ") exited with code 0; output in /tmp/awl-job-1.log]\n"));
+}
+
 test "a model switch rewrites the request's model and the system prompt's Model: fact" {
     const saved = cfg.model;
     defer cfg.model = saved;
@@ -2513,16 +2532,16 @@ pub fn withhold(o: *Buf) void {
 /// notices before it) on that same boundary as the text before it shrinks.
 fn withholdAt(o: *Buf, own: ?*usize) void {
     if (!redact.on) return;
-    var r: redact.Result = undefined;
-    if (own != null and own.?.* > 0 and own.?.* < o.len) {
-        const w = own.?;
-        const h = redact.scan(o.items()[0..w.*]);
-        const tail = o.len - w.*;
-        std.mem.copyForwards(u8, o.items()[h.len..][0..tail], o.items()[w.*..][0..tail]);
-        const t = redact.scan(o.items()[h.len..][0..tail]);
-        w.* = h.len;
-        r = .{ .len = h.len + t.len, .hits = h.hits + t.hits, .kinds = h.kinds | t.kinds };
-    } else r = redact.scan(o.items());
+    // One scan of the whole text, as always (a key id in a notice still covers a secret after it). The
+    // notices end with a newline, so no credential crosses `own`: the notices shrink by what a scan of
+    // them alone removes, measured on a copy.
+    if (own) |w| if (w.* > 0 and w.* <= o.len) {
+        var notices = Buf.init(w.* + 1);
+        defer notices.free();
+        notices.add(o.items()[0..w.*]);
+        w.* = redact.scan(notices.items()).len;
+    };
+    const r = redact.scan(o.items());
     if (r.hits == 0) return;
     o.truncate(r.len);
     var nb: [128]u8 = undefined;
