@@ -1845,8 +1845,8 @@ fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
     }
     // the container's init, as the host sees it (it runs as the user): killing it (the watcher,
     // stop) ends the container at once. Else the docker client, whose end the daemon notices.
-    const init = docker.initPid(cname.s());
-    const pfd_rc = linux.pidfd_open(if (init > 0) init else holder, 0);
+    const init = docker.initPidfd(cname.s());
+    const pfd_rc: usize = if (init >= 0) @intCast(init) else linux.pidfd_open(holder, 0);
     if (linux.errno(pfd_rc) != .SUCCESS) {
         stop();
         return "the sandbox did not start: pidfd_open failed";

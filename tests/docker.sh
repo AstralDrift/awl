@@ -96,6 +96,22 @@ out=$( (frames; sleep 2) | timeout 20 docker run --rm -i --pull=never --network=
 rc=$?
 [ $rc = 143 ] || [ $rc = 137 ] && grep -qx hello <<<"$out" && ! grep -q NOT-KILLED <<<"$out" && ok "a command's input arrives whole, and the command still ends when awl's side goes" || bad "framed input" "rc=$rc $out"
 
+# A command that leaves more input unread than a pipe holds still ends when awl's side goes
+# (Docker passes on stdin's end only after what came before it), and a late reader gets it all.
+hold=awl-docker-test-$$
+docker run -d --rm --name "$hold" --pull=never --network=none --mount "type=bind,source=$AWL,target=/.awl/awl,readonly" "$IMAGE" sleep 120 >/dev/null
+bigframes() { python3 -c 'import sys,struct; sys.stdout.buffer.write((struct.pack("<I",60000)+b"x"*60000)*20+struct.pack("<I",0))'; }
+( (bigframes; sleep 30) | docker exec -i "$hold" /.awl/awl sandbox-exec lf -- /bin/sh -c 'sleep 100' >/dev/null 2>&1 ) &
+sleep 3
+pkill -KILL -f "docker exec -i $hold" || true
+sleep 3
+left=$(docker exec "$hold" sh -c 'ps -eo args | grep -c "^sleep 100"')
+[ "$left" = 0 ] && ok "a command that leaves its input unread still ends when awl's side goes" || bad "unread input" "$left left"
+got=$( (bigframes; sleep 3) | docker exec -i "$hold" /.awl/awl sandbox-exec lf -- /bin/sh -c 'sleep 1; wc -c')
+[ "$got" = 1200000 ] && ok "a command that reads its input late gets all of it" || bad "late reader" "$got"
+docker rm -f "$hold" >/dev/null
+wait
+
 # 4c. Docker's own config does not configure the containers (its proxies, with their passwords,
 # would reach every command past the allowlist); a folder hidden whole is empty, even where awl
 # pinned files in it; containers run awl's own copy of itself, not the file it was started from.

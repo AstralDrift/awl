@@ -290,6 +290,8 @@ tests/docker.sh | a command and what it started end when awl's side of it goes |
 tests/docker.sh | an image that is not installed: commands refused, never pulled | AWL_SANDBOX=docker: an image that is not installed refuses commands; awl never pulls
 tests/docker.sh | a remote Docker endpoint is refused | AWL_SANDBOX=docker: only a local unix:// Docker endpoint
 tests/docker.sh | a command's input arrives whole, and the command still ends when awl's side goes | AWL_SANDBOX=docker: a command given input (read's PDF tools) gets TERM then KILL too when awl's side of it is killed
+tests/docker.sh | a command that leaves its input unread still ends when awl's side goes | AWL_SANDBOX=docker: a command that stops reading its input still ends when awl's side of it is killed
+tests/docker.sh | a command that reads its input late gets all of it | AWL_SANDBOX=docker: a command's input is kept until it reads it
 tests/docker.sh | read's PDF tools get the whole PDF in the container | AWL_SANDBOX=docker: read's PDF tools run in the container, from the image
 tests/docker.sh | the docker config's proxies do not reach commands | AWL_SANDBOX=docker: the docker CLI runs with an empty config of awl's own, so ~/.docker/config.json's proxies and credentials reach no container
 tests/docker.sh | AWL_SANDBOX_HIDE=.git: an empty folder, its pinned files included | AWL_SANDBOX=docker: a hidden folder is empty, as with bubblewrap, even where awl pinned files in it

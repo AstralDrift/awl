@@ -291,14 +291,32 @@ fn pruneCopies(dfd: i32) void {
     }
 }
 
-/// The container's first process (Docker's init) as the host sees it, or 0: killing it ends the
-/// container at once, where killing the `docker run` client leaves it to the daemon to notice.
-pub fn initPid(name: []const u8) linux.pid_t {
+/// A pidfd of the container's first process (Docker's init), or -1: killing it ends the container
+/// at once, where killing the `docker run` client leaves it to the daemon to notice. Only a process
+/// in the container's own cgroup counts: a daemon in a VM or in another container (Docker Desktop,
+/// a mounted socket) reports a PID of its own namespace, which here is some other process.
+pub fn initPidfd(name: []const u8) i32 {
     var zb: [64]u8 = undefined;
-    const av = [_:null]?[*:0]const u8{ cli, "inspect", "--type", "container", "--format", "{{.State.Pid}}", "--", sys.z(&zb, name).ptr };
-    var ob: [64]u8 = undefined;
-    const out = run(&av, false, &ob) orelse return 0;
-    return std.fmt.parseInt(linux.pid_t, std.mem.trim(u8, out, " \r\n"), 10) catch 0;
+    const av = [_:null]?[*:0]const u8{ cli, "inspect", "--type", "container", "--format", "{{.Id}} {{.State.Pid}}", "--", sys.z(&zb, name).ptr };
+    var ob: [160]u8 = undefined;
+    const out = run(&av, false, &ob) orelse return -1;
+    var it = std.mem.tokenizeAny(u8, out, " \r\n");
+    const id = it.next() orelse return -1;
+    const pid = std.fmt.parseInt(linux.pid_t, it.next() orelse return -1, 10) catch return -1;
+    if (id.len != 64 or pid <= 0) return -1;
+    const rc = linux.pidfd_open(pid, 0);
+    if (linux.errno(rc) != .SUCCESS) return -1;
+    const pfd: i32 = @intCast(rc);
+    var pb: [32]u8 = undefined;
+    var cb: [4096]u8 = undefined;
+    const cg = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/cgroup", .{pid}) catch "", &cb) catch "";
+    // read after the pidfd, and the pidfd's process still there: the cgroup was that process's,
+    // not a later one's with the same PID
+    if (std.mem.indexOf(u8, cg, id) == null or linux.errno(linux.pidfd_send_signal(pfd, @enumFromInt(0), null, 0)) != .SUCCESS) {
+        sys.close(pfd);
+        return -1;
+    }
+    return pfd;
 }
 
 /// The docker CLI's own environment: HOME, a fixed PATH, awl's empty config and the pinned
@@ -804,6 +822,80 @@ pub fn holdMain() u8 {
     }
 }
 
+/// The framed input's child (execMain `f`): the frames on stdin into `out_fd`, the command's
+/// stdin. Stdin is read all the time and what the command has not taken yet is kept (up to
+/// 256 MB, then its input ends early): Docker passes on stdin's end, awl's lifeline, only after
+/// what came before it, so a command that stops reading must not stop this child reading.
+fn forward(out_fd: i32) noreturn {
+    var out = out_fd;
+    _ = linux.fcntl(out, linux.F.SETFL, @as(u32, @bitCast(linux.O{ .ACCMODE = .WRONLY, .NONBLOCK = true })));
+    const cap: usize = 256 << 20;
+    const q_rc = linux.mmap(null, cap, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
+    if (linux.errno(q_rc) != .SUCCESS) linux.exit_group(0);
+    const q: [*]u8 = @ptrFromInt(q_rc);
+    var head: usize = 0; // q[head..tail]: input the command has not taken yet
+    var tail: usize = 0;
+    var hdr: [4]u8 = undefined;
+    var got: usize = 0; // bytes of the current frame's header
+    var left: usize = 0; // bytes of the current frame's data still to come
+    var ended = false; // the 0 frame came (or a bad one): no more input
+    var b: [65536]u8 = undefined;
+    while (true) {
+        if (out >= 0 and ended and head == tail) {
+            sys.close(out);
+            out = -1;
+        }
+        var pf = [_]linux.pollfd{ .{ .fd = 0, .events = linux.POLL.IN, .revents = 0 }, .{ .fd = if (out >= 0 and head < tail) out else -1, .events = linux.POLL.OUT, .revents = 0 } };
+        if (linux.errno(linux.poll(&pf, 2, -1)) != .SUCCESS) continue;
+        if (pf[1].revents != 0) {
+            const rc = linux.write(out, q + head, tail - head);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    head += rc;
+                    if (head == tail) head, tail = .{ 0, 0 };
+                },
+                .AGAIN, .INTR => {},
+                else => { // the command closed its input: what is left goes nowhere
+                    sys.close(out);
+                    out = -1;
+                    head, tail = .{ 0, 0 };
+                },
+            }
+        }
+        if (pf[0].revents == 0) continue;
+        const r = sys.read(0, &b) catch 0;
+        if (r == 0) linux.exit_group(0); // the lifeline closed: awl is gone
+        var d = b[0..r];
+        while (d.len > 0 and !ended) {
+            if (got < 4) {
+                const k = @min(4 - got, d.len);
+                @memcpy(hdr[got..][0..k], d[0..k]);
+                got += k;
+                d = d[k..];
+                if (got < 4) break;
+                left = std.mem.readInt(u32, &hdr, .little);
+                if (left == 0 or left > 65536) ended = true;
+                continue;
+            }
+            const k = @min(left, d.len);
+            if (out >= 0) {
+                if (tail + k > cap) { // over the cap: the input ends here
+                    ended = true;
+                    head, tail = .{ 0, 0 };
+                    sys.close(out);
+                    out = -1;
+                    break;
+                }
+                @memcpy(q[tail..][0..k], d[0..k]);
+                tail += k;
+            }
+            left -= k;
+            d = d[k..];
+            if (left == 0) got = 0;
+        }
+    }
+}
+
 /// `awl sandbox-exec FLAGS -- argv...`: the seccomp filter and no_new_privs of the bubblewrap
 /// sandbox's commands, then argv as a child in its own process group. FLAGS: `p` print its pid
 /// (the first line of stdout, before it runs), `l` stdin is the lifeline: the command gets
@@ -838,22 +930,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
             sys.close(data[0]);
             sys.close(done[0]);
             blockPipe(); // a command that stops reading its input is no reason to end
-            var out = data[1];
-            var b: [65536]u8 = undefined;
-            while (true) {
-                var hdr: [4]u8 = undefined;
-                if (!readFull(0, &hdr)) break;
-                const n = std.mem.readInt(u32, &hdr, .little);
-                if (n > b.len or !readFull(0, b[0..n])) break;
-                if (n == 0) break;
-                if (out >= 0) sys.writeAll(out, b[0..n]) catch {
-                    sys.close(out);
-                    out = -1;
-                };
-            }
-            if (out >= 0) sys.close(out);
-            while ((sys.read(0, &b) catch 0) > 0) {}
-            linux.exit_group(0);
+            forward(data[1]);
         }
         sys.close(data[1]);
         sys.close(done[1]);
