@@ -218,23 +218,28 @@ The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a su
 to any other name gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
 2026-12, it goes on to point at bash; for any other, it lists the tools). The calls of one reply run one at a time, in call order, except `agent` calls next to each other, which start together after the calls before them. A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
 
-A `bash` result is the command's output (stdout and stderr together, the tail kept if it is long),
-then:
+A `bash` result is the command's output (stdout and stderr together), then the endings below. A progress
+frame (text, then `\r` and more text on the same line) shows as its last frame, and `\r\n` as `\n`. Long output
+keeps about its first 8 KB and last 12 KB, cut on whole lines (or a whole UTF-8 character when a line is longer),
+with `\n[… lines A-B of N omitted: the full output (X KB) is in LOG. …]\n` between them (`part of line A of N`
+when the cut is inside one line); A and B are line numbers in LOG, which holds the bytes as the command wrote them.
 
 | Ending | Meaning |
 |---|---|
 | `\n[exit N]` | Exited with code N ≠ 0 (128 + signal number if killed by one). May be followed by hint lines `[PATH does not exist. …]`. |
 | `(no output)` | Exited 0 and printed nothing. Exit 0 with output has no marker. |
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. |
+| `\n[a process it started in the background still writes to this output: it goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still writes to its stdout or stderr. awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
 | `\n[timed out after N s; process group killed]` | Still running at its timeout while 16 background jobs were running, so it was stopped. No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
 | `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
 
 A background command's result is `started background job N (pid P); output goes to /tmp/awl-…log. …`.
 When a background job ends, the next tool result starts with one line per finished job:
-`[background job N (CMD) exited with code C; output in LOG]`. When the model's reply has ended, those
+`[background job N (CMD) exited with code C; output in LOG]` (for what a command left writing to its output:
+`[background job N (CMD) ended: nothing holds its output any more; output in LOG]`). When the model's reply has ended, those
 lines come instead as a user message of their own (a `prompt` record with `"by":"awl"`) and the run goes on;
-under `-p` a reply that ends while a job runs waits for one to finish: up to 10 minutes while a background agent runs, 30 s for bash jobs alone (a server never exits: past that the run ends and awl stops them) (stdout then holds
+under `-p` a reply that ends while a job runs waits for one to finish: up to 10 minutes while a background agent runs, 30 s for bash jobs alone (a server never exits: past that the run ends and awl stops them; output a command left behind is not waited for) (stdout then holds
 the text of every final reply, in order). An `agent` call with `background: true` returns
 `started background agent N; …`, and its answer arrives the same way, as
 `[background agent N (PROMPT) is done; its answer:]\nANSWER\n[subagent: …]`; `{"stop": N}` stops it.
