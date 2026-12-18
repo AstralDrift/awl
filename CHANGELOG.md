@@ -10,8 +10,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 commands the model already knows it will run next (build, then test, then lint), each with a guard on the
 result before it (`exit`, default 0; `contains`). awl runs them after the call while the guards hold and stops
 at the first that does not, so the model is asked again only where it has something to decide. Each step goes
-through the same approvals, sandbox and redaction as any bash call, comes back under `[then N: COMMAND]`, and
-gets its own `tool` record (`"then": N`). After HarnessMinusMinus's guarded decision reuse
+through the same approvals, sandbox and redaction as any bash call (never the network), comes back under
+`[then N: COMMAND]`, and gets its own `tool` record and run-summary entry (`"then": N`). A step with an unknown
+key is refused, so a misnamed guard never runs a step unguarded. After HarnessMinusMinus's guarded decision reuse
 ([arXiv 2610.32813](https://arxiv.org/abs/2610.32813)). Off by default until an A/B on a local model shows it
 saves tokens without losing tasks ([docs/using.md](docs/using.md#planned-steps-awl_plan)).
 

@@ -914,6 +914,7 @@ fn runSteps() Outcome {
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
         pushAssistant(step);
+        const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
         if (turn.n == 0 and turn.length_cut) { // cut off mid-thought: the next reply acts without thinking
@@ -997,6 +998,7 @@ fn runSteps() Outcome {
                 res_plan.reset();
                 res_plan.add(out.items());
                 res = &res_plan;
+                defer if (th.whole) Thens.unsay(asst_at, i, if (jsonObject(c.args.items())) c.args.items() else "{}");
                 th.run(c.args.items(), res) catch {
                     pushResult(c, step, i, res.items(), ev);
                     th.write(res.items());
@@ -1030,25 +1032,21 @@ fn runSteps() Outcome {
 /// ran gets its own `tool` record ("then": its number) and run-summary entry, written after the call's.
 const Thens = struct {
     n: usize = 0,
+    /// Every step ran, and each header shows its command whole: the call's then can leave the history.
+    whole: bool = false,
     evs: [plan.max_steps]ToolEv = undefined,
     ran: [plan.max_steps]Summary.Ran = undefined,
     at: [plan.max_steps][2]usize = undefined, // each step's output in the result text
     args: [plan.max_steps][]const u8 = undefined, // in args_buf
     var args_buf = Buf.init(64 << 20); // virtual; reset per call
-    var scratch = Buf.init(1 << 30);
+    var scratch = Buf.init(1 << 30); // over what aliased and the parse need for the largest arguments
 
     const Summary = @import("summary.zig");
 
     fn run(th: *Thens, raw: []const u8, o: *Buf) error{Cancel}!void {
         // parse scratch: the arguments (aliased: at most twice) and the steps' strings, virtual until used
-        const need = raw.len * 12 + 4096; // aliased keeps an entry per key, and parse copies what it unescapes
-        if (need > scratch.cap) {
-            sep(o);
-            o.add("[then not run: the arguments are too large to read the steps from]");
-            return;
-        }
         defer scratch.reset();
-        var fba = std.heap.FixedBufferAllocator.init(scratch.extend(need));
+        var fba = std.heap.FixedBufferAllocator.init(scratch.extend(scratch.cap)); // virtual: pages only as used
         const a = fba.allocator();
         var into: [plan.max_steps]plan.Step = undefined;
         const steps = switch (plan.parse(tools.aliased(raw, a), a, &into)) {
@@ -1113,7 +1111,8 @@ const Thens = struct {
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
             withhold(&sbuf); // its note goes before the marker, which stays last
-            ui.toolOutput(if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items(), r.ok);
+            const shown = if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items();
+            if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok);
             if (was) sbuf.add(mark);
             o.add(sbuf.items());
             th.keep(ev, args, .{ at, o.len });
@@ -1121,23 +1120,43 @@ const Thens = struct {
             prev_ran = Summary.ran;
             prev_text = o.items()[at..];
         }
+        th.whole = for (steps) |s| {
+            if (s.command.len > plan.header_max) break false;
+        } else true;
+    }
+
+    /// The `then` of call `ci` in the last assistant message (message `mi`) is cut out of the
+    /// conversation in memory, before any request carries it: its results name every command. The
+    /// session file keeps the call as the model sent it, as it keeps old reasoning (dropOldReasoning).
+    fn unsay(mi: usize, ci: usize, args: []const u8) void {
+        if (mi >= n_msgs or n_msgs > max_index) return;
+        var cut = Buf.init(args.len + 1);
+        defer cut.free();
+        if (!plan.strip(args, &cut)) return;
+        var was = Buf.init(args.len * 6 + 2);
+        defer was.free();
+        bufm.str(&was, args);
+        var now = Buf.init(cut.len * 6 + 2);
+        defer now.free();
+        bufm.str(&now, cut.items());
+        const m = message(mi);
+        var from: usize = 0;
+        for (0..ci + 1) |_| from = (std.mem.indexOfPos(u8, m, from, ",\"arguments\":") orelse return) + 1;
+        const at = from - 1 + ",\"arguments\":".len;
+        if (!std.mem.startsWith(u8, m[at..], was.items())) return;
+        const start = offs[mi] + 1 + at; // offs[i] is the comma before message i
+        const less = was.len - now.len;
+        const all = msgs.items();
+        @memcpy(all[start..][0..now.len], now.items());
+        std.mem.copyForwards(u8, all[start + now.len .. all.len - less], all[start + was.len ..]);
+        msgs.truncate(msgs.len - less);
+        for (mi + 1..n_msgs) |q| offs[q] -= less;
     }
 
     /// One empty line between a result and the next step's header.
     fn sep(o: *Buf) void {
         if (o.len > 0 and o.items()[o.len - 1] != '\n') o.byte('\n');
         if (o.len > 0) o.byte('\n');
-    }
-
-    /// plan.strippable with the scratch run uses; false (kept) when it is too large to read.
-    fn strippable(args: []const u8) bool {
-        if (plan.member(args, "then") == null) return false;
-        const need = args.len * 12 + 4096;
-        if (need > scratch.cap) return false;
-        defer scratch.reset();
-        var fba = std.heap.FixedBufferAllocator.init(scratch.extend(need));
-        const a = fba.allocator();
-        return plan.strippable(tools.aliased(args, a), a);
     }
 
     fn keep(th: *Thens, ev: ToolEv, args: []const u8, at: [2]usize) void {
@@ -2429,10 +2448,7 @@ fn pushAssistant(step: usize) void {
             bufm.str(&m, c.name.get());
             m.add(",\"arguments\":");
             const args = if (jsonObject(c.args.items())) c.args.items() else "{}";
-            // AWL_PLAN: the steps go back as their results (each names its command), not as arguments too
-            var sb = Buf.init(if (plan.on) args.len + 1 else 1);
-            defer sb.free();
-            bufm.str(&m, if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and Thens.strippable(args) and plan.strip(args, &sb)) sb.items() else args);
+            bufm.str(&m, args); // AWL_PLAN: a then whose steps all ran is cut from this later (Thens.unsay)
             m.byte('}');
             // Gemini: each step's first call goes back with its thought signature, or the request is
             // refused. A call that came without one (a server that drops it) gets the documented
