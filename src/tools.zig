@@ -1489,7 +1489,7 @@ fn hideStopped(out: *Buf) void {
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
 fn sandboxReady(out: *Buf) bool {
     if (sandbox.missing) {
-        out.add("not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing. Tell the user: install bubblewrap, or restart awl with AWL_SANDBOX=off to run commands unsandboxed.");
+        out.add(if (sandbox.backend == .docker) "not run: awl runs the model's commands in a Docker sandbox (AWL_SANDBOX=docker) and the docker CLI is missing. Tell the user: install Docker, or restart awl with AWL_SANDBOX=off to run commands unsandboxed." else "not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing. Tell the user: install bubblewrap, or restart awl with AWL_SANDBOX=off to run commands unsandboxed.");
         refuse(.sandbox);
         return false;
     }
@@ -1815,6 +1815,8 @@ fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf, see: 
 const not_seen = "not attached here (only the model's own read attaches an image)";
 const poppler_hint = "it needs poppler's {s}, which is not installed (Arch: pacman -S poppler; Debian/Ubuntu: apt install poppler-utils; Fedora: dnf install poppler-utils)";
 const pdf_pages = 3; // page images per call, for a PDF without text
+// AWL_SANDBOX=docker: poppler runs in the sandbox's image, not from the host
+const in_docker_pdf_text = "; with AWL_SANDBOX=docker it runs in the sandbox's image, which needs poppler-utils";
 
 /// A PDF: its text (pdftotext -layout, in the sandbox), shown like a text file with a
 /// `--- page N ---` line where each page starts. One without text (scanned) is rendered instead
@@ -1832,7 +1834,7 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
     defer raw.free();
     const av = [_:null]?[*:0]const u8{ exe.ptr, "-layout", "-q", "-", "-" };
     if (!(try pdfRun(&av, fd, &raw, out))) {
-        out.print("{s}: pdftotext could not read this PDF (damaged, encrypted, over 64 MB of text, or over 30 s)", .{path});
+        out.print("{s}: pdftotext could not read this PDF (damaged, encrypted, over 64 MB of text, or over 30 s{s})", .{ path, if (sandbox.backend == .docker) in_docker_pdf_text else "" });
         return false;
     }
     var text = Buf.init(raw.len + (std.mem.count(u8, raw.items(), "\x0c") + 1) * 32); // a page line each
@@ -1862,7 +1864,7 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
     var png = Buf.init(image.max_bytes + 1);
     defer png.free();
     var n: usize = 0;
-    var why: []const u8 = "pdftoppm could not render its pages";
+    var why: []const u8 = if (sandbox.backend == .docker) "pdftoppm could not render its pages (with AWL_SANDBOX=docker it runs in the sandbox's image, which needs poppler-utils)" else "pdftoppm could not render its pages";
     for (first..last + 1) |pg| {
         if (image.seenCount() == image.max_images) {
             why = "not shown: this step already attached 8 images; read it again in the next step";

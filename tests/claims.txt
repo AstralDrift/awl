@@ -271,3 +271,30 @@ tests/sandbox.sh | a hidden path gone stops commands; back, they run and it is h
 tests/sandbox.sh | in its target, or a second link, stops awl, nothing runs | AWL_SANDBOX_HIDE: a link on the way to a hidden path whose target has ".." in it, or that leads on through another link, stops awl (exit 2)
 tests/sandbox.sh | a folder above a link on the way to a hidden path cannot be moved | AWL_SANDBOX_HIDE: commands cannot rename a folder above a link on the way to a hidden path
 tests/sandbox.sh | a path outside the project stops awl, nothing runs | AWL_SANDBOX_HIDE: a path outside the project, or a link in it that leads outside, stops awl (exit 2)
+tests/docker.sh | commands run in the image | AWL_SANDBOX=docker: commands run in a container of the installed image (AWL_SANDBOX_IMAGE, never pulled, run by its ID)
+tests/docker.sh | as the user, in the project at its own path | AWL_SANDBOX=docker: commands run with the user's uid and gid, in the project at its host path
+src/sandbox.zig | test "sandbox: AWL_SANDBOX=docker mounts what bubblewrap would | AWL_SANDBOX=docker: the container shows what the bubblewrap sandbox shows (the project, guarded files read-only, an empty read-only home with its caches)
+tests/docker.sh | secrets and AWL_SANDBOX_HIDE paths are not readable | AWL_SANDBOX=docker: secrets and AWL_SANDBOX_HIDE paths are hidden
+tests/docker.sh | the image, the home folder and .git/config are read-only | AWL_SANDBOX=docker: a read-only root filesystem; the home folder and .git/config read-only
+tests/docker.sh | no Docker socket inside | AWL_SANDBOX=docker: no Docker socket in the container
+tests/docker.sh | the environment allowlist holds | AWL_SANDBOX=docker: the environment allowlist applies
+tests/docker.sh | no network by default (--network=none) | AWL_SANDBOX=docker: no network by default
+tests/docker.sh | AWL_SANDBOX_NET=on: a network (Docker's bridge) | AWL_SANDBOX=docker: AWL_SANDBOX_NET=on gives Docker's bridge network, not the host's
+tests/docker.sh | the default limits: 1 GiB per file, 1024 processes, 4 GiB of memory | AWL_SANDBOX=docker: the default memory, process and file-size limits
+tests/docker.sh | AWL_SANDBOX_MEMORY, _PIDS, _FILE_SIZE, _CPUS | AWL_SANDBOX=docker: the limit settings take effect
+tests/docker.sh | AWL_SANDBOX_TMP: a private /tmp of that size | AWL_SANDBOX=docker: AWL_SANDBOX_TMP gives a private /tmp of that size; unset, the host's /tmp
+tests/docker.sh | no_new_privs, no capabilities, awl's seccomp filter on top of Docker's | AWL_SANDBOX=docker: no capabilities, no-new-privileges, awl's seccomp filter in every command
+tests/docker.sh | no user namespaces inside | AWL_SANDBOX=docker: commands cannot create user namespaces
+tests/docker.sh | the container (and the background job in it) is gone once awl exits | AWL_SANDBOX=docker: the container ends when awl does
+tests/docker.sh | a command and what it started end when awl's side of it goes | AWL_SANDBOX=docker: a command's group gets TERM then KILL when awl's side of it is killed
+tests/docker.sh | an image that is not installed: commands refused, never pulled | AWL_SANDBOX=docker: an image that is not installed refuses commands; awl never pulls
+tests/docker.sh | a remote Docker endpoint is refused | AWL_SANDBOX=docker: only a local unix:// Docker endpoint
+tests/docker.sh | a command's input arrives whole, and the command still ends when awl's side goes | AWL_SANDBOX=docker: a command given input (read's PDF tools) gets TERM then KILL too when awl's side of it is killed
+tests/docker.sh | a command that leaves its input unread still ends when awl's side goes | AWL_SANDBOX=docker: a command that stops reading its input still ends when awl's side of it is killed
+tests/docker.sh | a command that reads its input late gets all of it | AWL_SANDBOX=docker: a command's input is kept until it reads it
+tests/docker.sh | read's PDF tools get the whole PDF in the container | AWL_SANDBOX=docker: read's PDF tools run in the container, from the image
+tests/docker.sh | the docker config's proxies do not reach commands | AWL_SANDBOX=docker: the docker CLI runs with an empty config of awl's own, so ~/.docker/config.json's proxies and credentials reach no container
+tests/docker.sh | AWL_SANDBOX_HIDE=.git: an empty folder, its pinned files included | AWL_SANDBOX=docker: a hidden folder is empty, as with bubblewrap, even where awl pinned files in it
+src/docker.zig | test "docker: a folder hidden after its files were pinned is empty | AWL_SANDBOX=docker: a mount hides what was mounted under its path before it, as bubblewrap's does
+tests/docker.sh | containers run awl's copy of itself in its state folder | AWL_SANDBOX=docker: containers run a copy of awl made when it starts, so rebuilding awl's file does not stop the sandbox
+src/docker.zig | tmux's socket folder must be | AWL_SANDBOX=docker: a folder awl empties is the user's and runs programs, as bubblewrap's
