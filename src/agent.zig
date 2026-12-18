@@ -15,6 +15,7 @@ const skills = @import("skills.zig");
 const undo = @import("undo.zig");
 const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
+const plan = @import("plan.zig");
 const prompts = @import("prompts.zig");
 const Buf = bufm.Buf;
 
@@ -33,7 +34,8 @@ var turn = llm.Turn{};
 pub fn lastText() []const u8 {
     return std.mem.trim(u8, turn.content.items(), " \t\r\n");
 }
-var out = Buf.init(tools.out_cap + 4096);
+// A bash call's AWL_PLAN steps add their results to its own: room for each (virtual until written).
+var out = Buf.init((tools.out_cap + 4096) * (plan.max_steps + 1));
 pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
 /// Tokens this awl process has used, over every model request (steps, compaction summaries, final reports,
@@ -988,6 +990,15 @@ fn runSteps() Outcome {
             ev.finish(c.name.get(), tool_t0, r.ok, false);
             withhold(&out);
             ui.toolOutput(out.items(), r.ok);
+            var th = Thens{};
+            if (plan.on and std.mem.eql(u8, c.name.get(), "bash")) th.run(c.args.items(), &out) catch {
+                pushResult(c, step, i, out.items(), ev);
+                th.write(out.items());
+                for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
+                if (image.seenCount() > 0) pushSeen();
+                ui.note("interrupted", .{});
+                return .cancelled;
+            };
             repeats.note(c.name.get(), c.args.items(), &out);
             if (turn.overflow and i + 1 == turn.n) out.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
@@ -997,6 +1008,7 @@ fn runSteps() Outcome {
             }
             if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(&out, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
             pushResult(c, step, i, out.items(), ev);
+            th.write(out.items());
         }
         if (image.seenCount() > 0) pushSeen();
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
@@ -1005,6 +1017,116 @@ fn runSteps() Outcome {
     finalReport();
     return .max_steps;
 }
+
+/// AWL_PLAN (plan.zig): the steps of a bash call's `then`, run after it while their guards hold, each
+/// through tools.run as a bash call of its own; their results follow the call's in `o`. A step that
+/// ran gets its own `tool` record ("then": its number) and run-summary entry, written after the call's.
+const Thens = struct {
+    n: usize = 0,
+    evs: [plan.max_steps]ToolEv = undefined,
+    ran: [plan.max_steps]Summary.Ran = undefined,
+    at: [plan.max_steps][2]usize = undefined, // each step's output in the result text
+    args: [plan.max_steps][]const u8 = undefined, // in args_buf
+    var args_buf = Buf.init(64 << 20); // virtual; reset per call
+    var scratch = Buf.init(256 << 20);
+
+    const Summary = @import("summary.zig");
+
+    fn run(th: *Thens, raw: []const u8, o: *Buf) error{Cancel}!void {
+        // parse scratch: the arguments (aliased: at most twice) and the steps' strings, virtual until used
+        const need = raw.len * 4 + 4096;
+        if (need > scratch.cap) return;
+        defer scratch.reset();
+        var fba = std.heap.FixedBufferAllocator.init(scratch.extend(need));
+        const a = fba.allocator();
+        var into: [plan.max_steps]plan.Step = undefined;
+        const steps = switch (plan.parse(tools.aliased(raw, a), a, &into)) {
+            .none => return,
+            .bad => |why| {
+                sep(o);
+                o.print("[then not run: {s}]", .{why});
+                ui.note("then not run: {s}", .{why});
+                return;
+            },
+            .steps => |s| s,
+        };
+        const root_ran = Summary.ran;
+        defer Summary.ran = root_ran; // the call's own record and summary entry come after this
+        var prev_ran = root_ran;
+        var prev_text: []const u8 = o.items();
+        args_buf.reset();
+        var sbuf = Buf.init(tools.out_cap + 4096);
+        defer sbuf.free();
+        for (steps, 0..) |s, k| {
+            const head_at = o.len;
+            sep(o);
+            o.print("[then {d} not run: ", .{k + 1});
+            const why_at = o.len;
+            if (plan.refused(s, prev_ran, prev_text, o)) {
+                ui.note("then {d} not run: {s}", .{ k + 1, o.items()[why_at..] });
+                const left = steps.len - k - 1;
+                if (left > 0) o.print("; the {d} after it neither", .{left});
+                o.add(". Decide the next step from here.]");
+                return;
+            }
+            o.truncate(head_at);
+            const st = args_buf.len;
+            args_buf.add("{\"command\":");
+            bufm.str(&args_buf, s.command);
+            if (s.timeout) |t| args_buf.print(",\"timeout\":{d}", .{t});
+            args_buf.byte('}');
+            const args = args_buf.items()[st..];
+            sbuf.reset();
+            var ev = ToolEv{ .t = sys.wallMs(), .then = k + 1 };
+            const t0 = sys.nowNs();
+            sep(o);
+            o.print("[then {d}: {s}]\n", .{ k + 1, s.command });
+            const at = o.len;
+            var cancelled = false;
+            const r = tools.run("bash", args, &sbuf) catch blk: {
+                cancelled = true;
+                break :blk tools.Result{ .ok = false };
+            };
+            ev.finish("bash", t0, r.ok, cancelled);
+            const mark = "[interrupted by user]";
+            const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
+            if (was) sbuf.truncate(sbuf.len - mark.len);
+            withhold(&sbuf); // its note goes before the marker, which stays last
+            ui.toolOutput(if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items(), r.ok);
+            if (was) sbuf.add(mark);
+            o.add(sbuf.items());
+            th.keep(ev, args, .{ at, o.len });
+            if (cancelled) return error.Cancel;
+            prev_ran = Summary.ran;
+            prev_text = o.items()[at..];
+        }
+    }
+
+    /// One empty line between a result and the next step's header.
+    fn sep(o: *Buf) void {
+        if (o.len > 0 and o.items()[o.len - 1] != '\n') o.byte('\n');
+        if (o.len > 0) o.byte('\n');
+    }
+
+    fn keep(th: *Thens, ev: ToolEv, args: []const u8, at: [2]usize) void {
+        th.evs[th.n] = ev;
+        th.ran[th.n] = Summary.ran;
+        th.at[th.n] = at;
+        th.args[th.n] = args;
+        th.n += 1;
+    }
+
+    /// After the call's own pushResult: the steps' records. `text`: the result the offsets are in.
+    fn write(th: *const Thens, text: []const u8) void {
+        const saved = Summary.ran;
+        defer Summary.ran = saved;
+        for (0..th.n) |k| {
+            Summary.ran = th.ran[k];
+            Summary.call("bash", th.args[k], text[th.at[k][0]..@min(th.at[k][1], text.len)]);
+            th.evs[k].write("bash");
+        }
+    }
+};
 
 /// Every tool result ends with the time this run has taken and the context used, so the model sees
 /// the window filling before it resets: "[time 3m12s, context 48k of 180k]" (about 15 tokens).
@@ -2274,7 +2396,10 @@ fn pushAssistant(step: usize) void {
             bufm.str(&m, c.name.get());
             m.add(",\"arguments\":");
             const args = if (jsonObject(c.args.items())) c.args.items() else "{}";
-            bufm.str(&m, args);
+            // AWL_PLAN: the steps go back as their results (each names its command), not as arguments too
+            var sb = Buf.init(if (plan.on) args.len + 1 else 1);
+            defer sb.free();
+            bufm.str(&m, if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and plan.strip(args, &sb)) sb.items() else args);
             m.byte('}');
             // Gemini: each step's first call goes back with its thought signature, or the request is
             // refused. A call that came without one (a server that drops it) gets the documented
@@ -2329,6 +2454,7 @@ const ToolEv = struct {
     job: ?usize = null,
     network: bool = false,
     early: ?u64 = null,
+    then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
     fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
@@ -2359,6 +2485,7 @@ const ToolEv = struct {
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
         if (e.early) |x| w.print(",\"early\":{d}", .{x});
+        if (e.then) |k| w.print(",\"then\":{d}", .{k});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
         session.eventEnd();
     }

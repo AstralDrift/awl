@@ -216,7 +216,7 @@ while it ran) is an event with `"status":"unfinished"` and `"t":null`. See [log.
 
 The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`. A call
 to any other name gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
-2026-12, it goes on to point at bash; for any other, it lists the tools). The calls of one reply run one at a time, in call order, except `agent` calls next to each other, which start together after the calls before them. A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans).
+2026-12, it goes on to point at bash; for any other, it lists the tools). The calls of one reply run one at a time, in call order, except `agent` calls next to each other, which start together after the calls before them. A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans), and with `AWL_PLAN=on` `then` (planned steps: their results follow the call's, each under `\n\n[then N: COMMAND]\n`, and a stop ends with `[then N not run: …]`; [using.md](using.md#planned-steps-awl_plan)).
 
 A `bash` result is the command's output (stdout and stderr together), then the endings below. A progress
 frame (text, then `\r` and more text on the same line) shows as its last frame, and `\r\n` as `\n`. Long output

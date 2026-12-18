@@ -227,6 +227,52 @@ assert '"old_str"' in calls[1], calls  # the request history keeps the call as t
 EOF2
 stop
 
+# 2e. AWL_PLAN=on: bash's `then` steps run after it while their guards hold, with no request in between; the first
+# guard that fails stops the rest; the plan goes back as results, not arguments; off, `then` is not offered or run
+mkdir -p "$W/planp"
+cat >"$W/plan.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo one","then":[{"command":"echo two"},{"cmd":"echo three; echo PASS"},{"command":"echo four","contains":"PASS"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"grep -q x /dev/null","then":[{"command":"touch ok1","exit":1},{"command":"touch no2","contains":"zzz"},{"command":"touch no3"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"false","then":[{"command":"touch no4"}]}},{"name":"bash","arguments":{"command":"echo x","then":[{"command":"echo x"}]}}]},
+ {"content":"plan done"}]
+EOF2
+serve "$W/plan.json"
+out=$(cd "$W/planp" && AWL_PLAN=on XDG_STATE_HOME=$W/planstate "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/planp" "$W/planstate" <<'EOF2' && ok "AWL_PLAN: then steps run with no request between, stop at a failed guard, leave the arguments" || bad "AWL_PLAN then steps" "$out"
+import budget, glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "plan done", sys.argv[2]
+assert len(r) == 4, len(r)  # one request per reply: the six steps that ran made none
+bash = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]
+assert "then" in bash and bash["then"]["items"]["required"] == ["command"], bash.keys()
+t = [budget.strip(x["content"]) for x in r[3]["messages"] if x["role"] == "tool"]
+assert t[0] == "one\n\n[then 1: echo two]\ntwo\n\n[then 2: echo three; echo PASS]\nthree\nPASS\n\n[then 3: echo four]\nfour", repr(t[0])
+assert t[1].startswith("\n[exit 1]\n\n[then 1: touch ok1]\n(no output)\n\n[then 2 not run: the output before it does not contain \"zzz\"; the 1 after it neither. Decide the next step from here.]"), repr(t[1])
+assert "[then 1 not run: the command before it exited 1, not 0. Decide the next step from here.]" in t[2], repr(t[2])
+assert t[3].endswith("[then not run: a step repeats the command itself]"), repr(t[3])
+d = sys.argv[3]
+assert os.path.exists(d + "/ok1") and not any(os.path.exists(d + "/" + f) for f in ("no2", "no3", "no4")), os.listdir(d)
+calls = [c["function"]["arguments"] for m in r[3]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+assert all('"then"' not in a for a in calls) and json.loads(calls[0]) == {"command": "echo one"}, calls
+recs = [json.loads(l) for f in glob.glob(sys.argv[4] + "/awl/sessions/*.jsonl") for l in open(f)]
+steps = [(x.get("then"), x.get("exit")) for x in recs if x.get("awl") == "tool"]
+assert steps == [(None, 0), (1, 0), (2, 0), (3, 0), (None, 1), (1, 0), (None, 1), (None, 0)], steps
+EOF2
+serve "$W/plan.json"
+out=$(cd "$W/planp" && rm -f ok1 && "$AWL" -p go 2>/dev/null)
+python3 - "$LOG" "$W/planp" <<'EOF2' && ok "AWL_PLAN off: no then in the bash schema, steps not run, arguments kept" || bad "AWL_PLAN off" "$out"
+import json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+bash = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]
+assert "then" not in bash, bash.keys()
+assert len(r) == 4 and not os.path.exists(sys.argv[2] + "/ok1"), os.listdir(sys.argv[2])
+t = [x["content"] for x in r[3]["messages"] if x["role"] == "tool"]
+assert t[0].startswith("one\n") and "[then" not in t[0], t[0]
+calls = [c["function"]["arguments"] for m in r[3]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+assert '"then"' in calls[0], calls
+EOF2
+stop
+
 # 2b. child processes get awl's env minus AWL_*: a bash `env` must not leak the key
 cat >"$W/env.json" <<'EOF'
 [{"tool_calls":[{"name":"bash","arguments":{"command":"env"}}]},

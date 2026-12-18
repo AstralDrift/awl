@@ -6,6 +6,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Planned steps without a request in between (`AWL_PLAN=on`, opt-in)**. The bash tool takes `then`: the
+commands the model already knows it will run next (build, then test, then lint), each with a guard on the
+result before it (`exit`, default 0; `contains`). awl runs them after the call while the guards hold and stops
+at the first that does not, so the model is asked again only where it has something to decide. Each step goes
+through the same approvals, sandbox and redaction as any bash call, comes back under `[then N: COMMAND]`, and
+gets its own `tool` record (`"then": N`). After HarnessMinusMinus's guarded decision reuse
+([arXiv 2610.32813](https://arxiv.org/abs/2610.32813)). Off by default until an A/B on a local model shows it
+saves tokens without losing tasks ([docs/using.md](docs/using.md#planned-steps-awl_plan)).
+
 **A server started with `&` keeps working** ([#107](https://github.com/AstralDrift/awl/issues/107)). awl stopped
 reading a command's output once the command exited, so a process it left running in the background that still
 wrote to that output (`python3 -m http.server 8000 &`, `nohup … &`) stalled or died at its next write, and every
