@@ -13,6 +13,20 @@ empty message, ended awl with `awl: panic: mmap`; it is now reported and retried
 `./src/a.zig` or a link to it saved the file twice, and `/undo` left it as it was after the turn's first edit.
 It is now saved once, as the turn found it.
 
+**A fetch you allowed no longer follows a redirect to another site** ([docs/safety.md](docs/safety.md)).
+The yes was for one URL, but up to 5 redirects went on to any host, the host's localhost and 169.254.169.254
+included, outside the sandbox. Now a redirect to another scheme, host or port stops and the model is told
+where it leads; fetching that URL asks again. Where fetch does not ask (Full access, or Auto with the network on or
+`AWL_SANDBOX=off`) it is still followed. A `Location: //host/path` redirect now goes to that host, not to a path on
+the first one.
+
+**`awl -p` filters the reply on a terminal** as the TUI does: control bytes and C1 controls from a file the
+model read no longer reach the terminal (OSC 52 clipboard writes, titles). A pipe or a file still gets the
+bytes as sent.
+
+**Commands no longer see `__MISE_DIFF`**, mise's encoded record of what it set, which holds the values of
+tokens loaded through mise's `[env]` even though those variables themselves are withheld.
+
 **`AWL_SANDBOX_HIDE=path:path` hides files and folders of the project from the model**
 ([docs/safety.md](docs/safety.md#hiding-files-from-the-model)). Commands find a device they cannot open
 or an empty read-only folder there, and cannot change, remove or move it or a folder above it; `read`,

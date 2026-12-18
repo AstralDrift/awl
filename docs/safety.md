@@ -71,7 +71,8 @@
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
   URL and asks `allow? y/n` in every mode but Full access, for that call only. `fetch` runs in awl itself, outside the
-  sandbox, so it gets the same question. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on`, or
+  sandbox, so it gets the same question, and a yes covers that site only: a redirect to another scheme, host or
+  port stops the fetch and tells the model where it leads, so fetching that URL asks again. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on`, or
   `/network on` typed by you (the model cannot), gives every command the network without asking until
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
   such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
