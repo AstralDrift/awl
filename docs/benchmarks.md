@@ -131,15 +131,19 @@ can be read against its columns:
 
     python3 arena/evolve.py init NAME                          # start from the built-in system prompt
     python3 arena/evolve.py step NAME --steps 3 --upstream URL # propose, probe, confirm, adopt or reject
+    python3 arena/evolve.py step NAME --simple --upstream URL  # one pasted message, for a small window
     python3 arena/evolve.py heldout NAME --upstream URL        # held-out tier t5: best prompt against the start
     python3 arena/evolve.py show NAME
 
-After Harness2's propose / probe / compose. The model under test reads its own failed or slow runs on six tune tasks and proposes one general
-edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
-runs the tune tasks; if it passes more of them, or as many in at least 5% less time, both prompts
-run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
-`lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
-the proposer. State: `arena/evolve/NAME/`.
+After Harness2's propose / probe / compose. Each step writes the tune runs' logs (pass and fail) to
+`arena/evolve/NAME/ctx/STEP/` with the current prompt, `lessons.md` and the result rows. A log over
+50,000 characters keeps its head and tail; the cap is never under 10,000. By default the proposer is
+awl in Plan mode on that folder, and the `<rationale>` / `<prompt>` answer is parsed from its final
+reply. `--simple` pastes one message instead, for a small window. A proposal that names a task or a
+task file is rejected. The candidate runs the tune tasks; if it passes more of them, or as many in
+at least 5% less time, both prompts run again, and it is adopted only if that still holds with both
+runs pooled. Adopted and rejected edits go to `lessons.md` with their numbers, and the proposer sees
+them next time. Tier t5 is never shown to the proposer. State: `arena/evolve/NAME/`.
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

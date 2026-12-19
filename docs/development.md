@@ -28,7 +28,7 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 | `zig build sandbox` | `tests/sandbox.sh`: a fake model tries each way out of the sandbox through awl's real tools; `tests/nosandbox.sh`: `AWL_SANDBOX=off`, and a sandbox that cannot start | 6 s | bubblewrap that can start (not stock Ubuntu 24.04, see [safety.md](safety.md)) |
 | `python3 arena/test_proxy.py zig-out/bin/awl` | the benchmark proxy, offline | 3 s | |
 | `python3 arena/test_stats.py` | the arena reports' statistics: Wilson intervals, the noise line, the sign test, failure classes | under 1 s | |
-| `python3 arena/test_evolve.py` | `arena/evolve.py`'s adopt rule for each objective (wall time, tokens) and its per-state settings | under 1 s | |
+| `python3 arena/test_evolve.py` | `arena/evolve.py`'s adopt rule, per-state settings, context logs and proposer paths (fixture logs, fake proposer) | under 1 s | |
 
 One suite alone, against any binary:
 
