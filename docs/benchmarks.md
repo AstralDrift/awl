@@ -138,8 +138,9 @@ After Harness2's propose / probe / compose. The model under test reads its own f
 edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
 runs the tune tasks; if it passes more of them, or as many in at least 5% less time, both prompts
 run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
-`lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
-the proposer. State: `arena/evolve/NAME/`.
+`lessons.md` with their numbers, including paired recoveries and regressions, and the proposer sees them next time.
+A proposal whose detector fires on most passing runs is rejected. Tier t5 is never shown to
+the proposer. State: `arena/evolve/NAME/`. Session mining: `arena/mine.py` ([arena/README.md](../arena/README.md)).
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

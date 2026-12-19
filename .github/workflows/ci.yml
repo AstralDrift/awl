@@ -91,6 +91,8 @@ jobs:
         run: python3 arena/test_tb_report.py
       - name: Offline arena evolve test (the tokens objective, settings per state)
         run: python3 arena/test_evolve.py
+      - name: Offline arena mine test (failure detectors on fixture sessions)
+        run: python3 arena/test_mine.py
       - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
         run: bash arena/test_night.sh
 

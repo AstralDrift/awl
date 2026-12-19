@@ -6,6 +6,16 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Arena session mining (`arena/mine.py`)** ([#112](https://github.com/AstralDrift/awl/issues/112)).
+`arena/mine.py` reads awl session files and prints, per detector, hits, hit rate per run, pass rate with and
+without a hit when a results file gives a verdict, and sample `file:step` citations. The detectors cover a
+re-read after edit, `status: invalid` by tool and missing key, a background `&` with no redirect followed by
+`curl` 000, a cut bash result followed by "not found" without reading the log, a repeated edit-miss, loop-detector
+notes, max-steps endings, and a final question under `-p`. `arena/README.md` holds the rules for using a
+detector. `evolve.py` writes paired recoveries and regressions to `lessons.md` and rejects a proposal whose
+detector fires on most passing runs. The last month of arena sessions is not mined here
+([#162](https://github.com/AstralDrift/awl/issues/162)).
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
