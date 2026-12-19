@@ -73,6 +73,7 @@ pub const Turn = struct {
     // was stopped there, and that buffer cut after the block's first copy. repeat_block: the block's length.
     repeat: Where = .none,
     repeat_block: usize = 0,
+    repeat_cut: usize = 0, // bytes the stop cut off (a stopped stream sends no usage)
     rep_next: [2]usize = .{ rep_span, rep_span }, // the reasoning's and the text's length at their next look
     first_ns: u64 = 0, // when the first reasoning, text or call arrived (sys.nowNs), 0 before
     last_ns: u64 = 0, // when the last one arrived: the end of generating, before the usage event and the body's end
@@ -97,6 +98,7 @@ pub const Turn = struct {
         self.think_cut = false;
         self.repeat = .none;
         self.repeat_block = 0;
+        self.repeat_cut = 0;
         self.rep_next = .{ rep_span, rep_span };
         self.first_ns = 0;
         self.last_ns = 0;
@@ -430,6 +432,7 @@ pub const Where = enum { none, reasoning, content };
 pub const rep_block = 200;
 pub const rep_copies = 4;
 pub const rep_span = 4096;
+pub const rep_span_short = 16384; // the span for a block made of a shorter unit (a JSON array of one object, a blank grid)
 const rep_max = 8192; // the longest block looked for (a looping paragraph is a few hundred bytes to 2 KB)
 const rep_every = 512; // bytes between looks: each costs about rep_max, so the stream pays about 16 times its length
 const rep_needle = 32;
@@ -447,8 +450,9 @@ fn stuck(t: *Turn, b: *Buf, w: Where) bool {
     var keep = l.start + l.block;
     var m: usize = 0;
     while (keep < x.len and m < 64 and !std.ascii.isWhitespace(x[keep - 1])) : (m += 1) keep += 1;
-    if (m == 64) keep -= 64;
+    if (m == 64 and !std.ascii.isWhitespace(x[keep - 1])) keep -= 64;
     while (keep < x.len and x[keep] & 0xC0 == 0x80) keep += 1;
+    t.repeat_cut += x.len - keep; // generated (and billed) but not kept: the token estimate counts it
     b.truncate(keep);
     t.repeat = w;
     t.repeat_block = l.block;
@@ -472,6 +476,11 @@ pub fn looping(b: []const u8) ?Loop {
         const span = @max(rep_copies * p, rep_span);
         if (span > b.len) return null; // a longer block needs a longer span still
         if (std.mem.eql(u8, b[b.len - span + p ..], b[b.len - span .. b.len - p])) {
+            // A block whose own period is under rep_block (one byte, "ab", a JSON object or a grid row said over
+            // and over) is what a table, a fixture or ASCII art is made of: a loop only past rep_span_short.
+            var q: usize = 1;
+            while (q < rep_block and !std.mem.eql(u8, b[b.len - span + q ..], b[b.len - span .. b.len - q])) q += 1;
+            if (q < rep_block and (b.len < rep_span_short or !std.mem.eql(u8, b[b.len - rep_span_short + q ..], b[b.len - rep_span_short .. b.len - q]))) return null;
             var s = b.len - span;
             while (s > 0 and b[s - 1] == b[s - 1 + p]) s -= 1;
             return .{ .block = p, .start = s };
@@ -1075,11 +1084,25 @@ test "looping: a reply stuck repeating one block is told from repetitive prose, 
     b.add(para[0..77]);
     l = looping(b.items()) orelse return error.TestExpectedLoop;
     try std.testing.expectEqual(para.len, l.block);
-    // a short sentence said over 4 KB: a block of its copies, 200 bytes or more
+    // a short sentence said over and over: not yet at 4 KB (its unit is under rep_block, as a table's row is),
+    // a loop past 16 KB, as a block of its copies of 200 bytes or more
     b.reset();
     while (b.len < rep_span + 100) b.add("I will run the tests now. ");
+    try std.testing.expect(looping(b.items()) == null);
+    while (b.len < rep_span_short + 100) b.add("I will run the tests now. ");
     l = looping(b.items()) orelse return error.TestExpectedLoop;
     try std.testing.expect(l.block >= rep_block and l.block % 26 == 0 and l.start == 0);
+    // not a loop under 16 KB: a JSON array of one object, a row of dashes, a blank grid (an answer's fixture or art)
+    b.reset();
+    b.add("[");
+    while (b.len < 6000) b.add("{\"id\": 0, \"name\": \"\", \"tags\": [], \"ok\": true}, ");
+    try std.testing.expect(looping(b.items()) == null);
+    b.reset();
+    while (b.len < 5000) b.add("-");
+    try std.testing.expect(looping(b.items()) == null);
+    b.reset();
+    while (b.len < 4400) b.add("|" ++ " " ** 70 ++ "|\n");
+    try std.testing.expect(looping(b.items()) == null);
     // a 2 KB passage four times
     b.reset();
     var big = Buf.init(4096);
