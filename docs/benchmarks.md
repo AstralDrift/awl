@@ -98,6 +98,30 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the
   rest, and the default model.
 
+## Harness Hub's recipe (`arena/board.sh`)
+
+[Harness Hub's leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard) runs open-source
+harnesses on the same open models and ranks them. `arena/board.sh` runs its recipe through `tb.sh`, so a score
+can be read against its columns:
+
+    harbor dataset download terminal-bench/terminal-bench-2-1 -o arena/results/tb/tb21   # once
+    harbor dataset download datacurve/deep-swe-1-1 -o arena/results/tb/deepswe            # once
+    arena/board.sh awl                         # TB 2.1 and DeepSWE v1.1, 3 attempts per task
+    arena/board.sh mini-swe-agent              # a harness on the board, as the yardstick
+    python3 arena/tb_report.py JOB... --board  # macro average, interval, reliability, paired ties
+
+- Same as the board: both benchmarks, three attempts per task, one reasoning effort for every agent
+  (`TB_REASONING`, default `high` here), the benchmark's own time limits, and no step limit for awl
+  (`AWL_MAX_STEPS`). The score is the macro average of the two benchmarks' resolve rates with a 95% bootstrap
+  interval; another run name counts as tied when the paired bootstrap interval of the difference covers 0
+  (`arena/stats.py`, tested by `python3 arena/test_stats.py`).
+- Not the same yet: the board runs DeepSWE with no internet, and leaves out 2 Terminal-Bench and 5 DeepSWE
+  tasks that its page does not name (`arena/board-exclude.txt` takes them once known). Its proxy and its
+  answer-leak scan are its own.
+- Run a board model to compare with its column (for example DeepSeek-V4.1-Flash at high effort through
+  `TB_UPSTREAM=openrouter`), and run a board harness beside awl: if its score matches its board score, awl's
+  can be read against the board. A full cell is 585 trials per agent; set `TB_BUDGET` on a paid upstream.
+
 ## Tuning the system prompt (`arena/evolve.py`)
 
     python3 arena/evolve.py init NAME                          # start from the built-in system prompt
