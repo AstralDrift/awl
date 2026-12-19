@@ -6,6 +6,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**CI reports binary size and no longer fails the build for it. WSL and macOS are not maintained.**
+A small static binary is still the aim. `tests/check.sh` still prints the size, and a source
+commit still names a size, RSS, or startup figure. A larger binary does not fail `zig build check`
+or CI. Pull-request CI runs the end-to-end suite and the sandbox suite as separate jobs, so they
+run at the same time. On a pull request the release job builds the shipped bytes and runs
+`tests/check.sh`; the full suites on those bytes run on `main`, nightly, and by hand. CI is native
+Linux only (x86_64 and aarch64). The WSL workflow is removed. macOS was never in CI.
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;

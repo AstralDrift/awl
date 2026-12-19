@@ -6,14 +6,15 @@ awl is a small coding agent for the Linux terminal. You describe a task. A langu
 your files, edits them and runs commands until the task is done. You can watch, steer or stop it
 at any time.
 
-It is one static binary under 1 MB. It works with any OpenAI-compatible server: a model on your
-own GPU, or a hosted API such as OpenRouter. The commands the model runs are sandboxed.
+It is one static binary. Size stays small on purpose, and the build reports it; a larger binary
+does not fail CI. It works with any OpenAI-compatible server: a model on your own GPU, or a
+hosted API such as OpenRouter. The commands the model runs are sandboxed.
 
 ## Install
 
-You need Linux (x86_64 or aarch64; WSL2 works) and
+You need Linux (x86_64 or aarch64) and
 [bubblewrap](https://github.com/containers/bubblewrap), which most distributions package as
-`bubblewrap`.
+`bubblewrap`. WSL and macOS are not maintained.
 
 Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
 
@@ -174,7 +175,8 @@ by reading a file-format spec with its web tool. On tasks both solved, awl was f
 - [docs/safety.md](docs/safety.md): the sandbox in full
 - [docs/settings.md](docs/settings.md): every setting
 - [docs/embedding.md](docs/embedding.md): running awl from a script or another program
-- [docs/agy.md](docs/agy.md), [docs/wsl.md](docs/wsl.md): Antigravity's agy as a subagent, Windows
+- [docs/agy.md](docs/agy.md): Antigravity's agy as a subagent
+- [docs/wsl.md](docs/wsl.md): WSL notes (not maintained)
 - [docs/advisor.md](docs/advisor.md): a small model that asks a stronger one
 - [docs/development.md](docs/development.md): building, testing, contributing
 - [docs/benchmarks.md](docs/benchmarks.md), [docs/releasing.md](docs/releasing.md): measuring a change, cutting a release
