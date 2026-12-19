@@ -224,8 +224,8 @@ agent tool of its own. Plan mode's sandbox is all that holds its commands: the p
 session files are read-only to them, but, as for any command, `/tmp` (and a home or state folder
 under it), the build caches and `AWL_SANDBOX_WRITE` stay writable. Its commands run only in the OS sandbox: with
 `AWL_SANDBOX=off` it runs none and has read alone. Only its final reply, or its error, comes back as
-the tool result (a final reply with no text, its answer left in its reasoning, comes back as
-`the subagent ended without an answer`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
+the tool result (replies with no text, an answer left in the reasoning, are asked for again like any empty
+reply, and the third comes back as its error, `no answer was received`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
 in one reply run at once (three of 1 s take about 1 s), after every call before them and before any
 after them, so they see the reply's earlier writes; not when each needs a yes: in ask and plan mode awl
 asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
@@ -364,4 +364,8 @@ gone when awl exits.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
 - Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. Ctrl-C stops a wait.
+- A reply with no text and no tool call (an empty one, or one whose answer stayed in its reasoning) does not
+  end the turn: the same request goes again a second later with nothing added, twice at most; a third ends the
+  run as failed ("no answer was received"; `-p` exits 1), not as done with an empty answer. With background
+  work still running, an empty reply waits for it as before.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

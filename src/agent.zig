@@ -866,6 +866,7 @@ fn runSteps() Outcome {
     var forced: u8 = 0; // compactions after a "too long" rejection: again while each shrank the context, at most 3
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
     var waited_out = false; // waited for background work with none finishing
+    var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     ui.newTurn();
     while (step < max_steps) : (step += 1) {
         if (step > 0) if (steer) |f| if (f()) |text| {
@@ -913,6 +914,31 @@ fn runSteps() Outcome {
         ctx_tokens = if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else estBytes(head.len + msgs.len + turn.content.len + turn.reasoning.len) / 4;
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
+        // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
+        // the same request goes again with nothing added, twice at most, then the run fails rather than end as done
+        // with no answer (-p exit 0, an empty summary). Cut replies have their own notes below; with background
+        // work running, an empty reply waits for it as before.
+        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0) {
+            empty += 1;
+            if (empty > 2) {
+                ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
+                ui.err("the model sent no text and no tool call in 3 replies in a row; no answer was received", .{});
+                return .failed;
+            }
+            if (session.event("retry", sys.wallMs())) |w| {
+                w.print(",\"reason\":\"empty\",\"n\":{d}", .{empty});
+                session.eventEnd();
+            }
+            ui.note("the model sent an empty reply (no text, no tool call); asking again ({d}/2)", .{empty});
+            // Ctrl-C or Esc in the wait: http.wait drains the signal and returns error.Cancel
+            _ = http.wait(sys.sigfd, 1000) catch {
+                ui.note("interrupted", .{});
+                return .cancelled;
+            };
+            step -|= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
+            continue;
+        }
+        empty = 0;
         pushAssistant(step);
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();

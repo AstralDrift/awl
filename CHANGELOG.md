@@ -6,6 +6,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**An empty reply is asked for again, and three in a row fail the run** ([#143](https://github.com/AstralDrift/awl/issues/143)).
+A reply with no text and no tool call (an engine hiccup, or an answer left in the reasoning) used to end the run as
+done, so `awl -p` exited 0 with an empty answer. The same request now goes again a second later with nothing added
+to the conversation, twice at most, and a `retry` record (`reason: empty`) goes in the session file; a third ends the
+run as failed with "no answer was received" (`-p` exits 1, the summary's status is `error`). A subagent behaves the
+same, so its result now says no answer was received instead of "the subagent ended without an answer". Cut replies
+keep their own notes, and with background work running an empty reply waits for it as before. After Freehand
+([microsoft/FreeHand](https://github.com/microsoft/FreeHand)), which retries such a reply up to 3 times.
+
 **Planned steps without a request in between (`AWL_PLAN=on`, opt-in)**. The bash tool takes `then`: the
 commands the model already knows it will run next (build, then test, then lint), each with a guard on the
 result before it (`exit`, default 0; `contains`). awl runs them after the call while the guards hold and stops

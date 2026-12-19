@@ -1027,28 +1027,49 @@ assert r[1]["messages"][-1]["content"].startswith("not run: that subagent is ans
 assert "BUSY" not in open(sys.argv[2]).read()
 EOF2
 stop
-# A subagent whose last reply has no text (nothing, or an answer only in its reasoning) gave no answer: the result
-# says so, not the text of an earlier reply of its run.
+# A subagent whose replies have no text (nothing, or an answer only in its reasoning) asks twice more, then fails:
+# the result says no answer came, not the text of an earlier reply of its run.
 mkdir -p "$W/sube"
 echo hi >"$W/sube/a.txt"
 cat >"$W/sube.json" <<'EOF2'
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
  {"content":"Let me look at a.txt first.","tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
- {"content":""},
+ {"content":""}, {"content":""}, {"content":""},
  {"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
  {"content":"Let me look at a.txt first.","tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
- {"reasoning":"Row 42 is on line 43.","content":""},
+ {"reasoning":"Row 42 is on line 43.","content":""}, {"reasoning":"Row 42 is on line 43.","content":""}, {"reasoning":"Row 42 is on line 43.","content":""},
  {"content":"parent done"}]
 EOF2
 serve "$W/sube.json"
 out=$(cd "$W/sube" && "$AWL" -p go 2>"$W/err")
-python3 - "$LOG" <<'EOF2' && ok "agent tool: a subagent whose last reply has no text gave no answer, not an earlier reply's text" || bad "agent tool empty answer" "out=$out $(tail -3 "$W/err")"
+python3 - "$LOG" <<'EOF2' && ok "agent tool: a subagent whose replies have no text gave no answer, not an earlier reply's text" || bad "agent tool empty answer" "out=$out $(tail -3 "$W/err")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
-assert len(r) == 7, len(r)
-t = [m["content"] for m in r[6]["messages"] if m["role"] == "tool"]
-assert len(t) == 2 and all(x.startswith("the subagent ended without an answer\n[subagent: 2 requests, ") for x in t), t
+assert len(r) == 11, len(r)
+t = [m["content"] for m in r[10]["messages"] if m["role"] == "tool"]
+want = "the model sent no text and no tool call in 3 replies in a row; no answer was received"
+assert len(t) == 2 and all(x.startswith(want) and "\n[subagent: 4 requests, " in x and "Row 42" not in x for x in t), t
 EOF2
+stop
+# An empty reply (no text, no call; or reasoning alone) is asked for again with nothing added; three in a row fail
+mkdir -p "$W/emp"
+echo '[{"content":""},{"reasoning":"thought, no answer","content":""},{"content":"after"}]' >"$W/emp.json"
+serve "$W/emp.json"
+out=$(cd "$W/emp" && XDG_STATE_HOME=$W/emp/state "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+python3 - "$LOG" "$(ls "$W"/emp/state/awl/sessions/*.jsonl | head -1)" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = after ] && ok "an empty reply, or one with reasoning alone, is asked for again with nothing added to the conversation" || bad "empty reply retried" "rc=$rc out=$out $(cat "$W/emp/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 3, len(r)
+assert r[0]["messages"] == r[1]["messages"] == r[2]["messages"], [len(q["messages"]) for q in r]
+recs = [json.loads(l) for l in open(sys.argv[2]) if l.startswith('{"awl":"retry"')]
+assert [(x["reason"], x["n"]) for x in recs] == [("empty", 1), ("empty", 2)], recs
+EOF2
+stop
+echo '[{"content":""}]' >"$W/emp3.json"
+serve "$W/emp3.json"
+out=$(cd "$W/emp" && "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+n=$(grep -c "/chat/completions" "$LOG")
+[ $rc -eq 1 ] && [ -z "$out" ] && [ "$n" = 3 ] && grep -q "the model sent no text and no tool call in 3 replies in a row" "$W/emp/err" && ok "three empty replies in a row: awl -p exits 1 and says no answer was received" || bad "three empty replies" "rc=$rc n=$n out=$out $(cat "$W/emp/err")"
 stop
 # A follow-up from the same conversation resumed by a relative path (-r ../state/...) is this session's subagent.
 mkdir -p "$W/subr"
@@ -2324,7 +2345,8 @@ assert len(keys) == len(set(keys)), keys
 e = dict(pairs)
 assert e["reasoning_tokens"] == 50 and e["reasoning"] == sys.argv[2] and e["text"] == "done", e
 EOF
-# an empty reply has no first token (ttft_ms null), which is not a reply from before awl kept it
+# an empty reply has no first token (ttft_ms null), which is not a reply from before awl kept it (the one
+# empty turn repeats: awl asks twice more, then fails)
 mkdir -p "$W/ttf0"
 echo '[{"delay":0.3,"content":""}]' >"$W/ttf0.json"
 serve "$W/ttf0.json"
@@ -2334,8 +2356,10 @@ tl=$(XDG_STATE_HOME=$W/ttf0/state NO_COLOR=1 "$AWL" log 1 2>&1 | grep '^  time: 
 tj=$(XDG_STATE_HOME=$W/ttf0/state "$AWL" log --json 2>&1 | head -1)
 python3 - "$TT" "$tl" "$tj" <<'EOF' && ok "request record: an empty reply has ttft_ms null; awl log does not call first tokens unknown" || bad "ttft empty" "$(grep '"request"' "$TT") / $tl"
 import json, sys
-[r] = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
-assert "ttft_ms" in r and r["ttft_ms"] is None and "last_ms" not in r, r
+rs = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
+assert len(rs) == 3, rs
+for r in rs:
+    assert "ttft_ms" in r and r["ttft_ms"] is None and "last_ms" not in r, r
 assert "(0ms to first tokens)" in sys.argv[2], sys.argv[2]
 assert json.loads(sys.argv[3])["first_token_ms"] == 0, sys.argv[3]
 EOF
