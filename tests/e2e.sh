@@ -331,7 +331,8 @@ EOF
 stop
 
 # 2c. AGENTS.md: the user's file, then the git root down to the cwd (outermost first,
-# nearest wins conflicts); nothing above the repository; outside one, the cwd only
+# nearest wins conflicts); nothing above the repository; outside one, the cwd only. The project's
+# files only in a trusted folder (--trust here; XDG_CONFIG_HOME=/nonexistent holds no trust file)
 mkdir -p "$W/above/outer/.git" "$W/above/outer/inner" "$W/cfg/awl" "$W/loose/sub"
 echo "ABOVE-RULE" >"$W/above/AGENTS.md"
 echo "OUTER-RULE" >"$W/above/outer/AGENTS.md"
@@ -342,7 +343,7 @@ echo "LOOSE-HERE" >"$W/loose/sub/AGENTS.md"
 sysmsg() { python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["messages"][0]["content"])' "$LOG"; }
 echo '[{"content":"ok"}]' >"$W/ag.json"
 serve "$W/ag.json"
-(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" "$W" <<'EOF2' && ok "AGENTS.md: user file, then git root to cwd, nothing above the repo" || bad "AGENTS.md in a repo" "see above"
 import sys
 m = sys.argv[1]
@@ -353,7 +354,30 @@ assert f"# AGENTS.md from {sys.argv[2]}/above/outer\n" in m, m[-400:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/loose/sub" && XDG_CONFIG_HOME=$W/none "$AWL" -p hi >/dev/null 2>&1)
+mkdir -p "$W/aghome" # no skills of the caller's own, whose notes would join the stderr line
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi 2>&1 >/dev/null)
+python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "an untrusted folder's AGENTS.md is not loaded: the user's own is, and -p says how many it left off" || bad "untrusted AGENTS.md" "see above"
+import sys
+m, e = sys.argv[1], sys.argv[2]
+assert "GLOBAL-RULE" in m, m[-400:]
+assert "OUTER-RULE" not in m and "INNER-RULE" not in m, m[-400:]
+assert e == "awl: 2 AGENTS.md files of this repository not loaded: the folder is not trusted (--trust loads them)", repr(e)
+EOF2
+stop
+mkdir -p "$W/tcfg-ag/awl"
+cp "$W/cfg/awl/AGENTS.md" "$W/tcfg-ag/awl/"
+echo "$W/above/outer" >"$W/tcfg-ag/awl/trusted"
+serve "$W/ag.json"
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/tcfg-ag "$AWL" -p hi 2>&1 >/dev/null)
+python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "AGENTS.md: the root's line in the trust file loads it under -p, with no notice" || bad "trusted AGENTS.md" "see above"
+import sys
+m, e = sys.argv[1], sys.argv[2]
+assert "GLOBAL-RULE" in m and "OUTER-RULE" in m and "INNER-RULE" in m, m[-400:]
+assert e == "", repr(e)
+EOF2
+stop
+serve "$W/ag.json"
+(cd "$W/loose/sub" && XDG_CONFIG_HOME=$W/none "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AGENTS.md outside a repo: the cwd only" || bad "AGENTS.md outside a repo" "see above"
 import sys
 m = sys.argv[1]
@@ -361,12 +385,16 @@ assert "LOOSE-HERE" in m and "LOOSE-PARENT" not in m, m[-300:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AWL_AGENTS=off loads none" || bad "AWL_AGENTS=off" "see above"
 import sys
 assert sys.argv[1].startswith("You are awl, a coding agent"), sys.argv[1][:200]  # a request was sent: an empty prompt has no rules either
 assert "-RULE" not in sys.argv[1], sys.argv[1][-300:]
 EOF2
+stop
+serve "$W/ag.json"
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" -p hi 2>&1 >/dev/null)
+[ -z "$err" ] && ok "AWL_AGENTS=off in an untrusted folder: no AGENTS.md file is counted as left off" || bad "AWL_AGENTS=off notice" "$err"
 stop
 
 # 2c2. GEMINI.md (Gemini CLI's and agy's name) where a folder has no AGENTS.md; AGENTS.md wins where both are
@@ -375,7 +403,7 @@ echo "GEMINI-RULE" >"$W/gem/GEMINI.md"
 echo "BOTH-AGENTS" >"$W/gem/both/AGENTS.md"
 echo "BOTH-GEMINI" >"$W/gem/both/GEMINI.md"
 serve "$W/ag.json"
-(cd "$W/gem" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/gem" && "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" "$W" <<'EOF2' && ok "GEMINI.md is loaded where there is no AGENTS.md" || bad "GEMINI.md" "see above"
 import sys
 m = sys.argv[1]
@@ -383,7 +411,7 @@ assert f"# GEMINI.md from {sys.argv[2]}/gem\nGEMINI-RULE" in m, m[-300:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/gem/both" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/gem/both" && "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AGENTS.md wins over GEMINI.md in the same folder" || bad "AGENTS.md over GEMINI.md" "see above"
 import sys
 m = sys.argv[1]
@@ -800,6 +828,27 @@ assert s["status"] == "done" and s["tool_calls"] == {"agent": 1}, s
 EOF2
 [ $rc -eq 0 ] && [ "$out" = "parent done" ] && [ ! -e "$W/sub/made.txt" ] && ok "agent tool: parent exit 0, its own reply, nothing written" || bad "agent tool run" "rc=$rc out=$out made: $(ls "$W/sub")"
 stop
+# 2i1. a subagent is trusted as its parent is: the project's AGENTS.md reaches it only when the parent ran with --trust
+mkdir -p "$W/subt/.git" "$W/subhome"
+echo "SUBT-RULE" >"$W/subt/AGENTS.md"
+cat >"$W/subt.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
+ {"content":"seen"},
+ {"content":"parent done"}]
+EOF2
+for t in untrusted --trust; do
+  serve "$W/subt.json"
+  if [ "$t" = --trust ]; then (cd "$W/subt" && HOME=$W/subhome "$AWL" --trust -p go >/dev/null 2>&1); else (cd "$W/subt" && HOME=$W/subhome "$AWL" -p go >/dev/null 2>&1); fi
+  python3 - "$LOG" "$t" <<'EOF2' && ok "agent tool: a subagent gets the project's AGENTS.md only when its parent is trusted ($t)" || bad "subagent trust ($t)" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 3, len(r)
+want = sys.argv[2] == "--trust"
+for q in r[:2]:  # the parent's first request, then the subagent's
+    assert ("SUBT-RULE" in q["messages"][0]["content"]) == want, q["messages"][0]["content"][-300:]
+EOF2
+  stop
+done
 # 2i2. agent with background: the call returns an id at once and the parent works on; the subagent's answer
 # comes later as a message (with its session, for a follow-up). The parent's second request arrives before the
 # subagent's first: it did not wait.
@@ -1027,28 +1076,49 @@ assert r[1]["messages"][-1]["content"].startswith("not run: that subagent is ans
 assert "BUSY" not in open(sys.argv[2]).read()
 EOF2
 stop
-# A subagent whose last reply has no text (nothing, or an answer only in its reasoning) gave no answer: the result
-# says so, not the text of an earlier reply of its run.
+# A subagent whose replies have no text (nothing, or an answer only in its reasoning) asks twice more, then fails:
+# the result says no answer came, not the text of an earlier reply of its run.
 mkdir -p "$W/sube"
 echo hi >"$W/sube/a.txt"
 cat >"$W/sube.json" <<'EOF2'
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
  {"content":"Let me look at a.txt first.","tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
- {"content":""},
+ {"content":""}, {"content":""}, {"content":""},
  {"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
  {"content":"Let me look at a.txt first.","tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
- {"reasoning":"Row 42 is on line 43.","content":""},
+ {"reasoning":"Row 42 is on line 43.","content":""}, {"reasoning":"Row 42 is on line 43.","content":""}, {"reasoning":"Row 42 is on line 43.","content":""},
  {"content":"parent done"}]
 EOF2
 serve "$W/sube.json"
 out=$(cd "$W/sube" && "$AWL" -p go 2>"$W/err")
-python3 - "$LOG" <<'EOF2' && ok "agent tool: a subagent whose last reply has no text gave no answer, not an earlier reply's text" || bad "agent tool empty answer" "out=$out $(tail -3 "$W/err")"
+python3 - "$LOG" <<'EOF2' && ok "agent tool: a subagent whose replies have no text gave no answer, not an earlier reply's text" || bad "agent tool empty answer" "out=$out $(tail -3 "$W/err")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
-assert len(r) == 7, len(r)
-t = [m["content"] for m in r[6]["messages"] if m["role"] == "tool"]
-assert len(t) == 2 and all(x.startswith("the subagent ended without an answer\n[subagent: 2 requests, ") for x in t), t
+assert len(r) == 11, len(r)
+t = [m["content"] for m in r[10]["messages"] if m["role"] == "tool"]
+want = "the model sent no text and no tool call in 3 replies in a row; no answer was received"
+assert len(t) == 2 and all(x.startswith(want) and "\n[subagent: 4 requests, " in x and "Row 42" not in x for x in t), t
 EOF2
+stop
+# An empty reply (no text, no call; or reasoning alone) is asked for again with nothing added; three in a row fail
+mkdir -p "$W/emp"
+echo '[{"content":""},{"reasoning":"thought, no answer","content":""},{"content":"after"}]' >"$W/emp.json"
+serve "$W/emp.json"
+out=$(cd "$W/emp" && XDG_STATE_HOME=$W/emp/state "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+python3 - "$LOG" "$(ls "$W"/emp/state/awl/sessions/*.jsonl | head -1)" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = after ] && ok "an empty reply, or one with reasoning alone, is asked for again with nothing added to the conversation" || bad "empty reply retried" "rc=$rc out=$out $(cat "$W/emp/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 3, len(r)
+assert r[0]["messages"] == r[1]["messages"] == r[2]["messages"], [len(q["messages"]) for q in r]
+recs = [json.loads(l) for l in open(sys.argv[2]) if l.startswith('{"awl":"retry"')]
+assert [(x["reason"], x["n"]) for x in recs] == [("empty", 1), ("empty", 2)], recs
+EOF2
+stop
+echo '[{"content":""}]' >"$W/emp3.json"
+serve "$W/emp3.json"
+out=$(cd "$W/emp" && "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+n=$(grep -c "/chat/completions" "$LOG")
+[ $rc -eq 1 ] && [ -z "$out" ] && [ "$n" = 3 ] && grep -q "the model sent no text and no tool call in 3 replies in a row" "$W/emp/err" && ok "three empty replies in a row: awl -p exits 1 and says no answer was received" || bad "three empty replies" "rc=$rc n=$n out=$out $(cat "$W/emp/err")"
 stop
 # A follow-up from the same conversation resumed by a relative path (-r ../state/...) is this session's subagent.
 mkdir -p "$W/subr"
@@ -2374,7 +2444,8 @@ assert len(keys) == len(set(keys)), keys
 e = dict(pairs)
 assert e["reasoning_tokens"] == 50 and e["reasoning"] == sys.argv[2] and e["text"] == "done", e
 EOF
-# an empty reply has no first token (ttft_ms null), which is not a reply from before awl kept it
+# an empty reply has no first token (ttft_ms null), which is not a reply from before awl kept it (the one
+# empty turn repeats: awl asks twice more, then fails)
 mkdir -p "$W/ttf0"
 echo '[{"delay":0.3,"content":""}]' >"$W/ttf0.json"
 serve "$W/ttf0.json"
@@ -2384,8 +2455,10 @@ tl=$(XDG_STATE_HOME=$W/ttf0/state NO_COLOR=1 "$AWL" log 1 2>&1 | grep '^  time: 
 tj=$(XDG_STATE_HOME=$W/ttf0/state "$AWL" log --json 2>&1 | head -1)
 python3 - "$TT" "$tl" "$tj" <<'EOF' && ok "request record: an empty reply has ttft_ms null; awl log does not call first tokens unknown" || bad "ttft empty" "$(grep '"request"' "$TT") / $tl"
 import json, sys
-[r] = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
-assert "ttft_ms" in r and r["ttft_ms"] is None and "last_ms" not in r, r
+rs = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
+assert len(rs) == 3, rs
+for r in rs:
+    assert "ttft_ms" in r and r["ttft_ms"] is None and "last_ms" not in r, r
 assert "(0ms to first tokens)" in sys.argv[2], sys.argv[2]
 assert json.loads(sys.argv[3])["first_token_ms"] == 0, sys.argv[3]
 EOF

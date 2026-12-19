@@ -461,6 +461,9 @@ fn addAgentsMd(cwd: []const u8) void {
     if (cfg_dir) |d| addAgentsFile(d, &used);
     const user_bytes = used;
     defer project_agents_md = used > user_bytes;
+    // The project's files are text whoever wrote the repository put in front of the model: they
+    // load in a trusted folder only, as its skills and prompt files do (main.zig decides).
+    if (!skills.project_trusted) return;
     const root = projectRoot(cwd);
     var ends: [64]usize = undefined; // cwd[0..ends[i]] are the directories, innermost first
     var n: usize = 0;
@@ -477,6 +480,31 @@ fn addAgentsMd(cwd: []const u8) void {
         k -= 1;
         addAgentsFile(cwd[0..ends[k]], &used);
     }
+}
+
+/// How many project AGENTS.md (or GEMINI.md) files addAgentsMd would load: one for each folder
+/// from `root` (projectRoot) down to `cwd` that has one, a hidden one (AWL_SANDBOX_HIDE) not
+/// counted. main.zig asks about them as it does about the project's skills.
+pub fn projectAgentsFiles(root: []const u8, cwd: []const u8) usize {
+    if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return 0; // none loads: nothing to ask about
+    var pb: [4200]u8 = undefined;
+    var n: usize = 0;
+    var d = cwd;
+    var k: usize = 0;
+    while (k < 64) : (k += 1) {
+        const sep: []const u8 = if (d.len > 0 and d[d.len - 1] == '/') "" else "/";
+        for ([_][]const u8{ "AGENTS.md", "GEMINI.md" }) |name| {
+            const p = std.fmt.bufPrint(&pb, "{s}{s}{s}", .{ d, sep, name }) catch break;
+            if (!sandbox.userHidden(p) and sys.exists(p)) {
+                n += 1;
+                break;
+            }
+        }
+        if (d.len <= root.len) break;
+        const i = std.mem.lastIndexOfScalar(u8, d, '/') orelse break;
+        d = if (i == 0) cwd[0..1] else d[0..i];
+    }
+    return n;
 }
 
 fn addAgentsFile(dir: []const u8, used: *usize) void {
@@ -866,6 +894,7 @@ fn runSteps() Outcome {
     var forced: u8 = 0; // compactions after a "too long" rejection: again while each shrank the context, at most 3
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
     var waited_out = false; // waited for background work with none finishing
+    var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     ui.newTurn();
     while (step < max_steps) : (step += 1) {
@@ -914,6 +943,32 @@ fn runSteps() Outcome {
         ctx_tokens = if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else estBytes(head.len + msgs.len + turn.content.len + turn.reasoning.len) / 4;
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
+        // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
+        // the same request goes again with nothing added, twice at most, then the run fails rather than end as done
+        // with no answer (-p exit 0, an empty summary). Cut replies have their own notes below; with background
+        // work running, an empty reply waits for it as before. A tool call left in the reasoning is not empty:
+        // the text-call note below asks for it (resending the same request would likely bring it back).
+        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and textCall() == null) {
+            empty += 1;
+            if (empty > 2) {
+                ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
+                ui.err("the model sent no text and no tool call in 3 replies in a row; no answer was received", .{});
+                return .failed;
+            }
+            if (session.event("retry", sys.wallMs())) |w| {
+                w.print(",\"reason\":\"empty\",\"n\":{d}", .{empty});
+                session.eventEnd();
+            }
+            ui.note("the model sent an empty reply (no text, no tool call); asking again ({d}/2)", .{empty});
+            // Ctrl-C or Esc in the wait: http.wait drains the signal and returns error.Cancel
+            _ = http.wait(sys.sigfd, 1000) catch {
+                ui.note("interrupted", .{});
+                return .cancelled;
+            };
+            step -|= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
+            continue;
+        }
+        empty = 0;
         pushAssistant(step);
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
@@ -941,6 +996,7 @@ fn runSteps() Outcome {
             // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
             // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
             if (text_before >= 2) {
+                ui.reply.reset(); // the text with the call is not this run's answer (--output-format json's "response")
                 ui.err("the model wrote its tool calls as text {d} times in a row, so none ran; the server's tool-call parser may not match the model (vLLM/SGLang --tool-call-parser, llama.cpp --jinja)", .{text_before + 1});
                 return .failed;
             }

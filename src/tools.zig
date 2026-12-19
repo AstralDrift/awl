@@ -985,7 +985,8 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
             sys.writeAll(1, "AWL_ADVISOR_CMD could not start: /bin/sh is missing") catch {};
             linux.exit_group(127);
         }
-        const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z };
+        // trusted as this awl is: it gets the project's AGENTS.md and skills only when this one did
+        const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z, if (@import("skills.zig").project_trusted) "--trust" else null };
         var ce: agents.ChildEnv = .{};
         const me = @import("agent.zig").cfg.model;
         const env = if (adv) agents.childEnvAt(&ce, advisor.model orelse me, "plan", true, advisor.server) else agents.childEnv(&ce, me, "plan", true);

@@ -6,6 +6,29 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A repository's own `AGENTS.md` loads only in a trusted folder** ([#139](https://github.com/AstralDrift/awl/issues/139)).
+Its skills and prompt files already waited for trust; its `AGENTS.md` and `GEMINI.md` files went into the system
+prompt in every folder, so a cloned repository could put text in front of the model that awl refused from the same
+repository's `.agents/skills/`. They now follow the same decision: the TUI's question at the start names them
+(`y` this time, `a` always), `-p` and `--bg` load them only with `--trust` or the folder's line in
+`~/.config/awl/trusted`, `-p` says on stderr how many were left off, and the welcome counts them as off. Your own
+`~/.config/awl/AGENTS.md` loads as before. A subagent or advisor is now started with `--trust` when its parent was
+trusted, so it gets the project's `AGENTS.md` and skills as its parent does, and a prompt it is given that starts with
+`/NAME` expands the project's prompt files. agy reads the folder's own `GEMINI.md` and `AGENTS.md` itself, whatever
+awl decided ([docs/agy.md](docs/agy.md)). Breaking for scripts that relied on a repository's
+`AGENTS.md` under `-p`: add `--trust`, or the folder's line to the trust file. The arena's adapters, the Harbor adapter,
+`dogfood.sh` and `qa.sh` pass `--trust`, since other harnesses read a task's `AGENTS.md` unasked. After Freehand
+([microsoft/FreeHand](https://github.com/microsoft/FreeHand)), which loads `AGENTS.md` only in a trusted folder.
+
+**An empty reply is asked for again, and three in a row fail the run** ([#143](https://github.com/AstralDrift/awl/issues/143)).
+A reply with no text and no tool call (an engine hiccup, or an answer left in the reasoning) used to end the run as
+done, so `awl -p` exited 0 with an empty answer. The same request now goes again a second later with nothing added
+to the conversation, twice at most, and a `retry` record (`reason: empty`) goes in the session file; a third ends the
+run as failed with "no answer was received" (`-p` exits 1, the summary's status is `error`). A subagent behaves the
+same, so its result now says no answer was received instead of "the subagent ended without an answer". Cut replies
+keep their own notes, and with background work running an empty reply waits for it as before. After Freehand
+([microsoft/FreeHand](https://github.com/microsoft/FreeHand)), which retries such a reply up to 3 times.
+
 **A tool call written as text is asked for again, not taken as the answer**
 ([#133](https://github.com/AstralDrift/awl/issues/133)). When a server's tool-call parser misses a call (a
 parser flag that does not match the model, a call after a long reasoning block, a slightly different format),

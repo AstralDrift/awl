@@ -401,10 +401,10 @@ fn welcome() void {
         ui.raw(b.items());
     }
     const sk = @import("skills.zig");
-    if (sk.untrusted + sk.untrusted_prompts > 0) { // the repository's own skills or prompts were not loaded
-        var ob: [80]u8 = undefined;
+    if (sk.untrusted + sk.untrusted_prompts + sk.untrusted_agents > 0) { // the repository's own skills, prompts or AGENTS.md were not loaded
+        var ob: [96]u8 = undefined;
         b.reset();
-        b.print("{s}{s}repo {s} off (untrusted)", .{ ind, m, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts) });
+        b.print("{s}{s}repo {s} off (untrusted)", .{ ind, m, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts, sk.untrusted_agents) });
         ui.raw(b.items());
     }
     if (sandbox.missing) {

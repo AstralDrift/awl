@@ -1372,7 +1372,7 @@ echo tracked >"$PA/secret.txt" && git -C "$PA" add secret.txt && git -C "$PA" -c
 got=$(
   printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call 'echo INSIDE-ran')" >"$W/ag.json"
   serve "$W/ag.json"
-  (cd "$PA/private/sub" && HOME="$H2" XDG_STATE_HOME="$W/state-ag" AWL_SANDBOX_HIDE="AGENTS.md:private:.agents:secret.txt" timeout 60 "$AWL" -p go >/dev/null 2>"$W/ag.err")
+  (cd "$PA/private/sub" && HOME="$H2" XDG_STATE_HOME="$W/state-ag" AWL_SANDBOX_HIDE="AGENTS.md:private:.agents:secret.txt" timeout 60 "$AWL" --trust -p go >/dev/null 2>"$W/ag.err")
   stop
   cat "$LOG"
 )

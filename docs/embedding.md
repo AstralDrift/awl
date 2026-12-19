@@ -113,13 +113,15 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
 
 - `$XDG_CONFIG_HOME/awl/AGENTS.md`, else `$HOME/.config/awl/AGENTS.md`: the user's own rules, sent
   before the project's `AGENTS.md` files. This is the place for an embedder's instructions (Hearth
-  writes one to say the session is offline).
+  writes one to say the session is offline). It loads in every folder; the project's own files
+  load only when the folder is trusted, as its skills do (next item).
 - `$XDG_CONFIG_HOME/awl/prompts/`, else `$HOME/.config/awl/prompts/`: slash-command prompts (the TUI, and `-p "/NAME args"`).
 - `$HOME/.agents/skills/`: user skills, listed in the system prompt. The project's own
   `.agents/skills/` load only with `--trust` or the project root as a line in
   `$XDG_CONFIG_HOME/awl/trusted` (else `$HOME/.config/awl/trusted`), and so do its prompt files
-  (`.agents/prompts/`, which can replace `/review` and `/init`); without either, `-p` names how many
-  of each it skipped in one line on stderr.
+  (`.agents/prompts/`, which can replace `/review` and `/init`) and its `AGENTS.md` and `GEMINI.md`
+  files; without either, `-p` names how many of each it skipped in one line on stderr. An embedder
+  that runs awl in its own checkout and wants the project's rules passes `--trust`.
 - `$HOME/.local/state/omarchy/local-ai/gateway.key`: sent only when `AWL_KEY` is unset and `AWL_URL` is `localhost` or `127.*`.
 - `$HOME/.local/state/omarchy/current/theme/colors.toml`: theme colors (read under `-p` too, unused there).
 
