@@ -6,7 +6,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-**The default step limit is 10000 model calls, a guard rather than a budget**.
+**The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
 Terminal-Bench 2.1 gives some tasks an hour or more, up to 12000 s, and awl has taken a step every 1.6 to 15 s).
