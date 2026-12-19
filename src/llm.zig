@@ -569,10 +569,12 @@ pub fn textToolCall(text: []const u8) ?TextCall {
         // a parameter's value held a </function> itself: the last <function= that starts a line, when its
         // block ends as a call's does (its last parameter closed right before the final </function>)
         const inner = std.mem.trimEnd(u8, t[0 .. t.len - "</function>".len], " \t\r\n");
-        if (std.mem.endsWith(u8, inner, "</parameter>")) {
+        // (and only when the </function> before it sits inside an open parameter: not prose after an example)
+        if (std.mem.endsWith(u8, inner, "</parameter>") and (prev == null or inOpen(t[0..prev.?]))) {
             var at = t.len;
             while (std.mem.lastIndexOf(u8, t[0..at], "<function=")) |i| : (at = i) {
                 const before = std.mem.trimEnd(u8, t[0..i], " \t");
+                // only the last one that starts a line: an earlier one is in a value or an example
                 if (before.len == 0 or before[before.len - 1] == '\n' or std.mem.endsWith(u8, before, "<tool_call>")) return coderCall(t[i..], "function");
             }
         }
@@ -608,8 +610,12 @@ fn hermesCall(after: []const u8, last: bool) ?TextCall {
     const closed = std.mem.endsWith(u8, body, "</tool_call>");
     if (closed) body = body[0 .. body.len - "</tool_call>".len] else if (!last or std.mem.indexOf(u8, body, "</tool_call>") != null) return null; // text after the call
     body = std.mem.trim(u8, body, ws);
-    // an earlier opener: an example's own closing tag inside the body means it is prose, not one call
-    if (!last and std.mem.indexOf(u8, body, "</tool_call>") != null and body.len > 0 and body[0] != '{') return null;
+    // an earlier opener: an example's own closing tag inside the body, outside an argument's value, means
+    // it is prose, not one call (inside a value it is part of the call)
+    if (!last and body.len > 0 and body[0] != '{') {
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, body, from, "</tool_call>")) |c| : (from = c + 1) if (!inOpen(body[0..c])) return null;
+    }
     if (std.mem.startsWith(u8, body, "<function=")) {
         if (!std.mem.endsWith(u8, body, "</function>") and !(last and !closed)) return null;
         return coderCall(body, "tool_call+function");
@@ -702,6 +708,18 @@ fn field(obj: []const u8, want: []const u8) ?[]const u8 {
         if (i >= obj.len or obj[i] != ',') return null;
         i += 1;
     }
+}
+
+/// Whether `s` ends inside an argument's value: a GLM `<arg_value>` or a Qwen3-Coder `<parameter=` opened
+/// after the last one closed.
+fn inOpen(s: []const u8) bool {
+    const pairs = [_][2][]const u8{ .{ "<arg_value>", "</arg_value>" }, .{ "<parameter=", "</parameter>" } };
+    for (pairs) |pr| if (std.mem.lastIndexOf(u8, s, pr[0])) |o| {
+        if (std.mem.lastIndexOf(u8, s, pr[1])) |c| {
+            if (o > c) return true;
+        } else return true;
+    };
+    return false;
 }
 
 fn skipBlank(s: []const u8, from: usize) usize {
@@ -809,6 +827,10 @@ test "textToolCall: a call written into the text that ends the reply" {
     try x.expect(T.name("Here is the format:\n<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\n\nAll tests pass; the block closes with </function>") == null);
     try x.expect(T.name("<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\nand the placeholder form is:\n<function={name}>...</function>") == null);
     try x.expectEqualStrings("bash", T.name("[TOOL_CALLS] bash[ARGS]{\"command\": \"ls\"}").?);
+    try x.expectEqualStrings("write", T.name("<tool_call>write\n<arg_key>content</arg_key>\n<arg_value>see <tool_call>x</tool_call> here</arg_value>\n</tool_call>").?);
+    try x.expectEqualStrings("write", T.name("<tool_call>\n<function=write>\n<parameter=content>\nfoo <tool_call>x</tool_call> bar\n</parameter>\n</function>\n</tool_call>").?);
+    try x.expect(T.name("Here is the format:\n<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\n\nIt closes with </parameter></function>") == null);
+    try x.expect(T.name("<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\nNote the order:\n</parameter>\n</function>") == null);
     // not calls
     try x.expect(T.name("<tool_call>{\"name\": \"bash\"}</tool_call>\nThat is the format awl expects.") == null); // prose after
     try x.expect(T.name("awl reads <tool_call>{\"name\": \"bash\"} blocks now. All tests pass.") == null);
