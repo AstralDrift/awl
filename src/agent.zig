@@ -948,6 +948,7 @@ fn runSteps() Outcome {
     var waited_out = false; // waited for background work with none finishing
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
+    var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
     ui.newTurn();
     var timed = false; // AWL_DEADLINE: the steps stopped at its stop point
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
@@ -1006,7 +1007,7 @@ fn runSteps() Outcome {
         // work running, an empty reply waits for it as before. A tool call left in the reasoning is not empty:
         // the text-call note below asks for it (resending the same request would likely bring it back), unless
         // no reasoning goes back (AWL_KEEP_REASONING=0), where the note would name text the model cannot see.
-        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and (keep_reasoning == 0 or textCall() == null)) {
+        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and (keep_reasoning == 0 or textCall() == null)) {
             empty += 1;
             if (empty > 2) {
                 ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
@@ -1033,6 +1034,8 @@ fn runSteps() Outcome {
         no_think = false;
         const text_before = text_calls; // text calls in a row before this reply; any other kept reply ends the row (an empty one, asked for again, does not)
         text_calls = 0;
+        const rep_before = looped;
+        looped = 0;
         if (turn.n == 0 and turn.length_cut) { // cut off mid-thought: the next reply acts without thinking
             ui.note("reply cut off at the token limit while thinking; asking for the next step without thinking", .{});
             addUser(cut_note, "awl");
@@ -1043,6 +1046,24 @@ fn runSteps() Outcome {
             ui.note("thinking passed {d}K tokens (AWL_THINK_MAX); asking for the next step without thinking", .{llm.think_max / 4096});
             addUser(think_note, "awl");
             no_think = true;
+            continue;
+        }
+        if (turn.repeat != .none) { // stuck repeating one block: kept up to its first copy, the model told to go on
+            const in = @tagName(turn.repeat);
+            if (rep_before >= 2) {
+                ui.reply.reset(); // a looping text is not this run's answer (--output-format json's "response")
+                ui.err("the model's reply was stuck repeating itself {d} times in a row (stopped each time); no answer was received (AWL_REPEAT=off lets such a reply run on)", .{rep_before + 1});
+                return .failed;
+            }
+            looped = rep_before + 1;
+            ui.note("the reply's {s} kept repeating the same {d} bytes; stopped it and asked the model to go on", .{ in, turn.repeat_block });
+            if (session.event("repeat", sys.wallMs())) |w| {
+                w.print(",\"in\":\"{s}\",\"block\":{d}", .{ in, turn.repeat_block });
+                session.eventEnd();
+            }
+            // a loop in the reasoning: as after AWL_THINK_MAX, the next reply acts without thinking
+            no_think = turn.repeat == .reasoning;
+            addUser(if (no_think) repeat_think_note else repeat_note, "awl");
             continue;
         }
         if (turn.n > 0 and turn.length_cut) { // cut off inside a tool call: its arguments are incomplete, run nothing
@@ -1520,6 +1541,8 @@ const deadline_skip = "[not run: the run's deadline is near (AWL_DEADLINE), so n
 const final_note = " and no more tools will run. Files changed with write/edit in this session:\n";
 const final_note_end = "Write a short final report based only on the tool results above: what is done, what was verified and how, what is unfinished. Do not write code or file contents: nothing you write now is applied.]";
 const think_note = "[awl: your thinking ran past its budget and was stopped there. Your reasoning so far is above: act on it now with the next tool call. Plan the rest as you go, in small steps.]";
+const repeat_think_note = "[awl: your thinking kept repeating the same passage, so it was stopped after the first copy. Your reasoning up to there is above: do not go over it again. Act on it now with the next tool call, or give your answer.]";
+const repeat_note = "[awl: your last reply kept repeating the same text, so it was stopped after the first copy. Do not repeat it: go on with the next step, or give your final answer.]";
 const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
 
 const text_call_note = "[awl: your last reply ended with a tool call written as text, so it did not run and nothing changed. If you meant to call a tool, make the call through the tools interface. If that text was only an example and your work is done, give your final answer again and end it with a line of prose, not with the example.]";

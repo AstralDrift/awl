@@ -6,19 +6,19 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-**A run can have a deadline, `AWL_DEADLINE` or `--deadline`** ([#115](https://github.com/AstralDrift/awl/issues/115)).
-awl had only a step limit, so a benchmark's agent timeout killed it mid-task, often before the answer was written
-(most failures in awl's Terminal-Bench runs were 900-second timeouts). With `AWL_DEADLINE=S` (seconds for a run, for
-`awl -p` counted from awl's start, or `@` and a Unix time), the time after each tool result reads
-`[time 3m12s of 15m, …]`; at 80% of it (`AWL_DEADLINE_WRAP`) the model is told once how long is left and to finish
-the essential work and leave the deliverable in place; a bash call's timeout is cut to the time left, and a command
-still running then goes on as a background job as at its own timeout. A tenth of the time, at most 60 s, is kept for
-the report: from then no more tools run (a reply's calls still waiting are answered `not run`), and awl asks for the
-final report as at the step limit, without thinking, then ends the run as `deadline`: exit 1 under `-p`, `deadline` in
-the run summary and the session's `end` record, an error in `--output-format json`. A subagent gets its parent's stop
-point as an absolute deadline, so it ends first, and comes back with its report. Unset, nothing changes. The arena
-passes it on request: `arena/run.py --deadline M` gives awl the timeout less M seconds, and the Harbor adapter with
-`AWL_TB_DEADLINE=on` gives it Harbor's agent timeout less 30 s for Harbor's teardown, for the A/B the issue asks for.
+**A reply stuck repeating itself is stopped, and the model told to go on** ([#133](https://github.com/AstralDrift/awl/issues/133)).
+A model in a loop (local models such as Qwen and DeepSeek loop most in their reasoning) said the same passage
+over and over until the token cap: one Qwen reply ran 69K tokens and used up a task's time limit. Now, as a reply
+streams, awl looks at the end of its reasoning and of its text (never at a tool call's arguments, and not once a
+call has started): when it is the same block of 200 bytes or more said at least 4 times back to back, over 4 KB
+or more, awl closes the connection so the server stops generating, keeps the reply up to the block's first copy,
+and adds a short note that it was repeating itself and should go on. After a loop in the reasoning the next request
+asks for no thinking, as after `AWL_THINK_MAX`. A third such reply in a row fails the run (`-p` exits 1). Each stop
+is a `repeat` record in the session file (`in`, `block`; docs/embedding.md). Tables, similar lines of code and a log
+quoted once repeat lines, not a whole passage word for word, and a single line said over and over counts only past
+4 KB. On by default, so benchmark runs with default settings get it; `AWL_REPEAT=off` turns it off. After Stencil's
+harness playbook ([stencil.so/blog/harness-playbook](https://stencil.so/blog/harness-playbook)), which detects
+repetition loops.
 
 **A repository's own `AGENTS.md` loads only in a trusted folder** ([#139](https://github.com/AstralDrift/awl/issues/139)).
 Its skills and prompt files already waited for trust; its `AGENTS.md` and `GEMINI.md` files went into the system

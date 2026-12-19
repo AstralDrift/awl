@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_DEADLINE AWL_DEADLINE_WRAP
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -1268,7 +1268,8 @@ EOF2
 pkill -f "^sleep $stag2\$" 2>/dev/null
 stop
 # An answer over the 64 KB result cap: the model is told a follow-up can ask for the cut part (no file it cannot read).
-python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"agent","arguments":{"prompt":"big"}}]},{"content":"Z"*216000},{"content":"parent done"}]))' >"$W/subb.json"
+# (Numbered lines: one byte said 216000 times is a reply stuck repeating itself, which AWL_REPEAT stops.)
+python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"agent","arguments":{"prompt":"big"}}]},{"content":"".join("Z%07d\n" % i for i in range(24000))},{"content":"parent done"}]))' >"$W/subb.json"
 serve "$W/subb.json"
 out=$(cd "$W/subc" && "$AWL" -p big 2>"$W/err")
 python3 - "$LOG" <<'EOF2' && ok "agent tool: a cut answer says a follow-up can ask for the rest" || bad "agent tool cut answer" "out=$out $(tail -3 "$W/err")"
@@ -1959,6 +1960,64 @@ import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 1, len(r)
 EOF2
+stop
+# A reply stuck repeating one passage is stopped (AWL_REPEAT, on by default), kept up to its first copy, and the
+# model told to go on. In the reasoning: the next request asks for no thinking, as after AWL_THINK_MAX.
+P='Wait, the test expects null on an empty line. Let me check parse() again: it trims the line, then returns null when nothing is left. So the empty line case is fine. But what about a line of spaces only? That is the same case. '
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'reasoning': 'First, the plan.\n' + p * 200, 'content': 'never shown'}, {'content': 'acted'}]))" "$P" > "$W/rep.json"
+serve "$W/rep.json"
+mkdir -p "$W/repstate"
+out=$(cd "$W" && XDG_STATE_HOME=$W/repstate "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W" "$P" <<'EOF2' && grep -q "kept repeating" "$W/o" && ok "a reply whose reasoning loops is stopped, kept to one copy, next reply without thinking" || bad "repeat in reasoning" "$out $(tail -3 "$W/o")"
+import glob, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+p = sys.argv[4]
+assert sys.argv[2] == "acted", sys.argv[2]
+assert len(r) == 3, len(r)  # the no-think request is refused by the template once (fake_sse.py), then sent without the effort
+assert "repeating" in r[1]["messages"][-1]["content"] and r[1]["messages"][-1]["role"] == "user", r[1]["messages"][-1]
+assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_template_kwargs" not in r[0]
+a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
+assert a.get("reasoning_content") == ("First, the plan.\n" + p).strip(), a.get("reasoning_content", "")[:300]
+recs = [json.loads(l) for f in glob.glob(sys.argv[3] + "/repstate/awl/sessions/*.jsonl") for l in open(f)]
+rp = [x for x in recs if x.get("awl") == "repeat"]
+assert len(rp) == 1 and rp[0]["in"] == "reasoning" and rp[0]["block"] == len(p), rp or recs[:3]
+EOF2
+stop
+# in the text: the thinking stays on; the run goes on to the next reply
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Here is the plan.\n' + p * 100}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'rep.txt', 'content': 'ran'}}]}, {'content': 'done'}]))" "$P" > "$W/repc.json"
+serve "$W/repc.json"
+mkdir -p "$W/repc"
+out=$(cd "$W/repc" && "$AWL" -p go --output-format json 2>"$W/o")
+python3 - "$LOG" "$out" "$W" "$P" <<'EOF2' && ok "a reply whose text loops is stopped, kept to one copy, and the run goes on" || bad "repeat in text" "$(echo "$out" | head -c 300) $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+p = sys.argv[4]
+assert json.loads(sys.argv[2])["response"] == "done", sys.argv[2][:300]
+assert len(r) == 3, len(r)
+assert "repeating" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
+assert "chat_template_kwargs" not in r[1]
+a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
+assert a["content"] == "Here is the plan.\n" + p, a["content"][:300]
+assert open(sys.argv[3] + "/repc/rep.txt").read() == "ran"
+EOF2
+stop
+# three in a row fail the run
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Again.\n' + p * 100}] * 3 + [{'content': 'never'}]))" "$P" > "$W/rep3.json"
+serve "$W/rep3.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 3, len(r)" "$LOG" && [ $rc -ne 0 ] && grep -q "stuck repeating itself 3 times" "$W/o" && ok "a reply that loops three times in a row fails the run" || bad "repeat cap" "rc=$rc $(tail -3 "$W/o")"
+stop
+# AWL_REPEAT=off: the loop runs on to its end; a long table of similar rows is an answer either way
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Loop.\n' + p * 40}, {'content': 'never'}]))" "$P" > "$W/repoff.json"
+serve "$W/repoff.json"
+out=$(cd "$W" && AWL_REPEAT=off "$AWL" -p go 2>"$W/o")
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1, len(r); assert sys.argv[2] == 'Loop.\n' + sys.argv[3] * 40" "$LOG" "$out" "$P" && ok "AWL_REPEAT=off lets a looping reply run on" || bad "repeat off" "$(tail -3 "$W/o")"
+stop
+python3 -c "import json; print(json.dumps([{'content': '| n | file | lines |\n|---|---|---|\n' + ''.join('| %d | src/mod_%d.zig | 120 |\n' % (i, i % 7) for i in range(600)) + 'PASS tests/unit/test_parser.py::test_empty_line\n' * 70}, {'content': 'never'}]))" > "$W/reptable.json"
+serve "$W/reptable.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1, len(r); assert sys.argv[2].endswith('test_empty_line'), sys.argv[2][-100:]" "$LOG" "$out" && ok "a long table and a log line said 70 times are an answer, not a loop" || bad "repeat false positive" "$(tail -3 "$W/o")"
 stop
 # max_tokens fits the window: sized per request, and shrunk to what a server says is left
 echo '[{"content": "fits"}]' > "$W/fit.json"
