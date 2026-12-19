@@ -331,7 +331,8 @@ EOF
 stop
 
 # 2c. AGENTS.md: the user's file, then the git root down to the cwd (outermost first,
-# nearest wins conflicts); nothing above the repository; outside one, the cwd only
+# nearest wins conflicts); nothing above the repository; outside one, the cwd only. The project's
+# files only in a trusted folder (--trust here; XDG_CONFIG_HOME=/nonexistent holds no trust file)
 mkdir -p "$W/above/outer/.git" "$W/above/outer/inner" "$W/cfg/awl" "$W/loose/sub"
 echo "ABOVE-RULE" >"$W/above/AGENTS.md"
 echo "OUTER-RULE" >"$W/above/outer/AGENTS.md"
@@ -342,7 +343,7 @@ echo "LOOSE-HERE" >"$W/loose/sub/AGENTS.md"
 sysmsg() { python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["messages"][0]["content"])' "$LOG"; }
 echo '[{"content":"ok"}]' >"$W/ag.json"
 serve "$W/ag.json"
-(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" "$W" <<'EOF2' && ok "AGENTS.md: user file, then git root to cwd, nothing above the repo" || bad "AGENTS.md in a repo" "see above"
 import sys
 m = sys.argv[1]
@@ -353,7 +354,29 @@ assert f"# AGENTS.md from {sys.argv[2]}/above/outer\n" in m, m[-400:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/loose/sub" && XDG_CONFIG_HOME=$W/none "$AWL" -p hi >/dev/null 2>&1)
+err=$(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi 2>&1 >/dev/null)
+python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "an untrusted folder's AGENTS.md is not loaded: the user's own is, and -p says how many it left off" || bad "untrusted AGENTS.md" "see above"
+import sys
+m, e = sys.argv[1], sys.argv[2]
+assert "GLOBAL-RULE" in m, m[-400:]
+assert "OUTER-RULE" not in m and "INNER-RULE" not in m, m[-400:]
+assert e == "awl: 2 AGENTS.md files of this repository not loaded: the folder is not trusted (--trust loads them)", repr(e)
+EOF2
+stop
+mkdir -p "$W/tcfg-ag/awl"
+cp "$W/cfg/awl/AGENTS.md" "$W/tcfg-ag/awl/"
+echo "$W/above/outer" >"$W/tcfg-ag/awl/trusted"
+serve "$W/ag.json"
+err=$(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/tcfg-ag "$AWL" -p hi 2>&1 >/dev/null)
+python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "AGENTS.md: the root's line in the trust file loads it under -p, with no notice" || bad "trusted AGENTS.md" "see above"
+import sys
+m, e = sys.argv[1], sys.argv[2]
+assert "GLOBAL-RULE" in m and "OUTER-RULE" in m and "INNER-RULE" in m, m[-400:]
+assert e == "", repr(e)
+EOF2
+stop
+serve "$W/ag.json"
+(cd "$W/loose/sub" && XDG_CONFIG_HOME=$W/none "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AGENTS.md outside a repo: the cwd only" || bad "AGENTS.md outside a repo" "see above"
 import sys
 m = sys.argv[1]
@@ -361,7 +384,7 @@ assert "LOOSE-HERE" in m and "LOOSE-PARENT" not in m, m[-300:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AWL_AGENTS=off loads none" || bad "AWL_AGENTS=off" "see above"
 import sys
 assert sys.argv[1].startswith("You are awl, a coding agent"), sys.argv[1][:200]  # a request was sent: an empty prompt has no rules either
@@ -375,7 +398,7 @@ echo "GEMINI-RULE" >"$W/gem/GEMINI.md"
 echo "BOTH-AGENTS" >"$W/gem/both/AGENTS.md"
 echo "BOTH-GEMINI" >"$W/gem/both/GEMINI.md"
 serve "$W/ag.json"
-(cd "$W/gem" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/gem" && "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" "$W" <<'EOF2' && ok "GEMINI.md is loaded where there is no AGENTS.md" || bad "GEMINI.md" "see above"
 import sys
 m = sys.argv[1]
@@ -383,7 +406,7 @@ assert f"# GEMINI.md from {sys.argv[2]}/gem\nGEMINI-RULE" in m, m[-300:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/gem/both" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/gem/both" && "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AGENTS.md wins over GEMINI.md in the same folder" || bad "AGENTS.md over GEMINI.md" "see above"
 import sys
 m = sys.argv[1]

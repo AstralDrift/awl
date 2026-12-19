@@ -1,5 +1,6 @@
 """Harbor adapter for awl: uploads the static binary into the task container and runs
-`awl -p INSTRUCTION` there. awl needs no runtime, so install is one file copy.
+`awl --trust -p INSTRUCTION` there (--trust: the task's AGENTS.md loads, as other harnesses read it).
+awl needs no runtime, so install is one file copy.
 
 Env (host side, read when the job starts):
   AWL_BIN      path to the awl binary (default: <repo>/zig-out/bin/awl)
@@ -55,7 +56,7 @@ class Awl(BaseInstalledAgent):
         await self.exec_as_agent(
             environment,
             command=(
-                f"/installed-agent/awl -p {shlex.quote(instruction)} "
+                f"/installed-agent/awl --trust -p {shlex.quote(instruction)} "
                 ">/logs/agent/answer.md 2>/logs/agent/awl.log; rc=$?; "
                 "tail -c 2000 /logs/agent/awl.log; exit $rc"
             ),

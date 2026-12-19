@@ -6,6 +6,18 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A repository's own `AGENTS.md` loads only in a trusted folder** ([#139](https://github.com/AstralDrift/awl/issues/139)).
+Its skills and prompt files already waited for trust; its `AGENTS.md` and `GEMINI.md` files went into the system
+prompt in every folder, so a cloned repository could put text in front of the model that awl refused from the same
+repository's `.agents/skills/`. They now follow the same decision: the TUI's question at the start names them
+(`y` this time, `a` always), `-p` and `--bg` load them only with `--trust` or the folder's line in
+`~/.config/awl/trusted` and say on stderr how many were left off, and the welcome counts them as off. Your own
+`~/.config/awl/AGENTS.md` loads as before. A subagent is now started with `--trust` when its parent was trusted, so it
+gets the project's `AGENTS.md` and skills as its parent does. Breaking for scripts that relied on a repository's
+`AGENTS.md` under `-p`: add `--trust`, or the folder's line to the trust file. The arena's adapters, the Harbor adapter,
+`dogfood.sh` and `qa.sh` pass `--trust`, since other harnesses read a task's `AGENTS.md` unasked. After Freehand
+([microsoft/FreeHand](https://github.com/microsoft/FreeHand)), which loads `AGENTS.md` only in a trusted folder.
+
 **An empty reply is asked for again, and three in a row fail the run** ([#143](https://github.com/AstralDrift/awl/issues/143)).
 A reply with no text and no tool call (an engine hiccup, or an answer left in the reasoning) used to end the run as
 done, so `awl -p` exited 0 with an empty answer. The same request now goes again a second later with nothing added

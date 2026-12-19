@@ -312,3 +312,4 @@ tests/sandbox.sh | ESCAPED-misetoml | mise.toml and mise's other project configs
 tests/sandbox.sh | a new .mise.toml or .config/mise is moved aside | a mise config a command creates is moved aside; the folder around one cannot be renamed
 src/sandbox.zig | ".config/mise/conf.d/a.toml", ".config/mise.toml" | write/edit to mise's project configs need the user's yes
 tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project that is the home folder: pinning the folder around .config/mise.toml uncovers no secret
+tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does

@@ -141,21 +141,40 @@ fn note(comptime f: []const u8, a: anytype) void {
     note_b[note_n - 1] = '\n';
 }
 
-/// Project skills come from whoever wrote the repository: they load only when the folder is
-/// trusted (--trust, a line in ~/.config/awl/trusted, or a yes to the TUI's question).
+/// Project skills, prompt files and AGENTS.md come from whoever wrote the repository: they load
+/// only when the folder is trusted (--trust, a line in ~/.config/awl/trusted, or a yes to the
+/// TUI's question).
 pub var project_trusted = false;
-/// Project skills, and project prompt files (prompts.zig), found but not loaded because the
-/// folder is not trusted.
+/// Project skills, project prompt files (prompts.zig) and the project's AGENTS.md (or GEMINI.md)
+/// files (agent.zig), found but not loaded because the folder is not trusted.
 pub var untrusted: usize = 0;
 pub var untrusted_prompts: usize = 0;
+pub var untrusted_agents: usize = 0;
 
-/// "2 skills and 1 prompt file": what an untrusted folder holds, for the question and the notices.
-pub fn offText(buf: []u8, n: usize, np: usize) []const u8 {
-    const s = if (n == 1) "" else "s";
-    const p = if (np == 1) "" else "s";
-    if (np == 0) return std.fmt.bufPrint(buf, "{d} skill{s}", .{ n, s }) catch "";
-    if (n == 0) return std.fmt.bufPrint(buf, "{d} prompt file{s}", .{ np, p }) catch "";
-    return std.fmt.bufPrint(buf, "{d} skill{s} and {d} prompt file{s}", .{ n, s, np, p }) catch "";
+/// "2 skills, 1 prompt file and 1 AGENTS.md file": what an untrusted folder holds, for the
+/// question and the notices. Only the kinds it has are named.
+pub fn offText(buf: []u8, n: usize, np: usize, na: usize) []const u8 {
+    var pb: [3][40]u8 = undefined;
+    var parts: [3][]const u8 = undefined;
+    var k: usize = 0;
+    if (n > 0) {
+        parts[k] = std.fmt.bufPrint(&pb[k], "{d} skill{s}", .{ n, if (n == 1) "" else "s" }) catch "";
+        k += 1;
+    }
+    if (np > 0) {
+        parts[k] = std.fmt.bufPrint(&pb[k], "{d} prompt file{s}", .{ np, if (np == 1) "" else "s" }) catch "";
+        k += 1;
+    }
+    if (na > 0) {
+        parts[k] = std.fmt.bufPrint(&pb[k], "{d} AGENTS.md file{s}", .{ na, if (na == 1) "" else "s" }) catch "";
+        k += 1;
+    }
+    return switch (k) {
+        0 => "",
+        1 => std.fmt.bufPrint(buf, "{s}", .{parts[0]}) catch "",
+        2 => std.fmt.bufPrint(buf, "{s} and {s}", .{ parts[0], parts[1] }) catch "",
+        else => std.fmt.bufPrint(buf, "{s}, {s} and {s}", .{ parts[0], parts[1], parts[2] }) catch "",
+    };
 }
 
 /// Whether `trust_file` (one project root per line) names `root`.
@@ -335,9 +354,12 @@ test "clean: control bytes and C1 become ?, text stays" {
 
 test "offText: what an untrusted folder holds" {
     var b: [80]u8 = undefined;
-    try t.expectEqualStrings("1 skill", offText(&b, 1, 0));
-    try t.expectEqualStrings("2 prompt files", offText(&b, 0, 2));
-    try t.expectEqualStrings("2 skills and 1 prompt file", offText(&b, 2, 1));
+    try t.expectEqualStrings("1 skill", offText(&b, 1, 0, 0));
+    try t.expectEqualStrings("2 prompt files", offText(&b, 0, 2, 0));
+    try t.expectEqualStrings("2 skills and 1 prompt file", offText(&b, 2, 1, 0));
+    try t.expectEqualStrings("1 AGENTS.md file", offText(&b, 0, 0, 1));
+    try t.expectEqualStrings("1 skill and 2 AGENTS.md files", offText(&b, 1, 0, 2));
+    try t.expectEqualStrings("2 skills, 1 prompt file and 3 AGENTS.md files", offText(&b, 2, 1, 3));
 }
 
 test "trust file: whole lines only" {
