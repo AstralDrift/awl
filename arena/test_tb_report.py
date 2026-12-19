@@ -24,12 +24,12 @@ def check(name, cond, detail=""):
 DATASET = {"t": ("tb21", "terminal-bench-2-1"), "s": ("deepswe", "deep-swe-1-1"), "o": ("tb2", "terminal-bench")}
 
 
-def trial(jobdir, task, i, mark, org=None, ds=None):
+def trial(jobdir, task, i, mark, org=None, ds=None, root="/home/me/awl/arena/results/tb"):
     d = os.path.join(jobdir, f"{task}__{i}")
     os.makedirs(d)
     folder, source = DATASET[ds or task[0]]
     r = {"task_name": f"{org}/{task}" if org else task, "source": source,
-         "task_id": {"path": f"/home/me/awl/arena/results/tb/{folder}/{source}/{task}"}, "started_at": "2026-12-19T00:00:00Z", "finished_at": "2026-12-19T00:01:00Z",
+         "task_id": {"path": f"{root}/{folder}/{source}/{task}"}, "started_at": "2026-12-19T00:00:00Z", "finished_at": "2026-12-19T00:01:00Z",
          "agent_execution": {"started_at": "2026-12-19T00:00:00Z", "finished_at": "2026-12-19T00:01:00Z"}}
     if mark == "pass":
         r["verifier_result"] = {"rewards": {"reward": 1}}
@@ -38,6 +38,9 @@ def trial(jobdir, task, i, mark, org=None, ds=None):
     elif mark == "T":
         r["verifier_result"] = {"rewards": {"reward": 0}}
         r["exception_info"] = {"exception_type": "AgentTimeoutError"}
+    elif mark == "next":  # a newer Terminal-Bench, named only by its dataset
+        r["source"], r["task_id"] = "terminal-bench-2-2", {"path": f"/data/terminal-bench-2-2/{task}"}
+        r["verifier_result"] = {"rewards": {"reward": 1}}
     elif mark == "old":  # a result.json from before Harbor recorded the dataset: no source, no task path
         del r["source"], r["task_id"]
         r["verifier_result"] = {"rewards": {"reward": 1}}
@@ -58,7 +61,9 @@ with tempfile.TemporaryDirectory() as tb:
         for t, marks in tasks.items():
             for i, m in enumerate(marks):
                 # Hub packages name tasks "org/name" in task.toml; the dataset still tells the benchmarks apart
-                trial(jd, t, i, m, org=("terminal-bench" if t[0] == "t" else "datacurve") if job.startswith("awl") else None)
+                # awl's checkout sits under a folder named tb21: the dataset name decides, not that folder
+                trial(jd, t, i, m, org=("terminal-bench" if t[0] == "t" else "datacurve") if job.startswith("awl") else None,
+                      root="/srv/tb21/awl/arena/results/tb")
     # an old single-attempt TB 2.0 job sharing task names with TB 2.1, one from before Harbor wrote the dataset
     old = {"t1": "pass", "t2": "-", "o1": "pass", "t9": "old"}
     for t, m in old.items():
@@ -90,6 +95,15 @@ with tempfile.TemporaryDirectory() as tb:
     def run(*a):
         return subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), *a], capture_output=True, text=True,
                               env={**os.environ, "TB_RESULTS": tb})
+    trial(os.path.join(tb, "jobs", "pi-1201-000000"), "t1", 0, "next")
+    p = run("pi-1101-000000", "pi-1201-000000", "--board")
+    pi = next((ln for ln in p.stdout.split("leaderboard does")[-1].splitlines() if ln.startswith("pi ")), "")
+    check("an unknown Terminal-Bench version is its own benchmark, not pooled with TB 2.0",
+          "terminal-bench-2-2 100.0% (1 tasks)" in pi and "TB 2.0 75.0% (4 tasks)" in pi, pi)
+    p = subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), *plan], capture_output=True, text=True,
+                       env={**os.environ, "TB_RESULTS": tb, "BOARD_K": "x"})
+    check("a BOARD_K that is not a whole number is a message, not a crash", p.returncode == 1 and "BOARD_K" in p.stderr
+          and "Traceback" not in p.stderr, p.stderr)
     p = run("--ref", "nobody", *plan)
     check("--ref with an unknown run name fails, naming the run names", p.returncode != 0 and "mini-swe-agent" in p.stderr, p.stderr)
     p = run("--ref")

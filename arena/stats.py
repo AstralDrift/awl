@@ -7,9 +7,11 @@
   macro(bench)        Harness Hub's headline: per benchmark the mean over tasks of the share of
                       attempts passed, then the mean over benchmarks
   macro_ci(bench)     its 95% bootstrap interval (tasks resampled within each benchmark)
-  paired_ci(a, b)     95% bootstrap interval of macro(a) - macro(b) over the tasks both scored;
-                      the two are tied when it covers 0, as the leaderboard ranks them
-  reliability(bench)  share of tasks solved on every attempt, and on at least one
+  paired_ci(a, b)     macro(a) - macro(b) over the tasks both scored, its 95% bootstrap interval and
+                      the task count (None with none shared); tied when the interval covers 0, as
+                      the leaderboard ranks them
+  reliability(b, k)   share of tasks solved on all of their first k attempts, and on at least one,
+                      and how many tasks had fewer than k and were left out
 
 An infra failure says nothing about the harness under test (the run stalled before or without
 a model request, or never reached the model), so the reports leave it out of the pass rate and

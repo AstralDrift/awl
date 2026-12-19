@@ -19,7 +19,7 @@ Several attempts per task (harbor's -k, as arena/board.sh and sweep.sh run) are 
 shows passes/attempts. When the jobs cover more than one benchmark (Terminal-Bench 2.1 and DeepSWE,
 told apart by the task folder or dataset name Harbor wrote in each result.json), a last table scores each run
 name the way Harness Hub's leaderboard does: the resolve rate per benchmark, their macro average with
-a 95% bootstrap interval, reliability over three attempts, and the paired bootstrap against the first
+a 95% bootstrap interval, reliability over BOARD_K attempts (default 3, as the board), and the paired bootstrap against the first
 run name (--ref NAME picks another): "tied" when the interval of the difference covers 0.
 """
 import argparse, json, os, sys
@@ -36,22 +36,22 @@ def ts(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
 
 
+NAMED = {"terminal-bench-2-1": "TB 2.1", "deep-swe-1-1": "DeepSWE", "terminal-bench": "TB 2.0", "terminal-bench-2": "TB 2.0"}
+FOLDERS = {"tb21": "TB 2.1", "deepswe": "DeepSWE", "tb2": "TB 2.0"}
+
+
 def bench_of(r):
-    """The benchmark of a trial, from what Harbor wrote in its result.json: the task's folder
-    (task_id.path, under results/tb/tb21, deepswe or tb2) or the dataset's name (source)."""
-    path = str((r.get("task_id") or {}).get("path") or "").replace(os.sep, "/")
-    parts = path.split("/")
-    for folder, label in (("tb21", "TB 2.1"), ("deepswe", "DeepSWE"), ("tb2", "TB 2.0")):
-        if folder in parts:
-            return label
-    key = (str(r.get("source") or "") + " " + path).lower().replace("_", "-").replace(".", "-")
-    if "deep-swe" in key or "deepswe" in key:
+    """The benchmark of a trial, from its result.json: the dataset Harbor ran (source: the -p folder's
+    name), else the folder under results/tb nearest the task (task_id.path), else the dataset's own name."""
+    src = str(r.get("source") or "").lower().replace("_", "-").replace(".", "-").split("/")[-1]
+    if src in NAMED:
+        return NAMED[src]
+    for part in reversed(str((r.get("task_id") or {}).get("path") or "").replace("\\", "/").split("/")):
+        if part in FOLDERS:
+            return FOLDERS[part]
+    if "deep-swe" in src or "deepswe" in src:
         return "DeepSWE"
-    if "terminal-bench-2-1" in key:
-        return "TB 2.1"
-    if "terminal-bench" in key:
-        return "TB 2.0"
-    return "TB"
+    return src or "TB"  # an unknown dataset (a newer version, say) under its own name, never pooled with another
 
 
 def load(job):
@@ -110,7 +110,8 @@ def load(job):
 
 
 ap = argparse.ArgumentParser(description="Per-task table for Terminal-Bench jobs run by arena/tb.sh.")
-ap.add_argument("jobs", nargs="*", help="job folders under results/tb/jobs (default: every job with >= 10 trials)")
+ap.add_argument("jobs", nargs="*", help="job folders under results/tb/jobs (default: every job with >= 10 trials;"
+                " a name starting with - goes after --)")
 ap.add_argument("--board", action="store_true", help="print the leaderboard-style table even for one benchmark")
 ap.add_argument("--ref", help="run name the others are compared with on the leaderboard-style table (default: the first)")
 opt = ap.parse_args()
@@ -140,6 +141,13 @@ def line(name, group):
 for r in rs:
     print(line(f"{r['job']:<32} ", [r]))
 agents = list(dict.fromkeys(r["agent"] for r in rs))
+if opt.ref and opt.ref not in agents:
+    sys.exit(f"tb_report: --ref {opt.ref} is not one of the run names: {', '.join(agents)}")
+try:
+    K = int(os.environ.get("BOARD_K") or 3)
+    assert K > 0
+except (ValueError, AssertionError):
+    sys.exit("tb_report: BOARD_K is a whole number of attempts, 1 or more")
 if len(rs) > len(agents) or len(agents) > 1:
     print()
     aw = max(map(len, agents))
@@ -172,11 +180,9 @@ def scored(a):  # {benchmark: {task: [1, 0, ...]}} for one run name, errors left
 
 
 benches = {a: scored(a) for a in agents}
-if ref and ref not in benches:
-    sys.exit(f"tb_report: --ref {ref} is not one of the run names: {', '.join(agents)}")
 if len({b for s in benches.values() for b in s}) > 1 or board:
     names = sorted({b for s in benches.values() for b in s})
-    k = int(os.environ.get("BOARD_K") or 3)
+    k = K
     print("\nscored as Harness Hub's leaderboard does (macro average of the benchmarks, 95% bootstrap interval;"
           " the board scores TB 2.1 on 87 tasks and DeepSWE on 108)")
     aw = max(map(len, agents))
@@ -186,7 +192,7 @@ if len({b for s in benches.values() for b in s}) > 1 or board:
         lo, hi = stats.macro_ci(s)
         per = "  ".join(f"{b} {stats.macro({b: s[b]}):.1%} ({len([t for t in s[b] if s[b][t]])} tasks)" for b in names if b in s)
         al, an, left = stats.reliability(s, k)
-        rel = f"  all {k}: {al:.0%}, at least 1: {an:.0%}" if al is not None else ""
+        rel = f"  all {k}: {al:.0%}, at least 1: {an:.0%}" if al is not None else f"  no task with {k} scored attempts"
         if left and al is not None:
             rel += f" ({left} tasks with fewer than {k} scored attempts left out)"
         cmp = ""

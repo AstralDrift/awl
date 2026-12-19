@@ -46,7 +46,10 @@ dataset() {
   [ -d "$d" ] || { echo "board: no $1 dataset at $d; download it first (see the top of $0)" >&2; return 1; }
   echo "$d"
 }
+case ${BOARD_K:-3} in '' | *[!0-9]* | 0*) echo "board: BOARD_K is a whole number of attempts, 1 or more" >&2; exit 2 ;; esac
 benches=$([ "${BOARD_BENCH:-both}" = both ] && echo "tb21 deepswe" || echo "${BOARD_BENCH}")
+[ -n "${benches// /}" ] || { echo "board: BOARD_BENCH is tb21, deepswe or both" >&2; exit 2; }
+set -f # BOARD_BENCH='*' is a wrong name, not a glob
 for b in $benches; do # every name and dataset checked before hours of trials start
   case $b in tb21 | deepswe) ;; *) echo "board: BOARD_BENCH is tb21, deepswe or both, not $b" >&2; exit 2 ;; esac
   dataset "$b" >/dev/null || exit 2
