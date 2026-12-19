@@ -137,9 +137,15 @@ can be read against its columns:
 After Harness2's propose / probe / compose. The model under test reads its own failed or slow runs on six tune tasks and proposes one general
 edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
 runs the tune tasks; if it passes more of them, or as many in at least 5% less time, both prompts
-run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
-`lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
-the proposer. State: `arena/evolve/NAME/`.
+run again, and it is adopted only if that still holds with both runs pooled. Each probed edit writes one
+`lessons.jsonl` record: the prompt diff, per-task paired pass and wall for each run, recoveries and
+regressions, and a verdict (`helped`, `hurt`, `no effect`, or `confounded`). The verdict is `confounded`
+when only one run backs the difference, or the two runs disagree (or one moved and the rerun sat inside
+the 5% band). After the step the model may write one distilled entry (`cue`, `lesson`, `evidence`,
+`confidence`); it is kept only when the evidence cites a record that is not confounded. The proposer
+sees every distilled entry plus the last 10 records. An old `lessons.md` is migrated once. Tier t5 is
+never shown to the proposer. State: `arena/evolve/NAME/`. The 10-step count of repeated hurt or no-effect
+edits is a local measure ([#168](https://github.com/AstralDrift/awl/issues/168)), not part of the offline tests.
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

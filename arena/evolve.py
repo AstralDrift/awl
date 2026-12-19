@@ -16,7 +16,10 @@ What evolves: the system prompt (AWL_SYSTEM). One step:
      (one lucky run does not count; with 6 tasks a run, a single noisy failure should not decide either way).
      Rule history: until 2026-10-26 04:05 the rerun alone decided (pass count first); changed after step 1, whose
      decision (rejected) stands as recorded.
-  4. Lessons: adopted and rejected edits go to lessons.md with their numbers; the proposer sees them next time.
+  4. Lessons: each probed edit writes one lessons.jsonl record (prompt diff, per-task paired pass and wall,
+     recoveries and regressions, a verdict). The proposer sees every distilled entry plus the last N records.
+     An old lessons.md is migrated once. A distilled entry is kept only when its evidence cites a record
+     whose verdict is not confounded.
 The held-out tier is never used for decisions inside a step. State lives in arena/evolve/NAME/.
 
 --objective tokens (after HarnessMinusMinus, arXiv 2610.32813, which searches a harness for fewer tokens per task at
@@ -34,6 +37,7 @@ profile: an evolved prompt is tuned on one model. When the best prompt is the st
 the end, those lines can ship as that model's profile (AWL_PROFILE=FILE, or an entry in src/prompts.zig after its
 own A/B) instead of changing the prompt every model gets. An edit inside the starting prompt cannot be a suffix.
 """
+import difflib
 import hashlib
 import json
 import os
@@ -48,6 +52,9 @@ REPO = os.path.dirname(ROOT)
 TUNE = "flaky feature-cli refactor multifile server wrongfix".split()   # from t3/t4
 HELD_OUT_TIER = "t5"
 MAX_PROMPT = 2000
+LAST_RECORDS = 10  # proposer sees every distilled entry plus this many recent records
+NOISE = 0.05  # a cost gap under the adopt rule's 5% is inside rerun noise when pass counts match
+VERDICTS = ("helped", "hurt", "no effect", "confounded")
 
 
 def arg(name, default):
@@ -177,8 +184,9 @@ Answer with exactly:
 
 
 def propose(d, upstream, model, best, rows, rundir):
-    lessons = open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
-    msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+    migrate_lessons(d)
+    lessons = render_lessons(d)
+    msg = PROPOSER.format(prompt=best, lessons=lessons, evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
     text = ask_model(upstream, model, [{"role": "user", "content": msg}])
     m, why = re.search(r"<prompt>\s*(.*?)\s*</prompt>", text, re.S), re.search(r"<rationale>\s*(.*?)\s*</rationale>", text, re.S)
     if not m:
@@ -197,9 +205,304 @@ def propose(d, upstream, model, best, rows, rundir):
     return (cand, why.group(1).strip() if why else ""), ""
 
 
-def lesson(d, text):
-    with open(os.path.join(d, "lessons.md"), "a") as f:
-        f.write(text.rstrip() + "\n")
+def lesson_path(d):
+    return os.path.join(d, "lessons.jsonl")
+
+
+def prompt_lines(text):
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return text.splitlines(True)
+
+
+def prompt_diff(old, new):
+    return "".join(difflib.unified_diff(prompt_lines(old), prompt_lines(new), fromfile="best", tofile="cand"))
+
+
+def task_cell(success, wall, tok=0):
+    return {"pass": bool(success), "wall": round(float(wall), 1), "tokens": int(tok or 0)}
+
+
+def by_task(rows):
+    """One cell per task. A repeated task keeps the last row (evolve probes with repeat 1)."""
+    return {r["task"]: task_cell(r["success"], r["wall_s"], tokens(r)) for r in rows}
+
+
+def map_from_score(sc):
+    """Rebuild a task map from a score's per_task list: [pass, wall, turns] or [..., tokens]."""
+    out = {}
+    for task, v in (sc.get("per_task") or {}).items():
+        tok = v[3] if len(v) > 3 else 0
+        out[task] = task_cell(v[0], v[1], tok)
+    return out
+
+
+def recoveries_of(best, cand):
+    return sorted(t for t in best if t in cand and cand[t]["pass"] and not best[t]["pass"])
+
+
+def regressions_of(best, cand):
+    return sorted(t for t in best if t in cand and best[t]["pass"] and not cand[t]["pass"])
+
+
+def paired_maps(best, cand):
+    return {"best": best, "cand": cand, "recoveries": recoveries_of(best, cand), "regressions": regressions_of(best, cand)}
+
+
+def paired_rows(best_rows, cand_rows):
+    return paired_maps(by_task(best_rows), by_task(cand_rows))
+
+
+def pooled_recoveries(runs):
+    """Tasks the candidate recovered on any run. A later regression stays on that run's list too."""
+    seen = []
+    for run in runs:
+        for t in run.get("recoveries") or []:
+            if t not in seen:
+                seen.append(t)
+    return seen
+
+
+def pooled_regressions(runs):
+    seen = []
+    for run in runs:
+        for t in run.get("regressions") or []:
+            if t not in seen:
+                seen.append(t)
+    return seen
+
+
+def cost_of(task_map, by):
+    key = "tokens" if by == "tokens" else "wall"
+    return sum(cell.get(key, 0) for cell in task_map.values())
+
+
+def run_side(best, cand, by="wall"):
+    """better, worse, even, or None when the two arms did not run the same tasks."""
+    if not best or set(best) != set(cand):
+        return None
+    bp = sum(1 for cell in best.values() if cell["pass"])
+    cp = sum(1 for cell in cand.values() if cell["pass"])
+    if cp > bp:
+        return "better"
+    if cp < bp:
+        return "worse"
+    bcost, ccost = cost_of(best, by), cost_of(cand, by)
+    if bcost <= 0 or ccost <= 0:
+        return "even"
+    if ccost <= (1 - NOISE) * bcost:
+        return "better"
+    if bcost <= (1 - NOISE) * ccost:
+        return "worse"
+    return "even"
+
+
+def verdict(runs, by="wall"):
+    """helped / hurt / no effect / confounded from paired runs.
+
+    Confounded when only one run backs the difference, the arms ran different tasks, the two
+    runs disagree, or one run moved and the other sat inside the 5% band.
+    """
+    if len(runs) < 2:
+        return "confounded"
+    sides = [run_side(run["best"], run["cand"], by) for run in runs]
+    if any(s is None for s in sides):
+        return "confounded"
+    if all(s == "even" for s in sides):
+        return "no effect"
+    if all(s == "better" for s in sides):
+        return "helped"
+    if all(s == "worse" for s in sides):
+        return "hurt"
+    return "confounded"
+
+
+def read_lessons(d):
+    p = lesson_path(d)
+    if not os.path.exists(p):
+        return []
+    return [json.loads(line) for line in open(p) if line.strip()]
+
+
+def write_lessons(d, records):
+    with open(lesson_path(d), "w") as f:
+        for rec in records:
+            f.write(json.dumps(rec) + "\n")
+
+
+def append_lesson(d, rec):
+    with open(lesson_path(d), "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def cited_ids(evidence):
+    return [int(n) for n in re.findall(r"record\s+(\d+)", evidence or "", re.I)]
+
+
+def parse_entry(text):
+    """A distilled entry, or None for NO_ENTRY / a missing field."""
+    if not text or re.search(r"\bNO_ENTRY\b", text):
+        return None
+    fields = {}
+    for name in ("cue", "lesson", "evidence", "confidence"):
+        m = re.search(rf"<{name}>\s*(.*?)\s*</{name}>", text, re.S)
+        if not m or not m.group(1).strip():
+            return None
+        fields[name] = m.group(1).strip()
+    return fields
+
+
+def keep_entry(entry, records):
+    """Keep the entry only when evidence cites at least one non-confounded record."""
+    if not entry:
+        return None
+    by_id = {r["id"]: r for r in records}
+    cited = cited_ids(entry.get("evidence", ""))
+    if any(i in by_id and by_id[i].get("verdict") != "confounded" for i in cited):
+        return entry
+    return None
+
+
+def render_record(rec):
+    recov = ", ".join(rec.get("recoveries") or []) or "none"
+    regr = ", ".join(rec.get("regressions") or []) or "none"
+    lines = [f"- record {rec['id']}: verdict {rec['verdict']}, adopted {'yes' if rec.get('adopted') else 'no'}",
+             f"  rationale: {rec.get('rationale') or ''}",
+             f"  recoveries: {recov}",
+             f"  regressions: {regr}"]
+    for i, run in enumerate(rec.get("runs") or [], 1):
+        bits = []
+        for task in sorted(set(run.get("best") or {}) | set(run.get("cand") or {})):
+            b, c = (run.get("best") or {}).get(task), (run.get("cand") or {}).get(task)
+            if not b or not c:
+                continue
+            bits.append(f"{task} {'P' if b['pass'] else 'F'}{b['wall']:.0f}s->{'P' if c['pass'] else 'F'}{c['wall']:.0f}s")
+        lines.append(f"  run {i}: " + ("; ".join(bits) if bits else "(no paired tasks)"))
+        if run.get("recoveries") or run.get("regressions"):
+            lines.append(f"    recoveries {', '.join(run.get('recoveries') or []) or 'none'}; "
+                         f"regressions {', '.join(run.get('regressions') or []) or 'none'}")
+    edit = (rec.get("edit") or "").rstrip()
+    if edit:
+        lines.append("  edit:")
+        lines.extend("    " + ln for ln in edit.splitlines())
+    return "\n".join(lines)
+
+
+def render_lessons(d, n=LAST_RECORDS):
+    """Every distilled entry, then the last n records. Replaces the tail of lessons.md."""
+    records = read_lessons(d)
+    if not records:
+        return "(none yet)"
+    entries = [(r["id"], r["entry"]) for r in records if r.get("entry")]
+    out = []
+    if entries:
+        out.append("Distilled lessons:")
+        for i, e in entries:
+            out.append(f"- from record {i}: cue: {e['cue']}")
+            out.append(f"  lesson: {e['lesson']}")
+            out.append(f"  evidence: {e['evidence']}")
+            out.append(f"  confidence: {e['confidence']}")
+    else:
+        out.append("Distilled lessons: (none yet)")
+    recent = records[-n:]
+    out.append(f"Last {len(recent)} records:")
+    out.extend(render_record(r) for r in recent)
+    return "\n".join(out)
+
+
+def make_record(rid, rationale, edit, adopted, runs, by, cand=""):
+    rec = {"id": rid, "cand": cand, "rationale": rationale, "edit": edit, "adopted": bool(adopted),
+           "objective": by, "runs": runs, "recoveries": pooled_recoveries(runs),
+           "regressions": pooled_regressions(runs), "verdict": verdict(runs, by)}
+    rec["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    return rec
+
+
+def records_from_md(path):
+    records = []
+    for line in open(path):
+        text = line.strip()
+        if not text:
+            continue
+        adopted = "ADOPTED" in text.split("(", 1)[0]
+        records.append({"cand": "", "rationale": text, "edit": "", "adopted": adopted, "objective": "wall",
+                        "runs": [], "recoveries": [], "regressions": [], "verdict": "confounded"})
+    return records
+
+
+def prompt_at(d, h):
+    p = os.path.join(d, "cand", h + ".txt")
+    return open(p).read() if h and os.path.exists(p) else ""
+
+
+def records_from_log(d):
+    logp = os.path.join(d, "log.jsonl")
+    if not os.path.exists(logp):
+        return []
+    start_p = os.path.join(d, "start.txt")
+    best = open(start_p).read() if os.path.exists(start_p) else ""
+    by = objective(d)
+    records = []
+    for line in open(logp):
+        r = json.loads(line)
+        if r.get("event") != "probe":
+            continue
+        cand_text = prompt_at(d, r.get("cand", ""))
+        runs = [paired_maps(map_from_score(r.get("best_score") or {}), map_from_score(r.get("cand_score") or {}))]
+        if r.get("confirm_best") and r.get("confirm_cand"):
+            runs.append(paired_maps(map_from_score(r["confirm_best"]), map_from_score(r["confirm_cand"])))
+        rec = make_record(len(records) + 1, r.get("rationale") or "", prompt_diff(best, cand_text) if cand_text else "",
+                          r.get("adopted"), runs, by, r.get("cand") or "")
+        if r.get("ts"):
+            rec["ts"] = r["ts"]
+        records.append(rec)
+        if r.get("adopted") and cand_text:
+            best = cand_text
+    return records
+
+
+def migrate_lessons(d):
+    """Write lessons.jsonl once from log.jsonl, or from lessons.md when the log has no probes."""
+    if os.path.exists(lesson_path(d)):
+        return
+    records = records_from_log(d)
+    md = os.path.join(d, "lessons.md")
+    if not records and os.path.exists(md):
+        records = records_from_md(md)
+        for i, rec in enumerate(records, 1):
+            rec["id"] = i
+            rec["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    if records or os.path.exists(md) or os.path.exists(os.path.join(d, "log.jsonl")):
+        write_lessons(d, records)
+
+
+DISTILLER = """You write at most one transferable lesson from the evolve step that just finished.
+A lesson names a situation shape (cue), the prompt operation (lesson), the records it rests on (evidence), and confidence.
+
+Cite records as "record N". Keep the entry only if that evidence can cite a record whose verdict is not confounded.
+A lesson that rests only on confounded rows is a guess: narrow it, or decline.
+Adoption alone never shows that an edit helped.
+
+This step's record:
+{record}
+
+Earlier records (verdict only; confounded rows cannot support a lesson by themselves):
+{history}
+
+Answer with the single line NO_ENTRY, or with exactly:
+<cue>the shape of situation</cue>
+<lesson>the operation, naming the prompt</lesson>
+<evidence>record N: the contrast it rests on</evidence>
+<confidence>high, medium or low, and why</confidence>"""
+
+
+def distill(d, upstream, model, rec):
+    """Ask the proposer for one entry; keep it only when evidence cites a non-confounded record."""
+    history = read_lessons(d)
+    shown = history + [rec]
+    hist = "\n".join(f"- record {r['id']}: {r['verdict']}" for r in history) or "(none)"
+    text = ask_model(upstream, model, [{"role": "user", "content": DISTILLER.format(record=render_record(rec), history=hist)}])
+    return keep_entry(parse_entry(text), shown)
 
 
 GOALS = {
@@ -280,6 +583,7 @@ def main():
     if (by and by != su["objective"]) or (extra and extra != su["env"]):
         sys.exit(f"{d} was started with objective {su['objective']} and env {su['env']}; start another NAME to change them")
     by, extra = su["objective"], su["env"]
+    migrate_lessons(d)
     if cmd == "step":
         model = first_model(upstream)
         for _ in range(steps):
@@ -301,22 +605,32 @@ def main():
             crows, crun = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
             cs, bs = score(crows), score(rows)
             rec = {"event": "probe", "cand": h, "rationale": why, "cand_score": cs, "best_score": bs}
+            runs = [paired_rows(rows, crows)]
             if better(cs, bs, by):  # confirm with a fresh paired rerun of both
                 rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
                 crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
                 cs2, bs2 = score(crows2), score(rows2)
                 pc, pb = pooled(cs, cs2), pooled(bs, bs2)
                 rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb, adopted=better(pc, pb, by))
+                runs.append(paired_rows(rows2, crows2))
                 if rec["adopted"]:
                     open(best_p, "w").write(cand)
                     json.dump([crows2, crun2], open(last, "w"))
-                    lesson(d, f"- ADOPTED ({why}) pass {bs['pass']}->{cs['pass']} and {bs2['pass']}->{cs2['pass']}, {cost(bs, by)} -> {cost(cs, by)} and {cost(bs2, by)} -> {cost(cs2, by)}")
                 else:
                     json.dump([rows2, run2], open(last, "w"))
-                    lesson(d, f"- rejected on the rerun ({why}): first pass {bs['pass']}->{cs['pass']} {cost(bs, by)} -> {cost(cs, by)}; rerun {bs2['pass']}->{cs2['pass']} {cost(bs2, by)} -> {cost(cs2, by)}")
             else:
                 rec["adopted"] = False
-                lesson(d, f"- rejected ({why}): pass {bs['pass']}->{cs['pass']}, {cost(bs, by)} -> {cost(cs, by)}")
+            prior = read_lessons(d)
+            lesson_rec = make_record((prior[-1]["id"] + 1) if prior else 1, why, prompt_diff(best, cand),
+                                     rec["adopted"], runs, by, h)
+            try:
+                entry = distill(d, upstream, model, lesson_rec)
+            except Exception:
+                entry = None
+            if entry:
+                lesson_rec["entry"] = entry
+            append_lesson(d, lesson_rec)
+            rec["verdict"] = lesson_rec["verdict"]
             log(d, rec)
             print(json.dumps(rec, indent=1)[:1500])
     elif cmd == "heldout":
@@ -335,8 +649,12 @@ def main():
         print(open(best_p).read(), "\n---")
         for l in open(os.path.join(d, "log.jsonl")):
             r = json.loads(l)
-            print(r["ts"], r["event"], {k: v for k, v in r.items() if k in ("adopted", "why", "rationale")},
+            print(r["ts"], r["event"], {k: v for k, v in r.items() if k in ("adopted", "why", "rationale", "verdict")},
                   {k: (v["pass"], v["wall"], v.get("tokens")) for k, v in r.items() if isinstance(v, dict) and "pass" in v})
+        lessons = read_lessons(d)
+        if lessons:
+            print("--- lessons")
+            print(render_lessons(d, n=len(lessons)))
     else:
         sys.exit(__doc__)
 

@@ -6,6 +6,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Evolve lessons are per-edit records with a verdict** ([#128](https://github.com/AstralDrift/awl/issues/128)).
+`arena/evolve.py` writes `lessons.jsonl` instead of appending to `lessons.md`. Each probed edit records the prompt diff, paired pass and wall per task, recoveries and regressions, and a verdict: `helped`, `hurt`, `no effect`, or `confounded`. The verdict is `confounded` when only one run backs the difference or the rerun does not repeat it. The proposer sees every distilled entry plus the last 10 records. An old `lessons.md` is migrated once. The 10-step measure of repeated hurt or no-effect edits is local work ([#168](https://github.com/AstralDrift/awl/issues/168)).
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
