@@ -525,9 +525,10 @@ fn parseModels(body: []const u8, ids: *Buf, out: []ModelInfo) Error![]ModelInfo 
 /// counts: after it come only whitespace, its closing tag and a `</think>`, so prose that shows an
 /// example call and goes on is not one. Formats:
 /// - Hermes / Qwen `<tool_call>{"name": ...}</tool_call>`, GLM `<tool_call>NAME<arg_key>...</tool_call>`;
-///   a `<tool_call>` example in a code fence is not one.
+///   a `<tool_call>` example in a code fence is not one. Mistral v11 `[TOOL_CALLS]NAME[ARGS]{...}`.
 /// - Qwen3-Coder `<function=NAME><parameter=...>...</function>`, with or without `<tool_call>` around it.
-/// - A JSON object, or an array of them, alone on its lines or after `[TOOL_CALLS]` (Mistral), that ends
+/// - A JSON object, or an array of them, alone on its lines or after `[TOOL_CALLS]` (Mistral) or
+///   `<|python_tag|>` (Llama 3), that ends
 ///   the reply (in a code fence too: a model that leaks JSON often fences it), with "name" and "arguments"
 ///   (or "parameters") at its top level or in a top-level "function". A tool's schema (a "description",
 ///   or parameters with "properties" or "type": "object") is not a call.
@@ -538,35 +539,42 @@ pub fn textToolCall(text: []const u8) ?TextCall {
     const ws = " \t\r\n";
     var t = std.mem.trimEnd(u8, text, ws);
     if (std.mem.endsWith(u8, t, "</think>")) t = std.mem.trimEnd(u8, t[0 .. t.len - "</think>".len], ws);
-    if (std.mem.lastIndexOf(u8, t, "<tool_call>")) |i| hermes: {
-        var body = t[i + "<tool_call>".len ..];
-        const closed = std.mem.endsWith(u8, body, "</tool_call>");
-        if (closed) body = body[0 .. body.len - "</tool_call>".len] else if (std.mem.indexOf(u8, body, "</tool_call>") != null) break :hermes; // text after the call
-        body = std.mem.trim(u8, body, ws);
-        if (std.mem.startsWith(u8, body, "<function=")) {
-            if (!closed and !std.mem.endsWith(u8, body, "</function>")) break :hermes;
-            if (coderCall(body, "tool_call+function")) |c| return c;
-            break :hermes;
+    // Hermes / GLM / <tool_call> around Qwen3-Coder: the last opener, or (when the reply ends with
+    // </tool_call>) an earlier one whose block is the whole rest of the reply, as when an argument's
+    // value holds a <tool_call> tag itself
+    var end = t.len;
+    var tries: u8 = 0;
+    while (std.mem.lastIndexOf(u8, t[0..end], "<tool_call>")) |i| : (end = i) {
+        if (hermesCall(t[i + "<tool_call>".len ..], tries == 0)) |c| return c;
+        tries += 1;
+        if (tries == 4 or !std.mem.endsWith(u8, t, "</tool_call>")) break;
+    }
+    // Mistral v11 (Devstral): [TOOL_CALLS]NAME[ARGS]{...} that ends the reply
+    if (std.mem.lastIndexOf(u8, t, "[TOOL_CALLS]")) |i| {
+        const rest = t[i + "[TOOL_CALLS]".len ..];
+        if (std.mem.indexOf(u8, rest, "[ARGS]")) |a| {
+            const obj = std.mem.trimStart(u8, rest[a + "[ARGS]".len ..], ws);
+            if (ident(rest[0..a]) and obj.len > 0 and obj[0] == '{') if (valueEnd(obj, 0)) |e| if (e == obj.len)
+                return .{ .format = "tool_calls+args", .name = rest[0..a] };
         }
-        if (body.len > 0 and body[0] == '{') {
-            // with no closing tag, the object must end the reply (or be cut short): not `{...} and more prose`
-            if (!closed) if (valueEnd(body, 0)) |e| if (e != body.len) break :hermes;
-            if (callName(body, false, 0)) |n| return .{ .format = "tool_call", .name = n };
-            break :hermes;
-        }
-        // GLM: the name, then <arg_key>/<arg_value> pairs (or nothing)
-        var k: usize = 0;
-        while (k < body.len and (std.ascii.isAlphanumeric(body[k]) or body[k] == '_' or body[k] == '-' or body[k] == '.')) k += 1;
-        const after = std.mem.trimStart(u8, body[k..], ws);
-        if (closed and ident(body[0..k]) and (after.len == 0 or std.mem.startsWith(u8, after, "<arg_key>"))) return .{ .format = "tool_call+glm", .name = body[0..k] };
     }
     if (std.mem.endsWith(u8, t, "</function>")) {
         // the block that ends the reply: the first <function= after the </function> before the last
         // (text may come right before it on its line; a parameter's value may name another function)
         const prev = std.mem.lastIndexOf(u8, t[0 .. t.len - "</function>".len], "</function>");
         const from = if (prev) |p| p + "</function>".len else 0;
-        const i = std.mem.indexOfPos(u8, t, from, "<function=") orelse return null;
-        return coderCall(t[i..], "function");
+        if (std.mem.indexOfPos(u8, t, from, "<function=")) |i| if (coderCall(t[i..], "function")) |c| return c;
+        // a parameter's value held a </function> itself: an earlier <function= that starts a line
+        var at = t.len;
+        var n: u8 = 0;
+        while (std.mem.lastIndexOf(u8, t[0..at], "<function=")) |i| : (at = i) {
+            n += 1;
+            if (n > 8) break;
+            const before = std.mem.trimEnd(u8, t[0..i], " \t");
+            if (before.len == 0 or before[before.len - 1] == '\n' or std.mem.endsWith(u8, before, "<tool_call>"))
+                if (coderCall(t[i..], "function")) |c| return c;
+        }
+        return null;
     }
     // JSON: an object, or an array of them, alone on its lines that ends the reply, in a code fence or not
     var j = t;
@@ -579,12 +587,44 @@ pub fn textToolCall(text: []const u8) ?TextCall {
         var i = ls;
         while (i < line_end and (j[i] == ' ' or j[i] == '\t')) i += 1;
         if (std.mem.startsWith(u8, j[i..line_end], "[TOOL_CALLS]")) i = skipWs(j, i + "[TOOL_CALLS]".len);
+        if (std.mem.startsWith(u8, j[i..line_end], "<|python_tag|>")) i = skipWs(j, i + "<|python_tag|>".len); // Llama 3
         if (i < line_end and (j[i] == '{' or j[i] == '[')) {
             if (valueEnd(j, i)) |e| if (e == j.len) return jsonCall(j[i..]);
         }
         if (ls == 0) return null;
         line_end = ls - 1;
     }
+}
+
+/// The call in what follows a `<tool_call>` opener. `last`: the reply's last opener, where a block cut
+/// short (no closing tag) still counts; an earlier one must be closed, at the end of the reply, and its
+/// whole body must be the call (the tags inside an argument's value are part of it).
+fn hermesCall(after: []const u8, last: bool) ?TextCall {
+    const ws = " \t\r\n";
+    var body = after;
+    const closed = std.mem.endsWith(u8, body, "</tool_call>");
+    if (closed) body = body[0 .. body.len - "</tool_call>".len] else if (!last or std.mem.indexOf(u8, body, "</tool_call>") != null) return null; // text after the call
+    body = std.mem.trim(u8, body, ws);
+    if (std.mem.startsWith(u8, body, "<function=")) {
+        if (!std.mem.endsWith(u8, body, "</function>") and !(last and !closed)) return null;
+        return coderCall(body, "tool_call+function");
+    }
+    if (body.len > 0 and body[0] == '{') {
+        // the object must be the whole body (or, last and unclosed, be cut short): not `{...} and more prose`
+        if (valueEnd(body, 0)) |e| {
+            if (e != body.len) return null;
+        } else if (closed or !last) return null;
+        if (callName(body, false, 0)) |n| return .{ .format = "tool_call", .name = n };
+        return null;
+    }
+    // GLM: the name, then <arg_key>/<arg_value> pairs (or nothing)
+    if (!closed) return null;
+    var k: usize = 0;
+    while (k < body.len and (std.ascii.isAlphanumeric(body[k]) or body[k] == '_' or body[k] == '-' or body[k] == '.')) k += 1;
+    const rest = std.mem.trimStart(u8, body[k..], ws);
+    if (!ident(body[0..k])) return null;
+    if (rest.len == 0 or (std.mem.startsWith(u8, rest, "<arg_key>") and std.mem.endsWith(u8, rest, "</arg_value>"))) return .{ .format = "tool_call+glm", .name = body[0..k] };
+    return null;
 }
 
 /// A JSON object that calls a tool, or an array whose last element does.
@@ -745,6 +785,14 @@ test "textToolCall: a call written into the text that ends the reply" {
     try x.expectEqualStrings("bash", T.name("<think>plan\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {}}\n</tool_call>\n</think>").?);
     try x.expectEqualStrings("bash", T.name("Let me check.<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>").?);
     try x.expectEqualStrings("write", T.name("<function=write>\n<parameter=content>\n<function=foo>\n</parameter>\n</function>").?); // a line in a value naming another
+    // an argument's value that holds the format's own tags; Mistral v11; Llama 3
+    try x.expectEqualStrings("write", T.name("<tool_call>{\"name\":\"write\",\"arguments\":{\"content\":\"<tool_call>x</tool_call>\"}}</tool_call>").?);
+    try x.expectEqualStrings("write", T.name("<tool_call>\n<function=write>\n<parameter=content>\nfoo <tool_call> bar\n</parameter>\n</function>\n</tool_call>").?);
+    try x.expectEqualStrings("bash", T.name("<tool_call>bash\n<arg_key>command</arg_key>\n<arg_value>see <tool_call> here</arg_value>\n</tool_call>").?);
+    try x.expectEqualStrings("write", T.name("<function=write>\n<parameter=content>\na </function> b\n</parameter>\n</function>").?);
+    try x.expectEqualStrings("bash", T.name("[TOOL_CALLS]bash[ARGS]{\"command\": \"ls\"}").?);
+    try x.expectEqualStrings("bash", T.name("<|python_tag|>{\"name\": \"bash\", \"parameters\": {\"command\": \"ls\"}}").?);
+    try x.expect(T.name("<tool_call>{\"name\": \"bash\"}</tool_call> was the old format.\n<tool_call>not a call</tool_call>") == null); // an example, prose, then a tag
     // not calls
     try x.expect(T.name("<tool_call>{\"name\": \"bash\"}</tool_call>\nThat is the format awl expects.") == null); // prose after
     try x.expect(T.name("awl reads <tool_call>{\"name\": \"bash\"} blocks now. All tests pass.") == null);

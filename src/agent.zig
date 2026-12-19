@@ -918,7 +918,7 @@ fn runSteps() Outcome {
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
-        const text_before = text_calls; // text calls in a row before this reply; any other reply ends the row
+        const text_before = text_calls; // text calls in a row before this reply; any other reply from the model ends the row
         text_calls = 0;
         if (turn.n == 0 and turn.length_cut) { // cut off mid-thought: the next reply acts without thinking
             ui.note("reply cut off at the token limit while thinking; asking for the next step without thinking", .{});
@@ -1318,7 +1318,7 @@ const final_note_end = "Write a short final report based only on the tool result
 const think_note = "[awl: your thinking ran past its budget and was stopped there. Your reasoning so far is above: act on it now with the next tool call. Plan the rest as you go, in small steps.]";
 const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
 
-const text_call_note = "[awl: your last reply ended with a tool call written as text, so it did not run and nothing changed. If you meant to call a tool, make the call through the tools interface. If that text was only an example and your work is done, give your final answer again, without it at the end.]";
+const text_call_note = "[awl: your last reply ended with a tool call written as text, so it did not run and nothing changed. If you meant to call a tool, make the call through the tools interface. If that text was only an example and your work is done, give your final answer again and end it with a line of prose, not with the example.]";
 
 /// A tool call the reply wrote as text (llm.textToolCall) naming a tool on offer: in its text, or in its
 /// reasoning when it has no text (a thinking model that wrote the call before closing its thoughts).

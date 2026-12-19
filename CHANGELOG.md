@@ -13,9 +13,9 @@ the call arrives in the reply's text, and awl took that reply as the final answe
 finished, with nothing run, silently under `-p`. Now a reply with no tool calls whose text ends with a call to a
 tool awl offers or an MCP server's gets a short note: make the call through the tools interface, or give the
 answer again if the text was only an example. Formats: `<tool_call>{"name": …}</tool_call>`, GLM's
-`<tool_call>NAME<arg_key>…`, Qwen3-Coder's `<function=NAME>…</function>`, and a JSON object (or an array of them,
-or Mistral's `[TOOL_CALLS][…]`) alone on its lines with `name` and `arguments`, fenced or not. A thinking model's
-call written into its reasoning, with no text, counts too, as does `Bash` for `bash`. The text itself never runs.
+`<tool_call>NAME<arg_key>…`, Qwen3-Coder's `<function=NAME>…</function>`, Mistral's `[TOOL_CALLS]NAME[ARGS]{…}`,
+and a JSON object (or an array of them, after `[TOOL_CALLS]` or Llama's `<|python_tag|>` too) alone on its lines
+with `name` and `arguments` (or `parameters`), fenced or not. A thinking model's call written into its reasoning, with no text, counts too, as does `Bash` for `bash`. The text itself never runs.
 After two such notes in a row a third such reply fails the run and names the server's tool-call parser as the
 likely cause. Each one is a `text_call` record in the session file (docs/embedding.md). Only a call that ends the
 reply counts: an example followed by prose, a `<tool_call>` example in a code fence, a tool's schema or a JSON
