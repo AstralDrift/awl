@@ -21,6 +21,18 @@ has what to set in a benchmark or CI container and what `AWL_SANDBOX=off` leaves
 adapter sets `AWL_SANDBOX=off` after the host's settings, so a host's own `AWL_SANDBOX` no longer reaches the task
 container. Breaking for an embedder that runs `awl -p` where bubblewrap cannot start and wants the run with every
 command refused (read, write and edit only, as inside an outer sandbox that cannot nest it): set `AWL_SANDBOX=on`.
+
+**The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
+`AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
+and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
+Terminal-Bench 2.1 gives some tasks an hour or more, up to 12000 s, and awl has taken a step every 1.6 to 15 s).
+The default is now 10000, in the TUI, `-p` and each subagent alike, so the benchmark's own time limit comes first and
+the limit only stops a run that never ends; awl's loop detector notes a repeated call but stops nothing. The wrap-up
+note now comes a twentieth of the limit before the end when that is more than ten steps (500 steps before the
+default), so a long run has room to finish. `arena/board.sh` no longer sets `AWL_MAX_STEPS`. For embedders who relied
+on the old cap: set `AWL_MAX_STEPS=200`. Other harnesses checked: mini-swe-agent (no limit by default, 250 in its
+SWE-bench config), OpenHands (500 per run), pi and Claude Code (no limit).
+
 **A reply stuck repeating itself is stopped, and the model told to go on** ([#133](https://github.com/AstralDrift/awl/issues/133)).
 A model in a loop (local models such as Qwen and DeepSeek loop most in their reasoning) said the same passage
 over and over until the token cap: one Qwen reply ran 69K tokens and used up a task's time limit. Now, as a reply
