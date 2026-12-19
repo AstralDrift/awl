@@ -21,10 +21,15 @@ def check(name, cond, detail=""):
     fails += not cond
 
 
-def trial(jobdir, task, i, mark):
+DATASET = {"t": ("tb21", "terminal-bench-2-1"), "s": ("deepswe", "deep-swe-1-1"), "o": ("tb2", "terminal-bench")}
+
+
+def trial(jobdir, task, i, mark, org=None, ds=None):
     d = os.path.join(jobdir, f"{task}__{i}")
     os.makedirs(d)
-    r = {"task_name": task, "started_at": "2026-12-19T00:00:00Z", "finished_at": "2026-12-19T00:01:00Z",
+    folder, source = DATASET[ds or task[0]]
+    r = {"task_name": f"{org}/{task}" if org else task, "source": source,
+         "task_id": {"path": f"/home/me/awl/arena/results/tb/{folder}/{source}/{task}"}, "started_at": "2026-12-19T00:00:00Z", "finished_at": "2026-12-19T00:01:00Z",
          "agent_execution": {"started_at": "2026-12-19T00:00:00Z", "finished_at": "2026-12-19T00:01:00Z"}}
     if mark == "pass":
         r["verifier_result"] = {"rewards": {"reward": 1}}
@@ -33,19 +38,18 @@ def trial(jobdir, task, i, mark):
     elif mark == "T":
         r["verifier_result"] = {"rewards": {"reward": 0}}
         r["exception_info"] = {"exception_type": "AgentTimeoutError"}
+    elif mark == "old":  # a result.json from before Harbor recorded the dataset: no source, no task path
+        del r["source"], r["task_id"]
+        r["verifier_result"] = {"rewards": {"reward": 1}}
     else:  # E: an error before the tests ran
         r["exception_info"] = {"exception_type": "DockerError"}
     json.dump(r, open(os.path.join(d, "result.json"), "w"))
 
 
 with tempfile.TemporaryDirectory() as tb:
-    for t in ("t1", "t2", "t3", "t4"):
-        os.makedirs(os.path.join(tb, "tb21", "terminal-bench-2-1", t))
-    for t in ("s1", "s2"):
-        os.makedirs(os.path.join(tb, "deepswe", "deep-swe-1-1", t))
     plan = {
         "awl-1219-000000": {"t1": ["pass"] * 3, "t2": ["pass", "-", "pass"], "t3": ["-", "T", "-"],
-                            "t4": ["pass", "E", "pass"], "s1": ["pass", "pass", "-"], "s2": ["-"] * 3},
+                            "t4": ["pass", "E", "pass"], "t5": ["E"] * 3, "s1": ["pass", "pass", "-"], "s2": ["-"] * 3},
         "mini-swe-agent-1219-000000": {"t1": ["pass"] * 3, "t2": ["-"] * 3, "t3": ["-"] * 3,
                                        "t4": ["pass"] * 3, "s1": ["-"] * 3, "s2": ["-"] * 3},
     }
@@ -53,7 +57,12 @@ with tempfile.TemporaryDirectory() as tb:
         jd = os.path.join(tb, "jobs", job)
         for t, marks in tasks.items():
             for i, m in enumerate(marks):
-                trial(jd, t, i, m)
+                # Hub packages name tasks "org/name" in task.toml; the dataset still tells the benchmarks apart
+                trial(jd, t, i, m, org=("terminal-bench" if t[0] == "t" else "datacurve") if job.startswith("awl") else None)
+    # an old single-attempt TB 2.0 job sharing task names with TB 2.1, one from before Harbor wrote the dataset
+    old = {"t1": "pass", "t2": "-", "o1": "pass", "t9": "old"}
+    for t, m in old.items():
+        trial(os.path.join(tb, "jobs", "pi-1101-000000"), t, 0, m, ds="o")
     os.makedirs(os.path.join(tb, "proxy"))
     out = subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), *plan], capture_output=True, text=True,
                          env={**os.environ, "TB_RESULTS": tb}).stdout
@@ -63,16 +72,34 @@ with tempfile.TemporaryDirectory() as tb:
     row = next((ln for ln in out.splitlines() if ln.startswith("t4 ")), "")
     check("an error is left out of a cell's attempts and named", "2/2 1E" in row, row)
     line = next((ln for ln in out.splitlines() if ln.startswith("awl-1219")), "")
-    check("the pass line counts all attempts, errors apart", "9/17 pass" in line and "1 timeouts" in line and "1 errors left out" in line, line)
+    check("the pass line counts all attempts, errors apart", "9/17 pass" in line and "1 timeouts" in line and "4 errors left out" in line, line)
     board = out.split("leaderboard does")[-1] if "leaderboard does" in out else ""
     awl = next((ln for ln in board.splitlines() if ln.startswith("awl ")), "")
     # TB 2.1: (1 + 2/3 + 0 + 1) / 4 = 66.7%; DeepSWE: (2/3 + 0) / 2 = 33.3%; macro 50.0%
     check("per-benchmark resolve rates and their macro average", "50.0%" in awl and "TB 2.1 66.7% (4 tasks)" in awl and "DeepSWE 33.3% (2 tasks)" in awl, awl)
+    check("org/ is dropped from task names", "\nt1 " in out and "terminal-bench/" not in out, out[:200])
+    check("a task whose attempts all errored is named, not scored", "not scored: t5" in board, board)
     mini = next((ln for ln in board.splitlines() if ln.startswith("mini-swe-agent ")), "")
-    check("the second run name is compared with the first, paired", "vs awl:" in mini and "points" in mini, mini)
+    check("the second run name is compared with the first, paired, over the shared tasks",
+          "vs awl:" in mini and "points" in mini and "over 6 shared tasks" in mini, mini)
     out2 = subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), "--ref", "mini-swe-agent", *plan],
                           capture_output=True, text=True, env={**os.environ, "TB_RESULTS": tb}).stdout
     awl2 = next((ln for ln in out2.split("leaderboard does")[-1].splitlines() if ln.startswith("awl ")), "")
     check("--ref picks the run name to compare with", "vs mini-swe-agent:" in awl2, awl2)
+
+    def run(*a):
+        return subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), *a], capture_output=True, text=True,
+                              env={**os.environ, "TB_RESULTS": tb})
+    p = run("--ref", "nobody", *plan)
+    check("--ref with an unknown run name fails, naming the run names", p.returncode != 0 and "mini-swe-agent" in p.stderr, p.stderr)
+    p = run("--ref")
+    check("--ref with no value is a usage error, not a crash", p.returncode == 2 and "Traceback" not in p.stderr, p.stderr)
+    p = run("pi-1101-000000")
+    check("an old TB 2.0 job is not split into benchmarks nor scored as the board",
+          p.returncode == 0 and "leaderboard does" not in p.stdout and "3/4 pass" in p.stdout, p.stdout + p.stderr)
+    p = run("pi-1101-000000", "--board")
+    pi = next((ln for ln in p.stdout.split("leaderboard does")[-1].splitlines() if ln.startswith("pi ")), "")
+    check("--board on it: TB 2.0 from the task path, the old result with the rest of its job",
+          "TB 2.0 75.0% (4 tasks)" in pi and "TB 2.1" not in pi and "all 3" not in pi, pi)
 
 sys.exit(1 if fails else 0)

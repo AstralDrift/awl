@@ -1,4 +1,5 @@
 # Tasks Harness Hub's leaderboard does not score, one task name per line; arena/board.sh passes each to harbor
 # as -x. The board scores 87 of Terminal-Bench 2.1's 89 tasks and 108 of DeepSWE v1.1's 113, and its page
 # (v0.1.19) does not name the 2 + 5 it leaves out. Add them here once known (its results bucket lists the
-# tasks it scores), so a score covers the same tasks.
+# tasks it scores), so a score covers the same tasks. An "org/" prefix (terminal-bench/NAME) is dropped: with -p,
+# harbor matches -x against the task's folder name.

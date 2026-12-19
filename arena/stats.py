@@ -111,8 +111,9 @@ def macro(bench):
 
 def _resample(bench, rng):
     out = {}
-    for b, tasks in bench.items():
-        names = [t for t, a in tasks.items() if a]
+    for b in sorted(bench):  # sorted: the same draws whatever order the folders were listed in
+        tasks = bench[b]
+        names = sorted(t for t, a in tasks.items() if a)
         out[b] = {i: tasks[rng.choice(names)] for i in range(len(names))} if names else {}
     return out
 
@@ -125,15 +126,16 @@ def macro_ci(bench, reps=2000, seed=0):
 
 
 def paired_ci(a, b, reps=2000, seed=0):
-    """(difference, low, high): macro(a) - macro(b) over the tasks both scored, with its 95% paired
-    bootstrap interval (the same tasks drawn for both). Tied when low <= 0 <= high."""
+    """(difference, low, high, tasks): macro(a) - macro(b) over the tasks both scored, with its 95% paired
+    bootstrap interval (the same tasks drawn for both) and how many tasks that is. Tied when
+    low <= 0 <= high. None when the two share no scored task."""
     common = {}
-    for bn in set(a) & set(b):
-        ts = [t for t in a[bn] if a[bn][t] and b[bn].get(t)]
+    for bn in sorted(set(a) & set(b)):  # sorted: set order changes from run to run (PYTHONHASHSEED)
+        ts = sorted(t for t in a[bn] if a[bn][t] and b[bn].get(t))
         if ts:
             common[bn] = ts
     if not common:
-        return 0.0, 0.0, 0.0
+        return None
 
     def pick(src, sel):
         return {bn: {i: src[bn][t] for i, t in enumerate(ts)} for bn, ts in sel.items()}
@@ -145,18 +147,20 @@ def paired_ci(a, b, reps=2000, seed=0):
         sel = {bn: [rng.choice(ts) for _ in ts] for bn, ts in common.items()}
         vals.append(macro(pick(a, sel)) - macro(pick(b, sel)))
     vals.sort()
-    return diff, vals[int(0.025 * reps)], vals[int(0.975 * reps) - 1]
+    return diff, vals[int(0.025 * reps)], vals[int(0.975 * reps) - 1], sum(map(len, common.values()))
 
 
 def reliability(bench, k=3):
-    """(all, any): over tasks with k scored attempts, macro-averaged over benchmarks like macro(), the
-    share solved on all k and on at least one. (None, None) when no task has k attempts."""
-    alls, anys = [], []
+    """(all, any, left_out): over tasks with at least k scored attempts (their first k), macro-averaged
+    over benchmarks like macro(), the share solved on all k and on at least one, and how many tasks had
+    fewer than k scored attempts and were left out. (None, None, left_out) when no task has k."""
+    alls, anys, left = [], [], 0
     for tasks in bench.values():
-        full = [a for a in tasks.values() if len(a) == k]
+        full = [a[:k] for a in tasks.values() if len(a) >= k]
+        left += sum(1 for a in tasks.values() if 0 < len(a) < k)
         if full:
             alls.append(sum(all(a) for a in full) / len(full))
             anys.append(sum(any(a) for a in full) / len(full))
     if not alls:
-        return None, None
-    return sum(alls) / len(alls), sum(anys) / len(anys)
+        return None, None, left
+    return sum(alls) / len(alls), sum(anys) / len(anys), left

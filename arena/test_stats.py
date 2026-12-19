@@ -50,17 +50,24 @@ lo, hi = stats.macro_ci(b1)
 check("macro_ci holds the score", lo <= stats.macro(b1) <= hi and 0 <= lo < hi <= 1)
 check("macro_ci is the same run to run (fixed seed)", stats.macro_ci(b1) == stats.macro_ci(b1))
 same = stats.paired_ci(b1, b1)
-check("paired_ci: a harness against itself is 0, 0, 0", same == (0.0, 0.0, 0.0))
+check("paired_ci: a harness against itself is 0, 0, 0 over its 5 tasks", same == (0.0, 0.0, 0.0, 5))
+check("paired_ci: no tasks in common is None", stats.paired_ci({"tb": {"a": [1]}}, {"swe": {"a": [1]}}) is None)
 better = {bn: {t: [1, 1, 1] for t in ts} for bn, ts in b1.items()}
-d, lo, hi = stats.paired_ci(better, b1)
+d, lo, hi, _ = stats.paired_ci(better, b1)
 check("paired_ci: all solved against b1 is ahead (interval above 0)", d > 0 and lo > 0)
 n = {"tb": {f"t{i}": [1, 0, 1] if i % 2 else [0, 1, 0] for i in range(40)}}
 m = {"tb": {f"t{i}": [0, 1, 0] if i % 2 else [1, 0, 1] for i in range(40)}}
-d, lo, hi = stats.paired_ci(n, m)
+d, lo, hi, _ = stats.paired_ci(n, m)
 check("paired_ci: two harnesses that trade tasks are tied (interval covers 0)", near(d, 0) and lo < 0 < hi)
-d, lo, hi = stats.paired_ci({"tb": {"a": [1], "z": [1]}}, {"tb": {"a": [0], "q": [1]}})
-check("paired_ci: only tasks both scored count", near(d, 1.0))
-check("reliability: all three and at least one", stats.reliability(b1) == ((1 / 3 + 0) / 2, (2 / 3 + 1 / 2) / 2))
-check("reliability: none with three attempts", stats.reliability({"tb": {"a": [1, 0]}}) == (None, None))
+d, lo, hi, nt = stats.paired_ci({"tb": {"a": [1], "z": [1]}}, {"tb": {"a": [0], "q": [1]}})
+check("paired_ci: only tasks both scored count", near(d, 1.0) and nt == 1)
+# the draws do not depend on dict or set order (they did through set iteration, which changes per process)
+rev = {bn: dict(reversed(list(ts.items()))) for bn, ts in reversed(list(n.items()))}
+check("paired_ci and macro_ci do not depend on the order tasks were listed in",
+      stats.paired_ci(rev, m) == stats.paired_ci(n, m) and stats.macro_ci(rev) == stats.macro_ci(n))
+check("reliability: all three and at least one", stats.reliability(b1) == ((1 / 3 + 0) / 2, (2 / 3 + 1 / 2) / 2, 0))
+check("reliability: none with three attempts, one left out", stats.reliability({"tb": {"a": [1, 0]}}) == (None, None, 1))
+check("reliability: the first k of more attempts", stats.reliability({"tb": {"a": [1, 1, 1, 0, 0, 0]}}) == (1.0, 1.0, 0))
+check("reliability: another k", stats.reliability({"tb": {"a": [1, 0]}}, k=2) == (0.0, 1.0, 0))
 
 sys.exit(1 if fails else 0)

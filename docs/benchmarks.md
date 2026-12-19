@@ -114,10 +114,14 @@ can be read against its columns:
   (`TB_REASONING`, default `high` here), the benchmark's own time limits, and no step limit for awl
   (`AWL_MAX_STEPS`). The score is the macro average of the two benchmarks' resolve rates with a 95% bootstrap
   interval; another run name counts as tied when the paired bootstrap interval of the difference covers 0
-  (`arena/stats.py`, tested by `python3 arena/test_stats.py`).
+  (`arena/stats.py`, tested by `python3 arena/test_stats.py`). Each line names its task count beside the board's
+  87 and 108: a task whose every attempt errored before its tests ran is listed and left out, so check that
+  count before reading the score against the board's. `--ref NAME` picks the run name the others are compared
+  with (default: the first); the benchmarks are told apart by the dataset Harbor records in each trial.
 - Not the same yet: the board runs DeepSWE with no internet, and leaves out 2 Terminal-Bench and 5 DeepSWE
   tasks that its page does not name (`arena/board-exclude.txt` takes them once known). Its proxy and its
-  answer-leak scan are its own.
+  answer-leak scan are its own. Harbor's `--official-config` (a dataset's own timeouts and network) applies only
+  to hub datasets run with `-d`, not the downloaded folders `tb.sh` runs with `-p`.
 - Run a board model to compare with its column (for example DeepSeek-V4.1-Flash at high effort through
   `TB_UPSTREAM=openrouter`), and run a board harness beside awl: if its score matches its board score, awl's
   can be read against the board. A full cell is 585 trials per agent; set `TB_BUDGET` on a paid upstream.
