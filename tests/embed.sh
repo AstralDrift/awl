@@ -125,6 +125,27 @@ assert len(reqs) == 11 and reqs[-1].get("tool_choice") == "none", (len(reqs), re
 assert results[8].startswith("(no output)\n[awl: you have made this exact call 9 times") and results[8].endswith("\n[awl: 1 steps are left in this run. Stop checking and polishing: finish the essential work, then end with your final report.]"), repr(results[8])
 ' && ok "step limit: wrap-up note on a result, then one report request with tool_choice none" || bad "step limit" "see above"
 stop
+# With AWL_MAX_STEPS unset the limit is a guard against a run that never ends, not a budget: a run still
+# working past 200 steps (the old default) goes on to its answer, with no wrap-up note and no report request.
+# AWL_MAX_STEPS still sets it, and over 200 the wrap-up note comes a twentieth of the limit before the end.
+python3 -c '
+import json, sys
+calls = [{"tool_calls": [{"name": "read", "arguments": {"path": "f%d.txt" % i}}]} for i in range(300)]
+json.dump(calls + [{"content": "done"}], open(sys.argv[1], "w"))' "$W/long.json"
+serve "$W/long.json"
+run -- "long"
+[[ $RC -eq 0 && $OUT == "done" ]] && py '
+assert len(reqs) == 301 and all(r.get("tool_choice") != "none" for r in reqs), len(reqs)
+assert len(results) == 300 and not any("steps are left" in r for r in results), [r for r in results if "steps are left" in r][:1]
+' && ok "default step limit: a run of 300 steps ends with its answer, no wrap-up note" || bad "default step limit" "rc=$RC out='${OUT:0:80}' $(tail -c 300 "$W/err")"
+serve "$W/long.json"
+run AWL_MAX_STEPS=220 -- "long"
+[ $RC -eq 1 ] && py '
+assert len(reqs) == 221 and reqs[-1].get("tool_choice") == "none", (len(reqs), reqs[-1].get("tool_choice"))
+noted = [i for i, r in enumerate(results) if "steps are left" in r]
+assert noted == [208] and results[208].endswith("\n[awl: 11 steps are left in this run. Stop checking and polishing: finish the essential work, then end with your final report.]"), (noted, results[noted[0]][-160:] if noted else "")
+' && ok "AWL_MAX_STEPS=220: stops at 220, wrap-up note 11 steps before (a twentieth)" || bad "AWL_MAX_STEPS=220" "rc=$RC $(tail -c 300 "$W/err")"
+stop
 PORT=1
 run AWL_RETRIES=0 -- "x" # nothing listens: no point waiting out 31 s of backoff
 [ $RC -eq 1 ] && ok "model unreachable: exit 1" || bad "unreachable exit" "rc=$RC"
