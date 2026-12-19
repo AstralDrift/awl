@@ -837,10 +837,15 @@ pub fn subsStarted() bool {
     return subs_n > 0 or sub_waiting;
 }
 
-/// Whether `name` is one of awl's tools or a connected MCP server's (for a call written as text).
+/// Whether `name` is a tool this awl offers (as run() takes it) or a connected MCP server's: for a call
+/// written as text.
 pub fn isTool(name: []const u8) bool {
-    const own = [_][]const u8{ "read", "write", "edit", "bash", "fetch", "todo", "agent", "advisor", "agy" };
-    for (own) |o| if (std.mem.eql(u8, o, name)) return true;
+    const eq = std.mem.eql;
+    for ([_][]const u8{ "read", "write", "edit", "bash", "fetch" }) |o| if (eq(u8, o, name)) return true;
+    if (eq(u8, name, "todo")) return with_todo;
+    if (eq(u8, name, "agent")) return !subagent;
+    if (eq(u8, name, "advisor")) return advisorOn();
+    if (eq(u8, name, "agy")) return !subagent and agy.path.len > 0;
     return mcp.tool(name) != null;
 }
 

@@ -1777,10 +1777,32 @@ stop
 python3 -c "import json; c = '<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>'; print(json.dumps([{'content': c}] * 3 + [{'content': 'never'}]))" > "$W/textcall3.json"
 serve "$W/textcall3.json"
 out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
-python3 - "$LOG" <<'EOF2' && ok "a tool call written as text: asked again at most twice in a row" || bad "text tool call cap" "$out $(tail -3 "$W/o")"
+rc=$?
+python3 - "$LOG" <<'EOF2' && [ $rc -ne 0 ] && grep -q "tool-call parser" "$W/o" && ok "a tool call written as text: asked again twice, then the run fails and names the parser" || bad "text tool call cap" "rc=$rc $(tail -3 "$W/o")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 3, len(r)
+EOF2
+stop
+# the call written into the reasoning of a thinking model, with no text: asked again too
+python3 -c "import json; print(json.dumps([{'reasoning': 'I will list it.\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}\n</tool_call>'}, {'content': 'listed'}]))" > "$W/textcallr.json"
+serve "$W/textcallr.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" <<'EOF2' && ok "a tool call written into the reasoning with no text: asked again" || bad "text tool call in reasoning" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "listed", sys.argv[2]
+assert len(r) == 2 and "as text" in r[1]["messages"][-1]["content"], len(r)
+EOF2
+stop
+# an answer that ends with a tool schema or a fenced example call is an answer: one request
+python3 -c "import json; print(json.dumps([{'content': 'The read tool is declared as:\n{\"name\": \"read\", \"description\": \"Read a file\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}}}}'}]))" > "$W/schema.json"
+serve "$W/schema.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" <<'EOF2' && ok "an answer that ends with a tool schema is an answer, not a call" || bad "schema answer" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 1, len(r)
 EOF2
 stop
 # max_tokens fits the window: sized per request, and shrunk to what a server says is left

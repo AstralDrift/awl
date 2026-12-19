@@ -936,12 +936,15 @@ fn runSteps() Outcome {
             continue;
         }
         if (turn.n > 0) text_calls = 0;
-        if (turn.n == 0 and text_calls < 2) if (llm.textToolCall(turn.content.items())) |tc| if (tools.isTool(tc.name)) {
+        if (turn.n == 0) if (textCall()) |tc| {
             // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
-            // the reply is not an answer. Ask for the call again (at most twice in a row); the text
-            // itself never runs.
+            // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
+            if (text_calls >= 2) {
+                ui.err("the model wrote its tool calls as text {d} times in a row, so none ran; the server's tool-call parser may not match the model (vLLM/SGLang --tool-call-parser, llama.cpp --jinja)", .{text_calls + 1});
+                return .failed;
+            }
             text_calls += 1;
-            ui.note("the reply wrote a {s} call as text ({s}), so it did not run; asking the model to make the call again", .{ tc.name, tc.format });
+            ui.note("the reply wrote a {s} call as text ({s}), so it did not run; asking the model again", .{ tc.name, tc.format });
             if (session.event("text_call", sys.wallMs())) |w| {
                 w.add(",\"format\":");
                 bufm.str(w, tc.format);
@@ -1314,7 +1317,15 @@ const final_note_end = "Write a short final report based only on the tool result
 const think_note = "[awl: your thinking ran past its budget and was stopped there. Your reasoning so far is above: act on it now with the next tool call. Plan the rest as you go, in small steps.]";
 const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
 
-const text_call_note = "[awl: your last reply wrote a tool call as text, so it did not run and nothing changed. Make the call again as a tool call, through the tools interface, not in your reply's text.]";
+const text_call_note = "[awl: your last reply ended with a tool call written as text, so it did not run and nothing changed. If you meant to call a tool, make the call through the tools interface. If that text was only an example and your work is done, give your final answer again, without it at the end.]";
+
+/// A tool call the reply wrote as text (llm.textToolCall) naming a tool on offer: in its text, or in its
+/// reasoning when it has no text (a thinking model that wrote the call before closing its thoughts).
+fn textCall() ?llm.TextCall {
+    const text = std.mem.trim(u8, turn.content.items(), " \t\r\n");
+    const tc = llm.textToolCall(if (text.len > 0) text else turn.reasoning.items()) orelse return null;
+    return if (tools.isTool(tc.name)) tc else null;
+}
 
 const cut_call_note = "[not run: your reply hit the output token limit while writing this tool call, so its arguments were incomplete. Make the call again with less text in one call (write a long file in several smaller steps).]";
 

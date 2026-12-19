@@ -10,12 +10,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 ([#133](https://github.com/AstralDrift/awl/issues/133)). When a server's tool-call parser misses a call (a
 parser flag that does not match the model, a call after a long reasoning block, a slightly different format),
 the call arrives in the reply's text, and awl took that reply as the final answer: the run ended looking
-finished, with nothing run, silently under `-p`. Now a reply with no tool calls whose text ends with a call to
-one of awl's tools or an MCP server's (`<tool_call>{"name": …}</tool_call>`, Qwen3-Coder's
-`<function=NAME>…</function>`, or a JSON object alone on its lines with `name` and `arguments`) gets a short note
-asking the model to make the call again, at most twice in a row. The text itself never runs. Each one is a
-`text_call` record in the session file (docs/embedding.md). Some servers, Harness Hub's Qwen4 endpoints among them,
-pass a call they cannot parse on as text, so this matters most on local models.
+finished, with nothing run, silently under `-p`. Now a reply with no tool calls whose text ends with a call to a
+tool awl offers or an MCP server's (`<tool_call>{"name": …}</tool_call>`, Qwen3-Coder's
+`<function=NAME>…</function>`, or a JSON object alone on its lines with `name` and `arguments`) gets a short note:
+make the call through the tools interface, or give the answer again if the text was only an example. A thinking
+model's call written into its reasoning, with no text, counts too. The text itself never runs. After two such
+notes in a row a third such reply fails the run and names the server's tool-call parser as the likely cause.
+Each one is a `text_call` record in the session file (docs/embedding.md). Only a call that ends the reply counts:
+an example followed by prose, a call shown in a code fence, a tool's schema or a JSON answer is still an answer.
+Harness Hub's leaderboard notes that its Qwen4 servers pass a call they cannot parse on as text.
 
 **Planned steps without a request in between (`AWL_PLAN=on`, opt-in)**. The bash tool takes `then`: the
 commands the model already knows it will run next (build, then test, then lint), each with a guard on the
