@@ -1,6 +1,7 @@
 //! `awl log`: what the agent did, read back from the session files.
 //!   awl log                 the sessions of every project, newest first
 //!   awl log SESSION         one session as a timeline
+//!   awl log --approvals     approvals across sessions, candidates, -p refusals
 //! `Reader` turns a session file's lines into events (a prompt, a reply, a tool call with its
 //! result, an approval, …), each with the record that says when and how it went (session.zig,
 //! "records"); `Stats` adds them up; `row`, `timeline` and `jsonEvent` print them. A session
@@ -19,6 +20,7 @@ const fmtTokens = @import("agent.zig").fmtTokens;
 const usage =
     \\usage: awl log [DAY] [--since DAY] [--here] [-g TEXT] [-n N] [--json]
     \\       awl log SESSION [--full] [--json]
+    \\       awl log --approvals [DIR]
     \\Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
     \\  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
     \\  --since DAY  sessions started that day or later
@@ -29,6 +31,7 @@ const usage =
     \\With SESSION (a number from the list, the start of a session's name, or a file): its timeline.
     \\  --full       whole thoughts, arguments and outputs (the default folds long ones)
     \\  --json       one JSON object per line instead of text: per session, or per event
+    \\  --approvals  groups, candidate prefixes, and -p refusals (DIR: a folder of .jsonl files)
     \\Times are local (TZ, else /etc/localtime). Colors only on a terminal, never with NO_COLOR.
     \\
 ;
@@ -1315,6 +1318,266 @@ fn dayRange(z: *const Zone, w: []const u8, now: i64) ?[2]i64 {
     return .{ z.dayStart(c.y, c.mo, c.d), z.dayStart(next.y, next.mo, next.d) };
 }
 
+// ---- approvals across sessions ----
+
+/// Prefixes approved this many times and never declined are candidates for a saved prefix.
+const candidate_n: usize = 2;
+
+const Group = struct {
+    kind: []const u8,
+    key: []const u8,
+    n: usize = 0,
+    yes: usize = 0,
+    no: usize = 0,
+    waits: std.ArrayList(u64) = .empty,
+};
+
+const Refuse = struct {
+    by: []const u8,
+    call: []const u8,
+    next: []const u8 = "",
+};
+
+const Pending = struct {
+    what: []const u8,
+    answer: []const u8,
+    prefix: []const u8,
+    ms: ?u64,
+};
+
+/// Approvals and -p refusals, gathered from one or more session files.
+pub const Approvals = struct {
+    a: std.mem.Allocator,
+    groups: std.ArrayList(Group) = .empty,
+    refuses: std.ArrayList(Refuse) = .empty,
+    sessions: usize = 0,
+    n: usize = 0,
+    wait_ms: u64 = 0,
+
+    fn dup(r: *Approvals, s: []const u8) []const u8 {
+        return r.a.dupe(u8, s) catch "";
+    }
+
+    fn group(r: *Approvals, kind: []const u8, key: []const u8) ?*Group {
+        for (r.groups.items) |*g| if (std.mem.eql(u8, g.kind, kind) and std.mem.eql(u8, g.key, key)) return g;
+        r.groups.append(r.a, .{ .kind = r.dup(kind), .key = r.dup(if (key.len > 0) key else "?") }) catch return null;
+        return &r.groups.items[r.groups.items.len - 1];
+    }
+
+    /// Walk one session file. Approval records pair with the tool event that follows them.
+    pub fn add(r: *Approvals, text: []const u8) void {
+        const eq = std.mem.eql;
+        var rd: Reader = undefined;
+        rd.init(text);
+        rd.clean = true;
+        defer rd.deinit();
+        r.sessions += 1;
+        var print_ui = false;
+        var pending: ?Pending = null;
+        var wait_next: ?usize = null; // last -p refusal still looking for the next call
+        while (rd.next()) |e| {
+            switch (e.kind) {
+                .start => print_ui = eq(u8, e.rec.str("ui"), "print"),
+                .approval => {
+                    if (pending) |p| r.take(&p, null, rd.fba.allocator());
+                    pending = .{
+                        .what = e.rec.str("for"),
+                        .answer = e.rec.str("answer"),
+                        .prefix = e.rec.str("prefix"),
+                        .ms = e.rec.num("ms"),
+                    };
+                },
+                .tool => {
+                    if (wait_next) |i| {
+                        r.refuses.items[i].next = r.dup(callLine(&e, rd.fba.allocator()));
+                        wait_next = null;
+                    }
+                    if (pending) |p| {
+                        r.take(&p, &e, rd.fba.allocator());
+                        pending = null;
+                    }
+                    if (print_ui and eq(u8, e.status, "refused")) {
+                        const by = e.rec.str("by");
+                        if (eq(u8, by, "no_terminal") or eq(u8, by, "mode") or eq(u8, by, "sandbox") or eq(u8, by, "env")) {
+                            r.refuses.append(r.a, .{ .by = r.dup(by), .call = r.dup(callLine(&e, rd.fba.allocator())) }) catch {};
+                            wait_next = r.refuses.items.len - 1;
+                        }
+                    }
+                },
+                else => {},
+            }
+        }
+        if (pending) |p| r.take(&p, null, rd.fba.allocator());
+    }
+
+    fn take(r: *Approvals, p: *const Pending, tool: ?*const Event, scratch: std.mem.Allocator) void {
+        const eq = std.mem.eql;
+        var kb: [512]u8 = undefined;
+        const kind, const key = groupKey(p, tool, scratch, &kb);
+        const g = r.group(kind, key) orelse return;
+        g.n += 1;
+        r.n += 1;
+        if (eq(u8, p.answer, "no")) g.no += 1 else if (!eq(u8, p.answer, "stop")) g.yes += 1;
+        if (p.ms) |ms| {
+            g.waits.append(r.a, ms) catch {};
+            r.wait_ms += ms;
+        }
+    }
+};
+
+/// Kind and key for one approval: command prefix, file path pattern, or network host.
+fn groupKey(p: *const Pending, tool: ?*const Event, scratch: std.mem.Allocator, kb: []u8) struct { []const u8, []const u8 } {
+    const eq = std.mem.eql;
+    const what = p.what;
+    if (eq(u8, what, "command") or (what.len == 0 and tool != null and eq(u8, tool.?.name, "bash"))) {
+        if (p.prefix.len > 0) return .{ "command", p.prefix };
+        const cmd = if (tool) |t| arg(t.args, "command", scratch) orelse t.args else "";
+        return .{ "command", @import("tools.zig").commandPrefix(cmd) };
+    }
+    if (eq(u8, what, "file") or eq(u8, what, "guarded")) {
+        const path = if (tool) |t| arg(t.args, "path", scratch) orelse "" else "";
+        return .{ "file", pathPattern(path, kb) };
+    }
+    if (eq(u8, what, "network")) {
+        const text = if (tool) |t| blk: {
+            if (eq(u8, t.name, "fetch")) break :blk arg(t.args, "url", scratch) orelse "";
+            break :blk arg(t.args, "command", scratch) orelse t.args;
+        } else "";
+        return .{ "network", urlHost(text) orelse @import("tools.zig").commandPrefix(text) };
+    }
+    if (eq(u8, what, "mcp")) return .{ "mcp", if (tool) |t| t.name else "mcp" };
+    return .{ if (what.len > 0) what else "other", "?" };
+}
+
+/// `src/a.zig` → `src/*.zig`, `a.txt` → `*.txt`, a name with no extension → `*`.
+fn pathPattern(path: []const u8, buf: []u8) []const u8 {
+    if (path.len == 0) return "?";
+    const slash = std.mem.lastIndexOfScalar(u8, path, '/');
+    const base_i = if (slash) |k| k + 1 else 0;
+    const dir = path[0..base_i];
+    const base = path[base_i..];
+    const ext = if (std.mem.lastIndexOfScalar(u8, base, '.')) |k| (if (k > 0) base[k..] else "") else "";
+    return std.fmt.bufPrint(buf, "{s}*{s}", .{ dir, ext }) catch path;
+}
+
+fn urlHost(s: []const u8) ?[]const u8 {
+    const i = std.mem.indexOf(u8, s, "://") orelse return null;
+    var host = s[i + 3 ..];
+    if (std.mem.indexOfScalar(u8, host, '@')) |at| host = host[at + 1 ..];
+    const end = std.mem.indexOfAny(u8, host, "/:?# \t\"'") orelse host.len;
+    if (end == 0) return null;
+    return host[0..end];
+}
+
+fn callLine(e: *const Event, scratch: std.mem.Allocator) []const u8 {
+    const eq = std.mem.eql;
+    const detail = if (eq(u8, e.name, "bash")) arg(e.args, "command", scratch) orelse "" else if (eq(u8, e.name, "fetch")) arg(e.args, "url", scratch) orelse "" else arg(e.args, "path", scratch) orelse "";
+    if (detail.len == 0) return e.name;
+    return std.fmt.allocPrint(scratch, "{s} {s}", .{ e.name, detail }) catch e.name;
+}
+
+fn medianMs(waits: []u64) ?u64 {
+    if (waits.len == 0) return null;
+    std.sort.pdq(u64, waits, {}, std.sort.asc(u64));
+    const m = waits.len / 2;
+    if (waits.len % 2 == 1) return waits[m];
+    return (waits[m - 1] + waits[m]) / 2;
+}
+
+fn lessGroup(_: void, x: Group, y: Group) bool {
+    const ck = std.mem.order(u8, x.kind, y.kind);
+    if (ck != .eq) return ck == .lt;
+    if (x.n != y.n) return x.n > y.n;
+    return std.mem.order(u8, x.key, y.key) == .lt;
+}
+
+/// The three sections of `awl log --approvals`.
+pub fn printApprovals(o: *Buf, r: *Approvals) void {
+    var db: [24]u8 = undefined;
+    o.print("{d} approval{s} in {d} session{s} · {s} waiting for the user\n\napprovals\n", .{ r.n, if (r.n == 1) "" else "s", r.sessions, if (r.sessions == 1) "" else "s", fmtDur(r.wait_ms, &db) });
+    std.sort.pdq(Group, r.groups.items, {}, lessGroup);
+    if (r.groups.items.len == 0) o.add("  none\n") else for (r.groups.items) |*g| {
+        o.print("  {s}  {s}  {d}  {d} yes, {d} no", .{ g.kind, g.key, g.n, g.yes, g.no });
+        if (medianMs(g.waits.items)) |ms| o.print("  median {s}", .{fmtDur(ms, &db)}) else o.add("  median -");
+        o.byte('\n');
+    }
+    o.print("\ncandidates: prefix approved {d} or more times, never declined\n", .{candidate_n});
+    var n_cand: usize = 0;
+    for (r.groups.items) |g| if (std.mem.eql(u8, g.kind, "command") and g.yes >= candidate_n and g.no == 0) {
+        o.print("  {s}  {d} yes\n", .{ g.key, g.yes });
+        n_cand += 1;
+    };
+    if (n_cand == 0) o.add("  none\n");
+    o.print("\n-p refusals: {d}\n", .{r.refuses.items.len});
+    if (r.refuses.items.len == 0) {
+        o.add("  none\n");
+        return;
+    }
+    const order = [_][]const u8{ "no_terminal", "mode", "sandbox", "env" };
+    for (order) |by| {
+        var n: usize = 0;
+        for (r.refuses.items) |f| if (std.mem.eql(u8, f.by, by)) {
+            n += 1;
+        };
+        if (n == 0) continue;
+        o.print("  {s}  {d}\n", .{ by, n });
+        for (r.refuses.items) |f| if (std.mem.eql(u8, f.by, by)) {
+            o.add("    ");
+            oneLine(o, f.call, 80);
+            o.add("  →  ");
+            oneLine(o, if (f.next.len > 0) f.next else "(none)", 80);
+            o.byte('\n');
+        };
+    }
+}
+
+fn isDir(p: []const u8) bool {
+    const fd = sys.open(p, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return false;
+    sys.close(fd);
+    return true;
+}
+
+fn showApprovals(o: *Buf, folder: []const u8, f: Filter) u8 {
+    var region = Buf.init(1 << 24);
+    defer region.free();
+    _ = region.extend(0);
+    var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+    var rep = Approvals{ .a = fba.allocator() };
+    var all = Buf.init(64 << 20);
+    defer all.free();
+    _ = names(folder, &all);
+    var file = File{};
+    defer file.text.free();
+    var it = std.mem.splitScalar(u8, all.items(), 0);
+    while (it.next()) |nm| {
+        if (nm.len == 0) continue;
+        const started = nameTime(nm);
+        if (started) |t| {
+            if (f.from) |from| if (@divFloor(t, 1000) < from) break;
+            if (f.to) |to| if (@divFloor(t, 1000) >= to) continue;
+        } else if (f.from != null or f.to != null) continue;
+        var pb: [600]u8 = undefined;
+        const p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ folder, nm }) catch continue;
+        if (f.here) |here| {
+            var hb: [8192]u8 = undefined;
+            const head = sys.readFile(p, &hb) catch continue;
+            var cw = Buf.init(here.len * 6 + 64);
+            defer cw.free();
+            cw.add(",\"cwd\":");
+            bufm.str(&cw, here);
+            cw.byte('}');
+            if (!std.mem.endsWith(u8, head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], cw.items())) continue;
+        }
+        if (f.limit) |lim| if (lim > 0 and rep.sessions == lim) break;
+        if (!file.read(p)) continue;
+        if (std.mem.indexOf(u8, file.text.items(), "\"role\":") == null and std.mem.indexOf(u8, file.text.items(), "\"awl\":") == null) continue;
+        rep.add(file.text.items());
+    }
+    if (rep.sessions == 0) o.print("no sessions in {s}\n", .{folder}) else printApprovals(o, &rep);
+    flush(o, true);
+    return 0;
+}
+
 pub fn main(argv: []const [*:0]const u8) u8 {
     var zone: Zone = undefined;
     zone.load();
@@ -1322,6 +1585,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
     var f = Filter{};
     var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true) };
     var which: ?[]const u8 = null;
+    var approvals = false;
     var cwd_b: [4096]u8 = undefined;
     const now = sys.wallSec();
     var i: usize = 0;
@@ -1335,6 +1599,8 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             f.json = true;
         } else if (eq(u8, a, "--full")) {
             opts.full = true;
+        } else if (eq(u8, a, "--approvals")) {
+            approvals = true;
         } else if (eq(u8, a, "--here")) {
             const rc = linux.getcwd(&cwd_b, cwd_b.len);
             f.here = if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
@@ -1366,11 +1632,18 @@ pub fn main(argv: []const [*:0]const u8) u8 {
     out_color = opts.color;
     out_scrub = !f.json or sys.isatty(sys.stdout);
     var db: [400]u8 = undefined;
-    const d = session.dirPath(&db) orelse return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
+    const d = session.dirPath(&db) orelse "";
+    if (d.len == 0 and !(approvals and which != null)) return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
     var all = Buf.init(64 << 20);
-    const count = names(d, &all);
+    const count = if (d.len > 0) names(d, &all) else 0;
     var o = Buf.init(1 << 30);
     var file = File{};
+
+    if (approvals) {
+        const folder = which orelse d;
+        if (which) |w| if (!isDir(w)) return fail("{s} is not a folder of session files (awl log --approvals DIR)", .{w});
+        return showApprovals(&o, folder, f);
+    }
 
     if (which) |w| {
         var pb: [4096]u8 = undefined;
@@ -2096,4 +2369,90 @@ test "arg: a call written with another harness's names still shows its path and 
     try std.testing.expectEqualStrings("a.py", arg("{\"file_path\":\"a.py\"}", "path", a).?);
     try std.testing.expectEqualStrings("ls", arg("{\"cmd\":\"ls\"}", "command", a).?);
     try std.testing.expectEqualStrings("b", arg("{\"file\":\"a\",\"path\":\"b\"}", "path", a).?); // awl's own name first
+}
+
+const approvals_tui =
+    \\{"awl":"0.1.0","model":"m1","cwd":"/home/u/proj"}
+    \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":1,"ui":"tui","endpoint":"http://h","model":"m1","mode":"ask","sandbox":"on","network":"ask"}
+    \\{"awl":"prompt","t":"2026-12-12T10:00:01.000Z","by":"user"}
+    \\{"role":"user","content":"build"}
+    \\{"awl":"request","t":"2026-12-12T10:00:01.000Z","ms":100,"model":"m1","in":10,"out":2,"cached":0}
+    \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make test\"}"}},{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make install\"}"}},{"id":"c","type":"function","function":{"name":"bash","arguments":"{\"command\":\"cargo test\"}"}},{"id":"d","type":"function","function":{"name":"write","arguments":"{\"path\":\"src/a.zig\",\"content\":\"x\"}"}},{"id":"e","type":"function","function":{"name":"write","arguments":"{\"path\":\"src/b.zig\",\"content\":\"y\"}"}},{"id":"f","type":"function","function":{"name":"fetch","arguments":"{\"url\":\"https://example.com/x\"}"}},{"id":"g","type":"function","function":{"name":"bash","arguments":"{\"command\":\"curl https://example.com/y\",\"network\":true}"}}]}
+    \\{"awl":"approval","t":"2026-12-12T10:00:02.000Z","ms":2500,"for":"command","answer":"prefix","by":"user","prefix":"make"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:02.000Z","ms":2600,"tool":"bash","status":"ok","by":"user"}
+    \\{"role":"tool","tool_call_id":"a","content":"(no output)"}
+    \\{"awl":"approval","t":"2026-12-12T10:00:03.000Z","ms":800,"for":"command","answer":"yes","by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:03.000Z","ms":810,"tool":"bash","status":"ok","by":"user"}
+    \\{"role":"tool","tool_call_id":"b","content":"(no output)"}
+    \\{"awl":"approval","t":"2026-12-12T10:00:04.000Z","ms":400,"for":"command","answer":"no","by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:04.000Z","ms":400,"tool":"bash","status":"declined","by":"user"}
+    \\{"role":"tool","tool_call_id":"c","content":"The user declined this bash call. Ask what they want, or try another way."}
+    \\{"awl":"approval","t":"2026-12-12T10:00:05.000Z","ms":600,"for":"file","answer":"yes","by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:05.000Z","ms":610,"tool":"write","status":"ok","by":"user"}
+    \\{"role":"tool","tool_call_id":"d","content":"wrote 1 bytes to src/a.zig"}
+    \\{"awl":"approval","t":"2026-12-12T10:00:06.000Z","ms":700,"for":"file","answer":"yes","by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:06.000Z","ms":710,"tool":"write","status":"ok","by":"user"}
+    \\{"role":"tool","tool_call_id":"e","content":"wrote 1 bytes to src/b.zig"}
+    \\{"awl":"approval","t":"2026-12-12T10:00:07.000Z","ms":200,"for":"network","answer":"yes","by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:07.000Z","ms":250,"tool":"fetch","status":"ok","by":"user"}
+    \\{"role":"tool","tool_call_id":"f","content":"ok"}
+    \\{"awl":"approval","t":"2026-12-12T10:00:08.000Z","ms":300,"for":"network","answer":"no","by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:08.000Z","ms":300,"tool":"bash","status":"declined","by":"user"}
+    \\{"role":"tool","tool_call_id":"g","content":"The user declined network access for this command. Do without it, or ask the user."}
+    \\{"awl":"end","t":"2026-12-12T10:00:09.000Z","outcome":"done","ms":8000}
+    \\
+;
+
+const approvals_print =
+    \\{"awl":"0.1.0","model":"m1","cwd":"/tmp/arena"}
+    \\{"awl":"start","t":"2026-12-12T11:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":2,"ui":"print","endpoint":"http://h","model":"m1","mode":"ask","sandbox":"on","network":"ask"}
+    \\{"awl":"prompt","t":"2026-12-12T11:00:01.000Z","by":"user"}
+    \\{"role":"user","content":"fetch it"}
+    \\{"awl":"request","t":"2026-12-12T11:00:01.000Z","ms":100,"model":"m1","in":10,"out":2,"cached":0}
+    \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"curl https://example.com\"}"}},{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"wget https://example.com\"}"}},{"id":"c","type":"function","function":{"name":"write","arguments":"{\"path\":\"AGENTS.md\",\"content\":\"x\"}"}},{"id":"d","type":"function","function":{"name":"read","arguments":"{\"path\":\"AGENTS.md\"}"}},{"id":"e","type":"function","function":{"name":"bash","arguments":"{\"command\":\"cat /etc/shadow\"}"}}]}
+    \\{"awl":"tool","t":"2026-12-12T11:00:02.000Z","ms":1,"tool":"bash","status":"refused","by":"no_terminal"}
+    \\{"role":"tool","tool_call_id":"a","content":"not run: ask mode needs the user's yes for this bash call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it."}
+    \\{"awl":"tool","t":"2026-12-12T11:00:03.000Z","ms":20,"tool":"bash","status":"ok","by":"mode"}
+    \\{"role":"tool","tool_call_id":"b","content":"(no output)"}
+    \\{"awl":"tool","t":"2026-12-12T11:00:04.000Z","ms":1,"tool":"write","status":"refused","by":"no_terminal"}
+    \\{"role":"tool","tool_call_id":"c","content":"not written: ask mode needs the user's yes for this write call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it."}
+    \\{"awl":"tool","t":"2026-12-12T11:00:05.000Z","ms":5,"tool":"read","status":"ok","by":"mode"}
+    \\{"role":"tool","tool_call_id":"d","content":"ok"}
+    \\{"awl":"tool","t":"2026-12-12T11:00:06.000Z","ms":1,"tool":"bash","status":"refused","by":"sandbox"}
+    \\{"role":"tool","tool_call_id":"e","content":"not run: the sandbox hides that path"}
+    \\{"awl":"end","t":"2026-12-12T11:00:07.000Z","outcome":"done","ms":6000}
+    \\
+;
+
+test "approvals report: groups, candidates, and -p refusals from fixture sessions" {
+    var region = Buf.init(1 << 20);
+    defer region.free();
+    _ = region.extend(0);
+    var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+    var rep = Approvals{ .a = fba.allocator() };
+    rep.add(approvals_tui);
+    rep.add(approvals_print);
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    printApprovals(&o, &rep);
+    try tst.expectEqualStrings(
+        \\7 approvals in 2 sessions · 5.5s waiting for the user
+        \\
+        \\approvals
+        \\  command  make  2  2 yes, 0 no  median 1.6s
+        \\  command  cargo test  1  0 yes, 1 no  median 400ms
+        \\  file  src/*.zig  2  2 yes, 0 no  median 650ms
+        \\  network  example.com  2  1 yes, 1 no  median 250ms
+        \\
+        \\candidates: prefix approved 2 or more times, never declined
+        \\  make  2 yes
+        \\
+        \\-p refusals: 3
+        \\  no_terminal  2
+        \\    bash curl https://example.com  →  bash wget https://example.com
+        \\    write AGENTS.md  →  read AGENTS.md
+        \\  sandbox  1
+        \\    bash cat /etc/shadow  →  (none)
+        \\
+    , o.items());
 }
