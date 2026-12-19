@@ -50,6 +50,7 @@ no model.
     python3 arena/run.py t3 --h "awl" --tasks flaky,refactor  # one harness, chosen tasks
     python3 arena/status.py                                   # progress of a running arena
     python3 arena/report.py [results.jsonl] [--accept]        # the table for a finished run
+    python3 arena/paths.py SESSIONS                           # desire paths in saved session files
 
 - Tiers (`arena/tiers.txt`): `t1` and `t2` are short fixes, `t3` real coding and build tasks,
   `t4` long tasks, `t5` 40 to 100 steps in a small context window, `t6` tasks that stress the
@@ -65,7 +66,14 @@ no model.
   `arena/verify_tasks.sh` proves each check fails on the untouched setup and passes after
   `solve.sh`. Run it after adding or changing a task.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
-  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked).
+  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay under
+  `$XDG_STATE_HOME/awl-arena/` (or the harness home), not in the repository.
+- `arena/paths.py SESSIONS` reads those session files and reports desire paths: bash that
+  redoes `read`, `edit`, `fetch` or a background job; the same command shape in several
+  runs; a sandbox, mode or `no_terminal` refusal followed by a different command that
+  reaches the same goal; and a paving list when a path shows up in at least 3 tasks and
+  2 models. Issue #112's failure miner is a separate script and is not this report.
+  `python3 arena/test_paths.py` checks the detectors on fixtures.
 
 Two more scripts run awl on its own repository, in a throwaway clone with no git remote:
 
