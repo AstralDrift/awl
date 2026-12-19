@@ -1051,9 +1051,10 @@ fn runSteps() Outcome {
             no_think = true;
             continue;
         }
-        // Stuck repeating one block: kept up to its first copy, the model told to go on. A call written as text
-        // over and over (a server's parser missing it) is a text call: the note below says it did not run.
-        if (turn.repeat != .none and (textCall() == null or (turn.repeat == .reasoning and keep_reasoning == 0))) {
+        // Stuck repeating one block: kept up to its first copy, the model told to go on. Every stop counts toward
+        // the three in a row, whichever note follows: a call written as text over and over (a server's parser
+        // missing it) gets the text-call note below, which says it did not run.
+        if (turn.repeat != .none) {
             if (session.event("repeat", sys.wallMs())) |w| {
                 w.print(",\"in\":\"{s}\",\"block\":{d}", .{ @tagName(turn.repeat), turn.repeat_block });
                 session.eventEnd();
@@ -1064,12 +1065,15 @@ fn runSteps() Outcome {
                 return .failed;
             }
             looped = rep_before + 1;
-            ui.note("the reply's {s} kept repeating the same {d} bytes; stopped it and asked the model to go on", .{ if (turn.repeat == .reasoning) "reasoning" else "text", turn.repeat_block });
-            // a loop in the reasoning: as after AWL_THINK_MAX, the next reply acts without thinking; with no
-            // reasoning sent back (AWL_KEEP_REASONING=0) the note does not point at it
+            // a loop in the reasoning: as after AWL_THINK_MAX, the next reply acts without thinking
             no_think = turn.repeat == .reasoning;
-            addUser(if (!no_think) repeat_note else if (keep_reasoning == 0) repeat_think_gone_note else repeat_think_note, "awl");
-            continue;
+            const unseen = no_think and keep_reasoning == 0 and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0; // the call, if any, only in reasoning not sent back
+            if (unseen or textCall() == null) {
+                ui.note("the reply's {s} kept repeating the same {d} bytes; stopped it and asked the model to go on", .{ if (no_think) "reasoning" else "text", turn.repeat_block });
+                // with no reasoning sent back (AWL_KEEP_REASONING=0) the note does not point at it
+                addUser(if (!no_think) repeat_note else if (keep_reasoning == 0) repeat_think_gone_note else repeat_think_note, "awl");
+                continue;
+            }
         }
         if (turn.n > 0 and turn.length_cut) { // cut off inside a tool call: its arguments are incomplete, run nothing
             ui.note("reply cut off inside a tool call (AWL_MAX_TOKENS); asking the model to redo it", .{});
@@ -1079,6 +1083,13 @@ fn runSteps() Outcome {
         if (turn.n == 0) if (textCall()) |tc| {
             // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
             // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
+            if (session.event("text_call", sys.wallMs())) |w| { // the third one too, before the run fails
+                w.add(",\"format\":");
+                bufm.str(w, tc.format);
+                w.add(",\"name\":");
+                bufm.str(w, tc.name);
+                session.eventEnd();
+            }
             if (text_before >= 2) {
                 ui.reply.reset(); // the text with the call is not this run's answer (--output-format json's "response")
                 ui.err("the model wrote its tool calls as text {d} times in a row, so none ran; the server's tool-call parser may not match the model (vLLM/SGLang --tool-call-parser, llama.cpp --jinja)", .{text_before + 1});
@@ -1086,13 +1097,6 @@ fn runSteps() Outcome {
             }
             text_calls = text_before + 1;
             ui.note("the reply wrote a {s} call as text ({s}), so it did not run; asking the model again", .{ tc.name, tc.format });
-            if (session.event("text_call", sys.wallMs())) |w| {
-                w.add(",\"format\":");
-                bufm.str(w, tc.format);
-                w.add(",\"name\":");
-                bufm.str(w, tc.name);
-                session.eventEnd();
-            }
             addUser(text_call_note, "awl");
             continue;
         };

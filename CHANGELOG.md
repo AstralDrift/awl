@@ -42,9 +42,10 @@ or more, awl closes the connection so the server stops generating, keeps the rep
 and adds a short note that it was repeating itself and should go on. After a loop in the reasoning the next request
 asks for no thinking, as after `AWL_THINK_MAX`. A third such reply in a row fails the run (`-p` exits 1). Each stop
 is a `repeat` record in the session file (`in`, `block`; docs/embedding.md). Tables, similar lines of code and a log
-quoted once repeat lines, not a whole passage word for word, and text made of a unit under 200 bytes said over and
-over (one line or one byte, a JSON array of one object, a blank grid) counts only past 16 KB. A tool call written as
-text over and over gets the note for a call written as text, which says it did not run. On by default, so benchmark runs with default settings get it; `AWL_REPEAT=off` turns it off. After Stencil's
+quoted once repeat lines, not a whole passage word for word, and text made of a unit under 200 bytes said over
+and over (one line or one byte, a JSON array of one object, a blank grid) counts only past 16 KB. A tool call
+written as text over and over gets the note for a call written as text, which says it did not run; it still
+counts toward the three in a row. On by default, so benchmark runs with default settings get it; `AWL_REPEAT=off` turns it off. After Stencil's
 harness playbook ([stencil.so/blog/harness-playbook](https://stencil.so/blog/harness-playbook)), which detects
 repetition loops.
 
