@@ -32,8 +32,8 @@ the model gets says why (see [Tool results](#tool-results)).
 | Status | Meaning |
 |---|---|
 | 0 | The model finished: a reply with no tool calls. |
-| 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), the model could not be reached or kept failing after retries, or it wrote its tool calls as text three times in a row (the server's tool-call parser did not read them). At the step limit awl first asks for one last report with tools off. |
-| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, a session another awl holds, or, with `AWL_SANDBOX` unset in Auto, Full access or Plan mode, a sandbox that cannot run the model's commands (`/usr/bin/bwrap` missing, or bubblewrap does not start; see [below](#environment)). |
+| 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), the model could not be reached or kept failing after retries, or it wrote its tool calls as text three times in a row (the server's tool-call parser did not read them), or three replies in a row were stopped for repeating themselves (`AWL_REPEAT`). At the step limit awl first asks for one last report with tools off. |
+| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
 | 130 | SIGINT: the running command was stopped and the run ended. |
 | 134 | awl itself failed (a panic); the message is on stderr. Please report it. |
 
@@ -200,6 +200,7 @@ may appear; a changed or removed one is a breaking change.
 | `approval` | A question to the user and the answer (never under `-p`): `for` (`command`, `file`, `guarded`, `network`, `mcp`), `answer` (`yes`, `no`, `always`, `prefix`, `stop`), `prefix`, `ms` waited, `by`. |
 | `mode` | `mode` (`auto`, `ask`, `plan`), `by` (`user`, `approval`). |
 | `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `tool_call+glm`, `tool_call+function`, `tool_calls+args`, `function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
+| `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning` or `content`, where the loop was) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
 | `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
 | `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`), `ms`, `error` when it failed. |
 
