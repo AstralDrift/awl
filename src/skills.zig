@@ -162,8 +162,8 @@ pub fn offText(buf: []u8, n: usize, np: usize, na: usize) []const u8 {
     for (counts, names) |c, name| {
         if (c == 0) continue;
         seen += 1;
-        const join: []const u8 = if (seen == 1) "" else if (seen == kinds) " and " else ", ";
-        len += (std.fmt.bufPrint(buf[len..], "{s}{d} {s}{s}", .{ join, c, name, if (c == 1) "" else "s" }) catch return buf[0..len]).len;
+        const between: []const u8 = if (seen == 1) "" else if (seen == kinds) " and " else ", ";
+        len += (std.fmt.bufPrint(buf[len..], "{s}{d} {s}{s}", .{ between, c, name, if (c == 1) "" else "s" }) catch return buf[0..len]).len;
     }
     return buf[0..len];
 }
