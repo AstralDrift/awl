@@ -920,19 +920,22 @@ fn runSteps() Outcome {
         // work running, an empty reply waits for it as before.
         if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0) {
             empty += 1;
+            if (empty > 2) {
+                ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
+                ui.err("the model sent no text and no tool call in 3 replies in a row; no answer was received", .{});
+                return .failed;
+            }
             if (session.event("retry", sys.wallMs())) |w| {
                 w.print(",\"reason\":\"empty\",\"n\":{d}", .{empty});
                 session.eventEnd();
             }
-            if (empty > 2) {
-                ui.err("the model sent no text and no tool call in 3 replies in a row; no answer was received", .{});
-                return .failed;
-            }
             ui.note("the model sent an empty reply (no text, no tool call); asking again ({d}/2)", .{empty});
-            if (http.wait(sys.sigfd, 1000) catch false) {
+            // Ctrl-C or Esc in the wait: http.wait drains the signal and returns error.Cancel
+            _ = http.wait(sys.sigfd, 1000) catch {
                 ui.note("interrupted", .{});
                 return .cancelled;
-            }
+            };
+            step -|= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
             continue;
         }
         empty = 0;
