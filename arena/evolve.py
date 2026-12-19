@@ -9,8 +9,11 @@
 
 What evolves: the system prompt (AWL_SYSTEM). One step:
   1. Evidence: the best prompt's latest arena results on the TUNE tasks (pass, wall time, turns, the end of each log).
+     The check's failure line is not included: it is checker text.
   2. Propose: the model under test reads the prompt, the lessons so far and the evidence, and returns one edited prompt
      with a rationale. Proposals that name a task or a task file are rejected (lessons must be general).
+     Before that call the evidence is scanned for each task's checker strings, expected output and the arena
+     canary; a hit refuses the step (task answers must not reach the proposer).
   3. Probe: the candidate runs the tune tasks once. If it passes at least as many and is >= 5% faster in total, both
      run again, and it is adopted only if, over BOTH runs pooled, it passes at least as many and is >= 5% faster
      (one lucky run does not count; with 6 tasks a run, a single noisy failure should not decide either way).
@@ -48,6 +51,12 @@ REPO = os.path.dirname(ROOT)
 TUNE = "flaky feature-cli refactor multifile server wrongfix".split()   # from t3/t4
 HELD_OUT_TIER = "t5"
 MAX_PROMPT = 2000
+CANARY_MARK = "AWL CANARY GUID"
+CANARY_LINE = open(os.path.join(ROOT, "canary.txt")).read().strip()
+CANARY = CANARY_LINE.rsplit(" ", 1)[-1]
+# Checker and expected-output files. setup/ is the tree the model edits; prompt.txt is stripped of the canary.
+LEAK_NAMES = ("check.sh", "probe.sh", "hidden_expected.txt", "golden.txt", "expected.json")
+LEAK_MIN = 16  # shorter lines ("echo ok", "7") appear in ordinary transcripts
 
 
 def arg(name, default):
@@ -129,12 +138,80 @@ def score(rows):
             "per_task": {r["task"]: [r["success"], round(r["wall_s"], 1), r["turns"], tokens(r)] for r in rows}}
 
 
+def quoted_leaks(body):
+    """Quoted literals long enough to be a task answer, one quote style at a time, no newlines."""
+    out = []
+    for q in re.findall(r'"([^"\n]{%d,})"' % LEAK_MIN, body) + re.findall(r"'([^'\n]{%d,})'" % LEAK_MIN, body):
+        if CANARY_MARK not in q:
+            out.append(q)
+    return out
+
+
+def leak_strings(tasks=None):
+    """Distinctive strings from task checkers, hidden tests, expected output and expected.json."""
+    found = {CANARY, CANARY_LINE}
+    root = os.path.join(ROOT, "tasks")
+    names = tasks or [t for t in os.listdir(root) if os.path.isdir(os.path.join(root, t))]
+    for t in names:
+        d = os.path.join(root, t)
+        if not os.path.isdir(d):
+            continue
+        for dirpath, _, files in os.walk(d):
+            rel = os.path.relpath(dirpath, d)
+            if rel == "setup" or rel.startswith("setup" + os.sep):
+                continue
+            for f in files:
+                if f not in LEAK_NAMES and not f.startswith("hidden_test.") and f not in ("golden.js", "golden.py"):
+                    continue
+                path = os.path.join(dirpath, f)
+                try:
+                    body = open(path, errors="replace").read()
+                except OSError:
+                    continue
+                expected = f in ("hidden_expected.txt", "golden.txt", "expected.json")
+                for line in body.splitlines():
+                    s = line.strip()
+                    if not s or CANARY_MARK in s:
+                        continue
+                    if expected and len(s) >= 8:
+                        found.add(s)
+                    elif len(s) >= LEAK_MIN:
+                        found.add(s)
+                for q in quoted_leaks(body):
+                    found.add(q)
+    exp = os.path.join(ROOT, "expected.py")
+    if os.path.exists(exp):
+        found.update(quoted_leaks(open(exp, errors="replace").read()))
+    return found
+
+
+def leak_hits(text, tasks=None):
+    """Which checker, expected-output or canary strings appear in `text`."""
+    hits = []
+    if CANARY in text or CANARY_LINE in text:
+        hits.append("canary")
+    for s in sorted(leak_strings(tasks), key=len, reverse=True):
+        if s in (CANARY, CANARY_LINE):
+            continue
+        if s and s in text:
+            hits.append(s[:80])
+            if len(hits) >= 5:
+                break
+    return hits
+
+
+def refuse_leaks(text, tasks=None):
+    """Stop before a proposer call if the evidence holds a task answer or the canary."""
+    hits = leak_hits(text, tasks)
+    if hits:
+        sys.exit("evolve: evidence contains checker, expected-output or canary strings: " + "; ".join(hits[:3]))
+
+
 def evidence(rows, rundir):
     out = []
     for r in rows:
         line = f"- {'PASS' if r['success'] else 'FAIL'} task {len(out) + 1}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('prompt_tokens', 0)} prompt and {r.get('completion_tokens', 0)} output tokens"
-        if r.get("why"):
-            line += f" ({r['why']})"
+        # `why` is the check's last line: checker text. Leave it out of the evidence the proposer sees.
         out.append(line)
         lp = os.path.join(rundir, "logs", f"awl-{r['task']}-{r.get('rep', 0)}.log")
         if os.path.exists(lp) and (not r["success"] or r["turns"] >= 12):
@@ -178,7 +255,9 @@ Answer with exactly:
 
 def propose(d, upstream, model, best, rows, rundir):
     lessons = open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
-    msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+    ev = evidence(rows, rundir)
+    refuse_leaks(ev)
+    msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=ev, maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
     text = ask_model(upstream, model, [{"role": "user", "content": msg}])
     m, why = re.search(r"<prompt>\s*(.*?)\s*</prompt>", text, re.S), re.search(r"<rationale>\s*(.*?)\s*</rationale>", text, re.S)
     if not m:

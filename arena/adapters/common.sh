@@ -3,7 +3,8 @@
 # BASE_URL has no /v1 suffix. Config files holding the gateway key live under
 # ~/.local/state/awl-arena, never in the repo.
 WD=$1
-PROMPT=$(cat "$2")
+# The canary sits in prompt.txt so a leak into a training set is visible. The harness never sees it.
+PROMPT=$(grep -v 'AWL CANARY GUID' "$2" || true)
 BASE=$3
 MODEL=$4
 KEY=$(cat "$HOME/.local/state/omarchy/local-ai/gateway.key")
@@ -11,13 +12,17 @@ CTX=${ARENA_CTX:-262144}
 STATE=$HOME/.local/state/awl-arena
 mkdir -p "$STATE"
 # ARENA_HOME (set by run.py): an empty home for this run, so no harness reads the user's skills, global
-# instructions or settings (awl and pi read ~/.agents/skills). The key and $STATE above come from the real
-# home; Zig's package and build cache stays shared, so a build task does not start cold.
+# instructions or settings (awl and pi read ~/.agents/skills). The key comes from the real home; Zig's
+# package and build cache stays shared, so a build task does not start cold. STATE moves under
+# ARENA_HOME so a concurrent run cannot see this run's sessions, pi config or grok home.
 if [ -n "${ARENA_HOME:-}" ]; then
   export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-$HOME/.cache/zig}
   mkdir -p "$ARENA_HOME"
+  chmod 700 "$ARENA_HOME"
   printf '[user]\n\tname = arena\n\temail = arena@localhost\n[init]\n\tdefaultBranch = main\n' >"$ARENA_HOME/.gitconfig"
   export HOME=$ARENA_HOME
+  STATE=$HOME/.local/state/awl-arena
+  mkdir -p "$STATE"
 fi
 cd "$WD" || exit
 

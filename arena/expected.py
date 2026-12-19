@@ -32,7 +32,8 @@ for t in sorted({r["task"] for r in rows}):
         elif os.path.exists(path) and "--force" not in args:
             note = "  (expected.json exists: --force to replace)"
         elif os.path.isdir(os.path.dirname(path)):
-            json.dump(exp, open(path, "w"))
+            canary = open(os.path.join(ROOT, "canary.txt")).read().strip().rsplit(" ", 1)[-1]
+            json.dump({**exp, "canary": canary}, open(path, "w"))
             open(path, "a").write("\n")
             note = "  written"
     print(f"{t:12} turns {exp['turns']:3}  tool_calls {exp['tool_calls']:3}  from {len(rs)} runs{note}")

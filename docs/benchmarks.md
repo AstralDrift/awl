@@ -65,7 +65,10 @@ no model.
   `arena/verify_tasks.sh` proves each check fails on the untouched setup and passes after
   `solve.sh`. Run it after adding or changing a task.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
-  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked).
+  repo's `AGENTS.md`. Each run has its own workdir, `HOME` and harness state, so a concurrent run
+  does not see them. Results go to `arena/results/` (not tracked).
+- Every task prompt, checker and expected file carries the canary in `arena/canary.txt`. Adapters
+  strip it before the harness sees the prompt.
 
 Two more scripts run awl on its own repository, in a throwaway clone with no git remote:
 
@@ -91,7 +94,10 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   each task container, and holds fixes for Harbor's mini-swe-agent and Hermes installs.
 - Every agent reaches the model through one proxy container that adds the key, logs tokens and
   cost per agent and sends the same `reasoning_effort` for all (`TB_REASONING`, default `medium`).
-  Task containers get no `AGENTS.md`.
+  Task containers get no `AGENTS.md`. The compose overlay maps GitHub and Hugging Face hosts to
+  `127.0.0.1`, so a trial cannot fetch public tests. `harbor dataset download` is unchanged.
+  `tb_report.py` prints that restriction. terminus-2 runs on the host, so the overlay does not
+  cover it.
 - Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
@@ -135,7 +141,9 @@ can be read against its columns:
     python3 arena/evolve.py show NAME
 
 After Harness2's propose / probe / compose. The model under test reads its own failed or slow runs on six tune tasks and proposes one general
-edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
+edit to the system prompt (a proposal that names a task or a task file is rejected). Before that
+call, evolve scans the evidence for checker strings, expected output and the arena canary
+(`arena/canary.txt`) and refuses the step if any appear. The candidate
 runs the tune tasks; if it passes more of them, or as many in at least 5% less time, both prompts
 run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
 `lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to

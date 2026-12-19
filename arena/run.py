@@ -273,10 +273,13 @@ def main():
     sets = arg("--set", "")  # k=v,k=v: the same request fields (sampling) on every request, every harness
     pargs += ["--set", sets] if sets else []
 
-    ts = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+    ts = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{int(time.time() * 1000) % 1000:03d}"
     outdir = os.path.join(ROOT, "results", ts)
     os.makedirs(os.path.join(outdir, "logs"))
+    os.chmod(outdir, 0o700)
     wd_root = os.path.join(SANDBOX, ts)
+    os.makedirs(wd_root, mode=0o700, exist_ok=True)
+    os.chmod(wd_root, 0o700)
     proxy = subprocess.Popen([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", upstream,
                               "--out", os.path.join(outdir, "proxy")] + pargs, stdout=subprocess.PIPE)
     base = f"http://127.0.0.1:{proxy.stdout.readline().decode().strip()}"

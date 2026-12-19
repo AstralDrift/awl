@@ -28,6 +28,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SESSIONS = os.path.expanduser("~/.local/state/awl-arena/awl/awl/sessions")
+# After isolation, each arena run keeps sessions under its ARENA_HOME, not the real home.
+RUN_SESSIONS = "/tmp/awl-arena/*/*.home/.local/state/awl-arena/awl/awl/sessions"
 PREFILL = re.compile(r"^(\S+) .*Prefill batch.*#new-token: (\d+), #cached-token: (\d+)")
 RESET = re.compile(r"compacted: |fresh context: |summary swapped in")
 BG = {"started": "writing a summary in the background", "used": "summary swapped in", "failed": "the background summary (?:failed|is not done)"}
@@ -65,7 +67,8 @@ def prefills(container, since, until):
 
 def session_of(wd, t_start, t_end):
     """This run's awl session file: its meta line names the workdir and it was written during the run."""
-    for f in glob.glob(os.path.join(SESSIONS, "*.jsonl")):
+    files = glob.glob(os.path.join(SESSIONS, "*.jsonl")) + glob.glob(os.path.join(RUN_SESSIONS, "*.jsonl"))
+    for f in files:
         m = os.path.getmtime(f)
         if m < t_start - 5 or m > t_end + 60:
             continue

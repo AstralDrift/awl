@@ -16,6 +16,8 @@
 #   sweep.sh sets TB_TAG to the recipe id. TB_CTX: the window every agent is told (default: the server's).
 # - Task containers join that network through a compose overlay (ufw blocks container ->
 #   host); terminus-2 runs on the host and uses the proxy's 127.0.0.1 port.
+# - The overlay maps GitHub and Hugging Face hosts to 127.0.0.1 so a trial cannot fetch
+#   public tests. harbor dataset download is host-side setup and is not restricted.
 # - TB_N: concurrent trials (default 1: the server answers one request at a time, so a second trial only makes
 #   both wait and makes times noisy). Keep the total across agents run at once
 #   under ~25: each trial gets its own Docker network and the default address pools run out

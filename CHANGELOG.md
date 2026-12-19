@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Arena runs keep task answers away from the proposer and from Terminal-Bench trials** ([#132](https://github.com/AstralDrift/awl/issues/132)).
+`evolve.py` refuses a step when the evidence holds a checker string, expected output or the arena canary.
+Task containers map GitHub and Hugging Face hosts to `127.0.0.1`. Each arena run keeps its own home and harness state.
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
