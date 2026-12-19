@@ -1064,23 +1064,29 @@ fn runSteps() Outcome {
             no_think = true;
             continue;
         }
-        if (turn.repeat != .none) { // stuck repeating one block: kept up to its first copy, the model told to go on
-            const in = @tagName(turn.repeat);
+        // Stuck repeating one block: kept up to its first copy, the model told to go on. Every stop counts toward
+        // the three in a row, whichever note follows: a call written as text over and over (a server's parser
+        // missing it) gets the text-call note below, which says it did not run.
+        if (turn.repeat != .none) {
+            if (session.event("repeat", sys.wallMs())) |w| {
+                w.print(",\"in\":\"{s}\",\"block\":{d}", .{ @tagName(turn.repeat), turn.repeat_block });
+                session.eventEnd();
+            }
             if (rep_before >= 2) {
                 ui.reply.reset(); // a looping text is not this run's answer (--output-format json's "response")
                 ui.err("the model's reply was stuck repeating itself {d} times in a row (stopped each time); no answer was received (AWL_REPEAT=off lets such a reply run on)", .{rep_before + 1});
                 return .failed;
             }
             looped = rep_before + 1;
-            ui.note("the reply's {s} kept repeating the same {d} bytes; stopped it and asked the model to go on", .{ in, turn.repeat_block });
-            if (session.event("repeat", sys.wallMs())) |w| {
-                w.print(",\"in\":\"{s}\",\"block\":{d}", .{ in, turn.repeat_block });
-                session.eventEnd();
-            }
             // a loop in the reasoning: as after AWL_THINK_MAX, the next reply acts without thinking
             no_think = turn.repeat == .reasoning;
-            addUser(if (no_think) repeat_think_note else repeat_note, "awl");
-            continue;
+            const unseen = no_think and keep_reasoning == 0 and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0; // the call, if any, only in reasoning not sent back
+            if (unseen or textCall() == null) {
+                ui.note("the reply's {s} kept repeating the same {d} bytes; stopped it and asked the model to go on", .{ if (no_think) "reasoning" else "text", turn.repeat_block });
+                // with no reasoning sent back (AWL_KEEP_REASONING=0) the note does not point at it
+                addUser(if (!no_think) repeat_note else if (keep_reasoning == 0) repeat_think_gone_note else repeat_think_note, "awl");
+                continue;
+            }
         }
         if (turn.n > 0 and turn.length_cut) { // cut off inside a tool call: its arguments are incomplete, run nothing
             ui.note("reply cut off inside a tool call (AWL_MAX_TOKENS); asking the model to redo it", .{});
@@ -1090,6 +1096,13 @@ fn runSteps() Outcome {
         if (turn.n == 0) if (textCall()) |tc| {
             // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
             // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
+            if (session.event("text_call", sys.wallMs())) |w| { // the third one too, before the run fails
+                w.add(",\"format\":");
+                bufm.str(w, tc.format);
+                w.add(",\"name\":");
+                bufm.str(w, tc.name);
+                session.eventEnd();
+            }
             if (text_before >= 2) {
                 ui.reply.reset(); // the text with the call is not this run's answer (--output-format json's "response")
                 ui.err("the model wrote its tool calls as text {d} times in a row, so none ran; the server's tool-call parser may not match the model (vLLM/SGLang --tool-call-parser, llama.cpp --jinja)", .{text_before + 1});
@@ -1097,13 +1110,6 @@ fn runSteps() Outcome {
             }
             text_calls = text_before + 1;
             ui.note("the reply wrote a {s} call as text ({s}), so it did not run; asking the model again", .{ tc.name, tc.format });
-            if (session.event("text_call", sys.wallMs())) |w| {
-                w.add(",\"format\":");
-                bufm.str(w, tc.format);
-                w.add(",\"name\":");
-                bufm.str(w, tc.name);
-                session.eventEnd();
-            }
             addUser(text_call_note, "awl");
             continue;
         };
@@ -1567,6 +1573,7 @@ const final_note = " and no more tools will run. Files changed with write/edit i
 const final_note_end = "Write a short final report based only on the tool results above: what is done, what was verified and how, what is unfinished. Do not write code or file contents: nothing you write now is applied.]";
 const think_note = "[awl: your thinking ran past its budget and was stopped there. Your reasoning so far is above: act on it now with the next tool call. Plan the rest as you go, in small steps.]";
 const repeat_think_note = "[awl: your thinking kept repeating the same passage, so it was stopped after the first copy. Your reasoning up to there is above: do not go over it again. Act on it now with the next tool call, or give your answer.]";
+const repeat_think_gone_note = "[awl: your thinking kept repeating the same passage, so it was stopped. Act now with the next tool call, or give your answer.]";
 const repeat_note = "[awl: your last reply kept repeating the same text, so it was stopped after the first copy. Do not repeat it: go on with the next step, or give your final answer.]";
 const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
 
@@ -2010,7 +2017,7 @@ fn countUsage(sent: usize) Usage {
         r.output = turn.completion_tokens;
         r.cached = @min(turn.cached_tokens, turn.prompt_tokens);
     } else {
-        var out_bytes = turn.content.len + turn.reasoning.len;
+        var out_bytes = turn.content.len + turn.reasoning.len + turn.repeat_cut;
         for (turn.calls[0..turn.n]) |*c| out_bytes += c.name.n + c.args.len;
         r.input = sent / 4;
         r.output = out_bytes / 4;
