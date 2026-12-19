@@ -1,6 +1,6 @@
 #!/bin/bash
 # Harness Hub's leaderboard recipe through tb.sh: Terminal-Bench 2.1 and DeepSWE v1.1, three attempts per task,
-# one reasoning effort for every agent, the benchmark's own time limits, and no step limit for awl, so a score
+# one reasoning effort for every agent, the benchmark's own time limits, and each agent's own defaults, so a score
 # reads against huggingface.co/spaces/harness-hub/harness-leaderboard (v0.1.19, read 2026-12-19).
 #
 #   arena/board.sh AGENT [harbor run args...]      AGENT as tb.sh takes it (awl, mini-swe-agent, pi, ...)
@@ -28,8 +28,10 @@ AGENT=${1:?usage: board.sh AGENT [harbor run args...]}
 shift
 TB=$HERE/results/tb
 export TB_REASONING=${TB_REASONING:-high}
-# The board sets no step, token or cost limit per task; awl's default stops at 200 model calls per prompt.
-export AWL_MAX_STEPS=${AWL_MAX_STEPS:-1000000}
+# The board sets no step, token or cost limit per task and runs each harness with its own defaults. awl's step
+# limit (AWL_MAX_STEPS, 10000 model calls) is a runaway guard, out of reach in Terminal-Bench 2.1's longest time
+# limit (12000 s) unless a step takes under 1.2 s, so none is set here; one set in the environment still goes to
+# awl through the Harbor adapter.
 excl=()
 if [ -f "$HERE/board-exclude.txt" ]; then
   # With -p, harbor matches -x against task folder names, which carry no "org/" (the board's names may).

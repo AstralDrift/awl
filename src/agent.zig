@@ -25,7 +25,10 @@ pub var effort: ?[]const u8 = null;
 /// Tokens over the whole run, as the server counted them (--output-format json's "usage").
 pub var tokens_in: u64 = 0;
 pub var tokens_out: u64 = 0;
-pub var max_steps: usize = 200;
+/// AWL_MAX_STEPS: model calls per prompt. The default is a guard against a run that never ends, not a budget:
+/// a run still working at the benchmark's own time limit is not cut off by it (docs/settings.md).
+pub const default_max_steps = 10000;
+pub var max_steps: usize = default_max_steps;
 var head = Buf.init(1 << 20); // {"model":…,"tools":[…],"messages":[{system}
 var msgs = Buf.init(1 << 30); // ,{msg},{msg}…
 var turn = llm.Turn{};
@@ -1469,8 +1472,10 @@ test "deadline: the stop point leaves a tenth for the report, at most 60 s; the 
 }
 
 /// The step before the last few: the model is told how many remain so it can stop checking and report.
+/// Ten steps before the limit (a tenth of a smaller one), or a twentieth of a limit over 200, so a long
+/// run still has room to finish its work.
 fn wrapAt() usize {
-    const w = @min(10, max_steps / 10);
+    const w = @max(@min(10, max_steps / 10), max_steps / 20);
     return if (w == 0) 0 else max_steps - w;
 }
 
@@ -2897,13 +2902,21 @@ fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: T
     push(&m, .{ .role = "tool", .text = text, .of = .{ .name = c.name.get(), .args = c.args.items() } });
 }
 
-test "wrap-up warning: ten steps before the limit, scaled down for small limits, none below ten" {
+test "wrap-up warning: ten steps before the limit, scaled down for small limits, none below ten, 5% of a large one" {
     const saved = max_steps;
     defer max_steps = saved;
+    max_steps = default_max_steps;
+    try std.testing.expectEqual(@as(usize, 9500), wrapAt());
+    max_steps = 1000;
+    try std.testing.expectEqual(@as(usize, 950), wrapAt());
+    max_steps = 220;
+    try std.testing.expectEqual(@as(usize, 209), wrapAt());
     max_steps = 200;
     try std.testing.expectEqual(@as(usize, 190), wrapAt());
     max_steps = 30;
     try std.testing.expectEqual(@as(usize, 27), wrapAt());
+    max_steps = 10;
+    try std.testing.expectEqual(@as(usize, 9), wrapAt());
     max_steps = 9;
     try std.testing.expectEqual(@as(usize, 0), wrapAt());
 }

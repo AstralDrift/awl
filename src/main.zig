@@ -55,7 +55,8 @@ const usage =
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
     \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL
     \\     AWL_MCP (MCP servers' config file, or off; docs/settings.md) AWL_MCP_TIMEOUT (s, default 60)
-    \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS AWL_MAX_STEPS
+    \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS
+    \\     AWL_MAX_STEPS (model calls per prompt, default 10000: a guard against a run that never ends)
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
     \\     AWL_DEADLINE (--deadline; or @UNIX_TIME) AWL_DEADLINE_WRAP (its wrap-up note's %, default 80)
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
@@ -241,9 +242,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var key_b: [512]u8 = undefined;
     if (!auth.init(agent.cfg.url, &agent.cfg.key, gatewayKey(&key_b))) die("no token for {s}: {s}", .{ agent.cfg.url.name, auth.detail });
     // Numeric settings: a value that is not a whole number is a mistake, not a default (exit 2,
-    // like a bad AWL_MODE), so an embedder's typo cannot run 200 steps or 65536 tokens unnoticed.
+    // like a bad AWL_MODE), so an embedder's typo cannot run 10000 steps or 65536 tokens unnoticed.
     llm.think_max = 4 * num("AWL_THINK_MAX", usize, 0);
-    agent.max_steps = num("AWL_MAX_STEPS", usize, 200);
+    agent.max_steps = num("AWL_MAX_STEPS", usize, agent.default_max_steps);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
     agent.reset_at = num("AWL_RESET_AT", u64, 85);
