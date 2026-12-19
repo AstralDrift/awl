@@ -94,3 +94,12 @@ where the result's own wording settles it (`[exit N]`, `not run: …`, `The user
 (`<name>.jsonl` and its `<name>.*` companions).
 
 The line format, for programs that read session files: [embedding.md](embedding.md#the-session-file).
+
+## ATIF
+
+`python3 arena/atif.py SESSION.jsonl` writes one ATIF-v1.7 trajectory for that session:
+agent `awl` (version, commit, model, tool schemas), user and agent steps, tool calls matched to
+results by the first unused message with the same id, per-step token metrics, and awl records ATIF
+has no field for in `extra`. Subagent sessions beside it are embedded. The converter is not in the
+awl binary: the release size budget has little room, and Harbor converts on the host after a trial.
+The Harbor adapter writes `trajectory.json` into the trial logs.

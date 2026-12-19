@@ -216,6 +216,9 @@ record (`type`, `t`, the record's fields, then `text`, `reasoning`, `calls`, `ar
 `awl log --json` prints one object per session. A call with no result in the file (awl was stopped
 while it ran) is an event with `"status":"unfinished"` and `"t":null`. See [log.md](log.md).
 
+`python3 arena/atif.py SESSION.jsonl` maps the same file to one ATIF-v1.7 trajectory (`trajectory.json`
+in Harbor). See [log.md](log.md#atif).
+
 ## Tool results
 
 The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`. A call

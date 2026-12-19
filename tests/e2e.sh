@@ -2668,6 +2668,24 @@ assert row["file"] == sys.argv[3] and row["prompts"] == 1 and row["tool_calls"] 
 assert row["timed_out"] == 1 and row["refused"] == 1 and row["declined"] == 1 and row["files_written"] == ["notes.txt"], row
 assert row["tokens_in"] == 306 and row["tokens_out"] == 30 and row["ui"] == "bg" and row["first_prompt"] == "tidy the project", row
 EOF
+# ATIF export of this session: arena/atif.py (the converter is not in the binary: size budget)
+mkdir -p "$HERE/../.zig-cache"
+python3 "$HERE/../arena/atif.py" "$LG" -o "$W/lg/trajectory.json" && python3 - "$W/lg/trajectory.json" "$LG" <<'EOF' && ok "atif: the e2e session converts to ATIF-v1.7" || bad "atif e2e session" "$(head -c 400 "$W/lg/trajectory.json" 2>/dev/null)"
+import json, sys
+t = json.load(open(sys.argv[1]))
+assert t["schema_version"] == "ATIF-v1.7" and t["agent"]["name"] == "awl", t["agent"]
+assert t["steps"][0]["source"] == "user" and t["steps"][0]["message"] == "tidy the project", t["steps"][0]
+agent = next(s for s in t["steps"] if s["source"] == "agent" and s.get("tool_calls"))
+assert len(agent["tool_calls"]) == 6 and agent["tool_calls"][0]["function_name"] == "bash", agent["tool_calls"]
+assert agent["observation"]["results"][0]["source_call_id"] == agent["tool_calls"][0]["tool_call_id"]
+assert t["final_metrics"]["total_prompt_tokens"] == 306 and t["final_metrics"]["total_steps"] == len(t["steps"]), t["final_metrics"]
+assert t["extra"]["end"]["outcome"] == "done", t["extra"].get("end")
+EOF
+cp "$LG" "$HERE/../.zig-cache/atif-e2e-session.jsonl"
+# Harbor's ATIF validator runs in CI after this suite (harbor is not a local test dep).
+if python3 -c "import harbor.utils.trajectory_validator" 2>/dev/null; then
+  python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" >/dev/null && ok "atif: Harbor validator accepts the e2e session" || bad "atif Harbor validator" "$(python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" 2>&1 | tail -5)"
+fi
 # filters: a day, this folder, text
 out=$(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log today --here -g "RM -RF" | mask | tail -n +2)
 want='   1  DATE TIME  DUR proj              fake-model              1     6     1     336  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]

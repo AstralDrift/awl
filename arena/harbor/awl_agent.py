@@ -12,16 +12,23 @@ Env (host side, read when the job starts):
 import json
 import os
 import shlex
-from pathlib import Path
+import sys
+from pathlib import Path, PurePosixPath
 
+from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_template
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
+from harbor.models.trajectories import Trajectory
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "arena"))
+import atif  # noqa: E402
 
 
 class Awl(BaseInstalledAgent):
+    capabilities = AgentCapabilities(atif=True)
+
     @staticmethod
     def name() -> str:
         return "awl"
@@ -32,13 +39,47 @@ class Awl(BaseInstalledAgent):
     def parse_version(self, stdout: str) -> str:
         return stdout.strip().removeprefix("awl ").strip()
 
+    @property
+    def remote_session_logs_dir(self) -> PurePosixPath | None:
+        return PurePosixPath("/logs/agent/state/awl/sessions")
+
     async def install(self, environment: BaseEnvironment) -> None:
         binary = os.environ.get("AWL_BIN") or str(REPO / "zig-out/bin/awl")
         await environment.upload_file(binary, "/installed-agent/awl")
         await self.exec_as_root(environment, "chmod 755 /installed-agent/awl")
 
+    def convert_trajectory(self, logs_dir: Path) -> Trajectory | None:
+        data = atif.convert_logs_dir(logs_dir)
+        if data is None:
+            return None
+        return Trajectory.model_validate(data)
+
     def populate_context_post_run(self, context: AgentContext) -> None:
-        pass
+        try:
+            trajectory = self.convert_trajectory(self.logs_dir)
+        except Exception:
+            self.logger.exception("Failed to convert the awl session to ATIF")
+            return
+        if trajectory is None:
+            return
+        path = self.logs_dir / "trajectory.json"
+        try:
+            path.write_text(
+                json.dumps(trajectory.to_json_dict(), indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            self.logger.debug("Failed to write %s", path, exc_info=True)
+        data = trajectory.to_json_dict()
+        usage = atif.usage_of(data)
+        context.n_input_tokens = usage["n_input_tokens"]
+        context.n_cache_tokens = usage["n_cache_tokens"]
+        context.n_output_tokens = usage["n_output_tokens"]
+        cost = atif.proxy_cost(self.logs_dir)
+        if cost is None:
+            cost = usage.get("cost_usd")
+        if cost is not None:
+            context.cost_usd = cost
 
     @with_prompt_template
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
