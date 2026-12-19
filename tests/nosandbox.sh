@@ -1,9 +1,10 @@
 #!/bin/bash
 # What awl does without a working sandbox: it never runs the model's commands unsandboxed on
-# its own. Usage: tests/nosandbox.sh [path/to/awl] [off blocked missing]
+# its own. With AWL_SANDBOX unset, awl -p stops before its first request (exit 2) and says why;
+# AWL_SANDBOX=on runs anyway and refuses each command. Usage: tests/nosandbox.sh [path/to/awl] [off blocked missing]
 #   off      AWL_SANDBOX=off: the user's choice; commands run, the env allowlist still applies
-#   blocked  bwrap is there but cannot start (user namespaces refused): commands are refused
-#   missing  no /usr/bin/bwrap (run this one on a host without bubblewrap): commands are refused
+#   blocked  bwrap is there but cannot start (user namespaces refused): -p stops, or commands are refused
+#   missing  no /usr/bin/bwrap (run this one on a host without bubblewrap): -p stops, or commands are refused
 # Default: off blocked.
 set -u
 AWL=$(realpath "${1:-zig-out/bin/awl}")
@@ -36,6 +37,7 @@ tool_run() (
   printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$CALLS" >"$W/tool.json"
   serve "$W/tool.json"
   (cd "$W/proj" && env "${envs[@]}" "$@" "$AWL" -p tools >"$W/out" 2>&1)
+  echo $? >"$W/rc"
   stop
   python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG" 2>/dev/null
 )
@@ -54,6 +56,31 @@ refused() { # NAME REASON-PATTERN
   [ ! -e "$W/ran.txt" ] && [ ! -e "$W/bg.txt" ] && ! grep -q 'BASH-ran\|:1:needle here' <<<"$got" && ok "$1: no command ran (bash, background, a search through bash)" || bad "$1: a command ran" "$got"
   [ "$(grep -c "$2" <<<"$got")" -ge 3 ] && ok "$1: each refusal says why and what the user can do" || bad "$1: refusal text" "$got"
   grep -q '1→needle here' <<<"$got" && ! grep -q SECRETKEY <<<"$got" && [ ! -e "$W/outside.txt" ] && [ -e "$W/proj/inside.txt" ] && ok "$1: read/write still follow the path rules" || bad "$1: path rules" "$got"
+}
+
+# stopped NAME REASON-PATTERN [VAR=val...] [-- wrapper...]: AWL_SANDBOX unset, so awl -p stops before
+# its first request (exit 2), says why and the ways on, and its JSON result and summary carry the same error.
+stopped() {
+  local name=$1 why=$2 envs=() rc
+  shift 2
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  [ $# -gt 0 ] && shift
+  printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$CALLS" >"$W/tool.json"
+  serve "$W/tool.json"
+  rm -f "$W/sum.json"
+  (cd "$W/proj" && env "${envs[@]}" AWL_SUMMARY="$W/sum.json" "$@" "$AWL" -p tools --output-format json >"$W/stdout" 2>"$W/err")
+  rc=$?
+  stop
+  sleep 0.3
+  [ $rc = 2 ] && [ ! -s "$LOG" ] && [ ! -e "$W/ran.txt" ] && ! ls "$XDG_STATE_HOME"/awl/sessions/view-* 2>/dev/null && ok "$name: awl -p stops before its first request (exit 2), and leaves no view file" || bad "$name: stops first" "exit $rc, $(wc -l <"$LOG") requests; $(ls "$XDG_STATE_HOME"/awl/sessions); $(cat "$W/err")"
+  grep -q "stopped before its first request: .*$why.*AWL_SANDBOX=off in a throwaway container.*AWL_SANDBOX=docker.*AWL_SANDBOX=on" "$W/err" && [ "$(grep -c . "$W/err")" = 1 ] && ok "$name: one line on stderr says why, and AWL_SANDBOX=off, docker or on" || bad "$name: message" "$(cat "$W/err")"
+  python3 - "$W/stdout" "$W/sum.json" "$why" <<'EOF2' && ok "$name: the JSON result and AWL_SUMMARY carry the same error" || bad "$name: JSON" "$(cat "$W/stdout" "$W/sum.json")"
+import json, re, sys
+r = json.loads(open(sys.argv[1]).read())
+s = json.load(open(sys.argv[2]))
+assert r["status"] == "ERROR" and re.search(sys.argv[3], r["error"]) and "AWL_SANDBOX=off" in r["error"], r
+assert s["status"] == "error" and s["exit"] == 2 and s["steps"] == 0 and s["error"] == r["error"], s
+EOF2
 }
 
 for mode in "$@"; do
@@ -77,12 +104,15 @@ for mode in "$@"; do
     # shellcheck disable=SC2016
     block='echo 0 >/proc/sys/user/max_user_namespaces && exec "$@"'
     if unshare -Ur sh -c "$block" sh true 2>/dev/null; then
-      got=$(tool_run -- unshare -Ur sh -c "$block" sh)
-      refused "sandbox cannot start" 'not run: the sandbox did not start'
+      stopped "sandbox cannot start" 'which cannot start here' -- unshare -Ur sh -c "$block" sh
+      got=$(tool_run AWL_SANDBOX=on -- unshare -Ur sh -c "$block" sh)
+      refused "sandbox cannot start, AWL_SANDBOX=on" 'not run: the sandbox did not start'
       grep -q 'AWL_SANDBOX=off' <<<"$got" && ok "sandbox cannot start: awl names AWL_SANDBOX=off and does not switch to it" || bad "sandbox cannot start: hint" "$got"
+      [ "$(grep -c 'the model.s commands are refused' "$W/out")" = 1 ] && ok "sandbox cannot start, AWL_SANDBOX=on: the person is told once, on stderr" || bad "sandbox cannot start: note" "$(cat "$W/out")"
     elif [ -x /usr/bin/bwrap ] && ! /usr/bin/bwrap --ro-bind / / true 2>/dev/null; then
-      got=$(tool_run) # bubblewrap is already blocked on this host: the real thing
-      refused "sandbox cannot start (this host)" 'not run: the sandbox did not start'
+      stopped "sandbox cannot start (this host)" 'which cannot start here' # bubblewrap is already blocked on this host: the real thing
+      got=$(tool_run AWL_SANDBOX=on)
+      refused "sandbox cannot start (this host), AWL_SANDBOX=on" 'not run: the sandbox did not start'
     else
       skip "blocked: cannot forbid nested user namespaces here (unshare -Ur)"
     fi
@@ -91,8 +121,13 @@ for mode in "$@"; do
     if [ -e /usr/bin/bwrap ]; then
       bad "missing" "this host has /usr/bin/bwrap; run this mode where bubblewrap is not installed"
     else
-      got=$(tool_run)
-      refused "no bubblewrap" 'not run: awl runs the model.s commands in a bubblewrap sandbox and /usr/bin/bwrap is missing'
+      stopped "no bubblewrap" '/usr/bin/bwrap is missing'
+      got=$(tool_run AWL_SANDBOX=on)
+      refused "no bubblewrap, AWL_SANDBOX=on" 'not run: awl runs the model.s commands in a bubblewrap sandbox and /usr/bin/bwrap is missing'
+      # Supervised and Auto-accept edits refuse every command under -p anyway: nothing to stop for
+      reset
+      got=$(tool_run AWL_MODE=edits)
+      [ "$(cat "$W/rc")" = 0 ] && grep -q '1→needle here' <<<"$got" && [ -e "$W/proj/inside.txt" ] && ! grep -q BASH-ran <<<"$got" && ok "no bubblewrap, AWL_MODE=edits: the run goes on (commands are refused by the mode)" || bad "no bubblewrap, edits" "exit $(cat "$W/rc"): $got"
     fi
     ;;
   *) bad "mode" "unknown: $mode" ;;

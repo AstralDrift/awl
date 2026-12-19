@@ -26,7 +26,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_SYSTEM` | built in | file with a replacement system prompt |
 | `AWL_PROFILE` | auto | the per-model profile: `auto` (awl's built-in table, by model id; empty for now), `off`, or a file whose text is added to the end of the system prompt ([using.md](using.md#what-it-loads)) |
 | `AWL_AGENTS` | on | `off` loads no AGENTS.md files (clean evals and benchmarks) |
-| `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (no bubblewrap: some containers). `docker`: they run in a Docker container instead of bubblewrap (stock Ubuntu 24.04 without sudo: [safety.md](safety.md#the-docker-sandbox)). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
+| `AWL_SANDBOX` | on | `off`: the model's commands run unsandboxed (only in a throwaway container or VM: [safety.md](safety.md#running-awl-in-a-benchmark-or-ci-container)). Unset, `awl -p` stops before its first request where bubblewrap is missing or cannot start; `on`, set, runs it anyway with every command refused. `docker`: they run in a Docker container instead of bubblewrap (stock Ubuntu 24.04 without sudo: [safety.md](safety.md#the-docker-sandbox)). WSL2 runs the sandbox; WSL1 is not supported. See [safety.md](safety.md) |
 | `AWL_SANDBOX_IMAGE` | ubuntu:24.04 | With `AWL_SANDBOX=docker`: the image commands run in; installed already (awl never pulls), run by its ID |
 | `AWL_SANDBOX_MEMORY` | 4096 | With `AWL_SANDBOX=docker`: MiB of memory, no swap |
 | `AWL_SANDBOX_CPUS` | unset | With `AWL_SANDBOX=docker`: CPUs (`1.5`); unset: no limit |

@@ -63,7 +63,7 @@ const usage =
     \\     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
     \\     AWL_ADVISOR_MAX (advisor calls per prompt, default 3; docs/advisor.md)
     \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,think,tokens,branch,dir,session,agents or off)
-    \\     AWL_SANDBOX (off: no sandbox; docker: a Docker container, docs/safety.md) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
+    \\     AWL_SANDBOX (off: no sandbox; docker: a Docker container; on: -p runs where it cannot start, commands refused; docs/safety.md) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
     \\     AWL_SANDBOX_IMAGE AWL_SANDBOX_MEMORY AWL_SANDBOX_CPUS AWL_SANDBOX_PIDS AWL_SANDBOX_FILE_SIZE AWL_SANDBOX_TMP (docker's limits)
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
@@ -338,6 +338,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         error.Unreadable => "cannot read its SKILL.md",
     } })) else null;
     const sent = if (kind != null) ex.items() else p;
+    if (prompt != null and !bg and !tools.subagent) sandboxGate(json);
     agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
     if (bg) return background(sent);
     if (prompt != null) {
@@ -500,6 +501,25 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
         ms / 1000, ms % 1000 / 10, agent.tokens_in, agent.tokens_out, agent.tokens_in + agent.tokens_out,
     });
     sys.writeAll(sys.stdout, w.items()) catch {};
+}
+
+/// awl -p, AWL_SANDBOX unset, in a mode that runs commands: where the sandbox cannot run them, stop
+/// before the first request (exit 2) rather than spend the run on refused commands. awl never runs
+/// them unsandboxed on its own: AWL_SANDBOX=off is the person's choice (docs/safety.md, "Running awl
+/// in a benchmark or CI container"), and AWL_SANDBOX=on keeps the run going with commands refused.
+/// Late in main, so the sandbox it starts hides the session folder and what MCP keeps.
+noinline fn sandboxGate(json: bool) void {
+    const sandbox = @import("sandbox.zig");
+    if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) return; // the others refuse every command under -p
+    const why = sandbox.unusable() orelse {
+        if (tools.mode == .plan) sandbox.stop(); // each plan-mode command runs in a sandbox of its own
+        return;
+    };
+    ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{why});
+    if (json) jsonResult(.failed, sys.nowNs());
+    summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
+    session.dropView();
+    sys.exit(2);
 }
 
 /// Omarchy Local AI keeps its gateway key here.

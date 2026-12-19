@@ -24,6 +24,7 @@ pub var missing = false; // wanted but no bwrap (or docker CLI): the model's com
 /// docker.zig) with the same mounts, for hosts that cannot run bubblewrap.
 pub var backend: enum { bwrap, docker } = .bwrap;
 pub var enforce = false; // path rules apply (everything but AWL_SANDBOX=off)
+pub var chosen = false; // AWL_SANDBOX is set: awl -p runs even where the sandbox cannot (unusable)
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
 var extra_rw: []const u8 = ""; // gitReady: /undo's shadow repository, writable in that sandbox
@@ -858,6 +859,7 @@ pub fn setup(project_root: []const u8) void {
     home = if (h.len > 0 and h[0] == '/') resolve(h, &home_b) else "";
     if (kindOf(home) != linux.S.IFDIR) home = ""; // a service user's /nonexistent: nothing there to hide
     const mode = sys.getenv("AWL_SANDBOX") orelse "on";
+    chosen = if (sys.getenv("AWL_SANDBOX")) |v| v.len > 0 else false;
     enforce = !std.mem.eql(u8, mode, "off");
     backend = if (std.mem.eql(u8, mode, "docker")) .docker else .bwrap;
     if (backend == .docker) dockerSetup();
@@ -1229,6 +1231,23 @@ pub fn describe(buf: []u8) []const u8 {
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
     return std.fmt.bufPrint(buf, "sandbox:{s} writes only to the project{s}, {s} and caches;{s}{s} network {s}", .{ in_docker, if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (backend == .docker and docker.config.tmp_mb > 0) "a /tmp of its own" else "/tmp", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox: on";
+}
+
+/// awl -p with AWL_SANDBOX unset: why bubblewrap cannot run the model's commands here (missing, or it
+/// does not start), or null. It starts the session sandbox to find out, as the first command would
+/// (main.zig calls this once everything it hides exists); a sandbox that starts stays up for it.
+/// A problem with AWL_SANDBOX_HIDE is not one: it is the user's to fix, already said at the start.
+pub fn unusable() ?[]const u8 {
+    if (chosen or !enforce or backend != .bwrap) return null;
+    if (missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
+    if (hideProblem() != null) return null;
+    const why = ready() orelse return null;
+    const S = struct {
+        var b: [600]u8 = undefined;
+    };
+    const pre = "the sandbox did not start: ";
+    const w = if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
+    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s})", .{w}) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
 }
 
 /// Why the model's commands are refused when the sandbox is wanted but cannot run.

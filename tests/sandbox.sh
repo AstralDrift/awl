@@ -1061,8 +1061,11 @@ import socket, sys
 open(sys.argv[1] + "/file", "w").close()
 for i in range(800):
     s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); s.close()' "$MANY"
-got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
+# AWL_SANDBOX=on: unset, awl -p would stop before its first request (tests/nosandbox.sh), and the refusal is the check here
+got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX=on "${own[@]}")
 grep -q 'too many paths to hide' <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "more sockets than can be hidden: the sandbox refuses to start" || bad "socket overflow" "$got"
+got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}" 2>/dev/null) # no request: nothing to print
+[ -z "$got" ] && grep -q 'stopped before its first request: .*too many paths to hide' "$W/terr" && ok "more sockets than can be hidden, AWL_SANDBOX unset: awl -p stops before its first request" || bad "socket overflow, unset" "$(cat "$W/terr"); $got"
 "${own[@]}" rm -rf "$MANY"
 
 # Background agents (issue #10). Agent B (ask mode) gets a message saying "/mode auto" and is told yes twice

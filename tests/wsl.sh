@@ -107,18 +107,18 @@ finish() {
 }
 
 # ---- WSL1 is not supported: no user namespaces, so no sandbox, and its kernel lacks system
-# calls awl needs. awl must refuse the model's commands and say why.
+# calls awl needs. awl must not run the model's commands (awl -p stops before it starts) and say why.
 if [ $kind = 1 ]; then
   echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"I=INSIDE; echo $I-ran"}}]},{"content":"Done."}]' >"$W/wsl1.json"
   run wsl1 "$W/proj"
   if grep -q 'INSIDE-ran' "$W/wsl1.results"; then
     bad "WSL1: fails closed" "the model's command ran: $(head -3 "$W/wsl1.results")"
-  elif grep -qi 'sandbox' "$W/wsl1.results"; then
-    ok "WSL1: fails closed (the model's command is refused)"
+  elif grep -qi 'sandbox' "$W/wsl1.results" "$W/wsl1.out"; then
+    ok "WSL1: fails closed (awl -p stops before it starts, or the model's command is refused)"
   else
     bad "WSL1: fails closed" "no command ran but no refusal either: $(head -3 "$W/wsl1.results" "$W/wsl1.out")"
   fi
-  line "          awl said: $(grep -i -m1 'sandbox' "$W/wsl1.results" | cut -c1-200)"
+  line "          awl said: $(cat "$W/wsl1.results" "$W/wsl1.out" | grep -i -m1 'sandbox' | cut -c1-200)"
   if grep -qiE 'WSL ?1|WSLv1' "$W/wsl1.results" "$W/wsl1.out"; then
     ok "WSL1: the refusal names WSL1"
   else

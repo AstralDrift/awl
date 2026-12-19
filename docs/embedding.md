@@ -33,7 +33,7 @@ the model gets says why (see [Tool results](#tool-results)).
 |---|---|
 | 0 | The model finished: a reply with no tool calls. |
 | 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), the model could not be reached or kept failing after retries, or it wrote its tool calls as text three times in a row (the server's tool-call parser did not read them). At the step limit awl first asks for one last report with tools off. |
-| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
+| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, a session another awl holds, or, with `AWL_SANDBOX` unset in Auto, Full access or Plan mode, a sandbox that cannot run the model's commands (`/usr/bin/bwrap` missing, or bubblewrap does not start; see [below](#environment)). |
 | 130 | SIGINT: the running command was stopped and the run ended. |
 | 134 | awl itself failed (a panic); the message is on stderr. Please report it. |
 
@@ -65,8 +65,12 @@ never reaches them, and neither does a variable of your own: pass what a command
 or through `AGENTS.md`. This holds with `AWL_SANDBOX=off` too (tested in `tests/nosandbox.sh`).
 
 `awl -h` lists the other settings. Leave `AWL_SANDBOX` unset: awl then runs every command in its own
-bubblewrap sandbox with no network, and refuses commands when `/usr/bin/bwrap` is missing or cannot
-start.
+bubblewrap sandbox with no network. Where `/usr/bin/bwrap` is missing or bubblewrap cannot start, `-p` in
+Auto, Full access or Plan mode stops before its first request with exit status 2 and the reason on stderr
+(also in `--output-format json`'s `error` and the summary's), rather than run with every command refused.
+`AWL_SANDBOX=on` keeps the run going with each command refused (`not run: …`), as before this check; a
+benchmark or CI container that is thrown away after the run can set `AWL_SANDBOX=off`
+([safety.md](safety.md#running-awl-in-a-benchmark-or-ci-container) says what that leaves unprotected).
 
 `AWL_NETWORK=off` is a policy on what commands ask for. Commands are actually kept off the network by
 awl's sandbox (bubblewrap with its own network namespace). With `AWL_SANDBOX=off` there is no sandbox,
@@ -280,7 +284,7 @@ A call that did not run has one of these results instead. Each opening is stable
 
 | Result starts with | Cause |
 |---|---|
-| `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…`. |
+| `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
 | `[not run: ` | The reply was cut off by the token limit inside this call. |
 | `[skipped: ` | An earlier call in the same reply was interrupted. |
 | `not written: ` | `write`/`edit` outside the sandbox's writable paths, or to a guarded file (`.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md`, `.agents`) with nobody to approve. |
@@ -294,5 +298,7 @@ A call that did not run has one of these results instead. Each opening is stable
 ## Running awl inside another sandbox
 
 awl's command sandbox cannot start inside some outer sandboxes (nested user namespaces, a covered
-`/proc`). Commands then fail closed with `not run: the sandbox did not start: …`; awl never runs them
+`/proc`). With `AWL_SANDBOX` unset, `awl -p` then stops before its first request (exit 2); with
+`AWL_SANDBOX=on`, set by an embedder that wants the run without commands, commands fail closed with
+`not run: the sandbox did not start: …`. awl never runs them
 unsandboxed on its own. The options, and their risks, are in [nested-sandbox.md](nested-sandbox.md).
