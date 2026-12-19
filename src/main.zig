@@ -254,6 +254,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (deadline orelse sys.getenv("AWL_DEADLINE")) |d| {
         const at = d.len > 0 and d[0] == '@';
         const v = std.fmt.parseInt(u32, d[@intFromBool(at)..], 10) catch die("AWL_DEADLINE (--deadline) must be whole seconds or @UNIX_TIME, not \"{s}\"", .{d});
+        if (at and v == 0) die("AWL_DEADLINE (--deadline) must be whole seconds or @UNIX_TIME, not \"{s}\"", .{d});
         if (at) agent.deadline_at = v else agent.deadline_s = v;
     }
     agent.deadline_wrap = num("AWL_DEADLINE_WRAP", u64, 80);

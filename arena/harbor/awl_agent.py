@@ -29,19 +29,33 @@ def agent_time_left() -> float | None:
     """Seconds left on the asyncio timeout Harbor runs this agent under (asyncio.wait_for, or Harbor's
     wait_for_real_time): the innermost Timeout whose task is this one. Harbor does not hand an agent its
     timeout, so it is read from the event loop's timers (CPython's own attributes); None if none is found."""
-    loop, me = asyncio.get_running_loop(), asyncio.current_task()
-    left = [h.when() - loop.time() for h in getattr(loop, "_scheduled", ())
-            if not h.cancelled() and isinstance(t := getattr(getattr(h, "_callback", None), "__self__", None), asyncio.Timeout)
-            and getattr(t, "_task", None) is me]
-    return min(left, default=None)
+    try:  # CPython internals (asyncio.Timeout is 3.11+): a change there only loses the deadline, never the run
+        loop, me = asyncio.get_running_loop(), asyncio.current_task()
+        left = [h.when() - loop.time() for h in getattr(loop, "_scheduled", ())
+                if not h.cancelled() and isinstance(t := getattr(getattr(h, "_callback", None), "__self__", None), asyncio.Timeout)
+                and getattr(t, "_task", None) is me]
+        return min(left, default=None)
+    except Exception:
+        return None
 
 
-def deadline_env(setting: str | None, left: float | None) -> dict:
-    """AWL_DEADLINE for AWL_TB_DEADLINE (`setting`) and the time Harbor gives the agent (`left`, seconds)."""
+def deadline_env(setting: str | None, left: float | None, warn=lambda msg: None) -> dict:
+    """AWL_DEADLINE for AWL_TB_DEADLINE (`setting`) and the time Harbor gives the agent (`left`, seconds).
+    A setting it cannot use only loses the deadline, never the trial: `warn` says why."""
+    setting = (setting or "").strip().lower()
     if not setting or setting == "off" or left is None:
         return {}
-    margin = 30 if setting == "on" else int(setting)
-    return {"AWL_DEADLINE": str(max(int(left) - margin, 1))}
+    try:
+        margin = 30 if setting == "on" else int(setting)
+    except ValueError:
+        margin = -1
+    if margin < 0:
+        warn(f"AWL_TB_DEADLINE is on, off or a margin in whole seconds, not {setting!r}: no deadline")
+        return {}
+    if margin >= int(left):
+        warn(f"AWL_TB_DEADLINE's margin of {margin} s is not less than the agent's {int(left)} s: no deadline")
+        return {}
+    return {"AWL_DEADLINE": str(int(left) - margin)}
 
 
 class Awl(BaseInstalledAgent):
@@ -74,11 +88,11 @@ class Awl(BaseInstalledAgent):
         # Any other AWL_* setting on the host (AWL_THINK_MAX, AWL_REASONING, ...) goes into the container too.
         # AWL_TB_DEADLINE: the time Harbor gives this run, less a margin for its teardown, so awl writes its final
         # report before Harbor kills it. Read now, at the start of the run, when the clock is already counting.
-        setting = os.environ.get("AWL_TB_DEADLINE")
+        setting = (os.environ.get("AWL_TB_DEADLINE") or "").strip().lower()
         left = agent_time_left() if setting and setting != "off" else None
         if setting and setting != "off" and left is None:
             self.logger.warning("AWL_TB_DEADLINE: no agent timeout found in Harbor's event loop; awl runs without a deadline")
-        env.update(deadline_env(setting, left))
+        env.update(deadline_env(setting, left, self.logger.warning))
         env.update({k: v for k, v in os.environ.items()
                     if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_TB_URL", "AWL_TB_MODEL", "AWL_KEY", "AWL_URL", "AWL_MODEL", "AWL_TB_DEADLINE", "AWL_SANDBOX")})
         # The task container is the sandbox: it has no bwrap (tasks install packages) and is thrown away
