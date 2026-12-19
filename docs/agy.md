@@ -71,7 +71,9 @@ awl runs, in the folder it started in:
   files (`.git`, `AGENTS.md`, `.agents/`) are not guarded from agy. Use git.
 - agy's commands run in agy's sandbox (if any), not awl's, with your network and your home folder.
 - The model's own commands still cannot read `~/.gemini`, where agy keeps its login.
-- A folder with no `AGENTS.md` gives awl its `GEMINI.md` (Gemini CLI's and agy's name) instead.
+- A folder with no `AGENTS.md` gives awl its `GEMINI.md` (Gemini CLI's and agy's name) instead, in a
+  trusted folder only. agy reads the folder's own `GEMINI.md` and `AGENTS.md` itself, whatever awl
+  decided, and its answer comes back to awl's model; so does a CLI in `AWL_ADVISOR_CMD` that reads them.
 
 ## Gemini through an API
 

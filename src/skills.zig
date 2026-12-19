@@ -154,27 +154,18 @@ pub var untrusted_agents: usize = 0;
 /// "2 skills, 1 prompt file and 1 AGENTS.md file": what an untrusted folder holds, for the
 /// question and the notices. Only the kinds it has are named.
 pub fn offText(buf: []u8, n: usize, np: usize, na: usize) []const u8 {
-    var pb: [3][40]u8 = undefined;
-    var parts: [3][]const u8 = undefined;
-    var k: usize = 0;
-    if (n > 0) {
-        parts[k] = std.fmt.bufPrint(&pb[k], "{d} skill{s}", .{ n, if (n == 1) "" else "s" }) catch "";
-        k += 1;
+    const counts = [3]usize{ n, np, na };
+    const names = [3][]const u8{ "skill", "prompt file", "AGENTS.md file" };
+    const kinds = @as(usize, @intFromBool(n > 0)) + @intFromBool(np > 0) + @intFromBool(na > 0);
+    var len: usize = 0;
+    var seen: usize = 0;
+    for (counts, names) |c, name| {
+        if (c == 0) continue;
+        seen += 1;
+        const join: []const u8 = if (seen == 1) "" else if (seen == kinds) " and " else ", ";
+        len += (std.fmt.bufPrint(buf[len..], "{s}{d} {s}{s}", .{ join, c, name, if (c == 1) "" else "s" }) catch return buf[0..len]).len;
     }
-    if (np > 0) {
-        parts[k] = std.fmt.bufPrint(&pb[k], "{d} prompt file{s}", .{ np, if (np == 1) "" else "s" }) catch "";
-        k += 1;
-    }
-    if (na > 0) {
-        parts[k] = std.fmt.bufPrint(&pb[k], "{d} AGENTS.md file{s}", .{ na, if (na == 1) "" else "s" }) catch "";
-        k += 1;
-    }
-    return switch (k) {
-        0 => "",
-        1 => std.fmt.bufPrint(buf, "{s}", .{parts[0]}) catch "",
-        2 => std.fmt.bufPrint(buf, "{s} and {s}", .{ parts[0], parts[1] }) catch "",
-        else => std.fmt.bufPrint(buf, "{s}, {s} and {s}", .{ parts[0], parts[1], parts[2] }) catch "",
-    };
+    return buf[0..len];
 }
 
 /// Whether `trust_file` (one project root per line) names `root`.

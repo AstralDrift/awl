@@ -354,7 +354,8 @@ assert f"# AGENTS.md from {sys.argv[2]}/above/outer\n" in m, m[-400:]
 EOF2
 stop
 serve "$W/ag.json"
-err=$(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi 2>&1 >/dev/null)
+mkdir -p "$W/aghome" # no skills of the caller's own, whose notes would join the stderr line
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi 2>&1 >/dev/null)
 python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "an untrusted folder's AGENTS.md is not loaded: the user's own is, and -p says how many it left off" || bad "untrusted AGENTS.md" "see above"
 import sys
 m, e = sys.argv[1], sys.argv[2]
@@ -367,7 +368,7 @@ mkdir -p "$W/tcfg-ag/awl"
 cp "$W/cfg/awl/AGENTS.md" "$W/tcfg-ag/awl/"
 echo "$W/above/outer" >"$W/tcfg-ag/awl/trusted"
 serve "$W/ag.json"
-err=$(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/tcfg-ag "$AWL" -p hi 2>&1 >/dev/null)
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/tcfg-ag "$AWL" -p hi 2>&1 >/dev/null)
 python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "AGENTS.md: the root's line in the trust file loads it under -p, with no notice" || bad "trusted AGENTS.md" "see above"
 import sys
 m, e = sys.argv[1], sys.argv[2]
@@ -823,6 +824,27 @@ assert s["status"] == "done" and s["tool_calls"] == {"agent": 1}, s
 EOF2
 [ $rc -eq 0 ] && [ "$out" = "parent done" ] && [ ! -e "$W/sub/made.txt" ] && ok "agent tool: parent exit 0, its own reply, nothing written" || bad "agent tool run" "rc=$rc out=$out made: $(ls "$W/sub")"
 stop
+# 2i1. a subagent is trusted as its parent is: the project's AGENTS.md reaches it only when the parent ran with --trust
+mkdir -p "$W/subt/.git" "$W/subhome"
+echo "SUBT-RULE" >"$W/subt/AGENTS.md"
+cat >"$W/subt.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
+ {"content":"seen"},
+ {"content":"parent done"}]
+EOF2
+for t in untrusted --trust; do
+  serve "$W/subt.json"
+  if [ "$t" = --trust ]; then (cd "$W/subt" && HOME=$W/subhome "$AWL" --trust -p go >/dev/null 2>&1); else (cd "$W/subt" && HOME=$W/subhome "$AWL" -p go >/dev/null 2>&1); fi
+  python3 - "$LOG" "$t" <<'EOF2' && ok "agent tool: a subagent gets the project's AGENTS.md only when its parent is trusted ($t)" || bad "subagent trust ($t)" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 3, len(r)
+want = sys.argv[2] == "--trust"
+for q in r[:2]:  # the parent's first request, then the subagent's
+    assert ("SUBT-RULE" in q["messages"][0]["content"]) == want, q["messages"][0]["content"][-300:]
+EOF2
+  stop
+done
 # 2i2. agent with background: the call returns an id at once and the parent works on; the subagent's answer
 # comes later as a message (with its session, for a follow-up). The parent's second request arrives before the
 # subagent's first: it did not wait.

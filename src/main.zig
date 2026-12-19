@@ -383,12 +383,13 @@ noinline fn trustProject(root: []const u8, cwd: []const u8, flag: bool, ask: boo
         @import("skills.zig").project_trusted = true;
         return;
     }
+    const na = agent.projectAgentsFiles(root, cwd);
     var rb: [4200]u8 = undefined;
     const sk = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{root}) catch return;
-    if (sys.exists(sk) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/prompts", .{root}) catch return) or agent.projectAgentsFiles(cwd) > 0) trustExisting(root, cwd, ask);
+    if (na > 0 or sys.exists(sk) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/prompts", .{root}) catch return)) trustExisting(root, na, ask);
 }
 
-noinline fn trustExisting(root: []const u8, cwd: []const u8, ask: bool) void {
+noinline fn trustExisting(root: []const u8, na: usize, ask: bool) void {
     const skills = @import("skills.zig");
     var rb: [4200]u8 = undefined;
     var pb: [4200]u8 = undefined;
@@ -404,7 +405,6 @@ noinline fn trustExisting(root: []const u8, cwd: []const u8, ask: bool) void {
     if (skills.project_trusted) return;
     const n = skills.count(sk);
     const np = @import("prompts.zig").count(pr);
-    const na = agent.projectAgentsFiles(cwd);
     if (n + np + na > 0 and ask) skills.project_trusted = askTrust(root, n, np, na, tp);
     if (!skills.project_trusted) {
         skills.untrusted = n;
@@ -425,7 +425,7 @@ fn askTrust(root: []const u8, n: usize, np: usize, na: usize, trust_path: []cons
     // the trust file is one root a line: a path with a line break would trust another folder
     const keep = std.mem.indexOfAny(u8, root, "\r\n") == null;
     const always: [2][]const u8 = if (keep) .{ "a: always for ", skills.clean(&c2, root) } else .{ "a: this time only, a path with a line break is not kept", "" };
-    const q = std.fmt.bufPrint(&qb, "{s} has {s} written by this repository's authors. Loaded, AGENTS.md goes into the system prompt, the model is told of the skills, and /NAME sends a prompt file.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np, na), always[0], always[1] }) catch return false;
+    const q = std.fmt.bufPrint(&qb, "{s} has {s} written by this repository's authors; loaded, they reach the model.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np, na), always[0], always[1] }) catch return false;
     sys.writeAll(sys.stdout, q) catch {};
     var ab: [64]u8 = undefined;
     const got = sys.read(sys.stdin, &ab) catch 0;

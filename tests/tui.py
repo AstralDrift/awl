@@ -1385,6 +1385,14 @@ def welcome_owl():
         pid, f, out, until = run(40, 100, ("--trust",))
         check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
+        pid, f, out, until = run(40, 100)  # untrusted: the question comes before any prompt
+        check("an untrusted folder's AGENTS.md: asked about before the TUI starts",
+              until(b"Load them? y: this time") and b"has 1 AGENTS.md file written by this repository" in out[0], out[0][-400:])
+        os.write(f, b"n\r")
+        until("\u203a ".encode())
+        check("... n: the welcome says it is off, not loaded",
+              b"repo 1 AGENTS.md file off (untrusted)" in plain(out[0]) and b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
     finally:
         srv_o.kill()
 

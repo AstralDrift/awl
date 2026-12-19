@@ -483,10 +483,9 @@ fn addAgentsMd(cwd: []const u8) void {
 }
 
 /// How many project AGENTS.md (or GEMINI.md) files addAgentsMd would load: one for each folder
-/// from the git root down to `cwd` that has one (outside a repository, `cwd` only), a hidden one
-/// (AWL_SANDBOX_HIDE) not counted. main.zig asks about them as it does about the project's skills.
-pub fn projectAgentsFiles(cwd: []const u8) usize {
-    const root = projectRoot(cwd);
+/// from `root` (projectRoot) down to `cwd` that has one, a hidden one (AWL_SANDBOX_HIDE) not
+/// counted. main.zig asks about them as it does about the project's skills.
+pub fn projectAgentsFiles(root: []const u8, cwd: []const u8) usize {
     var pb: [4200]u8 = undefined;
     var n: usize = 0;
     var d = cwd;
