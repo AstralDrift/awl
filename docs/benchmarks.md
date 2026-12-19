@@ -25,6 +25,11 @@ can be trusted (`arena/stats.py`, tested by `python3 arena/test_stats.py`):
   `timeout` and `check` (the task's check said no) are model or harness failures.
 - **Baseline flags:** a median is marked `!` only when it is more than 10% worse than the
   baseline and the gap is larger than the run-to-run spread.
+- **Frontier score:** when a file has two or more harnesses, `report.py` prints a 0-100
+  lift of each harness past the others, weighing pass rate against median tokens
+  (`arena/frontier.py`, tested by `python3 arena/test_frontier.py`). A result scores only
+  for the part of that rectangle no other harness already covers. A tier whose baselines
+  leave under 5% of the area is not scored.
 
 - **Tasks that split the harnesses:** a second pass line over only the tasks where the harnesses
   differ. Tasks every harness passed or every one failed say nothing about the gap, but leaving
@@ -50,6 +55,7 @@ no model.
     python3 arena/run.py t3 --h "awl" --tasks flaky,refactor  # one harness, chosen tasks
     python3 arena/status.py                                   # progress of a running arena
     python3 arena/report.py [results.jsonl] [--accept]        # the table for a finished run
+    python3 arena/frontier.py RESULTS.jsonl [--baseline H ...] [--by tokens|wall]
 
 - Tiers (`arena/tiers.txt`): `t1` and `t2` are short fixes, `t3` real coding and build tasks,
   `t4` long tasks, `t5` 40 to 100 steps in a small context window, `t6` tasks that stress the

@@ -8,8 +8,9 @@ Medians use passing runs only (a timeout would otherwise dominate); pass is over
 infra failures (a run that stalled or sent no model request: arena/stats.py), which are counted
 apart. A metric more than 10% worse than the baseline is flagged only when the gap is also larger
 than the run-to-run spread (median absolute deviation for medians, the minimum detectable effect
-for the pass rate), so one slow run does not turn a cell red. Under the table: each pass rate with
-its 95% Wilson interval, and for every pair of harnesses, the tasks only one of them passed.
+for the pass rate), so one slow run does not turn a cell red. Under the table: the frontier
+score when two or more harnesses ran (arena/frontier.py), then each pass rate with its 95%
+Wilson interval, and for every pair of harnesses, the tasks only one of them passed.
 """
 import glob
 import json
@@ -18,6 +19,7 @@ import statistics
 import sys
 
 import stats
+import frontier
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 files = [a for a in sys.argv[1:] if a.endswith(".jsonl")] or [max(glob.glob(os.path.join(ROOT, "results", "*.jsonl")))]
@@ -98,6 +100,9 @@ for h in harnesses:
         else:
             line += f"{cell:>12}"
     print(line)
+
+if len(harnesses) > 1:
+    frontier.print_scores(rows, meta)
 
 print("\npass rate (95% Wilson interval; infra failures left out and counted apart)")
 for h in harnesses:
