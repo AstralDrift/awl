@@ -461,6 +461,9 @@ fn addAgentsMd(cwd: []const u8) void {
     if (cfg_dir) |d| addAgentsFile(d, &used);
     const user_bytes = used;
     defer project_agents_md = used > user_bytes;
+    // The project's files are text whoever wrote the repository put in front of the model: they
+    // load in a trusted folder only, as its skills and prompt files do (main.zig decides).
+    if (!skills.project_trusted) return;
     const root = projectRoot(cwd);
     var ends: [64]usize = undefined; // cwd[0..ends[i]] are the directories, innermost first
     var n: usize = 0;
@@ -477,6 +480,31 @@ fn addAgentsMd(cwd: []const u8) void {
         k -= 1;
         addAgentsFile(cwd[0..ends[k]], &used);
     }
+}
+
+/// How many project AGENTS.md (or GEMINI.md) files addAgentsMd would load: one for each folder
+/// from `root` (projectRoot) down to `cwd` that has one, a hidden one (AWL_SANDBOX_HIDE) not
+/// counted. main.zig asks about them as it does about the project's skills.
+pub fn projectAgentsFiles(root: []const u8, cwd: []const u8) usize {
+    if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return 0; // none loads: nothing to ask about
+    var pb: [4200]u8 = undefined;
+    var n: usize = 0;
+    var d = cwd;
+    var k: usize = 0;
+    while (k < 64) : (k += 1) {
+        const sep: []const u8 = if (d.len > 0 and d[d.len - 1] == '/') "" else "/";
+        for ([_][]const u8{ "AGENTS.md", "GEMINI.md" }) |name| {
+            const p = std.fmt.bufPrint(&pb, "{s}{s}{s}", .{ d, sep, name }) catch break;
+            if (!sandbox.userHidden(p) and sys.exists(p)) {
+                n += 1;
+                break;
+            }
+        }
+        if (d.len <= root.len) break;
+        const i = std.mem.lastIndexOfScalar(u8, d, '/') orelse break;
+        d = if (i == 0) cwd[0..1] else d[0..i];
+    }
+    return n;
 }
 
 fn addAgentsFile(dir: []const u8, used: *usize) void {

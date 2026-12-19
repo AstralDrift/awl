@@ -62,9 +62,9 @@ run() { # harness
       [ -n "$last" ] && [ $((now - last)) -gt 300 ] && why="STALLED: no request for 300 s"
       if [ -n "$why" ]; then
         echo "dogfood: $h $why, stopping it" | tee -a "$out/summary.txt" >&2
-        pkill -INT -f "^$REPO/zig-out/bin/awl -p|^pi --provider omarchy-local" || true
+        pkill -INT -f "^$REPO/zig-out/bin/awl --trust -p|^pi --provider omarchy-local" || true
         sleep 5
-        pkill -KILL -f "^$REPO/zig-out/bin/awl -p|^pi --provider omarchy-local" || true
+        pkill -KILL -f "^$REPO/zig-out/bin/awl --trust -p|^pi --provider omarchy-local" || true
         break
       fi
       sleep 5
@@ -75,7 +75,7 @@ run() { # harness
   set +e
   if [ "$h" = awl ]; then
     (cd "$wd" && XDG_STATE_HOME=$out/state AWL_URL=$url AWL_KEY=dogfood AWL_MODEL=$MODEL \
-      timeout 1800 "$REPO/zig-out/bin/awl" -p "$(cat "$PROMPT_FILE")" >"$out/answer.md" 2>"$out/log.txt" </dev/null)
+      timeout 1800 "$REPO/zig-out/bin/awl" --trust -p "$(cat "$PROMPT_FILE")" >"$out/answer.md" 2>"$out/log.txt" </dev/null)
   else
     ARENA_CTX=262144 timeout 1800 "$HERE/adapters/$h.sh" "$wd" "$PROMPT_FILE" "$url" "$MODEL" >"$out/answer.md" 2>"$out/log.txt" </dev/null
   fi

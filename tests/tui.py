@@ -481,7 +481,7 @@ def lockdown():
     p8, f8 = pty.fork()
     if p8 == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port8}", AWL_MODE="auto"))
+        os.execve(AWL, [AWL, "--trust"], dict(env, AWL_URL=f"http://127.0.0.1:{port8}", AWL_MODE="auto"))  # its AGENTS.md loads without the question
     out = [b""]
 
     def until(pat, t=5.0):
@@ -1212,7 +1212,7 @@ def screens():
         p, f = pty.fork()
         if p == 0:
             os.chdir(proj)
-            os.execve(AWL, [AWL], dict(env5, **extra))
+            os.execve(AWL, [AWL, "--trust"], dict(env5, **extra))  # its AGENTS.md loads without the question
         fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         return p, f
 
@@ -1382,8 +1382,16 @@ def welcome_owl():
         check("welcome: AWL_SANDBOX=off says commands run unconfined", b"no sandbox: commands run unconfined" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
-        pid, f, out, until = run(40, 100)
+        pid, f, out, until = run(40, 100, ("--trust",))
         check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100)  # untrusted: the question comes before any prompt
+        check("an untrusted folder's AGENTS.md: asked about before the TUI starts",
+              until(b"Load them? y: this time") and b"has 1 AGENTS.md file written by this repository" in out[0], out[0][-400:])
+        os.write(f, b"n\r")
+        until("\u203a ".encode())
+        check("... n: the welcome says it is off, not loaded",
+              b"repo 1 AGENTS.md file off (untrusted)" in plain(out[0]) and b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
         close(pid)
     finally:
         srv_o.kill()
@@ -3865,7 +3873,7 @@ def approvals():
         t.close()
 
         edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "AGENTS.md", "old_string": "a", "new_string": "b"}}]}
-        t = Term([edit], args, (24, 100), {"AGENTS.md": "a\n"}, AWL_SANDBOX="on")
+        t = Term([edit], (*args, "--trust"), (24, 100), {"AGENTS.md": "a\n"}, AWL_SANDBOX="on")  # no trust question first
         check(tag + "a guarded file question names the file", t.ask() and t.shown() == os.path.realpath(os.path.join(t.d, "AGENTS.md")), t.shown()[-200:])
         t.close()
 

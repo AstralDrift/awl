@@ -325,14 +325,16 @@ gone when awl exits.
 - `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
   down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
   repository; outside one, only the working directory's file. A folder with no `AGENTS.md` gives its
-  `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none.
+  `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none. The project's own
+  files load only in a trusted folder, as its skills do (below): your own file always loads.
 - Skills in the Agent Skills format from `~/.agents/skills/` and `<project>/.agents/skills/`:
   only each skill's name and description go in the prompt; the model reads a `SKILL.md` when a task
   matches. A repository's own skills are text whoever wrote it puts in front of the model, so they load
-  only in a trusted folder, and so do its prompt files (`.agents/prompts/`): the TUI asks once (y: this time, a: always, kept as a line in
+  only in a trusted folder, and so do its prompt files (`.agents/prompts/`) and its `AGENTS.md` and `GEMINI.md`
+  files: the TUI asks once (y: this time, a: always, kept as a line in
   `~/.config/awl/trusted`, except a path with a line break, which is asked about each time; anything else: no, and the banner says how many it left off); `-p` and
-  background agents never ask and load them only with `--trust` or that line (a background agent started
-  from a TUI that loaded them gets them too). A skill without `name:` takes its folder's name; a name
+  background agents never ask and load them only with `--trust` or that line (a background agent or a
+  subagent started from an awl that loaded them gets them too). A skill without `name:` takes its folder's name; a name
   outside the spec (1-64 of a-z, 0-9, single inner hyphens) is warned about, and dropped when it could
   not be typed after `/skill:`; when two skills share a name the first wins (the project's before
   yours) and the note at start names both files; the same file reached through two links is one

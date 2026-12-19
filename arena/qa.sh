@@ -47,7 +47,7 @@ for _ in $(seq 100); do [ -s "$OUT/port" ] && break; sleep 0.05; done
 URL=http://127.0.0.1:$(cat "$OUT/port")
 
 T0=$(date +%s)
-(cd "$WD" && exec env "${ENV[@]}" XDG_STATE_HOME=$OUT/state AWL_URL=$URL "$BIN" ${CONT:+-c} -p "$PROMPT" \
+(cd "$WD" && exec env "${ENV[@]}" XDG_STATE_HOME=$OUT/state AWL_URL=$URL "$BIN" --trust ${CONT:+-c} -p "$PROMPT" \
   >"$OUT/answer-$TAG.md" 2>"$OUT/log-$TAG.txt" </dev/null) &
 AWL=$!
 (

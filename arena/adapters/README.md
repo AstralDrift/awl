@@ -6,7 +6,7 @@ Each one `exec`s the harness so the runner can measure its process tree.
 
 | Harness | Invocation | Notes |
 |---|---|---|
-| awl | `awl -p` | `AWL_URL`, `AWL_MODEL`, `AWL_KEY`. Thinking is the server default. |
+| awl | `awl --trust -p` | `AWL_URL`, `AWL_MODEL`, `AWL_KEY`. Thinking is the server default. `--trust` loads the task's AGENTS.md and skills, which the other harnesses read unasked. |
 | awl-plan | `awl -p` with `AWL_PLAN=on` | the plan A/B: bash takes `then` ([using.md](../../docs/using.md#planned-steps-awl_plan)); `arena/run.py t3 --h "awl awl-plan"` |
 | pi | `pi --print --no-session --thinking medium` | `PI_CODING_AGENT_DIR` with a generated models.json |
 | omp | `omp --print --auto-approve --approval-mode=yolo --no-session --thinking medium` | same models.json as pi |
