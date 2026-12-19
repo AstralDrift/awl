@@ -486,6 +486,7 @@ fn addAgentsMd(cwd: []const u8) void {
 /// from `root` (projectRoot) down to `cwd` that has one, a hidden one (AWL_SANDBOX_HIDE) not
 /// counted. main.zig asks about them as it does about the project's skills.
 pub fn projectAgentsFiles(root: []const u8, cwd: []const u8) usize {
+    if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return 0; // none loads: nothing to ask about
     var pb: [4200]u8 = undefined;
     var n: usize = 0;
     var d = cwd;

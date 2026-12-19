@@ -392,6 +392,10 @@ assert sys.argv[1].startswith("You are awl, a coding agent"), sys.argv[1][:200] 
 assert "-RULE" not in sys.argv[1], sys.argv[1][-300:]
 EOF2
 stop
+serve "$W/ag.json"
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" -p hi 2>&1 >/dev/null)
+[ -z "$err" ] && ok "AWL_AGENTS=off in an untrusted folder: no AGENTS.md file is counted as left off" || bad "AWL_AGENTS=off notice" "$err"
+stop
 
 # 2c2. GEMINI.md (Gemini CLI's and agy's name) where a folder has no AGENTS.md; AGENTS.md wins where both are
 mkdir -p "$W/gem/both"
