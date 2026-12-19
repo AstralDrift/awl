@@ -43,6 +43,7 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 | `approval` | when a question is answered | `for` (command, file, guarded, network, mcp), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
 | `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
+| `retry` | when a reply had no text and no tool call and the same request goes again | `reason` (empty), `n` (the count in a row; at 3 the run fails instead) |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
 | `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps), `ms`, `error` |
 
