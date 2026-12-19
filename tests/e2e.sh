@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_CHANGES AWL_PLAN
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -309,6 +309,87 @@ t = [x["content"] for x in r[4]["messages"] if x["role"] == "tool"]
 assert t[0].startswith("one\n") and "[then" not in t[0], t[0]
 calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
 assert '"then"' in calls[0], calls
+EOF2
+stop
+
+# 2f. AWL_CHANGES=on: after a command, list files created, modified, deleted or renamed; flag a
+# file the model read; cap at 20 paths. Off (the default): no note, and -p takes no trees.
+# Plan-mode commands and background jobs get no note.
+mkdir -p "$W/chp"
+printf 'one\n' >"$W/chp/a.py"
+printf 'gone\n' >"$W/chp/old.log"
+printf 'mv\n' >"$W/chp/from.txt"
+cat >"$W/ch.json" <<'EOF2'
+[{"tool_calls":[{"name":"read","arguments":{"path":"a.py"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"printf 'two\\n' >a.py; echo n >new.txt; rm old.log; mv from.txt to.txt"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"i=1; while [ $i -le 25 ]; do echo $i >f$i.txt; i=$((i+1)); done"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"true"}}]},
+ {"content":"changes done"}]
+EOF2
+serve "$W/ch.json"
+out=$(cd "$W/chp" && "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "AWL_CHANGES off: a command's result does not list the files it changed" || bad "AWL_CHANGES off" "$out"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "changes done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+assert all("[changed while it ran:" not in x for x in t), t
+EOF2
+[ ! -d "$W/state/awl/sessions/undo" ] && ok "AWL_CHANGES off under -p: no undo trees" || bad "AWL_CHANGES off trees" "$(ls "$W/state/awl/sessions/undo" 2>&1)"
+stop
+
+mkdir -p "$W/chon" "$W/chstate"
+printf 'one\n' >"$W/chon/a.py"
+printf 'gone\n' >"$W/chon/old.log"
+printf 'mv\n' >"$W/chon/from.txt"
+serve "$W/ch.json"
+out=$(cd "$W/chon" && AWL_CHANGES=on XDG_STATE_HOME=$W/chstate "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/chon" <<'EOF2' && ok "AWL_CHANGES=on: create, modify, delete, rename, a file the model read, over 20 paths; no note when nothing changed" || bad "AWL_CHANGES on" "$out"
+import budget, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "changes done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+assert "[changed while it ran:" in t[1], t[1]
+assert "+new.txt" in t[1] and "~a.py (you read it)" in t[1] and "-old.log" in t[1] and "from.txt -> to.txt" in t[1], t[1]
+assert t[2].count("+f") == 20 and ", and 5 more]" in t[2], t[2]
+assert "[changed while it ran:" not in t[3], t[3]
+assert os.path.exists(sys.argv[3] + "/new.txt") and os.path.exists(sys.argv[3] + "/to.txt")
+EOF2
+[ -d "$W/chstate/awl/sessions/undo" ] && ok "AWL_CHANGES=on under -p: trees are taken" || bad "AWL_CHANGES on trees" "no undo repository"
+stop
+
+# a background job: -p waits for it and asks again, so this script has a reply after the job notice
+mkdir -p "$W/chbg" "$W/chbgstate"
+cat >"$W/chbg.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo bg >bg.txt","background":true}}]},
+ {"content":"bg waiting"},
+ {"content":"bg done"}]
+EOF2
+serve "$W/chbg.json"
+out=$(cd "$W/chbg" && AWL_CHANGES=on XDG_STATE_HOME=$W/chbgstate "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "AWL_CHANGES=on: a background job gets no change note" || bad "AWL_CHANGES background" "$out"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "bg waiting\nbg done", sys.argv[2]
+t = [budget.strip(x["content"]) for req in r for x in req["messages"] if x["role"] == "tool"]
+assert t and t[0].startswith("started background job ") and all("[changed while it ran:" not in x for x in t), t
+EOF2
+stop
+
+mkdir -p "$W/chplan" "$W/chplanstate"
+echo x >"$W/chplan/keep.txt"
+cat >"$W/chplan.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"ls"}}]},
+ {"content":"plan done"}]
+EOF2
+serve "$W/chplan.json"
+out=$(cd "$W/chplan" && AWL_CHANGES=on AWL_MODE=plan XDG_STATE_HOME=$W/chplanstate "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && [ ! -d "$W/chplanstate/awl/sessions/undo" ] && ok "AWL_CHANGES=on in plan mode: no change note and no trees" || bad "AWL_CHANGES plan" "$out $(ls "$W/chplanstate/awl/sessions" 2>&1)"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "plan done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+assert t and "[changed while it ran:" not in t[0], t
 EOF2
 stop
 

@@ -6,6 +6,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**After a command, list the files it changed (`AWL_CHANGES=on`, opt-in)**. The model is not told
+which files a command created, modified or deleted, so after a test run or a code generator it
+runs `git status` or `ls` to find out. With `AWL_CHANGES=on`, awl diffs the working directory
+before and after the command (`git diff-tree --name-status` in `/undo`'s repository) and appends
+`[changed while it ran: +new.txt, ~src/a.py (you read it), -old.log]`, at most 20 paths, with a
+count for the rest. A path the model read is marked. Plan-mode commands and background jobs are
+skipped. Under `-p` the trees are taken only when the setting is on; `/undo` still tracks
+commands only in the TUI. Off by default until a local A/B on a real model shows it saves
+requests without losing tasks. After Pikachu's change report
+([govijr/Pikachu](https://github.com/govijr/Pikachu)).
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;

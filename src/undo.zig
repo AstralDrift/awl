@@ -7,7 +7,8 @@
 //! tree back as it was in the first. Not tracked: without git, in $HOME or /, after a snapshot over
 //! its time limit (the session goes on without; /undo says so once), a background job's changes
 //! after the turn's last command, files in a nested repository (see dropNested), and outside the
-//! TUI (-p, background agents, subagents).
+//! TUI (-p, background agents, subagents). AWL_CHANGES=on also snapshots around a command (under
+//! -p too) and appends the paths that changed; /undo still tracks commands only in the TUI.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -206,6 +207,10 @@ var shell: enum { unknown, on, off } = .unknown;
 var shell_why: []const u8 = "";
 var shell_said = false;
 var first_snap = true;
+/// AWL_CHANGES=on: after a command, list the files it created, modified or deleted.
+pub var changes_on = false;
+var last_tree: [40]u8 = undefined;
+var last_tree_ok = false;
 var git_b: [64]u8 = undefined;
 var git: [:0]const u8 = "";
 var work_b: [4096]u8 = undefined;
@@ -226,6 +231,7 @@ var race_hook: ?*const fn () void = null;
 fn stopShell(why: []const u8) void {
     shell = .off;
     shell_why = why;
+    last_tree_ok = false;
 }
 
 /// Why a working directory is not tracked (null: it is).
@@ -497,6 +503,8 @@ fn tree(tb: *[40]u8) bool {
             const h = std.mem.trimEnd(u8, o.items(), "\n");
             if (h.len == 40) {
                 @memcpy(tb, h);
+                @memcpy(&last_tree, h);
+                last_tree_ok = true;
                 // the next session starts from this index (a hard link, renamed into place)
                 _ = linux.unlink(own(&qb, "next"));
                 if (linux.errno(linux.link(own(&pb, "index"), own(&qb, "next"))) == .SUCCESS) _ = linux.rename(own(&qb, "next"), inShadow(&pb, "index"));
@@ -508,6 +516,7 @@ fn tree(tb: *[40]u8) bool {
     // the session's first snapshot, before any of its commands ran (none could have made it
     // slow): sessions in the next day skip this folder rather than wait as long
     if (was_first and timed_out) _ = writeFile(inShadow(&pb, "too-big"), "", false);
+    last_tree_ok = false;
     stopShell(if (timed_out) "a snapshot of the working directory took too long (it is too big)" else "git could not snapshot the working directory");
     return false;
 }
@@ -707,6 +716,95 @@ pub fn shellAfter() void {
     const o = shellRec(turn) orelse return;
     var tb: [40]u8 = undefined;
     if (tree(&tb)) @memcpy(log.items()[o + 11 + 40 ..][0..40], &tb);
+}
+
+/// Snapshot the working directory for a change note, without recording an /undo tree.
+/// Used under -p when AWL_CHANGES=on: /undo still does not track commands there.
+pub fn noteSnap() void {
+    if (shell == .unknown) shellInit();
+    if (shell != .on) {
+        last_tree_ok = false;
+        return;
+    }
+    var tb: [40]u8 = undefined;
+    _ = tree(&tb);
+}
+
+/// The last successful snapshot's tree hash.
+pub fn copyLast(tb: *[40]u8) bool {
+    if (!last_tree_ok) return false;
+    tb.* = last_tree;
+    return true;
+}
+
+/// `p` as git names it in the shadow repository (relative to the working directory).
+pub fn gitName(p: []const u8, buf: []u8) []const u8 {
+    return relPath(p, buf);
+}
+
+const note_max = 20; // paths listed in one change note; the rest are counted
+
+/// Append `[changed while it ran: +new, ~mod (you read it), -gone, old -> new]` for the
+/// trees `before` and `after`. Nothing is appended when the trees match or git cannot diff.
+pub fn appendChanges(out: *Buf, before: *const [40]u8, after: *const [40]u8, had_read: *const fn ([]const u8) bool) void {
+    if (std.mem.eql(u8, before, after) or shell != .on) return;
+    var d = Buf.init(16 << 20);
+    defer d.free();
+    var ab: [41]u8 = undefined;
+    var bb: [41]u8 = undefined;
+    if (runGit(&.{ "diff-tree", "-r", "-z", "--name-status", "-M", sys.z(&ab, before), sys.z(&bb, after) }, null, &d, sys.nowNs() + next_ms * std.time.ns_per_ms) != 0) return;
+    var n: usize = 0;
+    var shown: usize = 0;
+    var pos: usize = 0;
+    const start = out.len;
+    out.add("\n[changed while it ran: ");
+    while (nextName(d.items(), &pos)) |e| {
+        n += 1;
+        if (shown == note_max) continue;
+        if (shown > 0) out.add(", ");
+        switch (e.st) {
+            'A' => out.byte('+'),
+            'D' => out.byte('-'),
+            'R', 'C' => {},
+            else => out.byte('~'),
+        }
+        if (e.st == 'R' or e.st == 'C') {
+            addPath(out, e.path);
+            out.add(" -> ");
+            addPath(out, e.path2);
+        } else addPath(out, e.path);
+        if (had_read(e.path) or (e.path2.len > 0 and had_read(e.path2))) out.add(" (you read it)");
+        shown += 1;
+    }
+    if (n == 0) {
+        out.truncate(start);
+        return;
+    }
+    if (n > note_max) out.print(", and {d} more", .{n - note_max});
+    out.byte(']');
+}
+
+fn addPath(out: *Buf, p: []const u8) void {
+    for (p) |c| out.byte(if (c == '\n' or c == '\r') ' ' else c);
+}
+
+/// `git diff-tree -z --name-status` entries: `A\0path\0`, `R100\0old\0new\0`.
+fn nextName(d: []const u8, pos: *usize) ?struct { st: u8, path: []const u8, path2: []const u8 } {
+    if (pos.* >= d.len) return null;
+    const s_end = std.mem.indexOfScalarPos(u8, d, pos.*, 0) orelse return null;
+    if (s_end == pos.*) return null;
+    const st = d[pos.*];
+    pos.* = s_end + 1;
+    const p_end = std.mem.indexOfScalarPos(u8, d, pos.*, 0) orelse return null;
+    const path = d[pos.*..p_end];
+    pos.* = p_end + 1;
+    var path2: []const u8 = "";
+    if (st == 'R' or st == 'C') {
+        const q_end = std.mem.indexOfScalarPos(u8, d, pos.*, 0) orelse return null;
+        path2 = d[pos.*..q_end];
+        pos.* = q_end + 1;
+    }
+    return .{ .st = st, .path = path, .path2 = path2 };
 }
 
 /// A path the write and edit tools saved, as git names it: resolved like the tools resolve it
@@ -1200,6 +1298,7 @@ const Fix = struct {
         skipped_said = 0;
         unread.reset();
         first_snap = true;
+        last_tree_ok = false;
         shell = .unknown;
         if (lock_fd >= 0) sys.close(lock_fd);
         lock_fd = -1;
@@ -1812,6 +1911,61 @@ fn shTest(cmd: [*:0]const u8) void {
     }
     var status: u32 = 0;
     _ = linux.wait4(@intCast(pid), &status, 0, null);
+}
+
+fn neverRead(_: []const u8) bool {
+    return false;
+}
+fn readA(p: []const u8) bool {
+    return std.mem.eql(u8, p, "a.txt") or std.mem.eql(u8, p, "src/a.py");
+}
+
+fn noteAfter(f: *Fix, cmd: []const u8, had: *const fn ([]const u8) bool, out: *Buf) void {
+    var before: [40]u8 = undefined;
+    noteSnap();
+    const ok = copyLast(&before);
+    f.sh(cmd);
+    noteSnap();
+    var after: [40]u8 = undefined;
+    if (ok and copyLast(&after)) appendChanges(out, &before, &after, had);
+}
+
+test "AWL_CHANGES: create, modify, delete, rename, a file the model read, and over 20 paths" {
+    var f = Fix{};
+    try f.init("changes");
+    defer f.deinit();
+    f.sh("printf 'one\\n' >a.txt; printf 'keep\\n' >old.log; printf 'mv me\\n' >from.txt; mkdir src; printf 'x\\n' >src/a.py");
+    var out = Buf.init(8192);
+    defer out.free();
+
+    noteAfter(&f, "printf 'n\\n' >new.txt", &neverRead, &out);
+    try t.expectEqualStrings("\n[changed while it ran: +new.txt]", out.items());
+
+    out.reset();
+    noteAfter(&f, "printf 'two\\n' >a.txt", &readA, &out);
+    try t.expectEqualStrings("\n[changed while it ran: ~a.txt (you read it)]", out.items());
+
+    out.reset();
+    noteAfter(&f, "rm old.log", &neverRead, &out);
+    try t.expectEqualStrings("\n[changed while it ran: -old.log]", out.items());
+
+    out.reset();
+    noteAfter(&f, "mv from.txt to.txt", &neverRead, &out);
+    try t.expectEqualStrings("\n[changed while it ran: from.txt -> to.txt]", out.items());
+
+    out.reset();
+    noteAfter(&f, "printf 'y\\n' >src/a.py", &readA, &out);
+    try t.expectEqualStrings("\n[changed while it ran: ~src/a.py (you read it)]", out.items());
+
+    out.reset();
+    noteAfter(&f, "true", &neverRead, &out);
+    try t.expectEqualStrings("", out.items());
+
+    out.reset();
+    noteAfter(&f, "i=1; while [ $i -le 25 ]; do echo $i >f$i.txt; i=$((i+1)); done", &neverRead, &out);
+    try t.expect(std.mem.startsWith(u8, out.items(), "\n[changed while it ran: +f1.txt, +f10.txt, +f11.txt"));
+    try t.expect(std.mem.indexOf(u8, out.items(), ", and 5 more]") != null);
+    try t.expectEqual(@as(usize, 20), std.mem.count(u8, out.items(), "+f"));
 }
 
 test "AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never writes or removes them" {

@@ -568,12 +568,18 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const cmd = a.dupeZ(u8, p.command.v) catch return badArgs(out, name, args, &r);
         // /undo of the turn puts back what its commands changed (only the TUI has /undo)
         const track = !ro and !ui.oneshot;
-        if (track) undo.shellBefore();
+        // AWL_CHANGES=on: list files this command created, changed or deleted. Skip plan-mode
+        // commands and background jobs, as /undo does. Under -p, snapshot only when the setting is on.
+        const note = undo.changes_on and !ro and !p.background;
+        if (track) undo.shellBefore() else if (note) undo.noteSnap();
+        var before: [40]u8 = undefined;
+        const have_before = note and undo.copyLast(&before);
         if (p.background) {
             r.ok = startJob(cmd, out);
             return r;
         }
-        defer if (track) undo.shellAfter();
+        var tracked_after = false;
+        defer if (track and !tracked_after) undo.shellAfter(); // Cancel: still record the tree
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
         verdict.network = online; // the host network, for this command, by the user's yes
@@ -586,6 +592,14 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
+        if (track) {
+            undo.shellAfter();
+            tracked_after = true;
+        } else if (have_before) undo.noteSnap();
+        if (have_before) {
+            var after: [40]u8 = undefined;
+            if (undo.copyLast(&after)) undo.appendChanges(out, &before, &after, &hadRead);
+        }
     } else if (eq(u8, name, "agent") and !subagent) {
         const turn_t0 = sys.nowNs();
         const p = std.json.parseFromSliceLeaky(struct { prompt: ?Str = null, session: ?Str = null, background: bool = false, stop: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -2559,6 +2573,16 @@ pub const PathSet = struct {
 };
 pub var files_read = PathSet{};
 pub var files_changed = PathSet{};
+
+/// Did a `read` this session name this git path (as written, or resolved)?
+fn hadRead(gitpath: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    for (0..files_read.n) |i| {
+        const s = files_read.buf[i][0..files_read.len[i]];
+        if (std.mem.eql(u8, s, gitpath) or std.mem.eql(u8, undo.gitName(s, &rb), gitpath)) return true;
+    }
+    return false;
+}
 
 // Background jobs (bash with background=true): own session, output in a log file.
 // grp != 0: what a command left running in the background (`cmd &`) still writes to its output after it exited;
