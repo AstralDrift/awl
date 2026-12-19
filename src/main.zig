@@ -507,14 +507,10 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
 /// before the first request (exit 2) rather than spend the run on refused commands. awl never runs
 /// them unsandboxed on its own: AWL_SANDBOX=off is the person's choice (docs/safety.md, "Running awl
 /// in a benchmark or CI container"), and AWL_SANDBOX=on keeps the run going with commands refused.
-/// Late in main, so the sandbox it starts hides the session folder and what MCP keeps.
+/// After the model is picked: a run with no model at AWL_URL says that first.
 noinline fn sandboxGate(json: bool) void {
-    const sandbox = @import("sandbox.zig");
     if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) return; // the others refuse every command under -p
-    const why = sandbox.unusable() orelse {
-        if (tools.mode == .plan) sandbox.stop(); // each plan-mode command runs in a sandbox of its own
-        return;
-    };
+    const why = @import("sandbox.zig").unusable() orelse return;
     ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{why});
     if (json) jsonResult(.failed, sys.nowNs());
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);

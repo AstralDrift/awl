@@ -507,11 +507,14 @@ A benchmark harness or a CI job often copies awl into each task's container and 
 container rarely has bubblewrap, and where it does, bubblewrap usually cannot start: Docker's default
 seccomp profile and an unprivileged container refuse the user namespaces it needs. awl never runs the
 model's commands unsandboxed on its own, so with `AWL_SANDBOX` unset, `awl -p` in Auto, Full access or Plan
-mode checks the sandbox before its first request and, when it cannot run commands, stops: exit status 2,
-and one line on stderr that says why (`/usr/bin/bwrap is missing`, or what bubblewrap said when it did not
-start) and names the ways on. `--output-format json`'s `error` and `AWL_SUMMARY`'s carry the same line.
-Before, the run went on with every command refused and spent its time limit failing. Supervised and
-Auto-accept edits refuse every command under `-p` anyway, so they do not stop.
+mode first tries bubblewrap alone (the sandbox's namespaces, `/proc` and `/dev`, running a shell that does
+nothing) and, when it is missing or does not start, stops before its first request: exit status 2, and one
+line on stderr that says why (`/usr/bin/bwrap is missing`, or what bubblewrap said) and names the ways on.
+`--output-format json`'s `error` and `AWL_SUMMARY`'s carry the same line. Before, the run went on with
+every command refused and spent its time limit failing. The session sandbox itself still starts at the
+first command, and what stops it there for this project alone (too many sockets to hide, a problem with
+`AWL_SANDBOX_HIDE`) is still said in each refusal. Supervised and Auto-accept edits refuse every command
+under `-p` anyway, so they do not stop.
 
 The ways on, for the person who runs the benchmark:
 

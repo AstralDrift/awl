@@ -9,8 +9,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 **`awl -p` stops before its first request when the sandbox cannot run commands** ([#159](https://github.com/AstralDrift/awl/pull/159)).
 In a container without bubblewrap, or where it cannot start (a benchmark's task container, a CI job), `awl -p`
 went on with every command refused, so a run spent its whole time limit failing with nothing that pointed at the
-cause. Now, with `AWL_SANDBOX` unset, `-p` in Auto, Full access or Plan mode starts the sandbox before its first
-request, and when bubblewrap is missing or does not start it exits 2 with one line on stderr: why (bubblewrap's own
+cause. Now, with `AWL_SANDBOX` unset, `-p` in Auto, Full access or Plan mode tries bubblewrap alone (its namespaces,
+`/proc` and `/dev`, a shell that does nothing) before its first request, and when bubblewrap is missing or does not
+start it exits 2 with one line on stderr: why (bubblewrap's own
 error when it did not start), and the ways on: `AWL_SANDBOX=off` in a throwaway container or VM made only for the
 run, `AWL_SANDBOX=docker`, or `AWL_SANDBOX=on`. `--output-format json` prints the same line as its `error`, and so
 does `AWL_SUMMARY`. awl still never runs commands unsandboxed on its own. Supervised and Auto-accept edits, which
