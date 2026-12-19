@@ -6,6 +6,20 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A reply stuck repeating itself is stopped, and the model told to go on** ([#133](https://github.com/AstralDrift/awl/issues/133)).
+A model in a loop (local models such as Qwen and DeepSeek loop most in their reasoning) said the same passage
+over and over until the token cap: one Qwen reply ran 69K tokens and used up a task's time limit. Now, as a reply
+streams, awl looks at the end of its reasoning and of its text (never at a tool call's arguments, and not once a
+call has started): when it is the same block of 200 bytes or more said at least 4 times back to back, over 4 KB
+or more, awl closes the connection so the server stops generating, keeps the reply up to the block's first copy,
+and adds a short note that it was repeating itself and should go on. After a loop in the reasoning the next request
+asks for no thinking, as after `AWL_THINK_MAX`. A third such reply in a row fails the run (`-p` exits 1). Each stop
+is a `repeat` record in the session file (`in`, `block`; docs/embedding.md). Tables, similar lines of code and a log
+quoted once repeat lines, not a whole passage word for word, and a single line said over and over counts only past
+4 KB. On by default, so benchmark runs with default settings get it; `AWL_REPEAT=off` turns it off. After Stencil's
+harness playbook ([stencil.so/blog/harness-playbook](https://stencil.so/blog/harness-playbook)), which detects
+repetition loops.
+
 **A repository's own `AGENTS.md` loads only in a trusted folder** ([#139](https://github.com/AstralDrift/awl/issues/139)).
 Its skills and prompt files already waited for trust; its `AGENTS.md` and `GEMINI.md` files went into the system
 prompt in every folder, so a cloned repository could put text in front of the model that awl refused from the same

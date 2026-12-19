@@ -42,6 +42,8 @@ pub const max_id = 1 << 20;
 pub const max_calls = 16;
 /// AWL_THINK_MAX (tokens, kept as bytes at ~4 per token): stop a reply whose thinking runs past this before it acts. 0 = off.
 pub var think_max: usize = 0;
+/// AWL_REPEAT (on unless "off"): stop a reply whose reasoning or text is stuck repeating itself (looping()).
+pub var repeat_on = true;
 pub const Call = struct {
     id: Small = .{},
     name: Small = .{},
@@ -67,6 +69,11 @@ pub const Turn = struct {
     overflow: bool = false,
     // Reasoning passed think_max before any content or call (AWL_THINK_MAX): the stream was stopped there.
     think_cut: bool = false,
+    // The reasoning or the text was stuck repeating one block (AWL_REPEAT, looping()) before any call: the stream
+    // was stopped there, and that buffer cut after the block's first copy. repeat_block: the block's length.
+    repeat: Where = .none,
+    repeat_block: usize = 0,
+    rep_next: [2]usize = .{ rep_span, rep_span }, // the reasoning's and the text's length at their next look
     first_ns: u64 = 0, // when the first reasoning, text or call arrived (sys.nowNs), 0 before
     last_ns: u64 = 0, // when the last one arrived: the end of generating, before the usage event and the body's end
     reasoning_tokens: u64 = 0, // of completion_tokens, the server's count of reasoning (0 when it does not say)
@@ -88,6 +95,9 @@ pub const Turn = struct {
         self.length_cut = false;
         self.overflow = false;
         self.think_cut = false;
+        self.repeat = .none;
+        self.repeat_block = 0;
+        self.rep_next = .{ rep_span, rep_span };
         self.first_ns = 0;
         self.last_ns = 0;
         self.reasoning_tokens = 0;
@@ -312,7 +322,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
             break;
         }
         try event(data, t);
-        if (t.overflow or t.think_cut) break; // closing the connection makes the server stop generating
+        if (t.overflow or t.think_cut or t.repeat != .none) break; // closing the connection makes the server stop generating
     }
     if (events == 0) { // a 200 that is not an event stream (stream: true ignored, a proxy's page): not an empty reply
         var tmp: [300]u8 = undefined;
@@ -366,11 +376,13 @@ fn event(data: []const u8, t: *Turn) Error!void {
                 t.think_cut = true;
                 return;
             }
+            if (stuck(t, &t.reasoning, .reasoning)) return;
         }
         if (d.content) |cs| if (cs.v.len > 0) {
             const s = cs.v;
             t.content.add(s);
             ui.content(s);
+            if (stuck(t, &t.content, .content)) return;
         };
         if (d.tool_calls) |tcs| for (tcs) |tc| {
             // No index (Gemini, some others): a delta with a new id, or a name when the last call has one
@@ -407,6 +419,66 @@ fn event(data: []const u8, t: *Turn) Error!void {
             t.length_cut = true;
         };
     }
+}
+
+pub const Where = enum { none, reasoning, content };
+
+// A reply stuck in a loop (AWL_REPEAT): the tail of its reasoning or text is one block of at least rep_block bytes
+// back to back, rep_copies times or more, over at least rep_span bytes. Prose, tables and code repeat lines, not
+// kilobytes of the same passage word for word; a loop runs on to the token cap (a Qwen reply ran 69K tokens).
+// The span's floor keeps a short line said many times (a log's same line, a zero-filled array) under it.
+pub const rep_block = 200;
+pub const rep_copies = 4;
+pub const rep_span = 4096;
+const rep_max = 8192; // the longest block looked for (a looping paragraph is a few hundred bytes to 2 KB)
+const rep_every = 512; // bytes between looks: each costs about rep_max, so the stream pays about 16 times its length
+const rep_needle = 32;
+
+/// After `b` grew: stop the stream when its tail is stuck repeating (no call started yet: a call's text is not
+/// looked at), cutting `b` after the block's first copy.
+fn stuck(t: *Turn, b: *Buf, w: Where) bool {
+    const k = @intFromEnum(w) - 1;
+    if (!repeat_on or t.n > 0 or b.len < t.rep_next[k]) return false;
+    t.rep_next[k] = b.len + rep_every;
+    const l = looping(b.items()) orelse return false;
+    // Any rotation of the block repeats, so the run may start a few bytes into the text before it (". " before a
+    // copy that ends ". "): the cut moves on to just after a space or newline, 64 bytes at most, then a whole character.
+    const x = b.items();
+    var keep = l.start + l.block;
+    var m: usize = 0;
+    while (keep < x.len and m < 64 and !std.ascii.isWhitespace(x[keep - 1])) : (m += 1) keep += 1;
+    if (m == 64) keep -= 64;
+    while (keep < x.len and x[keep] & 0xC0 == 0x80) keep += 1;
+    b.truncate(keep);
+    t.repeat = w;
+    t.repeat_block = l.block;
+    return true;
+}
+
+pub const Loop = struct { block: usize, start: usize }; // start: where the repeated run begins
+
+/// The tail of `b` is one block repeated (the rule above): the block's length and where the run of copies starts.
+/// Candidate lengths are the distances back to earlier copies of the last rep_needle bytes, shortest first.
+pub fn looping(b: []const u8) ?Loop {
+    if (b.len < rep_span) return null;
+    const end = b.len - rep_needle;
+    const needle = b[end..];
+    const lo = end -| rep_max;
+    var at = b.len - rep_block; // an earlier copy must start rep_block or more before `end`
+    var tries: usize = 0;
+    while (tries < 256) : (tries += 1) {
+        const i = lo + (std.mem.lastIndexOf(u8, b[lo..at], needle) orelse return null);
+        const p = end - i;
+        const span = @max(rep_copies * p, rep_span);
+        if (span > b.len) return null; // a longer block needs a longer span still
+        if (std.mem.eql(u8, b[b.len - span + p ..], b[b.len - span .. b.len - p])) {
+            var s = b.len - span;
+            while (s > 0 and b[s - 1] == b[s - 1 + p]) s -= 1;
+            return .{ .block = p, .start = s };
+        }
+        at = i + rep_needle - 1;
+    }
+    return null;
 }
 
 /// `vision`: whether the listing says the model takes images (llama.cpp's "capabilities", OpenRouter's
@@ -986,6 +1058,116 @@ test "event accumulates content and split tool calls" {
     t.reset();
     try std.testing.expectEqual(@as(usize, 0), t.calls[2].sig.len);
     try std.testing.expectEqual(@as(usize, 0), t.n);
+}
+
+test "looping: a reply stuck repeating one block is told from repetitive prose, tables, code and logs" {
+    var b = Buf.init(1 << 20);
+    defer b.free();
+    const para = "Wait, the test expects the parser to return null on an empty line. Let me check parse() again: it trims the line, " ++
+        "then returns null when nothing is left. So the empty line case is fine. But what about a line of spaces? Same thing. ";
+    // a paragraph said over and over after some prose: the block and where its copies start
+    b.add("Let me look at the parser first.\n");
+    for (0..20) |_| b.add(para);
+    var l = looping(b.items()) orelse return error.TestExpectedLoop;
+    try std.testing.expectEqual(para.len, l.block);
+    try std.testing.expectEqual(@as(usize, 33), l.start);
+    // ending mid-copy: the same block, whatever byte the stream stopped on
+    b.add(para[0..77]);
+    l = looping(b.items()) orelse return error.TestExpectedLoop;
+    try std.testing.expectEqual(para.len, l.block);
+    // a short sentence said over 4 KB: a block of its copies, 200 bytes or more
+    b.reset();
+    while (b.len < rep_span + 100) b.add("I will run the tests now. ");
+    l = looping(b.items()) orelse return error.TestExpectedLoop;
+    try std.testing.expect(l.block >= rep_block and l.block % 26 == 0 and l.start == 0);
+    // a 2 KB passage four times
+    b.reset();
+    var big = Buf.init(4096);
+    defer big.free();
+    for (0..2000) |i| big.byte(@intCast('a' + (i * 7 + i / 13) % 26));
+    b.add("start ");
+    for (0..4) |_| b.add(big.items());
+    l = looping(b.items()) orelse return error.TestExpectedLoop;
+    try std.testing.expectEqual(@as(usize, 2000), l.block);
+    // not a loop: the same passage three times (a log's error block printed three times)
+    b.truncate(6 + 3 * 2000);
+    try std.testing.expect(looping(b.items()) == null);
+    b.reset();
+    for (0..3) |_| b.add(para);
+    try std.testing.expect(looping(b.items()) == null);
+    // not a loop: one log line said many times, under 4 KB (a quoted log, a zero-filled array)
+    b.reset();
+    while (b.len < rep_span - 64) b.add("PASS tests/unit/test_parser.py::test_empty_line\n");
+    try std.testing.expect(looping(b.items()) == null);
+    b.reset();
+    while (b.len < rep_span - 64) b.add("    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,\n");
+    try std.testing.expect(looping(b.items()) == null);
+    // not a loop: a long table and code whose lines differ in a number
+    b.reset();
+    b.add("| step | file | lines |\n|---|---|---|\n");
+    for (0..400) |i| b.print("| {d} | src/module_{d}.zig | 120 |\n", .{ i, i % 7 });
+    try std.testing.expect(looping(b.items()) == null);
+    b.reset();
+    for (0..400) |i| b.print("        case {d}: return table[{d}] + offset; // same shape\n", .{ i, i });
+    try std.testing.expect(looping(b.items()) == null);
+    // not a loop: copies, then the reply moved on
+    b.reset();
+    for (0..20) |_| b.add(para);
+    b.add("\nThe empty line case is handled. Next, the parser's error path for an unterminated string.");
+    try std.testing.expect(looping(b.items()) == null);
+    // not a loop: text with no repeats at all
+    b.reset();
+    var x: u32 = 1;
+    while (b.len < 20000) {
+        x = x *% 1103515245 +% 12345;
+        b.byte(@intCast('a' + (x >> 16) % 26));
+        if (x % 7 == 0) b.byte(' ');
+    }
+    try std.testing.expect(looping(b.items()) == null);
+}
+
+test "a looping stream stops: reasoning or text cut after the first copy; not with a call started, nor with AWL_REPEAT=off" {
+    ui.quiet = true;
+    const para = "Hmm, but the caller passes the length in bytes, not characters. So the cut lands mid-character when the text has é or ✓ in it. " ++
+        "Let me re-read the function to make sure the length really is in bytes and not in code points. ";
+    var ev = Buf.init(4096);
+    defer ev.free();
+    inline for (.{ "reasoning_content", "content" }) |key_| {
+        var t = Turn{};
+        try event("{\"choices\":[{\"delta\":{\"" ++ key_ ++ "\":\"First, the plan. \"}}]}", &t);
+        var copies: usize = 0;
+        while (t.repeat == .none and copies < 100) : (copies += 1) {
+            ev.reset();
+            ev.add("{\"choices\":[{\"delta\":{\"" ++ key_ ++ "\":\"" ++ para ++ "\"}}]}");
+            try event(ev.items(), &t);
+        }
+        const b = if (comptime std.mem.eql(u8, key_, "content")) &t.content else &t.reasoning;
+        try std.testing.expectEqual(if (comptime std.mem.eql(u8, key_, "content")) Where.content else Where.reasoning, t.repeat);
+        try std.testing.expectEqual(para.len, t.repeat_block);
+        try std.testing.expect(copies * para.len < rep_span + rep_every + 2 * para.len); // seen within a look or so of the floor
+        try std.testing.expectEqualStrings("First, the plan. " ++ para, b.items());
+        t.reset();
+        try std.testing.expectEqual(Where.none, t.repeat);
+    }
+    // a block cut mid-character keeps the whole character
+    {
+        var t = Turn{};
+        const blk = "é" ** 150; // 300 bytes
+        try event("{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}", &t);
+        while (t.repeat == .none and t.content.len < 64 * 1024) try event("{\"choices\":[{\"delta\":{\"content\":\"" ++ blk ++ "\"}}]}", &t);
+        try std.testing.expectEqual(Where.content, t.repeat);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(t.content.items()));
+    }
+    // text after a call has started is not looked at; nor anything with AWL_REPEAT=off
+    for ([_]bool{ true, false }) |call| {
+        var t = Turn{};
+        if (call) try event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}}]}", &t);
+        repeat_on = call;
+        defer repeat_on = true;
+        for (0..100) |_| try event("{\"choices\":[{\"delta\":{\"content\":\"" ++ para ++ "\",\"reasoning_content\":\"" ++ para ++ "\"}}]}", &t);
+        try std.testing.expectEqual(Where.none, t.repeat);
+        try std.testing.expectEqual(100 * para.len, t.content.len);
+    }
 }
 
 test "the first token: a role-only or empty delta is not one; the last token ends before the usage event" {
