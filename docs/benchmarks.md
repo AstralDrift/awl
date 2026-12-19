@@ -67,6 +67,9 @@ no model.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
   repo's `AGENTS.md`. Each run has its own workdir, `HOME` and harness state, so a concurrent run
   does not see them. Results go to `arena/results/` (not tracked).
+- Each harness process maps GitHub and Hugging Face hosts to `127.0.0.1` for that run.
+  Task setup and the check stay outside that map. The model proxy stays on `127.0.0.1`.
+  A request to the raw IP is not stopped by the hosts-file map.
 - Every task prompt, checker and expected file carries the canary in `arena/canary.txt`. Adapters
   strip it before the harness sees the prompt.
 
@@ -98,7 +101,7 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   `127.0.0.1`, so a trial cannot fetch public tests. terminus-2 runs on the host:
   `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
   `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
-  `tb_report.py` prints that restriction. Arena runs on the host are not covered by this block.
+  `tb_report.py` prints that restriction. Arena harnesses use the same hosts-file map for each run.
 - Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`

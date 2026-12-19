@@ -1,10 +1,11 @@
 #!/bin/bash
 # Run a command with GitHub and Hugging Face mapped to loopback.
-# terminus-2 runs on the host, so the Harbor compose overlay does not cover it.
-# The host /etc/hosts is left alone: harbor dataset download and other host setup stay unchanged.
-# The model proxy stays on 127.0.0.1.
+# terminus-2 and arena harnesses run on the host, so the Harbor compose overlay does not cover them.
+# The host /etc/hosts is left alone: harbor dataset download, arena setup and check stay unchanged.
+# The model proxy stays on 127.0.0.1. A request to the raw IP is not stopped by this map.
 #
 #   arena/harbor/host-egress.sh harbor run ...
+#   arena/harbor/host-egress.sh arena/adapters/pi.sh ...
 set -eu
 
 HOSTS_BLOCK='127.0.0.1 github.com www.github.com api.github.com gist.github.com raw.githubusercontent.com gist.githubusercontent.com objects.githubusercontent.com codeload.github.com huggingface.co www.huggingface.co hf.co cdn-lfs.hf.co cdn-lfs.huggingface.co cas-bridge.xethub.hf.co'

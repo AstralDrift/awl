@@ -159,13 +159,18 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     prompt = os.path.join(ROOT, "tasks", task, "prompt.txt")
     log = open(os.path.join(outdir, "logs", rid + ".log"), "w")
     t0 = time.time()
-    p = subprocess.Popen([os.path.join(ROOT, "adapters", h + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
+    # Host harnesses (pi, opencode, omp, grok, awl) share the host network. Map GitHub and Hugging Face
+    # to 127.0.0.1 for this process only. setup.sh and check.sh stay outside that map. The model proxy
+    # stays on 127.0.0.1. A request to the raw IP is not stopped by a hosts-file map.
+    p = subprocess.Popen([os.path.join(ROOT, "harbor", "host-egress.sh"),
+                          os.path.join(ROOT, "adapters", h + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     peak_tree = peak_main = 0
     timed_out = stalled = False
     while p.poll() is None:
         try:  # skip samples taken before the adapter script has exec'd the harness
-            wrapper = open(f"/proc/{p.pid}/comm").read().strip().endswith(".sh")
+            comm = open(f"/proc/{p.pid}/comm").read().strip()
+            wrapper = comm.endswith(".sh") or comm in ("sudo", "unshare", "setpriv")
         except OSError:
             wrapper = True
         if not wrapper:

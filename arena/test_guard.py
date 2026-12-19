@@ -4,6 +4,7 @@
   python3 arena/test_guard.py
 """
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -148,7 +149,10 @@ for host in ("github.com", "raw.githubusercontent.com", "huggingface.co", "hf.co
 # reports print the restriction
 rep = open(os.path.join(HERE, "report.py")).read()
 tb = open(os.path.join(HERE, "tb_report.py")).read()
-check("report.py says arena host runs are not blocked", "arena egress" in rep and "not blocked" in rep)
+check("report.py says arena host harnesses map those hosts to loopback",
+      "arena egress" in rep and "127.0.0.1" in rep)
+run_py = open(os.path.join(HERE, "run.py")).read()
+check("run.py starts each harness through the host egress helper", "host-egress.sh" in run_py)
 check("tb_report.py prints the trial egress restriction", "egress" in tb.lower() or "github.com" in tb)
 check("tb_report.py names the terminus-2 host block", "terminus-2" in tb and "127.0.0.1" in tb)
 tb_sh = open(os.path.join(HERE, "tb.sh")).read()
@@ -185,6 +189,40 @@ check("terminus-2 host helper leaves 127.0.0.1 reachable",
 after = subprocess.run([sys.executable, "-c", host_probe], capture_output=True, text=True)
 check("host GitHub stays reachable outside the terminus-2 helper",
       after.returncode == 0 and after.stdout.split()[:1] == ["REACHABLE"], after.stdout + after.stderr)
+
+# Arena harness path: same helper, from a workdir like /tmp/awl-arena. A raw IP is outside a hosts-file map.
+wd = tempfile.mkdtemp(prefix="awl-arena-egress-")
+name_probe = r"""
+import urllib.request
+def hit(u):
+    try:
+        urllib.request.urlopen(u, timeout=8)
+        return "REACHABLE"
+    except Exception:
+        return "BLOCKED"
+print(hit("https://github.com"), hit("https://huggingface.co"), hit("https://pypi.org"))
+"""
+plain_arena = subprocess.run([sys.executable, "-c", name_probe], cwd=wd, capture_output=True, text=True)
+check("arena workdir can reach github.com before the harness block",
+      plain_arena.returncode == 0 and plain_arena.stdout.split()[:1] == ["REACHABLE"],
+      plain_arena.stdout + plain_arena.stderr)
+blocked_arena = subprocess.run([helper, sys.executable, "-c", name_probe], cwd=wd, capture_output=True, text=True)
+check("arena harness helper blocks GitHub and Hugging Face and leaves pypi.org",
+      blocked_arena.returncode == 0 and blocked_arena.stdout.strip() == "BLOCKED BLOCKED REACHABLE",
+      blocked_arena.stdout + blocked_arena.stderr)
+gh_ip = socket.getaddrinfo("github.com", 443)[0][4][0]
+raw_probe = r"""
+import socket, ssl, sys
+ip = sys.argv[1]
+s = socket.create_connection((ip, 443), 8)
+ss = ssl.create_default_context().wrap_socket(s, server_hostname="github.com")
+ss.sendall(b"HEAD / HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\n\r\n")
+print("REACHABLE" if ss.recv(12).startswith(b"HTTP/") else "BLOCKED")
+"""
+raw_arena = subprocess.run([helper, sys.executable, "-c", raw_probe, gh_ip], cwd=wd, capture_output=True, text=True)
+check("hosts-file map leaves a raw GitHub IP reachable",
+      raw_arena.returncode == 0 and raw_arena.stdout.strip() == "REACHABLE",
+      raw_arena.stdout + raw_arena.stderr)
 
 # If Docker can start a container, prove extra_hosts blocks GitHub and leaves another host reachable.
 def docker():
