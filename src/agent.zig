@@ -895,8 +895,9 @@ fn runSteps() Outcome {
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
     var waited_out = false; // waited for background work with none finishing
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
+    var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     ui.newTurn();
-    while (step < max_steps) : (step += 1) {
+    while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
             addUser(text, "steer");
@@ -913,7 +914,7 @@ fn runSteps() Outcome {
                 const was = msgs.len;
                 if (compact(true) and msgs.len < was) {
                     forced += 1;
-                    step -|= 1;
+                    step -%= 1;
                     continue;
                 }
             }
@@ -945,8 +946,10 @@ fn runSteps() Outcome {
         // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
         // the same request goes again with nothing added, twice at most, then the run fails rather than end as done
         // with no answer (-p exit 0, an empty summary). Cut replies have their own notes below; with background
-        // work running, an empty reply waits for it as before.
-        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0) {
+        // work running, an empty reply waits for it as before. A tool call left in the reasoning is not empty:
+        // the text-call note below asks for it (resending the same request would likely bring it back), unless
+        // no reasoning goes back (AWL_KEEP_REASONING=0), where the note would name text the model cannot see.
+        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and (keep_reasoning == 0 or textCall() == null)) {
             empty += 1;
             if (empty > 2) {
                 ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
@@ -963,7 +966,7 @@ fn runSteps() Outcome {
                 ui.note("interrupted", .{});
                 return .cancelled;
             };
-            step -|= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
+            step -%= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
             continue;
         }
         empty = 0;
@@ -971,6 +974,8 @@ fn runSteps() Outcome {
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
+        const text_before = text_calls; // text calls in a row before this reply; any other kept reply ends the row (an empty one, asked for again, does not)
+        text_calls = 0;
         if (turn.n == 0 and turn.length_cut) { // cut off mid-thought: the next reply acts without thinking
             ui.note("reply cut off at the token limit while thinking; asking for the next step without thinking", .{});
             addUser(cut_note, "awl");
@@ -988,6 +993,26 @@ fn runSteps() Outcome {
             for (turn.calls[0..turn.n], 0..) |*c, i| pushResult(c, step, i, cut_call_note, .{ .t = sys.wallMs(), .status = .cut, .by = .awl });
             continue;
         }
+        if (turn.n == 0) if (textCall()) |tc| {
+            // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
+            // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
+            if (text_before >= 2) {
+                ui.reply.reset(); // the text with the call is not this run's answer (--output-format json's "response")
+                ui.err("the model wrote its tool calls as text {d} times in a row, so none ran; the server's tool-call parser may not match the model (vLLM/SGLang --tool-call-parser, llama.cpp --jinja)", .{text_before + 1});
+                return .failed;
+            }
+            text_calls = text_before + 1;
+            ui.note("the reply wrote a {s} call as text ({s}), so it did not run; asking the model again", .{ tc.name, tc.format });
+            if (session.event("text_call", sys.wallMs())) |w| {
+                w.add(",\"format\":");
+                bufm.str(w, tc.format);
+                w.add(",\"name\":");
+                bufm.str(w, tc.name);
+                session.eventEnd();
+            }
+            addUser(text_call_note, "awl");
+            continue;
+        };
         if (turn.n == 0) {
             // A background job or agent that finished is told now, and the model goes on (as Claude
             // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
@@ -1349,6 +1374,21 @@ const final_note = "[awl: the step limit is reached and no more tools will run. 
 const final_note_end = "Write a short final report based only on the tool results above: what is done, what was verified and how, what is unfinished. Do not write code or file contents: nothing you write now is applied.]";
 const think_note = "[awl: your thinking ran past its budget and was stopped there. Your reasoning so far is above: act on it now with the next tool call. Plan the rest as you go, in small steps.]";
 const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
+
+const text_call_note = "[awl: your last reply ended with a tool call written as text, so it did not run and nothing changed. If you meant to call a tool, make the call through the tools interface. If that text was only an example and your work is done, give your final answer again and end it with a line of prose, not with the example.]";
+
+/// A tool call the reply wrote as text (llm.textToolCall) naming a tool on offer: in its text, or in its
+/// reasoning when it has no text (a thinking model that wrote the call before closing its thoughts).
+fn textCall() ?llm.TextCall {
+    const text = std.mem.trim(u8, turn.content.items(), " \t\r\n");
+    var tc = llm.textToolCall(if (text.len > 0) text else turn.reasoning.items()) orelse return null;
+    if (tools.isTool(tc.name)) return tc;
+    // `Bash`, `Read`: models trained on other harnesses capitalize awl's own tool names
+    if (tc.name.len > text_call_name.len) return null;
+    tc.name = std.ascii.lowerString(&text_call_name, tc.name);
+    return if (tools.isTool(tc.name)) tc else null;
+}
+var text_call_name: [64]u8 = undefined;
 
 const cut_call_note = "[not run: your reply hit the output token limit while writing this tool call, so its arguments were incomplete. Make the call again with less text in one call (write a long file in several smaller steps).]";
 

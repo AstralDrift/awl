@@ -1120,6 +1120,12 @@ out=$(cd "$W/emp" && "$AWL" -p hi 2>"$W/emp/err"); rc=$?
 n=$(grep -c "/chat/completions" "$LOG")
 [ $rc -eq 1 ] && [ -z "$out" ] && [ "$n" = 3 ] && grep -q "the model sent no text and no tool call in 3 replies in a row" "$W/emp/err" && ok "three empty replies in a row: awl -p exits 1 and says no answer was received" || bad "three empty replies" "rc=$rc n=$n out=$out $(cat "$W/emp/err")"
 stop
+# the retry of a first reply spends no step either: with AWL_MAX_STEPS=1 the same request goes again
+echo '[{"content":""},{"content":"after"}]' >"$W/emp1.json"
+serve "$W/emp1.json"
+out=$(cd "$W/emp" && AWL_MAX_STEPS=1 "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+[ $rc -eq 0 ] && [ "$out" = after ] && ok "an empty first reply asked for again spends no step (AWL_MAX_STEPS=1)" || bad "empty first reply step" "rc=$rc out=$out $(cat "$W/emp/err")"
+stop
 # A follow-up from the same conversation resumed by a relative path (-r ../state/...) is this session's subagent.
 mkdir -p "$W/subr"
 cat >"$W/subr.json" <<'EOF2'
@@ -1823,6 +1829,56 @@ assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_
 assert [x.get("reasoning_effort") for x in r] == ["medium", "medium", None], [x.get("reasoning_effort") for x in r]
 a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
 assert a.get("reasoning_content", "").startswith("plan step") and 40 < len(a["reasoning_content"]) < 100, a
+EOF2
+stop
+# A tool call the model wrote as text (the server's parser missed it) is asked for again, not taken as the answer;
+# the text never runs, and the session file counts it. Twice in a row at most, then the reply ends the run.
+python3 -c "import json; print(json.dumps([{'content': 'Writing it.\n<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"astext.txt\", \"content\": \"no\"}}\n</tool_call>'}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'tc.txt', 'content': 'ran'}}]}, {'content': 'done'}]))" > "$W/textcall.json"
+serve "$W/textcall.json"
+mkdir -p "$W/tc" "$W/tcstate"
+out=$(cd "$W/tc" && XDG_STATE_HOME=$W/tcstate "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$W" <<'EOF2' && grep -q "as text" "$W/o" && ok "a tool call written as text: asked again, never run, counted" || bad "text tool call" "$out $(tail -3 "$W/o")"
+import glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+w = sys.argv[2]
+assert len(r) == 3, len(r)
+assert "as text" in r[1]["messages"][-1]["content"] and r[1]["messages"][-1]["role"] == "user", r[1]["messages"][-1]
+assert open(w + "/tc/tc.txt").read() == "ran"
+assert not os.path.exists(w + "/tc/astext.txt"), "the text call ran"
+recs = [json.loads(l) for f in glob.glob(w + "/tcstate/awl/sessions/*.jsonl") for l in open(f)]
+tc = [x for x in recs if x.get("awl") == "text_call"]
+assert len(tc) == 1 and tc[0]["name"] == "write" and tc[0]["format"] == "tool_call", tc or recs[:3]
+EOF2
+stop
+python3 -c "import json; c = '<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>'; print(json.dumps([{'content': c}] * 3 + [{'content': 'never'}]))" > "$W/textcall3.json"
+serve "$W/textcall3.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 - "$LOG" <<'EOF2' && [ $rc -ne 0 ] && grep -q "tool-call parser" "$W/o" && ok "a tool call written as text: asked again twice, then the run fails and names the parser" || bad "text tool call cap" "rc=$rc $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 3, len(r)
+EOF2
+stop
+# the call written into the reasoning of a thinking model, with no text: asked again too
+python3 -c "import json; print(json.dumps([{'reasoning': 'I will list it.\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}\n</tool_call>'}, {'content': 'listed'}]))" > "$W/textcallr.json"
+serve "$W/textcallr.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" <<'EOF2' && ok "a tool call written into the reasoning with no text: asked again" || bad "text tool call in reasoning" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "listed", sys.argv[2]
+assert len(r) == 2 and "as text" in r[1]["messages"][-1]["content"], len(r)
+EOF2
+stop
+# an answer that ends with a tool schema or a fenced example call is an answer: one request
+python3 -c "import json; print(json.dumps([{'content': 'The read tool is declared as:\n{\"name\": \"read\", \"description\": \"Read a file\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}}}}'}]))" > "$W/schema.json"
+serve "$W/schema.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" <<'EOF2' && ok "an answer that ends with a tool schema is an answer, not a call" || bad "schema answer" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 1, len(r)
 EOF2
 stop
 # max_tokens fits the window: sized per request, and shrunk to what a server says is left
