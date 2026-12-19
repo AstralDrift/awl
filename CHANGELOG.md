@@ -16,6 +16,23 @@ detector. `evolve.py` writes paired recoveries and regressions to `lessons.md` a
 detector fires on most passing runs. The last month of arena sessions is not mined here
 ([#162](https://github.com/AstralDrift/awl/issues/162)).
 
+**`awl -p` stops before its first request when the sandbox cannot run commands** ([#159](https://github.com/AstralDrift/awl/pull/159)).
+In a container without bubblewrap, or where it cannot start (a benchmark's task container, a CI job), `awl -p`
+went on with every command refused, so a run spent its whole time limit failing with nothing that pointed at the
+cause. Now, with `AWL_SANDBOX` unset, `-p` in Auto, Full access or Plan mode tries bubblewrap alone (its namespaces,
+`/proc` and `/dev`, a shell that does nothing) before its first request, and when bubblewrap is missing or does not
+start it exits 2 with one line on stderr: why (bubblewrap's own
+error when it did not start), and the ways on: `AWL_SANDBOX=off` in a throwaway container or VM made only for the
+run, `AWL_SANDBOX=docker`, or `AWL_SANDBOX=on`. `--output-format json` prints the same line as its `error`, and so
+does `AWL_SUMMARY`. awl still never runs commands unsandboxed on its own. Supervised and Auto-accept edits, which
+refuse every command under `-p` anyway, the TUI, background agents and subagents go on as before; the TUI now also
+says once, on a note, when the sandbox does not start. [docs/safety.md](docs/safety.md#running-awl-in-a-benchmark-or-ci-container)
+has what to set in a benchmark or CI container and what `AWL_SANDBOX=off` leaves unprotected there. The Harbor
+adapter sets `AWL_SANDBOX=off` after the host's settings, so a host's own `AWL_SANDBOX` no longer reaches the task
+container. Breaking for an embedder that runs `awl -p` where bubblewrap cannot start and wants the run with every
+command refused (read, write and edit only, as inside an outer sandbox that cannot nest it): set `AWL_SANDBOX=on`.
+
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
@@ -26,6 +43,7 @@ note now comes a twentieth of the limit before the end when that is more than te
 default), so a long run has room to finish. `arena/board.sh` no longer sets `AWL_MAX_STEPS`. For embedders who relied
 on the old cap: set `AWL_MAX_STEPS=200`. Other harnesses checked: mini-swe-agent (no limit by default, 250 in its
 SWE-bench config), OpenHands (500 per run), pi and Claude Code (no limit).
+
 **A reply stuck repeating itself is stopped, and the model told to go on** ([#133](https://github.com/AstralDrift/awl/issues/133)).
 A model in a loop (local models such as Qwen and DeepSeek loop most in their reasoning) said the same passage
 over and over until the token cap: one Qwen reply ran 69K tokens and used up a task's time limit. Now, as a reply

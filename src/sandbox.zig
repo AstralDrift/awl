@@ -24,6 +24,7 @@ pub var missing = false; // wanted but no bwrap (or docker CLI): the model's com
 /// docker.zig) with the same mounts, for hosts that cannot run bubblewrap.
 pub var backend: enum { bwrap, docker } = .bwrap;
 pub var enforce = false; // path rules apply (everything but AWL_SANDBOX=off)
+pub var chosen = false; // AWL_SANDBOX is set: awl -p runs even where the sandbox cannot (unusable)
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
 var extra_rw: []const u8 = ""; // gitReady: /undo's shadow repository, writable in that sandbox
@@ -858,6 +859,7 @@ pub fn setup(project_root: []const u8) void {
     home = if (h.len > 0 and h[0] == '/') resolve(h, &home_b) else "";
     if (kindOf(home) != linux.S.IFDIR) home = ""; // a service user's /nonexistent: nothing there to hide
     const mode = sys.getenv("AWL_SANDBOX") orelse "on";
+    chosen = if (sys.getenv("AWL_SANDBOX")) |v| v.len > 0 else false;
     enforce = !std.mem.eql(u8, mode, "off");
     backend = if (std.mem.eql(u8, mode, "docker")) .docker else .bwrap;
     if (backend == .docker) dockerSetup();
@@ -1229,6 +1231,85 @@ pub fn describe(buf: []u8) []const u8 {
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
     return std.fmt.bufPrint(buf, "sandbox:{s} writes only to the project{s}, {s} and caches;{s}{s} network {s}", .{ in_docker, if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (backend == .docker and docker.config.tmp_mb > 0) "a /tmp of its own" else "/tmp", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox: on";
+}
+
+/// awl -p with AWL_SANDBOX unset: why bubblewrap cannot run the model's commands here (missing, or it
+/// cannot make the namespaces the session sandbox needs), or null. Only bubblewrap's own start is
+/// tried (probe): the session sandbox still starts at the first command, and what fails there for
+/// this project alone (too many sockets to hide, AWL_SANDBOX_HIDE) is still said in its refusal.
+pub fn unusable() ?[]const u8 {
+    if (chosen or !enforce or backend != .bwrap) return null;
+    if (missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
+    const why = wsl1() orelse probe() orelse return null;
+    const S = struct {
+        var b: [600]u8 = undefined;
+    };
+    const pre = "the sandbox did not start: ";
+    const w = if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
+    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s})", .{w}) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+}
+
+/// bubblewrap with the session sandbox's namespaces, /proc and /dev and nothing else (no project, no
+/// git, nothing that can block on a file in it), running `/bin/sh -c :`: null when it exits 0, else
+/// what it said. A probe that cannot be run (no pipe, no fork) is no answer: null.
+fn probe() ?[]const u8 {
+    const S = struct {
+        var err: [400]u8 = undefined;
+    };
+    var p: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return null;
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        sys.close(p[0]);
+        sys.close(p[1]);
+        return null;
+    }
+    if (pid_rc == 0) {
+        _ = linux.setsid(); // as the holder (ready): a Ctrl-C now is awl's, not bubblewrap's
+        const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+        _ = linux.dup2(@intCast(devnull), 0);
+        _ = linux.dup2(@intCast(devnull), 1);
+        _ = linux.dup2(p[1], 2);
+        sys.on_quit = null;
+        sys.drainSignals();
+        sys.unblockAll();
+        const argv = [_:null]?[*:0]const u8{ bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", if (net) "--unshare-ipc" else "--unshare-net", "--new-session", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/sh", "-c", ":" };
+        const no_env = [_:null]?[*:0]const u8{};
+        _ = linux.execve(bwrap, &argv, &no_env);
+        linux.exit_group(127);
+    }
+    const pid: linux.pid_t = @intCast(pid_rc);
+    sys.close(p[1]);
+    defer sys.close(p[0]);
+    // what it writes, until it ends (end of file) or 20 s pass, as ready() waits
+    var b: [300]u8 = undefined;
+    var n: usize = 0;
+    var waited_ms: u32 = 0;
+    while (waited_ms < 20_000) {
+        var pf = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
+        if ((sys.check(linux.poll(&pf, 1, 50)) catch 0) == 0) {
+            waited_ms += 50;
+            continue;
+        }
+        if (n == b.len) { // more than it can mean: the rest is read and dropped
+            var drop: [256]u8 = undefined;
+            if ((sys.read(p[0], &drop) catch 0) == 0) break;
+            continue;
+        }
+        const r = sys.read(p[0], b[n..]) catch break;
+        if (r == 0) break;
+        n += r;
+    }
+    if (waited_ms >= 20_000) {
+        _ = linux.kill(-pid, .KILL);
+        _ = linux.kill(pid, .KILL);
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+    if (waited_ms < 20_000 and status == 0) return null;
+    const msg = std.mem.trim(u8, b[0..n], " \r\n");
+    if (waited_ms >= 20_000) return std.fmt.bufPrint(&S.err, "bwrap did not finish in 20 s{s}{s}", .{ if (msg.len > 0) ": " else "", msg }) catch "bwrap did not finish in 20 s";
+    return if (msg.len > 0) std.fmt.bufPrint(&S.err, "{s}", .{msg}) catch "bwrap failed" else "bwrap exited without saying why";
 }
 
 /// Why the model's commands are refused when the sandbox is wanted but cannot run.
