@@ -6,7 +6,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-**`awl -p` stops before its first request when the sandbox cannot run commands** ([#PRNUM](https://github.com/AstralDrift/awl/pull/PRNUM)).
+**`awl -p` stops before its first request when the sandbox cannot run commands** ([#159](https://github.com/AstralDrift/awl/pull/159)).
 In a container without bubblewrap, or where it cannot start (a benchmark's task container, a CI job), `awl -p`
 went on with every command refused, so a run spent its whole time limit failing with nothing that pointed at the
 cause. Now, with `AWL_SANDBOX` unset, `-p` in Auto, Full access or Plan mode starts the sandbox before its first
