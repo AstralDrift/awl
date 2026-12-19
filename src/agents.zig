@@ -222,7 +222,60 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
     linux.exit(127);
 }
 
+/// Watch `dir` for `mask`. -1 when inotify is not available (then the caller polls).
+pub fn watchDir(dir: []const u8, mask: u32) sys.fd_t {
+    const rc = linux.inotify_init1(linux.IN.CLOEXEC | linux.IN.NONBLOCK);
+    if (linux.errno(rc) != .SUCCESS) return -1;
+    const fd: sys.fd_t = @intCast(rc);
+    var zb: [512]u8 = undefined;
+    const w = linux.inotify_add_watch(fd, sys.z(&zb, dir), mask);
+    if (linux.errno(w) != .SUCCESS) {
+        sys.close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/// Empty the inotify fd so the next poll can sleep. Overflow is the caller's to notice.
+pub fn drainWatch(fd: sys.fd_t) bool {
+    var overflow = false;
+    var b: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined;
+    while (true) {
+        const rc = linux.read(fd, &b, b.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {
+                if (rc == 0) return overflow;
+                var off: usize = 0;
+                while (off + @sizeOf(linux.inotify_event) <= rc) {
+                    const ev: *const linux.inotify_event = @ptrCast(@alignCast(&b[off]));
+                    off += @sizeOf(linux.inotify_event) + ev.len;
+                    if (ev.mask & linux.IN.Q_OVERFLOW != 0) overflow = true;
+                }
+            },
+            .INTR => continue,
+            else => return overflow,
+        }
+    }
+}
+
+fn takeBgAnswer(ap: []const u8) ?tools.Answer {
+    var fb: [16]u8 = undefined;
+    const a = sys.readFile(ap, &fb) catch return null;
+    var zb: [600]u8 = undefined;
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, ap), 0);
+    const c = if (a.len > 0) a[0] else 'n';
+    set(.running);
+    return switch (c) {
+        'y' => .yes,
+        'a' => if (tools.asking_once) .yes else .always,
+        else => .no,
+    };
+}
+
 /// --bg: an approval question. Waits for `<session>.answer` (written by the dashboard), or a stop.
+/// The session directory is watched (`IN_CLOSE_WRITE`, `IN_MOVED_TO`: a plain write and
+/// `putSidecar`'s rename) and polled with the signal fd; no timeout. Without inotify, check
+/// the file every 5 s.
 pub fn bgAsk() tools.Answer {
     _ = putSidecar(session.path, ".answer", ""); // a second y to the last question is no answer to this one
     ask_mem.reset();
@@ -234,25 +287,23 @@ pub fn bgAsk() tools.Answer {
     bgNotify("awl agent asks", std.fmt.bufPrint(&qb, "wants to {s} · answer with ← in awl", .{askLine(&lb)}) catch "");
     var ab: [600]u8 = undefined;
     const ap = sidecar(session.path, ".answer", &ab);
+    var db: [400]u8 = undefined;
+    const ino = if (session.dirPath(&db)) |d| watchDir(d, linux.IN.CLOSE_WRITE | linux.IN.MOVED_TO | linux.IN.ONLYDIR | linux.IN.DONT_FOLLOW) else -1;
+    defer if (ino >= 0) sys.close(ino);
+    if (takeBgAnswer(ap)) |ans| return ans; // written between the unlink and the watch
     while (true) {
-        var p = [1]linux.pollfd{.{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }};
-        _ = linux.poll(&p, 1, 300);
+        var p = [2]linux.pollfd{
+            .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 },
+        };
+        _ = linux.poll(&p, 2, if (ino >= 0) -1 else 5000);
         if (p[0].revents != 0) {
             sys.drainSignals();
             set(.running);
             return .cancel;
         }
-        var fb: [16]u8 = undefined;
-        const a = sys.readFile(ap, &fb) catch continue;
-        var zb: [600]u8 = undefined;
-        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, ap), 0);
-        const c = if (a.len > 0) a[0] else 'n';
-        set(.running);
-        return switch (c) {
-            'y' => .yes,
-            'a' => if (tools.asking_once) .yes else .always,
-            else => .no,
-        };
+        if (ino >= 0 and p[1].revents != 0) _ = drainWatch(ino);
+        if (takeBgAnswer(ap)) |ans| return ans;
     }
 }
 
@@ -875,7 +926,7 @@ pub fn putSidecar(jsonl: []const u8, ext: []const u8, text: []const u8) bool {
     const p = sidecar(jsonl, ext, &pb);
     var zb: [600]u8 = undefined;
     if (text.len == 0) return linux.errno(linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0)) == .SUCCESS;
-    // Written whole, then renamed into place: the agent polls .answer every 300 ms and reads an
+    // Written whole, then renamed into place: the agent wakes on IN_MOVED_TO and reads an
     // empty file as "no", so an O_TRUNC write could turn a y into a decline.
     var tb: [608]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.tmp", .{p}) catch return false;

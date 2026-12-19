@@ -1685,10 +1685,41 @@ fn countSubs() void {
     ui.subs = agents.subsRunning(session.path);
 }
 
+/// Wait for a dashboard key, or for a session-directory event. False: timeout or inotify
+/// (the view refreshes). Copy on select still runs through `sys.event`.
+fn dashWait(ms: i32) sys.Error!bool {
+    const ino = dash.waitFd();
+    const deadline = sys.nowNs() + @as(u64, @intCast(@max(ms, 0))) * std.time.ns_per_ms;
+    while (true) {
+        var p = [4]linux.pollfd{
+            .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+            sys.eventPoll(),
+            .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 },
+        };
+        const left: i32 = if (ms < 0) -1 else @intCast(std.math.divCeil(u64, deadline -| sys.nowNs(), std.time.ns_per_ms) catch 0);
+        const n = sys.check(linux.poll(&p, 4, left)) catch |e| {
+            if (e == error.Interrupted) continue;
+            return e;
+        };
+        if (n == 0) return false;
+        if (p[2].revents != 0) _ = sys.runEvent();
+        if (p[1].revents != 0) {
+            sys.drainSignals();
+            return error.Interrupted;
+        }
+        if (p[0].revents != 0) return true;
+        if (p[3].revents != 0) return false;
+    }
+}
+
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
-    if (ed.in_i == ed.in_n and !(http.wait(sys.stdin, ms) catch return .eof)) return .none;
+    if (ed.in_i == ed.in_n) {
+        const ready = if (dash.waitFd() < 0) http.wait(sys.stdin, ms) catch return .eof else dashWait(ms) catch return .eof;
+        if (!ready) return .none;
+    }
     const c = ed.byte() orelse return .eof;
     if (ed.pasting) {
         const t = paste.feed(c) orelse {

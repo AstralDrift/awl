@@ -6,6 +6,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**Background agents and the agents view wake on file events** ([#122](https://github.com/AstralDrift/awl/issues/122)).
+A background agent waiting for approval checked `<session>.answer` every 300 ms, so a yes sat idle for up to that long.
+The agents view re-read live states every 250 ms and the session list every 2 s, and both woke while nothing changed.
+The agent now watches the session directory for the answer file and the view watches it for new, moved and deleted
+files and for writes to the `.live` files. Without inotify the agent checks every 5 s and the view keeps the old intervals
+as a fallback (a crash releases a lock without writing).
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
