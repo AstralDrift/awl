@@ -945,7 +945,10 @@ fn addMcpTools() void {
 fn runSteps() Outcome {
     const run_t0 = sys.nowNs();
     startDeadline(run_t0);
-    defer stop_at = 0; // nothing after the run (the TUI's next prompt) has its deadline
+    defer { // nothing after the run (the TUI's next prompt, a /compact between prompts) has its deadline
+        stop_at = 0;
+        end_at = 0;
+    }
     const use0 = token_use;
     const changed0 = tools.files_changed.n;
     tools.advisor.used = 0; // AWL_ADVISOR_MAX counts per prompt
@@ -1506,7 +1509,8 @@ fn finalReport(timed: bool) void {
     defer http.idle_ms = was_idle;
     if (timed and end_at != 0) { // the report's wait for data ends at the deadline, not AWL_TIMEOUT later
         const left_ms = (end_at -| sys.nowNs()) / std.time.ns_per_ms;
-        http.idle_ms = @intCast(@max(@min(left_ms, @as(u64, @intCast(was_idle))), 1000));
+        const cap: u64 = if (was_idle < 0) std.math.maxInt(u64) else @intCast(was_idle); // AWL_TIMEOUT=0: none
+        http.idle_ms = @intCast(@max(@min(left_ms, cap), 1000));
     }
     streamRetrying(true, if (timed) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch {
         ui.endMessage();
@@ -1865,6 +1869,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     const sent = estBytes(head.len + (if (with_msgs) msgs.len else 0) + tail.len);
     var reauth = false;
     fitCap(sent);
+    retry_past_deadline = false;
     while (true) : (attempt += 1) {
         turn.reset();
         // A token about to expire (AWL_KEY_CMD's) is fetched again first.

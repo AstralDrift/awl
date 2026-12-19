@@ -14,7 +14,6 @@ Env (host side, read when the job starts):
 """
 import asyncio
 import json
-import logging
 import os
 import shlex
 from pathlib import Path
@@ -40,18 +39,23 @@ def agent_time_left() -> float | None:
         return None
 
 
-def deadline_env(setting: str | None, left: float | None) -> dict:
-    """AWL_DEADLINE for AWL_TB_DEADLINE (`setting`) and the time Harbor gives the agent (`left`, seconds)."""
+def deadline_env(setting: str | None, left: float | None, warn=lambda msg: None) -> dict:
+    """AWL_DEADLINE for AWL_TB_DEADLINE (`setting`) and the time Harbor gives the agent (`left`, seconds).
+    A setting it cannot use only loses the deadline, never the trial: `warn` says why."""
+    setting = (setting or "").strip().lower()
     if not setting or setting == "off" or left is None:
         return {}
     try:
-        margin = 30 if setting.lower() == "on" else int(setting)
+        margin = 30 if setting == "on" else int(setting)
     except ValueError:
         margin = -1
-    if margin < 0:  # a typo only loses the deadline, never the trial
-        logging.getLogger(__name__).warning("AWL_TB_DEADLINE is on, off or a margin in whole seconds, not %r: no deadline", setting)
+    if margin < 0:
+        warn(f"AWL_TB_DEADLINE is on, off or a margin in whole seconds, not {setting!r}: no deadline")
         return {}
-    return {"AWL_DEADLINE": str(max(int(left) - margin, 1))}
+    if margin >= int(left):
+        warn(f"AWL_TB_DEADLINE's margin of {margin} s is not less than the agent's {int(left)} s: no deadline")
+        return {}
+    return {"AWL_DEADLINE": str(int(left) - margin)}
 
 
 class Awl(BaseInstalledAgent):
@@ -84,11 +88,11 @@ class Awl(BaseInstalledAgent):
         # Any other AWL_* setting on the host (AWL_THINK_MAX, AWL_REASONING, ...) goes into the container too.
         # AWL_TB_DEADLINE: the time Harbor gives this run, less a margin for its teardown, so awl writes its final
         # report before Harbor kills it. Read now, at the start of the run, when the clock is already counting.
-        setting = os.environ.get("AWL_TB_DEADLINE")
+        setting = (os.environ.get("AWL_TB_DEADLINE") or "").strip().lower()
         left = agent_time_left() if setting and setting != "off" else None
         if setting and setting != "off" and left is None:
             self.logger.warning("AWL_TB_DEADLINE: no agent timeout found in Harbor's event loop; awl runs without a deadline")
-        env.update(deadline_env(setting, left))
+        env.update(deadline_env(setting, left, self.logger.warning))
         env.update({k: v for k, v in os.environ.items()
                     if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_TB_URL", "AWL_TB_MODEL", "AWL_KEY", "AWL_URL", "AWL_MODEL", "AWL_TB_DEADLINE", "AWL_SANDBOX")})
         # The task container is the sandbox: it has no bwrap (tasks install packages) and is thrown away

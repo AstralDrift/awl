@@ -1559,6 +1559,12 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 1 ] && [ $ms -lt 5000 ] && grep -q "no time for a retry before the run's deadline" "$W/dlr/err" && ok "AWL_DEADLINE: a failing final report is not retried past the deadline (${ms} ms)" || bad "AWL_DEADLINE report retries" "rc=$rc ${ms} ms $(tail -3 "$W/dlr/err")"
 stop
+# AWL_TIMEOUT=0 (no wait limit) with a deadline: the report's wait for data still ends at the deadline
+serve "$W/dlr.json"
+out=$(cd "$W/dlr" && AWL_TIMEOUT=0 AWL_DEADLINE=3 "$AWL" -p go 2>"$W/dlr/err")
+rc=$?
+[ $rc -eq 1 ] && ! grep -q panic "$W/dlr/err" && ok "AWL_DEADLINE with AWL_TIMEOUT=0: the final report ends at the deadline" || bad "AWL_DEADLINE AWL_TIMEOUT=0" "rc=$rc $(tail -3 "$W/dlr/err")"
+stop
 
 # --deadline: a subagent gets its parent's stop point as an absolute AWL_DEADLINE (it shows a shorter limit), not
 # a clock of its own; a bad value is exit 2
