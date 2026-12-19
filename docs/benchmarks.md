@@ -95,9 +95,10 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
 - Every agent reaches the model through one proxy container that adds the key, logs tokens and
   cost per agent and sends the same `reasoning_effort` for all (`TB_REASONING`, default `medium`).
   Task containers get no `AGENTS.md`. The compose overlay maps GitHub and Hugging Face hosts to
-  `127.0.0.1`, so a trial cannot fetch public tests. `harbor dataset download` is unchanged.
-  `tb_report.py` prints that restriction. terminus-2 runs on the host, so the overlay does not
-  cover it.
+  `127.0.0.1`, so a trial cannot fetch public tests. terminus-2 runs on the host:
+  `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
+  `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
+  `tb_report.py` prints that restriction. Arena runs on the host are not covered by this block.
 - Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`

@@ -31,7 +31,7 @@ meta = metas[0] if metas else {}
 if len({(m.get("tier"), m.get("model"), m.get("recipe", "")) for m in metas}) > 1:
     sys.exit("report: these files ran different tiers or models; report them one at a time")
 color = sys.stdout.isatty()
-print("trial egress: task containers map github.com, raw.githubusercontent.com, huggingface.co, hf.co (and related hosts) to 127.0.0.1")
+print("arena egress: host harnesses are not blocked from github.com, raw.githubusercontent.com, huggingface.co, hf.co")
 
 # metric, label, format, lower-is-better
 METRICS = [

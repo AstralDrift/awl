@@ -122,6 +122,7 @@ rs = [load(j) for j in jobs]
 tasks = sorted({t for r in rs for t in r["trials"]})
 w = max(map(len, tasks), default=0)
 print("trial egress: task containers map github.com, raw.githubusercontent.com, huggingface.co, hf.co (and related hosts) to 127.0.0.1")
+print("trial egress: terminus-2 runs on the host with those hosts mapped to 127.0.0.1; the model proxy stays on 127.0.0.1")
 print(" " * w + "".join(f" {r['agent'][:16]:>16}" for r in rs))
 for t in tasks:
     print(t.ljust(w) + "".join(f" {r['cells'].get(t, ''):>16}" for r in rs))

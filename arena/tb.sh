@@ -17,7 +17,9 @@
 # - Task containers join that network through a compose overlay (ufw blocks container ->
 #   host); terminus-2 runs on the host and uses the proxy's 127.0.0.1 port.
 # - The overlay maps GitHub and Hugging Face hosts to 127.0.0.1 so a trial cannot fetch
-#   public tests. harbor dataset download is host-side setup and is not restricted.
+#   public tests. terminus-2 runs on the host, so harbor/host-egress.sh maps those names
+#   to 127.0.0.1 for that harbor run only. harbor dataset download is host-side setup
+#   and is not restricted. The model proxy stays on 127.0.0.1.
 # - TB_N: concurrent trials (default 1: the server answers one request at a time, so a second trial only makes
 #   both wait and makes times noisy). Keep the total across agents run at once
 #   under ~25: each trial gets its own Docker network and the default address pools run out
@@ -138,7 +140,11 @@ hermes)
 *) echo "tb: unknown agent $AGENT"; exit 2 ;;
 esac
 rc=0
-harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
+if [ "$AGENT" = terminus-2 ]; then
+  "$HERE/harbor/host-egress.sh" harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
+else
+  harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
+fi
 # The proxy sits on the Local AI gateway's Docker network; left running, it blocks the app from removing that network,
 # so the model cannot be restarted ("network ... already exists", 2026-10-27). Stop it when no other job still uses it
 # (match the harbor executable, not any shell whose command text mentions "harbor run").

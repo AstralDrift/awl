@@ -148,8 +148,43 @@ for host in ("github.com", "raw.githubusercontent.com", "huggingface.co", "hf.co
 # reports print the restriction
 rep = open(os.path.join(HERE, "report.py")).read()
 tb = open(os.path.join(HERE, "tb_report.py")).read()
-check("report.py prints the trial egress restriction", "egress" in rep.lower() or "github.com" in rep)
+check("report.py says arena host runs are not blocked", "arena egress" in rep and "not blocked" in rep)
 check("tb_report.py prints the trial egress restriction", "egress" in tb.lower() or "github.com" in tb)
+check("tb_report.py names the terminus-2 host block", "terminus-2" in tb and "127.0.0.1" in tb)
+tb_sh = open(os.path.join(HERE, "tb.sh")).read()
+check("tb.sh runs terminus-2 through the host egress helper",
+      "host-egress.sh" in tb_sh and "terminus-2" in tb_sh)
+
+# Host path terminus-2 uses: GitHub and Hugging Face must be blocked, loopback and another host must not.
+helper = os.path.join(HERE, "harbor", "host-egress.sh")
+host_probe = r"""
+import urllib.request
+def hit(u):
+    try:
+        urllib.request.urlopen(u, timeout=8)
+        return "REACHABLE"
+    except Exception:
+        return "BLOCKED"
+print(hit("https://github.com"), hit("https://huggingface.co"), hit("https://pypi.org"))
+"""
+plain = subprocess.run([sys.executable, "-c", host_probe], capture_output=True, text=True)
+check("host path can reach github.com before the terminus-2 block",
+      plain.returncode == 0 and plain.stdout.split()[:1] == ["REACHABLE"], plain.stdout + plain.stderr)
+blocked = subprocess.run([helper, sys.executable, "-c", host_probe], capture_output=True, text=True)
+check("terminus-2 host helper blocks GitHub and Hugging Face and leaves pypi.org",
+      blocked.returncode == 0 and blocked.stdout.strip() == "BLOCKED BLOCKED REACHABLE",
+      blocked.stdout + blocked.stderr)
+# loopback: the model proxy listens on 127.0.0.1
+loop = subprocess.run(
+    [helper, sys.executable, "-c",
+     "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); "
+     "c=socket.create_connection(s.getsockname(), 2); print('LOOPBACK')"],
+    capture_output=True, text=True)
+check("terminus-2 host helper leaves 127.0.0.1 reachable",
+      loop.returncode == 0 and "LOOPBACK" in loop.stdout, loop.stdout + loop.stderr)
+after = subprocess.run([sys.executable, "-c", host_probe], capture_output=True, text=True)
+check("host GitHub stays reachable outside the terminus-2 helper",
+      after.returncode == 0 and after.stdout.split()[:1] == ["REACHABLE"], after.stdout + after.stderr)
 
 # If Docker can start a container, prove extra_hosts blocks GitHub and leaves another host reachable.
 def docker():
