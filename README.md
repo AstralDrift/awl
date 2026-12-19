@@ -61,6 +61,9 @@ To run one task and exit, for a script or CI:
 
     awl -p "fix the failing test"
 
+In a container without bubblewrap (a benchmark's task container, a CI job), read
+[Running awl in a benchmark or CI container](docs/safety.md#running-awl-in-a-benchmark-or-ci-container) first.
+
 ## Every day
 
 - **Enter** sends. While the model works, Enter queues a message that it reads before its next
@@ -115,7 +118,8 @@ Keys and tokens that show up in command output are replaced by `[REDACTED]` befo
 the session file sees them.
 
 If bubblewrap is missing or cannot start, awl refuses the model's commands instead of running
-them unprotected. Ubuntu 24.04 blocks bubblewrap until you change one system setting. That fix,
+them unprotected, and `awl -p` stops before it starts (exit 2) and says why. In a benchmark or CI
+container, see [Running awl in a benchmark or CI container](docs/safety.md#running-awl-in-a-benchmark-or-ci-container). Ubuntu 24.04 blocks bubblewrap until you change one system setting. That fix,
 every rule and its limits, and where each one is tested are in [docs/safety.md](docs/safety.md).
 
 ## What awl saves

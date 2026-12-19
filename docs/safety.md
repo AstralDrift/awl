@@ -88,7 +88,8 @@
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
   `AGENTS.md`, `GEMINI.md` or `.agents/`; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
-  are refused (install bubblewrap); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
+  are refused (install bubblewrap), and `awl -p` stops before it starts
+  ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
   repeat it to go further back. The model is told what was undone. What the turn's commands
@@ -500,6 +501,46 @@ Berry's settings and awl's:
 | one container per command, removed after | one per session (commands join it), removed when awl ends |
 | a disk quota for the workspace (optional) | none: the project is your folder, not a volume |
 
+## Running awl in a benchmark or CI container
+
+A benchmark harness or a CI job often copies awl into each task's container and runs `awl -p` there. Such a
+container rarely has bubblewrap, and where it does, bubblewrap usually cannot start: Docker's default
+seccomp profile and an unprivileged container refuse the user namespaces it needs. awl never runs the
+model's commands unsandboxed on its own, so with `AWL_SANDBOX` unset, `awl -p` in Auto, Full access or Plan
+mode first tries bubblewrap alone (the sandbox's namespaces, `/proc` and `/dev`, running a shell that does
+nothing) and, when it is missing or does not start, stops before its first request: exit status 2, and one
+line on stderr that says why (`/usr/bin/bwrap is missing`, or what bubblewrap said) and names the ways on.
+`--output-format json`'s `error` and `AWL_SUMMARY`'s carry the same line. Before, the run went on with
+every command refused and spent its time limit failing. The session sandbox itself still starts at the
+first command, and what stops it there for this project alone (too many sockets to hide, a problem with
+`AWL_SANDBOX_HIDE`) is still said in each refusal. Supervised and Auto-accept edits refuse every command
+under `-p` anyway, so they do not stop.
+
+The ways on, for the person who runs the benchmark:
+
+- **`AWL_SANDBOX=off`, only in a container or VM that exists for this one run and is thrown away after
+  it.** The container is then the only sandbox. Commands run as awl's own user with nothing of awl's
+  around them: they read and write whatever that user can, reach the network (`network: true` and
+  `AWL_NETWORK=off` are no longer enforced), and can see awl's process, read its environment in `/proc`
+  (where `AWL_KEY` is) and signal it. `write` and `edit` have no path rules either: they change any file
+  the user can, the guarded files (`.git/config`, `.git/hooks`, `AGENTS.md`, `.agents`) included. What
+  still holds: commands get only the environment allowlist, so `AWL_KEY` and your own variables are not in
+  theirs ([embedding.md](embedding.md#environment)); `read`, `write` and `edit` refuse the paths
+  `AWL_SANDBOX_HIDE` names; credentials in tool output are withheld; and the mode decides what runs. So
+  mount nothing into the container that the run should not change, put no credential in it that matters
+  outside the run (give awl a key that a proxy swaps, as the arena does), and do not give it the Docker
+  socket. Never set it on your own machine to get past this check.
+- **`AWL_SANDBOX=docker`**, where the job can reach a Docker engine: the commands run in a container of
+  their own with the same rules ([The Docker sandbox](#the-docker-sandbox)).
+- **A container where bubblewrap can start**: bubblewrap installed and user namespaces allowed (this
+  project's CI runs its sandbox suite in containers started with `--privileged`).
+- **`AWL_SANDBOX=on`** starts the run anyway with every command refused, as before: for a run that needs
+  only `read`, `write` and `edit`, such as awl inside an outer sandbox that cannot nest bubblewrap
+  ([nested-sandbox.md](nested-sandbox.md)).
+
+The TUI, background agents and subagents do not stop: the TUI says at the start that bubblewrap is
+missing, and says it once when the sandbox does not start at the first command.
+
 ## Where the sandbox is tested
 
 Each row is a CI job or step (`.github/workflows/ci.yml`), with no check allowed to skip. Ubuntu 24.04
@@ -513,14 +554,15 @@ mirror or registry outage does not block a merge.
 | Fedora, Debian 12, Arch Linux | the sandbox suite |
 | root in a container | the sandbox suite: no capability survives into a command |
 | Stock Ubuntu 24.04 | commands are refused with the reason; see below |
-| A container without privileges, a host without bubblewrap | commands are refused with the reason; read/write keep their rules |
+| A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
 | WSL2 (Ubuntu 24.04 on a Windows runner; `wsl.yml`, weekly) | every suite on the release binary, and the WSL-only ways out: Windows programs through `/run/WSL`, the Windows drives, WSLg ([docs/wsl.md](wsl.md)) |
 | WSL1 (`wsl.yml`) | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2 |
 
 Ubuntu 24.04 and later block unprivileged user namespaces through AppArmor, which stops bubblewrap.
-awl then refuses the model's commands rather than run them unsandboxed. To let bubblewrap work:
+awl then refuses the model's commands rather than run them unsandboxed (and `awl -p` stops before it
+starts, as above). To let bubblewrap work:
 
     echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-awl-userns.conf
     sudo sysctl --system
