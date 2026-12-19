@@ -6,7 +6,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-**CI reports binary size and no longer fails the build for it. WSL and macOS are not maintained.**
+**CI reports binary size and no longer fails the build for it. WSL and macOS are not maintained** ([#193](https://github.com/AstralDrift/awl/pull/193)).
 A small static binary is still the aim. `tests/check.sh` still prints the size, and a source
 commit still names a size, RSS, or startup figure. A larger binary does not fail `zig build check`
 or CI. Pull-request CI runs the end-to-end suite and the sandbox suite as separate jobs, so they
