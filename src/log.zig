@@ -96,7 +96,7 @@ fn sv(o: ?Str) []const u8 {
     return if (o) |x| x.v else "";
 }
 
-pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, context, end };
+pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, model, context, end };
 
 /// One thing that happened. `rec` is its record (empty when the file has none: written before
 /// records, or the record was lost); `t` its time in ms (UTC).
@@ -417,6 +417,9 @@ pub const Stats = struct {
                 st.run_open = false;
             },
             .mode, .network => {},
+            .model => {
+                if (e.rec.opt("to")) |m| st.model = m;
+            },
         }
     }
 };
@@ -956,6 +959,10 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .network => {
             clock(o, opts, e.t, day);
             o.print("network for commands is now {s} (changed by {s})\n", .{ r.str("network"), byWord(r.str("by")) });
+        },
+        .model => {
+            clock(o, opts, e.t, day);
+            o.print("model {s} to {s} at step {d}\n", .{ r.str("from"), r.str("to"), r.num("step") orelse 0 });
         },
         .context => {
             clock(o, opts, e.t, day);
@@ -1770,6 +1777,30 @@ test "reader and timeline: a recorded session, as text" {
     o.reset();
     row(&o, opts, 7, &st, st.start, st.last);
     try tst.expectEqualStrings("   7  2026-12-11 23:59  9.3s    proj              m2                      1     3     1    1.5k  fix the tests  [1 failed, 1 declined]\n", o.items());
+}
+
+test "timeline: a model switch names from, to and step" {
+    const text =
+        \\{"awl":"0.1.0","model":"m1","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":1,"ui":"tui","endpoint":"http://h","model":"m1","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"awl":"model","t":"2026-12-12T10:00:01.000Z","from":"m1","to":"m2","step":2}
+        \\
+    ;
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(text);
+    defer rd.deinit();
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    const opts = Opts{ .zone = &z };
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        timeline(&o, &e, &st, opts, &day, rd.fba.allocator());
+    }
+    try tst.expect(std.mem.indexOf(u8, o.items(), "model m1 to m2 at step 2") != null);
+    try tst.expectEqualStrings("m2", st.model);
 }
 
 test "reader: awl stopped mid-run: the calls without a result are shown, and that no end was recorded" {

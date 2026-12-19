@@ -9,6 +9,7 @@
   arena/run.py t5 [...]                 # 40-100 steps in a small window: 8 issues, 40-file API move, spec implementation
   arena/run.py t6 [...]                 # harness stress: twin blocks, small-window migration, buried failure, watchers, floods, homonyms
   arena/run.py t3 --upstream openrouter [--model deepseek/deepseek-v4.1-flash] [--provider P] [--budget 1.50]
+  arena/run.py t4 --switch-after K --switch-to MODEL [--switch-upstream URL] [--switch-reasoning keep|drop]
 
 --upstream openrouter reads the key from ~/.local/state/awl-arena/openrouter.key (or
 OPENROUTER_API_KEY). --budget (USD, default 1.50 there) stops starting new runs once the
@@ -20,6 +21,12 @@ A task is tasks/<name>/{prompt.txt, setup/, check.sh, solve.sh} plus an optional
 
 Every harness talks to the model through proxy.py. Results go to
 arena/results/<ts>.jsonl (one row per harness x task x repeat), then report.py prints the table.
+
+Switch mode (#116): --switch-after K sends the first K chat requests of each run to the
+starting model and later ones to --switch-to, keeping the transcript. A task's optional
+`switch` file (one integer: the turn) overrides K. --switch-upstream URL (and
+--switch-key-file) send the later requests to another server, for a local-to-cloud pair.
+--switch-reasoning keep|drop is passed to the proxy (default keep). The live A/B is #166.
 """
 import json
 import os
@@ -154,6 +161,19 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
         os.makedirs(os.path.join(outdir, "proxy"), exist_ok=True)  # the proxy answers /v1/models with it for this run
         with open(os.path.join(outdir, "proxy", rid + ".ctx"), "w") as f:
             f.write(f"{model}\n{env['ARENA_CTX']}\n")
+    sw_to = arg("--switch-to", "")
+    sw_after = None
+    if os.path.exists(os.path.join(tdir, "switch")):
+        sw_after = int(open(os.path.join(tdir, "switch")).read().strip())
+    elif "--switch-after" in sys.argv:
+        sw_after = int(arg("--switch-after", "0"))
+    if sw_after is not None and sw_to:
+        os.makedirs(os.path.join(outdir, "proxy"), exist_ok=True)
+        line = f"{sw_after} {sw_to}"
+        if arg("--switch-upstream", ""):
+            line += " " + arg("--switch-upstream", "")
+        with open(os.path.join(outdir, "proxy", rid + ".switch"), "w") as f:
+            f.write(line + "\n")
     if os.path.exists(os.path.join(tdir, "setup.sh")):
         subprocess.run(["sh", os.path.join(tdir, "setup.sh")], cwd=wd, env=env, check=True, capture_output=True)
     prompt = os.path.join(ROOT, "tasks", task, "prompt.txt")
@@ -228,7 +248,63 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
         "peak_tree_kb": peak_tree, "peak_main_kb": peak_main,
         "cost": round(sum(r.get("cost", 0) or 0 for r in reqs), 5), "retries": sum(r.get("retries", 0) for r in reqs),
         "providers": sorted({r["provider"] for r in reqs if r.get("provider")}),
+        **switch_cols(reqs, t0, h),
     }
+
+
+def switch_cols(reqs, t0, harness):
+    """Before/after columns for a switch run: tools, prompt tokens, cache misses, refusals."""
+    if not any(r.get("switched") for r in reqs) and "--switch-to" not in sys.argv:
+        return {}
+    cut = next((i for i, r in enumerate(reqs) if r.get("switched")), len(reqs))
+    before, after = reqs[:cut], reqs[cut:]
+
+    def n(rs, k):
+        return sum(r.get(k, 0) or 0 for r in rs)
+
+    def misses(rs):
+        return sum(1 for r in rs if not r.get("cached_tokens"))
+
+    out = {
+        "switch_after": cut, "switch_to": arg("--switch-to", ""),
+        "tools_before": n(before, "tool_calls"), "tools_after": n(after, "tool_calls"),
+        "prompt_before": n(before, "prompt_tokens"), "prompt_after": n(after, "prompt_tokens"),
+        "cache_miss_before": misses(before), "cache_miss_after": misses(after),
+        "refused_before": 0, "refused_after": 0, "next_after_refuse": [],
+    }
+    if not str(harness).startswith("awl"):
+        return out
+    # awl adapter: XDG_STATE_HOME=$STATE/awl with STATE=~/.local/state/awl-arena
+    sdir = os.path.expanduser("~/.local/state/awl-arena/awl/awl/sessions")
+    newest, mt = None, t0 - 1
+    if os.path.isdir(sdir):
+        for name in os.listdir(sdir):
+            if not name.endswith(".jsonl"):
+                continue
+            p = os.path.join(sdir, name)
+            m = os.path.getmtime(p)
+            if m >= mt:
+                newest, mt = p, m
+    if not newest:
+        return out
+    req_n, pending_refuse = 0, False
+    after_sw = False
+    for line in open(newest):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("awl") == "request":
+            req_n += 1
+            after_sw = req_n > cut
+        if rec.get("awl") == "tool":
+            if rec.get("status") == "refused":
+                out["refused_after" if after_sw else "refused_before"] += 1
+                pending_refuse = True
+            elif pending_refuse:
+                out["next_after_refuse"].append(rec.get("tool") or "")
+                pending_refuse = False
+    return out
 
 
 def main():
@@ -272,6 +348,20 @@ def main():
     pargs += ["--reasoning", reasoning] if reasoning else []
     sets = arg("--set", "")  # k=v,k=v: the same request fields (sampling) on every request, every harness
     pargs += ["--set", sets] if sets else []
+    if "--switch-to" in sys.argv:
+        pargs += ["--switch-to", arg("--switch-to", "")]
+        if "--switch-after" in sys.argv:
+            pargs += ["--switch-after", arg("--switch-after", "0")]
+        if arg("--switch-upstream", ""):
+            pargs += ["--switch-upstream", arg("--switch-upstream", "")]
+        if arg("--switch-key-file", ""):
+            pargs += ["--switch-key-file", arg("--switch-key-file", "")]
+        sr = arg("--switch-reasoning", os.environ.get("AWL_SWITCH_REASONING", "keep"))
+        if sr not in ("keep", "drop"):
+            sys.exit("ARENA: --switch-reasoning must be keep or drop")
+        pargs += ["--switch-reasoning", sr]
+        if sr == "drop":
+            env0["AWL_SWITCH_REASONING"] = "drop"
 
     ts = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
     outdir = os.path.join(ROOT, "results", ts)
@@ -284,7 +374,10 @@ def main():
     meta = {"meta": True, "tier": tier, "model": model, "ts": ts, "upstream": upstream, "provider": provider,
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
             "reasoning": reasoning, "set": sets, "recipe": arg("--recipe", ""),
-            "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses}}
+            "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses},
+            "switch_after": arg("--switch-after", ""), "switch_to": arg("--switch-to", ""),
+            "switch_upstream": arg("--switch-upstream", ""),
+            "switch_reasoning": arg("--switch-reasoning", os.environ.get("AWL_SWITCH_REASONING", "keep")) if "--switch-to" in sys.argv else ""}
     with open(results, "w") as f:
         f.write(json.dumps(meta) + "\n")
     print(f"arena {tier}: {len(tasks)} tasks x {len(harnesses)} harnesses x {repeat} on {model}")

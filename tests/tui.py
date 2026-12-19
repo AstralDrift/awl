@@ -1036,6 +1036,10 @@ def inputs():
     r = reqs()[-1]
     check("!cmd output goes to the model", r["messages"][-1]["content"] == "[The user ran `echo hi-from-shell` in the shell:\nhi-from-shell\n]\n\nnext", r["messages"][-1]["content"][:100])
     check("next request uses the new model", r["model"] == "other-model", r["model"])
+    sess = sorted(glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")))
+    recs = [json.loads(l) for l in open(sess[-1]) if '"awl":"model"' in l] if sess else []
+    check("session model record names from, to and step",
+          recs and recs[-1].get("to") == "other-model" and recs[-1].get("from") and "step" in recs[-1], recs)
     time.sleep(0.3)
     os.write(f4, b"/new\r")
     until(f4, "new conversation")
@@ -1083,6 +1087,75 @@ def inputs():
 
 
 inputs()
+
+
+def switch_reasoning():
+    """AWL_SWITCH_REASONING=drop strips reasoning written before /model; keep (default) leaves it."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"reasoning": "old plan", "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]},
+               {"content": "first done"},
+               {"content": "after keep"},
+               {"reasoning": "old plan", "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]},
+               {"content": "first done"},
+               {"content": "after drop"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+
+    def once(drop):
+        env_ = dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state" + ("d" if drop else "k")), HOME=d)
+        if drop:
+            env_["AWL_SWITCH_REASONING"] = "drop"
+        out = [b""]
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], env_)
+
+        def until(pat, t=3.0):
+            end = time.time() + t
+            while pat.encode() not in out[0] and time.time() < end:
+                r, _, _ = select.select([f], [], [], 0.05)
+                if r:
+                    try:
+                        out[0] += os.read(f, 65536)
+                    except OSError:
+                        break
+            return pat.encode() in out[0]
+        until("› ")
+        os.write(f, b"go\r")
+        until("first done")
+        os.write(f, b"/model other-model\r")
+        until("model: other-model")
+        os.write(f, b"next\r")
+        until("after drop" if drop else "after keep")
+        time.sleep(0.2)
+        os.write(f, b"/quit\r")
+        time.sleep(0.2)
+        try:
+            os.kill(p, signal.SIGTERM)
+            os.waitpid(p, 0)
+        except (OSError, ChildProcessError):
+            pass
+        os.close(f)
+        reqs = [json.loads(l) for l in open(log)]
+        last = reqs[-1]
+        asst = [m for m in last["messages"] if m.get("role") == "assistant"]
+        return last.get("model"), [m.get("reasoning_content") for m in asst]
+
+    try:
+        model, rs = once(False)
+        check("keep: reasoning written before /model still goes to the new model",
+              model == "other-model" and "old plan" in rs, (model, rs))
+        model, rs = once(True)
+        check("drop: reasoning written before /model is gone on the next request",
+              model == "other-model" and all(x is None for x in rs), (model, rs))
+    finally:
+        srv.kill()
+
+
+switch_reasoning()
 images()
 quota_then_drop()
 

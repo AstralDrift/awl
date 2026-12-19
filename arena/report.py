@@ -180,6 +180,22 @@ if fails:
         c = Counter(stats.failure_class(r) for r in fails if r["harness"] == h)
         if c:
             print(f"  {h}: " + ", ".join(f"{n} {k}" for k, n in c.most_common()))
+if any(r.get("switch_to") or r.get("tools_after") is not None for r in rows):
+    print("\nswitch (before / after the proxy swapped the model)")
+    print(f"{'harness':8} {'pass':>8} {'tools':>14} {'prompt tok':>18} {'cache miss':>14} {'refused':>12}")
+    for h in harnesses:
+        rs = [r for r in rows if r["harness"] == h]
+        if not rs:
+            continue
+        def med(k):
+            vals = [float(r.get(k, 0) or 0) for r in rs]
+            return statistics.median(vals) if vals else 0
+        print(f"{h:8} {sum(r['success'] for r in rs)}/{len(rs):<5} "
+              f"{med('tools_before'):.0f}/{med('tools_after'):.0f}     "
+              f"{med('prompt_before'):.0f}/{med('prompt_after'):.0f}        "
+              f"{med('cache_miss_before'):.0f}/{med('cache_miss_after'):.0f}     "
+              f"{med('refused_before'):.0f}/{med('refused_after'):.0f}")
+
 print("\nmain MB = harness process only; tree MB = harness + its children (tools, workers). ! = >10% worse than baseline and past the run-to-run spread.")
 
 if "--accept" in sys.argv:

@@ -26,6 +26,14 @@ request fields (numbers where they parse) on every chat request the same way, e.
 instead of 127.0.0.1 (e.g. 0.0.0.0 inside a container on the gateway's network).
 --budget USD: once the reported cost of the requests so far reaches it, chat requests get
 HTTP 402 instead of going upstream, so a long run cannot overspend.
+
+Switch mode (issue #116): after step k of a run, later chat requests go to another model
+and, if given, another upstream, with the same transcript. --switch-after K --switch-to M
+[--switch-upstream URL] [--switch-key-file F] [--switch-reasoning keep|drop]. A run's
+OUT/<id>.switch file (`K M [URL]`) overrides the flags, so a task can name its own turn.
+keep (default) leaves reasoning_content; drop strips it from assistant turns written
+before the switch. Each request record names the model that was asked and switched true
+after the swap. Live A/B runs are issue #166, not this proxy's offline tests.
 """
 import http.client
 import json
@@ -38,7 +46,9 @@ from urllib.parse import urlsplit
 
 opt = {"--upstream": "http://127.0.0.1:12434", "--out": "arena/results/proxy", "--port": "0",
        "--key-file": "", "--model": "", "--ctx": "0", "--provider": "",
-       "--reasoning": "", "--set": "", "--host": "127.0.0.1", "--budget": "0"}
+       "--reasoning": "", "--set": "", "--host": "127.0.0.1", "--budget": "0",
+       "--switch-after": "", "--switch-to": "", "--switch-upstream": "", "--switch-key-file": "",
+       "--switch-reasoning": "keep"}
 FLAGS = {"--keep-reasoning-params"}
 a = sys.argv[1:]
 i = 0
@@ -73,6 +83,10 @@ OUT = opt["--out"]
 os.makedirs(OUT, exist_ok=True)
 lock = threading.Lock()
 spent = 0.0  # USD reported by the upstream, for --budget
+SWITCH_REASONING = opt["--switch-reasoning"] or "keep"
+if SWITCH_REASONING not in ("keep", "drop"):
+    sys.exit("proxy: --switch-reasoning must be keep or drop")
+runs = {}  # run id -> {n, pre, switched}
 
 
 class Meter:
@@ -149,6 +163,68 @@ class Meter:
         return len(self.tool_idx) + len(self.tool_ids)
 
 
+def switch_plan(run):
+    """(after, to, upstream) for this run, or None when switch mode is off."""
+    f = os.path.join(OUT, f"{run}.switch")
+    if os.path.exists(f):
+        parts = open(f).read().split()
+        if len(parts) >= 2:
+            return int(parts[0]), parts[1], (parts[2] if len(parts) > 2 else opt["--switch-upstream"])
+    if opt["--switch-after"] and opt["--switch-to"]:
+        return int(opt["--switch-after"]), opt["--switch-to"], opt["--switch-upstream"]
+    return None
+
+
+def apply_switch(run, req):
+    """Rewrite model (and drop pre-switch reasoning) once this run has reached the switch step.
+    Returns (switched, model asked)."""
+    plan = switch_plan(run)
+    asked = req.get("model") or opt["--model"]
+    if not plan:
+        return False, asked
+    after, to, _up = plan
+    with lock:
+        st = runs.setdefault(run, {"n": 0, "pre": None, "switched": False})
+        n = st["n"]
+    if n < after:
+        return False, asked
+    req["model"] = to
+    msgs = req.get("messages")
+    if isinstance(msgs, list):
+        asst = [m for m in msgs if isinstance(m, dict) and m.get("role") == "assistant"]
+        with lock:
+            st = runs.setdefault(run, {"n": 0, "pre": None, "switched": False})
+            if st["pre"] is None:
+                st["pre"] = len(asst)
+            pre = st["pre"]
+            st["switched"] = True
+        if SWITCH_REASONING == "drop":
+            i = 0
+            for m in msgs:
+                if isinstance(m, dict) and m.get("role") == "assistant":
+                    if i < pre:
+                        m.pop("reasoning_content", None)
+                        m.pop("reasoning", None)
+                    i += 1
+    else:
+        with lock:
+            runs.setdefault(run, {"n": 0, "pre": None, "switched": False})["switched"] = True
+    return True, to
+
+
+def target_for(run, switched):
+    """(urlsplit, path prefix, key, hosted) for this request."""
+    plan = switch_plan(run) if switched else None
+    up_s = (plan[2] if plan and plan[2] else "") or ""
+    if switched and up_s:
+        up = urlsplit(up_s)
+        key = KEY
+        if opt["--switch-key-file"]:
+            key = open(os.path.expanduser(opt["--switch-key-file"])).read().strip()
+        return up, up.path.rstrip("/"), key, bool(key) or up.scheme == "https"
+    return UP, PREFIX, KEY, HOSTED
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -223,18 +299,21 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(msg)
             return
         sent = {}  # the fields that decide how hard and how long the model works, as they went upstream
+        switched, asked = False, opt["--model"]
         if path.endswith(("/chat/completions", "/responses")) and body:
             try:
                 req = (self.rewrite if path.endswith("/chat/completions") else self.rewrite_responses)(json.loads(body))
+                switched, asked = apply_switch(run, req)
                 body = json.dumps(req).encode()
                 sent = {k: req[k] for k in PINNED if k in req}
             except ValueError:
                 pass
+        UP_NOW, PREFIX_NOW, KEY_NOW, HOSTED_NOW = target_for(run, switched)
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "connection", "accept-encoding")}
         hdrs["Content-Length"] = str(len(body))
-        if HOSTED:
+        if HOSTED_NOW:
             hdrs = {k: v for k, v in hdrs.items() if k.lower() not in ("authorization", "x-api-key", "api-key")}
-            hdrs["Authorization"] = "Bearer " + KEY
+            hdrs["Authorization"] = "Bearer " + KEY_NOW
             hdrs["HTTP-Referer"] = "https://github.com/AstralDrift/awl"
             hdrs["X-Title"] = "awl arena"
         t0 = time.time()
@@ -256,14 +335,14 @@ class H(BaseHTTPRequestHandler):
         beat()
         try:
             while True:
-                if UP.scheme == "https":
-                    up = http.client.HTTPSConnection(UP.hostname, UP.port or 443, timeout=900)
+                if UP_NOW.scheme == "https":
+                    up = http.client.HTTPSConnection(UP_NOW.hostname, UP_NOW.port or 443, timeout=900)
                 else:
-                    up = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=900)
-                up.request(self.command, PREFIX + path, body=body if self.command == "POST" else None, headers=hdrs)
+                    up = http.client.HTTPConnection(UP_NOW.hostname, UP_NOW.port or 80, timeout=900)
+                up.request(self.command, PREFIX_NOW + path, body=body if self.command == "POST" else None, headers=hdrs)
                 r = up.getresponse()
                 status = r.status
-                if status in RETRY and HOSTED and retries < 6:
+                if status in RETRY and HOSTED_NOW and retries < 6:
                     wait = min(60.0, float(r.getheader("Retry-After") or 0) or 2.0 * 2 ** retries)
                     r.read()
                     up.close()
@@ -300,7 +379,8 @@ class H(BaseHTTPRequestHandler):
         rec = {"t0": t0, "model_s": round(time.time() - t0, 3), "ttfb_s": round(ttfb, 3) if ttfb is not None else None, "path": path, "status": status,
                "bytes_sent": len(body), "prompt_tokens": meter.prompt, "completion_tokens": meter.completion,
                "cached_tokens": meter.cached, "tool_calls": calls, "cost": meter.cost, "retries": retries, "provider": meter.provider,
-               "reasoning_chars": sum(map(len, meter.think)), "content_chars": meter.content_chars, "cut": cut, "sent": sent}
+               "reasoning_chars": sum(map(len, meter.think)), "content_chars": meter.content_chars, "cut": cut, "sent": sent,
+               "model": asked, "switched": switched}
         if cut and not meter.completion and (meter.think or meter.content_chars or meter.call_chars):
             # No usage event arrives for a reply the harness stopped: count what streamed (~4 chars per token) instead of 0.
             rec["completion_tokens"] = (rec["reasoning_chars"] + meter.content_chars + meter.call_chars) // 4
@@ -315,6 +395,8 @@ class H(BaseHTTPRequestHandler):
             rec["prompt_estimated"] = True
         with lock:
             spent += meter.cost
+            if path.endswith(("/chat/completions", "/responses")):
+                runs.setdefault(run, {"n": 0, "pre": None, "switched": False})["n"] += 1
             with open(os.path.join(OUT, f"{run}.jsonl"), "a") as f:
                 f.write(json.dumps(rec) + "\n")
             # debugging aids: the newest request (whole history) and every turn's reasoning
