@@ -69,8 +69,6 @@ class Awl(BaseInstalledAgent):
             "AWL_URL": os.environ["AWL_TB_URL"],
             "AWL_MODEL": os.environ["AWL_TB_MODEL"],
             "AWL_KEY": "local",  # the proxy swaps in the real key
-            # The task container is the sandbox (and has no bwrap; tasks install packages).
-            "AWL_SANDBOX": "off",
             "XDG_STATE_HOME": "/logs/agent/state",  # the session file comes back with the logs
         }
         # Any other AWL_* setting on the host (AWL_THINK_MAX, AWL_REASONING, ...) goes into the container too.
@@ -82,7 +80,11 @@ class Awl(BaseInstalledAgent):
             self.logger.warning("AWL_TB_DEADLINE: no agent timeout found in Harbor's event loop; awl runs without a deadline")
         env.update(deadline_env(setting, left))
         env.update({k: v for k, v in os.environ.items()
-                    if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_TB_URL", "AWL_TB_MODEL", "AWL_KEY", "AWL_URL", "AWL_MODEL", "AWL_TB_DEADLINE")})
+                    if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_TB_URL", "AWL_TB_MODEL", "AWL_KEY", "AWL_URL", "AWL_MODEL", "AWL_TB_DEADLINE", "AWL_SANDBOX")})
+        # The task container is the sandbox: it has no bwrap (tasks install packages) and is thrown away
+        # after the run (docs/safety.md, "Running awl in a benchmark or CI container"). Set last: a host's
+        # own AWL_SANDBOX (docker, on) cannot work in there, and awl -p would stop before its first request.
+        env["AWL_SANDBOX"] = "off"
         await self.exec_as_agent(
             environment,
             command=(

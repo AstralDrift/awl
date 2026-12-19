@@ -17,7 +17,7 @@ var name_n: [16]u8 = undefined;
 var counts: [16]usize = .{0} ** 16;
 var n_names: usize = 0;
 var cmds = Buf.init(4 << 20); // the "commands" array's entries, comma-separated
-var err_b: [512]u8 = undefined;
+var err_b: [1024]u8 = undefined; // the sandbox's (main.zig sandboxGate) runs to about 800
 var err_n: usize = 0;
 
 /// How one bash call ended, set by tools.zig as the call runs (not_run unless it started).

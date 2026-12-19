@@ -1523,6 +1523,8 @@ fn hideStopped(out: *Buf) void {
     if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
 }
 
+var told_not_started = false;
+
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
 fn sandboxReady(out: *Buf) bool {
     if (sandbox.missing) {
@@ -1540,6 +1542,8 @@ fn sandboxReady(out: *Buf) bool {
     }
     if (sandbox.ready()) |why| {
         out.print("not run: {s}. Tell the user; AWL_SANDBOX=off runs commands unsandboxed.", .{why});
+        if (!told_not_started) ui.note("{s}: the model's commands are refused (AWL_SANDBOX=off runs them unsandboxed; docs/safety.md)", .{why}); // the TUI cannot know before it tries
+        told_not_started = true;
         refuse(.sandbox);
         return false;
     }
