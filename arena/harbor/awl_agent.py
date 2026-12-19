@@ -14,6 +14,7 @@ Env (host side, read when the job starts):
 """
 import asyncio
 import json
+import logging
 import os
 import shlex
 from pathlib import Path
@@ -29,18 +30,27 @@ def agent_time_left() -> float | None:
     """Seconds left on the asyncio timeout Harbor runs this agent under (asyncio.wait_for, or Harbor's
     wait_for_real_time): the innermost Timeout whose task is this one. Harbor does not hand an agent its
     timeout, so it is read from the event loop's timers (CPython's own attributes); None if none is found."""
-    loop, me = asyncio.get_running_loop(), asyncio.current_task()
-    left = [h.when() - loop.time() for h in getattr(loop, "_scheduled", ())
-            if not h.cancelled() and isinstance(t := getattr(getattr(h, "_callback", None), "__self__", None), asyncio.Timeout)
-            and getattr(t, "_task", None) is me]
-    return min(left, default=None)
+    try:  # CPython internals (asyncio.Timeout is 3.11+): a change there only loses the deadline, never the run
+        loop, me = asyncio.get_running_loop(), asyncio.current_task()
+        left = [h.when() - loop.time() for h in getattr(loop, "_scheduled", ())
+                if not h.cancelled() and isinstance(t := getattr(getattr(h, "_callback", None), "__self__", None), asyncio.Timeout)
+                and getattr(t, "_task", None) is me]
+        return min(left, default=None)
+    except Exception:
+        return None
 
 
 def deadline_env(setting: str | None, left: float | None) -> dict:
     """AWL_DEADLINE for AWL_TB_DEADLINE (`setting`) and the time Harbor gives the agent (`left`, seconds)."""
     if not setting or setting == "off" or left is None:
         return {}
-    margin = 30 if setting == "on" else int(setting)
+    try:
+        margin = 30 if setting.lower() == "on" else int(setting)
+    except ValueError:
+        margin = -1
+    if margin < 0:  # a typo only loses the deadline, never the trial
+        logging.getLogger(__name__).warning("AWL_TB_DEADLINE is on, off or a margin in whole seconds, not %r: no deadline", setting)
+        return {}
     return {"AWL_DEADLINE": str(max(int(left) - margin, 1))}
 
 

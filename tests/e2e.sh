@@ -1545,6 +1545,21 @@ assert len(end) == 1 and end[0]["outcome"] == "deadline", end
 EOF2
 [ $rc -eq 1 ] && [ ! -e "$W/dl/late.txt" ] && [ $ms -lt 6000 ] && grep -q "the run's deadline is near (AWL_DEADLINE); asking the model for a final report" "$W/dl/err" && ok "AWL_DEADLINE: exit 1 in ${ms} ms, the late write not run" || bad "AWL_DEADLINE run" "rc=$rc ${ms} ms $(ls "$W/dl") $(tail -3 "$W/dl/err")"
 
+# a final report the server keeps refusing is given up at the deadline, not retried for half a minute (1+2+4+8+16 s)
+mkdir -p "$W/dlr"
+cat >"$W/dlr.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 5"}}]},
+ {"status":503,"body":"busy"},{"status":503,"body":"busy"},{"status":503,"body":"busy"},{"status":503,"body":"busy"},{"status":503,"body":"busy"},{"status":503,"body":"busy"},
+ {"content":"never"}]
+EOF2
+serve "$W/dlr.json"
+t0=$(date +%s%N)
+out=$(cd "$W/dlr" && AWL_DEADLINE=3 "$AWL" -p go 2>"$W/dlr/err")
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ $rc -eq 1 ] && [ $ms -lt 5000 ] && grep -q "no time for a retry before the run's deadline" "$W/dlr/err" && ok "AWL_DEADLINE: a failing final report is not retried past the deadline (${ms} ms)" || bad "AWL_DEADLINE report retries" "rc=$rc ${ms} ms $(tail -3 "$W/dlr/err")"
+stop
+
 # --deadline: a subagent gets its parent's stop point as an absolute AWL_DEADLINE (it shows a shorter limit), not
 # a clock of its own; a bad value is exit 2
 mkdir -p "$W/dlsub"

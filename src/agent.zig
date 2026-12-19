@@ -856,6 +856,10 @@ var end_at: u64 = 0;
 var stop_at: u64 = 0;
 var wrap_at: u64 = 0;
 var dl_total: u64 = 0;
+var dl_from: u64 = 0; // where the meter's time counts from (as the deadline does: -p from awl's start)
+/// A request's retries gave up because the next wait would pass the deadline's stop point (or, for the final
+/// report, the deadline): the step loop goes on to the final report instead of failing the run.
+var retry_past_deadline = false;
 
 /// Time left before the run's steps stop (AWL_DEADLINE), in ms; null with no deadline.
 pub fn timeLeftMs() ?u64 {
@@ -882,15 +886,16 @@ fn startDeadline(t0: u64) void {
     wrap_at = 0;
     if (deadline_at != 0) {
         end_at = t0 + @as(u64, @intCast(@max(deadline_at * 1000 - sys.wallMs(), 0))) * std.time.ns_per_ms;
-        dl_total = (end_at - t0) / std.time.ns_per_s;
         if (end_at == t0) end_at += 1; // already past: still a deadline (0 is none)
     } else if (deadline_s > 0) {
         end_at = from + deadline_s * std.time.ns_per_s;
-        dl_total = deadline_s;
     } else return;
+    dl_from = from;
     const len = end_at -| from;
+    dl_total = (len + std.time.ns_per_s / 2) / std.time.ns_per_s; // the meter's "of", counted from where its time is
     stop_at = end_at - @min(len / 10, 60 * std.time.ns_per_s);
-    if (deadline_wrap > 0) wrap_at = from + len / 100 * deadline_wrap;
+    // the wrap-up note comes before the stop point, whatever AWL_DEADLINE_WRAP says (past it the report is next)
+    if (deadline_wrap > 0) wrap_at = @min(from + len / 100 * deadline_wrap, stop_at -| std.time.ns_per_s);
 }
 
 /// Messages the user typed while the agent worked; taken before each later step.
@@ -978,6 +983,11 @@ fn runSteps() Outcome {
                     step -%= 1;
                     continue;
                 }
+            }
+            if (retry_past_deadline) { // AWL_DEADLINE: no time for the next retry; the reserve is for the report
+                retry_past_deadline = false;
+                timed = true;
+                break :steps;
             }
             switch (e) {
                 error.Cancel => {
@@ -1191,7 +1201,7 @@ fn runSteps() Outcome {
                 res.add(deadline_wrap_note);
                 ui.note("the deadline is near (AWL_DEADLINE); the model was told to wrap up", .{});
             }
-            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
+            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0)); // after the loop detector: the time differs every call
             pushResult(c, step, i, res.items(), ev);
             th.write(res.items());
         }
@@ -1492,6 +1502,12 @@ fn finalReport(timed: bool) void {
     ui.liveStart();
     req_purpose = "report";
     defer req_purpose = "";
+    const was_idle = http.idle_ms;
+    defer http.idle_ms = was_idle;
+    if (timed and end_at != 0) { // the report's wait for data ends at the deadline, not AWL_TIMEOUT later
+        const left_ms = (end_at -| sys.nowNs()) / std.time.ns_per_ms;
+        http.idle_ms = @intCast(@max(@min(left_ms, @as(u64, @intCast(was_idle))), 1000));
+    }
     streamRetrying(true, if (timed) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch {
         ui.endMessage();
         return;
@@ -1924,6 +1940,14 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ (asked.? + 999) / 1000, max_wait_ms / 1000 });
                 return e;
             };
+            if (end_at != 0) { // AWL_DEADLINE: a step's retry waits not past the stop point, the final report's not past the deadline
+                const limit = if (std.mem.eql(u8, req_purpose, "report")) end_at else stop_at;
+                if (sys.nowNs() + @as(u64, ms) * std.time.ns_per_ms >= limit) {
+                    ui.note("model request failed ({s}); no time for a retry before the run's deadline (AWL_DEADLINE)", .{if (e == error.Status or e == error.Server) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e)});
+                    retry_past_deadline = req_purpose.len == 0;
+                    return e;
+                }
+            }
             // A reply cut off mid-stream was never added to the conversation, and none of its calls ran:
             // it is asked for again whole, and the screen says the text above it is dropped.
             const partial = turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;

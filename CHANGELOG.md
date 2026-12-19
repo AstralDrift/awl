@@ -6,6 +6,23 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A run can have a deadline, `AWL_DEADLINE` or `--deadline`** ([#115](https://github.com/AstralDrift/awl/issues/115)).
+awl had only a step limit, so a benchmark's agent timeout killed it mid-task, often before the answer was written
+(most failures in awl's Terminal-Bench runs were 900-second timeouts). With `AWL_DEADLINE=S` (seconds for a run, for
+`awl -p` counted from awl's start, or `@` and a Unix time), the time after each tool result reads
+`[time 3m12s of 15m, …]`; at 80% of it (`AWL_DEADLINE_WRAP`) the model is told once how long is left and to finish
+the essential work and leave the deliverable in place; a bash call's timeout is cut to the time left, and a command
+still running then goes on as a background job as at its own timeout. A tenth of the time, at most 60 s, is kept for
+the report: from then no more tools run (a reply's calls still waiting are answered `not run`), and awl asks for the
+final report as at the step limit, without thinking, then ends the run as `deadline`: exit 1 under `-p`, `deadline` in
+the run summary and the session's `end` record, an error in `--output-format json`. A subagent gets its parent's stop
+point as an absolute deadline, so it ends first, and comes back with its report. Unset, nothing changes. The arena
+passes it on request: `arena/run.py --deadline M` gives awl the timeout less M seconds, and the Harbor adapter with
+`AWL_TB_DEADLINE=on` gives it Harbor's agent timeout less 30 s for Harbor's teardown, for the A/B the issue asks for. A
+failing request is not retried past the stop point (the run goes on to the report) and the report is not retried or
+waited on past the deadline itself, so a server that is down near the end cannot hold awl past it; `@0` is refused;
+the meter's time counts from where the deadline does; a typo in `AWL_TB_DEADLINE` only loses the deadline.
+
 **`awl -p` stops before its first request when the sandbox cannot run commands** ([#159](https://github.com/AstralDrift/awl/pull/159)).
 In a container without bubblewrap, or where it cannot start (a benchmark's task container, a CI job), `awl -p`
 went on with every command refused, so a run spent its whole time limit failing with nothing that pointed at the
