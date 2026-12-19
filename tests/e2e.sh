@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_DEADLINE AWL_DEADLINE_WRAP
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -1501,6 +1501,85 @@ serve "$W/inf.json"
 AWL_MAX_STEPS=3 "$AWL" -p go >/dev/null 2>"$W/o"
 rc=$?
 [ $rc -eq 1 ] && grep -q "stopped after 3 steps" "$W/o" && ok "max steps" || bad "max steps" "rc=$rc $(cat "$W/o")"
+stop
+
+# 5a. AWL_DEADLINE: the meter shows the limit; a bash timeout is cut to the time left before the steps stop (the
+# command goes on as a background job, as at its own timeout); one wrap-up note; a call of a reply that is still
+# waiting at the stop point does not run; then one final report with tools and thinking off, and the run ends as
+# `deadline`: exit 1, in --output-format json, the run summary and the session's end record.
+mkdir -p "$W/dl"
+cat >"$W/dl.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.2; echo one"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.4; echo two"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 30; echo three","timeout":100}},{"name":"write","arguments":{"path":"late.txt","content":"x"}}]},
+ {"content":"REPORT: one and two ran; three went on in the background."}]
+EOF2
+serve "$W/dl.json" --pair 1
+t0=$(date +%s%N)
+js=$(cd "$W/dl" && AWL_DEADLINE=4 AWL_DEADLINE_WRAP=15 AWL_SUMMARY=$W/dl/summary.json "$AWL" -p go --output-format json 2>"$W/dl/err")
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+python3 - "$LOG" "$js" "$W/dl/summary.json" <<'EOF2' && ok "AWL_DEADLINE: meter with its limit, bash timeout cut, one wrap note, no call past the stop, final report, outcome deadline" || bad "AWL_DEADLINE" "rc=$rc ${ms} ms $js $(tail -5 "$W/dl/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+one = r[1]["messages"][-1]["content"]
+assert re.match(r"one\n\[time \ds of 4s[,\]]", one) and "deadline" not in one, one
+two = r[2]["messages"][-1]["content"]
+assert re.match(r"two\n\n\[awl: [23]s are left before this run's deadline stops its tools\. Stop checking and polishing: finish the essential work, leave the deliverable in place, then end with your final report\.\]\n\[time \ds of 4s[,\]]$", two), two
+m = r[3]["messages"]
+bash, write, last = m[-3]["content"], m[-2]["content"], m[-1]
+assert re.search(r"\[still running after [123] s: it continues as background job 1 ", bash), bash
+assert re.search(r"\[awl: that timeout was the time this run has left \(AWL_DEADLINE\), less a reserve for its final report\]\n\[time \ds of 4s[,\]]$", bash), bash
+assert write.startswith("[not run: the run's deadline is near (AWL_DEADLINE), so no more tools run."), write
+assert last["role"] == "user" and last["content"].startswith("[awl: the run's deadline is near and no more tools will run."), last
+assert r[3]["tool_choice"] == "none" and r[3]["chat_template_kwargs"] == {"enable_thinking": False}, {k: v for k, v in r[3].items() if k != "messages"}
+assert json.dumps(m).count("before this run's deadline stops its tools") == 1
+j = json.loads(sys.argv[2])
+assert j["status"] == "ERROR" and j["error"] == "the run's deadline was reached (AWL_DEADLINE)" and j["response"].startswith("REPORT"), j
+s = json.load(open(sys.argv[3]))
+assert s["status"] == "deadline" and s["exit"] == 1, s
+end = [json.loads(l) for l in open(j["conversation_id"]) if '"awl":"end"' in l]
+assert len(end) == 1 and end[0]["outcome"] == "deadline", end
+EOF2
+[ $rc -eq 1 ] && [ ! -e "$W/dl/late.txt" ] && [ $ms -lt 6000 ] && grep -q "the run's deadline is near (AWL_DEADLINE); asking the model for a final report" "$W/dl/err" && ok "AWL_DEADLINE: exit 1 in ${ms} ms, the late write not run" || bad "AWL_DEADLINE run" "rc=$rc ${ms} ms $(ls "$W/dl") $(tail -3 "$W/dl/err")"
+
+# --deadline: a subagent gets its parent's stop point as an absolute AWL_DEADLINE (it shows a shorter limit), not
+# a clock of its own; a bad value is exit 2
+mkdir -p "$W/dlsub"
+echo hi >"$W/dlsub/f.txt"
+cat >"$W/dlsub.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look at f.txt"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"path":"f.txt"}}]},
+ {"content":"child done"},
+ {"content":"parent done"}]
+EOF2
+serve "$W/dlsub.json"
+out=$(cd "$W/dlsub" && AWL_DEADLINE=99 "$AWL" -p go --deadline 8 2>"$W/dlsub/err")
+rc=$?
+python3 - "$LOG" <<'EOF2' && ok "--deadline: a subagent ends at its parent's stop point" || bad "--deadline subagent" "rc=$rc out=$out $(tail -3 "$W/dlsub/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+child = r[2]["messages"][-1]["content"]
+assert re.search(r"\[time \ds of [67]s[,\]]$", child), child
+parent = r[3]["messages"][-1]["content"]
+assert re.search(r"\[time \ds of 8s[,\]]$", parent), parent
+EOF2
+[ $rc -eq 0 ] && [ "$out" = "parent done" ] && ok "--deadline: exit 0 when the model finishes in time" || bad "--deadline run" "rc=$rc out=$out"
+(cd "$W/dlsub" && AWL_DEADLINE=soon "$AWL" -p go >/dev/null 2>"$W/dlsub/err2")
+rc=$?
+[ $rc -eq 2 ] && grep -q 'AWL_DEADLINE (--deadline) must be whole seconds or @UNIX_TIME, not "soon"' "$W/dlsub/err2" && ok "AWL_DEADLINE=soon: exit 2" || bad "AWL_DEADLINE=soon" "rc=$rc $(cat "$W/dlsub/err2")"
+
+# -p waits for background jobs at the end of a reply only until the deadline's stop point (30 s otherwise)
+mkdir -p "$W/dlbg"
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 20","background":true}}]},{"content":"started it"}]' >"$W/dlbg.json"
+serve "$W/dlbg.json"
+t0=$(date +%s%N)
+out=$(cd "$W/dlbg" && AWL_DEADLINE=2 "$AWL" -p go 2>"$W/dlbg/err")
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ $rc -eq 0 ] && [ "$out" = "started it" ] && [ $ms -lt 4000 ] && ok "AWL_DEADLINE: the wait for background jobs ends at the stop point (${ms} ms)" || bad "AWL_DEADLINE job wait" "rc=$rc ${ms} ms out=$out $(tail -3 "$W/dlbg/err")"
 stop
 
 # 6. Ctrl-C during a long tool returns fast and kills the process group

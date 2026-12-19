@@ -21,6 +21,8 @@
 #   under ~25: each trial gets its own Docker network and the default address pools run out
 #   ("all predefined address pools have been fully subnetted"). TB_TASKS: task directory (default 2.0;
 #   2.1 is results/tb/tb21/terminal-bench-2-1 via harbor dataset download terminal-bench/terminal-bench-2-1).
+# - AWL_TB_DEADLINE=on (awl only): awl gets AWL_DEADLINE, Harbor's agent timeout less 30 s for its teardown (a number
+#   N: less N s), so it reports before Harbor kills it; off by default. Tag such a run (TB_TAG=dl) for an A/B.
 # - TB_UPSTREAM=test: the kernel repo's test engine instead of the live server (see the branch below).
 # - TB_UPSTREAM=openrouter: same, on OpenRouter instead of the local GPU (key in
 #   ~/.local/state/awl-arena/openrouter.key). TB_MODEL (default deepseek/deepseek-v4.1-flash-1017),

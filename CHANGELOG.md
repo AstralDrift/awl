@@ -6,6 +6,20 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**A run can have a deadline, `AWL_DEADLINE` or `--deadline`** ([#115](https://github.com/AstralDrift/awl/issues/115)).
+awl had only a step limit, so a benchmark's agent timeout killed it mid-task, often before the answer was written
+(most failures in awl's Terminal-Bench runs were 900-second timeouts). With `AWL_DEADLINE=S` (seconds for a run, for
+`awl -p` counted from awl's start, or `@` and a Unix time), the time after each tool result reads
+`[time 3m12s of 15m, …]`; at 80% of it (`AWL_DEADLINE_WRAP`) the model is told once how long is left and to finish
+the essential work and leave the deliverable in place; a bash call's timeout is cut to the time left, and a command
+still running then goes on as a background job as at its own timeout. A tenth of the time, at most 60 s, is kept for
+the report: from then no more tools run (a reply's calls still waiting are answered `not run`), and awl asks for the
+final report as at the step limit, without thinking, then ends the run as `deadline`: exit 1 under `-p`, `deadline` in
+the run summary and the session's `end` record, an error in `--output-format json`. A subagent gets its parent's stop
+point as an absolute deadline, so it ends first, and comes back with its report. Unset, nothing changes. The arena
+passes it on request: `arena/run.py --deadline M` gives awl the timeout less M seconds, and the Harbor adapter with
+`AWL_TB_DEADLINE=on` gives it Harbor's agent timeout less 30 s for Harbor's teardown, for the A/B the issue asks for.
+
 **A repository's own `AGENTS.md` loads only in a trusted folder** ([#139](https://github.com/AstralDrift/awl/issues/139)).
 Its skills and prompt files already waited for trust; its `AGENTS.md` and `GEMINI.md` files went into the system
 prompt in every folder, so a cloned repository could put text in front of the model that awl refused from the same

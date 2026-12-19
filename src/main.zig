@@ -35,13 +35,14 @@ fn notSaved() void {
 }
 
 const usage =
-    \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--full]
+    \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--full]
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
     \\  --model M   the model (AWL_MODEL)
     \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, off
+    \\  --deadline S  seconds a run may take (AWL_DEADLINE): a wrap-up note at 80%, then a final report
     \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
@@ -56,6 +57,7 @@ const usage =
     \\     AWL_MCP (MCP servers' config file, or off; docs/settings.md) AWL_MCP_TIMEOUT (s, default 60)
     \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS AWL_MAX_STEPS
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
+    \\     AWL_DEADLINE (--deadline; or @UNIX_TIME) AWL_DEADLINE_WRAP (its wrap-up note's %, default 80)
     \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
     \\     AWL_PROFILE (auto: by model id; off; FILE: its text ends the system prompt)
     \\     AWL_AGENTS (off) AWL_WELCOME (off: one line)
@@ -141,6 +143,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var json = false;
     var skip_perms = false;
     var trust = false;
+    var deadline: ?[]const u8 = null;
+    const t_start = sys.nowNs(); // -p: AWL_DEADLINE counts from here, startup included
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = std.mem.span(argv[i]);
@@ -158,6 +162,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         } else if (eq(u8, a, "--model") and value) {
             i += 1;
             want_model = std.mem.span(argv[i]);
+        } else if (eq(u8, a, "--deadline") and value) {
+            i += 1;
+            deadline = std.mem.span(argv[i]);
         } else if (eq(u8, a, "--effort") and value) {
             i += 1;
             agent.effort = std.mem.span(argv[i]);
@@ -242,6 +249,14 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (agent.reset_at < 50 or agent.reset_at > 95) die("AWL_RESET_AT must be 50 to 95 (percent of the window)", .{});
     _ = num("AWL_MAX_TOKENS", u32, 65536); // agent.zig reads it again (0: no cap)
     _ = num("AWL_THINK_BUDGET", u32, 0); // agent.zig reads it again
+    if (deadline orelse sys.getenv("AWL_DEADLINE")) |d| {
+        const at = d.len > 0 and d[0] == '@';
+        const v = std.fmt.parseInt(u32, d[@intFromBool(at)..], 10) catch die("AWL_DEADLINE (--deadline) must be whole seconds or @UNIX_TIME, not \"{s}\"", .{d});
+        if (at) agent.deadline_at = v else agent.deadline_s = v;
+    }
+    agent.deadline_wrap = num("AWL_DEADLINE_WRAP", u64, 80);
+    if (agent.deadline_wrap > 100) die("AWL_DEADLINE_WRAP must be 0 to 100 (percent)", .{});
+    if (prompt != null) agent.deadline_from = t_start;
     const timeout_s = num("AWL_TIMEOUT", u32, 600);
     http.idle_ms = if (timeout_s == 0) -1 else @intCast(@min(timeout_s, 2_000_000) * 1000);
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
@@ -349,6 +364,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         if (tools.subagent and !json) sys.writeAll(sys.stdout, switch (o) { // the parent's tool result
             .done => agent.lastText(), // empty: the parent says it ended without an answer
             .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
+            .deadline => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its deadline (AWL_DEADLINE) before it answered",
             .cancelled => "the subagent was stopped",
             .failed => summary.lastError(),
         }) catch {};
@@ -362,6 +378,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             .cancelled => .cancelled,
             .failed => .error_,
             .max_steps => .step_limit,
+            .deadline => .deadline,
         }, rc, session.path, &tools.files_changed, version_line);
         if (sys.getenv("AWL_RSS") != null) { // budget probe: peak RSS of this process
             var b: [48]u8 = undefined;
@@ -493,7 +510,7 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
     bufm.str(&w, ui.reply.items());
     if (o != .done) {
         w.add(",\"error\":");
-        bufm.str(&w, if (o == .max_steps) "the step limit was reached (AWL_MAX_STEPS)" else summary.lastError());
+        bufm.str(&w, if (o == .max_steps) "the step limit was reached (AWL_MAX_STEPS)" else if (o == .deadline) "the run's deadline was reached (AWL_DEADLINE)" else summary.lastError());
     }
     const ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
     w.print(",\"duration_seconds\":{d}.{d:0>2},\"num_turns\":1,\"usage\":{{\"input_tokens\":{d},\"output_tokens\":{d},\"total_tokens\":{d}}}}}\n", .{
