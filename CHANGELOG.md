@@ -6,6 +6,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**`arena/evolve.py step --k` proposes several candidates, then composes one prompt** ([#129](https://github.com/AstralDrift/awl/issues/129)).
+`--k K` asks for K edits from the same evidence and probes each once. It then asks for one composition. The general role edits how awl works. The model role edits only a profile suffix. The composer may answer `KEEP`. A composed prompt uses the same pooled adopt rule as a single edit. A step without `--k` still proposes one edit. The K=1 vs K=2 GPU comparison is [#169](https://github.com/AstralDrift/awl/issues/169).
+
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
 and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;

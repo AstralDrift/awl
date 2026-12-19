@@ -2,7 +2,7 @@
 """Self-improvement loop for awl's harness (after Harness2's propose / probe / compose, with ground truth).
 
     arena/evolve.py init  NAME [--objective wall|tokens] [--env AWL_X=V ...]  (fixed for this state)
-    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S]
+    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S] [--k K]
     arena/evolve.py heldout NAME [--upstream URL]       held-out tier (t5): best vs the starting prompt, never shown to the proposer
     arena/evolve.py show  NAME
     arena/evolve.py profile NAME                        write the adopted lines as NAME/profile.txt, for AWL_PROFILE
@@ -18,6 +18,14 @@ What evolves: the system prompt (AWL_SYSTEM). One step:
      decision (rejected) stands as recorded.
   4. Lessons: adopted and rejected edits go to lessons.md with their numbers; the proposer sees them next time.
 The held-out tier is never used for decisions inside a step. State lives in arena/evolve/NAME/.
+
+--k K (after Harness2's propose / probe / compose): propose K candidates from the same evidence, probe each once,
+then ask for one composed prompt that keeps what the contrasts support. KEEP is a valid composer answer: the best
+prompt stays. The composed prompt is probed under the same adoption rule as a single edit. Two proposer roles:
+general (how to work: tools, checking, finishing; may go into the shared prompt after its own A/B on a second model)
+and model (what this model gets wrong; suffix only, so it can ship as a profile). Each is told what the other owns.
+Candidates alternate general, model, ... so K=2 is one of each. K+1 probes per step (the K candidates and the
+composition), then the paired rerun if the composition looks better. Without --k, a step still proposes one edit.
 
 --objective tokens (after HarnessMinusMinus, arXiv 2610.32813, which searches a harness for fewer tokens per task at
 the same success): "faster" above means >= 5% fewer tokens over the whole run instead of less wall time. Tokens are
@@ -176,25 +184,249 @@ Answer with exactly:
 <prompt>the complete new prompt</prompt>"""
 
 
-def propose(d, upstream, model, best, rows, rundir):
-    lessons = open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
-    msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
-    text = ask_model(upstream, model, [{"role": "user", "content": msg}])
+def lessons_text(d):
+    return open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
+
+
+def parse_answer(text):
+    """(<prompt>, <rationale>) from a proposer or composer reply, or (None, why)."""
     m, why = re.search(r"<prompt>\s*(.*?)\s*</prompt>", text, re.S), re.search(r"<rationale>\s*(.*?)\s*</rationale>", text, re.S)
     if not m:
         return None, "no <prompt> in the answer"
-    cand = m.group(1).strip()
-    # task names and task file names (with an extension) must not appear; generic words like "tests" may
+    return m.group(1).strip(), (why.group(1).strip() if why else "")
+
+
+def names_task(cand):
+    """Task names and task file names in `cand` (generic words like "tests" may appear)."""
     files = {f for t in TUNE for _, _, fs in os.walk(os.path.join(ROOT, "tasks", t, "setup")) for f in fs if "." in f}
     common = {"hello", "server", "rules", "rename", "issues", "ledger", "needle", "migrate", "flaky", "calc", "refactor",
               "README.md", "__init__.py", "__main__.py", "setup.py"}
     banned = (set(os.listdir(os.path.join(ROOT, "tasks"))) | files) - set(re.findall(r"[\w.-]+", base_prompt())) - common
-    hit = [b for b in banned if len(b) > 3 and re.search(r"(?<![\w.-])" + re.escape(b) + r"(?![\w-])", cand)]
+    return [b for b in banned if len(b) > 3 and re.search(r"(?<![\w.-])" + re.escape(b) + r"(?![\w-])", cand)]
+
+
+def reject_edit(cand, best):
+    """Why this edited prompt cannot be probed, or ""."""
+    hit = names_task(cand)
     if hit:
-        return None, f"names task material {hit[:3]}"
+        return f"names task material {hit[:3]}"
     if len(cand) > MAX_PROMPT or cand == best:
-        return None, "too long or unchanged"
-    return (cand, why.group(1).strip() if why else ""), ""
+        return "too long or unchanged"
+    return ""
+
+
+def model_prefix(start, best):
+    """The text a model-role edit must keep: the starting prompt while best is still that prompt plus a suffix."""
+    s = start.rstrip()
+    return s if best.startswith(s) else best.rstrip()
+
+
+def propose(d, upstream, model, best, rows, rundir):
+    msg = PROPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+    text = ask_model(upstream, model, [{"role": "user", "content": msg}])
+    cand, why = parse_answer(text)
+    if cand is None:
+        return None, why
+    err = reject_edit(cand, best)
+    if err:
+        return None, err
+    return (cand, why), ""
+
+
+ROLE = {
+    "general": """You own how awl works: tools, checking, finishing. You do not own what this model gets wrong;
+the model role owns that, and those lines go only into this model's profile.
+A general edit may later go into the shared prompt, after its own A/B on a second model.
+Do not add model-specific quirks.""",
+    "model": """You own what this model gets wrong. Your edit goes only into this model's profile: keep the
+starting prompt, and add or rewrite lines at the end. You do not own how awl works (tools, checking, finishing);
+the general role owns that. Do not change those lines.""",
+}
+
+ROLE_PROPOSER = """You improve the system prompt of awl, a terminal coding agent. The prompt below is sent to a coding model (you) at the start of every task; awl adds the date, the working directory and project notes after it.
+Goal: {goal} Shorter prompts are better: every line costs tokens on every request.
+
+Your role: {role}
+{duty}
+
+Current prompt:
+<prompt>
+{prompt}
+</prompt>
+
+Lessons from earlier edits (adopted and rejected, with measured results):
+{lessons}
+
+Latest results of the current prompt on the tuning tasks:
+{evidence}
+
+Propose ONE change (add, rewrite or remove a line) that addresses a pattern you see in the evidence. It must be general advice for any coding task:
+never mention specific tasks, file names, languages or test names. Keep the whole prompt under {maxlen} characters.
+Answer with exactly:
+<rationale>one or two sentences</rationale>
+<prompt>the complete new prompt</prompt>"""
+
+COMPOSER = """You compose one system prompt for awl from this step's candidates and their probe results.
+Goal: {goal} Shorter prompts are better: every line costs tokens on every request.
+
+Current prompt:
+<prompt>
+{prompt}
+</prompt>
+
+Lessons from earlier edits (adopted and rejected, with measured results):
+{lessons}
+
+Latest results of the current prompt on the tuning tasks:
+{evidence}
+
+Candidates probed once each, with their results against the current prompt:
+{pool}
+
+Keep what the contrasts support. You may merge lines from more than one candidate, take one candidate whole, or keep the current prompt.
+KEEP is a valid answer: reply with KEEP when the contrasts do not support a change.
+Adaptation that the evidence does not argue for is a regression.
+The composed prompt must be general advice for any coding task: never mention specific tasks, file names, languages or test names.
+Keep the whole prompt under {maxlen} characters.
+A general edit (how to work) may later go into the shared prompt after its own A/B on a second model.
+A model edit (what this model gets wrong) belongs only in this model's profile, as lines after the starting prompt.
+
+Answer with exactly KEEP, or with:
+<rationale>one or two sentences</rationale>
+<prompt>the complete composed prompt</prompt>"""
+
+
+def roles_for(k):
+    """K roles, alternating general and model, starting with general."""
+    return ["general" if i % 2 == 0 else "model" for i in range(k)]
+
+
+def is_keep(text):
+    """KEEP (or harness2's KEEP_BASE) as the composer answer, with or without a <prompt> wrap."""
+    t = text.strip()
+    if re.fullmatch(r"KEEP(?:_BASE)?", t, re.I):
+        return True
+    m = re.search(r"<prompt>\s*(KEEP(?:_BASE)?)\s*</prompt>", t, re.I)
+    return bool(m)
+
+
+def propose_role(d, upstream, model, role, start, best, rows, rundir):
+    msg = ROLE_PROPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir),
+                               maxlen=MAX_PROMPT, goal=GOALS[objective(d)], role=role, duty=ROLE[role])
+    text = ask_model(upstream, model, [{"role": "user", "content": msg}])
+    cand, why = parse_answer(text)
+    if cand is None:
+        return None, why
+    err = reject_edit(cand, best)
+    if err:
+        return None, err
+    if role == "model" and not cand.startswith(model_prefix(start, best)):
+        return None, "model edit must keep the starting prompt and change only the profile suffix"
+    return (cand, why), ""
+
+
+def pool_text(pool):
+    out = []
+    for p in pool:
+        head = f"- candidate {p['i']} ({p['role']}): {p['status']}"
+        if p.get("why"):
+            head += f" ({p['why']})"
+        if p.get("rationale"):
+            head += f"\n  rationale: {p['rationale']}"
+        if p.get("score"):
+            s, b = p["score"], p["best"]
+            head += f"\n  probe: pass {b['pass']}->{s['pass']}, {s['wall']} s vs {b['wall']} s, {s.get('tokens', 0)} tokens vs {b.get('tokens', 0)}"
+            for task, row in s.get("per_task", {}).items():
+                br = b.get("per_task", {}).get(task)
+                if br:
+                    head += f"\n  contrast {task}: best {'PASS' if br[0] else 'FAIL'} {br[1]} s; candidate {'PASS' if row[0] else 'FAIL'} {row[1]} s"
+        if p.get("prompt"):
+            head += f"\n  prompt:\n{p['prompt']}"
+        if p.get("evidence"):
+            head += f"\n  evidence:\n{p['evidence']}"
+        out.append(head)
+    return "\n".join(out) if out else "(no candidate was probed)"
+
+
+def compose(d, upstream, model, best, rows, rundir, pool):
+    msg = COMPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir),
+                          pool=pool_text(pool), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+    text = ask_model(upstream, model, [{"role": "user", "content": msg}])
+    if is_keep(text):
+        why = re.search(r"<rationale>\s*(.*?)\s*</rationale>", text, re.S)
+        return "KEEP", (why.group(1).strip() if why else "")
+    cand, why = parse_answer(text)
+    if cand is None:
+        return None, why
+    err = reject_edit(cand, best)
+    if err:
+        return None, err
+    return (cand, why), ""
+
+
+def try_adopt(d, best_p, last, cand, cp, h, why, rows, crows, crun, tasks, upstream, timeout, extra, by, rec):
+    """Existing adoption rule: if the probe looks better, rerun both and adopt only if the pooled scores still win."""
+    cs, bs = score(crows), score(rows)
+    rec.update(cand=h, rationale=why, cand_score=cs, best_score=bs)
+    if better(cs, bs, by):
+        rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
+        crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
+        cs2, bs2 = score(crows2), score(rows2)
+        pc, pb = pooled(cs, cs2), pooled(bs, bs2)
+        rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb, adopted=better(pc, pb, by))
+        if rec["adopted"]:
+            open(best_p, "w").write(cand)
+            json.dump([crows2, crun2], open(last, "w"))
+            lesson(d, f"- ADOPTED ({why}) pass {bs['pass']}->{cs['pass']} and {bs2['pass']}->{cs2['pass']}, {cost(bs, by)} -> {cost(cs, by)} and {cost(bs2, by)} -> {cost(cs2, by)}")
+        else:
+            json.dump([rows2, run2], open(last, "w"))
+            lesson(d, f"- rejected on the rerun ({why}): first pass {bs['pass']}->{cs['pass']} {cost(bs, by)} -> {cost(cs, by)}; rerun {bs2['pass']}->{cs2['pass']} {cost(bs2, by)} -> {cost(cs2, by)}")
+    else:
+        rec["adopted"] = False
+        lesson(d, f"- rejected ({why}): pass {bs['pass']}->{cs['pass']}, {cost(bs, by)} -> {cost(cs, by)}")
+    return rec
+
+
+def step_k(d, best_p, last, k, model, best, start, rows, rundir, tasks, upstream, timeout, extra, by):
+    """One --k step: K role proposals from the same evidence, one probe each, compose, then the adoption rule."""
+    pool = []
+    for i, role in enumerate(roles_for(k), 1):
+        got, err = propose_role(d, upstream, model, role, start, best, rows, rundir)
+        if not got:
+            log(d, {"event": "proposal-rejected", "k": k, "i": i, "role": role, "why": err})
+            print(f"proposal {i} ({role}) rejected:", err)
+            pool.append({"i": i, "role": role, "status": "rejected", "why": err})
+            continue
+        cand, why = got
+        cp, h = save_prompt(d, cand)
+        crows, crun = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
+        cs, bs = score(crows), score(rows)
+        rec = {"event": "probe-cand", "k": k, "i": i, "role": role, "cand": h, "rationale": why, "cand_score": cs, "best_score": bs}
+        log(d, rec)
+        pool.append({"i": i, "role": role, "status": "probed", "rationale": why, "prompt": cand, "score": cs, "best": bs,
+                     "evidence": evidence(crows, crun), "hash": h})
+    if not any(p["status"] == "probed" for p in pool):
+        log(d, {"event": "compose-skipped", "k": k, "why": "no candidate was probed"})
+        print("compose skipped: no candidate was probed")
+        return
+    got, err = compose(d, upstream, model, best, rows, rundir, pool)
+    if got == "KEEP":
+        rec = {"event": "keep", "k": k, "rationale": err, "adopted": False}
+        lesson(d, f"- KEEP ({err or 'contrasts did not support a change'}): the best prompt stays")
+        log(d, rec)
+        print(json.dumps(rec, indent=1)[:1500])
+        return
+    if not got:
+        log(d, {"event": "compose-rejected", "k": k, "why": err})
+        print("compose rejected:", err)
+        return
+    cand, why = got
+    cp, h = save_prompt(d, cand)
+    crows, crun = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
+    rec = try_adopt(d, best_p, last, cand, cp, h, why, rows, crows, crun, tasks, upstream, timeout, extra, by,
+                    {"event": "probe", "k": k, "composed": True})
+    log(d, rec)
+    print(json.dumps(rec, indent=1)[:1500])
 
 
 def lesson(d, text):
@@ -257,8 +489,13 @@ def main():
     tasks = arg("--tasks", ",".join(TUNE)).split(",")
     try:
         timeout, steps = int(arg("--timeout", "900")), int(arg("--steps", "1"))
+        k = int(arg("--k", "0")) if "--k" in sys.argv else None
     except ValueError:
-        sys.exit("--timeout and --steps take whole numbers")
+        sys.exit("--timeout, --steps and --k take whole numbers")
+    if k is not None and cmd != "step":
+        sys.exit("--k is for step")
+    if k is not None and k < 1:
+        sys.exit("--k is at least 1")
     by = arg("--objective", None)
     if by not in (None, "wall", "tokens"):
         sys.exit("--objective is wall or tokens")
@@ -291,6 +528,10 @@ def main():
                 rows, rundir = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
                 json.dump([rows, rundir], open(last, "w"))
                 log(d, {"event": "measure-best", "score": score(rows)})
+            if k:
+                start = open(os.path.join(d, "start.txt")).read() if os.path.exists(os.path.join(d, "start.txt")) else best
+                step_k(d, best_p, last, k, model, best, start, rows, rundir, tasks, upstream, timeout, extra, by)
+                continue
             got, err = propose(d, upstream, model, best, rows, rundir)
             if not got:
                 log(d, {"event": "proposal-rejected", "why": err})
@@ -299,24 +540,8 @@ def main():
             cand, why = got
             cp, h = save_prompt(d, cand)
             crows, crun = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
-            cs, bs = score(crows), score(rows)
-            rec = {"event": "probe", "cand": h, "rationale": why, "cand_score": cs, "best_score": bs}
-            if better(cs, bs, by):  # confirm with a fresh paired rerun of both
-                rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
-                crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
-                cs2, bs2 = score(crows2), score(rows2)
-                pc, pb = pooled(cs, cs2), pooled(bs, bs2)
-                rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb, adopted=better(pc, pb, by))
-                if rec["adopted"]:
-                    open(best_p, "w").write(cand)
-                    json.dump([crows2, crun2], open(last, "w"))
-                    lesson(d, f"- ADOPTED ({why}) pass {bs['pass']}->{cs['pass']} and {bs2['pass']}->{cs2['pass']}, {cost(bs, by)} -> {cost(cs, by)} and {cost(bs2, by)} -> {cost(cs2, by)}")
-                else:
-                    json.dump([rows2, run2], open(last, "w"))
-                    lesson(d, f"- rejected on the rerun ({why}): first pass {bs['pass']}->{cs['pass']} {cost(bs, by)} -> {cost(cs, by)}; rerun {bs2['pass']}->{cs2['pass']} {cost(bs2, by)} -> {cost(cs2, by)}")
-            else:
-                rec["adopted"] = False
-                lesson(d, f"- rejected ({why}): pass {bs['pass']}->{cs['pass']}, {cost(bs, by)} -> {cost(cs, by)}")
+            rec = try_adopt(d, best_p, last, cand, cp, h, why, rows, crows, crun, tasks, upstream, timeout, extra, by,
+                            {"event": "probe"})
             log(d, rec)
             print(json.dumps(rec, indent=1)[:1500])
     elif cmd == "heldout":
