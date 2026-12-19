@@ -2008,6 +2008,37 @@ out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 3, len(r)" "$LOG" && [ $rc -ne 0 ] && grep -q "stuck repeating itself 3 times" "$W/o" && ok "a reply that loops three times in a row fails the run" || bad "repeat cap" "rc=$rc $(tail -3 "$W/o")"
 stop
+# a tool call written as text over and over (the server's parser missed it): stopped as a loop, but answered as a
+# text call, so the model hears that the call did not run, not to stop repeating it
+python3 -c "import json; c='<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"loopcall.txt\", \"content\": \"' + 'no change here, ' * 10 + '\"}}\n</tool_call>\n'; print(json.dumps([{'content': 'Let me write it.\n' + c * 30}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'loopcall.txt', 'content': 'ran'}}]}, {'content': 'done'}]))" > "$W/repcall.json"
+serve "$W/repcall.json"
+mkdir -p "$W/repcall"
+out=$(cd "$W/repcall" && "$AWL" -p go --output-format json 2>"$W/o")
+python3 - "$LOG" "$out" "$W" <<'EOF2' && grep -q "as text" "$W/o" && ok "a tool call written as text over and over gets the text-call note, not the repeat note" || bad "repeat text call" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert json.loads(sys.argv[2])["response"] == "done", sys.argv[2][:300]
+assert len(r) == 3, len(r)
+assert len(r[1]["messages"][-2]["content"]) < 400, len(r[1]["messages"][-2]["content"])  # stopped, one copy kept
+n = r[1]["messages"][-1]["content"]
+assert "as text" in n and "repeating" not in n, n
+assert open(sys.argv[3] + "/repcall/loopcall.txt").read() == "ran"
+EOF2
+stop
+# stops in a row count whichever note they get: a prose loop, a call loop, a prose loop fail the run, with a record each
+python3 -c "import json,sys; p=sys.argv[1]; c='<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"x.txt\", \"content\": \"' + 'no change here, ' * 10 + '\"}}\n</tool_call>\n'; print(json.dumps([{'content': 'A.\n' + p * 100}, {'content': 'B.\n' + c * 30}, {'content': 'C.\n' + p * 100}, {'content': 'never'}]))" "$P" > "$W/repalt.json"
+serve "$W/repalt.json"
+mkdir -p "$W/repalt"
+out=$(cd "$W/repalt" && XDG_STATE_HOME=$W/repalt/state "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 - "$LOG" "$W" <<'EOF2' && [ $rc -ne 0 ] && grep -q "stuck repeating itself 3 times" "$W/o" && ok "stopped replies in a row count whichever note they get" || bad "repeat alternating" "rc=$rc $(tail -3 "$W/o")"
+import glob, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 3, len(r)
+recs = [json.loads(l) for f in glob.glob(sys.argv[2] + "/repalt/state/awl/sessions/*.jsonl") for l in open(f)]
+assert len([x for x in recs if x.get("awl") == "repeat"]) == 3, [x.get("awl") for x in recs]
+EOF2
+stop
 # AWL_REPEAT=off: the loop runs on to its end; a long table of similar rows is an answer either way
 python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Loop.\n' + p * 40}, {'content': 'never'}]))" "$P" > "$W/repoff.json"
 serve "$W/repoff.json"
