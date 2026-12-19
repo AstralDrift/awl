@@ -581,7 +581,12 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         defer net_once = false;
         defer ro_once = false;
         const base = out.len;
-        r.ok = try spawn(&av, @as(u64, if (p.timeout) |x| x.v else 120) * 1000, out, .bash, true, null);
+        // AWL_DEADLINE: no longer than the time left before the run's steps stop (at least 1 s); a command
+        // still running then goes to the background as at its own timeout
+        const asked = @as(u64, if (p.timeout) |x| x.v else 120) * 1000;
+        const t_ms = if (@import("agent.zig").timeLeftMs()) |left| @min(asked, @max(left, 1000)) else asked;
+        r.ok = try spawn(&av, t_ms, out, .bash, true, null);
+        if (t_ms < asked and (summary.ran == .background or summary.ran == .timed_out)) out.add("\n[awl: that timeout was the time this run has left (AWL_DEADLINE), less a reserve for its final report]");
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);

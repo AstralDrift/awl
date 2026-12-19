@@ -10,6 +10,10 @@
   arena/run.py t6 [...]                 # harness stress: twin blocks, small-window migration, buried failure, watchers, floods, homonyms
   arena/run.py t3 --upstream openrouter [--model deepseek/deepseek-v4.1-flash] [--provider P] [--budget 1.50]
 
+--deadline M gives awl AWL_DEADLINE = the timeout less M seconds (M=10: 290 s of a 300 s timeout), so it is
+told the time it has and writes its final report before the runner kills it. Off by default: an A/B of a
+deadline runs the same tier with and without it.
+
 --upstream openrouter reads the key from ~/.local/state/awl-arena/openrouter.key (or
 OPENROUTER_API_KEY). --budget (USD, default 1.50 there) stops starting new runs once the
 proxy-recorded OpenRouter cost reaches it. Task workdirs live in /tmp/awl-arena/<ts>/, outside the
@@ -249,6 +253,9 @@ def main():
     tasks = arg("--tasks", "").split(",") if "--tasks" in sys.argv else tier_tasks(tier)
     upstream = arg("--upstream", "http://127.0.0.1:12434")
     env0 = tool_env()
+    deadline = arg("--deadline", "")  # margin in seconds: awl's AWL_DEADLINE is the timeout less it
+    if deadline:
+        env0["AWL_DEADLINE"] = str(max(timeout - int(deadline), 1))
     pargs = []
     provider = arg("--provider", "")
     if upstream == "openrouter":
@@ -283,7 +290,7 @@ def main():
     results = os.path.join(ROOT, "results", ts + ".jsonl")
     meta = {"meta": True, "tier": tier, "model": model, "ts": ts, "upstream": upstream, "provider": provider,
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
-            "reasoning": reasoning, "set": sets, "recipe": arg("--recipe", ""),
+            "reasoning": reasoning, "set": sets, "deadline": env0.get("AWL_DEADLINE", ""), "recipe": arg("--recipe", ""),
             "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses}}
     with open(results, "w") as f:
         f.write(json.dumps(meta) + "\n")

@@ -143,7 +143,7 @@ fn write() void {
 /// the current model and `mode`, the advisor's server and key when `srv` names them, and
 /// --effort, since the child starts as plain `awl`, and AWL_AGY_MODEL when /agy model set one;
 /// a subagent (`sub`) also gets AWL_NETWORK=off. The strings live in `c`.
-pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
+pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined, db: [40]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
 /// The advisor's server and key (AWL_ADVISOR_URL, AWL_ADVISOR_KEY, AWL_ADVISOR_KEY_CMD), for childEnv.
 /// With a url of its own, none of this awl's server settings or keys reach the child: a key goes
 /// only to the server it was given for. --effort was for this awl's model, so the child gets none.
@@ -161,6 +161,8 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
     const effort_e: ?[:0]const u8 = if (srv != null) null else if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
     // /agy model: a background agent runs agy on this session's model, as /model and /mode carry over.
     const agy_e = @import("agy.zig").childEnv(&c.gb);
+    // AWL_DEADLINE: a subagent (the agent tool, the advisor) ends before this run's steps stop, not on a clock of its own
+    const dl_e: ?[:0]const u8 = if (!sub) null else if (@import("agent.zig").stopWall()) |t| std.fmt.bufPrintZ(&c.db, "AWL_DEADLINE=@{d}", .{t}) catch null else null;
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
@@ -173,12 +175,13 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
         if (own_url) if (std.mem.startsWith(u8, s, "AWL_KEY=") or std.mem.startsWith(u8, s, "AWL_KEY_CMD=") or std.mem.startsWith(u8, s, "AWL_AUTH=") or std.mem.startsWith(u8, s, "AWL_CTX=")) continue;
         if (key_e != null and std.mem.startsWith(u8, s, "AWL_KEY=")) continue;
         if (cmd_e != null and std.mem.startsWith(u8, s, "AWL_KEY_CMD=")) continue;
-        if (n + 9 >= c.env.len) break;
+        if (dl_e != null and std.mem.startsWith(u8, s, "AWL_DEADLINE=")) continue;
+        if (n + 10 >= c.env.len) break;
         c.env[n] = e;
         n += 1;
     }
     const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
-    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e }) |e| if (e) |v| {
+    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e }) |e| if (e) |v| {
         c.env[n] = v.ptr;
         n += 1;
     };

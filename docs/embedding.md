@@ -52,6 +52,7 @@ awl reads only its environment; it has no config file. An embedder sets:
 | `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists. |
 | `AWL_MODE` | `auto` (the default), `ask`, `edits`, `full`, or `plan` (files read-only); the table in [safety.md](safety.md) has what each allows. Under `-p` nobody can approve, so what a mode would ask about is refused: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), `edits` every command (`not run: edits mode needs…`), every mode but `full` a command with `network: true` and `fetch`, and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 10000, a guard against a run that never ends rather than a budget; set it to cap a run). |
+| `AWL_DEADLINE` | Seconds the run may take, counted from awl's start (also `--deadline S`). Set it a little under your own timeout for awl, so the run ends with its final report instead of being killed: the model sees the time left, is told to wrap up at 80% (`AWL_DEADLINE_WRAP`), and with a tenth of the time left (at most 60 s) no more tools run and awl asks for the report. The run then ends as `deadline` (exit 1). A model request under way at that point is not cut, so leave a margin. Unset: no deadline. |
 | `AWL_NETWORK` | `off`: a command that asks for the network (`network: true`) is refused at once, with `not run: AWL_NETWORK=off: …` as its result, and `AWL_SANDBOX_NET=on` is ignored. The model is told in its system prompt. Any other value, or unset: the default (no network for commands; under `-p` a `network: true` command is refused because nobody can approve it). |
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
 | `HOME` | Where awl looks for the user's files (below). |
@@ -144,7 +145,7 @@ the run's own exit status stands. Without the variable nothing is written. Field
 |---|---|
 | `version` | The format version, `1`. New fields may be added in a version; a changed or removed field bumps it. |
 | `awl` | The build, as `--version` prints it without the leading `awl `: `0.1.0 (8d7c9ae)`. |
-| `status` | `done` (exit 0), `step_limit` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
+| `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
 | `exit` | The exit status, as in the table above. |
 | `steps` | Model replies received. |
 | `tool_calls` | An object: tool name (as the model wrote it, unknown names included) to how many times it was called. |
@@ -202,7 +203,7 @@ may appear; a changed or removed one is a breaking change.
 | `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `tool_call+glm`, `tool_call+function`, `tool_calls+args`, `function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
 | `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning` or `content`, where the loop was) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
 | `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
-| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`), `ms`, `error` when it failed. |
+| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`), `ms`, `error` when it failed. |
 
 `status`: `ok`, `failed` (a bash exit code ≠ 0 is in `exit`; another tool's error is in its result),
 `timeout`, `background`, `interrupted`, `refused`, `declined`, `invalid`, `unknown`, `skipped`, `cut`.
@@ -273,11 +274,14 @@ file keeps the call as the model sent it. An `invalid arguments for TOOL: …` r
 In the default context mode (`fresh`), every tool result except `todo`'s then ends with one more
 line, after the endings above: `\n[time T, context C of W]` (time since the run started, the context
 used and the window, e.g. `[time 3m12s, context 48k of 180k]`), or `\n[time T]` when the window is
-unknown. `AWL_CTX_MODE=compact` leaves it out.
+unknown. With `AWL_DEADLINE` the time has its limit: `[time 3m12s of 15m, context 48k of 180k]`.
+`AWL_CTX_MODE=compact` leaves it out.
 
 Notes awl adds at the end of a result, each on its own line, for the model's sake:
 `[awl: you have made this exact call N times …]`, `[awl stopped your reply here: at most 16 tool calls
-run per reply …]`, `[awl: N steps are left in this run. …]`, and
+run per reply …]`, `[awl: N steps are left in this run. …]`, `[awl: T are left before this run's deadline
+stops its tools. …]` (once, at `AWL_DEADLINE_WRAP`), `[awl: that timeout was the time this run has
+left (AWL_DEADLINE), …]` (a bash command still running when the deadline cut its timeout), and
 `[awl withheld N credentials (KINDS) from this output; …]` when credentials in the output were replaced
 with `[REDACTED]` (the session file holds the redacted result too; `AWL_REDACT=off` turns it off).
 
@@ -286,7 +290,7 @@ A call that did not run has one of these results instead. Each opening is stable
 | Result starts with | Cause |
 |---|---|
 | `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
-| `[not run: ` | The reply was cut off by the token limit inside this call. |
+| `[not run: ` | The reply was cut off by the token limit inside this call, or (`[not run: the run's deadline is near`) the run reached the point where its deadline stops its tools (`AWL_DEADLINE`). |
 | `[skipped: ` | An earlier call in the same reply was interrupted. |
 | `not written: ` | `write`/`edit` outside the sandbox's writable paths, or to a guarded file (`.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md`, `.agents`) with nobody to approve. |
 | `invalid arguments for ` | Arguments were not JSON, or a field was missing or of the wrong type. |

@@ -102,7 +102,7 @@ test "notRunReason: first line, at most 300 bytes, whole code points" {
     try std.testing.expectEqualStrings("a" ** 299, notRunReason(s2));
 }
 
-pub const Status = enum { done, step_limit, error_, cancelled };
+pub const Status = enum { done, step_limit, deadline, error_, cancelled };
 
 /// Write the summary (temp file, then rename, so a reader never sees half of it). A failure
 /// to write is ignored: the run's own exit status stands.

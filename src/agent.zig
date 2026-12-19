@@ -841,7 +841,57 @@ fn promptRecord(by: []const u8) void {
     session.eventEnd();
 }
 
-pub const Outcome = enum { done, cancelled, failed, max_steps };
+pub const Outcome = enum { done, cancelled, failed, max_steps, deadline };
+
+/// AWL_DEADLINE (--deadline): the time each run may take, in seconds (0: none), or `deadline_at`, an end in
+/// Unix seconds (`@N`: a subagent's, its parent's stop point). `deadline_from`: when -p's run started
+/// counting (awl's start: the time to start up counts too). AWL_DEADLINE_WRAP: the wrap-up note's percent.
+pub var deadline_s: u64 = 0;
+pub var deadline_at: i64 = 0;
+pub var deadline_from: u64 = 0;
+pub var deadline_wrap: u64 = 80;
+/// The run under way's deadline (sys.nowNs; 0: none), the point where its steps stop (the deadline less
+/// a reserve for the final report), the wrap-up note's time, and its length in seconds (the meter's "of").
+var end_at: u64 = 0;
+var stop_at: u64 = 0;
+var wrap_at: u64 = 0;
+var dl_total: u64 = 0;
+
+/// Time left before the run's steps stop (AWL_DEADLINE), in ms; null with no deadline.
+pub fn timeLeftMs() ?u64 {
+    if (stop_at == 0) return null;
+    return (stop_at -| sys.nowNs() + std.time.ns_per_ms - 1) / std.time.ns_per_ms; // rounded up: a command cut by it ends past the stop point
+}
+
+/// The run's stop point in Unix seconds (rounded down), for a subagent's AWL_DEADLINE: it ends before its parent's steps do.
+pub fn stopWall() ?u64 {
+    const ms = timeLeftMs() orelse return null;
+    return (@as(u64, @intCast(sys.wallMs())) + ms) / 1000;
+}
+
+fn pastStop() bool {
+    return stop_at != 0 and sys.nowNs() >= stop_at;
+}
+
+/// Set the run's deadline from AWL_DEADLINE at its start (`t0`). The reserve: a tenth of it, at most 60 s.
+fn startDeadline(t0: u64) void {
+    const from = if (deadline_from != 0) deadline_from else t0;
+    deadline_from = 0; // a later run (a background agent's follow-up, the next prompt) counts from its own start
+    end_at = 0;
+    stop_at = 0;
+    wrap_at = 0;
+    if (deadline_at != 0) {
+        end_at = t0 + @as(u64, @intCast(@max(deadline_at * 1000 - sys.wallMs(), 0))) * std.time.ns_per_ms;
+        dl_total = (end_at - t0) / std.time.ns_per_s;
+        if (end_at == t0) end_at += 1; // already past: still a deadline (0 is none)
+    } else if (deadline_s > 0) {
+        end_at = from + deadline_s * std.time.ns_per_s;
+        dl_total = deadline_s;
+    } else return;
+    const len = end_at -| from;
+    stop_at = end_at - @min(len / 10, 60 * std.time.ns_per_s);
+    if (deadline_wrap > 0) wrap_at = from + len / 100 * deadline_wrap;
+}
 
 /// Messages the user typed while the agent worked; taken before each later step.
 pub var steer: ?*const fn () ?[]const u8 = null;
@@ -889,6 +939,8 @@ fn addMcpTools() void {
 
 fn runSteps() Outcome {
     const run_t0 = sys.nowNs();
+    startDeadline(run_t0);
+    defer stop_at = 0; // nothing after the run (the TUI's next prompt) has its deadline
     const use0 = token_use;
     const changed0 = tools.files_changed.n;
     tools.advisor.used = 0; // AWL_ADVISOR_MAX counts per prompt
@@ -901,7 +953,12 @@ fn runSteps() Outcome {
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
     ui.newTurn();
-    while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
+    var timed = false; // AWL_DEADLINE: the steps stopped at its stop point
+    steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
+        if (pastStop()) {
+            timed = true;
+            break;
+        }
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
             addUser(text, "steer");
@@ -1044,7 +1101,8 @@ fn runSteps() Outcome {
             tools.reapJobs(&out, false);
             if (out.len == 0 and wait_jobs and !waited_out and tools.jobsRunning() > 0) {
                 ui.note("waiting for {d} background job(s) or agent(s) to finish", .{tools.jobsRunning()});
-                const wait_ms: u64 = if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
+                const most: u64 = if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
+                const wait_ms = @min(most, timeLeftMs() orelse most); // AWL_DEADLINE: no wait past the stop point
                 tools.waitJobs(wait_ms, &out) catch {
                     ui.note("interrupted", .{});
                     return .cancelled;
@@ -1052,7 +1110,7 @@ fn runSteps() Outcome {
                 waited_out = out.len == 0;
                 // Bash jobs alone: the run ends here, as before, and awl stops them (no request to say so).
                 // An agent: said once, and the next reply that ends the run ends it.
-                if (out.len == 0 and wait_ms == agent_wait_ms) {
+                if (out.len == 0 and most == agent_wait_ms) {
                     out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops them.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s });
                 }
             }
@@ -1069,6 +1127,12 @@ fn runSteps() Outcome {
         }
         defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
+            const together = i > 0 and std.mem.eql(u8, c.name.get(), "agent") and std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent");
+            if (pastStop() and !together) { // AWL_DEADLINE: no new tool step (an agent started with the one before it runs on its parent's deadline); the final report comes next
+                for (turn.calls[i..turn.n], i..) |*rest, j| pushResult(rest, step, j, deadline_skip, .{ .t = sys.wallMs(), .status = .skipped, .by = .awl });
+                timed = true;
+                break :steps;
+            }
             // Agent calls next to each other start together, once every call before them is done:
             // a subagent sees an earlier write or command of this reply, and nothing after it runs yet.
             if (i == 0 or !std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent")) tools.startAgents(turn.calls[i..turn.n]);
@@ -1119,6 +1183,14 @@ fn runSteps() Outcome {
                 res.add(std.fmt.bufPrint(&nb, wrap_note, .{max_steps - step - 1}) catch "");
                 ui.note("{d} steps left (AWL_MAX_STEPS); the model was told to wrap up", .{max_steps - step - 1});
             }
+            if (wrap_at != 0 and sys.nowNs() >= wrap_at and !pastStop()) { // once: AWL_DEADLINE_WRAP percent of the deadline has passed (past the stop point the report is next)
+                wrap_at = 0;
+                var lb: [24]u8 = undefined;
+                res.add("\n[awl: ");
+                res.add(dur(&lb, (stop_at -| sys.nowNs()) / std.time.ns_per_s, false));
+                res.add(deadline_wrap_note);
+                ui.note("the deadline is near (AWL_DEADLINE); the model was told to wrap up", .{});
+            }
             if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - run_t0); // after the loop detector: the time differs every call
             pushResult(c, step, i, res.items(), ev);
             th.write(res.items());
@@ -1126,8 +1198,14 @@ fn runSteps() Outcome {
         if (image.seenCount() > 0) pushSeen();
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
     }
+    if (image.seenCount() > 0) pushSeen(); // calls skipped at the deadline: an image read before them
+    if (timed) {
+        ui.err("the run's deadline is near (AWL_DEADLINE); asking the model for a final report", .{});
+        finalReport(true);
+        return .deadline;
+    }
     ui.err("stopped after {d} steps (AWL_MAX_STEPS); asking the model for a final report", .{max_steps});
-    finalReport();
+    finalReport(false);
     return .max_steps;
 }
 
@@ -1174,6 +1252,12 @@ const Thens = struct {
             const head_at = o.len;
             sep(o);
             o.print("[then {d} not run: ", .{k + 1});
+            if (pastStop()) {
+                o.add("the run's deadline is near (AWL_DEADLINE), so no more tools run");
+                if (steps.len - k > 1) o.print("; the {d} after it neither", .{steps.len - k - 1});
+                o.add(".]");
+                return;
+            }
             const why_at = o.len;
             if (plan.refused(s, prev_ran, prev_text, o)) {
                 // the reason with a contains text is the model's own bytes: the screen gets the fact only
@@ -1287,14 +1371,28 @@ const Thens = struct {
 
 /// Every tool result ends with the time this run has taken and the context used, so the model sees
 /// the window filling before it resets: "[time 3m12s, context 48k of 180k]" (about 15 tokens).
+/// With AWL_DEADLINE the time has its limit: "[time 3m12s of 15m, …]".
 fn budget(o: *Buf, ns: u64) void {
-    const s = ns / std.time.ns_per_s;
-    var tb: [32]u8 = undefined;
-    const t = (if (s < 60) std.fmt.bufPrint(&tb, "{d}s", .{s}) else if (s < 3600) std.fmt.bufPrint(&tb, "{d}m{d:0>2}s", .{ s / 60, s % 60 }) else std.fmt.bufPrint(&tb, "{d}h{d:0>2}m", .{ s / 3600, s / 60 % 60 })) catch "";
+    var tb: [24]u8 = undefined;
+    var db: [24]u8 = undefined;
+    const t = dur(&tb, ns / std.time.ns_per_s, false);
+    const lim = if (end_at != 0) dur(&db, dl_total, true) else "";
     var cb: [24]u8 = undefined;
     var lb: [24]u8 = undefined;
     if (!(o.len > 0 and o.items()[o.len - 1] == '\n')) o.byte('\n'); // output that ends a line gets no blank line
-    if (ctx_limit > 0) o.print("[time {s}, context {s} of {s}]", .{ t, tokens(ctx_tokens, &cb), tokens(ctx_limit, &lb) }) else o.print("[time {s}]", .{t});
+    o.add("[time ");
+    o.add(t);
+    if (lim.len > 0) {
+        o.add(" of ");
+        o.add(lim);
+    }
+    if (ctx_limit > 0) o.print(", context {s} of {s}]", .{ tokens(ctx_tokens, &cb), tokens(ctx_limit, &lb) }) else o.byte(']');
+}
+
+/// "7s", "3m12s", "1h02m"; `whole`: a limit, "15m" and "2h" without the zero part.
+fn dur(b: []u8, s: u64, whole: bool) []const u8 {
+    const d = (if (s < 60) std.fmt.bufPrint(b, "{d}s", .{s}) else if (s < 3600) std.fmt.bufPrint(b, "{d}m{d:0>2}s", .{ s / 60, s % 60 }) else std.fmt.bufPrint(b, "{d}h{d:0>2}m", .{ s / 3600, s / 60 % 60 })) catch "";
+    return if (whole and s >= 60 and std.mem.eql(u8, d[d.len - 3 .. d.len - 1], "00")) d[0 .. d.len - 3] else d; // "15m00s", "2h00m"
 }
 
 fn tokens(n: u64, b: []u8) []const u8 {
@@ -1326,6 +1424,51 @@ test "budget line: time and context, short" {
     o.add("1→hello\n");
     budget(&o, 0);
     try std.testing.expectEqualStrings("1→hello\n[time 0s]", o.items());
+    // AWL_DEADLINE: the limit beside the time, whole minutes or hours shown short
+    defer end_at = 0;
+    end_at = 1;
+    ctx_limit = 180_224;
+    for ([_]u64{ 900, 7200, 90, 45, 3700 }, [_][]const u8{ "15m", "2h", "1m30s", "45s", "1h01m" }) |total, want| {
+        o.reset();
+        dl_total = total;
+        budget(&o, 192 * std.time.ns_per_s);
+        var wb: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s of {s}, context 1100 of 180k]", .{want}), o.items());
+    }
+}
+
+test "deadline: the stop point leaves a tenth for the report, at most 60 s; the note at the wrap percent" {
+    const saved = .{ deadline_s, deadline_at, deadline_wrap };
+    defer {
+        deadline_s = saved[0];
+        deadline_at = saved[1];
+        deadline_wrap = saved[2];
+        end_at = 0;
+        stop_at = 0;
+        wrap_at = 0;
+    }
+    const s = std.time.ns_per_s;
+    deadline_at = 0;
+    deadline_wrap = 80;
+    deadline_s = 900;
+    startDeadline(1000 * s);
+    try std.testing.expectEqual(@as(u64, 1900 * s), end_at);
+    try std.testing.expectEqual(@as(u64, 1840 * s), stop_at);
+    try std.testing.expectEqual(@as(u64, 1720 * s), wrap_at);
+    deadline_s = 30;
+    deadline_from = 990 * s; // -p: counted from awl's start, once
+    startDeadline(1000 * s);
+    try std.testing.expectEqual(@as(u64, 1020 * s), end_at);
+    try std.testing.expectEqual(@as(u64, 1017 * s), stop_at);
+    try std.testing.expectEqual(@as(u64, 0), deadline_from);
+    deadline_wrap = 0;
+    deadline_s = 0;
+    startDeadline(1000 * s);
+    try std.testing.expectEqual(@as(u64, 0), stop_at);
+    try std.testing.expectEqual(@as(?u64, null), timeLeftMs());
+    deadline_at = std.math.maxInt(i32); // an end far off: a deadline with no wrap note (AWL_DEADLINE_WRAP=0)
+    startDeadline(sys.nowNs());
+    try std.testing.expect(stop_at != 0 and wrap_at == 0 and timeLeftMs().? > 0);
 }
 
 /// The step before the last few: the model is told how many remain so it can stop checking and report.
@@ -1336,10 +1479,12 @@ fn wrapAt() usize {
     return if (w == 0) 0 else max_steps - w;
 }
 
-/// At the step limit: one more reply with tools off, so the run ends with a report of what was done and what was not.
-fn finalReport() void {
+/// At the step limit or the deadline: one more reply with tools off, so the run ends with a report of what was
+/// done and what was not. At the deadline it is asked for without thinking, to fit the reserve left for it.
+fn finalReport(timed: bool) void {
     var t = Buf.init(4096);
     defer t.free();
+    t.add(if (timed) "[awl: the run's deadline is near" else "[awl: the step limit is reached");
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
@@ -1347,7 +1492,7 @@ fn finalReport() void {
     ui.liveStart();
     req_purpose = "report";
     defer req_purpose = "";
-    streamRetrying(true, "],\"tool_choice\":\"none\"}") catch {
+    streamRetrying(true, if (timed) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch {
         ui.endMessage();
         return;
     };
@@ -1396,7 +1541,9 @@ const repeats = struct {
 const overflow_note = "\n[awl stopped your reply here: at most 16 tool calls run per reply, so the calls after this one were not run. Make fewer calls, and check each result before repeating a similar command.]";
 
 const wrap_note = "\n[awl: {d} steps are left in this run. Stop checking and polishing: finish the essential work, then end with your final report.]";
-const final_note = "[awl: the step limit is reached and no more tools will run. Files changed with write/edit in this session:\n";
+const deadline_wrap_note = " are left before this run's deadline stops its tools. Stop checking and polishing: finish the essential work, leave the deliverable in place, then end with your final report.]";
+const deadline_skip = "[not run: the run's deadline is near (AWL_DEADLINE), so no more tools run. Write your final report next.]";
+const final_note = " and no more tools will run. Files changed with write/edit in this session:\n";
 const final_note_end = "Write a short final report based only on the tool results above: what is done, what was verified and how, what is unfinished. Do not write code or file contents: nothing you write now is applied.]";
 const think_note = "[awl: your thinking ran past its budget and was stopped there. Your reasoning so far is above: act on it now with the next tool call. Plan the rest as you go, in small steps.]";
 const repeat_think_note = "[awl: your thinking kept repeating the same passage, so it was stopped after the first copy. Your reasoning up to there is above: do not go over it again. Act on it now with the next tool call, or give your answer.]";

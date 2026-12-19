@@ -8,7 +8,11 @@ Env (host side, read when the job starts):
                (awl has no DNS), e.g. http://172.21.0.9:18080/run/awl
   AWL_TB_MODEL model id
   AWL_*        any other awl setting (e.g. AWL_THINK_MAX=4096) is passed through to the container
+  AWL_TB_DEADLINE  on: awl gets AWL_DEADLINE = the task's agent timeout (as Harbor resolved it, multiplier
+               included) minus 30 s for Harbor's own teardown; a number N: minus N s instead. Unset or off:
+               no deadline (an AWL_DEADLINE of your own still passes through as above).
 """
+import asyncio
 import json
 import os
 import shlex
@@ -19,6 +23,25 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def agent_time_left() -> float | None:
+    """Seconds left on the asyncio timeout Harbor runs this agent under (asyncio.wait_for, or Harbor's
+    wait_for_real_time): the innermost Timeout whose task is this one. Harbor does not hand an agent its
+    timeout, so it is read from the event loop's timers (CPython's own attributes); None if none is found."""
+    loop, me = asyncio.get_running_loop(), asyncio.current_task()
+    left = [h.when() - loop.time() for h in getattr(loop, "_scheduled", ())
+            if not h.cancelled() and isinstance(t := getattr(getattr(h, "_callback", None), "__self__", None), asyncio.Timeout)
+            and getattr(t, "_task", None) is me]
+    return min(left, default=None)
+
+
+def deadline_env(setting: str | None, left: float | None) -> dict:
+    """AWL_DEADLINE for AWL_TB_DEADLINE (`setting`) and the time Harbor gives the agent (`left`, seconds)."""
+    if not setting or setting == "off" or left is None:
+        return {}
+    margin = 30 if setting == "on" else int(setting)
+    return {"AWL_DEADLINE": str(max(int(left) - margin, 1))}
 
 
 class Awl(BaseInstalledAgent):
@@ -49,8 +72,15 @@ class Awl(BaseInstalledAgent):
             "XDG_STATE_HOME": "/logs/agent/state",  # the session file comes back with the logs
         }
         # Any other AWL_* setting on the host (AWL_THINK_MAX, AWL_REASONING, ...) goes into the container too.
+        # AWL_TB_DEADLINE: the time Harbor gives this run, less a margin for its teardown, so awl writes its final
+        # report before Harbor kills it. Read now, at the start of the run, when the clock is already counting.
+        setting = os.environ.get("AWL_TB_DEADLINE")
+        left = agent_time_left() if setting and setting != "off" else None
+        if setting and setting != "off" and left is None:
+            self.logger.warning("AWL_TB_DEADLINE: no agent timeout found in Harbor's event loop; awl runs without a deadline")
+        env.update(deadline_env(setting, left))
         env.update({k: v for k, v in os.environ.items()
-                    if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_TB_URL", "AWL_TB_MODEL", "AWL_KEY", "AWL_URL", "AWL_MODEL", "AWL_SANDBOX")})
+                    if k.startswith("AWL_") and k not in ("AWL_BIN", "AWL_TB_URL", "AWL_TB_MODEL", "AWL_KEY", "AWL_URL", "AWL_MODEL", "AWL_TB_DEADLINE", "AWL_SANDBOX")})
         # The task container is the sandbox: it has no bwrap (tasks install packages) and is thrown away
         # after the run (docs/safety.md, "Running awl in a benchmark or CI container"). Set last: a host's
         # own AWL_SANDBOX (docker, on) cannot work in there, and awl -p would stop before its first request.
