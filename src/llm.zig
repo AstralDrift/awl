@@ -522,19 +522,22 @@ fn parseModels(body: []const u8, ids: *Buf, out: []ModelInfo) Error![]ModelInfo 
 /// A tool call the model wrote into its reply text instead of the tool_calls field: the server's
 /// tool-call parser missed it (a parser flag that does not match the model, a call after a long
 /// reasoning block, a slightly different format), so nothing ran. Only a call that ends the reply
-/// counts: after it come only whitespace and its closing tag, so prose that shows an example call and
-/// goes on, or a call shown in a code fence, is not one. Formats: Hermes / Qwen
-/// `<tool_call>{"name": ...}</tool_call>`, Qwen3-Coder `<function=NAME><parameter=...>...</function>`
-/// (with or without `<tool_call>` around it), and a JSON object alone on its lines that ends the reply,
-/// with "name" and "arguments" (or "parameters") at its top level or in a top-level "function" (in a
-/// code fence too: a model that leaks JSON often fences it). A tool's schema (a "description", or
-/// parameters with "properties") is not a call. `name` is the tool the text names; the caller checks
-/// that it is one of its tools.
+/// counts: after it come only whitespace, its closing tag and a `</think>`, so prose that shows an
+/// example call and goes on is not one. Formats:
+/// - Hermes / Qwen `<tool_call>{"name": ...}</tool_call>`, GLM `<tool_call>NAME<arg_key>...</tool_call>`;
+///   a `<tool_call>` example in a code fence is not one.
+/// - Qwen3-Coder `<function=NAME><parameter=...>...</function>`, with or without `<tool_call>` around it.
+/// - A JSON object, or an array of them, alone on its lines or after `[TOOL_CALLS]` (Mistral), that ends
+///   the reply (in a code fence too: a model that leaks JSON often fences it), with "name" and "arguments"
+///   (or "parameters") at its top level or in a top-level "function". A tool's schema (a "description",
+///   or parameters with "properties" or "type": "object") is not a call.
+/// `name` is the tool the text names; the caller checks that it is one of its tools.
 pub const TextCall = struct { format: []const u8, name: []const u8 };
 
 pub fn textToolCall(text: []const u8) ?TextCall {
     const ws = " \t\r\n";
-    const t = std.mem.trimEnd(u8, text, ws);
+    var t = std.mem.trimEnd(u8, text, ws);
+    if (std.mem.endsWith(u8, t, "</think>")) t = std.mem.trimEnd(u8, t[0 .. t.len - "</think>".len], ws);
     if (std.mem.lastIndexOf(u8, t, "<tool_call>")) |i| hermes: {
         var body = t[i + "<tool_call>".len ..];
         const closed = std.mem.endsWith(u8, body, "</tool_call>");
@@ -545,34 +548,62 @@ pub fn textToolCall(text: []const u8) ?TextCall {
             if (coderCall(body, "tool_call+function")) |c| return c;
             break :hermes;
         }
-        if (body.len == 0 or body[0] != '{') break :hermes;
-        // with no closing tag, the object must end the reply (or be cut short): not `{...} and more prose`
-        if (!closed) if (valueEnd(body, 0)) |e| if (e != body.len) break :hermes;
-        if (callName(body, false)) |n| return .{ .format = "tool_call", .name = n };
+        if (body.len > 0 and body[0] == '{') {
+            // with no closing tag, the object must end the reply (or be cut short): not `{...} and more prose`
+            if (!closed) if (valueEnd(body, 0)) |e| if (e != body.len) break :hermes;
+            if (callName(body, false, 0)) |n| return .{ .format = "tool_call", .name = n };
+            break :hermes;
+        }
+        // GLM: the name, then <arg_key>/<arg_value> pairs (or nothing)
+        var k: usize = 0;
+        while (k < body.len and (std.ascii.isAlphanumeric(body[k]) or body[k] == '_' or body[k] == '-' or body[k] == '.')) k += 1;
+        const after = std.mem.trimStart(u8, body[k..], ws);
+        if (closed and ident(body[0..k]) and (after.len == 0 or std.mem.startsWith(u8, after, "<arg_key>"))) return .{ .format = "tool_call+glm", .name = body[0..k] };
     }
     if (std.mem.endsWith(u8, t, "</function>")) {
-        // the block that ends the reply: the last <function= that starts a line (a parameter's value may name another)
-        var at = t.len;
-        while (std.mem.lastIndexOf(u8, t[0..at], "<function=")) |i| : (at = i) {
-            const before = std.mem.trimEnd(u8, t[0..i], " \t");
-            if (before.len == 0 or before[before.len - 1] == '\n' or std.mem.endsWith(u8, before, "<tool_call>")) return coderCall(t[i..], "function");
-        }
-        return null;
+        // the block that ends the reply: the first <function= after the </function> before the last
+        // (text may come right before it on its line; a parameter's value may name another function)
+        const prev = std.mem.lastIndexOf(u8, t[0 .. t.len - "</function>".len], "</function>");
+        const from = if (prev) |p| p + "</function>".len else 0;
+        const i = std.mem.indexOfPos(u8, t, from, "<function=") orelse return null;
+        return coderCall(t[i..], "function");
     }
-    // a JSON object alone on its lines that ends the reply, in a code fence or not
+    // JSON: an object, or an array of them, alone on its lines that ends the reply, in a code fence or not
     var j = t;
     if (std.mem.endsWith(u8, j, "```")) j = std.mem.trimEnd(u8, j[0 .. j.len - 3], ws);
-    if (j.len == 0 or j[j.len - 1] != '}') return null;
-    var at = j.len;
-    while (std.mem.lastIndexOfScalar(u8, j[0..at], '{')) |i| : (at = i) {
-        const line_start = if (std.mem.lastIndexOfScalar(u8, j[0..i], '\n')) |nl| nl + 1 else 0;
-        if (std.mem.trim(u8, j[line_start..i], " \t").len != 0) continue; // text before it on its line
-        const e = valueEnd(j, i) orelse continue;
-        if (e != j.len) continue; // not the object that ends the reply
-        if (callName(j[i..], true)) |n| return .{ .format = "json", .name = n };
-        return null;
+    if (j.len == 0 or (j[j.len - 1] != '}' and j[j.len - 1] != ']')) return null;
+    // the lines from the last, each one's first non-blank byte: one pass back over the text
+    var line_end = j.len;
+    while (true) {
+        const ls = if (std.mem.lastIndexOfScalar(u8, j[0..line_end], '\n')) |nl| nl + 1 else 0;
+        var i = ls;
+        while (i < line_end and (j[i] == ' ' or j[i] == '\t')) i += 1;
+        if (std.mem.startsWith(u8, j[i..line_end], "[TOOL_CALLS]")) i = skipWs(j, i + "[TOOL_CALLS]".len);
+        if (i < line_end and (j[i] == '{' or j[i] == '[')) {
+            if (valueEnd(j, i)) |e| if (e == j.len) return jsonCall(j[i..]);
+        }
+        if (ls == 0) return null;
+        line_end = ls - 1;
     }
-    return null;
+}
+
+/// A JSON object that calls a tool, or an array whose last element does.
+fn jsonCall(v: []const u8) ?TextCall {
+    if (v[0] == '{') return if (callName(v, true, 0)) |n| .{ .format = "json", .name = n } else null;
+    // an array: its last element
+    var i: usize = 1;
+    var last: ?[]const u8 = null;
+    while (true) {
+        i = skipWs(v, i);
+        if (i >= v.len or v[i] == ']') break;
+        const e = valueEnd(v, i) orelse return null;
+        last = v[i..e];
+        i = skipWs(v, e);
+        if (i < v.len and v[i] == ',') i += 1;
+    }
+    const l = last orelse return null;
+    if (l.len == 0 or l[0] != '{') return null;
+    return if (callName(l, true, 0)) |n| .{ .format = "json", .name = n } else null;
 }
 
 /// `<function=NAME>` at the start of `s`: its NAME, when it is a plain identifier.
@@ -585,11 +616,14 @@ fn coderCall(s: []const u8, format: []const u8) ?TextCall {
 }
 
 /// The tool a JSON object's text calls: its top-level "name" (or, OpenAI-shaped, the one in a top-level
-/// "function" object), when that is a plain identifier. `need_args`: "arguments" or "parameters" must be
+/// "function" object, one level only), when that is a plain identifier. `need_args`: "arguments" or "parameters" must be
 /// there too. A tool schema is no call: a "description" next to the name, or parameters with
 /// "properties" or "type": "object".
-fn callName(obj: []const u8, need_args: bool) ?[]const u8 {
-    if (field(obj, "name") == null) if (field(obj, "function")) |f| if (f.len > 0 and f[0] == '{') return callName(f, need_args);
+fn callName(obj: []const u8, need_args: bool, depth: u8) ?[]const u8 {
+    if (field(obj, "name") == null) {
+        if (depth > 0) return null; // one level, as the OpenAI shape has
+        if (field(obj, "function")) |f| if (f.len > 0 and f[0] == '{') return callName(f, need_args, depth + 1);
+    }
     const nv = field(obj, "name") orelse return null;
     if (nv.len < 2 or nv[0] != '"' or nv[nv.len - 1] != '"') return null;
     const name = nv[1 .. nv.len - 1];
@@ -703,6 +737,14 @@ test "textToolCall: a call written into the text that ends the reply" {
     try x.expectEqualStrings("json", T.format("```json\n{\n  \"name\": \"read\",\n  \"parameters\": {\"path\": \"x\"}\n}\n```\n"));
     try x.expectEqualStrings("read", T.name("{\"name\": \"bash\", \"arguments\": {}}\n{\"name\": \"read\", \"arguments\": {\"path\": \"a\"}}").?); // the last line
     try x.expectEqualStrings("bash", T.name("{\"name\": \"bash\", \"arguments\": {\"command\": \"echo '}'\"}}").?); // a brace in a string
+    // GLM, Mistral's [TOOL_CALLS], a bare array, a call before </think>, <function= after text on its line
+    try x.expectEqualStrings("bash", T.name("<tool_call>bash\n<arg_key>command</arg_key>\n<arg_value>ls</arg_value>\n</tool_call>").?);
+    try x.expectEqualStrings("tool_call+glm", T.format("<tool_call>read\n<arg_key>path</arg_key>\n<arg_value>a</arg_value>\n</tool_call>"));
+    try x.expectEqualStrings("bash", T.name("[TOOL_CALLS][{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}]").?);
+    try x.expectEqualStrings("read", T.name("Checking.\n[{\"name\": \"bash\", \"arguments\": {}}, {\"name\": \"read\", \"arguments\": {\"path\": \"a\"}}]").?);
+    try x.expectEqualStrings("bash", T.name("<think>plan\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {}}\n</tool_call>\n</think>").?);
+    try x.expectEqualStrings("bash", T.name("Let me check.<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>").?);
+    try x.expectEqualStrings("write", T.name("<function=write>\n<parameter=content>\n<function=foo>\n</parameter>\n</function>").?); // a line in a value naming another
     // not calls
     try x.expect(T.name("<tool_call>{\"name\": \"bash\"}</tool_call>\nThat is the format awl expects.") == null); // prose after
     try x.expect(T.name("awl reads <tool_call>{\"name\": \"bash\"} blocks now. All tests pass.") == null);
@@ -715,12 +757,16 @@ test "textToolCall: a call written into the text that ends the reply" {
     try x.expect(T.name("{\"model\": \"m\", \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"bash\", \"parameters\": {}}}]}") == null); // a request body
     try x.expect(T.name("{\"users\": [{\"name\": \"agent\"}], \"arguments\": 3}") == null); // name not at the top level
     try x.expect(T.name("type Call struct {\n\tArgs string `json:\"arguments\"`\n}") == null);
+    try x.expect(T.name("[1, 2, 3]") == null);
+    try x.expect(T.name("Results:\n[{\"name\": \"Ada\"}, {\"name\": \"Bo\"}]") == null);
+    try x.expect(T.name("<tool_call>bash and more words</tool_call>") == null);
+    try x.expect(T.name("{\"function\": {\"function\": {\"name\": \"bash\", \"arguments\": {}}}}") == null); // one level only
     try x.expect(T.name("All 12 tests pass. Changed: src/a.py") == null);
     try x.expect(T.name("") == null);
     try x.expect(T.name("<tool_call>{\"name\": \"rm -rf /\"}</tool_call>") == null); // not an identifier
     try x.expect(T.name("Use <function=bash> tags.") == null);
     // odd and short inputs never read past the end
-    for ([_][]const u8{ "<tool_call>", "<function=", "<function=</function>", "{\"name\"", "{\"name\":", "}", "```", "<tool_call></tool_call>", "{\"name\":\"a\",", "{\"a\":\"\\", "{\"name\":\"bash\",\"arguments\":[}" }) |s| _ = textToolCall(s);
+    for ([_][]const u8{ "<tool_call>", "<function=", "<function=</function>", "</function>", "{\"name\"", "{\"name\":", "}", "]", "[", "```", "<tool_call></tool_call>", "{\"name\":\"a\",", "{\"a\":\"\\", "{\"name\":\"bash\",\"arguments\":[}", "[TOOL_CALLS]", "[TOOL_CALLS]]", "[,]", "\n}", "</think>" }) |s| _ = textToolCall(s);
 }
 
 test "parseModels: whether a model takes images, when the listing says" {

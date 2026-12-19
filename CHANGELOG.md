@@ -11,14 +11,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 parser flag that does not match the model, a call after a long reasoning block, a slightly different format),
 the call arrives in the reply's text, and awl took that reply as the final answer: the run ended looking
 finished, with nothing run, silently under `-p`. Now a reply with no tool calls whose text ends with a call to a
-tool awl offers or an MCP server's (`<tool_call>{"name": …}</tool_call>`, Qwen3-Coder's
-`<function=NAME>…</function>`, or a JSON object alone on its lines with `name` and `arguments`) gets a short note:
-make the call through the tools interface, or give the answer again if the text was only an example. A thinking
-model's call written into its reasoning, with no text, counts too. The text itself never runs. After two such
-notes in a row a third such reply fails the run and names the server's tool-call parser as the likely cause.
-Each one is a `text_call` record in the session file (docs/embedding.md). Only a call that ends the reply counts:
-an example followed by prose, a call shown in a code fence, a tool's schema or a JSON answer is still an answer.
-Harness Hub's leaderboard notes that its Qwen4 servers pass a call they cannot parse on as text.
+tool awl offers or an MCP server's gets a short note: make the call through the tools interface, or give the
+answer again if the text was only an example. Formats: `<tool_call>{"name": …}</tool_call>`, GLM's
+`<tool_call>NAME<arg_key>…`, Qwen3-Coder's `<function=NAME>…</function>`, and a JSON object (or an array of them,
+or Mistral's `[TOOL_CALLS][…]`) alone on its lines with `name` and `arguments`, fenced or not. A thinking model's
+call written into its reasoning, with no text, counts too, as does `Bash` for `bash`. The text itself never runs.
+After two such notes in a row a third such reply fails the run and names the server's tool-call parser as the
+likely cause. Each one is a `text_call` record in the session file (docs/embedding.md). Only a call that ends the
+reply counts: an example followed by prose, a `<tool_call>` example in a code fence, a tool's schema or a JSON
+answer without `arguments` is still an answer (an answer that must end with call-shaped JSON should end with a
+line of prose after it). Harness Hub's leaderboard says its Qwen4 servers pass a call they cannot parse on as
+the model's text.
 
 **Planned steps without a request in between (`AWL_PLAN=on`, opt-in)**. The bash tool takes `then`: the
 commands the model already knows it will run next (build, then test, then lint), each with a guard on the
