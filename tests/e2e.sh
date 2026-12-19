@@ -1120,6 +1120,12 @@ out=$(cd "$W/emp" && "$AWL" -p hi 2>"$W/emp/err"); rc=$?
 n=$(grep -c "/chat/completions" "$LOG")
 [ $rc -eq 1 ] && [ -z "$out" ] && [ "$n" = 3 ] && grep -q "the model sent no text and no tool call in 3 replies in a row" "$W/emp/err" && ok "three empty replies in a row: awl -p exits 1 and says no answer was received" || bad "three empty replies" "rc=$rc n=$n out=$out $(cat "$W/emp/err")"
 stop
+# the retry of a first reply spends no step either: with AWL_MAX_STEPS=1 the same request goes again
+echo '[{"content":""},{"content":"after"}]' >"$W/emp1.json"
+serve "$W/emp1.json"
+out=$(cd "$W/emp" && AWL_MAX_STEPS=1 "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+[ $rc -eq 0 ] && [ "$out" = after ] && ok "an empty first reply asked for again spends no step (AWL_MAX_STEPS=1)" || bad "empty first reply step" "rc=$rc out=$out $(cat "$W/emp/err")"
+stop
 # A follow-up from the same conversation resumed by a relative path (-r ../state/...) is this session's subagent.
 mkdir -p "$W/subr"
 cat >"$W/subr.json" <<'EOF2'

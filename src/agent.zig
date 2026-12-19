@@ -897,7 +897,7 @@ fn runSteps() Outcome {
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     ui.newTurn();
-    while (step < max_steps) : (step += 1) {
+    while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
             addUser(text, "steer");
@@ -914,7 +914,7 @@ fn runSteps() Outcome {
                 const was = msgs.len;
                 if (compact(true) and msgs.len < was) {
                     forced += 1;
-                    step -|= 1;
+                    step -%= 1;
                     continue;
                 }
             }
@@ -947,8 +947,9 @@ fn runSteps() Outcome {
         // the same request goes again with nothing added, twice at most, then the run fails rather than end as done
         // with no answer (-p exit 0, an empty summary). Cut replies have their own notes below; with background
         // work running, an empty reply waits for it as before. A tool call left in the reasoning is not empty:
-        // the text-call note below asks for it (resending the same request would likely bring it back).
-        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and textCall() == null) {
+        // the text-call note below asks for it (resending the same request would likely bring it back), unless
+        // no reasoning goes back (AWL_KEEP_REASONING=0), where the note would name text the model cannot see.
+        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and (keep_reasoning == 0 or textCall() == null)) {
             empty += 1;
             if (empty > 2) {
                 ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
@@ -965,7 +966,7 @@ fn runSteps() Outcome {
                 ui.note("interrupted", .{});
                 return .cancelled;
             };
-            step -|= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
+            step -%= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
             continue;
         }
         empty = 0;
@@ -973,7 +974,7 @@ fn runSteps() Outcome {
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
-        const text_before = text_calls; // text calls in a row before this reply; any other reply from the model ends the row
+        const text_before = text_calls; // text calls in a row before this reply; any other kept reply ends the row (an empty one, asked for again, does not)
         text_calls = 0;
         if (turn.n == 0 and turn.length_cut) { // cut off mid-thought: the next reply acts without thinking
             ui.note("reply cut off at the token limit while thinking; asking for the next step without thinking", .{});
