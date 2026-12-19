@@ -64,8 +64,11 @@ tests/sandbox.sh | write over a FIFO replaces it | write does not hang on a FIFO
 tests/sandbox.sh | AWL_SUMMARY: a link planted | awl's own temp files are not written through planted links
 tests/sandbox.sh | plan mode without a terminal | plan mode: commands run with the project read-only
 tests/sandbox.sh | ask mode without a terminal | ask mode with nobody to ask refuses commands and file changes
-tests/nosandbox.sh | refused "no bubblewrap" | without /usr/bin/bwrap the model's commands are refused
-tests/nosandbox.sh | refused "sandbox cannot start" | when bubblewrap cannot start, commands are refused; awl never runs them unsandboxed on its own
+tests/nosandbox.sh | refused "no bubblewrap, AWL_SANDBOX=on" | without /usr/bin/bwrap the model's commands are refused (AWL_SANDBOX=on: the run goes on without them)
+tests/nosandbox.sh | refused "sandbox cannot start, AWL_SANDBOX=on" | when bubblewrap cannot start, commands are refused; awl never runs them unsandboxed on its own
+tests/nosandbox.sh | stopped "no bubblewrap" | with AWL_SANDBOX unset, awl -p stops before its first request without /usr/bin/bwrap: exit 2, the reason and the ways on, in the JSON result and the summary too
+tests/nosandbox.sh | stopped "sandbox cannot start" | with AWL_SANDBOX unset, awl -p stops before its first request when bubblewrap cannot start, with bubblewrap's reason
+tests/nosandbox.sh | AWL_MODE=edits: the run goes on | Supervised and Auto-accept edits refuse every command under -p, so they do not stop for the sandbox
 tests/nosandbox.sh | read/write still follow the path rules | without a working sandbox read/write keep their rules
 tests/nosandbox.sh | AWL_SANDBOX=off: the environment allowlist still applies | AWL_SANDBOX=off turns the sandbox off but not the environment allowlist
 tests/sandbox.sh | job pid is the group the model can kill | the model can stop its own background job

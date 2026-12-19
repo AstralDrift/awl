@@ -17,7 +17,8 @@ itself inside Hearth's bubblewrap. There, awl's sandbox cannot start, for two re
    is already mounted. Hearth's `/proc` has locked covers on `/proc/sys` and others.
 
 So under Hearth every command fails closed with `not run: the sandbox did not start: …`. awl can still
-read and edit files.
+read and edit files. (`awl -p` with `AWL_SANDBOX` unset now stops before its first request where the
+sandbox cannot start; an embedder that wants this run without commands sets `AWL_SANDBOX=on`.)
 
 ## What awl's own sandbox adds inside Hearth's
 
