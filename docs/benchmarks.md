@@ -111,10 +111,11 @@ can be read against its columns:
     python3 arena/tb_report.py JOB... --board  # macro average, interval, reliability, paired ties
 
 - Same as the board: both benchmarks, three attempts per task, one reasoning effort for every agent
-  (`TB_REASONING`, default `high` here), the benchmark's own time limits, and no step limit for awl
-  (`AWL_MAX_STEPS`). The score is the macro average of the two benchmarks' resolve rates with a 95% bootstrap
-  interval; another run name counts as tied when the paired bootstrap interval of the difference covers 0
-  (`arena/stats.py`, tested by `python3 arena/test_stats.py`). Each line names its task count beside the board's
+  (`TB_REASONING`, default `high` here), the benchmark's own time limits, and awl's own defaults: its step
+  limit (`AWL_MAX_STEPS`, 10000 model calls) is out of reach within Terminal-Bench 2.1's longest time limit
+  (12000 s) unless a step takes under 1.2 s. The score is the macro average of the two benchmarks' resolve
+  rates with a 95% bootstrap interval; another run name counts as tied when the paired bootstrap interval of
+  the difference covers 0 (`arena/stats.py`, tested by `python3 arena/test_stats.py`). Each line names its task count beside the board's
   87 and 108: a task whose every attempt errored before its tests ran is listed and left out, so check that
   count before reading the score against the board's. `--ref NAME` picks the run name the others are compared
   with (default: the first); the benchmarks are told apart by the dataset Harbor records in each trial.

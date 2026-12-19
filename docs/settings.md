@@ -13,7 +13,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_AGY_MODEL` | agy's default | `--model` for the agy tool's calls; `/agy model NAME` or a call's own `model` overrides it |
 | `AWL_MCP` | `~/.config/awl/mcp.json` | the MCP servers' config file (an absolute path to a file; anything else starts none), read instead of `~/.config/awl/mcp.json`; `off` starts none ([below](#mcp-servers)) |
 | `AWL_MCP_TIMEOUT` | 60 | seconds an MCP server may take to start (initialize, then tools/list) and to answer one call |
-| `AWL_MAX_STEPS` | 200 | model calls per prompt (at least 1) |
+| `AWL_MAX_STEPS` | 10000 | model calls per prompt (at least 1), in the TUI, `-p` and each subagent alike. The default is a guard against a run that never ends, not a budget: a long benchmark task is cut off by its own time limit first. A twentieth of the limit before the end (ten steps for a limit of 200 or less, fewer below 100, none below 10), the last tool result tells the model how many steps are left; at the limit awl asks for one report with tools off. Set it lower to cap a run, e.g. `AWL_MAX_STEPS=200`, the default up to 0.3.0 |
 | `AWL_RETRIES` | 5 | retries for transient model errors |
 | `AWL_TIMEOUT` | 600 | seconds without data from the model before a request is given up (`0`: never) |
 | `AWL_CTX` | from the server | context window in tokens, when the server does not report it or reports it for another model |

@@ -6,6 +6,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+**The default step limit is 10000 model calls, a guard rather than a budget**.
+`AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
+and scored as a failure on a benchmark run with awl's defaults, such as Harness Hub's leaderboard (no step limit;
+Terminal-Bench 2.1 gives some tasks an hour or more, up to 12000 s, and awl has taken a step every 1.6 to 15 s).
+The default is now 10000, in the TUI, `-p` and each subagent alike, so the benchmark's own time limit comes first and
+the limit only stops a run that never ends; awl's loop detector notes a repeated call but stops nothing. The wrap-up
+note now comes a twentieth of the limit before the end when that is more than ten steps (500 steps before the
+default), so a long run has room to finish. `arena/board.sh` no longer sets `AWL_MAX_STEPS`. For embedders who relied
+on the old cap: set `AWL_MAX_STEPS=200`. Other harnesses checked: mini-swe-agent (no limit by default, 250 in its
+SWE-bench config), OpenHands (500 per run), pi and Claude Code (no limit).
+
 **A repository's own `AGENTS.md` loads only in a trusted folder** ([#139](https://github.com/AstralDrift/awl/issues/139)).
 Its skills and prompt files already waited for trust; its `AGENTS.md` and `GEMINI.md` files went into the system
 prompt in every folder, so a cloned repository could put text in front of the model that awl refused from the same
