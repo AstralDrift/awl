@@ -106,6 +106,8 @@ with tempfile.TemporaryDirectory() as w:
         check("cut reply: streamed tokens counted, marked as estimated and cut",
               rec.get("cut") is True and rec.get("completion_estimated") is True and 0 < rec["completion_tokens"] < 999 and rec["reasoning_chars"] > 0,
               rec)
+        check("cut reply with no usage: its prompt estimated from the request's bytes",
+              rec.get("prompt_estimated") is True and rec["prompt_tokens"] == rec["bytes_sent"] // 4 > 0, rec)
 
         # sweep.sh and tb.sh name a run HARNESS-RECIPE: the dots and dashes of a recipe id stay in the log's name,
         # and two runs whose names share a prefix keep separate logs

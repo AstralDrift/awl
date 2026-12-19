@@ -46,8 +46,8 @@ const usage =
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
     \\  --bg        with -p: run as a background agent (the TUI's ← view starts these)
-    \\  --trust     load this repository's own skills (.agents/skills) for this run; the TUI asks,
-    \\              and an answer of "always" is kept in ~/.config/awl/trusted
+    \\  --trust     load this repository's own AGENTS.md, skills and prompt files for this run; the
+    \\              TUI asks, and an answer of "always" is kept in ~/.config/awl/trusted
     \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
     \\  quota [doctor] [--window 24h|7d|30d] [--json]  what your model accounts used and have left (docs/quota.md)
@@ -72,12 +72,14 @@ const usage =
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
     \\     AWL_REDACT (off: send credentials found in tool output to the model as they are)
     \\     AWL_VISION (0: read refuses images, for a model without vision)
-    \\     AWL_SANDBOX_SOCKETS=path:path (sockets under /tmp that commands may still reach)
+    \\     AWL_SANDBOX_SOCKETS=path:path (sockets that commands may still reach)
     \\     AWL_SUMMARY=FILE (with -p: write a JSON summary of the run there; docs/embedding.md)
     \\     AWL_THINK_BUDGET=N (SGLang --enable-strict-thinking: cap reasoning per reply)
     \\     AWL_THINK_MAX=N (any server: stop a reply that thinks past N tokens, then act)
     \\     AWL_THINKING (off: ask the chat template for no thinking on every request)
+    \\     AWL_REPEAT (off: let a reply stuck repeating itself run on to the token limit)
     \\     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
+    \\     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
     \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
@@ -257,6 +259,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     http.idle_ms = if (timeout_s == 0) -1 else @intCast(@min(timeout_s, 2_000_000) * 1000);
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
     if (sys.getenv("AWL_THINKING")) |s| agent.thinking = !std.mem.eql(u8, s, "off");
+    if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
+    if (sys.getenv("AWL_REPEAT")) |s| llm.repeat_on = !std.mem.eql(u8, s, "off");
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
     ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 6), 64);
     if (ui.think_rows == 0) ui.think_view = .off; // AWL_THINK_ROWS=0 meant the timer only before AWL_THINK_VIEW
@@ -269,10 +273,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (skip_perms) tools.mode = .auto;
     advisorSettings();
 
-    // A repository's own skills (.agents/skills) are text its authors put in front of the model:
-    // they load in a trusted folder only. -p and --bg never ask.
+    // A repository's own AGENTS.md, skills (.agents/skills) and prompt files are text its authors
+    // put in front of the model: they load in a trusted folder only. -p and --bg never ask.
     const skills = @import("skills.zig");
-    trustProject(agent.projectRoot(cwd), trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
+    trustProject(agent.projectRoot(cwd), cwd, trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
     // MCP servers: read the config now (nothing found costs a failed open), start them once the
     // model and the session are settled. A subagent has none. The config is hidden from commands
     // in every case.
@@ -331,9 +335,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     mcp.start();
     defer mcp.stop(); // servers never outlive awl (PDEATHSIG covers an exit without this)
     if (prompt != null and !bg) {
-        var nb: [128]u8 = undefined;
-        var ob: [80]u8 = undefined;
-        if (skills.untrusted + skills.untrusted_prompts > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{skills.offText(&ob, skills.untrusted, skills.untrusted_prompts)}) catch "") catch {};
+        var nb: [192]u8 = undefined;
+        var ob: [96]u8 = undefined;
+        if (skills.untrusted + skills.untrusted_prompts + skills.untrusted_agents > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{skills.offText(&ob, skills.untrusted, skills.untrusted_prompts, skills.untrusted_agents)}) catch "") catch {};
         if (skills.notes().len > 0) sys.writeAll(sys.stderr, skills.notes()) catch {};
     }
     // `-p "/review"` or `-p "/skill:NAME args"` expands as at the TUI's prompt, in a background
@@ -383,22 +387,23 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     return tui.repl();
 }
 
-/// Whether the project's skills and prompt files load (skills.project_trusted): --trust, the
-/// root's line in the trust file, or, when `ask`, a yes to the question asked here before the TUI
-/// starts. A small frame and no write for the common case, a project with neither folder: stack
+/// Whether the project's AGENTS.md, skills and prompt files load (skills.project_trusted): --trust,
+/// the root's line in the trust file, or, when `ask`, a yes to the question asked here before the
+/// TUI starts. A small frame and no write for the common case, a project with none of them: stack
 /// and data pages touched here stay resident (measured: the whole check in one frame cost 24 KB of
 /// idle RSS).
-noinline fn trustProject(root: []const u8, flag: bool, ask: bool) void {
+noinline fn trustProject(root: []const u8, cwd: []const u8, flag: bool, ask: bool) void {
     if (flag) {
         @import("skills.zig").project_trusted = true;
         return;
     }
+    const na = agent.projectAgentsFiles(root, cwd);
     var rb: [4200]u8 = undefined;
     const sk = std.fmt.bufPrint(&rb, "{s}/.agents/skills", .{root}) catch return;
-    if (sys.exists(sk) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/prompts", .{root}) catch return)) trustExisting(root, ask);
+    if (na > 0 or sys.exists(sk) or sys.exists(std.fmt.bufPrint(&rb, "{s}/.agents/prompts", .{root}) catch return)) trustExisting(root, na, ask);
 }
 
-noinline fn trustExisting(root: []const u8, ask: bool) void {
+noinline fn trustExisting(root: []const u8, na: usize, ask: bool) void {
     const skills = @import("skills.zig");
     var rb: [4200]u8 = undefined;
     var pb: [4200]u8 = undefined;
@@ -414,25 +419,27 @@ noinline fn trustExisting(root: []const u8, ask: bool) void {
     if (skills.project_trusted) return;
     const n = skills.count(sk);
     const np = @import("prompts.zig").count(pr);
-    if (n + np > 0 and ask) skills.project_trusted = askTrust(root, n, np, tp);
+    if (n + np + na > 0 and ask) skills.project_trusted = askTrust(root, n, np, na, tp);
     if (!skills.project_trusted) {
         skills.untrusted = n;
         skills.untrusted_prompts = np;
+        skills.untrusted_agents = na;
     }
 }
 
-/// Ask whether the project's `n` skills and `np` prompt files may load: y this run, a always (a line in `trust_path`; this run
-/// only when `root` holds a line break), anything else no. Before the TUI takes the terminal, so a plain line read.
-fn askTrust(root: []const u8, n: usize, np: usize, trust_path: []const u8) bool {
+/// Ask whether the project's `n` skills, `np` prompt files and `na` AGENTS.md files may load: y this run, a always (a line in
+/// `trust_path`; this run only when `root` holds a line break), anything else no. Before the TUI takes the terminal, so a plain
+/// line read.
+fn askTrust(root: []const u8, n: usize, np: usize, na: usize, trust_path: []const u8) bool {
     const skills = @import("skills.zig");
     var c1: [4200]u8 = undefined;
     var c2: [4200]u8 = undefined;
-    var ob: [80]u8 = undefined;
+    var ob: [96]u8 = undefined;
     var qb: [9000]u8 = undefined;
     // the trust file is one root a line: a path with a line break would trust another folder
     const keep = std.mem.indexOfAny(u8, root, "\r\n") == null;
     const always: [2][]const u8 = if (keep) .{ "a: always for ", skills.clean(&c2, root) } else .{ "a: this time only, a path with a line break is not kept", "" };
-    const q = std.fmt.bufPrint(&qb, "{s}/.agents has {s} written by this repository's authors. Loaded, the model is told of the skills, and /NAME sends a prompt file.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np), always[0], always[1] }) catch return false;
+    const q = std.fmt.bufPrint(&qb, "{s} has {s} written by this repository's authors; loaded, they reach the model.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np, na), always[0], always[1] }) catch return false;
     sys.writeAll(sys.stdout, q) catch {};
     var ab: [64]u8 = undefined;
     const got = sys.read(sys.stdin, &ab) catch 0;

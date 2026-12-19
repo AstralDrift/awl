@@ -189,6 +189,32 @@ working.
   This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
   used at all. A SKILL.md of 1 MiB or more is refused, not cut.
 
+## Planned steps (AWL_PLAN)
+
+With `AWL_PLAN=on` the bash tool takes `then`: up to 8 commands the model already knows it will run
+next, each `{command, timeout, exit, contains}`. After the call awl runs them in order, each only if the
+command before it exited with `exit` (default 0) and, with `contains`, that text is in its result as the
+model sees it (awl's endings such as `[exit 1]` included, the notices of finished background jobs before it not); the first whose
+guard does not hold stops the rest, and the model decides from its result. No model request is made between
+them, which is what saves tokens: each step that runs would otherwise cost a request that resends the whole
+conversation. Each step is a bash call of its own as far as safety goes: the same approvals (ask mode asks
+for each), sandbox, redaction and output caps; a step cannot ask for the network (it has what any command has
+without asking: none, unless `/network on` or `AWL_SANDBOX=off`), so one that needs it goes in a later call. Their results come back after the call's own, each under `[then N: COMMAND]`, and a stop says why
+(`[then 2 not run: the command before it exited 1, not 0; …]`). When every step ran, the `then` list is left
+out of the call's arguments in the history, since the results name each command (a command over 2000 bytes
+shows only its start there, and its call keeps the list); after a stop, the call keeps it, so the model still
+sees the steps that did not run. A step may also be a bare command string, and the list may come as a JSON
+string. A malformed list (no command, more than 8, a key other than the four, a step that repeats the
+command) runs the call alone and says so: a misnamed guard key never lets a step run unguarded. Each step
+that ran gets a `tool` record with `"then": N` ([log.md](log.md)) and an entry in the run summary; `awl log`
+shows it inside its call's result. A message you type while the steps run reaches the model after them.
+
+This is guarded decision reuse and callback substitution from HarnessMinusMinus (Jiang et al.,
+[arXiv 2610.32813](https://arxiv.org/abs/2610.32813)), the parts that need no training: terminal steps
+only, one chain (so a step commits without a selector request), guards that read only the result before
+it. It is off by default: whether a model writes useful plans, and whether that saves tokens without
+losing tasks, is for an A/B ([benchmarks.md](benchmarks.md)).
+
 ## Subagents
 
 The model can hand a question to a subagent with the agent tool: the same awl binary, started as
@@ -199,8 +225,8 @@ agent tool of its own. Plan mode's sandbox is all that holds its commands: the p
 session files are read-only to them, but, as for any command, `/tmp` (and a home or state folder
 under it), the build caches and `AWL_SANDBOX_WRITE` stay writable. Its commands run only in the OS sandbox: with
 `AWL_SANDBOX=off` it runs none and has read alone. Only its final reply, or its error, comes back as
-the tool result (a final reply with no text, its answer left in its reasoning, comes back as
-`the subagent ended without an answer`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
+the tool result (replies with no text, an answer left in the reasoning, are asked for again like any empty
+reply, and the third comes back as its error, `no answer was received`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
 in one reply run at once (three of 1 s take about 1 s), after every call before them and before any
 after them, so they see the reply's earlier writes; not when each needs a yes: in ask and plan mode awl
 asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
@@ -300,14 +326,16 @@ gone when awl exits.
 - `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
   down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
   repository; outside one, only the working directory's file. A folder with no `AGENTS.md` gives its
-  `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none.
+  `GEMINI.md` (Gemini CLI's and agy's name) instead. `AWL_AGENTS=off` loads none. The project's own
+  files load only in a trusted folder, as its skills do (below): your own file always loads.
 - Skills in the Agent Skills format from `~/.agents/skills/` and `<project>/.agents/skills/`:
   only each skill's name and description go in the prompt; the model reads a `SKILL.md` when a task
   matches. A repository's own skills are text whoever wrote it puts in front of the model, so they load
-  only in a trusted folder, and so do its prompt files (`.agents/prompts/`): the TUI asks once (y: this time, a: always, kept as a line in
+  only in a trusted folder, and so do its prompt files (`.agents/prompts/`) and its `AGENTS.md` and `GEMINI.md`
+  files: the TUI asks once (y: this time, a: always, kept as a line in
   `~/.config/awl/trusted`, except a path with a line break, which is asked about each time; anything else: no, and the banner says how many it left off); `-p` and
-  background agents never ask and load them only with `--trust` or that line (a background agent started
-  from a TUI that loaded them gets them too). A skill without `name:` takes its folder's name; a name
+  background agents never ask and load them only with `--trust` or that line (a background agent or a
+  subagent started from an awl that loaded them gets them too). A skill without `name:` takes its folder's name; a name
   outside the spec (1-64 of a-z, 0-9, single inner hyphens) is warned about, and dropped when it could
   not be typed after `/skill:`; when two skills share a name the first wins (the project's before
   yours) and the note at start names both files; the same file reached through two links is one
@@ -339,4 +367,10 @@ gone when awl exits.
 - `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist and the newest
   messages.
 - Transient model errors (connection loss, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. Ctrl-C stops a wait.
+- A reply with no text and no tool call (an empty one, or one whose answer stayed in its reasoning; a tool call
+  left in its reasoning is the next case) does not end the turn: the same request goes again a second later with nothing added, twice at most; a third ends the
+  run as failed ("no answer was received"; `-p` exits 1), not as done with an empty answer. With background
+  work still running, an empty reply waits for it as before.
+- A reply with no tool calls whose text ends with one (the server's tool-call parser missed it: `<tool_call>{"name": …}</tool_call>`, GLM's `<tool_call>NAME<arg_key>…`, `<function=NAME>…</function>`, Mistral's `[TOOL_CALLS]NAME[ARGS]{…}`, or a JSON object or array alone on its lines or after `[TOOL_CALLS]` or `<|python_tag|>`, fenced or not, with `name` and `arguments` (or `parameters`), naming a tool awl offers or an MCP server's; or, with no text, its reasoning ends with one) is not taken as the answer: nothing in it runs, and awl asks the model to make the call through the tools interface or give its answer again. A third such reply in a row fails the run with a note about the server's tool-call parser. An example followed by prose, a `<tool_call>` example in a code fence, a tool's schema or a JSON answer without `arguments` or `parameters` is still an answer; an answer that must end with call-shaped JSON should end with a line of prose after it. The session file gets a `text_call` record each time.
+- A reply stuck repeating itself (local models loop most in their reasoning; a Qwen reply once ran 69K tokens) is stopped as it streams instead of running on to the token limit: when the reasoning or the text, before any tool call, ends with the same block of 200 bytes or more said at least 4 times back to back over 4 KB or more, awl closes the connection (the server stops generating), keeps that reply up to the block's first copy, and tells the model it was repeating itself and to go on. After a loop in the reasoning the next request asks for no thinking, as after `AWL_THINK_MAX`. A third such reply in a row fails the run (`-p` exits 1). Text that repeats lines but not a whole passage word for word (a table, similar lines of code, a log quoted once) is not a loop; a line said over and over passes for one only past 4 KB. Under `awl -p` the looping text already printed stays on stdout (`--output-format json` gives only the final answer). The session file gets a `repeat` record each time. `AWL_REPEAT=off` turns this off.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

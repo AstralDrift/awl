@@ -92,6 +92,12 @@ tests/sandbox.sh | a socket among 20000 files is still hidden | sockets under /t
 tests/sandbox.sh | more sockets than can be hidden | the sandbox refuses to start instead of starting with fewer masks
 tests/sandbox.sh | awl killed: its command and its background job die | background jobs never outlive awl
 tests/e2e.sh | credentials withheld from the model, the session and the view | credentials in tool output are withheld from the model and the session file
+src/redact.zig | test "an AWS secret key: after its name, or after a key id" | AWS secret keys are withheld
+src/redact.zig | test "Stripe, Google, GitLab, Hugging Face and npm keys" | Stripe and Google API keys and GitLab, Hugging Face and npm tokens are withheld
+src/tools.zig | test "spawn: a key cut in two at the kept head or tail goes with the cut" | where a command's output is cut short, a key cut in two goes with the cut
+src/tools.zig | test "read: a key cut in two at a long line's cut goes with the cut" | where a line read shows is cut short, a key cut in two goes with the cut
+src/mcp.zig | a key cut in two by the cap goes with the cut | where an MCP result is cut short, a key cut in two goes with the cut
+tests/e2e.sh | a key in a file attached withheld | the files the model attaches for the advisor are redacted too
 tests/e2e.sh | a resumed session written before redaction does not send its keys | a resumed session written before is redacted too
 tests/sandbox.sh | ESCAPED-gitmove | .git cannot be moved or replaced with another repository by a command
 tests/sandbox.sh | ESCAPED-gitfile | a .git file (a linked worktree, a submodule) is read-only to commands
@@ -298,3 +304,12 @@ tests/docker.sh | AWL_SANDBOX_HIDE=.git: an empty folder, its pinned files inclu
 src/docker.zig | test "docker: a folder hidden after its files were pinned is empty | AWL_SANDBOX=docker: a mount hides what was mounted under its path before it, as bubblewrap's does
 tests/docker.sh | containers run awl's copy of itself in its state folder | AWL_SANDBOX=docker: containers run a copy of awl made when it starts, so rebuilding awl's file does not stop the sandbox
 src/docker.zig | tmux's socket folder must be | AWL_SANDBOX=docker: a folder awl empties is the user's and runs programs, as bubblewrap's
+tests/sandbox.sh | ESCAPED-listedsock | every other socket the kernel lists with a path that the user could connect to (lxd's and incus's under /var, one in a cache) is hidden, at any depth
+src/sandbox.zig | test "sandbox: a socket the kernel lists outside /tmp and /run | AWL_SANDBOX_SOCKETS keeps a named socket outside /tmp and /run reachable
+tests/sandbox.sh | caches the host runs code from (zig, pre-commit | ~/.cache/zig, ~/.cache/pre-commit, ~/.cargo/registry/src and ~/go/pkg/mod are read-only to commands and to write and edit; commands get a zig cache of their own
+src/sandbox.zig | "/home/u/.cache/zig/p/x/build.zig", "/home/u/.cache/pre-commit/x" | write and edit refuse the caches the host runs code from, and allow the rest of a cache
+tests/sandbox.sh | ESCAPED-misetoml | mise.toml and mise's other project configs are read-only to commands
+tests/sandbox.sh | a new .mise.toml or .config/mise is moved aside | a mise config a command creates is moved aside; the folder around one cannot be renamed
+src/sandbox.zig | ".config/mise/conf.d/a.toml", ".config/mise.toml" | write/edit to mise's project configs need the user's yes
+tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project that is the home folder: pinning the folder around .config/mise.toml uncovers no secret
+tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does

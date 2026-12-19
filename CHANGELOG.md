@@ -6,16 +6,97 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-**`/quota` and `awl quota`: what your model accounts have used and how much is left** ([docs/quota.md](docs/quota.md)).
-The first source is a Google Cloud project, named in `~/.config/awl/accounts.json` (`AWL_ACCOUNTS`): your tokens by
-day and by model (input, output, thinking) from a BigQuery view of the project's Vertex AI logs, the project's
-per-minute quota limits against its busiest minute of the last 24 hours, and its HTTP 429 count, read with your own
-login (`token_cmd`, default `gcloud auth print-access-token`). `awl quota --json` is for scripts; `/quota doctor`
-checks the token, BigQuery, Cloud Monitoring, Service Usage and agy one by one and names a VPC Service Controls
-refusal as one. With an account set up the model gets a read-only `quota` tool, `/agy` shows the project's busiest
-limit, and a quota error from agy says how close the project is. `AWL_URL=gcp` sends awl's own requests to Vertex AI
-in that project (per-token, not a Gemini Enterprise seat). Nothing is fetched until you ask, and an accounts file
-the model's commands can write is not read.
+**A reply stuck repeating itself is stopped, and the model told to go on** ([#133](https://github.com/AstralDrift/awl/issues/133)).
+A model in a loop (local models such as Qwen and DeepSeek loop most in their reasoning) said the same passage
+over and over until the token cap: one Qwen reply ran 69K tokens and used up a task's time limit. Now, as a reply
+streams, awl looks at the end of its reasoning and of its text (never at a tool call's arguments, and not once a
+call has started): when it is the same block of 200 bytes or more said at least 4 times back to back, over 4 KB
+or more, awl closes the connection so the server stops generating, keeps the reply up to the block's first copy,
+and adds a short note that it was repeating itself and should go on. After a loop in the reasoning the next request
+asks for no thinking, as after `AWL_THINK_MAX`. A third such reply in a row fails the run (`-p` exits 1). Each stop
+is a `repeat` record in the session file (`in`, `block`; docs/embedding.md). Tables, similar lines of code and a log
+quoted once repeat lines, not a whole passage word for word, and a single line said over and over counts only past
+4 KB. On by default, so benchmark runs with default settings get it; `AWL_REPEAT=off` turns it off. After Stencil's
+harness playbook ([stencil.so/blog/harness-playbook](https://stencil.so/blog/harness-playbook)), which detects
+repetition loops.
+
+**A repository's own `AGENTS.md` loads only in a trusted folder** ([#139](https://github.com/AstralDrift/awl/issues/139)).
+Its skills and prompt files already waited for trust; its `AGENTS.md` and `GEMINI.md` files went into the system
+prompt in every folder, so a cloned repository could put text in front of the model that awl refused from the same
+repository's `.agents/skills/`. They now follow the same decision: the TUI's question at the start names them
+(`y` this time, `a` always), `-p` and `--bg` load them only with `--trust` or the folder's line in
+`~/.config/awl/trusted`, `-p` says on stderr how many were left off, and the welcome counts them as off. Your own
+`~/.config/awl/AGENTS.md` loads as before. A subagent or advisor is now started with `--trust` when its parent was
+trusted, so it gets the project's `AGENTS.md` and skills as its parent does, and a prompt it is given that starts with
+`/NAME` expands the project's prompt files. agy reads the folder's own `GEMINI.md` and `AGENTS.md` itself, whatever
+awl decided ([docs/agy.md](docs/agy.md)). Breaking for scripts that relied on a repository's
+`AGENTS.md` under `-p`: add `--trust`, or the folder's line to the trust file. The arena's adapters, the Harbor adapter,
+`dogfood.sh` and `qa.sh` pass `--trust`, since other harnesses read a task's `AGENTS.md` unasked. After Freehand
+([microsoft/FreeHand](https://github.com/microsoft/FreeHand)), which loads `AGENTS.md` only in a trusted folder.
+
+**An empty reply is asked for again, and three in a row fail the run** ([#143](https://github.com/AstralDrift/awl/issues/143)).
+A reply with no text and no tool call (an engine hiccup, or an answer left in the reasoning) used to end the run as
+done, so `awl -p` exited 0 with an empty answer. The same request now goes again a second later with nothing added
+to the conversation, twice at most, and a `retry` record (`reason: empty`) goes in the session file; a third ends the
+run as failed with "no answer was received" (`-p` exits 1, the summary's status is `error`). A subagent behaves the
+same, so its result now says no answer was received instead of "the subagent ended without an answer". Cut replies
+keep their own notes, and with background work running an empty reply waits for it as before. After Freehand
+([microsoft/FreeHand](https://github.com/microsoft/FreeHand)), which retries such a reply up to 3 times.
+
+**A tool call written as text is asked for again, not taken as the answer**
+([#133](https://github.com/AstralDrift/awl/issues/133)). When a server's tool-call parser misses a call (a
+parser flag that does not match the model, a call after a long reasoning block, a slightly different format),
+the call arrives in the reply's text, and awl took that reply as the final answer: the run ended looking
+finished, with nothing run, silently under `-p`. Now a reply with no tool calls whose text ends with a call to a
+tool awl offers or an MCP server's gets a short note: make the call through the tools interface, or give the
+answer again if the text was only an example. Formats: `<tool_call>{"name": …}</tool_call>`, GLM's
+`<tool_call>NAME<arg_key>…`, Qwen3-Coder's `<function=NAME>…</function>`, Mistral's `[TOOL_CALLS]NAME[ARGS]{…}`,
+and a JSON object (or an array of them, after `[TOOL_CALLS]` or Llama's `<|python_tag|>` too) alone on its lines
+with `name` and `arguments` (or `parameters`), fenced or not. A thinking model's call written into its reasoning, with no text, counts too, as does `Bash` for `bash`. The text itself never runs.
+After two such notes in a row a third such reply fails the run and names the server's tool-call parser as the
+likely cause. Each one is a `text_call` record in the session file (docs/embedding.md). Only a call that ends the
+reply counts: an example followed by prose, a `<tool_call>` example in a code fence, a tool's schema or a JSON
+answer without `arguments` is still an answer (an answer that must end with call-shaped JSON should end with a
+line of prose after it). Harness Hub's leaderboard says its Qwen4 servers pass a call they cannot parse on as
+the model's text.
+
+**Planned steps without a request in between (`AWL_PLAN=on`, opt-in)**. The bash tool takes `then`: the
+commands the model already knows it will run next (build, then test, then lint), each with a guard on the
+result before it (`exit`, default 0; `contains`). awl runs them after the call while the guards hold and stops
+at the first that does not, so the model is asked again only where it has something to decide. Each step goes
+through the same approvals, sandbox and redaction as any bash call (a step cannot ask for the network), comes back under
+`[then N: COMMAND]`, and gets its own `tool` record and run-summary entry (`"then": N`). A step with an unknown
+key is refused, so a misnamed guard never runs a step unguarded. After HarnessMinusMinus's guarded decision reuse
+([arXiv 2610.32813](https://arxiv.org/abs/2610.32813)). Off by default until an A/B on a local model shows it
+saves tokens without losing tasks ([docs/using.md](docs/using.md#planned-steps-awl_plan)).
+
+**A server started with `&` keeps working** ([#107](https://github.com/AstralDrift/awl/issues/107)). awl stopped
+reading a command's output once the command exited, so a process it left running in the background that still
+wrote to that output (`python3 -m http.server 8000 &`, `nohup … &`) stalled or died at its next write, and every
+request to it hung. awl now keeps reading that output into the command's log file, says so in the result
+(`[a process it started in the background still has this output open: …]`), counts it as a background job and
+stops it when awl ends. `-p` does not wait for it. Up to 16 such processes are kept, apart from the 16 background
+jobs; past that, awl closes the output as before.
+
+**Long bash output is cut on whole lines, and progress bars show only their last frame**
+([#110](https://github.com/AstralDrift/awl/issues/110)). The marker between the first and last part now gives
+the omitted line numbers in the log file and the `sed -n` and `grep -n` commands to read them, instead of a byte
+count; a cut falls between lines, or, inside a line too long to keep whole, between UTF-8 characters. Text that a
+`\r` overwrites on the same line is dropped as it comes, so a progress bar no longer fills the first 8 KB or the
+last 12 KB. The log file keeps the bytes as written. Embedders that parsed
+`[… N bytes omitted; full output (M bytes) in LOG …]` should read the new marker
+([docs/embedding.md](docs/embedding.md#tool-results)).
+
+**An edit's result shows the changed lines** ([#108](https://github.com/AstralDrift/awl/issues/108)). After
+`edited PATH at line L (-A +B lines)` comes each change as the file now reads, with a line before and after,
+numbered as `read` numbers lines (about 3 KB at most; `replace_all` shows its first three places). A model can
+check its edit and anchor the next one without reading the file again.
+
+**Argument names from other harnesses work** ([#109](https://github.com/AstralDrift/awl/issues/109)): `file_path`,
+`cmd`, `old_str`/`new_str`, `oldText`/`newText`, `contents`, `start_line` and the others in
+[docs/embedding.md](docs/embedding.md#tool-results) are taken as awl's own names, unless the call also sends
+those. A call that is still invalid is told every parameter the tool takes and which names it sent that the tool
+does not take, instead of only what is missing.
 
 **A second "context too long" in one run no longer ends it.** awl reset (or, with `AWL_CTX_MODE=compact`,
 summarized) the context once per run after the server said the request was too long; a second such answer
@@ -27,6 +108,38 @@ too, where they were retried as plain errors or failed the run.
 reply had arrived ended the run, though nothing of the reply had been kept or run. It is now retried like a
 failure before the first token, with the same backoff, and the note says the text shown so far is dropped;
 `awl -p` that already printed some of the text still fails, so its output is never the cut text and then the reply.
+
+**SIGTERM, SIGHUP and SIGQUIT put the terminal back before awl exits**, and `Ctrl-\` no longer ends awl
+during a turn. A closed terminal window, a `kill` or `Ctrl-\` left the shell raw, with no echo and on the
+alternate screen; now awl leaves the full screen and the agents view, turns paste and mouse reports off and
+exits 128 plus the signal's number. `awl -p` is unchanged: those signals still end it at once.
+
+**More keys are withheld from the model** ([docs/safety.md](docs/safety.md)): AWS secret keys (after a name
+such as `aws_secret_access_key=` or `"SecretAccessKey":`, or within 160 bytes after an access key id),
+Stripe (`sk_live_`, `rk_live_` and their test keys) and Google (`AIza`) API keys, and GitLab (`glpat-`),
+Hugging Face (`hf_`) and npm (`npm_`) tokens. A key cut in two where long output is cut short (a command's
+first 8 KB and last 12 KB, a line over 2000 bytes, an MCP result over 48 KB, an agy answer at its cap) no longer gets through in pieces: the key bytes on each
+side of the cut go with it. The files the model attaches for the advisor are redacted too; they went to the
+other model as they were.
+
+**An edit keeps a CRLF file's line endings** when the text it replaces is one line: the new text's lines
+ended in a bare `\n` and the file had both endings. The new text takes the ending of the line it lands on.
+
+**Commands no longer reach the host's sockets outside `/tmp` and `/run`** ([docs/safety.md](docs/safety.md)).
+lxd's `/var/snap/lxd/common/lxd/unix.socket` and incus's `/var/lib/incus/unix.socket` were reachable, and give
+root to anyone in their group. Every socket the kernel lists with a path (`/proc/net/unix`) that you could
+connect to is now hidden when the sandbox starts, at any depth, except the project's own and SSSD's
+name lookups; `AWL_SANDBOX_SOCKETS` keeps named ones (the Nix daemon's, for `nix` in a command).
+
+**Commands can no longer plant code in the caches your own builds and hooks run.** `~/.cache/pre-commit`,
+`~/.cargo/registry/src` and `~/go/pkg/mod` are read-only to them and to write and edit: pre-commit, cargo and Go
+use what is there, and a new hook, crate or module needs your own run first. zig builds in a cache of its own,
+`~/.cache/awl-sandbox/zig`, so its first build in the sandbox compiles what your cache already had, and a
+package your cache holds is fetched again (with the network).
+
+**mise's project configs are guarded** like `AGENTS.md`: `mise.toml`, `.mise.toml`, their `.local` twins,
+`.mise/`, `.config/mise/` and `.config/mise.toml` are read-only to commands, one a command creates is moved
+aside, and write and edit ask. mise runs a trusted config's hooks and `[env]` in your shell at every prompt.
 
 **A server's empty error no longer crashes awl.** An event-stream line that is only `data:`, or an error with an
 empty message, ended awl with `awl: panic: mmap`; it is now reported and retried like any other server error.

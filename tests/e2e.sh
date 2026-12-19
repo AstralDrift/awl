@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_ACCOUNTS
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_ACCOUNTS
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -170,6 +170,148 @@ EOF2
 [ $(( $(date +%s) - t0 )) -le 6 ] && ok "the timed-out call returned at its timeout" || bad "timeout to background: slow" "$(( $(date +%s) - t0 )) s"
 stop
 
+# 2c. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
+# process lives on (it died on its next write when the pipe closed, #107), and the result says where it goes
+mkdir -p "$W/ampp"
+cat >"$W/amp.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"(sleep 1; echo late; echo again; touch alive.txt) & echo early"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 2; ls alive.txt"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"printf 'a\\rb\\rc\\r\\nd\\n'; seq 1 9000"}}]},
+ {"content":"amp done"}]
+EOF2
+serve "$W/amp.json"
+out=$(cd "$W/ampp" && "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "a process left running with & keeps its output (log, job notice), and long output is cut on lines" || bad "cmd &" "$out"
+import budget, json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "amp done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[3]["messages"] if x["role"] == "tool"]
+assert t[0].startswith("early\n\n[a process it started in the background still has this output open: what it writes goes on in /tmp/awl-"), t[0]
+log = re.search(r"(/tmp/awl-\d+-\d+\.log)", t[0]).group(1)
+assert t[1].endswith("alive.txt"), t[1]  # it lived past its first write after the command exited
+assert open(log).read() == "early\nlate\nagain\n", open(log).read()
+assert t[2].startswith("[background job 1 ((sleep 1; echo late;") and "ended: nothing holds its output any more" in t[2], t[2]
+assert t[2].split("]\n", 1)[1].startswith("c\nd\n1\n2\n"), t[2][:200]
+m = re.search(r"\n\[… lines (\d+)-(\d+) of 9002 omitted: the full output \(\d+ KB\) is in (\S+)\. Read them with sed -n '\1,\2p' \3", t[2])
+assert m, t[2]
+a, b, big = int(m.group(1)), int(m.group(2)), m.group(3)
+lines = open(big, newline="").read().split("\n")  # newline="": the log has raw \r frames, which universal newlines would split
+assert t[2][: m.start()].endswith("\n" + lines[a - 2] + "\n") and t[2][m.end():].split("…]\n", 1)[1].startswith(lines[b] + "\n"), (a, b)
+EOF2
+stop
+
+# 2d. other harnesses' argument names work, an edit's result shows the changed lines, and an invalid call is told
+# every parameter the tool takes (#108, #109)
+mkdir -p "$W/aliasp"
+printf 'def f():\n    return 1\n\nx = 1\n' >"$W/aliasp/a.py"
+cat >"$W/alias.json" <<'EOF2'
+[{"tool_calls":[{"name":"read","arguments":{"file_path":"a.py"}}]},
+ {"tool_calls":[{"name":"edit","arguments":{"filePath":"a.py","old_str":"    return 1","new_str":"    return 2"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"cmd":"cat a.py"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"pth":"a.py"}}]},
+ {"content":"alias done"}]
+EOF2
+serve "$W/alias.json"
+out=$(cd "$W/aliasp" && "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/aliasp/a.py" <<'EOF2' && ok "file_path, filePath, old_str, cmd work; edit shows the changed lines; a bad call lists the parameters" || bad "argument aliases" "$out"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "alias done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[4]["messages"] if x["role"] == "tool"]
+assert t[0].startswith("1→def f():\n    return 1\n"), t[0]
+assert t[1].rstrip("\n") == "edited a.py at line 2 (-1 +1 lines):\n1→def f():\n    return 2", t[1]  # line 3 is empty
+assert t[2].rstrip("\n") == "def f():\n    return 2\n\nx = 1", t[2]
+assert t[3] == "invalid arguments for read: missing path. read takes path (required), offset, limit; this call also had pth", t[3]
+calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+assert '"old_str"' in calls[1], calls  # the request history keeps the call as the model sent it
+EOF2
+stop
+
+# 2e. AWL_PLAN=on: bash's `then` steps run after it while their guards hold, with no request in between; the first
+# guard that fails stops the rest; the plan goes back as results, not arguments; off, `then` is not offered or run
+mkdir -p "$W/planp"
+cat >"$W/plan.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo one","then":[{"command":"echo two"},{"cmd":"echo three; echo PASS"},{"command":"echo four","contains":"PASS"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"grep -q x /dev/null","then":[{"command":"touch ok1","exit":1},{"command":"touch no2","contains":"zzz\u001b[2J"},{"command":"touch no3"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"false","then":[{"command":"touch no4"}]}},{"name":"bash","arguments":{"command":"echo x","then":[{"command":"echo x"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo n","then":null}},{"name":"bash","arguments":{"command":"echo m","then":[{"cmd":"touch no5","exit":"x"}]}},{"name":"bash","arguments":{"command":"echo k","then":[{"command":"touch no6","if_contains":"PASS"}]}}]},
+ {"content":"plan done"}]
+EOF2
+serve "$W/plan.json"
+out=$(cd "$W/planp" && AWL_PLAN=on XDG_STATE_HOME=$W/planstate AWL_SUMMARY=$W/plansum.json "$AWL" -p go 2>"$W/planerr")
+logout=$(XDG_STATE_HOME=$W/planstate "$AWL" log 1 2>&1)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/planp" "$W/planstate" "$W/plansum.json" "$logout" "$W/planerr" <<'EOF2' && ok "AWL_PLAN: then steps run with no request between, stop at a failed guard, leave the arguments" || bad "AWL_PLAN then steps" "$out"
+import budget, glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "plan done", sys.argv[2]
+assert len(r) == 5, len(r)  # one request per reply: the four steps that ran made none
+bash = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]
+assert "then" in bash and bash["then"]["items"]["required"] == ["command"], bash.keys()
+t = [budget.strip(x["content"]) for x in r[3]["messages"] if x["role"] == "tool"]
+assert t[0] == "one\n\n[then 1: echo two]\ntwo\n\n[then 2: echo three; echo PASS]\nthree\nPASS\n\n[then 3: echo four]\nfour", repr(t[0])
+assert t[1].startswith("\n[exit 1]\n\n[then 1: touch ok1]\n(no output)\n\n[then 2 not run: the output before it does not contain \"zzz\x1b[2J\"; the 1 after it neither. Decide the next step from here.]"), repr(t[1])
+assert "[then 1 not run: the command before it exited 1, not 0. Decide the next step from here.]" in t[2], repr(t[2])
+assert t[3].endswith("[then not run: a step repeats the command itself]"), repr(t[3])
+t = [budget.strip(x["content"]) for x in r[4]["messages"] if x["role"] == "tool"]
+assert t[4] == "n" and t[5].startswith("m\n\n[then not run: then must be a list"), t[4:]  # null: nothing to say
+assert t[6] == 'k\n\n[then not run: a step has the key "if_contains", which steps do not take: their keys are command, timeout, exit and contains]', t[6]
+d = sys.argv[3]
+assert os.path.exists(d + "/ok1") and not any(os.path.exists(d + "/" + f) for f in ("no2", "no3", "no4", "no5", "no6")), os.listdir(d)
+calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+assert json.loads(calls[0]) == {"command": "echo one"}, calls  # every step ran: the results name them
+assert all("then" in json.loads(a) for a in calls[1:]), calls  # a stop, a refusal or null: the call stays as sent
+recs = [json.loads(l) for f in glob.glob(sys.argv[4] + "/awl/sessions/*.jsonl") for l in open(f)]
+steps = [(x.get("then"), x.get("exit")) for x in recs if x.get("awl") == "tool"]
+assert steps == [(None, 0), (1, 0), (2, 0), (3, 0), (None, 1), (1, 0), (None, 1), (None, 0), (None, 0), (None, 0), (None, 0)], steps
+cmds = json.load(open(sys.argv[5]))["commands"]
+assert [(c["command"], c.get("then"), c["exit"]) for c in cmds[:5]] == [("echo one", None, 0), ("echo two", 1, 0), ("echo three; echo PASS", 2, 0), ("echo four", 3, 0), ("grep -q x /dev/null", None, 1)], cmds
+assert len(cmds) == 11, cmds
+lg = sys.argv[6]
+calls_shown = [l for l in lg.splitlines() if "  bash " in l]  # awl log: the seven calls, each step inside its call's result
+assert len(calls_shown) == 7 and "[then 3: echo four]" in lg, lg
+err = open(sys.argv[7], "rb").read()
+assert b"then 2 not run" in err and b"\x1b[2J" not in err, err  # the model's guard text never reaches the terminal
+EOF2
+# a finished background job's notice (it names the job's command) starts the next result: a contains guard
+# reads only what the command itself printed; awl log's totals count the steps
+cat >"$W/plan2.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":": PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; until [ -e g1 ]; do sleep .05; done","background":true}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"touch g1; sleep 1","then":[{"command":"echo x"},{"command":"touch bad","contains":"PASS"}]}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":": PASS hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; until [ -e g2 ]; do sleep .05; done","background":true}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"touch g2; sleep 1"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo PASS","then":[{"command":"touch good","contains":"PASS"},{"command":"touch bad2","contains":"hf_"}]}}]},
+ {"content":"plan2 done"}]
+EOF2
+serve "$W/plan2.json"
+out=$(cd "$W/planp" && rm -f g1 g2 && AWL_PLAN=on XDG_STATE_HOME=$W/plan2state "$AWL" -p go 2>/dev/null)
+logout=$(XDG_STATE_HOME=$W/plan2state "$AWL" log 1 2>&1)
+python3 - "$LOG" "$out" "$W/planp" "$logout" <<'EOF2' && ok "AWL_PLAN: a contains guard does not read a background job's notice; awl log counts the steps" || bad "AWL_PLAN job notice" "$out"
+import json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "plan2 done", sys.argv[2]
+t = [x["content"] for x in r[-1]["messages"] if x["role"] == "tool"]
+assert "(: PASS [REDACTED]" in t[1] and "exited" in t[1].split("[then 1")[1] and "[then 2 not run: the output before it does not contain" in t[1], t[1]
+# the root's own result: the job notice (redacted, so shorter) comes before PASS, and the guard still finds it
+assert "exited" in t[4] and "[then 1: touch good]" in t[4] and "[then 2 not run" in t[4], t[4]
+d = sys.argv[3]
+assert os.path.exists(d + "/good") and not os.path.exists(d + "/bad") and not os.path.exists(d + "/bad2"), os.listdir(d)
+assert "commands run: 7" in sys.argv[4], sys.argv[4]  # two jobs, three calls, two steps that ran
+EOF2
+serve "$W/plan.json"
+out=$(cd "$W/planp" && rm -f ok1 && "$AWL" -p go 2>/dev/null)
+python3 - "$LOG" "$W/planp" <<'EOF2' && ok "AWL_PLAN off: no then in the bash schema, steps not run, arguments kept" || bad "AWL_PLAN off" "$out"
+import json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+bash = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]
+assert "then" not in bash, bash.keys()
+assert len(r) == 5 and not os.path.exists(sys.argv[2] + "/ok1"), os.listdir(sys.argv[2])
+t = [x["content"] for x in r[4]["messages"] if x["role"] == "tool"]
+assert t[0].startswith("one\n") and "[then" not in t[0], t[0]
+calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+assert '"then"' in calls[0], calls
+EOF2
+stop
+
 # 2b. child processes get awl's env minus AWL_*: a bash `env` must not leak the key
 cat >"$W/env.json" <<'EOF'
 [{"tool_calls":[{"name":"bash","arguments":{"command":"env"}}]},
@@ -189,7 +331,8 @@ EOF
 stop
 
 # 2c. AGENTS.md: the user's file, then the git root down to the cwd (outermost first,
-# nearest wins conflicts); nothing above the repository; outside one, the cwd only
+# nearest wins conflicts); nothing above the repository; outside one, the cwd only. The project's
+# files only in a trusted folder (--trust here; XDG_CONFIG_HOME=/nonexistent holds no trust file)
 mkdir -p "$W/above/outer/.git" "$W/above/outer/inner" "$W/cfg/awl" "$W/loose/sub"
 echo "ABOVE-RULE" >"$W/above/AGENTS.md"
 echo "OUTER-RULE" >"$W/above/outer/AGENTS.md"
@@ -200,7 +343,7 @@ echo "LOOSE-HERE" >"$W/loose/sub/AGENTS.md"
 sysmsg() { python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["messages"][0]["content"])' "$LOG"; }
 echo '[{"content":"ok"}]' >"$W/ag.json"
 serve "$W/ag.json"
-(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" "$W" <<'EOF2' && ok "AGENTS.md: user file, then git root to cwd, nothing above the repo" || bad "AGENTS.md in a repo" "see above"
 import sys
 m = sys.argv[1]
@@ -211,7 +354,30 @@ assert f"# AGENTS.md from {sys.argv[2]}/above/outer\n" in m, m[-400:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/loose/sub" && XDG_CONFIG_HOME=$W/none "$AWL" -p hi >/dev/null 2>&1)
+mkdir -p "$W/aghome" # no skills of the caller's own, whose notes would join the stderr line
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/cfg "$AWL" -p hi 2>&1 >/dev/null)
+python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "an untrusted folder's AGENTS.md is not loaded: the user's own is, and -p says how many it left off" || bad "untrusted AGENTS.md" "see above"
+import sys
+m, e = sys.argv[1], sys.argv[2]
+assert "GLOBAL-RULE" in m, m[-400:]
+assert "OUTER-RULE" not in m and "INNER-RULE" not in m, m[-400:]
+assert e == "awl: 2 AGENTS.md files of this repository not loaded: the folder is not trusted (--trust loads them)", repr(e)
+EOF2
+stop
+mkdir -p "$W/tcfg-ag/awl"
+cp "$W/cfg/awl/AGENTS.md" "$W/tcfg-ag/awl/"
+echo "$W/above/outer" >"$W/tcfg-ag/awl/trusted"
+serve "$W/ag.json"
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/tcfg-ag "$AWL" -p hi 2>&1 >/dev/null)
+python3 - "$(sysmsg)" "$err" <<'EOF2' && ok "AGENTS.md: the root's line in the trust file loads it under -p, with no notice" || bad "trusted AGENTS.md" "see above"
+import sys
+m, e = sys.argv[1], sys.argv[2]
+assert "GLOBAL-RULE" in m and "OUTER-RULE" in m and "INNER-RULE" in m, m[-400:]
+assert e == "", repr(e)
+EOF2
+stop
+serve "$W/ag.json"
+(cd "$W/loose/sub" && XDG_CONFIG_HOME=$W/none "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AGENTS.md outside a repo: the cwd only" || bad "AGENTS.md outside a repo" "see above"
 import sys
 m = sys.argv[1]
@@ -219,12 +385,16 @@ assert "LOOSE-HERE" in m and "LOOSE-PARENT" not in m, m[-300:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/above/outer/inner" && XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AWL_AGENTS=off loads none" || bad "AWL_AGENTS=off" "see above"
 import sys
 assert sys.argv[1].startswith("You are awl, a coding agent"), sys.argv[1][:200]  # a request was sent: an empty prompt has no rules either
 assert "-RULE" not in sys.argv[1], sys.argv[1][-300:]
 EOF2
+stop
+serve "$W/ag.json"
+err=$(cd "$W/above/outer/inner" && HOME=$W/aghome XDG_CONFIG_HOME=$W/cfg AWL_AGENTS=off "$AWL" -p hi 2>&1 >/dev/null)
+[ -z "$err" ] && ok "AWL_AGENTS=off in an untrusted folder: no AGENTS.md file is counted as left off" || bad "AWL_AGENTS=off notice" "$err"
 stop
 
 # 2c2. GEMINI.md (Gemini CLI's and agy's name) where a folder has no AGENTS.md; AGENTS.md wins where both are
@@ -233,7 +403,7 @@ echo "GEMINI-RULE" >"$W/gem/GEMINI.md"
 echo "BOTH-AGENTS" >"$W/gem/both/AGENTS.md"
 echo "BOTH-GEMINI" >"$W/gem/both/GEMINI.md"
 serve "$W/ag.json"
-(cd "$W/gem" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/gem" && "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" "$W" <<'EOF2' && ok "GEMINI.md is loaded where there is no AGENTS.md" || bad "GEMINI.md" "see above"
 import sys
 m = sys.argv[1]
@@ -241,7 +411,7 @@ assert f"# GEMINI.md from {sys.argv[2]}/gem\nGEMINI-RULE" in m, m[-300:]
 EOF2
 stop
 serve "$W/ag.json"
-(cd "$W/gem/both" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W/gem/both" && "$AWL" --trust -p hi >/dev/null 2>&1)
 python3 - "$(sysmsg)" <<'EOF2' && ok "AGENTS.md wins over GEMINI.md in the same folder" || bad "AGENTS.md over GEMINI.md" "see above"
 import sys
 m = sys.argv[1]
@@ -658,6 +828,27 @@ assert s["status"] == "done" and s["tool_calls"] == {"agent": 1}, s
 EOF2
 [ $rc -eq 0 ] && [ "$out" = "parent done" ] && [ ! -e "$W/sub/made.txt" ] && ok "agent tool: parent exit 0, its own reply, nothing written" || bad "agent tool run" "rc=$rc out=$out made: $(ls "$W/sub")"
 stop
+# 2i1. a subagent is trusted as its parent is: the project's AGENTS.md reaches it only when the parent ran with --trust
+mkdir -p "$W/subt/.git" "$W/subhome"
+echo "SUBT-RULE" >"$W/subt/AGENTS.md"
+cat >"$W/subt.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
+ {"content":"seen"},
+ {"content":"parent done"}]
+EOF2
+for t in untrusted --trust; do
+  serve "$W/subt.json"
+  if [ "$t" = --trust ]; then (cd "$W/subt" && HOME=$W/subhome "$AWL" --trust -p go >/dev/null 2>&1); else (cd "$W/subt" && HOME=$W/subhome "$AWL" -p go >/dev/null 2>&1); fi
+  python3 - "$LOG" "$t" <<'EOF2' && ok "agent tool: a subagent gets the project's AGENTS.md only when its parent is trusted ($t)" || bad "subagent trust ($t)" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 3, len(r)
+want = sys.argv[2] == "--trust"
+for q in r[:2]:  # the parent's first request, then the subagent's
+    assert ("SUBT-RULE" in q["messages"][0]["content"]) == want, q["messages"][0]["content"][-300:]
+EOF2
+  stop
+done
 # 2i2. agent with background: the call returns an id at once and the parent works on; the subagent's answer
 # comes later as a message (with its session, for a follow-up). The parent's second request arrives before the
 # subagent's first: it did not wait.
@@ -707,7 +898,7 @@ stop
 # 2j. the advisor tool (AWL_ADVISOR): a child awl on another model at its own server and key. The
 # parent's key never reaches that server; the files named are attached; AWL_ADVISOR_MAX caps the calls.
 mkdir -p "$W/adv"
-printf 'def check(a, b):\n    return a == b\n' >"$W/adv/auth.py"
+printf 'def check(a, b):\n    return a == b\nTOKEN = "%s"\n' "gh""p_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A" >"$W/adv/auth.py"
 echo '[{"content":"Use hmac.compare_digest."}]' >"$W/adv-big.json"
 serve "$W/adv-big.json"
 ALOG=$LOG APORT=$PORT APID=$SPID
@@ -750,11 +941,12 @@ EOF2
 serve "$W/adv-cmd.json"
 out=$(cd "$W/adv" && AWL_ADVISOR_CMD="cat >>$W/adv/stdin; echo login-expires-soon >&2; if grep -q FAILME $W/adv/stdin; then echo not-logged-in >&2; exit 3; fi; echo ADVICE-CMD" "$AWL" -p go 2>"$W/err")
 rc=$?
-python3 - "$LOG" "$W/adv/stdin" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "cmd done" ] && ok "advisor tool: AWL_ADVISOR_CMD gets the prompt on stdin, its stdout comes back; its stderr only when it fails" || bad "advisor command" "rc=$rc out=$out $(tail -3 "$W/err")"
+python3 - "$LOG" "$W/adv/stdin" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "cmd done" ] && ok "advisor tool: AWL_ADVISOR_CMD gets the prompt on stdin (a key in a file attached withheld), its stdout comes back; its stderr only when it fails" || bad "advisor command" "rc=$rc out=$out $(tail -3 "$W/err")"
 import json, sys
 small = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
 got = open(sys.argv[2]).read()
 assert "<question>\nreview this\n</question>" in got and "return a == b" in got, got
+assert 'TOKEN = "[REDACTED]"' in got and "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A" not in got, got  # a file attached for the advisor is redacted
 r = small[1]["messages"][-1]["content"]
 assert r.startswith("ADVICE-CMD\n[advisor: 2 of 3 calls left for this prompt]") and "login-expires" not in r, r
 r2 = small[2]["messages"][-1]["content"]
@@ -884,28 +1076,55 @@ assert r[1]["messages"][-1]["content"].startswith("not run: that subagent is ans
 assert "BUSY" not in open(sys.argv[2]).read()
 EOF2
 stop
-# A subagent whose last reply has no text (nothing, or an answer only in its reasoning) gave no answer: the result
-# says so, not the text of an earlier reply of its run.
+# A subagent whose replies have no text (nothing, or an answer only in its reasoning) asks twice more, then fails:
+# the result says no answer came, not the text of an earlier reply of its run.
 mkdir -p "$W/sube"
 echo hi >"$W/sube/a.txt"
 cat >"$W/sube.json" <<'EOF2'
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
  {"content":"Let me look at a.txt first.","tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
- {"content":""},
+ {"content":""}, {"content":""}, {"content":""},
  {"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},
  {"content":"Let me look at a.txt first.","tool_calls":[{"name":"read","arguments":{"path":"a.txt"}}]},
- {"reasoning":"Row 42 is on line 43.","content":""},
+ {"reasoning":"Row 42 is on line 43.","content":""}, {"reasoning":"Row 42 is on line 43.","content":""}, {"reasoning":"Row 42 is on line 43.","content":""},
  {"content":"parent done"}]
 EOF2
 serve "$W/sube.json"
 out=$(cd "$W/sube" && "$AWL" -p go 2>"$W/err")
-python3 - "$LOG" <<'EOF2' && ok "agent tool: a subagent whose last reply has no text gave no answer, not an earlier reply's text" || bad "agent tool empty answer" "out=$out $(tail -3 "$W/err")"
+python3 - "$LOG" <<'EOF2' && ok "agent tool: a subagent whose replies have no text gave no answer, not an earlier reply's text" || bad "agent tool empty answer" "out=$out $(tail -3 "$W/err")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
-assert len(r) == 7, len(r)
-t = [m["content"] for m in r[6]["messages"] if m["role"] == "tool"]
-assert len(t) == 2 and all(x.startswith("the subagent ended without an answer\n[subagent: 2 requests, ") for x in t), t
+assert len(r) == 11, len(r)
+t = [m["content"] for m in r[10]["messages"] if m["role"] == "tool"]
+want = "the model sent no text and no tool call in 3 replies in a row; no answer was received"
+assert len(t) == 2 and all(x.startswith(want) and "\n[subagent: 4 requests, " in x and "Row 42" not in x for x in t), t
 EOF2
+stop
+# An empty reply (no text, no call; or reasoning alone) is asked for again with nothing added; three in a row fail
+mkdir -p "$W/emp"
+echo '[{"content":""},{"reasoning":"thought, no answer","content":""},{"content":"after"}]' >"$W/emp.json"
+serve "$W/emp.json"
+out=$(cd "$W/emp" && XDG_STATE_HOME=$W/emp/state "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+python3 - "$LOG" "$(ls "$W"/emp/state/awl/sessions/*.jsonl | head -1)" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = after ] && ok "an empty reply, or one with reasoning alone, is asked for again with nothing added to the conversation" || bad "empty reply retried" "rc=$rc out=$out $(cat "$W/emp/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 3, len(r)
+assert r[0]["messages"] == r[1]["messages"] == r[2]["messages"], [len(q["messages"]) for q in r]
+recs = [json.loads(l) for l in open(sys.argv[2]) if l.startswith('{"awl":"retry"')]
+assert [(x["reason"], x["n"]) for x in recs] == [("empty", 1), ("empty", 2)], recs
+EOF2
+stop
+echo '[{"content":""}]' >"$W/emp3.json"
+serve "$W/emp3.json"
+out=$(cd "$W/emp" && "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+n=$(grep -c "/chat/completions" "$LOG")
+[ $rc -eq 1 ] && [ -z "$out" ] && [ "$n" = 3 ] && grep -q "the model sent no text and no tool call in 3 replies in a row" "$W/emp/err" && ok "three empty replies in a row: awl -p exits 1 and says no answer was received" || bad "three empty replies" "rc=$rc n=$n out=$out $(cat "$W/emp/err")"
+stop
+# the retry of a first reply spends no step either: with AWL_MAX_STEPS=1 the same request goes again
+echo '[{"content":""},{"content":"after"}]' >"$W/emp1.json"
+serve "$W/emp1.json"
+out=$(cd "$W/emp" && AWL_MAX_STEPS=1 "$AWL" -p hi 2>"$W/emp/err"); rc=$?
+[ $rc -eq 0 ] && [ "$out" = after ] && ok "an empty first reply asked for again spends no step (AWL_MAX_STEPS=1)" || bad "empty first reply step" "rc=$rc out=$out $(cat "$W/emp/err")"
 stop
 # A follow-up from the same conversation resumed by a relative path (-r ../state/...) is this session's subagent.
 mkdir -p "$W/subr"
@@ -1049,7 +1268,8 @@ EOF2
 pkill -f "^sleep $stag2\$" 2>/dev/null
 stop
 # An answer over the 64 KB result cap: the model is told a follow-up can ask for the cut part (no file it cannot read).
-python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"agent","arguments":{"prompt":"big"}}]},{"content":"Z"*216000},{"content":"parent done"}]))' >"$W/subb.json"
+# (Numbered lines: one byte said 216000 times is a reply stuck repeating itself, which AWL_REPEAT stops.)
+python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"agent","arguments":{"prompt":"big"}}]},{"content":"".join("Z%07d\n" % i for i in range(24000))},{"content":"parent done"}]))' >"$W/subb.json"
 serve "$W/subb.json"
 out=$(cd "$W/subc" && "$AWL" -p big 2>"$W/err")
 python3 - "$LOG" <<'EOF2' && ok "agent tool: a cut answer says a follow-up can ask for the rest" || bad "agent tool cut answer" "out=$out $(tail -3 "$W/err")"
@@ -1611,6 +1831,114 @@ assert [x.get("reasoning_effort") for x in r] == ["medium", "medium", None], [x.
 a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
 assert a.get("reasoning_content", "").startswith("plan step") and 40 < len(a["reasoning_content"]) < 100, a
 EOF2
+stop
+# A tool call the model wrote as text (the server's parser missed it) is asked for again, not taken as the answer;
+# the text never runs, and the session file counts it. Twice in a row at most, then the reply ends the run.
+python3 -c "import json; print(json.dumps([{'content': 'Writing it.\n<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"astext.txt\", \"content\": \"no\"}}\n</tool_call>'}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'tc.txt', 'content': 'ran'}}]}, {'content': 'done'}]))" > "$W/textcall.json"
+serve "$W/textcall.json"
+mkdir -p "$W/tc" "$W/tcstate"
+out=$(cd "$W/tc" && XDG_STATE_HOME=$W/tcstate "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$W" <<'EOF2' && grep -q "as text" "$W/o" && ok "a tool call written as text: asked again, never run, counted" || bad "text tool call" "$out $(tail -3 "$W/o")"
+import glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+w = sys.argv[2]
+assert len(r) == 3, len(r)
+assert "as text" in r[1]["messages"][-1]["content"] and r[1]["messages"][-1]["role"] == "user", r[1]["messages"][-1]
+assert open(w + "/tc/tc.txt").read() == "ran"
+assert not os.path.exists(w + "/tc/astext.txt"), "the text call ran"
+recs = [json.loads(l) for f in glob.glob(w + "/tcstate/awl/sessions/*.jsonl") for l in open(f)]
+tc = [x for x in recs if x.get("awl") == "text_call"]
+assert len(tc) == 1 and tc[0]["name"] == "write" and tc[0]["format"] == "tool_call", tc or recs[:3]
+EOF2
+stop
+python3 -c "import json; c = '<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>'; print(json.dumps([{'content': c}] * 3 + [{'content': 'never'}]))" > "$W/textcall3.json"
+serve "$W/textcall3.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 - "$LOG" <<'EOF2' && [ $rc -ne 0 ] && grep -q "tool-call parser" "$W/o" && ok "a tool call written as text: asked again twice, then the run fails and names the parser" || bad "text tool call cap" "rc=$rc $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 3, len(r)
+EOF2
+stop
+# the call written into the reasoning of a thinking model, with no text: asked again too
+python3 -c "import json; print(json.dumps([{'reasoning': 'I will list it.\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}\n</tool_call>'}, {'content': 'listed'}]))" > "$W/textcallr.json"
+serve "$W/textcallr.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" <<'EOF2' && ok "a tool call written into the reasoning with no text: asked again" || bad "text tool call in reasoning" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "listed", sys.argv[2]
+assert len(r) == 2 and "as text" in r[1]["messages"][-1]["content"], len(r)
+EOF2
+stop
+# an answer that ends with a tool schema or a fenced example call is an answer: one request
+python3 -c "import json; print(json.dumps([{'content': 'The read tool is declared as:\n{\"name\": \"read\", \"description\": \"Read a file\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}}}}'}]))" > "$W/schema.json"
+serve "$W/schema.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" <<'EOF2' && ok "an answer that ends with a tool schema is an answer, not a call" || bad "schema answer" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 1, len(r)
+EOF2
+stop
+# A reply stuck repeating one passage is stopped (AWL_REPEAT, on by default), kept up to its first copy, and the
+# model told to go on. In the reasoning: the next request asks for no thinking, as after AWL_THINK_MAX.
+P='Wait, the test expects null on an empty line. Let me check parse() again: it trims the line, then returns null when nothing is left. So the empty line case is fine. But what about a line of spaces only? That is the same case. '
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'reasoning': 'First, the plan.\n' + p * 200, 'content': 'never shown'}, {'content': 'acted'}]))" "$P" > "$W/rep.json"
+serve "$W/rep.json"
+mkdir -p "$W/repstate"
+out=$(cd "$W" && XDG_STATE_HOME=$W/repstate "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W" "$P" <<'EOF2' && grep -q "kept repeating" "$W/o" && ok "a reply whose reasoning loops is stopped, kept to one copy, next reply without thinking" || bad "repeat in reasoning" "$out $(tail -3 "$W/o")"
+import glob, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+p = sys.argv[4]
+assert sys.argv[2] == "acted", sys.argv[2]
+assert len(r) == 3, len(r)  # the no-think request is refused by the template once (fake_sse.py), then sent without the effort
+assert "repeating" in r[1]["messages"][-1]["content"] and r[1]["messages"][-1]["role"] == "user", r[1]["messages"][-1]
+assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_template_kwargs" not in r[0]
+a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
+assert a.get("reasoning_content") == ("First, the plan.\n" + p).strip(), a.get("reasoning_content", "")[:300]
+recs = [json.loads(l) for f in glob.glob(sys.argv[3] + "/repstate/awl/sessions/*.jsonl") for l in open(f)]
+rp = [x for x in recs if x.get("awl") == "repeat"]
+assert len(rp) == 1 and rp[0]["in"] == "reasoning" and rp[0]["block"] == len(p), rp or recs[:3]
+EOF2
+stop
+# in the text: the thinking stays on; the run goes on to the next reply
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Here is the plan.\n' + p * 100}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'rep.txt', 'content': 'ran'}}]}, {'content': 'done'}]))" "$P" > "$W/repc.json"
+serve "$W/repc.json"
+mkdir -p "$W/repc"
+out=$(cd "$W/repc" && "$AWL" -p go --output-format json 2>"$W/o")
+python3 - "$LOG" "$out" "$W" "$P" <<'EOF2' && ok "a reply whose text loops is stopped, kept to one copy, and the run goes on" || bad "repeat in text" "$(echo "$out" | head -c 300) $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+p = sys.argv[4]
+assert json.loads(sys.argv[2])["response"] == "done", sys.argv[2][:300]
+assert len(r) == 3, len(r)
+assert "repeating" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
+assert "chat_template_kwargs" not in r[1]
+a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
+assert a["content"] == "Here is the plan.\n" + p, a["content"][:300]
+assert open(sys.argv[3] + "/repc/rep.txt").read() == "ran"
+EOF2
+stop
+# three in a row fail the run
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Again.\n' + p * 100}] * 3 + [{'content': 'never'}]))" "$P" > "$W/rep3.json"
+serve "$W/rep3.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 3, len(r)" "$LOG" && [ $rc -ne 0 ] && grep -q "stuck repeating itself 3 times" "$W/o" && ok "a reply that loops three times in a row fails the run" || bad "repeat cap" "rc=$rc $(tail -3 "$W/o")"
+stop
+# AWL_REPEAT=off: the loop runs on to its end; a long table of similar rows is an answer either way
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Loop.\n' + p * 40}, {'content': 'never'}]))" "$P" > "$W/repoff.json"
+serve "$W/repoff.json"
+out=$(cd "$W" && AWL_REPEAT=off "$AWL" -p go 2>"$W/o")
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1, len(r); assert sys.argv[2] == 'Loop.\n' + sys.argv[3] * 40" "$LOG" "$out" "$P" && ok "AWL_REPEAT=off lets a looping reply run on" || bad "repeat off" "$(tail -3 "$W/o")"
+stop
+python3 -c "import json; print(json.dumps([{'content': '| n | file | lines |\n|---|---|---|\n' + ''.join('| %d | src/mod_%d.zig | 120 |\n' % (i, i % 7) for i in range(600)) + 'PASS tests/unit/test_parser.py::test_empty_line\n' * 70}, {'content': 'never'}]))" > "$W/reptable.json"
+serve "$W/reptable.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 1, len(r); assert sys.argv[2].endswith('test_empty_line'), sys.argv[2][-100:]" "$LOG" "$out" && ok "a long table and a log line said 70 times are an answer, not a loop" || bad "repeat false positive" "$(tail -3 "$W/o")"
 stop
 # max_tokens fits the window: sized per request, and shrunk to what a server says is left
 echo '[{"content": "fits"}]' > "$W/fit.json"
@@ -2181,7 +2509,8 @@ assert len(keys) == len(set(keys)), keys
 e = dict(pairs)
 assert e["reasoning_tokens"] == 50 and e["reasoning"] == sys.argv[2] and e["text"] == "done", e
 EOF
-# an empty reply has no first token (ttft_ms null), which is not a reply from before awl kept it
+# an empty reply has no first token (ttft_ms null), which is not a reply from before awl kept it (the one
+# empty turn repeats: awl asks twice more, then fails)
 mkdir -p "$W/ttf0"
 echo '[{"delay":0.3,"content":""}]' >"$W/ttf0.json"
 serve "$W/ttf0.json"
@@ -2191,8 +2520,10 @@ tl=$(XDG_STATE_HOME=$W/ttf0/state NO_COLOR=1 "$AWL" log 1 2>&1 | grep '^  time: 
 tj=$(XDG_STATE_HOME=$W/ttf0/state "$AWL" log --json 2>&1 | head -1)
 python3 - "$TT" "$tl" "$tj" <<'EOF' && ok "request record: an empty reply has ttft_ms null; awl log does not call first tokens unknown" || bad "ttft empty" "$(grep '"request"' "$TT") / $tl"
 import json, sys
-[r] = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
-assert "ttft_ms" in r and r["ttft_ms"] is None and "last_ms" not in r, r
+rs = [json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"awl":"request"')]
+assert len(rs) == 3, rs
+for r in rs:
+    assert "ttft_ms" in r and r["ttft_ms"] is None and "last_ms" not in r, r
 assert "(0ms to first tokens)" in sys.argv[2], sys.argv[2]
 assert json.loads(sys.argv[3])["first_token_ms"] == 0, sys.argv[3]
 EOF
@@ -2795,6 +3126,12 @@ keys = {
     "sk": "sk" + "-proj-" + "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k",
     "slack": "xo" + "xb-" + "2741063" + "-48261957" + "-Zq9VbN3mK7wR",
     "jwt": "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0" + ".dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+    "stripe": "sk" + "_live_" + "51HqZ8kL2mN4pR6sT8vW0xY2zA4bC6",
+    "google": "AI" + "za" + "SyD4kL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k",
+    "gitlab": "gl" + "pat-" + "x7Kq2LmN4pR6sT8vW0yZ",
+    "hf": "hf" + "_" + "QzKpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSd",
+    "npm": "np" + "m_" + "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k",
+    "aws_secret_access_key": "wJalrXUtnFEMI" + "/K7MDENG/" + "bPxRfiCY" + "EXAMPLEKEY",
 }
 safe = [
     "sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
@@ -2846,7 +3183,7 @@ EOF
 sec_script "$W/sec-a"
 serve "$W/sec.json"
 out=$(cd "$W/sec" && XDG_STATE_HOME=$W/sec-a "$AWL" -p "show creds" 2>"$W/sec-err")
-check_secrets "$LOG" "$W/sec-a/awl/sessions" withheld && grep -q "withheld 7 credentials" "$W/sec-err" \
+check_secrets "$LOG" "$W/sec-a/awl/sessions" withheld && grep -q "withheld 13 credentials" "$W/sec-err" \
   && ok "credentials withheld from the model, the session and the view; look-alikes pass" || bad "credentials withheld" "$out $(tail -3 "$W/sec-err")"
 stop
 sec_script "$W/sec-b"
@@ -3331,7 +3668,7 @@ PY
 }
 mcp_cfg "$M/one.json" fx:ok
 cat >"$W/mcp1.json" <<'J'
-[{"tool_calls":[{"name":"fx__echo","arguments":{"x":1}},{"name":"fx__forged","arguments":{}}]},{"content":"done"}]
+[{"tool_calls":[{"name":"fx__echo","arguments":{"x":1,"file":"f.txt"}},{"name":"fx__forged","arguments":{}}]},{"content":"done"}]
 J
 serve "$W/mcp1.json"
 rm -f "$M"/*.pid "$M"/*.log
@@ -3341,7 +3678,7 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res)
 want="fx__echo fx__slow fx__crash fx__forged fx__flood fx__env fx__run
-echo: {\"x\": 1}
+echo: {\"file\": \"f.txt\", \"x\": 1}
 [ran with network, approved by the user for this command only]"
 [ $rc = 0 ] && [ "$got" = "$want" ] && ok "mcp: tools listed as server__tool, a call round-trips in Full access (${ms} ms)" || bad "mcp round trip" "rc=$rc got '$got' $(tail -3 "$W/mcp.err")"
 python3 - "$LOG" "$M/fx.log" <<'PY' && ok "mcp: the server's description and inputSchema reach the model; initialize, initialized, tools/list, a ping answered, tools/call" || bad "mcp request" "$(head -c 600 "$LOG")"
@@ -3353,7 +3690,7 @@ got = [json.loads(l) for l in open(sys.argv[2])]
 seq = [m.get("method") or ("answer:" + str(m["id"])) for m in got]
 assert seq == ["initialize", "notifications/initialized", "tools/list", "answer:ping-1", "tools/call", "tools/call"], seq
 assert got[0]["params"]["protocolVersion"] and got[0]["params"]["clientInfo"]["name"] == "awl", got[0]
-assert got[3]["result"] == {} and got[4]["params"] == {"name": "echo", "arguments": {"x": 1}}, got[3:5]
+assert got[3]["result"] == {} and got[4]["params"] == {"name": "echo", "arguments": {"x": 1, "file": "f.txt"}}, got[3:5]  # not renamed: awl's argument aliases are for its own tools
 # a result that prints awl's own lines stays one tool result, under the call it answers
 m = r[-1]["messages"]
 assert [x["role"] for x in m] == ["system", "user", "assistant", "tool", "tool"], [x["role"] for x in m]
@@ -3390,7 +3727,7 @@ t0=$(date +%s%N)
 (cd "$W/mcpp" && AWL_MCP=$M/three.json AWL_MCP_TIMEOUT=1 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 ms=$((($(date +%s%N) - t0) / 1000000))
 got=$(mcp_res | sed -n 2p)
-grep -q "mcp: hang did not answer in time (AWL_MCP_TIMEOUT)" "$W/mcp.err" && grep -q "mcp: dead exited while starting (exit 1); its stderr: .*mcp-dead.log" "$W/mcp.err" && [ "$got" = 'echo: {"x": 1}' ] && [ $ms -lt 4000 ] && ! mcp_alive hang && ok "mcp: a hung and a crashed server are reported at start; the others work (${ms} ms)" || bad "mcp hang/crash at start" "$got ${ms}ms $(cat "$W/mcp.err")"
+grep -q "mcp: hang did not answer in time (AWL_MCP_TIMEOUT)" "$W/mcp.err" && grep -q "mcp: dead exited while starting (exit 1); its stderr: .*mcp-dead.log" "$W/mcp.err" && [ "$got" = 'echo: {"file": "f.txt", "x": 1}' ] && [ $ms -lt 4000 ] && ! mcp_alive hang && ok "mcp: a hung and a crashed server are reported at start; the others work (${ms} ms)" || bad "mcp hang/crash at start" "$got ${ms}ms $(cat "$W/mcp.err")"
 # a call that hangs, or that writes forever, times out and the server is stopped: the next call is
 # not run, and does not wait again; a server that crashes in a call is reported and not called again
 for t in slow flood; do
@@ -3420,7 +3757,7 @@ t0=$(date +%s%N)
 (cd "$W/mcpp" && AWL_MCP=$M/flood.json AWL_MCP_TIMEOUT=1 AWL_MODE=full timeout 20 "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ $rc = 0 ] && [ "$(mcp_res | sed -n 2p)" = 'echo: {"x": 1}' ] && grep -q "mcp: fl did not answer in time" "$W/mcp.err" && [ $ms -lt 6000 ] && ok "mcp: a server that floods stdout at start times out in ${ms} ms; the others work" || bad "mcp start flood" "rc=$rc ${ms}ms $(mcp_res) $(head -c 300 "$W/mcp.err")"
+[ $rc = 0 ] && [ "$(mcp_res | sed -n 2p)" = 'echo: {"file": "f.txt", "x": 1}' ] && grep -q "mcp: fl did not answer in time" "$W/mcp.err" && [ $ms -lt 6000 ] && ok "mcp: a server that floods stdout at start times out in ${ms} ms; the others work" || bad "mcp start flood" "rc=$rc ${ms}ms $(mcp_res) $(head -c 300 "$W/mcp.err")"
 # what the model's commands can write is not trusted to run outside the sandbox: a config in the
 # project or /tmp, a program in the project
 serve "$W/mcp1.json"

@@ -98,6 +98,34 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the
   rest, and the default model.
 
+## Harness Hub's recipe (`arena/board.sh`)
+
+[Harness Hub's leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard) runs open-source
+harnesses on the same open models and ranks them. `arena/board.sh` runs its recipe through `tb.sh`, so a score
+can be read against its columns:
+
+    harbor dataset download terminal-bench/terminal-bench-2-1 -o arena/results/tb/tb21   # once
+    harbor dataset download datacurve/deep-swe-1-1 -o arena/results/tb/deepswe            # once
+    arena/board.sh awl                         # TB 2.1 and DeepSWE v1.1, 3 attempts per task
+    arena/board.sh mini-swe-agent              # a harness on the board, as the yardstick
+    python3 arena/tb_report.py JOB... --board  # macro average, interval, reliability, paired ties
+
+- Same as the board: both benchmarks, three attempts per task, one reasoning effort for every agent
+  (`TB_REASONING`, default `high` here), the benchmark's own time limits, and no step limit for awl
+  (`AWL_MAX_STEPS`). The score is the macro average of the two benchmarks' resolve rates with a 95% bootstrap
+  interval; another run name counts as tied when the paired bootstrap interval of the difference covers 0
+  (`arena/stats.py`, tested by `python3 arena/test_stats.py`). Each line names its task count beside the board's
+  87 and 108: a task whose every attempt errored before its tests ran is listed and left out, so check that
+  count before reading the score against the board's. `--ref NAME` picks the run name the others are compared
+  with (default: the first); the benchmarks are told apart by the dataset Harbor records in each trial.
+- Not the same yet: the board runs DeepSWE with no internet, and leaves out 2 Terminal-Bench and 5 DeepSWE
+  tasks that its page does not name (`arena/board-exclude.txt` takes them once known). Its proxy and its
+  answer-leak scan are its own. Harbor's `--official-config` (a dataset's own timeouts and network) applies only
+  to hub datasets run with `-d`, not the downloaded folders `tb.sh` runs with `-p`.
+- Run a board model to compare with its column (for example DeepSeek-V4.1-Flash at high effort through
+  `TB_UPSTREAM=openrouter`), and run a board harness beside awl: if its score matches its board score, awl's
+  can be read against the board. A full cell is 585 trials per agent; set `TB_BUDGET` on a paid upstream.
+
 ## Tuning the system prompt (`arena/evolve.py`)
 
     python3 arena/evolve.py init NAME                          # start from the built-in system prompt
@@ -111,6 +139,28 @@ runs the tune tasks; if it passes more of them, or as many in at least 5% less t
 run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
 `lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
 the proposer. State: `arena/evolve/NAME/`.
+
+    python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
+    python3 arena/evolve.py step NAME --steps 3 --upstream URL
+
+`--objective tokens` (after HarnessMinusMinus, [arXiv 2610.32813](https://arxiv.org/abs/2610.32813), which
+searches a harness for fewer tokens per task at the same success) adopts an edit that passes more tasks, or as
+many with at least 5% fewer tokens, instead of 5% less time. Tokens are every request's prompt and completion
+tokens over the whole run, failed and timed-out tasks included, as the proxy counted them (a reply cut off with no
+usage event is estimated from its bytes); the proposer is told the goal and sees each run's prompt and output
+tokens. Both arms must have run the same tasks, and neither may have no tokens recorded (an upstream that sends no
+usage). A failure that gives up early is cheap, so read an adopted edit's failures too. `--env` (repeatable, `AWL_*` only) runs every arm with
+that setting, for example to tune the prompt for `AWL_PLAN=on` ([below](#the-plan-ab-awl_plan)) or `AWL_THINKING=off`. Both are fixed at `init` (`setup.json`), so a
+state's lessons never mix objectives; a state from before has the wall-time objective.
+
+## The plan A/B (`AWL_PLAN`)
+
+    arena/run.py t3 --h "awl awl-plan" --repeat 4       # same binary, AWL_PLAN off and on
+    python3 arena/report.py                             # pass rate, turns and prompt tokens per arm
+
+`awl-plan` is awl with `AWL_PLAN=on` ([using.md](using.md#planned-steps-awl_plan)). Keep it only if it passes
+as many tasks with fewer prompt tokens; the steps that ran are the `tool` records with `"then"` in each run's
+session file.
 
 ## Recording a result
 

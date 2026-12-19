@@ -152,6 +152,13 @@ pub const Reader = struct {
                     continue;
                 }
                 const is_request = eq(u8, k, "request");
+                // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output,
+                // so it is an event of its own (counted in the totals; the timeline shows it in that result)
+                if (eq(u8, k, "tool") and l.has("then")) {
+                    var e = Event{ .kind = .tool, .t = parseStamp(l.str("t")), .rec = l, .name = "bash", .status = l.str("status") };
+                    if (l.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
+                    return e;
+                }
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
                 if (is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
                     r.redo = line;
@@ -417,8 +424,14 @@ pub const Stats = struct {
 /// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
 fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
     const buf = a.alloc(u8, args.len) catch return null;
-    const v = @import("agents.zig").field(args, key, buf);
-    return if (v.len > 0) v else null;
+    const field = @import("agents.zig").field;
+    const v = field(args, key, buf);
+    if (v.len > 0) return v;
+    for (@import("tools.zig").arg_aliases) |al| if (std.mem.eql(u8, al[1], key)) { // other harnesses' names, which awl takes
+        const w = field(args, al[0], buf);
+        if (w.len > 0) return w;
+    };
+    return null;
 }
 
 /// A user message awl wrote itself, in a session without records to say so.
@@ -876,6 +889,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             o.byte('\n');
         },
         .tool => {
+            if (e.rec.has("then")) return; // an AWL_PLAN step: its output is in its call's result, shown above
             clock(o, opts, e.t, day);
             paint(o, opts, bold, if (e.name.len > 0) e.name else "tool");
             o.byte(' ');
@@ -2073,4 +2087,13 @@ test "files written: each once, however many" {
     footer(&o, &st, .{ .zone = &z });
     try tst.expect(std.mem.indexOf(u8, o.items(), "files written: 40 (f0, ") != null);
     try tst.expect(std.mem.indexOf(u8, o.items(), "f31, 8 more)") != null);
+}
+
+test "arg: a call written with another harness's names still shows its path and command" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("a.py", arg("{\"file_path\":\"a.py\"}", "path", a).?);
+    try std.testing.expectEqualStrings("ls", arg("{\"cmd\":\"ls\"}", "command", a).?);
+    try std.testing.expectEqualStrings("b", arg("{\"file\":\"a\",\"path\":\"b\"}", "path", a).?); // awl's own name first
 }

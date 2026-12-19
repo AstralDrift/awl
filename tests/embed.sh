@@ -53,7 +53,7 @@ $1" "$LOG" "${SESSION:-}"; }
 #    $XDG_STATE_HOME/awl/sessions, OpenAI-style messages, and the bash result endings.
 cat >"$W/one.json" <<'EOF'
 [{"content":"Working.","tool_calls":[{"name":"bash","arguments":{"command":"printf hi"}},{"name":"bash","arguments":{"command":"echo out; exit 3"}},{"name":"bash","arguments":{"command":"true"}}]},
- {"tool_calls":[{"name":"write","arguments":{"path":"new.txt","content":"x\n"}},{"name":"nope","arguments":{}},{"name":"bash","arguments":{"cmd":"ls"}},{"name":"bash","arguments":"{\"command\": \"ls"}]},
+ {"tool_calls":[{"name":"write","arguments":{"path":"new.txt","content":"x\n"}},{"name":"nope","arguments":{}},{"name":"bash","arguments":{"cmdline":"ls"}},{"name":"bash","arguments":"{\"command\": \"ls"}]},
  {"content":"All done."}]
 EOF
 serve "$W/one.json"

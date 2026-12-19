@@ -20,6 +20,7 @@ pub const Action = union(enum) { close, open: []const u8 };
 pub const Next = *const fn (ms: i32) Key;
 
 const max_rows = 400;
+pub var on = false; // open: the terminal is put back through close on exit
 var rows_mem = Buf.init(max_rows * @sizeOf(Row));
 var rows: []Row = &.{};
 const Line = struct { row: u16 = 0, header: u8 = 0, child: bool = false }; // header 0: a session; 1-3: a section title; child: a subagent's, under its parent
@@ -87,6 +88,7 @@ pub fn loop(next: Next) Action {
 
 /// Take the screen and show the view.
 pub fn open() void {
+    on = true;
     this_name = std.fs.path.basename(session.path);
     if (!screen.on) out("\x1b[?1049h");
     out("\x1b[?25l\x1b[H\x1b[2J");
@@ -109,6 +111,7 @@ pub fn open() void {
 
 /// Give the screen back.
 pub fn close() void {
+    on = false;
     out("\x1b[0m\x1b[H\x1b[2J\x1b[?25h");
     if (!screen.on) out("\x1b[?1049l");
     rows_mem.free();
@@ -973,6 +976,9 @@ fn loadPreview(r: *Row) void {
                 var s: []const u8 = "";
                 for ([_][]const u8{ "command", "path", "pattern" }) |k| {
                     s = agents.field(args, k, &sb);
+                    if (s.len > 0) break;
+                } else for (tools.arg_aliases[0..7]) |al| { // file_path, cmd …: names awl takes for path and command
+                    s = agents.field(args, al[0], &sb);
                     if (s.len > 0) break;
                 }
                 var eb: [700]u8 = undefined;

@@ -4,12 +4,21 @@
   mde(n)              the smallest pass-rate gap two arms of n runs each can tell apart
   sign_test(a, b)     exact two-sided p-value for a tasks only A passed vs b only B passed
   failure_class(row)  infra / runaway / timeout / check for a failed run.py row
+  macro(bench)        Harness Hub's headline: per benchmark the mean over tasks of the share of
+                      attempts passed, then the mean over benchmarks
+  macro_ci(bench)     its 95% bootstrap interval (tasks resampled within each benchmark)
+  paired_ci(a, b)     macro(a) - macro(b) over the tasks both scored, its 95% bootstrap interval and
+                      the task count (None with none shared); tied when the interval covers 0, as
+                      the leaderboard ranks them
+  reliability(b, k)   share of tasks solved on all of their first k attempts, and on at least one,
+                      and how many tasks had fewer than k and were left out
 
 An infra failure says nothing about the harness under test (the run stalled before or without
 a model request, or never reached the model), so the reports leave it out of the pass rate and
 count it apart. Pure functions: arena/test_stats.py checks them against known values.
 """
 import math
+import random
 
 Z95 = 1.959964  # two-sided 95%
 Z80 = 0.841621  # one-sided, 80% power
@@ -80,3 +89,80 @@ def verdict(a_only, b_only, a="A", b="B"):
     hi, lo = max(a_only, b_only), min(a_only, b_only)
     word = "ahead" if p < 0.05 else "within noise"
     return f"{lead} {hi} vs {lag} {lo}: {word} (sign test p={p:.2f})"
+
+
+# Harness Hub's leaderboard (huggingface.co/spaces/harness-hub/harness-leaderboard) scores a harness
+# as the macro average of its benchmarks' resolve rates, with a 95% bootstrap interval, and calls two
+# harnesses tied when the paired bootstrap interval of their difference covers 0. A `bench` here is
+# {benchmark: {task: [1, 0, 1]}}: one 0 or 1 per scored attempt (errors left out by the caller).
+
+
+def _task_rate(attempts):
+    return sum(attempts) / len(attempts)
+
+
+def macro(bench):
+    """Mean over benchmarks of the mean over tasks of each task's share of attempts passed."""
+    rates = []
+    for tasks in bench.values():
+        scored = [_task_rate(a) for a in tasks.values() if a]
+        if scored:
+            rates.append(sum(scored) / len(scored))
+    return sum(rates) / len(rates) if rates else 0.0
+
+
+def _resample(bench, rng):
+    out = {}
+    for b in sorted(bench):  # sorted: the same draws whatever order the folders were listed in
+        tasks = bench[b]
+        names = sorted(t for t, a in tasks.items() if a)
+        out[b] = {i: tasks[rng.choice(names)] for i in range(len(names))} if names else {}
+    return out
+
+
+def macro_ci(bench, reps=2000, seed=0):
+    """(low, high) 95% bootstrap interval of macro(bench): tasks drawn with replacement in each benchmark."""
+    rng = random.Random(seed)
+    vals = sorted(macro(_resample(bench, rng)) for _ in range(reps))
+    return vals[int(0.025 * reps)], vals[int(0.975 * reps) - 1]
+
+
+def paired_ci(a, b, reps=2000, seed=0):
+    """(difference, low, high, tasks): macro(a) - macro(b) over the tasks both scored, with its 95% paired
+    bootstrap interval (the same tasks drawn for both) and how many tasks that is. Tied when
+    low <= 0 <= high. None when the two share no scored task."""
+    common = {}
+    for bn in sorted(set(a) & set(b)):  # sorted: set order changes from run to run (PYTHONHASHSEED)
+        ts = sorted(t for t in a[bn] if a[bn][t] and b[bn].get(t))
+        if ts:
+            common[bn] = ts
+    if not common:
+        return None
+
+    def pick(src, sel):
+        return {bn: {i: src[bn][t] for i, t in enumerate(ts)} for bn, ts in sel.items()}
+
+    diff = macro(pick(a, common)) - macro(pick(b, common))
+    rng = random.Random(seed)
+    vals = []
+    for _ in range(reps):
+        sel = {bn: [rng.choice(ts) for _ in ts] for bn, ts in common.items()}
+        vals.append(macro(pick(a, sel)) - macro(pick(b, sel)))
+    vals.sort()
+    return diff, vals[int(0.025 * reps)], vals[int(0.975 * reps) - 1], sum(map(len, common.values()))
+
+
+def reliability(bench, k=3):
+    """(all, any, left_out): over tasks with at least k scored attempts (their first k), macro-averaged
+    over benchmarks like macro(), the share solved on all k and on at least one, and how many tasks had
+    fewer than k scored attempts and were left out. (None, None, left_out) when no task has k."""
+    alls, anys, left = [], [], 0
+    for tasks in bench.values():
+        full = [a[:k] for a in tasks.values() if len(a) >= k]
+        left += sum(1 for a in tasks.values() if 0 < len(a) < k)
+        if full:
+            alls.append(sum(all(a) for a in full) / len(full))
+            anys.append(sum(any(a) for a in full) / len(full))
+    if not alls:
+        return None, None, left
+    return sum(alls) / len(alls), sum(anys) / len(anys), left

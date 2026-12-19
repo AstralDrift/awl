@@ -141,7 +141,8 @@ ones you are most likely to want:
 All of them, with defaults: [docs/settings.md](docs/settings.md).
 
 awl also reads `AGENTS.md` files (your project's instructions for agents) and Agent Skills from
-`.agents/skills/`. See [docs/using.md](docs/using.md#what-it-loads).
+`.agents/skills/`. A repository's own ones load only once you trust its folder: awl asks the first
+time, and `-p` needs `--trust`. See [docs/using.md](docs/using.md#what-it-loads).
 
 MCP servers (stdio) go in `~/.config/awl/mcp.json`, in the `mcpServers` shape Claude Desktop and
 Cursor use, so an existing config can be pasted. Their tools reach the model as `server__tool`; the

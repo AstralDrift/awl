@@ -1,6 +1,7 @@
 //! Interactive prompt: a small raw-mode line editor, inline (no alternate screen).
 //! Raw mode is on only while typing. While the agent runs the terminal is
 //! cooked with echo off, so Ctrl-C arrives as SIGINT and cancels the turn.
+//! SIGTERM, SIGQUIT and SIGHUP put the terminal back before awl exits (sys.catchQuit).
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -24,7 +25,7 @@ var have_orig = false;
 
 /// Raw input the whole session, so keys typed while the agent works reach the
 /// editor unmangled. `signals` turns ISIG on while the agent runs: Ctrl-C then
-/// arrives as SIGINT on the signalfd and cancels the turn.
+/// arrives as SIGINT on the signalfd and cancels the turn. Ctrl-\ quits nothing.
 fn setMode(signals: bool) void {
     if (!have_orig) return;
     var t = orig;
@@ -36,6 +37,7 @@ fn setMode(signals: bool) void {
     t.iflag.ICRNL = false;
     t.cc[@intFromEnum(linux.V.MIN)] = 1;
     t.cc[@intFromEnum(linux.V.TIME)] = 0;
+    t.cc[@intFromEnum(linux.V.QUIT)] = 0; // _POSIX_VDISABLE: no SIGQUIT (and core dump) mid-turn
     _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&t));
     out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
 }
@@ -43,6 +45,7 @@ fn setMode(signals: bool) void {
 /// Put the terminal back the way we found it (also called on panic).
 pub fn restore() void {
     if (!have_orig) return;
+    if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
     sys.event = null;
@@ -259,6 +262,7 @@ pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
+    if (have_orig) sys.catchQuit(&restore);
     selcopy.start(); // copy on select: needs the focus reports (turned on after the welcome)
     sys.event_fd = selcopy.pollFd();
     sys.event = &selected;
@@ -397,10 +401,10 @@ fn welcome() void {
         ui.raw(b.items());
     }
     const sk = @import("skills.zig");
-    if (sk.untrusted + sk.untrusted_prompts > 0) { // the repository's own skills or prompts were not loaded
-        var ob: [80]u8 = undefined;
+    if (sk.untrusted + sk.untrusted_prompts + sk.untrusted_agents > 0) { // the repository's own skills, prompts or AGENTS.md were not loaded
+        var ob: [96]u8 = undefined;
         b.reset();
-        b.print("{s}{s}repo {s} off (untrusted)", .{ ind, m, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts) });
+        b.print("{s}{s}repo {s} off (untrusted)", .{ ind, m, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts, sk.untrusted_agents) });
         ui.raw(b.items());
     }
     if (sandbox.missing) {
@@ -2341,7 +2345,7 @@ const Editor = struct {
     /// (a draft being typed keeps it for the next prompt instead, as agent.user does).
     fn woken(self: *Editor) bool {
         if (!self.wakeable()) return false;
-        tools.reapJobs(&wake_note);
+        tools.reapJobs(&wake_note, false);
         return wake_note.len > 0;
     }
 
