@@ -866,6 +866,7 @@ fn runSteps() Outcome {
     var forced: u8 = 0; // compactions after a "too long" rejection: again while each shrank the context, at most 3
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
     var waited_out = false; // waited for background work with none finishing
+    var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     ui.newTurn();
     while (step < max_steps) : (step += 1) {
         if (step > 0) if (steer) |f| if (f()) |text| {
@@ -934,6 +935,23 @@ fn runSteps() Outcome {
             for (turn.calls[0..turn.n], 0..) |*c, i| pushResult(c, step, i, cut_call_note, .{ .t = sys.wallMs(), .status = .cut, .by = .awl });
             continue;
         }
+        if (turn.n > 0) text_calls = 0;
+        if (turn.n == 0 and text_calls < 2) if (llm.textToolCall(turn.content.items())) |tc| if (tools.isTool(tc.name)) {
+            // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
+            // the reply is not an answer. Ask for the call again (at most twice in a row); the text
+            // itself never runs.
+            text_calls += 1;
+            ui.note("the reply wrote a {s} call as text ({s}), so it did not run; asking the model to make the call again", .{ tc.name, tc.format });
+            if (session.event("text_call", sys.wallMs())) |w| {
+                w.add(",\"format\":");
+                bufm.str(w, tc.format);
+                w.add(",\"name\":");
+                bufm.str(w, tc.name);
+                session.eventEnd();
+            }
+            addUser(text_call_note, "awl");
+            continue;
+        };
         if (turn.n == 0) {
             // A background job or agent that finished is told now, and the model goes on (as Claude
             // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
@@ -1295,6 +1313,8 @@ const final_note = "[awl: the step limit is reached and no more tools will run. 
 const final_note_end = "Write a short final report based only on the tool results above: what is done, what was verified and how, what is unfinished. Do not write code or file contents: nothing you write now is applied.]";
 const think_note = "[awl: your thinking ran past its budget and was stopped there. Your reasoning so far is above: act on it now with the next tool call. Plan the rest as you go, in small steps.]";
 const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
+
+const text_call_note = "[awl: your last reply wrote a tool call as text, so it did not run and nothing changed. Make the call again as a tool call, through the tools interface, not in your reply's text.]";
 
 const cut_call_note = "[not run: your reply hit the output token limit while writing this tool call, so its arguments were incomplete. Make the call again with less text in one call (write a long file in several smaller steps).]";
 

@@ -193,6 +193,7 @@ may appear; a changed or removed one is a breaking change.
 | `tool` | `t` when the call started, `ms` until its result (a wait for approval included), `tool`, `status`, and where they apply `exit` (bash exit code), `job` (the background job it became), `net: true` (ran with the host network), `then` (an `AWL_PLAN` step of the bash call before it, its number from 1: such a record comes after its call's result, which holds the step's output, and no message of its own follows it), `by` (who decided: `user`, `mode`, `prefix`, `env`, `no_terminal`, `sandbox`, `awl`). |
 | `approval` | A question to the user and the answer (never under `-p`): `for` (`command`, `file`, `guarded`, `network`, `mcp`), `answer` (`yes`, `no`, `always`, `prefix`, `stop`), `prefix`, `ms` waited, `by`. |
 | `mode` | `mode` (`auto`, `ask`, `plan`), `by` (`user`, `approval`). |
+| `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `function`, `tool_call+function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
 | `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
 | `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`), `ms`, `error` when it failed. |
 

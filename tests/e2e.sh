@@ -1755,6 +1755,34 @@ a = [m for m in r[1]["messages"] if m["role"] == "assistant"][-1]
 assert a.get("reasoning_content", "").startswith("plan step") and 40 < len(a["reasoning_content"]) < 100, a
 EOF2
 stop
+# A tool call the model wrote as text (the server's parser missed it) is asked for again, not taken as the answer;
+# the text never runs, and the session file counts it. Twice in a row at most, then the reply ends the run.
+python3 -c "import json; print(json.dumps([{'content': 'Writing it.\n<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"astext.txt\", \"content\": \"no\"}}\n</tool_call>'}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'tc.txt', 'content': 'ran'}}]}, {'content': 'done'}]))" > "$W/textcall.json"
+serve "$W/textcall.json"
+mkdir -p "$W/tc" "$W/tcstate"
+out=$(cd "$W/tc" && XDG_STATE_HOME=$W/tcstate "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$W" <<'EOF2' && grep -q "as text" "$W/o" && ok "a tool call written as text: asked again, never run, counted" || bad "text tool call" "$out $(tail -3 "$W/o")"
+import glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+w = sys.argv[2]
+assert len(r) == 3, len(r)
+assert "as text" in r[1]["messages"][-1]["content"] and r[1]["messages"][-1]["role"] == "user", r[1]["messages"][-1]
+assert open(w + "/tc/tc.txt").read() == "ran"
+assert not os.path.exists(w + "/tc/astext.txt"), "the text call ran"
+recs = [json.loads(l) for f in glob.glob(w + "/tcstate/awl/sessions/*.jsonl") for l in open(f)]
+tc = [x for x in recs if x.get("awl") == "text_call"]
+assert len(tc) == 1 and tc[0]["name"] == "write" and tc[0]["format"] == "tool_call", tc or recs[:3]
+EOF2
+stop
+python3 -c "import json; c = '<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>'; print(json.dumps([{'content': c}] * 3 + [{'content': 'never'}]))" > "$W/textcall3.json"
+serve "$W/textcall3.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" <<'EOF2' && ok "a tool call written as text: asked again at most twice in a row" || bad "text tool call cap" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 3, len(r)
+EOF2
+stop
 # max_tokens fits the window: sized per request, and shrunk to what a server says is left
 echo '[{"content": "fits"}]' > "$W/fit.json"
 serve "$W/fit.json" --ctx 8000

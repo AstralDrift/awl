@@ -837,6 +837,13 @@ pub fn subsStarted() bool {
     return subs_n > 0 or sub_waiting;
 }
 
+/// Whether `name` is one of awl's tools or a connected MCP server's (for a call written as text).
+pub fn isTool(name: []const u8) bool {
+    const own = [_][]const u8{ "read", "write", "edit", "bash", "fetch", "todo", "agent", "advisor", "agy" };
+    for (own) |o| if (std.mem.eql(u8, o, name)) return true;
+    return mcp.tool(name) != null;
+}
+
 /// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
 fn toolList(sub: bool) []const u8 {
     const l = ". The tools are read, write, edit, bash, fetch";
