@@ -2,15 +2,19 @@
 """Self-improvement loop for awl's harness (after Harness2's propose / probe / compose, with ground truth).
 
     arena/evolve.py init  NAME [--objective wall|tokens] [--env AWL_X=V ...]  (fixed for this state)
-    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S] [--k K]
+    arena/evolve.py step  NAME [--steps N] [--tasks a,b] [--upstream URL] [--timeout S] [--k K] [--simple]
     arena/evolve.py heldout NAME [--upstream URL]       held-out tier (t5): best vs the starting prompt, never shown to the proposer
     arena/evolve.py show  NAME
     arena/evolve.py profile NAME                        write the adopted lines as NAME/profile.txt, for AWL_PROFILE
 
 What evolves: the system prompt (AWL_SYSTEM). One step:
-  1. Evidence: the best prompt's latest arena results on the TUNE tasks (pass, wall time, turns, the end of each log).
-  2. Propose: the model under test reads the prompt, the lessons so far and the evidence, and returns one edited prompt
-     with a rationale. Proposals that name a task or a task file are rejected (lessons must be general).
+  1. Evidence: the best prompt's latest arena results on the TUNE tasks. Each run's log (pass and fail) is written
+     to NAME/ctx/STEP/ with the current prompt, lessons.md and the result rows. A log over 50,000 characters keeps
+     its head and tail with a marker; the cap is never under 10,000.
+  2. Propose: by default awl runs in Plan mode (AWL_MODE=plan, read-only) in that folder, with the proposer prompt
+     as its task, and the <rationale> / <prompt> answer is parsed from its final reply. --simple keeps the old
+     single-message path (result lines plus a short tail of each log) for small windows. Proposals that name a
+     task or a task file are rejected (lessons must be general).
   3. Probe: the candidate runs the tune tasks once. If it passes at least as many and is >= 5% faster in total, both
      run again, and it is adopted only if, over BOTH runs pooled, it passes at least as many and is >= 5% faster
      (one lucky run does not count; with 6 tasks a run, a single noisy failure should not decide either way).
@@ -56,6 +60,8 @@ REPO = os.path.dirname(ROOT)
 TUNE = "flaky feature-cli refactor multifile server wrongfix".split()   # from t3/t4
 HELD_OUT_TIER = "t5"
 MAX_PROMPT = 2000
+LOG_CAP = 50_000   # characters kept of one run log; harness2 keeps 50,000 and refuses under 10,000
+LOG_FLOOR = 10_000
 
 
 def arg(name, default):
@@ -137,15 +143,62 @@ def score(rows):
             "per_task": {r["task"]: [r["success"], round(r["wall_s"], 1), r["turns"], tokens(r)] for r in rows}}
 
 
+def clip_log(text, cap=LOG_CAP):
+    """Keep a run log whole, or its head and tail with a marker. cap is never under LOG_FLOOR."""
+    if cap < LOG_FLOOR:
+        raise ValueError(f"log cap {cap} is under {LOG_FLOOR}: cut that short and the proposer invents defects")
+    if len(text) <= cap:
+        return text
+    omitted = len(text)
+    head = tail = 0
+    for _ in range(3):
+        mark = f"\n[... {omitted} characters omitted ...]\n"
+        room = max(LOG_FLOOR, cap - len(mark))
+        head, tail = room // 2, room - room // 2
+        omitted = len(text) - head - tail
+    return text[:head] + f"\n[... {omitted} characters omitted ...]\n" + text[-tail:]
+
+
+def run_log_path(rundir, r):
+    return os.path.join(rundir, "logs", f"awl-{r['task']}-{r.get('rep', 0)}.log")
+
+
+def next_ctx_step(d):
+    ctx = os.path.join(d, "ctx")
+    if not os.path.isdir(ctx):
+        return 1
+    nums = [int(n) for n in os.listdir(ctx) if n.isdigit()]
+    return (max(nums) + 1) if nums else 1
+
+
+def write_ctx(d, step, best, rows, rundir, cap=LOG_CAP):
+    """Write this step's evidence folder: prompt, lessons, result rows, and every run log (pass and fail)."""
+    folder = os.path.join(d, "ctx", str(step))
+    os.makedirs(folder, exist_ok=True)
+    open(os.path.join(folder, "prompt.txt"), "w").write(best)
+    lessons = os.path.join(d, "lessons.md")
+    open(os.path.join(folder, "lessons.md"), "w").write(open(lessons).read() if os.path.exists(lessons) else "(none yet)\n")
+    json.dump(rows, open(os.path.join(folder, "results.json"), "w"), indent=1)
+    for r in rows:
+        dest = os.path.join(folder, f"awl-{r['task']}-{r.get('rep', 0)}.log")
+        src = run_log_path(rundir, r)
+        if os.path.exists(src):
+            open(dest, "w").write(clip_log(open(src, errors="replace").read(), cap))
+        else:
+            open(dest, "w").write("(log missing)\n")
+    return folder
+
+
 def evidence(rows, rundir):
+    """--simple: one line per run, and a short tail of every log (pass and fail) for a small window."""
     out = []
     for r in rows:
         line = f"- {'PASS' if r['success'] else 'FAIL'} task {len(out) + 1}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('prompt_tokens', 0)} prompt and {r.get('completion_tokens', 0)} output tokens"
         if r.get("why"):
             line += f" ({r['why']})"
         out.append(line)
-        lp = os.path.join(rundir, "logs", f"awl-{r['task']}-{r.get('rep', 0)}.log")
-        if os.path.exists(lp) and (not r["success"] or r["turns"] >= 12):
+        lp = run_log_path(rundir, r)
+        if os.path.exists(lp):
             tail = open(lp, errors="replace").read()[-1800:]
             out.append("  end of that run's transcript:\n" + "\n".join("    " + l for l in tail.splitlines()[-30:]))
     return "\n".join(out)
@@ -184,12 +237,76 @@ Answer with exactly:
 <prompt>the complete new prompt</prompt>"""
 
 
+PROPOSER_PLAN = """You improve the system prompt of awl, a terminal coding agent. The prompt below is sent to a coding model at the start of every task; awl adds the date, the working directory and project notes after it.
+Goal: {goal} Shorter prompts are better: every line costs tokens on every request.
+
+This folder is the evidence for one evolve step. Read every file:
+- prompt.txt: the current system prompt
+- lessons.md: adopted and rejected edits, with measured results
+- results.json: pass or fail, wall time, turns and tokens for each tune run
+- awl-TASK-REP.log: the log of that run (a long log keeps its head and its tail)
+
+Read passing runs and failing runs. Contrast a pass with a fail on the same shape of work.
+Cite a real step from a log in the rationale.
+
+Current prompt:
+<prompt>
+{prompt}
+</prompt>
+
+Propose ONE change (add, rewrite or remove a line) that addresses a pattern you see in the logs. It must be general advice for any coding task:
+never mention specific tasks, file names, languages or test names. Keep the whole prompt under {maxlen} characters.
+Do not edit any file. Plan mode is read-only.
+Answer with exactly:
+<rationale>one or two sentences</rationale>
+<prompt>the complete new prompt</prompt>"""
+
+
+def awl_bin():
+    return os.environ.get("AWL_BIN") or os.path.join(REPO, "zig-out", "bin", "awl")
+
+
+def reply_text(stdout):
+    """The proposer's final reply: JSON --output-format's response, or plain stdout."""
+    s = (stdout or "").strip()
+    if s.startswith("{"):
+        try:
+            return json.loads(s.splitlines()[-1]).get("response") or stdout
+        except json.JSONDecodeError:
+            return stdout
+    return stdout or ""
+
+
+def ask_plan(ctx, upstream, model, task, timeout):
+    """Run awl in Plan mode in the context folder; return (final reply, error)."""
+    binary = awl_bin()
+    if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+        return "", f"no awl binary at {binary}: zig build, or set AWL_BIN"
+    env = dict(os.environ)
+    env.pop("AWL_SYSTEM", None)  # the proposer is not the coding prompt under test
+    env.update(AWL_MODE="plan", AWL_URL=upstream, AWL_MODEL=model)
+    state = os.path.join(ctx, ".awl-state")
+    os.makedirs(state, exist_ok=True)
+    env["XDG_STATE_HOME"] = state
+    try:
+        p = subprocess.run([binary, "-p", task, "--output-format", "json"], cwd=ctx, env=env,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "", "proposer timed out"
+    except OSError as e:
+        return "", f"proposer failed to start: {e}"
+    text = reply_text(p.stdout)
+    if not text and p.returncode:
+        err = (p.stderr or "").strip().splitlines()
+        return "", f"proposer exited {p.returncode}" + (f": {err[-1]}" if err else "")
+    return text, ""
+
+
 def lessons_text(d):
     return open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
 
 
 def parse_answer(text):
-    """(<prompt>, <rationale>) from a proposer or composer reply, or (None, why)."""
     m, why = re.search(r"<prompt>\s*(.*?)\s*</prompt>", text, re.S), re.search(r"<rationale>\s*(.*?)\s*</rationale>", text, re.S)
     if not m:
         return None, "no <prompt> in the answer"
@@ -221,9 +338,7 @@ def model_prefix(start, best):
     return s if best.startswith(s) else best.rstrip()
 
 
-def propose(d, upstream, model, best, rows, rundir):
-    msg = PROPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
-    text = ask_model(upstream, model, [{"role": "user", "content": msg}])
+def accept_proposal(text, best):
     cand, why = parse_answer(text)
     if cand is None:
         return None, why
@@ -429,6 +544,21 @@ def step_k(d, best_p, last, k, model, best, start, rows, rundir, tasks, upstream
     print(json.dumps(rec, indent=1)[:1500])
 
 
+def propose(d, upstream, model, best, rows, rundir, simple=False, timeout=900, step=None, ask=None, plan=None):
+    step = next_ctx_step(d) if step is None else step
+    ctx = write_ctx(d, step, best, rows, rundir)
+    lessons = open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
+    if simple:
+        msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+        text = (ask or ask_model)(upstream, model, [{"role": "user", "content": msg}])
+    else:
+        msg = PROPOSER_PLAN.format(prompt=best, maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+        text, err = (plan or ask_plan)(ctx, upstream, model, msg, timeout)
+        if err and not text:
+            return None, err
+    return accept_proposal(text, best)
+
+
 def lesson(d, text):
     with open(os.path.join(d, "lessons.md"), "a") as f:
         f.write(text.rstrip() + "\n")
@@ -532,7 +662,7 @@ def main():
                 start = open(os.path.join(d, "start.txt")).read() if os.path.exists(os.path.join(d, "start.txt")) else best
                 step_k(d, best_p, last, k, model, best, start, rows, rundir, tasks, upstream, timeout, extra, by)
                 continue
-            got, err = propose(d, upstream, model, best, rows, rundir)
+            got, err = propose(d, upstream, model, best, rows, rundir, simple="--simple" in sys.argv, timeout=timeout)
             if not got:
                 log(d, {"event": "proposal-rejected", "why": err})
                 print("proposal rejected:", err)
