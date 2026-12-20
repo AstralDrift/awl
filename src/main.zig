@@ -82,6 +82,7 @@ const usage =
     \\     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
     \\     AWL_SWITCH_REASONING (keep: old reasoning crosses /model; drop: strip it; default keep)
     \\     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
+    \\     AWL_CHANGES (on: after a command, list files it created, changed or deleted)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
     \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
@@ -266,6 +267,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
     if (sys.getenv("AWL_THINKING")) |s| agent.thinking = !std.mem.eql(u8, s, "off");
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
+    if (sys.getenv("AWL_CHANGES")) |s| @import("undo.zig").changes_on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_REPEAT")) |s| llm.repeat_on = !std.mem.eql(u8, s, "off");
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
     if (sys.getenv("AWL_SWITCH_REASONING")) |s| {

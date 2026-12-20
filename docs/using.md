@@ -214,6 +214,18 @@ only, one chain (so a step commits without a selector request), guards that read
 it. It is off by default: whether a model writes useful plans, and whether that saves tokens without
 losing tasks, is for an A/B ([benchmarks.md](benchmarks.md)).
 
+## Command file changes (AWL_CHANGES)
+
+With `AWL_CHANGES=on`, after a command awl diffs the working directory before and after it ran and
+appends `[changed while it ran: +new.txt, ~src/a.py (you read it), -old.log]`. A rename is
+`old -> new`. At most 20 paths are named; the rest are counted (`and 5 more`). A path the model
+read with `read` is marked `(you read it)`. The note says the files changed while the command ran,
+because you may be editing too. Ignored files are left out, as `/undo`'s trees leave them out.
+
+Plan-mode commands and background jobs get no note. Under `-p` awl takes the trees only when
+this setting is on, so a benchmark can measure it. `/undo` still tracks commands only in the
+TUI. Off by default until an A/B shows it saves requests without losing tasks.
+
 ## Subagents
 
 The model can hand a question to a subagent with the agent tool: the same awl binary, started as

@@ -69,6 +69,16 @@ Linux only (x86_64 and aarch64). The WSL workflow is removed. macOS was never in
 **Arena runs keep task answers away from the proposer and from Terminal-Bench trials** ([#132](https://github.com/AstralDrift/awl/issues/132)).
 `evolve.py` refuses a step when the evidence holds a checker string, expected output or the arena canary.
 Task containers map GitHub and Hugging Face hosts to `127.0.0.1`. terminus-2 and arena harnesses run on the host with those names mapped to `127.0.0.1` for that run only. A raw IP is not blocked by that map. Each arena run keeps its own home and harness state.
+**After a command, list the files it changed (`AWL_CHANGES=on`, opt-in)**. The model is not told
+which files a command created, modified or deleted, so after a test run or a code generator it
+runs `git status` or `ls` to find out. With `AWL_CHANGES=on`, awl diffs the working directory
+before and after the command (`git diff-tree --name-status` in `/undo`'s repository) and appends
+`[changed while it ran: +new.txt, ~src/a.py (you read it), -old.log]`, at most 20 paths, with a
+count for the rest. A path the model read is marked. Plan-mode commands and background jobs are
+skipped. Under `-p` the trees are taken only when the setting is on; `/undo` still tracks
+commands only in the TUI. Off by default until a local A/B on a real model shows it saves
+requests without losing tasks. After Pikachu's change report
+([govijr/Pikachu](https://github.com/govijr/Pikachu)).
 
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
