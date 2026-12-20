@@ -25,6 +25,11 @@ can be trusted (`arena/stats.py`, tested by `python3 arena/test_stats.py`):
   `timeout` and `check` (the task's check said no) are model or harness failures.
 - **Baseline flags:** a median is marked `!` only when it is more than 10% worse than the
   baseline and the gap is larger than the run-to-run spread.
+- **Frontier score:** when a file has two or more harnesses, `report.py` prints a 0-100
+  lift of each harness past the others, weighing pass rate against median tokens
+  (`arena/frontier.py`, tested by `python3 arena/test_frontier.py`). A result scores only
+  for the part of that rectangle no other harness already covers. A tier whose baselines
+  leave under 5% of the area is not scored.
 
 - **Tasks that split the harnesses:** a second pass line over only the tasks where the harnesses
   differ. Tasks every harness passed or every one failed say nothing about the gap, but leaving
@@ -50,6 +55,8 @@ no model.
     python3 arena/run.py t3 --h "awl" --tasks flaky,refactor  # one harness, chosen tasks
     python3 arena/status.py                                   # progress of a running arena
     python3 arena/report.py [results.jsonl] [--accept]        # the table for a finished run
+    python3 arena/frontier.py RESULTS.jsonl [--baseline H ...] [--by tokens|wall]
+    python3 arena/paths.py SESSIONS                           # desire paths in saved session files
 
 - Tiers (`arena/tiers.txt`): `t1` and `t2` are short fixes, `t3` real coding and build tasks,
   `t4` long tasks, `t5` 40 to 100 steps in a small context window, `t6` tasks that stress the
@@ -65,7 +72,19 @@ no model.
   `arena/verify_tasks.sh` proves each check fails on the untouched setup and passes after
   `solve.sh`. Run it after adding or changing a task.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
-  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked).
+  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay under
+  `$XDG_STATE_HOME/awl-arena/` (or the harness home), not in the repository.
+- `arena/paths.py SESSIONS` reads those session files and reports desire paths: bash that
+  redoes `read`, `edit`, `fetch` or a background job; the same command shape in several
+  runs; a sandbox, mode or `no_terminal` refusal followed by a different command that
+  reaches the same goal; and a paving list when a path shows up in at least 3 tasks and
+  2 models. Issue #112's failure miner is a separate script and is not this report.
+  `python3 arena/test_paths.py` checks the detectors on fixtures.
+- Each harness process maps GitHub and Hugging Face hosts to `127.0.0.1` for that run.
+  Task setup and the check stay outside that map. The model proxy stays on `127.0.0.1`.
+  A request to the raw IP is not stopped by the hosts-file map.
+- Every task prompt, checker and expected file carries the canary in `arena/canary.txt`. Adapters
+  strip it before the harness sees the prompt.
 
 Two more scripts run awl on its own repository, in a throwaway clone with no git remote:
 
@@ -88,10 +107,15 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
 
 - The first argument is the agent: `awl`, `pi`, `opencode`, `terminus-2`, `mini-swe-agent` or
   `hermes`. `arena/harbor/awl_agent.py` is awl's Harbor adapter; it uploads the static binary into
-  each task container, and holds fixes for Harbor's mini-swe-agent and Hermes installs.
+  each task container, writes `trajectory.json` (ATIF) from the session after the trial, and holds
+  fixes for Harbor's mini-swe-agent and Hermes installs.
 - Every agent reaches the model through one proxy container that adds the key, logs tokens and
   cost per agent and sends the same `reasoning_effort` for all (`TB_REASONING`, default `medium`).
-  Task containers get no `AGENTS.md`.
+  Task containers get no `AGENTS.md`. The compose overlay maps GitHub and Hugging Face hosts to
+  `127.0.0.1`, so a trial cannot fetch public tests. terminus-2 runs on the host:
+  `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
+  `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
+  `tb_report.py` prints that restriction. Arena harnesses use the same hosts-file map for each run.
 - Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
@@ -131,15 +155,39 @@ can be read against its columns:
 
     python3 arena/evolve.py init NAME                          # start from the built-in system prompt
     python3 arena/evolve.py step NAME --steps 3 --upstream URL # propose, probe, confirm, adopt or reject
+    python3 arena/evolve.py step NAME --k 2 --upstream URL    # K candidates, compose, then the same adopt rule
+    python3 arena/evolve.py step NAME --simple --upstream URL  # one pasted message, for a small window
     python3 arena/evolve.py heldout NAME --upstream URL        # held-out tier t5: best prompt against the start
     python3 arena/evolve.py show NAME
 
-After Harness2's propose / probe / compose. The model under test reads its own failed or slow runs on six tune tasks and proposes one general
-edit to the system prompt (a proposal that names a task or a task file is rejected). The candidate
-runs the tune tasks; if it passes more of them, or as many in at least 5% less time, both prompts
-run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
-`lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
-the proposer. State: `arena/evolve/NAME/`.
+After Harness2's propose / probe / compose. Each step writes the tune runs' logs (pass and fail) to
+`arena/evolve/NAME/ctx/STEP/` with the current prompt, `lessons.md` and the result rows. A log over
+50,000 characters keeps its head and tail; the cap is never under 10,000. By default the proposer is
+awl in Plan mode on that folder, and the `<rationale>` / `<prompt>` answer is parsed from its final
+reply. `--simple` pastes one message instead, for a small window. A proposal that names a task or a
+task file is rejected. The candidate runs the tune tasks; if it passes more of them, or as many in
+at least 5% less time, both prompts run again, and it is adopted only if that still holds with both
+runs pooled. Adopted and rejected edits go to `lessons.md` with their numbers, and the proposer sees
+them next time. Tier t5 is never shown to the proposer. State: `arena/evolve/NAME/`.
+
+`--k K` proposes K candidates from the same evidence, probes each once, then asks for one composed
+prompt. Candidates alternate two roles: **general** (how to work: tools, checking, finishing) and
+**model** (what this model gets wrong; suffix only, so `profile` can ship it). Each role is told what
+the other owns. The composer may answer `KEEP`; the best prompt then stays. A composed prompt is
+adopted only under the same pooled rule. Without `--k`, a step still proposes one edit. The K=1 vs
+K=2 GPU comparison is a local run, not part of this command.
+Each probed edit writes one
+`lessons.jsonl` record: the prompt diff, per-task paired pass and wall for each run, recoveries and
+regressions, and a verdict (`helped`, `hurt`, `no effect`, or `confounded`). The verdict is `confounded`
+when only one run backs the difference, or the two runs disagree (or one moved and the rerun sat inside
+the 5% band). After the step the model may write one distilled entry (`cue`, `lesson`, `evidence`,
+`confidence`); it is kept only when the evidence cites a record that is not confounded. The proposer
+sees every distilled entry plus the last 10 records. An old `lessons.md` is migrated once. Tier t5 is
+never shown to the proposer. State: `arena/evolve/NAME/`. The 10-step count of repeated hurt or no-effect
+edits is a local measure ([#168](https://github.com/AstralDrift/awl/issues/168)), not part of the offline tests.
+A proposal whose detector fires on most passing runs is rejected. Tier t5 is never shown to
+the proposer. State: `arena/evolve/NAME/`. Session mining: `arena/mine.py` ([arena/README.md](../arena/README.md)).
+Before proposing an edit, evolve scans evidence for checker strings, expected output and the arena canary. A match stops the step.
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

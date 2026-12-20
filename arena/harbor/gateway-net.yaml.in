@@ -1,8 +1,27 @@
 # Harbor compose overlay: also attach the task container to the Local AI gateway's
 # network, where the measuring proxy runs (ufw blocks containers from the host).
+# extra_hosts sinkholes the hosts that serve benchmark data (GitHub, Hugging Face).
+# Measured 2026-12-19: a Terminal-Bench task container on the default bridge reached
+# github.com, raw.githubusercontent.com, huggingface.co and hf.co (HTTP 200).
+# harbor dataset download still runs on the host and is not affected.
 services:
   main:
     networks: [default, gw]
+    extra_hosts:
+      - "github.com:127.0.0.1"
+      - "www.github.com:127.0.0.1"
+      - "api.github.com:127.0.0.1"
+      - "gist.github.com:127.0.0.1"
+      - "raw.githubusercontent.com:127.0.0.1"
+      - "gist.githubusercontent.com:127.0.0.1"
+      - "objects.githubusercontent.com:127.0.0.1"
+      - "codeload.github.com:127.0.0.1"
+      - "huggingface.co:127.0.0.1"
+      - "www.huggingface.co:127.0.0.1"
+      - "hf.co:127.0.0.1"
+      - "cdn-lfs.hf.co:127.0.0.1"
+      - "cdn-lfs.huggingface.co:127.0.0.1"
+      - "cas-bridge.xethub.hf.co:127.0.0.1"
 networks:
   gw:
     external: true

@@ -61,6 +61,16 @@ if touched '^(src/|build\.zig|mise\.toml|arena/(proxy|test_proxy)\.py)'; then
   [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi
+if touched '^arena/(evolve|test_evolve|test_guard|canary|expected|run|report|tb_report|tb)\.|^arena/(adapters|harbor|tasks)/'; then
+  run evolve python3 arena/test_evolve.py
+  run guard python3 arena/test_guard.py
+  run tbreport python3 arena/test_tb_report.py
+fi
+if touched '^(arena/(atif|test_atif)\.py|arena/harbor/awl_agent\.py|tests/e2e\.sh)'; then
+  sess=""
+  [ -f .zig-cache/atif-e2e-session.jsonl ] && sess=.zig-cache/atif-e2e-session.jsonl
+  run atif python3 arena/test_atif.py $sess
+fi
 if [ $rc = 0 ]; then
   rm -rf "$out"
   echo "VERIFY PASS"

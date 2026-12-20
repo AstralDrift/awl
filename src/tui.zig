@@ -1482,6 +1482,17 @@ fn command(text: []const u8) ?bool {
             tools.agyModel(std.mem.trim(u8, arg[5..], " \t"), &o);
         } else o.print("unknown: /agy {s} (/agy, or /agy model [NAME])", .{arg});
         ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
+    } else if (eq(u8, text, "/quota") or std.mem.startsWith(u8, text, "/quota ")) {
+        const quota = @import("quota.zig");
+        const arg = std.mem.trim(u8, text[6..], " \t");
+        var o = Buf.init(1 << 20);
+        defer o.free();
+        if (eq(u8, arg, "doctor")) {
+            _ = quota.doctor(&o) catch o.add("[interrupted]");
+        } else if (std.meta.stringToEnum(quota.Window, if (arg.len == 0) "7d" else arg)) |w| {
+            _ = quota.panel(w, &o) catch o.add("[interrupted]");
+        } else o.print("unknown: /quota {s} (/quota [24h|7d|30d], or /quota doctor)", .{arg});
+        ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
     } else if (eq(u8, text, "/mcp")) {
         const mcp = @import("mcp.zig");
         mcp.ready();
@@ -1685,10 +1696,41 @@ fn countSubs() void {
     ui.subs = agents.subsRunning(session.path);
 }
 
+/// Wait for a dashboard key, or for a session-directory event. False: timeout or inotify
+/// (the view refreshes). Copy on select still runs through `sys.event`.
+fn dashWait(ms: i32) sys.Error!bool {
+    const ino = dash.waitFd();
+    const deadline = sys.nowNs() + @as(u64, @intCast(@max(ms, 0))) * std.time.ns_per_ms;
+    while (true) {
+        var p = [4]linux.pollfd{
+            .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+            sys.eventPoll(),
+            .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 },
+        };
+        const left: i32 = if (ms < 0) -1 else @intCast(std.math.divCeil(u64, deadline -| sys.nowNs(), std.time.ns_per_ms) catch 0);
+        const n = sys.check(linux.poll(&p, 4, left)) catch |e| {
+            if (e == error.Interrupted) continue;
+            return e;
+        };
+        if (n == 0) return false;
+        if (p[2].revents != 0) _ = sys.runEvent();
+        if (p[1].revents != 0) {
+            sys.drainSignals();
+            return error.Interrupted;
+        }
+        if (p[0].revents != 0) return true;
+        if (p[3].revents != 0) return false;
+    }
+}
+
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
-    if (ed.in_i == ed.in_n and !(http.wait(sys.stdin, ms) catch return .eof)) return .none;
+    if (ed.in_i == ed.in_n) {
+        const ready = if (dash.waitFd() < 0) http.wait(sys.stdin, ms) catch return .eof else dashWait(ms) catch return .eof;
+        if (!ready) return .none;
+    }
     const c = ed.byte() orelse return .eof;
     if (ed.pasting) {
         const t = paste.feed(c) orelse {
@@ -2022,6 +2064,7 @@ const commands = [_]Cmd{
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
     .{ .name = "/agy", .arg = "[model NAME]", .desc = "agy: signed in, quota, model" },
+    .{ .name = "/quota", .arg = "[7d|doctor]", .desc = "accounts: used and left" },
     .{ .name = "/mcp", .desc = "MCP servers and their tools" },
     .{ .name = "/compact", .desc = "summarize to free up context" },
     .{ .name = "/full", .desc = "full-screen mode on or off" },
@@ -2201,7 +2244,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 38) else 52); // 80 columns: one row per command; 38 and 52 with /agy, /advisor and /mcp
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 39) else 53); // 80 columns: one row per command; 39 and 53 with /agy, /quota, /advisor and /mcp
     }
 }
 

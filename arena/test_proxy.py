@@ -185,5 +185,111 @@ with tempfile.TemporaryDirectory() as w:
     r = subprocess.run(rep + [a, c], capture_output=True, text=True)
     check("report: files of different recipes refused", r.returncode != 0 and "different tiers or models" in r.stderr, r.stdout + r.stderr)
 
+# switch mode (#116): after step k the proxy swaps the model and keeps the transcript
+with tempfile.TemporaryDirectory() as w:
+    sa, sb = os.path.join(w, "a.json"), os.path.join(w, "b.json")
+    json.dump([{"content": "from-a", "usage": {"prompt_tokens": 10, "completion_tokens": 2}},
+               {"content": "from-a", "usage": {"prompt_tokens": 11, "completion_tokens": 2}},
+               {"content": "from-a", "usage": {"prompt_tokens": 12, "completion_tokens": 2}}], open(sa, "w"))
+    json.dump([{"content": "from-b", "usage": {"prompt_tokens": 20, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 0}}}], open(sb, "w"))
+    loga, logb, out = os.path.join(w, "a.jsonl"), os.path.join(w, "b.jsonl"), os.path.join(w, "proxy")
+    fa, pa = start([sys.executable, os.path.join(REPO, "tests/fake_sse.py"), sa, "--log", loga])
+    fb, pb = start([sys.executable, os.path.join(REPO, "tests/fake_sse.py"), sb, "--log", logb])
+    keyfile = os.path.join(w, "first-key")
+    open(keyfile, "w").write("first-only")
+    proxy, pport = start([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", f"http://127.0.0.1:{pa}",
+                          "--key-file", keyfile, "--out", out, "--switch-after", "2", "--switch-to", "model-b",
+                          "--switch-upstream", f"http://127.0.0.1:{pb}", "--switch-reasoning", "keep"])
+    try:
+        def chat(run, reasoning=None):
+            msg = {"role": "user", "content": "hi"}
+            messages = [msg]
+            if reasoning:
+                messages = [{"role": "user", "content": "hi"},
+                            {"role": "assistant", "content": "", "reasoning_content": reasoning,
+                             "tool_calls": [{"id": "c", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
+                            {"role": "tool", "tool_call_id": "c", "content": "ok"}]
+            body = json.dumps({"model": "model-a", "messages": messages}).encode()
+            return urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{pport}/run/{run}/v1/chat/completions", body,
+                {"Authorization": "Bearer client", "Content-Type": "application/json"})).read().decode()
+
+        t1, t2, t3 = chat("sw"), chat("sw"), chat("sw", "old plan")
+        check("switch: first two replies come from the starting upstream",
+              "from" in t1 and "-a" in t1 and "from" in t2 and "-a" in t2, (t1, t2))
+        check("switch: the third reply comes from the second upstream", "from" in t3 and "-b" in t3, t3)
+        ua = [json.loads(l) for l in open(loga)]
+        ub = [json.loads(l) for l in open(logb)]
+        check("switch: credentials stay with the original upstream", ua[0]["_auth"] == "Bearer first-only" and not ub[0].get("_auth"))
+        check("switch: first two requests keep the starting model", [u.get("model") for u in ua] == ["model-a", "model-a"], ua)
+        check("switch: later request names --switch-to and keeps the transcript",
+              ub and ub[0].get("model") == "model-b" and any(m.get("reasoning_content") == "old plan" for m in ub[0]["messages"]), ub[0] if ub else None)
+        recs = [json.loads(l) for l in open(os.path.join(out, "sw.jsonl"))]
+        check("switch: records name the model and mark the swap",
+              [r.get("switched") for r in recs] == [False, False, True] and recs[2].get("model") == "model-b", recs)
+    finally:
+        proxy.kill()
+        fa.kill()
+        fb.kill()
+
+    # drop: reasoning written before the switch is stripped; keep already checked above
+    fa, pa = start([sys.executable, os.path.join(REPO, "tests/fake_sse.py"), sa, "--log", loga])
+    fb, pb = start([sys.executable, os.path.join(REPO, "tests/fake_sse.py"), sb, "--log", logb])
+    open(loga, "w").close()
+    open(logb, "w").close()
+    proxy, pport = start([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", f"http://127.0.0.1:{pa}",
+                          "--out", out, "--switch-after", "1", "--switch-to", "model-b",
+                          "--switch-upstream", f"http://127.0.0.1:{pb}", "--switch-reasoning", "drop"])
+    try:
+        body = json.dumps({"model": "model-a", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{pport}/run/dr/v1/chat/completions", body, {"Content-Type": "application/json"})).read()
+        body = json.dumps({"model": "model-a", "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "", "reasoning_content": "secret plan",
+             "tool_calls": [{"id": "c", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c", "content": "ok"}]}).encode()
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{pport}/run/dr/v1/chat/completions", body, {"Content-Type": "application/json"})).read()
+        ub = [json.loads(l) for l in open(logb)]
+        asst = [m for m in ub[0]["messages"] if m.get("role") == "assistant"]
+        check("switch drop: reasoning written before the switch is stripped",
+              ub[0].get("model") == "model-b" and asst and all("reasoning_content" not in m for m in asst), ub[0] if ub else None)
+    finally:
+        proxy.kill()
+        fa.kill()
+        fb.kill()
+
+    # a task (or run.py) can name the turn in OUT/<id>.switch
+    fa, pa = start([sys.executable, os.path.join(REPO, "tests/fake_sse.py"), sa, "--log", loga])
+    proxy, pport = start([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", f"http://127.0.0.1:{pa}",
+                          "--out", out])
+    try:
+        os.makedirs(out, exist_ok=True)
+        open(os.path.join(out, "tf.switch"), "w").write("1 model-z\n")
+        body = json.dumps({"model": "model-a", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{pport}/run/tf/v1/chat/completions", body, {"Content-Type": "application/json"})).read()
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{pport}/run/tf/v1/chat/completions", body, {"Content-Type": "application/json"})).read()
+        ua = [json.loads(l) for l in open(loga)][-2:]
+        check("switch: a run's .switch file names the turn and the next model",
+              [u.get("model") for u in ua] == ["model-a", "model-z"], ua)
+    finally:
+        proxy.kill()
+        fa.kill()
+
+# report.py: switch columns appear when a results row carries them
+with tempfile.TemporaryDirectory() as w:
+    f = os.path.join(w, "sw.jsonl")
+    rows = [{"meta": True, "tier": "t4", "model": "m", "switch_to": "n", "switch_after": "2"}] + [
+        {"harness": "awl", "task": "issues", "rep": 0, "success": True, "why": "", "wall_s": 1.0,
+         "switch_to": "n", "tools_before": 3, "tools_after": 4, "prompt_before": 100, "prompt_after": 200,
+         "cache_miss_before": 1, "cache_miss_after": 1, "refused_before": 0, "refused_after": 1}]
+    open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "report.py"), f], capture_output=True, text=True)
+    check("report: switch columns print before/after tools, prompt tokens, cache misses, refusals",
+          r.returncode == 0 and "switch (before / after" in r.stdout and "3/4" in r.stdout and "100/200" in r.stdout, r.stdout + r.stderr)
+
 print(f"test_proxy: {'all ok' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

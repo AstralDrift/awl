@@ -16,6 +16,8 @@ agy's sign-in or entitlement directly, so awl's own requests cannot run on the s
    seat choose Use Business Account. Headless runs reuse that login.
 2. Start awl. If it finds agy, the model gets the agy tool. `/agy` shows which agy awl found,
    the model its calls run on, whether it is signed in (`agy login --status`) and its quota (`agy usage`).
+   With a Google Cloud account set up, `/quota` shows the project's tokens, limits and throttling beside
+   it, and a quota error from agy tells the model how close the project is ([quota.md](quota.md)).
 
 Then ask for it, for example: `› have agy write the migration for the new column, then review it`.
 The model calls agy when you ask for agy, Antigravity or Gemini, or for work on your seat.
@@ -79,6 +81,7 @@ awl runs, in the folder it started in:
 
 awl can also talk to Gemini directly as an OpenAI-compatible server, billed per token by Google:
 set `AWL_URL` to `https://generativelanguage.googleapis.com/v1beta/openai` with `AWL_KEY` (a Gemini
-API key), or to your Google Cloud project's endpoint with `AWL_KEY_CMD='gcloud auth print-access-token'`.
+API key), or to your Google Cloud project's endpoint with `AWL_KEY_CMD='gcloud auth print-access-token'`
+(`AWL_URL=gcp` builds that endpoint from the accounts file, [quota.md](quota.md)).
 Gemini's thought signatures go back with their tool calls on any `*.googleapis.com` host. That route
 does not use a seat; the agy tool does.

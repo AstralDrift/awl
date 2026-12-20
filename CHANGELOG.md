@@ -22,6 +22,23 @@ passes it on request: `arena/run.py --deadline M` gives awl the timeout less M s
 failing request is not retried past the stop point (the run goes on to the report) and the report is not retried or
 waited on past the deadline itself, so a server that is down near the end cannot hold awl past it; `@0` is refused;
 the meter's time counts from where the deadline does; a typo in `AWL_TB_DEADLINE` only loses the deadline.
+**Evolve lessons are per-edit records with a verdict** ([#128](https://github.com/AstralDrift/awl/issues/128)).
+`arena/evolve.py` writes `lessons.jsonl` instead of appending to `lessons.md`. Each probed edit records the prompt diff, paired pass and wall per task, recoveries and regressions, and a verdict: `helped`, `hurt`, `no effect`, or `confounded`. The verdict is `confounded` when only one run backs the difference or the rerun does not repeat it. The proposer sees every distilled entry plus the last 10 records. An old `lessons.md` is migrated once. The 10-step measure of repeated hurt or no-effect edits is local work ([#168](https://github.com/AstralDrift/awl/issues/168)).
+**Arena session mining (`arena/mine.py`)** ([#112](https://github.com/AstralDrift/awl/issues/112)).
+`arena/mine.py` reads awl session files and prints, per detector, hits, hit rate per run, pass rate with and
+without a hit when a results file gives a verdict, and sample `file:step` citations. The detectors cover a
+re-read after edit, `status: invalid` by tool and missing key, a background `&` with no redirect followed by
+`curl` 000, a cut bash result followed by "not found" without reading the log, a repeated edit-miss, loop-detector
+notes, max-steps endings, and a final question under `-p`. `arena/README.md` holds the rules for using a
+detector. `evolve.py` writes paired recoveries and regressions to `lessons.md` and rejects a proposal whose
+detector fires on most passing runs. The last month of arena sessions is not mined here
+([#162](https://github.com/AstralDrift/awl/issues/162)).
+**A mid-session model switch can drop the old model's reasoning** ([#116](https://github.com/AstralDrift/awl/issues/116)).
+`/model` and Ctrl-P keep the conversation. With the default `AWL_KEEP_REASONING`, each earlier turn still
+went back with `reasoning_content` written by the old model. `AWL_SWITCH_REASONING=keep|drop` chooses:
+`keep` (the default) leaves that as it is; `drop` strips `reasoning_content` from turns written before
+the switch. The session file gets a `model` record with `from`, `to` and `step`. The default stays
+`keep` until the live switch A/B in [#166](https://github.com/AstralDrift/awl/issues/166).
 
 **`awl -p` stops before its first request when the sandbox cannot run commands** ([#159](https://github.com/AstralDrift/awl/pull/159)).
 In a container without bubblewrap, or where it cannot start (a benchmark's task container, a CI job), `awl -p`
@@ -38,6 +55,46 @@ has what to set in a benchmark or CI container and what `AWL_SANDBOX=off` leaves
 adapter sets `AWL_SANDBOX=off` after the host's settings, so a host's own `AWL_SANDBOX` no longer reaches the task
 container. Breaking for an embedder that runs `awl -p` where bubblewrap cannot start and wants the run with every
 command refused (read, write and edit only, as inside an outer sandbox that cannot nest it): set `AWL_SANDBOX=on`.
+**CI reports binary size and no longer fails the build for it. WSL and macOS are not maintained** ([#193](https://github.com/AstralDrift/awl/pull/193)).
+A small static binary is still the aim. `tests/check.sh` still prints the size, and a source
+commit still names a size, RSS, or startup figure. A larger binary does not fail `zig build check`
+or CI. Pull-request CI runs the end-to-end suite and the sandbox suite as separate jobs, so they
+run at the same time. On a pull request the release job builds the shipped bytes and runs
+`tests/check.sh`; the full suites on those bytes run on `main`, nightly, and by hand. CI is native
+Linux only (x86_64 and aarch64). The WSL workflow is removed. macOS was never in CI.
+**`arena/evolve.py step --k` proposes several candidates, then composes one prompt** ([#129](https://github.com/AstralDrift/awl/issues/129)).
+`--k K` asks for K edits from the same evidence and probes each once. It then asks for one composition. The general role edits how awl works. The model role edits only a profile suffix. The composer may answer `KEEP`. A composed prompt uses the same pooled adopt rule as a single edit. A step without `--k` still proposes one edit. The K=1 vs K=2 GPU comparison is [#169](https://github.com/AstralDrift/awl/issues/169).
+
+
+**Arena runs keep task answers away from the proposer and from Terminal-Bench trials** ([#132](https://github.com/AstralDrift/awl/issues/132)).
+`evolve.py` refuses a step when the evidence holds a checker string, expected output or the arena canary.
+Task containers map GitHub and Hugging Face hosts to `127.0.0.1`. terminus-2 and arena harnesses run on the host with those names mapped to `127.0.0.1` for that run only. A raw IP is not blocked by that map. Each arena run keeps its own home and harness state.
+**After a command, list the files it changed (`AWL_CHANGES=on`, opt-in)**. The model is not told
+which files a command created, modified or deleted, so after a test run or a code generator it
+runs `git status` or `ls` to find out. With `AWL_CHANGES=on`, awl diffs the working directory
+before and after the command (`git diff-tree --name-status` in `/undo`'s repository) and appends
+`[changed while it ran: +new.txt, ~src/a.py (you read it), -old.log]`, at most 20 paths, with a
+count for the rest. A path the model read is marked. Plan-mode commands and background jobs are
+skipped. Under `-p` the trees are taken only when the setting is on; `/undo` still tracks
+commands only in the TUI. Off by default until a local A/B on a real model shows it saves
+requests without losing tasks. After Pikachu's change report
+([govijr/Pikachu](https://github.com/govijr/Pikachu)).
+**Background agents and the agents view wake on file events** ([#122](https://github.com/AstralDrift/awl/issues/122)).
+A background agent waiting for approval checked `<session>.answer` every 300 ms, so a yes sat idle for up to that long.
+The agents view re-read live states every 250 ms and the session list every 2 s, and both woke while nothing changed.
+The agent now watches the session directory for the answer file and the view watches it for new, moved and deleted
+files and for writes to the `.live` files. Without inotify the agent checks every 5 s and the view keeps the old intervals
+as a fallback (a crash releases a lock without writing).
+**Sessions export as ATIF trajectories** ([#111](https://github.com/AstralDrift/awl/issues/111)).
+`python3 arena/atif.py SESSION.jsonl` maps one session file to one ATIF-v1.7 trajectory: agent
+`awl` with version, commit, model and tool schemas; user and agent steps; tool calls matched to
+results by the first unused message with the same id; per-step prompt, completion, cached and
+reasoning tokens and duration; totals; subagents embedded with their own `trajectory_id`. Records
+ATIF has no field for (tool status, exit, job, approval, context reset or summary, end outcome)
+go in `extra`. A compacted, reset or rewound run keeps every message line. The converter is
+`arena/atif.py`, not the awl binary: the release size budget has little room, and Harbor converts
+on the host after the trial. The Harbor adapter writes `trajectory.json`, declares `atif=True`, and fills token counts.
+Cost is filled when a proxy log with a `cost` field sits beside the trial.
 
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off

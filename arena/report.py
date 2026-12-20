@@ -8,8 +8,9 @@ Medians use passing runs only (a timeout would otherwise dominate); pass is over
 infra failures (a run that stalled or sent no model request: arena/stats.py), which are counted
 apart. A metric more than 10% worse than the baseline is flagged only when the gap is also larger
 than the run-to-run spread (median absolute deviation for medians, the minimum detectable effect
-for the pass rate), so one slow run does not turn a cell red. Under the table: each pass rate with
-its 95% Wilson interval, and for every pair of harnesses, the tasks only one of them passed.
+for the pass rate), so one slow run does not turn a cell red. Under the table: the frontier
+score when two or more harnesses ran (arena/frontier.py), then each pass rate with its 95%
+Wilson interval, and for every pair of harnesses, the tasks only one of them passed.
 """
 import glob
 import json
@@ -18,6 +19,7 @@ import statistics
 import sys
 
 import stats
+import frontier
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 files = [a for a in sys.argv[1:] if a.endswith(".jsonl")] or [max(glob.glob(os.path.join(ROOT, "results", "*.jsonl")))]
@@ -31,6 +33,7 @@ meta = metas[0] if metas else {}
 if len({(m.get("tier"), m.get("model"), m.get("recipe", "")) for m in metas}) > 1:
     sys.exit("report: these files ran different tiers or models; report them one at a time")
 color = sys.stdout.isatty()
+print("arena egress: host harnesses map github.com, raw.githubusercontent.com, huggingface.co, hf.co (and related hosts) to 127.0.0.1; a raw IP is not blocked")
 
 # metric, label, format, lower-is-better
 METRICS = [
@@ -98,6 +101,9 @@ for h in harnesses:
         else:
             line += f"{cell:>12}"
     print(line)
+
+if len(harnesses) > 1:
+    frontier.print_scores(rows, meta)
 
 print("\npass rate (95% Wilson interval; infra failures left out and counted apart)")
 for h in harnesses:
@@ -180,6 +186,22 @@ if fails:
         c = Counter(stats.failure_class(r) for r in fails if r["harness"] == h)
         if c:
             print(f"  {h}: " + ", ".join(f"{n} {k}" for k, n in c.most_common()))
+if any(r.get("switch_to") or r.get("tools_after") is not None for r in rows):
+    print("\nswitch (before / after the proxy swapped the model)")
+    print(f"{'harness':8} {'pass':>8} {'tools':>14} {'prompt tok':>18} {'cache miss':>14} {'refused':>12}")
+    for h in harnesses:
+        rs = [r for r in rows if r["harness"] == h]
+        if not rs:
+            continue
+        def med(k):
+            vals = [float(r.get(k, 0) or 0) for r in rs]
+            return statistics.median(vals) if vals else 0
+        print(f"{h:8} {sum(r['success'] for r in rs)}/{len(rs):<5} "
+              f"{med('tools_before'):.0f}/{med('tools_after'):.0f}     "
+              f"{med('prompt_before'):.0f}/{med('prompt_after'):.0f}        "
+              f"{med('cache_miss_before'):.0f}/{med('cache_miss_after'):.0f}     "
+              f"{med('refused_before'):.0f}/{med('refused_after'):.0f}")
+
 print("\nmain MB = harness process only; tree MB = harness + its children (tools, workers). ! = >10% worse than baseline and past the run-to-run spread.")
 
 if "--accept" in sys.argv:

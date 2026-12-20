@@ -70,6 +70,81 @@ fn flash(bad: bool, comptime f: []const u8, a: anytype) void {
 pub var busy = false;
 var last_scan: u64 = 0;
 var last_live: u64 = 0;
+var ino: sys.fd_t = -1; // session directory; -1: poll on the old intervals
+var watch_live = false;
+var watch_list = false;
+
+/// The inotify fd the view waits on with the keys (-1: none).
+pub fn waitFd() sys.fd_t {
+    return ino;
+}
+
+/// How long the key wait may sleep. Spinner frames stay at 100 ms. With inotify the idle
+/// wait is the scan fallback; without it, the old 400 ms poll.
+pub fn waitMs() i32 {
+    if (spinning()) return 100;
+    if (pending_n > 0 and sys.nowNs() < pending_until) return 300; // a just-started agent: same as the old scan
+    if (ino >= 0) return if (all_folders) 4000 else 2000;
+    return 400;
+}
+
+fn stopWatch() void {
+    if (ino >= 0) sys.close(ino);
+    ino = -1;
+    watch_live = false;
+    watch_list = false;
+}
+
+fn startWatch() void {
+    stopWatch();
+    var db: [400]u8 = undefined;
+    const d = session.dirPath(&db) orelse return;
+    const mask = linux.IN.CREATE | linux.IN.DELETE | linux.IN.MOVED_FROM | linux.IN.MOVED_TO |
+        linux.IN.CLOSE_WRITE | linux.IN.MODIFY | linux.IN.DELETE_SELF | linux.IN.MOVE_SELF |
+        linux.IN.ONLYDIR | linux.IN.DONT_FOLLOW;
+    ino = agents.watchDir(d, mask);
+}
+
+fn drainWatch() void {
+    if (ino < 0) return;
+    var rewatch = false;
+    var b: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined;
+    while (true) {
+        const rc = linux.read(ino, &b, b.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {
+                if (rc == 0) {
+                    rewatch = true;
+                    watch_list = true;
+                    watch_live = true;
+                    break;
+                }
+                var off: usize = 0;
+                while (off + @sizeOf(linux.inotify_event) <= rc) {
+                    const ev: *const linux.inotify_event = @ptrCast(@alignCast(&b[off]));
+                    off += @sizeOf(linux.inotify_event) + ev.len;
+                    if (ev.mask & (linux.IN.Q_OVERFLOW | linux.IN.DELETE_SELF | linux.IN.MOVE_SELF | linux.IN.IGNORED) != 0) {
+                        watch_list = true;
+                        watch_live = true;
+                        if (ev.mask & (linux.IN.DELETE_SELF | linux.IN.MOVE_SELF | linux.IN.IGNORED) != 0) rewatch = true;
+                        continue;
+                    }
+                    const name = ev.getName() orelse continue;
+                    const created = ev.mask & (linux.IN.CREATE | linux.IN.DELETE | linux.IN.MOVED_FROM | linux.IN.MOVED_TO) != 0;
+                    if (std.mem.endsWith(u8, name, ".live")) {
+                        watch_live = true;
+                        if (created) watch_list = true;
+                    } else if (created or std.mem.endsWith(u8, name, ".jsonl") or std.mem.endsWith(u8, name, ".title")) {
+                        watch_list = true;
+                    }
+                }
+            },
+            .INTR => continue,
+            else => break,
+        }
+    }
+    if (rewatch) startWatch();
+}
 
 pub fn run(next: Next) Action {
     open();
@@ -81,7 +156,7 @@ pub fn run(next: Next) Action {
 pub fn loop(next: Next) Action {
     while (true) {
         draw();
-        if (feed(next(if (spinning()) 100 else 400))) |a| return a;
+        if (feed(next(waitMs()))) |a| return a;
         refresh();
     }
 }
@@ -107,11 +182,13 @@ pub fn open() void {
     }
     last_scan = sys.nowNs();
     last_live = last_scan;
+    startWatch();
 }
 
 /// Give the screen back.
 pub fn close() void {
     on = false;
+    stopWatch();
     out("\x1b[0m\x1b[H\x1b[2J\x1b[?25h");
     if (!screen.on) out("\x1b[?1049l");
     rows_mem.free();
@@ -136,17 +213,22 @@ pub fn tick() void {
     draw();
 }
 
-/// Re-read what moves: live states often, the list now and then.
+/// Re-read what moves: on a session-directory event, else on the old intervals as a fallback
+/// (a crash releases a lock without writing the status file).
 fn refresh() void {
+    drainWatch();
     const now = sys.nowNs();
-    if (now -| last_live > 250 * std.time.ns_per_ms) {
+    const live_every: u64 = if (ino >= 0) 2000 else 250;
+    if (watch_live or watch_list or now -| last_live > live_every * std.time.ns_per_ms) {
         last_live = now;
+        watch_live = false;
         for (rows) |*r| if (r.has_live) r.refreshLive();
         rebuild();
     }
     const every: u64 = if (pending_n > 0 and now < pending_until) 300 else if (all_folders) 4000 else 2000;
-    if (now -| last_scan > every * std.time.ns_per_ms) {
+    if (watch_list or now -| last_scan > every * std.time.ns_per_ms) {
         last_scan = now;
+        watch_list = false;
         rescan();
     }
 }

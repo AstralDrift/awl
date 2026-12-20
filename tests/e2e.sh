@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING AWL_CHANGES AWL_PLAN AWL_ACCOUNTS
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -309,6 +309,87 @@ t = [x["content"] for x in r[4]["messages"] if x["role"] == "tool"]
 assert t[0].startswith("one\n") and "[then" not in t[0], t[0]
 calls = [c["function"]["arguments"] for m in r[4]["messages"] if m["role"] == "assistant" for c in m.get("tool_calls", [])]
 assert '"then"' in calls[0], calls
+EOF2
+stop
+
+# 2f. AWL_CHANGES=on: after a command, list files created, modified, deleted or renamed; flag a
+# file the model read; cap at 20 paths. Off (the default): no note, and -p takes no trees.
+# Plan-mode commands and background jobs get no note.
+mkdir -p "$W/chp"
+printf 'one\n' >"$W/chp/a.py"
+printf 'gone\n' >"$W/chp/old.log"
+printf 'mv\n' >"$W/chp/from.txt"
+cat >"$W/ch.json" <<'EOF2'
+[{"tool_calls":[{"name":"read","arguments":{"path":"a.py"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"printf 'two\\n' >a.py; echo n >new.txt; rm old.log; mv from.txt to.txt"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"i=1; while [ $i -le 25 ]; do echo $i >f$i.txt; i=$((i+1)); done"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"true"}}]},
+ {"content":"changes done"}]
+EOF2
+serve "$W/ch.json"
+out=$(cd "$W/chp" && "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "AWL_CHANGES off: a command's result does not list the files it changed" || bad "AWL_CHANGES off" "$out"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "changes done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+assert all("[changed while it ran:" not in x for x in t), t
+EOF2
+[ ! -d "$W/state/awl/sessions/undo" ] && ok "AWL_CHANGES off under -p: no undo trees" || bad "AWL_CHANGES off trees" "$(ls "$W/state/awl/sessions/undo" 2>&1)"
+stop
+
+mkdir -p "$W/chon" "$W/chstate"
+printf 'one\n' >"$W/chon/a.py"
+printf 'gone\n' >"$W/chon/old.log"
+printf 'mv\n' >"$W/chon/from.txt"
+serve "$W/ch.json"
+out=$(cd "$W/chon" && AWL_CHANGES=on XDG_STATE_HOME=$W/chstate "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/chon" <<'EOF2' && ok "AWL_CHANGES=on: create, modify, delete, rename, a file the model read, over 20 paths; no note when nothing changed" || bad "AWL_CHANGES on" "$out"
+import budget, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "changes done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+assert "[changed while it ran:" in t[1], t[1]
+assert "+new.txt" in t[1] and "~a.py (you read it)" in t[1] and "-old.log" in t[1] and "from.txt -> to.txt" in t[1], t[1]
+assert t[2].count("+f") == 20 and ", and 5 more]" in t[2], t[2]
+assert "[changed while it ran:" not in t[3], t[3]
+assert os.path.exists(sys.argv[3] + "/new.txt") and os.path.exists(sys.argv[3] + "/to.txt")
+EOF2
+[ -d "$W/chstate/awl/sessions/undo" ] && ok "AWL_CHANGES=on under -p: trees are taken" || bad "AWL_CHANGES on trees" "no undo repository"
+stop
+
+# a background job: -p waits for it and asks again, so this script has a reply after the job notice
+mkdir -p "$W/chbg" "$W/chbgstate"
+cat >"$W/chbg.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo bg >bg.txt","background":true}}]},
+ {"content":"bg waiting"},
+ {"content":"bg done"}]
+EOF2
+serve "$W/chbg.json"
+out=$(cd "$W/chbg" && AWL_CHANGES=on XDG_STATE_HOME=$W/chbgstate "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "AWL_CHANGES=on: a background job gets no change note" || bad "AWL_CHANGES background" "$out"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "bg waiting\nbg done", sys.argv[2]
+t = [budget.strip(x["content"]) for req in r for x in req["messages"] if x["role"] == "tool"]
+assert t and t[0].startswith("started background job ") and all("[changed while it ran:" not in x for x in t), t
+EOF2
+stop
+
+mkdir -p "$W/chplan" "$W/chplanstate"
+echo x >"$W/chplan/keep.txt"
+cat >"$W/chplan.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"ls"}}]},
+ {"content":"plan done"}]
+EOF2
+serve "$W/chplan.json"
+out=$(cd "$W/chplan" && AWL_CHANGES=on AWL_MODE=plan XDG_STATE_HOME=$W/chplanstate "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && [ ! -d "$W/chplanstate/awl/sessions/undo" ] && ok "AWL_CHANGES=on in plan mode: no change note and no trees" || bad "AWL_CHANGES plan" "$out $(ls "$W/chplanstate/awl/sessions" 2>&1)"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "plan done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+assert t and "[changed while it ran:" not in t[0], t
 EOF2
 stop
 
@@ -2173,6 +2254,10 @@ serve "$W/keep3.json"
 out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; a=[m for m in r[3]['messages'] if m['role']=='assistant']; assert [m.get('reasoning_content') for m in a]==['first thought','second \"quoted\" thought\\\\','third thought'], a" "$LOG" && ok "default keeps every turn's reasoning" || bad "keep reasoning default" "$out"
 stop
+# AWL_SWITCH_REASONING: keep is the default; a value that is neither keep nor drop is exit 2
+AWL_SWITCH_REASONING=nope "$AWL" -p hi >/dev/null 2>"$W/sw.err"; rc=$?
+[ $rc -eq 2 ] && grep -q 'AWL_SWITCH_REASONING must be keep or drop' "$W/sw.err" && ok "AWL_SWITCH_REASONING other than keep or drop is exit 2" || bad "switch reasoning bad value" "rc=$rc $(cat "$W/sw.err")"
+
 # grep and find are not tools: a model that still calls them (from an old session) is pointed at bash
 echo '[{"tool_calls":[{"name":"grep","arguments":{"path":"config.json","ignore_case":true}},{"name":"find","arguments":{"pattern":"*.py"}}]},{"content":"stale ok"}]' >"$W/stale.json"
 serve "$W/stale.json"
@@ -2799,6 +2884,24 @@ assert row["file"] == sys.argv[3] and row["prompts"] == 1 and row["tool_calls"] 
 assert row["timed_out"] == 1 and row["refused"] == 1 and row["declined"] == 1 and row["files_written"] == ["notes.txt"], row
 assert row["tokens_in"] == 306 and row["tokens_out"] == 30 and row["ui"] == "bg" and row["first_prompt"] == "tidy the project", row
 EOF
+# ATIF export of this session: arena/atif.py (the converter is not in the binary: size budget)
+mkdir -p "$HERE/../.zig-cache"
+python3 "$HERE/../arena/atif.py" "$LG" -o "$W/lg/trajectory.json" && python3 - "$W/lg/trajectory.json" "$LG" <<'EOF' && ok "atif: the e2e session converts to ATIF-v1.7" || bad "atif e2e session" "$(head -c 400 "$W/lg/trajectory.json" 2>/dev/null)"
+import json, sys
+t = json.load(open(sys.argv[1]))
+assert t["schema_version"] == "ATIF-v1.7" and t["agent"]["name"] == "awl", t["agent"]
+assert t["steps"][0]["source"] == "user" and t["steps"][0]["message"] == "tidy the project", t["steps"][0]
+agent = next(s for s in t["steps"] if s["source"] == "agent" and s.get("tool_calls"))
+assert len(agent["tool_calls"]) == 6 and agent["tool_calls"][0]["function_name"] == "bash", agent["tool_calls"]
+assert agent["observation"]["results"][0]["source_call_id"] == agent["tool_calls"][0]["tool_call_id"]
+assert t["final_metrics"]["total_prompt_tokens"] == 306 and t["final_metrics"]["total_steps"] == len(t["steps"]), t["final_metrics"]
+assert t["extra"]["end"]["outcome"] == "done", t["extra"].get("end")
+EOF
+cp "$LG" "$HERE/../.zig-cache/atif-e2e-session.jsonl"
+# Harbor's ATIF validator runs in CI after this suite (harbor is not a local test dep).
+if python3 -c "import harbor.utils.trajectory_validator" 2>/dev/null; then
+  python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" >/dev/null && ok "atif: Harbor validator accepts the e2e session" || bad "atif Harbor validator" "$(python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" 2>&1 | tail -5)"
+fi
 # filters: a day, this folder, text
 out=$(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log today --here -g "RM -RF" | mask | tail -n +2)
 want='   1  DATE TIME  DUR proj              fake-model              1     6     1     336  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]
@@ -4212,6 +4315,93 @@ done
 [ "$r" = WROTE ] && ok "mcp: AWL_MCP in /tmp or a cache leaves that folder writable" || bad "mcp config in tmp" "$c: $r"
 rm -rf "${D:?}/mh" "${D:?}/msh" "${D:?}/mph" "${D:?}/mlk" "${D:?}/mother" "${D:?}"/ml[1-9] "${D:?}/ml10" "${D:?}/pad"
 export XDG_STATE_HOME=$W/state
+stop
+
+# 8b. quota: the accounts file's Google Cloud project, read through a fake of BigQuery, Cloud Monitoring
+# and Service Usage (tests/fake_gcp.py); awl quota, its JSON, doctor, the quota tool, AWL_URL=gcp
+Q=$W/quota
+# the config outside /tmp: a file the model's commands can write is not read (its token_cmd runs as you)
+QC=$D/quota-cfg
+mkdir -p "$Q" "$QC/awl"
+gcp_serve() { # gcp_serve MODE: sets GPORT, GLOG, GPID
+  [ -n "${GPID:-}" ] && { kill "$GPID" 2>/dev/null; wait "$GPID" 2>/dev/null; }
+  GLOG=$(mktemp "$W/gcp.XXXXXX")
+  python3 "$HERE/fake_gcp.py" --log "$GLOG" --mode "$1" >"$Q/port" &
+  GPID=$!
+  for _ in $(seq 250); do [ -s "$Q/port" ] && break; sleep 0.02; done
+  GPORT=$(cat "$Q/port")
+  : >"$Q/port"
+}
+gcp_serve ok
+printf '{"gcp":{"project":"proj-1","region":"us-east4","usage_table":"ds.usage","token_cmd":"echo tok-gcp","endpoint":"http://127.0.0.1:%s"}}\n' "$GPORT" >"$QC/awl/accounts.json"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 7d --json 2>"$Q/err")
+python3 - "$out" "$GLOG" <<'EOF2' && ok "quota --json: tokens by day and model, quotas in the region across pages, peak minute, 429s" || bad "quota json" "$out; $(cat "$Q/err")"
+import json, sys
+g = json.loads(sys.argv[1])["gcp"]
+assert g["project"] == "proj-1" and g["window"] == "7d" and g["errors"] == [], g
+t = g["tokens"]
+assert (t["requests"], t["input"], t["output"], t["thinking"], t["total"]) == (220, 309000, 82000, 14000, 405000), t
+assert [d["day"] for d in g["days"]] == ["2026-12-16", "2026-12-15"] and g["days"][0]["total"] == 290000, g["days"]
+assert [m["model"] for m in g["models"]] == ["gemini-3-pro", "gemini-3-flash"] and g["models"][0]["thinking"] == 14000, g["models"]
+q = {(x["kind"], x["model"]): x for x in g["quotas"]}
+assert set(q) == {("input tokens", "gemini-3-pro"), ("requests", "gemini-3-pro")}, g["quotas"]  # europe-west4 and training jobs left out
+assert q[("input tokens", "gemini-3-pro")]["limit"] == 2000000 and q[("input tokens", "gemini-3-pro")]["peak"] == 41000, q  # input tokens only
+assert q[("requests", "gemini-3-pro")]["limit"] == 600 and q[("requests", "gemini-3-pro")]["peak"] == 38, q
+assert g["throttled"] == {"24h": 3, "7d": 17}, g["throttled"]
+reqs = [json.loads(l) for l in open(sys.argv[2])]
+assert all(r["auth"] == "Bearer tok-gcp" and r["user_project"] == "proj-1" for r in reqs), reqs
+bq = [json.loads(r["body"]) for r in reqs if r["path"] == "/bigquery/v2/projects/proj-1/queries"]
+assert len(bq) == 1 and "`proj-1.ds.usage`" in bq[0]["query"] and not bq[0]["useLegacySql"], bq
+assert {p["name"]: p["parameterValue"]["value"] for p in bq[0]["queryParameters"]}["hours"] == "168", bq
+pages = [r for r in reqs if r["path"].endswith("/consumerQuotaMetrics")]
+assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page2"] and pages[0]["query"]["view"] == ["FULL"], pages
+EOF2
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
+{ grep -q "Google Cloud: proj-1, us-east4, last 7d" <<<"$out" && grep -q "throttled (HTTP 429): 3 in 24h, 17 in 7d" <<<"$out" && grep -qE "input tokens per minute +gemini-3-pro +41.0k of 2.00M +2%" <<<"$out"; } && ok "quota: the panel" || bad "quota panel" "$out"
+# a part that cannot be read says why, the rest still shows, exit 1; doctor names VPC Service Controls
+gcp_serve vpcsc
+sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1); rc=$?
+{ [ $rc = 1 ] && grep -q "VPC Service Controls" <<<"$out" && grep -q "throttled (HTTP 429)" <<<"$out"; } && ok "quota: one part refused, the rest shown, exit 1" || bad "quota degraded" "rc=$rc $out"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota doctor 2>&1); rc=$?
+{ [ $rc = 1 ] && grep -qE "^ok +token" <<<"$out" && grep -qE "^FAIL +BigQuery.*VPC Service Controls" <<<"$out" && grep -qE "^ok +Service Usage" <<<"$out"; } && ok "quota doctor: each step, VPC Service Controls named" || bad "quota doctor" "rc=$rc $out"
+# no account: exit 2 and where the file goes; bad window: exit 2
+out=$("$AWL" quota 2>&1); rc=$?
+{ [ $rc = 2 ] && grep -q "accounts.json" <<<"$out"; } && ok "quota: no account file, exit 2" || bad "quota none" "rc=$rc $out"
+out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 9y 2>&1); rc=$?
+[ $rc = 2 ] && ok "quota: a bad --window, exit 2" || bad "quota window" "rc=$rc $out"
+# the quota tool: offered with an account, never without; its result is the panel
+gcp_serve ok
+sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+echo '[{"tool_calls":[{"name":"quota","arguments":{"window":"24h"}}]},{"content":"done"}]' >"$W/quota.json"
+serve "$W/quota.json"
+(cd "$W" && XDG_CONFIG_HOME=$QC AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>"$Q/err")
+python3 - "$LOG" <<'EOF2' && ok "quota tool: offered with an account, the panel to the model, no approval in plan mode" || bad "quota tool" "$(tail -c 600 "$LOG"); $(cat "$Q/err")"
+import json, sys
+reqs = [json.loads(l) for l in open(sys.argv[1])]
+assert "quota" in [t["function"]["name"] for t in reqs[0]["tools"]]
+res = reqs[1]["messages"][-1]["content"]
+assert "Google Cloud: proj-1, us-east4, last 24h" in res and "throttled (HTTP 429)" in res, res
+EOF2
+serve "$W/quota.json"
+(cd "$W" && AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>&1)
+python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); assert "quota" not in [t["function"]["name"] for t in r["tools"]]' "$LOG" && ok "quota tool: not offered without an account" || bad "quota tool offered" "$(head -c 300 "$LOG")"
+# AWL_URL=gcp: Vertex AI in the account's project and location, with token_cmd's token
+serve "$W/hi.json"
+sed -i "s#http://127.0.0.1:[0-9]*#http://127.0.0.1:$PORT#" "$QC/awl/accounts.json"
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC AWL_URL=gcp "$AWL" -p hi 2>&1)
+python3 -c '
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])][-1]
+assert r["_path"] == "/v1/projects/proj-1/locations/global/endpoints/openapi/chat/completions", r["_path"]
+assert r["_auth"] == "Bearer tok-gcp", r["_auth"]' "$LOG" && [ "$out" = "héllo ✓ there" ] && ok "AWL_URL=gcp: Vertex AI in the project, token from token_cmd" || bad "AWL_URL=gcp" "$out $(tail -c 300 "$LOG")"
+mkdir -p "$Q/cfg/awl" && cp "$QC/awl/accounts.json" "$Q/cfg/awl/"
+out=$(cd "$W" && XDG_CONFIG_HOME=$Q/cfg AWL_URL=gcp "$AWL" -p hi 2>&1); rc=$?
+{ [ $rc != 0 ] && grep -q "the model's commands can write it" <<<"$out"; } && ok "accounts file where commands can write: not read (its token_cmd would run as you)" || bad "accounts exposed" "rc=$rc $out"
+out=$(cd "$W" && AWL_URL=gcp "$AWL" -p hi 2>&1); rc=$?
+{ [ $rc != 0 ] && grep -q "accounts.json" <<<"$out"; } && ok "AWL_URL=gcp without an account: says where it goes" || bad "AWL_URL=gcp none" "rc=$rc $out"
+kill "$GPID" 2>/dev/null
+rm -rf "${D:?}/quota-cfg"
 stop
 
 # 9. interactive TUI through a pty

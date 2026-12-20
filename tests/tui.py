@@ -68,7 +68,7 @@ port = srv.stdout.readline().decode().strip()
 # No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
 # images() sets WAYLAND_DISPLAY with its own fake wl-paste.
 env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
-env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color")
+env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ACCOUNTS="off")  # no quota tool, no calls to a real account
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
 # lib.sh has made one already).
@@ -1036,6 +1036,10 @@ def inputs():
     r = reqs()[-1]
     check("!cmd output goes to the model", r["messages"][-1]["content"] == "[The user ran `echo hi-from-shell` in the shell:\nhi-from-shell\n]\n\nnext", r["messages"][-1]["content"][:100])
     check("next request uses the new model", r["model"] == "other-model", r["model"])
+    sess = sorted(glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")))
+    recs = [json.loads(l) for l in open(sess[-1]) if '"awl":"model"' in l] if sess else []
+    check("session model record names from, to and step",
+          recs and recs[-1].get("to") == "other-model" and recs[-1].get("from") and "step" in recs[-1], recs)
     time.sleep(0.3)
     os.write(f4, b"/new\r")
     until(f4, "new conversation")
@@ -1083,6 +1087,75 @@ def inputs():
 
 
 inputs()
+
+
+def switch_reasoning():
+    """AWL_SWITCH_REASONING=drop strips reasoning written before /model; keep (default) leaves it."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"reasoning": "old plan", "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]},
+               {"content": "first done"},
+               {"content": "after keep"},
+               {"reasoning": "old plan", "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]},
+               {"content": "first done"},
+               {"content": "after drop"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+
+    def once(drop):
+        env_ = dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state" + ("d" if drop else "k")), HOME=d)
+        if drop:
+            env_["AWL_SWITCH_REASONING"] = "drop"
+        out = [b""]
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], env_)
+
+        def until(pat, t=3.0):
+            end = time.time() + t
+            while pat.encode() not in out[0] and time.time() < end:
+                r, _, _ = select.select([f], [], [], 0.05)
+                if r:
+                    try:
+                        out[0] += os.read(f, 65536)
+                    except OSError:
+                        break
+            return pat.encode() in out[0]
+        until("› ")
+        os.write(f, b"go\r")
+        until("first done")
+        os.write(f, b"/model other-model\r")
+        until("model: other-model")
+        os.write(f, b"next\r")
+        until("after drop" if drop else "after keep")
+        time.sleep(0.2)
+        os.write(f, b"/quit\r")
+        time.sleep(0.2)
+        try:
+            os.kill(p, signal.SIGTERM)
+            os.waitpid(p, 0)
+        except (OSError, ChildProcessError):
+            pass
+        os.close(f)
+        reqs = [json.loads(l) for l in open(log)]
+        last = reqs[-1]
+        asst = [m for m in last["messages"] if m.get("role") == "assistant"]
+        return last.get("model"), [m.get("reasoning_content") for m in asst]
+
+    try:
+        model, rs = once(False)
+        check("keep: reasoning written before /model still goes to the new model",
+              model == "other-model" and "old plan" in rs, (model, rs))
+        model, rs = once(True)
+        check("drop: reasoning written before /model is gone on the next request",
+              model == "other-model" and all(x is None for x in rs), (model, rs))
+    finally:
+        srv.kill()
+
+
+switch_reasoning()
 images()
 quota_then_drop()
 
@@ -1896,7 +1969,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 26 of 26 \u00b7 16 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 27 of 27 \u00b7 17 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -2471,8 +2544,9 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     os.write(f, b"brand new task\r")
     b4 = session_of("brand new task")
     check("n starts a background agent in this folder", until("started a background agent") and b4 is not None and wait_state(b4, "done", 6), live(b4) if b4 else plain()[-300:])
-    out[0] = b""
-    check("the new agent is selected when it shows up", until("brand new task", 4) and until("✓ done", 4), plain()[-600:])
+    # The view draws only when the frame changes. After the agent is done the idle wait is 2 s,
+    # so a clear here would see no new bytes even though the list already shows the agent.
+    check("the new agent is selected when it shows up", until("✓ done", 4) and "brand new task" in plain(), plain()[-600:])
     os.write(f, b"r\x15renamed task\r")
     time.sleep(0.6)
     check("r renames (a .title file)", b4 is not None and os.path.exists(b4 + ".title") and open(b4 + ".title").read() == "renamed task", "")
@@ -2530,6 +2604,96 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
 
 
 agents_view()
+
+
+def bg_answer_latency():
+    """A background agent waiting for approval wakes when `.answer` lands, not on a 300 ms poll.
+    The dashboard writes that file by rename (`putSidecar`); a plain write is the other path."""
+    d = tempfile.mkdtemp()
+    proj = os.path.join(d, "proj")
+    os.makedirs(proj)
+    state = os.path.join(d, "state")
+    sess = os.path.join(state, "awl", "sessions")
+    script = os.path.join(d, "ask.json")
+    json.dump([{"tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]}] * 8 + [{"content": "done"}],
+              open(script, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), script], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    env_bg = dict(env, XDG_STATE_HOME=state, AWL_SANDBOX="off", AWL_MODE="ask", AWL_URL=url, AWL_NOTIFY="off")
+    p = subprocess.Popen([AWL, "--bg", "-p", "answer latency"], cwd=proj, env=env_bg,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def session_of(t=6.0):
+        end = time.time() + t
+        while time.time() < end:
+            for f in sorted(os.listdir(sess)) if os.path.isdir(sess) else []:
+                if f.endswith(".jsonl") and "answer latency" in open(os.path.join(sess, f)).read():
+                    return os.path.join(sess, f)[:-6]
+            time.sleep(0.02)
+        return None
+
+    def live(b):
+        try:
+            return json.load(open(b + ".live"))
+        except (OSError, ValueError):
+            return {}
+
+    def wait_waiting(b, t=6.0):
+        end = time.time() + t
+        while time.time() < end:
+            if live(b).get("state") == "waiting":
+                return True
+            time.sleep(0.005)
+        return False
+
+    def answer(b, how):
+        path = b + ".answer"
+        if how == "rename":
+            tmp = path + ".tmp"
+            open(tmp, "w").write("y")
+            os.rename(tmp, path)
+        else:
+            open(path, "w").write("y")
+
+    try:
+        b = session_of()
+        lats = []
+        ok_wait = b is not None
+        for i in range(8):
+            if not ok_wait or not wait_waiting(b):
+                ok_wait = False
+                break
+            time.sleep(0.03)  # land away from the moment the question appeared
+            how = "rename" if i % 2 == 0 else "write"
+            t0 = time.monotonic()
+            answer(b, how)
+            end = time.time() + 2
+            got = None
+            while time.time() < end:
+                st = live(b).get("state")
+                if st and st != "waiting":
+                    got = (time.monotonic() - t0) * 1000
+                    break
+                time.sleep(0.001)
+            if got is None:
+                ok_wait = False
+                break
+            lats.append(got)
+        detail = "no session" if b is None else ("latencies_ms " + ",".join("%.1f" % x for x in lats) + " live " + str(live(b)))
+        # Old poll: up to 300 ms (this machine's unfixed mean was ~255 ms). Target: a few ms; 50 ms is well below 300.
+        check("--bg: answer latency is well below the old 300 ms poll",
+              ok_wait and len(lats) == 8 and max(lats) < 50,
+              detail)
+        if lats:
+            print("     answer latency ms: min %.1f  max %.1f  mean %.1f" % (min(lats), max(lats), sum(lats) / len(lats)))
+    finally:
+        if p.poll() is None:
+            p.kill()
+        srv.kill()
+        p.wait()
+
+
+bg_answer_latency()
 
 
 def shell_undo():
@@ -2890,7 +3054,7 @@ def prompt_commands():
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/expand +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/think \[VIEW\] +thinking: off, peek, full, last\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",

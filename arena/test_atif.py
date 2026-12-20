@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Offline checks for arena/atif.py: python3 arena/test_atif.py [SESSION.jsonl]
+
+Edge cases from issue #111: missing results, invalid argument JSON, repeated
+call ids, rewinds. Also compaction/reset, subagents, metrics, and a Harbor
+trial logs dir. When Harbor is installed, the same trajectories go through
+its ATIF validator. A session path, if given, is converted and validated too
+(CI passes the copy tests/e2e.sh leaves).
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+try:
+    from harbor.utils.trajectory_validator import TrajectoryValidator
+except ImportError:
+    TrajectoryValidator = None
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import atif  # noqa: E402
+
+fails = 0
+skips = 0
+
+
+def check(name, cond, detail=""):
+    global fails
+    print(("ok   " if cond else "FAIL ") + name + ("" if cond else f": {detail}"))
+    fails += not cond
+
+
+def skip(name):
+    global skips
+    print("skip " + name)
+    skips += 1
+
+
+def write_session(folder, name, lines):
+    path = Path(folder) / name
+    path.write_text("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lines), encoding="utf-8")
+    return path
+
+
+def rec(kind, t, **kw):
+    o = {"awl": kind, "t": t}
+    o.update(kw)
+    return o
+
+
+def validate(traj, label):
+    if TrajectoryValidator is None:
+        skip(f"Harbor ATIF validator ({label}): harbor is not installed")
+        return
+    v = TrajectoryValidator()
+    ok = v.validate(traj)
+    check(f"Harbor ATIF validator accepts {label}", ok, "; ".join(v.get_errors()[:8]))
+
+
+def main():
+    W = tempfile.mkdtemp(prefix="atif-")
+    t0 = "2026-12-12T16:14:35.000Z"
+
+    # --- a plain run: user, agent with tools, metrics, extra ---
+    plain = write_session(W, "20261212-161435-1.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("start", t0, how="new", version="0.3.0", commit="abc1234", model="m1", ui="print"),
+        rec("prompt", "2026-12-12T16:14:35.100Z", by="user"),
+        {"role": "user", "content": "run the tests"},
+        rec("request", "2026-12-12T16:14:35.200Z", ms=1500, ttft_ms=400, model="m1",
+            **{"in": 100, "out": 20, "cached": 80, "reasoning_tokens": 5}),
+        {"role": "assistant", "content": "On it.", "reasoning_content": "need pytest",
+         "tool_calls": [{"id": "c1", "type": "function",
+                         "function": {"name": "bash", "arguments": "{\"command\":\"pytest -q\"}"}}]},
+        rec("tool", "2026-12-12T16:14:37.000Z", ms=900, tool="bash", status="failed", exit=1, by="mode"),
+        {"role": "tool", "tool_call_id": "c1", "content": "1 failed\n[exit 1]"},
+        rec("request", "2026-12-12T16:14:38.000Z", ms=300, model="m1",
+            **{"in": 120, "out": 8, "cached": 100}),
+        {"role": "assistant", "content": "Done."},
+        rec("end", "2026-12-12T16:14:38.400Z", outcome="done", ms=3400),
+    ])
+    traj = atif.convert_session(plain)
+    check("plain: schema ATIF-v1.7 and agent awl",
+          traj["schema_version"] == "ATIF-v1.7" and traj["agent"]["name"] == "awl"
+          and traj["agent"]["version"] == "0.3.0" and traj["agent"]["model_name"] == "m1",
+          traj["agent"])
+    check("plain: commit in extra", traj["extra"].get("commit") == "abc1234", traj["extra"])
+    check("plain: tool schemas include bash",
+          any(t.get("function", {}).get("name") == "bash" for t in traj["agent"]["tool_definitions"]),
+          [t.get("function", {}).get("name") for t in traj["agent"]["tool_definitions"]])
+    sources = [s["source"] for s in traj["steps"]]
+    check("plain: user then two agent steps", sources == ["user", "agent", "agent"], sources)
+    a1 = traj["steps"][1]
+    check("plain: reasoning, tool call id and parsed arguments",
+          a1.get("reasoning_content") == "need pytest"
+          and a1["tool_calls"][0]["tool_call_id"] == "c1"
+          and a1["tool_calls"][0]["arguments"] == {"command": "pytest -q"},
+          a1.get("tool_calls"))
+    check("plain: observation matched to the call",
+          a1["observation"]["results"][0]["source_call_id"] == "c1"
+          and "1 failed" in a1["observation"]["results"][0]["content"],
+          a1.get("observation"))
+    check("plain: tool status and exit in extra",
+          a1["tool_calls"][0]["extra"]["status"] == "failed" and a1["tool_calls"][0]["extra"]["exit"] == 1,
+          a1["tool_calls"][0].get("extra"))
+    check("plain: per-step metrics from the request record",
+          a1["metrics"]["prompt_tokens"] == 100 and a1["metrics"]["completion_tokens"] == 20
+          and a1["metrics"]["cached_tokens"] == 80
+          and a1["metrics"]["extra"]["reasoning_tokens"] == 5
+          and a1["metrics"]["extra"]["duration_ms"] == 1500,
+          a1.get("metrics"))
+    fm = traj["final_metrics"]
+    check("plain: final totals and step count",
+          fm["total_prompt_tokens"] == 220 and fm["total_completion_tokens"] == 28
+          and fm["total_cached_tokens"] == 180 and fm["total_steps"] == 3, fm)
+    check("plain: end outcome in extra", traj["extra"]["end"]["outcome"] == "done", traj["extra"].get("end"))
+    validate(traj, "plain run")
+
+    other = write_session(W, "20261212-161440-1b.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "again"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "call bash"},
+        rec("text_call", t0, format="json", name="bash"),
+        rec("end", t0, outcome="done", ms=20),
+    ])
+    ot = atif.convert_session(other)
+    check("unmapped records: text_call sits in extra",
+          (ot["extra"].get("other_records") or [{}])[0].get("awl") == "text_call",
+          ot["extra"].get("other_records"))
+    validate(ot, "unmapped records")
+
+    # --- missing results: the second call has no tool message ---
+    missing = write_session(W, "20261212-161500-2.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "two calls"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "",
+         "tool_calls": [
+             {"id": "a", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo a\"}"}},
+             {"id": "b", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo b\"}"}},
+         ]},
+        rec("tool", t0, ms=5, tool="bash", status="ok", exit=0),
+        {"role": "tool", "tool_call_id": "a", "content": "a"},
+        rec("end", t0, outcome="cancelled", ms=20),
+    ])
+    mt = atif.convert_session(missing)
+    step = mt["steps"][1]
+    ids = [r["source_call_id"] for r in step["observation"]["results"]]
+    check("missing results: only the call that has a result is observed", ids == ["a"], ids)
+    check("missing results: the open call is named in extra",
+          step.get("extra", {}).get("missing_results") == ["b"], step.get("extra"))
+    check("missing results: later call keeps its own arguments",
+          step["tool_calls"][1]["arguments"] == {"command": "echo b"}, step["tool_calls"][1])
+    validate(mt, "missing results")
+
+    # First call has no result; the second call's named result stays with the second call.
+    gap = write_session(W, "20261212-161510-2b.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "gap"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "",
+         "tool_calls": [
+             {"id": "a", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo a\"}"}},
+             {"id": "b", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo b\"}"}},
+         ]},
+        rec("tool", t0, ms=5, tool="bash", status="ok", exit=0),
+        {"role": "tool", "tool_call_id": "b", "content": "b"},
+        rec("end", t0, outcome="cancelled", ms=20),
+    ])
+    gt = atif.convert_session(gap)
+    gstep = gt["steps"][1]
+    gids = [r["source_call_id"] for r in gstep["observation"]["results"]]
+    check("missing first result: the later named result stays with its call",
+          gids == ["b"] and gstep["observation"]["results"][0]["content"] == "b", gids)
+    check("missing first result: the open call is named in extra",
+          gstep.get("extra", {}).get("missing_results") == ["a"], gstep.get("extra"))
+    validate(gt, "missing first result")
+
+    # --- invalid argument JSON ---
+    badargs = write_session(W, "20261212-161600-3.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "bad json"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "x", "type": "function",
+                         "function": {"name": "bash", "arguments": "{not json"}}]},
+        rec("tool", t0, ms=1, tool="bash", status="invalid"),
+        {"role": "tool", "tool_call_id": "x", "content": "invalid arguments for bash"},
+        rec("end", t0, outcome="done", ms=20),
+    ])
+    bt = atif.convert_session(badargs)
+    tc = bt["steps"][1]["tool_calls"][0]
+    check("invalid argument JSON: arguments is an empty object", tc["arguments"] == {}, tc)
+    check("invalid argument JSON: the raw string is kept in extra",
+          tc.get("extra", {}).get("arguments_raw") == "{not json", tc.get("extra"))
+    validate(bt, "invalid argument JSON")
+
+    # --- repeated call ids across turns ---
+    repeat = write_session(W, "20261212-161700-4.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "twice"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "call_0", "type": "function",
+                         "function": {"name": "bash", "arguments": "{\"command\":\"echo one\"}"}}]},
+        rec("tool", t0, ms=1, tool="bash", status="ok", exit=0),
+        {"role": "tool", "tool_call_id": "call_0", "content": "one"},
+        rec("request", t0, ms=10, model="m1", **{"in": 12, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "call_0", "type": "function",
+                         "function": {"name": "bash", "arguments": "{\"command\":\"echo two\"}"}}]},
+        rec("tool", t0, ms=1, tool="bash", status="ok", exit=0),
+        {"role": "tool", "tool_call_id": "call_0", "content": "two"},
+        rec("end", t0, outcome="done", ms=40),
+    ])
+    rt = atif.convert_session(repeat)
+    r1 = rt["steps"][1]["observation"]["results"][0]["content"]
+    r2 = rt["steps"][2]["observation"]["results"][0]["content"]
+    check("repeated call ids: each turn keeps its own result", r1 == "one" and r2 == "two", (r1, r2))
+    validate(rt, "repeated call ids")
+
+    # --- rewind: copied messages stay, marked copied ---
+    rewind = write_session(W, "20261212-161800-5.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj", "from": ["20261212-161435-1.jsonl"]},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "first"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "copied reply"},
+        rec("start", "2026-12-12T16:18:00.000Z", how="rewind", version="0.3.0", commit="abc1234", model="m1"),
+        rec("prompt", "2026-12-12T16:18:01.000Z", by="user"),
+        {"role": "user", "content": "after rewind"},
+        rec("request", "2026-12-12T16:18:01.100Z", ms=10, model="m1", **{"in": 11, "out": 3, "cached": 0}),
+        {"role": "assistant", "content": "new reply"},
+        rec("end", "2026-12-12T16:18:02.000Z", outcome="done", ms=1000),
+    ])
+    wt = atif.convert_session(rewind)
+    copied = [s.get("is_copied_context") for s in wt["steps"]]
+    check("rewind: every message line is kept",
+          [s["message"] for s in wt["steps"]] == ["first", "copied reply", "after rewind", "new reply"],
+          [s["message"] for s in wt["steps"]])
+    check("rewind: copied steps are marked is_copied_context",
+          copied == [True, True, None, None], copied)
+    check("rewind: from list is in extra",
+          wt["extra"].get("from") == ["20261212-161435-1.jsonl"], wt["extra"].get("from"))
+    validate(wt, "rewind")
+
+    # --- compact / reset keeps every message and marks the reset ---
+    reset = write_session(W, "20261212-161900-6.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "long task"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "working"},
+        rec("context", t0, action="reset", dropped=4, tokens=200),
+        rec("prompt", t0, by="awl"),
+        {"role": "user", "content": "[Context reset: earlier work is in the view.]"},
+        rec("request", t0, ms=10, model="m1", **{"in": 8, "out": 3, "cached": 0}),
+        {"role": "assistant", "content": "continued"},
+        rec("end", t0, outcome="done", ms=50),
+    ])
+    zt = atif.convert_session(reset)
+    msgs = [s["message"] for s in zt["steps"]]
+    check("reset: every message line is kept",
+          msgs == ["long task", "working", "[Context reset: earlier work is in the view.]", "continued"],
+          msgs)
+    marked = [s for s in zt["steps"] if (s.get("extra") or {}).get("context", {}).get("action") == "reset"]
+    check("reset: the reset point is marked in extra",
+          len(marked) == 1 and marked[0]["message"].startswith("[Context reset:"),
+          [(s["message"], s.get("extra")) for s in zt["steps"]])
+    check("reset: context records also sit on the root extra",
+          zt["extra"]["context"][0]["action"] == "reset", zt["extra"].get("context"))
+    validate(zt, "reset")
+
+    # --- subagent embedded with its own trajectory_id ---
+    parent = write_session(W, "20261212-162000-7.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "delegate"},
+        rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "ag", "type": "function",
+                         "function": {"name": "agent", "arguments": "{\"prompt\":\"look\"}"}}]},
+        rec("tool", t0, ms=50, tool="agent", status="ok"),
+        {"role": "tool", "tool_call_id": "ag", "content": "sub answer"},
+        rec("end", t0, outcome="done", ms=80),
+    ])
+    write_session(W, "20261212-162000-7_1.jsonl", [
+        {"awl": "0.3.0", "model": "m1", "parent": str(parent), "cwd": "/proj"},
+        rec("prompt", t0, by="user"),
+        {"role": "user", "content": "look"},
+        rec("request", t0, ms=10, model="m1", **{"in": 50, "out": 6, "cached": 0}),
+        {"role": "assistant", "content": "sub answer"},
+        rec("end", t0, outcome="done", ms=40),
+    ])
+    st = atif.convert_session(parent)
+    subs = st.get("subagent_trajectories") or []
+    check("subagent: embedded with its own trajectory_id",
+          len(subs) == 1 and subs[0]["trajectory_id"] == "20261212-162000-7_1"
+          and subs[0]["steps"][-1]["message"] == "sub answer",
+          subs[0]["trajectory_id"] if subs else None)
+    ref = st["steps"][1]["observation"]["results"][0].get("subagent_trajectory_ref")
+    check("subagent: the agent call points at the embedded trajectory",
+          ref and ref[0]["trajectory_id"] == "20261212-162000-7_1", ref)
+    check("subagent: child tool schemas omit the agent tool",
+          all(t.get("function", {}).get("name") != "agent" for t in subs[0]["agent"]["tool_definitions"]),
+          [t.get("function", {}).get("name") for t in subs[0]["agent"]["tool_definitions"]])
+    u = atif.usage_of(st)
+    check("subagent: usage counts parent and child tokens",
+          u["n_input_tokens"] == 60 and u["n_output_tokens"] == 10, u)
+    validate(st, "subagent")
+
+    # --- Harbor logs dir layout ---
+    logs = Path(W) / "trial" / "agent"
+    sess = logs / "state" / "awl" / "sessions"
+    sess.mkdir(parents=True)
+    dest = sess / plain.name
+    dest.write_text(plain.read_text(encoding="utf-8"), encoding="utf-8")
+    lt = atif.convert_logs_dir(logs)
+    check("logs dir: finds the parent session under state/awl/sessions",
+          lt is not None and lt["session_id"] == plain.stem, None if lt is None else lt.get("session_id"))
+    if lt:
+        validate(lt, "logs dir")
+
+    # Harbor live sync extracts session jsonl into logs_dir/sessions.
+    streamed = Path(W) / "stream" / "sessions"
+    streamed.mkdir(parents=True)
+    (streamed / plain.name).write_text(plain.read_text(encoding="utf-8"), encoding="utf-8")
+    st_logs = atif.convert_logs_dir(Path(W) / "stream")
+    check("logs dir: finds a session under sessions/ (Harbor live sync)",
+          st_logs is not None and st_logs["session_id"] == plain.stem,
+          None if st_logs is None else st_logs.get("session_id"))
+    if st_logs:
+        validate(st_logs, "streamed sessions dir")
+
+    # Proxy cost: a jsonl with a cost field beside the trial, not the session file.
+    cost_dir = Path(W) / "trial-cost" / "agent"
+    cost_dir.mkdir(parents=True)
+    (cost_dir.parent / "proxy.jsonl").write_text(
+        json.dumps({"prompt_tokens": 1, "cost": 0.01}) + "\n"
+        + json.dumps({"prompt_tokens": 2, "cost": 0.02}) + "\n",
+        encoding="utf-8")
+    check("proxy cost: sums cost lines on the trial dir",
+          atif.proxy_cost(cost_dir) == 0.03, atif.proxy_cost(cost_dir))
+    check("proxy cost: a session file with no cost field adds nothing",
+          atif.proxy_cost(logs) is None, atif.proxy_cost(logs))
+
+    # --- optional real session from e2e ---
+    extra = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AWL_ATIF_SESSION")
+    if extra:
+        et = atif.convert_session(extra)
+        check("e2e session: converts and has steps", len(et["steps"]) >= 1, extra)
+        validate(et, "e2e session")
+    else:
+        skip("e2e session conversion: no session path given")
+
+    print(f"atif: {fails} failed, {skips} skipped")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

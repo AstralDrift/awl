@@ -47,10 +47,11 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/diff` | show the uncommitted changes |
 | `/agents` | agents and sessions (same as ←) |
 | `/agy` | the agy tool: which agy awl found (or why none), its model, whether it is signed in, its quota ([agy.md](agy.md)) |
+| `/quota [24h\|7d\|30d]` | what your model accounts have used and how much is left: your tokens by day and model, the project's per-minute limits against its busiest minute, its throttling ([quota.md](quota.md)); `/quota doctor` checks each step |
 | `/agy model [NAME]` | agy's model for calls that name none, until awl exits (`/bg` agents too); with no name, the current one and `agy models`; `none` is agy's own default; `default` goes back to `AWL_AGY_MODEL` |
 | `/mcp` | the MCP servers: the config files read, each server's state and tool count, why one failed or was left out ([settings.md](settings.md#mcp-servers)) |
 | `/bg TASK` | start a background agent on TASK |
-| `/model [NAME]` | switch model |
+| `/model [NAME]` | switch model (`AWL_SWITCH_REASONING`: `keep` sends earlier reasoning to the new model, `drop` strips it) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits |
@@ -214,6 +215,18 @@ only, one chain (so a step commits without a selector request), guards that read
 it. It is off by default: whether a model writes useful plans, and whether that saves tokens without
 losing tasks, is for an A/B ([benchmarks.md](benchmarks.md)).
 
+## Command file changes (AWL_CHANGES)
+
+With `AWL_CHANGES=on`, after a command awl diffs the working directory before and after it ran and
+appends `[changed while it ran: +new.txt, ~src/a.py (you read it), -old.log]`. A rename is
+`old -> new`. At most 20 paths are named; the rest are counted (`and 5 more`). A path the model
+read with `read` is marked `(you read it)`. The note says the files changed while the command ran,
+because you may be editing too. Ignored files are left out, as `/undo`'s trees leave them out.
+
+Plan-mode commands and background jobs get no note. Under `-p` awl takes the trees only when
+this setting is on, so a benchmark can measure it. `/undo` still tracks commands only in the
+TUI. Off by default until an A/B shows it saves requests without losing tasks.
+
 ## Subagents
 
 The model can hand a question to a subagent with the agent tool: the same awl binary, started as
@@ -296,6 +309,9 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
+  The agent wakes when `.answer` is written; the view wakes when a session file is created, moved,
+  deleted, or a `.live` file is written. Without inotify both fall back to a timed poll (5 s for an
+  answer, the old 250 ms / 2 s intervals in the view).
 
 ## What awl saves
 
