@@ -80,6 +80,7 @@ const usage =
     \\     AWL_THINKING (off: ask the chat template for no thinking on every request)
     \\     AWL_REPEAT (off: let a reply stuck repeating itself run on to the token limit)
     \\     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
+    \\     AWL_SWITCH_REASONING (keep: old reasoning crosses /model; drop: strip it; default keep)
     \\     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
     \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
@@ -267,6 +268,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_REPEAT")) |s| llm.repeat_on = !std.mem.eql(u8, s, "off");
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
+    if (sys.getenv("AWL_SWITCH_REASONING")) |s| {
+        if (std.mem.eql(u8, s, "keep")) agent.switch_drop = false else if (std.mem.eql(u8, s, "drop")) agent.switch_drop = true else die("AWL_SWITCH_REASONING must be keep or drop, not \"{s}\"", .{s});
+    }
     ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 6), 64);
     if (ui.think_rows == 0) ui.think_view = .off; // AWL_THINK_ROWS=0 meant the timer only before AWL_THINK_VIEW
     if (sys.getenv("AWL_THINK_VIEW")) |v| {

@@ -17,6 +17,7 @@ const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const plan = @import("plan.zig");
 const prompts = @import("prompts.zig");
+const summ = @import("summary.zig");
 const Buf = bufm.Buf;
 
 pub var cfg: llm.Cfg = undefined;
@@ -236,6 +237,11 @@ test "os name from /etc/os-release" {
 
 var model_b: [256]u8 = undefined;
 
+/// AWL_SWITCH_REASONING: `keep` (default) sends the old model's reasoning to the new one;
+/// `drop` strips `reasoning_content` from turns written before the switch, the same edit
+/// `dropOldReasoning` makes for `AWL_KEEP_REASONING`. The default stays `keep` until #166 measures it.
+pub var switch_drop = false;
+
 /// Switch models for the next request (the conversation is kept).
 pub fn setModel(name: []const u8) void {
     // The system prompt's "Model:" fact names the old model: find it before cfg.model (maybe model_b) changes.
@@ -244,13 +250,25 @@ pub fn setModel(name: []const u8) void {
     bufm.escape(&from, "\nModel: ");
     bufm.escape(&from, cfg.model);
     bufm.escape(&from, "\n");
+    var from_b: [256]u8 = undefined;
+    const from_n = @min(cfg.model.len, from_b.len);
+    @memcpy(from_b[0..from_n], cfg.model[0..from_n]);
+    const from_name = from_b[0..from_n];
     const k = @min(name.len, model_b.len);
+    const changed = !std.mem.eql(u8, cfg.model, name[0..k]);
     @memcpy(model_b[0..k], name[0..k]);
     cfg.model = model_b[0..k];
     listedVision(null); // another model may see: try again (AWL_VISION=0 still holds)
     no_think_effort = false; // another model's template may take the pair
     images_ok = false;
-    const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse return;
+    if (changed) {
+        switchRecord(from_name, cfg.model);
+        if (switch_drop) dropSwitchReasoning();
+    }
+    const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse {
+        session.setMeta(cfg.model, session.start_cwd);
+        return;
+    };
     var tail = Buf.init(head.len);
     defer tail.free();
     tail.add(head.items()[rest..]);
@@ -266,6 +284,18 @@ pub fn setModel(name: []const u8) void {
         head.add(t[i + from.len ..]);
     } else head.add(t);
     session.setMeta(cfg.model, session.start_cwd);
+}
+
+/// Session `model` record: `from`, `to`, and `step` (model replies so far), so `awl log` and
+/// mining can split a run at the switch. A unit test that opened no session writes nothing.
+fn switchRecord(from: []const u8, to: []const u8) void {
+    const w = session.event("model", sys.wallMs()) orelse return;
+    w.add(",\"from\":");
+    bufm.str(w, from);
+    w.add(",\"to\":");
+    bufm.str(w, to);
+    w.print(",\"step\":{d}", .{summ.steps});
+    session.eventEnd();
 }
 
 /// This process's `start` record in the session file: what ran (awl's version and commit), against
@@ -538,6 +568,7 @@ pub fn resume_(path: []const u8) !usize {
     if (session.cut) ui.note("the session file is over 1 GB: only its first 1 GB was read", .{});
     resumed = true;
     dropOldReasoning();
+    if (switch_drop) dropReasoningBeforeLastSwitch(path);
     ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
     return n;
 }
@@ -2698,6 +2729,72 @@ fn dropOldReasoning() void {
     }
 }
 
+/// Strip `reasoning_content` from every assistant turn now in the conversation (a switch with
+/// `AWL_SWITCH_REASONING=drop`). Later turns of the new model still follow `AWL_KEEP_REASONING`.
+fn dropSwitchReasoning() void {
+    dropReasoningOnFirstAssistants(std.math.maxInt(usize));
+}
+
+/// Strip reasoning from the first `n` assistant messages. `n` = maxInt strips every one.
+fn dropReasoningOnFirstAssistants(n: usize) void {
+    if (n_msgs > max_index) return;
+    const saved = keep_reasoning;
+    keep_reasoning = 0;
+    if (n == std.math.maxInt(usize)) {
+        dropOldReasoning();
+        keep_reasoning = saved;
+        return;
+    }
+    keep_reasoning = saved;
+    const key = ",\"reasoning_content\":\"";
+    var seen: usize = 0;
+    var i: usize = 0;
+    while (i < n_msgs and seen < n) : (i += 1) {
+        const m = message(i);
+        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
+        seen += 1;
+        const k = std.mem.indexOf(u8, m, key) orelse continue;
+        var j = k + key.len;
+        while (j < m.len and m[j] != '"') : (j += 1) {
+            if (m[j] == '\\') j += 1;
+        }
+        if (j >= m.len) continue;
+        const start = offs[i] + 1 + k;
+        const cut = j + 1 - k;
+        const all = msgs.items();
+        std.mem.copyForwards(u8, all[start .. all.len - cut], all[start + cut ..]);
+        msgs.truncate(msgs.len - cut);
+        for (i + 1..n_msgs) |q| offs[q] -= cut;
+    }
+}
+
+/// Resume: the file still holds the reasoning a drop stripped in memory. Count assistant
+/// messages before the last `model` record and strip those, so a resumed drop-switch does
+/// not send the old model's reasoning again.
+fn dropReasoningBeforeLastSwitch(path: []const u8) void {
+    const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch return;
+    defer sys.close(fd);
+    var buf = Buf.init(1 << 20);
+    defer buf.free();
+    var asst: usize = 0;
+    var before: ?usize = null;
+    while (true) {
+        const dst = buf.extend(1 << 16);
+        const n = sys.read(fd, dst) catch 0;
+        buf.truncate(buf.len - (dst.len - n));
+        while (std.mem.indexOfScalar(u8, buf.items(), '\n')) |nl| {
+            const one = buf.items()[0..nl];
+            if (std.mem.startsWith(u8, one, "{\"awl\":\"model\"")) before = asst;
+            if (std.mem.startsWith(u8, one, "{\"role\":\"assistant\"")) asst += 1;
+            const rest_len = buf.len - (nl + 1);
+            std.mem.copyForwards(u8, buf.base.?[0..rest_len], buf.items()[nl + 1 ..]);
+            buf.truncate(rest_len);
+        }
+        if (n == 0) break;
+    }
+    if (before) |c| dropReasoningOnFirstAssistants(c);
+}
+
 test "unsay: a call's then leaves its own arguments only, the messages after it keep their places" {
     defer clear();
     clear();
@@ -2757,6 +2854,29 @@ test "a model switch rewrites the request's model and the system prompt's Model:
     cfg.model = "a";
     setModel("b/c");
     try std.testing.expectEqualStrings("{\"model\":\"b/c\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: b/c\\nDate: 1\"}", head.items());
+}
+
+test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {
+    const saved_m = cfg.model;
+    const saved_d = switch_drop;
+    defer cfg.model = saved_m;
+    defer switch_drop = saved_d;
+    defer clear();
+    defer head.reset();
+    head.reset();
+    head.add("{\"model\":\"a\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: a\\nDate: 1\"}");
+    cfg.model = "a";
+    clear();
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    add("{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"old plan\",\"tool_calls\":[]}", .{});
+    add("{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"x\"}", .{});
+    switch_drop = false;
+    setModel("b");
+    try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"old plan\",\"tool_calls\":[]}", message(1));
+    switch_drop = true;
+    setModel("c");
+    try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]}", message(1));
+    try std.testing.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"x\"}", message(2));
 }
 
 test "reasoning window strips the oldest turns' reasoning, escaped quotes and all" {

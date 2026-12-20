@@ -65,6 +65,7 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 | `approval` | when a question is answered | `for` (command, file, guarded, network, mcp), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
 | `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
+| `model` | when `/model` or Ctrl-P switches models | `from`, `to`, `step` (model replies so far, so a run can be split at the switch) |
 | `retry` | when a reply had no text and no tool call and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
 | `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps), `ms`, `error` |
@@ -106,7 +107,7 @@ that was interrupted or failed mid-stream (its `request` record remains, its par
 not); what a command changed on disk (only `write` and `edit` are known); the end of a background
 job (it is a line in the next tool result, not a record); your own `!` command (its output is in your
 next prompt); the fresh-context note awl sends after a reset (it is derived from the file); keys
-you pressed, `/commands` other than `/mode` and `/network`, and anything shown only on screen.
+you pressed, `/commands` other than `/mode`, `/network` and `/model`, and anything shown only on screen.
 
 **Sessions from before records** (and ones written by other tools in the same format) still list,
 show and resume: times read `--:--:--`, tokens `-`, and a call's status is read off its result

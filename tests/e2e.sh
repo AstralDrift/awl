@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -2173,6 +2173,10 @@ serve "$W/keep3.json"
 out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; a=[m for m in r[3]['messages'] if m['role']=='assistant']; assert [m.get('reasoning_content') for m in a]==['first thought','second \"quoted\" thought\\\\','third thought'], a" "$LOG" && ok "default keeps every turn's reasoning" || bad "keep reasoning default" "$out"
 stop
+# AWL_SWITCH_REASONING: keep is the default; a value that is neither keep nor drop is exit 2
+AWL_SWITCH_REASONING=nope "$AWL" -p hi >/dev/null 2>"$W/sw.err"; rc=$?
+[ $rc -eq 2 ] && grep -q 'AWL_SWITCH_REASONING must be keep or drop' "$W/sw.err" && ok "AWL_SWITCH_REASONING other than keep or drop is exit 2" || bad "switch reasoning bad value" "rc=$rc $(cat "$W/sw.err")"
+
 # grep and find are not tools: a model that still calls them (from an old session) is pointed at bash
 echo '[{"tool_calls":[{"name":"grep","arguments":{"path":"config.json","ignore_case":true}},{"name":"find","arguments":{"pattern":"*.py"}}]},{"content":"stale ok"}]' >"$W/stale.json"
 serve "$W/stale.json"

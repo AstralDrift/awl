@@ -33,6 +33,12 @@ notes, max-steps endings, and a final question under `-p`. `arena/README.md` hol
 detector. `evolve.py` writes paired recoveries and regressions to `lessons.md` and rejects a proposal whose
 detector fires on most passing runs. The last month of arena sessions is not mined here
 ([#162](https://github.com/AstralDrift/awl/issues/162)).
+**A mid-session model switch can drop the old model's reasoning** ([#116](https://github.com/AstralDrift/awl/issues/116)).
+`/model` and Ctrl-P keep the conversation. With the default `AWL_KEEP_REASONING`, each earlier turn still
+went back with `reasoning_content` written by the old model. `AWL_SWITCH_REASONING=keep|drop` chooses:
+`keep` (the default) leaves that as it is; `drop` strips `reasoning_content` from turns written before
+the switch. The session file gets a `model` record with `from`, `to` and `step`. The default stays
+`keep` until the live switch A/B in [#166](https://github.com/AstralDrift/awl/issues/166).
 
 **`awl -p` stops before its first request when the sandbox cannot run commands** ([#159](https://github.com/AstralDrift/awl/pull/159)).
 In a container without bubblewrap, or where it cannot start (a benchmark's task container, a CI job), `awl -p`
