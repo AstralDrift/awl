@@ -31,6 +31,7 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 | `python3 arena/test_evolve.py` | `arena/evolve.py`'s adopt rule for each objective (wall time, tokens), its per-state settings, and `--k` with a fake proposer | under 1 s | |
 | `python3 arena/test_frontier.py` | the frontier score: Pareto lift of passes against tokens or wall, after TinkerBench | under 1 s | |
 | `python3 arena/test_mine.py` | `arena/mine.py` detectors on fixture sessions | under 1 s | |
+| `python3 arena/test_paths.py` | `arena/paths.py`: duplicate-tool bash, repeated command shapes, refusal workarounds, on fixture sessions | under 1 s | |
 
 One suite alone, against any binary:
 

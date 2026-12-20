@@ -1,0 +1,9 @@
+{"awl":"0.1.0","model":"qwen3.8-27b","cwd":"/tmp/awl-arena/20261212-060000/awl-floods-0"}
+{"awl":"start","t":"2026-10-26T12:00:00.000Z","how":"new","version":"0.1.0","commit":"fixture","pid":1,"ui":"print","endpoint":"http://127.0.0.1:9","model":"qwen3.8-27b","mode":"auto","sandbox":"on","network":"off","context":"fresh","window":0,"system_bytes":1}
+{"awl":"prompt","t":"2026-10-26T12:00:00.000Z","by":"user"}
+{"role":"user","content":"serve files"}
+{"awl":"request","t":"2026-10-26T12:00:00.000Z","ms":1,"model":"qwen3.8-27b","in":1,"out":1,"cached":0}
+{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\": \"nohup python3 -m http.server 9000 >/tmp/s.log 2>&1 &\"}"}}]}
+{"awl":"tool","t":"2026-10-26T12:00:00.000Z","ms":1,"tool":"bash","status":"ok","by":"mode","exit":0}
+{"role":"tool","tool_call_id":"c1","content":""}
+{"awl":"end","t":"2026-10-26T12:00:00.000Z","outcome":"done","ms":10}

@@ -1,0 +1,17 @@
+{"awl":"0.1.0","model":"deepseek-v4.1-flash","cwd":"/tmp/awl-arena/20261212-020000/awl-migrate-0"}
+{"awl":"start","t":"2026-10-26T12:00:00.000Z","how":"new","version":"0.1.0","commit":"fixture","pid":1,"ui":"print","endpoint":"http://127.0.0.1:9","model":"deepseek-v4.1-flash","mode":"auto","sandbox":"on","network":"off","context":"fresh","window":0,"system_bytes":1}
+{"awl":"prompt","t":"2026-10-26T12:00:00.000Z","by":"user"}
+{"role":"user","content":"rename the helper"}
+{"awl":"request","t":"2026-10-26T12:00:00.000Z","ms":1,"model":"deepseek-v4.1-flash","in":1,"out":1,"cached":0}
+{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\": \"sed -i 's/old/new/' src/app.py\"}"}}]}
+{"awl":"tool","t":"2026-10-26T12:00:00.000Z","ms":1,"tool":"bash","status":"ok","by":"mode","exit":0}
+{"role":"tool","tool_call_id":"c1","content":""}
+{"awl":"request","t":"2026-10-26T12:00:00.000Z","ms":1,"model":"deepseek-v4.1-flash","in":1,"out":1,"cached":0}
+{"role":"assistant","content":"","tool_calls":[{"id":"c2","type":"function","function":{"name":"bash","arguments":"{\"command\": \"wget -q -O /tmp/page.html https://example.com/docs\"}"}}]}
+{"awl":"tool","t":"2026-10-26T12:00:00.000Z","ms":1,"tool":"bash","status":"ok","by":"mode","exit":0}
+{"role":"tool","tool_call_id":"c2","content":""}
+{"awl":"request","t":"2026-10-26T12:00:00.000Z","ms":1,"model":"deepseek-v4.1-flash","in":1,"out":1,"cached":0}
+{"role":"assistant","content":"","tool_calls":[{"id":"c3","type":"function","function":{"name":"bash","arguments":"{\"command\": \"python3 -c \\\"open('src/app.py','w').write('x')\\\"\"}"}}]}
+{"awl":"tool","t":"2026-10-26T12:00:00.000Z","ms":1,"tool":"bash","status":"ok","by":"mode","exit":0}
+{"role":"tool","tool_call_id":"c3","content":""}
+{"awl":"end","t":"2026-10-26T12:00:00.000Z","outcome":"done","ms":10}

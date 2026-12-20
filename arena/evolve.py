@@ -503,8 +503,8 @@ def try_adopt(d, model, best_p, last, cand, cp, h, why, rows, crows, crun, tasks
     c_sess = sessions_for(crows, crun)
     rec["trigger"] = trigger_note(c_sess)
     chk = trigger_check(c_sess)
+    rec.update(cand=h, rationale=why, cand_score=cs, best_score=bs)
     if (chk is None or chk[0]) and better(cs, bs, by):
-    if better(cs, bs, by):
         rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
         crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
         cs2, bs2 = score(crows2), score(rows2)
