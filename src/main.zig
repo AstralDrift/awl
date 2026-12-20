@@ -567,6 +567,7 @@ fn gatewayKey(buf: []u8) ?[]const u8 {
 }
 
 test {
+    _ = @import("plan.zig");
     _ = @import("buf.zig");
     _ = @import("redact.zig");
     _ = @import("http.zig");
