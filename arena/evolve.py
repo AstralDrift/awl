@@ -71,6 +71,12 @@ LOG_FLOOR = 10_000
 LAST_RECORDS = 10  # proposer sees every distilled entry plus this many recent records
 NOISE = 0.05  # a cost gap under the adopt rule's 5% is inside rerun noise when pass counts match
 VERDICTS = ("helped", "hurt", "no effect", "confounded")
+CANARY_MARK = "AWL CANARY GUID"
+CANARY_LINE = open(os.path.join(ROOT, "canary.txt")).read().strip()
+CANARY = CANARY_LINE.rsplit(" ", 1)[-1]
+# Checker and expected-output files. setup/ is the tree the model edits; prompt.txt is stripped of the canary.
+LEAK_NAMES = ("check.sh", "probe.sh", "hidden_expected.txt", "golden.txt", "expected.json")
+LEAK_MIN = 16  # shorter lines ("echo ok", "7") appear in ordinary transcripts
 
 
 def arg(name, default):
@@ -194,7 +200,79 @@ def write_ctx(d, step, best, rows, rundir, cap=LOG_CAP):
             open(dest, "w").write(clip_log(open(src, errors="replace").read(), cap))
         else:
             open(dest, "w").write("(log missing)\n")
+    for name in os.listdir(folder):
+        with open(os.path.join(folder, name), errors="replace") as source:
+            refuse_leaks(source.read())
     return folder
+
+
+def quoted_leaks(body):
+    """Quoted literals long enough to be a task answer, one quote style at a time, no newlines."""
+    out = []
+    for q in re.findall(r'"([^"\n]{%d,})"' % LEAK_MIN, body) + re.findall(r"'([^'\n]{%d,})'" % LEAK_MIN, body):
+        if CANARY_MARK not in q:
+            out.append(q)
+    return out
+
+
+def leak_strings(tasks=None):
+    """Distinctive strings from task checkers, hidden tests, expected output and expected.json."""
+    found = {CANARY, CANARY_LINE}
+    root = os.path.join(ROOT, "tasks")
+    names = tasks or [t for t in os.listdir(root) if os.path.isdir(os.path.join(root, t))]
+    for t in names:
+        d = os.path.join(root, t)
+        if not os.path.isdir(d):
+            continue
+        for dirpath, _, files in os.walk(d):
+            rel = os.path.relpath(dirpath, d)
+            if rel == "setup" or rel.startswith("setup" + os.sep):
+                continue
+            for f in files:
+                if f not in LEAK_NAMES and not f.startswith("hidden_test.") and f not in ("golden.js", "golden.py"):
+                    continue
+                path = os.path.join(dirpath, f)
+                try:
+                    body = open(path, errors="replace").read()
+                except OSError:
+                    continue
+                expected = f in ("hidden_expected.txt", "golden.txt", "expected.json")
+                for line in body.splitlines():
+                    s = line.strip()
+                    if not s or CANARY_MARK in s:
+                        continue
+                    if expected and len(s) >= 8:
+                        found.add(s)
+                    elif len(s) >= LEAK_MIN:
+                        found.add(s)
+                for q in quoted_leaks(body):
+                    found.add(q)
+    exp = os.path.join(ROOT, "expected.py")
+    if os.path.exists(exp):
+        found.update(quoted_leaks(open(exp, errors="replace").read()))
+    return found
+
+
+def leak_hits(text, tasks=None):
+    """Which checker, expected-output or canary strings appear in `text`."""
+    hits = []
+    if CANARY in text or CANARY_LINE in text:
+        hits.append("canary")
+    for s in sorted(leak_strings(tasks), key=len, reverse=True):
+        if s in (CANARY, CANARY_LINE):
+            continue
+        if s and s in text:
+            hits.append(s[:80])
+            if len(hits) >= 5:
+                break
+    return hits
+
+
+def refuse_leaks(text, tasks=None):
+    """Stop before a proposer call if the evidence holds a task answer or the canary."""
+    hits = leak_hits(text, tasks)
+    if hits:
+        sys.exit("evolve: evidence contains checker, expected-output or canary strings: " + "; ".join(hits[:3]))
 
 
 def evidence(rows, rundir):
@@ -202,8 +280,7 @@ def evidence(rows, rundir):
     out = []
     for r in rows:
         line = f"- {'PASS' if r['success'] else 'FAIL'} task {len(out) + 1}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('prompt_tokens', 0)} prompt and {r.get('completion_tokens', 0)} output tokens"
-        if r.get("why"):
-            line += f" ({r['why']})"
+        # `why` is the check's last line: checker text. Leave it out of the evidence the proposer sees.
         out.append(line)
         lp = run_log_path(rundir, r)
         if os.path.exists(lp):
@@ -438,6 +515,7 @@ def is_keep(text):
 def propose_role(d, upstream, model, role, start, best, rows, rundir):
     msg = ROLE_PROPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir),
                                maxlen=MAX_PROMPT, goal=GOALS[objective(d)], role=role, duty=ROLE[role])
+    refuse_leaks(msg)
     text = ask_model(upstream, model, [{"role": "user", "content": msg}])
     cand, why = parse_answer(text)
     if cand is None:
@@ -476,6 +554,7 @@ def pool_text(pool):
 def compose(d, upstream, model, best, rows, rundir, pool):
     msg = COMPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir),
                           pool=pool_text(pool), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+    refuse_leaks(msg)
     text = ask_model(upstream, model, [{"role": "user", "content": msg}])
     if is_keep(text):
         why = re.search(r"<rationale>\s*(.*?)\s*</rationale>", text, re.S)
@@ -588,6 +667,7 @@ def propose(d, upstream, model, best, rows, rundir, simple=False, timeout=900, s
     lessons = lessons_text(d)
     if simple:
         msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+        refuse_leaks(msg)
         text = (ask or ask_model)(upstream, model, [{"role": "user", "content": msg}])
     else:
         msg = PROPOSER_PLAN.format(prompt=best, maxlen=MAX_PROMPT, goal=GOALS[objective(d)])

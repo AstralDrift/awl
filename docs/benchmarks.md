@@ -80,6 +80,11 @@ no model.
   reaches the same goal; and a paving list when a path shows up in at least 3 tasks and
   2 models. Issue #112's failure miner is a separate script and is not this report.
   `python3 arena/test_paths.py` checks the detectors on fixtures.
+- Each harness process maps GitHub and Hugging Face hosts to `127.0.0.1` for that run.
+  Task setup and the check stay outside that map. The model proxy stays on `127.0.0.1`.
+  A request to the raw IP is not stopped by the hosts-file map.
+- Every task prompt, checker and expected file carries the canary in `arena/canary.txt`. Adapters
+  strip it before the harness sees the prompt.
 
 Two more scripts run awl on its own repository, in a throwaway clone with no git remote:
 
@@ -105,7 +110,11 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   each task container, and holds fixes for Harbor's mini-swe-agent and Hermes installs.
 - Every agent reaches the model through one proxy container that adds the key, logs tokens and
   cost per agent and sends the same `reasoning_effort` for all (`TB_REASONING`, default `medium`).
-  Task containers get no `AGENTS.md`.
+  Task containers get no `AGENTS.md`. The compose overlay maps GitHub and Hugging Face hosts to
+  `127.0.0.1`, so a trial cannot fetch public tests. terminus-2 runs on the host:
+  `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
+  `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
+  `tb_report.py` prints that restriction. Arena harnesses use the same hosts-file map for each run.
 - Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
@@ -177,6 +186,7 @@ never shown to the proposer. State: `arena/evolve/NAME/`. The 10-step count of r
 edits is a local measure ([#168](https://github.com/AstralDrift/awl/issues/168)), not part of the offline tests.
 A proposal whose detector fires on most passing runs is rejected. Tier t5 is never shown to
 the proposer. State: `arena/evolve/NAME/`. Session mining: `arena/mine.py` ([arena/README.md](../arena/README.md)).
+Before proposing an edit, evolve scans evidence for checker strings, expected output and the arena canary. A match stops the step.
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

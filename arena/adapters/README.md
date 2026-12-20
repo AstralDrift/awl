@@ -18,7 +18,8 @@ Versions are recorded per run by `run.py` into the results file.
 ## Fairness rules
 
 - Workdirs live in `/tmp/awl-arena/<ts>/`, outside the repo and home, so no harness reads an unrelated
-  `AGENTS.md` (before 2026-10-21 awl read the awl repo's own dev rules on every run).
+  `AGENTS.md` (before 2026-10-21 awl read the awl repo's own dev rules on every run). Each run's
+  `HOME` and harness state sit under that tree, so a concurrent run does not see them.
 - With a hosted upstream the proxy strips `reasoning_effort` / `reasoning` / `include_reasoning`, so every
   harness gets the model's default reasoning, and retries 429/502/503 itself, so rate limits never
   count against one harness.

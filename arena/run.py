@@ -163,13 +163,18 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     prompt = os.path.join(ROOT, "tasks", task, "prompt.txt")
     log = open(os.path.join(outdir, "logs", rid + ".log"), "w")
     t0 = time.time()
-    p = subprocess.Popen([os.path.join(ROOT, "adapters", h + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
+    # Host harnesses (pi, opencode, omp, grok, awl) share the host network. Map GitHub and Hugging Face
+    # to 127.0.0.1 for this process only. setup.sh and check.sh stay outside that map. The model proxy
+    # stays on 127.0.0.1. A request to the raw IP is not stopped by a hosts-file map.
+    p = subprocess.Popen([os.path.join(ROOT, "harbor", "host-egress.sh"),
+                          os.path.join(ROOT, "adapters", h + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     peak_tree = peak_main = 0
     timed_out = stalled = False
     while p.poll() is None:
         try:  # skip samples taken before the adapter script has exec'd the harness
-            wrapper = open(f"/proc/{p.pid}/comm").read().strip().endswith(".sh")
+            comm = open(f"/proc/{p.pid}/comm").read().strip()
+            wrapper = comm.endswith(".sh") or comm in ("sudo", "unshare", "setpriv")
         except OSError:
             wrapper = True
         if not wrapper:
@@ -280,10 +285,13 @@ def main():
     sets = arg("--set", "")  # k=v,k=v: the same request fields (sampling) on every request, every harness
     pargs += ["--set", sets] if sets else []
 
-    ts = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+    ts = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}-{int(time.time() * 1000) % 1000:03d}"
     outdir = os.path.join(ROOT, "results", ts)
     os.makedirs(os.path.join(outdir, "logs"))
+    os.chmod(outdir, 0o700)
     wd_root = os.path.join(SANDBOX, ts)
+    os.makedirs(wd_root, mode=0o700, exist_ok=True)
+    os.chmod(wd_root, 0o700)
     proxy = subprocess.Popen([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", upstream,
                               "--out", os.path.join(outdir, "proxy")] + pargs, stdout=subprocess.PIPE)
     base = f"http://127.0.0.1:{proxy.stdout.readline().decode().strip()}"

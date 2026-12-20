@@ -60,6 +60,9 @@ Linux only (x86_64 and aarch64). The WSL workflow is removed. macOS was never in
 `--k K` asks for K edits from the same evidence and probes each once. It then asks for one composition. The general role edits how awl works. The model role edits only a profile suffix. The composer may answer `KEEP`. A composed prompt uses the same pooled adopt rule as a single edit. A step without `--k` still proposes one edit. The K=1 vs K=2 GPU comparison is [#169](https://github.com/AstralDrift/awl/issues/169).
 
 
+**Arena runs keep task answers away from the proposer and from Terminal-Bench trials** ([#132](https://github.com/AstralDrift/awl/issues/132)).
+`evolve.py` refuses a step when the evidence holds a checker string, expected output or the arena canary.
+Task containers map GitHub and Hugging Face hosts to `127.0.0.1`. terminus-2 and arena harnesses run on the host with those names mapped to `127.0.0.1` for that run only. A raw IP is not blocked by that map. Each arena run keeps its own home and harness state.
 
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
