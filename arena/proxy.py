@@ -218,8 +218,8 @@ def target_for(run, switched):
     up_s = (plan[2] if plan and plan[2] else "") or ""
     if switched and up_s:
         up = urlsplit(up_s)
-        key = KEY
-        if opt["--switch-key-file"]:
+        key = KEY if (up.scheme, up.netloc) == (UP.scheme, UP.netloc) else ""
+        if opt["--switch-key-file"] and up_s == opt["--switch-upstream"]:
             key = open(os.path.expanduser(opt["--switch-key-file"])).read().strip()
         return up, up.path.rstrip("/"), key, bool(key) or up.scheme == "https"
     return UP, PREFIX, KEY, HOSTED
@@ -311,8 +311,9 @@ class H(BaseHTTPRequestHandler):
         UP_NOW, PREFIX_NOW, KEY_NOW, HOSTED_NOW = target_for(run, switched)
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "connection", "accept-encoding")}
         hdrs["Content-Length"] = str(len(body))
-        if HOSTED_NOW:
+        if HOSTED_NOW or (UP_NOW.scheme, UP_NOW.netloc) != (UP.scheme, UP.netloc):
             hdrs = {k: v for k, v in hdrs.items() if k.lower() not in ("authorization", "x-api-key", "api-key")}
+        if KEY_NOW:
             hdrs["Authorization"] = "Bearer " + KEY_NOW
             hdrs["HTTP-Referer"] = "https://github.com/AstralDrift/awl"
             hdrs["X-Title"] = "awl arena"

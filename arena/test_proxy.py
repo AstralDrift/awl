@@ -195,8 +195,10 @@ with tempfile.TemporaryDirectory() as w:
     loga, logb, out = os.path.join(w, "a.jsonl"), os.path.join(w, "b.jsonl"), os.path.join(w, "proxy")
     fa, pa = start([sys.executable, os.path.join(REPO, "tests/fake_sse.py"), sa, "--log", loga])
     fb, pb = start([sys.executable, os.path.join(REPO, "tests/fake_sse.py"), sb, "--log", logb])
+    keyfile = os.path.join(w, "first-key")
+    open(keyfile, "w").write("first-only")
     proxy, pport = start([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", f"http://127.0.0.1:{pa}",
-                          "--out", out, "--switch-after", "2", "--switch-to", "model-b",
+                          "--key-file", keyfile, "--out", out, "--switch-after", "2", "--switch-to", "model-b",
                           "--switch-upstream", f"http://127.0.0.1:{pb}", "--switch-reasoning", "keep"])
     try:
         def chat(run, reasoning=None):
@@ -210,7 +212,7 @@ with tempfile.TemporaryDirectory() as w:
             body = json.dumps({"model": "model-a", "messages": messages}).encode()
             return urllib.request.urlopen(urllib.request.Request(
                 f"http://127.0.0.1:{pport}/run/{run}/v1/chat/completions", body,
-                {"Content-Type": "application/json"})).read().decode()
+                {"Authorization": "Bearer client", "Content-Type": "application/json"})).read().decode()
 
         t1, t2, t3 = chat("sw"), chat("sw"), chat("sw", "old plan")
         check("switch: first two replies come from the starting upstream",
@@ -218,6 +220,7 @@ with tempfile.TemporaryDirectory() as w:
         check("switch: the third reply comes from the second upstream", "from" in t3 and "-b" in t3, t3)
         ua = [json.loads(l) for l in open(loga)]
         ub = [json.loads(l) for l in open(logb)]
+        check("switch: credentials stay with the original upstream", ua[0]["_auth"] == "Bearer first-only" and not ub[0].get("_auth"))
         check("switch: first two requests keep the starting model", [u.get("model") for u in ua] == ["model-a", "model-a"], ua)
         check("switch: later request names --switch-to and keeps the transcript",
               ub and ub[0].get("model") == "model-b" and any(m.get("reasoning_content") == "old plan" for m in ub[0]["messages"]), ub[0] if ub else None)

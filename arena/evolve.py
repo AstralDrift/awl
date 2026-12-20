@@ -23,6 +23,7 @@ What evolves: the system prompt (AWL_SYSTEM). One step:
   4. Lessons: each probed edit writes one lessons.jsonl record (prompt diff, per-task paired pass and wall,
      recoveries and regressions, a verdict). The proposer sees every distilled entry plus the last N records.
      An old lessons.md is migrated once. A distilled entry is kept only when its evidence cites a record
+     with a consistent verdict. A detector firing on most passing sessions blocks adoption.
 The held-out tier is never used for decisions inside a step. State lives in arena/evolve/NAME/.
 
 --k K (after Harness2's propose / probe / compose): propose K candidates from the same evidence, probe each once,
