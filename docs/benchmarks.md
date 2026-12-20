@@ -131,6 +131,7 @@ can be read against its columns:
 
     python3 arena/evolve.py init NAME                          # start from the built-in system prompt
     python3 arena/evolve.py step NAME --steps 3 --upstream URL # propose, probe, confirm, adopt or reject
+    python3 arena/evolve.py step NAME --k 2 --upstream URL    # K candidates, compose, then the same adopt rule
     python3 arena/evolve.py heldout NAME --upstream URL        # held-out tier t5: best prompt against the start
     python3 arena/evolve.py show NAME
 
@@ -140,6 +141,13 @@ runs the tune tasks; if it passes more of them, or as many in at least 5% less t
 run again, and it is adopted only if that still holds with both runs pooled. Adopted and rejected edits go to
 `lessons.md` with their numbers, and the proposer sees them next time. Tier t5 is never shown to
 the proposer. State: `arena/evolve/NAME/`.
+
+`--k K` proposes K candidates from the same evidence, probes each once, then asks for one composed
+prompt. Candidates alternate two roles: **general** (how to work: tools, checking, finishing) and
+**model** (what this model gets wrong; suffix only, so `profile` can ship it). Each role is told what
+the other owns. The composer may answer `KEEP`; the best prompt then stays. A composed prompt is
+adopted only under the same pooled rule. Without `--k`, a step still proposes one edit. The K=1 vs
+K=2 GPU comparison is a local run, not part of this command.
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

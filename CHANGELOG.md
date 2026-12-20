@@ -45,6 +45,8 @@ or CI. Pull-request CI runs the end-to-end suite and the sandbox suite as separa
 run at the same time. On a pull request the release job builds the shipped bytes and runs
 `tests/check.sh`; the full suites on those bytes run on `main`, nightly, and by hand. CI is native
 Linux only (x86_64 and aarch64). The WSL workflow is removed. macOS was never in CI.
+**`arena/evolve.py step --k` proposes several candidates, then composes one prompt** ([#129](https://github.com/AstralDrift/awl/issues/129)).
+`--k K` asks for K edits from the same evidence and probes each once. It then asks for one composition. The general role edits how awl works. The model role edits only a profile suffix. The composer may answer `KEEP`. A composed prompt uses the same pooled adopt rule as a single edit. A step without `--k` still proposes one edit. The K=1 vs K=2 GPU comparison is [#169](https://github.com/AstralDrift/awl/issues/169).
 
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off

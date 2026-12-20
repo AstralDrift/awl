@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Offline checks for arena/evolve.py's decision rule and settings: python3 arena/test_evolve.py"""
+"""Offline checks for arena/evolve.py's decision rule, settings and --k control flow: python3 arena/test_evolve.py"""
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import evolve  # noqa: E402
@@ -67,5 +69,204 @@ finally:
     shutil.rmtree(d)
     if os.path.exists(os.path.join(here, "evolve", "zz-never-made")):  # a check above failed: leave no state behind
         shutil.rmtree(os.path.join(here, "evolve", "zz-never-made"))
+
+check("K=1 is one general candidate", evolve.roles_for(1) == ["general"])
+check("K=2 is general then model", evolve.roles_for(2) == ["general", "model"])
+check("K=3 alternates, general first", evolve.roles_for(3) == ["general", "model", "general"])
+check("KEEP is a composer answer", evolve.is_keep("KEEP") and evolve.is_keep("keep_base") and evolve.is_keep("<prompt>KEEP</prompt>"))
+check("a real prompt is not KEEP", not evolve.is_keep("<prompt>Read a tool error before you retry.</prompt>"))
+check("KEEP is in the composer prompt", "KEEP is a valid answer" in evolve.COMPOSER and "Adaptation that the evidence does not argue for is a regression." in evolve.COMPOSER)
+check("the general role is told what the model role owns", "model role" in evolve.ROLE["general"] and "profile" in evolve.ROLE["general"])
+check("the model role is told what the general role owns", "general role" in evolve.ROLE["model"] and "tools, checking, finishing" in evolve.ROLE["model"])
+start = evolve.base_prompt()
+check("a model edit may add a suffix", evolve.model_prefix(start, start) == start.rstrip())
+body = "You are awl, rewritten.\n"
+check("a rewritten body is the prefix a later model edit must keep", evolve.model_prefix(start, body) == body.rstrip())
+
+TASKS = ["a", "b"]
+STATE = "zz-k-flow"
+rundir = tempfile.mkdtemp()
+
+
+def make_state():
+    d = os.path.join(here, "evolve", STATE)
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(os.path.join(d, "cand"))
+    open(os.path.join(d, "best.txt"), "w").write(start)
+    open(os.path.join(d, "start.txt"), "w").write(start)
+    json.dump({"objective": "wall", "env": {}}, open(os.path.join(d, "setup.json"), "w"))
+    rows = [row("a", True, 100, 100, 10), row("b", False, 50, 100, 10)]
+    json.dump([rows, rundir], open(os.path.join(d, "best_rows.json"), "w"))
+    return d
+
+
+def tagged(prompt, why="because the runs show it"):
+    return f"<rationale>{why}</rationale>\n<prompt>{prompt}</prompt>"
+
+
+def run_step(reply, scores, extra_argv):
+    """One in-process step with a fake proposer and fake probes. reply(msg) -> answer text; scores(prompt) -> rows."""
+    asks, probes = [], []
+
+    def fake_ask(upstream, model, messages):
+        msg = messages[0]["content"]
+        asks.append(msg)
+        return reply(msg)
+
+    def fake_arena(prompt_file, tasks, tier, upstream, timeout, repeat=1, extra=None):
+        text = open(prompt_file).read()
+        probes.append(text)
+        return scores(text), rundir
+
+    old = sys.argv, evolve.first_model, evolve.ask_model, evolve.arena
+    sys.argv = ["evolve.py", "step", STATE, "--tasks", ",".join(TASKS), "--upstream", "http://evolve.test", *extra_argv]
+    evolve.first_model = lambda upstream: "fake"
+    evolve.ask_model = fake_ask
+    evolve.arena = fake_arena
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            evolve.main()
+    finally:
+        sys.argv, evolve.first_model, evolve.ask_model, evolve.arena = old
+    return asks, probes, buf.getvalue()
+
+
+GENERAL = start.rstrip() + "\nRead a tool error before you retry."
+MODEL = start.rstrip() + "\nWhen a check fails, run the check once more."
+COMPOSED = start.rstrip() + "\nRead a tool error before you retry.\nWhen a check fails, run the check once more."
+REWRITE = "You are awl, a coding agent. Finish quickly."
+
+
+def base_rows(prompt):
+    return [row("a", True, 100, 100, 10), row("b", False, 50, 100, 10)]
+
+
+def win_rows(prompt):
+    return [row("a", True, 80, 100, 10), row("b", True, 40, 100, 10)]
+
+
+try:
+    d = make_state()
+
+    def reply_keep(msg):
+        if "Your role: general" in msg:
+            return tagged(GENERAL)
+        if "Your role: model" in msg:
+            return tagged(MODEL)
+        if "You compose one" in msg:
+            return "KEEP"
+        raise AssertionError("unexpected proposer message")
+
+    def scores_keep(prompt):
+        if prompt == MODEL:
+            return win_rows(prompt)  # a candidate that looks better must still not be adopted on its own
+        return base_rows(prompt)
+
+    asks, probes, out = run_step(reply_keep, scores_keep, ["--k", "2"])
+    check("--k 2 asks general, then model, then the composer",
+          len(asks) == 3 and "Your role: general" in asks[0] and "Your role: model" in asks[1] and "You compose one" in asks[2])
+    check("each role prompt names what the other owns",
+          "model role" in asks[0] and "general role" in asks[1])
+    check("the composer sees both candidates and their contrasts",
+          "candidate 1 (general)" in asks[2] and "candidate 2 (model)" in asks[2] and "contrast a:" in asks[2])
+    check("KEEP probes the two candidates and does not probe a composition", probes == [GENERAL, MODEL])
+    check("KEEP leaves the best prompt unchanged", open(os.path.join(d, "best.txt")).read() == start)
+    check("KEEP is recorded", '"event": "keep"' in open(os.path.join(d, "log.jsonl")).read() and "KEEP" in open(os.path.join(d, "lessons.md")).read())
+    check("a winning candidate probe does not adopt before compose", "ADOPTED" not in open(os.path.join(d, "lessons.md")).read())
+
+    d = make_state()
+
+    def reply_adopt(msg):
+        if "Your role: general" in msg:
+            return tagged(GENERAL)
+        if "Your role: model" in msg:
+            return tagged(MODEL)
+        if "You compose one" in msg:
+            return tagged(COMPOSED, "both contrasts hold")
+        raise AssertionError("unexpected proposer message")
+
+    def scores_adopt(prompt):
+        if prompt in (MODEL, COMPOSED):
+            return win_rows(prompt)
+        return base_rows(prompt)
+
+    asks, probes, out = run_step(reply_adopt, scores_adopt, ["--k", "2"])
+    check("a composed prompt that wins is confirmed with a paired rerun",
+          probes == [GENERAL, MODEL, COMPOSED, start, COMPOSED])
+    check("the composed prompt is adopted under the existing rule", open(os.path.join(d, "best.txt")).read() == COMPOSED)
+    check("adoption names the composition", "ADOPTED (both contrasts hold)" in open(os.path.join(d, "lessons.md")).read())
+
+    d = make_state()
+
+    def scores_reject(prompt):
+        return base_rows(prompt)
+
+    asks, probes, out = run_step(reply_adopt, scores_reject, ["--k", "2"])
+    check("a composed prompt that is not better is not rerun", probes == [GENERAL, MODEL, COMPOSED])
+    check("a rejected composition leaves the best prompt", open(os.path.join(d, "best.txt")).read() == start)
+
+    d = make_state()
+
+    def reply_model_body(msg):
+        if "Your role: general" in msg:
+            return tagged(GENERAL)
+        if "Your role: model" in msg:
+            return tagged(REWRITE)
+        if "You compose one" in msg:
+            return "KEEP"
+        raise AssertionError("unexpected proposer message")
+
+    asks, probes, out = run_step(reply_model_body, base_rows, ["--k", "2"])
+    check("a model edit that rewrites the starting prompt is not probed", probes == [GENERAL])
+    check("compose still runs from the surviving candidate", "You compose one" in asks[-1] and "rejected" in asks[-1])
+
+    d = make_state()
+
+    def reply_none(msg):
+        if "Your role:" in msg:
+            return "no prompt here"
+        raise AssertionError("compose must not run when no candidate was probed")
+
+    asks, probes, out = run_step(reply_none, base_rows, ["--k", "2"])
+    check("with no probed candidate, compose is skipped", probes == [] and all("You compose one" not in m for m in asks))
+
+    d = make_state()
+    OLD = start.rstrip() + "\nCheck the result before you finish."
+
+    def reply_old(msg):
+        if "Your role:" in msg or "You compose one" in msg:
+            raise AssertionError("a step without --k must use the single-edit proposer")
+        return tagged(OLD)
+
+    asks, probes, out = run_step(reply_old, base_rows, [])
+    check("without --k, one proposal and one probe, no compose", len(asks) == 1 and probes == [OLD])
+
+    d = make_state()
+
+    def reply_k1(msg):
+        if "Your role: general" in msg:
+            return tagged(GENERAL)
+        if "You compose one" in msg:
+            return tagged(GENERAL, "the general edit holds")
+        raise AssertionError("K=1 does not ask the model role")
+
+    def scores_k1(prompt):
+        return win_rows(prompt) if prompt == GENERAL else base_rows(prompt)
+
+    asks, probes, out = run_step(reply_k1, scores_k1, ["--k", "1"])
+    check("--k 1 asks general, probes it, composes, then probes the composition",
+          len(asks) == 2 and probes[:2] == [GENERAL, GENERAL])
+
+    for bad in (["--k"], ["--k", "0"], ["--k", "abc"], ["--k", "-1"]):
+        r = subprocess.run([sys.executable, os.path.join(here, "evolve.py"), "step", "zz-never-made", *bad], capture_output=True, text=True)
+        check(f"refused: step {' '.join(bad)}", r.returncode != 0 and "Traceback" not in r.stderr
+              and not os.path.exists(os.path.join(here, "evolve", "zz-never-made")))
+    r = subprocess.run([sys.executable, os.path.join(here, "evolve.py"), "show", STATE, "--k", "2"], capture_output=True, text=True)
+    check("--k is refused on a command that is not step", r.returncode != 0 and "--k is for step" in r.stderr)
+finally:
+    shutil.rmtree(os.path.join(here, "evolve", STATE), ignore_errors=True)
+    shutil.rmtree(rundir, ignore_errors=True)
 
 sys.exit(1 if fails else 0)

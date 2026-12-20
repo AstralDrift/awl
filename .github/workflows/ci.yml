@@ -82,7 +82,7 @@ jobs:
         run: python3 arena/test_stats.py
       - name: Offline arena Harbor report test (every attempt, the leaderboard's scoring)
         run: python3 arena/test_tb_report.py
-      - name: Offline arena evolve test (the tokens objective, settings per state)
+      - name: Offline arena evolve test (the tokens objective, settings per state, --k)
         run: python3 arena/test_evolve.py
       - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
         run: bash arena/test_night.sh
