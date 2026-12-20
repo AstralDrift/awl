@@ -68,7 +68,7 @@ port = srv.stdout.readline().decode().strip()
 # No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
 # images() sets WAYLAND_DISPLAY with its own fake wl-paste.
 env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
-env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color")
+env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ACCOUNTS="off")  # no quota tool, no calls to a real account
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
 # lib.sh has made one already).
@@ -1969,7 +1969,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 26 of 26 \u00b7 16 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 27 of 27 \u00b7 17 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -3054,7 +3054,7 @@ def prompt_commands():
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/expand +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/think \[VIEW\] +thinking: off, peek, full, last\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",

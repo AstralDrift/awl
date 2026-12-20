@@ -10,6 +10,7 @@ const undo = @import("undo.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
 const agy = @import("agy.zig");
+const quota = @import("quota.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
@@ -347,6 +348,9 @@ const schema_agent =
 const schema_agy =
     \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a model name the user gave (an unknown name fails); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
+const schema_quota =
+    \\,{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
+;
 // The advisor tool's text is the only place the model learns when to ask: the system prompt is
 // unchanged, so with no advisor set the request is byte for byte what it was.
 const schema_advisor_a =
@@ -355,6 +359,10 @@ const schema_advisor_a =
 const schema_advisor_b =
     \\ calls per prompt you get. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"question":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"session":{"type":"string"}},"required":["question"]}}}
 ;
+/// The quota tool: an account is set up, this is not a subagent, and the network is allowed.
+fn quotaOn() bool {
+    return !subagent and !sandbox.no_net and quota.gcp != null;
+}
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
 /// Where AWL_PLAN's `then` goes in the bash entry: after its last property.
@@ -371,6 +379,7 @@ pub fn schema(out: *Buf) void {
     } else out.add(schema_core);
     if (!subagent) out.add(schema_agent);
     if (!subagent and agy.path.len > 0) out.add(schema_agy);
+    if (quotaOn()) out.add(schema_quota);
     if (advisorOn()) out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b });
 }
 
@@ -706,6 +715,21 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, false, shown, out)) return r;
         const av = agy.argv(a, p.prompt.v, conv, own, mode == .plan) catch return badArgs(out, name, args, &r);
         r.ok = try runAgy(a, av, model, out);
+    } else if (eq(u8, name, "quota") and quotaOn()) {
+        // Reads the user's own accounts with their own login and changes nothing: no approval. Its result
+        // (the project's name and usage) goes to the model's server like any tool result.
+        const p = std.json.parseFromSliceLeaky(struct { window: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
+        const w_s = if (p.window) |x| x.v else "7d";
+        sum(&r, name, "{s}", .{w_s});
+        const w = std.meta.stringToEnum(quota.Window, w_s) orelse {
+            out.add("not run: window is 24h, 7d or 30d");
+            verdict.status = .invalid;
+            return r;
+        };
+        r.ok = quota.panel(w, out) catch |e| {
+            out.add("[interrupted by user]");
+            return e;
+        };
     } else if (eq(u8, name, "fetch")) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
@@ -774,6 +798,10 @@ fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, model: []const
     const parsed = agy.parse(fba.allocator(), stdout) orelse agy.parse(a, stdout);
     const base = out.len;
     const ok = agy.report(parsed, model, stdout, eb[0..en], last_exit, out);
+    if (last_exit == 3 and quota.gcp != null and !sandbox.no_net) { // a quota error: how close to the limit
+        out.add("\n[quota] ");
+        quota.brief(out) catch {};
+    }
     if (out.len >= out.cap) { // Buf stops at its capacity
         out.len = @min(out.len, base + out_cap - 400);
         out.len -= redact.edge(out.items()[base..]); // a key cut in two goes with the cut
@@ -797,6 +825,10 @@ pub fn agyInfo(out: *Buf) void {
         _ = spawn(av, 15_000, out, .agy, false, null) catch return;
         if (out.len == base) out.add(if (i == 0) (if (last_exit == 0) "signed in" else "not signed in: run agy once and sign in") else "(no usage shown)");
         if (out.len > 0 and out.items()[out.len - 1] != '\n') out.byte('\n');
+    }
+    if (quota.gcp != null and !sandbox.no_net) {
+        out.add("quota: ");
+        quota.brief(out) catch {};
     }
 }
 

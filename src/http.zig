@@ -149,6 +149,10 @@ fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
     if (u.tls) tls.writeAll(data) catch return error.Closed else try sys.writeAll(fd, data);
 }
 
+/// A JSON API's request (quota.zig): its extra header lines, each ending in CRLF, and Accept:
+/// application/json. Set around one request; "" for every other.
+pub var api_head: []const u8 = "";
+
 /// Send a request. `body` segments are written back to back after the header.
 /// `keep`: ask the server to keep the connection open for the next request (HTTP/1.1 keep-alive).
 pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]const u8, body: []const []const u8, keep: bool) Error!void {
@@ -158,9 +162,10 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     var host_b: [300]u8 = undefined;
     const default_port = u.port == (if (u.tls) @as(u16, 443) else 80);
     const host = if (default_port) u.name else std.fmt.bufPrint(&host_b, "{s}:{d}", .{ u.name, u.port }) catch u.host;
-    const accept = if (std.mem.eql(u8, method, "GET")) "*/*" else "text/event-stream";
+    const accept = if (api_head.len > 0) "application/json" else if (std.mem.eql(u8, method, "GET")) "*/*" else "text/event-stream";
     const head = std.fmt.bufPrint(&hb, "{s} {s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: awl\r\nAccept: {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: {s}\r\n", .{ method, u.base, path, host, accept, total, if (keep) "keep-alive" else "close" }) catch return error.Http;
     try writeOut(fd, u, head);
+    if (api_head.len > 0) try writeOut(fd, u, api_head);
     if (key) |k| { // written as its own segments: a key of any length (gateway JWTs run to 2 KB)
         try writeOut(fd, u, "Authorization: Bearer ");
         try writeOut(fd, u, k);
