@@ -167,6 +167,8 @@ the 5% band). After the step the model may write one distilled entry (`cue`, `le
 sees every distilled entry plus the last 10 records. An old `lessons.md` is migrated once. Tier t5 is
 never shown to the proposer. State: `arena/evolve/NAME/`. The 10-step count of repeated hurt or no-effect
 edits is a local measure ([#168](https://github.com/AstralDrift/awl/issues/168)), not part of the offline tests.
+A proposal whose detector fires on most passing runs is rejected. Tier t5 is never shown to
+the proposer. State: `arena/evolve/NAME/`. Session mining: `arena/mine.py` ([arena/README.md](../arena/README.md)).
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

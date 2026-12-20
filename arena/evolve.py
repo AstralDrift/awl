@@ -23,7 +23,6 @@ What evolves: the system prompt (AWL_SYSTEM). One step:
   4. Lessons: each probed edit writes one lessons.jsonl record (prompt diff, per-task paired pass and wall,
      recoveries and regressions, a verdict). The proposer sees every distilled entry plus the last N records.
      An old lessons.md is migrated once. A distilled entry is kept only when its evidence cites a record
-     whose verdict is not confounded.
 The held-out tier is never used for decisions inside a step. State lives in arena/evolve/NAME/.
 
 --k K (after Harness2's propose / probe / compose): propose K candidates from the same evidence, probe each once,
@@ -59,8 +58,11 @@ import sys
 import time
 import urllib.request
 
+import mine
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(ROOT)
+ARENA_SESSIONS = os.path.expanduser("~/.local/state/awl-arena/awl/awl/sessions")
 TUNE = "flaky feature-cli refactor multifile server wrongfix".split()   # from t3/t4
 HELD_OUT_TIER = "t5"
 MAX_PROMPT = 2000
@@ -497,7 +499,11 @@ def try_adopt(d, model, best_p, last, cand, cp, h, why, rows, crows, crun, tasks
     best = open(best_p).read()
     runs = [paired_rows(rows, crows)]
     cs, bs = score(crows), score(rows)
-    rec.update(cand=h, rationale=why, cand_score=cs, best_score=bs)
+    rec["pairs"] = pair_note(rows, crows)
+    c_sess = sessions_for(crows, crun)
+    rec["trigger"] = trigger_note(c_sess)
+    chk = trigger_check(c_sess)
+    if (chk is None or chk[0]) and better(cs, bs, by):
     if better(cs, bs, by):
         rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
         crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
@@ -505,6 +511,11 @@ def try_adopt(d, model, best_p, last, cand, cp, h, why, rows, crows, crun, tasks
         pc, pb = pooled(cs, cs2), pooled(bs, bs2)
         rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb, adopted=better(pc, pb, by))
         runs.append(paired_rows(rows2, crows2))
+        rec["pairs"] = pair_note(rows + rows2, crows + crows2)
+        rec["trigger"] = trigger_note(c_sess + sessions_for(crows2, crun2))
+        chk2 = trigger_check(sessions_for(crows, crun) + sessions_for(crows2, crun2))
+        if rec["adopted"] and chk2 is not None and not chk2[0]:
+            rec["adopted"] = False
         if rec["adopted"]:
             open(best_p, "w").write(cand)
             json.dump([crows2, crun2], open(last, "w"))
@@ -921,6 +932,98 @@ def cost(s, by):
     return f"{s['wall']} s" if by == "wall" else f"{s.get('tokens', 0)} tokens"
 
 
+def row_key(r):
+    return (r["task"], int(r.get("rep", 0)))
+
+
+def pair_label(key, repeats):
+    return f"{key[0]}#{key[1]}" if repeats else key[0]
+
+
+def paired(best_rows, cand_rows):
+    """Paired recoveries and regressions: tasks the candidate passed and the best failed, and the reverse.
+
+    Match on (task, rep). A task that both passed or both failed is neither.
+    """
+    b = {row_key(r): r for r in best_rows}
+    c = {row_key(r): r for r in cand_rows}
+    keys = set(b) & set(c)
+    repeats = any(k[1] for k in keys)
+    rec, reg = [], []
+    for k in sorted(keys):
+        bs, cs = bool(b[k]["success"]), bool(c[k]["success"])
+        if (not bs) and cs:
+            rec.append(pair_label(k, repeats))
+        elif bs and (not cs):
+            reg.append(pair_label(k, repeats))
+    return rec, reg
+
+
+def pair_note(best_rows, cand_rows):
+    rec, reg = paired(best_rows, cand_rows)
+    return ("recoveries: " + (", ".join(rec) if rec else "none")
+            + "; regressions: " + (", ".join(reg) if reg else "none"))
+
+
+def sessions_for(rows, rundir):
+    """Session files for these arena rows, matched by workdir cwd. Empty when none are on disk."""
+    ts = os.path.basename(rundir.rstrip("/"))
+    want = {}
+    for r in rows:
+        if r.get("harness", "awl") != "awl" and not str(r.get("harness", "awl")).startswith("awl"):
+            continue
+        want[f"{r.get('harness', 'awl')}-{r['task']}-{int(r.get('rep', 0))}"] = r
+    found = []
+    folders = [ARENA_SESSIONS, os.path.join(rundir, "sessions")]
+    seen = set()
+    for folder in folders:
+        if not os.path.isdir(folder):
+            continue
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".jsonl"):
+                continue
+            path = os.path.join(folder, name)
+            if path in seen or not mine.is_session(path):
+                continue
+            sess = mine.load_session(path)
+            cwd = sess.get("cwd") or ""
+            base = os.path.basename(cwd.rstrip("/"))
+            if ts not in cwd or base not in want:
+                continue
+            seen.add(path)
+            sess["verdict"] = bool(want[base]["success"])
+            found.append(sess)
+    return found
+
+
+def trigger_check(sessions):
+    """Whether any detector fires on most passing runs.
+
+    None: skipped (fewer than 2 passing runs with a session). Else (ok, name, hits, n).
+    ok is True when no detector fires on more than half of the passing runs.
+    """
+    passing = [s for s in sessions if s.get("verdict") is True]
+    if len(passing) < 2:
+        return None
+    n = len(passing)
+    names = [mine.hit_names(s) for s in passing]
+    for det in mine.DETECTORS:
+        k = sum(1 for hs in names if det in hs)
+        if k > n / 2:
+            return False, det, k, n
+    return True, "", 0, n
+
+
+def trigger_note(sessions):
+    chk = trigger_check(sessions)
+    if chk is None:
+        return "trigger check skipped (need 2 passing runs with session files)"
+    ok, name, k, n = chk
+    if ok:
+        return f"trigger check: no detector fires on most passing runs ({n})"
+    return f"trigger {name} fires on {k}/{n} passing runs"
+
+
 def profile_text(start, best, out, env=None):
     """Write best's lines added after start to out; say what was written, or why nothing was."""
     if best.strip() == start.strip():
@@ -1000,10 +1103,12 @@ def main():
     elif cmd == "heldout":
         tiers = open(os.path.join(ROOT, "tiers.txt")).read()
         ho = [l.split(":", 1)[1].split() for l in tiers.splitlines() if l.startswith(HELD_OUT_TIER + ":")][0]
-        res = {}
+        res, held_rows = {}, {}
         for label, p in (("start", os.path.join(d, "start.txt")), ("best", best_p)):
             rows, _ = arena(p, ho, HELD_OUT_TIER, upstream, int(arg("--timeout", "1500")), extra=extra)
+            held_rows[label] = rows
             res[label] = score(rows)
+        res["pairs"] = pair_note(held_rows["start"], held_rows["best"])
         log(d, {"event": "heldout", **res})
         print(json.dumps(res, indent=1))
     elif cmd == "profile":
