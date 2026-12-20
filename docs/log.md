@@ -13,6 +13,8 @@ awl log 3                # one session as a timeline: a number from the list,
 awl log 20261212-1614    #   the start of its name, or a file (a path with a /, or ending in .jsonl)
 awl log 3 --full         # whole thoughts, arguments and outputs (long ones are folded)
 awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
+awl log --approvals      # approvals across saved sessions, candidates, -p refusals
+awl log --approvals DIR  # the same, from that folder of .jsonl files
 ```
 
 The list shows, per session: when it started (your time zone), how long it spanned, the folder,
@@ -25,6 +27,26 @@ Whatever a session holds is printed as text: a control character in it (an escap
 command's output, in a tool or model name) shows as `?` or a space and never reaches your terminal.
 `--json` prints one object per session, or per event. A background agent's session is in the list
 too, marked `[agent]`.
+
+`awl log --approvals [DIR]` reads every session in the usual folder, or in `DIR`.
+`--here`, a day, `--since` and `-n` still narrow which files it opens.
+It prints three sections.
+
+1. **approvals.** Each `approval` record pairs with the tool call that follows it.
+   Command calls group by prefix.
+   The prefix is the same first word or two the TUI offers for `p`.
+   File and guarded calls group by path pattern (`lib/a.zig` becomes `lib/*.zig`).
+   Network calls group by host.
+   Each group shows the count, the yes and no totals, and the median wait.
+   Yes is `yes`, `always` or `prefix`.
+   The header is the wait summed over those records.
+2. **candidates.** A command prefix approved at least twice and never declined.
+   A prefix allowed with `p` lasts one session.
+   This list is the evidence for or against a saved per-project prefix list.
+3. **`-p` refusals.** In a session whose `ui` is `print`, each call refused with `by`
+   `no_terminal`, `mode`, `sandbox` or `env`, and the next call the model made.
+   A refusal the model worked around stands out.
+   The same "what followed" is what a desire-path report looks for.
 
 The file holds two kinds of lines. **Messages** are the conversation as the model gets it (user,
 assistant with its `reasoning_content` and `tool_calls`, tool results), unchanged since before
