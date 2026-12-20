@@ -308,6 +308,9 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
+  The agent wakes when `.answer` is written; the view wakes when a session file is created, moved,
+  deleted, or a `.live` file is written. Without inotify both fall back to a timed poll (5 s for an
+  answer, the old 250 ms / 2 s intervals in the view).
 
 ## What awl saves
 
