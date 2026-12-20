@@ -158,6 +158,15 @@ prompt. Candidates alternate two roles: **general** (how to work: tools, checkin
 the other owns. The composer may answer `KEEP`; the best prompt then stays. A composed prompt is
 adopted only under the same pooled rule. Without `--k`, a step still proposes one edit. The K=1 vs
 K=2 GPU comparison is a local run, not part of this command.
+Each probed edit writes one
+`lessons.jsonl` record: the prompt diff, per-task paired pass and wall for each run, recoveries and
+regressions, and a verdict (`helped`, `hurt`, `no effect`, or `confounded`). The verdict is `confounded`
+when only one run backs the difference, or the two runs disagree (or one moved and the rerun sat inside
+the 5% band). After the step the model may write one distilled entry (`cue`, `lesson`, `evidence`,
+`confidence`); it is kept only when the evidence cites a record that is not confounded. The proposer
+sees every distilled entry plus the last 10 records. An old `lessons.md` is migrated once. Tier t5 is
+never shown to the proposer. State: `arena/evolve/NAME/`. The 10-step count of repeated hurt or no-effect
+edits is a local measure ([#168](https://github.com/AstralDrift/awl/issues/168)), not part of the offline tests.
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

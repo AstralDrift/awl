@@ -22,6 +22,8 @@ passes it on request: `arena/run.py --deadline M` gives awl the timeout less M s
 failing request is not retried past the stop point (the run goes on to the report) and the report is not retried or
 waited on past the deadline itself, so a server that is down near the end cannot hold awl past it; `@0` is refused;
 the meter's time counts from where the deadline does; a typo in `AWL_TB_DEADLINE` only loses the deadline.
+**Evolve lessons are per-edit records with a verdict** ([#128](https://github.com/AstralDrift/awl/issues/128)).
+`arena/evolve.py` writes `lessons.jsonl` instead of appending to `lessons.md`. Each probed edit records the prompt diff, paired pass and wall per task, recoveries and regressions, and a verdict: `helped`, `hurt`, `no effect`, or `confounded`. The verdict is `confounded` when only one run backs the difference or the rerun does not repeat it. The proposer sees every distilled entry plus the last 10 records. An old `lessons.md` is migrated once. The 10-step measure of repeated hurt or no-effect edits is local work ([#168](https://github.com/AstralDrift/awl/issues/168)).
 
 **`awl -p` stops before its first request when the sandbox cannot run commands** ([#159](https://github.com/AstralDrift/awl/pull/159)).
 In a container without bubblewrap, or where it cannot start (a benchmark's task container, a CI job), `awl -p`
@@ -47,6 +49,7 @@ run at the same time. On a pull request the release job builds the shipped bytes
 Linux only (x86_64 and aarch64). The WSL workflow is removed. macOS was never in CI.
 **`arena/evolve.py step --k` proposes several candidates, then composes one prompt** ([#129](https://github.com/AstralDrift/awl/issues/129)).
 `--k K` asks for K edits from the same evidence and probes each once. It then asks for one composition. The general role edits how awl works. The model role edits only a profile suffix. The composer may answer `KEEP`. A composed prompt uses the same pooled adopt rule as a single edit. A step without `--k` still proposes one edit. The K=1 vs K=2 GPU comparison is [#169](https://github.com/AstralDrift/awl/issues/169).
+
 
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off
