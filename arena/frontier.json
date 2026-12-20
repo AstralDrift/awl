@@ -1,0 +1,14 @@
+{
+  "decades": 3,
+  "min_remaining_area": 0.05,
+  "default_by": "tokens",
+  "tiers": {
+    "t1": { "decades": 3 },
+    "t2": { "decades": 3 },
+    "t3": { "decades": 3 },
+    "t4": { "decades": 3 },
+    "t5": { "decades": 3 },
+    "t6": { "decades": 3 },
+    "ctx": { "decades": 3 }
+  }
+}
