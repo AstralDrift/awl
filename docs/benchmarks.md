@@ -107,7 +107,8 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
 
 - The first argument is the agent: `awl`, `pi`, `opencode`, `terminus-2`, `mini-swe-agent` or
   `hermes`. `arena/harbor/awl_agent.py` is awl's Harbor adapter; it uploads the static binary into
-  each task container, and holds fixes for Harbor's mini-swe-agent and Hermes installs.
+  each task container, writes `trajectory.json` (ATIF) from the session after the trial, and holds
+  fixes for Harbor's mini-swe-agent and Hermes installs.
 - Every agent reaches the model through one proxy container that adds the key, logs tokens and
   cost per agent and sends the same `reasoning_effort` for all (`TB_REASONING`, default `medium`).
   Task containers get no `AGENTS.md`. The compose overlay maps GitHub and Hugging Face hosts to

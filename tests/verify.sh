@@ -66,6 +66,11 @@ if touched '^arena/(evolve|test_evolve|test_guard|canary|expected|run|report|tb_
   run guard python3 arena/test_guard.py
   run tbreport python3 arena/test_tb_report.py
 fi
+if touched '^(arena/(atif|test_atif)\.py|arena/harbor/awl_agent\.py|tests/e2e\.sh)'; then
+  sess=""
+  [ -f .zig-cache/atif-e2e-session.jsonl ] && sess=.zig-cache/atif-e2e-session.jsonl
+  run atif python3 arena/test_atif.py $sess
+fi
 if [ $rc = 0 ]; then
   rm -rf "$out"
   echo "VERIFY PASS"

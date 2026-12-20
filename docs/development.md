@@ -33,6 +33,7 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 | `python3 arena/test_mine.py` | `arena/mine.py` detectors on fixture sessions | under 1 s | |
 | `python3 arena/test_paths.py` | `arena/paths.py`: duplicate-tool bash, repeated command shapes, refusal workarounds, on fixture sessions | under 1 s | |
 | `python3 arena/test_guard.py` | evolve evidence scan, task canaries, per-run isolation, TB trial egress overlay | under 1 s (plus a Docker probe when an image is present) | Docker optional |
+| `python3 arena/test_atif.py` | `arena/atif.py`: session to ATIF, edge cases (missing results, invalid arguments, repeated call ids, rewinds) | under 1 s | Harbor, for the ATIF validator (CI installs it) |
 
 One suite alone, against any binary:
 

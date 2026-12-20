@@ -85,6 +85,16 @@ The agents view re-read live states every 250 ms and the session list every 2 s,
 The agent now watches the session directory for the answer file and the view watches it for new, moved and deleted
 files and for writes to the `.live` files. Without inotify the agent checks every 5 s and the view keeps the old intervals
 as a fallback (a crash releases a lock without writing).
+**Sessions export as ATIF trajectories** ([#111](https://github.com/AstralDrift/awl/issues/111)).
+`python3 arena/atif.py SESSION.jsonl` maps one session file to one ATIF-v1.7 trajectory: agent
+`awl` with version, commit, model and tool schemas; user and agent steps; tool calls matched to
+results by the first unused message with the same id; per-step prompt, completion, cached and
+reasoning tokens and duration; totals; subagents embedded with their own `trajectory_id`. Records
+ATIF has no field for (tool status, exit, job, approval, context reset or summary, end outcome)
+go in `extra`. A compacted, reset or rewound run keeps every message line. The converter is
+`arena/atif.py`, not the awl binary: the release size budget has little room, and Harbor converts
+on the host after the trial. The Harbor adapter writes `trajectory.json`, declares `atif=True`, and fills token counts.
+Cost is filled when a proxy log with a `cost` field sits beside the trial.
 
 **The default step limit is 10000 model calls, a guard rather than a budget** ([#157](https://github.com/AstralDrift/awl/pull/157)).
 `AWL_MAX_STEPS` defaulted to 200 model calls per prompt, so a long task that was still making progress was cut off

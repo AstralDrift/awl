@@ -45,3 +45,14 @@ runs. A trigger that fires on most passing runs is rejected: it does not name
 the failure it claims to fix.
 
 Offline check: `python3 arena/test_mine.py`.
+## ATIF trajectories
+
+After a Harbor trial, `arena/harbor/awl_agent.py` converts the awl session under the trial logs
+to `trajectory.json`. Offline:
+
+    python3 arena/atif.py SESSION.jsonl -o trajectory.json
+    python3 arena/test_atif.py
+
+Scan one finished arena job (needs a live model run first; CI does not run this):
+
+    uvx atif-scan@latest arena/results/tb/jobs/JOB
