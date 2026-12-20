@@ -549,7 +549,7 @@ mirror or registry outage does not block a merge.
 
 | Where | What is checked |
 |---|---|
-| Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; the release binary on x86_64 (nightly also aarch64) |
+| Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; on `main` and nightly, the same suites on the release binary |
 | Ubuntu 22.04 (bubblewrap 0.6) | every suite |
 | Fedora, Debian 12, Arch Linux | the sandbox suite |
 | root in a container | the sandbox suite: no capability survives into a command |
@@ -557,8 +557,8 @@ mirror or registry outage does not block a merge.
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
-| WSL2 (Ubuntu 24.04 on a Windows runner; `wsl.yml`, weekly) | every suite on the release binary, and the WSL-only ways out: Windows programs through `/run/WSL`, the Windows drives, WSLg ([docs/wsl.md](wsl.md)) |
-| WSL1 (`wsl.yml`) | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2 |
+| WSL2 | not maintained: CI does not run it. The masks in the code remain; see [docs/wsl.md](wsl.md) |
+| WSL1 | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2. Not maintained with WSL2. |
 
 Ubuntu 24.04 and later block unprivileged user namespaces through AppArmor, which stops bubblewrap.
 awl then refuses the model's commands rather than run them unsandboxed (and `awl -p` stops before it
@@ -568,9 +568,7 @@ starts, as above). To let bubblewrap work:
     sudo sysctl --system
 
 That setting applies to every program on the machine, not only awl. Without sudo, and with Docker,
-`AWL_SANDBOX=docker` runs the commands in a container instead ([The Docker sandbox](#the-docker-sandbox)). WSL2 needs none of this:
-bubblewrap works there as installed. Inside the sandbox on WSL the Windows drives (`/mnt/c`),
-`/run/WSL` and `/mnt/wslg` are empty and Windows folders are gone from `PATH`, so the model's
-commands cannot read Windows files or start Windows programs; a project on a Windows drive still
-works. WSL1 is not supported (convert the distro: `wsl.exe --set-version <distro> 2`). awl runs
-on Linux only.
+`AWL_SANDBOX=docker` runs the commands in a container instead ([The Docker sandbox](#the-docker-sandbox)). WSL is not
+maintained. The code still masks the Windows drives (`/mnt/c`), `/run/WSL` and `/mnt/wslg` on
+WSL, and CI does not check that. WSL1 is not supported (convert the distro:
+`wsl.exe --set-version <distro> 2`). awl is maintained on native Linux only.

@@ -1,8 +1,12 @@
 # awl on WSL
 
-awl is a Linux program, so on Windows it runs inside Windows Subsystem for Linux. The aim is that
+**WSL is not maintained.** Native Linux (x86_64 and aarch64) is the supported platform. CI does
+not run WSL. The notes below are from when WSL was tested. The WSL masks in the sandbox code
+remain. macOS is not supported and is not maintained.
+
+awl is a Linux program, so on Windows it runs inside Windows Subsystem for Linux. The aim was that
 WSL2 runs the same sandbox as any Linux machine, plus masks for the ways out that only WSL has
-(Windows programs, the Windows drives, WSLg). This page says what is tested, how, and what is not.
+(Windows programs, the Windows drives, WSLg). This page says what was tested, how, and what is not.
 
 ## Status
 
@@ -48,12 +52,12 @@ bubblewrap worked as a non-root user out of the box: the WSL kernel has no AppAr
 user namespaces, so the `sysctl kernel.apparmor_restrict_unprivileged_userns=0` that Ubuntu 24.04
 needs on bare metal is not needed here.
 
-## What is tested
+## What was tested
 
-`.github/workflows/wsl.yml`, on a GitHub-hosted `windows-2025` runner, with `Vampire/setup-wsl`
-installing Ubuntu-24.04 once as WSL2 and once as WSL1. It first asserts the version (`wsl.exe -l
--v` and `uname -r`), then, as a non-root user, on the release binary (`zig build release`), with
-the tree on the distro's own disk:
+CI no longer runs WSL. The last WSL workflow used a GitHub-hosted `windows-2025` runner, with
+`Vampire/setup-wsl` installing Ubuntu-24.04 once as WSL2 and once as WSL1. It first asserted the
+version (`wsl.exe -l -v` and `uname -r`), then, as a non-root user, on the release binary
+(`zig build release`), with the tree on the distro's own disk:
 
 | Step | WSL2 | WSL1 |
 |---|---|---|
@@ -167,5 +171,5 @@ user names are replaced by `<user>`.
 - One distro (Ubuntu-24.04), default `wsl.conf` (interop on, Windows `PATH` appended, drives
   auto-mounted under `/mnt`). A custom `automount.root`, mirrored networking, or drives mounted
   elsewhere are not covered; the drive probes look under `/mnt/<letter>` only.
-- The workflow runs weekly and by hand (Actions > WSL > Run workflow), not on pull requests: a
-  Windows run takes 30 to 60 minutes. Run it by hand before merging a sandbox change.
+- WSL is not maintained. CI does not run it. `tests/wsl.sh` can still be run by hand on a WSL
+  machine.

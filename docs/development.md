@@ -23,7 +23,7 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 |---|---|---|---|
 | `zig build lint` | `zig fmt`; project rules (`tests/lint.sh`): every `AWL_*` setting is in [settings.md](settings.md) and `awl -h`, [safety.md](safety.md) and `tests/claims.txt` change together, commit messages, no credentials tracked; shellcheck, ruff, actionlint | 2 s | the mise tools (a missing one is skipped, and fails under `CI=true`) |
 | `zig build test` | the unit tests in `src/*.zig`, built in Debug so overflow and bounds checks are on | 3 s | |
-| `zig build check` | the binary is static, starts in under 3 ms and peaks under 8 MB over a scripted 50-turn session; a release (stripped) binary is also within the size budget in `tests/check.sh`, has no unwind tables and panics with one `awl: panic:` line and exit 134, and `zig build release`'s has its `.debug` file (the same link, for gdb) beside it and a build-id hashed from its bytes; reports idle memory | 1 s | `hyperfine` (startup is skipped without it), `readelf` |
+| `zig build check` | the binary is static, starts in under 3 ms and peaks under 8 MB over a scripted 50-turn session; a release (stripped) binary has no unwind tables and panics with one `awl: panic:` line and exit 134, and `zig build release`'s has its `.debug` file (the same link, for gdb) beside it and a build-id hashed from its bytes; reports size and idle memory (size is not a gate) | 1 s | `hyperfine` (startup is skipped without it), `readelf` |
 | `zig build e2e` | `tests/e2e.sh`: `awl -p` against the fake server (streaming, https, the tool loop, retries, Ctrl-C, sessions, context trimming, redaction), then `tests/tui.py`: the TUI driven through a pseudo-terminal (57 s of it); then `tests/embed.sh`: the contract in [embedding.md](embedding.md) (68 s) | 141 s | `openssl`; one check needs the `/etc/hosts` line below |
 | `zig build sandbox` | `tests/sandbox.sh`: a fake model tries each way out of the sandbox through awl's real tools; `tests/nosandbox.sh`: `AWL_SANDBOX=off`, and a sandbox that cannot start | 6 s | bubblewrap that can start (not stock Ubuntu 24.04, see [safety.md](safety.md)) |
 | `python3 arena/test_proxy.py zig-out/bin/awl` | the benchmark proxy, offline | 3 s | |
@@ -43,8 +43,11 @@ and the test must not depend on outside DNS. To run it:
 
     echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
 
-CI adds that line, and under `CI=true` any skipped check is a failure. `tests/wsl.sh` runs only on
-WSL (`wsl.yml`).
+CI adds that line, and under `CI=true` any skipped check is a failure.
+
+CI runs on native Linux (x86_64 and aarch64). WSL and macOS are not maintained: there is no
+macOS job, and the WSL workflow is gone. `tests/wsl.sh` still exists for a hand run on a WSL
+machine.
 
 ## Writing a test
 

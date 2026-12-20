@@ -34,6 +34,8 @@ jobs:
       - name: zig fmt, project rules, Zig pins, shellcheck, ruff, actionlint
         run: zig build lint
 
+  # Host-CPU build: unit tests, startup/RSS, end-to-end. The sandbox suite is the sandbox job,
+  # so the two long suites run at the same time (e2e is about 11 min, sandbox about 4).
   test:
     strategy:
       fail-fast: false
@@ -41,7 +43,7 @@ jobs:
         # x86_64 and aarch64; nightly also 22.04, for its older bubblewrap (0.6) and kernel
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-22.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30 # the release binary's run of the same suites is the release job, beside this one
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -50,16 +52,13 @@ jobs:
       - name: Tools the tests use
         run: |
           sudo apt-get -o Acquire::Retries=5 update -q
-          # cargo: the sandbox test builds with cargo, npm, go and zig (the runner has the others)
-          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find cargo poppler-utils # poppler: read on a PDF
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find poppler-utils # poppler: read on a PDF
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           # Ubuntu 24.04 blocks unprivileged user namespaces; awl's sandbox (bubblewrap) needs them.
-          # (The "stock" job below runs without this, as a fresh install does.)
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          # No check may skip under CI: e2e resolves this name through /etc/hosts, and the
-          # sandbox test puts a stand-in user bus in /run/user/<uid> to prove it is hidden.
+          # No check may skip under CI: e2e resolves this name through /etc/hosts
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
@@ -77,12 +76,6 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
       - name: End-to-end and TUI tests
         run: zig build e2e
-      - name: Sandbox escape tests; sandbox off and sandbox unable to start
-        run: zig build sandbox
-      - name: Docker sandbox tests (AWL_SANDBOX=docker)
-        run: |
-          docker pull -q ubuntu:24.04
-          bash tests/docker.sh zig-out/bin/awl
       - name: Offline arena proxy test
         run: python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
       - name: Offline arena statistics test
@@ -94,15 +87,45 @@ jobs:
       - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
         run: bash arena/test_night.sh
 
+  sandbox:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-22.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: zig
+      - name: Tools the tests use
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update -q
+          # cargo: the sandbox test builds with cargo, npm, go and zig (the runner has the others)
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find cargo
+          sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          # the sandbox test puts a stand-in user bus in /run/user/<uid> to prove it is hidden
+          sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
+      - name: Build
+        run: zig build -Doptimize=ReleaseSmall
+      - name: Sandbox escape tests; sandbox off and sandbox unable to start
+        run: zig build sandbox
+      - name: Docker sandbox tests (AWL_SANDBOX=docker)
+        run: |
+          docker pull -q ubuntu:24.04
+          bash tests/docker.sh zig-out/bin/awl
 
-  # The bytes a release ships (baseline CPU, zig build release), not only the host-CPU build the
-  # test job runs: the same suites, on its own runner so the two run side by side, not one after
-  # the other (each is about 10 minutes).
+  # The bytes a release ships (baseline CPU, zig build release). On a pull request this job
+  # builds those bytes and runs check.sh (static, startup, RSS, .debug). The same suites as
+  # the test and sandbox jobs run here on main, nightly, and by hand.
   release:
     strategy:
       fail-fast: false
       matrix:
-        # each pull request: x86_64 (the size and speed budgets on the shipped bytes); nightly: all three
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-22.04"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -114,27 +137,24 @@ jobs:
       - name: Tools the tests use
         run: |
           sudo apt-get -o Acquire::Retries=5 update -q
-          # cargo: the sandbox test builds with cargo, npm, go and zig (the runner has the others)
-          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find cargo poppler-utils # poppler: read on a PDF
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find cargo poppler-utils
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
-          # Ubuntu 24.04 blocks unprivileged user namespaces; awl's sandbox (bubblewrap) needs them.
-          # (The "stock" job below runs without this, as a fresh install does.)
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          # No check may skip under CI: e2e resolves this name through /etc/hosts, and the
-          # sandbox test puts a stand-in user bus in /run/user/<uid> to prove it is hidden.
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
-      - name: The release binary passes the same suites
+      - name: The release binary
         run: |
           zig build release
           rel="$PWD/zig-out/release/awl-linux-$(uname -m)"
           sh tests/check.sh "$rel"
-          bash tests/e2e.sh "$rel"
-          bash tests/embed.sh "$rel"
-          bash tests/sandbox.sh "$rel"
-          bash tests/nosandbox.sh "$rel"
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            bash tests/e2e.sh "$rel"
+            bash tests/embed.sh "$rel"
+            bash tests/sandbox.sh "$rel"
+            bash tests/nosandbox.sh "$rel"
+          fi
 
   # The sandbox where it cannot be the developer's machine: other distributions, root, and
   # hosts where bubblewrap cannot start or is not installed. The binary is static, so one
@@ -199,7 +219,7 @@ jobs:
   # flags as a release, but the Zig comes from mise, not release.sh's checked download).
   binaries:
     if: github.event_name == 'push'
-    needs: [lint, test, release]
+    needs: [lint, test, sandbox, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
