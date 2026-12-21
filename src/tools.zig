@@ -3170,7 +3170,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (code > 128) hideStopped(out);
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kept) {
-        out.print("\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). Read or tail that file for the rest; stop the process with kill or pkill -f, as any other]", .{ log_path, job_seq });
+        out.print("\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command]", .{ log_path, job_seq });
     } else if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
 }
@@ -3816,6 +3816,7 @@ test "spawn returns when the command exits even if a background job holds the pi
     try t.expect(try spawn(&a, 10_000, &out, .bash, false, null));
     try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
     try t.expect(std.mem.startsWith(u8, out.items(), "started\n\n[a process it started in the background still has this output open: what it writes goes on in /tmp/awl-"));
+    try t.expect(std.mem.indexOf(u8, out.items(), "awl stops the original process group on exit") != null);
     try t.expectEqual(@as(usize, 0), jobsRunning()); // nothing to wait for at the end of a run
     killJobs();
 }
