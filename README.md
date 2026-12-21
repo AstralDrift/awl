@@ -10,6 +10,10 @@ It is one static binary. Size stays small on purpose, and the build reports it; 
 does not fail CI. It works with any OpenAI-compatible server: a model on your own GPU, or a
 hosted API such as OpenRouter. The commands the model runs are sandboxed.
 
+On one RTX 4090, awl and Pi each solved 8 of 10 coding tasks with Muse Glimmer 1.5.
+awl used 11% fewer output tokens and 7% less model time in that run.
+[Compare all four harnesses](#local-benchmarks).
+
 ## Install
 
 You need Linux (x86_64 or aarch64) and
@@ -154,7 +158,37 @@ Cursor use, so an existing config can be pasted. Their tools reach the model as 
 servers run as you, outside the sandbox, so every call asks first unless you chose Full access
 ([docs/settings.md](docs/settings.md#mcp-servers)).
 
-## Compared with pi and opencode
+## Local benchmarks
+
+### Muse Glimmer 1.5 on one RTX 4090
+
+We ran [10 Terminal-Bench 2.1 tasks](https://github.com/AstralDrift/harness-lab/blob/main/tasks/wide10.txt)
+one at a time with Muse Glimmer 1.5 30B INT4 (Q4_K), DFlash-2 and xhigh reasoning.
+We ran each reference harness once per task, then reran awl after tuning on this set.
+
+| Harness | Solved | Model calls | Output tokens | Model time |
+|---|---:|---:|---:|---:|
+| awl [fbc08cb](https://github.com/AstralDrift/awl/commit/fbc08cb) | 8/10 | 237 | 132,943 | 16m 56s |
+| Pi | 8/10 | 251 | 149,312 | 18m 09s |
+| Oppi | 10/10 | 274 | 200,298 | 25m 00s |
+| goose | 10/10 | 297 | 200,517 | 25m 28s |
+
+awl used the fewest calls and generated the fewest tokens. Oppi and goose solved every task.
+Totals include failed attempts. Model time sums the time the proxy spent on model requests.
+It excludes time spent running tools between calls.
+
+The first awl build (`b0041d3`) also solved eight tasks. The newer build generated 52% fewer
+tokens and spent 31% less time on model requests, though calls rose from 140 to 237 and
+prompt tokens rose from 2.3 million to 7.8 million. The two builds missed different tasks.
+
+These are development runs. A single attempt can hide a flaky result. In
+[11 runs of the same earlier build](https://github.com/AstralDrift/harness-lab/blob/main/scorecard/awl-reliability-w1.md),
+awl passed 103 of 110 attempts, but only six tasks passed every time. We’re working on
+[checking completed work](https://github.com/AstralDrift/awl/issues/204) and
+[handling background commands](https://github.com/AstralDrift/awl/issues/206)
+so more tasks pass consistently without adding unnecessary model calls.
+
+### Earlier comparison with pi and opencode on Inkling 2 Mini
 
 One night of Terminal-Bench 2.0: 20 of its 89 tasks, each run twice, so 40 trials per harness.
 The model was Inkling 2 Mini on one RTX 4090. Every harness got the same model settings:
