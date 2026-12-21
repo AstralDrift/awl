@@ -36,8 +36,7 @@ and verify them, with the version you downloaded:
       --source-ref refs/tags/vX.Y.Z
 
 The second command needs the [GitHub CLI](https://cli.github.com) and works on releases after
-v0.1.0 ([details](docs/releasing.md#verifying-a-download)). This README describes `main`, which
-is ahead of the last release ([CHANGELOG.md](CHANGELOG.md)).
+v0.1.0 ([details](docs/releasing.md#verifying-a-download)). See the [changelog](CHANGELOG.md) for release details.
 
 ## First run
 
@@ -159,6 +158,24 @@ servers run as you, outside the sandbox, so every call asks first unless you cho
 ([docs/settings.md](docs/settings.md#mcp-servers)).
 
 ## Local benchmarks
+
+### Checking what should stay the same
+
+In v0.4.0, awl asks the model to test a boundary case and compare preserved output
+directly with the original in the same command. For example, when optimizing a query,
+check that the faster version returns the same rows even when values tie.
+
+We compared this instruction with the original prompt on build `fbc08cb` using the
+same local Muse Glimmer 1.5 setup described below. Each row counts attempts per build.
+
+| Development tasks | Original solved | New solved | Original calls | New calls |
+|---|---:|---:|---:|---:|
+| HTML filtering and SQL optimization, twice each | 3/4 | 3/4 | 130 | 102 |
+| [Four additional tasks](https://github.com/AstralDrift/harness-lab/blob/main/tasks/focus4.txt), once each | 3/4 | 4/4 | 111 | 93 |
+
+The new prompt used fewer calls in both samples. The only difference in passes was
+a gRPC server task. Both builds passed when we repeated it. These small samples
+leave the effect on reliability uncertain.
 
 ### Muse Glimmer 1.5 on one RTX 4090
 

@@ -102,7 +102,7 @@ bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"][
 assert "search files too (ls, grep, rg, find)" in bash, bash
 # the system prompt says what awl is and where it runs; how to work is left to the model
 lines = m[0]["content"].split("\n")
-assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act." and lines[1].startswith("Working directory: "), m[0]["content"]
+assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command." and lines[1].startswith("Working directory: "), m[0]["content"]
 assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
 assert "advisor" not in m[0]["content"], m[0]["content"]  # no AWL_ADVISOR: no advisor line, no advisor tool
 assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
@@ -768,7 +768,7 @@ assert len(r) == 4, len(r)
 assert r[0] == r[1], "auto and off differ"
 assert r[3] == r[0], "an unreadable profile changed the request"
 s = r[2]["messages"][0]["content"]
-assert s.startswith("You are awl, a coding agent in a terminal.") and "act.\nPROFILE-SUFFIX-LINE\nWorking directory: " in s, s[:400]
+assert s.startswith("You are awl, a coding agent in a terminal.") and "same command.\nPROFILE-SUFFIX-LINE\nWorking directory: " in s, s[:400]
 start = [j for j in map(json.loads, open(sys.argv[2])) if j.get("awl") == "start"]
 assert len(start) == 1 and start[0]["profile"] == "file", start
 EOF

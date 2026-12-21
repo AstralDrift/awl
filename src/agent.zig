@@ -116,7 +116,7 @@ var recs: [max_index]session.Rec = undefined;
 pub var profile: []const u8 = "none";
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
 ;
 
 pub fn init(cwd: []const u8) void {

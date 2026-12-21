@@ -4,7 +4,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
-## Unreleased
+## v0.4.0 (2026-12-21)
+
+For transformations and optimizations, awl now asks the model to check a boundary case
+and compare preserved output with the original in one command. This adds no mandatory
+model turn. See the local comparisons in the README.
+
 
 **A run can have a deadline, `AWL_DEADLINE` or `--deadline`** ([#115](https://github.com/AstralDrift/awl/issues/115)).
 awl had only a step limit, so a benchmark's agent timeout killed it mid-task, often before the answer was written
