@@ -12,6 +12,11 @@ its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memo
 where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
 838 KB for x86_64 and 772 KB for aarch64).
 
+When a normal reply ends the run, awl reports how many items remain open on the
+last checklist the model set during that run. A headless run also warns if it
+finished waiting with background work still running. These notices use no extra
+model calls and leave the answer and exit status unchanged.
+
 ## Keys
 
 | Key | What it does |

@@ -1775,6 +1775,20 @@ assert r[2]["messages"][-2] == {"role": "assistant", "content": "waiting"}, r[2]
 EOF2
 stop
 
+# A stale checklist is visible without asking for another model turn.
+echo '[{"tool_calls":[{"name":"todo","arguments":{"items":[{"text":"check output","status":"doing"}]}}]},{"content":"report"}]' >"$W/open.json"
+serve "$W/open.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/open.err")
+[ "$out" = report ] && [ "$(wc -l <"$LOG")" = 2 ] && grep -q 'checklist still has 1 open' "$W/open.err" && ok "open checklist noted without a retry" || bad "open checklist" "$(tail -3 "$W/open.err")"
+stop
+
+# Replacing an open checklist with a completed one clears the notice.
+echo '[{"tool_calls":[{"name":"todo","arguments":{"items":[{"text":"check","status":"doing"}]}}]},{"tool_calls":[{"name":"todo","arguments":{"items":[{"text":"check","status":"done"}]}}]},{"content":"complete"}]' >"$W/closed.json"
+serve "$W/closed.json"
+out=$(cd "$W" && "$AWL" -p go 2>"$W/closed.err")
+[ "$out" = complete ] && [ "$(wc -l <"$LOG")" = 3 ] && ! grep -q 'checklist still has' "$W/closed.err" && ok "completed checklist clears notice" || bad "completed checklist" "$(tail -3 "$W/closed.err")"
+stop
+
 # 6c2. a job that never exits (a server): -p waits 30 s for it, then ends as before, with no request
 # to say so, and stops it
 stag=$((RANDOM + 900000))
@@ -1787,7 +1801,7 @@ ms=$((($(date +%s%N) - t0) / 1000000))
 sleep 0.3
 left=$(pgrep -fc "^sleep $stag\$")
 n=$(wc -l <"$LOG")
-[ $rc -eq 0 ] && [ "$out" = served ] && [ "$n" = 2 ] && [ "$left" = 0 ] && [ $ms -ge 29000 ] && [ $ms -lt 40000 ] && ok "a job that never exits: -p waits 30 s, ends with no extra request, and stops it (${ms} ms)" || bad "-p with a server left running" "rc=$rc out=$out requests=$n left=$left ms=$ms $(tail -3 "$W/err")"
+[ $rc -eq 0 ] && [ "$out" = served ] && grep -q "background work remains unfinished" "$W/err" && [ "$n" = 2 ] && [ "$left" = 0 ] && [ $ms -ge 29000 ] && [ $ms -lt 40000 ] && ok "a job that never exits: -p waits 30 s, ends with no extra request, and stops it (${ms} ms)" || bad "-p with a server left running" "rc=$rc out=$out requests=$n left=$left ms=$ms $(tail -3 "$W/err")"
 pkill -f "^sleep $stag\$" 2>/dev/null
 stop
 

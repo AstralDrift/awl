@@ -437,7 +437,7 @@ fn argFree() void {
     arg_region.reset();
 }
 
-pub const Result = struct { ok: bool, summary: [160]u8 = undefined, summary_n: usize = 0 };
+pub const Result = struct { ok: bool, open_items: ?usize = null, summary: [160]u8 = undefined, summary_n: usize = 0 };
 /// Where the last run's own output starts in its `out`: after the finished background jobs' notices,
 /// which come first (an AWL_PLAN guard reads only what the command printed).
 pub var own_at: usize = 0;
@@ -539,6 +539,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         for (p.items) |it| done += @intFromBool(eq(u8, it.status.v, "done") or eq(u8, it.status.v, "skip"));
         sum(&r, name, "{d}/{d} done", .{ done, p.items.len });
         r.ok = todo(p.items, out);
+        if (r.ok) r.open_items = p.items.len - done;
     } else if (eq(u8, name, "bash")) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
