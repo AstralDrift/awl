@@ -987,6 +987,7 @@ fn runSteps() Outcome {
     var step: usize = 0;
     var forced: u8 = 0; // compactions after a "too long" rejection: again while each shrank the context, at most 3
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
+    var open_items: usize = 0;
     var waited_out = false; // waited for background work with none finishing
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
@@ -1170,6 +1171,9 @@ fn runSteps() Outcome {
                 addUser(note, "awl");
                 continue;
             }
+            if (open_items != 0) ui.note("checklist still has {d} open item(s)", .{open_items});
+            if (wait_jobs and waited_out and tools.jobsRunning() != 0)
+                ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
             var ub: [48]u8 = undefined;
             ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
@@ -1206,6 +1210,7 @@ fn runSteps() Outcome {
                 ui.note("interrupted", .{});
                 return .cancelled;
             };
+            if (r.open_items) |count| open_items = count;
             ev.finish(c.name.get(), tool_t0, r.ok, false);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
