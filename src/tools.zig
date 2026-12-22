@@ -1963,6 +1963,14 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
     return showLines(b, offset, limit, out);
 }
 
+/// A line as read shows it, at most 2000 bytes of it.
+fn addLine(out: *Buf, line: []const u8) void {
+    if (line.len > 2000) {
+        out.add(line[0 .. 2000 - redact.edge(line[0..2000])]); // a key cut in two goes with the cut
+        out.add("…");
+    } else out.add(line);
+}
+
 /// Lines `offset`.. of text `b`, numbered, as `read` shows them (see read_budget).
 fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
     var it = std.mem.splitScalar(u8, b, '\n');
@@ -1974,6 +1982,9 @@ fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
     const cap: usize = if (limit == null) read_budget else out_cap;
     var last: usize = 0;
     var full = false; // the first line that does not fit ends what is shown: the range stays whole
+    var keys = redact.Keys{ .s = b }; // looked for in the file: a number before a line, or a start inside one, would hide a key
+    var number = false; // the next line gets its number: a key's lines were left out before it
+    var in_key = false; // its mark is written, its end not reached
     while (it.next()) |line0| {
         ln += 1;
         if (it.index == null and line0.len == 0) {
@@ -1982,20 +1993,32 @@ fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         }
         if (ln < start) continue;
         if (full or shown == max) continue;
-        if (out.len - base + @min(line0.len, 2000) + 24 > cap) {
-            full = true;
-            continue;
-        }
-        if (shown == 0 or ln % 10 == 0) out.print("{d}→", .{ln});
         const line = std.mem.trimEnd(u8, line0, "\r");
-        if (line.len > 2000) {
-            out.add(line[0 .. 2000 - redact.edge(line[0..2000])]); // a key cut in two goes with the cut
-            out.add("…");
-        } else out.add(line);
-        out.byte('\n');
+        const lo = @intFromPtr(line.ptr) - @intFromPtr(b.ptr);
+        const hi = lo + line.len;
+        const has_key = keys.cut(lo, hi);
+        if (!in_key) { // else its lines are left out, and take no room
+            if (out.len - base + @min(line0.len, 2000) + 24 + (if (has_key) redact.Keys.mark.len else 0) > cap) {
+                full = true;
+                continue;
+            }
+            if (shown == 0 or ln % 10 == 0 or number) out.print("{d}→", .{ln});
+            number = false;
+        }
+        if (has_key) {
+            if (!in_key) {
+                if (keys.start > lo) addLine(out, line[0 .. keys.start - lo]);
+                out.add(redact.Keys.mark);
+            }
+            in_key = keys.end > hi;
+            if (!in_key) addLine(out, line[keys.end - lo ..]);
+            number = true;
+        } else if (!in_key) addLine(out, line);
+        if (!in_key) out.byte('\n');
         shown += 1;
         last = ln;
     }
+    if (in_key) out.byte('\n');
     if (start > ln) {
         out.print("offset {d} is past the end ({d} lines)", .{ start, ln });
         return false;
@@ -2389,6 +2412,7 @@ fn showChanged(text: []const u8, spans: []const Span, out: *Buf) void {
     const cap = out.len + 3 * 1024;
     out.add(":\n");
     var shown_to: usize = 0; // next line not yet shown (1-based), across parts
+    var keys = redact.Keys{ .s = text };
     for (spans, 0..) |sp, j| {
         var first = std.mem.count(u8, text[0..sp.at], "\n") + 1;
         const end = if (sp.len > 0) sp.at + sp.len - 1 else sp.at;
@@ -2431,7 +2455,7 @@ fn showChanged(text: []const u8, spans: []const Span, out: *Buf) void {
             }
             if (n == first or n % 10 == 0) out.print("{d}→", .{n});
             if (k0 > 0) out.add("…");
-            out.add(line);
+            out.add(if (keys.cut(at + k0, at + k0 + line.len)) redact.Keys.mark else line);
             out.add(if (cut) "…" else "");
             out.add(if (more) " [this line has more changes further on; read it to see them]\n" else "\n");
             at = e + 1;
@@ -2548,11 +2572,15 @@ fn missHint(bytes: []const u8, old: []const u8, out: *Buf) bool {
     const fs = if (std.mem.lastIndexOfScalar(u8, bytes[0..fd], '\n')) |n| n + 1 else 0;
     const fl = std.mem.trimEnd(u8, bytes[fs .. std.mem.indexOfScalarPos(u8, bytes, fd, '\n') orelse bytes.len], "\r");
     const line = std.mem.count(u8, bytes[0..fs], "\n") + 1;
+    const part = around(fl, fd - fs);
+    const lo = @intFromPtr(part.ptr) - @intFromPtr(bytes.ptr);
+    var keys = redact.Keys{ .s = bytes };
+    const has = if (keys.cut(lo, lo + part.len)) redact.Keys.mark else part;
     if (k == o.len) {
         if (dropped) |c|
-            out.print(" Without its leading {c} it occurs at line {d}: `{s}`", .{ c, line, around(fl, fd - fs) })
+            out.print(" Without its leading {c} it occurs at line {d}: `{s}`", .{ c, line, has })
         else
-            out.print(" It occurs at line {d} with different whitespace around it: `{s}`", .{ line, around(fl, fd - fs) });
+            out.print(" It occurs at line {d} with different whitespace around it: `{s}`", .{ line, has });
         return true;
     }
     if (dropped) |c| out.print(" Without its leading {c} it", .{c}) else out.add(" It");
@@ -2560,7 +2588,7 @@ fn missHint(bytes: []const u8, old: []const u8, out: *Buf) bool {
     const ol = std.mem.trimEnd(u8, o[os .. std.mem.indexOfScalarPos(u8, o, k, '\n') orelse o.len], "\r");
     const ws = std.mem.eql(u8, std.mem.trim(u8, fl, " \t"), std.mem.trim(u8, ol, " \t"));
     out.print(" matches the file up to line {d}, where the file has ", .{line});
-    quoted(out, around(fl, fd - fs));
+    quoted(out, has);
     out.add(" and old_string has ");
     quoted(out, around(ol, k - os));
     out.print("{s}.", .{if (ws) " (whitespace differs)" else ""});
@@ -3114,13 +3142,12 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kind == .bash and log_fd >= 0) {
         shape(out, base, tn, tail_cap, dropped, total, nl, log_path);
     } else if (tn > 0) {
-        const len = @min(tn, tail_cap);
-        const start = tn - len;
-        var i: usize = 0;
+        var tail = keptTail(tn, tail_cap);
         if (dropped > 0) { // a key cut in two by the omission matches no shape: both halves go with it
             const h = redact.edge(out.items()[base..]);
             out.len -= h;
-            while (redact.on and i < @min(len, 1024) and redact.keyByte(tail_ring[(start + i) % tail_cap])) i += 1;
+            const i = redact.lead(tail);
+            tail = tail[i..];
             dropped += h + i;
         }
         if (dropped > 0) {
@@ -3128,7 +3155,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
                 out.print("\n[… {d} bytes of the answer omitted; a follow-up (its session) can ask for that part …]\n", .{dropped});
             } else out.print("\n[… {d} bytes omitted …]\n", .{dropped});
         }
-        while (i < len) : (i += 1) out.byte(tail_ring[(start + i) % tail_cap]);
+        out.add(tail);
     }
     if (adopted) {
         var shown: linux.pid_t = pid;
@@ -3176,19 +3203,24 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     return code == 0;
 }
 
+/// The last bytes of `tn` that went through ringPut, oldest first.
+fn keptTail(tn: usize, cap: usize) []u8 {
+    const s = tail_ring[0..@min(tn, cap)];
+    if (tn > cap) std.mem.rotate(u8, s, tn % cap);
+    return s;
+}
+
 /// bash: put the tail after the head in `out`, as the model sees it. A cut lands on whole lines (or a whole
 /// UTF-8 character when a line is too long), its marker gives the omitted lines' numbers in the log with a
 /// way to read them, and a progress frame (text\r) is replaced by the one after it.
 fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8) void {
-    const len = @min(tn, tail_cap);
-    std.mem.rotate(u8, tail_ring[0..len], tn % tail_cap * @intFromBool(tn > tail_cap)); // oldest first
-    var tail = tail_ring[0..len];
+    var tail = keptTail(tn, tail_cap);
     if (dropped == 0) { // head and tail meet: nothing was cut
         out.add(tail);
         out.len = base + collapseCr(out.items()[base..]);
         return;
     }
-    const ends_nl = tail[len - 1] == '\n';
+    const ends_nl = tail[tail.len - 1] == '\n';
     const head = out.items()[base..];
     out.len = base + if (std.mem.lastIndexOfScalar(u8, head, '\n')) |i| i + 1 else blk: { // inside one long line:
         const k = utf8Floor(head);
@@ -3202,15 +3234,11 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
         mid_line = false;
     };
     if (mid_line) while (tail.len > 0 and tail[0] & 0xc0 == 0x80) : (tail = tail[1..]) {}; // a character's middle
-    if (mid_line) { // a key cut in two by the omission matches no shape: its tail half goes too
-        var i: usize = 0;
-        while (redact.on and i < @min(tail.len, 1024) and redact.keyByte(tail[i])) i += 1;
-        tail = tail[i..];
-    }
+    if (mid_line) tail = tail[redact.lead(tail)..]; // a key cut in two by the omission matches no shape: its tail half goes too
     tail = tail[0..collapseCr(tail)];
     const lines = nl + @intFromBool(!ends_nl);
-    if (redact.on) if (std.mem.indexOf(u8, tail, "PRIVATE " ++ "KEY-----")) |e| { // the rest of a private key whose start was cut
-        const b = std.mem.indexOf(u8, tail, "-----BEGIN ") orelse tail.len;
+    if (redact.on) if (redact.find(tail, "PRIVATE " ++ "KEY-----")) |e| { // the rest of a private key whose start was cut
+        const b = redact.find(tail, "-----BEGIN ") orelse tail.len;
         if (b > e) tail = tail[if (std.mem.indexOfScalarPos(u8, tail, e, '\n')) |x| x + 1 else tail.len..];
     };
     const shown = std.mem.count(u8, tail, "\n") + @intFromBool(tail.len > 0 and !ends_nl) -| @intFromBool(mid_line);
@@ -3398,6 +3426,75 @@ test "read: a key cut in two at a long line's cut goes with the cut" {
     out.reset();
     try t.expect(try read(f, 1, 1, &out, true));
     try t.expect(std.mem.startsWith(u8, out.items(), "1→" ++ " " ** 1990 ++ "…\n"));
+}
+
+test "read: no line of a private key, wherever it starts or stops; the numbers stay right" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var pb: [128]u8 = undefined;
+    const f = try std.fmt.bufPrint(&pb, "{s}/key.txt", .{d});
+    const line = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d\n";
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    for ([_][]const u8{ "", "    " }) |indent| {
+        // lines 1 and 2, the key in 3 to 42, then 43 and 44
+        var file = Buf.init(1 << 16);
+        defer file.free();
+        file.print("one\ntwo\n{s}-----BEGIN RSA " ++ "PRIVATE KEY-----\n", .{indent});
+        for (0..37) |_| file.print("{s}{s}", .{ indent, line });
+        file.print("{s}5rS7tU9v==\n{s}-----END RSA " ++ "PRIVATE KEY-----\nlast\nend\n", .{ indent, indent });
+        out.reset();
+        try t.expect(write(f, &.{file.items()}, &out));
+        for (1..45) |offset| for ([_]?usize{ null, 1, 2, 9, 30 }) |limit| {
+            out.reset();
+            try t.expect(try read(f, offset, limit, &out, false));
+            out.len = redact.scan(out.items()).len;
+            const o = out.items();
+            try t.expect(std.mem.indexOf(u8, o, line[0..12]) == null and std.mem.indexOf(u8, o, "5rS7tU9v") == null and std.mem.indexOf(u8, o, "KEY--") == null);
+            const last = @min(44, offset + (limit orelse 2000) - 1);
+            try t.expectEqual(offset <= 42 and last >= 3, std.mem.indexOf(u8, o, redact.marker) != null);
+            if (offset <= 42 and last >= 43) try t.expect(std.mem.indexOf(u8, o, redact.marker ++ "\n43→last\n") != null);
+            var rb: [64]u8 = undefined;
+            if (last < 44) try t.expect(std.mem.indexOf(u8, o, try std.fmt.bufPrint(&rb, "[lines {d}-{d} of 44;", .{ offset, last })) != null);
+        };
+        out.reset();
+        try t.expect(try read(f, 1, null, &out, false));
+        out.len = redact.scan(out.items()).len;
+        var wb: [128]u8 = undefined;
+        try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "1→one\ntwo\n{s}[REDACTED]\n43→last\nend\n", .{indent}), out.items());
+        // edit's messages quote the file: the line where old_string stops matching, and those around a change
+        out.reset();
+        try t.expect(!editIn(f, file.items(), &.{.{ .old = "-----BEGIN RSA " ++ "PRIVATE KEY-----\n[REDACTED]", .new = "" }}, false, &out));
+        try t.expect(std.mem.indexOf(u8, out.items(), line[0..12]) == null);
+        out.reset();
+        const at = std.mem.lastIndexOf(u8, file.items(), "5rS7").?;
+        showChanged(file.items(), &.{.{ .at = at, .len = 3 }}, &out);
+        try t.expect(std.mem.indexOf(u8, out.items(), line[0..12]) == null and std.mem.indexOf(u8, out.items(), "5rS7tU9v") == null);
+    }
+    // text on the key's own lines stays
+    var same = Buf.init(1 << 12);
+    defer same.free();
+    same.print("a: \"-----BEGIN RSA " ++ "PRIVATE KEY-----\n{s}-----END RSA " ++ "PRIVATE KEY-----\", b: 1\nend\n", .{line});
+    try t.expect(write(f, &.{same.items()}, &out));
+    out.reset();
+    try t.expect(try read(f, 1, null, &out, false));
+    out.len = redact.scan(out.items()).len;
+    try t.expectEqualStrings("1→a: \"[REDACTED]\", b: 1\n4→end\n", out.items());
+    // more than one read shows without a limit; AWL_REDACT=off shows the lines as they are
+    var big = Buf.init(1 << 16);
+    defer big.free();
+    big.add("-----BEGIN RSA " ++ "PRIVATE KEY-----\n");
+    for (0..400) |_| big.add(line);
+    try t.expect(write(f, &.{big.items()}, &out));
+    out.reset();
+    try t.expect(try read(f, 200, null, &out, false));
+    out.len = redact.scan(out.items()).len;
+    try t.expectEqualStrings("200→[REDACTED]\n", out.items());
+    redact.on = false;
+    defer redact.on = true;
+    out.reset();
+    try t.expect(try read(f, 200, 1, &out, false));
+    try t.expect(std.mem.startsWith(u8, out.items(), "200→" ++ line));
 }
 
 test "edit: several changes in one call, all or nothing" {
@@ -4027,19 +4124,58 @@ test "spawn: a key cut in two at the kept head or tail goes with the cut" {
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
 }
 
+fn leaks(shown: []const u8, key: []const u8) !void {
+    const names = [_][]const u8{ "-----BEGIN RSA " ++ "PRIVATE KEY-----", "-----END RSA " ++ "PRIVATE KEY-----", "aws_secret_access_key = " };
+    var i: usize = 0;
+    next: while (i + 6 <= key.len) : (i += 1) {
+        const part = key[i .. i + 6];
+        for (names) |n| if (std.mem.indexOf(u8, n, part) != null) continue :next;
+        if (std.mem.indexOf(u8, shown, part) != null) {
+            std.debug.print("\n\"{s}\" of {s} in:\n{s}\n", .{ part, key[0..12], shown });
+            return error.Leak;
+        }
+    }
+}
+
+test "spawn: a color code cut in two by the omission, and a key in color cut, hide no key" {
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    const key = "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A";
+    // the tail keeps 12288 bytes, `pad` of them after the key: it starts at each byte of the code before the key, then
+    // at some inside the key and the code in it. The head keeps 8192: the key there is cut in the same places.
+    const word = "\x1b[1;32m" ++ key[0..10] ++ "\x1b[m\x1b[K" ++ key[10..];
+    for (0..word.len - 6) |k| {
+        out.reset();
+        var cb: [512]u8 = undefined;
+        const c = try std.fmt.bufPrintZ(&cb, "printf '%{d}s' ''; printf '" ++ word ++ "'; printf '%20000s' ''; printf '" ++ word ++ "'; printf '%{d}s' ''", .{ 8192 - k, 12288 - (word.len - k) });
+        const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c };
+        try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+        var o = out.items();
+        o.len = redact.scan(o).len;
+        try leaks(o, key);
+        try t.expect(std.mem.indexOf(u8, o, "part of line 1 of 1 omitted") != null);
+        const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
+        var zb: [128]u8 = undefined;
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
+    }
+}
+
 test "spawn: the rest of a private key whose start the omission cut goes too" {
     var out = Buf.init(1 << 20);
     defer out.free();
-    // BEGIN in the head, 400 body lines of 64 bytes, END and one line after it in the tail
-    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "echo '-----BEGIN RSA " ++ "PRIVATE KEY-----'; for i in $(seq 400); do printf 'QUJD%.0s' $(seq 16); echo; done; echo '-----END RSA " ++ "PRIVATE KEY-----'; echo after" };
-    try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
-    const o = out.items();
-    const m = std.mem.indexOf(u8, o, " omitted").?;
-    try t.expect(std.mem.endsWith(u8, o, "\nafter\n") or std.mem.indexOf(u8, o[m..], "\nafter\n") != null);
-    try t.expect(std.mem.indexOf(u8, o[m..], "QUJDQUJD") == null and std.mem.indexOf(u8, o[m..], "END RSA") == null);
-    const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
-    var zb: [128]u8 = undefined;
-    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
+    inline for (.{ .{ "", "" }, .{ "\x1b[32m", "\x1b[0m" } }) |color| { // plain, and a color on each line
+        out.reset();
+        // BEGIN in the head, 400 body lines of 64 bytes, END and one line after it in the tail
+        const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "echo '" ++ color[0] ++ "-----BEGIN RSA " ++ "PRIVATE KEY-----" ++ color[1] ++ "'; for i in $(seq 400); do printf '" ++ color[0] ++ "'; printf 'QUJD%.0s' $(seq 16); echo '" ++ color[1] ++ "'; done; echo '-----END RSA " ++ "PRIVATE \x1b[1mKEY-----'; echo after" };
+        try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
+        const o = out.items();
+        const m = std.mem.indexOf(u8, o, " omitted").?;
+        try t.expect(std.mem.endsWith(u8, o, "\nafter\n") or std.mem.indexOf(u8, o[m..], "\nafter\n") != null);
+        try t.expect(std.mem.indexOf(u8, o[m..], "QUJDQUJD") == null and std.mem.indexOf(u8, o[m..], "END RSA") == null);
+        const pstart = std.mem.indexOf(u8, o, "/tmp/awl-").?;
+        var zb: [128]u8 = undefined;
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, o[pstart .. std.mem.indexOfPos(u8, o, pstart, ".log").? + 4]), 0);
+    }
 }
 
 test "number arguments: plain, quoted and 1.0" {

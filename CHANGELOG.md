@@ -4,6 +4,18 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## v0.4.3 (2026-12-22)
+
+- A private key is withheld when each of its lines has something before it, such as the line numbers of awl's own
+  `read`, `cat -n`, `nl` or `grep -n`, a path, a diff's marks or indentation. `read` with an offset inside a key shows
+  none of it, nor do `edit`'s messages while its BEGIN line stands, and `tail key.pem` is recognized by its END line. What is still not known is
+  in [docs/safety.md](docs/safety.md).
+- More credentials in colored output are withheld: a key or an AWS secret key's name with a color code inside it
+  (`grep --color` with a partial match), a private key printed with a code on each line (`bat`, `grep`), and a key
+  after a color code that awl's own cut of a long output went through. Two private keys cut off one after the
+  other are both withheld. Text like `sk-sk-sk-…` no longer takes time that grows with the square
+  of its length (0.5 s for 64 KB).
+
 ## v0.4.2 (2026-12-22)
 
 - Withhold a credential printed right after a color code (`jq -C`, colored logs) like any other. The code's last
