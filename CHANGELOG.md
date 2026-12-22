@@ -4,6 +4,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## v0.4.2 (2026-12-22)
+
+- Withhold a credential printed right after a color code (`jq -C`, colored logs) like any other. The code's last
+  letter counted as part of the word, so the key reached the model and the session file. A key with a
+  color code inside it, as `grep --color` prints one it matched in part, is still not recognized.
+
 ## v0.4.1 (2026-12-21)
 
 - Clean up the original process group when a descendant keeps the output pipe open (#209).
