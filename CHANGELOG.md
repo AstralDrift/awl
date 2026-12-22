@@ -4,6 +4,16 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## v0.4.1 (2026-12-21)
+
+- Clean up the original process group when a descendant keeps the output pipe open (#209).
+- Stop repeated streamed Bash commands that already exceed Linux's single-argument
+  limit. Discard the interrupted tool batch before execution and stop on the third
+  consecutive repeat. Set `AWL_REPEAT=off` to disable this guard (#210).
+- At the end of a normal reply, report checklist items left open during the run.
+  Headless runs also report background jobs still unfinished after waiting.
+  These notices add no model calls (#211).
+
 ## v0.4.0 (2026-12-21)
 
 For transformations and optimizations, awl now asks the model to check a boundary case
