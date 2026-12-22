@@ -7,6 +7,8 @@
 //! tokens. Each must start a word, so "task-…" or a base64 blob never match. An AWS secret key is 40
 //! bytes of base64 with no prefix: it counts after a name that says so (aws_secret_access_key=,
 //! "SecretAccessKey": ) or within 160 bytes after an access key id (the CSV the console hands out).
+//! Shapes are matched on the text as a terminal shows it: `skip` steps over color codes, and every
+//! matcher reads through it (`lit`, `run`). A code inside a key goes with the key.
 const std = @import("std");
 
 pub const marker = "[REDACTED]";
@@ -20,14 +22,6 @@ pub const Result = struct {
     kinds: u8 = 0, // bit k: kinds[k] was found
 };
 
-/// Bytes that can start a shape (and any letter that starts a word, for a name ending in secret
-/// access key): everything else is copied without a look.
-const first = blk: {
-    var tab = [_]bool{false} ** 256;
-    for ("-AgsxeaShnr") |c| tab[c] = true;
-    break :blk tab;
-};
-
 /// Replace each credential in `b` with `marker`, moving the rest down. Returns the new length
 /// (never longer: every shape is at least marker.len bytes). No allocation.
 pub fn scan(b: []u8) Result {
@@ -38,20 +32,34 @@ pub fn scan(b: []u8) Result {
     var p1: u8 = ' ';
     var p2: u8 = ' ';
     var near: usize = 0; // an AWS key id ended just before: its secret key may follow, up to here
+    var after: usize = 0; // another escape sequence (a cursor move) ended here: a word starts
+    var dead: Dead = @splat(0);
     while (i < b.len) {
         const c = b[i];
-        if (first[c] or i < near or (std.ascii.isAlphabetic(c) and (!word(p1) or p2 == '\\' or afterCode(b[0..w])))) { // any word: a name ending in secret access key
-            const start = !word(p1) or (p2 == '\\' and (p1 == 'n' or p1 == 't' or p1 == 'r')) or // \n in JSON text (a resumed session)
-                afterCode(b[0..w]);
-            const b64 = p1 == '/' or p1 == '+' or p1 == '='; // in a longer base64 run or a path: no secret key starts here
-            if (match(b, i, start, i < near and !b64)) |m| {
-                p2 = b[i + m.len - 2];
-                p1 = b[i + m.len - 1];
+        if (esc(c)) {
+            const n = skip(b, i) - i;
+            if (n > 0) { // color codes: a word starts after them
+                std.mem.copyForwards(u8, b[w..][0..n], b[i..][0..n]);
+                w += n;
+                i += n;
+                p1 = ' ';
+                p2 = ' ';
+                continue;
+            }
+            after = i + codeLen(b[i..]);
+        }
+        if (c == '-' or i < near or std.ascii.isAlphabetic(c)) {
+            const start = i == after or startsAfter(p2, p1);
+            const inside = p1 == '/' or p1 == '+' or p1 == '='; // in a longer base64 run or a path: no secret key starts here
+            if (if (c == '-') pem(b, i, b[0..w]) else if (start) match(b, i, i < near and !inside, &dead) else null) |m| {
+                p2 = b[m.end - 2];
+                p1 = b[m.end - 1];
+                w -= m.back;
                 std.mem.copyForwards(u8, b[w..][0..m.keep], b[i..][0..m.keep]); // the name before a secret key
                 w += m.keep;
                 @memcpy(b[w..][0..marker.len], marker);
                 w += marker.len;
-                i += m.len;
+                i = m.end;
                 r.hits += 1;
                 r.kinds |= @as(u8, 1) << m.kind;
                 if (m.kind == 1) near = i + 160;
@@ -68,153 +76,488 @@ pub fn scan(b: []u8) Result {
     return r;
 }
 
-/// `keep`: bytes at the start copied as they are (a secret key's name), the rest replaced.
-const Match = struct { len: usize, kind: u3, keep: usize = 0 };
+/// The credential ends at `end`. `keep`: bytes at its start copied as they are (a secret key's name), the rest replaced.
+/// `back`: bytes before it that go too (a private key's lines, found at their END line).
+const Match = struct { end: usize, kind: u3, keep: usize = 0, back: usize = 0 };
 
-/// A prefix, then `min` or more letters and digits (with `-` and `_` too where `dash`).
-const Tok = struct { p: []const u8, min: u8, kind: u3, dash: bool = false };
+/// A prefix, then `min` or more bytes of `ok`. `need`: a digit among them, or a stretch without a dash of
+/// 20 or more holding one: sk-proj-…, sk-ant-api03-…, sk-or-v1-<hex> have it, "sk-learn-model-selection" not.
+const Tok = struct { p: []const u8, min: u8, kind: u3, ok: *const fn (u8) bool = std.ascii.isAlphanumeric, need: enum { any, digit, stretch } = .any };
 const toks = [_]Tok{
-    .{ .p = "AIza", .min = 35, .kind = 3, .dash = true }, // Google API key
+    .{ .p = "AIza", .min = 35, .kind = 3, .ok = b64url }, // Google API key
     .{ .p = "sk_live_", .min = 20, .kind = 3 }, // Stripe: secret and restricted keys, live and test
     .{ .p = "sk_test_", .min = 20, .kind = 3 },
     .{ .p = "rk_live_", .min = 20, .kind = 3 },
     .{ .p = "rk_test_", .min = 20, .kind = 3 },
-    .{ .p = "glpat-", .min = 20, .kind = 6, .dash = true }, // GitLab
+    .{ .p = "glpat-", .min = 20, .kind = 6, .ok = b64url }, // GitLab
     .{ .p = "hf_", .min = 30, .kind = 6 }, // Hugging Face
     .{ .p = "npm_", .min = 36, .kind = 6 },
+    .{ .p = "github_pat_", .min = 22, .kind = 2, .ok = word },
+    .{ .p = "sk-", .min = 20, .kind = 3, .ok = b64url, .need = .stretch },
+} ++ each("gh?_", "pousr", .{ .p = "", .min = 36, .kind = 2 }) ++ each("xox?-", "abposr", .{ .p = "", .min = 10, .kind = 4, .ok = b64url, .need = .digit });
+
+/// `tok` for each prefix that `p` makes with one of `letters` in place of its `?`.
+fn each(comptime p: []const u8, comptime letters: []const u8, comptime tok: Tok) [letters.len]Tok {
+    const at = std.mem.indexOfScalar(u8, p, '?').?;
+    var out: [letters.len]Tok = @splat(tok);
+    for (&out, letters) |*o, l| o.p = p[0..at] ++ [_]u8{l} ++ p[at + 1 ..];
+    return out;
+}
+/// What a credential starts with; after a color code it ends the key before it.
+const heads = blk: {
+    const more = [_][]const u8{ "AKIA", "ASIA", "eyJ", "-----BEGIN ", "aws_secret", "AWS_SECRET", "SecretAccessKey" };
+    var h: [toks.len + more.len][]const u8 = undefined;
+    for (toks, h[0..toks.len]) |k, *x| x.* = k.p;
+    h[toks.len..].* = more;
+    break :blk h;
+};
+/// The bytes they start with.
+const first = blk: {
+    var tab = [_]bool{false} ** 256;
+    for (heads) |h| tab[h[0]] = true;
+    break :blk tab;
 };
 
-fn match(b: []const u8, i: usize, start: bool, near: bool) ?Match {
-    const s = b[i..];
-    if (s[0] == '-') return if (pem(s)) |n| .{ .len = n, .kind = 0 } else null;
-    if (!start) return null;
-    for (toks) |k| if (std.mem.startsWith(u8, s, k.p)) {
-        const n = if (k.dash) run(s, k.p.len, b64url) else run(s, k.p.len, std.ascii.isAlphanumeric);
-        if (n >= k.min) return .{ .len = k.p.len + n, .kind = k.kind };
-    };
-    if (near and awsSecret(s)) return .{ .len = 40, .kind = 1 };
-    return switch (s[0]) {
-        'A' => if (aws(s)) .{ .len = 20, .kind = 1 } else awsNamed(s),
-        'g' => if (github(s)) |n| .{ .len = n, .kind = 2 } else null,
-        's' => if (skKey(s)) |n| .{ .len = n, .kind = 3 } else awsNamed(s),
-        'x' => if (slack(s)) |n| .{ .len = n, .kind = 4 } else null,
-        'e' => if (jwt(s)) |n| .{ .len = n, .kind = 5 } else null,
-        else => if (std.ascii.isAlphabetic(s[0])) awsNamed(s) else null, // MY_AWS_SECRET_ACCESS_KEY=, TF_VAR_aws_secret_access_key=
-    };
+/// Per shape, how far a failed match read. A start before that is in the same run of key bytes, so it has less
+/// of what was missing and fails too: not read again, which keeps "sk-sk-sk-…" linear.
+const Dead = [toks.len + 2]usize;
+
+fn match(b: []const u8, i: usize, near: bool, dead: *Dead) ?Match {
+    if (near) if (awsSecret(b, i)) |end| return .{ .end = end, .kind = 1 };
+    if (first[b[i]]) {
+        for (toks, dead[0..toks.len]) |k, *d| {
+            if (k.p[0] != b[i] or i < d.*) continue;
+            const from = lit(b, i, k.p) orelse continue;
+            const r = run(b, from, b.len, k.ok);
+            if (r.n >= k.min and switch (k.need) {
+                .any => true,
+                .digit => r.digit,
+                .stretch => stretch(b, from),
+            }) return .{ .end = r.end, .kind = k.kind };
+            d.* = r.next;
+        }
+        if (b[i] == 'A') if (awsId(b, i)) |end| return .{ .end = end, .kind = 1 };
+        if (b[i] == 'e' and i >= dead[toks.len]) if (jwt(b, i, &dead[toks.len])) |end| return .{ .end = end, .kind = 5 };
+    }
+    return if (std.ascii.isAlphabetic(b[i]) and i >= dead[toks.len + 1]) awsNamed(b, i, &dead[toks.len + 1]) else null; // any word: MY_AWS_SECRET_ACCESS_KEY=
 }
 
+/// A word starts after these two bytes; `\n` in JSON text (a resumed session) is no part of one.
+fn startsAfter(p2: u8, p1: u8) bool {
+    return !word(p1) or (p2 == '\\' and (p1 == 'n' or p1 == 't' or p1 == 'r'));
+}
 fn word(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
 }
-/// ESC as output has it, and as JSON text and scripts write it.
-const escs = [_][]const u8{ "\x1b", "\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\033", "\\e" };
+fn b64url(c: u8) bool {
+    return word(c) or c == '-';
+}
+fn b64(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '+' or c == '/';
+}
+/// A byte a key can hold: a cut through a run of these may have cut a key in two.
+pub fn keyByte(c: u8) bool {
+    return b64url(c) or b64(c) or c == '.' or c == '=';
+}
+
+/// ESC as output has it, and as JSON text, scripts and `cat -v` write it.
+const escs = [_][]const u8{ "\x1b", "\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\033", "\\e", "\\E", "^[" };
+fn esc(c: u8) bool {
+    return c == 0x1b or c == '\\' or c == '^';
+}
 fn param(c: u8) bool {
     return std.ascii.isDigit(c) or c == ';' or c == ':' or c == '?';
 }
-/// `s` ends with a color code (ESC [ 32 m): its last letter is no part of the word that follows.
-fn afterCode(s: []const u8) bool {
-    if (s.len < 3 or !std.ascii.isAlphabetic(s[s.len - 1])) return false;
-    var i = s.len - 1;
-    while (i > 0 and s.len - i < 64 and param(s[i - 1])) i -= 1;
-    if (i == 0 or s[i - 1] != '[') return false;
-    for (escs) |e| if (std.mem.endsWith(u8, s[0 .. i - 1], e)) return true;
-    return false;
-}
-/// The bytes of the color code `s` starts with; 0: none.
+/// The bytes of the color code `s` starts with (ESC [ 32 m; ESC ( B, which `tput sgr0` prints before one); 0: none.
 fn codeLen(s: []const u8) usize {
-    for (escs) |e| if (std.mem.startsWith(u8, s, e) and s.len > e.len and s[e.len] == '[') {
-        const n = run(s, e.len + 1, param) + e.len + 1;
+    for (escs) |e| if (std.mem.startsWith(u8, s, e)) {
+        if (std.mem.startsWith(u8, s[e.len..], "(B")) return e.len + 2;
+        if (s.len == e.len or s[e.len] != '[') continue;
+        var n = e.len + 1;
+        while (n < s.len and param(s[n])) n += 1;
         return if (n < s.len and std.ascii.isAlphabetic(s[n])) n + 1 else 0;
     };
     return 0;
 }
-fn b64url(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
+/// `s` is the start of a color code that goes on after it.
+fn codeCut(s: []const u8) bool {
+    for (escs) |e| {
+        if (s.len <= e.len) {
+            if (std.mem.startsWith(u8, e, s)) return true;
+        } else if (std.mem.startsWith(u8, s, e)) {
+            if (s[e.len] == '(' and s.len == e.len + 1) return true;
+            if (s[e.len] == '[') return for (s[e.len + 1 ..]) |c| {
+                if (!param(c)) break false;
+            } else true;
+        }
+    }
+    return false;
 }
-/// A byte a key can hold: a cut through a run of these may have cut a key in two.
-pub fn keyByte(c: u8) bool {
-    return b64url(c) or c == '.' or c == '+' or c == '/' or c == '=';
+/// The first byte at or after `i` that is no part of a color code. Only what leaves the cursor where it is
+/// (m, K, `(B`): after a move the text goes on somewhere else.
+fn skip(s: []const u8, i: usize) usize {
+    var j = i;
+    while (j < s.len and esc(s[j])) {
+        const n = codeLen(s[j..]);
+        if (n == 0 or std.mem.indexOfScalar(u8, "mKB", s[j + n - 1]) == null) break;
+        j += n;
+    }
+    return j;
+}
+/// Past `p` at `from`, color codes in it aside; null: something else is there.
+fn lit(s: []const u8, from: usize, p: []const u8) ?usize {
+    var j = from;
+    for (p) |c| {
+        j = skip(s, j);
+        if (j >= s.len or s[j] != c) return null;
+        j += 1;
+    }
+    return j;
+}
+/// The first place where `p` is, color codes in it aside.
+pub fn find(s: []const u8, p: []const u8) ?usize {
+    for (s, 0..) |c, i| if (c == p[0] and lit(s, i, p) != null) return i;
+    return null;
+}
+/// The one of `heads` that is at `i`.
+fn head(s: []const u8, i: usize) ?[]const u8 {
+    if (!first[s[i]]) return null;
+    for (heads) |h| if (h[0] == s[i] and lit(s, i, h) != null) return h;
+    return null;
+}
+
+/// `n` bytes of a kind in a row, color codes among them aside: the last one ends at `end`; `next` is what stopped it.
+const Run = struct { end: usize, next: usize, n: usize = 0, digit: bool = false };
+fn run(s: []const u8, from: usize, max: usize, ok: *const fn (u8) bool) Run {
+    var r = Run{ .end = from, .next = from };
+    while (r.n < max) {
+        r.next = skip(s, r.end);
+        if (r.next == s.len or !ok(s[r.next])) break;
+        if ((r.next > r.end or s[r.next] == '-') and head(s, r.next) != null) break; // another key, in a color of its own; BEGIN also without
+        r.digit = r.digit or std.ascii.isDigit(s[r.next]);
+        r.end = r.next + 1;
+        r.n += 1;
+    }
+    return r;
+}
+fn stretch(s: []const u8, from: usize) bool {
+    var i = from;
+    while (true) {
+        const r = run(s, i, s.len, word);
+        if (r.n >= 20 and r.digit) return true;
+        i = lit(s, r.end, "-") orelse return false;
+    }
+}
+
+/// Where the key bytes that run up to the end of `s` start, with the color codes among and after them, a code
+/// cut short by the end included. `n`: how many.
+fn held(s: []const u8, ok: *const fn (u8) bool) struct { at: usize, n: usize } {
+    var at = s.len;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        if (esc(s[i])) {
+            const j = skip(s, i);
+            if (j > i) {
+                i = j;
+                continue;
+            }
+            if (codeCut(s[i..])) return .{ .at = @min(at, i), .n = n };
+        }
+        if (!ok(s[i])) {
+            at = s.len;
+            n = 0;
+        } else {
+            if (n == 0) at = i;
+            n += 1;
+        }
+        i += 1;
+    }
+    return .{ .at = at, .n = n };
 }
 /// Output cut short (a long command's kept head and tail, a long line) may cut a key in two, and
 /// neither half matches a shape: the key bytes that run up to the end of `s` (at most 1024) go with
-/// what was cut. Returns how many.
+/// what was cut. Returns how many bytes that is.
 pub fn edge(s: []const u8) usize {
+    if (!on) return 0;
+    const h = held(s, keyByte);
+    return if (h.n > 1024) 1024 else s.len - h.at;
+}
+/// The same for what is kept after a cut: the bytes at the start of `s` that may be the rest of a key.
+pub fn lead(s: []const u8) usize {
+    var i = codeRest(s);
+    while (on) {
+        const r = run(s, i, 1024, keyByte);
+        if (r.next == i or r.n == 1024 or r.next == s.len or !keyByte(s[r.next])) return r.end;
+        i = r.next; // the second eyJ of a JWT, in a color of its own
+    }
+    return 0;
+}
+/// The bytes at the start of `s` that are the rest of a color code cut in two ("[32m", "001b[1;32m", ";32m").
+fn codeRest(s: []const u8) usize {
+    if (std.mem.startsWith(u8, s, "(B")) return 2;
+    var i: usize = 0;
+    while (i < @min(s.len, 5) and std.ascii.isAlphanumeric(s[i])) i += 1;
+    while (i < @min(s.len, 7) and s[i] == '[') i += 1;
+    if (i == 0 or s[i - 1] != '[') i = 0;
+    while (i < s.len and param(s[i])) i += 1;
+    return if (i > 0 and i < s.len and (s[i] == 'm' or s[i] == 'K')) i + 1 else 0;
+}
+/// The private key text from `from` on, up to END or the first byte that is none of it: base64, line breaks,
+/// JSON's \n, header lines ("DEK-Info: AES-128-CBC,…"), and what each line has before it, as the BEGIN line has
+/// `p`. `end`: past the last base64 byte, `n`: how many, `next`: what stopped it. A last line that is prose, a
+/// path or another key is no part of it.
+fn pemBody(s: []const u8, from: usize, p: []const u8) struct { end: usize, n: usize, next: usize } {
+    var end = from;
     var n: usize = 0;
-    while (on and n < @min(s.len, 1024) and keyByte(s[s.len - 1 - n])) n += 1;
-    return n;
-}
-fn run(s: []const u8, from: usize, comptime ok: fn (u8) bool) usize {
+    var line = from; // this line's text starts here; `end` and `n` before it:
+    var line_end = from;
+    var line_n: usize = 0;
+    var headers = true; // no line of base64 yet: header lines may come
+    var colon = false; // this line has one: it is a header
     var j = from;
-    while (j < s.len and ok(s[j])) j += 1;
-    return j - from;
-}
-
-/// -----BEGIN … PRIVATE KEY----- through the END line that closes its body. The body is key bytes
-/// only (base64, line breaks, JSON's \n, header lines like "DEK-Info: AES-128-CBC,…"): prose or a
-/// JSON line's closing quote ends it, so a later -----END elsewhere in the output is never reached.
-/// A body cut off before END (truncated output) counts with 32 key bytes or more; a header that is
-/// only mentioned is left alone.
-fn pem(s: []const u8) ?usize {
-    const begin = "-----BEGIN ";
-    if (!std.mem.startsWith(u8, s, begin)) return null;
-    const head_end = std.mem.indexOfAnyPos(u8, s[0..@min(s.len, 80)], begin.len, "\n\\") orelse @min(s.len, 80);
-    const tag = std.mem.indexOf(u8, s[begin.len..head_end], "PRIVATE KEY-----") orelse return null;
-    var j = begin.len + tag + "PRIVATE KEY-----".len;
-    var key: usize = 0;
-    while (j < s.len) : (j += 1) {
-        if (s[j] == '-' and std.mem.startsWith(u8, s[j..], "-----END ")) {
-            const close = std.mem.indexOfPos(u8, s[0..@min(s.len, j + 80)], j + 9, "-----") orelse return j + 9;
-            return close + 5;
-        }
-        switch (s[j]) {
-            'A'...'Z', 'a'...'z', '0'...'9', '+', '/', '=' => key += 1,
-            '\n', '\r', ':', ',', '-', '\\' => {},
-            ' ' => if (s[j - 1] != ':') break,
+    while (true) : (j += 1) {
+        const color = skip(s, j) > j;
+        j = skip(s, j);
+        if (j == s.len) return .{ .end = end, .n = n, .next = j };
+        const c = s[j];
+        const br: usize = if (c == '\n') 1 else if (std.mem.startsWith(u8, s[j..], "\\n")) 2 else 0;
+        if (br > 0) {
+            headers = headers and (n == line_n or colon);
+            colon = false;
+            line = lineText(s, j + br, p);
+            line_end = end;
+            line_n = n;
+            j = line - 1;
+        } else if (b64pad(c)) {
+            if (color) if (head(s, j)) |h| if (std.mem.indexOfAny(u8, h, "-_") != null) break; // another key, in a color of its own; AKIA or eyJ is in base64 by chance
+            n += 1;
+            end = j + 1;
+        } else switch (c) {
+            '\r' => {},
+            ':', ',' => if (headers) {
+                colon = true;
+            } else break,
+            '-' => if (lit(s, j, "-----END ") != null or head(s, j) != null) break,
+            '\\' => if (codeLen(s[j..]) > 0) break,
+            ' ' => if (j == 0 or s[j - 1] != ':') break,
             else => break,
         }
     }
-    return if (key >= 32) j else null;
+    const other = switch (s[j]) {
+        '.', '_', ':' => line > from and j + 1 < s.len and word(s[j + 1]), // a file's name, not "..."
+        ' ', ',' => false,
+        else => return .{ .end = end, .n = n, .next = j },
+    };
+    if (other or n - line_n < 32 or head(s, line) != null) {
+        end = line_end;
+        n = line_n;
+    }
+    return .{ .end = end, .n = n, .next = j };
+}
+fn b64pad(c: u8) bool {
+    return b64(c) or c == '=';
+}
+
+/// What the line that `s` ends in has so far (its last 256 bytes): "     1\t" (cat -n), "key.pem:1:" (grep -n), "+".
+fn lineStart(s: []const u8) []const u8 {
+    const p = s[s.len -| 256..];
+    const a = if (std.mem.lastIndexOfScalar(u8, p, '\n')) |i| i + 1 else 0;
+    const b = if (std.mem.lastIndexOf(u8, p, "\\n")) |i| i + 2 else 0; // JSON text
+    return p[@max(a, b)..];
+}
+/// Where the text of the line at `i` starts, after what it has like `p`, or like `p` after its last quote (JSON text).
+fn lineText(s: []const u8, i: usize, p: []const u8) usize {
+    const j = like(s, i, p);
+    return if (std.mem.lastIndexOfScalar(u8, p, '"')) |q| @max(j, like(s, i, p[q + 1 ..])) else j;
+}
+/// Past what `s` at `i` has in common with `p`: any number is like any other, blanks and marks count for nothing.
+fn like(s: []const u8, i: usize, p: []const u8) usize {
+    var j = marks(s, i);
+    var k = marks(p, 0);
+    while (j < s.len and k < p.len) {
+        if (std.ascii.isDigit(s[j]) and std.ascii.isDigit(p[k])) {
+            while (j < s.len and std.ascii.isDigit(s[j])) j += 1;
+            while (k < p.len and std.ascii.isDigit(p[k])) k += 1;
+        } else if (s[j] == p[k]) {
+            j += 1;
+            k += 1;
+        } else break;
+        j = marks(s, j);
+        k = marks(p, k);
+    }
+    return j;
+}
+/// Past the blanks, color codes and marks at `i`: a diff's + - < >, a quote's > |, the : or - after a line's number.
+fn marks(s: []const u8, i: usize) usize {
+    var j = i;
+    while (true) {
+        j = skip(s, j);
+        if (j == s.len) return j;
+        switch (s[j]) {
+            ' ', '\t', '+', '<', '>', '|', ':' => j += 1,
+            '-' => if (lit(s, j, "-----END ") != null or lit(s, j, "-----BEGIN ") != null) return j else {
+                j += 1;
+            },
+            '\\' => if (std.mem.startsWith(u8, s[j..], "\\t")) {
+                j += 2;
+            } else return j,
+            else => return j,
+        }
+    }
+}
+
+/// The lines at the end of `s` that are a private key's if an END line follows, its BEGIN not in view (`tail key.pem`):
+/// each ends with 48 or more bytes of base64, the last one with any number. Null: no such line.
+fn pemLines(s: []const u8) ?usize {
+    const near = s.len -| 256; // the END line's start
+    var e = near + (std.mem.lastIndexOfScalar(u8, s[near..], '\n') orelse return null);
+    var at: ?usize = null;
+    var short: ?usize = null; // the last line, when it is short: it counts with one before it
+    while (true) {
+        const b = if (std.mem.lastIndexOfScalar(u8, s[0..e], '\n')) |i| i + 1 else 0;
+        const h = held(std.mem.trimEnd(u8, s[b..e], "\r"), b64pad);
+        if (h.n >= 48) {
+            at = b + h.at;
+        } else if (at == null and short == null and h.n > 0) {
+            short = b + h.at;
+        } else return at;
+        if (b == 0) return at;
+        e = b - 1;
+    }
+}
+
+/// The private keys in a text, first to last: for one shown in parts (a file's lines, numbered), where a part
+/// may hold too little of the key to know it.
+pub const Keys = struct {
+    s: []const u8,
+    start: usize = 0,
+    end: usize = 0, // 0: none looked for yet
+
+    /// Stands for a key that is left out: `scan` replaces it and counts it.
+    pub const mark = "-----BEGIN " ++ "PRIVATE KEY----------END " ++ "PRIVATE KEY-----";
+
+    /// A key that has bytes in s[lo..hi]. `lo` never goes back from call to call.
+    fn in(k: *Keys, lo: usize, hi: usize) bool {
+        while (on and k.end <= lo and k.start < k.s.len) k.find();
+        return on and k.start < hi and k.end > lo;
+    }
+    /// It is there in part: the rest is before `lo` or after `hi`.
+    pub fn cut(k: *Keys, lo: usize, hi: usize) bool {
+        return k.in(lo, hi) and (k.start < lo or k.end > hi);
+    }
+    fn find(k: *Keys) void {
+        var i = k.end;
+        while (std.mem.indexOfScalarPos(u8, k.s, i, '-')) |at| : (i = at + 1) if (pem(k.s, at, k.s[k.end..at])) |m| {
+            k.start = at - m.back;
+            k.end = m.end;
+            return;
+        };
+        k.start = k.s.len;
+        k.end = k.s.len;
+    }
+};
+/// Past "-----BEGIN … PRIVATE KEY-----" at `i`.
+fn pemHead(s: []const u8, i: usize) ?usize {
+    return pemLine(s, lit(s, i, "-----BEGIN ") orelse return null, "PRIVATE KEY-----");
+}
+/// Past `p`, on the line that `from` is in and near it.
+fn pemLine(s: []const u8, from: usize, p: []const u8) ?usize {
+    var j = from;
+    for (0..54) |_| {
+        if (lit(s, j, p)) |end| return end;
+        j = skip(s, j);
+        if (j == s.len or s[j] == '\n' or s[j] == '\\') return null;
+        j += 1;
+    }
+    return null;
+}
+
+/// A private key block through the END line that closes its body: prose or a JSON line's closing
+/// quote ends the body, so a later -----END elsewhere in the output is never reached.
+/// A body cut off before END (truncated output) counts with 32 key bytes or more; a header that is
+/// only mentioned is left alone. An END line with no BEGIN takes the key's lines right before it along
+/// (`before`: the text up to `i`).
+fn pem(s: []const u8, i: usize, before: []const u8) ?Match {
+    const from = pemHead(s, i) orelse {
+        const end = pemLine(s, lit(s, i, "-----END ") orelse return null, "PRIVATE KEY-----") orelse return null;
+        return .{ .end = end, .kind = 0, .back = before.len - (pemLines(before) orelse return null) };
+    };
+    const body = pemBody(s, from, lineStart(before));
+    if (lit(s, body.next, "-----END ")) |e| return .{ .end = pemLine(s, e, "-----") orelse e, .kind = 0 };
+    const text = pemText(s, from); // the longer of the two goes
+    if (lit(s, text.next, "-----END ")) |e| return .{ .end = pemLine(s, e, "-----") orelse e, .kind = 0 };
+    if (@max(body.n, text.n) < 32) return null;
+    const j = @max(if (body.n < 32) 0 else body.end, if (text.n < 32) 0 else text.end);
+    const more = j + 1 < s.len and (s[j] == '.' or s[j] == '_') and word(s[j + 1]); // it took the start of another key: the rest goes too
+    return .{ .end = if (more) run(s, j, s.len, keyByte).end else j, .kind = 0 };
+}
+/// The plain key text from `from` on, whatever its lines look like: base64, line breaks and what header lines have,
+/// up to END, another BEGIN or a byte that is none of it. A last line that starts a file's name or another key is left out.
+fn pemText(s: []const u8, from: usize) struct { end: usize, n: usize, next: usize } {
+    var end = from;
+    var n: usize = 0;
+    var lines = false; // `end` and `n` before the last line:
+    var line_end = from;
+    var line_n: usize = 0;
+    var j = from;
+    while (j < s.len) : (j += 1) switch (s[j]) {
+        '\n' => {
+            lines = true;
+            line_end = end;
+            line_n = n;
+        },
+        '\r', ':', ',' => {},
+        '\\' => if (codeLen(s[j..]) > 0) break, // a key may follow the color code
+        '-' => if (lit(s, j, "-----END ") != null or lit(s, j, "-----BEGIN ") != null) break,
+        ' ' => if (s[j - 1] != ':') break,
+        else => |c| {
+            if (!b64pad(c)) break;
+            n += 1;
+            end = j + 1;
+        },
+    };
+    if (lines and j + 1 < s.len and (s[j] == '.' or s[j] == '_') and word(s[j + 1])) return .{ .end = line_end, .n = line_n, .next = j };
+    return .{ .end = end, .n = n, .next = j };
 }
 
 /// AKIA/ASIA + 16 upper-case letters or digits, then not a word byte.
-fn aws(s: []const u8) bool {
-    if (s.len < 20 or !(std.mem.startsWith(u8, s, "AKIA") or std.mem.startsWith(u8, s, "ASIA"))) return false;
-    for (s[4..20]) |c| if (!(std.ascii.isUpper(c) or std.ascii.isDigit(c))) return false;
-    return s.len == 20 or !word(s[20]);
+fn awsId(s: []const u8, i: usize) ?usize {
+    const r = run(s, lit(s, i, "AKIA") orelse lit(s, i, "ASIA") orelse return null, 16, upperOrDigit);
+    return if (r.n == 16 and (r.end == s.len or !word(s[r.end]))) r.end else null;
+}
+fn upperOrDigit(c: u8) bool {
+    return std.ascii.isUpper(c) or std.ascii.isDigit(c);
 }
 
 /// An AWS secret access key: 40 bytes of base64 with upper and lower case (a hex digest has one),
-/// then no more of it.
-fn awsSecret(s: []const u8) bool {
-    if (s.len < 40 or (s.len > 40 and (word(s[40]) or s[40] == '/' or s[40] == '+' or s[40] == '='))) return false;
+/// then no more of it. Where a color code is in it, none after the next code either.
+fn awsSecret(s: []const u8, i: usize) ?usize {
+    const r = run(s, i, 40, b64);
+    if (r.n < 40) return null;
+    const next = if (r.end - i == 40) r.end else skip(s, r.end);
+    if (next < s.len and (word(s[next]) or b64(s[next]) or s[next] == '=')) return null;
     var up = false;
     var low = false;
-    for (s[0..40]) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or c == '/' or c == '+')) return false;
-        up = up or std.ascii.isUpper(c);
-        low = low or std.ascii.isLower(c);
+    var j = i;
+    while (j < r.end) : (j += 1) {
+        j = skip(s, j);
+        up = up or std.ascii.isUpper(s[j]);
+        low = low or std.ascii.isLower(s[j]);
     }
-    return up and low;
+    return if (up and low) r.end else null;
 }
 
 /// A name ending in secret access key, any case, `_` or none (AWS_SECRET_ACCESS_KEY, SecretAccessKey),
 /// then `=` or `:` (quotes and spaces around it), then the key: the name stays.
-fn awsNamed(s: []const u8) ?Match {
-    const id = run(s, 0, word);
-    const want = "secretaccesskey";
-    var k: usize = want.len;
-    var j = id;
-    while (k > 0 and j > 0) : (j -= 1) {
-        const c = std.ascii.toLower(s[j - 1]);
-        if (c == '_') continue;
-        if (c != want[k - 1]) return null;
-        k -= 1;
-    }
-    if (k > 0) return null;
-    var v = id;
+fn awsNamed(s: []const u8, i: usize, dead: *usize) ?Match {
+    const id = run(s, i, s.len, word);
+    dead.* = id.next;
+    if (!secretName(s[i..id.end])) return null;
+    var v = id.end;
     var set = false;
-    var n: usize = 0; // bytes between the name and the key, color codes aside
-    while (v < s.len and v < id + 100) {
+    var n: usize = 0; // bytes between the name and the key, escape sequences aside
+    while (v < s.len) {
         const code = codeLen(s[v..]);
         if (code == 0) {
             if (n == 8 or std.mem.indexOfScalar(u8, " \t\"'\\:=", s[v]) == null) break;
@@ -223,58 +566,29 @@ fn awsNamed(s: []const u8) ?Match {
         }
         v += @max(code, 1);
     }
-    return if (set and awsSecret(s[v..])) .{ .len = v + 40, .kind = 1, .keep = v } else null;
+    return if (set) .{ .end = awsSecret(s, v) orelse return null, .kind = 1, .keep = v - i } else null;
 }
-
-/// ghp_/gho_/ghu_/ghs_/ghr_ + 36 or more, or github_pat_ + 22 or more.
-fn github(s: []const u8) ?usize {
-    if (std.mem.startsWith(u8, s, "github_pat_")) {
-        const n = run(s, 11, word);
-        return if (n >= 22) 11 + n else null;
+fn secretName(s: []const u8) bool {
+    if (s[s.len - 1] | 0x20 != 'y') return false; // most words, at once
+    const want = "secretaccesskey";
+    var last: [want.len]u8 = @splat(0); // the last letters, `_` left out
+    var j: usize = 0;
+    while (j < s.len) : (j += 1) {
+        j = skip(s, j);
+        if (s[j] == '_') continue;
+        std.mem.copyForwards(u8, last[0 .. want.len - 1], last[1..]);
+        last[want.len - 1] = std.ascii.toLower(s[j]);
     }
-    if (s.len < 4 or s[1] != 'h' or s[3] != '_' or std.mem.indexOfScalar(u8, "pousr", s[2]) == null) return null;
-    const n = run(s, 4, std.ascii.isAlphanumeric);
-    return if (n >= 36) 4 + n else null;
-}
-
-/// sk- + a run with a dash-free stretch of 20 or more holding a digit: sk-proj-…, sk-ant-api03-…,
-/// sk-or-v1-<hex>. Kebab-case names ("sk-learn-model-selection") have no such stretch.
-fn skKey(s: []const u8) ?usize {
-    if (!std.mem.startsWith(u8, s, "sk-")) return null;
-    const n = run(s, 3, b64url);
-    var seg: usize = 0;
-    var digit = false;
-    for (s[3 .. 3 + n]) |c| {
-        if (c == '-') {
-            seg = 0;
-            digit = false;
-            continue;
-        }
-        seg += 1;
-        digit = digit or std.ascii.isDigit(c);
-        if (seg >= 20 and digit) return 3 + n;
-    }
-    return null;
-}
-
-/// xoxa-/xoxb-/xoxp-/xoxo-/xoxs-/xoxr- + 10 or more, with a digit.
-fn slack(s: []const u8) ?usize {
-    if (s.len < 5 or !std.mem.startsWith(u8, s, "xox") or s[4] != '-' or std.mem.indexOfScalar(u8, "abposr", s[3]) == null) return null;
-    const n = run(s, 5, b64url);
-    if (n < 10 or std.mem.indexOfAny(u8, s[5 .. 5 + n], "0123456789") == null) return null;
-    return 5 + n;
+    return std.mem.eql(u8, &last, want);
 }
 
 /// eyJ….eyJ….… : header and payload are base64url JSON objects, then a signature.
-fn jwt(s: []const u8) ?usize {
-    if (!std.mem.startsWith(u8, s, "eyJ")) return null;
-    const a = run(s, 0, b64url);
-    if (a < 10 or a + 4 > s.len or s[a] != '.' or !std.mem.startsWith(u8, s[a + 1 ..], "eyJ")) return null;
-    const b = run(s, a + 1, b64url);
-    if (b < 10 or a + 1 + b >= s.len or s[a + 1 + b] != '.') return null;
-    const c = run(s, a + 2 + b, b64url);
-    if (c < 10) return null;
-    return a + 2 + b + c;
+fn jwt(s: []const u8, i: usize, dead: *usize) ?usize {
+    const a = run(s, lit(s, i, "eyJ") orelse return null, s.len, b64url);
+    dead.* = a.next;
+    const b = run(s, lit(s, a.end, ".eyJ") orelse return null, s.len, b64url);
+    const c = run(s, lit(s, b.end, ".") orelse return null, s.len, b64url);
+    return if (a.n >= 7 and b.n >= 7 and c.n >= 10) c.end else null;
 }
 
 /// "private key, AWS key" for the kinds in `k`.
@@ -342,6 +656,174 @@ test "a key right after a color code; the code stays" {
     inline for (same) |x| try expectScan(x, x, 0);
 }
 
+const grep_on = "\x1b[01;31m\x1b[K"; // what grep --color=always puts around a match
+const grep_off = "\x1b[m\x1b[K";
+
+test "a color code inside a key goes with it; the codes around the key stay" {
+    const all = [_][]const u8{ ghp, sk, slk, jw, aws_id, stripe, google, gitlab, hf, npm };
+    var b: [256]u8 = undefined;
+    for (all) |k| for (1..k.len) |cut| {
+        // the start of the key matched, then its end, as grep prints it and as JSON text has it
+        try expectScan(try std.fmt.bufPrint(&b, "k=" ++ grep_on ++ "{s}" ++ grep_off ++ "{s} end", .{ k[0..cut], k[cut..] }), "k=" ++ grep_on ++ "[REDACTED] end", 1);
+        try expectScan(try std.fmt.bufPrint(&b, "k={s}\\u001b[1m{s}\\u001b[0m end", .{ k[0..cut], k[cut..] }), "k=[REDACTED]\\u001b[0m end", 1);
+        try expectScan(try std.fmt.bufPrint(&b, "k={s}\x1b(B\x1b[m{s}\x1b(B\x1b[m", .{ k[0..cut], k[cut..] }), "k=[REDACTED]\x1b(B\x1b[m", 1); // tput sgr0
+    };
+    // both eyJ of a JWT matched
+    try expectScan(grep_on ++ "eyJ" ++ grep_off ++ jw[3..21] ++ grep_on ++ "eyJ" ++ grep_off ++ jw[24..], grep_on ++ "[REDACTED]", 1);
+    // two keys with nothing but codes between them: neither hides the other
+    inline for (all) |x| inline for (all) |y| {
+        const n = try std.fmt.bufPrint(&b, "{s}\x1b[0m\x1b[32m{s}", .{ x, y });
+        const r = scan(n);
+        try t.expect(std.mem.startsWith(u8, n[0..r.len], marker));
+        try t.expect(std.mem.indexOf(u8, n[0..r.len], y[y.len - 6 ..]) == null and std.mem.indexOf(u8, n[0..r.len], x[x.len - 6 ..]) == null);
+    };
+    try expectScan(gitlab ++ "\x1b[0m" ++ pem_key ++ "\x1b[0m" ++ sk ++ "\x1b[0maws_secret_access_key=" ++ aws_secret, "[REDACTED]\x1b[0m[REDACTED]\x1b[0m[REDACTED]\x1b[0maws_secret_access_key=[REDACTED]", 4);
+    // a cursor move is no color: what follows it is somewhere else on the screen
+    try expectScan(ghp ++ "\x1b[5Cword", "[REDACTED]\x1b[5Cword", 1);
+}
+
+test "a color code inside an AWS secret key's name or its value" {
+    const name = "aws_secret_access_key";
+    var b: [256]u8 = undefined;
+    var w: [256]u8 = undefined;
+    for (1..name.len) |cut| {
+        const colored = try std.fmt.bufPrint(&w, "{s}" ++ grep_on ++ "{s}" ++ grep_off ++ " = [REDACTED]\n", .{ name[0..cut], name[cut..] });
+        try expectScan(try std.fmt.bufPrint(&b, "{s}" ++ grep_on ++ "{s}" ++ grep_off ++ " = " ++ aws_secret ++ "\n", .{ name[0..cut], name[cut..] }), colored, 1);
+    }
+    try expectScan(name ++ "=" ++ aws_secret[0..9] ++ grep_on ++ aws_secret[9..] ++ grep_off, name ++ "=[REDACTED]" ++ grep_off, 1);
+    try expectScan(aws_id ++ "," ++ aws_secret[0..9] ++ grep_on ++ aws_secret[9..] ++ grep_off ++ "\n", "[REDACTED],[REDACTED]" ++ grep_off ++ "\n", 2);
+    // a name that only starts like it, colored; forty bytes that only codes put together
+    const same = [_][]const u8{
+        "aws_secret_" ++ grep_on ++ "access" ++ grep_off ++ "_keys = " ++ aws_secret,
+        "aws_secret_access_key: " ++ aws_secret[0..20] ++ "\x1b[0m" ++ aws_secret[20..] ++ "\x1b[32mAndMore",
+    };
+    for (same) |x| try expectScan(x, x, 0);
+}
+
+test "a private key printed in color, whole or cut off" {
+    var b: [1024]u8 = undefined;
+    // a code on each line, as bat and ls-like tools print it
+    var w = std.Io.Writer.fixed(&b);
+    var lines = std.mem.splitScalar(u8, pem_key, '\n');
+    while (lines.next()) |l| try w.print("\x1b[38;5;231m{s}\x1b[0m\n", .{l});
+    try expectScan(w.buffered(), "\x1b[38;5;231m[REDACTED]\x1b[0m\n", 1);
+    const end = std.mem.indexOf(u8, w.buffered(), "-----END").?;
+    try expectScan(b[0 .. end - "\x1b[0m\n\x1b[38;5;231m".len], "\x1b[38;5;231m[REDACTED]", 1);
+    // grep --color -A3 BEGIN
+    try expectScan("-----" ++ grep_on ++ "BEGIN" ++ grep_off ++ pem_key["-----BEGIN".len..] ++ "\nafter", "[REDACTED]\nafter", 1);
+    // grep --color eyJ: a code before what a JWT starts with, in the key's own base64
+    try expectScan("-----BEGIN RSA " ++ "PRIVATE KEY-----\nMIIEowIBAAKCAQEA" ++ grep_on ++ "eyJ" ++ grep_off ++ "q7Bzq7Bzq7Bz\nq7Bz\n-----END RSA " ++ "PRIVATE KEY-----", "[REDACTED]", 1);
+    // codes are no key bytes: a header with next to nothing after it stays
+    const mention = "-----BEGIN RSA " ++ "PRIVATE KEY-----\x1b[38;5;231m\x1b[38;5;231m\x1b[38;5;231m\x1b[38;5;231m\nMIIE";
+    try expectScan(mention, mention, 0);
+    // one cut off, then a key of another kind: the key is found, its color code too
+    const part = "-----BEGIN RSA " ++ "PRIVATE KEY-----\nMIIEowIBAAKCAQEAq7Bzq7Bzq7Bzq7Bzq7Bz\n";
+    try expectScan(part ++ ghp ++ ".", "[REDACTED]\n[REDACTED].", 2);
+    try expectScan(part ++ jw ++ " " ++ part ++ google ++ ";", "[REDACTED]\n[REDACTED] [REDACTED];", 3);
+    try expectScan(part ++ pem_key ++ ".", "[REDACTED]\n[REDACTED].", 2);
+    try expectScan(part ++ "\\u001b[32m" ++ ghp ++ ".", "[REDACTED]\n\\u001b[32m[REDACTED].", 2);
+}
+
+/// `fmt` for each line of a private key, with its number; the result in `b`.
+fn eachLine(b: []u8, key: []const u8, comptime fmt: []const u8) ![]u8 {
+    var w = std.Io.Writer.fixed(b);
+    var lines = std.mem.splitScalar(u8, key, '\n');
+    var n: usize = 8; // over 10 on the way: the numbers get wider
+    while (lines.next()) |l| : (n += 1) try w.print(fmt, .{ n, l });
+    return w.buffered();
+}
+const long_key = "-----BEGIN RSA " ++ "PRIVATE KEY-----\n" ++ ("MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d\n" ** 5) ++ "5rS7tU9vQ==\n-----END RSA " ++ "PRIVATE KEY-----";
+
+test "a private key with something before each line: numbers, a path, a diff's marks, indentation" {
+    var b: [1024]u8 = undefined;
+    inline for (.{
+        "{d:>6}\t{s}\n", // cat -n, nl
+        "{d}:{s}\n", // grep -n, rg -n
+        "conf/server-2.pem:{d}:{s}\n", // grep -rn
+        "\x1b[35mkey.pem\x1b[m\x1b[36m:\x1b[m\x1b[32m{d}\x1b[m\x1b[36m:\x1b[m{s}\n",
+        "{d:>4} | {s}\n",
+        "web-1  | 2026-12-22T10:00:{d}Z {s}\n", // a container's log
+        "{d:>6}\\t{s}\\n", // cat -n as JSON text (a resumed session)
+    }) |fmt| for ([_][]const u8{ pem_key, long_key }) |key| {
+        const s = try eachLine(&b, key, fmt);
+        const from = std.mem.indexOf(u8, s, "-----BEGIN").?;
+        const last = std.mem.lastIndexOf(u8, s, "-----").? + 5;
+        const want = try std.fmt.allocPrint(t.allocator, "{s}[REDACTED]{s}", .{ s[0..from], s[last..] });
+        defer t.allocator.free(want);
+        try expectScan(s, want, 1);
+    };
+    inline for (.{ "+", "-", " ", "    ", "> ", "# ", " * ", "// ", "\t" }) |mark| for ([_][]const u8{ pem_key, long_key }) |key| {
+        var w = std.Io.Writer.fixed(&b);
+        var lines = std.mem.splitScalar(u8, key, '\n');
+        while (lines.next()) |l| try w.print(mark ++ "{s}\n", .{l});
+        try expectScan(w.buffered(), mark ++ "[REDACTED]\n", 1);
+    };
+    // the key in a diff changed, its first and last line did not
+    try expectScan(" -----BEGIN RSA " ++ "PRIVATE KEY-----\n-MIIEowIBAAKCAQEAq7Bz\n+MIIEowIBAAKCAQEAr8Cz\n -----END RSA " ++ "PRIVATE KEY-----\n", " [REDACTED]\n", 1);
+    // grep -A: the matched line has :, the others -; a value in quotes, its other lines without the name
+    try expectScan("a.pem:1:-----BEGIN RSA " ++ "PRIVATE KEY-----\na.pem-2-MIIEowIBAAKCAQEAq7Bz\na.pem-3-MIIEowIBAAKCAQEAr8Cz\n", "a.pem:1:[REDACTED]\n", 1);
+    try expectScan("     3\tKEY=\"-----BEGIN RSA " ++ "PRIVATE KEY-----\n     4\tMIIEowIBAAKCAQEAq7Bz\n     5\t-----END RSA " ++ "PRIVATE KEY-----\"\n     6\tA=1\n", "     3\tKEY=\"[REDACTED]\"\n     6\tA=1\n", 1);
+    try expectScan("{\"content\":\"     1\\t-----BEGIN RSA " ++ "PRIVATE KEY-----\\n     2\\tMIIEowIBAAKCAQEAq7Bz\\n     3\\t-----END RSA " ++ "PRIVATE KEY-----\\n\"}", "{\"content\":\"     1\\t[REDACTED]\\n\"}", 1);
+    // indented YAML; the END line cut off
+    try expectScan("tls:\n  key: |\n    -----BEGIN RSA " ++ "PRIVATE KEY-----\n    MIIEowIBAAKCAQEAq7Bz\n    MIIEowIBAAKCAQEAr8Cz\n  port: 80\n", "tls:\n  key: |\n    [REDACTED]\n  port: 80\n", 1);
+}
+
+test "the end of a private key whose BEGIN is not in view" {
+    const line = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d\n";
+    const end = "-----END RSA " ++ "PRIVATE KEY-----";
+    try expectScan("tail:\n" ++ line ++ line ++ "5rS7tU9v==\n" ++ end ++ "\nnext", "tail:\n[REDACTED]\nnext", 1);
+    try expectScan("k.pem:26:" ++ line ++ "k.pem:27:5rS7tU9v==\nk.pem:28:" ++ end ++ "\n", "k.pem:26:[REDACTED]\n", 1);
+
+    // a certificate's end, an END line alone, and base64 that no END line follows
+    const same = [_][]const u8{
+        line ++ "-----END CERTIFICATE-----\n",
+        line ++ "-----END PUBLIC KEY-----\n",
+        "the last line is\n" ++ end ++ "\n",
+        "ends with:\nabc\n" ++ end ++ "\n",
+        line ++ line ++ "done\n",
+    };
+    for (same) |s| try expectScan(s, s, 0);
+}
+
+test "text after a header that is only mentioned stays, with something before each line too" {
+    const h = "-----BEGIN RSA " ++ "PRIVATE KEY-----";
+    const same = [_][]const u8{
+        "a.py:12:" ++ h ++ "\nsrc/components/authentication/providers/keys.ts:3:" ++ h ++ "\n",
+        "# " ++ h ++ "\n# This is how the file starts, internationalization aside\n",
+        "  1\t" ++ h ++ "\n  2\tsrc/components/authentication/providers/keys.ts\n  3\t\n",
+        "+markers = [\"" ++ h ++ "\",\n+  \"internationalizationinternationalization\"]\n",
+        h ++ "\n+-----BEGIN CERTIFICATE-----\n+MIIBowIBAAKCAQEAq7BzMIIEowIBAAKCAQEAq7Bz\n+-----END CERTIFICATE-----\n",
+    };
+    for (same) |s| try expectScan(s, s, 0);
+}
+
+test "edge: a key in color is held back whole, wherever it stops" {
+    const all = [_][]const u8{ ghp, sk, slk, jw, aws_id, stripe, google, gitlab, hf, npm };
+    var b: [1024]u8 = undefined;
+    for (all) |k| for (1..k.len) |cut| {
+        const s = try std.fmt.bufPrint(&b, "k: {s}" ++ grep_on ++ "{s}" ++ grep_off, .{ k[0..cut], k[cut..] });
+        for (4..s.len + 1) |n| {
+            try t.expectEqual(n - 3, edge(s[0..n]));
+        }
+    };
+}
+
+test "a scan takes time in line with its input, whatever is in it" {
+    const parts = [_][]const u8{
+        "sk-", "eyJ-", "eyJabcdefgh.", "xoxb-", "gl" ++ "pat-", "AIza-", "a\x1b[m", "\x1b[m", "sk-\x1b[m", "\\e[1", "y\x1b[1m", "-----BEGIN " ++ "PRIVATE KEY-----\n", "-\x1b[m",
+    };
+    const sys = @import("sys.zig");
+    var b: [1 << 18]u8 = undefined;
+    for (parts) |p| {
+        for (&b, 0..) |*c, i| c.* = p[i % p.len];
+        const t0 = sys.nowNs();
+        _ = scan(&b);
+        _ = edge(&b);
+        _ = lead(&b);
+        try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s); // some 20 ms; minutes when each start reads on to the end
+    }
+}
+
 test "Stripe, Google, GitLab, Hugging Face and npm keys" {
     try expectScan("STRIPE=" ++ stripe ++ " GOOGLE=" ++ google, "STRIPE=[REDACTED] GOOGLE=[REDACTED]", 2);
     try expectScan("r" ++ stripe[1..] ++ "\n" ++ gitlab ++ "\n" ++ hf ++ "\n" ++ npm, "[REDACTED]\n[REDACTED]\n[REDACTED]\n[REDACTED]", 4);
@@ -376,12 +858,32 @@ test "edge: the key bytes at a cut" {
     try t.expectEqual(@as(usize, 0), edge("done\n"));
 }
 
+test "lead: the rest of a key, or of a color code, after a cut" {
+    const s = "x" ++ grep_on ++ "eyJ" ++ grep_off ++ jw[3..21] ++ grep_on ++ "eyJ" ++ grep_off ++ jw[24..];
+    for (1..s.len) |n| try t.expectEqual(s.len - n, lead(s[n..])); // and no more than that:
+    try t.expectEqual(@as(usize, 0), lead(" it goes on"));
+    try t.expectEqual(@as(usize, 0), lead("[a, b]"));
+    try t.expectEqual(@as(usize, 0), lead(": 12;"));
+    inline for ([_][]const u8{ "[32m", "1;32m", ";32m", "u001b[32m", "33[m", "(B" }) |c| try t.expectEqual(c.len, lead(c ++ " it goes on"));
+}
+
 test "a PEM block cut off before END runs to the end of the key body" {
     try expectScan("-----BEGIN RSA " ++ "PRIVATE KEY-----\nMIIEowIBAAKCAQEAq7Bz\nq7Bzq7Bzq7Bzq7Bzq7Bz", "[REDACTED]", 1);
     // in JSON text the closing quote ends it, so the line stays valid
     try expectScan("{\"c\":\"-----BEGIN RSA " ++ "PRIVATE KEY-----\\nMIIEowIBAAKCAQEAq7Bzq7Bzq7Bzq7Bz\"}", "{\"c\":\"[REDACTED]\"}", 1);
     // too short to be a key body: a header with a word after it
     try expectScan("-----BEGIN RSA " ++ "PRIVATE KEY-----\nMIIE", "-----BEGIN RSA " ++ "PRIVATE KEY-----\nMIIE", 0);
+}
+
+test "a private key goes as far as its plain text runs: escaped CRLF headers, a truncation mark, a short last line" {
+    const b1 = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d";
+    const h = "-----BEGIN RSA " ++ "PRIVATE KEY-----";
+    try expectScan("{\"key\": \"" ++ h ++ "\\r\\nProc-Type: 4,ENCRYPTED\\r\\nDEK-Info: AES-128-CBC,0A1B\\r\\n\\r\\n" ++ b1 ++ "\\r\\n" ++ b1 ++ "\\r\\n-----END RSA " ++ "PRIVATE KEY-----\\r\\n\"}", "{\"key\": \"[REDACTED]\\r\\n\"}", 1);
+    try expectScan("key: \"" ++ h ++ "\n" ++ b1 ++ "...\"", "key: \"[REDACTED]...\"", 1);
+    try expectScan(h ++ "\n" ++ b1 ++ "\n" ++ b1 ++ "\n" ++ b1 ++ "...", "[REDACTED]...", 1);
+    try expectScan(h ++ "\n" ++ b1 ++ "\nXt3pZpMHdjePqWl6DFtK # note", "[REDACTED] # note", 1);
+    // a second key cut off right after the first is still found
+    try expectScan(h ++ "\n" ++ b1 ++ "\n" ++ h ++ "\n" ++ b1 ++ "\n", "[REDACTED]\n[REDACTED]\n", 2);
 }
 
 test "a header that is only mentioned is kept, and never reaches a later END" {
