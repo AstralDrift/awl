@@ -1155,6 +1155,61 @@ def switch_reasoning():
         srv.kill()
 
 
+def reset_carry():
+    """Context resets in one TUI session: the note keeps the prompts no longer in the conversation and the
+    checklist; both survive /model and end with /new."""
+    d = tempfile.mkdtemp()
+    sp, log = os.path.join(d, "s.json"), os.path.join(d, "req.jsonl")
+    call = lambda n, a, p=100: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
+    fill = [call("bash", {"command": "seq 1 3000"}, p) for p in (100, 100, 19000)]  # then a reset
+    todo = call("todo", {"items": [{"text": "port the parser", "status": "doing"}]})
+    turns = [[todo, {"content": "r-one"}], fill + fill + [{"content": "r-two"}], fill + fill + [{"content": "r-three"}],
+             [{"content": "r-four"}], fill + [{"content": "r-five"}]]
+    json.dump(sum(turns, []), open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log, "--ctx", "20000"], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    out = [b""]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state"), HOME=d))
+
+    def until(pat, t=10.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def say(text, pat):
+        out[0] = b""
+        os.write(f, text.encode() + b"\r")
+        ok = until(pat)
+        time.sleep(0.2)  # back at the prompt
+        return ok
+
+    try:
+        until("› ")
+        ran = [say("TASK-ONE", "r-one"), say("TASK-TWO", "r-two"), say("TASK-THREE", "r-three"), say("/model other-model", "model: other-model"),
+               say("TASK-FOUR", "r-four"), say("/new", "new conversation"), say("TASK-FIVE", "r-five")]
+        reqs = [json.loads(l)["messages"] for l in open(log)]
+        notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if 2 < len(b) < len(a)]  # each reset's first request
+        said = [(n.startswith("[Context reset:"), n.count("TASK-TWO"), n.count("TASK-THREE"), n.count("port the parser")) for n in notes]
+        check("each reset keeps the prompts no longer in the conversation and the checklist once; /new ends both",
+              all(ran) and said == [(True, 1, 0, 1), (True, 1, 0, 1), (True, 1, 1, 1), (True, 1, 1, 1), (True, 0, 0, 0)], (ran, said))
+        last = [m for m in reqs if m[-1]["content"] == "TASK-FOUR"]
+        check("a reset's note stays through /model", len(last) == 1 and "TASK-THREE" in last[0][2]["content"], len(last))
+    finally:
+        os.kill(p, signal.SIGKILL)
+        os.waitpid(p, 0)
+        os.close(f)
+        srv.kill()
+
+
+reset_carry()
 switch_reasoning()
 images()
 quota_then_drop()

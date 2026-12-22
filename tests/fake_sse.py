@@ -188,7 +188,7 @@ def handle(conn, cid=0):
         data = events(turn, req.get("model", ""))
         if mode == "chunked":
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
-            wire = b""
+            wire = bytearray()  # grown in place: a reply of megabytes stays quick
             for i in range(0, len(data), 61):
                 part = data[i:i + 61]
                 wire += b"%x\r\n" % len(part) + part + b"\r\n"

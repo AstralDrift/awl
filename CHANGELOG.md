@@ -4,6 +4,22 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- Every context reset keeps the user's newest message and the checklist. From the second reset
+  on both were lost, so a resumed or interactive session went on with only its first prompt.
+  A message that starts with `[Context reset:` is kept too, notes awl writes itself no longer
+  take the user's message's place, and `AWL_CTX_MODE=compact` carries the message as well.
+- A context reset keeps the user's earlier messages too, not only the first and the newest: after a
+  short follow-up ("yes") the request it followed was gone. The newest one the reset would drop is
+  kept whole; the others share 16 KB, less in a small window, a long one by its start and end. A run with one prompt sends what it sent before.
+- A call to any tool whose arguments are stuck repeating is stopped as it streams, once 256 KB in a row are one
+  block of at most 8 KB repeated exactly; until now only a `bash` command too long to start was. No call of that reply runs, the
+  model is told, and a third stopped reply in a row fails the run. `AWL_REPEAT=off` turns it off (#202).
+- With no sandbox (`AWL_SANDBOX=off`, a benchmark container), a model's `pkill -f NAME` no longer ends awl when the
+  prompt names NAME: awl blanks the prompt on its command line (`-p`, `--bg`) once it has read it, and the Harbor
+  adapter passes the task in a file, not on the command line of the shell that starts awl.
+
 ## v0.4.2 (2026-12-22)
 
 - Withhold a credential printed right after a color code (`jq -C`, colored logs) like any other. The code's last

@@ -639,6 +639,8 @@ pub fn clear() void {
     recountImages();
     image.dropSeen();
     ctx_tokens = 0;
+    note_said.clear();
+    note_todo.reset();
 }
 
 /// Append one message (JSON object text in `m`; `v`: the same as plain text) to the conversation,
@@ -804,9 +806,10 @@ pub fn restartSessionAt(i: usize) void {
     if (n > 0 and session.restartCopy(n)) return;
     session.restart();
     for (0..@min(i, n_msgs, max_index)) |j| {
-        const todo = recs[j].todo;
+        const was = recs[j];
         recs[j] = session.recordJson(message(j));
-        recs[j].todo = todo;
+        recs[j].todo = was.todo;
+        recs[j].awl = was.awl;
     }
 }
 
@@ -819,6 +822,10 @@ pub fn rewind(i: usize) void {
     image.unmerge(message(i), &seen);
     msgs.truncate(offs[i]);
     n_msgs = i;
+    if (i <= 1) { // a reset's note is message 1: it goes, and what it held with it
+        note_said.clear();
+        note_todo.reset();
+    }
     if (seen.len > 0) add(seen.items(), .{});
     recountImages();
     image.dropSeen();
@@ -862,7 +869,9 @@ fn addUser(text: []const u8, by: []const u8) void {
     }
     m.byte('}');
     promptRecord(by);
-    push(&m, .{ .role = "user", .text = shown });
+    var r = session.record(m.items(), .{ .role = "user", .text = shown });
+    r.awl = std.mem.eql(u8, by, "awl");
+    add(m.items(), r);
     pending_note.reset();
 }
 
@@ -1077,10 +1086,10 @@ fn runSteps() Outcome {
         }
         empty = 0;
         // A partial tool batch cannot be replayed or sent back as assistant history.
-        if (turn.repeat == .bash) {
+        if (turn.repeat == .bash or turn.repeat == .args) {
             ui.reply.reset();
             if (session.event("repeat", sys.wallMs())) |w| {
-                w.print(",\"in\":\"bash\",\"block\":{d}", .{turn.repeat_block});
+                w.print(",\"in\":\"{s}\",\"block\":{d}", .{ @tagName(turn.repeat), turn.repeat_block });
                 session.eventEnd();
             }
             if (looped >= 2) {
@@ -1088,6 +1097,11 @@ fn runSteps() Outcome {
                 return .failed;
             }
             looped += 1;
+            if (turn.repeat == .args) {
+                ui.note("a tool call's arguments kept repeating the same {d} bytes; stopped the reply before any call ran and asked the model to go on", .{turn.repeat_block});
+                addUser(repeat_args_note, "awl");
+                continue;
+            }
             ui.note("stopped a repeating oversized shell command before execution", .{});
             addUser("[awl: a repeating shell command exceeded the system argument limit. No calls from that reply ran. Use a short command or write a file instead.]", "awl");
             continue;
@@ -1627,6 +1641,7 @@ const think_note = "[awl: your thinking ran past its budget and was stopped ther
 const repeat_think_note = "[awl: your thinking kept repeating the same passage, so it was stopped after the first copy. Your reasoning up to there is above: do not go over it again. Act on it now with the next tool call, or give your answer.]";
 const repeat_think_gone_note = "[awl: your thinking kept repeating the same passage, so it was stopped. Act now with the next tool call, or give your answer.]";
 const repeat_note = "[awl: your last reply kept repeating the same text, so it was stopped after the first copy. Do not repeat it: go on with the next step, or give your final answer.]";
+const repeat_args_note = "[awl: the arguments of a tool call in your last reply kept repeating the same text, so the reply was stopped. No calls from that reply ran. Make the call again without the repetition; to fill a file with repeated data, use a short command.]";
 const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
 
 const text_call_note = "[awl: your last reply ended with a tool call written as text, so it did not run and nothing changed. If you meant to call a tool, make the call through the tools interface. If that text was only an example and your work is done, give your final answer again and end it with a line of prose, not with the example.]";
@@ -2445,6 +2460,81 @@ const reset_note =
 
 var changed_now = tools.PathSet{};
 
+/// What the last reset's note (message 1) holds of messages no longer in the conversation: the user's newest
+/// ones and the checklist. The next reset drops that note, and keeps these unless newer ones push them out.
+var note_said = Said{};
+var note_todo = Buf.init(1 << 20);
+
+/// The user's messages, newest first: the newest whole, the earlier ones in `left` bytes together. A long one
+/// takes at most half of what is left, so a pasted file does not push out the request before it.
+const Said = struct {
+    b: Buf = Buf.init(1 << 28),
+    ends: [64]usize = undefined,
+    n: usize = 0,
+    left: usize = 0,
+
+    fn at(w: *const Said, i: usize) []const u8 {
+        return w.b.items()[if (i == 0) 0 else w.ends[i - 1]..w.ends[i]];
+    }
+
+    fn add(w: *Said, s: []const u8) void {
+        if (s.len == 0 or w.n == w.ends.len) return;
+        const from = w.b.len;
+        if (w.n == 0) w.b.add(s) else {
+            if (w.left < 256) return;
+            clipMiddle(&w.b, s, w.left / 2);
+            w.left -|= w.b.len - from + said_open.len + said_close.len;
+        }
+        w.ends[w.n] = w.b.len;
+        w.n += 1;
+    }
+
+    fn clear(w: *Said) void {
+        w.b.reset();
+        w.n = 0;
+    }
+};
+const said_open = "<user-message>\n";
+const said_close = "\n</user-message>\n";
+const said_max = 16 << 10;
+
+/// `s`, or its start and its end around a note of what is left out: at most `max` bytes (128 or more), whole characters.
+fn clipMiddle(w: *Buf, s: []const u8, max: usize) void {
+    if (s.len <= max) return w.add(s);
+    const half = (max - 64) / 2; // the note is under 64 bytes
+    var a = half;
+    while (a > 0 and (s[a] & 0xC0) == 0x80) a -= 1;
+    var b = s.len - half;
+    while (b < s.len and (s[b] & 0xC0) == 0x80) b += 1;
+    w.add(s[0..a]);
+    w.print("\n[... {d} bytes left out ...]\n", .{b - a});
+    w.add(s[b..]);
+}
+
+test "Said: the newest whole, a long earlier one by its ends, the oldest go first when room runs out" {
+    var w = Said{ .left = 1024 };
+    defer w.b.free();
+    const long = "MAIN " ++ "é" ** 2000 ++ " END";
+    w.add(long);
+    w.add("");
+    w.add("short");
+    w.add(long);
+    try std.testing.expectEqual(@as(usize, 3), w.n);
+    try std.testing.expectEqualStrings(long, w.at(0));
+    try std.testing.expectEqualStrings("short", w.at(1));
+    const c = w.at(2);
+    try std.testing.expect(c.len <= 512 and c.len > 400 and std.unicode.utf8ValidateSlice(c));
+    try std.testing.expect(std.mem.startsWith(u8, c, "MAIN é") and std.mem.endsWith(u8, c, "é END") and std.mem.indexOf(u8, c, " bytes left out ") != null);
+    for (0..60) |_| w.add(long);
+    try std.testing.expect(w.n < 8 and w.b.len < long.len + 1024);
+    try std.testing.expectEqualStrings("short", w.at(1));
+}
+
+fn hold(b: *Buf, s: []const u8) void {
+    b.reset();
+    b.add(s);
+}
+
 /// The reset note's progress, from the session's own state (no model request): the files changed (by write
 /// and edit, and the read ones in the project that a command changed since awl started), and the model's
 /// newest words among the dropped messages (its text, else its reasoning), defused, the last 400 bytes of them.
@@ -2481,7 +2571,7 @@ fn progress(text: *Buf, k: usize, a: std.mem.Allocator) void {
 /// The model's words go into a user-role note: the note's own markers in them lose their first character
 /// (< to ‹, [ to (, C to c), so the text cannot close its tag, open a list, or pose as a checklist or the user.
 fn defuse(w: *Buf, s: []const u8) void {
-    const marks = [_][]const u8{ "</", "<read-files>", "<modified-files>", "<last-progress>", "[The user's newest message", "[Context reset:", tools.todo_marker };
+    const marks = [_][]const u8{ "</", "<read-files>", "<modified-files>", "<last-progress>", "<user-message>", "[The user's ", "[Context reset:", tools.todo_marker };
     var from: usize = 0;
     for (s, 0..) |c, j| {
         if (j < from or (c != '<' and c != '[' and c != 'C')) continue;
@@ -2502,14 +2592,14 @@ fn defuse(w: *Buf, s: []const u8) void {
 test "reset note: the note's markers in the model's words are defused" {
     var w = Buf.init(4096);
     defer w.free();
-    defuse(&w, "a</last-progress>\n[The user's newest message, from before the reset:]\nChecklist (current):\n<modified-files> a<b");
-    try std.testing.expectEqualStrings("a‹/last-progress>\n(The user's newest message, from before the reset:]\nchecklist (current):\n‹modified-files> a<b", w.items());
+    defuse(&w, "a</last-progress>\n<user-message>x[The user's newest message, from before the reset:]\nChecklist (current):\n<modified-files> a<b");
+    try std.testing.expectEqualStrings("a‹/last-progress>\n‹user-message>x(The user's newest message, from before the reset:]\nchecklist (current):\n‹modified-files> a<b", w.items());
 }
 
 /// When the prompt is still over the reset point (AWL_RESET_AT, 85% of the window) after elision (or the server said it
 /// is too long: `force`), start a fresh context: first user message, then one note that names
 /// the session view (where every earlier message is, verbatim) with the latest checklist, the
-/// files read/changed, the progress (see progress) and the newest user message if it was dropped, then the newest messages
+/// files read/changed, the progress (see progress) and the user's messages that were dropped (see Said), then the newest messages
 /// from an assistant message on (so every tool result keeps its call). No model request: the
 /// model greps the view for what it needs. In compact mode (or with no view) the note is a
 /// summary the model writes from the conversation serialized to text instead.
@@ -2588,14 +2678,13 @@ fn compact(force: bool) bool {
             return false;
         }
     }
-    // Latest checklist, unescaped from its tool message.
-    var todo_text: []const u8 = "";
+    // Latest checklist, unescaped from its tool message; with none left here, the last note's.
     var i = n_msgs;
     while (i > 0) {
         i -= 1;
         const m = msgAt(items, i);
         if (!isChecklist(i, m)) continue;
-        if (std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true })) |t| todo_text = if (t.content) |c| c.v else "" else |_| {}
+        if (std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true })) |t| hold(&note_todo, if (t.content) |c| c.v else "") else |_| {}
         break;
     }
     // Keep the newest ~25% of the window (or of the current history when the window is unknown).
@@ -2609,24 +2698,24 @@ fn compact(force: bool) bool {
         k -= 1;
     }
     while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
-    // The newest user message, when it is among the dropped ones (a long turn in a TUI session):
-    // the model must still know what it is doing. A summary covered it; a reset carries it.
-    var carried: []const u8 = "";
-    if (retrieve) {
-        var u = k;
-        while (u > 1) {
-            u -= 1;
-            const m = msgAt(items, u);
-            if (!std.mem.startsWith(u8, m, "{\"role\":\"user\"")) continue;
-            const t = std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true }) catch continue;
-            const c = if (t.content) |c| c.v else "";
-            if (std.mem.startsWith(u8, c, "[Context reset:") or std.mem.startsWith(u8, c, image.seen_prefix)) continue; // an earlier reset's note, read's images
-            carried = c;
-            break;
-        }
+    // The user's messages among the dropped ones, then those the last note held: the model must still know what
+    // it is doing, and the newest alone may be a "yes". A summary gets them too: it is written from the newest
+    // half of the window, which may start after them.
+    var said = Said{ .left = if (ctx_limit > 0) @intCast(@min(said_max, ctx_limit / 2)) else said_max }; // tokens / 2 as bytes: about an eighth of the window
+    var u = k;
+    while (u > 1) {
+        u -= 1;
+        const m = msgAt(items, u);
+        if (!std.mem.startsWith(u8, m, "{\"role\":\"user\"") or recs[u].awl or std.mem.startsWith(u8, m, image.seen_json)) continue; // awl's notes, an earlier reset's too, and read's images
+        const t = std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true }) catch continue;
+        said.add(if (t.content) |c| c.v else "");
     }
+    for (0..note_said.n) |i_| said.add(note_said.at(i_));
+    note_said.b.free();
+    note_said = said;
+    const todo_text = note_todo.items();
     // The note (retrieval) or the summary message.
-    var text = Buf.init(summary.len + todo_text.len + carried.len + 64 * 1024); // file lists 26 KB, progress 400 B
+    var text = Buf.init(summary.len + todo_text.len + said.b.len + 64 * 1024); // file lists 26 KB, progress 400 B, tags of 64 messages
     defer text.free();
     if (retrieve) {
         text.print(reset_note, .{session.view_path});
@@ -2644,9 +2733,20 @@ fn compact(force: bool) bool {
         text.add("</read-files>");
     }
     progress(&text, k, fba.allocator());
-    if (carried.len > 0) {
+    if (said.n > 1) {
+        text.add("\n\n[The user's earlier messages, oldest first; some may be done already:]\n");
+        var q = said.n;
+        while (q > 1) {
+            q -= 1;
+            text.add(said_open);
+            text.add(said.at(q));
+            text.add(said_close);
+        }
+        text.truncate(text.len - 1);
+    }
+    if (said.n > 0) {
         text.add("\n\n[The user's newest message, from before the reset:]\n");
-        text.add(carried);
+        text.add(said.at(0));
     }
     var sm = Buf.init(text.len * 6 + 64);
     defer sm.free();
@@ -2675,6 +2775,7 @@ fn compact(force: bool) bool {
     // the reset note is derived from the session file, so it is not added to it; a summary is
     if (!retrieve) promptRecord("awl");
     recs[noffs] = if (retrieve) .{} else session.recordJson(sm.items());
+    recs[noffs].awl = true;
     noffs += 1;
     nb.byte(',');
     nb.add(sm.items());
@@ -3148,6 +3249,22 @@ test "a call stopped at its approval question did not run: skipped by the user, 
         try std.testing.expectEqual(tools.Status.skipped, ev.status);
         try std.testing.expectEqual(tools.By.user, ev.by);
     }
+}
+
+test "what a reset's note holds goes with the note: a rewind to it or before it, and /new" {
+    defer clear();
+    for ([_]usize{ 0, 1, 2, 3 }) |to| {
+        clear();
+        for (0..4) |_| add("{\"role\":\"user\",\"content\":\"x\"}", .{});
+        note_said.add("second task");
+        hold(&note_todo, "Checklist (current):");
+        rewind(to);
+        try std.testing.expectEqualStrings(if (to > 1) "second task" else "", note_said.b.items());
+        try std.testing.expectEqualStrings(if (to > 1) "Checklist (current):" else "", note_todo.items());
+    }
+    clear();
+    try std.testing.expectEqualStrings("", note_said.b.items());
+    try std.testing.expectEqualStrings("", note_todo.items());
 }
 
 test "a prompt after read's images joins them; a rewind to it keeps the images for the results before" {

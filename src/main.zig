@@ -129,6 +129,16 @@ fn die(comptime f: []const u8, a: anytype) noreturn {
     sys.exit(2);
 }
 
+/// A copy of the argument, which is then blanked in place: anyone can read awl's command line (ps), and with no
+/// sandbox a model's `pkill -f NAME` matches it, so a prompt that names NAME would end awl.
+fn takeArg(arg: [*:0]const u8) []const u8 {
+    const s = std.mem.span(@constCast(arg));
+    var b = bufm.Buf.init(s.len);
+    b.add(s);
+    @memset(s, 0);
+    return b.items();
+}
+
 pub fn main(init: std.process.Init.Minimal) u8 {
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
@@ -163,7 +173,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             return 0;
         } else if ((eq(u8, a, "-p") or eq(u8, a, "--print") or eq(u8, a, "--prompt")) and value) {
             i += 1;
-            prompt = std.mem.span(argv[i]);
+            prompt = takeArg(argv[i]);
         } else if ((eq(u8, a, "-r") or eq(u8, a, "--conversation") or eq(u8, a, "--resume")) and value) {
             i += 1;
             resume_path = std.mem.span(argv[i]);

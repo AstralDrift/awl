@@ -1378,6 +1378,27 @@ assert t[1].startswith("not run: AWL_NETWORK=off"), t
 EOF2
 stop
 
+# With no sandbox a command can signal awl, and `pkill -f NAME` matches whole command lines: the prompt must not stay
+# on awl's own, or a task that names NAME ends awl (143). [n]: the pattern does not match its own shell's command line.
+ptag=awl-e2e-named-$$-$(date +%N)
+cat >"$W/pkill.json" <<EOF2
+[{"tool_calls":[{"name":"bash","arguments":{"command":"tr '\\\\0' ' ' </proc/\$PPID/cmdline; pkill -f '${ptag/named/[n]amed}'; echo still here"}}]},
+ {"content":"stopped it"}]
+EOF2
+for how in "" --bg; do
+  serve "$W/pkill.json"
+  out=$(cd "$W" && AWL_SANDBOX=off AWL_MODE=auto "$AWL" ${how:+"$how"} -p "stop $ptag" --trust 2>"$W/err" </dev/null)
+  rc=$?
+  python3 - "$LOG" "$ptag" "$AWL" <<'EOF2' && [ $rc -eq 0 ] && ok "awl ${how:+$how }-p: its command line shows no prompt, so pkill -f with a word of the task leaves it running" || bad "awl ${how:+$how }-p: pkill -f" "rc=$rc out=$out $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert any(m["role"] == "user" and "stop " + sys.argv[2] in str(m["content"]) for m in r[0]["messages"]), r[0]["messages"]
+t = r[1]["messages"][-1]["content"]
+assert t.startswith(sys.argv[3] + " ") and " -p " in t and " --trust" in t and sys.argv[2] not in t and "still here" in t, t
+EOF2
+  stop
+done
+
 # 3. server error is reported, exit 1
 echo '[{"status":500,"content":"model exploded"}]' >"$W/err.json"
 serve "$W/err.json"
@@ -2155,6 +2176,57 @@ recs = [json.loads(l) for f in glob.glob(sys.argv[2] + "/repalt/state/awl/sessio
 assert len([x for x in recs if x.get("awl") == "repeat"]) == 3, [x.get("awl") for x in recs]
 EOF2
 stop
+# The same in a call's arguments: past 256 KB of exact repetition the stream is stopped, no call of that reply runs,
+# nothing of it goes back, and the model is told. AWL_REPEAT=off runs the call as sent.
+python3 -c "import json; print(json.dumps([{'tool_calls': [{'name': 'write', 'arguments': {'path': 'sib.txt', 'content': 'x'}}, {'name': 'write', 'arguments': {'path': 'loop.txt', 'content': 'start ' + '|foo[0-9]+bar' * 40000}}]}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'ok.txt', 'content': 'ran'}}]}, {'content': 'done'}]))" > "$W/reparg.json"
+serve "$W/reparg.json"
+mkdir -p "$W/reparg" "$W/repargoff"
+out=$(cd "$W/reparg" && XDG_STATE_HOME=$W/reparg/state "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W/reparg" <<'EOF2' && grep -q "arguments kept repeating" "$W/o" && ok "a call whose arguments loop is stopped, its reply runs nothing, and the run goes on" || bad "repeat in arguments" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+d = sys.argv[3]
+assert sys.argv[2] == "done", sys.argv[2][:300]
+assert len(r) == 3, len(r)
+assert r[1]["messages"][:-1] == r[0]["messages"], [m["role"] for m in r[1]["messages"]]
+assert r[1]["messages"][-1]["role"] == "user" and "repeating" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
+assert open(d + "/ok.txt").read() == "ran" and not os.path.exists(d + "/loop.txt") and not os.path.exists(d + "/sib.txt"), os.listdir(d)
+recs = [json.loads(l) for f in glob.glob(d + "/state/awl/sessions/*.jsonl") for l in open(f)]
+rp = [x for x in recs if x.get("awl") == "repeat"]
+assert len(rp) == 1 and rp[0]["in"] == "args" and rp[0]["block"] % 13 == 0, rp
+EOF2
+stop
+serve "$W/reparg.json"
+out=$(cd "$W/repargoff" && AWL_REPEAT=off "$AWL" -p go 2>"$W/o")
+python3 - "$out" "$W/repargoff" <<'EOF2' && ok "AWL_REPEAT=off runs a call with looping arguments as sent" || bad "repeat in arguments, off" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import sys
+assert sys.argv[1] == "done", sys.argv[1][:300]
+assert open(sys.argv[2] + "/loop.txt").read() == "start " + "|foo[0-9]+bar" * 40000
+assert open(sys.argv[2] + "/sib.txt").read() == "x" and open(sys.argv[2] + "/ok.txt").read() == "ran"
+EOF2
+stop
+# a loop in a bash command, in a call's arguments and in the text count toward the same three in a row
+python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'tool_calls': [{'name': 'write', 'arguments': {'path': 'sib.txt', 'content': 'x'}}, {'name': 'bash', 'arguments': {'command': 'touch bash.txt; ' + 'true; ' * 30000}}]}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'loop.txt', 'content': '0' * 300000}}]}, {'content': 'C.\n' + p * 100}, {'content': 'never'}]))" "$P" > "$W/repmix.json"
+serve "$W/repmix.json"
+mkdir -p "$W/repmix"
+out=$(cd "$W/repmix" && "$AWL" -p go 2>"$W/o")
+rc=$?
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert len(r) == 3, len(r)" "$LOG" && [ $rc -ne 0 ] && [ -z "$(ls "$W/repmix")" ] && ok "loops in a command, in arguments and in text count toward the same three in a row; no call ran" || bad "repeat mixed" "rc=$rc $(ls "$W/repmix") $(tail -3 "$W/o" | cut -c1-300)"
+stop
+# not a loop: 98 KB heredocs and 200 KB of zeros or spaces in one reply; each call runs as sent
+python3 -c "import json; print(json.dumps([{'tool_calls': [{'name': 'bash', 'arguments': {'command': 'cat > here.txt <<\'E\'\n' + 'the same line 1\n' * 6125 + 'E'}}, {'name': 'write', 'arguments': {'path': 'zeros.txt', 'content': '0' * 200000}}, {'name': 'write', 'arguments': {'path': 'spaces.txt', 'content': ' ' * 200000 + 'end\n'}}, {'name': 'write', 'arguments': {'path': 'rows.txt', 'content': ''.join('0x%06x, 0x00, 0x00, 0x00,\n' % i for i in range(14000))}}]}, {'content': 'done'}]))" > "$W/repbig.json"
+serve "$W/repbig.json"
+mkdir -p "$W/repbig"
+out=$(cd "$W/repbig" && "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W/repbig" <<'EOF2' && ok "long heredocs, runs of zeros and spaces, and a big table in calls are not loops" || bad "repeat in arguments, false positive" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import sys
+f = lambda n: open(sys.argv[3] + "/" + n).read()
+assert sys.argv[2] == "done" and len(open(sys.argv[1]).readlines()) == 2, sys.argv[2][:300]
+assert f("here.txt") == "the same line 1\n" * 6125
+assert f("zeros.txt") == "0" * 200000 and f("spaces.txt") == " " * 200000 + "end\n"
+assert f("rows.txt") == "".join("0x%06x, 0x00, 0x00, 0x00,\n" % i for i in range(14000))
+EOF2
+stop
 # AWL_REPEAT=off: the loop runs on to its end; a long table of similar rows is an answer either way
 python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'content': 'Loop.\n' + p * 40}, {'content': 'never'}]))" "$P" > "$W/repoff.json"
 serve "$W/repoff.json"
@@ -2597,6 +2669,116 @@ assert s.count("</last-progress>") == 1 and s.count("<modified-files>") == 1 and
 EOF
 stop
 
+# 8e4d. every later reset keeps what the first one kept: the checklist (a newer one replaces it) and, in a resumed
+# session, the user's newest message, each once in the note, which does not grow. awl's own notes (a cut-off reply)
+# are not the user's message; a message that starts like a reset note is. The same with AWL_CTX_MODE=compact.
+mkdir -p "$W/again"
+python3 - "$W" <<'EOF'
+import json, sys
+W = sys.argv[1]
+call = lambda n, a, p=100: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
+plan = lambda a, b: call("todo", {"items": [{"text": "port the parser", "status": a}, {"text": "run tests", "status": b}]})
+for mode in "fresh", "compact":
+    fill = [call("bash", {"command": "seq 1 3000"}, p) for p in (100, 100, 19000)]  # then a reset
+    if mode == "compact":
+        fill.append({"content": "SUMMARY: counted some numbers; go on counting."})
+    t = [plan("doing", "pending")] + fill + fill + [plan("done", "doing")] + fill + [{"reasoning": "hm", "finish": "length"}] + fill
+    json.dump(t + [{"content": "done"}], open(f"{W}/again-{mode}.json", "w"))
+EOF
+echo '[{"content":"first done"}]' >"$W/again1.json"
+again() { # mode, the second task ("": one -p run)
+  python3 - "$LOG" "$1" "$2" 2>"$W/pe" <<'EOF'
+import json, sys
+mode, second = sys.argv[2:]
+start = "[Context reset:" if mode == "fresh" else "[Earlier work, summarized"
+notes, size = [], 0
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    if r.get("tool_choice") == "none":
+        continue  # the summary request
+    m = r["messages"]
+    users = [x["content"] for x in m if x["role"] == "user"]
+    assert users[0] == ("first task" if second else "go port it"), users[0]
+    if second:
+        assert sum(u.count(second) for u in users) == 1, f"request with the second task {sum(u.count(second) for u in users)} times"
+    if len(m) > 2 and m[2]["role"] == "user" and m[2]["content"].startswith(start) and len(m) < size:  # a reset: shorter than the request before
+        notes.append(m[2]["content"])
+    size = len(m)
+assert len(notes) == 4, f"{len(notes)} notes"
+old, new = "Checklist (current):\n[>] port the parser\n[ ] run tests\n(0/2 done)", "Checklist (current):\n[x] port the parser\n[>] run tests\n(1/2 done)"
+for i, n in enumerate(notes):
+    want = old if i < 2 else new
+    assert n.count("Checklist (current):") == 1 and want in n, f"note {i + 1}: {n[-300:]}"
+    assert n.count("[The user's newest message, from before the reset:]") == (1 if second else 0), f"note {i + 1}: {n[-300:]}"
+    assert "output token limit" not in n, f"note {i + 1}: {n[-300:]}"
+    assert "<user-message>" not in n, f"note {i + 1}: an earlier message where there is none: {n[-300:]}"
+assert max(map(len, notes)) == len(notes[0]), [len(n) for n in notes]  # no reset adds to it
+EOF
+}
+second="[Context reset: is what the log says] second task, never touch gen/"
+for mode in fresh compact; do
+  serve "$W/again-$mode.json" --ctx 20000
+  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -p "go port it" >/dev/null 2>"$W/o")
+  again $mode "" && ok "$mode: four resets in one -p run keep the newest checklist" || bad "$mode: checklist across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+  serve "$W/again1.json"
+  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -p "first task" >/dev/null 2>&1)
+  serve "$W/again-$mode.json" --ctx 20000
+  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -c -p "$second" >/dev/null 2>"$W/o")
+  again $mode "$second" && ok "$mode: four resets in a resumed session keep the second task and the newest checklist" || bad "$mode: second task across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+done
+# a resumed file with awl's own note after the second task, reset with the new prompt still among the kept messages
+serve "$W/again1.json"
+(cd "$W/again" && "$AWL" -p "first task" >/dev/null 2>&1)
+python3 - "$W/again2.json" <<'EOF'
+import json, sys
+seq = {"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 3000"}}]}
+json.dump([seq, {"reasoning": "hm", "finish": "length"}, seq, seq, seq, {"content": "second done"}], open(sys.argv[1], "w"))
+EOF
+serve "$W/again2.json"
+(cd "$W/again" && "$AWL" -c -p "$second" >/dev/null 2>&1)
+serve "$W/again1.json" --ctx 20000
+(cd "$W/again" && "$AWL" -c -p "third task" >/dev/null 2>"$W/o")
+python3 - "$LOG" "$second" 2>"$W/pe" <<'EOF' && ok "a resumed file's note from awl is not taken for the user's message" || bad "resume with awl's note" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+import json, sys
+m = json.loads(open(sys.argv[1]).readline())["messages"]
+assert m[-1] == {"role": "user", "content": "third task"}, m[-1]
+n = m[2]["content"]
+assert n.startswith("[Context reset:") and n.endswith("[The user's newest message, from before the reset:]\n" + sys.argv[2]), n[-300:]
+EOF
+stop
+
+# 8e4e. a short follow-up is not all that a reset keeps of the user's later messages: the earlier ones stay too, oldest
+# first, a long one by its start and end, in every later reset, in both modes; the note stays the same size
+python3 - "$W/again/main.txt" <<'EOF'
+import sys
+open(sys.argv[1], "w").write("MAIN REQUEST: port the parser. " + "é detail " * 1200 + "END OF MAIN")
+EOF
+for mode in fresh compact; do
+  serve "$W/again1.json"
+  for p in "first task" "$(cat "$W/again/main.txt")" "also update the docs"; do
+    (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" ${c:+-c} -p "$p" >/dev/null 2>&1)
+    c=1
+  done
+  c=
+  serve "$W/again-$mode.json" --ctx 20000
+  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -c -p "yes" >/dev/null 2>"$W/o")
+  python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "$mode: four resets keep the main request behind a short follow-up" || bad "$mode: main request behind a follow-up" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+import json, sys
+reqs = [r["messages"] for r in map(json.loads, open(sys.argv[1])) if r.get("tool_choice") != "none"]
+notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if len(b) < len(a)]
+if len(reqs[0]) > 2 and reqs[0][2]["content"][:15] in ("[Context reset:", "[Earlier work, "):
+    notes.insert(0, reqs[0][2]["content"])  # the resumed session was over the window already
+assert len(notes) >= 4, len(notes)
+for i, n in enumerate(notes):
+    at = [n.find(x) for x in ("MAIN REQUEST: port the parser. ", "bytes left out", "END OF MAIN", "also update the docs", "[The user's newest message, from before the reset:]\nyes")]
+    assert at[0] > 0 and at == sorted(at), f"note {i + 1}: {at}"
+    assert n.endswith("\nyes") and n.count("END OF MAIN") == n.count("also update") == 1 and "first task" not in n, f"note {i + 1}"
+    assert "output token limit" not in n and "\ufffd" not in n and len(n.encode()) < 12000, f"note {i + 1}: {len(n.encode())} bytes"
+assert max(map(len, notes)) == len(notes[0]), [len(n) for n in notes]
+EOF
+done
+stop
+
 # 8e5. a torn last line (a crash mid-write) is skipped on resume, and the next record starts on a line of its own
 S=$W/torn.jsonl
 printf '%s\n%s\n%s\n%s' '{"awl":"0","model":"fake-model","cwd":"/x"}' '{"role":"user","content":"before"}' '{"role":"assistant","content":"first answer"}' '{"role":"user","content":"tor' >"$S"
@@ -2785,7 +2967,7 @@ answer() {
     [ ! -e "${LG%.jsonl}.answer" ] && grep -q "\"state\":\"waiting\".*$1" "${LG%.jsonl}.live" 2>/dev/null && break
     sleep 0.05
   done
-  printf %s "$2" >"${LG%.jsonl}.answer"
+  printf %s "$2" >"$W/lg.answer" && mv "$W/lg.answer" "${LG%.jsonl}.answer" # whole, as the ← view writes it: awl takes an empty one as no
 }
 answer "echo ok" y
 answer "tests failed" y
