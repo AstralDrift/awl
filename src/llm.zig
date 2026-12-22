@@ -412,7 +412,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
                 if (f.name) |n| fits = call.name.add(n.v) and fits;
                 if (f.arguments) |a| {
                     call.args.add(a.v);
-                    if (repeat_on and call.args.len >= call.next_bash_check and std.mem.eql(u8, call.name.get(), "bash")) {
+                    if (fits and repeat_on and call.args.len >= call.next_bash_check and std.mem.eql(u8, call.name.get(), "bash")) {
                         const limit = 32 * std.heap.pageSize();
                         call.next_bash_check = @max(limit, call.args.len + rep_span);
                         if (call.args.len >= limit) if (looping(call.args.items())) |loop| {
@@ -444,11 +444,24 @@ pub const Where = enum { none, reasoning, content, bash };
 /// including NUL. Only count the first command string, conservatively counting
 /// JSON escapes, so even a long encoded fixture can still run.
 fn tooLarge(args: []const u8, limit: usize) bool {
-    var rest = args;
-    for ([_][]const u8{ "{", "\"command\"", ":", "\"" }) |prefix| {
-        rest = std.mem.trimStart(u8, rest, " \t\n\r");
-        if (!std.mem.startsWith(u8, rest, prefix)) return false;
-        rest = rest[prefix.len..];
+    const ws = " \t\n\r";
+    var rest = std.mem.trimStart(u8, args, ws);
+    if (rest.len == 0 or rest[0] != '{') return false;
+    while (true) {
+        rest = std.mem.trimStart(u8, rest[1..], ws);
+        if (rest.len == 0 or rest[0] != '"') return false;
+        const end = valueEnd(rest, 0) orelse return false;
+        const command = std.mem.eql(u8, rest[0..end], "\"command\"");
+        rest = std.mem.trimStart(u8, rest[end..], ws);
+        if (rest.len == 0 or rest[0] != ':') return false;
+        rest = std.mem.trimStart(u8, rest[1..], ws);
+        if (command) {
+            if (rest.len == 0 or rest[0] != '"') return false;
+            rest = rest[1..];
+            break;
+        }
+        rest = std.mem.trimStart(u8, rest[valueEnd(rest, 0) orelse return false ..], ws);
+        if (rest.len == 0 or rest[0] != ',') return false;
     }
     var count: usize = 0;
     while (rest.len != 0) {
@@ -463,6 +476,9 @@ fn tooLarge(args: []const u8, limit: usize) bool {
 }
 
 test "bash guard counts command bytes, not JSON length or other fields" {
+    try std.testing.expect(tooLarge("{\"timeout\":1,\"background\":false,\"command\":\"abcd", 4));
+    try std.testing.expect(!tooLarge("{\"other\":{\"command\":\"abcdef\"},\"command\":\"a\"", 4));
+    try std.testing.expect(!tooLarge("{\"timeout\":1,\"command\":", 4));
     try std.testing.expect(tooLarge("{ \"command\" : \"abcd", 4));
     try std.testing.expect(!tooLarge("{\"command\":\"abc\",\"other\":\"long\"", 4));
     try std.testing.expect(!tooLarge("{\"command\":\"a\\n\\u0061", 4));
