@@ -1075,6 +1075,22 @@ fn runSteps() Outcome {
             continue;
         }
         empty = 0;
+        // A partial tool batch cannot be replayed or sent back as assistant history.
+        if (turn.repeat == .bash) {
+            ui.reply.reset();
+            if (session.event("repeat", sys.wallMs())) |w| {
+                w.print(",\"in\":\"bash\",\"block\":{d}", .{turn.repeat_block});
+                session.eventEnd();
+            }
+            if (looped >= 2) {
+                ui.err("stopped after three consecutive repeating replies", .{});
+                return .failed;
+            }
+            looped += 1;
+            ui.note("stopped a repeating oversized shell command before execution", .{});
+            addUser("[awl: a repeating shell command exceeded the system argument limit. No calls from that reply ran. Use a short command or write a file instead.]", "awl");
+            continue;
+        }
         pushAssistant(step);
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
