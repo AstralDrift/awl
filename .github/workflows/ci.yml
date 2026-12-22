@@ -76,6 +76,11 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
       - name: End-to-end and TUI tests
         run: zig build e2e
+      # Harbor 0.30 needs Python 3.12. Ubuntu 22.04's python3 is 3.10, so pip finds no harbor.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.os == 'ubuntu-22.04'
+        with:
+          python-version: "3.12"
       - name: Offline ATIF conversion and Harbor's ATIF validator
         run: |
           python3 -m pip install -q 'harbor==0.30.0'
@@ -176,7 +181,8 @@ jobs:
   platforms:
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # 30 min was not enough on 2026-12-22: Fedora's dnf install sat silent for 18 min, then Debian's sandbox suite was still passing when the job was cancelled
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
