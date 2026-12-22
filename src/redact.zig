@@ -40,8 +40,9 @@ pub fn scan(b: []u8) Result {
     var near: usize = 0; // an AWS key id ended just before: its secret key may follow, up to here
     while (i < b.len) {
         const c = b[i];
-        if (first[c] or i < near or (std.ascii.isAlphabetic(c) and (!word(p1) or p2 == '\\'))) { // any word: a name ending in secret access key
-            const start = !word(p1) or (p2 == '\\' and (p1 == 'n' or p1 == 't' or p1 == 'r')); // \n in JSON text (a resumed session)
+        if (first[c] or i < near or (std.ascii.isAlphabetic(c) and (!word(p1) or p2 == '\\' or afterCode(b[0..w])))) { // any word: a name ending in secret access key
+            const start = !word(p1) or (p2 == '\\' and (p1 == 'n' or p1 == 't' or p1 == 'r')) or // \n in JSON text (a resumed session)
+                afterCode(b[0..w]);
             const b64 = p1 == '/' or p1 == '+' or p1 == '='; // in a longer base64 run or a path: no secret key starts here
             if (match(b, i, start, i < near and !b64)) |m| {
                 p2 = b[i + m.len - 2];
@@ -104,6 +105,28 @@ fn match(b: []const u8, i: usize, start: bool, near: bool) ?Match {
 
 fn word(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
+}
+/// ESC as output has it, and as JSON text and scripts write it.
+const escs = [_][]const u8{ "\x1b", "\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\033", "\\e" };
+fn param(c: u8) bool {
+    return std.ascii.isDigit(c) or c == ';' or c == ':' or c == '?';
+}
+/// `s` ends with a color code (ESC [ 32 m): its last letter is no part of the word that follows.
+fn afterCode(s: []const u8) bool {
+    if (s.len < 3 or !std.ascii.isAlphabetic(s[s.len - 1])) return false;
+    var i = s.len - 1;
+    while (i > 0 and s.len - i < 64 and param(s[i - 1])) i -= 1;
+    if (i == 0 or s[i - 1] != '[') return false;
+    for (escs) |e| if (std.mem.endsWith(u8, s[0 .. i - 1], e)) return true;
+    return false;
+}
+/// The bytes of the color code `s` starts with; 0: none.
+fn codeLen(s: []const u8) usize {
+    for (escs) |e| if (std.mem.startsWith(u8, s, e) and s.len > e.len and s[e.len] == '[') {
+        const n = run(s, e.len + 1, param) + e.len + 1;
+        return if (n < s.len and std.ascii.isAlphabetic(s[n])) n + 1 else 0;
+    };
+    return 0;
 }
 fn b64url(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '-';
@@ -190,7 +213,16 @@ fn awsNamed(s: []const u8) ?Match {
     if (k > 0) return null;
     var v = id;
     var set = false;
-    while (v < @min(s.len, id + 8) and std.mem.indexOfScalar(u8, " \t\"'\\:=", s[v]) != null) : (v += 1) set = set or s[v] == '=' or s[v] == ':';
+    var n: usize = 0; // bytes between the name and the key, color codes aside
+    while (v < s.len and v < id + 100) {
+        const code = codeLen(s[v..]);
+        if (code == 0) {
+            if (n == 8 or std.mem.indexOfScalar(u8, " \t\"'\\:=", s[v]) == null) break;
+            set = set or s[v] == '=' or s[v] == ':';
+            n += 1;
+        }
+        v += @max(code, 1);
+    }
     return if (set and awsSecret(s[v..])) .{ .len = v + 40, .kind = 1, .keep = v } else null;
 }
 
@@ -290,6 +322,25 @@ const gitlab = "gl" ++ "pat-" ++ "x7Kq2LmN4pR6sT8vW0yZ";
 const hf = "hf" ++ "_" ++ "QzKpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSd";
 const npm = "np" ++ "m_" ++ "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k";
 const aws_secret = "wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY";
+
+test "a key right after a color code; the code stays" {
+    const all = [_][]const u8{ ghp, sk, slk, jw, aws_id, stripe, google, gitlab, hf, npm };
+    // plain and 256 colors, what grep --color prints, and the codes as JSON text (a resumed session)
+    const codes = [_][]const u8{
+        "\x1b[32m", "\x1b[m",   "\x1b[38;5;208m", "\x1b[01;31m\x1b[K", "\\u001b[1;32m",                             "\\u001B[0m",
+        // as scripts write it, and bold with a 24-bit color for text and ground (the longest in use)
+        "\\x1b[1m", "\\x1B[1m", "\\033[1m",       "\\e[1m",            "\x1b[1;38;2;255;255;255;48;2;255;255;255m",
+    };
+    inline for (all) |k| inline for (codes) |c| try expectScan("key: " ++ c ++ k ++ "\x1b[0m end", "key: " ++ c ++ "[REDACTED]\x1b[0m end", 1);
+    try expectScan(ghp ++ "\x1b[0m\x1b[32m" ++ gitlab, "[REDACTED]\x1b[0m\x1b[32m[REDACTED]", 2);
+    // an AWS secret key: its name in color, its value, and both as `jq -C` prints them
+    try expectScan("\x1b[32mMY_AWS_SECRET_ACCESS_KEY\x1b[0m=" ++ aws_secret, "\x1b[32mMY_AWS_SECRET_ACCESS_KEY\x1b[0m=[REDACTED]", 1);
+    try expectScan("aws_secret_access_key=\x1b[32m" ++ aws_secret, "aws_secret_access_key=\x1b[32m[REDACTED]", 1);
+    try expectScan("\x1b[34;1m\"SecretAccessKey\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"" ++ aws_secret ++ "\"", "\x1b[34;1m\"SecretAccessKey\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"[REDACTED]\"", 1);
+    // no color code: an index or a word before the shape still makes it part of that word
+    const same = [_][]const u8{ "a[32m" ++ ghp, "x[0]m" ++ ghp, "item" ++ ghp, "u001b[32m" ++ ghp, "32m" ++ ghp };
+    inline for (same) |x| try expectScan(x, x, 0);
+}
 
 test "Stripe, Google, GitLab, Hugging Face and npm keys" {
     try expectScan("STRIPE=" ++ stripe ++ " GOOGLE=" ++ google, "STRIPE=[REDACTED] GOOGLE=[REDACTED]", 2);
