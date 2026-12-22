@@ -48,6 +48,7 @@ pub const Call = struct {
     id: Small = .{},
     name: Small = .{},
     args: Buf = Buf.init(32 << 20),
+    next_bash_check: usize = 0,
     // Gemini's thought signature (tool_calls[i].extra_content.google.thought_signature): sent back
     // with the call exactly as it came, or the next request is refused (400). Virtual space only
     // until a Gemini server sends one.
@@ -84,6 +85,7 @@ pub const Turn = struct {
         self.reasoning.reset();
         for (self.calls[0..self.n]) |*c| {
             c.args.reset();
+            c.next_bash_check = 0;
             c.sig.reset();
             c.id.clear();
             c.name.clear();
@@ -408,7 +410,20 @@ fn event(data: []const u8, t: *Turn) Error!void {
             if (tc.extra_content) |x| if (x.google) |g| if (g.thought_signature) |sg| call.sig.add(sg.v);
             if (tc.function) |f| {
                 if (f.name) |n| fits = call.name.add(n.v) and fits;
-                if (f.arguments) |a| call.args.add(a.v);
+                if (f.arguments) |a| {
+                    call.args.add(a.v);
+                    if (fits and repeat_on and call.args.len >= call.next_bash_check and std.mem.eql(u8, call.name.get(), "bash")) {
+                        const limit = 32 * std.heap.pageSize();
+                        call.next_bash_check = @max(limit, call.args.len + rep_span);
+                        if (call.args.len >= limit) if (looping(call.args.items())) |loop| {
+                            if (tooLarge(call.args.items(), limit)) {
+                                t.repeat = .bash;
+                                t.repeat_block = loop.block;
+                                return;
+                            }
+                        };
+                    }
+                }
                 ui.forming(call.name.get(), call.args.len);
             }
             if (!fits) { // nothing a tool call needs is this long: a broken or hostile server
@@ -423,7 +438,53 @@ fn event(data: []const u8, t: *Turn) Error!void {
     }
 }
 
-pub const Where = enum { none, reasoning, content };
+pub const Where = enum { none, reasoning, content, bash };
+
+/// Bash receives the command as one argv entry. Linux limits it to 32 pages
+/// including NUL. Only count the first command string, conservatively counting
+/// JSON escapes, so even a long encoded fixture can still run.
+fn tooLarge(args: []const u8, limit: usize) bool {
+    const ws = " \t\n\r";
+    var rest = std.mem.trimStart(u8, args, ws);
+    if (rest.len == 0 or rest[0] != '{') return false;
+    while (true) {
+        rest = std.mem.trimStart(u8, rest[1..], ws);
+        if (rest.len == 0 or rest[0] != '"') return false;
+        const end = valueEnd(rest, 0) orelse return false;
+        const command = std.mem.eql(u8, rest[0..end], "\"command\"");
+        rest = std.mem.trimStart(u8, rest[end..], ws);
+        if (rest.len == 0 or rest[0] != ':') return false;
+        rest = std.mem.trimStart(u8, rest[1..], ws);
+        if (command) {
+            if (rest.len == 0 or rest[0] != '"') return false;
+            rest = rest[1..];
+            break;
+        }
+        rest = std.mem.trimStart(u8, rest[valueEnd(rest, 0) orelse return false ..], ws);
+        if (rest.len == 0 or rest[0] != ',') return false;
+    }
+    var count: usize = 0;
+    while (rest.len != 0) {
+        if (rest[0] == '"') break;
+        const n: usize = if (rest[0] != '\\') 1 else if (rest.len > 1 and rest[1] == 'u') 6 else 2;
+        if (rest.len < n) break;
+        rest = rest[n..];
+        count += 1;
+        if (count >= limit) return true;
+    }
+    return false;
+}
+
+test "bash guard counts command bytes, not JSON length or other fields" {
+    try std.testing.expect(tooLarge("{\"timeout\":1,\"background\":false,\"command\":\"abcd", 4));
+    try std.testing.expect(!tooLarge("{\"other\":{\"command\":\"abcdef\"},\"command\":\"a\"", 4));
+    try std.testing.expect(!tooLarge("{\"timeout\":1,\"command\":", 4));
+    try std.testing.expect(tooLarge("{ \"command\" : \"abcd", 4));
+    try std.testing.expect(!tooLarge("{\"command\":\"abc\",\"other\":\"long\"", 4));
+    try std.testing.expect(!tooLarge("{\"command\":\"a\\n\\u0061", 4));
+    try std.testing.expect(!tooLarge("{\"command\":\"abc\\", 4));
+    try std.testing.expect(!tooLarge("{\"content\":\"abcd", 4));
+}
 
 // A reply stuck in a loop (AWL_REPEAT): the tail of its reasoning or text is one block of at least rep_block bytes
 // back to back, rep_copies times or more, over at least rep_span bytes. Prose, tables and code repeat lines, not
@@ -1349,4 +1410,29 @@ test "an id with quotes, a backslash, a newline, a NUL or a non-ASCII letter goe
     try std.testing.expectError(error.Server, event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\xffb\"}]}}]}", &t));
     try std.testing.expectEqual(@as(usize, 0), t.n);
     t.reset();
+}
+
+test "streamed bash loop requires an oversized argument, respects off and resets for reuse" {
+    const quiet = ui.quiet;
+    defer ui.quiet = quiet;
+    ui.quiet = true;
+    const original = repeat_on;
+    defer repeat_on = original;
+    var t = Turn{};
+    defer t.calls[0].args.free();
+    const prefix = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{";
+    const suffix = "}}]}}]}";
+    const chunk = "abcXYZ_1234|" ** 512;
+    const limit = 32 * std.heap.pageSize();
+    for ([_]bool{ false, true, true }) |enabled| {
+        repeat_on = enabled;
+        try event(prefix ++ "\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"\"" ++ suffix, &t);
+        while (t.calls[0].args.len < limit) {
+            try std.testing.expectEqual(Where.none, t.repeat);
+            try event(prefix ++ "\"arguments\":\"" ++ chunk ++ "\"" ++ suffix, &t);
+        }
+        try std.testing.expectEqual(if (enabled) Where.bash else Where.none, t.repeat);
+        t.reset();
+        try std.testing.expectEqual(@as(usize, 0), t.calls[0].next_bash_check);
+    }
 }
