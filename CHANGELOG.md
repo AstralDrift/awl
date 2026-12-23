@@ -26,6 +26,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   It was worked out from bytes / 3, so a reply got 1,024 tokens at most while a quarter of the window was free. It
   now starts from the server's last count, and when there is too little room for a useful reply a fresh context
   comes first.
+- awl's license is now the No Anthropic License v1.0 (NAL) in place of MIT. Versions up to 0.5.1 stay under MIT.
 
 ## v0.5.1 (2026-12-23)
 

@@ -122,4 +122,6 @@ These are small samples, run by awl's author, and awl had been tuned on the firs
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The skills adapted from pstack keep pstack's own MIT notice beside them.
+Copyright (c) 2026 AstralDrift. No Anthropic License v1.0 (NAL), see [LICENSE](LICENSE). Versions up to
+0.5.1 were released under the MIT License. The skills adapted from pstack keep pstack's own MIT notice
+beside them.
