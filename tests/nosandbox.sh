@@ -112,7 +112,7 @@ for mode in "$@"; do
     elif [ -x /usr/bin/bwrap ] && ! /usr/bin/bwrap --ro-bind / / true 2>/dev/null; then
       stopped "sandbox cannot start (this host)" 'which cannot start here' # bubblewrap is already blocked on this host: the real thing
       if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-        grep -q 'docs/ubuntu.md' "$W/out" && ok "blocked by Ubuntu's AppArmor: awl names the set-up page" || bad "Ubuntu hint" "$(cat "$W/out")"
+        grep -q 'docs/ubuntu.md' "$W/err" && ok "blocked by Ubuntu's AppArmor: awl names the set-up page" || bad "Ubuntu hint" "$(cat "$W/err")"
       fi
       got=$(tool_run AWL_SANDBOX=on)
       refused "sandbox cannot start (this host), AWL_SANDBOX=on" 'not run: the sandbox did not start'

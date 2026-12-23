@@ -2736,8 +2736,9 @@ def bg_answer_latency():
             lats.append(got)
         detail = "no session" if b is None else ("latencies_ms " + ",".join("%.1f" % x for x in lats) + " live " + str(live(b)))
         # Old poll: up to 300 ms (this machine's unfixed mean was ~255 ms). Target: a few ms; 50 ms is well below 300.
+        # One of the 8 may be slow: a shared CI machine paused for 143 ms once. The old poll made most of them slow.
         check("--bg: answer latency is well below the old 300 ms poll",
-              ok_wait and len(lats) == 8 and max(lats) < 50,
+              ok_wait and len(lats) == 8 and sorted(lats)[-2] < 50,
               detail)
         if lats:
             print("     answer latency ms: min %.1f  max %.1f  mean %.1f" % (min(lats), max(lats), sum(lats) / len(lats)))

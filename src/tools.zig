@@ -4017,6 +4017,11 @@ test "killJobs: what holds a command's output and ignores SIGTERM gets SIGKILL" 
     killJobs();
     var tries: usize = 0;
     while (procAlive(pid) and tries < 50) : (tries += 1) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 20 * std.time.ns_per_ms }, null);
+    if (procAlive(pid)) { // seen once, on a CI machine (2026-12-22), and not reproduced: say what survived
+        var pb: [32]u8 = undefined;
+        var sb: [256]u8 = undefined;
+        std.debug.print("survivor: {s}\n", .{sys.readFile(try std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}), &sb) catch "gone"});
+    }
     try t.expect(!procAlive(pid));
     var zb: [256]u8 = undefined;
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log), 0);
