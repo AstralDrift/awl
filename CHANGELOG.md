@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- Muse Glimmer 1.5 gets a profile after Meta's documented advice: its own system prompt and effort `high`, `low`
+  where awl asks for no thinking. `AWL_PROFILE=off` turns it off; other models get what they had
+  ([using.md](docs/using.md#muse-glimmer-15), #259).
+
 ## v0.6.0 (2026-12-23)
 
 A new license. The program itself works as v0.5.1.

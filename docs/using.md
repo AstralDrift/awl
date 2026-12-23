@@ -406,11 +406,11 @@ gone when awl exits.
 ## What it loads
 
 - The system prompt: awl's own, or yours ([below](#your-own-system-prompt)).
-- A per-model profile (`AWL_PROFILE`): text added to the end of the system prompt, and tool
-  descriptions replaced, for models whose id contains a name in awl's built-in table (the longest
-  match wins). The table is empty until an A/B earns a model an entry. `AWL_PROFILE=FILE` adds that
-  file's text instead (an `arena/evolve.py profile` result), `off` adds nothing. It is picked for the
-  model awl starts with; `/context` names it.
+- A per-model profile (`AWL_PROFILE`): a system prompt of its own or text added to the end, tool
+  descriptions replaced, and a default effort, for models whose id contains a name in awl's built-in
+  table (the longest match wins). The table has one entry, [Muse Glimmer 1.5](#muse-glimmer-15).
+  `AWL_PROFILE=FILE` adds that file's text instead (an `arena/evolve.py profile` result), `off` uses no
+  profile. `/model` and Ctrl-P change to the new model's profile; `/context` names the one in use.
 - `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
   down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
   repository; outside one, only the working directory's file. A folder with no `AGENTS.md` gives its
@@ -456,6 +456,34 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
   `AWL_PROFILE` read any file you name: keep it out of the project, or a command can change it for the next run.
 
 `/context` shows which prompt is in use: `built-in`, or each file with its size.
+
+### Muse Glimmer 1.5
+
+A model whose id contains `muse-glimmer-1.5` (case ignored) gets a profile that follows Meta's advice in its
+[prompting guide](https://dev.meta.ai/docs/muse-glimmer/prompting) and
+[recommended settings](https://dev.meta.ai/docs/muse-glimmer/settings). Muse Glimmer 1.0 does not: it has another
+chat format and other effort names. How the profile does on real tasks has not been measured yet.
+
+- **System prompt.** Meta advises a role, an objective, priority rules, the output format and when to stop, with the
+  rules that must always hold first. awl's prompt for Glimmer has that outline. It tells the model to stop when
+  each requirement has been checked, and to name one that is not met or could not be checked. It does not ask for
+  short reasoning, as the shared prompt does, because the effort decides that. A `SYSTEM.md` or `AWL_SYSTEM` of yours
+  replaces it.
+- **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
+  then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`, and awl refuses anything
+  else before a request.
+- **Effort `low` where awl asks for no thinking**, since Glimmer's thinking cannot be switched off: `AWL_THINKING=off`,
+  the request after `AWL_THINK_MAX` or a reply cut off mid-thought, the report at a deadline or a spent token budget,
+  and the summary of `AWL_CTX_MODE=compact`. This holds for an effort you set too; with the effort `off` they send none.
+- **Text that overrides the effort.** Glimmer's chat template takes `Reasoning strength:` or `Reasoning effort:`
+  anywhere in the system message over the effort in the request. When a prompt file, an `AGENTS.md` or a skill's
+  description has those words, awl names the file once and leaves the text as it is.
+- **Sampling is left to the server.** Meta's temperature 1.0, top_p 0.95 and top_k 64 come with the checkpoints and
+  GGUF files, so a server uses them when a request names none, and awl names none.
+
+`AWL_PROFILE=off` sends what a model without a profile gets: the shared prompt, effort `medium`, any effort you name.
+Together with `AWL_REASONING`, which changes the effort alone, that is enough to compare the two. A file in
+`AWL_PROFILE` takes the profile's place, so the effort is `medium` again; the four values still hold.
 
 ## Long sessions
 

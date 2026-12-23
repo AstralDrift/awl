@@ -290,12 +290,56 @@ test "a skill's body: CRLF front matter dropped, `$` left alone" {
 
 // --- Per-model profiles (AWL_PROFILE) ---
 
-/// What one model gets on top of the shared prompt: a system-prompt suffix and tool descriptions
-/// that replace the built-in ones, for every model whose id contains `match` (case ignored; the
-/// longest match wins). Each entry is its own A/B on that model, so the table starts empty.
-pub const Profile = struct { match: []const u8, suffix: []const u8 = "", tools: []const ToolDesc = &.{} };
+pub const Profile = struct {
+    match: []const u8,
+    prompt: ?[]const u8 = null,
+    suffix: []const u8 = "",
+    tools: []const ToolDesc = &.{},
+    effort: ?[]const u8 = null,
+    no_think_effort: ?[]const u8 = null,
+    efforts: []const []const u8 = &.{},
+    prompt_sets_effort: bool = false,
+
+    pub fn takes(p: *const Profile, effort: []const u8) bool {
+        if (p.efforts.len == 0) return true;
+        return for (p.efforts) |e| (if (std.mem.eql(u8, e, effort)) break true) else false;
+    }
+};
 pub const ToolDesc = struct { name: []const u8, description: []const u8 };
-pub const profiles = [_]Profile{};
+pub const profiles = [_]Profile{.{
+    .match = "muse-glimmer-1.5",
+    .prompt = glimmer_prompt,
+    .effort = "high",
+    .no_think_effort = "low",
+    .efforts = &.{ "low", "medium", "high", "xhigh" },
+    .prompt_sets_effort = true,
+}};
+
+const glimmer_prompt =
+    \\You are awl, a coding agent in a terminal.
+    \\
+    \\## Objective
+    \\Do what the user asks in the working directory: change code, answer a question, or only look at something and report.
+    \\
+    \\## Priority rules
+    \\1. Never report a partial result as a complete one. Say that something was checked only if you ran or read it.
+    \\2. Do what was asked and no more. If the user only wants an explanation or a look, change no files. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+    \\3. When instructions conflict, the user's latest message wins. When two ways both meet the task, take the smaller change.
+    \\
+    \\## Tools
+    \\Use native tool calls. Read a file or run a command when the answer or the next step depends on it. Do not invent results.
+    \\
+    \\## Output
+    \\Return short plain text: the answer, or what changed and how it was checked.
+    \\
+    \\## Completion
+    \\Stop when each requirement of the task has been checked by running or reading something. If a requirement is not met or could not be checked, go on with it. If that is impossible, say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+    \\
+;
+
+pub fn setsEffort(text: []const u8) bool {
+    return std.ascii.indexOfIgnoreCase(text, "reasoning strength:") != null or std.ascii.indexOfIgnoreCase(text, "reasoning effort:") != null;
+}
 
 /// The profile for `model` in `table`: the entry with the longest `match` found in the id.
 pub fn pick(table: []const Profile, model: []const u8) ?*const Profile {
@@ -335,7 +379,23 @@ test "profiles: the longest match wins, case ignored; none for another model" {
     try std.testing.expectEqualStrings("b", pick(&t, "local/qwen4-35b-a3b").?.suffix);
     try std.testing.expectEqualStrings("a", pick(&t, "qwen3.8-27b").?.suffix);
     try std.testing.expect(pick(&t, "deepseek-v4.1-flash") == null);
-    try std.testing.expect(pick(&profiles, "any-model") == null); // the built-in table is empty
+    try std.testing.expect(pick(&profiles, "any-model") == null);
+}
+
+test "profiles: Muse Glimmer 1.5 by the names servers give it, and no other model" {
+    for ([_][]const u8{ "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B", "meta/muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "/models/muse-glimmer-1.5-30b.safetensors" }) |id| {
+        const p = pick(&profiles, id).?;
+        try std.testing.expectEqualStrings("high", p.effort.?);
+        try std.testing.expectEqualStrings("low", p.no_think_effort.?);
+        for ([_][]const u8{ "low", "medium", "high", "xhigh" }) |e| try std.testing.expect(p.takes(e));
+        for ([_][]const u8{ "minimal", "none", "max", "High", "" }) |e| try std.testing.expect(!p.takes(e));
+    }
+    for ([_][]const u8{ "muse-glimmer-1.0", "Muse-Glimmer-1.0-30B", "muse-glimmer", "Muse-Glimmer-30B-1.5bpw", "qwen3.8-27b" }) |id| try std.testing.expect(pick(&profiles, id) == null);
+}
+
+test "setsEffort: the words Glimmer's template looks for, in any case" {
+    for ([_][]const u8{ "Reasoning strength: 32", "x\n- REASONING EFFORT: low", "reasoning effort:high" }) |s| try std.testing.expect(setsEffort(s));
+    for ([_][]const u8{ "reasoning effort is high", "strength: 3", "" }) |s| try std.testing.expect(!setsEffort(s));
 }
 
 test "profiles: a tool's description is replaced and escaped; the rest is untouched" {

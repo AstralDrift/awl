@@ -41,7 +41,7 @@ const usage =
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
     \\  --model M   the model (AWL_MODEL)
-    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, off
+    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, xhigh, off
     \\  --deadline S  seconds a run may take (AWL_DEADLINE): a wrap-up note at 80%, then a final report
     \\  --budget-tokens N  tokens a run may use, prompts and replies, subagents too (AWL_BUDGET_TOKENS): the same
     \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
@@ -358,6 +358,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (info) |m| agent.listed_vision = m.vision;
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.ctx_limit = ctx_override;
+    if (agent.effortRefused(agent.cfg.model)) |why| die("{s}", .{why});
     agent.init(cwd);
     defer tools.killJobs(); // background jobs never outlive awl
     ui.cwd = cwd; // main's buffer lives as long as the program

@@ -115,6 +115,10 @@ var recs: [max_index]session.Rec = undefined;
 
 /// The per-model profile in use (AWL_PROFILE): its match, "file", "off", or "none".
 pub var profile: []const u8 = "none";
+var prof: ProfileRef = null;
+var schema_len: usize = 0;
+var effort_files = Buf.init(1 << 16);
+var effort_files_told = false;
 
 const base_prompt =
     \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
@@ -178,13 +182,124 @@ pub fn promptReport(o: *Buf) void {
     if (prompt_more.path.len > 0) o.print(" + {s} ({d} bytes)", .{ prompt_more.path, prompt_more.text.len });
 }
 
-pub fn init(cwd: []const u8) void {
-    head.add("{\"model\":");
-    bufm.str(&head, cfg.model);
-    head.add(",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
+fn profileSetting() []const u8 {
+    const v = sys.getenv("AWL_PROFILE") orelse "";
+    return if (v.len == 0) "auto" else v;
+}
+
+fn chooseProfile(model: []const u8) void {
+    // AWL_PROFILE: auto (the built-in table in prompts.zig, by model id), off, or a file whose text is
+    // the system-prompt suffix (for evolve.py and A/Bs without a rebuild; loadPrompt read it).
+    const v = profileSetting();
+    const auto = std.mem.eql(u8, v, "auto");
+    prof = if (auto) prompts.pick(&prompts.profiles, model) else null;
+    profile = if (prof) |p| p.match else if (std.mem.eql(u8, v, "off")) "off" else if (!auto and prompt_more.path.len > 0) "file" else "none";
+}
+
+fn userEffort() ?[]const u8 {
+    return effort orelse sys.getenv("AWL_REASONING");
+}
+
+pub fn effortRefused(model: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, profileSetting(), "off")) return null;
+    const p = prompts.pick(&prompts.profiles, model) orelse return null;
+    const e = userEffort() orelse return null;
+    if (e.len == 0 or std.mem.eql(u8, e, "off") or p.takes(e)) return null;
+    var names = Buf.init(256);
+    defer names.free();
+    for (p.efforts, 0..) |x, i| names.print("{s}{s}", .{ if (i > 0) ", " else "", x });
+    return std.fmt.bufPrint(&prompt_why, "{s} does not take the effort \"{s}\": set --effort or AWL_REASONING to one of {s} (off sends none)", .{ model, e, names.items() }) catch "this model does not take that effort";
+}
+
+const ProfileRef = ?*const prompts.Profile;
+
+fn addEffort(o: *Buf, p: ProfileRef) void {
     // Reasoning level. Default medium, as pi sends: Local AI's Qwen defaults to xhigh,
     // which wrote about twice the tokens per turn for the same work. AWL_REASONING=off
     // sends nothing; a server that rejects the field gets the request again without it.
+    const re = userEffort() orelse (if (p) |x| x.effort else null) orelse "medium";
+    if (std.mem.indexOfAny(u8, re, "\"\\") != null) { // a JSON string as written: effortAt() finds its end
+        ui.note("effort {s} not sent: it has a quote or backslash", .{re});
+    } else if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
+        o.add(",\"reasoning_effort\":");
+        bufm.str(o, re);
+    }
+}
+
+fn addSchema(o: *Buf, p: ProfileRef) void {
+    const at = o.len;
+    tools.schema(o);
+    for (profileTools(p)) |t| _ = prompts.overrideTool(o, at, t.name, t.description);
+    schema_len = o.len - at;
+}
+
+fn profileTools(p: ProfileRef) []const prompts.ToolDesc {
+    return if (p) |x| x.tools else &.{};
+}
+
+fn addPrompt(o: *Buf, p: ProfileRef) void {
+    const own = if (p) |x| x.prompt else null;
+    bufm.escape(o, if (prompt_base.path.len > 0) prompt_base.text else own orelse prompt_base.text);
+    if (p) |x| addPart(o, x.suffix);
+}
+
+fn addPart(o: *Buf, text: []const u8) void {
+    const t = std.mem.trim(u8, text, " \n\r\t");
+    if (t.len == 0) return;
+    bufm.escape(o, "\n");
+    bufm.escape(o, t);
+}
+
+const head_options = ",\"stream\":true,\"stream_options\":{\"include_usage\":true}";
+const head_tools = ",\"tools\":[";
+const head_system = "],\"messages\":[{\"role\":\"system\",\"content\":\"";
+
+fn switchProfile(model: []const u8) void {
+    const was = prof;
+    chooseProfile(model);
+    if (prof != was) rewriteHead(was, prof);
+}
+
+fn rewriteHead(was: ProfileRef, now: ProfileRef) void {
+    var prompt = Buf.init(1 << 20);
+    defer prompt.free();
+    addPrompt(&prompt, was);
+    var old = Buf.init(head.len);
+    defer old.free();
+    old.add(head.items());
+    const h = old.items();
+    const options = (std.mem.indexOf(u8, h, head_options) orelse return) + head_options.len;
+    const rest = if (effortAt(h)) |at| at[1] else options;
+    const tools_at = (std.mem.indexOfPos(u8, h, rest, head_tools) orelse return) + head_tools.len;
+    const system_at = (std.mem.indexOfPos(u8, h, tools_at, head_system) orelse return) + head_system.len;
+    const tools_end = tools_at + schema_len;
+    head.truncate(options);
+    addEffort(&head, now);
+    head.add(h[rest..tools_at]);
+    if (profileTools(was).len + profileTools(now).len > 0) addSchema(&head, now) else head.add(h[tools_at..tools_end]);
+    head.add(h[tools_end..system_at]);
+    addPrompt(&head, now);
+    head.add(h[system_at + prompt.len ..]);
+}
+
+fn effortFile(path: []const u8, text: []const u8) void {
+    if (path.len == 0 or !prompts.setsEffort(text)) return;
+    effort_files.print("{s}{s}", .{ if (effort_files.len > 0) ", " else "", path });
+}
+
+fn tellEffortFiles() void {
+    if (effort_files_told or tools.subagent or effort_files.len == 0) return;
+    const p = prompts.pick(&prompts.profiles, cfg.model) orelse return;
+    if (!p.prompt_sets_effort) return;
+    effort_files_told = true;
+    ui.note("{s}: its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to {s}", .{ effort_files.items(), cfg.model });
+}
+
+pub fn init(cwd: []const u8) void {
+    chooseProfile(cfg.model);
+    head.add("{\"model\":");
+    bufm.str(&head, cfg.model);
+    head.add(head_options);
     redact.on = !std.mem.eql(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
     ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
@@ -197,13 +312,7 @@ pub fn init(cwd: []const u8) void {
     const vis = sys.getenv("AWL_VISION") orelse "";
     vision_env = !(std.mem.eql(u8, vis, "0") or std.mem.eql(u8, vis, "off"));
     listedVision(listed_vision);
-    const re = effort orelse sys.getenv("AWL_REASONING") orelse "medium";
-    if (std.mem.indexOfAny(u8, re, "\"\\") != null) { // a JSON string as written: effortAt() finds its end
-        ui.note("effort {s} not sent: it has a quote or backslash", .{re});
-    } else if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
-        head.add(",\"reasoning_effort\":");
-        bufm.str(&head, re);
-    }
+    addEffort(&head, prof);
     // Output cap per reply (AWL_MAX_TOKENS, 0 = none). Generous on purpose: heavy
     // thinkers (Nanbeige4.3 ran past pi's 16384 on one reply) must not be cut off, and the
     // model card suggests up to 65536 for agent loops. The cap is only a backstop against a
@@ -214,32 +323,13 @@ pub fn init(cwd: []const u8) void {
     // AWL_THINK_BUDGET=N: SGLang's per-request thinking cap (server started with --enable-strict-thinking forces
     // </think> after N reasoning tokens). Off by default: other servers may not accept custom_params.
     if (sys.getenv("AWL_THINK_BUDGET")) |v| if (std.fmt.parseInt(u32, v, 10) catch null) |n| head.print(",\"custom_params\":{{\"thinking_budget\":{d}}}", .{n});
-    // AWL_PROFILE: auto (the built-in table in prompts.zig, by model id), off, or a file whose text is
-    // the system-prompt suffix (for evolve.py and A/Bs without a rebuild; loadPrompt read it).
-    const pv = sys.getenv("AWL_PROFILE") orelse "auto";
-    var suffix: []const u8 = "";
-    var over: []const prompts.ToolDesc = &.{};
-    if (std.mem.eql(u8, pv, "off")) {
-        profile = "off";
-    } else if (std.mem.eql(u8, pv, "auto") or pv.len == 0) {
-        if (prompts.pick(&prompts.profiles, cfg.model)) |p| {
-            suffix = p.suffix;
-            over = p.tools;
-            profile = p.match;
-        }
-    } else if (prompt_more.path.len > 0) profile = "file";
-    head.add(",\"tools\":[");
-    const tools_at = head.len;
-    tools.schema(&head);
-    for (over) |o| _ = prompts.overrideTool(&head, tools_at, o.name, o.description);
-    head.add("],\"messages\":[{\"role\":\"system\",\"content\":\"");
-    bufm.escape(&head, prompt_base.text);
-    for ([_][]const u8{ suffix, prompt_more.text }) |s| {
-        const sfx = std.mem.trim(u8, s, " \n\r\t");
-        if (sfx.len == 0) continue;
-        bufm.escape(&head, "\n");
-        bufm.escape(&head, sfx);
-    }
+    head.add(head_tools);
+    addSchema(&head, prof);
+    head.add(head_system);
+    addPrompt(&head, prof);
+    addPart(&head, prompt_more.text);
+    effortFile(prompt_base.path, prompt_base.text);
+    effortFile(prompt_more.path, prompt_more.text);
     const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
@@ -261,9 +351,19 @@ pub fn init(cwd: []const u8) void {
     // A repository's own skills only when its folder is trusted (main.zig decides): they are
     // text a stranger wrote, put in front of the model.
     const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
+    const skills_at = head.len;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
         _ = skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir });
+    for (skills.all()) |sk| {
+        const desc = skills.cut(sk.desc, skills.max_desc);
+        if (!prompts.setsEffort(desc)) continue;
+        var line = Buf.init(4096);
+        defer line.free();
+        bufm.escape(&line, desc);
+        if (std.mem.indexOf(u8, head.items()[skills_at..], line.items()) != null) effortFile(sk.path, desc);
+    }
     head.add("\"}");
+    tellEffortFiles();
 }
 
 /// The OS as /etc/os-release names it (PRETTY_NAME, else NAME), so the model reaches for the right package
@@ -313,6 +413,7 @@ pub fn setModel(name: []const u8) void {
     const changed = !std.mem.eql(u8, cfg.model, name[0..k]);
     @memcpy(model_b[0..k], name[0..k]);
     cfg.model = model_b[0..k];
+    switchProfile(cfg.model);
     listedVision(null); // another model may see: try again (AWL_VISION=0 still holds)
     no_think_effort = false; // another model's template may take the pair
     images_ok = false;
@@ -339,6 +440,7 @@ pub fn setModel(name: []const u8) void {
         head.add(t[i + from.len ..]);
     } else head.add(t);
     session.setMeta(cfg.model, session.start_cwd);
+    tellEffortFiles();
 }
 
 /// Session `model` record: `from`, `to`, and `step` (model replies so far), so `awl log` and
@@ -616,6 +718,7 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
     used.* += t.len;
     bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
     bufm.escape(&head, t);
+    effortFile(std.fmt.bufPrint(&hb, "{s}{s}{s}", .{ dir, sep, name }) catch name, t);
 }
 
 pub fn resume_(path: []const u8) !usize {
@@ -2298,8 +2401,11 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         const no_think = std.mem.indexOf(u8, tail, "\"enable_thinking\":false") != null;
         const at = effortAt(h);
         const with_effort = at != null and !(no_think and no_think_effort);
-        const cut = (if (with_effort) null else at) orelse [2]usize{ h.len, h.len };
-        llm.stream(cfg, &.{ h[0..cut[0]], h[cut[1]..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
+        const low = if (with_effort and (no_think or std.mem.eql(u8, req_purpose, "summary"))) (if (prof) |p| p.no_think_effort else null) else null;
+        var low_b: [64]u8 = undefined;
+        const swap = if (low) |e| std.fmt.bufPrint(&low_b, ",\"reasoning_effort\":\"{s}\"", .{e}) catch unreachable else "";
+        const cut = (if (with_effort and low == null) null else at) orelse [2]usize{ h.len, h.len };
+        llm.stream(cfg, &.{ h[0..cut[0]], swap, h[cut[1]..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
@@ -3339,6 +3445,41 @@ test "a model switch rewrites the request's model and the system prompt's Model:
     cfg.model = "a";
     setModel("b/c");
     try std.testing.expectEqualStrings("{\"model\":\"b/c\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: b/c\\nDate: 1\"}", head.items());
+}
+
+test "a profile switch rewrites effort, tools and prompt, keeps the rest, and switches back byte for byte" {
+    const t = std.testing;
+    const saved = schema_len;
+    defer {
+        schema_len = saved;
+        head.reset();
+    }
+    const p = prompts.Profile{ .match = "x", .prompt = "Own.", .suffix = "And \"more\".", .effort = "high", .tools = &.{.{ .name = "bash", .description = "Run." }} };
+    const build = struct {
+        fn f(o: *Buf, q: ProfileRef) void {
+            o.add("{\"model\":\"m\"" ++ head_options);
+            addEffort(o, q);
+            o.add(",\"max_tokens\":     65536" ++ head_tools);
+            addSchema(o, q);
+            o.add(",{\"mcp\":1}" ++ head_system);
+            addPrompt(o, q);
+            o.add("\\nMine.\\nModel: m\"}");
+        }
+    }.f;
+    var plain = Buf.init(1 << 20);
+    defer plain.free();
+    build(&plain, null);
+    var own = Buf.init(1 << 20);
+    defer own.free();
+    build(&own, &p);
+    head.reset();
+    build(&head, null);
+    rewriteHead(null, &p);
+    try t.expectEqualStrings(own.items(), head.items());
+    try t.expect(std.mem.indexOf(u8, head.items(), "{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":     65536,") != null);
+    try t.expect(std.mem.endsWith(u8, head.items(), "\"content\":\"Own.\\nAnd \\\"more\\\".\\nMine.\\nModel: m\"}"));
+    rewriteHead(&p, null);
+    try t.expectEqualStrings(plain.items(), head.items());
 }
 
 test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {

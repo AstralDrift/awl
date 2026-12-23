@@ -9,7 +9,7 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 
 const max_skills = 32;
-const max_desc = 160;
+pub const max_desc = 160;
 
 pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 
