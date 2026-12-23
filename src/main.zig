@@ -139,6 +139,7 @@ fn advisorSettings() void {
 }
 
 fn die(comptime f: []const u8, a: anytype) noreturn {
+    if (sys.on_quit) |back| back();
     ui.err(f, a);
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     sys.exit(2);
@@ -361,6 +362,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         sys.settle = &slowServer;
         sys.settle_at = sys.nowNs() + std.time.ns_per_s;
     }
+    if (prompt == null) tui.takeKeys();
     var no_server = false;
     const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
         error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),

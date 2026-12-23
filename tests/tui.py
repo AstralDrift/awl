@@ -1763,6 +1763,215 @@ def welcome_vector():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def typed_before():
+    """A server that lists its models late: what is typed meanwhile, Enter included, counts as typed at the prompt."""
+    import http.server
+    import threading
+    d = tempfile.mkdtemp()
+    got = []
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(1.2)
+            b = b'{"data":[{"id":"fake-model"}]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_POST(self):
+            got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][-1]["content"])
+            b = b'data: {"choices":[{"delta":{"content":"late reply"}}]}\n\ndata: [DONE]\n\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    srv.handle_error = lambda *a: None  # awl was ended in the middle of a request
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d" % srv.server_port
+    try:
+        g = Glass(d, url, early="go \u00e9\r".encode())
+        ok = g.until(b"late reply")
+        check("before the prompt: text and Enter typed while the server is asked are sent", ok and got == ["go \u00e9"], got)
+        g.close()
+        got.clear()
+        g = Glass(d, url, early=b"\x1b[200~one\rthree\r\x1b[201~")
+        g.until(b"three")
+        g.wait(0.5)
+        rows, _ = g.rows()
+        check("before the prompt: a paste that ends in a line break waits for Enter", got == [] and any(r.endswith("three") for r in rows), (got, rows))
+        g.close()
+        g = Glass(d, url, early=b"abc")
+        os.kill(g.pid, signal.SIGTERM)
+        g.until(lambda: g.closed, 2)
+        code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
+        check("before the prompt: SIGTERM ends awl and puts the terminal back", code == 128 + signal.SIGTERM and b"\x1b[?2004l" in g.out, (code, g.out))
+        g = Glass(d, url, early=b"\x03")
+        g.until(lambda: g.closed, 2)
+        code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
+        check("before the prompt: Ctrl-C ends awl and puts the terminal back", code != 0 and b"\x1b[?2004l" in g.out, (code, g.out))
+    finally:
+        srv.shutdown()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def welcome_owl():
+    """The owl plays above a prompt that is already in use, on a fresh start in a tall terminal: whatever is
+    typed, sent or resized meanwhile, the text is exact and the finished owl is in the scrollback once. Never
+    in a short terminal, with AWL_WELCOME=off or on resume; still with NO_COLOR. The welcome names a project
+    AGENTS.md and an unconfined AWL_SANDBOX=off."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "owl reply"}], open(sp, "w"))
+    lg = os.path.join(d, "req.jsonl")
+    srv_o = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_o.stdout.readline().decode().strip()
+    frame = b"\x1b7\x1b[?25l"  # a frame of the animation starts so
+
+    def run(rows, cols, args=(), wait=0, **extra):
+        """awl in a rows x cols terminal until its prompt and `wait` frames of the animation."""
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.execve(AWL, [AWL, *args], dict(env, HOME=os.path.join(d, "home"), XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, **dict(dict(AWL_WELCOME="ascii"), **extra)))
+        out = [b""]
+
+        def until(pat, t=4.0):
+            end = time.time() + t
+            while not (pat() if callable(pat) else pat in out[0]) and time.time() < end:
+                if select.select([f], [], [], 0.02)[0]:
+                    try:
+                        out[0] += os.read(f, 1 << 20)
+                    except OSError:
+                        break
+            return pat() if callable(pat) else pat in out[0]
+
+        until("\u203a ".encode())
+        if wait:
+            until(lambda: out[0].count(frame) >= wait)
+        return pid, f, out, until
+
+    def close(pid):
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+    def owls(rows):
+        """How many whole owls the rows hold, and how many begun ones."""
+        art = ["  " + a for a in ART]
+        return sum(rows[i:i + len(art)] == art for i in range(len(rows))), sum(art[0] in r for r in rows)
+
+    def last_prompt():
+        sent = [json.loads(l) for l in log_lines(lg)] if os.path.exists(lg) else []
+        return sent[-1]["messages"][-1]["content"] if sent else None
+
+    try:
+        t0 = time.time()
+        pid, f, out, until = run(40, 100)
+        first = time.time() - t0
+        check("owl: the prompt is there before its first frame", first < 0.8 and frame not in out[0].split("\u203a ".encode())[0], (first, out[0][:300]))
+        until(b"never", 2)
+        rows, cur = screen(out[0], 40, 100)
+        check("owl: animated in place, whole at the end, the name under it", out[0].count(frame) > 10 and owls(rows) == (1, 1)
+              and rows[len(ART) + 1].startswith("  awl " + VERSION.decode() + " · "), rows)
+        check("owl: the cursor is at the prompt after the last frame", rows[cur[0]].startswith(" \u203a") and cur[1] == 3, (cur, rows))
+        wakes = lambda: re.search(r"\nvoluntary_ctxt_switches:\s*(\d+)", open("/proc/%d/status" % pid).read()).group(1)
+        a, n = wakes(), len(out[0])
+        until(b"never", 1)
+        check("owl: nothing is written and awl does not wake after the last frame", (wakes(), len(out[0])) == (a, n), (a, wakes(), out[0][n:]))
+        close(pid)
+        pid, f, out, until = run(24, 100)
+        check("owl: absent on a short terminal", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        pid, f, out, until = run(40, 100, AWL_WELCOME="off")
+        until(b"never", 0.3)
+        check("owl: AWL_WELCOME=off draws none", OWL not in plain(out[0]) and b"awl \xc2\xb7 fake-model" in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        pid, f, out, until = run(40, 100, NO_COLOR="1")
+        until(b"never", 0.3)
+        check("owl: NO_COLOR draws it still, without the animation or a color", owls(screen(out[0], 40, 100)[0]) == (1, 1) and frame not in out[0] and b"\x1b[33m" not in out[0], out[0][:300])
+        close(pid)
+
+        pid, f, out, until = run(40, 100, wait=2)
+        typed = "typed early, 中文 and é too"
+        for ch in typed:
+            os.write(f, ch.encode())
+            until(b"never", 0.03)
+        os.write(f, b"\x1b[I\x1b[200~ + pasted\x1b[201~")
+        until(b"never", 1.5)
+        rows, cur = screen(out[0], 40, 100)
+        check("owl: typing during it gives the exact text and the exact owl", owls(rows) == (1, 1) and " \u203a " + typed + " + pasted" in rows, rows)
+        os.write(f, b"\r")
+        check("... and that text is what is sent", until(b"owl reply") and last_prompt() == typed + " + pasted", last_prompt())
+        close(pid)
+
+        pid, f, out, until = run(40, 100, wait=5)
+        os.write(f, b"sent at frame five\r")
+        ok = until(b"owl reply")
+        until(b"never", 1.2)
+        rows, _ = screen(out[0], 40, 100)
+        check("owl: a prompt sent at frame 5 finishes it first", ok and owls(rows) == (1, 1) and last_prompt() == "sent at frame five"
+              and "▌  sent at frame five" in rows and " ● owl reply" in rows, rows)
+        close(pid)
+
+        pid, f, out, until = run(40, 100, wait=5)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 90, 0, 0))  # no row is that long: the terminal moves nothing
+        until(b"never", 0.3)
+        n = out[0].count(frame)
+        until(b"never", 1.2)
+        rows, _ = screen(out[0], 40, 100)
+        check("owl: a resize at frame 5 finishes it at once", owls(rows) == (1, 1) and out[0].count(frame) == n, rows)
+        close(pid)
+
+        pid, f, out, until = run(30, 100, wait=5)
+        lines = ["line %d" % i for i in range(16)]
+        os.write(f, b"\x1b[200~" + "\n".join(lines).encode() + b"\x1b[201~")
+        until(b"never", 1.6)
+        rows, _ = screen(out[0], 30, 100)
+        check("owl: a prompt that grows until the owl scrolls off leaves it whole above", owls(rows) == (1, 1)
+              and "\n".join([" \u203a line 0"] + ["   " + l for l in lines[1:]]) in "\n".join(rows), rows)
+        close(pid)
+
+        pid, f, out, until = run(40, 100, args=("-c",))
+        check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        # a session of one message (a prompt killed before its reply) is resumed too: no owl
+        one = os.path.join(d, "one.jsonl")
+        open(one, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n{"role":"user","content":"only this"}\n' % d)
+        pid, f, out, until = run(40, 100, args=("-r", one))
+        check("owl: absent on resuming a session of one message", b"resumed 1 message " in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
+        close(pid)
+        pid, f, out, until = run(40, 100)
+        check("welcome: no project AGENTS.md, no line for it", b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100, AWL_SANDBOX="off")
+        check("welcome: AWL_SANDBOX=off says commands run unconfined", b"no sandbox: commands run unconfined" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
+        pid, f, out, until = run(40, 100, ("--trust",))
+        check("welcome: a project AGENTS.md is named", b"AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+        pid, f, out, until = run(40, 100)  # untrusted: the question comes before any prompt
+        check("an untrusted folder's AGENTS.md: asked about before the TUI starts",
+              until(b"Load them? y: this time") and b"has 1 AGENTS.md file written by this repository" in out[0], out[0][-400:])
+        os.write(f, b"n\r")
+        until("\u203a ".encode())
+        check("... n: the welcome says it is off, not loaded",
+              b"repo 1 AGENTS.md file off (untrusted)" in plain(out[0]) and b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
+        close(pid)
+    finally:
+        srv_o.kill()
+
+
 def polish():
     """Literal screens: replies, drafts and notes break between words; wide characters; a resized draft; /diff
     outside a repository; a table while it streams; where a resumed conversation left off."""
@@ -1858,6 +2067,7 @@ def polish():
 polish()
 welcome_owl()
 welcome_vector()
+typed_before()
 
 
 def todo_panel():

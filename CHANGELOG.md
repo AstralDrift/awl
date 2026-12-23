@@ -10,6 +10,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   before it. awl sends the next picture only after the terminal has answered the last, so a slow or stopped terminal
   gets fewer pictures and never holds up a key. Other terminals get the text alone; `AWL_WELCOME=ascii` keeps the
   older owl. In full-screen mode a small still one sits above the status line while there is room.
+- What you type while awl is still asking the server for its models counts as typed at the prompt, Enter included (#261).
 - A new look for what awl prints. Every call is one row: a mark, what it did, to what, what came of it, its time.
   A failure adds the lines that say why, a change its diff with the file's line numbers, the changed words marked and
   tints that fit your terminal's background (asked once; without an answer, or with 16 colors, signs and the
