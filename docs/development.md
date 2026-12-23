@@ -70,9 +70,15 @@ machine.
 ## Token estimates
 
 awl counts new tool results before the server does, on top of the server's last count (`Tally` in `src/agent.zig`: a
-count up to one message, and an estimate of the messages after it, always worked out from those messages). Until a
-server has counted a request, everything is bytes / 4, and a refusal is the safety net; more than 16 bytes a token is
-no count (some servers leave cached tokens out). After a fresh context, what is kept counts at the rate of the last
+count, the size of the conversation it covers, and an estimate of what came since). Until a
+server has counted a request, everything is bytes / 4, and a refusal is the safety net. A count is used only when it
+can be right (`takeCount`, the one place that decides, live and for a resumed session): not when it is under a token for
+8 bytes, nor when it is far under the count before it although the conversation only grew. Thinking is left out of both,
+since a chat template may drop it. Such a server leaves cached tokens out, and a step that is most of the prompt looks
+like a whole count, so from then on a count is used only when it is over awl's own estimate, which goes by the highest
+rate that model has shown (at least a token for 4 bytes). Until that shows, early in a context, the figure can be too low.
+A count holds for the model that made it: after a change of model, with `/model` or `-c`, awl estimates until the new one
+has counted. After a fresh context, what is kept counts at the rate of the last
 count. The estimate for new text weighs a digit or a capital as four bytes, up to one token, and any other byte of
 the request as one, at the rate of the server's last count (0.23 to 0.5 tokens per weighed byte) and a fifth more. The
 weights come from 15 kinds of tool output (code, diffs, logs, listings,

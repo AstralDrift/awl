@@ -14,11 +14,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   results; what does not fit is cut in the middle, and the result says where the rest is.
 - The `context X of Y` after a tool result includes that result. It showed the count from before the step's calls.
 - One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
-- A resumed session starts from the server's last count, which its file has; it started from bytes / 4.
+- A resumed session starts from the server's last count, which its file has; it started from bytes / 4. A count that
+  another model made is not used, nor after `/model`.
+- A server that leaves cached tokens out of its count no longer makes the context look nearly empty: awl estimates.
 - A window that the server names only when it refuses a request is kept to, for the model that named it, until a longer
   request goes through.
 - When images alone make a request too long for the server, they are left out with a note and the run goes on.
-- The final report (`AWL_MAX_STEPS`, `AWL_DEADLINE`) makes room for its request too.
+- The final report (`AWL_MAX_STEPS`, `AWL_DEADLINE`) makes room for its request too, and again when the server refuses
+  it as too long.
 - `max_tokens` is the room that is really left in the window ([#249](https://github.com/AstralDrift/awl/issues/249)).
   It was worked out from bytes / 3, so a reply got 1,024 tokens at most while a quarter of the window was free. It
   now starts from the server's last count, and when there is too little room for a useful reply a fresh context

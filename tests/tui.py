@@ -146,7 +146,7 @@ except (OSError, IndexError):
 send("hello\r")
 check("first reply", read_until("first answer"), buf[-300:])
 check("status line", read_until(" step"), buf[-300:])
-check("status line: model, time, steps, context, tokens", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx 0\.1k · ↑\d+ ↓\d+ · \d+ KB".encode(), buf) is not None, buf[-200:])
+check("status line: model, time, steps, context, tokens", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx \d\.\dk · ↑\d+ ↓\d+ · \d+ KB".encode(), buf) is not None, buf[-200:])
 
 send("again\r")
 check("second reply", read_until("second answer"), buf[-300:])
@@ -1168,11 +1168,12 @@ def reset_carry():
     checklist; both survive /model and end with /new."""
     d = tempfile.mkdtemp()
     sp, log = os.path.join(d, "s.json"), os.path.join(d, "req.jsonl")
-    call = lambda n, a, p=100: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
-    fill = [call("bash", {"command": "seq 1 3000"}, p) for p in (100, 100, 19000)]  # then a reset
+    done = lambda t: {"content": t, "usage": {"prompt_tokens": 4000, "completion_tokens": 5}}
+    call = lambda n, a, p=4000: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
+    fill = [call("bash", {"command": "seq 1 300"}, p) for p in (4000, 4000, 19000)]  # then a reset
     todo = call("todo", {"items": [{"text": "port the parser", "status": "doing"}]})
-    turns = [[todo, {"content": "r-one"}], fill + fill + [{"content": "r-two"}], fill + fill + [{"content": "r-three"}],
-             [{"content": "r-four"}], fill + [{"content": "r-five"}]]
+    turns = [[todo, done("r-one")], fill + fill + [done("r-two")], fill + fill + [done("r-three")],
+             [done("r-four")], fill + [done("r-five")]]
     json.dump(sum(turns, []), open(sp, "w"))
     srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log, "--ctx", "20000"], stdout=subprocess.PIPE)
     port = srv.stdout.readline().decode().strip()
@@ -1223,7 +1224,7 @@ def model_window():
     sp = os.path.join(d, "s.json")
     call = {"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 3000"}}], "usage": {"prompt_tokens": 9000, "completion_tokens": 5}}
     say_ = lambda t, n: {"content": t, "usage": {"prompt_tokens": n, "completion_tokens": 5}}
-    json.dump([call, call, say_("a-one", 20000), {"status": 400, "content": "This model's maximum context length is 8192 tokens."}, say_("b-one", 5000),
+    json.dump([call, dict(call, usage={"prompt_tokens": 40000, "completion_tokens": 5}), say_("a-one", 59995), {"status": 400, "content": "This model's maximum context length is 8192 tokens."}, say_("b-one", 5000),
                say_("a-two", 6000), say_("b-two", 7000), say_("b-three", 12000)], open(sp, "w"))
     srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
     port = srv.stdout.readline().decode().strip()
@@ -1250,9 +1251,18 @@ def model_window():
         m = say("/context", r"context: [\d.]+k of (\d+)k")
         return m and m.group(1).decode()
 
+    def used():
+        m = say("/context", r"context: ([\d.]+)k")
+        return m and float(m.group(1))
+
     try:
         time.sleep(0.5)
         got = [say("one", "a-one") and window()]
+        figures = [used()]
+        for name in "model-b", "fake-model":
+            say("/model " + name, "model: " + name)
+            figures.append(used())
+        check("the context after /model: not the other model's count, and its own again when it is back", figures[0] == figures[2] == 60.0 and figures[1] < 30, figures)
         for steps in ("/model model-b", "two", "b-one"), ("/model model-a", "three", "a-two"), ("/model model-b", "four", "b-two"):
             say(steps[0], "model: " + steps[0][7:])
             got += [window(), say(steps[1], steps[2]) and window()]

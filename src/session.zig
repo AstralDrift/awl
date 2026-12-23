@@ -304,7 +304,7 @@ pub fn append(json: []const u8) void {
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
 /// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
 /// `awl`: a user message awl wrote itself (a cut-off reply, a reset's note), known from its `prompt` record.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, foot: u32 = 0, cut: Cut = .{} };
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{} };
 pub const Cut = struct { at: usize = 0, note: usize = 0, gone: usize = 0 };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
@@ -786,6 +786,9 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         if (std.mem.eql(u8, m.role, "assistant") and counted(request)) {
             r.in = field(request, ",\"in\":");
             r.out = field(request, ",\"out\":");
+            const key = ",\"model\":\"";
+            const name = if (std.mem.indexOf(u8, request, key)) |k| request[k + key.len ..] else "";
+            r.model = std.hash.Wyhash.hash(0, std.mem.sliceTo(name, '"'));
         }
         request = "";
         onMsg(line, r);

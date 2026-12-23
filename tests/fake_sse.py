@@ -29,7 +29,8 @@ A turn with "gemini": true sends its tool calls as Gemini does (whole, no index,
 densest tokenizer in docs/development.md), reports that count as its usage, and refuses a
 request over N with HTTP 400 and the words of --refuse. --ctx is what the model list says, so the two can differ.
 --digit N counts N per digit and capital, --bpt N one token per N bytes instead; an image counts --image tokens either way. --usage 0 reports no usage,
-and --strict 1 also refuses a request whose tokens and max_tokens together pass N.
+--usage some only in every third reply, --usage new only the tokens after what the request shares with the one before (some servers leave cached
+tokens out), and --strict 1 also refuses a request whose tokens and max_tokens together pass N.
 With --log each request then has "_tokens" and "_refused".
 """
 import json
@@ -51,8 +52,18 @@ for i in range(1, len(args), 2):
 split = int(opt["--split"])
 mode = opt["--mode"]
 served = 0
+cache = b""  # the prompt before this one (--usage new)
 held = {}  # script index -> when it was first served ("hold")
 lock = threading.Lock()
+
+
+def shared(a, b):
+    """The length of the start that a and b have in common."""
+    lo, hi = 0, min(len(a), len(b))
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if a[:mid] == b[:mid] else (lo, mid - 1)
+    return lo
 
 
 def events(turn, model, parts=False):
@@ -85,7 +96,7 @@ def events(turn, model, parts=False):
         for i in range(0, len(a), 7):
             out.append(ev({"tool_calls": [{"index": idx, "function": {"arguments": a[i:i + 7]}}]}))
     out.append(ev({}, turn.get("finish") or ("tool_calls" if turn.get("tool_calls") else "stop")))
-    if opt["--usage"] == "0":
+    if opt["--usage"] == "0" or opt["--usage"] == "some" and served % 3 != 1:
         out.append({"id": "x", "choices": []})
     else:
         out.append({"id": "x", "choices": [], "usage": turn.get("usage") or {"prompt_tokens": 100 + served, "completion_tokens": 10}})
@@ -138,7 +149,7 @@ def send(conn, data):
 
 def handle(conn, cid=0):
     """Serve one request; False when the client closed the connection first."""
-    global served
+    global served, cache
     try:
         buf = b""
         while b"\r\n\r\n" not in buf:
@@ -203,7 +214,10 @@ def handle(conn, cid=0):
             else:
                 turn = fill(mine or script[k], rest.decode("utf-8", "replace"))
                 if window:
-                    turn.setdefault("usage", {"prompt_tokens": n, "completion_tokens": 10})
+                    prompt = json.dumps([req.get("tools"), req.get("messages")]).encode()
+                    new = 1 - shared(cache, prompt) / len(prompt) if opt["--usage"] == "new" else 1
+                    cache = prompt
+                    turn.setdefault("usage", {"prompt_tokens": max(int(n * new), 1), "completion_tokens": 10})
                 if not mine and not script[k].get("hold"):
                     served += 1
             if opt["--log"]:

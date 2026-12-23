@@ -538,7 +538,7 @@ def cut_twice():
         assert len(was.encode()) == len(head.encode()) + n + len(tail.encode()), (len(was.encode()), len(head.encode()), n, len(tail.encode()))
 
 
-def nearly(window, share, bpt, **k):
+def nearly(window, share, bpt, srv=(), **k):
     """A run whose last request is at `share` of the window by the server's count, in steps of 5% of it."""
     want, turns = window * share * bpt - size - 2 * each, []
     while want > each:
@@ -549,7 +549,7 @@ def nearly(window, share, bpt, **k):
             n.append(min(640, int((step - each) / line)))
             step -= each + n[-1] * line
         turns.append({"tool_calls": [call("read", path="fill.txt", offset=1, limit=x) for x in n]} if n else {"tool_calls": [call("bash", command="true")]})
-    return Run(turns + END, window, server=("--bpt", str(bpt), "--strict", "1"), **k)
+    return Run(turns + END, window, server=("--bpt", str(bpt), "--strict", "1", *srv), **k)
 
 
 def caps(w, bpt):
@@ -600,6 +600,134 @@ def uncounted_cap():
     assert a > 30000 and min(q["max_tokens"] for q in r.reqs) >= 4096, (a, [q["max_tokens"] for q in r.reqs])
 
 
+def footers(r):
+    """For each request with tool results: the context figure after its last one, and the tokens the server counted."""
+    out = []
+    for i, q in enumerate(r.reqs):
+        f = re.search(r"context (\d+)(k?) of ", (r.tools(i) or [""])[-1][-60:])
+        if f and q["messages"][-1]["role"] == "tool":
+            out.append((int(f.group(1)) * (1000 if f.group(2) else 1), q["_tokens"]))
+    return out
+
+
+def long_session(n, counted):
+    def f():
+        w = 1 << 21
+        a = Run([{"content": "first done"}], w, server=("--bpt", "4.2"))
+        yield a
+        path = next(os.path.join(p, x) for p, _, fs in os.walk(f"{a.d}/state") for x in fs if x.endswith(".jsonl"))
+        with open(path, "a") as o:
+            for i in range(2, n):  # the last hundred are long: most of the text is past the index
+                role = "assistant" if i % 2 else "user"
+                body = f"m{i} " + (PROSE * 60 if i >= n - 100 else "ok")
+                o.write(json.dumps({"role": role, "content": body}, separators=(",", ":")) + "\n")
+        r = Run(END, w, args=["-c"], prompt="go", d=a.d, server=("--bpt", "4.2") + (() if counted else ("--usage", "0")))
+        yield r
+        held(r)
+        m = [text(x) for x in r.reqs[0]["messages"]]
+        assert len(m) == n + 1 and m[-1] == "go" and all(m[i].startswith(f"m{i} ") for i in range(2, n)), (len(m), m[-1][:40])
+        for shown, real in footers(r):
+            assert 0.95 * real < shown < 1.3 * real, (shown, real)
+    return f
+
+
+for n in 16383, 16384, 16385, 20000:
+    for counted in True, False:
+        checks.append((f"-c of a session of {n} messages: all go, and all are counted ({'usage' if counted else 'no usage'})", long_session(n, counted)))
+
+
+@check("-c with another model: the old model's count is not this one's, back with the old one it is")
+def other_model():
+    w = 131072
+    step = {"tool_calls": [call("read", path="fill.txt", offset=1, limit=250)]}
+    srv = "--bpt", "2.2"
+    probe = Run([step, step, {"content": "x"}], 1 << 20, server=srv)
+    x, y = probe.reqs[1]["_tokens"], probe.reqs[2]["_tokens"]
+    steps = 1 + int((w * 0.84 - x) / (y - x))
+    a = Run([step] * steps + [{"content": "first done " + PROSE * 100, "usage": {"prompt_tokens": x + (y - x) * (steps - 1), "completion_tokens": 4500}}], w, server=srv, env={"AWL_MODEL": "a", "AWL_CTX": str(w)})
+    yield a
+    assert not a.fresh and a.rc == 0, "the first run"
+    kept = os.path.join(a.d, "copy")
+    shutil.copytree(f"{a.d}/state", kept)
+    b = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d, server=("--bpt", "4.4"), env={"AWL_MODEL": "b", "AWL_CTX": str(w)})
+    yield b
+    held(b)
+    assert not b.fresh and 0.4 < b.reqs[0]["_tokens"] / w < 0.5, "a fresh context with half the window free"
+    shutil.rmtree(f"{a.d}/state")
+    os.rename(kept, f"{a.d}/state")
+    c = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d, server=srv, env={"AWL_MODEL": "a", "AWL_CTX": str(w)})
+    yield c
+    held(c)
+    assert c.fresh == [0], "the model's own count was not used"
+
+
+def cached_out(w, bpt, kind):
+    def f():
+        f = KINDS[kind][0]
+        n = int(w * 0.06 * (bpt or 2) / (len(PROSE) if kind == "prose" else 40))
+        steps = [{"tool_calls": [call("read", path=f, offset=1, limit=max(1, min(n, 600)))]} for _ in range(60)]
+        steps[20:20] = [reads(4)]
+        r = Run(steps + END, w, server=(*(("--bpt", str(bpt)) if bpt else ()), "--usage", "new"))
+        yield r
+        held(r)
+        assert len(r.fresh) >= 2, "no fresh context"
+        for shown, real in footers(r):  # a step that is most of the prompt looks like a whole count: only early in a context
+            assert (0.9 if real > w * 0.4 else 0.5) * real < shown < 1.8 * real, (shown, real)
+    return f
+
+
+for w, label in (32768, "32K"), (131072, "128K"):
+    for kind, bpt in ("prose", 4.6), ("prose", 3), ("code", 2.1), ("numbers", 0):
+        checks.append((f"{label}, a server that leaves cached tokens out: no request over, the figure is near ({kind}, {f'{bpt} bytes a token' if bpt else 'a digit a token'})", cached_out(w, bpt, kind)))
+
+
+@check("-c of a session whose server leaves cached tokens out")
+def resumed_cached_out():
+    w = 131072
+    for share, fresh in (0.6, False), (0.84, True):
+        step = {"tool_calls": [call("read", path="fill.txt", offset=1, limit=250)]}
+        a = Run([step] * int(w * share * 4.4 / (250 * (len(PROSE) + 3))) + [{"content": "first done"}], 1 << 20, server=("--bpt", "4.4", "--usage", "new"))
+        yield a
+        r = Run([reads(4)] + END, w, args=["-c"], prompt="second task", d=a.d, server=("--bpt", "4.4", "--usage", "new"))
+        yield r
+        held(r)
+        assert bool(r.fresh) >= fresh and (fresh or r.reqs[0]["_tokens"] > w / 2), (share, r.fresh)
+
+
+@check("a template that drops old thinking: the count falls with the next prompt, and it is the one that holds")
+def dropped_thinking():
+    w = 131072
+    a = Run([{"reasoning": PROSE * 60, "tool_calls": [call("bash", command=f"echo {i}")]} for i in range(40)] + [{"content": "first done"}], w)
+    yield a
+    assert not a.fresh and a.reqs[-1]["_tokens"] > w / 2, "the first run"
+    n = a.reqs[0]["_tokens"] + 6000
+    r = Run([{"tool_calls": [call("bash", command="echo x")], "usage": {"prompt_tokens": n, "completion_tokens": 20}}, {"content": "all done", "usage": {"prompt_tokens": n + 60, "completion_tokens": 5}}], w, args=["-c"], prompt="second task", d=a.d)
+    yield r
+    held(r)
+    assert not r.fresh and n * 0.95 < footers(r)[-1][0] < n * 1.1, (n, footers(r))
+
+
+@check("max_tokens of a server that sends its usage sometimes: near the room left")
+def sometimes():
+    w = 131072
+    r = nearly(w, 0.81, 4.5, srv=("--usage", "some"))
+    yield r
+    held(r)
+    q = r.reqs[-1]
+    left = w - q["_tokens"]
+    assert not r.fresh and left * 0.6 < q["max_tokens"] <= left, (left, q["max_tokens"])
+
+
+@check("the final report after a burst, no usage from the server: a refusal of its request makes room")
+def report_uncounted():
+    for w in 32768, 131072:
+        for mode in "fresh", "compact":
+            turns = START + [reads(16, "n")] + ([{"content": "SUMMARY: the parser is half done, go on with the rest."}] if mode == "compact" else []) + [{"content": "all done"}]
+            r = Run(turns, w, env={"AWL_CTX_MODE": mode, "AWL_MAX_STEPS": "2"}, server=("--usage", "0"))
+            yield r
+            assert "all done" in r.out and r.refused <= 3, "outcome"
+            r.answered()
+            assert "the step limit is reached" in text(r.reqs[-1]["messages"][-1]), text(r.reqs[-1]["messages"][-1])[:200]
 
 def one(c):
     name, f = c

@@ -3216,13 +3216,13 @@ mkdir -p "$W/again"
 python3 - "$W" <<'EOF'
 import json, sys
 W = sys.argv[1]
-call = lambda n, a, p=100: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
+call = lambda n, a, p=4000: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
 plan = lambda a, b: call("todo", {"items": [{"text": "port the parser", "status": a}, {"text": "run tests", "status": b}]})
 for mode in "fresh", "compact":
-    fill = [call("bash", {"command": "seq 1 3000"}, p) for p in (100, 100, 19000)]  # then a reset
+    fill = [call("bash", {"command": "seq 1 300"}, p) for p in (4000, 4000, 19000)]  # then a reset
     if mode == "compact":
         fill.append({"content": "SUMMARY: counted some numbers; go on counting."})
-    t = [plan("doing", "pending")] + fill + fill + [plan("done", "doing")] + fill + [{"reasoning": "hm", "finish": "length"}] + fill
+    t = [plan("doing", "pending")] + fill + fill + [plan("done", "doing")] + fill + [{"reasoning": "hm", "finish": "length", "usage": {"prompt_tokens": 4000, "completion_tokens": 5}}] + fill
     json.dump(t + [{"content": "done"}], open(f"{W}/again-{mode}.json", "w"))
 EOF
 echo '[{"content":"first done"}]' >"$W/again1.json"

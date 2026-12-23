@@ -108,7 +108,7 @@ pub var n_msgs: usize = 0;
 pub var resumed = false;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
 const max_index = 16384;
-var offs: [max_index]usize = undefined;
+var offs: [max_index + 1]usize = undefined;
 // Where each message is in the session file and its view (for the elision marker; 0 = nowhere).
 var recs: [max_index]session.Rec = undefined;
 
@@ -320,6 +320,10 @@ pub fn setModel(name: []const u8) void {
     if (changed) {
         switchRecord(from_name, cfg.model);
         if (switch_drop) dropSwitchReasoning();
+        seen_rate = null;
+        leaves_out = false;
+        top_rate = least_rate;
+        if (n_msgs > 0) recall();
     }
     const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse {
         session.setMeta(cfg.model, session.start_cwd);
@@ -638,6 +642,7 @@ fn countImages(json: []const u8) void {
     const r = image.urlBytes(json);
     img_bytes += r.bytes;
     img_n += r.n;
+    history = plus(history, sizeOf(json));
 }
 
 /// The bytes message `m` stands for in the context: an image as image.est_bytes, not its base64.
@@ -648,46 +653,90 @@ fn msgEst(m: []const u8) usize {
 
 /// After messages were dropped or rewritten.
 fn recountImages() void {
+    const was = history;
     img_bytes = 0;
     img_n = 0;
+    history = .{};
     for (0..@min(n_msgs, max_index)) |i| countImages(message(i));
+    tally.base = minus(tally.base, minus(was, history));
+    taken = .{};
 }
 
-fn dense(c: u8) usize {
-    return if (seen_rate != null and (std.ascii.isDigit(c) or std.ascii.isUpper(c))) 3 else 0;
+const Size = struct { bytes: usize = 0, images: usize = 0, dense: usize = 0, reasoning: usize = 0 };
+var history = Size{};
+
+fn plus(a: Size, b: Size) Size {
+    return .{ .bytes = a.bytes + b.bytes, .images = a.images + b.images, .dense = a.dense + b.dense, .reasoning = a.reasoning + b.reasoning };
 }
 
-fn weight(json: []const u8) usize {
-    if (image.urlBytes(json).n > 0) return msgEst(json);
-    var w = json.len;
-    for (json) |c| w += dense(c);
-    return w;
+fn minus(a: Size, b: Size) Size {
+    return .{ .bytes = a.bytes -| b.bytes, .images = a.images -| b.images, .dense = a.dense -| b.dense, .reasoning = a.reasoning -| b.reasoning };
 }
 
-fn weightOf(n: usize) usize {
-    var w = weight(head.items());
-    for (0..@min(n, n_msgs, max_index)) |i| w += weight(message(i));
-    return w;
+fn isDense(c: u8) bool {
+    return std.ascii.isDigit(c) or std.ascii.isUpper(c);
+}
+
+const reasoning_key = ",\"reasoning_content\":\"";
+
+fn sizeOf(json: []const u8) Size {
+    const r = image.urlBytes(json);
+    var s = Size{ .bytes = json.len - r.bytes, .images = r.n };
+    if (r.n > 0) return s;
+    for (json) |c| s.dense += @intFromBool(isDense(c));
+    if (!std.mem.startsWith(u8, json, "{\"role\":\"assistant\"")) return s;
+    const from = (std.mem.indexOf(u8, json, reasoning_key) orelse return s) + reasoning_key.len;
+    var i = from;
+    while (i < json.len and json[i] != '"') i += if (json[i] == '\\') 2 else 1;
+    s.reasoning = @min(i, json.len) - from;
+    return s;
+}
+
+fn weight(s: Size) usize {
+    return s.bytes + s.images * image.est_bytes + 3 * s.dense;
+}
+
+fn shrunkBy(cut: Size) void {
+    history = minus(history, cut);
+    tally.base = minus(tally.base, cut);
+    taken = .{};
 }
 
 const Rate = struct { tokens: u64, weight: u64 = 1 };
 var seen_rate: ?Rate = null;
 var never_counts = false;
+var leaves_out = false;
+const least_rate = Rate{ .tokens = 1, .weight = 4 };
+var top_rate = least_rate;
+var taken: struct { prompt: u64 = 0, size: Size = .{} } = .{};
 
-const most_bytes_per_token = 16;
+const most_bytes_per_token = 8;
 
-fn learnRate(prompt: u64, n: usize) bool {
-    var bytes = head.len;
-    for (0..@min(n, n_msgs, max_index)) |i| bytes += msgEst(message(i));
-    if (prompt *| most_bytes_per_token < bytes) return false;
-    seen_rate = .{ .tokens = prompt };
-    seen_rate.?.weight = weightOf(n);
+fn leastCount(s: Size) u64 {
+    const grown = taken.prompt * 3 / 4 +| newTokens(minus(s, taken.size)) / 3;
+    return @max((s.bytes - s.reasoning) / most_bytes_per_token, if (taken.prompt > 0) grown -| newTokens(.{ .bytes = s.reasoning }) else 0);
+}
+
+fn takeCount(prompt: u64, s: Size) bool {
+    if (prompt == 0) return false;
+    if (prompt < leastCount(s)) {
+        if (!leaves_out) tally = .{};
+        leaves_out = true;
+        seen_rate = top_rate;
+    }
+    if (leaves_out and prompt <= likely(s)) return false;
+    const r = Rate{ .tokens = prompt, .weight = weight(s) };
+    seen_rate = r;
+    taken = .{ .prompt = prompt, .size = s };
+    if (@as(u128, r.tokens) * top_rate.weight > @as(u128, top_rate.tokens) * r.weight) top_rate = r;
     return true;
 }
 
-fn likely(w: usize) u64 {
-    const r = seen_rate orelse return w / 4;
-    return std.math.lossyCast(u64, @as(u128, w) * r.tokens / r.weight);
+fn likely(s: Size) u64 {
+    const r = seen_rate orelse return (s.bytes + s.images * image.est_bytes) / 4;
+    const n = @as(u128, weight(s)) * r.tokens / r.weight;
+    const most = @as(u128, weight(s) - 4 * s.dense) * r.tokens / r.weight + s.dense;
+    return std.math.lossyCast(u64, if (leaves_out) @min(n, most) else n);
 }
 
 fn newRate() u64 {
@@ -696,7 +745,7 @@ fn newRate() u64 {
 }
 
 fn cost(c: u8, rate: u64) u64 {
-    return if (dense(c) > 0) @min(rate * 4, 1200) else rate;
+    return if (seen_rate != null and isDense(c)) @min(rate * 4, 1200) else rate;
 }
 
 fn textCost(text: []const u8) u64 {
@@ -710,45 +759,49 @@ fn textTokens(text: []const u8) u64 {
     return textCost(text) / 1000;
 }
 
-fn msgTokens(m: []const u8) u64 {
+fn newTokens(s: Size) u64 {
     const rate = newRate();
-    const images = image.urlBytes(m).n * image.est_bytes;
-    if (images > 0) return (msgEst(m) - images) * rate / 1000 + images / 4;
-    var n: u64 = 0;
-    for (m) |c| n += cost(c, rate);
-    return n / 1000;
+    return ((s.bytes -| s.dense) * rate + s.dense * cost('0', rate)) / 1000 + s.images * image.est_bytes / 4;
 }
 
-const Tally = struct { tokens: u64 = 0, upto: usize = 0, exact: bool = false, since: u64 = 0 };
+fn msgTokens(m: []const u8) u64 {
+    return newTokens(sizeOf(m));
+}
+
+const Tally = struct { tokens: u64 = 0, guessed: u64 = 0, base: Size = .{}, upto: usize = 0 };
 var tally = Tally{};
+var reply_counted = false;
 
 pub fn ctxTokens() u64 {
-    return tally.tokens +| tally.since;
+    return tally.tokens +| newTokens(minus(history, tally.base));
 }
 
-fn settle(tokens_: u64, exact: bool) void {
-    tally = .{ .tokens = tokens_, .upto = n_msgs, .exact = exact };
+fn guess(at: Size, n: usize) void {
+    if (tally.tokens == tally.guessed) tally = .{};
+    const more = likely(if (tally.tokens > 0) minus(at, tally.base) else plus(sizeOf(head.items()), at));
+    tally = .{ .tokens = tally.tokens +| more, .guessed = tally.guessed +| more, .base = at, .upto = n };
 }
 
 fn estimate() void {
-    settle(likely(weightOf(n_msgs)), false);
-}
-
-fn addSince() void {
-    tally.since = 0;
-    for (tally.upto..@max(tally.upto, @min(n_msgs, max_index))) |i| tally.since +|= msgTokens(message(i));
+    tally = .{};
+    guess(history, n_msgs);
 }
 
 fn recall() void {
-    var i = @min(n_msgs, max_index);
-    while (i > 0) {
-        i -= 1;
-        if (recs[i].in == 0) continue;
-        if (!learnRate(recs[i].in, i)) break;
-        tally = .{ .tokens = recs[i].in +| recs[i].out, .upto = i + 1, .exact = true };
-        return addSince();
+    tally = .{};
+    taken = .{};
+    const start = sizeOf(head.items());
+    var at = Size{};
+    var reply = Tally{ .base = history, .upto = n_msgs };
+    for (0..@min(n_msgs, max_index)) |i| {
+        const r = recs[i];
+        const before = plus(start, at);
+        at = plus(at, sizeOf(message(i)));
+        if (!std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\"")) continue;
+        reply = .{ .base = at, .upto = i + 1 };
+        if (r.in > 0 and r.model == modelHash() and takeCount(r.in, before)) tally = .{ .tokens = r.in +| r.out, .base = at, .upto = i + 1 };
     }
-    estimate();
+    if (tally.upto < reply.upto) guess(reply.base, reply.upto);
 }
 
 fn forgetCounts() void {
@@ -756,10 +809,10 @@ fn forgetCounts() void {
 }
 
 fn countReply() void {
-    never_counts = !learnRate(turn.prompt_tokens, n_msgs) and seen_rate == null;
-    if (turn.prompt_tokens == 0) return settle(likely(weightOf(n_msgs)) +| (turn.content.len + turn.reasoning.len) / 4, false);
-    settle(turn.prompt_tokens +| turn.completion_tokens, true);
-    windowHeld(turn.prompt_tokens);
+    reply_counted = takeCount(turn.prompt_tokens, plus(sizeOf(head.items()), history));
+    never_counts = !reply_counted and seen_rate == null;
+    if (reply_counted) tally = .{ .tokens = turn.prompt_tokens +| turn.completion_tokens, .base = history, .upto = n_msgs } else guess(history, n_msgs);
+    if (turn.prompt_tokens > 0) windowHeld(turn.prompt_tokens);
 }
 
 /// Prompt bytes for the estimates: each image as image.est_bytes, not its base64.
@@ -778,7 +831,9 @@ fn add(json: []const u8, rec: session.Rec) void {
         if (image.merge(message(last), json, &m)) {
             msgs.truncate(offs[last]);
             n_msgs = last;
+            const base = tally.base;
             recountImages();
+            tally.base = base;
             countImages(m.items());
             offs[last] = msgs.len;
             recs[last] = rec; // the user line's: a rewind to it keeps the images line before it (see rewind)
@@ -789,10 +844,8 @@ fn add(json: []const u8, rec: session.Rec) void {
         }
     }
     countImages(json);
-    if (n_msgs < max_index) {
-        offs[n_msgs] = msgs.len;
-        recs[n_msgs] = rec;
-    }
+    if (n_msgs <= max_index) offs[n_msgs] = msgs.len;
+    if (n_msgs < max_index) recs[n_msgs] = rec;
     msgs.byte(',');
     msgs.add(json);
     n_msgs += 1;
@@ -814,10 +867,12 @@ pub fn clear() void {
 /// the session file and its view.
 fn push(m: *Buf, v: session.Msg) void {
     add(m.items(), session.record(m.items(), v));
-    if (!std.mem.eql(u8, v.role, "assistant")) return addSince();
-    if (!tally.exact) return estimate();
+    if (!std.mem.eql(u8, v.role, "assistant")) return;
+    if (!reply_counted) return guess(history, n_msgs);
+    tally.base = history;
     tally.upto = n_msgs;
     if (n_msgs > max_index) return;
+    recs[n_msgs - 1].model = modelHash();
     recs[n_msgs - 1].in = turn.prompt_tokens;
     recs[n_msgs - 1].out = turn.completion_tokens;
 }
@@ -893,16 +948,15 @@ fn elide() void {
         if (used * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ used / 1000, ctx_limit / 1000 });
         return;
     }
-    const covered = weightOf(tally.upto);
+    const covered = weight(plus(sizeOf(head.items()), tally.base));
     msgs.free();
     msgs = nb;
     @memcpy(offs[0..n_msgs], new_offs[0..n_msgs]);
     recountImages();
     reads.clear();
     ui.note("elided {d} old tool outputs (~{d}k tokens) to stay inside the context window", .{ count, freed / 1000 });
-    tally.tokens = std.math.lossyCast(u64, @as(u128, tally.tokens) * weightOf(tally.upto) / covered);
-    tally.exact = false;
-    addSince();
+    tally.tokens = std.math.lossyCast(u64, @as(u128, tally.tokens) * weight(plus(sizeOf(head.items()), tally.base)) / covered);
+    tally.guessed = tally.tokens;
     forgetCounts();
     if (session.event("context", sys.wallMs())) |w| {
         w.print(",\"action\":\"elide\",\"outputs\":{d},\"tokens\":{d}", .{ count, ctxTokens() });
@@ -1058,7 +1112,6 @@ fn addUser(text: []const u8, by: []const u8) void {
     var r = session.record(m.items(), .{ .role = "user", .text = shown });
     r.awl = std.mem.eql(u8, by, "awl");
     add(m.items(), r);
-    addSince();
     pending_note.reset();
 }
 
@@ -1332,7 +1385,7 @@ fn runSteps() Outcome {
             ui.userEcho(text);
             addUser(text, "steer");
         };
-        if (step > 0 or ctx_mode != .compact) _ = makeRoom(false); // fresh: also at step 0 (a resumed session may already be over the window)
+        if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
         @import("agents.zig").progress(step + 1);
         const t0 = sys.nowNs();
@@ -1345,7 +1398,7 @@ fn runSteps() Outcome {
                 break :steps;
             }
             if (forced < 3 and !printed and tooLong(e)) {
-                if (makeRoom(true)) {
+                if (makeRoom(true, true)) {
                     forced += 1;
                     step -%= 1;
                     continue;
@@ -1750,6 +1803,7 @@ const Thens = struct {
         const start = offs[mi] + 1 + at; // offs[i] is the comma before message i
         const less = was.len - now.len;
         const all = msgs.items();
+        shrunkBy(minus(sizeOf(was.items()), sizeOf(now.items())));
         @memcpy(all[start..][0..now.len], now.items());
         std.mem.copyForwards(u8, all[start + now.len .. all.len - less], all[start + was.len ..]);
         msgs.truncate(msgs.len - less);
@@ -2035,14 +2089,14 @@ fn finalReport(why: Outcome) void {
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
-    if (ctx_mode != .compact or why == .max_steps) _ = makeRoom(false) else if (mustReset(0)) refit(resetPoint());
+    const drop = ctx_mode != .compact or why == .max_steps;
+    _ = makeRoom(false, drop);
     if (cancel_pending) {
         cancel_pending = false;
         return ui.note("interrupted", .{});
     }
     addUser(t.items(), "awl");
     ui.liveStart();
-    req_purpose = "report";
     defer req_purpose = "";
     const was_idle = http.idle_ms;
     defer http.idle_ms = was_idle;
@@ -2053,11 +2107,22 @@ fn finalReport(why: Outcome) void {
     }
     // images the last step read may be all that does not fit
     if (run_budget != 0 and budgetRoom(estBytes(head.len + msgs.len) + 80) == null) _ = stripImages(.all, "[image left out: the run's token budget is nearly used up]", 0);
-    streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
-        ui.endMessage();
-        if (e == error.Budget) ui.err("no final report: the token budget (AWL_BUDGET_TOKENS) has no room for its request", .{});
-        return;
-    };
+    var forced: usize = 0;
+    while (true) {
+        req_purpose = "report";
+        streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
+            ui.endMessage();
+            if (forced < 3 and tooLong(e) and makeRoom(true, drop)) {
+                forced += 1;
+                continue;
+            }
+            if (cancel_pending) ui.note("interrupted", .{});
+            cancel_pending = false;
+            if (e == error.Budget) ui.err("no final report: the token budget (AWL_BUDGET_TOKENS) has no room for its request", .{});
+            return;
+        };
+        break;
+    }
     ui.endMessage();
     countReply();
     turn.n = 0; // calls in this reply are not run: dropped so the history stays valid for a later continue
@@ -2156,7 +2221,7 @@ fn fitCap(prompt_bytes: usize, with_msgs: bool, tail: []const u8) void {
     if (cap_max == 0) return;
     const w = window();
     if (w == 0) return setCap(cap_max);
-    const prompt = if (seen_rate == null) prompt_bytes / @as(usize, if (never_counts) 3 else 2) else if (!with_msgs) likely(weight(head.items()) + weight(tail)) *| 6 / 5 else if (tally.exact) ctxTokens() else ctxTokens() +| tally.tokens / 5;
+    const prompt = if (seen_rate == null) prompt_bytes / @as(usize, if (never_counts) 3 else 2) else if (!with_msgs) likely(plus(sizeOf(head.items()), sizeOf(tail))) *| 6 / 5 else ctxTokens() +| tally.guessed / 5;
     setCap(@min(cap_max, @max(w -| (prompt +| margin(w)), leastReply(w))));
 }
 
@@ -2974,7 +3039,7 @@ fn tightNote(o: *Buf) void {
 
 const image_no_room = "[image left out: the server refused the request as too long; read fewer images at a time]";
 
-fn makeRoom(force: bool) bool {
+fn makeRoom(force: bool, drop: bool) bool {
     if (!force) {
         if (!mustReset(0)) return false;
         elide();
@@ -2982,9 +3047,12 @@ fn makeRoom(force: bool) bool {
     }
     const was = msgs.len;
     const refused = ctxTokens();
-    if (force) learnWindow();
+    if (force) {
+        learnWindow();
+        if (seen_rate != null) seen_rate = top_rate;
+    }
     const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
-    if (!compact(most)) refit(most);
+    if (!drop or !compact(most)) refit(most);
     if (msgs.len < was) return true;
     if (!force or stripImages(.all, image_no_room, 0) == 0) return false;
     estimate();
@@ -3020,7 +3088,7 @@ fn window() u64 {
 fn learnWindow() void {
     named.trial = false;
     const n = saidWindow(llm.detail[0..llm.detail_len]) orelse return;
-    if (n <= most_taken or n < likely(weight(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
+    if (n <= most_taken or n < likely(sizeOf(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
     if (n == named.window and named.model == modelHash()) {
         named.sure = true;
         return;
@@ -3074,7 +3142,7 @@ fn refit(most: u64) void {
     msgs.truncate(offs[from]);
     n_msgs = from;
     recountImages();
-    if (tally.upto == from) tally.since = 0 else estimate();
+    if (tally.upto == from) tally.base = history else estimate();
     const each = struct {
         fn f(o: *const Buf, i: usize, count: usize) []const u8 {
             return o.items()[new_offs[i] + 1 .. if (i + 1 < count) new_offs[i + 1] else o.len];
@@ -3101,7 +3169,6 @@ fn refit(most: u64) void {
         const p = (if (cuttable(from + i, j) and (r.foot > 0 or need > least + room)) std.json.parseFromSliceLeaky(session.Json, fba.allocator(), j, .{ .ignore_unknown_fields = true }) catch null else null) orelse {
             if (cuttable(from + i, j)) room -|= need - least;
             add(j, r);
-            addSince();
             continue;
         };
         const t = if (p.content) |c| c.v else "";
@@ -3123,7 +3190,6 @@ fn refit(most: u64) void {
         m.byte('}');
         room -|= msgTokens(m.items()) -| least;
         add(m.items(), r);
-        addSince();
     }
     if (cuts > 0) ui.note("{d} result(s) did not fit in the context whole; the model was told where the rest is", .{cuts});
 }
@@ -3213,14 +3279,58 @@ test "saidWindow: the window a refusal names" {
     try std.testing.expectEqual(@as(?u64, null), saidWindow("prompt is too long"));
 }
 
+test "takeCount: a whole count, one that dropped thinking, and one that leaves cached tokens out" {
+    const saved = .{ seen_rate, top_rate, taken, leaves_out, tally };
+    defer {
+        seen_rate = saved[0];
+        top_rate = saved[1];
+        taken = saved[2];
+        leaves_out = saved[3];
+        tally = saved[4];
+    }
+    const fresh = struct {
+        fn f() void {
+            seen_rate = null;
+            top_rate = least_rate;
+            taken = .{};
+            leaves_out = false;
+        }
+    }.f;
+    fresh();
+    try std.testing.expect(takeCount(10_000, .{ .bytes = 40_000 }) and takeCount(10_500, .{ .bytes = 42_000 }) and !leaves_out);
+    try std.testing.expect(takeCount(30_000, .{ .bytes = 122_000, .reasoning = 80_000 }));
+    try std.testing.expect(takeCount(10_600, .{ .bytes = 122_400, .reasoning = 80_000 }) and !leaves_out);
+    fresh();
+    try std.testing.expect(!takeCount(0, .{ .bytes = 40_000 }) and !leaves_out);
+    try std.testing.expect(!takeCount(4_900, .{ .bytes = 40_000 }) and leaves_out);
+    try std.testing.expectEqual(@as(u64, 10_000), likely(.{ .bytes = 40_000 }));
+    fresh();
+    try std.testing.expect(takeCount(12_000, .{ .bytes = 40_000 }));
+    try std.testing.expect(!takeCount(12_000, .{ .bytes = 80_000 }) and leaves_out);
+    try std.testing.expectEqual(@as(u64, 24_000), likely(.{ .bytes = 80_000 }));
+    try std.testing.expect(!takeCount(20_000, .{ .bytes = 80_000 }) and takeCount(25_000, .{ .bytes = 80_000 }));
+}
+
+test "message: the last one the index holds, and the count of those past it" {
+    defer clear();
+    clear();
+    const m = "{\"role\":\"user\",\"content\":\"hi\"}";
+    for ([_]usize{ max_index - 1, max_index, max_index + 1, max_index + 50 }) |n| {
+        while (n_msgs < n) add(m, .{});
+        try std.testing.expectEqualStrings(m, message(@min(n, max_index) - 1));
+        try std.testing.expectEqualStrings("", message(n));
+        try std.testing.expectEqual(n * m.len, history.bytes);
+    }
+}
+
 test "the estimates: bytes / 4 until a server counts, then its rate; new text: a fifth more, a digit or a capital up to a token" {
     const saved = seen_rate;
     defer seen_rate = saved;
     seen_rate = null;
     try std.testing.expectEqual(@as(u64, 250), textTokens("7" ** 1000));
-    try std.testing.expectEqual(@as(u64, 250), likely(1000));
+    try std.testing.expectEqual(@as(u64, 250), likely(.{ .bytes = 1000 }));
     seen_rate = .{ .tokens = 300, .weight = 1000 };
-    try std.testing.expectEqual(@as(u64, 300), likely(1000));
+    try std.testing.expectEqual(@as(u64, 300), likely(.{ .bytes = 1000 }));
     for ([_]Rate{ .{ .tokens = 100, .weight = 1000 }, .{ .tokens = 300, .weight = 1000 }, .{ .tokens = 9000, .weight = 1000 } }, [_][2]u64{ .{ 280, 1120 }, .{ 360, 1200 }, .{ 600, 1200 } }) |r, want| {
         seen_rate = r;
         try std.testing.expectEqual(want[0], textTokens("a" ** 1000));
@@ -3427,7 +3537,7 @@ test "reset note: the note's markers in the model's words are defused" {
 /// summary the model writes from the conversation serialized to text instead.
 fn compact(most: u64) bool {
     if (n_msgs < 4 or n_msgs > max_index) return false;
-    const total = ctxTokens();
+    const used = ctxTokens();
     const items = msgs.items();
     const msgAt = struct {
         fn f(it: []const u8, i: usize) []const u8 {
@@ -3436,24 +3546,24 @@ fn compact(most: u64) bool {
         }
     }.f;
     // Keep the newest ~25% of the window (or of the current history when the window is unknown).
-    const keep = @min((if (ctx_limit > 0) ctx_limit else total) / 4, most / 2);
-    const all = weightOf(n_msgs);
+    const keep = @min((if (ctx_limit > 0) ctx_limit else used) / 4, most / 2);
+    const all = weight(plus(sizeOf(head.items()), history));
     var k = n_msgs;
     var kept: u64 = 0;
     while (k > 1) {
-        kept += weight(msgAt(items, k - 1)) *| total / all;
+        kept += weight(sizeOf(msgAt(items, k - 1))) *| used / all;
         if (kept > keep) break;
         k -= 1;
     }
     while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
     const step_at = lastStep();
-    if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(message(step_at)) *| total / all <= keep) k = @min(k, step_at);
+    if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(sizeOf(message(step_at))) *| used / all <= keep) k = @min(k, step_at);
     if (k <= 1 or (k == 2 and recs[1].awl)) return false;
     const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
     if (retrieve)
-        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ total / 1000, ctx_limit / 1000, session.view_path })
+        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
     else
-        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ total / 1000, ctx_limit / 1000 });
+        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ used / 1000, ctx_limit / 1000 });
     var region = Buf.init(256 << 20);
     defer region.free();
     _ = region.extend(0);
@@ -3471,14 +3581,14 @@ fn compact(most: u64) bool {
         defer first.free();
         serialize(msgAt(items, 0), fba.allocator(), &first);
         var start = n_msgs;
-        var used: usize = first.len;
+        var chars: usize = first.len;
         var tmp = Buf.init(1 << 24);
         defer tmp.free();
         while (start > 1) {
             tmp.reset();
             serialize(msgAt(items, start - 1), fba.allocator(), &tmp);
-            if (used + tmp.len > budget_c) break;
-            used += tmp.len;
+            if (chars + tmp.len > budget_c) break;
+            chars += tmp.len;
             start -= 1;
         }
         tr.add(compact_instructions);
@@ -3655,17 +3765,16 @@ pub var keep_reasoning: usize = std.math.maxInt(usize);
 /// window per step; the session log keeps the full text, and a resumed session is windowed the same way.
 fn dropOldReasoning() void {
     if (keep_reasoning == std.math.maxInt(usize) or n_msgs > max_index) return;
-    const key = ",\"reasoning_content\":\"";
     var seen: usize = 0;
     var i = n_msgs;
     while (i > 0) {
         i -= 1;
         const m = message(i);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
-        const k = std.mem.indexOf(u8, m, key) orelse continue;
+        const k = std.mem.indexOf(u8, m, reasoning_key) orelse continue;
         seen += 1;
         if (seen <= keep_reasoning) continue;
-        var j = k + key.len; // the closing quote of the escaped string
+        var j = k + reasoning_key.len; // the closing quote of the escaped string
         while (j < m.len and m[j] != '"') : (j += 1) {
             if (m[j] == '\\') j += 1;
         }
@@ -3673,6 +3782,9 @@ fn dropOldReasoning() void {
         const start = offs[i] + 1 + k;
         const cut = j + 1 - k;
         const all = msgs.items();
+        var gone = sizeOf(m[k .. j + 1]);
+        gone.reasoning = j - k - reasoning_key.len;
+        shrunkBy(gone);
         std.mem.copyForwards(u8, all[start .. all.len - cut], all[start + cut ..]);
         msgs.truncate(msgs.len - cut);
         for (i + 1..n_msgs) |q| offs[q] -= cut;
@@ -3696,15 +3808,14 @@ fn dropReasoningOnFirstAssistants(n: usize) void {
         return;
     }
     keep_reasoning = saved;
-    const key = ",\"reasoning_content\":\"";
     var seen: usize = 0;
     var i: usize = 0;
     while (i < n_msgs and seen < n) : (i += 1) {
         const m = message(i);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
         seen += 1;
-        const k = std.mem.indexOf(u8, m, key) orelse continue;
-        var j = k + key.len;
+        const k = std.mem.indexOf(u8, m, reasoning_key) orelse continue;
+        var j = k + reasoning_key.len;
         while (j < m.len and m[j] != '"') : (j += 1) {
             if (m[j] == '\\') j += 1;
         }
@@ -3712,6 +3823,9 @@ fn dropReasoningOnFirstAssistants(n: usize) void {
         const start = offs[i] + 1 + k;
         const cut = j + 1 - k;
         const all = msgs.items();
+        var gone = sizeOf(m[k .. j + 1]);
+        gone.reasoning = j - k - reasoning_key.len;
+        shrunkBy(gone);
         std.mem.copyForwards(u8, all[start .. all.len - cut], all[start + cut ..]);
         msgs.truncate(msgs.len - cut);
         for (i + 1..n_msgs) |q| offs[q] -= cut;
