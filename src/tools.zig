@@ -1329,6 +1329,7 @@ fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
     job_seq += 1;
     s.args = ""; // the call's arguments are freed after the call; takeSub must never match it
     verdict.job = job_seq;
+    verdict.status = .background;
     slot.* = .{ .sub = s.*, .id = job_seq, .session = session.opened, .what_n = @min(prompt.len, 60) };
     @memcpy(slot.what[0..slot.what_n], prompt[0..slot.what_n]);
     for (slot.what[0..slot.what_n]) |*c| if (c.* == '\n') {

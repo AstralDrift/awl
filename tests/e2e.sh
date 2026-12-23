@@ -1301,7 +1301,7 @@ cat >"$W/subbgstop.json" <<EOF2
  {"content":"stopped it"}]
 EOF2
 serve "$W/subbgstop.json"
-out=$(cd "$W/sub" && "$AWL" -p go 2>"$W/err")
+out=$(cd "$W/sub" && XDG_STATE_HOME=$W/bgstate "$AWL" -p go 2>"$W/err")
 rc=$?
 sleep 0.2
 left=$(pgrep -fc "^sleep $stag3\$")
@@ -1313,6 +1313,8 @@ assert re.match(r"stopped background agent 1\n\[subagent: 1 requests, \d+ tokens
 assert t[1].startswith("no background agent 1 is running"), t[1]
 EOF2
 pkill -f "^sleep $stag3\$" 2>/dev/null
+pages=$(for n in 1 2; do XDG_STATE_HOME=$W/bgstate NO_COLOR=1 COLUMNS=100 "$AWL" log $n --calls 2>/dev/null; done)
+grep -qE ' 1 +[0-9.]+m?s +agent +background, job 1 +hang$' <<<"$pages" && grep -qE '! +agent 1 +stopped$' <<<"$pages" && ok "awl log: an agent that goes on in the background is not called ok" || bad "background agent in awl log" "$pages"
 stop
 # 2j. the advisor tool (AWL_ADVISOR): a child awl on another model at its own server and key. The
 # parent's key never reaches that server; the files named are attached; AWL_ADVISOR_MAX caps the calls.
@@ -3707,7 +3709,7 @@ cat >"$W/rv.json" <<'EOF'
  {"content":"done"}]
 EOF
 serve "$W/rv.json"
-(cd "$W/rv/proj/api" && AWL_SANDBOX=off AWL_CHANGES=on XDG_CONFIG_HOME=$W/rv/cfg XDG_STATE_HOME=$W/rv/state "$AWL" --trust -p go >/dev/null 2>"$W/rv/err")
+(cd "$W/rv/proj/api" && AWL_SANDBOX=off AWL_CHANGES=on HOME=$W/rv XDG_CONFIG_HOME=$W/rv/cfg XDG_STATE_HOME=$W/rv/state "$AWL" --trust -p go >/dev/null 2>"$W/rv/err")
 err=$(cat "$W/rv/err")
 python3 - "$LOG" "$W/rv/state/awl/sessions" "$err" "$W/rv/proj" <<'EOF' && ok "instructions: the start record says what was sent and what was left out; the user is told; the request is as it was" || bad "instructions record" "$err"
 import glob, json, sys

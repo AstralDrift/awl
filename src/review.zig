@@ -23,7 +23,6 @@ const not_in_the_record = [_][]const u8{
 const older = "of an awl that did not keep them: instructions, /undo, ! commands, the end of background jobs";
 const legend = "!  recorded as anything but ok, exit 0, done or background    ?  not recorded\n";
 
-const Args = struct { command: ?Str = null, path: ?Str = null, url: ?Str = null, prompt: ?Str = null };
 const Given = struct { as: Str = jint.empty, file: Str = jint.empty, state: Str = jint.empty, why: Str = jint.empty, bytes: ?Int = null, found: ?Int = null, listed: ?Int = null };
 const File = struct { path: []const u8, calls: std.ArrayList(Write) = .empty };
 const Write = struct { n: usize, ok: bool };
@@ -184,11 +183,14 @@ const Page = struct {
         const key = for ([_][2][]const u8{ .{ "bash", "command" }, .{ "read", "path" }, .{ "write", "path" }, .{ "edit", "path" }, .{ "fetch", "url" }, .{ "agent", "prompt" } }) |x| {
             if (eq(u8, x[0], tool)) break x[1];
         } else return null;
-        const got = std.json.parseFromSliceLeaky(Args, p.s, tools.aliased(args, p.s), .{ .ignore_unknown_fields = true }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
-        inline for (@typeInfo(Args).@"struct".fields) |f| if (eq(u8, f.name, key)) if (@field(got, f.name)) |v| {
-            const t = try p.s.dupe(u8, v.v);
-            return if (redact.on) t[0..redact.scan(t).len] else t;
-        };
+        inline for (.{ struct { command: ?Str = null }, struct { path: ?Str = null }, struct { url: ?Str = null }, struct { prompt: ?Str = null } }) |Arg| {
+            const field = @typeInfo(Arg).@"struct".fields[0].name;
+            if (eq(u8, field, key)) {
+                const got = std.json.parseFromSliceLeaky(Arg, p.s, tools.aliased(args, p.s), .{ .ignore_unknown_fields = true }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+                const t = try p.s.dupe(u8, (@field(got, field) orelse return null).v);
+                return if (redact.on) t[0..redact.scan(t).len] else t;
+            }
+        }
         return null;
     }
 
@@ -319,7 +321,8 @@ const Page = struct {
             log.right(o, try p.number("", if (g.bytes) |b| b.v else null), 7);
             o.add(" B  ");
             _ = fit.addRow(o, if (g.file.v.len > 0) g.file.v else "(built in)", whole);
-            put(o, &.{ "  ", g.as.v });
+            o.add("  ");
+            _ = fit.addRow(o, g.as.v, whole);
             if (g.found) |f| put(o, &.{ ": ", try p.number("", f.v), " found, ", try p.number("", if (g.listed) |l| l.v else null), " listed" });
             if (g.why.v.len > 0) o.add(": ");
             _ = fit.addRow(o, g.why.v, whole);
@@ -737,4 +740,27 @@ test "a key is masked before a row is cut, also one written with escapes" {
         try tst.expect(std.mem.indexOf(u8, o.items(), "echo [") != null);
         try tst.expect(std.mem.indexOf(u8, o.items(), "Q7d") == null);
     }
+}
+
+test "review: a file made by hand adds no row, and arguments of no use to a call do not hide its path" {
+    try expectView(
+        \\{"awl":"0.6.1","model":"m1","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.6.1","cwd":"/p","model":"m1","instructions":[{"as":"x\n10:00:09       9    1ms  bash    exit 0  make test","file":"","bytes":1,"state":"sent"}]}
+    , .instructions, 80, false,
+        \\Instructions given to the model
+        \\  10:00:00  start new
+        \\    sent          1 B  (built in)  x 10:00:09       9    1ms  bash    exit 0  make test
+        \\
+    );
+    try expectView(
+        \\{"awl":"0.6.1","model":"m1","cwd":"/p"}
+        \\{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"write","arguments":"{\"path\":\"b\",\"content\":\"x\",\"command\":[\"q\"]}"}}]}
+        \\{"awl":"tool","t":"2026-12-12T10:00:06.000Z","ms":1,"tool":"write","id":"a","status":"ok","by":"mode"}
+        \\{"role":"tool","tool_call_id":"a","content":"wrote b"}
+    , .files, 80, false,
+        \\Paths that write and edit wrote, and the calls that did
+        \\  b (as given: its folder is not recorded)  #1
+        \\  Commands, subagents, other tools and you can change files too: which ones is not recorded.
+        \\
+    );
 }
