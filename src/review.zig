@@ -689,6 +689,7 @@ test "a prompt is the user's words: awl's notes before it are left out, typed te
     for ([_][3][]const u8{
         .{ ",\"note_lines\":2", "[Mode is now auto: x]\\n\\ngo", "go" },
         .{ ",\"note_lines\":7", "[The user ran `a` in the shell:\\n]\\n\\nb\\n]\\n[Mode is x]\\n\\ngo]\\n\\non", "go]\\n\\non" },
+        .{ ",\"note_lines\":0", "[The user is right]\\n\\ngo", "[The user is right]\\n\\ngo" },
         .{ ",\"note_lines\":9", "[a]\\n\\ngo", "[a]\\n\\ngo" },
         .{ "", "[The user ran /undo. x]\\n[The user ran `a` in the shell:\\nb\\n]\\n\\ngo", "go" },
         .{ "", "[Plan mode is on: x]\\n\\ngo", "go" },

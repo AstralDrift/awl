@@ -87,8 +87,9 @@ class Session:
         self.n += 1
         notes = self.r.choice([[], [], [], [NOTES[0]], [NOTES[1]], NOTES[:2], NOTES[2:], NOTES]) if by != "awl" else []
         note = "\n".join(notes) + "\n\n" if notes else ""
-        self.record("prompt", by=by, note_lines=note.count("\n") or None if self.new else None)
-        self.say("user", note + f"prompt {self.n}\nmore ✓")
+        self.record("prompt", by=by, note_lines=note.count("\n") if self.new else None)
+        own = "[The user is right]\n\n" if self.new and self.r.random() < 0.1 else ""
+        self.say("user", note + own + f"prompt {self.n}\nmore ✓")
 
     def call(self):
         r = self.r

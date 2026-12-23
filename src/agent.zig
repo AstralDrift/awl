@@ -1032,8 +1032,7 @@ fn addUser(text: []const u8, by: []const u8) void {
 
 fn promptRecord(by: []const u8, note_lines: usize) void {
     const w = session.event("prompt", sys.wallMs()) orelse return;
-    w.print(",\"by\":\"{s}\"", .{by});
-    if (note_lines > 0) w.print(",\"note_lines\":{d}", .{note_lines});
+    w.print(",\"by\":\"{s}\",\"note_lines\":{d}", .{ by, note_lines });
     session.eventEnd();
 }
 
