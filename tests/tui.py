@@ -5075,6 +5075,16 @@ def approvals():
         check(tag + "a new guarded file the user approved is read-only to the next command", os.path.exists(os.path.join(t.d, "ran")) and got == "mine\n", got)
         t.close()
 
+    for view in ("detailed", "behind"):  # they show the call's whole text by themselves, with the project's path left out
+        d = os.path.realpath(tempfile.mkdtemp())
+        cmd = "cd /var/tmp\nls -d " + d
+        t = Term([bash(cmd)], d=d, AWL_VIEW=view)
+        check("approve, view %s: the question shows the command as it runs, the project's path too" % view, t.ask() and t.shown().endswith(cmd), t.screen()[-12:])
+        t.close()
+        t = Term([bash("\n".join("echo %d" % i for i in range(42)))], AWL_VIEW=view)
+        check("approve, view %s: a command taller than the window says how many rows it has" % view, t.ask() and any("42 rows: scroll up" in l for l in t.screen()), t.screen()[-8:])
+        t.close()
+
     t = Term([{"content": "\n".join("text %d" % i for i in range(60))}, dict(bash("touch unseen"), delay=1)], ("--full",), (24, 80))
     t.send(b"hi\r", 0.8)
     t.send(b"go\r", 0.3)

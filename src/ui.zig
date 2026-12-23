@@ -1943,7 +1943,6 @@ pub fn endMessage() void {
 
 var tool_name: [16]u8 = undefined;
 var tool_name_n: usize = 0;
-var tool_whole = false; // the detailed views have shown the call's whole text
 
 /// A call starts: one line, its name and what it is about (`text`: the command, the path). In the detailed views
 /// all of the text is under the name when one line does not hold it.
@@ -1957,17 +1956,16 @@ pub fn tool(name: []const u8, text: []const u8) void {
     @memcpy(tool_name[0..tool_name_n], name[0..tool_name_n]);
     const w = @as(usize, sys.termCols()) -| (name.len + 4);
     print("{s}▸ {s}{s} ", .{ accent(), name, reset() });
-    tool_whole = false;
+    const whole = !oneshot and inFull() and (fit.cols(text) > w or std.mem.indexOfScalar(u8, text, '\n') != null);
     if (oneshot) {
         const sm = cut(summary, w);
         putSafe(sm); // the summary is the model's command or path
         put(if (sm.len < summary.len) "…" else "");
     } else {
-        tool_whole = inFull() and (fit.cols(text) > w or std.mem.indexOfScalar(u8, text, '\n') != null);
-        if (!tool_whole) put(fit.row(text, w));
+        if (!whole) put(fit.row(text, w));
     }
     put("\n");
-    if (tool_whole) _ = askText(text);
+    if (whole) _ = askText(text);
     flush();
     diff_lines = 0;
     diffed = false;
@@ -2427,7 +2425,6 @@ pub fn request(text: []const u8, always: bool) void {
     }
     const cols: usize = sys.termCols();
     var sb: [1024]u8 = undefined;
-    if (!always and tool_whole) return;
     if (!always and text.len + tool_name_n + 5 <= @min(cols, sb.len) and plainAscii(text) and std.mem.eql(u8, shorten(text, &sb), text)) return;
     const n = askText(text);
     const foot = if (screen.on) panelRows() else 0; // the checklist under the view
