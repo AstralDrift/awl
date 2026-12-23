@@ -778,6 +778,7 @@ PY
 n=$(wc -l <"$LOG")
 err=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /skill:nope, please" 2>&1 >/dev/null | grep -c "no such skill"; echo "rc=${PIPESTATUS[0]}")
 [ "$err" = $'0\nrc=0' ] && [ "$(tail -1 "$LOG" | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["messages"][-1]["content"])')" = "fix it /skill:nope, please" ] && ok "-p with an unknown /skill:NAME in the middle: text, as before" || bad "unknown skill in the middle" "$err"
+n=$((n + 1))
 # the repository's /review: not in an untrusted folder (-p, --bg), the built-in runs; with --trust, the file
 (cd "$W/skp/sub" && "$AWL" -p "/review the last commit" >/dev/null 2>&1)
 (cd "$W/skp/sub" && "$AWL" --bg -p "/review in the background" >/dev/null 2>&1 </dev/null)
