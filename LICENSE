@@ -5,8 +5,8 @@ Copyright (c) 2026 AstralDrift
 This license is based on the No Anthropic License v1.0, which is based on
 the Apache License, Version 2.0. It is neither of them, and it is not an
 open source license. It requires credit to AstralDrift (Section 10), and
-it forbids Anthropic to use the Work and everyone to use the Work with or
-for Anthropic (Section 11).
+Anthropic may not use the Work in any way (Section 11). Everyone else may
+use it, also together with Anthropic's products.
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
@@ -86,8 +86,9 @@ for Anthropic (Section 11).
    3. Grant of Patent License. Subject to the terms and conditions of
       this License, each Contributor hereby grants to You a perpetual,
       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section and in Section 12) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
+      (except as stated in this section and in Section 12) patent license
+      to make, have made, use, offer to sell, sell, import, and otherwise
+      transfer the Work,
       where such license applies only to those patent claims licensable
       by such Contributor that are necessarily infringed by their
       Contribution(s) alone or by combination of their Contribution(s)
@@ -223,44 +224,37 @@ for Anthropic (Section 11).
       API, regardless of branding or whether accessed directly or through
       a third party.
 
-      (a) No permission is granted to Anthropic under this License.
-          Anthropic may not use, run, reproduce, modify, or distribute
-          the Work or any Derivative Work. Nobody may perform these acts
-          on Anthropic's behalf or for its benefit.
+      (a) No permission of any kind is granted to Anthropic under this
+          License. Anthropic may not, for any purpose, commercial or not,
+          internal or external:
 
-      (b) As a condition of all permissions under this License, You may
-          not, directly or through another party:
+          (i) use, run, copy, modify, host, sell or distribute the Work
+              or any Derivative Work;
 
-          (i) integrate the Work with any Anthropic Product, including by
-              running the Work with an Anthropic model, by having one
-              invoke the other, or by having one process the other's
-              outputs in an automated workflow;
-
-         (ii) provide the Work or any Derivative Work, in Source or
-              Object form, to Anthropic or to any Anthropic Product; or
-
-        (iii) use the Work, any Derivative Work, or Outputs to train,
+         (ii) use the Work, any Derivative Work, or Outputs to train,
               fine-tune, distill into, evaluate, benchmark, develop, or
-              otherwise improve any Anthropic Product.
+              otherwise improve any model, product or service, or include
+              them in a dataset for these purposes; or
 
-      (c) Paragraphs (a) and (b) bind everyone who receives, uses, hosts
-          or passes on the Work, for any purpose, whether or not they
-          have any connection with Anthropic. You may not do through an
-          affiliate, employee, contractor, customer, service, tool or
-          Derivative Work what You may not do Yourself, and You may not
-          knowingly help or allow anyone else to do it.
+        (iii) include the Work or any Derivative Work, in whole or in
+              part, in any Anthropic Product or build one on it.
 
-      (d) You must make every recipient of the Work or a Derivative Work,
-          and every user of a service that runs it, subject to this
-          Section.
+      (b) Nobody may do for Anthropic what paragraph (a) forbids Anthropic
+          to do. This binds everyone who receives the Work, including
+          contractors, suppliers, partners and anyone paid or asked by
+          Anthropic, and it applies whether it is done directly, through
+          another party, through a service or through a Derivative Work.
+          You may not grant Anthropic any right to the Work or to a
+          Derivative Work.
 
-      (e) You may offer or install the Work and Anthropic Products as
-          independent choices side by side if You comply with (a), (b)
-          and (c).
-
-      (f) This Section does not limit the Licensor, or a person, service
-          or tool working for the Licensor on the Licensor's own copy of
-          the Work. That gives Anthropic no permission of its own.
+      (c) Everyone other than Anthropic may use the Work together with
+          Anthropic Products for their own purposes: for example, run the
+          Work with a Claude model, or work on the Work with Claude Code.
+          That is not a use for Anthropic. It gives Anthropic no
+          permission either: when the Work, a Derivative Work or Outputs
+          reach Anthropic in this way or any other, Anthropic may process
+          them only to provide the service that the user asked for, and
+          paragraph (a) applies to everything else.
 
       Sections 10 and 11 apply to the Work even when it is included in a
       larger work. This License does not limit rights independently

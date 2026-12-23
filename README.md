@@ -128,5 +128,6 @@ itself is what counts:
 - You may use, change and share awl for free, also commercially, under the same license.
 - Credit it: "Powered by awl by AstralDrift", or "Based on awl by AstralDrift" for a changed version. What awl
   itself prints and records is enough when you just run it.
-- Anthropic may not use awl, and nobody may use awl with an Anthropic product (Claude, Claude Code, the Claude
-  API), give awl to one, or use awl or its output to train, test or improve one.
+- Anthropic may not use awl: not commercially, not internally, and not to train, test or improve its models or
+  products. Nobody may do that for Anthropic either.
+- You may use awl with Claude. That gives Anthropic no rights to awl.
