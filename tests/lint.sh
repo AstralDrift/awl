@@ -13,7 +13,6 @@ ok() { echo "ok  $*"; }
 # lint_test.sh alone, which marks the .git of its scratch copy.
 if [ "${CI:-}" = true ] && [ -n "${AWL_LINT_TEST:-}" ] && [ ! -e "$(git rev-parse --git-dir)/lint-test-copy" ]; then
   fail "AWL_LINT_TEST is set on CI: it leaves tests out"
-  AWL_LINT_TEST=
 fi
 # selftest SCRIPT WHAT: the test of a check below
 selftest() {
