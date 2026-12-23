@@ -6,10 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- awl is now under the [Open Together License 1.0](LICENSE) in place of the AstralDrift License v1.0: free for everyone,
-  built for open models. Nobody has to credit AstralDrift in a product any more, and no closed lab is named. AI labs whose
-  models are all open are welcome; one that keeps any model closed needs written permission. An open lab may train on
-  awl if the model stays open, also after the lab is sold, turns for-profit or closes. You can still use awl with any lab's models. v0.6.0 stays under the license it came with.
+- awl moves to the [Open Together License 1.0](LICENSE). Keep the license and copyright notice with
+  awl and identify changes. No product credit is required. You can connect awl to any model. Closed Labs
+  need written permission for their own use. Anyone training a model with awl or its outputs must keep
+  it open once offered to others. The same rule applies to covered derivatives. v0.6.0 keeps its
+  [original license](https://github.com/AstralDrift/awl/blob/v0.6.0/LICENSE).
 - A new look for what awl prints. Every call is one row: a mark, what it did, to what, what came of it, its time.
   A failure adds the lines that say why, a change its diff with the file's line numbers, the changed words marked and
   tints that fit your terminal's background (asked once; without an answer, or with 16 colors, signs and the

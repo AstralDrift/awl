@@ -122,17 +122,19 @@ These are small samples, run by awl's author, and awl had been tuned on the firs
 
 ## License
 
-Copyright (c) 2026 AstralDrift. awl is under the [Open Together License 1.0](LICENSE): free for everyone, built for
-open models. In short, and the license itself is what counts:
+Copyright (c) 2026 AstralDrift. The [Open Together License 1.0](LICENSE) allows personal and commercial
+use without license fees. Because it restricts Closed Labs, the license falls
+outside the [Open Source Definition](https://opensource.org/osd). awl is source-available.
 
-- **Everyone** may use, change, share and sell awl for free, for any purpose, at work too: people, companies, schools.
-  You do not have to credit anyone in your product; pass the license on with awl.
-- **AI labs whose models are all open** are welcome like everyone else. Open means that anyone can download the
-  weights for free, run them and change them. A model trained on awl has to stay open too,
-  even if the lab is sold, turns for-profit or closes its other models.
-- **AI labs that keep any model closed** need written permission to use awl, train on it or on what it writes, or
-  build it into a product. That ends when they open their models. People who work there may use awl for themselves.
-- **You can use awl with any lab's models.** That gives the lab no rights to awl.
-
-It is not an open source license as the Open Source Initiative defines one, because it treats closed labs
-differently. An AI lab that wants permission can [open an issue](https://github.com/AstralDrift/awl/issues).
+- **Using awl.** You can connect awl to any model. Running awl from your program or building software
+  with it leaves your own code under your own terms. Any copy of awl you ship keeps its license.
+- **Sharing awl.** You can modify and sell awl. Include the license and copyright notice and identify
+  your changes. Make that information available to users if you host awl. No product credit is required.
+- **AI labs.** Open Labs may use awl. Closed Labs need [written permission](https://github.com/AstralDrift/awl/issues)
+  for their own use. Section 4 grants it to Hugging Face and its subsidiaries. Employees may use awl
+  on their own behalf. Providers can process requests to deliver and secure your service.
+- **Training models.** Section 6 applies to everyone. If you train a model with awl or its outputs,
+  you must make the actual weights freely available to download, run, change and share when you first
+  offer the model to others, including through an API. A limited prerelease test can last up to 90 days.
+  The duty follows covered derivatives and survives a sale. Reporting a benchmark score is evaluation.
+  Using that score as a training reward counts as training.

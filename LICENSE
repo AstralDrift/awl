@@ -2,39 +2,43 @@ Open Together License 1.0
 
 Copyright (c) 2026 AstralDrift
 
-awl is for the people, and for open models: ones that anyone can download,
-inspect, change and run on their own machines. Everyone may use awl for free.
-So may every AI lab whose models are open. A lab that keeps models closed needs
-written permission, until it opens them.
+You can use awl at home or at work and connect it to any model. Closed
+Labs need written permission for their own use. If you train a model with
+awl, it must be Open when you offer it to others and stay Open after that.
 
 1. What you may do
 
-   Anyone who is not a Closed Lab may use, copy, change, share and sell awl,
-   for any purpose, at work too, for free. This covers the copyright in awl
-   and every patent claim of its contributors that awl itself needs. It is
-   worldwide and lasts as long as you keep to this license. The only limits
-   are in sections 2, 3 and 6.
+   Subject to section 3, you may use, copy, change, share and sell
+   awl worldwide for any purpose, including commercial use, without paying
+   license fees. These rights last while you comply with this license.
+
+   Each contributor grants these rights under their copyright and any
+   patent claims they can license that their contribution necessarily
+   infringes, alone or combined with awl as it stood when they contributed
+   it. The patent grant covers making, having made, using, offering to sell,
+   selling, importing and otherwise transferring awl.
 
 2. What you must do
 
-   When you pass on awl or a changed version, or offer it to others as a
-   service, include this license with its copyright line, say so if you
-   changed awl, and pass it on under this license only. Apart from that line,
-   you do not have to credit anyone in your product.
+   When you distribute awl or a changed version, keep it under this
+   license, include the license and copyright notice, and identify any
+   changes you made. If you offer awl as a service, make the same information
+   available to users. No product credit is required.
 
 3. AI labs
 
    An Open Lab has the same rights as everyone else. A Closed Lab gets no
    rights under this license without Written Permission, apart from what
-   section 5 says. Without it, a Closed Lab may not, for any purpose:
+   section 5 says. Outside those permissions, a Closed Lab may not:
 
    a) use, run, copy, change, host, sell or share awl;
    b) use awl, or what awl writes and records, to train, distill, test or
       improve a model, product or service, or put it in a dataset for that;
    c) make awl part of a product or service.
 
-   Nobody may do these things for a Closed Lab, or supply it with awl or
-   with what awl writes for them. Making something public for everyone, or
+   The same exceptions apply when you act for a Closed Lab. Otherwise,
+   you may not do these things for it or supply it with awl or what awl
+   writes for it. Making something public for everyone, or
    selling your own products to customers in general, is not supplying a
    Closed Lab, unless it is done to get around this section.
 
@@ -74,7 +78,9 @@ written permission, until it opens them.
 
    A model is "offered" also when others can use it only through a hosted
    service or inside a product. A test with a limited group for up to 90 days
-   before release does not count.
+   before release does not count. The 90 days start with the first external
+   test of that model. Renaming the test or changing testers does not
+   restart the clock.
 
    A model is "Open" while all of this is true, whoever made, owns or offers
    it:
@@ -87,7 +93,9 @@ written permission, until it opens them.
 
    An "Open Lab" is an AI Lab whose own models are all Open while it offers
    them. An AI Lab that has offered no model yet is an Open Lab if it has
-   publicly promised this.
+   publicly promised this. A lab that opens previously closed weights
+   qualifies from the day it meets these requirements. That does not
+   authorize earlier use.
 
    A "Closed Lab" is an AI Lab that is not an Open Lab. Whoever works for a
    Closed Lab is part of it for that work, and free to use awl for
@@ -102,19 +110,27 @@ written permission, until it opens them.
 
 5. Using awl with a lab's models and services
 
-   You may use awl with any model or service, also one of a Closed Lab: run
-   it with a hosted model, work on it with a coding assistant, keep it on a
-   code hosting site. The lab may process what that service to you needs, and
-   nothing more. It gets no other right to awl or to what awl writes, and may
-   not train on either. You are not responsible for what a lab does against
-   this license.
+   You may use awl with any model or service, including a Closed Lab's
+   hosted model, coding assistant or code hosting service. The provider
+   may process awl and what it writes and records only as needed to provide
+   and secure that service for you. This includes necessary storage,
+   temporary caching and security logs for as long as needed. This
+   permission does not cover training or product improvement. You are
+   not responsible for a provider's independent violations.
 
 6. Training with awl
 
-   Whoever has the rights in section 1 may also use awl and what it writes to
-   train or improve a model, on one condition: that model, and every model
-   made from it, is Open from the day it is first offered to others, and
-   stays Open, whoever owns or offers it.
+   Anyone with the rights in section 1 may use awl or what it writes and
+   records to train or improve a model. That model and every model made
+   from it must each be Open from the day it is first offered to others
+   and stay Open, whoever owns or offers it. Section 4 defines an offer.
+
+   Training includes using awl itself or what it writes and records as
+   training data, or deliberately using either to generate, select, label
+   or score examples used to update a model. This includes synthetic tasks,
+   solutions, agent traces and training rewards. Writing software or
+   evaluating a model alone does not count. Reporting a benchmark score
+   is evaluation. Feeding it back as a training reward counts as training.
 
    Whoever passes on such a model, by publishing its weights, selling it or in
    any other way, does so only on terms that bind everyone who gets it to this
@@ -124,8 +140,7 @@ written permission, until it opens them.
    "Made from it" means that it starts from that model's weights, for example
    by more training, fine-tuning or merging, or that it was trained on that
    model's answers in order to copy its abilities. Other models are not
-   affected. Using awl as a tool, for example to write code or to measure a
-   model, does not make a model one that was trained on awl.
+   affected.
 
    This duty does not end. It stays when a lab changes its owner, its legal
    form or its purpose, for example from a nonprofit to a company for profit,
@@ -133,8 +148,9 @@ written permission, until it opens them.
 
 7. What awl writes for you
 
-   The Owner claims no ownership of it. It is yours to use, within
-   sections 3 and 6.
+   The Owner claims no ownership of your work just because you used awl.
+   You may use what awl writes and records subject to sections 3 and 6
+   and any rights in material it contains.
 
 8. Contributions
 
@@ -151,9 +167,10 @@ written permission, until it opens them.
    affected. Whoever sues someone claiming that awl infringes a patent loses
    the patent rights given here.
 
-   If an organization becomes a Closed Lab, its rights end. They come back
-   when it no longer is one, for example because it opened its models or a
-   Closed Lab sold it.
+   While an organization is a Closed Lab, it has only the permissions
+   described in sections 3 and 5. When it stops being a Closed Lab, it
+   regains the rights it lost solely because of that status. This does
+   not cure a separate breach or restore terminated patent rights.
 
    If a court finds part of this license invalid, the rest stands, and
    section 3 applies as far as the law allows.
