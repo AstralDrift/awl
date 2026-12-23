@@ -139,7 +139,7 @@ const Chunk = struct {
 
 var scratch: [256 * 1024]u8 = undefined;
 
-pub const Error = http.Error || error{ Status, Server };
+pub const Error = http.Error || error{ Status, Server, Budget }; // Budget: agent.zig's, a request the run's token budget has no room for
 
 /// Status/error detail for the last failure (for messages).
 pub var detail: [512]u8 = undefined;
@@ -336,6 +336,12 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     }
 }
 
+/// A token count as the server gave it, 32 bits at most: every sum and product made of counts (the
+/// budget, the meter, the context's share) stays far inside 64.
+fn tokenCount(n: Int(u64)) u64 {
+    return @min(n.v, std.math.maxInt(u32));
+}
+
 fn event(data: []const u8, t: *Turn) Error!void {
     var fba = std.heap.FixedBufferAllocator.init(&scratch);
     // An event bigger than the scratch (a server that sends whole tool arguments in one delta,
@@ -355,15 +361,15 @@ fn event(data: []const u8, t: *Turn) Error!void {
         return error.Server;
     }
     if (c.usage) |u| {
-        t.prompt_tokens = u.prompt_tokens.v;
-        t.completion_tokens = u.completion_tokens.v;
+        t.prompt_tokens = tokenCount(u.prompt_tokens);
+        t.completion_tokens = tokenCount(u.completion_tokens);
         if (u.completion_tokens_details) |d| {
-            if (d.reasoning_tokens) |x| t.reasoning_tokens = x.v;
+            if (d.reasoning_tokens) |x| t.reasoning_tokens = tokenCount(x);
         }
         if (u.prompt_tokens_details) |d| {
-            if (d.cached_tokens) |x| t.cached_tokens = x.v;
+            if (d.cached_tokens) |x| t.cached_tokens = tokenCount(x);
         }
-        if (u.prompt_cache_hit_tokens) |x| t.cached_tokens = x.v;
+        if (u.prompt_cache_hit_tokens) |x| t.cached_tokens = tokenCount(x);
     }
     for (c.choices) |ch| {
         const d = ch.delta;
@@ -1130,6 +1136,10 @@ test "event accumulates content and split tool calls" {
     try std.testing.expectEqual(@as(u64, 64), t.cached_tokens);
     try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":4,\"prompt_tokens_details\":null,\"prompt_cache_hit_tokens\":80}}", &t);
     try std.testing.expectEqual(@as(u64, 80), t.cached_tokens);
+    // no count overflows the sums made of it
+    try event("{\"choices\":[],\"usage\":{\"prompt_tokens\":18446744073709551615,\"completion_tokens\":9223372036854775808,\"completion_tokens_details\":{\"reasoning_tokens\":18446744073709551615},\"prompt_tokens_details\":{\"cached_tokens\":18446744073709551615}}}", &t);
+    for ([_]u64{ t.prompt_tokens, t.completion_tokens, t.reasoning_tokens, t.cached_tokens }) |n| try std.testing.expectEqual(@as(u64, 4294967295), n);
+    t.reasoning_tokens = 0;
     // Gemini: whole calls without an index, ids empty, the signature on the first one
     try event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"},\"extra_content\":{\"google\":{\"thought_signature\":\"c2ln\"}}},{\"id\":\"\",\"function\":{\"name\":\"grep\",\"arguments\":\"{}\"}}]}}]}", &t);
     try std.testing.expectEqual(@as(usize, 4), t.n);

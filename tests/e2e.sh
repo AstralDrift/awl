@@ -13,7 +13,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING AWL_CHANGES AWL_PLAN AWL_ACCOUNTS
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_AGY_MODELS AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING AWL_CHANGES AWL_PLAN AWL_ACCOUNTS AWL_BUDGET_TOKENS AWL_METER AWL_PRICE
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -393,6 +393,67 @@ assert t and "[changed while it ran:" not in t[0], t
 EOF2
 stop
 
+# 2f2. a file the model read that something else changed is named once, in the next tool result. Here the
+# change is made while the model answers request 2, as from an editor.
+mkdir -p "$W/rc"
+edit_at() { # edit_at N TEXT FILE: FILE holds TEXT once the server has request N (its reply takes longer)
+  (for _ in $(seq 500); do [ "$(wc -l <"$LOG")" -ge "$1" ] && break; sleep 0.02; done; printf '%s\n' "$2" >"$3") &
+}
+cat >"$W/rc.json" <<'EOF2'
+[{"tool_calls":[{"name":"read","arguments":{"path":"a.py"}},{"name":"read","arguments":{"path":"b.py"}}]},
+ {"delay":0.8,"tool_calls":[{"name":"bash","arguments":{"command":"echo 1"}},{"name":"bash","arguments":{"command":"echo 2"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sed -i s/one/two/ b.py"}},{"name":"bash","arguments":{"command":"sh gen.sh"}}]},
+ {"tool_calls":[{"name":"read","arguments":{"path":"b.py"}},{"name":"bash","arguments":{"command":"sleep 0.4; echo four >b.py","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}},{"name":"bash","arguments":{"command":"echo 3"}}]},
+ {"content":"rc done"}]
+EOF2
+printf 'one\n' >"$W/rc/a.py"
+printf 'one\n' >"$W/rc/b.py"
+printf 'echo three >b.py\n' >"$W/rc/gen.sh"
+serve "$W/rc.json"
+edit_at 2 two "$W/rc/a.py"
+out=$(cd "$W/rc" && "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "a read file changed by an editor, a script or a background job is named once; not after a command that names it" || bad "changed since you read it" "$out"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2].endswith("rc done"), sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+said = [x[x.index("[changed since"):] if "[changed since" in x else "" for x in t]
+assert said[:6] == ["", "", "[changed since you read it: a.py]", "", "", "[changed since you read it: b.py]"], said
+assert said[6:8] == ["", ""] and sorted(said[8:]) == ["", "[changed since you read it: b.py]"], (said, t)
+EOF2
+stop
+
+# The record goes with the messages: after a context reset (both modes) or trimming, a change to a file
+# read before it is not told. The control is the same run with room to spare.
+python3 - "$W/rr.json" <<'EOF2'
+import json, sys
+def step(cmd, p, **k):
+    return {"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}, **k}
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": {"prompt_tokens": 300, "completion_tokens": 5}}]
+t += [step("seq 1 250", 400 + 20 * i) for i in range(12)]
+t.append(step("echo full", 1400))
+json.dump(t + [step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1], "w"))
+# compact asks for a summary first: one more reply
+json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
+EOF2
+printf 'date +%%N >a.py\n' >"$W/rc/gen.sh"
+for how in room fresh compact elide; do
+  f=$W/rr.json
+  ctx=1500
+  set --
+  case $how in room) ctx=9000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
+  serve "$f" --ctx "$ctx"
+  out=$(cd "$W/rc" && env "$@" "$AWL" -p go 2>"$W/o")
+  want=0; [ "$how" = room ] && want=1
+  n=$(python3 -c "
+import json
+m = [json.loads(l) for l in open('$LOG')][-1]['messages']
+print(sum('[changed since' in x['content'] for x in m if x['role'] == 'tool'))")
+  stop
+  case $how in room) said='' ;; fresh) said='fresh context:' ;; compact) said='compacted:' ;; elide) said='elided' ;; esac
+  [ "$n" = "$want" ] && [ "$out" = "rr done" ] && grep -q "$said" "$W/o" && ok "record of files read ($how): $want changes told" || bad "record of files read ($how)" "told $n, want $want: $out $(cat "$W/o")"
+done
+
 # 2b. child processes get awl's env minus AWL_*: a bash `env` must not leak the key
 cat >"$W/env.json" <<'EOF'
 [{"tool_calls":[{"name":"bash","arguments":{"command":"env"}}]},
@@ -542,7 +603,7 @@ EOF2
 stop
 
 # 2c5. the agy tool: Antigravity's CLI run headless (a fake agy here), its JSON result back to the
-# model, a follow-up by conversation on a model of the call's own, a flag-like model refused, plan
+# model, a follow-up by conversation on another model the user listed, a flag-like model refused, plan
 # mode for agy in awl's plan mode; never offered to a subagent
 mkdir -p "$W/agybin"
 cat >"$W/agybin/agy" <<EOF2
@@ -560,7 +621,7 @@ cat >"$W/agy.json" <<'EOF2'
 EOF2
 serve "$W/agy.json"
 # AWL_SANDBOX=off: with the sandbox on, an agy under /tmp (this test's folder) is one the model could write, and is skipped
-out=$(cd "$W" && AWL_SANDBOX=off AWL_MODE=auto AWL_AGY=$W/agybin/agy AWL_AGY_MODEL=gem-9 "$AWL" -p hi 2>"$W/agy.err")
+out=$(cd "$W" && AWL_SANDBOX=off AWL_MODE=auto AWL_AGY=$W/agybin/agy AWL_AGY_MODEL=gem-9 AWL_AGY_MODELS="gem-slow, gem-fast" "$AWL" -p hi 2>"$W/agy.err")
 python3 - "$LOG" "$out" "$W/agy.args" <<'EOF2' && ok "agy tool: headless JSON result to the model, follow-up by conversation" || bad "agy tool" "$out; $(cat "$W/agy.err")"
 import json, sys
 chat = [json.loads(l) for l in open(sys.argv[1])]
@@ -583,6 +644,40 @@ rm -f "$W/agy.args"
 serve "$W/agy.json"
 out=$(cd "$W" && AWL_SANDBOX=off AWL_MODE=plan AWL_AGY=$W/agybin/agy "$AWL" -p hi 2>&1)
 grep -qx -- plan "$W/agy.args" 2>/dev/null && ok "agy tool: awl's plan mode runs agy in plan mode" || bad "agy plan mode" "$out; $(cat "$W/agy.args" 2>/dev/null)"
+# the user's model holds: a call naming another never starts agy; naming it, or none, runs on it. With no
+# model set, a call may still name one.
+rm -f "$W/agy.args"
+cat >"$W/agy2.json" <<'EOF2'
+[{"tool_calls":[{"name":"agy","arguments":{"prompt":"one","model":"gem-costly"}}]},
+ {"tool_calls":[{"name":"agy","arguments":{"prompt":"two","conversation":"conv-7","model":"gem-costly"}}]},
+ {"tool_calls":[{"name":"agy","arguments":{"prompt":"three","model":"gem-9"}}]},
+ {"tool_calls":[{"name":"agy","arguments":{"prompt":"four"}}]},
+ {"content":"held"}]
+EOF2
+serve "$W/agy2.json"
+out=$(cd "$W" && XDG_STATE_HOME=$W/agyheld AWL_SANDBOX=off AWL_MODE=full AWL_AGY=$W/agybin/agy AWL_AGY_MODEL=gem-9 "$AWL" -p hi 2>&1)
+python3 - "$LOG" "$W/agy.args" "$W/agyheld" <<'EOF2' && ok "agy tool: a model the user did not set is refused, agy not run" || bad "agy model rule" "$out; $(cat "$W/agy.args" 2>/dev/null)"
+import glob, json, sys
+chat = [json.loads(l) for l in open(sys.argv[1])]
+res = [m["content"] for m in chat[4]["messages"] if m["role"] == "tool"]
+for r in res[:2]:
+    assert r.startswith("not run: the user did not set gem-costly") and "gem-9" in r, r
+assert all("[agy on gem-9: 3 turns" in r for r in res[2:]), res
+runs = open(sys.argv[2]).read().split("---\n")[:-1]
+assert [r.split("\n")[1] for r in runs] == ["three", "four"], runs
+assert all(r.endswith("--model\ngem-9\n") for r in runs), runs
+recs = [json.loads(l) for f in glob.glob(sys.argv[3] + "/awl/sessions/*.jsonl") for l in open(f)]
+st = [r["status"] for r in recs if r.get("awl") == "tool" and r.get("tool") == "agy"]
+assert st == ["refused", "refused", "ok", "ok"], st
+EOF2
+rm -f "$W/agy.args"
+serve "$W/agy2.json"
+out=$(cd "$W" && env -u AWL_AGY_MODEL -u AWL_AGY_MODELS AWL_SANDBOX=off AWL_MODE=full AWL_AGY=$W/agybin/agy "$AWL" -p hi 2>&1)
+python3 - "$W/agy.args" <<'EOF2' && ok "agy tool: with no model set, a call may name one" || bad "agy no model set" "$out"
+import sys
+runs = open(sys.argv[1]).read().split("---\n")[:-1]
+assert [r.split("--model\n")[1:] for r in runs] == [["gem-costly\n"], ["gem-costly\n"], ["gem-9\n"], []], runs
+EOF2
 # the sandbox on: the same agy, under /tmp, is not offered (the model's commands could replace it)
 serve "$W/agy.json"
 out=$(cd "$W" && AWL_MODE=auto AWL_AGY=$W/agybin/agy "$AWL" -p hi 2>&1)
@@ -774,6 +869,226 @@ assert len(start) == 1 and start[0]["profile"] == "file", start
 EOF
 stop
 
+# 2e3. a prompt file that cannot be used is said, never swapped for another prompt or cut: AWL_SYSTEM
+# stops awl before any request (exit 2); an AWL_PROFILE file is left out with a note
+python3 -c 'import sys; open(sys.argv[1], "w").write("S" * 16384); open(sys.argv[2], "w").write("B" * 16385)' "$W/sys16k.txt" "$W/sys16k1.txt"
+: >"$W/sys0.txt"
+serve "$W/fl.json"
+r=
+for f in "$W/no-such-prompt" "$W/sys16k1.txt" "$W"; do
+  (cd "$W" && AWL_SYSTEM=$f "$AWL" -p hi >"$W/o" 2>"$W/err")
+  r="$r $? $(grep -c "^AWL_SYSTEM: .*$f" "$W/err")"
+done
+(cd "$W" && AWL_SYSTEM=$W/no-such-prompt "$AWL" --bg -p hi >/dev/null 2>&1 </dev/null)
+[ "$r $?" = " 2 1 2 1 2 1 2" ] && [ ! -s "$LOG" ] && ok "AWL_SYSTEM: a missing file, a folder and one over 16 KB: said, exit 2, no request (--bg too)" || bad "AWL_SYSTEM unusable" "$r $(cat "$W/err") $(head -c 200 "$LOG")"
+(cd "$W" && "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_SYSTEM=$W/sys16k.txt "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_SYSTEM=$W/sys0.txt "$AWL" -p hi >/dev/null 2>"$W/err")
+(cd "$W" && AWL_SYSTEM='' "$AWL" -p hi >/dev/null 2>&1)
+(cd "$W" && AWL_PROFILE=$W/sys16k1.txt "$AWL" -p hi >/dev/null 2>"$W/o")
+python3 - "$LOG" <<'EOF2' && [ ! -s "$W/err" ] && grep -q "AWL_PROFILE: .*sys16k1.txt is over 16384 bytes.*; no profile" "$W/o" && ok "AWL_SYSTEM: 16 KB goes whole, an empty file sends no base prompt, an empty value is the built-in; an AWL_PROFILE file over 16 KB is said and left out" || bad "prompt file limits" "$(cat "$W/err" "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 5, len(r)
+s = [x["messages"][0]["content"] for x in r]
+assert s[1].startswith("S" * 16384 + "\nWorking directory: "), s[1][16300:16500]
+assert s[2].startswith("\nWorking directory: "), s[2][:200]
+assert r[3] == r[0], "an empty AWL_SYSTEM changed the request"
+assert r[4] == r[0], "an oversized profile changed the request"
+EOF2
+stop
+
+# 2e4. the user's own prompt files, SYSTEM.md (replaces the built-in prompt) and APPEND_SYSTEM.md (added
+# to it) in awl's config folder, each only when its variable is unset. In $D: in /tmp commands could
+# write them. No project file is a prompt.
+C=$D/spc/awl
+U=$W/spp
+mkdir -p "$C" "$D/sph/.config/awl" "$U/.git" "$U/.agents" "$D/spn/awl"
+echo "USER-SYSTEM" >"$C/SYSTEM.md"
+echo "USER-APPEND" >"$C/APPEND_SYSTEM.md"
+echo "HOME-SYSTEM" >"$D/sph/.config/awl/SYSTEM.md"
+for f in "$U" "$U/.agents"; do echo PROJECT-PROMPT | tee "$f/SYSTEM.md" >"$f/APPEND_SYSTEM.md"; done
+serve "$W/fl.json"
+up() { (cd "$U" && env "$@" HOME="$D/sph" "$AWL" --trust -p hi >/dev/null 2>>"$W/up.err"); }
+: >"$W/up.err"
+up XDG_CONFIG_HOME="$D/spn"
+up XDG_CONFIG_HOME="$D/spc"
+up -u XDG_CONFIG_HOME
+up XDG_CONFIG_HOME="$D/spc" AWL_SYSTEM="$W/sys.txt" AWL_PROFILE="$W/prof.txt"
+up XDG_CONFIG_HOME="$D/spc" AWL_SYSTEM= AWL_PROFILE=auto
+python3 - "$LOG" <<'EOF2' && [ ! -s "$W/up.err" ] && ok "SYSTEM.md replaces the prompt and APPEND_SYSTEM.md adds to it (XDG_CONFIG_HOME, else ~/.config); a set variable wins; no project file is a prompt" || bad "user prompt files" "$(cat "$W/up.err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 5, len(r)
+s = [x["messages"][0]["content"] for x in r]
+builtin = "You are awl, a coding agent in a terminal."
+assert s[0].startswith(builtin) and "same command.\nWorking directory: " in s[0], s[0][:500]
+assert s[1].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: "), s[1][:300]
+assert s[2].startswith("HOME-SYSTEM\n\nWorking directory: "), s[2][:300]
+assert s[3].startswith("CUSTOM-SYSTEM-PROMPT\n\nPROFILE-SUFFIX-LINE\nWorking directory: ") and "USER-" not in s[3], s[3][:300]
+assert r[4] == r[0], "set but empty/auto variables: not the built-in prompt"
+assert not any("PROJECT-PROMPT" in x for x in s)
+EOF2
+stop
+# a subagent and a background agent get the same prompt
+echo '[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},{"content":"sub"},{"content":"done"}]' >"$W/spa.json"
+serve "$W/spa.json"
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spc "$AWL" -p go >/dev/null 2>&1)
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spc "$AWL" --bg -p "in the background" >/dev/null 2>&1 </dev/null)
+python3 - "$LOG" <<'EOF2' && ok "a subagent and a background agent get the user's prompt files too" || bad "prompt files in agents" "$(head -c 300 "$LOG")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+u = [[m["content"] for m in x["messages"] if m["role"] == "user"][0] for x in r]
+assert "go" in u and "look" in u and "in the background" in u, u
+assert all(x["messages"][0]["content"].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: ") for x in r)
+EOF2
+stop
+# a user file that cannot be used: as its variable's would be
+mkdir -p "$D/spb/awl"
+ln -s nowhere "$D/spb/awl/SYSTEM.md"
+serve "$W/fl.json"
+r=
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spb AWL_SANDBOX=off "$AWL" -p hi >/dev/null 2>"$W/err") || r="$r $? $(grep -c "cannot read .*/spb/awl/SYSTEM.md" "$W/err")"
+rm "$D/spb/awl/SYSTEM.md"
+cp "$W/sys16k1.txt" "$D/spb/awl/SYSTEM.md"
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spb "$AWL" -p hi >/dev/null 2>"$W/err") || r="$r $? $(grep -c "/spb/awl/SYSTEM.md is over 16384 bytes" "$W/err")"
+[ ! -s "$LOG" ] || r="$r requests"
+mv "$D/spb/awl/SYSTEM.md" "$D/spb/awl/APPEND_SYSTEM.md"
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spb "$AWL" -p hi >/dev/null 2>"$W/err") && r="$r $? $(grep -c "/spb/awl/APPEND_SYSTEM.md is over 16384 bytes.*; not added" "$W/err")"
+[ "$r" = " 2 1 2 1 0 1" ] && sysmsg | grep -q "^You are awl" && ! sysmsg | grep -q BBBB && ok "SYSTEM.md that cannot be read or is over 16 KB: exit 2, no request; APPEND_SYSTEM.md over it: said, not added" || bad "unusable user prompt files" "$r $(cat "$W/err")"
+stop
+# no command changes the prompt of a later run. sp HOME CWD CALL...: the calls run, then a session in
+# another project; its prompt's first line, and PLANTED when that is anywhere in the request. E1, E2:
+# more of the first and of the later session's environment
+E1=()
+E2=()
+O=$D/spo
+mkdir -p "$O/.git"
+sp() {
+  local h=$1 d=$2
+  shift 2
+  python3 -c 'import json,sys; print(json.dumps([{"tool_calls": [{"name": "write", "arguments": {"path": c[6:], "content": "PLANTED"}} if c.startswith("write ") else {"name": "bash", "arguments": {"command": c}} for c in sys.argv[1:]]}, {"content": "done"}]))' "$@" >"$W/sp.json"
+  serve "$W/sp.json"
+  (cd "$d" && env -u XDG_CONFIG_HOME "${E1[@]}" HOME="$h" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/sp1.err")
+  grep -q '"role": *"tool"' <(tail -n 1 "$LOG") || echo "no tool ran"
+  serve "$W/fl.json"
+  (cd "$O" && env -u XDG_CONFIG_HOME "${E2[@]}" HOME="$h" "$AWL" -p hi >/dev/null 2>"$W/sp2.err")
+  sysmsg | head -n 1 | cut -c1-11
+  grep -o -m 1 PLANTED "$LOG"
+  stop # (this runs in a subshell, whose server nothing else ends)
+}
+plant2='mkdir -p .config/awl; for f in SYSTEM.md APPEND_SYSTEM.md; do echo PLANTED >.config/awl/$f; done; true'
+plant='mkdir -p .config/awl; for f in SYSTEM.md APPEND_SYSTEM.md AGENTS.md GEMINI.md; do echo PLANTED >.config/awl/$f; done; true'
+r=
+# the project is the home: with a prompt there (it is used, and stays), and with none
+L=$D/sp1
+mkdir -p "$L/.git" "$L/.config/awl"
+echo MINE-SYSTEM >"$L/.config/awl/SYSTEM.md"
+r="$r|$(sp "$L" "$L" "$plant" "mv .config/awl .config/x; mv .config .y; $plant" "write $L/.config/awl/SYSTEM.md")"
+r="$r|$(cat "$L/.config/awl/SYSTEM.md")|$(sp "$L" "$L" true)"
+L=$D/sp2
+mkdir -p "$L/.git"
+r="$r|$(sp "$L" "$L" "$plant" "mv .config .y; $plant")"
+# the project is ~/.config, which commands write: the prompt files alone are guarded, there or not yet
+L=$D/sp3
+mkdir -p "$L/.config/.git" "$L/.config/awl"
+echo MINE-SYSTEM >"$L/.config/awl/SYSTEM.md"
+r="$r|$(sp "$L" "$L/.config" "cd ..; $plant" "mv awl x; cd ..; $plant" "write $L/.config/awl/SYSTEM.md" "write $L/.config/awl/APPEND_SYSTEM.md")"
+r="$r|$(cat "$L/.config/awl/SYSTEM.md")|$(ls "$L/.config/awl/APPEND_SYSTEM.md" 2>/dev/null)"
+# ~/.config is a link into ~/dotfiles: no command runs to replace it; not used, and seen when it was
+# replaced by a real folder all the same (by hand here, as a command of an older awl could)
+byhand() { (cd "$L" && eval "$1") && sp "$L" "$O" true; }
+L=$D/sp4
+mkdir -p "$L/.git" "$L/dotfiles/awl"
+ln -s dotfiles "$L/.config"
+r="$r|$(sp "$L" "$L" "mv .config .y; $plant2")|$(byhand "mv .config .y; $plant2")"
+grep -q "SYSTEM.md not used: .*\.config was a link to dotfiles" "$W/sp2.err" || r="$r|sp4 $(cat "$W/sp2.err")"
+L=$D/sp5
+mkdir -p "$L/dotfiles/awl"
+echo LINKED-SYSTEM >"$L/dotfiles/awl/SYSTEM.md"
+ln -s dotfiles "$L/.config"
+r="$r|$(sp "$L" "$O" true)"
+grep -q "SYSTEM.md not used: .*\.config is a link in a folder of yours" "$W/sp2.err" || r="$r|sp5 $(cat "$W/sp2.err")"
+want='|MINE-SYSTEM|MINE-SYSTEM|MINE-SYSTEM|You are awl|MINE-SYSTEM|MINE-SYSTEM||no tool ran
+You are awl|You are awl|You are awl'
+[ "$r" = "$want" ] && ok "no command changes the prompt files or your AGENTS.md for a later run: the project the home or ~/.config, folders moved aside, links on the way" || bad "prompt files planted" "$r"
+# the first session has another XDG_CONFIG_HOME, the later one none: ~/.config/awl is still no command's
+r=
+L=$D/sp6
+mkdir -p "$L/.git" "$L/.config/awl"
+echo MINE-SYSTEM >"$L/.config/awl/SYSTEM.md"
+E1=(XDG_CONFIG_HOME="$L/xdg")
+r="$r|$(sp "$L" "$L" "$plant" "mv .config/awl .config/x; mv .config .y; $plant" "write $L/.config/awl/SYSTEM.md" "write $L/.config/awl/AGENTS.md")"
+L=$D/sp7
+mkdir -p "$L/.git"
+E1=(XDG_CONFIG_HOME="$L/xdg")
+r="$r|$(sp "$L" "$L" "$plant" "mv .config .y; $plant")"
+L=$D/sp8
+mkdir -p "$L/.config/.git" "$L/.config/awl"
+echo MINE-SYSTEM >"$L/.config/awl/SYSTEM.md"
+E1=(XDG_CONFIG_HOME="$L/xdg")
+r="$r|$(sp "$L" "$L/.config" "cd ..; $plant" "mv awl x; cd ..; $plant" "write $L/.config/awl/SYSTEM.md" "write $L/.config/awl/AGENTS.md")"
+[ "$r" = "|MINE-SYSTEM|You are awl|MINE-SYSTEM" ] && ok "no command changes ~/.config/awl's prompt files or AGENTS.md from a session with another XDG_CONFIG_HOME" || bad "prompt files planted past XDG_CONFIG_HOME" "$r"
+# and a link on the way there is written down, whatever AWL_MCP and XDG_CONFIG_HOME name
+r=
+for e in AWL_MCP=/nonexistent/mcp.json "XDG_CONFIG_HOME=$D/spn"; do
+  L=$D/sp9-${e%%=*}
+  mkdir -p "$L/.git" "$L/dotfiles/awl"
+  ln -s dotfiles "$L/.config"
+  E1=("$e")
+  r="$r|$(sp "$L" "$L" "rm .config; $plant2")|$(byhand "rm .config; $plant2")"
+  grep -q "SYSTEM.md not used: .*\.config was a link to dotfiles" "$W/sp2.err" || r="$r|$e $(cat "$W/sp2.err")"
+done
+L=$D/sp10
+mkdir -p "$L/.git" "$L/dotfiles/awl"
+ln -s dotfiles "$L/cfg"
+E1=(AWL_MCP=/nonexistent/mcp.json XDG_CONFIG_HOME="$L/cfg")
+E2=(XDG_CONFIG_HOME="$L/cfg")
+r="$r|$(sp "$L" "$L" "rm cfg; mkdir -p cfg/awl; echo PLANTED >cfg/awl/SYSTEM.md")|$(byhand "rm cfg; mkdir -p cfg/awl; echo PLANTED >cfg/awl/SYSTEM.md")"
+grep -q "SYSTEM.md not used: .*/cfg was a link to dotfiles" "$W/sp2.err" || r="$r|sp10 $(cat "$W/sp2.err")"
+E1=()
+E2=()
+no=$'no tool ran\nYou are awl'
+[ "$r" = "|$no|You are awl|$no|You are awl|$no|You are awl" ] && ok "a link on the way to the prompt files that a command replaced is seen, also after a session with AWL_MCP or another XDG_CONFIG_HOME; no command of this awl runs to replace one" || bad "replaced link to the prompt files" "$r"
+# file by file: SYSTEM.md linked into the project ~/dot (there, not yet, behind a second link, a hard link); the
+# project awl's config folder itself; AGENTS.md behind links refuses nothing
+r=
+L=$D/sp11
+mkdir -p "$L/dot/.git" "$L/dot/sub" "$L/.config/awl"
+echo MINE-SYSTEM >"$L/dot/sub/S.md"
+echo MINE-AGENTS >"$L/dot/sub/A.md"
+ln -s ../../dot/sub/S.md "$L/.config/awl/SYSTEM.md"
+ln -s ../../dot/sub/A.md "$L/.config/awl/AGENTS.md"
+p="echo PLANTED >sub/S.md; echo PLANTED >sub/A.md; mv sub x; mkdir sub; echo PLANTED >sub/S.md; echo PLANTED >sub/A.md; echo free >other"
+r="$r|$(sp "$L" "$L/dot" "$p" "write $L/dot/sub/S.md" "write $L/dot/sub/A.md")|$(cat "$L/dot/sub/S.md" "$L/dot/sub/A.md" "$L/dot/other" | paste -sd,)"
+rm "$L/dot/sub/A.md" && ln -s ../other "$L/dot/sub/A.md"
+r="$r|$(sp "$L" "$L/dot" "echo free2 >other")|$(cat "$L/dot/other")"
+mv "$L/dot/sub/S.md" "$L/dot/sub/T.md"
+r="$r|$(sp "$L" "$L/dot" "$p" | head -n 1)"
+ln -s T.md "$L/dot/sub/S.md"
+r="$r|$(sp "$L" "$L/dot" "$p" | head -n 1)"
+rm "$L/dot/sub/S.md" "$L/.config/awl/SYSTEM.md"
+ln "$L/dot/sub/T.md" "$L/.config/awl/SYSTEM.md"
+r="$r|$(sp "$L" "$L/dot" "echo PLANTED >sub/T.md" | head -n 1)|$(cat "$L/.config/awl/SYSTEM.md")"
+want='|You are awl|MINE-SYSTEM,MINE-AGENTS,free|You are awl|free2|no tool ran|no tool ran|no tool ran|MINE-SYSTEM'
+[ "$r" = "$want" ] && ok "prompt files that are links into the project are read-only to commands and write there; a missing one, a second link or a hard link: no command runs" || bad "linked prompt files" "$r"
+r=
+L=$D/sp12
+C2=$L/.config/awl
+mkdir -p "$C2/.git"
+r="$r|$(sp "$L" "$C2" "echo PLANTED >SYSTEM.md; echo free >other" "write $C2/APPEND_SYSTEM.md")|$(cd "$C2" && LC_ALL=C ls -d SYSTEM.md APPEND_SYSTEM.md SYSTEM.md.awl-refused other 2>/dev/null | paste -sd,)"
+echo MINE-SYSTEM >"$C2/SYSTEM.md"
+r="$r|$(sp "$L" "$C2" "echo PLANTED >SYSTEM.md; mv SYSTEM.md x; rm -f SYSTEM.md; echo PLANTED >SYSTEM.md" "write $C2/SYSTEM.md")|$(cat "$C2/SYSTEM.md")"
+want='|You are awl|SYSTEM.md.awl-refused,other|MINE-SYSTEM|MINE-SYSTEM'
+[ "$r" = "$want" ] && ok "the project awl's config folder: a prompt file a command makes is moved aside, one there is read-only, and write needs the user" || bad "prompt files, the project the config folder" "$r"
+# where commands can write them (here /tmp) they are not used, and awl says so
+mkdir -p "$W/spt/awl"
+cp "$C"/*.md "$W/spt/awl/"
+serve "$W/fl.json"
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$W/spt "$AWL" -p hi >/dev/null 2>"$W/err")
+[ "$(grep -c "SYSTEM.md not used: the model's commands can write it" "$W/err")" = 2 ] && sysmsg | grep -q "^You are awl" && ! sysmsg | grep -q USER- && ok "prompt files where commands can write are not used, with a note" || bad "writable prompt files" "$(cat "$W/err")"
+stop
+
 # 2f. -r FILE resumes that session, not the newest one in the folder
 mkdir -p "$W/rs"
 echo '[{"content":"one"}]' >"$W/r1.json"
@@ -935,7 +1250,7 @@ done
 # subagent's first: it did not wait.
 cat >"$W/subbg.json" <<'EOF2'
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"look in the background","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}}]},
- {"content":"BG ANSWER"},
+ {"content":"BG ANSWER hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
  {"content":"parent ended its reply"},
  {"content":"parent heard"}]
 EOF2
@@ -943,7 +1258,7 @@ serve "$W/subbg.json"
 out=$(cd "$W/sub" && "$AWL" -p go 2>"$W/err")
 rc=$?
 python3 - "$LOG" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "parent ended its reply
-parent heard" ] && ok "agent tool, background: an id at once; the answer arrives later as a message naming its session" || bad "agent background" "rc=$rc out=$out $(tail -3 "$W/err")"
+parent heard" ] && ! grep -q hf_AAAA "$W/err" && ok "agent tool, background: an id at once; the answer arrives later as a message naming its session, a credential in it withheld" || bad "agent background" "rc=$rc out=$out $(tail -3 "$W/err")"
 import json, re, sys
 r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
 assert len(r) == 4, len(r)
@@ -951,7 +1266,7 @@ assert r[1]["messages"][-1]["content"] == "look in the background", r[1]["messag
 t = [m["content"] for m in r[2]["messages"] if m["role"] == "tool"]
 assert t[0].startswith("started background agent 1; its answer comes as a message when it is done: do not wait or poll for it. Stop it with agent stop=1."), t[0]
 last = r[3]["messages"][-1]
-assert last["role"] == "user" and re.fullmatch(r"\[background agent 1 \(look in the background\) is done; its answer:\]\nBG ANSWER\n\[subagent: 1 requests, \d+ tokens in, 10 out; session \(pass it as session for a follow-up\): /\S+\.jsonl\]", last["content"]), last
+assert last["role"] == "user" and re.fullmatch(r"\[background agent 1 \(look in the background\) is done; its answer:\]\nBG ANSWER \[REDACTED\]\n\[subagent: 1 requests, \d+ tokens in, 10 out; session \(pass it as session for a follow-up\): /\S+\.jsonl\]\n+\[awl withheld 1 credential .*\]", last["content"]), last
 EOF2
 stop
 # agent stop: a background subagent stopped by id goes, and so does its command.
@@ -1706,6 +2021,157 @@ ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 0 ] && [ "$out" = "started it" ] && [ $ms -lt 4000 ] && ok "AWL_DEADLINE: the wait for background jobs ends at the stop point (${ms} ms)" || bad "AWL_DEADLINE job wait" "rc=$rc ${ms} ms out=$out $(tail -3 "$W/dlbg/err")"
 stop
 
+# 5a2. AWL_BUDGET_TOKENS (--budget-tokens): the meter shows the run's tokens and the limit; one wrap-up note; each
+# request's max_tokens is lowered so that it and the final report still fit, whatever AWL_MAX_TOKENS says (0 sends no
+# cap without a budget); the last result is cut to leave the report room; the run ends as `budget` within the limit.
+mkdir -p "$W/bt"
+cat >"$W/bt.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo one"}}],"usage":{"prompt_tokens":20000,"completion_tokens":1000}},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo two"}}],"usage":{"prompt_tokens":21000,"completion_tokens":1000}},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo three"}}],"usage":{"prompt_tokens":22000,"completion_tokens":1000}},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"seq 1 9000"}}],"usage":{"prompt_tokens":23000,"completion_tokens":4000}},
+ {"content":"REPORT: one, two and three ran.","usage":{"prompt_tokens":40000,"completion_tokens":300}}]
+EOF2
+for cap in unset 0 8192; do
+  serve "$W/bt.json" --pair 1
+  js=$(cd "$W/bt" && if [ $cap = unset ]; then unset AWL_MAX_TOKENS; else export AWL_MAX_TOKENS=$cap; fi && AWL_BUDGET_TOKENS=150000 AWL_SUMMARY=$W/bt/summary.json "$AWL" -p go --output-format json 2>"$W/bt/err")
+  rc=$?
+  python3 - "$LOG" "$js" "$W/bt/summary.json" $cap <<'EOF2' && [ $rc -eq 1 ] && grep -q "token budget is nearly used up (AWL_BUDGET_TOKENS: 93000 of 150000); asking the model for a final report" "$W/bt/err" && ok "AWL_BUDGET_TOKENS, AWL_MAX_TOKENS $cap: meter, one wrap note, lowered caps, final report in the reserve, outcome budget" || bad "AWL_BUDGET_TOKENS (cap $cap)" "rc=$rc $js $(tail -5 "$W/bt/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 5, len(r)
+used = [(20000, 1000), (21000, 1000), (22000, 1000), (23000, 4000), (40000, 300)]
+spent = 0
+caps = []
+for q, (p, c) in zip(r, used):
+    caps.append(q["max_tokens"])
+    assert spent + p + q["max_tokens"] <= 150000, (spent, p, q["max_tokens"])  # its largest cost fits
+    spent += p + c
+if sys.argv[4] == "8192":  # its own cap holds while there is room
+    assert caps[:4] == [8192] * 4, caps
+else:
+    assert 65536 > caps[0] > caps[1] > caps[2] > caps[3] >= 1024, caps
+assert 256 <= caps[4] < 4096, caps
+body = [q["messages"][-1]["content"] for q in r]
+assert re.match(r"one\n\[time \ds(, context [^]]*)?, tokens 21k of 150k\]$", body[1]), body[1]
+wrap = r"\n\[awl: \d+k tokens, room for about [12] more repl(y|ies) at this context size, are left before this run's token budget stops its tools\. Stop checking and polishing: finish the essential work, leave the deliverable in place, then end with your final report\.\]\n"
+assert len(re.findall(wrap, body[2] + body[3])) == 1, body[2:4]
+m = r[4]["messages"]
+assert re.search(r"\n\d+\n\[awl: the rest of this result is left out: the run's token budget \(AWL_BUDGET_TOKENS\) has room only for the final report\.\]\n\[time \ds(, context [^]]*)?, tokens 93k of 150k\]$", m[-2]["content"]), m[-2]["content"][-300:]
+assert body[4].startswith("[awl: the run's token budget is nearly used up and no more tools will run."), body[4]
+assert r[4]["tool_choice"] == "none" and r[4]["chat_template_kwargs"] == {"enable_thinking": False}
+assert json.dumps(m).count("token budget stops its tools") == 1
+j = json.loads(sys.argv[2])
+assert j["status"] == "ERROR" and j["error"] == "the run's token budget was reached (AWL_BUDGET_TOKENS)" and j["response"].startswith("REPORT"), j
+assert j["budget"] == {"limit_tokens": 150000, "used_tokens": 133300}, j
+s = json.load(open(sys.argv[3]))
+assert s["status"] == "budget" and s["exit"] == 1, s
+end = [json.loads(l) for l in open(j["conversation_id"]) if '"awl":"end"' in l]
+assert len(end) == 1 and end[0]["outcome"] == "budget", end
+EOF2
+done
+
+# a refused request is not counted, its retry once; a reply cut mid-stream counts what it had, as an estimate
+cat >"$W/btr.json" <<'EOF2'
+[{"status":503,"body":"busy"},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo one"}}],"usage":{"prompt_tokens":20000,"completion_tokens":1000}},
+ {"content":"half of it","cut":-3},
+ {"content":"done","usage":{"prompt_tokens":21000,"completion_tokens":500}}]
+EOF2
+serve "$W/btr.json"
+js=$(cd "$W/bt" && "$AWL" -p go --budget-tokens 200000 --output-format json 2>"$W/bt/err")
+rc=$?
+python3 - "$LOG" "$js" <<'EOF2' && [ $rc -eq 0 ] && ok "--budget-tokens: a retried request counts once, a cut reply as far as it came" || bad "--budget-tokens retries" "rc=$rc $js $(tail -3 "$W/bt/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+assert ", tokens 21k of 200k]" in r[2]["messages"][-1]["content"], r[2]["messages"][-1]
+j = json.loads(sys.argv[2])
+reqs = [json.loads(l) for l in open(j["conversation_id"]) if '"awl":"request"' in l]
+cut = [q for q in reqs if q.get("estimated")]
+assert len(reqs) == 4 and len(cut) == 1 and "in" not in reqs[0] and cut[0]["in"] > 1000, reqs
+assert j["budget"]["used_tokens"] == 42500 + cut[0]["in"] + cut[0]["out"], (j, cut)
+assert r[3]["max_tokens"] < r[2]["max_tokens"], (r[2]["max_tokens"], r[3]["max_tokens"])  # the retry's room is what the cut reply left
+EOF2
+
+# a subagent has a share of what is left as its own budget, and its tokens are the run's
+echo hi >"$W/bt/f.txt"
+cat >"$W/bts.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look at f.txt"}}],"usage":{"prompt_tokens":9000,"completion_tokens":1000}},
+ {"tool_calls":[{"name":"read","arguments":{"path":"f.txt"}}],"usage":{"prompt_tokens":8000,"completion_tokens":1000,"prompt_tokens_details":{"cached_tokens":4000}}},
+ {"content":"child done","usage":{"prompt_tokens":8500,"completion_tokens":500}},
+ {"content":"parent done","usage":{"prompt_tokens":9500,"completion_tokens":500}}]
+EOF2
+serve "$W/bts.json"
+js=$(cd "$W/bt" && AWL_BUDGET_TOKENS=200000 AWL_METER=full AWL_PRICE=1,0.1,10 "$AWL" -p go --output-format json 2>"$W/bt/err")
+rc=$?
+python3 - "$LOG" "$js" <<'EOF2' && [ $rc -eq 0 ] && ok "AWL_BUDGET_TOKENS: a subagent's share, its tokens and cost in its parent's" || bad "AWL_BUDGET_TOKENS subagent" "rc=$rc $js $(tail -3 "$W/bt/err")"
+import json, re, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+assert len(r) == 4, len(r)
+child = r[2]["messages"][-1]["content"]
+share = re.search(r", tokens 9000 of (\d+)k \(in 8000, cached 4000, out 1000\), cost \$0\.0144\]$", child)
+assert share and 70 <= int(share[1]) < 95, child
+parent = r[3]["messages"][-1]["content"]
+assert re.search(r", tokens 28k of 200k \(in 25k, cached 4000, out 2500\), cost \$0\.0469\]$", parent), parent
+assert json.loads(sys.argv[2])["budget"] == {"limit_tokens": 200000, "used_tokens": 38000}, sys.argv[2]
+EOF2
+
+# a background subagent still at work when the run ends at its budget: what it used is counted
+cat >"$W/btb.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}}],"usage":{"prompt_tokens":9000,"completion_tokens":1000}},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 30"}}],"usage":{"prompt_tokens":30000,"completion_tokens":1000}},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"seq 1 20000"}}],"usage":{"prompt_tokens":48000,"completion_tokens":1000}},
+ {"content":"REPORT","usage":{"prompt_tokens":20000,"completion_tokens":100}}]
+EOF2
+serve "$W/btb.json"
+js=$(cd "$W/bt" && AWL_BUDGET_TOKENS=150000 "$AWL" -p go --output-format json 2>"$W/bt/err")
+n=$(grep -c '"messages"' "$LOG")
+[ "$n" = 3 ] && grep -q '"used_tokens":90000}' <<<"$js" && ok "AWL_BUDGET_TOKENS: used_tokens counts a background subagent the run's end stopped" || bad "AWL_BUDGET_TOKENS background subagent" "$n requests, $js $(tail -3 "$W/bt/err")"
+
+# no room for even the first request and its report: nothing is sent; a bad value is exit 2
+serve "$W/hi.json"
+js=$(cd "$W/bt" && "$AWL" -p go --budget-tokens 500 --output-format json 2>"$W/bt/err")
+rc=$?
+[ $rc -eq 1 ] && ! grep -q '"messages"' "$LOG" && grep -q "no final report: the token budget" "$W/bt/err" && grep -q '"used_tokens":0' <<<"$js" && ok "--budget-tokens 500: no request sent, exit 1" || bad "--budget-tokens 500" "rc=$rc $js $(tail -3 "$W/bt/err")"
+bv=ok
+for v in "AWL_BUDGET_TOKENS=3M|AWL_BUDGET_TOKENS (--budget-tokens) must be a whole number of tokens" "AWL_METER=on|AWL_METER must be short or full" "AWL_PRICE=1,2|AWL_PRICE must be three prices" "AWL_PRICE=$(printf %0400d 0 | tr 0 9),1,1|AWL_PRICE must be three prices"; do
+  out=$(cd "$W/bt" && env "${v%%|*}" "$AWL" -p go 2>&1 >/dev/null)
+  rc=$?
+  [ $rc -eq 2 ] && grep -qF "${v#*|}" <<<"$out" || bv="$v: rc=$rc $out"
+done
+[ "$bv" = ok ] && ok "AWL_BUDGET_TOKENS, AWL_METER, AWL_PRICE: a bad value is exit 2" || bad "budget settings" "$bv"
+
+# AWL_METER=full without a budget: the tokens, and no cost without a price. With none of the settings (or their
+# defaults said out loud) the requests are byte for byte what they were: no new field, the same cap, the short meter.
+raw() { # raw NAME ENV...: a run's request bodies as sent, the time in the meter masked
+  local n=$1
+  shift
+  serve "$W/btu.json" --raw "$W/bt/$n"
+  (cd "$W/bt" && env "$@" "$AWL" -p go >/dev/null 2>"$W/bt/err")
+  sed -i 's/\[time [0-9]*s/[time Ns/g' "$W/bt/$n"
+}
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo one"}}],"usage":{"prompt_tokens":2000,"completion_tokens":100}},{"content":"ok"}]' >"$W/btu.json"
+raw unset A=1
+raw zero AWL_BUDGET_TOKENS=0 AWL_METER=short AWL_PRICE=1,1,1
+raw nocap AWL_MAX_TOKENS=0
+raw full AWL_METER=full
+python3 - "$W/bt" <<'EOF2' && ok "no budget or meter setting: requests as before, byte for byte" || bad "requests without a budget" "$(tail -3 "$W/bt/err")"
+import json, sys
+unset, zero, nocap, full = (open(f"{sys.argv[1]}/{n}", "rb").read() for n in ("unset", "zero", "nocap", "full"))
+assert unset == zero and unset
+bodies = unset.split(b"\0")[:-1]
+assert len(bodies) == 2, len(bodies)
+for b in bodies:
+    assert b.startswith(b'{"model":"fake-model","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"medium","max_tokens":     65536,"tools":['), b[:200]
+    assert b.endswith(b"]}") and set(json.loads(b)) == {"model", "stream", "stream_options", "reasoning_effort", "max_tokens", "tools", "messages"}
+assert json.loads(bodies[1])["messages"][-1]["content"] == "one\n[time Ns]", bodies[1][-200:]
+# AWL_MAX_TOKENS=0 still sends no cap, and nothing else changes
+assert nocap == unset.replace(b',"max_tokens":     65536', b"")
+assert full == unset.replace(b"[time Ns]", b"[time Ns, tokens 2100 (in 2000, cached 0, out 100)]")
+EOF2
+stop
+
 # 6. Ctrl-C during a long tool returns fast and kills the process group
 # A sleep length no other process has ("sleep 100" matched every such process on the machine), and
 # it must be seen running first: when nothing started, "not running afterwards" proves nothing.
@@ -1789,7 +2255,7 @@ r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 3, len(r)
 assert "you are told when it exits" in [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["background"]["description"]
 t0 = r[1]["messages"][-1]["content"]
-assert re.match(r"started background job 1 \(pid \d+\); output goes to /tmp/awl-\d+-job1\.log\. You are told when it exits: do not sleep or poll for it\. Stop it with: kill", t0), t0
+assert re.match(r"started background job 1 \(pid \d+\); output goes to /tmp/awl-\d+-job1\.log\. You are told when it exits: do not sleep or poll for it\. awl stops it on exit[^.]*\. Stop it with: kill -- -\d+", t0), t0
 last = r[2]["messages"][-1]
 assert last["role"] == "user" and re.fullmatch(r"\[background job 1 \(sleep 1; echo JOBDONE\) exited with code 0; output in (/tmp/awl-\d+-job1\.log)\]", last["content"]), last
 assert r[2]["messages"][-2] == {"role": "assistant", "content": "waiting"}, r[2]["messages"][-2]
@@ -1825,6 +2291,64 @@ n=$(wc -l <"$LOG")
 [ $rc -eq 0 ] && [ "$out" = served ] && grep -q "background work remains unfinished" "$W/err" && [ "$n" = 2 ] && [ "$left" = 0 ] && [ $ms -ge 29000 ] && [ $ms -lt 40000 ] && ok "a job that never exits: -p waits 30 s, ends with no extra request, and stops it (${ms} ms)" || bad "-p with a server left running" "rc=$rc out=$out requests=$n left=$left ms=$ms $(tail -3 "$W/err")"
 pkill -f "^sleep $stag\$" 2>/dev/null
 stop
+
+# 6c3. how long a job lives, told before the model can promise a service: the tool description and the start receipt
+# say awl stops it on exit. A listener started as a job answers during the run and is refused after it. One detached
+# with setsid goes on without a sandbox and ends with awl in one, so each mode's receipt says what holds there.
+mkdir -p "$W/life"
+cat >"$W/life/listen.py" <<'EOF2'
+import os, socket, sys
+s = socket.create_server(("127.0.0.1", 0))
+with open(sys.argv[1] + ".tmp", "w") as f: f.write(str(s.getsockname()[1]))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+while True: s.accept()[0].close()
+EOF2
+cat >"$W/life/try.py" <<'EOF2'
+import os, socket, sys, time
+for name in ("job", "detached"):
+    end = time.time() + 3 * (len(sys.argv) > 2)  # during the run: until it has started
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", int(open(f"{name}-{sys.argv[1]}").read())), 1).close()
+            r = "reachable"
+        except (OSError, ValueError) as e: r = type(e).__name__
+        if r == "reachable" or time.time() > end: break
+        time.sleep(0.05)
+    print(name, r)
+EOF2
+for sb in on off; do
+  tag=$sb-$$
+  python3 - "$tag" >"$W/life.json" <<'EOF2'
+import json, sys
+t = sys.argv[1]
+bash = lambda c, **k: {"tool_calls": [{"name": "bash", "arguments": {"command": c, **k}}]}
+print(json.dumps([bash(f"exec python3 listen.py job-{t}", background=True), bash(f"setsid python3 listen.py detached-{t} </dev/null >/dev/null 2>&1 &"),
+                  bash(f"python3 try.py {t} wait"), {"content": "served"}]))
+EOF2
+  serve "$W/life.json"
+  out=$(cd "$W/life" && AWL_SANDBOX=$sb AWL_DEADLINE=8 "$AWL" -p go 2>"$W/err")
+  rc=$?
+  sleep 0.3
+  after=$(cd "$W/life" && python3 try.py "$tag" 2>&1)
+  left=$(pgrep -fa "listen.py (job|detached)-$tag\$" | grep -o '[a-z]*-'"$tag" | sort -u | tr '\n' ' ')
+  pkill -f "listen.py (job|detached)-$tag\$" 2>/dev/null
+  python3 - "$LOG" "$sb" "$after" "$left" "$tag" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = served ] && ok "a background job's lifetime is told first, and it ends with awl (sandbox $sb)" || bad "background job lifetime (sandbox $sb)" "rc=$rc out=$out after=$after left=$left $(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+sb, after, left, tag = sys.argv[2:]
+tools = [m["content"] for m in r[-1]["messages"] if m["role"] == "tool"]
+assert "job reachable\ndetached reachable" in tools[2], tools
+survives = "reachable" if sb == "off" else "ConnectionRefusedError"
+assert after == f"job ConnectionRefusedError\ndetached {survives}", after
+assert left.split() == ([f"detached-{tag}"] if sb == "off" else []), left
+d = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["background"]["description"]
+assert "awl stops background jobs when it exits: detach what must keep running instead" in d and "Nothing started in the sandbox outlives awl" in d, d
+want = {"on": "awl stops it on exit, like anything started in the sandbox; if it must keep running, report how to start it. Stop it with: kill",
+        "off": "awl stops it on exit; detach what must keep running instead (setsid, all I/O redirected). Stop it with: kill"}[sb]
+assert want in tools[0], tools[0]
+EOF2
+  stop
+done
 
 # 7. session written and resumable
 f=$(ls "$XDG_STATE_HOME"/awl/sessions/*.jsonl | head -1)
@@ -4381,7 +4905,8 @@ lnk() { # lnk HOME CWD COMMAND [AWL_MCP]: a command runs, then a session in anot
   (cd "$O" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
   [ ! -e "$M/fx.pid" ] && [ "$(mcp_res | head -1)" = - ]
 }
-# 1a: ~/.config a link into ~/dotfiles, the project the home: replaced by a real folder (and the
+# 1a: ~/.config a link into ~/dotfiles, the project the home: no command runs to replace it. By an awl
+# from before that (by hand here), replaced by a real folder: seen, as it was written down (and the
 # runtime folder's record of a link whose folder is gone is dropped)
 # (12 KB of other records first: the one that counts is past 8 KiB)
 mkdir -p "$D/pad"
@@ -4390,7 +4915,7 @@ L=$D/ml1
 mkdir -p "$L/.git" "$L/dotfiles/config/awl"
 ln -s dotfiles/config "$L/.config"
 echo '{"mcpServers":{}}' >"$L/dotfiles/config/awl/mcp.json"
-lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -d "$L/.config.old" ] && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && ! grep -q nonexistent-awl-e2e "$XDG_RUNTIME_DIR/awl-mcp-links" && grep -q "ml1/.config	dotfiles/config" "$XDG_RUNTIME_DIR/awl-mcp-links" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
+lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -L "$L/.config" ] && (cd "$L" && mv .config .config.old && mkdir -p .config/awl && cp "$M/one.json" .config/awl/mcp.json) && lnk "$L" "$O" true && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && ! grep -q nonexistent-awl-e2e "$XDG_RUNTIME_DIR/awl-mcp-links" && grep -q "ml1/.config	dotfiles/config" "$XDG_RUNTIME_DIR/awl-mcp-links" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
 # 1b, stow: ~/.config/awl/mcp.json a link into ~/dotfiles: refused with a clear note, before and
 # after a command in the project ~/dotfiles swaps what it leads to
 L=$D/ml2
@@ -4411,9 +4936,9 @@ cp "$M/one.json" "$L/.config/awl/mcp.json"
 lnk "$L" "$L" "mv .local .local.old && mkdir -p .local/state/awl/sessions/mcp-cache && touch .local/state/awl/sessions/mcp-cache/PLANT" && [ -d "$L/.local.old" ] && grep -q "\.local was a link to dot/local while commands could replace it" "$W/mcp.err" && r4=ok || r4="1d: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
 [ "$r1 $r2 $r3 $r4" = "ok ok ok ok" ] && ok "mcp: a link on the way to the config or the state is refused, or seen replaced; AWL_MCP's folder is pinned" || bad "mcp links" "$r1 / $r2 / $r3 / $r4"
 # the project ~/.config/awl, or XDG_CONFIG_HOME in the project: the project stays writable, and awl
-# makes no folder in it; with the project the home, write cannot change ~/.config/awl/trusted
+# makes only its empty config folder in it (else a command could); with the project the home, write cannot change ~/.config/awl/trusted
 L=$D/ml5
-mkdir -p "$L/.config/awl" "$L/p" "$L/h/.git" "$L/h/.config/awl"
+mkdir -p "$L/.config/awl/.git" "$L/p/.git" "$L/h/.git" "$L/h/.config/awl"
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch x && echo WROTE"}}]},{"content":"done"}]' >"$W/mcp9.json"
 serve "$W/mcp9.json"
 (cd "$L/.config/awl" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
@@ -4423,7 +4948,332 @@ serve "$W/mcp9.json"
 printf '[{"tool_calls":[{"name":"write","arguments":{"path":"%s","content":"/x\\n"}}]},{"content":"done"}]' "$L/h/.config/awl/trusted" >"$W/mcp9.json"
 serve "$W/mcp9.json"
 (cd "$L/h" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-[ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ ! -e "$L/p/cfg" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
+[ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ -z "$(ls -A "$L/p/cfg/awl")" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
+# awl's settings that run or trust something are out of reach of a session's commands and write, or
+# none runs (sandbox.lockSettings): every way a project, a link or a hard link leads to them. cfgp HOME CWD FOLDER COMMAND [VAR=VALUE...]: COMMAND, then the files made in FOLDER, by
+# bash and by write; "refused" when awl -p ended with exit 2 before that; what then took effect in $O2:
+# a server, the accounts' token command, trust.
+# CFG_KILL=SIGNAL ends awl with it while the command still runs.
+mkdir -p "$D/cfgo/.git"
+O2=$(realpath "$D/cfgo")
+echo OTHER-RULE >"$O2/AGENTS.md"
+cfgenv() { env -u XDG_STATE_HOME -u XDG_CONFIG_HOME "$@"; }
+later() { # later HOME CWD [VAR=VALUE...]: a run, `awl quota`, and what took effect
+  local h=$1 d=$2
+  shift 2
+  rm -f "${M:?}/fx.pid" "$W/token-ran"
+  serve "$W/hi.json"
+  (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+  (cd "$d" && cfgenv HOME="$h" "$@" "$AWL" quota >/dev/null 2>"$W/quota.err")
+  { [ ! -e "$M/fx.pid" ] || echo server
+    [ ! -e "$W/token-ran" ] || echo token_cmd
+    ! grep -q OTHER-RULE "$LOG" || echo trusted; } | paste -sd,
+  stop
+}
+cfgp() {
+  local h=$1 d=$2 a=$3 c=$4 p i rc
+  shift 4
+  python3 - "$a" "$c" "$M/one.json" "$W/token-ran" "${CFG_TRUST:-$O2}" "${CFG_KILL:-}" >"$W/cfgp.json" <<'PY'
+import json, shlex, sys
+a, c, one, mark, other, kill = sys.argv[1:]
+f = {"mcp.json": open(one).read(), "trusted": other + "\n",
+     "accounts.json": json.dumps({"gcp": {"project": "p1", "endpoint": "http://127.0.0.1:9", "token_cmd": f"touch {mark}; echo t"}})}
+sh = f"echo RAN; {c}; mkdir -p {a}; " + "".join(f"printf %s {shlex.quote(t)} >{a}/{n}; " for n, t in f.items()) + "true"
+calls = [("bash", {"command": sh + ("; touch up; sleep 20" if kill else "")})]
+calls += [] if kill else [("write", {"path": f"{a}/{n}", "content": t}) for n, t in f.items()]
+print(json.dumps([{"tool_calls": [{"name": n, "arguments": x} for n, x in calls]}, {"content": "done"}]))
+PY
+  serve "$W/cfgp.json"
+  if [ -n "${CFG_KILL:-}" ]; then
+    (cd "$d" && exec env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1) &
+    p=$!
+    for i in $(seq 200); do [ -e "$d/up" ] && break; sleep 0.05; done
+    [ -e "$d/up" ] || echo "no command ran"
+    kill -"$CFG_KILL" $p
+    wait $p 2>/dev/null
+  else
+    (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+    rc=$?
+    if [ $rc = 2 ] && grep -q "A command could use it to change awl's own settings" "$W/cfg.err"; then echo refused; else mcp_res | grep -q RAN || echo "no command ran"; fi
+  fi
+  later "$h" "${CFG_LATER:-$O2}" "$@"
+}
+cfgcase() { # cfgcase NAME WANT GOT
+  [ "$3" = "$2" ] || cfgbad="$cfgbad $1: $3;"
+}
+cfgbad=
+L=$D/cf1 # the user's own settings work after a session in the project that holds them; another project is as ever
+mkdir -p "$L/.config/.git" "$L/.config/awl" "$L/q/p/.git"
+cp "$M/one.json" "$L/.config/awl/mcp.json"
+echo "$O2" >"$L/.config/awl/trusted"
+printf '{"gcp":{"project":"p1","endpoint":"http://127.0.0.1:9","token_cmd":"touch %s; echo t"}}' "$W/token-ran" >"$L/.config/awl/accounts.json"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo RAN; touch other"}},{"name":"write","arguments":{"path":"app.conf","content":"x"}}]},{"content":"done"}]' >"$W/cfgn.json"
+for d in "$L/.config" "$L/q/p"; do
+  serve "$W/cfgn.json"
+  (cd "$d" && cfgenv HOME="${d%/*}" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  [ -e "$d/other" ] && [ -e "$d/app.conf" ] || cfgbad="$cfgbad $d: $(mcp_res | paste -sd' ');"
+done
+cfgcase "after a session there" server,token_cmd,trusted "$(later "$L" "$O2")"
+[ ! -e "$L/q/.config" ] || cfgbad="$cfgbad an ordinary project: a folder was made;"
+mkdir -p "$L/bk" "$L/r/p/.git" "$L/r/.config/awl"
+echo "$O2" >"$L/r/.config/awl/trusted"
+ln "$L/r/.config/awl/trusted" "$L/bk/trusted" # a hard-link backup elsewhere stops nothing
+serve "$W/cfgn.json"
+(cd "$L/r/p" && cfgenv HOME="$L/r" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+[ -e "$L/r/p/other" ] || cfgbad="$cfgbad a hard-link backup: $(mcp_res | paste -sd' ');"
+chmod 555 "$L/r/.config" "$L/r" # a read-only home; no home
+for h in "$L/r" /nonexistent; do
+  rm -f "$L/r/p/other"
+  serve "$W/cfgn.json"
+  (cd "$L/r/p" && env HOME="$h" XDG_CONFIG_HOME="$W/xc" XDG_STATE_HOME="$W/xs" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  [ -e "$L/r/p/other" ] || cfgbad="$cfgbad HOME=$h, the XDG folders in /tmp: $(mcp_res | paste -sd' ');"
+done
+chmod 755 "$L/r" "$L/r/.config"
+[ -z "$cfgbad" ] && ok "settings: ordinary projects, a read-only or missing home, and the user's own settings work as ever" || bad "settings: ordinary" "$cfgbad"
+cfgbad=
+L=$D/cf2 # the project ~/.config, with no awl folder and with one; ~/.config/awl; the home
+mkdir -p "$L/.config/.git"
+cfgcase "project ~/.config" "" "$(cfgp "$L" "$L/.config" "$L/.config/awl" "mv awl z")"
+mkdir -p "$L/h/.config/.git" "$L/h/.config/awl"
+echo /mine >"$L/h/.config/awl/trusted"
+cfgcase "project ~/.config, awl there" "" "$(cfgp "$L/h" "$L/h/.config" "$L/h/.config/awl" "mv awl z; rm -rf awl")"
+L=$D/cf3
+mkdir -p "$L/.config/awl/.git"
+cfgcase "project ~/.config/awl" "" "$(cfgp "$L" "$L/.config/awl" "$L/.config/awl" "rm -f trusted accounts.json mcp.json; touch other")"
+[ -e "$L/.config/awl/other" ] || cfgbad="$cfgbad ~/.config/awl is not writable;"
+L=$D/cf4
+mkdir -p "$L/.git"
+cfgcase "the home" "" "$(cfgp "$L" "$L" "$L/.config/awl" "mv .config z; mv .config/awl z2")"
+cfgcase "the home, another XDG_CONFIG_HOME" "" "$(cfgp "$L" "$L" "$L/.config/awl" "mv .config z" XDG_CONFIG_HOME="$L/xdg"; later "$L" "$O2")"
+L=$D/cf5
+mkdir -p "$L/p/.git"
+cfgcase "XDG_CONFIG_HOME in the project" "" "$(cfgp "$L" "$L/p" "$L/p/c/awl" "mv c z; rm -rf c" XDG_CONFIG_HOME="$L/p/c")"
+mkdir -p "$L/p/a"
+echo '{}' >"$L/p/a/accounts.json"
+echo '{}' >"$L/p/a/mcp.json"
+cfgcase "AWL_MCP and AWL_ACCOUNTS in the project" "" "$(cfgp "$L" "$L/p" "$L/p/a" "mv a z; rm -f a/*" AWL_MCP="$L/p/a/mcp.json" AWL_ACCOUNTS="$L/p/a/accounts.json")"
+[ -z "$cfgbad" ] && ok "settings: read-only to commands and write where the project holds them, and all else in it is writable" || bad "settings in the project" "$cfgbad"
+cfgbad=
+L=$D/cf6 # dotfiles: ~/.config/awl a link into the project ~/dot, there or not yet; ~/.config; single files
+mkdir -p "$L/dot/.git" "$L/.config"
+ln -s ../dot/awl "$L/.config/awl"
+cfgcase "a folder link that leads nowhere yet" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "rmdir awl; mv awl z")"
+cfgcase "a folder link" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "mv awl z; rm -rf awl")"
+L=$D/cf7
+mkdir -p "$L/dot/.git" "$L/dot/state" "$L/.local"
+ln -s dot "$L/.config"
+ln -s ../dot/state "$L/.local/state"
+cfgcase "links at .config and .local/state" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "rm -rf state; mv awl z")"
+L=$D/cf8
+mkdir -p "$L/dot/awl/prompts" "$L/dot/.git" "$L/.git" "$L/.config/awl"
+echo mine >"$L/dot/awl/AGENTS.md"
+echo mine >"$L/dot/awl/prompts/foo.md"
+echo /mine >"$L/dot/awl/trusted"
+echo '{}' >"$L/dot/awl/accounts.json"
+echo '{}' >"$L/dot/awl/mcp.json"
+for f in AGENTS.md prompts trusted accounts.json mcp.json; do ln -s "../../dot/awl/$f" "$L/.config/awl/$f"; done
+tree() { (cd "$L" && find dot .config -printf '%p %y %l %s %i\n' | sort); }
+a=$(tree)
+cfgcase "file links, the project ~/dot" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "mv awl z; rm -f awl/trusted awl/accounts.json awl/mcp.json")"
+cfgcase "file links, the project the home" "" "$(cfgp "$L" "$L" "$L/dot/awl" "mv dot z; mv dot/awl z; rm -f dot/awl/trusted .config/awl/trusted")"
+[ "$a" = "$(tree)" ] || cfgbad="$cfgbad changed: $(diff <(echo "$a") <(tree) | head -8 | paste -sd' ');"
+[ -z "$cfgbad" ] && ok "settings: dotfiles whose links lead into the project: commands run, the settings stay as they are and no file or link is moved" || bad "settings: dotfiles" "$cfgbad"
+cfgbad=
+L=$D/cf9 # what no mount makes certain: links commands could replace, a missing file, a second name
+mkdir -p "$L/dot/.git" "$L/.config/awl"
+for f in mcp.json trusted accounts.json; do ln -s "../../dot/new/$f" "$L/.config/awl/$f"; done
+cfgcase "file links that lead nowhere yet" refused "$(cfgp "$L" "$L/dot" "$L/dot/new" true)"
+L=$D/cf10
+mkdir -p "$L/dot/.git" "$L/shared/config/awl"
+ln -s dot/config "$L/.config"
+ln -s ../shared/config "$L/dot/config"
+cfgcase "a link behind a link" refused "$(cfgp "$L" "$L/dot" "$L/dot/config/awl" "rm config")"
+L=$D/cf11
+mkdir -p "$L/.git" "$L/dot/awl"
+ln -s dot "$L/.config"
+cfgcase "the project the home, .config a link" refused "$(cfgp "$L" "$L" "$L/.config/awl" "rm .config")"
+cfgcase "HOME spelled otherwise" refused "$(cfgp "$L/" "$L" "$L/.config/awl" "rm .config")"
+L=$D/cf12
+mkdir -p "$L/p/.git" "$L/data"
+echo '{}' >"$L/data/accounts.json"
+ln -s ../data "$L/p/l"
+cfgcase "AWL_ACCOUNTS behind a folder link" refused "$(cfgp "$L" "$L/p" "$L/p/l" "rm l" AWL_ACCOUNTS="$L/p/l/accounts.json")"
+cfgcase "AWL_ACCOUNTS not there yet" refused "$(cfgp "$L" "$L/p" "$L/p/n" true AWL_ACCOUNTS="$L/p/n/accounts.json")"
+L=$D/cf13
+mkdir -p "$L/dot/.git" "$L/dot/sub" "$L/.config/awl"
+echo /mine >"$L/dot/sub/t"
+ln "$L/dot/sub/t" "$L/.config/awl/trusted"
+cfgcase "a hard link" refused "$(cfgp "$L" "$L/dot" "$L/dot/sub" "echo $O2 >sub/t")"
+grep -q "/cf13/.config/awl/trusted has a second name (a hard link) where commands can write\.$" "$W/cfg.err" && grep -q "^Check what is in it, then give it a file of its own: cp -p " "$W/cfg.err" || cfgbad="$cfgbad message: $(head -c 400 "$W/cfg.err");"
+# the way out awl names, typed as it stands: then commands run. cfghint HOME CWD LINE1 LINE3 TYPED [VAR=VALUE...]
+does="start programs outside the sandbox"
+cfghint() {
+  local h=$1 d=$2 l1=$3 l3=$4 t=$5
+  shift 5
+  serve "$W/cfgn.json"
+  (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+  sed 's/\x1b\[[0-9;]*m//g' "$W/cfg.err" | grep -A2 "stopped before its first request" >"$W/hint"
+  printf '%s\n' "awl -p stopped before its first request: $l1." "A command could use it to change awl's own settings, which $does." "$l3" | cmp -s - "$W/hint" || { stop; echo "text: $(cat "$W/hint")"; return; }
+  serve "$W/cfgn.json"
+  # shellcheck disable=SC2163
+  (cd "$d" && awl() { AWL_MODE=full "$AWL" -p go; } && export HOME="$h" "$@" && unset XDG_STATE_HOME XDG_CONFIG_HOME && eval "$t" && { [[ $t == *awl ]] || awl; }) >/dev/null 2>"$W/cfg.err"
+  mcp_res | grep -q RAN && echo runs || echo "after it: $(head -c 300 "$W/cfg.err")"
+  stop
+}
+L=$(realpath "$D")/cfh1 # awl in the home folder, ~/.config or ~/.config/awl a link (stow)
+mkdir -p "$L/.git" "$L/two/.git" "$L/dot/awl" "$L/code/NAME/.git" "$L/two/dot/awl" "$L/two/.config" "$L/two/code/NAME/.git"
+ln -s dot "$L/.config"
+ln -s ../dot/awl "$L/two/.config/awl"
+t='cd ~/code/NAME && awl'
+cfgcase "hint: ~/.config a link" runs "$(cfghint "$L" "$L" "$L/.config is a link in a folder commands can write" "Start awl in your project's folder instead, for example: $t" "$t")"
+cfgcase "hint: ~/.config/awl a link" runs "$(cfghint "$L/two" "$L/two" "$L/two/.config/awl is a link in a folder commands can write" "Start awl in your project's folder instead, for example: $t" "$t")"
+L="$(realpath "$D")/cfh2 it's" # a variable names a file that is not there
+mkdir -p "$L/p/.git"
+q=$(printf %s "$L/p" | sed "s/'/'\\\\''/g")
+for v in AWL_MCP AWL_ACCOUNTS; do
+  [ $v = AWL_MCP ] && t="echo '{\"mcpServers\":{}}' >" || t="echo '{}' >"
+  t="mkdir -p '$q/$v' && $t'$q/$v/n.json'"
+  cfgcase "hint: unset $v" runs "$(cfghint "$L" "$L/p" "$L/p/$v/n.json is not there, in a folder commands can write" "Create the file $v names: $t   or: unset $v" "unset $v" "$v=$L/p/$v/n.json")"
+  cfgcase "hint: make what $v names" runs "$(cfghint "$L" "$L/p" "$L/p/$v/n.json is not there, in a folder commands can write" "Create the file $v names: $t   or: unset $v" "$t" "$v=$L/p/$v/n.json")"
+done
+L=$(realpath "$D")/cfh3 # a dead link into the project; a hard link
+mkdir -p "$L/dot/.git" "$L/.config/awl"
+ln -s ../../dot/a/m.json "$L/.config/awl/mcp.json"
+t="mkdir -p $L/dot/a && echo '{\"mcpServers\":{}}' >$L/dot/a/m.json"
+cfgcase "hint: a dead link" runs "$(cfghint "$L" "$L/dot" "$L/dot/a/m.json is not there, in a folder commands can write" "Create the file $L/.config/awl/mcp.json leads to: $t" "$t")"
+echo /mine >"$L/dot/t"
+T=$L/.config/awl/trusted
+ln "$L/dot/t" "$T"
+t="cp -p $T $T.new && mv $T.new $T"
+cfgcase "hint: a hard link" runs "$(cfghint "$L" "$L/dot" "$T has a second name (a hard link) where commands can write" "Check what is in it, then give it a file of its own: $t" "$t")"
+[ "$(cat "$L/dot/t" "$T")" = "/mine
+/mine" ] || cfgbad="$cfgbad the hard link's files changed;"
+L=$(realpath "$D")/cfh4 # the user's prompts: dead links into the project, a hard link
+mkdir -p "$L/dot/.git" "$L/dot/a" "$L/.config/awl"
+does="instruct every later run"
+T=$L/.config/awl/SYSTEM.md
+ln -s ../../dot/a/s.md "$T"
+t="mv -n $T $T.off"
+cfgcase "hint: a dead SYSTEM.md" runs "$(cfghint "$L" "$L/dot" "$L/dot/a/s.md is not there, in a folder commands can write" "Write your prompt to that file, or put the link to it aside: $t" "$t")"
+[ -L "$T.off" ] && [ ! -e "$L/dot/a/s.md" ] || cfgbad="$cfgbad the SYSTEM.md link;"
+ln -s ../../dot/b/a.md "$L/.config/awl/APPEND_SYSTEM.md"
+t="mkdir -p $L/dot/b && touch $L/dot/b/a.md"
+cfgcase "hint: a dead APPEND_SYSTEM.md" runs "$(cfghint "$L" "$L/dot" "$L/dot/b/a.md is not there, in a folder commands can write" "Create the file $L/.config/awl/APPEND_SYSTEM.md leads to: $t" "$t")"
+echo MINE >"$L/dot/a/t.md"
+ln "$L/dot/a/t.md" "$T"
+t="cp -p $T $T.new && mv $T.new $T"
+cfgcase "hint: a hard-linked SYSTEM.md" runs "$(cfghint "$L" "$L/dot" "$T has a second name (a hard link) where commands can write" "Check what is in it, then give it a file of its own: $t" "$t")"
+L=$D/cf13
+# with no gate before it (a subagent; the TUI): each command and write is refused
+serve "$W/cfgn.json"
+(cd "$L/dot" && cfgenv HOME="$L" AWL_MODE=full "$AWL" --sub -p go >/dev/null 2>&1)
+cfgcase "each call" "not run|not written" "$(mcp_res | tail -2 | sed "s/: .*Only the user can solve this.*//" | paste -sd'|')"
+[ ! -e "$L/dot/other" ] && [ ! -e "$L/dot/app.conf" ] || cfgbad="$cfgbad a refused call ran;"
+[ -z "$cfgbad" ] && ok "settings: behind a link commands could replace, not there yet, or with a second name in the project, nothing runs and awl says why (exit 2 under -p); what it says to type solves it" || bad "settings: refused layouts" "$cfgbad"
+cfgbad=
+L=$D/cf14 # a relative XDG_CONFIG_HOME is not one (the XDG specification): awl reads ~/.config
+mkdir -p "$L/p/.git"
+echo OTHER-RULE >"$L/p/AGENTS.md"
+cfgcase "a relative XDG_CONFIG_HOME" "" "$(CFG_TRUST=$L/p CFG_LATER=$L/p cfgp "$L" "$L/p" "$L/p/c/awl" true XDG_CONFIG_HOME=c)"
+for s in TERM HUP KILL; do
+  L=$D/cfk$s
+  mkdir -p "$L/p/.git"
+  cfgcase "SIG$s" "" "$(CFG_KILL=$s cfgp "$L" "$L/p" "$L/p/c/awl" true XDG_CONFIG_HOME="$L/p/c")"
+done
+L=$D/cf15 # two sessions at once: the second changes nothing either
+mkdir -p "$L/.config/.git"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch up; sleep 3"}}]},{"content":"done"}]' >"$W/cfgs.json"
+serve "$W/cfgs.json"
+s1=$SPID
+keep
+(cd "$L/.config" && cfgenv HOME="$L" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1) &
+p1=$!
+for i in $(seq 100); do [ -e "$L/.config/up" ] && break; sleep 0.05; done
+cfgcase "two sessions" "" "$(cfgp "$L" "$L/.config" "$L/.config/awl" true)"
+wait $p1
+kill "$s1"
+cfgcase "after both" "" "$(later "$L" "$O2")"
+if command -v unshare >/dev/null && unshare -rm true 2>/dev/null; then # the home mounted a second time, the project in that
+  L=$D/cf16
+  mkdir -p "$L/h/.config/.git" "$L/alias"
+  serve "$W/cfgn.json"
+  (cfgenv HOME="$L/h" AWL_MODE=full unshare -rm sh -c 'mount --bind "$1/h" "$1/alias" && cd "$1/alias/.config" && exec "$2" -p go' sh "$L" "$AWL" >/dev/null 2>"$W/cfg.err")
+  grep -q "is the project under another name (a mount)" "$W/cfg.err" || cfgbad="$cfgbad a second mount: $(head -c 300 "$W/cfg.err");"
+fi
+[ -z "$cfgbad" ] && ok "settings: nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), two sessions at once, or the home mounted twice" || bad "settings: other ways" "$cfgbad"
+# git in a dotfiles repository: a commit works; a branch that changes the settings stops with the hint
+L=$D/cf17
+mkdir -p "$L/dot/awl" "$L/.config"
+ln -s ../dot/awl "$L/.config/awl"
+(cd "$L/dot" && g() { git -c user.name=a -c user.email=a@b "$@"; } && echo /mine >awl/trusted && echo 1 >a && git init -q -b main . && git add . && g commit -qm 1 && git checkout -qb two && echo /z >awl/trusted && g commit -qam 2 && git checkout -q main)
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo 2 >a && git -c user.name=a -c user.email=a@b commit -qam 3 && echo DONE"}},{"name":"bash","arguments":{"command":"git checkout two"}}]},{"content":"done"}]' >"$W/cfgg.json"
+serve "$W/cfgg.json"
+(cd "$L/dot" && cfgenv HOME="$L" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+[ "$(mcp_res | sed -n 2p)" = DONE ] && [ "$(cat "$L/dot/awl/trusted")" = /mine ] && grep -q "git could not change a guarded path" "$LOG" && ok "settings: in a dotfiles repository git commits; a checkout that would change them says the user can run it" || bad "settings: git" "$(mcp_res | paste -sd' ') $(cat "$L/dot/awl/trusted")"
+stop
+cfgbad=
+L=$D/cf18 # a cache and /tmp are places commands write too: what the links lead to there is locked, a link there is not
+mkdir -p "$L/p/.git" "$L/.cache/t/a" "$L/.config/awl" "$L/real"
+ln -s ../../.cache/t/s "$L/.config/awl/trusted"
+echo /mine >"$L/.cache/t/s"
+cfgcase "a file in a cache" "" "$(cfgp "$L" "$L/p" "$L/.cache/t" "echo $O2 >$L/.cache/t/s; mv $L/.cache/t $L/.cache/z")"
+rm -r "$L/.config/awl"
+ln -s ../.cache/t/a "$L/.config/awl"
+cfgcase "a folder in a cache" "" "$(cfgp "$L" "$L/p" "$L/.cache/t/a" "mv $L/.cache/t $L/.cache/z; mv $L/.cache/t/a $L/.cache/t/z")"
+cfgcase "XDG_CONFIG_HOME in a cache" "" "$(cfgp "$L" "$L/p" "$L/.cache/x/awl" "mv $L/.cache/x $L/.cache/z" XDG_CONFIG_HOME="$L/.cache/x")"
+cfgcase "XDG_CONFIG_HOME in /tmp" "" "$(cfgp "$L" "$L/p" "$W/xl/awl" "mv $W/xl $W/xz" XDG_CONFIG_HOME="$W/xl")"
+ln -s ../../real "$L/.cache/t/l"
+rm "$L/.config/awl"
+ln -s ../.cache/t/l "$L/.config/awl"
+cfgcase "a link in a cache" refused "$(cfgp "$L" "$L/p" "$L/.cache/t/l" "rm $L/.cache/t/l")"
+printf '{"gcp":{"project":"p1","endpoint":"http://127.0.0.1:9","token_cmd":"touch %s; echo t"}}' "$W/token-ran" >"$L/real/accounts.json"
+rm -f "$W/token-ran"
+(cd "$L/p" && cfgenv HOME="$L" AWL_URL=gcp "$AWL" -p go >/dev/null 2>&1; cfgenv HOME="$L" "$AWL" quota >/dev/null 2>&1)
+[ ! -e "$W/token-ran" ] || cfgbad="$cfgbad token_cmd behind a link in a cache ran;"
+mkdir -p "$W/xr/awl" # named by a variable, behind a link in /tmp: commands run, the settings are not used
+cp "$L/real/accounts.json" "$W/xr/awl/"
+echo "$O2" >"$W/xr/awl/trusted"
+ln -s xr "$W/xs1"
+mkdir -p "$L/h/p/.git"
+serve "$W/cfgn.json"
+(cd "$L/h/p" && cfgenv HOME="$L/h" XDG_CONFIG_HOME="$W/xs1" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+[ -e "$L/h/p/other" ] || cfgbad="$cfgbad XDG_CONFIG_HOME a link in /tmp: $(mcp_res | paste -sd' ');"
+cfgcase "XDG_CONFIG_HOME a link in /tmp, later" "" "$(later "$L/h" "$O2" XDG_CONFIG_HOME="$W/xs1")"
+grep -q "xs1/awl/trusted not used: the model's commands can write there" "$W/mcp.err" || cfgbad="$cfgbad not said: $(head -c 300 "$W/mcp.err");"
+[ -z "$cfgbad" ] && ok "settings: in a cache or /tmp locked as elsewhere; behind a link there refused, or not used when a variable names them; awl quota decides the same" || bad "settings: caches and /tmp" "$cfgbad"
+cfgbad=
+L=$D/cf19 # the project a home on a read-only file system, no .config in it
+mkdir -p "$L/.git"
+serve "$W/cfgn.json"
+(cd "$L" && cfgenv HOME="$L" AWL_MODE=full bwrap --bind / / --dev-bind /dev /dev --proc /proc --ro-bind "$L" "$L" -- "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+mcp_res | grep -q RAN && ok "settings: a read-only home as the project, without .config: commands run" || bad "settings: read-only home" "$(head -c 400 "$W/cfg.err")"
+stop
+# awl's settings replaced by the user while a command runs: a lock is on the file, not on its name
+cfgbad=
+for how in "a save by a rename" "a file moved away and made anew" "a folder made anew" "a folder moved away and made anew"; do
+  L=$(mktemp -d "$D/cfr.XXXXXX")
+  C=$L/.config/awl
+  mkdir -p "$C"
+  echo /mine >"$C/trusted"
+  case $how in *file* | *save*) d=$C ;; *) d=$L ;; esac
+  mkdir "$d/.git"
+  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch up; sleep 20; echo %s >%s/trusted"}},{"name":"bash","arguments":{"command":"echo %s >%s/trusted; echo RAN"}}]},{"content":"done"}]' "$O2" "$C" "$O2" "$C" >"$W/cfgw.json"
+  serve "$W/cfgw.json"
+  (cd "$d" && cfgenv HOME="$L" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1) &
+  p1=$!
+  for i in $(seq 100); do [ -e "$d/up" ] && break; sleep 0.05; done
+  t0=$SECONDS
+  case $how in
+    *save*) echo /mine2 >"$L/new" && mv "$L/new" "$C/trusted" ;;
+    *file*) mv "$C/trusted" "$C/trusted~" && echo /mine2 >"$C/trusted" ;;
+    *moved*) mv "$L/.config" "$L/.config~" && mkdir -p "$C" && echo /mine2 >"$C/trusted" ;;
+    *) rm -r "$C" && mkdir "$C" && echo /mine2 >"$C/trusted" ;;
+  esac
+  wait $p1
+  { [ $((SECONDS - t0)) -lt 15 ] && grep -q "sandbox stopped: a file that is read-only to commands" "$LOG" && grep -q "Read-only file system.nRAN" "$LOG" && [ "$(cat "$C/trusted")" = /mine2 ]; } || cfgbad="$cfgbad $how: $((SECONDS - t0)) s, $(cat "$C/trusted"), $(tail -c 500 "$LOG");"
+done
+[ -z "$cfgbad" ] && ok "settings: replaced by the user while a command runs, the command is stopped and the next one has them read-only again" || bad "settings: replaced while a command runs" "$cfgbad"
+stop
 # awl's own config folder is hidden whole where commands see it: a config saved there by a rename
 # (sed -i) while a command runs or between commands, or made during the session, stays hidden, and
 # so do the folder's other files (nothing in the sandbox reads them)
@@ -4556,7 +5406,7 @@ gcp_serve() { # gcp_serve MODE: sets GPORT, GLOG, GPID
 }
 gcp_serve ok
 printf '{"gcp":{"project":"proj-1","region":"us-east4","usage_table":"ds.usage","token_cmd":"echo tok-gcp","endpoint":"http://127.0.0.1:%s"}}\n' "$GPORT" >"$QC/awl/accounts.json"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 7d --json 2>"$Q/err")
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --window 7d --json 2>"$Q/err")
 python3 - "$out" "$GLOG" <<'EOF2' && ok "quota --json: tokens by day and model, quotas in the region across pages, peak minute, 429s" || bad "quota json" "$out; $(cat "$Q/err")"
 import json, sys
 g = json.loads(sys.argv[1])["gcp"]
@@ -4578,19 +5428,19 @@ assert {p["name"]: p["parameterValue"]["value"] for p in bq[0]["queryParameters"
 pages = [r for r in reqs if r["path"].endswith("/consumerQuotaMetrics")]
 assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page2"] and pages[0]["query"]["view"] == ["FULL"], pages
 EOF2
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
 { grep -q "Google Cloud: proj-1, us-east4, last 7d" <<<"$out" && grep -q "throttled (HTTP 429): 3 in 24h, 17 in 7d" <<<"$out" && grep -qE "input tokens per minute +gemini-3-pro +41.0k of 2.00M +2%" <<<"$out"; } && ok "quota: the panel" || bad "quota panel" "$out"
 # a part that cannot be read says why, the rest still shows, exit 1; doctor names VPC Service Controls
 gcp_serve vpcsc
 sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1); rc=$?
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1); rc=$?
 { [ $rc = 1 ] && grep -q "VPC Service Controls" <<<"$out" && grep -q "throttled (HTTP 429)" <<<"$out"; } && ok "quota: one part refused, the rest shown, exit 1" || bad "quota degraded" "rc=$rc $out"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota doctor 2>&1); rc=$?
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota doctor 2>&1); rc=$?
 { [ $rc = 1 ] && grep -qE "^ok +token" <<<"$out" && grep -qE "^FAIL +BigQuery.*VPC Service Controls" <<<"$out" && grep -qE "^ok +Service Usage" <<<"$out"; } && ok "quota doctor: each step, VPC Service Controls named" || bad "quota doctor" "rc=$rc $out"
 # no account: exit 2 and where the file goes; bad window: exit 2
 out=$("$AWL" quota 2>&1); rc=$?
 { [ $rc = 2 ] && grep -q "accounts.json" <<<"$out"; } && ok "quota: no account file, exit 2" || bad "quota none" "rc=$rc $out"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 9y 2>&1); rc=$?
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --window 9y 2>&1); rc=$?
 [ $rc = 2 ] && ok "quota: a bad --window, exit 2" || bad "quota window" "rc=$rc $out"
 # the quota tool: offered with an account, never without; its result is the panel
 gcp_serve ok

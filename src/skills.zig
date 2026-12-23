@@ -195,9 +195,7 @@ pub fn trustedIn(path: []const u8, root: []const u8) bool {
 
 /// The trust file: $XDG_CONFIG_HOME/awl/trusted, else ~/.config/awl/trusted ("" when neither).
 pub fn trustPath(buf: []u8) []const u8 {
-    if (sys.getenv("XDG_CONFIG_HOME")) |x| if (x.len > 0) return std.fmt.bufPrint(buf, "{s}/awl/trusted", .{x}) catch "";
-    if (sys.getenv("HOME")) |h| if (h.len > 0) return std.fmt.bufPrint(buf, "{s}/.config/awl/trusted", .{h}) catch "";
-    return "";
+    return sys.configPath(buf, "awl/trusted");
 }
 
 /// How many skills in `dir` would load: those add() keeps (a usable name, the first of each

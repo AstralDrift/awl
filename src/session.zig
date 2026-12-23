@@ -242,7 +242,7 @@ pub fn size(p: []const u8) u64 {
     return st.size;
 }
 
-pub const Usage = struct { requests: u64 = 0, in: u64 = 0, out: u64 = 0 };
+pub const Usage = struct { requests: u64 = 0, in: u64 = 0, out: u64 = 0, cached: u64 = 0 };
 
 /// The model requests recorded in session file `p` from byte `from` on, and their tokens.
 pub fn usageSince(p: []const u8, from: u64) Usage {
@@ -264,6 +264,7 @@ pub fn usageSince(p: []const u8, from: u64) Usage {
         u.requests += 1;
         u.in += field(line, ",\"in\":");
         u.out += field(line, ",\"out\":");
+        u.cached += field(line, ",\"cached\":");
     }
     return u;
 }
@@ -899,11 +900,14 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
     while (it.next()) |line| {
         const body = @import("agents.zig").promptBody(line) orelse continue;
-        var c = unescape(body, &e.first);
+        var whole: [1024]u8 = undefined; // more than is shown: a key that the end cuts is seen too
+        var c = unescape(body, &whole);
         if (std.mem.startsWith(u8, c, "[")) { // skip a leading [note] from /undo, /mode or !cmd
-            if (std.mem.indexOf(u8, line, "]\\n\\n")) |k| c = unescape(line[k + 5 ..], &e.first);
+            if (std.mem.indexOf(u8, line, "]\\n\\n")) |k| c = unescape(line[k + 5 ..], &whole);
         }
-        e.first_n = c.len;
+        const s = if (redact.on) whole[0..redact.scan(whole[0..c.len]).len] else c;
+        e.first_n = @import("agents.zig").cutUtf8(s, e.first.len).len;
+        @memcpy(e.first[0..e.first_n], s[0..e.first_n]);
         @memcpy(e.name[0..name.len], name);
         e.name_n = name.len;
         return true;

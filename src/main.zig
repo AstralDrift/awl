@@ -35,7 +35,7 @@ fn notSaved() void {
 }
 
 const usage =
-    \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--full]
+    \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--budget-tokens N] [--full]
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
@@ -43,6 +43,7 @@ const usage =
     \\  --model M   the model (AWL_MODEL)
     \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, off
     \\  --deadline S  seconds a run may take (AWL_DEADLINE): a wrap-up note at 80%, then a final report
+    \\  --budget-tokens N  tokens a run may use, prompts and replies, subagents too (AWL_BUDGET_TOKENS): the same
     \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
     \\  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
     \\  --full      full-screen mode (also AWL_FULL=1, or /full)
@@ -55,14 +56,18 @@ const usage =
     \\env: AWL_URL (http:// or https://, name or address; gcp: Vertex AI in the accounts file's project)
     \\     AWL_ACCOUNTS (the accounts file for /quota and AWL_URL=gcp, or off; default ~/.config/awl/accounts.json)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
-    \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL
+    \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL AWL_AGY_MODELS
     \\     AWL_MCP (MCP servers' config file, or off; docs/settings.md) AWL_MCP_TIMEOUT (s, default 60)
     \\     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS
     \\     AWL_MAX_STEPS (model calls per prompt, default 10000: a guard against a run that never ends)
     \\     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
     \\     AWL_DEADLINE (--deadline; or @UNIX_TIME) AWL_DEADLINE_WRAP (its wrap-up note's %, default 80)
-    \\     AWL_CTX (context window in tokens, when the server does not report it) AWL_SYSTEM
-    \\     AWL_PROFILE (auto: by model id; off; FILE: its text ends the system prompt)
+    \\     AWL_BUDGET_TOKENS (--budget-tokens) AWL_METER (full: the run's tokens after each tool result)
+    \\     AWL_PRICE=IN,CACHED,OUT (dollars per million tokens: with AWL_METER=full, the run's cost too)
+    \\     AWL_CTX (context window in tokens, when the server does not report it)
+    \\     AWL_SYSTEM (FILE: the system prompt instead of the built-in one; default ~/.config/awl/SYSTEM.md, if there)
+    \\     AWL_PROFILE (auto: by model id; off; FILE: its text is added to the system prompt;
+    \\       unset, ~/.config/awl/APPEND_SYSTEM.md is, if there)
     \\     AWL_AGENTS (off) AWL_WELCOME (off: one line)
     \\     AWL_ADVISOR (a stronger model the advisor tool asks) AWL_ADVISOR_URL (its server)
     \\     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
@@ -70,6 +75,7 @@ const usage =
     \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,think,tokens,branch,dir,session,agents or off)
     \\     AWL_SANDBOX (off: no sandbox; docker: a Docker container; on: -p runs where it cannot start, commands refused; docs/safety.md) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
     \\     AWL_SANDBOX_IMAGE AWL_SANDBOX_MEMORY AWL_SANDBOX_CPUS AWL_SANDBOX_PIDS AWL_SANDBOX_FILE_SIZE AWL_SANDBOX_TMP (docker's limits)
+    \\     AWL_DOCKER_PLATFORM_OK (1: run a docker image of another architecture, emulated and slow)
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
@@ -162,6 +168,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var skip_perms = false;
     var trust = false;
     var deadline: ?[]const u8 = null;
+    var budget: ?[]const u8 = null;
     const t_start = sys.nowNs(); // -p: AWL_DEADLINE counts from here, startup included
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
@@ -183,6 +190,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         } else if (eq(u8, a, "--deadline") and value) {
             i += 1;
             deadline = std.mem.span(argv[i]);
+        } else if (eq(u8, a, "--budget-tokens") and value) {
+            i += 1;
+            budget = std.mem.span(argv[i]);
         } else if (eq(u8, a, "--effort") and value) {
             i += 1;
             agent.effort = std.mem.span(argv[i]);
@@ -250,6 +260,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     const cwd_rc = linux.getcwd(&cwd_b, cwd_b.len);
     const cwd = if (linux.errno(cwd_rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
+    const mcp = @import("mcp.zig");
+    mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read
     @import("agy.zig").find(); // after the sandbox: an agy the model's commands can write is skipped
 
     const quota = @import("quota.zig");
@@ -284,6 +296,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     agent.deadline_wrap = num("AWL_DEADLINE_WRAP", u64, 80);
     if (agent.deadline_wrap > 100) die("AWL_DEADLINE_WRAP must be 0 to 100 (percent)", .{});
     if (prompt != null) agent.deadline_from = t_start;
+    if (budget orelse sys.getenv("AWL_BUDGET_TOKENS")) |b|
+        agent.budget_tokens = std.fmt.parseInt(u32, b, 10) catch die("AWL_BUDGET_TOKENS (--budget-tokens) must be a whole number of tokens, not \"{s}\"", .{b});
+    if (sys.getenv("AWL_METER")) |s| {
+        if (std.mem.eql(u8, s, "full")) agent.meter_full = true else if (!std.mem.eql(u8, s, "short")) die("AWL_METER must be short or full, not \"{s}\"", .{s});
+    }
+    if (sys.getenv("AWL_PRICE")) |s| agent.price = agent.parsePrice(s) orelse die("AWL_PRICE must be three prices in dollars per million tokens, input,cached,output (such as 0.5,0.05,2), not \"{s}\"", .{s});
     const timeout_s = num("AWL_TIMEOUT", u32, 600);
     http.idle_ms = if (timeout_s == 0) -1 else @intCast(@min(timeout_s, 2_000_000) * 1000);
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
@@ -313,11 +331,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // MCP servers: read the config now (nothing found costs a failed open), start them once the
     // model and the session are settled. A subagent has none. The config is hidden from commands
     // in every case.
-    const mcp = @import("mcp.zig");
     mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
-    mcp.hide();
     // Under -p nobody can approve a call, so in any mode but Full access no server starts.
     if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd));
+
+    // The system prompt's files, before any request; after mcp.hide(), which keeps awl's config folder from commands.
+    if (agent.loadPrompt()) |why| die("{s}", .{why});
 
     if (idle) { // budget probe: full startup minus the network
         agent.cfg.model = "idle";
@@ -393,11 +412,13 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         const t0 = sys.nowNs();
         agent.user(sent);
         const o = agent.run();
+        tools.stopBgAll(); // a run at its limit does not wait for them; what they used is in its count
         if (json) jsonResult(o, t0);
         if (tools.subagent and !json) sys.writeAll(sys.stdout, switch (o) { // the parent's tool result
             .done => agent.lastText(), // empty: the parent says it ended without an answer
             .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
             .deadline => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its deadline (AWL_DEADLINE) before it answered",
+            .budget => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its token budget (AWL_BUDGET_TOKENS) before it answered",
             .cancelled => "the subagent was stopped",
             .failed => summary.lastError(),
         }) catch {};
@@ -412,6 +433,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             .failed => .error_,
             .max_steps => .step_limit,
             .deadline => .deadline,
+            .budget => .budget,
         }, rc, session.path, &tools.files_changed, version_line);
         if (sys.getenv("AWL_RSS") != null) { // budget probe: peak RSS of this process
             var b: [48]u8 = undefined;
@@ -451,7 +473,9 @@ noinline fn trustExisting(root: []const u8, na: usize, ask: bool) void {
     };
     var tb: [4200]u8 = undefined;
     const tp = skills.trustPath(&tb);
-    skills.project_trusted = skills.trustedIn(tp, root);
+    if (@import("sandbox.zig").trustOpen()) {
+        if (sys.exists(tp)) ui.note("{s} not used: the model's commands can write there, so what it trusts may not be your choice (docs/safety.md)", .{tp});
+    } else skills.project_trusted = skills.trustedIn(tp, root);
     if (skills.project_trusted) return;
     const n = skills.count(sk);
     const np = @import("prompts.zig").count(pr);
@@ -543,12 +567,14 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
     bufm.str(&w, ui.reply.items());
     if (o != .done) {
         w.add(",\"error\":");
-        bufm.str(&w, if (o == .max_steps) "the step limit was reached (AWL_MAX_STEPS)" else if (o == .deadline) "the run's deadline was reached (AWL_DEADLINE)" else summary.lastError());
+        bufm.str(&w, if (o == .max_steps) "the step limit was reached (AWL_MAX_STEPS)" else if (o == .deadline) "the run's deadline was reached (AWL_DEADLINE)" else if (o == .budget) "the run's token budget was reached (AWL_BUDGET_TOKENS)" else summary.lastError());
     }
     const ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
-    w.print(",\"duration_seconds\":{d}.{d:0>2},\"num_turns\":1,\"usage\":{{\"input_tokens\":{d},\"output_tokens\":{d},\"total_tokens\":{d}}}}}\n", .{
+    w.print(",\"duration_seconds\":{d}.{d:0>2},\"num_turns\":1,\"usage\":{{\"input_tokens\":{d},\"output_tokens\":{d},\"total_tokens\":{d}}}", .{
         ms / 1000, ms % 1000 / 10, agent.tokens_in, agent.tokens_out, agent.tokens_in + agent.tokens_out,
     });
+    if (agent.budget_tokens > 0) w.print(",\"budget\":{{\"limit_tokens\":{d},\"used_tokens\":{d}}}", .{ agent.budget_tokens, agent.budgetUsed() });
+    w.add("}\n");
     sys.writeAll(sys.stdout, w.items()) catch {};
 }
 
@@ -558,9 +584,12 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
 /// in a benchmark or CI container"), and AWL_SANDBOX=on keeps the run going with commands refused.
 /// After the model is picked: a run with no model at AWL_URL says that first.
 noinline fn sandboxGate(json: bool) void {
-    if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) return; // the others refuse every command under -p
-    const why = @import("sandbox.zig").unusable() orelse return;
-    ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{why});
+    const sandbox = @import("sandbox.zig");
+    if (sandbox.unlockable()) |why| {
+        ui.err("awl -p stopped before its first request: {s}", .{why});
+    } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) {
+        return; // the others refuse every command under -p
+    } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
     if (json) jsonResult(.failed, sys.nowNs());
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     session.dropView();
@@ -586,6 +615,7 @@ test {
     _ = @import("skills.zig");
     _ = @import("tools.zig");
     _ = @import("undo.zig");
+    _ = @import("reads.zig");
     _ = @import("jint.zig");
     _ = @import("session.zig");
     _ = @import("tui.zig");

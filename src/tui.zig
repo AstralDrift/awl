@@ -284,6 +284,7 @@ pub fn repl() u8 {
         const line = if (cmd_n > 0) heldCommand() else ed.read() orelse return 0;
         setMode(true);
         if (wake_note.len > 0) { // background work finished at an empty prompt: the model hears it now
+            agent.withhold(&wake_note);
             const note = std.mem.trimEnd(u8, wake_note.items(), "\n");
             ui.note("{s}", .{note});
             agent.wake(note);
@@ -410,6 +411,7 @@ fn welcome() void {
     if (sandbox.missing) {
         ui.note("{s}", .{if (sandbox.backend == .docker) "no docker CLI: the model's commands are refused (install Docker, or AWL_SANDBOX=off)" else "no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)"});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
+    if (sandbox.unlockable()) |why| ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{why});
     const hp = sandbox.hiddenPaths();
     if (hp.len == 0) return;
     // each as resolved: started in a subfolder, `.env` is the project's (git root's) .env
@@ -735,7 +737,7 @@ fn askUser() tools.Answer {
         quiet_until = sys.nowNs() + quiet_ns;
         ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
     }
-    const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
+    const first = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
     var qb: [200]u8 = undefined;
     const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (Auto mode) ", .{pre}) catch "  allow? y/n ") else if ((tools.mode == .ask or tools.mode == .edits) and !tools.asking_once) "  allow? y/n · a = all from now on (Auto mode) " else "  allow? y/n ";
@@ -1364,6 +1366,7 @@ fn command(text: []const u8) ?bool {
     if (eq(u8, text, "/quit") or eq(u8, text, "/exit")) return true;
     if (eq(u8, text, "/clear") or eq(u8, text, "/new")) {
         agent.clear();
+        tools.endPrefixes();
         ui.clearPlan();
         session.restart();
         ui.note("new conversation", .{});
@@ -1458,6 +1461,7 @@ fn command(text: []const u8) ?bool {
         if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctx_tokens * 100 / agent.ctx_limit });
         o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, tools.modeName(tools.mode) });
         if (!std.mem.eql(u8, agent.profile, "none")) o.print(" · profile {s}", .{agent.profile});
+        agent.promptReport(&o);
         agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
@@ -1626,6 +1630,7 @@ fn openSession(p: []const u8) void {
     const old = ob[0..session.path.len];
     @memcpy(old, session.path);
     agent.clear();
+    tools.endPrefixes();
     ui.clearPlan();
     session.close();
     const n = agent.resume_(p) catch |e| {

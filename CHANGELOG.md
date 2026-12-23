@@ -6,6 +6,105 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- Ubuntu 24.04: awl's sandbox is tested with Ubuntu's protection left on. It needs one set-up step, in the new
+  [docs/ubuntu.md](docs/ubuntu.md). The docs no longer say to turn the protection off for the whole machine. If
+  you did, load that page's profile, then turn the protection on again: remove `/etc/sysctl.d/60-awl-userns.conf`
+  and restart. Where
+  Ubuntu blocks the sandbox, awl's message names the page.
+- Tell the model that background jobs end when awl exits, in the bash tool's `background` description
+  and in the result that starts a job, and what to do when a process must keep running: detach it, or,
+  in a sandbox, where nothing outlives awl, report how to start it. Cleanup is unchanged (#206).
+- `AWL_SANDBOX=docker` refuses an image of another architecture than the machine's, which
+  would run under slow emulation; the message names both and the `docker pull --platform`
+  to use. `AWL_DOCKER_PLATFORM_OK=1` runs it anyway (#120).
+- Your own system prompt in files: `~/.config/awl/SYSTEM.md` replaces the built-in prompt and
+  `APPEND_SYSTEM.md` adds to it, when `AWL_SYSTEM` and `AWL_PROFILE` are unset. With neither, the
+  request is unchanged. They are not used where the model's commands could write them, and they
+  and the `AGENTS.md` beside them are locked as awl's own settings are: a `git checkout` in a project that holds
+  them and changes one stops with a note (#213).
+- `AWL_SYSTEM` naming a file that cannot be read or is over 16 KB now stops awl with exit 2 before any
+  request; it ran with the built-in prompt, or with the first 16 KB. An `AWL_PROFILE` file over 16 KB is
+  left out with a note; it was cut (#213).
+- `/context` names the system prompt in use (#213).
+- The agy tool keeps to the model you set ([#117](https://github.com/AstralDrift/awl/issues/117)). Only the
+  tool's description said to use a model you named, so a call could pick any model on your seat. Once
+  `/agy model` or `AWL_AGY_MODEL` sets one, a call naming another is refused before agy starts. The new
+  `AWL_AGY_MODELS` lists more models a call may name. `AWL_AGY_MODEL` set but empty holds calls to agy's own
+  default model. With none of them set a call may still name any model; the tool's description, which the
+  model gets when agy is installed, now says that a set model holds.
+- When a file the model read changes outside awl's own tools (your editor, a watcher, a background job, a
+  script), the next tool result says so once: `[changed since you read it: app.py]`. A command that names the
+  file it changes gets no note ([docs/using.md](docs/using.md#files-changed-since-the-model-read-them), #152).
+- A run can have a token budget, `AWL_BUDGET_TOKENS` or `--budget-tokens`
+  ([#138](https://github.com/AstralDrift/awl/issues/138)): prompts and replies of every request, subagents
+  included. The line after each tool result shows `tokens 1.2M of 3M`, the model gets one wrap-up note (with
+  the deadline's `AWL_DEADLINE_WRAP`), and each request's `max_tokens` is lowered so that it and a final report
+  still fit. The run then ends as `budget`: exit 1, in the run summary and the session's `end` record, and an
+  error in `--output-format json`, which also gets a `budget` object (limit and tokens used). Unset, requests
+  are unchanged.
+- `AWL_METER=full` shows the model the run's tokens (in, cached, out) after each tool result without a budget
+  too, and with `AWL_PRICE=IN,CACHED,OUT` (dollars per million tokens) the run's cost. There is no built-in
+  price table ([#141](https://github.com/AstralDrift/awl/issues/141)).
+- A subagent's cached input counts as cached in its parent's `/usage` totals; it was shown as new. The `usage` of
+  `-p` counts background subagents that were still running at its end, too.
+
+## v0.4.5 (2026-12-23)
+
+- Security: a command of the model's could reach the control socket of tmux or Herdr, and so run programs in your
+  terminals, outside the sandbox. Every earlier version is affected when tmux was first started after awl's first
+  command (with no tmux used since the last boot); when Herdr ran and awl's project was your home folder, `~/.config`
+  or a dotfiles repository that `~/.config/herdr` links into, or `AWL_SANDBOX_WRITE` named `~/.config`; or when
+  such a socket was in the project or more than two folders deep in `/tmp`. awl started inside tmux or
+  Herdr in an ordinary project was not. What to do: update, and start awl again. If you ran awl in one of these ways
+  with a repository or a model you do not trust, look at what your terminals ran and at your shell's startup files.
+  Now these sockets are hidden, and when tmux or Herdr makes a new one that commands could reach, awl stops the sandbox
+  (the running command and background jobs) and the next command has it hidden too. With your home folder or
+  `~/.config` as the project, every other program's sockets there are hidden as well; `AWL_SANDBOX_SOCKETS` keeps
+  the ones you name. What stays open is in [docs/safety.md](docs/safety.md).
+- Security: `p` at a command's question allowed more than it said. It went on after `/new` and `/resume`, and it
+  covered commands that run something else than they show: `p` for `find` let `find . -delete` run without a
+  question, `p` for `echo`, `printf` or `test` a command hidden in a string. Now `p` ends with the conversation, is
+  offered only for a list of everyday commands and build and test tools, and a command with `${…}` always asks.
+  `python3`, `node`, `find`, `sort`, `sed`, `rm`, `git push` and others not on the list ask each time.
+- A socket of another program that went away while awl started its sandbox (a display that closed) refused the
+  command: `the sandbox did not start: bwrap: Can't create file ...`. awl now lists the sockets again and tries once more.
+- Credentials are withheld in four more places: a background agent's answer and other notices awl adds to a
+  message, the agents view's preview of a session written with `AWL_REDACT=off` or before redaction, session titles
+  (the agents view, `/resume`, desktop notices), and the error of an MCP server that does not start.
+- A guarded path that is a link (`AGENTS.md`, `.agents`, hooks) and that you replaced or removed while a background job ran stays
+  as you left it. Until now awl moved yours to `<name>.awl-refused`, or put the link you removed back. Commands can no longer replace
+  such a link at all; with `AWL_SANDBOX=docker` awl keeps what is there and tells you.
+
+## v0.4.4 (2026-12-23)
+
+- Security: `.git/config`, `.git/hooks`, `AGENTS.md`, skills, mise configs and the other files awl keeps read-only to
+  the model's commands lost that when something outside the sandbox replaced them during a session: `git config`,
+  `git push -u` or `git branch` with `-D` or `--set-upstream-to` in another terminal, an editor that saves by renaming, a write you
+  approved. Until awl was started again, a later command could change the file, and git, mise and later sessions act on what these
+  files say. Every earlier version is affected, with bubblewrap and with Docker. If you ran awl that way, look at
+  `.git/config` and `.git/hooks` (also with `git config --local --list`), and at `AGENTS.md`, `.agents` and mise configs in
+  `git diff`, for anything you did not write. Now awl ends the sandbox when such a file is replaced, with
+  the command and background jobs running in it, and the next command has the new file read-only. **This does not
+  close it whole:** a process already running and waiting for that can still write to the file once, sometimes more,
+  before awl ends it. What it wrote stays, and git runs the programs `.git/config` and hooks name. awl then names the
+  file: look at it before you use git there again. More in [docs/safety.md](docs/safety.md).
+- A guarded file of yours (`AGENTS.md`, `.agents`, git's and mise's configs) that is away for a while during a session (another
+  branch, a stash, a rebase), or that you make while no command runs, stays where it is and is read-only
+  to the next command (not yet a link you change while a background job runs). Until now awl moved one that was not there when it started to `<name>.awl-refused` and said a command
+  had made it.
+- When other programs use up the system's inotify instances or watches, commands run all the same: awl then looks 20
+  times a second whether a file it keeps read-only was replaced, and says once which setting to raise.
+- Security: the model's commands could change awl's own `mcp.json`, `accounts.json` or `trusted` in a session run in
+  `~/.config` or `~/.config/awl`, in a dotfiles repository that links from there lead into, or with `XDG_CONFIG_HOME`,
+  `AWL_MCP` or `AWL_ACCOUNTS` naming a place in the project, or in any project when the way to them led through `/tmp`
+  or `~/.cache`. A later awl in any project used them: they name programs
+  it starts outside the sandbox and folders it trusts. If you ran awl that way, look at the three files in
+  `~/.config/awl` (and where those variables point) for anything you did not write. Now they are read-only to commands,
+  `write` and `edit` there, and the rest of the project stays writable. Where that cannot be made certain (awl started
+  in the home folder with `~/.config` a link, a link in the project on the way to them, a missing or hard-linked file), commands
+  do not run and awl says which path and what to do; `awl -p` exits 2. Other projects see no change. `awl quota`
+  no longer reads an accounts file that a session in the same folder would not (in your home folder, say). A relative
+  `XDG_CONFIG_HOME` is ignored. What is not covered is in [docs/safety.md](docs/safety.md).
 - Every context reset keeps the user's newest message and the checklist. From the second reset
   on both were lost, so a resumed or interactive session went on with only its first prompt.
   A message that starts with `[Context reset:` is kept too, notes awl writes itself no longer

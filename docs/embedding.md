@@ -53,11 +53,12 @@ awl reads only its environment; it has no config file. An embedder sets:
 | `AWL_MODE` | `auto` (the default), `ask`, `edits`, `full`, or `plan` (files read-only); the table in [safety.md](safety.md) has what each allows. Under `-p` nobody can approve, so what a mode would ask about is refused: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), `edits` every command (`not run: edits mode needs…`), every mode but `full` a command with `network: true` and `fetch`, and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 10000, a guard against a run that never ends rather than a budget; set it to cap a run). |
 | `AWL_DEADLINE` | Seconds the run may take, counted from awl's start (also `--deadline S`). Set it a little under your own timeout for awl, so the run ends with its final report instead of being killed: the model sees the time left, is told to wrap up at 80% (`AWL_DEADLINE_WRAP`), and with a tenth of the time left (at most 60 s) no more tools run and awl asks for the report. The run then ends as `deadline` (exit 1). A model request under way at that point is not cut, so leave a margin. Unset: no deadline. |
+| `AWL_BUDGET_TOKENS` | Tokens the run may use, prompts and replies, subagents included (also `--budget-tokens N`). The model sees what is used, is told to wrap up, and awl lowers each request's `max_tokens` so the run ends with its final report inside the limit, as `budget` (exit 1). When not even the first request fits, nothing is sent. `--output-format json` then also has `"budget":{"limit_tokens":N,"used_tokens":M}`, where `used_tokens` counts every request, those of a background subagent that the run's end stops too; `usage` leaves out the final report and failed tries. A `max_tokens` is then sent even with `AWL_MAX_TOKENS=0`. [settings.md](settings.md) says what is estimated. Unset: no limit. |
 | `AWL_NETWORK` | `off`: a command that asks for the network (`network: true`) is refused at once, with `not run: AWL_NETWORK=off: …` as its result, and `AWL_SANDBOX_NET=on` is ignored. The model is told in its system prompt. Any other value, or unset: the default (no network for commands; under `-p` a `network: true` command is refused because nobody can approve it). |
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
 | `HOME` | Where awl looks for the user's files (below). |
 | `XDG_STATE_HOME` | Session files go to `$XDG_STATE_HOME/awl/sessions/`, else `$HOME/.local/state/awl/sessions/`. |
-| `XDG_CONFIG_HOME` | User config, else `$HOME/.config`. |
+| `XDG_CONFIG_HOME` | User config, else `$HOME/.config`. Must be absolute: a relative one is ignored. In the project, awl makes its `awl` folder there, read-only to commands ([safety.md](safety.md)). |
 
 The model's commands get only the variables on a short allowlist (`envOk` in `src/sandbox.zig`:
 `PATH`, `HOME`, `LANG`, `TERM` and the like, `LC_*`, and the `MISE_*`/`ASDF_*` tool settings), and
@@ -91,6 +92,10 @@ To give commands one socket of yours on purpose, name it: `AWL_SANDBOX_SOCKETS=/
 (`:`-separated full paths, matched exactly). Every other socket stays hidden. Prefer this to relying on
 the depth.
 
+tmux's folder (`/tmp/tmux-<uid>`, made if it is not there) is always such an empty folder, and the sockets that `TMUX`,
+`HERDR_SOCKET_PATH` and `HERDR_CLIENT_SOCKET_PATH` name are hidden at any depth, in the project too: they control
+terminals outside the sandbox.
+
 Under `/run` awl hides every socket the user running it could connect to, at `/run/NAME` down to
 `/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
 systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
@@ -104,7 +109,7 @@ Everywhere else commands can see (`/var`, `/srv`, a cache in the home), awl hide
 kernel lists with a path in `/proc/net/unix` that the user could connect to, at any depth: lxd's and
 incus's sockets under `/var` give root to their group. `AWL_SANDBOX_SOCKETS` keeps named ones here too
 (the Nix daemon's, `/nix/var/nix/daemon-socket/socket`, for `nix` in a command); the project's own
-sockets and SSSD's name lookups (`/var/lib/sss/pipes`) are left alone.
+sockets (unless the project holds `~/.config`) and SSSD's name lookups (`/var/lib/sss/pipes`) are left alone.
 
 ### What commands see of `HOME`
 
@@ -120,6 +125,10 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
   before the project's `AGENTS.md` files. This is the place for an embedder's instructions (Hearth
   writes one to say the session is offline). It loads in every folder; the project's own files
   load only when the folder is trusted, as its skills do (next item).
+- `$XDG_CONFIG_HOME/awl/SYSTEM.md` and `APPEND_SYSTEM.md`, else `$HOME/.config/awl/`'s: the system prompt
+  instead of the built-in one, and text added to it, when `AWL_SYSTEM` and `AWL_PROFILE` are unset. Not used where
+  commands can write them, a scratch `HOME` under `/tmp` included: name the files in the variables there.
+  `AWL_SYSTEM` naming a file that cannot be read or is over 16 KB is exit 2 before any request.
 - `$XDG_CONFIG_HOME/awl/prompts/`, else `$HOME/.config/awl/prompts/`: slash-command prompts (the TUI, and `-p "/NAME args"`).
 - `$HOME/.agents/skills/`: user skills, listed in the system prompt. The project's own
   `.agents/skills/` load only with `--trust` or the project root as a line in
@@ -145,7 +154,7 @@ the run's own exit status stands. Without the variable nothing is written. Field
 |---|---|
 | `version` | The format version, `1`. New fields may be added in a version; a changed or removed field bumps it. |
 | `awl` | The build, as `--version` prints it without the leading `awl `: `0.1.0 (8d7c9ae)`. |
-| `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
+| `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `budget` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
 | `exit` | The exit status, as in the table above. |
 | `steps` | Model replies received. |
 | `tool_calls` | An object: tool name (as the model wrote it, unknown names included) to how many times it was called. |
@@ -204,7 +213,7 @@ may appear; a changed or removed one is a breaking change.
 | `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `tool_call+glm`, `tool_call+function`, `tool_calls+args`, `function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
 | `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning`, `content`, `bash` or `args`. An oversized repeating bash command, or a call whose arguments repeat for 256 KB, drops the whole batch before dispatch) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
 | `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
-| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`), `ms`, `error` when it failed. |
+| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`, `budget`), `ms`, `error` when it failed. |
 
 `status`: `ok`, `failed` (a bash exit code ≠ 0 is in `exit`; another tool's error is in its result),
 `timeout`, `background`, `interrupted`, `refused`, `declined`, `invalid`, `unknown`, `skipped`, `cut`.
@@ -279,15 +288,21 @@ In the default context mode (`fresh`), every tool result except `todo`'s then en
 line, after the endings above: `\n[time T, context C of W]` (time since the run started, the context
 used and the window, e.g. `[time 3m12s, context 48k of 180k]`), or `\n[time T]` when the window is
 unknown. With `AWL_DEADLINE` the time has its limit: `[time 3m12s of 15m, context 48k of 180k]`.
+With `AWL_BUDGET_TOKENS` the run's tokens follow, `…, context 48k of 180k, tokens 1.2M of 3M]`; with `AWL_METER=full`
+their parts too, and the cost when `AWL_PRICE` is set: `…, tokens 1.2M (in 1.2M, cached 1.1M, out 22k), cost $0.84]`.
 `AWL_CTX_MODE=compact` leaves it out.
 
 Notes awl adds at the end of a result, each on its own line, for the model's sake:
 `[awl: you have made this exact call N times …]`, `[awl stopped your reply here: at most 16 tool calls
 run per reply …]`, `[awl: N steps are left in this run. …]`, `[awl: T are left before this run's deadline
-stops its tools. …]` (once, at `AWL_DEADLINE_WRAP`), `[awl: that timeout was the time this run has
+stops its tools. …]` (once, at `AWL_DEADLINE_WRAP`), `[awl: N tokens, room for about K more replies at this context size, are left
+before this run's token budget stops its tools. …]` (once), `[awl: the rest of this result is left out: the run's
+token budget (AWL_BUDGET_TOKENS) …]` (the last results before the final report), `[awl: that timeout was the time this run has
 left (AWL_DEADLINE), …]` (a bash command still running when the deadline cut its timeout), and
 `[awl withheld N credentials (KINDS) from this output; …]` when credentials in the output were replaced
 with `[REDACTED]` (the session file holds the redacted result too; `AWL_REDACT=off` turns it off).
+`[changed since you read it: PATH, …]` names files the model read that something else changed since
+([using.md](using.md#files-changed-since-the-model-read-them)).
 
 A call that did not run has one of these results instead. Each opening is stable:
 

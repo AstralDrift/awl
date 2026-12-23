@@ -53,7 +53,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/agents` | agents and sessions (same as ←) |
 | `/agy` | the agy tool: which agy awl found (or why none), its model, whether it is signed in, its quota ([agy.md](agy.md)) |
 | `/quota [24h\|7d\|30d]` | what your model accounts have used and how much is left: your tokens by day and model, the project's per-minute limits against its busiest minute, its throttling ([quota.md](quota.md)); `/quota doctor` checks each step |
-| `/agy model [NAME]` | agy's model for calls that name none, until awl exits (`/bg` agents too); with no name, the current one and `agy models`; `none` is agy's own default; `default` goes back to `AWL_AGY_MODEL` |
+| `/agy model [NAME]` | agy's model, until awl exits (`/bg` agents too); a call may then name no other outside `AWL_AGY_MODELS`; with no name, the current one and `agy models`; `none` is agy's own default; `default` goes back to `AWL_AGY_MODEL` |
 | `/mcp` | the MCP servers: the config files read, each server's state and tool count, why one failed or was left out ([settings.md](settings.md#mcp-servers)) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model (`AWL_SWITCH_REASONING`: `keep` sends earlier reasoning to the new model, `drop` strips it) |
@@ -63,7 +63,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
 | `/expand` | the last tool output in full |
 | `/think [VIEW]` | how much of the model's reasoning shows: `off`, `peek` or `full`; `/think last` prints the last turn's thoughts in full |
-| `/context` | context use and files touched |
+| `/context` | context use, the system prompt in use and files touched |
 | `/usage` | tokens by request and by turn |
 | `/compact` | free up context now |
 | `/full` | full-screen mode on or off |
@@ -175,7 +175,7 @@ working.
   `AWL_CTX_MODE=compact`).
 - `/model` and `/resume` without an argument open a picker (the server's models, or this
   folder's conversations): filter by typing, choose with ↑↓ and Enter, Esc cancels. Ctrl-P switches to the next model in `AWL_MODELS`, or opens the model picker.
-- `/context` shows the window use, the tokens used so far (with the share the server served from
+- `/context` shows the window use, the system prompt in use (built-in, or your files), the tokens used so far (with the share the server served from
   its prompt cache) and the files read and changed. `/usage` shows more of the tokens: a chart of
   the input per request (cached and new; the context growing, and falling where it was
   compacted), a table of the last turns, and the background agents started in this folder with
@@ -232,6 +232,28 @@ because you may be editing too. Ignored files are left out, as `/undo`'s trees l
 Plan-mode commands and background jobs get no note. Under `-p` awl takes the trees only when
 this setting is on, so a benchmark can measure it. `/undo` still tracks commands only in the
 TUI. Off by default until an A/B shows it saves requests without losing tasks.
+
+## Files changed since the model read them
+
+A file the model read with `read` can change without it: in your editor, by a watcher or a background job.
+The next tool result then ends with `[changed since you read it: app.py]`. awl checks before and
+after each tool runs, so a change you make between turns is told with the first result of the next one.
+
+- **Once.** A file is named once, then not again until the model reads, writes or edits it. At most 20 paths
+  are named; the rest are counted. When the call itself read, edited or wrote the file, the note says that the
+  lines shown are the new ones, or that the change came before the edit or write.
+- **Not awl's own changes.** `write`, `edit` and `/undo` are never told. A command (or an MCP or agy call) that
+  changes a file it names, or names as `*.py`, is not told either: after `sed -i s/a/b/ app.py` the model knows. A
+  file changed while a command ran that does not name it is told, whether a script, a formatter run on the whole
+  project or you changed it. With `AWL_CHANGES=on` a file in that note is not told twice.
+- **Contents, not times.** When a file's size, times or inode differ, awl compares a hash, so a `touch`, a
+  `chmod` or a save with nothing changed is silent. Over 64 MB the times alone decide. A rewrite of the same
+  size that also leaves both times as they were (a program writing through a memory map can) is not seen.
+- **What is checked.** The 64 files read last, since the last context reset, trimming (`AWL_ELIDE=on`), rewind
+  or `/new`; the note is about text the model can still see. Not checked: files the model only saw through a
+  command (`cat`), and awl's own session view and command logs.
+- **Not told.** A change something else makes to a file while a command that names the file runs: it counts as
+  the command's. And one made between sessions: after `awl -c`, awl watches only the files read since it started.
 
 ## Subagents
 
@@ -339,6 +361,7 @@ gone when awl exits.
 
 ## What it loads
 
+- The system prompt: awl's own, or yours ([below](#your-own-system-prompt)).
 - A per-model profile (`AWL_PROFILE`): text added to the end of the system prompt, and tool
   descriptions replaced, for models whose id contains a name in awl's built-in table (the longest
   match wins). The table is empty until an A/B earns a model an entry. `AWL_PROFILE=FILE` adds that
@@ -364,6 +387,32 @@ gone when awl exits.
   note at start names the first of them by path (as many as fit in 4 KB) and counts the rest. The
   system prompt lists 32 and says how many more there are. Control bytes in a name or description show as `?` wherever they are printed. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
   and a few principles adapted from pstack (MIT).
+
+### Your own system prompt
+
+Two files of yours change the system prompt, for every model and in every project:
+
+- `~/.config/awl/SYSTEM.md` replaces awl's built-in prompt. `AWL_SYSTEM=FILE` names another file.
+- `~/.config/awl/APPEND_SYSTEM.md` is added to the prompt, built-in or yours. `AWL_PROFILE=FILE` names
+  another file.
+
+`$XDG_CONFIG_HOME/awl/` is used instead of `~/.config/awl/` when that is set. A user file is read only when
+its variable is unset, so `AWL_SYSTEM= AWL_PROFILE=off awl` runs with the built-in prompt whatever files
+you have. After the prompt awl still adds the working directory, the model, the date, the system, how
+commands run, `AGENTS.md` and the skills list; the tools are sent as always. Rules for how to work on your
+projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as it is.
+
+- **Limits.** Each file is up to 16 KB. If the replacement cannot be read or is larger, awl says so and
+  exits with 2 before any request; an addition is left out with a note.
+- **An empty replacement** is allowed and sends no base prompt, only what awl adds after it.
+- **Same prompt everywhere.** Subagents, the advisor and background agents read the same files when they start.
+  A file you edit during a session reaches the ones started after that; the running awl keeps its prompt.
+- **No project prompt.** A `SYSTEM.md` in a repository is not read.
+- **Not where the model's commands could write it.** A user file in `/tmp`, in the project or behind a link
+  in a folder of yours is not used, and a note says why ([safety.md](safety.md)). `AWL_SYSTEM` and
+  `AWL_PROFILE` read any file you name: keep it out of the project, or a command can change it for the next run.
+
+`/context` shows which prompt is in use: `built-in`, or each file with its size.
 
 ## Long sessions
 

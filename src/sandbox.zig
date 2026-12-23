@@ -78,35 +78,421 @@ const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.co
 /// (and two more: the MCP configs at AWL_MCP and in awl's config folder, wherever they are: hideSecret)
 var secrets_at: [secrets.len + 2][]const u8 = @splat("");
 var extra_secret_b: [2][4096]u8 = undefined;
-/// The MCP configs' folders (~/.config/awl, AWL_MCP's), resolved, where commands could change
-/// them: read-only to commands and write/edit, and pinned (options). Not one that is or holds the
-/// project, the home, the session folder or a folder commands write, nor one in the project but
-/// where the project is the home: MCP is off there (exposed), and those stay as they are.
-var ro_dirs: [2][]const u8 = .{ "", "" };
-var ro_dirs_b: [2][4096]u8 = undefined;
+/// awl's settings that start programs outside the sandbox, trust folders or instruct every run (mcp.json,
+/// accounts.json, trusted, the user's prompt files: a later awl in any project uses them), where commands could change them: read-only to
+/// commands, write and edit, and pinned (options). Folders and single files, resolved.
+var locks: [24][]const u8 = undefined;
+var n_locks: usize = 0;
+var locks_b: [16384]u8 = undefined;
+var locks_used: usize = 0;
+var lock_sum: u64 = 0; // lockSum() when the session sandbox was built
+/// Why they cannot be locked here: commands, write and edit do not run. "" when they can.
+var lock_why: []const u8 = "";
+var lock_why_b: [9000]u8 = undefined;
+var lock_of: []const u8 = ""; // the settings path lockAll is on,
+var lock_var: []const u8 = ""; // the variable that names it, if one does,
+var lock_new: []const u8 = ""; // and what makes it, before its name
+const not_there = "is not there, in a folder commands can write";
+const two_names = "has a second name (a hard link) where commands can write";
+const two_mounts = "is the project under another name (a mount)";
+/// The config folder of this run, and that of one without XDG_CONFIG_HOME: named by a variable in /tmp
+/// or a cache, and not lockable. Commands run, and `trusted` and the accounts there are not used.
+var loose: [2]bool = .{ false, false };
+var lock_route: usize = 2; // whose path lockAll was on
 
-pub fn configDir(i: u1, d: []const u8) void {
-    ro_dirs[i] = "";
-    // awl's own, where a mount or an open home shows it: made, so that it is hidden whole (a
-    // config made in it while awl runs stays hidden)
+/// awl's own config folder `d`, where a mount or an open home shows it: made, so that it is hidden
+/// whole (a config made in it while awl runs stays hidden).
+pub fn showConfig(d: []const u8) void {
     var mb: [4096]u8 = undefined;
-    const m0 = resolve(d, &mb);
-    if (i == 0 and kindOf(m0) == 0 and wholeOk(m0) and under(m0, home)) {
-        var seen = !closed or under(m0, root);
-        for (mounts[0..n_mounts]) |m| seen = seen or under(m0, m.real);
-        if (seen) session.mkdirs(m0);
+    const p = resolve(d, &mb);
+    if (kindOf(p) != 0 or !wholeOk(p) or !under(p, home)) return;
+    var seen = !closed or under(p, root);
+    for (mounts[0..n_mounts]) |m| seen = seen or under(p, m.real);
+    if (seen) session.mkdirs(p);
+}
+
+/// Before the first command, and again before each start of a sandbox: every path to a settings file
+/// is walked as the kernel does. What commands could write on it is real folders and files, locked
+/// from here on, or it cannot be made certain: then why, and nothing of the model's runs.
+pub noinline fn lockSettings() ?[]const u8 {
+    loose = .{ false, false };
+    while (lockAll()) |why| {
+        if (lock_route == 2 or loose[lock_route]) return why;
+        const xdg = if (lock_route == 0) absEnv("XDG_CONFIG_HOME") else "";
+        if (!common(if (xdg.len > 0) xdg else absEnv("HOME"))) return why;
+        loose[lock_route] = true;
     }
-    if (d.len == 0 or !exposed(d)) return;
-    var rb: [4096]u8 = undefined;
-    const r0 = resolve(d, &rb);
-    if (under(root, r0) or under(home, r0) or under(sessions, r0) or under(extra_rw, r0) or (under(r0, root) and !std.mem.eql(u8, root, home)) or under(r0, "/tmp")) return;
-    for (mounts[0..n_mounts]) |m| if (m.rw and under(m.real, r0)) return;
-    // nor /tmp or a cache: commands write them in every session, so no config there is read
+    return null;
+}
+
+/// This run's `trusted` is not to be used: commands could have written it.
+pub fn trustOpen() bool {
+    return enforce and (loose[0] or lock_why.len > 0);
+}
+
+fn lockAll() ?[]const u8 {
+    n_locks = 0;
+    locks_used = 0;
+    lock_why = "";
+    if (!enforce) return null;
+    const files = [_][]const u8{ "mcp.json", "accounts.json", "trusted" };
+    const new = [_][]const u8{ "echo '{\"mcpServers\":{}}' >", "echo '{}' >", "touch " };
+    defer lock_of = "";
+    lock_var = "";
+    var pb: [4200]u8 = undefined;
+    var at: [4400]u8 = undefined;
+    // awl's config folders whole: this run's, and that of a run without XDG_CONFIG_HOME
+    for ([_]bool{ false, true }, 0..) |own, r| {
+        if (loose[r]) continue;
+        lock_route = r;
+        const d = if (own) sys.homeConfig(&pb, "awl") else sys.configPath(&pb, "awl");
+        lock_of = d;
+        const e = walkSettings(d, &at, true) orelse return lock_why;
+        if (e.kind == linux.S.IFDIR and open(e.path) and !under(root, e.path) and !under(home, e.path) and !addLock(e.path)) return lock_why;
+    }
+    // and AWL_MCP's, where its servers run: not in a project (but the home), nor one that holds it. (In
+    // /tmp or a cache neither it nor AWL_ACCOUNTS is ever read: exposed.)
+    lock_route = 2;
+    const mcp = absEnv("AWL_MCP");
+    const use_mcp = mcp.len > 0 and !common(mcp) and plainFile(mcp);
+    if (use_mcp) {
+        lock_of = mcp;
+        lock_var = "AWL_MCP";
+        lock_new = new[0];
+        const e = walkSettings(mcp, &at, false) orelse return lock_why;
+        const d = std.fs.path.dirname(e.path) orelse "/";
+        var ok = open(d) and !common(d) and !under(root, d) and !under(home, d) and !under(sessions, d) and (!under(d, root) or std.mem.eql(u8, root, home));
+        for (mounts[0..n_mounts]) |m| ok = ok and !(m.rw and under(m.real, d));
+        if (ok and !addLock(d)) return lock_why;
+    }
+    for (0..8) |i| {
+        var nb: [32]u8 = undefined;
+        const sub = std.fmt.bufPrint(&nb, "awl/{s}", .{files[i % 3]}) catch unreachable;
+        const p = if (i < 3) sys.configPath(&pb, sub) else if (i < 6) sys.homeConfig(&pb, sub) else if (i == 6) mcp else absEnv("AWL_ACCOUNTS");
+        lock_route = @min(i / 3, 2);
+        if (if (i < 6) loose[i / 3] else if (i == 6) !use_mcp else common(p)) continue;
+        lock_of = p;
+        lock_var = if (i < 6) "" else if (i == 6) "AWL_MCP" else "AWL_ACCOUNTS";
+        lock_new = new[i % 3];
+        var e = walkSettings(p, &at, false) orelse return lock_why;
+        if (e.kind == 0) {
+            if (!e.open) continue;
+            // the project is awl's config folder: it stays writable, but for these, made first
+            if (i < 6 and std.mem.eql(u8, std.fs.path.dirname(e.path) orelse "", root)) {
+                if (sys.open(e.path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600)) |fd| {
+                    sys.writeAll(fd, ([_][]const u8{ "{\"mcpServers\":{}}\n", "{}\n", "" })[i % 3]) catch {};
+                    sys.close(fd);
+                    e.kind = linux.S.IFREG;
+                } else |_| {}
+            }
+            if (e.kind == 0) return cannot(e.path, not_there);
+        }
+        if (e.kind == linux.S.IFREG and secondName(e.path)) return cannot(e.path, two_names);
+        if (!e.open) continue;
+        if (e.kind != linux.S.IFREG and e.kind != linux.S.IFDIR) return cannot(e.path, "is no file");
+        if (!addLock(e.path)) return lock_why;
+    }
+    return lockPrompts();
+}
+
+/// The user's prompt files: in a config folder locked whole, or each alone where a link leads. In a project
+/// that is awl's config folder they are `guarded` (in_config): none is made there, an empty one is a prompt.
+/// AGENTS.md and GEMINI.md refuse nothing: one behind a link that commands could replace stays as it is.
+fn lockPrompts() ?[]const u8 {
+    var pb: [4200]u8 = undefined;
+    var at: [4400]u8 = undefined;
+    for (0..8) |i| {
+        const must = i % 4 < 2;
+        lock_route = i / 4;
+        if (loose[lock_route]) continue;
+        const sub = ([_][]const u8{ "awl/SYSTEM.md", "awl/APPEND_SYSTEM.md", "awl/AGENTS.md", "awl/GEMINI.md" })[i % 4];
+        const p = if (i < 4) sys.configPath(&pb, sub) else sys.homeConfig(&pb, sub);
+        lock_of = p;
+        lock_var = "";
+        lock_new = if (i % 4 == 0) "" else "touch "; // (an empty SYSTEM.md is a prompt too: no base prompt)
+        if (must and in_config[lock_route]) {
+            if (kindOf(p) == linux.S.IFREG and secondName(p)) return cannot(p, two_names);
+            continue;
+        }
+        const ok = lockPrompt(p, &at, must);
+        if (must and !ok) return lock_why;
+        lock_why = "";
+    }
+    return null;
+}
+
+fn lockPrompt(p: []const u8, at: *[4400]u8, must: bool) bool {
+    const e = walkSettings(p, at, false) orelse return false;
+    if (e.kind == 0) return !e.open or cannot(e.path, not_there) == null;
+    if (must and e.kind == linux.S.IFREG and secondName(e.path)) return cannot(e.path, two_names) == null;
+    if (!e.open) return true;
+    // the project's own AGENTS.md: guarded, so that write and edit can ask
+    if (!must and std.mem.eql(u8, std.fs.path.dirname(e.path) orelse "", root) and guardedPath(e.path)) return true;
+    if (e.kind != linux.S.IFREG and e.kind != linux.S.IFDIR) return cannot(e.path, "is no file") == null;
+    return addLock(e.path);
+}
+
+/// lockSettings()'s last answer: what is in the way, why it matters, what to do, a line each.
+pub fn unlockable() ?[]const u8 {
+    return if (lock_why.len > 0) lock_why else null;
+}
+
+fn absEnv(name: []const u8) []const u8 {
+    const v = sys.getenv(name) orelse return "";
+    return if (v.len > 0 and v[0] == '/') v else "";
+}
+
+fn cannot(p: []const u8, what: []const u8) ?[]const u8 {
+    var w = std.Io.Writer.fixed(&lock_why_b);
+    const does = if (std.mem.endsWith(u8, lock_of, "SYSTEM.md")) "instruct every later run" else "start programs outside the sandbox";
+    w.print("{s} {s}.\nA command could use it to change awl's own settings, which {s}.\n", .{ p, what, does }) catch {};
+    wayOut(&w, p, what) catch {
+        lock_why = "A path to awl's own settings is too long to keep them from commands here.\nStart awl in another folder.";
+        return lock_why;
+    };
+    lock_why = w.buffered();
+    return lock_why;
+}
+
+/// What the user can type or do about it. Never where a link in the way leads: a command could have
+/// made that link, and awl would hand its target to the user as advice.
+fn wayOut(w: *std.Io.Writer, p: []const u8, what: []const u8) !void {
+    var cb: [4096]u8 = undefined;
+    if (std.mem.eql(u8, what, not_there) and lock_of.len > 0 and lock_new.len == 0) {
+        try w.writeAll("Write your prompt to that file");
+        if (kindOf(lock_of) == linux.S.IFLNK) try w.print(", or put the link to it aside: mv -n {f} {f}.off", .{ Typed{ .s = lock_of }, Typed{ .s = lock_of } });
+    } else if (std.mem.eql(u8, what, not_there) and lock_of.len > 0) {
+        const dir = std.fs.path.dirname(p) orelse "/";
+        if (lock_var.len > 0) try w.print("Create the file {s} names: ", .{lock_var}) else try w.print("Create the file {s} leads to: ", .{lock_of});
+        if (kindOf(dir) == 0) try w.print("mkdir -p {f} && ", .{Typed{ .s = dir }});
+        try w.print("{s}{f}", .{ lock_new, Typed{ .s = p } });
+        if (lock_var.len > 0) try w.print("   or: unset {s}", .{lock_var});
+    } else if (std.mem.eql(u8, what, two_names)) {
+        try w.print("Check what is in it, then give it a file of its own: cp -p {f} {f}.new && mv {f}.new {f}", .{ Typed{ .s = p }, Typed{ .s = p }, Typed{ .s = p }, Typed{ .s = p } });
+    } else if (std.mem.eql(u8, what, two_mounts)) {
+        try w.print("Start awl there instead: cd {f} && awl", .{Typed{ .s = p }});
+    } else if (lock_var.len > 0) {
+        try w.print("Set {s} to a path that does not pass there, or: unset {s}", .{ lock_var, lock_var });
+    } else if (!under(p, root) and lock_of.len > 0) {
+        try w.print("Make {s} a real file or folder, or a link that does not pass there.", .{lock_of});
+    } else if (!std.mem.eql(u8, root, home)) {
+        try w.print("Start awl in another project, not in {s}: cd ~/code/NAME && awl", .{root});
+    } else if (linux.errno(linux.getcwd(&cb, cb.len)) == .SUCCESS and !std.mem.eql(u8, std.mem.sliceTo(&cb, 0), root)) {
+        try w.print("Make this folder a project of its own (now it is part of {s}/.git): git init && awl", .{root});
+    } else try w.writeAll("Start awl in your project's folder instead, for example: cd ~/code/NAME && awl");
+}
+
+/// A path as a shell takes it.
+const Typed = struct {
+    s: []const u8,
+    pub fn format(self: Typed, w: *std.Io.Writer) !void {
+        for (self.s) |c| {
+            if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "/._-+,@%", c) == null) break;
+        } else return w.writeAll(self.s);
+        try w.writeByte('\'');
+        for (self.s) |c| try w.writeAll(if (c == '\'') "'\\''" else &.{c});
+        try w.writeByte('\'');
+    }
+};
+
+fn addLock(p: []const u8) bool {
+    for (locks[0..n_locks]) |l| if (under(p, l)) return true;
+    // a writable folder that commands see elsewhere than where it is: the lock would cover one of the two
+    for (mounts[0..n_mounts]) |m| if (m.rw and under(p, m.real) and !std.mem.eql(u8, m.at, m.real)) return cannot(m.at, "is a link to a folder commands can write") == null;
+    var n: usize = 0; // (one of a folder takes the place of those in it)
+    for (locks[0..n_locks]) |l| if (!under(l, p)) {
+        locks[n] = l;
+        n += 1;
+    };
+    n_locks = n;
+    if (n_locks == locks.len or locks_used + p.len > locks_b.len) return cannot(p, "does not fit awl's list") == null;
+    const to = locks_b[locks_used..][0..p.len];
+    @memcpy(to, p);
+    locks[n_locks] = to;
+    n_locks += 1;
+    locks_used += p.len;
+    return true;
+}
+
+fn locked(p: []const u8) bool {
+    for (locks[0..n_locks]) |l| if (under(p, l)) return true;
+    return false;
+}
+
+/// `line` names a lock in the project (as git does, from its top).
+pub fn namesLock(line: []const u8) bool {
+    for (locks[0..n_locks]) |l| if (under(l, root) and l.len > root.len + 1 and std.mem.indexOf(u8, line, l[root.len + 1 ..]) != null) return true;
+    return false;
+}
+
+/// Which files the locks are on: one the user saved by a rename since is another (ready).
+fn lockSum() u64 {
+    var h = std.hash.Wyhash.init(0);
+    for (locks[0..n_locks]) |p| h.update(std.mem.asBytes(&(fileId(p) orelse [2]u64{ 0, 0 })));
+    return h.final();
+}
+
+/// `v`, as a variable has it, is in /tmp or a cache, which commands write in every session and project.
+fn common(v: []const u8) bool {
     var cb: [4200]u8 = undefined;
-    for (caches) |c| if (under(r0, inHome(&cb, c) orelse continue)) return;
-    if (i == 0) session.mkdirs(d); // else a command could make it, and a config in it, for the next session
-    const r = resolve(d, &ro_dirs_b[i]);
-    if (kindOf(r) == linux.S.IFDIR and !under(root, r)) ro_dirs[i] = r;
+    var rb: [4096]u8 = undefined;
+    var vb: [4096]u8 = undefined;
+    if (v.len == 0) return false;
+    if (under(v, "/tmp")) return true;
+    const p = resolve(std.fs.path.dirname(v) orelse "/", &vb);
+    for (caches) |c| if (home.len > 0 and under(p, resolve(inHome(&cb, c) orelse continue, &rb))) return true;
+    return under(p, "/tmp");
+}
+
+/// Commands could make, replace or remove what is in the folder `d` (resolved).
+fn open(d: []const u8) bool {
+    return (rawWritable(d) or under(d, gitdir)) and !locked(d);
+}
+
+/// Something in the folder `d` could be made or replaced at all: not on a read-only file system, nor in
+/// another user's folder that is closed to this one.
+fn changeable(d: []const u8) bool {
+    var zb: [4200]u8 = undefined;
+    const e = linux.errno(linux.faccessat(linux.AT.FDCWD, sys.z(&zb, d), linux.W_OK, 0));
+    return e != .ROFS and (e != .ACCES or ownedBy(linux.AT.FDCWD, d));
+}
+
+const Settings = struct {
+    path: []const u8, // where it is, or would be
+    kind: u32, // 0: not there
+    open: bool, // commands could change it
+};
+
+/// Walk `p` (absolute) part by part. `make`: it is a folder of awl's, whose missing parts are made
+/// where commands could else make them. Null (cannot) for a link they could replace, and what else is
+/// not certain.
+noinline fn walkSettings(p: []const u8, at: *[4400]u8, make: bool) ?Settings {
+    var bufs: [2][8300]u8 = undefined;
+    if (p.len == 0) return .{ .path = "", .kind = 0, .open = false };
+    if (p.len >= 4096) return unsure(p[0..200], "is too long");
+    @memcpy(bufs[0][0..p.len], p);
+    var rest: []const u8 = bufs[0][0..p.len]; // still to walk
+    var n: usize = 0; // at[0..n]: the real folder reached; "" is /
+    var hops: usize = 0;
+    var kind: u32 = linux.S.IFDIR;
+    var could = false;
+    const project = fileId(root);
+    while (true) {
+        rest = std.mem.trimStart(u8, rest, "/");
+        const here = if (n == 0) "/" else at[0..n];
+        // the project by another name (a bind mount): commands write here too
+        if (kind == linux.S.IFDIR and project != null and !under(here, root) and std.meta.eql(fileId(here), project)) return unsure(here, two_mounts);
+        if (rest.len == 0) return .{ .path = here, .kind = kind, .open = could };
+        const name = rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse rest.len];
+        rest = rest[name.len..];
+        if (std.mem.eql(u8, name, ".")) continue;
+        const up = n;
+        if (std.mem.eql(u8, name, "..")) {
+            var fixed = !could or under(root, here);
+            for (locks[0..n_locks]) |l| fixed = fixed or under(l, here);
+            if (!fixed) return unsure(here, "is followed by \"..\" and in a folder commands can write");
+            n = std.mem.lastIndexOfScalar(u8, here, '/') orelse 0;
+            could = n > 0 and open(std.fs.path.dirname(at[0..n]) orelse "/");
+            continue;
+        }
+        could = open(here);
+        if (n + 1 + name.len > 4096) return unsure(here, "is too long");
+        at[n] = '/';
+        @memcpy(at[n + 1 ..][0..name.len], name);
+        n += 1 + name.len;
+        kind = kindOf(at[0..n]);
+        if (could and (kind == 0 or kind == linux.S.IFLNK)) could = changeable(if (up == 0) "/" else at[0..up]);
+        if (kind == 0 and could and make) {
+            var zb: [4200]u8 = undefined;
+            _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, at[0..n]), 0o700);
+            kind = kindOf(at[0..n]);
+            if (kind == 0 and could) return unsure(at[0..n], "cannot be made, in a folder commands can write");
+        }
+        if (kind == linux.S.IFLNK) {
+            if (could) return unsure(at[0..n], "is a link in a folder commands can write");
+            hops += 1;
+            const next = &bufs[hops % 2];
+            const to = readLink(at[0..n], next[0..4096]) orelse "";
+            if (to.len == 0 or hops > 40 or to.len + rest.len > next.len) return .{ .path = at[0..n], .kind = 0, .open = false }; // leads nowhere, and stays so
+            std.mem.copyForwards(u8, next[to.len..], rest);
+            rest = next[0 .. to.len + rest.len];
+            n = if (to[0] == '/') 0 else up;
+            kind = linux.S.IFDIR;
+            could = n > 0 and open(std.fs.path.dirname(at[0..n]) orelse "/");
+        } else if (kind != linux.S.IFDIR and std.mem.trimStart(u8, rest, "/").len > 0) {
+            // nothing further on; a command could make it so
+            if (could and kind == 0 and n + rest.len <= at.len and std.mem.indexOf(u8, rest, "..") == null) {
+                @memcpy(at[n..][0..rest.len], rest); // (the file itself: what to make)
+                n += rest.len;
+            }
+            if (could) return unsure(at[0..n], if (kind == 0) not_there else "is no folder, in a folder commands can write");
+            return .{ .path = at[0..n], .kind = 0, .open = false };
+        }
+    }
+}
+
+fn unsure(p: []const u8, what: []const u8) ?Settings {
+    _ = cannot(p, what);
+    return null;
+}
+
+/// The file `p` has another name in a place commands can write (looked for only when it has a second
+/// name at all, by its number in each folder there).
+fn secondName(p: []const u8) bool {
+    var zb: [4200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), linux.AT.SYMLINK_NOFOLLOW, .{ .NLINK = true, .INO = true }, &st)) != .SUCCESS or st.nlink < 2) return false;
+    const id = fileId(p) orelse return true;
+    if (namedIn(linux.AT.FDCWD, root, id, p, 0) or namedIn(linux.AT.FDCWD, gitdir, id, p, 0) or namedIn(linux.AT.FDCWD, "/tmp", id, p, 0)) return true;
+    for (mounts[0..n_mounts]) |m| if (m.rw and namedIn(linux.AT.FDCWD, m.real, id, p, 0)) return true;
+    return false;
+}
+
+fn namedIn(dir: i32, name: []const u8, id: [2]u64, but: []const u8, depth: usize) bool {
+    if (name.len == 0) return false;
+    if (depth > 100) return true;
+    var zb: [4200]u8 = undefined;
+    const rc = linux.openat(dir, sys.z(&zb, name), .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return linux.errno(rc) == .ACCES and depth > 0 and dir != linux.AT.FDCWD and ownedBy(dir, name); // (a command could open it up)
+    const fd: i32 = @intCast(rc);
+    defer sys.close(fd);
+    var b: [4096]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(fd, &b, b.len)) catch return true;
+        if (got == 0) return false;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const sub = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            if (std.mem.eql(u8, sub, ".") or std.mem.eql(u8, sub, "..")) continue;
+            if (e.type == linux.DT.DIR) {
+                if (namedIn(fd, sub, id, but, depth + 1)) return true;
+            } else if (e.ino == id[1]) {
+                var fb: [4200]u8 = undefined;
+                const d = fdPath(fd, &fb) orelse return true;
+                if (d.len + 1 + sub.len > fb.len) return true;
+                fb[d.len] = '/';
+                @memcpy(fb[d.len + 1 ..][0..sub.len], sub);
+                const q = fb[0 .. d.len + 1 + sub.len];
+                if (!std.mem.eql(u8, q, but) and std.meta.eql(fileId(q), @as(?[2]u64, id))) return true;
+            }
+        }
+    }
+}
+
+fn ownedBy(dir: i32, name: []const u8) bool {
+    var zb: [4200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    return linux.errno(linux.statx(dir, sys.z(&zb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true }, &st)) == .SUCCESS and st.uid == linux.getuid();
+}
+
+/// `p`, in a place commands write, is locked, and no other session's either: not in a project (but the
+/// home), /tmp or a cache.
+pub fn lockedHere(p: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    const r = resolve(p, &rb);
+    return lock_why.len == 0 and locked(r) and !common(r) and (!under(r, root) or std.mem.eql(u8, root, home));
 }
 
 /// AWL_MCP's `p` is a file, or nothing yet: not a folder, a device or a file of /proc or /sys,
@@ -741,14 +1127,29 @@ pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
 /// /HEAD: with .git/HEAD removed, git takes a project folder that has one for a bare repository
 /// and reads the config next to it. That one is only moved aside (made), never read-only.
 /// mise's configs: their hooks and [env] run in the user's shell at every prompt once the path is trusted.
-pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml" };
+/// SYSTEM.md and APPEND_SYSTEM.md only where the project is awl's config folder (in_config): elsewhere they are
+/// a project's own files, and the user's are locked (lockPrompts).
+pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
+/// The project is awl's config folder: this run's, that of a run without XDG_CONFIG_HOME.
+var in_config: [2]bool = .{ false, false };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
 /// create one: sweepGuarded moves it aside after every tool call.
 var absent = [_]bool{false} ** guarded.len;
-/// Guarded paths that are symbolic links: what each says ("" when it is not a link). A mount
-/// lands on what a link points at, never on the link, so a command can replace the link:
-/// sweepGuarded puts it back.
+/// Guarded paths that were there once in this session: the user's. One that is gone since (`away`: a branch
+/// without it, a stash, an editor's save, a removal) and comes back is never moved. If nothing of the
+/// model's could have made it, that is all; else awl cannot tell who did, says so, and starts the next sandbox
+/// with it read-only.
+var had = [_]bool{false} ** guarded.len;
+var away = [_]bool{false} ** guarded.len;
+/// No guarded path was left by a command at the last look, and nothing of the model's has run since: one that
+/// is there now is the user's (adopt).
+var quiet = true;
+/// A guarded path is there that the running sandbox does not have read-only: ready() starts another.
+var stale = false;
+/// Guarded paths that are symbolic links: what each says ("" when it is not a link). Each is a mount
+/// point itself (pinLinks), so only the user can change it. Not in Docker: there awl keeps what it finds
+/// and says so.
 var links: [guarded.len][]const u8 = @splat("");
 var links_b: [2048]u8 = undefined;
 
@@ -852,6 +1253,7 @@ noinline fn hideNotes(repo: bool) void {
     };
 }
 
+pub var paths_only = false; // `awl quota`: what commands could write matters, and none runs
 pub fn setup(project_root: []const u8) void {
     // $HOME is compared with resolved paths and handed to bwrap, so it is resolved too: a home
     // that is a symlink (/home -> /var/home) or ends in "/" would otherwise hide nothing from read.
@@ -862,7 +1264,7 @@ pub fn setup(project_root: []const u8) void {
     chosen = if (sys.getenv("AWL_SANDBOX")) |v| v.len > 0 else false;
     enforce = !std.mem.eql(u8, mode, "off");
     backend = if (std.mem.eql(u8, mode, "docker")) .docker else .bwrap;
-    if (backend == .docker) dockerSetup();
+    if (backend == .docker and !paths_only) dockerSetup();
     on = enforce and if (backend == .docker) docker.cli.len > 0 else sys.exists(bwrap);
     missing = enforce and !on;
     no_net = std.mem.eql(u8, sys.getenv("AWL_NETWORK") orelse "", "off");
@@ -885,15 +1287,19 @@ pub fn setup(project_root: []const u8) void {
         if (writable(d) and kindOf(d) == linux.S.IFDIR) gitdir = d;
     }
     if (hide_n > 0) hideNotes(kind != 0);
+    ownConfig();
     // A project with no .git yet: a repository the model creates (git init) is its own work,
     // so git's files are only watched where a repository already exists.
     var used: usize = 0;
-    for (guarded, &absent, &links) |g, *a, *l| {
+    for (guarded, &absent, &links, &had, 0..) |g, *a, *l, *h1, i| {
         a.* = false;
+        h1.* = false;
+        away[i] = false;
         l.* = "";
         const p = guardedAt(&pb, g) orelse continue;
         if (!on or (kind == 0 and (std.mem.startsWith(u8, g, "/.git") or std.mem.eql(u8, g, "/HEAD")))) continue;
         a.* = !made(g, p);
+        h1.* = !a.*;
         if (kindOf(p) == linux.S.IFLNK) {
             l.* = readLink(p, links_b[used..]) orelse "";
             used += l.len;
@@ -904,7 +1310,7 @@ pub fn setup(project_root: []const u8) void {
     eachOp(true, null);
     // Docker: the endpoint, the image and awl's copy are pinned now, once (the first ready() may
     // be in a forked child, execOnce's); what fails is said when a command needs the sandbox
-    if (backend == .docker and on) dockerPrepare();
+    if (backend == .docker and on and !paths_only) dockerPrepare();
 }
 
 /// AWL_SANDBOX=docker's settings (an invalid one: awl exits 2). Out of line, as hideStart: setup is
@@ -932,8 +1338,19 @@ pub fn scratch(buf: []u8, name: []const u8) ?[:0]const u8 {
     return std.fmt.bufPrintZ(buf, "{s}/.awl-{d}-{s}", .{ d, linux.getpid(), name }) catch null;
 }
 
-/// Where a guarded path is: "/.git/config" in the git folder, the others in the project.
+noinline fn ownConfig() void { // (out of line, as hideStart)
+    var pb: [4200]u8 = undefined;
+    var rb: [4096]u8 = undefined;
+    for (&in_config, 0..) |*o, i| {
+        const d = if (i == 0) sys.configPath(&pb, "awl") else sys.homeConfig(&pb, "awl");
+        o.* = d.len > 0 and std.mem.eql(u8, resolve(d, &rb), root);
+    }
+}
+
+/// Where a guarded path is: "/.git/config" in the git folder, the others in the project (the prompt
+/// files only when that is awl's config folder).
 fn guardedAt(buf: []u8, g: []const u8) ?[]const u8 {
+    if (std.mem.endsWith(u8, g, "SYSTEM.md") and !in_config[0] and !in_config[1]) return null;
     if (!std.mem.startsWith(u8, g, "/.git/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ root, g }) catch null;
     if (gitdir.len == 0) return null;
     return std.fmt.bufPrint(buf, "{s}{s}", .{ gitdir, g["/.git".len..] }) catch null;
@@ -1015,31 +1432,120 @@ fn inRoot(name: []const u8) bool {
 /// The user approved a write to `p` (resolved): a guarded path it creates is theirs.
 pub fn allowGuarded(p: []const u8) void {
     var pb: [4200]u8 = undefined;
-    for (guarded, &absent) |g, *a| if (under(p, guardedAt(&pb, g) orelse continue)) {
+    for (guarded, &absent, 0..) |g, *a, i| if (under(p, guardedAt(&pb, g) orelse continue)) {
+        stale = stale or a.* or away[i]; // the next command's sandbox has it read-only
         a.* = false;
+        away[i] = false;
+        had[i] = true;
     };
 }
 
-/// A guarded path that was absent at the start and exists now, or a guarded link that says
-/// something else now (it is put back), was made by a command (a
+/// Nothing of the model's ran since the last sweep: what changed since is the user's doing.
+fn adopt() void {
+    if (!on) return;
+    var pb: [4200]u8 = undefined;
+    var lb: [2048]u8 = undefined;
+    for (guarded, &absent, &links, 0..) |g, *a, *l, i| {
+        if (!a.* and !had[i]) continue; // (git's files where there was no repository)
+        const p = guardedAt(&pb, g) orelse continue;
+        const now = readLink(p, &lb) orelse "";
+        if (!std.mem.eql(u8, now, l.*)) {
+            l.* = std.heap.page_allocator.dupe(u8, now) catch ""; // (once per link the user makes)
+            stale = true;
+        }
+        if (!(a.* or away[i]) or !made(g, p)) continue;
+        a.* = false;
+        away[i] = false;
+        had[i] = true;
+        stale = true;
+    }
+}
+
+/// Something that acts for the model starts now: a command, a subagent, an MCP tool.
+pub fn acting() void {
+    if (quiet) adopt();
+    quiet = false;
+}
+
+/// A command starts now, perhaps long after ready(): the user was asked first.
+pub fn begin() void {
+    if (!on) return;
+    acting();
+    if (stale) _ = ready(); // (one that does not start: the command says so)
+}
+
+/// Only the sandbox's own processes are in it: nothing a finished command left.
+fn idle() bool {
+    if (holder == 0) return true;
+    var pf = [1]linux.pollfd{.{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 }};
+    if (pidfd >= 0 and linux.poll(&pf, 1, 0) == 1) return true; // ended
+    const now = firstKids() orelse return false;
+    return table >= 0 and now == kids;
+}
+
+/// The children of the sandbox's first process, which gets every process whose parent ended.
+var init_pid: u32 = 0;
+var kids: u64 = 0; // when it started
+fn firstKids() ?u64 {
+    var pb: [64]u8 = undefined;
+    var b: [4096]u8 = undefined;
+    const text = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/task/{d}/children", .{ init_pid, init_pid }) catch unreachable, &b) catch return null;
+    return std.hash.Wyhash.hash(0, text);
+}
+
+/// Is there a mount on the guarded link `p` itself in the sandbox (pinLinks)?
+fn linkMounted(p: []const u8) bool {
+    var ab: [4200]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, table_was.items(), '\n');
+    while (lines.next()) |l| if (mountOf(l, &ab)) |m| if (std.mem.eql(u8, m.at, p)) return true;
+    return false;
+}
+
+/// Of sweepGuarded's `back`: a link that was replaced or removed, and awl cannot tell by whom.
+pub var changed = [_]bool{false} ** guarded.len;
+
+/// A guarded path that was absent at the start and exists now was made by a command (a
 /// background one, or one left running by a finished command): rename it to
 /// "<path>.awl-refused" (or, when a command put something there first, to that plus random
 /// hex it could not have guessed) so git and later sessions do not use it, and nothing is lost
 /// if the user made it. `moved` gets the names ("/AGENTS.md") and the count is returned;
 /// `stuck` gets the ones that could not be moved.
-pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]const u8, n_stuck: *usize) usize {
+/// One that was there before in this session stays, whoever made it: `back` gets those, and the sandbox ends
+/// (it has them writable). `busy`: background jobs or agents run. With nothing of the model's run since the last
+/// sweep, nothing is moved.
+pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]const u8, n_stuck: *usize, back: *[guarded.len][]const u8, n_back: *usize, busy: bool) usize {
+    if (quiet) {
+        adopt();
+        return 0;
+    }
+    const still = !busy and idle(); // before the look: nothing makes one after it
+    defer quiet = still;
+    defer if (n_back.* > 0) stop();
     var n: usize = 0;
-    for (guarded, absent, links) |g, a, l| {
-        if (!a and l.len == 0) continue;
+    for (guarded, absent, &links, 0..) |g, a, *l, i| {
         var pb: [4200]u8 = undefined;
         var qb: [4300]u8 = undefined;
+        changed[i] = false;
         const p = sys.z(&pb, guardedAt(pb[0 .. pb.len - 1], g) orelse continue);
-        if (l.len > 0) if (readLink(p, &qb)) |now| if (std.mem.eql(u8, now, l)) continue;
-        // on the way out: the project's own link again
-        var tb: [2049]u8 = undefined;
-        defer if (l.len > 0) {
-            _ = linux.symlink(sys.z(&tb, l), p);
-        };
+        if (away[i] and made(g, p)) {
+            away[i] = false;
+            back[n_back.*] = g;
+            n_back.* += 1;
+            continue;
+        }
+        if (l.len > 0) {
+            const now = readLink(p, &qb) orelse "";
+            if (std.mem.eql(u8, now, l.*)) continue;
+            l.* = std.heap.page_allocator.dupe(u8, now) catch "";
+            away[i] = !made(g, p);
+            stale = true;
+            if (linkMounted(p)) continue; // no command could: the user did
+            changed[i] = true;
+            back[n_back.*] = g;
+            n_back.* += 1;
+            continue;
+        }
+        if (!a) continue;
         if (!made(g, p)) continue; // (no link followed: a dangling one counts too)
         if (moveAside(p)) {
             moved[n] = g;
@@ -1225,8 +1731,8 @@ pub fn sweepOps(report: *const fn ([]const u8, bool) void) void {
 pub fn describe(buf: []u8) []const u8 {
     if (missing) return missingWhy();
     if (!on) return "sandbox off";
-    var db: [400]u8 = undefined;
-    const in_docker = if (backend == .docker) std.fmt.bufPrint(&db, " commands run in a Docker container of the image {s} (its programs, not the host's; the project and the folders awl shows are at their host paths);", .{docker.config.image}) catch "" else "";
+    var db: [480]u8 = undefined;
+    const in_docker = if (backend == .docker) std.fmt.bufPrint(&db, " commands run in a Docker container of the image {s}{s}{s} (its programs, not the host's; the project and the folders awl shows are at their host paths);", .{ docker.config.image, if (docker.image_arch.len > 0) ", " else "", docker.image_arch }) catch "" else "";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
@@ -1246,7 +1752,28 @@ pub fn unusable() ?[]const u8 {
     };
     const pre = "the sandbox did not start: ";
     const w = if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
-    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s})", .{w}) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s}{s})", .{ w, ubuntu(w) }) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+}
+
+/// What to do where Ubuntu's AppArmor is why bubblewrap said `msg` (it took its capabilities), else "".
+fn ubuntu(msg: []const u8) []const u8 {
+    var b: [8]u8 = undefined;
+    const v = sys.readFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", &b) catch return "";
+    return ubuntuHint(v, msg);
+}
+
+fn ubuntuHint(restricted: []const u8, msg: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, restricted, "1")) return "";
+    if (std.mem.indexOf(u8, msg, "ermission denied") == null and std.mem.indexOf(u8, msg, "not permitted") == null) return "";
+    return ". Ubuntu may be blocking bubblewrap, until its own AppArmor profile for it is loaded once with sudo: https://github.com/AstralDrift/awl/blob/main/docs/ubuntu.md";
+}
+
+test "a sandbox Ubuntu's AppArmor blocks names the set-up page, another failure does not" {
+    const said = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted";
+    try std.testing.expect(std.mem.endsWith(u8, ubuntuHint("1\n", said), "docs/ubuntu.md"));
+    try std.testing.expect(std.mem.endsWith(u8, ubuntuHint("1\n", "bwrap: setting up uid map: Permission denied"), "docs/ubuntu.md"));
+    try std.testing.expectEqualStrings("", ubuntuHint("0\n", said));
+    try std.testing.expectEqualStrings("", ubuntuHint("1\n", "bwrap: Can't find source path /x: No such file or directory"));
 }
 
 /// bubblewrap with the session sandbox's namespaces, /proc and /dev and nothing else (no project, no
@@ -1401,6 +1928,7 @@ fn options(a: *Args, with_net: bool) void {
     // one aside and puts its own in its place, for the next session. The config's folder is
     // read-only too, so that no command makes a config there (the file itself is a secret).
     const rw = if (ro_root) "--ro-bind" else "--bind"; // each is a mount of its own: --remount-ro of the project does not reach it
+    pinSockets(a);
     pinHidden(a, rw); // first: a folder bound again here would undo what is hidden or read-only below
     // so too the folders above a guarded path: the .config of .config/mise.toml, renamed, would take the mount along
     for (guarded[1..]) |g| {
@@ -1413,10 +1941,8 @@ fn options(a: *Args, with_net: bool) void {
     // awl's own config folder is hidden whole (wholeDir): a config saved there by a rename, or
     // made, while awl runs stays hidden
     const whole = wholeDir().len > 0;
-    for (ro_dirs, 0..) |d, i| if (d.len > 0) {
-        pin(a, d);
-        if (i == 1 or !whole) a.bindIf("--ro-bind", d); // (else the tmpfs below)
-    };
+    for (locks[0..n_locks]) |d| pin(a, d); // all first: a folder bound again would undo a lock in it
+    for (locks[0..n_locks]) |d| if (!(whole and std.mem.eql(u8, d, wholeDir()))) a.bindIf("--ro-bind", d); // (else the tmpfs below)
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     for (secrets_at, 0..) |s, i| {
         const w = whole and i == secrets.len + 1;
@@ -1459,6 +1985,7 @@ fn options(a: *Args, with_net: bool) void {
         }
     }
     hostCaches(a);
+    maskTerms(a);
     maskListed(a);
     maskHidden(a); // last: no bind after them covers them
     // The WSL masks read-only, now that the binds have made their folders in them: a project on
@@ -1537,13 +2064,22 @@ fn pin(a: *Args, dir: []const u8) void {
     var i: usize = 1;
     while (std.mem.indexOfScalarPos(u8, r, i, '/')) |e| : (i = e + 1) {
         const d = r[0..e];
-        if (!writable(r[0 .. i - 1 + @intFromBool(i == 1)]) or std.mem.eql(u8, d, root) or kindOf(d) != linux.S.IFDIR) continue;
+        if (!writable(r[0 .. i - 1 + @intFromBool(i == 1)]) or std.mem.eql(u8, d, root) or kindOf(d) != linux.S.IFDIR or pinned(a, d)) continue;
         a.bindIf(if (ro_root and under(d, root)) "--ro-bind" else "--bind", d);
         if (std.mem.eql(u8, std.fs.path.dirname(d) orelse "", "/tmp")) scanSockets(a, d, 0, false, false); // as maskTmpSockets did
         for (mounts[0..n_mounts]) |m| if (!m.rw and under(m.at, d)) a.bindAt("--ro-bind", m.real, m.at);
         if (under(root, d)) a.bindIf("--bind", root);
         for (mounts[0..n_mounts]) |m| if (m.rw and under(m.at, d)) a.bindAt("--bind", m.real, m.at);
     }
+}
+
+/// `d` is a mount point already: binding it again would cover the mounts in it.
+fn pinned(a: *const Args, d: []const u8) bool {
+    for (2..a.n) |i| {
+        const how = std.mem.span(a.v[i - 2].?);
+        if ((std.mem.eql(u8, how, "--bind") or std.mem.eql(u8, how, "--ro-bind")) and std.mem.eql(u8, std.mem.span(a.v[i].?), d)) return true;
+    }
+    return false;
 }
 
 /// The user's git settings that a commit needs: who they are, what they ignore, line endings and
@@ -1667,7 +2203,7 @@ fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
 }
 
 /// What `p` itself is, no link followed: S.IFDIR, S.IFREG, S.IFLNK, ...; 0 when it is not there.
-fn kindOf(p: []const u8) u32 {
+pub fn kindOf(p: []const u8) u32 {
     var zb: [4200]u8 = undefined;
     if (p.len == 0 or p.len >= zb.len) return 0;
     var st: linux.Statx = undefined;
@@ -1806,6 +2342,7 @@ fn kept(p: []const u8) bool {
 /// would see and this user may connect to, at any depth: lxd's and incus's under /var give root to
 /// their group. Not /tmp and /run (maskTmpSockets, by their own rules), /dev (the sandbox's own),
 /// SSSD's (name lookups of a directory's users) or the project. After the binds, as maskHidden.
+var pinning = false; // maskSocket: the folders on the way (pinSockets), not the mask
 fn maskListed(a: *Args) void {
     const fd = sys.open("/proc/net/unix", .{ .CLOEXEC = true }, 0) catch return;
     defer sys.close(fd);
@@ -1826,7 +2363,7 @@ fn maskListed(a: *Args) void {
             if (std.mem.indexOfScalar(u64, &seen, h) != null) continue;
             seen[k % seen.len] = h;
             k += 1;
-            maskSocket(a, rest[s + 1 .. e]);
+            maskSocket(a, rest[s + 1 .. e], false);
         }
         if (got == 0) return;
         n = if (rest.len == b.len) 0 else rest.len; // (no socket path is that long)
@@ -1834,13 +2371,19 @@ fn maskListed(a: *Args) void {
     }
 }
 
-fn maskSocket(a: *Args, p: []const u8) void {
+/// `term`: a terminal multiplexer's (terms), wherever it is. A project that holds the home folder or
+/// ~/.config is no program's own folder: the sockets there are masked too.
+fn maskSocket(a: *Args, p: []const u8, term: bool) void {
     var rb: [4096]u8 = undefined;
     const r = resolve(p, &rb);
-    for ([_][]const u8{ "/tmp", "/run", "/dev", "/var/lib/sss/pipes", root }) |w| if (under(r, w)) return;
+    if (!term) for ([_][]const u8{ "/tmp", "/run", "/dev", "/var/lib/sss/pipes" }) |w| if (under(r, w)) return;
+    var cb: [4200]u8 = undefined;
+    var qb: [4096]u8 = undefined;
+    if (!term and under(r, root) and !under(resolve(inHome(&cb, "/.config") orelse "", &qb), root)) return;
     var zb: [4200]u8 = undefined;
     if (!linux.S.ISSOCK(kindOf(r)) or kept(p) or kept(r) or hidden(r) or linux.errno(linux.access(sys.z(&zb, r), linux.W_OK)) != .SUCCESS) return;
-    if (ownPath(r) and !a.has(r)) a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(r) });
+    if (pinning) return pin(a, r);
+    if (ownPath(r) and (term or !a.has(r))) a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(r) });
     var ab: [4200]u8 = undefined;
     for (mounts[0..n_mounts]) |m| if (under(r, m.real)) {
         const at = std.fmt.bufPrint(&ab, "{s}{s}", .{ m.at, r[m.real.len..] }) catch continue;
@@ -1848,15 +2391,205 @@ fn maskSocket(a: *Args, p: []const u8) void {
     };
 }
 
+/// Where the control sockets of Herdr and tmux are: whoever connects runs commands in the user's
+/// terminals, outside the sandbox. 0, 1: Herdr's folder (it holds the user's config too); 2, 3: tmux's
+/// (sockets only); then the sockets that variables name. Null: none, or not absolute.
+fn termAt(i: usize, b: *[4200]u8) ?[]const u8 {
+    const v = absEnv(([_][]const u8{ "XDG_CONFIG_HOME", "", "TMUX_TMPDIR", "", "HERDR_SOCKET_PATH", "HERDR_SOCKET_PATH", "HERDR_CLIENT_SOCKET_PATH", "TMUX" })[i]);
+    if (i == 1) return inHome(b, "/.config/herdr");
+    if (i == 3) return std.fmt.bufPrint(b, "/tmp/tmux-{d}", .{linux.getuid()}) catch null;
+    if (v.len == 0) return null;
+    return switch (i) {
+        0 => std.fmt.bufPrint(b, "{s}/herdr", .{v}) catch null,
+        2 => std.fmt.bufPrint(b, "{s}/tmux-{d}", .{ v, linux.getuid() }) catch null,
+        5 => std.fmt.bufPrint(b, "{s}-client.sock", .{if (std.mem.endsWith(u8, v, ".sock")) v[0 .. v.len - 5] else v}) catch null,
+        7 => blk: { // PATH,PID,SESSION, and PATH may hold a comma
+            const e = std.mem.lastIndexOfScalar(u8, v, ',') orelse break :blk v;
+            break :blk v[0 .. std.mem.lastIndexOfScalar(u8, v[0..e], ',') orelse e];
+        },
+        else => v,
+    };
+}
+const term_n = 8;
+/// tmux's folders have an empty one over them: a server started later is out of reach as well.
+var term_cover: [term_n]bool = @splat(false);
+/// The sockets there when the session sandbox was built, which it masks. Another one since (a server
+/// started, or started again: a mask stays on the file it was put on) ends that sandbox (watchHidden, ready).
+var term_ids: [512]u64 = undefined;
+var term_ids_n: usize = 0;
+/// A place that cannot be watched (a link that leads nowhere): looked at every 50 ms.
+var term_blind = false;
+
+/// `at` is one of tmux's folders with an empty one over it (`above`: or a folder that holds one).
+fn termCovered(at: []const u8, above: bool) bool {
+    for (2..4) |i| {
+        var tb: [4200]u8 = undefined;
+        var rb: [4096]u8 = undefined;
+        if (!term_cover[i]) continue;
+        const r = resolve(termAt(i, &tb) orelse continue, &rb);
+        if (std.mem.eql(u8, r, at) or (above and under(r, at))) return true;
+    }
+    return false;
+}
+
+/// Commands see `r` (resolved): there is a mask to put on it.
+fn termSeen(r: []const u8) bool {
+    if (under(r, "/run/user")) return false; // hidden whole
+    if (ownPath(r)) return true;
+    for (mounts[0..n_mounts]) |m| if (under(r, m.real)) return true;
+    return false;
+}
+
+/// The folders with a socket to mask that commands could rename are mount points: else a command
+/// moves one, and in the next sandbox the socket answers where nothing looks for it.
+fn pinSockets(a: *Args) void {
+    pinning = true;
+    defer pinning = false;
+    term_cover = @splat(false);
+    term_cover[2] = true; // (tmux's have a mount of their own)
+    term_cover[3] = true;
+    _ = terms(a, -1);
+    maskListed(a);
+}
+
+fn maskTerms(a: *Args) void {
+    if (extra_rw.len == 0) term_ids_n = 0;
+    for (2..4) |i| {
+        var b: [4200]u8 = undefined;
+        var rb: [4096]u8 = undefined;
+        var zb: [4200]u8 = undefined;
+        term_cover[i] = false;
+        const p = termAt(i, &b) orelse continue;
+        const d = resolve(std.fs.path.dirname(p) orelse continue, &rb);
+        // (elsewhere tmux's folder may be a mount's, under another name: masked one by one, and watched)
+        if (!termSeen(d) or !ownPath(d) or keptIn(p)) continue;
+        if (on and kindOf(p) == 0) _ = linux.mkdir(sys.z(&zb, p), 0o700); // as tmux makes it, and takes it
+        var qb: [4096]u8 = undefined;
+        const r = resolve(p, &qb);
+        if (kindOf(p) != linux.S.IFDIR or under(root, r)) continue; // (a link: tmux refuses it)
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, r), 0, .{ .MODE = true }, &st)) != .SUCCESS) continue;
+        var mb: [8]u8 = undefined;
+        a.addAll(&.{ "--perms", a.zs.z(std.fmt.bufPrint(&mb, "{o:0>4}", .{st.mode & 0o7777}) catch unreachable), "--tmpfs", a.zs.z(r) });
+        term_cover[i] = true;
+    }
+    _ = terms(a, -1);
+}
+
+/// Every socket in those places. `a`: masked, and remembered (not for /undo's sandbox). Else: is there
+/// one that was not there when the sandbox was built? `ino`: the folders on the way watched first.
+fn terms(a: ?*Args, ino: i32) bool {
+    term_blind = false;
+    var new = false;
+    for (0..term_n) |i| {
+        var b: [4200]u8 = undefined;
+        const p = termAt(i, &b) orelse continue;
+        var rb: [4096]u8 = undefined;
+        if (term_cover[i]) continue;
+        const up = resolve(std.fs.path.dirname(p) orelse continue, &rb);
+        for (2..4) |k| {
+            var cb: [4200]u8 = undefined;
+            if (term_cover[k]) if (termAt(k, &cb)) |c| if (under(p, c)) break;
+        } else {
+            if (std.mem.eql(u8, up, "/nonexistent")) term_blind = true;
+            if (termSeen(up)) termWatch(ino, up);
+            if (termIn(a, ino, p, if (i < 2) 3 else if (i < 4) 1 else 0)) new = true;
+        }
+    }
+    return new;
+}
+
+/// `depth`: 0: `p` may be a socket itself; 1: or a folder of them; 3: Herdr's, with those in sessions/NAME.
+fn termIn(a: ?*Args, ino: i32, p: []const u8, depth: u8) bool {
+    var rb: [4096]u8 = undefined;
+    const r = resolve(p, &rb);
+    if (std.mem.eql(u8, r, "/nonexistent")) term_blind = true;
+    if (!termSeen(r) or kept(p) or kept(r)) return false;
+    var zb: [4200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, r), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .INO = true, .CTIME = true, .BTIME = true }, &st)) != .SUCCESS) return false;
+    if (linux.S.ISSOCK(st.mode)) {
+        // (with the time it was made: the next socket can get the same inode number. Not when it last changed,
+        // where the file system knows better: tmux sets a socket's mode as clients come and go)
+        const at = if (st.mask.BTIME) st.btime else st.ctime;
+        const id = std.hash.Wyhash.hash(st.ino, std.mem.asBytes(&[4]u64{ st.dev_major, st.dev_minor, @bitCast(at.sec), at.nsec }));
+        const x = a orelse return std.mem.indexOfScalar(u64, term_ids[0..term_ids_n], id) == null;
+        maskSocket(x, r, true);
+        if (pinning or extra_rw.len > 0) return false;
+        if (term_ids_n == term_ids.len) x.overflow = true else {
+            term_ids[term_ids_n] = id;
+            term_ids_n += 1;
+        }
+        return false;
+    }
+    if (depth == 0 or !linux.S.ISDIR(st.mode)) return false;
+    termWatch(ino, r);
+    const fd = sys.open(r, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return false;
+    defer sys.close(fd);
+    var new = false;
+    var b: [2048]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(fd, &b, b.len)) catch return new;
+        if (got == 0) return new;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            if (e.type == linux.DT.REG or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+            const down = if (depth == 3 and !std.mem.eql(u8, name, "sessions")) 0 else depth - 1;
+            var pb: [4200]u8 = undefined;
+            if (termIn(a, ino, std.fmt.bufPrint(&pb, "{s}/{s}", .{ r, name }) catch continue, down)) new = true;
+        }
+    }
+}
+
+/// What is made in `d`, or in the nearest folder above it that is there, wakes watchHidden.
+fn termWatch(ino: i32, d0: []const u8) void {
+    if (ino < 0) return;
+    var d = d0;
+    while (kindOf(d) != linux.S.IFDIR) d = std.fs.path.dirname(d) orelse return;
+    var zb: [4200]u8 = undefined;
+    watchDir(ino, sys.z(&zb, d), linux.IN.CREATE | linux.IN.MOVED_TO | linux.IN.MOVE_SELF);
+}
+
 /// Start the session sandbox unless it is running. null: ready; else why it failed.
 pub fn ready() ?[]const u8 {
+    unstarted = false;
+    const why = build() orelse return null;
+    // A socket or file to mask that went away after awl listed it needs no mask: listed again, once.
+    return if (unstarted) build() else why;
+}
+
+/// bubblewrap ended before the sandbox was there: no command ran.
+var unstarted = false;
+
+fn build() ?[]const u8 {
+    if (extra_rw.len == 0) { // (not /undo's git sandbox)
+        if (quiet) adopt();
+        var ab: [4200]u8 = undefined;
+        for (guarded, had, links, &away) |g, h, l, *x| {
+            if (h and !x.* and l.len == 0) x.* = !made(g, guardedAt(&ab, g) orelse continue);
+        }
+        const gone_mount = lost();
+        const new_term = holder != 0 and terms(null, -1);
+        if (stale or gone_mount or new_term) {
+            if (watch_pid != 0) watchReap(1);
+            const term = watch_fired == 5 or if (gone_mount) termCovered(lostAt(), false) else new_term;
+            if (table >= 0 and !quiet) ended = if (!term) if (gone_mount) .replaced else .restarted else if (watch_noted) .no else .terminal;
+            stop();
+        }
+        stale = false;
+    }
     if (holder != 0) {
         var status: u32 = 0;
         const rc = linux.wait4(holder, &status, 1, null); // WNOHANG
-        if (linux.errno(rc) == .SUCCESS and rc == 0 and hide_sum == hideSum() and hideProblem() == null) return null;
+        if (linux.errno(rc) == .SUCCESS and rc == 0 and hide_sum == hideSum() and lock_sum == lockSum() and hideProblem() == null) return null;
         stop();
     }
     if (hideProblem()) |why| return why; // (stop() above ended one that ran)
+    if (lockSettings()) |why| return why;
+    const locks_are = lockSum();
     const sum = hideSum(); // before the mounts are chosen: a change while it starts restarts it next time
     noteIds();
     const S = struct {
@@ -1866,8 +2599,9 @@ pub fn ready() ?[]const u8 {
     S.a = .{};
     const a = &S.a;
     options(a, net);
+    const files = boundSum(a);
     defer if (a.git_fd > 0) sys.close(a.git_fd);
-    if (backend == .docker) return dockerStart(a, sum);
+    if (backend == .docker) return dockerStart(a, sum, files);
     // The holder gets the keyring filter too: where ptrace is open to the same user
     // (yama ptrace_scope 0), a command could otherwise make it call keyctl.
     const sfd_rc = linux.memfd_create("seccomp", 0);
@@ -1941,8 +2675,9 @@ pub fn ready() ?[]const u8 {
     if (std.mem.indexOf(u8, b[0..n], "ready\n") == null) {
         stop();
         if (wsl1()) |m| return m;
+        unstarted = waited_ms < 20_000;
         const msg = std.mem.trim(u8, b[0..n], " \r\n");
-        return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}", .{if (msg.len > 0) msg[0..@min(msg.len, 300)] else "bwrap exited"}) catch "the sandbox did not start";
+        return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}{s}", .{ if (msg.len > 0) msg[0..@min(msg.len, 300)] else "bwrap exited", ubuntu(msg) }) catch "the sandbox did not start";
     }
     const key = "\"child-pid\":";
     const at = std.mem.indexOf(u8, b[0..n], key) orelse {
@@ -1966,18 +2701,21 @@ pub fn ready() ?[]const u8 {
         stop();
         return "the sandbox did not start: cannot turn off user namespaces inside it";
     }
+    pinLinks(@intCast(child));
+    if (extra_rw.len == 0) if (settle(a, files)) |why| return why;
     gen +%= 1;
     hide_sum = sum;
+    lock_sum = locks_are;
     // (not /undo's git sandbox: its output never reaches the model)
     if (extra_rw.len == 0 and !watchHidden(sum)) {
         stop();
-        return "the sandbox did not start: awl could not start the process that watches the paths AWL_SANDBOX_HIDE hides";
+        return "the sandbox did not start: awl could not start the process that watches its read-only and hidden files";
     }
     return null;
 }
 
 /// ready() for AWL_SANDBOX=docker: the container of the mounts `a` gives bubblewrap.
-fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
+fn dockerStart(a: *Args, sum: u64, files: u64) ?[]const u8 {
     // its 200 KB of lists mapped only with AWL_SANDBOX=docker (the 4 MB panic check)
     const Mem = struct { d: Args, m: docker.Mounts, err: [512]u8 };
     const S = struct {
@@ -2039,29 +2777,202 @@ fn dockerStart(a: *Args, sum: u64) ?[]const u8 {
         return "the sandbox did not start: pidfd_open failed";
     }
     pidfd = @intCast(pfd_rc);
+    if (extra_rw.len == 0 and init >= 0) if (settle(a, files)) |why| return why;
     gen +%= 1;
+    lock_sum = lockSum();
     hide_sum = sum;
     if (extra_rw.len == 0 and !watchHidden(sum)) {
         stop();
-        return "the sandbox did not start: awl could not start the process that watches the paths AWL_SANDBOX_HIDE hides";
+        return "the sandbox did not start: awl could not start the process that watches its read-only and hidden files";
     }
     return null;
 }
 
-/// A process that ends the sandbox (pidfd) the moment a hidden path, or a folder on the way to it,
+/// The sandbox's table of mounts (/proc/PID/mountinfo), open while it runs; -1: none (/undo's git sandbox, and
+/// a container whose first process awl cannot see).
+var table: i32 = -1;
+var table_sum: u64 = 0;
+
+var table_was: @import("buf.zig").Buf = .init(16 << 20); // what it said when the sandbox started
+var guards: @import("buf.zig").Buf = .init(1 << 20); // the guarded paths then, links followed too, each ended by a 0
+/// ready() ended a sandbox that did not have a guarded file read-only (else the watcher does).
+pub var ended: enum { no, restarted, replaced, terminal } = .no;
+
+fn readTable(b: *@import("buf.zig").Buf) void {
+    b.len = 0;
+    while (true) {
+        var rb: [8192]u8 = undefined;
+        // (awl and its watcher share the file's offset)
+        const n = linux.pread(table, &rb, rb.len, @intCast(b.len));
+        if (linux.errno(n) != .SUCCESS or n == 0) return;
+        b.add(rb[0..n]);
+    }
+}
+
+/// A line of the table: one of awl's mounts in a place commands write. Not whole file systems (root "/"), which
+/// come and go under /tmp (AppImages), but for the empty ones over awl's config folder and tmux's, nor the masks over
+/// sockets, which their owners remove all the time.
+const Seen = struct { id: []const u8, raw: []const u8, at: []const u8 };
+fn mountOf(l: []const u8, buf: *[4200]u8) ?Seen {
+    var it = std.mem.splitScalar(u8, l, ' '); // ID PARENT MAJOR:MINOR ROOT WHERE ...
+    const id = it.next() orelse return null;
+    for (0..2) |_| _ = it.next();
+    const from = it.next() orelse return null;
+    const raw = it.next() orelse return null;
+    if (raw.len > buf.len) return null;
+    @memcpy(buf[0..raw.len], raw);
+    const at = unescape(buf[0..raw.len]);
+    const term = std.mem.eql(u8, from, "/") and termCovered(at, false);
+    if (!term) if ((std.mem.eql(u8, from, "/") and !locked(at)) or !(rawWritable(at) or under(at, gitdir)) or (std.mem.eql(u8, from, "/null") and !secret(at))) return null;
+    return .{ .id = id, .raw = raw, .at = at };
+}
+
+fn tableSum(b: *const @import("buf.zig").Buf) u64 {
+    var sum: u64 = 0;
+    var ab: [4200]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, b.items(), '\n');
+    while (lines.next()) |l| if (mountOf(l, &ab)) |m| {
+        sum +%= std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, m.id), m.raw);
+    };
+    return sum;
+}
+
+/// Has the sandbox lost a mount that guards something? A mount is on a file, not on its name: when the user, git
+/// (config, push -u) or an editor renames a new file over a guarded one, or removes it, the kernel drops the
+/// mount, and one renamed away takes it along; commands could then write what is at the path. awl's process
+/// outside learns it from here. A mount whose path is gone too guards nothing, unless it is one a command may not
+/// make (a worktree or a cache the user removed; made anew, it counts). `lost_at` gets the path.
+fn lost() bool {
+    if (table < 0) return false;
+    var b: @import("buf.zig").Buf = .init(16 << 20);
+    defer b.free();
+    readTable(&b);
+    const sum = tableSum(&b);
+    if (sum == table_sum) return false;
+    if (shared) |s| s.n = 0;
+    if (b.len == 0) return true; // unknown: closed, not open
+    var ab: [4200]u8 = undefined;
+    var nb: [4200]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, table_was.items(), '\n');
+    next: while (lines.next()) |l| {
+        const m = mountOf(l, &ab) orelse continue;
+        var kb: [32]u8 = undefined;
+        const key = std.fmt.bufPrint(&kb, "\n{s} ", .{m.id}) catch continue;
+        // (the first line is the root's)
+        if (std.mem.indexOf(u8, b.items(), key)) |i| {
+            const rest = b.items()[i + 1 ..];
+            if (mountOf(rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len], &nb)) |now| if (std.mem.eql(u8, now.raw, m.raw)) continue :next;
+        }
+        if (!guarding(m.at) and kindOf(m.at) == 0) continue;
+        nameLost(m.at);
+        return true;
+    }
+    table_sum = sum;
+    return false;
+}
+
+/// `at` is a guarded path, awl's settings or session folder, tmux's folder or a secret, or a folder that holds one.
+fn guarding(at: []const u8) bool {
+    var it = std.mem.splitScalar(u8, guards.items(), 0);
+    while (it.next()) |g| if (g.len > 0 and under(g, at)) return true;
+    for (locks[0..n_locks]) |l| if (under(at, l) or under(l, at)) return true;
+    // (tmux's folder gone: the next tmux makes another, which nothing covers)
+    if (termCovered(at, true)) return true;
+    return secret(at) or (sessions.len > 0 and under(sessions, at));
+}
+
+/// Shared with the watcher.
+const Shared = struct { fg: bool, n: usize, at: [4000]u8, blind_n: usize, blind: [48]u8 };
+var shared: ?*Shared = null;
+fn nameLost(p: []const u8) void {
+    const s = shared orelse return;
+    s.n = @min(p.len, s.at.len);
+    for (s.at[0..s.n], p[0..s.n]) |*d, c| d.* = if (c < 0x20 or c == 0x7f) '?' else c; // it is shown
+}
+
+/// The file that made awl end the sandbox last.
+pub fn lostAt() []const u8 {
+    const s = shared orelse return "a guarded file";
+    return if (s.n > 0) s.at[0..s.n] else "a guarded file";
+}
+
+/// The kernel writes a space, tab, newline or backslash in a path as \ooo.
+fn unescape(p: []u8) []const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < p.len) : (n += 1) {
+        const c: ?u8 = if (p[i] == '\\' and i + 4 <= p.len) std.fmt.parseInt(u8, p[i + 1 ..][0..3], 8) catch null else null;
+        p[n] = c orelse p[i];
+        i += if (c == null) 1 else 4;
+    }
+    return p[0..n];
+}
+
+/// Which files the mounts in `a` are made of.
+fn boundSum(a: *const Args) u64 {
+    var h = std.hash.Wyhash.init(0);
+    for (0..a.n -| 2) |i| {
+        const how = std.mem.span(a.v[i].?);
+        if (!std.mem.eql(u8, how, "--ro-bind") and !std.mem.eql(u8, how, "--bind")) continue;
+        h.update(std.mem.asBytes(&(fileId(std.mem.span(a.v[i + 1].?)) orelse [2]u64{ 0, 0 })));
+    }
+    return h.final();
+}
+
+/// The sandbox runs: remember its mounts. One lost before that would not be missed later, so a file replaced
+/// since `files` was taken means another start.
+fn settle(a: *const Args, files: u64) ?[]const u8 {
+    const S = struct {
+        var again: u8 = 0;
+    };
+    var ib: [1024]u8 = undefined;
+    var pb: [64]u8 = undefined;
+    const info = sys.readFile(std.fmt.bufPrint(&pb, "/proc/self/fdinfo/{d}", .{pidfd}) catch unreachable, &ib) catch "";
+    const at = (std.mem.indexOf(u8, info, "\nPid:\t") orelse 0) + 6;
+    table = sys.open(std.fmt.bufPrint(&pb, "/proc/{s}/mountinfo", .{std.mem.sliceTo(info[@min(at, info.len)..], '\n')}) catch "", .{ .CLOEXEC = true }, 0) catch -1;
+    if (table >= 0) {
+        readTable(&table_was);
+        table_sum = tableSum(&table_was);
+        init_pid = std.fmt.parseInt(u32, std.mem.sliceTo(info[@min(at, info.len)..], '\n'), 10) catch 0;
+        kids = firstKids() orelse 0;
+        guards.len = 0;
+        for (guarded) |g| {
+            var gb: [4200]u8 = undefined;
+            var lb: [4096]u8 = undefined;
+            if (guardedAt(&gb, g)) |p| guards.print("{s}\x00", .{p});
+            if (guardedMount(g, &gb, &lb)) |p| guards.print("{s}\x00", .{p});
+        }
+        if (shared == null) {
+            const m = linux.mmap(null, @sizeOf(Shared), .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true }, -1, 0);
+            if (linux.errno(m) == .SUCCESS) shared = @ptrFromInt(m);
+        }
+    }
+    if (table >= 0 and table_sum != 0 and files == boundSum(a)) {
+        S.again = 0;
+        return null;
+    }
+    stop();
+    S.again += 1;
+    if (S.again < 4) return build();
+    S.again = 0;
+    return "the sandbox did not start: awl cannot tell which of its files are read-only (/proc, or a file that changes all the time)";
+}
+
+/// A process that ends the sandbox (pidfd) when a mount that guards something is lost (lost), or a hidden path, or a folder on the way to it,
 /// is made, removed, renamed or replaced: a mount stays on the file it was put on, so a command
 /// still running (a background loop) would read what an editor saves there by renaming. ready()
 /// starts the next sandbox, with the mask on the new file, before the next command. It watches the
 /// folder that holds each hidden path (or the nearest one there) for the next name on the way.
-/// What a command reads in the milliseconds between the change and the kill is not covered.
+/// What a command reads or writes in the milliseconds between the change and the kill is not covered.
 var watch_pid: linux.pid_t = 0;
-/// The watcher ended the sandbox (it exits 3 then): said in the tool results until the next one starts.
-var watch_fired = false;
+/// The watcher ended the sandbox (it exits 3 for a hidden path, 4 for a lost mount, 5 for a terminal's new socket, 6 for a guarded path that came back): said in the tool results until
+/// the next one starts.
+var watch_fired: u8 = 0;
 var watch_noted = false;
 fn watchHidden(sum: u64) bool {
-    watch_fired = false;
+    watch_fired = 0;
     watch_noted = false;
-    if (hide_n == 0) return true;
+    if (hide_n == 0 and table < 0) return true;
     if (pidfd < 0) return false;
     const rc = linux.fork();
     if (linux.errno(rc) != .SUCCESS) return false;
@@ -2071,12 +2982,18 @@ fn watchHidden(sum: u64) bool {
     }
     _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
     _ = linux.setsid(); // out of the terminal's foreground group: Ctrl-C is awl's
-    _ = linux.dup2(pidfd, 3);
+    const own = table;
+    table = if (own >= 0) @intCast(linux.fcntl(own, linux.F.DUPFD, 200)) else -1;
+    const pfd = linux.fcntl(pidfd, linux.F.DUPFD, 200);
+    _ = linux.dup2(@intCast(pfd), 3);
+    if (table >= 0) table = @intCast(linux.dup2(table, 4));
     // none of awl's files: the session's lock would keep a resume refused
-    if (linux.errno(linux.close_range(4, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS) for (4..1024) |fd| sys.close(@intCast(fd));
+    if (linux.errno(linux.close_range(5, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS) for (5..1024) |fd| sys.close(@intCast(fd));
     const ino_rc = linux.inotify_init1(0);
-    if (linux.errno(ino_rc) != .SUCCESS) watchKill();
-    const ino: i32 = @intCast(ino_rc);
+    const blind = linux.errno(ino_rc) != .SUCCESS; // the user's other programs have every instance: looked at in turns
+    if (blind and hide_n > 0) watchKill(3);
+    if (blind) sayBlind("fs.inotify.max_user_instances");
+    const ino: i32 = if (blind) -1 else @intCast(ino_rc);
     const IN = linux.IN;
     var wds: [hide_max]i32 = @splat(-1);
     var dirs: [hide_max]usize = @splat(0); // hide[i][0..dirs[i]] is the folder watched for hide[i]
@@ -2085,35 +3002,141 @@ fn watchHidden(sum: u64) bool {
         while (kindOf(d) != linux.S.IFDIR) d = std.fs.path.dirname(d) orelse "/";
         var zb: [4200]u8 = undefined;
         const w = linux.inotify_add_watch(ino, sys.z(&zb, d), IN.CREATE | IN.DELETE | IN.MOVED_FROM | IN.MOVED_TO | IN.DELETE_SELF | IN.MOVE_SELF | IN.DONT_FOLLOW | IN.ONLYDIR);
-        if (linux.errno(w) != .SUCCESS) watchKill(); // unwatched: closed, not open
+        if (linux.errno(w) != .SUCCESS) watchKill(3); // unwatched: closed, not open
         wds[i] = @intCast(w);
         dirs[i] = d.len;
     }
-    if (hideSum() != sum or hideProblem() != null) watchKill(); // changed while the sandbox started
-    var b: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined;
+    // a guarded file renamed away, or a folder on the way to it, keeps its mount, and the kernel's table says so to
+    // who reads it, but wakes nobody; nor does a part of the way to awl's own settings
+    if (table >= 0) {
+        var it = std.mem.splitScalar(u8, guards.items(), 0);
+        while (it.next()) |g| watchWay(ino, g);
+        for (locks[0..n_locks]) |l| watchWay(ino, l);
+    }
+    if (hideSum() != sum or hideProblem() != null) watchKill(3); // changed while the sandbox started
+    lookAll(ino);
+    var last: u64 = 0; // the last look began and ended
+    var seen: u64 = 0;
+    var b: [32768]u8 align(@alignOf(linux.inotify_event)) = undefined;
     while (true) {
-        const got = sys.read(ino, &b) catch watchKill();
-        if (got == 0) watchKill();
+        var pf = [2]linux.pollfd{ .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 }, .{ .fd = table, .events = linux.POLL.PRI, .revents = 0 } };
+        // The first event is looked at at once, those that follow after a pause of 10 times what the look took,
+        // 2 to 5 ms: a command that renames files all the time would else keep a core busy here.
+        const ms = std.time.ns_per_ms;
+        const now = sys.nowNs();
+        const due = seen + std.math.clamp(10 * (seen - last), 2 * ms, 5 * ms);
+        if (now < due) {
+            const ts: linux.timespec = .{ .sec = 0, .nsec = @intCast(due - now) };
+            _ = linux.nanosleep(&ts, null);
+        }
+        _ = linux.poll(&pf, 2, if (blind or no_watch or term_blind) 50 else -1);
+        // read before the look: what happens after it wakes the next one
+        const got = if (pf[0].revents == 0) 0 else sys.read(ino, &b) catch watchKill(3);
+        if (got == 0 and pf[0].revents != 0) watchKill(3);
         var off: usize = 0;
         while (off + @sizeOf(linux.inotify_event) <= got) {
             const ev: *const linux.inotify_event = @ptrCast(@alignCast(&b[off]));
             off += @sizeOf(linux.inotify_event) + ev.len;
             // a watched folder itself moved or gone, or events lost
-            if (ev.mask & (IN.Q_OVERFLOW | IN.DELETE_SELF | IN.MOVE_SELF | IN.IGNORED) != 0) watchKill();
+            if (hide_n > 0 and ev.mask & (IN.Q_OVERFLOW | IN.DELETE_SELF | IN.MOVE_SELF | IN.IGNORED) != 0 and (ev.wd < 0 or std.mem.indexOfScalar(i32, wds[0..hide_n], ev.wd) != null)) watchKill(3);
             const name = ev.getName() orelse continue;
             for (hide[0..hide_n], wds[0..hide_n], dirs[0..hide_n]) |h, w, dl| {
                 if (w != ev.wd) continue;
                 const rest = h[@min(dl + @intFromBool(dl > 1), h.len)..];
                 const next = rest[0 .. std.mem.indexOfScalar(u8, rest, '/') orelse rest.len];
-                if (std.mem.eql(u8, next, name)) watchKill();
+                if (std.mem.eql(u8, next, name)) watchKill(3);
             }
         }
+        last = sys.nowNs();
+        lookAll(ino);
+        seen = sys.nowNs();
     }
 }
 
-fn watchKill() noreturn {
+fn lookAll(ino: i32) void {
+    if (lost()) watchKill(if (termCovered(lostAt(), false)) 5 else 4);
+    if (cameBack(ino)) watchKill(6);
+    if (terms(null, ino)) watchKill(5);
+}
+
+/// The kernel gives this user no more watches: the watcher looks every 50 ms instead. (A folder that is not
+/// there needs none.)
+var no_watch = false;
+fn watchDir(ino: i32, d: [*:0]const u8, what: u32) void {
+    if (ino < 0) return;
+    switch (linux.errno(linux.inotify_add_watch(ino, d, what | linux.IN.MASK_ADD))) {
+        .NOSPC, .NOMEM => {
+            no_watch = true;
+            sayBlind("fs.inotify.max_user_watches");
+        },
+        .SUCCESS => {},
+        else => if (what & linux.IN.MOVE_SELF != 0) {
+            term_blind = true; // (termWatch's: a folder gone meanwhile, or one that cannot be read)
+        },
+    }
+}
+
+fn sayBlind(why: []const u8) void {
+    const s = shared orelse return;
+    if (@atomicLoad(usize, &s.blind_n, .acquire) != 0) return;
+    @memcpy(s.blind[0..why.len], why);
+    @atomicStore(usize, &s.blind_n, why.len, .release);
+}
+
+/// The kernel setting that keeps the watcher from being woken; once per session.
+pub fn blindBy() ?[]const u8 {
+    const s = shared orelse return null;
+    const n = @atomicLoad(usize, &s.blind_n, .acquire);
+    if (n == 0 or blind_said) return null;
+    blind_said = true;
+    return s.blind[0..n];
+}
+var blind_said = false;
+
+/// Wake when a part of the way to `p` is renamed, where commands' folders hold it.
+fn watchWay(ino: i32, p: []const u8) void {
+    for (1..p.len + 1) |e| {
+        if (e < p.len and p[e] != '/') continue;
+        const d = std.fs.path.dirname(p[0..e]) orelse "/";
+        var zb: [4200]u8 = undefined;
+        if (rawWritable(d) or under(d, gitdir)) watchDir(ino, sys.z(&zb, d), linux.IN.MOVED_FROM);
+    }
+}
+
+/// Is a guarded path there again that was gone when the sandbox started? The folder it would be in (or the
+/// nearest one there) is watched for it. While a command runs it may be that command's own work (git checkout),
+/// which is seen when it returns (sweepGuarded): no.
+fn cameBack(ino: i32) bool {
+    if (table < 0) return false;
+    for (guarded, away) |g, x| {
+        if (!x) continue;
+        var pb: [4200]u8 = undefined;
+        var zb: [4200]u8 = undefined;
+        const p = guardedAt(&pb, g) orelse continue;
+        var d = std.fs.path.dirname(p) orelse "/";
+        while (d.len > 1 and kindOf(d) != linux.S.IFDIR) d = std.fs.path.dirname(d) orelse "/";
+        watchDir(ino, sys.z(&zb, d), linux.IN.CREATE | linux.IN.MOVED_TO);
+        if (made(g, p)) return if (shared) |s| !@atomicLoad(bool, &s.fg, .acquire) else true;
+    }
+    return false;
+}
+
+/// A foreground command of the model's runs, or none does.
+pub fn foreground(yes: bool) void {
+    if (shared) |s| @atomicStore(bool, &s.fg, yes, .release);
+}
+
+/// The watcher ended the sandbox while something of the model's could still be running in it, and the user
+/// was not told: once.
+pub fn watchUnsaid() bool {
+    if (quiet) return false;
+    if (watch_pid != 0) watchReap(1);
+    return watch_fired == 4 and !watch_noted;
+}
+
+fn watchKill(code: u8) noreturn {
     _ = linux.pidfd_send_signal(3, .KILL, null, 0);
-    linux.exit_group(3);
+    linux.exit_group(code);
 }
 
 fn watchStop() void {
@@ -2126,13 +3149,13 @@ fn watchReap(flags: u32) void {
     var status: u32 = 0;
     const rc = linux.wait4(watch_pid, &status, flags, null);
     if (linux.errno(rc) != .SUCCESS or rc == 0) return;
-    if (status & 0x7f == 0 and (status >> 8) & 0xff == 3) watch_fired = true;
+    if (status & 0x7f == 0) watch_fired = @truncate(status >> 8);
     watch_pid = 0;
 }
 
 /// A command ended by a signal: whether the watcher ended the sandbox under it (a hidden path
-/// changed). `note`: true once, for the user's note.
-pub fn hideStopped(note: *bool) bool {
+/// changed: 3, a terminal's new socket: 5, a guarded file: 4, or 6 when it came back; 0: it did not). `note`: true once, for the user's note.
+pub fn watchStopped(note: *bool) u8 {
     var tries: usize = 0;
     while (watch_pid != 0 and tries < 20) : (tries += 1) { // it exits right after the kill
         watchReap(1); // WNOHANG
@@ -2140,9 +3163,39 @@ pub fn hideStopped(note: *bool) bool {
         const ts: linux.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
         _ = linux.nanosleep(&ts, null);
     }
-    note.* = watch_fired and !watch_noted;
-    if (watch_fired) watch_noted = true;
+    note.* = watch_fired != 0 and !watch_noted;
+    if (watch_fired != 0) watch_noted = true;
     return watch_fired;
+}
+
+/// bubblewrap mounts on what a link leads to. This puts each guarded link on itself, so that no command can replace
+/// or remove it. The mounts belong to the user namespace bubblewrap made first, not to the one commands are in: a
+/// child enters that one, `pid` being a process of the sandbox. A kernel that does not do it: see links.
+fn pinLinks(pid: linux.pid_t) void {
+    var pb: [4200]u8 = undefined;
+    for (guarded) |g| {
+        if (kindOf(guardedAt(&pb, g) orelse continue) == linux.S.IFLNK) break;
+    } else return;
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) return;
+    if (pid_rc == 0) {
+        _ = linux.setsid();
+        const mnt = sys.open(std.fmt.bufPrint(&pb, "/proc/{d}/ns/mnt", .{pid}) catch unreachable, .{ .CLOEXEC = true }, 0) catch linux.exit_group(1);
+        const user = linux.ioctl(mnt, 0xb701, 0); // NS_GET_USERNS
+        if (linux.errno(user) != .SUCCESS or linux.errno(linux.setns(@intCast(user), linux.CLONE.NEWUSER)) != .SUCCESS or linux.errno(linux.setns(mnt, linux.CLONE.NEWNS)) != .SUCCESS) linux.exit_group(1);
+        const cwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
+        for (guarded) |g| {
+            const p = sys.z(&pb, guardedAt(pb[0 .. pb.len - 1], g) orelse continue);
+            const rc = linux.syscall3(.open_tree, cwd, @intFromPtr(p.ptr), 1 | 0x80000 | linux.AT.SYMLINK_NOFOLLOW); // OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC
+            if (linux.errno(rc) != .SUCCESS) continue;
+            var lb: [8]u8 = undefined;
+            if (linux.errno(linux.readlinkat(@intCast(rc), "", &lb, lb.len)) != .SUCCESS) continue; // no link: read-only already
+            _ = linux.syscall5(.move_mount, rc, @intFromPtr(""), cwd, @intFromPtr(p.ptr), 4); // MOVE_MOUNT_F_EMPTY_PATH
+        }
+        linux.exit_group(0);
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
 }
 
 /// No user namespaces inside the sandbox (`unshare -Ur` was how a model got around a refused
@@ -2174,6 +3227,8 @@ pub fn stop() void {
         sys.close(pidfd);
     }
     pidfd = -1;
+    if (table >= 0) sys.close(table);
+    table = -1;
     if (holder_out >= 0) sys.close(holder_out);
     holder_out = -1;
     if (holder != 0) {
@@ -2341,6 +3396,7 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
     holder_in = -1;
     cname.n = 0;
     watch_pid = 0;
+    table = -1;
     net = with_net;
     ro_root = read_only;
     if (ready()) |why| {
@@ -2377,12 +3433,12 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
         gitStop();
     }
     // ready() starts the sandbox its globals describe: the session's are set aside meanwhile
-    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname };
+    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname, table };
     defer {
-        holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname = saved;
+        holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname, table = saved;
         extra_rw = "";
     }
-    holder, holder_out, pidfd, net, ro_root, watch_pid, holder_in, cname = .{ 0, -1, -1, false, true, 0, -1, Name{} };
+    holder, holder_out, pidfd, net, ro_root, watch_pid, holder_in, cname, table = .{ 0, -1, -1, false, true, 0, -1, Name{}, -1 };
     extra_rw = repo;
     if (ready()) |why| return why;
     git_holder, git_out, git_pidfd, git_gen, git_sum, git_in, git_name = .{ holder, holder_out, pidfd, saved[5], hide_sum, holder_in, cname };
@@ -2391,10 +3447,10 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
 
 fn gitStop() void {
     if (git_pidfd < 0) return;
-    const saved = .{ holder, holder_out, pidfd, gen, watch_pid, holder_in, cname };
-    holder, holder_out, pidfd, watch_pid, holder_in, cname = .{ git_holder, git_out, git_pidfd, 0, git_in, git_name };
+    const saved = .{ holder, holder_out, pidfd, gen, watch_pid, holder_in, cname, table };
+    holder, holder_out, pidfd, watch_pid, holder_in, cname, table = .{ git_holder, git_out, git_pidfd, 0, git_in, git_name, -1 };
     stop();
-    holder, holder_out, pidfd, gen, watch_pid, holder_in, cname = saved;
+    holder, holder_out, pidfd, gen, watch_pid, holder_in, cname, table = saved;
     git_holder, git_out, git_pidfd, git_in, git_name = .{ 0, -1, -1, -1, Name{} };
 }
 
@@ -2554,7 +3610,7 @@ pub fn writable(abs: []const u8) bool {
     // Secrets and session files (this run's view too, and a background agent's approval file)
     // stay unwritable when a writable place contains them: a project that is the home folder,
     // AWL_SANDBOX_WRITE=$HOME, a state folder under /tmp.
-    for (ro_dirs) |d| if (under(p, d)) return false;
+    if (locked(p)) return false;
     for (host_caches) |c| { // (commands see their own, or these read-only)
         var cb: [4096]u8 = undefined;
         var ab: [4200]u8 = undefined;
@@ -2573,6 +3629,7 @@ fn rawWritable(p: []const u8) bool {
 /// given or resolved), is one they can write, secrets and session files not excepted.
 pub fn exposed(p: []const u8) bool {
     if (!enforce) return false;
+    if (lock_why.len > 0) return true; // (a link on the way that is neither: lockSettings saw it)
     var rb: [4096]u8 = undefined;
     for ([_][]const u8{ p, resolve(p, &rb) }) |q| {
         var i: usize = 1;
@@ -2710,6 +3767,11 @@ test "sandbox: write rule and path normalization" {
         try t.expect(guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
     try t.expect(!guardedPath("/home/u/proj/mise.lock"));
+    // a project's own SYSTEM.md is none of the user's prompt files, but where the project is awl's config folder
+    try t.expect(!guardedPath("/home/u/proj/SYSTEM.md") and !guardedPath("/home/u/proj/APPEND_SYSTEM.md"));
+    in_config[1] = true;
+    try t.expect(guardedPath("/home/u/proj/SYSTEM.md") and guardedPath("/home/u/proj/APPEND_SYSTEM.md") and !guardedPath("/home/u/proj/notes.md"));
+    in_config[1] = false;
     try t.expect(hidden("/home/u/.config/gcloud/application_default_credentials.json"));
     try t.expect(hidden("/home/u/.gemini/oauth_creds.json"));
     try t.expect(hidden("/home/u/.ssh/id_ed25519"));
@@ -2960,6 +4022,11 @@ test "sandbox: environment allowlist" {
     try t.expect(!envOk("AWL_KEY"));
 }
 
+test "sandbox: a path in the kernel's table of mounts" {
+    var b = "/a\\040b\\134/c\\011\\9".*;
+    try t.expectEqualStrings("/a b\\/c\t\\9", unescape(&b));
+}
+
 test "sandbox: symlinks resolve before the rule" {
     var wb: [256]u8 = undefined;
     const dir = std.fmt.bufPrint(&wb, "/tmp/awl-sbx-test-{d}", .{linux.getpid()}) catch unreachable;
@@ -2981,6 +4048,54 @@ test "sandbox: symlinks resolve before the rule" {
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/out", .{dir}) catch unreachable));
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/dangling", .{dir}) catch unreachable));
     try t.expect(writable(std.fmt.bufPrint(&pb, "{s}/new/file", .{dir}) catch unreachable));
+}
+
+test "sandbox: the walk to a settings file: what commands could change on it is found, or it is refused" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var b: [4096]u8 = undefined;
+    const d = b[0..try tmp.dir.realPath(t.io, &b)];
+    if (under(d, "/tmp")) return error.SkipZigTest; // all of it is commands' there
+    for ([_][]const u8{ "p/in", "own/real" }) |x| try tmp.dir.createDirPath(t.io, x);
+    for ([_][]const u8{ "own/real/f", "p/in/f", "own/two", "own/three" }) |x| try tmp.dir.writeFile(t.io, .{ .sub_path = x, .data = "" });
+    try tmp.dir.hardLink("own/two", tmp.dir, "p/in/two", t.io, .{});
+    try tmp.dir.hardLink("own/three", tmp.dir, "own/real/three", t.io, .{});
+    for ([_][2][]const u8{ .{ "real", "own/l" }, .{ "../p/in", "own/into" }, .{ "../p/none", "own/dangling" }, .{ "../own/real", "p/out" }, .{ "loop", "own/loop" } }) |x| try tmp.dir.symLink(t.io, x[0], x[1], .{});
+    var pb: [4200]u8 = undefined;
+    enforce = true;
+    defer {
+        enforce = false;
+        n_locks = 0;
+        lock_why = "";
+    }
+    testHome("", try std.fmt.bufPrint(&pb, "{s}/p", .{d}), &.{});
+    n_locks = 0;
+    for ([_]struct { []const u8, ?bool, []const u8 }{ // path, open (null: refused), where it leads
+        .{ "own/real/f", false, "own/real/f" },
+        .{ "own/l/f", false, "own/real/f" },
+        .{ "own/none/f", false, "own/none" },
+        .{ "own/loop", false, "own/loop" },
+        .{ "p/in/f", true, "p/in/f" },
+        .{ "own/into/f", true, "p/in/f" },
+        .{ "own/into/none", true, "p/in/none" },
+        .{ "own/dangling/f", null, "" },
+        .{ "p/out/f", null, "" },
+        .{ "p/in/../../own/real/f", null, "" },
+        .{ "p/in/f/x", null, "" },
+    }) |c| {
+        var fb: [4200]u8 = undefined;
+        var wb: [4200]u8 = undefined;
+        var at: [4400]u8 = undefined;
+        const e = walkSettings(try std.fmt.bufPrint(&fb, "{s}/{s}", .{ d, c[0] }), &at, false) orelse {
+            try t.expectEqual(c[1], null);
+            continue;
+        };
+        try t.expectEqual(c[1], @as(?bool, e.open));
+        try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "{s}/{s}", .{ d, c[2] }), e.path);
+    }
+    var fb: [4200]u8 = undefined;
+    try t.expect(secondName(try std.fmt.bufPrint(&fb, "{s}/own/two", .{d}))); // its other name is in the project
+    try t.expect(!secondName(try std.fmt.bufPrint(&fb, "{s}/own/three", .{d}))); // in no place of commands'
 }
 
 test "sandbox: a folder of nothing but sockets is one to hide whole" {
@@ -3058,6 +4173,47 @@ test "sandbox: a socket the kernel lists outside /tmp and /run is hidden at any 
     S.a = .{};
     maskListed(&S.a);
     try t.expect(!S.a.has(r));
+    keep_sockets = "";
+    // in the project it is the project's own, unless the project holds the home folder or it is a terminal's
+    var hb: [4096]u8 = undefined;
+    const rd = resolve(d, &hb);
+    testHome("/nonexistent-home", rd, &.{});
+    S.a = .{};
+    maskListed(&S.a);
+    try t.expect(!S.a.has(r));
+    testHome(rd, rd, &.{});
+    maskListed(&S.a);
+    try t.expect(S.a.has(r));
+    testHome("/nonexistent-home", rd, &.{});
+    var eb: [400]u8 = undefined;
+    sys.envp = &.{try std.fmt.bufPrintZ(&eb, "HERDR_SOCKET_PATH={s}", .{p})};
+    defer sys.envp = &.{};
+    defer term_ids_n = 0;
+    S.a = .{};
+    S.a.addAll(&.{ "bwrap", "--bind", S.a.zs.z(rd), S.a.zs.z(rd) });
+    maskTerms(&S.a);
+    S.a.v[S.a.n] = null;
+    const D = struct {
+        var m: docker.Mounts = .{};
+    };
+    docker.translate(S.a.v[0..S.a.n], &D.m, ""); // AWL_SANDBOX=docker gets the same mask
+    try t.expectEqualStrings("/dev/null", D.m.find(r).?.src);
+    try t.expect(!terms(null, -1));
+    _ = linux.unlink(sys.z(&zb, p)); // the server started again
+    const fd2: i32 = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0));
+    defer sys.close(fd2);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.bind(fd2, @ptrCast(&sa), @sizeOf(linux.sockaddr.un))));
+    try t.expect(terms(null, -1));
+}
+
+test "sandbox: where the terminals' control sockets are" {
+    var b: [4200]u8 = undefined;
+    sys.envp = &.{ "TMUX=/tmp/a,b/s,12,0", "HERDR_SOCKET_PATH=/x/h.sock", "XDG_CONFIG_HOME=/c", "TMUX_TMPDIR=rel" };
+    defer sys.envp = &.{};
+    try t.expectEqualStrings("/c/herdr", termAt(0, &b).?);
+    try t.expectEqual(null, termAt(2, &b)); // (tmux takes no relative one either)
+    try t.expectEqualStrings("/x/h-client.sock", termAt(5, &b).?);
+    try t.expectEqualStrings("/tmp/a,b/s", termAt(7, &b).?);
 }
 
 fn testRun(argv: [*:null]const ?[*:0]const u8, git_sb: bool) void {
@@ -3107,8 +4263,14 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
     // a git sandbox that died is reaped by gitReady and started again
     const second = git_holder;
     _ = linux.kill(second, .KILL);
-    const ts = linux.timespec{ .sec = 0, .nsec = 200 * std.time.ns_per_ms };
-    _ = linux.nanosleep(&ts, null);
+    // until it is gone, but left for gitReady to reap; one that is still there after 10 s fails the test
+    const ts = linux.timespec{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
+    for (0..1000) |_| {
+        var si = std.mem.zeroes(linux.siginfo_t);
+        _ = linux.waitid(.PID, second, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
+        if (si.signo == .CHLD) break;
+        _ = linux.nanosleep(&ts, null);
+    } else return error.GitSandboxStillThere;
     try t.expect(gitReady(shadow_dir) == null and git_holder != second and git_holder != 0);
     testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "echo again >{s}/git", .{shadow_dir}) }, true);
     try t.expectEqualStrings("again\n", try sys.readFile(try std.fmt.bufPrint(&fb, "{s}/git", .{shadow_dir}), &gb));

@@ -34,10 +34,12 @@
   `config.worktree` of linked worktrees that lie outside the folders commands can write.
   When the project is itself a linked worktree, commands can also write the main repository's `.git`,
   under the same rule, because git keeps the index, branches and objects there.
-  A guarded path that does not exist yet cannot be made read-only, so if a command creates it awl moves it
-  to `<name>.awl-refused` after that tool call and says so (`.git/commondir`, which normally does not exist;
-  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). A guarded symbolic link that a
-  command replaced is put back the same way. A git command that stops on one of these (a reset, checkout or
+  A guarded path that does not exist yet cannot be made read-only, so if one that was not there appears while a command
+  or background job runs, awl moves it to `<name>.awl-refused` after that tool call and says so; if you made it just then, move it
+  back. One you make while nothing of the model's runs is yours, and stays (`.git/commondir`, which normally does not exist;
+  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). No command can replace or
+  remove a guarded symbolic link. With `AWL_SANDBOX=docker`, or a kernel that cannot mount on a link, one can: awl cannot tell then
+  whether you or a command did, keeps what is there, says so, and the next command has it read-only. A git command that stops on one of these (a reset, checkout or
   pull that changes `AGENTS.md` or adds a skill) tells the model to ask you to run it yourself, as
   `!command` at awl's prompt or as plain `command` in a terminal, and to check `git status`; awl shows you
   the command too, and quotes it only when it is one plain git invocation. awl's own `/diff` runs git inside a sandbox, with the project read-only
@@ -67,8 +69,42 @@
     ordinary project files, like a Makefile.
   - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model
     creates with `git init` is its own, hooks and config included.
-- Other limits: an `AGENTS.md` in a subfolder is guarded for write/edit only (a command can still create or
-  change one), and a guarded file you approve mid-session is not read-only to commands until the next session.
+- **tmux's and Herdr's control sockets.** Whoever connects to one runs programs in your terminals, outside the
+  sandbox. awl makes tmux's folder (`/tmp/tmux-UID`, or the one in `TMUX_TMPDIR`) if it is not there and puts an
+  empty one over it for commands, so a tmux you start later is out of reach too. Herdr's sockets are among
+  your own files (`~/.config/herdr`): where commands see that folder (the project is your home folder,
+  `~/.config` or a dotfiles repository), each socket is hidden and the files stay as they are, for git too. The
+  sockets that `HERDR_SOCKET_PATH`, `HERDR_CLIENT_SOCKET_PATH` and `TMUX` name are hidden wherever they are. When
+  Herdr starts, starts again or opens a new session there, or tmux's folder is removed, awl ends the sandbox: the
+  running command and background jobs end, the model and you are told, and the next command has the new socket
+  hidden. `AWL_SANDBOX_SOCKETS` keeps one you name.
+  - *What stays open:* a process already running that connects in a tight loop can get through in the
+    milliseconds before awl stops it (50 where awl cannot watch: no inotify instance left, or
+    `~/.config/herdr` a link to nothing). So can one on a socket deeper than two folders in `/tmp`, or in the
+    project, that no variable of awl's names; on screen's or zellij's when they start after awl; and on
+    another program's socket made in the project while awl runs. Working in a project folder, not
+    in your home folder or `~/.config`, keeps Herdr's sockets out of sight altogether.
+- **A guarded file that is replaced while awl runs.** git saves `.git/config` (`git config`, `git push -u`) and many
+  editors `AGENTS.md` by renaming a new file over the old one. The read-only mount goes with the old file, and
+  nothing unprivileged can stop that. awl ends the sandbox when it happens, and also when you move or remove such a file or approve
+  a write to one: the running command and background jobs end, the model's tool result says
+  `[sandbox stopped: a file that is read-only to commands ...]`, and the next command
+  starts a new sandbox with the new file read-only.
+  - *What stays open:* a process already running that waits for this can write to the file before awl ends it, once or, in a
+    tight loop, many times. One write is enough: it stays in the file, and git runs the programs that
+    `.git/config` and hooks name. If a command, a background job or something one left was running, awl shows a note that names the
+    file: look at it before you use git there again.
+  - *A file that is there again.* One that was there in this session, went away (another branch, a stash,
+    a rebase, an editor's save, your `rm`) and comes back is never moved, whoever made it. If a command or
+    background job was running then, awl cannot tell whether you or it made the file: it says so, keeps the file, and ends the
+    sandbox so that the next command has it read-only. Until the running command returns, commands can write to it.
+  - When other programs use up inotify's instances or watches (`fs.inotify.max_user_instances`,
+    `fs.inotify.max_user_watches`), awl looks 20 times a second instead of being woken, and says so once. Commands with
+    `AWL_SANDBOX_HIDE` do not run then.
+  - With `AWL_SANDBOX=docker` this needs the container's first process to be visible to awl; where it is not
+    (a daemon on another machine or in a VM), a replaced file is writable to commands until awl is started again.
+- Other limit: an `AGENTS.md` in a subfolder is guarded for write/edit only (a command can still create or
+  change one).
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
@@ -153,7 +189,15 @@
   With `AWL_SANDBOX=off` nothing confines commands or guards files, the network question never comes up, and Auto runs
   them as Full access does.
   A question about an edit shows its diff first. At a command's question `p` allows its prefix (e.g.
-  `zig build`) for the session (a command that chains, substitutes or redirects still asks), and in
+  `zig build`) until the conversation ends: after `/new` or `/resume` it asks again. A command that chains,
+  redirects or substitutes (`$(…)`, and `${…}`, which can run what a string holds) still asks. `p` is there only
+  for commands on a list: those whose arguments name files or things (`ls`, `rg`, `git log`), and build and
+  test tools (`make`, `cargo test`, `npm run`, `./gradlew`). Allowing one of those is allowing whatever the
+  project's own code and build files do, and what their options can start. Programs that run or evaluate what
+  they are given (`python3`, `sh`, `env`, `find`, `printf`, `test`, `trap`), and ones that can delete or overwrite
+  any file (`rm`, `sort`, `tree`, also `git diff --output`), ask each time, as does `rg --pre`.
+  (awl reads the command as it is written: an option it cannot see there, such as a file named `--pre=x` behind a
+  `*`, runs unasked, in the sandbox like the rest.) In
   Supervised and Auto-accept edits `a` allows the rest: the mode becomes Auto. With no terminal
   (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
   command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto
@@ -184,7 +228,8 @@
   and sandbox ([docs/agy.md](agy.md)). It is gated like a command, and awl finds agy only in fixed places
   (`AWL_AGY`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`), never on `PATH`, and skips one the model's
   commands could write (the project, `/tmp`, `AWL_SANDBOX_WRITE`), so a command cannot plant a program
-  that then runs unsandboxed. agy's file changes are not covered by `/undo`, and awl's guarded files are not
+  that then runs unsandboxed. Once you set agy's model (`/agy model`, `AWL_AGY_MODEL`, `AWL_AGY_MODELS`), a
+  call naming any other is refused in every mode. agy's file changes are not covered by `/undo`, and awl's guarded files are not
   guarded from it.
 - **MCP servers** ([settings.md](settings.md#mcp-servers)) run outside the sandbox, as you: with your
   environment (less the `AWL_` variables) and their config's `env`, your files and the host network.
@@ -203,12 +248,9 @@
     commands can neither write it nor put another in its place: a config in the project, `/tmp` or
     `AWL_SANDBOX_WRITE`, or in a folder inside one (a project that is the home holds
     `~/.config/awl`), or behind a link in one, is refused with a note. Its servers run in the folder
-    of the file the config resolves to. Where commands could change it, `~/.config/awl` (and
-    `AWL_MCP`'s folder, unless it is `/tmp` or a cache) is read-only to them and to `write` and `edit`, and pinned like the session
-    folder (below), so no command makes a config there or swaps the folder for the next session;
-    not where that folder is or holds the project, the home, the session folder or a folder
-    commands write, or is in a project other than the home (no server starts there, and those stay
-    as they are). **No server starts through a link** in
+    of the file the config resolves to. Where commands could change it, it is locked ("awl's own settings",
+    below), and so is `AWL_MCP`'s folder, but not one that is or holds the project, the home, the session
+    folder or a folder commands write, or is in a project other than the home: there only the file. **No server starts through a link** in
     a folder of yours on the way to the config or the session folder (a stow or dotfiles setup):
     a command that can write that folder in some session moves the link aside and puts a real
     folder in its place, which no mount stops; give both real files and folders. A link a session's
@@ -302,6 +344,41 @@
       server installed under another project you run awl in (`~/src/foo-mcp`) can be rewritten by a
       session there, and then runs here as you.
     A server's stderr goes to a log in awl's session folder, which commands cannot read.
+- **awl's own settings.** `mcp.json`, `accounts.json` (its `token_cmd`) and `trusted` say what a later awl, in
+  any project, starts outside the sandbox and which folders it trusts; your system prompt files (below) instruct it. In most projects commands cannot reach
+  them. They could when the project is or holds `~/.config` or awl's folder in it, or when links lead from
+  there into the project (dotfiles). awl follows each path to them, folder by folder and link by link: in this
+  run's config folder, in `~/.config/awl`, and what `AWL_MCP` and `AWL_ACCOUNTS` name.
+  - *Commands can change nothing on the way*: nothing is done.
+  - *What they could change is real folders and files*: awl's config folder (made if it is not there), or the
+    single file a link leads to, is read-only to commands, `write` and `edit` from before the first command,
+    and nothing above it can be renamed. The rest of the project is writable. A git command that would change
+    them stops, and you can run it yourself. If the project is awl's config folder itself, only these files
+    are read-only; a missing one of the first three is made, empty.
+  - *Otherwise nothing of the model's runs there*: a link in a folder commands can write, a file that is not
+    there yet, a file with a second name (a hard link) where commands can write, the project mounted a second
+    time around them. So it is with awl started in your home folder when `~/.config` is a link. When it
+    starts (`awl -p`: exit 2) awl names the path and what to type: `cd` to your project's folder (a dotfiles
+    set-up can stay as it is), the command that makes a missing file, or the variable to unset.
+
+  `/tmp` and the caches count as folders commands can write. Only when `XDG_CONFIG_HOME` (or `HOME`) itself
+  names a place there that cannot be locked (CI, embedders) do commands run all the same: the `trusted` and
+  `accounts.json` in it are then not used, and awl says so. `awl quota` decides as a session in the same folder
+  would: where the project holds the accounts file (your home folder, say), it is not read.
+
+  A relative `XDG_CONFIG_HOME` is ignored, as its specification says. Not covered:
+    - a file that only a variable names (`AWL_MCP`, `AWL_ACCOUNTS`, `XDG_CONFIG_HOME`), or another `HOME`, when
+      the session did not have the variable: a session in a project that holds the folder, and for one in
+      `/tmp` or a cache any session, can fill it for a later run that names it. Set `XDG_CONFIG_HOME` for
+      every run or none, and to a folder outside `/tmp` and your projects;
+    - sessions with `AWL_SANDBOX=off` or of an older awl, and what they left: look at the files once;
+    - the milliseconds after you save a file that is locked alone by a rename, as many editors do, or make a
+      folder on the way anew: the lock is on the old one. awl stops the running command and background jobs
+      then, and the next command has the new one locked, but one writing in a tight loop gets some writes in;
+    - what the settings name: a script in an MCP server's `args`, the program in `token_cmd`, and, where only the
+      files are read-only, modules beside `mcp.json`;
+    - `prompts/` and skills that are links into the project;
+    - a home or config folder mounted a second time somewhere inside the project.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset (that note does quote the model's
   last words, 400 bytes at most, with the note's own markers and the checklist header defused); a line close to a header
@@ -313,6 +390,23 @@
   skill that is a link into the project, `AWL_SANDBOX=off`). `~/.config/awl` is the exception: where
   commands could write it, it is read-only to them and to `write` and `edit` (its `trusted`,
   `AGENTS.md` and prompts too), unless it is the project or holds it.
+  `AGENTS.md` and prompts too), unless it is the project (above).
+- **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) instructs every later run, so it is
+  locked with awl's own settings (above), in this run's config folder and in `~/.config/awl`: read-only to
+  commands, `write` and `edit`, and where that cannot be made certain nothing of the model's runs. If the project
+  is awl's config folder itself, the two files are guarded as a project's `AGENTS.md` is: read-only to commands,
+  moved aside if a command makes one, and `write` and `edit` ask you.
+  They are held to more when they are read, too: a file is not used, and a note says why, in `/tmp`, a cache or the
+  project (but with the project the home it is), behind a link in a folder of yours, or where such a link was
+  replaced. Your `AGENTS.md` and `GEMINI.md` beside them are locked in the same way, but refuse nothing: one behind
+  a link that commands could replace stays open to them. Not covered, besides what is listed above:
+    - `AWL_SANDBOX=off`;
+    - a run with `HOME` unset or empty in a project that is the home: awl does not know the folder to lock;
+    - the project awl's config folder itself, and awl killed (SIGKILL) while a command runs: a prompt file that the
+      command made is not moved aside, and the next run uses it;
+    - `AGENTS.md` that a command wrote or replaced through such a link: only the two prompt files are checked for
+      that when they are read;
+    - the files `AWL_SYSTEM` and `AWL_PROFILE` name, which are read wherever they are.
 
 ## Your home folder
 
@@ -442,6 +536,7 @@ of your own distribution (the default, `ubuntu:24.04`, for Ubuntu 24.04).
 | Setting | Default | What it sets |
 |---|---|---|
 | `AWL_SANDBOX_IMAGE` | `ubuntu:24.04` | The image. It must already be installed (`docker pull ubuntu:24.04`): awl never pulls one, and runs the exact image it found at start, by its ID (`--pull=never`) |
+| `AWL_DOCKER_PLATFORM_OK` | unset | `1`: run an image of another architecture than this machine's (see below) |
 | `AWL_SANDBOX_MEMORY` | 4096 | MiB of memory; the same with swap, so no swap (`--memory`, `--memory-swap`) |
 | `AWL_SANDBOX_CPUS` | unset | CPUs, `0.5` for half of one (`--cpus`); unset: no limit |
 | `AWL_SANDBOX_PIDS` | 1024 | Processes and threads at once (`--pids-limit`) |
@@ -467,6 +562,13 @@ process limits (or a CPU quota when one is set), one that runs containers withou
 rootless or `userns-remap` engine (your user id would not be yours there), an image that is not a Linux
 image, and a path to show or hide with a line break in its name. The docker CLI must be at
 `/usr/bin/docker` or `/usr/local/bin/docker` (never found through `PATH`). Docker 23 or later.
+An image of another architecture than this machine's (`docker image inspect` against `uname -m`) is
+refused too: with qemu's handlers installed it would run without a word, its programs 10 to 40 times
+slower. The refusal names both architectures and the `docker pull --platform` that gets the right image;
+`AWL_DOCKER_PLATFORM_OK=1` runs it anyway. An image that records no architecture (none, or `unknown`) is
+not refused, nor is a `386` image on x86_64, which runs it natively; one awl does not know is compared by
+name. The sandbox line in the system prompt names the
+image's architecture.
 Unlike bubblewrap's sandbox, `/proc/key-users` (how many kernel keys each user id holds) is readable:
 Docker lets no mount be put there.
 
@@ -557,25 +659,23 @@ mirror or registry outage does not block a merge.
 | Where | What is checked |
 |---|---|
 | Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; on `main` and nightly, the same suites on the release binary |
+| Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
 | Ubuntu 22.04 (bubblewrap 0.6) | every suite |
 | Fedora, Debian 12, Arch Linux | the sandbox suite |
 | root in a container | the sandbox suite: no capability survives into a command |
-| Stock Ubuntu 24.04 | commands are refused with the reason; see below |
+| Stock Ubuntu 24.04 | commands are refused with the reason and the page that says what to do; see below |
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
 | WSL2 | not maintained: CI does not run it. The masks in the code remain; see [docs/wsl.md](wsl.md) |
 | WSL1 | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2. Not maintained with WSL2. |
 
-Ubuntu 24.04 and later block unprivileged user namespaces through AppArmor, which stops bubblewrap.
-awl then refuses the model's commands rather than run them unsandboxed (and `awl -p` stops before it
-starts, as above). To let bubblewrap work:
+Ubuntu 24.04 blocks bubblewrap through AppArmor until its own profile for it is loaded, once, with sudo;
+Ubuntu 26.04 comes with that profile loaded (tried by hand, not in CI). [ubuntu.md](ubuntu.md) has the commands and the choices
+without sudo. Until then awl refuses the model's commands rather than run them unsandboxed (and `awl -p`
+stops before it starts, as above), and the message names that page.
 
-    echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-awl-userns.conf
-    sudo sysctl --system
-
-That setting applies to every program on the machine, not only awl. Without sudo, and with Docker,
-`AWL_SANDBOX=docker` runs the commands in a container instead ([The Docker sandbox](#the-docker-sandbox)). WSL is not
+WSL is not
 maintained. The code still masks the Windows drives (`/mnt/c`), `/run/WSL` and `/mnt/wslg` on
 WSL, and CI does not check that. WSL1 is not supported (convert the distro:
 `wsl.exe --set-version <distro> 2`). awl is maintained on native Linux only.
