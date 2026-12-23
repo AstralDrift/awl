@@ -260,7 +260,7 @@ lines come instead as a user message of their own (a `prompt` record with `"by":
 under `-p` a reply that ends while a job runs waits for one to finish: up to 10 minutes while a background agent runs, 30 s for bash jobs alone (a server never exits: past that the run ends and awl stops them; output a command left behind is not waited for) (stdout then holds
 the text of every final reply, in order). An `agent` call with `background: true` returns
 `started background agent N; …`, and its answer arrives the same way, as
-`[background agent N (PROMPT) is done; its answer:]\nANSWER\n[subagent: …]`; `{"stop": N}` stops it.
+`[background agent N (PROMPT) is done; its answer:]\nANSWER\n[subagent: …]` (`has failed; it said:` when it failed); `{"stop": N}` stops it.
 
 An `edit` result is `edited PATH at line L (-A +B lines)` (several changes: `edited PATH: N changes at lines
 L1, L2 (-A +B lines)`; `replace_all`: `replaced N occurrences in PATH`, with ` (the first 3 shown)` past three),

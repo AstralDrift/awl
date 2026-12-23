@@ -15,6 +15,7 @@ const tools = @import("tools.zig");
 const sandbox = @import("sandbox.zig");
 const llm = @import("llm.zig");
 const screen = @import("screen.zig");
+const fit = @import("fit.zig");
 const agents = @import("agents.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
@@ -187,7 +188,7 @@ fn fullDraw() void {
     screen.draw(rows[0..n], cursor);
 }
 
-/// PgUp/PgDn and the mouse wheel scroll the full-screen view. `s` is a CSI sequence's
+/// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
 /// body ("5~", "<64;10;3M"); true when it was one of these.
 fn scrollKey(s: []const u8) bool {
     if (!screen.on) return false;
@@ -196,6 +197,8 @@ fn scrollKey(s: []const u8) bool {
         screen.scrollBy(page);
     } else if (std.mem.eql(u8, s, "6~")) {
         screen.scrollBy(-page);
+    } else if (screen.scroll > 0 and (std.mem.eql(u8, s, "F") or std.mem.eql(u8, s, "4~"))) { // End
+        screen.toEnd();
     } else if (s.len > 0 and s[0] == '<') { // mouse "<button;x;y" M (press, drag) or m (release)
         var it = std.mem.splitScalar(u8, s[1 .. s.len - 1], ';');
         const btn = std.fmt.parseInt(u8, it.next() orelse "", 10) catch 255;
@@ -438,22 +441,15 @@ fn modeColor() []const u8 {
     };
 }
 
-/// `s` cut to at most `w` columns (counting UTF-8 sequences as one column each).
+/// The start of `s` that fits `w` columns.
 fn cutCols(s: []const u8, w: usize) []const u8 {
-    var cols: usize = 0;
-    var i: usize = 0;
-    while (i < s.len) {
-        if (cols == w) return s[0..i];
-        i += std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-        cols += 1;
-    }
-    return s[0..@min(i, s.len)];
+    return if (w == 0) "" else s[0..fit.prefix(s, w)];
 }
 
 /// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, think, net, tokens, branch, dir, session, agents (default "model,ctx,mode,think,net,tokens,branch,agents"); "off" hides it.
+/// model, ctx, mode, view, think, net, tokens, branch, dir, session, agents (default "model,ctx,mode,view,net,tokens,branch,agents"); "off" hides it.
 /// An item that does not fit is left out and the ones after it still get their turn.
-var status_items: []const u8 = "model,ctx,mode,think,net,tokens,branch,agents";
+var status_items: []const u8 = "model,ctx,mode,view,net,tokens,branch,agents";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -485,6 +481,10 @@ fn footer(b: *Buf, w: usize) void {
                 color = modeColor();
                 break :blk tools.modeName(tools.mode);
             } else if (eq(u8, name, "think")) (std.fmt.bufPrint(&item_b, "thinking {s}", .{@tagName(ui.think_view)}) catch "") //
+            else if (eq(u8, name, "view")) blk: { // and the thinking view, when it is not the view's own
+                const own = ui.think_view == ui.viewThink(ui.view);
+                break :blk std.fmt.bufPrint(&item_b, "view {s}{s}{s}", .{ ui.viewName(ui.view), if (own) "" else " · thinking ", if (own) "" else @tagName(ui.think_view) }) catch "";
+            } //
             else if (eq(u8, name, "net")) blk: {
                 const sx = @import("sandbox.zig");
                 color = ui.yellow();
@@ -500,9 +500,9 @@ fn footer(b: *Buf, w: usize) void {
                     const running = if (agent_sum.running > 0) (std.fmt.bufPrint(&rb, " · ◆ {d} running", .{agent_sum.running}) catch "") else "";
                     break :blk std.fmt.bufPrint(&item_b, "? {d} need{s} you{s} · ←", .{ agent_sum.waiting, if (agent_sum.waiting == 1) "s" else "", running }) catch "";
                 }
-                if (agent_sum.running == 0) break :blk "";
+                if (agent_sum.running + tools.shellJobs() == 0) break :blk "";
                 color = ui.accent();
-                break :blk std.fmt.bufPrint(&item_b, "◆ {d} agent{s} running · ←", .{ agent_sum.running, if (agent_sum.running == 1) "" else "s" }) catch "";
+                break :blk ui.runLabel(&item_b, "◆ ", 0, agent_sum.running);
             } //
             else if (eq(u8, name, "ctx")) blk: {
                 const k = @as(f64, @floatFromInt(agent.ctx_tokens)) / 1000;
@@ -543,9 +543,9 @@ fn bgUsage(o: *Buf) void {
         const st = @tagName(l.state);
         o.print("\n  {s}", .{st});
         for (st.len..9) |_| o.byte(' ');
-        const t = cutCols(r.title(), 34);
+        const t = fit.row(r.title(), 34);
         o.add(t);
-        for ((std.unicode.utf8CountCodepoints(t) catch t.len)..34) |_| o.byte(' ');
+        for (fit.cols(t)..34) |_| o.byte(' ');
         o.print("  ↑{s} ↓{s}", .{ agent.fmtTokens(l.tin, &ib), agent.fmtTokens(l.tout, &ob) });
         sum[0] += l.tin;
         sum[1] += l.tout;
@@ -576,6 +576,7 @@ fn runAgent(ed: *Editor) void {
         ui.draft = "";
         ui.queued = 0;
         ui.held = "";
+        dash.clearKids();
     }
     var o: agent.Outcome = .done;
     var secs: f64 = 0;
@@ -751,7 +752,7 @@ fn askUser() tools.Answer {
         if (size == null or screen.on and !std.mem.eql(u16, &now, &size.?)) { // --full cuts rows made for another size: asked again
             if (size != null) ui.answered("the window changed");
             size = now;
-            screen.scrollBy(-@as(isize, @intCast(screen.scroll))); // a view scrolled up would hide it
+            screen.toEnd(); // a view scrolled up would hide it
             ui.request(tools.ask_text, tools.asking_once);
             if (sys.nowNs() < quiet_until) {
                 if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
@@ -862,7 +863,7 @@ fn takeQueued() ?[]const u8 {
 }
 
 fn pump() void {
-    countSubs();
+    pollKids();
     if (dash_busy) return busyDash();
     var b: [1024]u8 = undefined;
     var got_any = false;
@@ -1024,7 +1025,7 @@ fn key(c: u8) void {
             ui.draft_changed = true;
         },
         20 => _ = ui.togglePlan(), // Ctrl-T
-        15 => ui.cycleThink(), // Ctrl-O: how much reasoning shows
+        15 => ui.cycleView(), // Ctrl-O: how much of the work shows
         22 => { // Ctrl-V: an image on the clipboard goes with the queued message
             var mb: [16]u8 = undefined;
             if (pasteImage(&mb)) |m| {
@@ -1528,7 +1529,13 @@ fn command(text: []const u8) ?bool {
             ui.setThink(v);
             ui.think_chosen = true;
             ui.note("thinking {s}", .{@tagName(v)});
-        } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles it · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
+        } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles the view, thinking with it · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
+    } else if (eq(u8, text, "/view") or std.mem.startsWith(u8, text, "/view ")) {
+        const arg = std.mem.trim(u8, text[5..], " ");
+        if (std.meta.stringToEnum(ui.View, arg)) |v| {
+            ui.setView(v);
+            ui.note("view {s}{s}", .{ ui.viewName(v), if (screen.on) "" else ", from here on" });
+        } else ui.note("view {s} · /view compact, normal, detailed or behind (the scenes) · Ctrl-O cycles them", .{ui.viewName(ui.view)});
     } else if (eq(u8, text, "/theme")) {
         ui.loadTheme();
         ui.note("theme reloaded", .{});
@@ -1644,12 +1651,13 @@ fn openSession(p: []const u8) void {
 // ---- background agents, seen from the prompt ----
 
 var agent_sum: agents.Summary = .{};
+var jobs_seen: usize = 0; // shell jobs at the last poll
 var watch_until: u64 = 0; // poll often for a while after starting an agent
 var last_poll: u64 = 0;
 var modal = false; // a picker or the dashboard owns the screen: no notes now
 
 fn watching() bool {
-    return agent_sum.running + agent_sum.waiting > 0 or sys.nowNs() < watch_until;
+    return agent_sum.running + agent_sum.waiting + tools.shellJobs() > 0 or sys.nowNs() < watch_until;
 }
 
 /// Read the agents' status files; print a note for each one that finished or needs an
@@ -1662,8 +1670,10 @@ fn pollAgents() bool {
 fn pollAgentsAs(quiet: bool) bool {
     last_poll = sys.nowNs();
     var evb: [8]agents.Event = undefined;
-    const r = agents.poll(&evb);
-    const changed = r.sum.running != agent_sum.running or r.sum.waiting != agent_sum.waiting;
+    const r = agents.poll(&evb, null);
+    const n_jobs = tools.shellJobs();
+    const changed = r.sum.running != agent_sum.running or r.sum.waiting != agent_sum.waiting or n_jobs != jobs_seen;
+    jobs_seen = n_jobs;
     agent_sum = r.sum;
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse return changed;
@@ -1673,11 +1683,15 @@ fn pollAgentsAs(quiet: bool) bool {
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, e.name_b[0..e.name_n] }) catch continue;
         var tb: [160]u8 = undefined;
         var sb: [16384]u8 = undefined;
-        const t = cutCols(agents.titleOf(p, &tb, &sb), 50);
+        const t = fit.row(agents.titleOf(p, &tb, &sb), 50);
         switch (e.state) {
             .waiting => ui.note("{s}? agent “{s}” needs your approval · ← to answer{s}", .{ ui.yellow(), t, ui.plain() }),
             .done => ui.note("{s}✓ agent “{s}” finished · ← to see it{s}", .{ ui.green(), t, ui.plain() }),
-            .failed => ui.note("{s}✗ agent “{s}” failed · ← to see it{s}", .{ ui.red(), t, ui.plain() }),
+            .failed, .timed_out => {
+                const fin = agents.finalOf(p, true);
+                const what = if (fin.state == .timed_out) "timed out" else if (fin.why_n > 0) "failed" else "ended unexpectedly";
+                ui.note("{s}✗ agent “{s}” {s}{s}{s} · ← to see it{s}", .{ ui.red(), t, what, if (fin.why_n > 0) ": " else "", fit.row(fin.why(), 100), ui.plain() });
+            },
             .stopped => ui.note("■ agent “{s}” stopped", .{t}),
             else => {},
         }
@@ -1685,16 +1699,12 @@ fn pollAgentsAs(quiet: bool) bool {
     return changed or r.events.len > 0;
 }
 
-/// While the agent tool's subagents may run: their count for the timer line, once a second.
-var subs_at: u64 = 0;
-fn countSubs() void {
-    if (!tools.subsStarted()) {
-        ui.subs = 0;
-        return;
-    }
-    if (sys.nowNs() -| subs_at < std.time.ns_per_s) return;
-    subs_at = sys.nowNs();
-    ui.subs = agents.subsRunning(session.path);
+/// While a turn runs: the rows for its subagents and the background agents, once a second.
+var kids_at: u64 = 0;
+fn pollKids() void {
+    if (sys.nowNs() -| kids_at < std.time.ns_per_s) return;
+    kids_at = sys.nowNs();
+    dash.pollKids(agent_sum.running + agent_sum.waiting > 0 or sys.nowNs() < watch_until);
 }
 
 /// Wait for a dashboard key, or for a session-directory event. False: timeout or inotify
@@ -1869,11 +1879,11 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         const more = if (n > top + vis) std.fmt.bufPrint(&more_b, " · {d} more below", .{n - top - vis}) catch "" else "";
         var head = std.fmt.bufPrint(&tb, "{s} · {d} of {d} · ↑↓ Enter · Esc{s}", .{ title, n, items.len, more }) catch title;
         if (colsOf(head) > w + 2) head = std.fmt.bufPrint(&tb, "{s} · {d} of {d}{s}", .{ title, n, items.len, more }) catch title; // narrow: the count before the keys
-        b.print("{s}{s}{s}\r\n", .{ ui.muted(), cutCols(head, w + 2), ui.plain() });
+        b.print("{s}{s}{s}\r\n", .{ ui.muted(), fit.row(head, w + 2), ui.plain() });
         b.print("{s}› {s}{s}", .{ ui.accent(), ui.plain(), q[0..qn] });
         var row: usize = 1;
         for (shown[top..@min(n, top + vis)], top..) |ix, k| {
-            const it = cutCols(items[ix], w);
+            const it = fit.row(items[ix], w);
             if (k == sel) b.print("\r\n{s}▸ {s}{s}", .{ ui.accent(), it, ui.plain() }) else b.print("\r\n{s}  {s}{s}", .{ ui.muted(), it, ui.plain() });
             row += 1;
         }
@@ -2061,6 +2071,7 @@ const commands = [_]Cmd{
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
     .{ .name = "/expand", .desc = "last output or prompt in full" },
+    .{ .name = "/view", .arg = "[NAME]", .desc = "how much of the work shows" },
     .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
@@ -2124,7 +2135,7 @@ const help_keys = [_][2][]const u8{
     .{ "Esc Esc", "at an empty prompt: rewind to an earlier prompt" },
     .{ "←", "empty prompt, or while it works: agents & sessions" },
     .{ "Ctrl-P", "switch model" },
-    .{ "Ctrl-O", "thinking view: off, peek, full" },
+    .{ "Ctrl-O", "next view: compact, normal, detailed, behind the scenes" },
     .{ "Ctrl-T", "show or hide the task checklist" },
     .{ "Ctrl-G", "write or read the prompt in $EDITOR" },
     .{ "Ctrl-L", "clear the screen" },
@@ -2137,7 +2148,7 @@ fn pad(b: *Buf, n: usize) void {
 }
 
 fn colsOf(s: []const u8) usize {
-    return std.unicode.utf8CountCodepoints(s) catch s.len;
+    return fit.cols(s);
 }
 
 /// `text` in muted, word-wrapped to `room` columns; later lines start after `hang` spaces.
@@ -2171,7 +2182,7 @@ fn helpCell(b: *Buf, left: []const u8, arg: []const u8, lw: usize, desc: []const
         b.print(" {s}{s}", .{ ui.muted(), arg });
         used += 1 + colsOf(arg);
     }
-    pad(b, lw -| used);
+    pad(b, @max(lw -| used, 1)); // a longer name still ends before its description
     helpWrap(b, desc, 2 + lw, room);
 }
 
@@ -2245,7 +2256,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 39) else 53); // 80 columns: one row per command; 39 and 53 with /agy, /quota, /advisor and /mcp
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 39) else 54); // 80 columns: one row per command; 39 and 54 with /agy, /quota, /advisor, /mcp and /view
     }
 }
 
@@ -2500,7 +2511,7 @@ const Editor = struct {
                     cycleModel();
                 },
                 '\t' => if (self.burst()) self.insert("\t") else self.complete(),
-                15 => ui.cycleThink(), // Ctrl-O: how much reasoning shows, now and in later turns (the status line names it)
+                15 => ui.cycleView(), // Ctrl-O: how much of the work shows, now and in later turns (the status line names it)
                 12 => { // Ctrl-L
                     out("\x1b[H\x1b[2J");
                     self.row = 0;
@@ -2586,7 +2597,7 @@ const Editor = struct {
             const m = agent.message(um[um.len - 1 - k]);
             const t = promptText(agents.userText(m, bb));
             const line = std.mem.trim(u8, t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " ");
-            text.print("{s}{s}", .{ cutCols(line, @as(usize, sys.termCols()) -| 20), if (k == 0) "  (last)" else "" });
+            text.print("{s}{s}", .{ fit.row(line, @as(usize, sys.termCols()) -| 20), if (k == 0) "  (last)" else "" });
             ends[k] = text.len;
         }
         var start: usize = 0;
@@ -2624,7 +2635,7 @@ const Editor = struct {
         } else if (turn > 0) {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
         }
-        ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{cutCols(title, 40)});
+        ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)});
         const n = @min(prompt_text.len, self.text.len);
         @memcpy(self.text[0..n], prompt_text[0..n]);
         self.len = n;

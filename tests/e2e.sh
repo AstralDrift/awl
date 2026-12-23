@@ -1234,6 +1234,23 @@ last = r[3]["messages"][-1]
 assert last["role"] == "user" and re.fullmatch(r"\[background agent 1 \(look in the background\) is done; its answer:\]\nBG ANSWER\n\[subagent: 1 requests, \d+ tokens in, 10 out; session \(pass it as session for a follow-up\): /\S+\.jsonl\]", last["content"]), last
 EOF2
 stop
+# A background subagent that failed is not called done.
+cat >"$W/subbgfail.json" <<'EOF2'
+[{"tool_calls":[{"name":"agent","arguments":{"prompt":"look in the background","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}}]},
+ {"status":400,"content":"boom"},
+ {"content":"parent ended its reply"},
+ {"content":"parent heard"}]
+EOF2
+serve "$W/subbgfail.json"
+(cd "$W/sub" && "$AWL" -p go >/dev/null 2>"$W/err")
+python3 - "$LOG" <<'EOF2' && ok "agent tool, background: one that failed says so, not that it is done" || bad "failed background agent" "$(tail -3 "$W/err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
+said = [m["content"] for m in r[-1]["messages"] if m["role"] in ("user", "tool") and "[background agent 1 (" in m["content"]]
+assert len(said) == 1 and "[background agent 1 (look in the background) has failed; it said:]\n" in said[0], said
+assert "HTTP 400" in said[0] and "[exit 1]" in said[0] and "is done" not in said[0], said
+EOF2
+stop
 # agent stop: a background subagent stopped by id goes, and so does its command.
 stag3=3$$.5
 cat >"$W/subbgstop.json" <<EOF2

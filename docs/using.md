@@ -31,7 +31,7 @@ model calls and leave the answer and exit status unchanged.
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
 | ← | at an empty prompt, or while a turn runs with nothing typed: agents and sessions |
 | Ctrl-P | switch model |
-| Ctrl-O | cycle the thinking view (`off`, `peek`, `full`), at the prompt or while the model works; the status line names it |
+| Ctrl-O | next [view](#views): compact, normal, detailed, behind the scenes; at the prompt or while the model works. The status line names it |
 | Ctrl-T | show or hide the task checklist |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
@@ -62,6 +62,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/undo` | undo the last turn's file edits |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
 | `/expand` | the last tool output in full |
+| `/view [NAME]` | how much of the work shows: `compact`, `normal`, `detailed` or `behind` ([Views](#views)) |
 | `/think [VIEW]` | how much of the model's reasoning shows: `off`, `peek` or `full`; `/think last` prints the last turn's thoughts in full |
 | `/context` | context use, the system prompt in use and files touched |
 | `/usage` | tokens by request and by turn |
@@ -70,14 +71,34 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/theme` | reload the theme colors |
 | `/quit` | leave awl (also `/exit`, Ctrl-D) |
 
+## Views
+
+One setting says how much of the work shows. Ctrl-O goes to the next view, `/view NAME` to one of them,
+and `AWL_VIEW` sets the one awl starts with.
+
+| View | What it shows |
+|---|---|
+| `compact` | one line a step, with its file or command; no thinking, no diffs. What fails still shows its output, and an edit you are asked to approve its diff |
+| `normal` (the default) | thinking as a few sentences while it lasts, the newest lines of a running command, the end of its output, short diffs |
+| `detailed` | all of the thinking, the whole of every command, output, file read and diff |
+| `behind` (the scenes) | `detailed`, and a line after each model request (tokens in and out, the share the server had cached, how full the context is, time to the first token, total time, speed) and each call (its time, and how much of its output the model gets) |
+
+Context resets, retries and withheld credentials are noted in every view. awl draws inline, so a
+change applies to what is printed from then on: rows already printed belong to the terminal and stay as
+they are, and so does the conversation in full-screen mode. `/expand` prints the last tool output whole in
+any view. A view is a display choice only: the model is sent the same bytes in all of them. `awl -p` ignores it.
+
 ## Thinking
 
-While the model reasons, awl shows one of three views. `peek` (the default) shows the newest few
-rows above the timer, then folds them into one `∴ thought 2.1s` line. `full` prints the whole
+While the model reasons, awl shows one of three views. `peek` (the default) shows whole sentences
+of the reasoning above the timer, a new one every 2 seconds at most under the ones before it, then
+folds them into one `∴ thought 2.1s` line. Models think much faster than anyone reads, so it passes
+over most sentences and gives you time to read the ones it shows; a taller window shows more of them
+(3 to 8 rows, or `AWL_THINK_ROWS`). The timer line counts the tokens thought so far. `full` prints the whole
 reasoning, dimmed, into the scrollback as it streams, and keeps it. `off` shows only the
-`∴ thought` line. Press Ctrl-O to cycle the view, at the prompt (for the next turn) or while the model
-works; the status line under the prompt shows the current one (“thinking peek”). Or set it with
-`/think VIEW` or `AWL_THINK_VIEW`. `/think last` prints every thought of the last turn in full, numbered, so a
+`∴ thought` line. Each view above has its own: `compact` has `off`, `normal` has `peek`, the other two
+`full`, so Ctrl-O reaches all three. `/think VIEW` or `AWL_THINK_VIEW` sets another one until the view
+changes, and the status line then names it (“view normal · thinking off”). `/think last` prints every thought of the last turn in full, numbered, so a
 thought that folded or scrolled past before a tool call can still be read. The view is a display
 choice only: what the model is sent and its token budget do not change.
 
@@ -91,14 +112,21 @@ awl draws inline, so the terminal keeps its scrollback and plain copy and paste.
 with light markdown (headings, **bold**, `code`, bullets, task lists, quotes, rules, clickable
 links, code blocks without fence lines, tables with aligned columns that wrap to fit). Edits show
 the changed lines in red and green; a read is one line (how much), a command shows its last
-lines, a search its first; a dim `⋯ 12s` line shows that a slow model call or command is still
-working.
+lines, a search its first (how many follows the window's height, and so do the lines of a diff; a row
+too long for the window ends in “…”); a dim `⋯ 12s` line shows that a slow model call or command is still
+working. A command that runs for a second or more shows its newest lines above that line, changed at
+most once a second, and on it how many lines came and when the last one did (`⋯ 12s · 214 lines ·
+last output 5s ago`), so slow and stuck look different. The finished output takes their place. The live
+lines go through the same credential check as the finished output (`AWL_REDACT`). What later output could
+still make part of a key waits: the last run of letters and digits of an unfinished line, a private key without its END line, and lines that end
+in 48 or more characters of base64, until another line follows them. So a long base64 dump
+does not show live, nor do lines that hold only a hash until another kind of line comes, nor may an unfinished line of tens of KB before it ends.
 
 - On start awl shows the model and its context window, the mode, the folder and git branch, how
   many AGENTS.md files and skills it loaded, whether commands are sandboxed, and the last
   conversation held in this folder.
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
-  the context reset), the mode, the thinking view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
+  the context reset), the mode, the view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own
   memory. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
@@ -110,8 +138,9 @@ working.
   count stays on the timer line) and shows it again.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
-  far up you are). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
-  is the terminal's own selection. Leaving it prints the conversation on the normal screen, so
+  far up you are, what you read stays in place while output arrives, and End returns to the newest). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
+  is the terminal's own selection. In a wide window replies and thinking wrap at 100 columns, while code,
+  tables and tool output use the full width. Leaving it prints the conversation on the normal screen, so
   it stays in the scrollback.
 - Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
   scrollback and its selection works as always, and text you highlight in awl's terminal also
@@ -278,15 +307,20 @@ stops every running subagent and the command it is running. Its session file nam
 session: `-c` and `/resume` skip it, ← lists it under its parent (`└ agent: <its prompt>`), and
 `awl log` lists it marked `[sub]`.
 
-While subagents run, the timer line under the turn says `◆ 2 subagents running · ←`. ← (with
+While subagents or background agents of this folder run during a turn, each has a row above the timer line: its task, step,
+what it does now, and how long it has run (`◆ list the tests  step 3 · bash make test · 1m 56s · quiet 1m 15s`).
+`quiet` appears after 10 s with nothing new from its model or its command, in yellow after a minute: a slow one
+goes on without it, a stuck one does not. One that ended meanwhile says how. The rows take at most a quarter
+of the window, and the last says how many more there are. The timer line counts them: `◆ 2 subagents running · ←`. ← (with
 nothing typed) opens the agents view with each one under this session; `⏎` on one shows its live
 transcript (its prompt, the step it is on, what it reads and runs, then its reply), and `x` stops
-it. A finished one stays under its parent, and `⏎` shows its transcript; it is continued only by
-its parent's agent tool, so the view does not open, message or fork it.
+it. A finished one stays under its parent and says how it ended: `✓` done, `✗` failed or timed out (with
+the reason), `■` stopped; one that was killed says `ended unexpectedly`. `⏎` shows its transcript; it is
+continued only by its parent's agent tool, so the view does not open, message or fork it.
 
 With `background: true` the agent call returns at once (`started background agent N; …`) and the model
 works on while the subagent runs; up to 8 run at once, and Esc leaves them running. Its answer, with the
-same last line, comes later as a message of its own: `[background agent N (PROMPT) is done; its answer:]`.
+same last line, comes later as a message of its own: `[background agent N (PROMPT) is done; its answer:]`, or `has failed; it said:`.
 `{"stop": N}` stops one (its session can still be continued). A background bash job's exit comes the same
 way: `[background job N (CMD) exited with code C; output in LOG]`, at the top of the next tool result, or,
 when the model's reply has ended, as a message and the model goes on, with no polling. In the TUI what
@@ -294,7 +328,8 @@ finishes while the prompt is empty starts a turn at once; while you type a draft
 subagents) a reply that ends while jobs or background agents run waits for the next one to finish: up to
 10 minutes while a background agent runs (past that the model is told once, and the run ends when it next
 stops), 30 s for bash jobs alone, since a server never exits (past that the run ends). awl then stops what
-still runs. Ctrl-C ends the wait.
+still runs. Ctrl-C ends the wait. A job you stop yourself in the ← view (below) starts no turn: the next
+tool result or your next prompt says `[background job N (CMD) was stopped by the user; output in LOG]`.
 
 The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your
 Antigravity sign-in, outside awl's sandbox and with its own permissions ([agy.md](agy.md)).
@@ -316,9 +351,18 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   saved session continues in the background with it.
 - `y` / `d` answer an agent's question (a command in Supervised mode, the network, a guarded file). The preview
   shows the whole command; one that does not fit is opened by the first `y` (or `space`), and a second allows it.
+- One that failed or timed out shows why, and the path of its log, in the preview; the note at the prompt gives
+  the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
   `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
   first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+- **Background jobs** lists this awl's background shell jobs, and what a command left running with `&`: the
+  command, how long it has run (and `no output for …` after 10 s without any), and once ended its exit code. The
+  last eight that ended stay listed. The preview shows the end of the output (`space` for
+  the full screen) under the same check as a running command's live lines, control codes left out. Of a log over
+  64 KB it reads the last 64 KB and leaves out the first 16 KB of those: they may be the rest of a key (one longer than that could still show its end). `x` asks, then stops the job
+  with every process in its group: SIGTERM, and SIGKILL after half a second. The status line and the timer line
+  count the jobs that run.
 - ← also opens the view while a turn runs (with nothing typed ahead). The turn keeps going behind
   it: this session shows as running, and its output is printed when you leave the view. `esc`
   closes the view and does not stop the turn; Ctrl-C there closes it too. Opening or forking

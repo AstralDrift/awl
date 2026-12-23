@@ -330,3 +330,8 @@ tests/e2e.sh | a link on the way to the prompt files that a command replaced is 
 tests/e2e.sh | prompt files where commands can write are not used | the user's prompt files are not used, with a note, where commands can write them
 tests/e2e.sh | a missing file, a folder and one over 16 KB | AWL_SYSTEM naming a file that cannot be read or is over 16 KB is exit 2 before any request
 src/sandbox.zig | guardedPath("/home/u/proj/cfg/awl/APPEND_SYSTEM.md") | in a project that is or holds ~/.config/awl, write and edit ask before changing SYSTEM.md and APPEND_SYSTEM.md
+src/tools.zig | test "Preview: shows nothing the finished output withholds | the live lines of a running command leave out the tested key shapes, in color, with a prefix on each line and cut anywhere, where the finished output withholds them
+src/redact.zig | test "what is sure of a text cut anywhere is how the scan of the whole starts" | what live lines and a job's log show is the start of the finished scan, in random texts of keys and their parts cut at every byte
+src/tools.zig | test "live output: base64 right after an END line does not undo the private key before it" | base64 right after a private key's END line does not uncover the key in live lines or a job's log
+src/tools.zig | test "live output: a key joined to its neighbour text once the escape sequences are out" | a key next to a color code or a cursor move is withheld in live lines and a job's log
+src/tools.zig | test "Preview: an AWS secret whose key name, id or neighbour secret was dropped just before it does not show" | live lines withhold an AWS secret when its name, its key id or the secret before it left the buffer

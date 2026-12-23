@@ -1,0 +1,196 @@
+//! Text from elsewhere on one screen row: tabs opened, wide characters two columns, and "…" where it was
+//! cut. Escape sequences go whole from an output (`add`); in a command or a title (`row`, `addRow`)
+//! what they hold stays readable, so none can hide a part of what is about to run.
+const std = @import("std");
+const screen = @import("screen.zig");
+const Buf = @import("buf.zig").Buf;
+
+/// One piece of `s` at `i`: how many bytes, how many columns, and what to show for it (null: as it is).
+const Piece = struct { len: usize, cols: usize, show: ?[]const u8 = null };
+
+fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
+    const c = s[i];
+    const n = if (drop) escape(s, i) else 0;
+    if (n > 0) return .{ .len = n, .cols = 0, .show = "" };
+    if (c == '\t') {
+        const k = 8 - col % 8;
+        return .{ .len = 1, .cols = k, .show = "        "[0..k] };
+    }
+    if (c == '\n' or c == '\r') return .{ .len = 1, .cols = 1, .show = " " };
+    if (c < 0x20 or c == 0x7f) return if (drop) .{ .len = 1, .cols = 0, .show = "" } else .{ .len = 1, .cols = 1, .show = " " };
+    if (c < 0x80) return .{ .len = 1, .cols = 1 };
+    const len = std.unicode.utf8ByteSequenceLength(c) catch return .{ .len = 1, .cols = 1, .show = "?" };
+    if (i + len > s.len) return .{ .len = s.len - i, .cols = 0, .show = "" }; // a character cut in two
+    const cp = std.unicode.utf8Decode(s[i .. i + len]) catch return .{ .len = 1, .cols = 1, .show = "?" };
+    return switch (cp) {
+        0x300...0x36f, 0x1ab0...0x1aff, 0x20d0...0x20ff, 0xfe20...0xfe2f => .{ .len = len, .cols = 0 }, // accents over the character before
+        0xa0, 0x1680, 0x2000...0x200a, 0x202f, 0x205f => .{ .len = len, .cols = 1, .show = " " },
+        0x3000 => .{ .len = len, .cols = 2, .show = "  " },
+        // C1 controls some terminals obey, and what shows nothing or turns the text around it
+        else => if (@import("ui.zig").invisible(cp)) (if (drop) .{ .len = len, .cols = 0, .show = "" } else .{ .len = len, .cols = 1, .show = " " }) else .{ .len = len, .cols = screen.cells(s[i .. i + len]) },
+    };
+}
+
+/// Bytes of the escape sequence at s[i] (CSI to its final byte; OSC and its like to BEL or ST; else ESC
+/// and the character it changes), one cut off by the end of `s` included. 0: there is none.
+pub fn escape(s: []const u8, i: usize) usize {
+    if (s[i] != 0x1b) return 0;
+    if (i + 1 >= s.len) return 1;
+    var j = i + 2;
+    switch (s[i + 1]) {
+        '[' => while (j < s.len) : (j += 1) {
+            if (s[j] >= 0x40 and s[j] <= 0x7e) return j + 1 - i;
+            if (s[j] < 0x20 or s[j] > 0x7e) return j - i; // not a sequence after all
+        },
+        ']', 'P', '_', '^', 'X' => while (j < s.len) : (j += 1) {
+            if (s[j] == 0x07) return j + 1 - i;
+            if (s[j] == '\n') return j - i; // never closed: the rest of the text is not part of it
+            if (s[j] == 0x1b) return (if (j + 1 < s.len and s[j + 1] == '\\') j + 2 else j) - i;
+        },
+        ' '...'/' => while (j < s.len) : (j += 1) if (s[j] >= 0x30) return j + 1 - i, // ESC ( B
+        0x30...0x4f, 0x51...0x57, 0x59...0x5a, 0x5c, 0x60...0x7e => return 2,
+        else => return 1,
+    }
+    return s.len - i;
+}
+
+/// The columns `s` takes on a row as `addRow` shows it.
+pub fn cols(s: []const u8) usize {
+    var c: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const p = piece(s, i, c, false);
+        c += p.cols;
+        i += p.len;
+    }
+    return c;
+}
+
+/// The bytes of `s` that fit in `w` columns as `addRow` shows it, never none of a text that has some.
+pub fn prefix(s: []const u8, w: usize) usize {
+    var c: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const p = piece(s, i, c, false);
+        if (c + p.cols > w and i > 0) break;
+        c += p.cols;
+        i += p.len;
+    }
+    return i;
+}
+
+/// Add a line of an output to `b` as at most `w` columns of one row, the last "…" when it was cut. Returns its columns.
+pub fn add(b: *Buf, s: []const u8, w: usize) usize {
+    return put(b, s, w, true);
+}
+
+/// The same for a command or a title: a control character shows as a space, and what follows it as text.
+pub fn addRow(b: *Buf, s: []const u8, w: usize) usize {
+    return put(b, s, w, false);
+}
+
+/// `addRow` as a slice, good until the fourth call after this one.
+pub fn row(s: []const u8, w: usize) []const u8 {
+    const S = struct {
+        var b = [_]Buf{Buf.init(64 << 10)} ** 4;
+        var i: usize = 0;
+    };
+    S.i = (S.i + 1) % S.b.len;
+    S.b[S.i].truncate(0);
+    _ = addRow(&S.b[S.i], s, w);
+    return S.b[S.i].items();
+}
+
+fn put(b: *Buf, s: []const u8, w: usize, drop: bool) usize {
+    if (w == 0) return 0;
+    var c: usize = 0;
+    var i: usize = 0;
+    var keep: [2]usize = .{ b.len, 0 }; // where "…" goes if the text turns out too long: bytes, columns
+    while (i < s.len) {
+        const p = piece(s, i, c, drop);
+        if (c + p.cols > w) {
+            b.truncate(keep[0]);
+            b.add("…");
+            return keep[1] + 1;
+        }
+        b.add(p.show orelse s[i .. i + p.len]);
+        c += p.cols;
+        i += p.len;
+        if (c < w) keep = .{ b.len, c };
+    }
+    return c;
+}
+
+/// A command's output as a terminal leaves it, in place: escape sequences out, and of a line drawn over
+/// with \r (a progress bar) the last frame. Returns the new length.
+pub fn plain(s: []u8) usize {
+    var w: usize = 0;
+    var line: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const n = escape(s, i);
+        if (n > 0) {
+            i += n;
+            continue;
+        }
+        const c = s[i];
+        i += 1;
+        if (c == '\r') {
+            var j = i; // \r\n (also \r\r\n, and an escape sequence between) ends the line
+            while (j < s.len) j += if (s[j] == '\r') 1 else if (s[j] == 0x1b) escape(s, j) else break;
+            if (j < s.len and s[j] != '\n') w = line;
+            continue;
+        }
+        s[w] = c;
+        w += 1;
+        if (c == '\n') line = w;
+    }
+    return w;
+}
+
+const t = std.testing;
+fn expectFit(want: []const u8, want_cols: usize, s: []const u8, w: usize) !void {
+    var b = Buf.init(4096);
+    defer b.free();
+    const n = add(&b, s, w);
+    try t.expectEqualStrings(want, b.items());
+    try t.expectEqual(want_cols, n);
+}
+
+test "add: cut at a column with …, whatever the characters are" {
+    try expectFit("abcdefgh", 8, "abcdefgh", 8);
+    try expectFit("abcd…", 5, "abcdefgh", 5);
+    try expectFit("…", 1, "abc", 1);
+    try expectFit("", 0, "abc", 0);
+    try expectFit("привет", 6, "привет", 6); // two bytes a letter: not cut at half the width
+    try expectFit("прив…", 5, "привет", 5);
+    try expectFit("漢字", 4, "漢字", 4);
+    try expectFit("漢…", 3, "漢字かな", 4); // half a character does not fit beside the …
+    try expectFit("a       b", 9, "a\tb", 20);
+    try expectFit("a…", 2, "a\tb", 4); // a tab that does not fit
+    try expectFit("red text", 8, "\x1b[31mred text\x1b[0m", 8); // colour codes take no room and leave nothing
+    try expectFit("ab", 2, "a\x1b]52;c;x\x07b\xc2\x9b\x07", 9);
+    try expectFit("a b", 3, "a\nb", 9);
+    try expectFit("e\u{301}a", 2, "e\u{301}a", 2);
+    try expectFit("ab", 2, "a\u{202e}b", 9);
+    try expectFit("a?b", 3, "a\xffb", 9);
+    try expectFit("ok", 2, "ok\x1b[3", 9); // a sequence cut in two
+    // a command: nothing of it goes unseen
+    try t.expectEqualStrings("a ]0;rm -rf b", row("a\x1b]0;rm -rf\x07b", 40));
+    try t.expectEqualStrings("a ]0;…", row("a\x1b]0;rm -rf\x07b", 6));
+    try t.expectEqual(@as(usize, 10), cols("漢字\tab"));
+}
+
+test "plain: what a terminal would show of the output" {
+    var b: [128]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "10%\r50%\r\x1b[K100%\ndone\r\n", "100%\ndone\n" },
+        .{ "\x1b[1;32mPASS\x1b[0m x\n", "PASS x\n" },
+        .{ "\x1b]0;title\x07a\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\\n", "alink\n" },
+        .{ "a\x1b]never closed\nnext\n", "a\nnext\n" },
+        .{ "50%\r", "50%" },
+    }) |c| {
+        @memcpy(b[0..c[0].len], c[0]);
+        try t.expectEqualStrings(c[1], b[0..plain(b[0..c[0].len])]);
+    }
+}

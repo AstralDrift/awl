@@ -343,6 +343,7 @@ fn tokenCount(n: Int(u64)) u64 {
 }
 
 fn event(data: []const u8, t: *Turn) Error!void {
+    @import("agents.zig").beat();
     var fba = std.heap.FixedBufferAllocator.init(&scratch);
     // An event bigger than the scratch (a server that sends whole tool arguments in one delta,
     // a buffering proxy) gets heap pages for this one parse instead of failing the run.
