@@ -18,6 +18,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A question can be read whole whatever the window does: made smaller, its rows go above its keys, which say how many;
   `s` shows a change that was cut; without room for the keys `y` does nothing. Characters nobody sees are spelled out
   in changes too, and a change of line endings shows as one.
+- A change that swaps one key for another is counted and said, the key still masked; so is one of only spaces and tabs or line ends.
+- What awl says of a call and of a background job comes from what awl knows, never from text in an output.
 - A background command leaves a row when it starts and one when it ends, a subagent one row with its answer
   behind `/expand`; the sentences meant for the model no longer show.
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.

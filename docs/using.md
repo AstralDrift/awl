@@ -136,8 +136,9 @@ and the time of the turn so far. Over that stands what runs now. A command that 
 changed at most once a second, and how many came (`214 lines so far`); after 10 s with none the state line says `last output 12s ago`,
 so slow and stuck look different. A request that failed says why, which try comes and when, and leaves one row.
 A question is a block with a yellow edge and its keys (`n` goes on without the call, `Esc` stops the task); answered, it leaves the call's own row.
-It says how many commands a command line holds. All of it can be read before you answer: what is taller than the window stands above its keys,
-which say how many rows to scroll up, and when a long change is cut, `s` shows the rest. A window too small for the keys says so, and `y` does nothing there. The finished row takes the place of
+It says how many commands a command line holds, unless one holds others (`$(...)`). What is taller than the window stands above its keys,
+which say how many rows it has: scroll up, as far as your terminal keeps them. When a long change is cut, `s` shows the rest.
+Under lines that look alike it says what differs: spaces and tabs, line ends, or a masked value. A window too small for the keys says so, and `y` does nothing there. The finished row takes the place of
 the live ones, and what is printed is not touched again. A command in the background leaves one row when it starts and one when it
 ends, with its exit code and time; a subagent one row, its answer behind `/expand`. Text before a call has no mark: `●` is the answer.
 
