@@ -27,6 +27,20 @@ var unseen: usize = 0; // lines added while scrolled up
 var hold: ?[2]usize = null;
 var moved: isize = 0;
 
+/// The colors in force where the text goes on. A terminal keeps them over a line end; here each line stands alone,
+/// so a new line starts with them.
+var color: [64]u8 = undefined;
+var color_n: usize = 0;
+
+fn setColor(m: []const u8) void { // the parameters and the "m"
+    if (m[0] == 'm' or m[0] == '0') color_n = 0;
+    if (m[0] == 'm' or std.mem.eql(u8, m, "0m")) return;
+    if (color_n + 2 + m.len > color.len) color_n = 0; // the newest one counts most
+    @memcpy(color[color_n..][0..2], "\x1b[");
+    @memcpy(color[color_n + 2 ..][0..m.len], m);
+    color_n += 2 + m.len;
+}
+
 fn lineCount() usize {
     return starts.len / 4;
 }
@@ -52,6 +66,7 @@ fn newLine() void {
     var b: [4]u8 = undefined;
     std.mem.writeInt(u32, &b, @intCast(text.len), .little);
     starts.add(&b);
+    text.add(color[0..color_n]);
     if (scroll > 0) unseen += 1;
 }
 
@@ -72,6 +87,7 @@ fn clearLine() void {
         anchor = null; // its offsets would point into the new text
     };
     text.truncate(lineStart(lineCount() - 1));
+    text.add(color[0..color_n]);
 }
 
 pub fn feed(s: []const u8) void {
@@ -110,6 +126,7 @@ pub fn feed(s: []const u8) void {
                     cr = false;
                     text.add("\x1b[");
                     text.add(seq[0..@min(seq_n, seq.len)]);
+                    if (seq_n <= seq.len) setColor(seq[0..seq_n]);
                 },
                 'p' => if (seq_n == 2 and seq[0] == '=') markProse(),
                 'K', 'J' => if (cr) {
@@ -134,6 +151,7 @@ pub fn reset() void {
     toEnd();
     cr = false;
     esc = .none;
+    color_n = 0;
     anchor = null;
     shown_fill = 0;
 }
@@ -446,6 +464,18 @@ pub fn selection(out: *Buf) void {
 }
 
 const tt = std.testing;
+
+test "a color that spans lines is kept on each of them, until it is reset" {
+    reset();
+    defer reset();
+    feed("\x1b[90m  one\n  two\n\x1b[1mthree\x1b[0m\nplain\n");
+    try std.testing.expectEqualStrings("\x1b[90m  one", line(0));
+    try std.testing.expectEqualStrings("\x1b[90m  two", line(1));
+    try std.testing.expectEqualStrings("\x1b[90m\x1b[1mthree\x1b[0m", line(2));
+    try std.testing.expectEqualStrings("plain", line(3));
+    feed("\x1b[31mold\r\x1b[Knew");
+    try std.testing.expectEqualStrings("\x1b[31mnew", line(4)); // a line written again keeps it too
+}
 
 test "transcript: lines, colors kept, \\r\\x1b[K rewrites a line, cursor moves dropped" {
     reset();

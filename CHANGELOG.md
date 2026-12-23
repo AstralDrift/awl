@@ -89,6 +89,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   reaches `off`, `peek` and `full`, each with its view, and `/think` and `AWL_THINK_VIEW` still set it
   alone. The status line shows `view` in place of `think`, which `AWL_STATUS` still takes. What the
   model is sent does not change.
+- Full-screen mode: all of a command's output is dim, not only its first line, and any color that goes on over a line
+  end stays.
 - Wide and tall windows are used: tool lines, command output, diffs and the pinned checklist take their size
   from the window, not from fixed counts. A cut row ends in “…”, widths count columns and not bytes, tabs
   line up, and a color code no longer leaves `[31m` behind. In full screen, replies and thinking wrap at 100 columns;
