@@ -122,16 +122,17 @@ These are small samples, run by awl's author, and awl had been tuned on the firs
 
 ## License
 
-Copyright (c) 2026 AstralDrift. awl is under the [AstralDrift License v1.0](LICENSE). In short, and the license
-itself is what counts:
+Copyright (c) 2026 AstralDrift. awl is under the [Open Together License 1.0](LICENSE): free for everyone, built for
+open models. In short, and the license itself is what counts:
 
-- **Everyone** may use, change and share awl for free, for any purpose, at work too: people, companies, schools.
-- **AI labs that keep models closed**, Anthropic among them, may not use awl, train on it or on what it writes, or
-  build it into a product without explicit written permission from AstralDrift. People who work at such a lab may
-  use awl for themselves, but not for the lab.
-- **Labs whose models are all open** (weights free to download, run and adapt) are welcome, and so is Hugging Face.
+- **Everyone** may use, change, share and sell awl for free, for any purpose, at work too: people, companies, schools.
+  You do not have to credit anyone in your product; pass the license on with awl.
+- **AI labs whose models are all open** are welcome like everyone else. Open means that anyone can download the
+  weights for free, run them and change them. A model trained on awl has to stay open too,
+  even if the lab is sold, turns for-profit or closes its other models.
+- **AI labs that keep any model closed** need written permission to use awl, train on it or on what it writes, or
+  build it into a product. That ends when they open their models. People who work there may use awl for themselves.
 - **You can use awl with any lab's models.** That gives the lab no rights to awl.
-- **Credit it:** "Powered by awl by AstralDrift", or "Based on awl by AstralDrift" for a changed version. What awl
-  itself prints and records is enough when you just run it.
 
-An AI lab that wants permission can [open an issue](https://github.com/AstralDrift/awl/issues).
+It is not an open source license as the Open Source Initiative defines one, because it treats closed labs
+differently. An AI lab that wants permission can [open an issue](https://github.com/AstralDrift/awl/issues).
