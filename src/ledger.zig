@@ -49,7 +49,7 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     b.add(r.mark);
     sgr(b, r, .quiet, .{});
     b.byte(' ');
-    b.add(r.verb);
+    _ = fit.addRow(b, r.verb, std.math.maxInt(usize));
     var col = margin + fit.cols(r.verb);
     while (col < left) : (col += 1) b.byte(' ');
     sgr(b, r, r.text_role, .{ .italic = r.italic });
@@ -67,7 +67,7 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
         while (col < res_end - res) : (col += 1) b.byte(' ');
         for (r.result) |p| {
             sgr(b, r, p.role, .{ .bold = p.bold });
-            b.add(p.s);
+            _ = fit.addRow(b, p.s, std.math.maxInt(usize));
         }
         col += res;
     }

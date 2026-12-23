@@ -183,6 +183,7 @@ pub fn tinted(t: Tint) bool {
 
 const ask = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c";
 pub var waiting = false;
+var asked = false;
 var part: [96]u8 = undefined;
 var part_n: usize = 0;
 
@@ -195,11 +196,12 @@ pub fn question() []const u8 {
     }
     if (mono or !truecolor or std.mem.eql(u8, term, "dumb")) return "";
     waiting = true;
+    asked = true;
     return ask;
 }
 
 pub fn take(b: []u8, n0: usize) usize {
-    if (!waiting) return n0;
+    if (!asked) return n0;
     var n = n0;
     if (part_n > 0) {
         const k = @min(b.len - n, part_n);
@@ -224,7 +226,6 @@ pub fn take(b: []u8, n0: usize) usize {
         std.mem.copyForwards(u8, b[a .. n - end], b[a + end .. n]);
         n -= end;
         i = a;
-        if (!waiting) break;
     }
     return n;
 }
@@ -232,6 +233,7 @@ pub fn take(b: []u8, n0: usize) usize {
 fn answer(s: []const u8) ?usize {
     if (s.len < 2) return 0;
     if (s[1] == '[') {
+        if (!waiting) return 0;
         if (s.len > 2 and s[2] != '?') return 0;
         if (s.len == 2) return 0;
         for (s[3..], 3..) |c, i| {
@@ -283,6 +285,8 @@ test "answers are taken out of the keys, also in pieces; the last one ends the w
     const t = std.testing;
     defer pretend(null, .{ 200, 200, 200 });
     waiting = true;
+    asked = true;
+    defer asked = false;
     var b: [256]u8 = undefined;
     const s = "a\x1b]10;rgb:c0c0/caca/f5f5\x1b\\b\x1b]11;rgb:1a/1b/26\x07\x1b[A\x1b]11;rg";
     @memcpy(b[0..s.len], s);
@@ -295,6 +299,15 @@ test "answers are taken out of the keys, also in pieces; the last one ends the w
     try t.expect(!waiting);
     try t.expectEqual(Rgb{ 0x1f, 0xff, 0 }, bg.?);
     try t.expectEqual(Rgb{ 0xc0, 0xca, 0xf5 }, fg);
+    const late = "e\x1b]4;1;rgb:ff/00/00\x07f\x1b]4;2;rgb:";
+    @memcpy(b[0..late.len], late);
+    n = take(&b, late.len);
+    try t.expectEqualStrings("ef", b[0..n]);
+    const end = "00/ff/00\x1b\\g\x1b[A";
+    @memcpy(b[0..end.len], end);
+    n = take(&b, end.len);
+    try t.expectEqualStrings("g\x1b[A", b[0..n]);
+    try t.expectEqual(Rgb{ 0, 0xff, 0 }, hues[1]);
 }
 
 test "text on every tint can be read, on dark and light" {

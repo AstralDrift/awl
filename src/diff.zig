@@ -15,8 +15,9 @@ pub const Opts = struct {
     first: usize = 1,
     color: bool = true,
     masked_file: ?[]const u8 = null,
+    edge: bool = false,
 };
-pub const Facts = struct { plus: usize = 0, minus: usize = 0, places: usize = 0, hidden: usize = 0 };
+pub const Facts = struct { plus: usize = 0, minus: usize = 0, places: usize = 0, hidden: usize = 0, cut: usize = 0 };
 
 const Kind = enum(u8) { same, del, add };
 const Op = struct { kind: Kind, a: u32, b: u32 };
@@ -27,8 +28,10 @@ const Lines = struct {
         return l.at.len - 1;
     }
     fn get(l: Lines, i: usize) []const u8 {
-        const x = l.s[l.at[i]..l.at[i + 1]];
-        return std.mem.trimEnd(u8, x, "\r\n");
+        return std.mem.trimEnd(u8, l.whole(i), "\n");
+    }
+    fn whole(l: Lines, i: usize) []const u8 {
+        return l.s[l.at[i]..l.at[i + 1]];
     }
 };
 
@@ -55,7 +58,7 @@ const Walk = struct {
         w.ops.add(std.mem.asBytes(&Op{ .kind = k, .a = @intCast(a), .b = @intCast(b) }));
     }
     fn eq(w: *const Walk, i: usize, j: usize) bool {
-        return std.mem.eql(u8, w.x.get(i), w.y.get(j));
+        return std.mem.eql(u8, w.x.whole(i), w.y.whole(j));
     }
 
     fn run(w: *Walk) void {
@@ -209,6 +212,23 @@ fn solid(s: []const u8) usize {
 
 const margin = 3;
 
+fn piece(s: []const u8, i: usize, col: usize, b: *[16]u8) fit.Piece {
+    if (s[i] != '\t') if (fit.spelled(s, i, b)) |p| return p;
+    return fit.piece(s, i, col, false);
+}
+
+fn colsOf(s: []const u8) usize {
+    var b: [16]u8 = undefined;
+    var col: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const p = piece(s, i, col, &b);
+        col += p.cols;
+        i += p.len;
+    }
+    return col;
+}
+
 pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, base: look.Role, tint: look.Tint, mark: ?*const Mask, cut: bool, color: bool) [2]usize {
     var i: usize = 0;
     var col: usize = 0;
@@ -219,6 +239,7 @@ pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, ba
     if (color) b.add(look.on(role, t, .{}));
     var keep: [2]usize = .{ b.len, 0 };
     var full: ?usize = null;
+    var pb: [16]u8 = undefined;
     while (i < s.len) {
         if (i == tok_end) {
             tok_end = i + lex.next(s[i..], lang, st, &kind);
@@ -227,7 +248,7 @@ pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, ba
                 continue;
             }
         }
-        const p = fit.piece(s, i, col, false);
+        const p = piece(s, i, col, &pb);
         if (col + p.cols > w and col > 0) {
             if (cut) {
                 b.truncate(keep[0]);
@@ -261,10 +282,13 @@ fn number(b: *Buf, n: ?usize, w: usize) void {
     b.add(s);
 }
 
-fn maskedLine(l: []const u8, masked_file: ?[]const u8) []const u8 {
+fn maskedLine(l: []const u8, masked_file: ?[]const u8, from: *usize) []const u8 {
     const text = masked_file orelse return l;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |m| if (std.mem.eql(u8, m, l)) return l;
+    var it = std.mem.splitScalar(u8, text[from.*..], '\n');
+    while (it.next()) |m| if (std.mem.eql(u8, m, l)) {
+        from.* = @min(text.len, @intFromPtr(m.ptr) - @intFromPtr(text.ptr) + m.len + 1);
+        return l;
+    };
     const S = struct {
         var b = Buf.init(64 << 10);
     };
@@ -272,6 +296,10 @@ fn maskedLine(l: []const u8, masked_file: ?[]const u8) []const u8 {
     S.b.add(l[0..@min(l.len, S.b.cap)]);
     const r = redact.scan(S.b.items());
     return if (r.hits > 0) S.b.items()[0..r.len] else "[REDACTED]";
+}
+
+fn crlf(s: []const u8) bool {
+    return std.mem.count(u8, s, "\n") == std.mem.count(u8, s, "\r\n");
 }
 
 pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
@@ -304,12 +332,14 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         if (same == 1 and i > 0) show[i - 1] = 1;
         same = 0;
         for (i -| o.context..@min(i + o.context + 1, ops.len)) |k| {
-            if (ops[k].kind != .same or o.context != 1 or std.mem.trim(u8, y.get(ops[k].b), " \t").len > 0) show[k] = 1;
+            if (ops[k].kind != .same or o.context != 1 or std.mem.trim(u8, y.get(ops[k].b), " \t\r").len > 0) show[k] = 1;
         }
     }
     for (show) |v| total += v;
     const limit = if (total <= o.rows +| 4 and o.rows > 0) total else o.rows;
     const fresh = old.len == 0;
+    const drop: []const u8 = if (crlf(old) and crlf(new)) "\r" else "";
+    const last_end = !fresh and new.len > 0 and (old[old.len - 1] == '\n') != (new[new.len - 1] == '\n');
     var nw: usize = 4;
     var top = o.first + @max(x.n(), y.n());
     while (top >= 10000) : (top /= 10) nw += 1;
@@ -321,9 +351,9 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         if (show[i] == 0) continue;
         rows += 1;
         if (rows > limit) break;
-        if (op.kind != .same) widest = @max(widest, at + fit.cols(if (op.kind == .del) x.get(op.a) else y.get(op.b)) + 1);
+        if (op.kind != .same) widest = @max(widest, at + colsOf(std.mem.trimEnd(u8, if (op.kind == .del) x.get(op.a) else y.get(op.b), drop)) + 1);
     }
-    widest = @min(widest, @max(o.cols, 1));
+    widest = if (o.edge) o.cols else @min(widest, @max(o.cols, 1));
 
     const lang = lex.langOf(o.path);
     var sx = lex.State{};
@@ -336,10 +366,11 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     var i: usize = 0;
     rows = 0;
     var gap: usize = 0;
+    var masked_at: usize = 0;
     while (i < ops.len) : (i += 1) {
         const op = ops[i];
         const raw = if (op.kind == .del) x.get(op.a) else y.get(op.b);
-        const l = if (op.kind == .add or show[i] == 0 or rows >= limit) raw else maskedLine(raw, o.masked_file);
+        const l = if (op.kind == .add or show[i] == 0 or rows >= limit) raw else maskedLine(raw, o.masked_file, &masked_at);
         if (show[i] == 0 or rows >= limit) {
             if (show[i] != 0) f.hidden += 1 else gap += 1;
             if (op.kind != .add) lex.skip(x.get(op.a), lang, &sx);
@@ -379,7 +410,7 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
             .del => .del,
             .add => .add,
         };
-        var rest = l;
+        var rest = std.mem.trimEnd(u8, l, drop);
         var first = true;
         var st = if (op.kind == .del) sx else sy;
         while (first or rest.len > 0) {
@@ -399,7 +430,12 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
             }
             b.add(if (o.color) "\x1b[0m\n" else "\n");
             first = false;
+            f.cut += @intFromBool(!o.whole and got[0] < rest.len);
             rest = if (o.whole) rest[got[0]..] else "";
+        }
+        if (last_end and op.kind != .same and !std.mem.endsWith(u8, if (op.kind == .del) x.whole(op.a) else y.whole(op.b), "\n")) {
+            for (0..at) |_| b.byte(' ');
+            b.print("{s}\\ no newline at the end{s}\n", if (o.color) .{ look.on(.quiet, .none, .{}), "\x1b[0m" } else .{ "", "" });
         }
         if (op.kind != .add) if (op.kind == .del) {
             sx = st;
@@ -444,6 +480,22 @@ test "cut at its rows; a new file has no signs; long, wide and tabbed lines" {
     try tt.expectEqualStrings("      1 - x\n      1 + " ++ "y" ** 20 ++ "\n          " ++ "y" ** 20 ++ "\n", b.items());
     f = try bare(&b, "same\n" ** 3000 ++ "old\n" ++ "same\n" ** 3000, "same\n" ** 3000 ++ "new\n" ++ "same\n" ** 3000, .{ .context = 0, .color = false });
     try tt.expectEqualStrings("   3001 - old\n   3001 + new\n", b.items());
+}
+
+test "line ends: hidden where both sides have CRLF, spelled where one has not; so are characters nobody sees" {
+    var b = Buf.init(1 << 16);
+    defer b.free();
+    var f = try bare(&b, "a\r\nb\r\n", "a\r\nB\r\n", .{ .color = false, .masked_file = "a\r\nb\r\n" });
+    try tt.expectEqualStrings("      1   a\n      2 - b\n      2 + B\n", b.items());
+    f = try bare(&b, "a\r\nb\r\n", "a\nb\n", .{ .color = false });
+    try tt.expectEqual(Facts{ .plus = 2, .minus = 2, .places = 1 }, f);
+    try tt.expectEqualStrings("      1 - a\\u{d}\n      2 - b\\u{d}\n      1 + a\n      2 + b\n", b.items());
+    f = try bare(&b, "a\nb", "a\nb\n", .{ .color = false });
+    try tt.expectEqualStrings("      1   a\n      2 - b\n          \\ no newline at the end\n      2 + b\n", b.items());
+    f = try bare(&b, "x\n", "a\u{200b}\u{202e}b\x1b\xff\tc\n", .{ .color = false });
+    try tt.expectEqualStrings("      1 - x\n      1 + a\\u{200b}\\u{202e}b\\u{1b}\\x{ff}  c\n", b.items());
+    f = try bare(&b, "x\n", "\u{200b}" ** 9 ++ "\n", .{ .cols = 40, .color = false });
+    try tt.expectEqual(@as(usize, 1), f.cut);
 }
 
 test "tints: each row of a block as wide as its widest, none wider than the window; changed words stronger" {

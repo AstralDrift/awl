@@ -31,6 +31,14 @@ pub fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
     };
 }
 
+pub fn spelled(s: []const u8, i: usize, b: *[16]u8) ?Piece {
+    const n = std.unicode.utf8ByteSequenceLength(s[i]) catch s.len + 1;
+    const cp: ?u21 = if (i + n > s.len) null else std.unicode.utf8Decode(s[i .. i + n]) catch null;
+    if (cp) |c| if (!@import("ui.zig").invisible(c)) return null;
+    const t_ = (if (cp) |c| std.fmt.bufPrint(b, "\\u{{{x}}}", .{c}) else std.fmt.bufPrint(b, "\\x{{{x}}}", .{s[i]})) catch unreachable;
+    return .{ .len = if (cp == null) 1 else n, .cols = t_.len, .show = t_ };
+}
+
 /// Bytes of the escape sequence at s[i] (CSI to its final byte; OSC and its like to BEL or ST; else ESC
 /// and the character it changes), one cut off by the end of `s` included. 0: there is none.
 pub fn escape(s: []const u8, i: usize) usize {
