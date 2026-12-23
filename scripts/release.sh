@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build a release the way the Release workflow does, so anyone can compare checksums:
-#   git checkout v0.1.0 && scripts/release.sh
+#   git checkout v0.6.0 && scripts/release.sh
 # Fetches Zig 0.16.0 from ziglang.org (checked against its published sha256) unless
 # $ZIG already is that version, runs `zig build release`, and writes SHA256SUMS.
 # Output: zig-out/release/{awl-linux-x86_64,awl-linux-aarch64,SHA256SUMS}
