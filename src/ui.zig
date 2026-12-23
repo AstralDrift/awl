@@ -29,6 +29,7 @@ fn setColor(s: *Sgr, hex: []const u8) void {
     s.n = out.len;
 }
 
+pub var owl_palette: @import("vector.zig").Palette = .{};
 var theme_stamp: i64 = 0; // mtime (ns) of the colors.toml loaded last
 
 fn themePath(pb: []u8) ?[]const u8 {
@@ -53,6 +54,7 @@ pub fn themeTick() void {
 
 /// Load the active Omarchy theme. Missing file → terminal default colors.
 pub fn loadTheme() void {
+    owl_palette = .{};
     const fallback = .{ .{ &th.accent, "\x1b[34m" }, .{ &th.fg, "\x1b[39m" }, .{ &th.muted, "\x1b[90m" }, .{ &th.red, "\x1b[31m" }, .{ &th.green, "\x1b[32m" }, .{ &th.yellow, "\x1b[33m" } };
     inline for (fallback) |f| {
         @memcpy(f[0].b[0..f[1].len], f[1]);
@@ -68,6 +70,7 @@ pub fn loadTheme() void {
         const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
         const k = std.mem.trim(u8, line[0..eq], " \t");
         const v = std.mem.trim(u8, line[eq + 1 ..], " \t\"");
+        owl_palette.set(k, v);
         if (std.mem.eql(u8, k, "accent")) setColor(&th.accent, v);
         if (std.mem.eql(u8, k, "foreground")) setColor(&th.fg, v);
         if (std.mem.eql(u8, k, "muted")) setColor(&th.muted, v);

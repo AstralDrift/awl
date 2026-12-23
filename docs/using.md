@@ -123,9 +123,10 @@ in 48 or more characters of base64, until another line follows them. So a long b
 does not show live, nor do lines that hold only a hash until another kind of line comes, nor may an unfinished line of tens of KB before it ends.
 
 - On start awl shows its version, the model, and the last conversation held in this folder or two
-  hints. It adds a line when the project's AGENTS.md was loaded or commands are not sandboxed. In a
-  terminal of at least 28 rows an owl comes first; a key press ends its animation (`AWL_WELCOME=off`
-  leaves it out).
+  hints. It adds a line when the project's AGENTS.md was loaded or commands are not sandboxed.
+  On supported terminals the prompt appears before the owl animates. Type immediately to skip
+  the motion. Set `AWL_WELCOME=text` to reclaim the seven rows or `AWL_WELCOME=off` for one line.
+  See [settings](settings.md) for terminal selection and the static ASCII option.
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
   the context reset), the mode, the view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own

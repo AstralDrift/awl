@@ -6,6 +6,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 const ui = @import("ui.zig");
+const vector = @import("vector.zig");
 const agent = @import("agent.zig");
 const image = @import("image.zig");
 const session = @import("session.zig");
@@ -277,8 +278,11 @@ pub fn repl() u8 {
     // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
     var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
     while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
-    out("\x1b[?1004h"); // focus in/out reports, after the welcome: one would end the owl's animation
-    var ed = Editor{ .text = text_mem };
+    out("\x1b[?1004h");
+    var ed = Editor{
+        .text = text_mem,
+        .welcome_pending = !screen.on and !agent.resumed and agent.n_msgs <= 1 and vector.enabled(sys.getenv("AWL_WELCOME") orelse "auto"),
+    };
     editor = &ed;
     session.loadHistory(&ed.hist);
     while (true) {
@@ -380,9 +384,10 @@ fn welcome() void {
     };
     const fresh = !agent.resumed and agent.n_msgs <= 1;
     const owl = @import("owl.zig");
-    var ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
+    const ind: []const u8 = if (fresh and std.mem.eql(u8, sys.getenv("AWL_WELCOME") orelse "", "ascii") and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
     if (ind.len > 0) {
-        if (owl.show(!screen.on and !ui.no_color)) ui.raw("") else ind = ""; // resized too small: no owl
+        owl.show();
+        ui.raw("");
     }
     b.print("{s}{s}\x1b[1mawl{s}{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), m, f, agent.cfg.model });
     ui.raw(b.items());
@@ -2348,6 +2353,24 @@ const Editor = struct {
     search_pos: usize = 0, // search continues in hist before this offset
     foot: bool = true, // draw the status line under the input
 
+    welcome_pending: bool = false,
+    animation: ?vector.Animation = null,
+    settle_owl: bool = false,
+
+    fn waitInput(self: *Editor, timeout: i32) !bool {
+        while (self.animation) |anim| {
+            if (self.settle_owl) {
+                if (try http.wait(sys.stdin, 0)) return true;
+                self.animation = null;
+                if (self.row == 0 and !modal) _ = anim.draw(true);
+                break;
+            }
+            if (try http.wait(sys.stdin, anim.timeout())) return true;
+            if (!anim.draw(false)) self.animation = null;
+        }
+        return http.wait(sys.stdin, timeout);
+    }
+
     fn byte(self: *Editor) ?u8 {
         if (self.in_i == self.in_n) {
             // A Ctrl-C pressed just as a turn ended arrives as SIGINT: treat it as the key.
@@ -2363,7 +2386,7 @@ const Editor = struct {
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(sys.stdin, if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+            } else while (!(self.waitInput(if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
                 if (self.woken()) return null;
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
@@ -2375,6 +2398,7 @@ const Editor = struct {
             }
             const n = sys.read(sys.stdin, self.in) catch 0;
             if (n == 0) return null;
+            if (self.animation != null) self.settle_owl = true;
             keylog(self.in[0..n]);
             self.in_n = n;
             self.in_i = 0;
@@ -2426,6 +2450,14 @@ const Editor = struct {
         if (sys.getenv("AWL_STATUS")) |v| status_items = v;
         _ = pollAgents();
         setTitle(if (agent_sum.waiting > 0) "?" else "");
+        if (self.welcome_pending) {
+            self.welcome_pending = false;
+            if (!screen.on and self.len == 0 and self.in_i == self.in_n and !(http.wait(sys.stdin, 0) catch true)) {
+                out(vector.reserve);
+                self.animation = vector.Animation.init();
+            }
+        }
+        defer self.animation = null;
         self.render();
         while (true) {
             const c = self.byte() orelse {

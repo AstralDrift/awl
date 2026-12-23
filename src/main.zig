@@ -68,7 +68,7 @@ const usage =
     \\     AWL_SYSTEM (FILE: the system prompt instead of the built-in one; default ~/.config/awl/SYSTEM.md, if there)
     \\     AWL_PROFILE (auto: by model id; off; FILE: its text is added to the system prompt;
     \\       unset, ~/.config/awl/APPEND_SYSTEM.md is, if there)
-    \\     AWL_AGENTS (off) AWL_WELCOME (off: one line)
+    \\     AWL_AGENTS (off) AWL_WELCOME (auto, vector, ascii, text, off: one line)
     \\     AWL_ADVISOR (a stronger model the advisor tool asks) AWL_ADVISOR_URL (its server)
     \\     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
     \\     AWL_ADVISOR_MAX (advisor calls per prompt, default 3; docs/advisor.md)
@@ -640,6 +640,7 @@ test {
     _ = @import("log.zig");
     _ = @import("image.zig");
     _ = @import("owl.zig");
+    _ = @import("vector.zig");
     _ = @import("selcopy.zig");
     _ = @import("quota.zig");
 }

@@ -1,10 +1,4 @@
-//! The welcome emblem: an owl whose beak is an awl point and whose eyes are two punched
-//! holes, shaded in the ramp " .:-=+*#%@". tui.welcome draws it once on a fresh start in a
-//! terminal with room for it; it climbs the ramp and a shimmer runs down it (~1.6 s), and a
-//! key press ends that at once, leaving the key for the editor.
 const std = @import("std");
-const linux = std.os.linux;
-const sys = @import("sys.zig");
 const ui = @import("ui.zig");
 const Buf = @import("buf.zig").Buf;
 
@@ -97,39 +91,12 @@ pub fn frame(b: *Buf, t: usize) void {
     }
 }
 
-/// Draw the emblem. `animate`: the climb and the shimmer first, cut short by a key press.
-/// Without it (NO_COLOR, the full-screen view) only the finished rows, through ui.raw.
-/// False when the terminal was resized too small for it mid-animation: the rows drawn so far
-/// are cleared and nothing else is drawn.
-pub fn show(animate: bool) bool {
+pub fn show() void {
     var b = Buf.init(64 << 10);
     defer b.free();
-    if (animate) {
-        b.add("\n" ** h);
-        b.print("\x1b[{d}A", .{h});
-        ui.write(b.items());
-        const start = sys.nowNs();
-        var t: usize = 0;
-        while (t < frames) : (t += 1) {
-            if (!fits(sys.termRows(), sys.termCols())) { // rows would wrap and the cursor-up count be wrong
-                ui.write("\x1b[J");
-                return false;
-            }
-            b.reset();
-            frame(&b, t);
-            b.print("\x1b[{d}A", .{h});
-            ui.write(b.items());
-            const next = start + (t + 1) * 40 * std.time.ns_per_ms;
-            const left = next -| sys.nowNs();
-            var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
-            if (linux.poll(&p, 1, @intCast(left / std.time.ns_per_ms)) > 0 and p[0].revents != 0) break; // a key: stop here, the editor reads it
-        }
-    }
-    b.reset();
     frame(&b, frames);
     var it = std.mem.splitScalar(u8, b.items(), '\n');
     while (it.next()) |row| if (row.len > 0) ui.raw(row[0 .. row.len - 3]); // without the "\x1b[K"
-    return true;
 }
 
 test "the emblem is symmetric, in the ramp, and packed in half" {

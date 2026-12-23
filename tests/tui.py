@@ -1415,9 +1415,9 @@ OWL = b"=@@@@%#*+=-.@.-=+*#%@@@@="  # the owl's widest row, the awl point in the
 
 
 def welcome_owl():
-    """The owl emblem: drawn on a fresh start in a tall terminal, animated, never in a short one, with
-    AWL_WELCOME=off or on resume; still with NO_COLOR; keys typed while it animates reach the editor;
-    a resize too small ends it. The welcome names a project AGENTS.md and an unconfined AWL_SANDBOX=off."""
+    """Draw the first prompt before graphics. Do not lose input or draw on resize."""
+    packet = b"\x1b_Ga=T"
+    prompt = "› ".encode()
     d = tempfile.mkdtemp()
     sp = os.path.join(d, "s.json")
     json.dump([{"content": "owl reply"}], open(sp, "w"))
@@ -1445,7 +1445,7 @@ def welcome_owl():
             return pat in out[0]
 
         if early:
-            until(b"\x1b[15A")  # the space for the emblem is reserved: the animation is running
+            until(packet)
             os.write(f, early)
         until("\u203a ".encode())
         return pid, f, out, until
@@ -1458,23 +1458,33 @@ def welcome_owl():
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
 
     try:
-        pid, f, out, until = run(40, 100)
+        pid, f, out, until = run(40, 100, AWL_WELCOME="ascii")
         until(b"auto", 1)
         p = plain(out[0])
         check("owl: drawn on a tall terminal, the name under it", OWL in p and p.index(OWL) < p.index(b"awl " + VERSION), p[:600])
-        check("owl: animated (the rows are redrawn in place)", out[0].count(b"\x1b[15A") > 5, out[0][:300])
+        check("owl: legacy art is static", b"\x1b[15A" not in out[0], out[0][:300])
         close(pid)
-        pid, f, out, until = run(24, 100)
+        pid, f, out, until = run(40, 100, AWL_WELCOME="vector")
+        check("owl: prompt precedes graphics", until(packet) and out[0].index(prompt) < out[0].index(packet), out[0][:250])
+        until(b"never sent", 1.1)
+        check("owl: several frames then idle", 2 <= out[0].count(packet) <= 18, out[0].count(packet))
+        close(pid)
+        for rows, cols, opts in [(40, 100, {"AWL_WELCOME": "auto"}), (40, 30, {"AWL_WELCOME": "vector"}),
+                                 (40, 100, {"AWL_WELCOME": "vector", "NO_COLOR": "1"})]:
+            pid, f, out, until = run(rows, cols, **opts)
+            check("owl: text fallback", not until(packet, 0.15) and prompt in out[0], opts)
+            close(pid)
+        pid, f, out, until = run(24, 100, AWL_WELCOME="ascii")
         check("owl: absent on a short terminal", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
         pid, f, out, until = run(40, 100, AWL_WELCOME="off")
         check("owl: AWL_WELCOME=off draws none", OWL not in plain(out[0]) and b"awl \xc2\xb7 fake-model" in plain(out[0]), plain(out[0])[:300])
         close(pid)
-        pid, f, out, until = run(40, 100, NO_COLOR="1")
+        pid, f, out, until = run(40, 100, AWL_WELCOME="ascii", NO_COLOR="1")
         check("owl: NO_COLOR draws it still, without the animation", OWL in plain(out[0]) and b"\x1b[15A" not in out[0], out[0][:300])
         close(pid)
         t0 = time.time()
-        pid, f, out, until = run(40, 100, early=b"typed early")
+        pid, f, out, until = run(40, 100, AWL_WELCOME="vector", early=b"typed early")
         cut = time.time() - t0
         os.write(f, b"\r")
         ok = until(b"owl reply")
@@ -1482,43 +1492,32 @@ def welcome_owl():
         last = sent[-1]["messages"][-1]["content"] if sent else None
         check("owl: keys typed during the animation reach the editor and end it early", ok and last == "typed early" and cut < 1.5, (last, cut, plain(out[0])[-300:]))
         close(pid)
-        pid, f, out, until = run(40, 100, args=("-c",))
+        pid, f, out, until = run(40, 100, args=("-c",), AWL_WELCOME="ascii")
         check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
         # a session of one message (a prompt killed before its reply) is resumed too: no owl
         one = os.path.join(d, "one.jsonl")
         open(one, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n{"role":"user","content":"only this"}\n' % d)
-        pid, f, out, until = run(40, 100, args=("-r", one))
+        pid, f, out, until = run(40, 100, args=("-r", one), AWL_WELCOME="ascii")
         check("owl: absent on resuming a session of one message", b"resumed 1 messages" in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
-        # a resize too small mid-animation: the rows drawn so far are cleared, no owl, the text still
-        pid, f = pty.fork()
-        if pid == 0:
-            os.chdir(d)
-            os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state2"), AWL_URL=url))
-        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
-        out = [b""]
-        end = time.time() + 4
-        while b"\x1b[15A" not in out[0] and time.time() < end:
-            if select.select([f], [], [], 0.02)[0]:
-                out[0] += os.read(f, 1 << 20)
-        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 100, 0, 0))
-        end = time.time() + 4
-        while "\u203a ".encode() not in out[0] and time.time() < end:
-            if select.select([f], [], [], 0.02)[0]:
-                out[0] += os.read(f, 1 << 20)
-        p = plain(out[0])
-        check("owl: a resize too small mid-animation clears it, the text follows", OWL not in p and b"\x1b[J" in out[0] and b"awl " + VERSION in p, p[-300:])
+        pid, f, out, until = run(40, 100, AWL_WELCOME="vector")
+        until(packet)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 15, 30, 0, 0))
+        until(b"never sent", 0.12)
+        seen = out[0].count(packet)
+        until(b"never sent", 0.15)
+        check("owl: resizing stops redraws", seen > 0 and seen == out[0].count(packet), seen)
         close(pid)
         pid, f, out, until = run(40, 100)
-        check("owl: focus reports turned on only after the welcome, so none ends the animation", out[0].find(b"\x1b[?1004h") > out[0].rfind(b"\x1b[15A") > 0, out[0][:200])
+        check("owl: focus reports enabled", b"\x1b[?1004h" in out[0], out[0][:200])
         check("welcome: no project AGENTS.md, no line for it", b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         pid, f, out, until = run(40, 100, AWL_SANDBOX="off")
         check("welcome: AWL_SANDBOX=off says commands run unconfined", b"no sandbox: commands run unconfined" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
-        pid, f, out, until = run(40, 100, ("--trust",))
+        pid, f, out, until = run(40, 100, ("--trust",), AWL_WELCOME="ascii")
         check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         pid, f, out, until = run(40, 100)  # untrusted: the question comes before any prompt
