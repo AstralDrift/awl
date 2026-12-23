@@ -37,8 +37,9 @@
   A guarded path that does not exist yet cannot be made read-only, so if one that was not there appears while a command
   or background job runs, awl moves it to `<name>.awl-refused` after that tool call and says so; if you made it just then, move it
   back. One you make while nothing of the model's runs is yours, and stays (`.git/commondir`, which normally does not exist;
-  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). A guarded symbolic link that a
-  command replaced is put back the same way. A git command that stops on one of these (a reset, checkout or
+  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). No command can replace or
+  remove a guarded symbolic link. With `AWL_SANDBOX=docker`, or a kernel that cannot mount on a link, one can: awl cannot tell then
+  whether you or a command did, keeps what is there, says so, and the next command has it read-only. A git command that stops on one of these (a reset, checkout or
   pull that changes `AGENTS.md` or adds a skill) tells the model to ask you to run it yourself, as
   `!command` at awl's prompt or as plain `command` in a terminal, and to check `git status`; awl shows you
   the command too, and quotes it only when it is one plain git invocation. awl's own `/diff` runs git inside a sandbox, with the project read-only
@@ -68,6 +69,21 @@
     ordinary project files, like a Makefile.
   - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model
     creates with `git init` is its own, hooks and config included.
+- **tmux's and Herdr's control sockets.** Whoever connects to one runs programs in your terminals, outside the
+  sandbox. awl makes tmux's folder (`/tmp/tmux-UID`, or the one in `TMUX_TMPDIR`) if it is not there and puts an
+  empty one over it for commands, so a tmux you start later is out of reach too. Herdr's sockets are among
+  your own files (`~/.config/herdr`): where commands see that folder (the project is your home folder,
+  `~/.config` or a dotfiles repository), each socket is hidden and the files stay as they are, for git too. The
+  sockets that `HERDR_SOCKET_PATH`, `HERDR_CLIENT_SOCKET_PATH` and `TMUX` name are hidden wherever they are. When
+  Herdr starts, starts again or opens a new session there, or tmux's folder is removed, awl ends the sandbox: the
+  running command and background jobs end, the model and you are told, and the next command has the new socket
+  hidden. `AWL_SANDBOX_SOCKETS` keeps one you name.
+  - *What stays open:* a process already running that connects in a tight loop can get through in the
+    milliseconds before awl stops it (50 where awl cannot watch: no inotify instance left, or
+    `~/.config/herdr` a link to nothing). So can one on a socket deeper than two folders in `/tmp`, or in the
+    project, that no variable of awl's names; on screen's or zellij's when they start after awl; and on
+    another program's socket made in the project while awl runs. Working in a project folder, not
+    in your home folder or `~/.config`, keeps Herdr's sockets out of sight altogether.
 - **A guarded file that is replaced while awl runs.** git saves `.git/config` (`git config`, `git push -u`) and many
   editors `AGENTS.md` by renaming a new file over the old one. The read-only mount goes with the old file, and
   nothing unprivileged can stop that. awl ends the sandbox when it happens, and also when you move or remove such a file or approve
@@ -79,9 +95,7 @@
     `.git/config` and hooks name. If a command, a background job or something one left was running, awl shows a note that names the
     file: look at it before you use git there again.
   - *A file that is there again.* One that was there in this session, went away (another branch, a stash,
-    a rebase, an editor's save, your `rm`) and comes back is never moved, whoever made it. (Not yet so for
-    a link: change or delete an `AGENTS.md` that is one while a background job runs, and awl puts the old link back and
-    keeps yours as `AGENTS.md.awl-refused`.) If a command or
+    a rebase, an editor's save, your `rm`) and comes back is never moved, whoever made it. If a command or
     background job was running then, awl cannot tell whether you or it made the file: it says so, keeps the file, and ends the
     sandbox so that the next command has it read-only. Until the running command returns, commands can write to it.
   - When other programs use up inotify's instances or watches (`fs.inotify.max_user_instances`,
@@ -175,7 +189,15 @@
   With `AWL_SANDBOX=off` nothing confines commands or guards files, the network question never comes up, and Auto runs
   them as Full access does.
   A question about an edit shows its diff first. At a command's question `p` allows its prefix (e.g.
-  `zig build`) for the session (a command that chains, substitutes or redirects still asks), and in
+  `zig build`) until the conversation ends: after `/new` or `/resume` it asks again. A command that chains,
+  redirects or substitutes (`$(…)`, and `${…}`, which can run what a string holds) still asks. `p` is there only
+  for commands on a list: those whose arguments name files or things (`ls`, `rg`, `git log`), and build and
+  test tools (`make`, `cargo test`, `npm run`, `./gradlew`). Allowing one of those is allowing whatever the
+  project's own code and build files do, and what their options can start. Programs that run or evaluate what
+  they are given (`python3`, `sh`, `env`, `find`, `printf`, `test`, `trap`), and ones that can delete or overwrite
+  any file (`rm`, `sort`, `tree`, also `git diff --output`), ask each time, as does `rg --pre`.
+  (awl reads the command as it is written: an option it cannot see there, such as a file named `--pre=x` behind a
+  `*`, runs unasked, in the sandbox like the rest.) In
   Supervised and Auto-accept edits `a` allows the rest: the mode becomes Auto. With no terminal
   (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
   command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto

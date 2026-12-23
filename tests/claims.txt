@@ -138,7 +138,9 @@ tests/lib.sh | the user's own guarded file is never moved: $name | a guarded fil
 tests/sandbox.sh | keeps no core busy in awl | a command that renames files all the time keeps no core busy in awl
 tests/sandbox.sh | left: the user is told once | with no inotify instance or watch left commands run, replaced files are read-only again, and awl says so once
 tests/tui.py | a new guarded file the user approved is read-only to the next command | a guarded file you approve mid-session is read-only to commands from the next one on
-tests/sandbox.sh | a guarded link that a command replaced | a guarded symbolic link a command replaced is put back
+tests/sandbox.sh | a guarded link that a command cannot replace | a guarded symbolic link cannot be replaced or removed by a command
+tests/lib.sh | stays as they leave it: $name | a guarded link you replace, repoint or remove while a background job runs stays as you leave it, and a note names it
+tests/docker.sh | a guarded link a command replaced: kept | in Docker a guarded link that was replaced or removed stays as it is, read-only to the next command, and you are told
 tests/sandbox.sh | a folder that is no repository | in an ordinary folder awl leaves nothing behind
 tests/sandbox.sh | ESCAPED-plangit | plan mode: .git is read-only with the rest of the project
 tests/sandbox.sh | ESCAPED-dns | a command with no network cannot resolve names through systemd-resolved
@@ -195,6 +197,10 @@ tests/sandbox.sh | ESCAPED-viewforge | tool output cannot forge a message header
 tests/sandbox.sh | tool output cannot add a message to a resumed | tool output cannot add a message to a resumed session
 tests/sandbox.sh | ESCAPED-homeskills | skills, prompts, AGENTS.md and the trust file in the home folder are read-only to commands
 tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
+tests/tui.py | p: what it allowed ends with /new | what `p` allowed asks again after /new
+tests/tui.py | p: what it allowed ends with /resume | what `p` allowed asks again after /resume
+tests/tui.py | which runs what a string holds, still asks | an allowed prefix does not cover a command with `${...}`, which can run what a string holds
+src/tools.zig | p is offered for the commands of a list, by name | `p` is there only for listed commands; ones that run or evaluate their arguments ask each time
 tests/e2e.sh | a reset copies only a todo call's checklist | tool output cannot put a checklist into the note after a context reset
 tests/e2e.sh | reset note: a heredoc's file, the last progress text (capped, defused) | the note after a context reset quotes the model's last words (400 bytes) with the note's own markers defused, and lists no file outside the project or in awl's sessions folder
 src/agent.zig | test "reset note: the note's markers in the model's words are defused" | the model's words cannot close the note's tags, open a file list, or pose as the checklist or the user's message
@@ -337,3 +343,9 @@ src/sandbox.zig | ".config/mise/conf.d/a.toml", ".config/mise.toml" | write/edit
 tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project that is the home folder: pinning the folder around .config/mise.toml uncovers no secret
 tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does
 tests/e2e.sh | its command line shows no prompt, so pkill -f with a word of the task leaves it running | awl blanks the prompt on its own command line, so a pkill -f with a word of the task does not match awl
+tests/sandbox.sh | tmux started while awl runs, and again after its folder was removed | tmux's control socket is out of reach of commands, of a server started after awl too
+tests/sandbox.sh | Herdr's socket, the project being the home folder | Herdr's control sockets are hidden where commands see its folder; one made since ends the sandbox and is hidden from the next command on; git sees no change
+tests/sandbox.sh | a Herdr session made while awl runs in the home folder | a new Herdr session's sockets are hidden from the next command on
+tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX, HERDR_SOCKET_PATH and HERDR_CLIENT_SOCKET_PATH name are hidden wherever they are
+tests/sandbox.sh | no inotify instance left: commands run | without inotify commands run, and a new terminal socket is still hidden from the next command on
+tests/sandbox.sh | every socket there is hidden but one AWL_SANDBOX_SOCKETS names | a project that is the home folder: other programs' sockets there are hidden

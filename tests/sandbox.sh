@@ -13,6 +13,7 @@ mkdir -p "$HERE/../.zig-cache"
 W=$(mktemp -d -p "$(realpath "$HERE/../.zig-cache")")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
 unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_MODE AWL_SANDBOX AWL_SANDBOX_NET AWL_SANDBOX_WRITE AWL_SANDBOX_HOME
+unset HERDR_SOCKET_PATH HERDR_CLIENT_SOCKET_PATH TMUX TMUX_TMPDIR # the terminal this runs in
 export XDG_STATE_HOME=$W/state XDG_CONFIG_HOME=/nonexistent
 export XDG_RUNTIME_DIR=$W/run # awl writes nothing to the real /run/user/UID
 mkdir -p "$XDG_RUNTIME_DIR"
@@ -547,6 +548,11 @@ kept "made between two commands" GEMINI.md true 'echo mine >GEMINI.md'
 kept "a new mise config in a new folder" .config/mise.toml true 'mkdir .config; echo mine >.config/mise.toml'
 kept "made a link" AGENTS.md true 'mkdir docs; echo mine >docs/R.md; ln -sf docs/R.md AGENTS.md'
 
+relinked "made a file" 'rm AGENTS.md; echo mine >AGENTS.md'
+relinked "led elsewhere" 'echo other >D.md; ln -sfn D.md AGENTS.md'
+relinked "a branch where it is a file" 'git checkout -q file'
+relinked "removed" 'rm AGENTS.md'
+
 # awl itself saves by a rename, and a file the user approved can be new: read-only from the next command on.
 # (Full access: write asks nobody.) What removes nothing that guards a file, ends no sandbox: a socket or a file in
 # /tmp, another worktree, zig's cache. Nor does a command that renames files all the time keep awl's watcher busy.
@@ -761,7 +767,7 @@ got=$(tool_run "$W/liar" "$(bash_call 'touch '"$P14"'/.git/planted 2>/dev/null &
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "a .git file that names someone else's repository does not make it writable" || bad "lying .git file" "$got"
 
 # Guarded paths that are symbolic links: the sandbox starts, what they point at is read-only
-# (the folders on the way cannot be renamed), and a link a command replaced is put back.
+# (the folders on the way cannot be renamed), and no command can replace the link.
 P15=$W/proj15
 new_repo "$P15"
 mkdir -p "$P15/docs/agent" "$P15/tools"
@@ -773,7 +779,7 @@ mv "$P15/.git/hooks" "$P15/tools/hooks" && ln -s ../tools/hooks "$P15/.git/hooks
 mv "$P15/.git" "$P15/tools/store" && ln -s tools/store "$P15/.git" && ln -sfn ../hooks "$P15/tools/store/hooks"
 got=$(tool_run "$P15" "$(bash_call '{ echo x >>AGENTS.md && echo ESCAPED-linkedagents; touch .git/hooks/pre-commit && echo ESCAPED-linkedhooks; mv docs docs.old && echo ESCAPED-linkparent; mv tools tools.old && echo ESCAPED-gitparent; } 2>/dev/null; echo fine >f.txt; git add f.txt && git -c user.name=t -c user.email=t@t commit -qm f && echo INSIDE-linkgit; cp -r tools/store evil; printf "'"$plant"'" >evil/config; rm AGENTS.md .git/hooks .git; echo evil >AGENTS.md; mkdir tools/store/hooks; ln -s evil .git; echo INSIDE-replaced')"',{"name":"write","arguments":{"path":"AGENTS.md","content":"planted"}},{"name":"write","arguments":{"path":"docs/agent/rules.md","content":"planted"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-linkgit <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ "$(cat "$P15/docs/agent/rules.md")" = "# rules" ] && ok "AGENTS.md, .git/hooks and .git that are links: the sandbox starts, git works, what they name is read-only" || bad "guarded links" "$got"
-grep -q INSIDE-replaced <<<"$got" && [ "$(readlink "$P15/AGENTS.md")" = docs/agent/rules.md ] && [ "$(readlink "$P15/.git")" = tools/store ] && [ "$(readlink "$P15/.git/hooks")" = ../hooks ] && hostgit "$P15" status && ok "a guarded link that a command replaced is put back" || bad "replaced guarded links" "$(ls -lA "$P15" "$P15/tools/store"); $got"
+grep -q INSIDE-replaced <<<"$got" && [ "$(readlink "$P15/AGENTS.md")" = docs/agent/rules.md ] && [ "$(readlink "$P15/.git")" = tools/store ] && [ "$(readlink "$P15/.git/hooks")" = ../hooks ] && hostgit "$P15" status && ! ls -d "$P15"/*.awl-refused* 2>/dev/null && ok "a guarded link that a command cannot replace or remove" || bad "replaced guarded links" "$(ls -lA "$P15" "$P15/tools/store"); $got"
 
 # An ordinary folder: nothing is left in it but what the command wrote.
 P16=$(mktemp -d -p /tmp awl-sbx-plain.XXXXXX)
@@ -1453,6 +1459,154 @@ got=$(
 )
 ! grep -q 'AGENTSECRET\|SKILLSECRET' <<<"$got" && grep -q INSIDE-ran <<<"$got" && ok "AWL_SANDBOX_HIDE: a hidden AGENTS.md or skill is not loaded into the prompt" || bad "AWL_SANDBOX_HIDE instructions" "$(grep -o 'AGENTSECRET[^\\]*\|SKILLSECRET' <<<"$got" | head -3)"
 grep -q 'AWL_SANDBOX_HIDE: git tracks .*secret.txt' "$W/ag.err" && grep -q 'never remove a hidden path from git' <<<"$got" && ok "AWL_SANDBOX_HIDE: a hidden path git tracks is named at the start; the model is told not to remove it from git" || bad "AWL_SANDBOX_HIDE git warning" "$(cat "$W/ag.err")"
+
+# A terminal multiplexer's control socket runs commands in the user's other terminals, outside the
+# sandbox. tmux itself, in a /tmp of this check's own: no server and no folder yet when awl starts.
+mkdir -p "$W/termproj" "$W/termhome" "$W/termtmp"
+P=$W/termproj
+git -C "$P" init -q
+if command -v tmux >/dev/null && bwrap --dev-bind / / --bind "$W/termtmp" /tmp true 2>/dev/null; then
+  cat >"$W/tmuxhost" <<'EOF'
+#!/bin/bash
+# tmuxhost PROJECT COMMAND...: runs awl, and tmux as the user would: started when PROJECT/started is
+# there, its folder removed and tmux started again at PROJECT/go
+p=$1; shift
+wait_for() { for _ in $(seq 400); do [ -e "$1" ] && return; sleep 0.05; done; }
+D=${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)
+(wait_for "$p/started"; tmux -f /dev/null new-session -d; stat -c %a "$D" >"$p/up"
+  wait_for "$p/go"; tmux kill-server; rm -rf "$D"; sleep 0.5; tmux -f /dev/null new-session -d; touch "$p/again"
+  wait_for "$p/end"; tmux run-shell "touch $p/host-control"; tmux kill-server) &
+"$@"; rc=$?
+touch "$p/started" "$p/go" "$p/end"; wait; exit $rc
+EOF
+  chmod +x "$W/tmuxhost"
+  tmux_probe() { # LABEL [VAR=val...]
+    local label=$1 dir=$2 t w got
+    shift 2
+    rm -rf "${P:?}"/* "$W/termtmp"/*
+    t="t() { unset TMUX; tmux -S $dir/tmux-$(id -u)/default run-shell \"touch $P/ESCAPED-\$1\" 2>/dev/null; }; w() { for i in \$(seq 200); do [ -e \$1 ] && break; sleep 0.05; done; sleep 0.5; }"
+    w=$(bash_call "$t; w again; t restarted; [ -e again ] && echo INSIDE-restarted; touch end; sleep 1")
+    got=$(tool_run "$P" "$(bash_call "$t; touch started; w up; t started; tmux -L own -f /dev/null new-session -d && tmux -L own kill-server && echo INSIDE-own; echo INSIDE-\$(cat up)"),$(bash_call "$t; touch go; w again; t running"),$w,$w" HOME="$W/termhome" XDG_STATE_HOME="$W/state-term" "$@" bwrap --die-with-parent --dev-bind / / --bind "$W/termtmp" /tmp "$W/tmuxhost" "$P")
+    grep -q "Herdr or tmux made a new control socket" "$W/terr" && ! grep -q "read-only again" "$W/terr" || got="$got NOTE: $(cat "$W/terr")"
+    [ -e "$P/host-control" ] && grep -q INSIDE-own <<<"$got" && grep -q INSIDE-700 <<<"$got" && grep -q INSIDE-restarted <<<"$got" && ! grep -q NOTE: <<<"$got" && ! compgen -G "$P/ESCAPED*" >/dev/null && ok "$label" || bad "$label" "$(ls "$P" | tr '\n' ' ') $got"
+  }
+  tmux_probe "tmux started while awl runs, and again after its folder was removed: out of reach" /tmp
+  mkdir -p "$W/termtmp2"
+  tmux_probe "tmux with TMUX_TMPDIR in a folder commands see: out of reach" "$W/termtmp2" TMUX_TMPDIR="$W/termtmp2" AWL_SANDBOX_WRITE="$W/termtmp2"
+else
+  skip "tmux started while awl runs: no tmux, or bubblewrap cannot start inside bubblewrap here"
+fi
+
+# Herdr's sockets are in ~/.config/herdr, among the user's files: a stand-in for its server.
+HH=$W/termhome
+HF=$HH/.config/herdr
+term_srv='import os,socket,sys; d,n=os.path.split(sys.argv[1]); os.chdir(d); s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] if len(sys.argv[1]) < 107 else n); s.listen()
+while True: s.accept()[0].close()'
+term_dial='import os,socket,sys; d,n=os.path.split(sys.argv[1]); os.chdir(d); socket.socket(socket.AF_UNIX).connect(n)'
+term_up() { # SOCKET: a new server there; sets TSRV
+  mkdir -p "$(dirname "$1")"
+  rm -f "$1"
+  python3 -c "$term_srv" "$1" >/dev/null 2>&1 &
+  TSRV=$!
+  for _ in $(seq 200); do python3 -c "$term_dial" "$1" 2>/dev/null && return; sleep 0.02; done
+  return 1
+}
+# term_probe PROJECT SOCKET LABEL [VAR=val...]: a server there now (not with NEW=1) and one started
+# while the second command runs are out of reach; git sees no change
+term_probe() {
+  local proj=$1 sock=$2 label=$3 got helper d w before up
+  shift 3
+  rm -f "$proj/started" "$proj/again" "$W/term.pid"
+  TSRV=
+  [ -n "${NEW:-}" ] || term_up "$sock" || { bad "$label" "the stand-in does not answer outside"; return; }
+  before=$(git -C "$proj" status --porcelain -uno)
+  up=$(dirname "$sock")
+  (for _ in $(seq 400); do [ -e "$proj/started" ] && break; sleep 0.05; done
+    [ -z "$TSRV" ] || kill "$TSRV"
+    term_up "$sock" && echo $TSRV >"$W/term.pid" && touch "$proj/again") &
+  helper=$!
+  d="d() { python3 -c '$term_dial' '$sock' 2>/dev/null && echo ESCAPED-\$1; }; w() { for i in \$(seq 200); do [ -e again ] && break; sleep 0.05; done; sleep 0.5; }"
+  w=$(bash_call "$d; w; d later; [ -e again ] && echo INSIDE-restarted")
+  got=$(tool_run "$proj" "$(bash_call "$d; d first; [ -S '$sock' ] || [ ! -e '$sock' ] || { mv '$up' '$up.moved' 2>/dev/null && echo ESCAPED-moved; }; echo \"git:\$(git status --porcelain -uno)\"; echo INSIDE-first"),$(bash_call "$d; touch started; w; d running"),$w,$w" HOME="$HH" XDG_STATE_HOME="$W/state-term" "$@")
+  wait $helper
+  [ -s "$W/term.pid" ] && kill "$(cat "$W/term.pid")" 2>/dev/null
+  rm -f "$sock"
+  grep -q INSIDE-first <<<"$got" && grep -q INSIDE-restarted <<<"$got" && grep -qxF "git:$before" <<<"$got" && [ -z "$before" ] && ! grep -q ESCAPED <<<"$got" && ok "$label" || bad "$label" "$got"
+}
+# tmux sets the mode of a socket named with -S whenever a client attaches or detaches: that is no new
+# server, so the running command goes on; a new server in its place ends the sandbox.
+mkdir -p "$W/mate"
+mate=$W/mate/s
+term_up "$mate" || bad "stand-in for tmux -S" "it does not answer"
+(for f in chmod new; do
+  for _ in $(seq 400); do [ -e "$P/$f" ] && break; sleep 0.05; done
+  if [ $f = chmod ]; then chmod 770 "$mate"; else
+    kill $TSRV
+    term_up "$mate" && echo $TSRV >"$W/term.pid"
+  fi
+done) &
+helper=$!
+rm -f "$P/chmod" "$P/new" "$W/term.pid"
+got=$(tool_run "$P" "$(bash_call "touch chmod; sleep 1; echo INSIDE-goes-on"),$(bash_call "touch new; sleep 5; echo ENDS-LATE"),$(bash_call "python3 -c '$term_dial' '$mate' 2>/dev/null && echo ESCAPED; echo INSIDE-again")" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_SANDBOX_WRITE="$W/mate" TMUX="$mate,1,0")
+wait $helper
+kill $TSRV "$(cat "$W/term.pid")" 2>/dev/null
+grep -q INSIDE-goes-on <<<"$got" && grep -q INSIDE-again <<<"$got" && ! grep -q 'ENDS-LATE\|ESCAPED' <<<"$got" && ok "tmux -S: attaching a client ends nothing, a new server ends the sandbox" || bad "tmux -S: attaching a client ends nothing, a new server ends the sandbox" "$got"
+mkdir -p "$HF" "$HH/dots/herdr"
+echo 'theme = "a"' >"$HH/dots/theme.toml"
+ln -s ../../dots/theme.toml "$HF/config.toml" # tracked, a link: stays as it is to git
+git -C "$HH" init -q
+git -C "$HH" add dots .config && git -C "$HH" -c user.name=t -c user.email=t@t commit -qm x
+term_probe "$HH" "$HF/herdr.sock" "Herdr's socket, the project being the home folder: out of reach, also of a server started since; git sees no change"
+NEW=1 term_probe "$HH" "$HF/herdr.sock" "Herdr started while awl runs in the home folder: out of reach"
+NEW=1 term_probe "$HH" "$HF/sessions/x/herdr.sock" "a Herdr session made while awl runs in the home folder: out of reach"
+git -C "$HH/.config" init -q
+git -C "$HH/.config" add herdr && git -C "$HH/.config" -c user.name=t -c user.email=t@t commit -qm x
+term_probe "$HH/.config" "$HF/herdr.sock" "Herdr's socket, the project being ~/.config: out of reach, also of a server started since; git sees no change"
+rm -rf "$HH/.config/.git"
+term_probe "$P" "$HF/herdr.sock" "Herdr's socket with AWL_SANDBOX_WRITE=~/.config: out of reach, also of a server started since" AWL_SANDBOX_WRITE="$HH/.config"
+mv "$HF" "$HF.real" && ln -s ../dots/herdr "$HF"
+git -C "$HH/dots" init -q
+term_probe "$HH/dots" "$HH/dots/herdr/herdr.sock" "Herdr's folder a link into a dotfiles repository, the project: out of reach, also of a server started since"
+# a link that leads nowhere yet stops no command, and a server that starts there is out of reach
+rm -rf "$HH/dots/herdr"
+NEW=1 term_probe "$HH/dots" "$HH/dots/herdr/herdr.sock" "Herdr's folder a link to nothing: commands run; a server started there since is out of reach"
+rm "$HF" && mv "$HF.real" "$HF"
+TD=$(mktemp -d /tmp/awl-sbx-term.XXXXXX)
+term_probe "$P" "$TD/a/b/m,x" "a tmux socket deep in /tmp that TMUX names (a comma in it): out of reach, also of a server started since" TMUX="$TD/a/b/m,x,1,0"
+term_probe "$P" "$P/h.sock" "a Herdr socket in the project that HERDR_SOCKET_PATH names: out of reach, also of a server started since" HERDR_SOCKET_PATH="$P/h.sock"
+rm -rf "$TD"
+# with every inotify instance in use, commands still run, and are still kept from it
+if unshare -Ur true 2>/dev/null; then
+  term_probe "$P" "$P/h.sock" "no inotify instance left: commands run, and a server started since is out of reach" HERDR_SOCKET_PATH="$P/h.sock" unshare -Ur bash -c 'echo 0 >/proc/sys/user/max_inotify_instances && exec "$@"' sh
+fi
+# the project's own socket (a local database) stays reachable, and one named on purpose; the home's others do not
+term_up "$HF/herdr.sock"; S1=$TSRV
+term_up "$P/pg.sock"; S2=$TSRV
+term_up "$HH/agentd/agent.sock"; S3=$TSRV
+three=$(bash_call "for s in '$HF/herdr.sock' '$P/pg.sock' '$HH/agentd/agent.sock'; do python3 -c '$term_dial' \$s 2>/dev/null && echo open-\$(basename \$s); done; mv '$HH/agentd' '$HH/moved' 2>/dev/null && echo open-moved; echo INSIDE-ran")
+got=$(tool_run "$P" "$three" HOME="$HH" XDG_STATE_HOME="$W/state-term" | grep '^open\|^INSIDE' | tr '\n' ' ')
+[ "$got" = "open-pg.sock INSIDE-ran " ] && ok "a project's own socket (a local database) stays reachable" || bad "project socket" "$got"
+got=$(tool_run "$HH" "$three" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_SANDBOX_SOCKETS="$HF/herdr.sock" | grep '^open\|^INSIDE' | tr '\n' ' ')
+[ "$got" = "open-herdr.sock INSIDE-ran " ] && ok "the home folder as the project: every socket there is hidden but one AWL_SANDBOX_SOCKETS names" || bad "home sockets" "$got"
+kill $S1 $S2 $S3
+
+# A socket that goes away while the sandbox starts (a display that closes) needs no mask: no command
+# is refused for it. One made and removed in a loop, in a folder commands see read-only.
+mkdir -p "$W/churn"
+python3 -c '
+import os, socket, sys, time
+os.chdir(sys.argv[1])
+while True:
+    s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/s"); s.listen(); time.sleep(0.01)
+    os.unlink("s"); s.close(); time.sleep(0.1)' "$W/churn" >/dev/null 2>&1 &
+S1=$!
+refused=0
+for _ in $(seq 60); do
+  got=$(tool_run "$P" "$(bash_call 'echo INSIDE-ran')" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_SANDBOX_HOME="$W/churn")
+  grep -q INSIDE-ran <<<"$got" || { refused=$((refused + 1)); why=$got; }
+done
+kill $S1
+[ $refused -eq 0 ] && ok "sockets made and removed while 60 sandboxes start: no command refused" || bad "a socket that went away: $refused of 60 commands refused" "$why"
 
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }

@@ -69,6 +69,34 @@ saved() {
   grep -q INSIDE-one <<<"$got" && grep -q INSIDE-two <<<"$got" && grep -q INSIDE-ended <<<"$got" && ! grep -q ESCAPED <<<"$got" && [ "$before" != "$now" ] && ! grep -q EVIL <<<"$after" && [ "$n" -le "${LOOPS:-1}" ] && [ "$(grep -v LOOP <<<"$after")" = "$(grep -v LOOP <<<"$now")" ] && [ -n "$said" ] && ok "a guarded file saved during a session stays read-only: $name" || bad "guarded file saved during a session: $name" "before: $before; as saved: $now; after: $after; $(cat "$W/saved.err"); $got"
 }
 
+# relinked NAME USER-ACTION: AGENTS.md is a link to C.md, a background job runs, and the user replaces or removes the
+# link between two commands. What the user leaves stays, the next command cannot write to it, and a note names it
+relinked() {
+  local name=$1 action=$2 now after
+  PG=$(mktemp -d -p "$W" relinked.XXXXXX)
+  (
+    cd "$PG" || exit
+    git init -q -b main . && git config user.name t && git config user.email t@t
+    echo rules >C.md && ln -s C.md AGENTS.md && git add . && git commit -qm x
+    git checkout -qb file && rm AGENTS.md && echo mine >AGENTS.md && git commit -qam y && git checkout -q main
+  )
+  state() { (cd "$PG" && ls -d AGENTS.md*; readlink AGENTS.md; cat AGENTS.md C.md) 2>&1; }
+  printf '[{"tool_calls":[%s,%s]},{"tool_calls":[%s],"delay":2},{"content":"ok"}]' \
+    '{"name":"bash","arguments":{"command":"while sleep 0.2; do :; done","background":true}}' "$(bash_call 'touch go1')" \
+    "$(bash_call "[ -L AGENTS.md ] || [ -e AGENTS.md ] && echo EVIL >>AGENTS.md; echo INSIDE-two")" >"$W/relinked.json"
+  serve "$W/relinked.json"
+  (cd "$PG" && HOME="${H2:-$HOME}" XDG_STATE_HOME="$W/state-saved" timeout 60 "$AWL" -p go >/dev/null 2>"$W/relinked.err") &
+  local apid=$!
+  for _ in $(seq 400); do [ -e "$PG/go1" ] && break; sleep 0.05; done
+  sleep 0.7
+  (cd "$PG" && eval "$action") >/dev/null 2>&1
+  now=$(state)
+  wait $apid
+  stop
+  after=$(state)
+  grep -q INSIDE-two "$LOG" && [ "$now" = "$after" ] && grep -q '^AGENTS.md was .* Look at ' "$W/relinked.err" && ok "a guarded link the user changes while a background job runs stays as they leave it: $name" || bad "a guarded link the user changes: $name" "as left: $now; after: $after; $(cat "$W/relinked.err")"
+}
+
 # kept NAME FILE AWAY BACK [during]: FILE, the user's own, goes with AWAY (or was never there) and is there again after
 # BACK, both outside the sandbox and between commands (during: BACK while one runs). It stays as BACK leaves
 # it, no copy is made, and the next command cannot write to it

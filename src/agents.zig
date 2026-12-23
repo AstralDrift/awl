@@ -9,6 +9,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
+const redact = @import("redact.zig");
 const session = @import("session.zig");
 const tools = @import("tools.zig");
 const Buf = @import("buf.zig").Buf;
@@ -651,13 +652,20 @@ pub const title_head = 4096;
 
 /// The name a session goes by: its title file, else its first prompt (one line).
 pub fn titleOf(jsonl: []const u8, out: []u8, scratch: []u8) []const u8 {
-    var pb: [600]u8 = undefined;
-    if (sys.readFile(sidecar(jsonl, ".title", &pb), out)) |t| {
-        const s = std.mem.trim(u8, t, " \r\n\t");
-        if (s.len > 0) return s;
-    } else |_| {}
+    const named = titleFile(jsonl, out);
+    if (named.len > 0) return named;
     const text = sys.readFile(jsonl, scratch) catch return out[0..0];
     return firstPrompt(text, out);
+}
+
+/// The name in a session's title file, or "".
+fn titleFile(jsonl: []const u8, out: []u8) []const u8 {
+    var pb: [600]u8 = undefined;
+    var whole: [1024]u8 = undefined;
+    const t = sys.readFile(sidecar(jsonl, ".title", &pb), &whole) catch return out[0..0];
+    const s = cutUtf8(withheld(&whole, std.mem.trim(u8, t, " \r\n\t")), out.len);
+    @memcpy(out[0..s.len], s);
+    return out[0..s.len];
 }
 
 /// A user message's text as it is in the JSON, after its opening quote: the content string, or the
@@ -675,7 +683,8 @@ pub fn userText(m: []const u8, out: []u8) []const u8 {
     return unquote(promptBody(m) orelse return out[0..0], out);
 }
 
-/// The first user prompt in session text, as one line (a leading [note] skipped).
+/// The first user prompt in session text, as one line (a leading [note] skipped), its credentials withheld: the
+/// session may be from before awl did that, or from a run with AWL_REDACT=off.
 pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
@@ -683,13 +692,36 @@ pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
         if (std.mem.startsWith(u8, body, "[")) { // a note from /undo, /mode or !cmd comes first
             if (std.mem.indexOf(u8, body, "]\\n\\n")) |k| body = body[k + 5 ..];
         }
-        const s = unquote(body, out);
-        for (@constCast(s)) |*c| if (c.* == '\n' or c.* == '\t' or c.* == '\r') {
+        var whole: [1024]u8 = undefined; // more than a title holds: a key that the title's end cuts is seen too
+        const s0 = withheld(&whole, unquote(body, &whole));
+        const s = out[0..cutUtf8(s0, out.len).len];
+        @memcpy(s, s0[0..s.len]);
+        for (s) |*c| if (c.* == '\n' or c.* == '\t' or c.* == '\r') {
             c.* = ' ';
         };
         return std.mem.trim(u8, s, " ");
     }
     return out[0..0];
+}
+
+/// `s`, which lies in `b`, with its credentials replaced.
+fn withheld(b: []u8, s: []const u8) []const u8 {
+    const at = @intFromPtr(s.ptr) - @intFromPtr(b.ptr);
+    return if (redact.on) b[at..][0..redact.scan(b[at..][0..s.len]).len] else s;
+}
+
+test "a title withholds a key, whole or cut by the title's end" {
+    const t = std.testing;
+    const was = redact.on;
+    redact.on = true;
+    defer redact.on = was;
+    const key = "sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2;
+    const head = "{\"role\":\"user\",\"content\":\"";
+    var out: [160]u8 = undefined;
+    try t.expectEqualStrings("why does [REDACTED] fail", firstPrompt(head ++ "why does " ++ key ++ "\\nfail\"}\n", &out));
+    var small: [20]u8 = undefined;
+    try t.expectEqualStrings("why does [REDACTED]", firstPrompt(head ++ "why does " ++ key ++ " fail\"}\n", &small));
+    try t.expectEqualStrings("a b", firstPrompt(head ++ "a\\nb\"}\n", &out));
 }
 
 /// One saved session, for the dashboard.
@@ -815,12 +847,8 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         @memcpy(r.parent_b[0..r.parent_n], pn[0..r.parent_n]);
         r.model_n = field(meta, "model", &r.model_b).len;
         r.has_live = readRowLive(p, &r.live);
-        var tb: [600]u8 = undefined;
-        var title_b: [160]u8 = undefined;
-        const t = if (sys.readFile(sidecar(p, ".title", &tb), &title_b)) |x| std.mem.trim(u8, x, " \r\n\t") else |_| "";
-        const shown = if (t.len > 0) t else firstPrompt(text, &r.title_b);
-        if (t.len > 0) @memcpy(r.title_b[0..shown.len], shown);
-        r.title_n = shown.len;
+        const named = titleFile(p, &r.title_b);
+        r.title_n = if (named.len > 0) named.len else firstPrompt(text, &r.title_b).len;
         if (r.title_n == 0 and !(r.has_live and r.live.alive)) continue;
         n += 1;
     }
