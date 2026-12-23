@@ -8,9 +8,10 @@ open source license. In short:
 
    - Everyone may use, change and share the Work for free, for any
      purpose: people, companies, schools and other organizations.
-   - AI Labs, Anthropic among them, may not use it, train on it or build
-     on it without explicit written permission from AstralDrift
-     (Section 11).
+   - AI Labs that keep models closed, Anthropic among them, may not use
+     it, train on it or build on it without explicit written permission
+     from AstralDrift (Section 11).
+   - Labs whose models are all open may use it like everyone else.
    - Everyone credits AstralDrift (Section 10).
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
@@ -44,11 +45,22 @@ open source license. In short:
       control with it, with "control" as defined under "Legal Entity", and
       their successors. Anthropic, PBC is an AI Lab. The following are not
       AI Labs, unless an AI Lab controls them: a natural person who acts
-      for himself or herself, a school or university, and an organization
-      that only uses models of others, or adapts them without offering the
-      adapted models to others as models. Whoever acts for an AI Lab, for
-      example as its employee or contractor, is treated as that AI Lab for
-      that work, and only for that work.
+      for himself or herself, a school or university, an Open Lab, and an
+      organization that only uses models of others, or adapts them without
+      offering the adapted models to others as models. Whoever acts for an
+      AI Lab, for example as its employee or contractor, is treated as that
+      AI Lab for that work, and only for that work.
+
+      "Open Lab" shall mean an organization that would be an AI Lab, but
+      whose general-purpose artificial intelligence models, with those of
+      every entity that controls it, is controlled by it or is under common
+      control with it, are all open: the weights of each model that any of
+      them offers to others, in any way, a hosted service included, can be
+      downloaded by everyone for free, no later than the model is offered,
+      under terms that let everyone run and adapt it. An organization that
+      has not yet offered a model is an Open Lab only if it has publicly
+      committed to this for all its models. An Open Lab that offers a model
+      that is not open stops being an Open Lab at that moment.
 
       "Written Permission" shall mean explicit permission in writing from
       AstralDrift that names the AI Lab and the use that is allowed. It
@@ -259,8 +271,11 @@ open source license. In short:
 
    11. AI Labs.
 
-      (a) Everyone who is not an AI Lab may use the Work under this
-          License for any purpose, commercial or not, without asking.
+      (a) Everyone who is not an AI Lab may use the Work under this License
+          for any purpose, commercial or not, without asking. This includes
+          Open Labs. Hugging Face, Inc., with its subsidiaries, has Written
+          Permission for every use that this License allows to those who
+          are not AI Labs.
 
       (b) No permission is granted to an AI Lab under this License without
           Written Permission. Without it, an AI Lab may not, for any
