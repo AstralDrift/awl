@@ -15,6 +15,7 @@ awl log 3 --full         # whole thoughts, arguments and outputs (long ones are 
 awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
 awl log 3 --review       # a page: what changed, what ran after it, what the model was given, where it went
 awl log 3 --calls        # one list, a row each: also --thoughts, --files, --instructions
+awl log --repeats --here # what came back across this folder's sessions
 awl log --approvals      # approvals across saved sessions, candidates, -p refusals
 awl log --approvals DIR  # the same, from that folder of .jsonl files
 ```
@@ -64,6 +65,14 @@ The number under `#` is the call's place in the session, the same in every list.
 4. **Tokens and time.** `sent again`: each request holds every earlier output, so an output of 5k tokens followed by
    20 requests costs about 95k more. It is counted from the output's size (4 bytes a token) and the replies until the
    context was next cut: about, not exact. Cached tokens, which cost less, are shown beside the total.
+
+### Across sessions
+
+`awl log --repeats [DIR]` (with `--here`, a day, `--since`, `-n`) counts over sessions, five rows each: programs and Python
+modules that were missing (as the shell or Python said so), commands that failed more than once, files read more than once,
+the slowest commands. A suggestion follows only where the counts speak for one, the strongest fix first: a program missing in
+two sessions belongs in the project's setup, a command that failed three times over two sessions in a hook or CI if it is a
+check, a file of 16 KB or more read whole three times is worth splitting, a command of 30 s run three times wants a faster target.
 
 `awl log --approvals [DIR]` reads every session in the usual folder, or in `DIR`.
 `--here`, a day, `--since` and `-n` still narrow which files it opens.

@@ -23,6 +23,7 @@ const usage =
     \\       awl log SESSION [--full] [--json]
     \\       awl log SESSION --calls | --thoughts | --files | --instructions | --review [--full] [--json]
     \\       awl log --approvals [DIR]
+    \\       awl log --repeats [DIR] [--here] [--json]
     \\Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
     \\  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
     \\  --since DAY  sessions started that day or later
@@ -39,8 +40,9 @@ const usage =
     \\  --files         files changed with write or edit
     \\  --instructions  AGENTS.md, skills and prompt files: sent, or left out and why
     \\  --review        a page: what it was given, what changed, what ran after, what was repeated, time
-    \\Across sessions:
-    \\  --approvals  groups, candidate prefixes, and -p refusals (DIR: a folder of .jsonl files)
+    \\Across sessions (--here, a DAY, --since and -n narrow them; DIR: a folder of .jsonl files):
+    \\  --approvals  groups, candidate prefixes, and -p refusals
+    \\  --repeats    missing programs, commands that keep failing, files read most, slowest commands
     \\Times are local (TZ, else /etc/localtime). Colors only on a terminal, never with NO_COLOR.
     \\
 ;
@@ -1553,12 +1555,14 @@ fn isDir(p: []const u8) bool {
     return true;
 }
 
-fn showApprovals(o: *Buf, folder: []const u8, f: Filter) u8 {
-    var region = Buf.init(1 << 24);
+fn across(o: *Buf, folder: []const u8, f: Filter, opts: Opts, repeats: bool) u8 {
+    var region = Buf.init(1 << 28);
     defer region.free();
     _ = region.extend(0);
     var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
     var rep = Approvals{ .a = fba.allocator() };
+    var back = review.Repeats{ .a = fba.allocator() };
+    var n: usize = 0;
     var all = Buf.init(64 << 20);
     defer all.free();
     _ = names(folder, &all);
@@ -1584,12 +1588,15 @@ fn showApprovals(o: *Buf, folder: []const u8, f: Filter) u8 {
             cw.byte('}');
             if (!std.mem.endsWith(u8, head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], cw.items())) continue;
         }
-        if (f.limit) |lim| if (lim > 0 and rep.sessions == lim) break;
+        if (f.limit) |lim| if (lim > 0 and n == lim) break;
         if (!file.read(p)) continue;
         if (std.mem.indexOf(u8, file.text.items(), "\"role\":") == null and std.mem.indexOf(u8, file.text.items(), "\"awl\":") == null) continue;
-        rep.add(file.text.items());
+        n += 1;
+        if (repeats) back.add(file.text.items(), f.json) else rep.add(file.text.items());
     }
-    if (rep.sessions == 0) o.print("no sessions in {s}\n", .{folder}) else printApprovals(o, &rep);
+    if (n == 0) {
+        if (!repeats or !f.json) o.print("no sessions{s} in {s}\n", .{ if (repeats and (f.here != null or f.from != null)) " match" else "", folder });
+    } else if (repeats) back.print(o, opts, f.json) else printApprovals(o, &rep);
     flush(o, true);
     return 0;
 }
@@ -1602,6 +1609,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
     var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true) };
     var which: ?[]const u8 = null;
     var approvals = false;
+    var repeats = false;
     var view: ?review.View = null;
     var cwd_b: [4096]u8 = undefined;
     const now = sys.wallSec();
@@ -1618,6 +1626,8 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             opts.full = true;
         } else if (eq(u8, a, "--approvals")) {
             approvals = true;
+        } else if (eq(u8, a, "--repeats")) {
+            repeats = true;
         } else if (if (std.mem.startsWith(u8, a, "--")) std.meta.stringToEnum(review.View, a[2..]) else null) |v| {
             if (view) |x| if (x != v) return fail("one list at a time: --{s}, then {s}", .{ @tagName(x), a });
             view = v;
@@ -1648,22 +1658,23 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             return fail("one session at a time: \"{s}\", then \"{s}\"", .{ w, a });
         } else which = a;
     }
-    if (view) |v| if (which == null or approvals) return fail("--{s} needs one SESSION (`awl log` lists them, 1 is the newest)", .{@tagName(v)});
+    if (approvals and repeats) return fail("one at a time: --approvals or --repeats", .{});
+    if (view) |v| if (which == null or approvals or repeats) return fail("--{s} needs one SESSION (`awl log` lists them, 1 is the newest)", .{@tagName(v)});
     redact.on = !eq(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     out_color = opts.color;
     out_scrub = !f.json or sys.isatty(sys.stdout);
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse "";
-    if (d.len == 0 and !(approvals and which != null)) return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
+    if (d.len == 0 and !((approvals or repeats) and which != null)) return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
     var all = Buf.init(64 << 20);
     const count = if (d.len > 0) names(d, &all) else 0;
     var o = Buf.init(1 << 30);
     var file = File{};
 
-    if (approvals) {
+    if (approvals or repeats) {
         const folder = which orelse d;
-        if (which) |w| if (!isDir(w)) return fail("{s} is not a folder of session files (awl log --approvals DIR)", .{w});
-        return showApprovals(&o, folder, f);
+        if (which) |w| if (!isDir(w)) return fail("{s} is not a folder of session files (awl log {s} DIR)", .{ w, if (repeats) "--repeats" else "--approvals" });
+        return across(&o, folder, f, opts, repeats);
     }
 
     if (which) |w| {

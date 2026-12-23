@@ -8,8 +8,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 - `awl log SESSION --review`: a page on one session from its records: which commands ran after the last change to each
   file and how they ended, what the model was given, what was repeated, and which tool outputs cost most by being sent
-  again. `--calls`, `--thoughts`, `--files` and `--instructions` list one kind of thing, a row each. All
-  take `--json`
+  again. `--calls`, `--thoughts`, `--files` and `--instructions` list one kind of thing, a row each, and
+  `awl log --repeats` counts what came back across sessions. All take `--json`
   ([docs/log.md](docs/log.md#one-list-a-row-each), #237).
 - The session file records which `AGENTS.md`, prompt files and skills the model was given, and which were left out and
   why. An `AGENTS.md` that is left out because all of them together pass 24 KB, or that cannot be read, is now said at

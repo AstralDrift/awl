@@ -860,6 +860,180 @@ const Out = struct {
     }
 };
 
+pub const Repeats = struct {
+    a: std.mem.Allocator,
+    sessions: usize = 0,
+    calls: usize = 0,
+    missing: Table = .{},
+    cmds: Table = .{},
+    reads: Table = .{},
+
+    pub fn add(r: *Repeats, text: []const u8, json: bool) void {
+        var rd: log.Reader = undefined;
+        rd.init(text);
+        rd.clean = !json;
+        defer rd.deinit();
+        const a = rd.fba.allocator();
+        r.sessions += 1;
+        var cwd: []const u8 = "";
+        var asked: u64 = 0;
+        while (rd.next()) |e| switch (e.kind) {
+            .session => cwd = e.rec.str("cwd"),
+            .approval => asked += e.rec.num("ms") orelse 0,
+            .tool => {
+                const c = callOf(&e, 0, asked, a);
+                asked = 0;
+                if (!ran(c.status)) continue;
+                r.calls += 1;
+                if (eq(u8, c.tool, "read") and eq(u8, c.status, "ok")) {
+                    if (r.count(&r.reads, short(c.what, cwd))) |x| {
+                        x.bytes += result(e.text).len;
+                        if (std.mem.indexOf(u8, e.args, "\"offset\"") == null and std.mem.indexOf(u8, e.args, "\"limit\"") == null) x.bad += 1;
+                    }
+                }
+                if (!eq(u8, c.tool, "bash") or e.rec.has("then")) continue;
+                if (r.count(&r.cmds, std.mem.trim(u8, c.what, " \r\n\t"))) |x| {
+                    x.ms += c.ms orelse 0;
+                    x.max = @max(x.max, c.ms orelse 0);
+                    if (eq(u8, c.status, "failed")) {
+                        x.bad += 1;
+                        x.exit = c.exit;
+                    }
+                }
+                r.missingIn(result(e.text));
+            },
+            else => {},
+        };
+    }
+
+    fn count(r: *Repeats, t: *Table, name: []const u8) ?*Row {
+        const x = t.get(r.a, name, true) orelse return null;
+        x.n += 1;
+        if (x.seen != r.sessions) x.sessions += 1;
+        x.seen = r.sessions;
+        return x;
+    }
+
+    fn missingIn(r: *Repeats, out: []const u8) void {
+        if (std.mem.indexOf(u8, out, "not found") == null and std.mem.indexOf(u8, out, "No module named ") == null) return;
+        var it = std.mem.splitScalar(u8, out, '\n');
+        while (it.next()) |l| {
+            var b: [96]u8 = undefined;
+            const name = missingName(l, &b) orelse continue;
+            const x = r.missing.get(r.a, name, true) orelse continue;
+            if (x.bytes == r.calls) continue;
+            x.bytes = r.calls;
+            _ = r.count(&r.missing, name);
+        }
+    }
+
+    pub fn print(r: *Repeats, o: *Buf, opts: log.Opts, json: bool) void {
+        var p = Out{ .o = o, .opts = opts, .json = json };
+        if (!json) o.print("{d} session{s}, {d} tool call{s}\n", .{ r.sessions, pl(r.sessions), r.calls, pl(r.calls) });
+        for (r.missing.rows()) |*x| x.score = x.n;
+        sectionRows(&p, .missing, r.missing.top());
+        for (r.cmds.rows()) |*x| x.score = if (x.bad > 1) x.bad else 0;
+        sectionRows(&p, .failing, r.cmds.top());
+        for (r.reads.rows()) |*x| x.score = if (x.n > 1) x.n else 0;
+        sectionRows(&p, .read, r.reads.top());
+        for (r.cmds.rows()) |*x| x.score = if (x.max >= 1000) x.max else 0;
+        sectionRows(&p, .slow, r.cmds.top());
+        const lost = r.missing.lost + r.cmds.lost + r.reads.lost;
+        if (lost > 0 and !json) o.print("not counted: {d} calls, past 4096 different commands or files\n", .{lost});
+    }
+};
+
+const Section = enum { missing, failing, read, slow };
+
+fn sectionRows(p: *Out, kind: Section, rows: []Row) void {
+    const o = p.o;
+    if (!p.json) p.head(switch (kind) {
+        .missing => "programs and modules that were missing",
+        .failing => "commands that failed more than once",
+        .read => "files read more than once",
+        .slow => "slowest commands",
+    });
+    for (rows) |*x| {
+        if (p.json) {
+            p.begin(@tagName(kind));
+            p.str("name", x.name);
+            p.num("count", x.n);
+            p.num("sessions", x.sessions);
+            switch (kind) {
+                .missing => {},
+                .read => {
+                    p.num("whole", x.bad);
+                    p.num("bytes", x.bytes);
+                },
+                .failing, .slow => {
+                    p.num("failed", x.bad);
+                    p.num("exit", if (x.exit) |v| v else null);
+                    p.num("ms", x.ms);
+                    p.num("longest_ms", x.max);
+                },
+            }
+            o.add("}\n");
+            continue;
+        }
+        var b: [24]u8 = undefined;
+        var l = Buf.init(4096);
+        defer l.free();
+        switch (kind) {
+            .missing => l.print("  {d}x", .{x.n}),
+            .failing => l.print("  {d} of {d}", .{ x.bad, x.n }),
+            .read => l.print("  {d}x, ~{s} tokens", .{ x.n, fmtTokens(x.bytes / 4, b[0..16]) }),
+            .slow => l.print("  {s}, ran {d}x", .{ log.fmtDur(x.max, &b), x.n }),
+        }
+        l.print(" in {d} session{s}", .{ x.sessions, pl(x.sessions) });
+        cell(o, l.items(), switch (kind) {
+            .missing => 22,
+            .failing => 26,
+            .read => 36,
+            .slow => 34,
+        });
+        o.add("  ");
+        const left: usize = switch (kind) {
+            .missing => width - 24,
+            .failing => width - 28,
+            .read => width - 38,
+            .slow => width - 36,
+        };
+        if (kind == .read) {
+            p.tail(x.name, left);
+            o.byte('\n');
+        } else p.rest(x.name, left);
+    }
+    if (p.json) return;
+    if (rows.len == 0) return o.add("  none\n");
+    for (rows) |*x| if (suggestion(kind, x)) |t| return p.row("  Suggestion: {s}: {s}", .{ t, x.name });
+}
+
+fn suggestion(kind: Section, x: *const Row) ?[]const u8 {
+    return switch (kind) {
+        .missing => if (x.sessions > 1) "add it to the project's setup" else null,
+        .failing => if (x.bad > 2 and x.sessions > 1) "if it is a check, run it in a hook or CI" else null,
+        .read => if (x.bad > 2 and x.bytes / x.n >= 16 << 10) "split the file (often read whole)" else null,
+        .slow => if (x.n > 2 and x.max >= 30_000) "make a faster target of it" else null,
+    };
+}
+
+fn missingName(l0: []const u8, b: []u8) ?[]const u8 {
+    const l = std.mem.trim(u8, l0, " \r\t");
+    const module = "No module named ";
+    if (std.mem.indexOf(u8, l, module)) |i| {
+        if (i > 0 and !std.mem.endsWith(u8, l[0..i], ": ")) return null;
+        const m = std.mem.trimStart(u8, l[i + module.len ..], "'\"");
+        var n: usize = 0;
+        while (n < m.len and (std.ascii.isAlphanumeric(m[n]) or m[n] == '_' or m[n] == '.')) n += 1;
+        return if (n == 0) null else cat(b, "Python module ", m[0..n]);
+    }
+    const cut = if (std.mem.endsWith(u8, l, ": command not found")) l[0 .. l.len - ": command not found".len] else if (std.mem.endsWith(u8, l, ": not found") and std.mem.indexOf(u8, l, "sh: ") != null) l[0 .. l.len - ": not found".len] else return null;
+    const at = std.mem.lastIndexOf(u8, cut, ": ") orelse return null;
+    const name = cut[at + 2 ..];
+    if (name.len == 0 or name.len > 80 or std.mem.indexOfAny(u8, name, " \t\"'") != null) return null;
+    return cat(b, "", name);
+}
+
 fn cat(b: []u8, x: []const u8, y: []const u8) []const u8 {
     @memcpy(b[0..x.len], x);
     const n = @min(y.len, b.len - x.len);
@@ -878,6 +1052,17 @@ test "lastPart: a pipe or several commands have only the last part's exit code" 
         errdefer std.debug.print("{s}\n", .{c});
         try tst.expect(!lastPart(c));
     }
+}
+
+test "missingName: what a shell or Python says is not there" {
+    var b: [96]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "bash: line 1: rg: command not found", "rg" },
+        .{ "/bin/sh: 1: hexdump: not found", "hexdump" },
+        .{ "ModuleNotFoundError: No module named 'numpy.fft'", "Python module numpy.fft" },
+        .{ "/usr/bin/python3: No module named pytest", "Python module pytest" },
+    }) |c| try tst.expectEqualStrings(c[1], missingName(c[0], &b).?);
+    for ([_][]const u8{ "404: not found", "old_string not found in a.zig", "say No module named x", ": command not found", "bash: line 1: a b: command not found" }) |l| try tst.expect(missingName(l, &b) == null);
 }
 
 test "mentions, short, result, sameButNumbers" {
@@ -1041,4 +1226,31 @@ test "a session from before the records: what is not known is said" {
         \\{"type":"call","n":3,"t":null,"ms":null,"tool":"write","status":"ok","what":"b"}
         \\
     );
+}
+
+test "repeats: counts over sessions, a suggestion only where they speak for one" {
+    var mem: [2 << 20]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&mem);
+    var r = Repeats{ .a = fba.allocator() };
+    r.add(fixture, false);
+    r.add(fixture, false);
+    var z = log.Zone{};
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    r.print(&o, .{ .zone = &z }, false);
+    try tst.expectEqualStrings(
+        \\2 sessions, 16 tool calls
+        \\programs and modules that were missing
+        \\  4x in 2 sessions      rg
+        \\  Suggestion: add it to the project's setup: rg
+        \\commands that failed more than once
+        \\  4 of 4 in 2 sessions      pytest a.py
+        \\  Suggestion: if it is a check, run it in a hook or CI: pytest a.py
+        \\files read more than once
+        \\  4x, ~8 tokens in 2 sessions         a.py
+        \\slowest commands
+        \\  2.0s, ran 4x in 2 sessions        pytest a.py
+        \\  2.0s, ran 2x in 2 sessions        pytest a.py | tail; cat AGENTS.md
+        \\
+    , o.items());
 }

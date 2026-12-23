@@ -3669,7 +3669,7 @@ got=$(XDG_STATE_HOME=$W/lg/state "$AWL" log -g "$(head -c 257 /dev/zero | tr '\0
 [ "$got" = "awl log: -g takes at most 256 bytes" ] || { u=1; echo "  awl log -g (257 bytes) -> $got"; }
 [ $u = 0 ] && ok "awl log, used wrongly: one line that says what is wrong, exit 2" || bad "awl log usage errors" "see above"
 
-# 8e5c2. `awl log SESSION --instructions | --calls | --files | --review` over a run
+# 8e5c2. `awl log SESSION --instructions | --calls | --files | --review` and `awl log --repeats`, over a run
 # with git trees (AWL_CHANGES=on) in a folder whose second AGENTS.md is past the 24 KB limit. The user is told
 # of that file, and the request holds what it held before: the first file, and the line that names the second.
 mkdir -p "$W/rv/proj/api" "$W/rv/cfg/awl"
@@ -3743,6 +3743,11 @@ assert [(x["path"], x["by"], x["commands_after"]) for x in c] == [("last.txt", "
 assert c[0]["last"] is None and c[1]["last_naming_it"]["what"] == "bash a.sh" and c[1]["last_naming_it"]["same_files_as_the_end"] is None, c
 assert [x["kind"] for x in by["repeated"]] == ["same_failure"] and len(by["instruction"]) == 3 and len(by["tokens"]) == len(by["time"]) == 1, r
 EOF
+got=$(cd "$W/rv/proj/api" && rv --repeats --here | sed -n '/^commands that/q;p')
+want="1 session, 8 tool calls
+programs and modules that were missing
+  1x in 1 session       nosuchtool-e2e"
+[ "$got" = "$want" ] && [ "$(cd "$W" && rv --repeats --here)" = "no sessions match in $W/rv/state/awl/sessions" ] && ok "awl log --repeats --here: what came again in this folder's sessions" || bad "awl log --repeats" "$got"
 # without trees nothing but the order of events is known, and under -p none are taken unasked
 serve "$W/rv.json"
 rm -f "$W"/rv/proj/api/*.txt "$W/rv/proj/api/a.sh"
@@ -3750,7 +3755,7 @@ rvrun off state2
 stop
 grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | sed -n 4p)
 [ "$got" = "  by the order of events: the state of the files was not recorded" ] && ok "awl -p takes no trees by itself; the review says it goes by the order of events" || bad "review without trees" "$got"
-got=$(for a in "--review" "1 --calls --files" "1 --calls --approvals"; do
+got=$(for a in "--review" "1 --calls --files" "1 --calls --repeats" "--approvals --repeats" "--repeats /nonexistent"; do
   # shellcheck disable=SC2086
   rv $a
   echo "$?"
@@ -3760,6 +3765,10 @@ want='awl log: --review needs one SESSION (`awl log` lists them, 1 is the newest
 awl log: one list at a time: --calls, then --files
 2
 awl log: --calls needs one SESSION (`awl log` lists them, 1 is the newest)
+2
+awl log: one at a time: --approvals or --repeats
+2
+awl log: /nonexistent is not a folder of session files (awl log --repeats DIR)
 2'
 [ "$got" = "$want" ] && ok "awl log: the new options, used wrongly: one line that says what is wrong, exit 2" || bad "awl log new options" "$(diff <(echo "$want") <(echo "$got"))"
 
@@ -3989,7 +3998,7 @@ lines = [
      "tool_calls": [call("bash", {"command": "echo" + E}), call("write" + E, {"path": "a" + E}), call("x" + E, {})]},
     {"awl": "approval", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "for": "command" + E, "answer": "prefix" + E, "by": "user", "prefix": "echo" + E},
     {"awl": "tool", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "tool": "bash", "status": "ok", "exit": 0, "by": "user" + E},
-    {"role": "tool", "tool_call_id": "c", "content": "out" + E + "\nbash: line 1: " + E.replace(" ", "") + ": command not found"},
+    {"role": "tool", "tool_call_id": "c", "content": "out" + E + "\nbash: line 1: " + E.split("\r")[0] + ": command not found"},
     {"awl": "tool", "t": "2026-12-12T10:00:03.000Z", "ms": 5, "tool": "write" + E, "status": "refused", "by": "sandbox" + E},
     {"role": "tool", "tool_call_id": "c", "content": "not written" + E},
     {"awl": "tool", "t": "2026-12-12T10:00:03.000Z", "ms": 5, "tool": "x" + E, "status": "odd" + E},
@@ -4002,7 +4011,7 @@ lines = [
 ]
 open(sys.argv[1], "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines) + "raw \x1b[2J \x9b line\n")
 EOF
-for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0" "1 --calls" "1 --calls --full" "1 --thoughts" "1 --thoughts --full" "1 --instructions" "1 --review" "1 --review --full"; do
+for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0" "1 --calls" "1 --calls --full" "1 --thoughts" "1 --thoughts --full" "1 --instructions" "1 --review" "1 --review --full" "--repeats"; do
   # shellcheck disable=SC2086
   XDG_STATE_HOME=$W/inj/state TZ=UTC "$AWL" log $a >"$W/inj/out" 2>&1
   python3 - "$W/inj/out" <<'EOF' && ok "awl log $a: no control bytes and no forged line from a session's text" || bad "awl log $a prints a session's control bytes" "$(head -c 300 "$W/inj/out" | od -c | head -5)"
