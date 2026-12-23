@@ -1,122 +1,187 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
-const ui = @import("ui.zig");
+const look = @import("look.zig");
+const Buf = @import("buf.zig").Buf;
 
-const frames = @embedFile("vector.frames");
-const count = 18;
-const step = 50 * std.time.ns_per_ms;
-pub const reserve = "\r\n" ** 7;
-pub var palette = Palette{};
+const data = @embedFile("vector.frames");
+pub const frames = 18;
+const mark = frames;
+pub const step = 50 * std.time.ns_per_ms;
+pub const rows = 7;
+pub const answer_ns = 250 * std.time.ns_per_ms;
+const id = 6387564;
 
-pub const Palette = struct {
-    light: bool = false,
-    background: u24 = 0x1a1b26,
-    foreground: u24 = 0xc0caf5,
+pub const question = std.fmt.comptimePrint("\x1b_Gi={d},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\", .{id});
 
-    pub fn set(self: *Palette, key: []const u8, value: []const u8) void {
-        if (std.mem.eql(u8, key, "mode")) self.light = std.mem.eql(u8, value, "light");
-        const h = std.mem.trimStart(u8, value, "#");
-        if (h.len != 6) return;
-        const rgb = std.fmt.parseInt(u24, h, 16) catch return;
-        if (std.mem.eql(u8, key, "background")) self.background = rgb;
-        if (std.mem.eql(u8, key, "foreground") or std.mem.eql(u8, key, "bright_foreground")) self.foreground = rgb;
-    }
-
-    fn mix(a: u24, b: u24, weight: u32) u24 {
-        var result: u24 = 0;
-        inline for (.{ 0, 8, 16 }) |shift| {
-            const x: u32 = (a >> shift) & 255;
-            const y: u32 = (b >> shift) & 255;
-            result |= @as(u24, @intCast((x * (100 - weight) + y * weight + 50) / 100)) << shift;
-        }
-        return result;
-    }
-
-    fn tint(self: Palette, png: []u8) void {
-        const fg = self.foreground;
-        const bg = self.background;
-        const colors = [_]u24{ 0, fg, mix(fg, bg, 28), mix(fg, bg, if (self.light) 51 else 57), if (self.light) 0x1b2130 else mix(bg, 0, 46), 0xffb42e, 0x10151f, 0xffcf79, mix(fg, 0xffffff, 45) };
-        for (colors, 0..) |c, i| std.mem.writeInt(u24, png[41 + 3 * i ..][0..3], c, .big);
-        std.mem.writeInt(u32, png[68..72], std.hash.Crc32.hash(png[37..68]), .big);
-    }
-};
-
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
+pub const Mode = enum { auto, vector, ascii, text, off };
+pub fn mode() Mode {
+    return std.meta.stringToEnum(Mode, sys.getenv("AWL_WELCOME") orelse "") orelse .auto;
 }
 
-pub fn enabled(mode: []const u8) bool {
-    if (ui.no_color or !ui.color or sys.termRows() < 18 or sys.termCols() < 40) return false;
+pub fn wanted() bool {
+    const m = mode();
+    if (m != .auto and m != .vector or look.mono) return false;
     const term = sys.getenv("TERM") orelse "";
-    if (eq(term, "dumb")) return false;
-    if (eq(mode, "vector")) return true;
-    if (!eq(mode, "auto") and !eq(mode, "on")) return false;
-    if (sys.getenv("TMUX") != null or sys.getenv("STY") != null or sys.getenv("SSH_CONNECTION") != null) return false;
-    return eq(term, "xterm-ghostty") or eq(term, "xterm-kitty");
+    for ([_][]const u8{ "tmux", "screen", "linux", "dumb" }) |x| if (std.mem.startsWith(u8, term, x)) return false;
+    if (sys.getenv("TMUX") != null or sys.getenv("STY") != null) return false;
+    return m == .vector or sys.getenv("SSH_CONNECTION") == null;
 }
 
-fn decode(index: usize, buf: *[2800]u8) ![]u8 {
-    var it = std.mem.tokenizeScalar(u8, frames, '\n');
+const Palette = [14]look.Rgb;
+const alpha = [_]u8{0} ++ [_]u8{255} ** 9 ++ [_]u8{128} ** 4;
+fn palette() Palette {
+    const c = look.ground();
+    const white = look.Rgb{ 255, 255, 255 };
+    const light = !look.dark();
+    const brow = if (light) c.fg else mix(c.fg, white, 25);
+    const cheek = mix(brow, c.bg, 28);
+    const shade = mix(brow, c.bg, if (light) 51 else 57);
+    const amber = look.Rgb{ 0xff, 0xb4, 0x2e };
+    return .{
+        .{ 0, 0, 0 },
+        brow,
+        cheek,
+        shade,
+        if (light) .{ 0x1b, 0x21, 0x30 } else mix(c.bg, .{ 0, 0, 0 }, 46),
+        amber,
+        .{ 0x10, 0x15, 0x1f },
+        .{ 0xff, 0xcf, 0x79 },
+        mix(brow, white, 45),
+        if (light) .{ 0xb9, 0x74, 0x12 } else amber,
+        brow,
+        cheek,
+        shade,
+        amber,
+    };
+}
+
+fn mix(a: look.Rgb, b: look.Rgb, weight: u32) look.Rgb {
+    var c: look.Rgb = undefined;
+    for (&c, a, b) |*x, p, q| x.* = @intCast((@as(u32, p) * (100 - weight) + @as(u32, q) * weight + 50) / 100);
+    return c;
+}
+
+fn image(index: usize) []const u8 {
+    var at: usize = 0;
     var i: usize = 0;
-    while (it.next()) |s| : (i += 1) {
-        if (i != index) continue;
-        const decoder = std.base64.standard.Decoder;
-        const n = try decoder.calcSizeForSlice(s);
-        if (n > buf.len or n < 72) return error.InvalidFrame;
-        try decoder.decode(buf[0..n], s);
-        return buf[0..n];
+    while (true) : (i += 1) {
+        const n = std.mem.readInt(u16, data[at..][0..2], .little);
+        if (i == index) return data[at + 2 ..][0..n];
+        at += 2 + n;
     }
-    return error.InvalidFrame;
 }
 
-pub const Animation = struct {
-    start: u64,
-    rows: u16,
-    cols: u16,
-    id: u32,
+fn chunk(b: *Buf, name: *const [4]u8, body: []const u8) void {
+    var n: [4]u8 = undefined;
+    std.mem.writeInt(u32, &n, @intCast(body.len), .big);
+    b.add(&n);
+    const at = b.len;
+    b.add(name);
+    b.add(body);
+    std.mem.writeInt(u32, &n, std.hash.Crc32.hash(b.items()[at..]), .big);
+    b.add(&n);
+}
 
-    pub fn init() Animation {
-        const now = sys.nowNs();
-        return .{ .start = now, .rows = sys.termRows(), .cols = sys.termCols(), .id = @as(u32, @truncate(now)) | 1 };
-    }
+fn png(b: *Buf, index: usize, colors: Palette) void {
+    b.add("\x89PNG\r\n\x1a\n");
+    chunk(b, "IHDR", &.{ 0, 0, 0, 160, 0, 0, 0, 108, 8, 3, 0, 0, 0 });
+    chunk(b, "PLTE", @ptrCast(&colors));
+    chunk(b, "tRNS", &alpha);
+    chunk(b, "IDAT", image(index));
+    chunk(b, "IEND", "");
+}
 
-    pub fn timeout(self: Animation) i32 {
-        const elapsed = sys.nowNs() -| self.start;
-        if (elapsed >= count * step) return 0;
-        return @intCast((step - elapsed % step + std.time.ns_per_ms - 1) / std.time.ns_per_ms);
-    }
+fn send(b: *Buf, index: usize, colors: Palette, number: u32, quiet: u8, high: usize) void {
+    var p = Buf.init(4096);
+    defer p.free();
+    png(&p, index, colors);
+    b.print("\x1b_Ga=T,f=100,q={d},i={d},p=1,C=1,c={d},r={d};", .{ quiet, number, width(high), high });
+    const n = std.base64.standard.Encoder.calcSize(p.len);
+    _ = std.base64.standard.Encoder.encode(b.extend(n), p.items());
+    b.add("\x1b\\");
+}
 
-    pub fn draw(self: Animation, finish: bool) bool {
-        if (sys.termRows() != self.rows or sys.termCols() != self.cols) return false;
-        const n = if (finish) count else @min(count, (sys.nowNs() -| self.start) / step);
-        if (n == 0) return true;
-        var p = [_]linux.pollfd{.{ .fd = sys.stdout, .events = linux.POLL.OUT, .revents = 0 }};
-        if (linux.poll(&p, 1, 0) != 1 or p[0].revents & linux.POLL.OUT == 0) return false;
-        var pixels: [2800]u8 = undefined;
-        const png = decode(n - 1, &pixels) catch return false;
-        palette.tint(png);
-        var packet: [4096]u8 = undefined;
-        const header = std.fmt.bufPrint(&packet, "\x1b7\x1b[7A\r\x1b[2C\x1b_Ga=T,f=100,q=2,C=1,i={d},p=1,c=20,r=7;", .{self.id}) catch return false;
-        const body = std.base64.standard.Encoder.encode(packet[header.len..], png);
-        const end = header.len + body.len;
-        @memcpy(packet[end..][0..4], "\x1b\\\x1b8");
-        ui.write(packet[0 .. end + 4]);
-        return n < count;
-    }
-};
+fn width(high: usize) usize {
+    var ws: std.posix.winsize = undefined;
+    const known = linux.errno(linux.ioctl(sys.stdout, linux.T.IOCGWINSZ, @intFromPtr(&ws))) == .SUCCESS and ws.xpixel >= ws.col and ws.ypixel >= ws.row and ws.col > 0 and ws.row > 0;
+    const cell = if (known) [2]usize{ ws.xpixel / ws.col, ws.ypixel / ws.row } else [2]usize{ 1, 2 };
+    return std.math.clamp((high * cell[1] * 160 + cell[0] * 54) / (cell[0] * 108), high, high * 4);
+}
 
-test "Vector frames fit a single Kitty packet and recoloring preserves the PNG" {
-    var buf: [2800]u8 = undefined;
-    for (0..count) |i| {
-        const png = try decode(i, &buf);
-        try std.testing.expectEqualStrings("PLTE", png[37..41]);
-        try std.testing.expectEqual(27, std.mem.readInt(u32, png[33..37], .big));
-        const pal = Palette{ .light = true, .foreground = 0x4c4f69 };
-        pal.tint(png);
-        try std.testing.expectEqual(pal.foreground, std.mem.readInt(u24, png[44..47], .big));
-        try std.testing.expectEqual(0x10151f, std.mem.readInt(u24, png[59..62], .big));
-        try std.testing.expectEqual(std.hash.Crc32.hash(png[37..68]), std.mem.readInt(u32, png[68..72], .big));
+pub fn paint(b: *Buf, t: usize, up: usize) void {
+    b.print("\x1b[?2026h\x1b7\x1b[{d}A\r", .{up});
+    send(b, t - 1, palette(), id, 0, rows);
+    b.add("\x1b8\x1b[?2026l");
+}
+
+const corner_rows = 3;
+const Place = struct { row: usize, col: usize, colors: Palette };
+var place: ?Place = null;
+
+pub fn corner(b: *Buf, h: usize, w: usize, used: [corner_rows]usize) void {
+    const wide = width(corner_rows);
+    const fits = look.graphics and h >= 18 and w >= 60 and std.mem.max(usize, &used) + wide + 4 <= w;
+    if (!fits) return b.add(hide());
+    const next = Place{ .row = h - corner_rows, .col = w - wide, .colors = palette() };
+    if (place) |p| if (std.meta.eql(p, next)) return;
+    place = next;
+    b.print("\x1b[{d};{d}H", .{ next.row, next.col });
+    send(b, mark, next.colors, id + 1, 2, corner_rows);
+}
+
+pub fn hide() []const u8 {
+    if (place == null) return "";
+    place = null;
+    return std.fmt.comptimePrint("\x1b_Ga=d,d=I,q=2,i={d}\x1b\\", .{id + 1});
+}
+
+test "every picture is a whole PNG in one small packet, with dark pupils on any ground" {
+    const t = std.testing;
+    defer look.pretend(null, .{ 200, 200, 200 });
+    var end: usize = 0;
+    for (0..frames + 1) |i| end += 2 + image(i).len;
+    try t.expectEqual(data.len, end);
+    for ([_][2]look.Rgb{ .{ .{ 0x1a, 0x1b, 0x26 }, .{ 0xa9, 0xb1, 0xd6 } }, .{ .{ 0xef, 0xf1, 0xf5 }, .{ 0x4c, 0x4f, 0x69 } } }) |c| {
+        look.pretend(c[0], c[1]);
+        const p = palette();
+        try t.expectEqual(look.Rgb{ 0x10, 0x15, 0x1f }, p[6]);
+        try t.expect(look.contrast(p[1], c[0]) > 4.5);
+        try t.expect(look.contrast(p[5], p[6]) > 7);
+        try t.expect(look.contrast(p[5], p[4]) > 7);
+        try t.expect(look.contrast(p[9], c[0]) > 3);
+        var b = Buf.init(16 << 10);
+        defer b.free();
+        for (0..frames + 1) |i| {
+            b.truncate(0);
+            png(&b, i, p);
+            try t.expectEqualStrings("PLTE", b.items()[37..41]);
+            try t.expectEqualSlices(u8, &p[1], b.items()[44..47]);
+            try t.expectEqual(std.hash.Crc32.hash(b.items()[37..83]), std.mem.readInt(u32, b.items()[83..87], .big));
+            b.truncate(0);
+            paint(&b, @max(i, 1), 9);
+            try t.expect(b.len < 2048);
+        }
     }
-    try std.testing.expectError(error.InvalidFrame, decode(count, &buf));
+}
+
+test "the corner owl is drawn once, taken away when text needs the room, and drawn again" {
+    const t = std.testing;
+    look.graphics = true;
+    defer look.graphics = false;
+    var b = Buf.init(16 << 10);
+    defer b.free();
+    corner(&b, 40, 100, .{ 0, 30, 60 });
+    try t.expect(std.mem.startsWith(u8, b.items(), "\x1b[37;"));
+    b.truncate(0);
+    corner(&b, 40, 100, .{ 0, 40, 60 });
+    try t.expectEqual(@as(usize, 0), b.len);
+    corner(&b, 40, 100, .{ 0, 95, 60 });
+    try t.expectEqualStrings("\x1b_Ga=d,d=I,q=2,i=6387565\x1b\\", b.items());
+    b.truncate(0);
+    corner(&b, 40, 100, .{ 0, 95, 60 });
+    try t.expectEqual(@as(usize, 0), b.len);
+    corner(&b, 40, 100, .{ 0, 5, 60 });
+    try t.expect(b.len > 500 and b.len < 2048);
+    try t.expect(hide().len > 0 and hide().len == 0);
 }

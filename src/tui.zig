@@ -49,8 +49,9 @@ pub fn restore() void {
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
+    ui.sceneEnd();
     var kb: [256]u8 = undefined;
-    while (look.waiting and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break;
+    while ((look.waiting or look.graphics_waits > 0) and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break;
     sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
     out("\x1b[?2004l\x1b[?1004l\x1b[?25h\x1b[0m");
@@ -58,6 +59,7 @@ pub fn restore() void {
 }
 
 const look = @import("look.zig");
+const vector = @import("vector.zig");
 
 fn readKeys(b: []u8) !usize {
     const n = try sys.read(sys.stdin, b);
@@ -119,6 +121,7 @@ fn leaveFull() void {
     if (!screen.on) return;
     screen.on = false;
     ui.redraw = null;
+    out(vector.hide());
     out(mouse_off ++ "\x1b[?25h\x1b[?1049l");
     const t = screen.all();
     out(t);
@@ -283,11 +286,17 @@ fn selected() bool {
 /// What background work finished while the prompt sat empty (Editor.woken), for the turn it starts.
 var wake_note = Buf.init(tools.out_cap + 4096);
 
+pub fn takeKeys() void {
+    if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return;
+    have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
+    if (!have_orig) return;
+    sys.catchQuit(&restore);
+    setMode(true);
+}
+
 pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
-    have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
-    if (have_orig) sys.catchQuit(&restore);
     selcopy.start(); // copy on select: needs the focus reports (turned on after the welcome)
     sys.event_fd = selcopy.pollFd();
     sys.event = &selected;
@@ -399,13 +408,14 @@ fn gitBranch(ob: []u8) []const u8 {
 fn welcome() void {
     var b = Buf.init(16 << 10);
     defer b.free();
-    if (sys.getenv("AWL_WELCOME")) |v| if (std.mem.eql(u8, v, "off")) {
+    const art = vector.mode();
+    if (art == .off) {
         b.print("awl · {s} · /help", .{agent.cfg.model});
         return ui.raw(b.items());
-    };
+    }
     const fresh = !agent.resumed and agent.n_msgs <= 1;
     const owl = @import("owl.zig");
-    const ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
+    const ind: []const u8 = if (art == .ascii and fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
     if (ind.len > 0) {
         if (screen.on or ui.no_color) owl.print() else {
             for (0..owl.h) |_| ui.raw("");
@@ -413,6 +423,9 @@ fn welcome() void {
             ui.row_log = &play.?.under;
         }
         ui.raw("");
+    } else if (fresh and look.graphics_waits > 0 and !screen.on) {
+        play = .{ .vector = true, .rows = 0 };
+        ui.row_log = &play.?.under;
     }
     b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", agent.cfg.model });
     ui.raw(b.items());
@@ -470,11 +483,23 @@ const Play = struct {
     was: usize = 0,
     under: ui.RowLog = .{},
     low: usize = 0,
+    rows: usize = owl_.h,
+    vector: bool = false,
+    flying: bool = false,
 
+    fn frame(p: *const Play) usize {
+        return (sys.nowNs() -| p.t0) / p.pace();
+    }
+    fn pace(p: *const Play) u64 {
+        return if (p.vector) vector.step else owl_ns;
+    }
+    fn last(p: *const Play) usize {
+        return if (p.vector) vector.frames else owl_.frames;
+    }
     fn up(p: *const Play, e: *const Editor, prompt_rows: usize) ?usize {
         const w: usize = sys.termCols();
         if (w < owl_.w + 2 or p.under.n > p.under.cols.len) return null;
-        var n: usize = owl_.h;
+        var n: usize = p.rows;
         for (p.under.cols[0..p.under.n]) |c| n += ui.rowsNow(c, w);
         if (n + prompt_rows * ui.rowsNow(e.drawn_w, w) > sys.termRows()) return null;
         return n + e.upNow();
@@ -486,28 +511,63 @@ const owl_ns = 40 * std.time.ns_per_ms;
 fn owlPaint(t: usize) void {
     const p = &(play orelse return);
     const e = editor orelse return;
+    if (p.rows == 0 or t == p.was) return;
     var b = Buf.init(16 << 10);
     defer b.free();
-    if (p.up(e, p.low)) |up| owl_.paint(&b, t, p.was, up);
+    if (p.up(e, p.low)) |up| if (p.vector) {
+        vector.paint(&b, t, up);
+        look.graphics_waits += 1;
+        p.flying = true;
+    } else owl_.paint(&b, t, p.was, up);
     p.was = t;
     if (b.len > 0) sys.show(sys.stdout, b.items());
 }
 
 fn owlEnd() void {
-    owlPaint(owl_.frames);
+    if (play) |p| owlPaint(p.last());
     play = null;
+}
+
+fn owlAnswer() void {
+    if (!look.graphics_said) return;
+    look.graphics_said = false;
+    const p = &(play orelse return);
+    if (!p.vector) return;
+    p.flying = false;
+    if (p.rows > 0 and look.graphics) return;
+    if (look.graphics and p.t0 != 0 and sys.nowNs() -| p.t0 < vector.answer_ns and vectorRoom(p)) return;
+    play = null;
+    ui.scene = null;
+}
+
+fn vectorRoom(p: *Play) bool {
+    const e = editor orelse return false;
+    if (modal or ui.busy or !e.up or sys.termRows() < 18) return false;
+    p.rows = vector.rows + 1;
+    const up = p.up(e, p.low) orelse return false;
+    const below = ui.floor -| (1 + e.row);
+    var b = Buf.init(1024);
+    defer b.free();
+    b.add("\x1b[?2026h");
+    if (below > 0) b.print("\x1b[{d}B", .{below});
+    for (0..p.rows) |_| b.add("\r\n");
+    b.print("\x1b[{d}A\x1b[{d}L\x1b[{d}B\r\x1b[{d}C\x1b[?2026l", .{ below + up, p.rows, up, e.at_col });
+    sys.show(sys.stdout, b.items());
+    p.t0 = sys.nowNs();
+    return true;
 }
 
 fn owlDue() ?i32 {
     const p = play orelse return null;
+    if (p.rows == 0 or p.flying) return null;
     const gone = sys.nowNs() -| p.t0;
-    return @intCast((owl_ns - gone % owl_ns) / std.time.ns_per_ms + 1);
+    return @intCast((p.pace() - gone % p.pace()) / std.time.ns_per_ms + 1);
 }
 
 fn owlTick() void {
     const p = play orelse return;
-    const t = (sys.nowNs() -| p.t0) / owl_ns;
-    if (t >= owl_.frames) return ui.sceneEnd();
+    const t = p.frame();
+    if (t >= p.last()) return ui.sceneEnd();
     var waiting: c_int = 0;
     if (linux.errno(linux.ioctl(sys.stdout, linux.T.IOCOUTQ, @intFromPtr(&waiting))) == .SUCCESS and waiting > 0) return;
     owlPaint(t);
@@ -2536,7 +2596,7 @@ const Editor = struct {
     }
 
     fn byte(self: *Editor) ?u8 {
-        if (self.in_i == self.in_n) {
+        while (self.in_i == self.in_n) {
             // A Ctrl-C pressed just as a turn ended arrives as SIGINT: treat it as the key.
             if (screen.on) { // full screen: redraw when the window changes size
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
@@ -2551,7 +2611,7 @@ const Editor = struct {
                     if (redraw) fullDraw();
                 }
             } else while (!(http.wait(sys.stdin, if (owlDue()) |ms| ms else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
-                if (play != null) {
+                if (owlDue() != null) {
                     owlTick();
                     continue;
                 }
@@ -2564,15 +2624,22 @@ const Editor = struct {
                 _ = pollAgents();
                 self.render();
             }
-            if (owlDue() != null and !modal and (sys.nowNs() -| play.?.t0) / owl_ns > play.?.was) owlTick();
-            const n = readKeys(self.in) catch 0;
-            if (n == 0) return null;
-            keylog(self.in[0..n]);
-            self.in_n = n;
-            self.in_i = 0;
+            if (!self.fill()) return null;
+            if (owlDue() != null and !modal and play.?.frame() > play.?.was) owlTick();
         }
         self.in_i += 1;
         return self.in[self.in_i - 1];
+    }
+
+    fn fill(self: *Editor) bool {
+        look.graphics_said = false;
+        const colors = look.waiting;
+        const n = readKeys(self.in) catch 0;
+        self.in_i = 0;
+        self.in_n = if (n == 1 and self.in[0] == 0 and look.graphics_said and !colors) 0 else n;
+        if (n > 0) keylog(self.in[0..self.in_n]);
+        owlAnswer();
+        return n > 0;
     }
 
     /// At an empty prompt with background jobs or agents running, the wait wakes to look for one that finished.
@@ -2590,18 +2657,15 @@ const Editor = struct {
 
     /// See inBurst: more input is right behind the byte just read.
     fn burst(self: *Editor) bool {
-        if (self.in_i == self.in_n and inBurst("", burst_ms)) {
-            _ = self.byte() orelse return false;
-            self.in_i -= 1;
-        }
-        return inBurst(self.in[self.in_i..self.in_n], 0);
+        while (self.in_i == self.in_n and inBurst("", burst_ms)) if (!self.fill()) return false;
+        while (self.in_i < self.in_n and self.in[self.in_i] == 0) self.in_i += 1;
+        return self.in_i < self.in_n and inBurst(self.in[self.in_i..self.in_n], 0);
     }
 
     /// Next byte if one is already buffered or arrives within 30 ms (to split ESC from Alt-x).
     fn peekSoon(self: *Editor) ?u8 {
-        if (self.in_i == self.in_n) {
-            const ready = http.wait(sys.stdin, 30) catch false;
-            if (!ready) return null;
+        while (self.in_i == self.in_n) {
+            if (!(http.wait(sys.stdin, 30) catch false) or !self.fill()) return null;
         }
         return self.byte();
     }
@@ -2631,6 +2695,10 @@ const Editor = struct {
                 self.leave();
                 return "";
             };
+            if (c == 0) {
+                if (self.in_i == self.in_n) self.render();
+                continue;
+            }
             if (self.pasting and !(c == 3 and self.in_n == 1)) { // (Ctrl-C on its own: a key, the way out of a paste whose end never came)
                 if (paste.feed(c)) |t| self.insert(t) else self.pasteEnd();
                 if (self.in_i == self.in_n) self.render();
@@ -2860,7 +2928,10 @@ const Editor = struct {
         self.aside();
         // the editor gets the terminal as we found it
         out("\x1b[?2004l\x1b[?1004l");
-        if (screen.on) out(mouse_off);
+        if (screen.on) {
+            out(vector.hide());
+            out(mouse_off);
+        }
         _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
         var st: u32 = 0;
         const pid = linux.fork();

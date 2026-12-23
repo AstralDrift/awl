@@ -150,9 +150,9 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 
 - On start awl shows its version, the model, and the last conversation held in this folder or two
   hints. It adds a line when the project's AGENTS.md was loaded or commands are not sandboxed.
-  On supported terminals the prompt appears before the owl animates. Type immediately to skip
-  the motion. Set `AWL_WELCOME=text` to reclaim the seven rows or `AWL_WELCOME=off` for one line.
-  See [settings](settings.md) for terminal selection and the static ASCII option.
+  The prompt is ready first: type at once, or before it shows; Enter counts from the start. In a
+  terminal that can show pictures an owl then draws itself above it in 0.9 s and stays still
+  (`AWL_WELCOME`: see [settings](settings.md); `text` leaves it out, `ascii` is the owl made of characters).
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
   the context reset), the mode, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one row: done, stopped or failed, the number of calls, the files and lines

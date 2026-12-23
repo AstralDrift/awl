@@ -1,5 +1,6 @@
 const std = @import("std");
 const sys = @import("sys.zig");
+const vector = @import("vector.zig");
 
 pub const Role = enum {
     text,
@@ -181,12 +182,16 @@ pub fn tinted(t: Tint) bool {
     return t != .none and depth() == .full;
 }
 
-const ask = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c";
+const ask_colors = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\";
+const ask_end = "\x1b[c";
 pub var waiting = false;
 pub var cursor_row: ?usize = null;
 var cursor_asks: usize = 0;
 var asked = false;
-var part: [96]u8 = undefined;
+var part: [256]u8 = undefined;
+pub var graphics = false;
+pub var graphics_waits: usize = 0;
+pub var graphics_said = false;
 var part_n: usize = 0;
 
 pub fn question() []const u8 {
@@ -197,9 +202,14 @@ pub fn question() []const u8 {
         if (std.mem.indexOf(u8, term, x) != null) truecolor = true;
     }
     if (mono or !truecolor or std.mem.eql(u8, term, "dumb")) return "";
+    const first = !asked;
     waiting = true;
     asked = true;
-    return ask;
+    if (first and vector.wanted()) {
+        graphics_waits = 1;
+        return ask_colors ++ vector.question ++ ask_end;
+    }
+    return ask_colors ++ ask_end;
 }
 
 pub fn cursorQuestion() []const u8 {
@@ -267,12 +277,14 @@ fn answer(s: []const u8) ?usize {
         for (s[3..], 3..) |c, i| {
             if (c == 'c') {
                 waiting = false;
+                if (!graphics) graphics_waits = 0;
                 return i + 1;
             }
             if (!std.ascii.isDigit(c) and c != ';') return 0;
         }
         return null;
     }
+    if (s[1] == '_') return graphicsAnswer(s);
     if (s[1] != ']') return 0;
     if (s.len > 2 and s[2] != '1' and s[2] != '4') return 0;
     for (s[2..], 2..) |c, i| {
@@ -284,6 +296,19 @@ fn answer(s: []const u8) ?usize {
         if (c < 0x20 or i > part.len - 2) return 0;
     }
     return null;
+}
+
+fn graphicsAnswer(s: []const u8) ?usize {
+    if (graphics_waits == 0 or s.len < 3 or s[2] != 'G') return 0;
+    const end = std.mem.indexOf(u8, s, "\x1b\\") orelse return if (s.len < part.len) null else 0;
+    graphics_waits -= 1;
+    graphics = std.mem.endsWith(u8, s[0..end], ";OK");
+    graphics_said = true;
+    return end + 2;
+}
+
+pub fn ground() struct { bg: Rgb, fg: Rgb } {
+    return .{ .bg = bg orelse .{ 0x1a, 0x1b, 0x26 }, .fg = if (bg == null) .{ 0xc0, 0xca, 0xf5 } else fg };
 }
 
 fn learn(s: []const u8) void {
