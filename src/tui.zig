@@ -1408,7 +1408,7 @@ fn shell(cmd: []const u8) void {
         sys.tick = null;
         ui.endTurn();
     }
-    ui.tool("!", c);
+    ui.userTool(c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
     agent.withhold(&o);
     ui.toolOutput(o.items(), ok, (sys.nowNs() - t0) / std.time.ns_per_ms);
@@ -2305,7 +2305,7 @@ const help_marks = [_][2][]const u8{
     .{ "±", "a file changed" },
     .{ "+", "a file made" },
     .{ "►", "running now" },
-    .{ "&", "started in the background; its own row says how it ends" },
+    .{ "&", "runs in the background; its own row says how it ends" },
     .{ "✗", "failed; the lines that say why follow" },
     .{ "■", "not run, or stopped" },
     .{ "?", "a question to you" },

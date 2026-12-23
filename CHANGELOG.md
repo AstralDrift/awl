@@ -20,6 +20,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   in changes too, and a change of line endings shows as one.
 - A change that swaps one key for another is counted and said, the key still masked; so is one of only spaces and tabs or line ends.
 - What awl says of a call and of a background job comes from what awl knows, never from text in an output.
+- A window that changes size while awl works loses nothing that was printed, and the live rows are not left there twice.
+- A question's title says "this command line" or "this script of N lines", and counts no commands. A result shows the output's
+  last line as it is (`-5`, not `5`), and awl's own notes are not counted as output. `&` marks a command that ran into its time limit and goes on.
 - A background command leaves a row when it starts and one when it ends, a subagent one row with its answer
   behind `/expand`; the sentences meant for the model no longer show.
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.

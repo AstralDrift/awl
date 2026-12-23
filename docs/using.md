@@ -111,7 +111,7 @@ as the next prompt.
 awl draws inline, so the terminal keeps its scrollback and plain copy and paste. Replies stream
 with light markdown (headings, **bold**, `code`, bullets, task lists, quotes, rules, clickable
 links, code blocks without fence lines and in color, tables with aligned columns that wrap to fit). Rows
-break between words, at 100 columns in a wider window; a list item's later rows start under its text. These are real
+break between words, at 100 columns in a wider window; a list item's later rows start under its text, and a long line of code goes on under its first column. These are real
 line breaks, so prose copied with the mouse has them too: `/copy` copies the reply as the model wrote it. A long table
 appears when it is whole; until then the state line counts its rows. Each call is one row: a mark, what it did, to what, what came of it and how long it took.
 
@@ -121,7 +121,7 @@ appears when it is whole; until then the state line counts its rows. Each call i
 | `·` | something read or looked up |
 | `±` `+` | a file changed, a file made |
 | `►` | running now |
-| `&` | started in the background; its own row says how it ends |
+| `&` | runs in the background, started there or still going at its time limit; its own row says how it ends |
 | `✗` | failed: the lines of its output that say why follow (`/expand` shows all) |
 | `■` | not run: you said no, the mode refused it, or it was stopped |
 | `?` | a question to you |
@@ -136,7 +136,7 @@ and the time of the turn so far. Over that stands what runs now. A command that 
 changed at most once a second, and how many came (`214 lines so far`); after 10 s with none the state line says `last output 12s ago`,
 so slow and stuck look different. A request that failed says why, which try comes and when, and leaves one row.
 A question is a block with a yellow edge and its keys (`n` goes on without the call, `Esc` stops the task); answered, it leaves the call's own row.
-It says how many commands a command line holds, unless one holds others (`$(...)`). What is taller than the window stands above its keys,
+Its title says whether it is one command line or a script and of how many lines; it does not count commands, as only the shell knows them. What is taller than the window stands above its keys,
 which say how many rows it has: scroll up, as far as your terminal keeps them. When a long change is cut, `s` shows the rest.
 Under lines that look alike it says what differs: spaces and tabs, line ends, or a masked value. A window too small for the keys says so, and `y` does nothing there. The finished row takes the place of
 the live ones, and what is printed is not touched again. A command in the background leaves one row when it starts and one when it

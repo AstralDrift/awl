@@ -7,6 +7,7 @@ pub const margin = 3;
 pub const quote = 5;
 const object = 12;
 const time_cols = 7;
+const near = 80;
 
 pub fn measure(w: usize) usize {
     return @min(w -| 1, 103);
@@ -33,12 +34,14 @@ fn sgr(b: *Buf, r: Row, role: look.Role, st: look.Style) void {
 }
 
 pub fn row(b: *Buf, r: Row, w: usize) void {
-    const m = measure(w);
     var tb: [16]u8 = undefined;
     const time = if (r.ms) |ms| (if (r.clock) clock(&tb, ms / 1000) else secs(&tb, ms)) else "";
     var res: usize = 0;
     for (r.result) |p| res += fit.cols(p.s);
     const left = object + @as(usize, if (r.verb.len > 8) r.verb.len - 8 else 0);
+    const more = fit.cols(r.more);
+    const needs = left + fit.cols(r.text) + (if (more > 0) more + 14 else 2) + res + 2 + time_cols;
+    const m = if (needs <= near) @min(measure(w), near) else measure(w);
     const end = m -| time_cols;
     const show_time = m >= left + 20 + time_cols;
     const res_end = if (show_time) end else m;
@@ -54,7 +57,6 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     var col = margin + fit.cols(r.verb);
     while (col < left) : (col += 1) b.byte(' ');
     sgr(b, r, r.text_role, .{ .italic = r.italic });
-    const more = fit.cols(r.more);
     const text_room = if (more > 0 and room > more + 12) room - more - 2 else room;
     col += fit.addRow(b, r.text, text_room);
     if (more > 0 and room > more + 12) {
@@ -153,6 +155,9 @@ test "a row: columns, the measure, what gives way when it is narrow" {
     try tt.expectEqual(@as(usize, 59), fit.cols(b.items()));
     b.truncate(0);
     row(&b, r, 200);
+    try tt.expectEqual(@as(usize, 80), fit.cols(b.items()));
+    b.truncate(0);
+    row(&b, .{ .verb = "run", .text = "word " ** 30, .ms = 14200, .color = false }, 200);
     try tt.expectEqual(@as(usize, 103), fit.cols(b.items()));
     b.truncate(0);
     row(&b, r, 30);

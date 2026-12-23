@@ -670,7 +670,7 @@ fn breakLine() void {
         tline = false;
     }
     flushTable();
-    flushCode(true);
+    flushCode();
     if (lead and pend_n > 0) flushPend();
     endLine();
     lead = true;
@@ -1970,13 +1970,13 @@ fn tableRecords(text: []const u8, ncols: usize) void {
                 continue;
             }
             if (k == 0) {
-                put("   ");
+                prose("   ");
                 put(styBold(.strong));
                 plainCell(c);
                 put(reset());
                 put("\n");
             } else {
-                put("     ");
+                prose("     ");
                 put(sty(.quiet));
                 plainCell(head[k]);
                 put(":");
@@ -1995,8 +1995,12 @@ fn plainCell(c: []const u8) void {
 }
 
 fn rawTable(text: []const u8) void {
-    put(std.mem.trimEnd(u8, text, "\n"));
-    put("\n");
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (it.next()) |l| {
+        prose("   ");
+        put(l);
+        put("\n");
+    }
 }
 
 fn prose(indent: []const u8) void {
@@ -2065,9 +2069,14 @@ fn md(c: u8) void {
     }
     if (lead and pend_n == 0 and tbl.len > 0 and c != '|' and c != ' ') flushTable(); // the table ended
     if (cline) {
-        if (c != '\n' and cbuf.len < cbuf.cap) return cbuf.byte(c);
-        flushCode(c == '\n');
+        if (c != '\n' and (cbuf.len < cbuf.cap - 4 or c & 0xC0 == 0x80 and cbuf.len < cbuf.cap)) return cbuf.byte(c);
+        flushCode();
         if (c == '\n') return;
+        cline = true;
+        bol = false;
+        lead = false;
+        cbuf.truncate(0);
+        return cbuf.byte(c);
     }
     if (c == '\n') {
         const hp = std.mem.trimStart(u8, pend[0..pend_n], " ");
@@ -2182,17 +2191,28 @@ var code_state = lex.State{};
 var info: [24]u8 = undefined;
 var info_n: usize = 0;
 
-fn flushCode(end: bool) void {
+fn flushCode() void {
     if (!cline) return;
     cline = false;
-    row_buf.truncate(0);
-    row_buf.add("     ");
-    _ = @import("diff.zig").code(&row_buf, cbuf.items(), wide, code_lang, &code_state, .text, .none, null, false, color);
-    put(row_buf.items());
-    put(reset());
-    if (end) put("\n");
-    bol = end;
-    lead = end;
+    bol = true;
+    lead = true;
+    const line = cbuf.items();
+    const room = if (screen.on) line.len * 8 + 1 else @max(@as(usize, sys.termCols()) -| 6, 8);
+    var at: usize = 0;
+    while (true) {
+        var end = @min(line.len, at + room * 8);
+        while (end < line.len and end > at and line[end] & 0xC0 == 0x80) end -= 1;
+        row_buf.truncate(0);
+        if (screen.on) row_buf.add(screen.prose_mark);
+        row_buf.add("     ");
+        var st = code_state;
+        at += @import("diff.zig").code(&row_buf, line[at..end], room, code_lang, &st, .text, .none, null, false, color)[0];
+        put(row_buf.items());
+        put(reset());
+        put("\n");
+        if (at >= line.len) break;
+    }
+    lex.skip(line, code_lang, &code_state);
 }
 
 fn flushPend() void {
@@ -2340,7 +2360,7 @@ fn closeMessage() void {
         tline = false;
     }
     flushTable();
-    flushCode(true);
+    flushCode();
     if (lead and pend_n > 0) flushPend();
     endLine();
     lead = true;
@@ -2364,12 +2384,23 @@ var tool_name: [48]u8 = undefined;
 var tool_name_n: usize = 0;
 var tool_text = Buf.init(1 << 20);
 var tool_on = false;
+pub var backgrounded = false;
+var tool_back = false;
+var tool_mine = false;
 var tool_t0: u64 = 0;
 var calls: usize = 0;
 var turn_plus: usize = 0;
 var turn_minus: usize = 0;
 
+pub fn userTool(command: []const u8) void {
+    tool("!", command);
+    tool_mine = true;
+}
+
 pub fn tool(name: []const u8, text: []const u8) void {
+    tool_mine = false;
+    tool_back = backgrounded;
+    backgrounded = false;
     var sb: [160]u8 = undefined;
     const summary = sb[0..cut(text, sb.len).len];
     for (sb[0..summary.len], text[0..summary.len]) |*o, c| o.* = if (c == '\n') ' ' else c;
@@ -2399,8 +2430,7 @@ pub fn tool(name: []const u8, text: []const u8) void {
 const redact = @import("redact.zig");
 
 fn inBack() bool {
-    const name = tool_name[0..tool_name_n];
-    return (std.mem.eql(u8, name, "bash") or std.mem.eql(u8, name, "agent")) and std.mem.startsWith(u8, tool_text.items(), "&");
+    return tool_back and std.mem.startsWith(u8, tool_text.items(), "&");
 }
 
 fn callRow(b: []u8) ledger.Row {
@@ -2412,8 +2442,11 @@ fn callRow(b: []u8) ledger.Row {
         if (std.mem.lastIndexOf(u8, r.text, " (")) |i| r.text = r.text[0..i];
     } else if (std.mem.eql(u8, name, "bash")) {
         r.verb = if (ledger.isSearch(r.text) and f[1] == 0) "search" else "run";
-    } else if (std.mem.eql(u8, name, "!")) {
+    } else if (tool_mine) {
         r.verb = "you ran";
+    } else if (@import("tools.zig").verdict.status == .unknown) {
+        r.verb = "call";
+        r.text = name;
     } else if (std.mem.eql(u8, name, "todo")) {
         r.verb = "plan";
     } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i];
@@ -2519,17 +2552,18 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     begin();
     calls += 1;
     tool_on = false;
+    const tools = @import("tools.zig");
     defer {
         tool_name_n = 0;
         tool_text.truncate(0);
+        tools.said_to = null;
         dropChange();
         flush();
     }
-    const tools = @import("tools.zig");
     const head = if (std.mem.startsWith(u8, text, "[background ")) @min(tools.own_at, text.len) else 0;
     if (head > 0) background(text[0..head]);
     const name = tool_name[0..tool_name_n];
-    const mine = std.mem.eql(u8, name, "!"); // the user's own command
+    const mine = tool_mine;
     const bash = std.mem.eql(u8, name, "bash") or mine;
     var mb: [32]u8 = undefined;
     var r = callRow(&mb);
@@ -2543,12 +2577,19 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     }
     if (redact.on) tools.notes.truncate(redact.scan(tools.notes.items()).len);
     const own = tools.notes.items();
-    var body = std.mem.trimEnd(u8, text[head..], "\n");
+    const said_to = @max(head, @min(tools.said_to orelse text.len, text.len));
+    var body = std.mem.trimEnd(u8, text[head..said_to], "\n");
+    const notes_ = text[said_to..];
     if (!ok and std.mem.eql(u8, name, "agent")) if (std.mem.lastIndexOf(u8, body, "\n[subagent: ")) |i| {
         body = std.mem.trimEnd(u8, body[0..i], "\n");
     };
     var verdict: []const u8 = "";
-    if (bash and !ok) if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| {
+    if (tools.said_to != null) {
+        var it = std.mem.splitScalar(u8, notes_, '\n');
+        while (it.next()) |l| if (closing(l)) |v| {
+            verdict = v;
+        };
+    } else if (bash and !ok) if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| {
         if (closing(body[i + 1 ..])) |v| {
             verdict = v;
             body = std.mem.trimEnd(u8, body[0..i], "\n");
@@ -2605,8 +2646,9 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         turn_minus += c.facts.minus;
     } else {
         const looked = !bash or std.mem.eql(u8, r.verb, "search");
-        r.mark = if (looked) "·" else if (inBack()) "&" else "✓";
-        r.role = if (looked or inBack()) .quiet else .ok;
+        const goes_on = inBack() or bash and refused == .timeout;
+        r.mark = if (goes_on) "&" else if (looked) "·" else "✓";
+        r.role = if (looked or goes_on) .quiet else .ok;
         if (std.mem.eql(u8, name, "agent")) {
             r.mark = if (inBack()) "&" else "✓";
             r.role = if (inBack()) .quiet else .ok;
@@ -2625,7 +2667,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     r.keep = inBack();
 
     const whole = r.more.len > 0 and inFull();
-    var open = whole or (inFull() and total > 0) or (!ok and !none) or (mine and total > 0);
+    var open = whole or (inFull() and (total > 0 or std.mem.trim(u8, notes_, "\n").len > 0)) or (!ok and !none) or (mine and total > 0);
     if (change != null) open = whole or change_rows.len > 0 else if (ok and !mine and notices(own) > 0) open = true;
     sep(if (open) .open else .row);
     printRow(r);
@@ -2647,6 +2689,8 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         _ = keepOutput(text, false, false);
         var it = std.mem.splitScalar(u8, body, '\n');
         while (it.next()) |l| if (total > 0) outLine(l, if (ok) .quiet else .text, false);
+        it = std.mem.splitScalar(u8, notes_, '\n');
+        while (it.next()) |l| if (l.len > 0 and closing(l) == null) outLine(l, .quiet, false);
         return;
     }
     if (ok and !mine) {
@@ -2727,8 +2771,8 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
     if (std.mem.eql(u8, name, "read") and std.mem.startsWith(u8, own, "[lines ")) return own[1 .. std.mem.indexOfAny(u8, own, ";]") orelse own.len];
     if (std.mem.eql(u8, name, "bash") and !notice(tail) and tail.len > 0 and tail.len <= 64) {
         const n = plainText(b, tail);
-        const s = std.mem.trim(u8, b[0..n], " =-");
-        if (s.len > 0 and cellsOf(s) <= 32 and !ledger.isSearch(ledger.firstLine(tool_text.items())[0])) return s;
+        const s = b[0..n];
+        if (std.mem.trim(u8, s, " ").len > 0 and cellsOf(s) <= 32 and !ledger.isSearch(ledger.firstLine(tool_text.items())[0])) return s;
     }
     return std.fmt.bufPrint(b, "{d} line{s}", .{ total, if (total == 1) "" else "s" }) catch "";
 }
@@ -3104,31 +3148,6 @@ fn startsCommand(line: []const u8, i: usize) bool {
     return c == '|' and line[i - 1] != '|' and line[i - 1] != '>';
 }
 
-fn commands(s: []const u8) ?usize {
-    var n: usize = 0;
-    var quote: u8 = 0;
-    var starts = true;
-    var i: usize = 0;
-    while (i < s.len) : (i += 1) {
-        const c = s[i];
-        if (quote == 0 and i > 0 and startsCommand(s, i)) starts = true;
-        if (starts and std.mem.indexOfScalar(u8, " \t\r\n&|", c) == null) {
-            n += 1;
-            starts = false;
-        }
-        if (c == '\\' and quote != '\'') {
-            i += 1;
-            continue;
-        }
-        if (quote == 0 and std.mem.startsWith(u8, s[i..], "<<")) return null;
-        const opens = i + 1 < s.len and s[i + 1] == '(';
-        if (quote != '\'' and (c == '`' or (c == '$' and opens) or (quote == 0 and opens and (c == '<' or c == '>')))) return null;
-        if (quote == 0 and (c == '"' or c == '\'')) quote = c else if (c == quote) quote = 0;
-        if (quote == 0 and c == '\n') starts = true;
-    }
-    return if (quote == 0) n else null;
-}
-
 pub const Key = struct { key: []const u8, short: []const u8, long: []const u8 };
 const Form = enum { roomy, tight, least, none };
 pub const Question = struct {
@@ -3236,9 +3255,8 @@ fn askMake(q: *Question, w: usize) bool {
     defer hb.free();
     hb.add("? ");
     if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
-        const n = commands(q.text);
         const lines = std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1;
-        if (n == null and lines == 1) hb.add("Run this command line?") else if (n == null) hb.print("Run this script of {d} lines?", .{lines}) else if (n.? > 1) hb.print("Run these {d} commands?", .{n.?}) else hb.add("Run this command?");
+        if (lines == 1) hb.add("Run this command line?") else hb.print("Run this script of {d} lines?", .{lines});
     } else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
     const named = hb.len;
     if (change) |c| {
@@ -3482,8 +3500,8 @@ test "a table's columns line up under wide characters and signs; ---: aligns rig
         "   lexer  ❌ 🚀   120\n", "| Test | OK | Time |\n|---|---|---:|\n| 解析 | ✅ | 7 |\n| lexer | ❌ 🚀 | 120 |\n");
 }
 
-test "a reply's rows end between words, a list item's later rows under its text; code keeps its own" {
-    try expectMd(" ● • " ++ "alpha beta " ** 6 ++ "alpha\n     beta " ++ "alpha beta " ** 3 ++ "end\n     " ++ "x = 1; " ** 14 ++ "\n", "- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n");
+test "a reply's rows end between words, a list item's later rows under its text; a long line of code never starts at the edge" {
+    try expectMd(" ● • " ++ "alpha beta " ** 6 ++ "alpha\n     beta " ++ "alpha beta " ** 3 ++ "end\n     " ++ "x = 1; " ** 10 ++ "x = \n     1; " ++ "x = 1; " ** 3 ++ "\n", "- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n");
 }
 
 test "markdown-lite: links, rules, task items; brackets that are not links print as typed" {
@@ -3534,6 +3552,7 @@ fn stripSgr(s: []const u8) ![]const u8 {
 
 fn called(name: []const u8, text: []const u8, out: []const u8, ok: bool) void {
     @import("tools.zig").verdict = .{};
+    backgrounded = std.mem.startsWith(u8, out, "started background ");
     tool(name, text);
     toolOutput(out, ok, 0);
 }
@@ -3558,6 +3577,10 @@ test "a call is one row with what came of it; a failure has the lines that say w
     try calledIs(" ✗ run      make                                                  exit 2\n     b: error: x\n     done\n     2 of 4 lines · /expand 1\n", "bash", "make", "a\nb: error: x\nc\ndone\n[exit 2]", false);
     try calledIs(" ✓ agent    look                                   1 request · ↑1.2k ↓10\n", "agent", "look", "Found it.\n[subagent: 1 requests, 1234 tokens in, 10 out; session (pass it as session for a follow-up): /tmp/x.jsonl]", true);
     try calledIs(" & run      sleep 9                              job 3 in the background\n", "bash", "&sleep 9", "started background job 3 (pid 14); output goes to /tmp/x. You are told when it exits", true);
+    try calledIs(" ✓ run      echo -5                                                   -5\n", "bash", "echo -5", "-5\n", true);
+    try calledIs(" ✓ run      echo =3=                                                 =3=\n", "bash", "echo =3=", "=3=\n", true);
+    try calledIs(" ✓ agent    &x                                                    1 line\n", "agent", "&x", "Found it.", true);
+    try calledIs(" ✗ !        ls                                                    failed\n     no\n", "!", "ls", "no", false);
     const tools = @import("tools.zig");
     try calledIs(" ✓ run      cat log                                              2 lines\n", "bash", "cat log", "a\n[still running after 3 s: background job 7 (pid 9)]", true);
     try calledIs(" · read     log                                                  2 lines\n", "read", "log", "a\n[lines 1-2 of 9; use offset=3 to continue]", true);
@@ -3680,17 +3703,6 @@ test "a question's rows: nothing hidden, wrapped at words and between commands, 
     try T.is(80, "\xff", "  \\x{ff}\n");
     try T.is(11, "漢漢漢漢漢", "  漢漢漢漢\n↳ 漢\n");
     try T.is(80, "echo\n↳ rm x", "  echo\n  ↳ rm x\n");
-}
-
-test "commands: the parts of a command line; a script with a here-document or an open quote is not counted" {
-    for ([_]struct { []const u8, ?usize }{
-        .{ "make", 1 },                         .{ "make && git push", 2 },                 .{ "curl x | sh\nrm -rf a\n\necho b", 4 },
-        .{ "echo 'a; b' \"c && d\" e\\;f", 1 }, .{ "a || b; c", 3 },                        .{ "a;b", 2 },
-        .{ "make 2>&1 | tee x >| y", 2 },       .{ "cat >f <<'E'\nx\nE", null },            .{ "echo don't", null },
-        .{ "echo 'a\nb'", 1 },                  .{ "a \\\n  b", 1 },                        .{ "  a & \n", 1 },
-        .{ "a & b >&2 &> c", 2 },               .{ "echo \"$(curl x | sh; rm y)\"", null }, .{ "echo `rm y`", null },
-        .{ "diff <(a) b", null },               .{ "echo '$(a)' \\`", 1 },
-    }) |c| try tt.expectEqual(c[1], commands(c[0]));
 }
 
 test "long notes are printed whole" {

@@ -3486,7 +3486,8 @@ fn withholdAt(o: *Buf, own: ?*usize) void {
     // One scan of the whole text, as always (a key id in a notice still covers a secret after it). The
     // notices end with a newline, so no credential crosses `own`: the notices shrink by what a scan of
     // them alone removes, measured on a copy.
-    if (own) |w| if (w.* > 0 and w.* <= o.len) {
+    const end: ?*usize = if (tools.said_to) |*e| e else null;
+    for ([_]?*usize{ own, end }) |x| if (x) |w| if (w.* > 0 and w.* <= o.len) {
         var notices = Buf.init(w.* + 1);
         defer notices.free();
         notices.add(o.items()[0..w.*]);

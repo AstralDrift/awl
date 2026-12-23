@@ -515,6 +515,7 @@ pub const Result = struct { ok: bool, open_items: ?usize = null, summary: [160]u
 /// Where the last run's own output starts in its `out`: after the finished background jobs' notices,
 /// which come first (an AWL_PLAN guard reads only what the command printed).
 pub var own_at: usize = 0;
+pub var said_to: ?usize = null;
 
 /// Record a one-line summary of the call and show it before the tool runs.
 fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
@@ -544,6 +545,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         argFree();
         return e;
     };
+    if (said_to == null) said_to = out.len;
     // What a command did to a file it names is no news to the model, nor what the AWL_CHANGES note lists. A
     // command now in the background goes on: what it changes is told.
     if (!(eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "todo"))) {
@@ -565,6 +567,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     _ = sweepGuarded(out, false); // what the user made since the last call is theirs
     own_at = out.len;
     notes.truncate(0);
+    said_to = null;
     const a = argAlloc();
     const eq = std.mem.eql;
     const awl_tool = eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "bash");
@@ -643,6 +646,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) r.open_items = p.items.len - done;
     } else if (eq(u8, name, "bash")) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
+        ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
         if (p.network and sandbox.no_net) {
             out.add("not run: AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it. Do without it: use what is installed and in the project.");
@@ -726,6 +730,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return r;
         }
         const prompt = if (p.prompt) |x| x.v else "";
+        ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{prompt}) else sum(&r, name, "{s}", .{prompt});
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
         if (agentInvalid(prompt, sp, out)) {
@@ -3769,6 +3774,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
         out.add(tail);
     }
+    if (kind == .bash) said_to = out.len;
     if (adopted) {
         var shown: linux.pid_t = pid;
         if (pp[0] >= 0) {
@@ -3805,7 +3811,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         return true;
     }
     if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
-    if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
+    if (code == 127 and out.len == base and kind != .agent) {
+        out.add("command not found");
+        if (kind == .bash) said_to = out.len;
+    }
     if (code != 0) out.print("\n[exit {d}]", .{code});
     if (code > 128 or code == 126) hideStopped(out); // (126: the sandbox ended before the command was in it)
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);

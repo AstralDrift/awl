@@ -3023,7 +3023,7 @@ def live_turn():
     check("live turn: the prompt is in every frame and never moves up", asked and done and None not in turn and turn == sorted(turn), turn)
     bare = [r for r, i in list(zip(seen, at))[-len(turn):] if not (r + [""])[i + 1].startswith("   fake-model")]
     check("live turn: the status line is under the prompt in every frame", bare == [], bare[:1])
-    check("live turn: the question is a block over the prompt, with its keys", any(l.startswith("\u258c? Run these 3 commands?") for l in question) and any("NEEDS YOU" in l for l in question)
+    check("live turn: the question is a block over the prompt, with its keys", any(l.startswith("\u258c? Run this script of 3 lines?") for l in question) and any("NEEDS YOU" in l for l in question)
           and any(re.match("\u258c   y  yes    n  no, go on without it    Esc  stop the task", l) for l in question), question)
     check("live turn: answered, it is gone: the call has one row", ran and not any("\u258c?" in l or "Esc  stop" in l for l in text) and sum("tests-ran" in l and " run " in l for l in text) == 1, text)
     check("live turn: a request made again says why, which try and when, then one row", again and any("503" in l for l in failed) and any(re.search(r"RETRYING  try 2 of \d in \ds", l) for l in failed)
@@ -4524,7 +4524,7 @@ def session_prefixes():
         out[0] = b""
         os.write(f, (key or "n").encode())
         until("\u2500\u2500 ".encode())
-        return q[q.index("? Run this command?"):]
+        return q[q.index("? Run this command line?"):]
     try:
         until("\u203a ".encode())
         got, moved = [], []
@@ -5250,7 +5250,7 @@ def approvals():
             check(tag + "a long command is shown to its end at %d columns" % size[1], t.ask() and t.shown() == long, t.shown()[-200:])
             t.close()
         t = Term([bash("echo short")], args)
-        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "echo short" and (lambda q: sum(l.rstrip() == "▌  echo short" for l in q) == 1 and sum("echo short" in l for l in q) == 1)([l for l in t.screen()[-12:]] if t.full else t.screen()[max(i for i, l in enumerate(t.screen()) if "? Run this command?" in l):]), t.screen()[-8:])
+        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "echo short" and (lambda q: sum(l.rstrip() == "▌  echo short" for l in q) == 1 and sum("echo short" in l for l in q) == 1)([l for l in t.screen()[-12:]] if t.full else t.screen()[max(i for i, l in enumerate(t.screen()) if "? Run this command line?" in l):]), t.screen()[-8:])
         t.close()
 
         t = Term([bash(hostile)], args)
@@ -6025,7 +6025,7 @@ def asked_once():
         asked = until(ASKS.encode(), 6)
         until(b"\0never\0", 0.4)
         rows = [l.rstrip() for l in screen(out, 40, 120)[0]]
-        at = [i for i, l in enumerate(rows) if l.startswith("\u258c? Run these 3 commands?")]
+        at = [i for i, l in enumerate(rows) if l.startswith("\u258c? Run this script of 3 lines?")]
         check("a question in view %s has the command once, whole and as it runs" % view, asked and len(at) == 1 and rows[at[0] + 1:at[0] + 4] == ["\u258c  " + l for l in cmd.split("\n")]
               and all(sum(p in l for l in rows) == 1 for p in ("cd /var/tmp", "ls -d", "last-part")), rows[:20])
         os.kill(pid, signal.SIGKILL)
@@ -6155,7 +6155,6 @@ def question_texts():
     r = t.rows_()
     n = next((i for i, l in enumerate(r) if re.search(r" n  no, go on without it.*Esc  stop the task", l)), None)
     check("the keys say what follows; a stands apart and says all it allows", n is not None and r[n + 1] == "\u258c" and re.match(r"\u258c   a  allow every command and change from now on", r[n + 2]) is not None and "Auto" in r[n + 2] + r[n + 3], r)
-    check("the heading counts the commands", any("? Run these 2 commands?" in l for l in r), r)
     check("the prompt's mark is dim while a question is open", b"\x1b[0;2m \xe2\x80\xba \x1b[0m" in t.out[t.out.rfind(b"NEEDS YOU"):], t.out[-500:])
     t.key("n")
     check("n goes on without it", t.until("went on") and b"STOPPED" not in t.out, t.out[-300:])
@@ -6174,7 +6173,8 @@ def question_texts():
         ends = {}
         for l in t.out[t.out.rfind(b"\x1b[?2026h", 0, t.out.find(b"stop the task")):].decode("utf-8", "replace").split("\n"):
             if "\u258c" in l:
-                ends[len(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).rstrip("\r"))] = l
+                bare = re.sub(r"\x1b\[(\d+)X", lambda m: " " * int(m.group(1)), l)
+                ends[len(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", bare).rstrip("\r"))] = l
         tinted = {n for n, l in ends.items() if "48;2;" in l}
         check("a question's block and its change's tints end at the same column in %d columns" % cols, tinted == {min(cols - 1, 103)}, ends)
         t.close()
@@ -6290,6 +6290,11 @@ def plain_words():
     t = Asked([bash(sub)], 24, 100)
     check("a command with others inside it is not called one command", t.asked and any("? Run this command line?" in l for l in t.rows_()), t.rows_())
     t.close()
+    for cmd, says in (("echo x\\\\;rm -rf y", "? Run this command line?"), ("ls # don't\nrm x # don't", "? Run this script of 2 lines?"), ("for f in *; do rm $f; done", "? Run this command line?"), ("make && git push", "? Run this command line?")):
+        t = Asked([bash(cmd)], 24, 100)
+        titles = [l for l in t.rows_() if l.startswith("\u258c? ")]
+        check("a question's title is true of: " + cmd.replace("\n", " / "), t.asked and titles == ["\u258c" + says], titles)
+        t.close()
     for cols in (12, 20, 25, 30, 40):
         t = Asked([bash("echo short")], 24, cols)
         t.size(3, cols)
@@ -6320,6 +6325,141 @@ def plain_words():
     t.close()
 
 
+def true_rows():
+    """What a call's row says came of it is the output as it is, and what awl adds for the model is not counted in it."""
+    out = [bash(c) for c in ("echo -5", "echo =3=", "echo hi; exit 4")]
+    t = Tui([*out, {"tool_calls": [{"name": "bash", "arguments": {"command": "echo one; sleep 9", "timeout": 1}}]}, {"tool_calls": [{"name": "!", "arguments": {}}]}, {"tool_calls": [{"name": "you ran", "arguments": {}}]},
+             {"tool_calls": [{"name": "agent", "arguments": {"prompt": "& look"}}]}, {"content": "found"}, {"content": "went on"}], rows=60, cols=120, AWL_SANDBOX="off")
+    t.send("go\r")
+    t.until("went on", 12)
+    time.sleep(0.3)
+    rows = rows_of(t.out, 200, 120)
+    has = lambda pat: any(re.match(pat, l) for l in rows)
+    check("the result of `echo -5` is -5 and that of `echo =3=` is =3=", has(r" \u2713 run +echo -5 +-5$") and has(r" \u2713 run +echo =3= +=3=$"), rows)
+    check("a command that timed out and goes on has no check mark", has(r" & run +echo one; sleep 9 ") and not has(r" \u2713 run +echo one; sleep 9 "), rows)
+    check("a tool the model made up is not shown as the user's command", has(r" \u2717 call +! ") and has(r" \u2717 call +you ran ") and not has(r" . you ran "), rows)
+    check("a subagent whose prompt starts with & is not shown as a background one", has(r" \u2713 agent +& look "), rows)
+    check("in 120 columns the result stands within 80", all(len(l) <= 80 for l in rows if re.match(r" [\u2713&\u2717] (run|agent|call) ", l)) and has(r" \u2717 run +echo hi; exit 4 +exit 4$"), rows)
+    t.close()
+    t = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": c, "network": True}}]} for c in ("true", "echo hi; exit 4", "seq 3")] + [{"content": "went on"}], rows=60, cols=100, AWL_MODE="full")
+    t.send("go\r")
+    t.until("went on", 12)
+    time.sleep(0.3)
+    rows = rows_of(t.out, 200, 100)
+    check("awl's note on the network is not counted as output", any(re.match(r" \u2713 run +true( +[\d.]+s)?$", l) for l in rows) and any(re.match(r" \u2713 run +seq 3 +3( |$)", l) for l in rows)
+          and any(re.match(r" \u2717 run +echo hi; exit 4 +exit 4( |$)", l) for l in rows) and not any("ran with network" in l for l in rows), rows)
+    t.close()
+    fake = "\u2713 run      check run the tests      all good"
+    text = "x\n```\n" + "a" * 70 + " " * 4 + fake + "\n```\n" + "far " * 30 + "over"
+    for cols in (40, 80):
+        for full in ("", "1"):
+            t = Tui([{"content": text}], rows=40, cols=cols, AWL_FULL=full)
+            t.send("go\r")
+            t.until("over")
+            time.sleep(0.4)
+            if full:
+                last = t.out.rfind(b"\x1b[1;1H")
+                rows = grid(t.out[last:], 40, cols)
+            else:
+                rows = rows_of(t.out, 100, cols)
+            said = [l for l in rows if re.search(r"a{5}|check run|all good|far far", l)]
+            check("a long line of code never goes on at the edge: %d columns%s" % (cols, ", full screen" if full else ""), len(said) > 3 and any("all good" in l for l in said) and all(l.startswith("   ") for l in said), rows)
+            t.close()
+
+
+def tmux_resizes():
+    """A real tmux that changes width while awl works: all that was printed is still there, once, and so is the question."""
+    if not shutil.which("tmux"):
+        print("skip resizes in tmux (no tmux)")
+        return
+    import concurrent.futures
+    words = ["w%03d" % i for i in range(400)]
+    wide = ["%03d" % i for i in range(130)]
+    para, zh = " ".join(words), "".join(n + "\u6c49" * 7 for n in wide)
+    think = " ".join("Sentence %d checks field %d of the header against the whole spec, and then notes it." % (i, i) for i in range(400))
+    ask = bash("\n".join("echo part %d of the script && make target-%d" % (i, i) for i in range(9)))
+
+    def run(turns, cols, rows, sizes, prompts, gap, tint=False, **extra):
+        d = tempfile.mkdtemp()
+        sp = os.path.join(d, "s.json")
+        json.dump(turns, open(sp, "w"))
+        srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        conf = os.path.join(d, "tmux.conf")
+        open(conf, "w").write('set -g window-style "fg=#c0caf5,bg=#1a1b26"\n' if tint else "")
+        tm = ["tmux", "-L", "awl-size-" + os.path.basename(d), "-f", conf]
+        tenv = {k: v for k, v in env.items() if k != "TMUX"}
+        tenv.update({"AWL_URL": "http://127.0.0.1:" + srv_t.stdout.readline().decode().strip(), "XDG_STATE_HOME": os.path.join(d, "state"), "LANG": "C.UTF-8", "AWL_SANDBOX": "off", "AWL_MODE": "auto", **extra})
+        if tint:
+            tenv["COLORTERM"] = "truecolor"
+        text = lambda: subprocess.run(tm + ["capture-pane", "-p", "-S", "-", "-E", "-"], capture_output=True, text=True).stdout
+
+        def until(pat, t=20):
+            end = time.time() + t
+            while time.time() < end:
+                if re.search(pat, text()):
+                    return True
+                time.sleep(0.05)
+            return False
+
+        subprocess.run(tm + ["-u", "new-session", "-d", "-x", str(cols), "-y", str(rows), "-c", d, AWL], env=tenv, check=True)
+        try:
+            ok = until("\u203a")
+            for keys, pat in prompts:
+                subprocess.run(tm + ["send-keys", keys, "Enter"], check=True)
+                ok = until(pat) and ok
+                time.sleep(0.3)
+            for c, r in sizes:
+                subprocess.run(tm + ["resize-window", "-x", str(c), "-y", str(r)], check=True)
+                time.sleep(gap)
+            return ok, text()
+        finally:
+            tail = None
+            if turns[-1].get("content", "").endswith("the end"):
+                until(r"t\s*h\s*e\s*e\s*n\s*d", 20)
+                time.sleep(0.5)
+                tail = text()
+            ends[id(turns)] = tail
+            subprocess.run(tm + ["kill-server"], capture_output=True)
+            srv_t.kill()
+
+    ends = {}
+
+    def reply(at):
+        kind, cols, rows, sizes = at
+        turns = [{"content": "EARLIER one\n\nEARLIER two"}, {"content": (para if kind == "words" else zh) + " the end", "pace": 0.003}]
+        ok = run(turns, cols, rows, [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6)[0]
+        seen = re.sub(r"\s", "", ends[id(turns)])
+        lost = [w for w in ["PROMPT-A", "PROMPT-B", "EARLIERone", "EARLIERtwo"] + (words if kind == "words" else wide) if w not in seen]
+        twice = [w for w in words if seen.count(w) > 1]
+        return at, ok and not lost and not twice and "WORKING" not in seen, (lost[:9], twice[:9])
+
+    def live(at):
+        kind, cols, rows, sizes, most = at
+        pre = {"content": "\n\n".join("p%d" % i for i in range(30))}
+        if kind == "question":
+            turns, prompts, count = [pre, ask, {"content": "x"}], (("one", "p29"), ("two", "NEEDS YOU")), r"\? Run this"
+        elif kind == "first question":
+            turns, prompts, count = [bash("make a && make b"), {"content": "x"}], (("two", "NEEDS YOU"),), r"\? Run this"
+        else:
+            turns, prompts, count = [{"reasoning": think, "content": "x", "pace": 0.003}], (("two", "Sentence"),), r"\u25ba thinking"
+        ok, seen = run(turns, cols, rows, sizes, prompts, 0.75, tint=True, AWL_MODE="auto" if kind == "thinking" else "ask")
+        n = (len(re.findall(count, seen)), len(re.findall(r"NEEDS Y|WORKING", seen)))
+        return at, ok and 1 <= n[0] <= most and n[1] == 1, (n, seen[-1800:])
+
+    drag = [(c, 24) for c in (50, 120, 60, 100)]
+    replies = [("words", 100, 24, (80,)), ("words", 100, 24, (50,)), ("words", 100, 40, (90,)), ("words", 80, 24, (60,)), ("words", 120, 40, (110,)), ("words", 80, 24, (120,)),
+               ("words", 100, 24, (50, 120, 60, 100)), ("wide characters", 100, 24, (50,)), ("wide characters", 100, 24, (71, 49)), ("wide characters", 80, 24, (120, 60))]
+    lives = [("question", 100, 24, drag, 2), ("question", 100, 24, drag + drag, 2), ("first question", 100, 24, drag + drag, 2), ("thinking", 100, 24, drag + drag, 2),
+             ("question", 80, 24, [(12, 4), (80, 24)], 1), ("thinking", 80, 24, [(12, 4), (80, 24)], 1)]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for (kind, cols, rows, sizes), good, why in pool.map(reply, replies):
+            check("tmux from %dx%d to %s columns while a reply of %s streams: all of it, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), kind), good, why)
+        for (kind, cols, rows, sizes, most), good, why in pool.map(live, lives):
+            check("tmux from %dx%d to %s: %s once%s" % (cols, rows, ", ".join("%dx%d" % x for x in sizes), kind, ", with one old copy at most" if most > 1 else ""), good, why)
+
+
+true_rows()
+tmux_resizes()
 resized_rows()
 others_text()
 plain_words()

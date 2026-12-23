@@ -89,20 +89,24 @@ fn hangOf(l: []const u8, w: usize) Hang {
     var n: usize = 0;
     var i: usize = 0;
     var word: ?usize = null;
+    var indent: usize = 0;
     while (i < l.len) {
         if (l[i] == 27) {
             i = escEnd(l, i);
             continue;
         }
         if (l[i] == ' ' and word != null) break;
-        if (l[i] != ' ' and word == null) word = i;
+        if (l[i] != ' ' and word == null) {
+            word = i;
+            indent = n;
+        }
         if (word != null and i - word.? > 16) break;
         n += @intFromBool((l[i] & 0xC0) != 0x80);
         i += 1;
     }
     const m = if (word) |a| @import("wrap.zig").marker(l[a..i]) else .none;
-    const cols = if (m == .none) std.mem.indexOfNone(u8, l, " ") orelse 0 else n + 1;
-    return if (cols * 2 < @min(w, prose_cols)) .{ .cols = cols, .bar = m == .bar } else .{};
+    const cols = if (m == .none) indent else n + 1;
+    return if (cols * 2 < @min(w, prose_cols)) .{ .cols = cols, .bar = m == .bar } else .{ .cols = if (w < 20) 0 else @min(cols, 5) };
 }
 
 fn before(s: Slot) Hang {
@@ -703,6 +707,8 @@ test "a list item's and a quote's later rows start under their text; a tab goes 
     try tt.expectEqual(Hang{ .cols = 2, .bar = true }, hangOf("\x1b[90m│\x1b[0m said", 80));
     try tt.expectEqual(Hang{ .cols = 6 }, hangOf("  10. ten", 80));
     try tt.expectEqual(Hang{}, hangOf("plain words", 80));
+    try tt.expectEqual(Hang{ .cols = 3 }, hangOf("\x1b[0m   after a reset", 80));
+    try tt.expectEqual(Hang{ .cols = 5 }, hangOf(" " ** 50 ++ "far in", 80));
     feed("  \tx\n");
     try tt.expectEqualStrings("        x", line(1));
 }
