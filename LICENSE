@@ -6,13 +6,11 @@ This license is based on the No Anthropic License v1.0, which is based on
 the Apache License, Version 2.0. It is neither of them, and it is not an
 open source license. In short:
 
-   - Individuals may use the Work for anything they do for themselves,
-     self-employed work included, except for an AI Lab. Use for an employer
-     is use by a Company.
-   - Companies may use it only with explicit written permission from
-     AstralDrift (Section 11).
-   - AI Labs, Anthropic among them, may not use it, train on it or have
-     others do so without that permission (Section 11).
+   - Everyone may use, change and share the Work for free, for any
+     purpose: people, companies, schools and other organizations.
+   - AI Labs, Anthropic among them, may not use it, train on it or build
+     on it without explicit written permission from AstralDrift
+     (Section 11).
    - Everyone credits AstralDrift (Section 10).
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
@@ -37,35 +35,30 @@ open source license. In short:
       GitHub account https://github.com/AstralDrift, and his, her or their
       successors in those rights.
 
-      "Individual" shall mean a natural person who acts for himself or
-      herself, for any purpose, including self-employed paid work for any
-      client, under his or her own name or a trade name. A person who uses
-      the Work as an employee, officer or agent of a Company, or as a
-      contractor working as part of its staff, uses it for that Company.
-
-      "Company" shall mean any Legal Entity or organization that is not an
-      Individual, whether or not it is run for profit, together with the
-      people who act for it.
-
-      "AI Lab" shall mean any Company that develops, trains or offers
-      artificial intelligence models, and every entity that controls it, is
-      controlled by it or is under common control with it, and their
-      successors. Anthropic, PBC is an AI Lab. An Individual is not an AI
-      Lab, also when he or she trains, adapts or shares models.
+      "AI Lab" shall mean any company or other organization that trains
+      general-purpose artificial intelligence models, such as large
+      language models, and offers them to others, whether for payment or
+      not, and every entity that controls it, is controlled by it or is
+      under common control with it, and their successors. A person who
+      acts for an AI Lab, for example as its employee or contractor, acts
+      as that AI Lab. Anthropic, PBC is an AI Lab. The following are not
+      AI Labs, unless an AI Lab controls them or they act for one: a
+      natural person who acts for himself or herself, a school or
+      university, and an organization that only uses models of others or
+      adapts them for its own use or its own products.
 
       "Written Permission" shall mean explicit permission in writing from
-      AstralDrift that names the Company or AI Lab and the use that is
-      allowed. It covers only the entity it names, for the use and time it
-      states. It does not cover that entity's parents, subsidiaries,
-      affiliates, contractors or successors unless it names them. It
-      cannot be transferred, and it ends if an AI Lab that it does not
-      name gains control of that entity. Silence, a reply that does not
-      grant it, a purchase of another product, or a contribution to the
-      Work is not Written Permission.
+      AstralDrift that names the AI Lab and the use that is allowed. It
+      covers only the entity it names, for the use and time it states. It
+      does not cover that entity's parents, subsidiaries, affiliates,
+      contractors or successors unless it names them, and it cannot be
+      transferred. Silence, a reply that does not grant it, a purchase of
+      another product, or a contribution to the Work is not Written
+      Permission.
 
-      "You" (or "Your") shall mean an Individual, or a Company or AI Lab
-      within its Written Permission, exercising permissions granted by
-      this License.
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License. An AI Lab is "You"
+      only within its Written Permission.
 
       "Source" form shall mean the preferred form for making modifications,
       including but not limited to software source code, documentation
@@ -260,62 +253,53 @@ open source license. In short:
       Paragraphs (a) to (c) still apply to whoever runs the Work or a
       Derivative Work.
 
-   11. Companies and AI Labs.
+   11. AI Labs.
 
-      (a) Individuals need no permission beyond this License. They may use
-          the Work for any purpose, except on behalf of a Company or an AI
-          Lab that has no Written Permission, as paragraph (d) states.
+      (a) Everyone who is not an AI Lab may use the Work under this
+          License for any purpose, commercial or not, without asking.
 
-      (b) No permission is granted to a Company under this License without
-          Written Permission. Without it, a Company may not use, run,
-          copy, modify, host, sell or distribute the Work or any
-          Derivative Work, inside the Company or outside it, also not to
-          try it out.
+      (b) No permission is granted to an AI Lab under this License without
+          Written Permission. Without it, an AI Lab may not, for any
+          purpose, inside the AI Lab or outside it:
 
-      (c) No permission is granted to an AI Lab under this License without
-          Written Permission. Without it, paragraph (b) applies to an AI
-          Lab, and it also may not:
+          (i) use, run, copy, modify, host, sell or distribute the Work
+              or any Derivative Work;
 
-          (i) use the Work, any Derivative Work, or Outputs to train,
+         (ii) use the Work, any Derivative Work, or Outputs to train,
               fine-tune, distill into, evaluate, benchmark, develop, or
               otherwise improve any model, product or service, or include
               them in a dataset for these purposes; or
 
-         (ii) include the Work or any Derivative Work, in whole or in
+        (iii) include the Work or any Derivative Work, in whole or in
               part, in any model, product or service, or build one on it.
 
-      (d) Nobody may do for a Company or an AI Lab what it may not do
-          itself. This binds everyone who receives the Work, including
-          employees, staff contractors, suppliers and partners, and it
-          applies whether it is done directly, through another party,
-          through a service or through a Derivative Work. Only AstralDrift
-          can give Written Permission. A self-employed Individual may use
-          his or her own copy of the Work on a client's project and give
-          the client the results. The client gets no right to use the Work
-          or any Derivative Work. This exception does not cover work for an
-          AI Lab, or an arrangement made to give a Company the use of the
-          Work without Written Permission.
+      (c) Nobody may do for an AI Lab what it may not do itself, or give
+          or sell it the Work, a Derivative Work or Outputs for a purpose
+          that paragraph (b) forbids. This binds everyone who receives the
+          Work, and it applies whether it is done directly, through
+          another party, through a service or through a Derivative Work.
+          Making something public for everyone is not a breach of this
+          paragraph, and it gives an AI Lab no right to use it. Only
+          AstralDrift can give Written Permission.
 
-      (e) An Individual, or a Company or AI Lab within its Written
-          Permission, may use the Work together with any Company's or AI
-          Lab's products and services, for example run it with a hosted
-          model, work on it with an AI coding tool, or keep a copy on a
-          code hosting site. The provider needs no Written Permission to
-          store, send and process what is needed for the service that
-          this user asked for. This covers only a general service with
-          which the user uses his, her or its own copy of the Work. It
-          does not allow a provider to offer, preinstall, bundle or run
-          the Work as part of its own product or service. The provider
-          gets no other right: paragraphs (b) and (c) apply to everything
-          else, training included. An Individual does not breach this
-          License because a provider uses what it receives in a way that
-          this License forbids to the provider.
+      (d) You may use the Work together with any AI Lab's products and
+          services, for example run it with a hosted model, work on it
+          with an AI coding tool, or keep a copy on a code hosting site.
+          The AI Lab needs no Written Permission to store, send and
+          process what is needed for the service that You asked for. This
+          covers only a general service with which You use Your own copy
+          of the Work. It does not allow an AI Lab to offer, preinstall,
+          bundle or run the Work as part of its own product or service.
+          The AI Lab gets no other right: paragraph (b) applies to
+          everything else, training included. You do not breach this
+          License because an AI Lab uses what it receives in a way that
+          this License forbids to the AI Lab.
 
-      (f) Except for what paragraph (a) allows Individuals, AstralDrift
-          reserves all rights to text and data mining of the Work,
-          including under Article 4(3) of Directive (EU) 2019/790.
+      (e) AstralDrift reserves the right to text and data mining of the
+          Work by or for AI Labs, including under Article 4(3) of
+          Directive (EU) 2019/790.
 
-      To ask for Written Permission, open an issue at
+      An AI Lab can ask for Written Permission by opening an issue at
       https://github.com/AstralDrift/awl/issues. An issue is a request and
       not a permission.
 
@@ -327,10 +311,10 @@ open source license. In short:
    12. Termination.
 
       All Your rights under this License end automatically, without notice,
-      if You do not comply with Section 4, 10 or 11. For Sections 4 and 10,
-      and for an Individual also Section 11, they return if You comply
-      again within 30 days of learning of the breach. The rights of a
-      Company or an AI Lab under this License also end when its Written
+      if You do not comply with Section 4, 10 or 11. They return if You
+      comply again within 30 days of learning of the breach, except that an
+      AI Lab's rights do not return without a new Written Permission. The
+      rights of an AI Lab under this License also end when its Written
       Permission ends. After Your rights end You must stop using the Work
       and delete Your copies. The rights of others who received copies from
       You and who comply with this License do not end. Sections 7, 8 and 11
