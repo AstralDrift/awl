@@ -147,8 +147,9 @@ cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main 
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
 
 # No new comment and no new `catch {}` in src/: agents copy both (tests/newcode.py).
-if [ -z "$cbase" ]; then echo "skip new comments (no origin/main or main)"
-elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new 'catch {}': $out"
+if [ -z "$cbase" ] && [ "${CI:-}" = true ]; then fail "no commit shared with main: tests/newcode.py has nothing to compare with"
+elif [ -z "$cbase" ]; then echo "skip new comments (no commit shared with main)"
+elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new ignored error: $out"
 else echo "$out"; fail "new comments or ignored errors in src (tests/newcode.py)"; fi
 
 if [ ! -s docs/safety.md ]; then

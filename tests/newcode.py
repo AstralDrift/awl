@@ -4,7 +4,7 @@
   comments  no new comment, and no reworded one: a comment is where a shortcut gets its excuse, and
             the next agent takes both. A name, a type or a test says it instead. A comment that BASE
             has may move or go.
-  catches   no more `catch {}` than BASE has: handle the error.
+  ignored   no more `catch {}` and `else |_| {}` than BASE has: handle the error.
 """
 import collections
 import glob
@@ -14,26 +14,25 @@ import subprocess
 import sys
 
 
-def comment(line):
-    """The comment of a line of Zig, or None: `//` outside a string or character."""
+def split(line):
+    """A line of Zig as (code, comment): strings and characters blanked in the code, "" for what it has not."""
     if line.lstrip().startswith("\\\\"):
-        return None
+        return "", ""
     code = re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', lambda m: "s" * len(m.group()), line)
     at = code.find("//")
-    return None if at < 0 else line[at:].strip()
+    return (code, "") if at < 0 else (code[:at], line[at:].strip())
 
 
 def scan(files):
-    comments, catches = collections.Counter(), 0
+    comments, ignored = collections.Counter(), 0
     for name, text in files:
         for n, line in enumerate(text.splitlines(), 1):
-            c = comment(line)
-            code = line if c is None else line[: line.rfind(c)]
-            catches += 0 if line.lstrip().startswith("\\\\") else code.count("catch {}")
-            if c and c.strip("/! "):
+            code, c = split(line)
+            ignored += code.count("catch {}") + code.count("else |_| {}")
+            if c.strip("/! "):
                 comments[c] += 1
                 where.setdefault(c, []).append(f"{name}:{n}")
-    return comments, catches
+    return comments, ignored
 
 
 def git(*a):
@@ -43,17 +42,17 @@ def git(*a):
 where = {}
 base = sys.argv[1]
 names = [f for f in git("ls-tree", "-r", "--name-only", base, "src/").split() if f.endswith(".zig")]
-old, old_catches = scan((f, git("show", f"{base}:{f}")) for f in names)
+old, old_ignored = scan((f, git("show", f"{base}:{f}")) for f in names)
 where = {}
-new, new_catches = scan((f, pathlib.Path(f).read_text("utf-8")) for f in sorted(glob.glob("src/**/*.zig", recursive=True)))
+new, new_ignored = scan((f, pathlib.Path(f).read_text("utf-8")) for f in sorted(glob.glob("src/**/*.zig", recursive=True)))
 bad = 0
 for c, n in new.items():
     if n > old[c]:
         print(f"{where[c][-1]}: new comment: {c[:90]}")
         bad = 1
-if new_catches > old_catches:
-    print(f"src: {new_catches} `catch {{}}`, {old_catches} before this branch: handle the error")
+if new_ignored > old_ignored:
+    print(f"src: {new_ignored} ignored errors (catch {{}}, else |_| {{}}), {old_ignored} before this branch: handle the error")
     bad = 1
 if not bad:
-    print(f"{sum(new.values())} comments in src (before: {sum(old.values())}), {new_catches} catch {{}} (before: {old_catches})")
+    print(f"{sum(new.values())} comments in src (before: {sum(old.values())}), {new_ignored} ignored errors (before: {old_ignored})")
 sys.exit(bad)
