@@ -5873,6 +5873,16 @@ def paste_bytes():
         check("a Ctrl-C right behind a paste, in one read, stops the turn; the text comes back", ended and u[-1].endswith("some text") and len(u) == 2, (ended, u))
         s.close()
 
+    def key_before_a_paste():
+        """The read that has the Ctrl-C ends after the first byte of a paste's start marker, an Esc: it is not the key Esc."""
+        s = Run({"delay": 20, "content": "late"})
+        s.turn()
+        s.type(b"typed ", b"\x03\x1b", P0[1:] + b"pasted" + P1)
+        ended = s.until("STOPPED", 2)
+        u = s.enter()
+        check("a Ctrl-C right before a paste whose start marker is cut after its first byte: the typed text and the paste stay", ended and u[-1].endswith("typed pasted") and len(u) == 2, (ended, u))
+        s.close()
+
     def no_end_in_turn():
         s = Run({"delay": 20, "content": "late"})
         s.turn()
@@ -5970,7 +5980,7 @@ def paste_bytes():
 
     with concurrent.futures.ThreadPoolExecutor(4) as side_by_side:
         runs = [side_by_side.submit(case, *way) for way in ways for case in (in_turn, at_prompt, at_question, in_command)]
-        runs += [side_by_side.submit(case) for case in (in_views, over_a_turn, key_behind_a_paste, no_end_in_turn, no_end_at_prompt, key_at_question, key_in_command, behind_enter, behind_esc, behind_a_cut_letter, saved_prompt, late_marker, through_tmux)]
+        runs += [side_by_side.submit(case) for case in (in_views, over_a_turn, key_behind_a_paste, key_before_a_paste, no_end_in_turn, no_end_at_prompt, key_at_question, key_in_command, behind_enter, behind_esc, behind_a_cut_letter, saved_prompt, late_marker, through_tmux)]
         for run in runs:
             run.result()
 

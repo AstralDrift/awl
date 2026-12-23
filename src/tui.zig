@@ -688,7 +688,7 @@ fn runAgent(ed: *Editor) void {
     setTitle("⋯");
     tools.ask = &askUser;
     defer tools.ask = null;
-    sys.tick = &pump;
+    sys.tick = &tick;
     sys.key_fd = terminal.fd;
     agent.steer = &takeQueued;
     ui.startTurn();
@@ -707,7 +707,7 @@ fn runAgent(ed: *Editor) void {
     while (true) {
         o = agent.run();
         secs += agent.run_secs;
-        pump();
+        _ = pump();
         if (o != .done) break;
         const t = takeQueued() orelse break;
         ui.userEcho(t);
@@ -896,7 +896,7 @@ fn askUser() tools.Answer {
             ui.ask(question);
             if (again) {} else if (sys.nowNs() < quiet_until) {
                 if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
-            } else pump();
+            } else tick();
             ui.askKeys();
         }
         if (!told and (agents.focus == .out or agents.focus == .unknown and sys.nowNs() - asked_at >= 30 * std.time.ns_per_s)) {
@@ -1004,9 +1004,21 @@ fn takeQueued() ?marked.Text {
     return .{ .bytes = taken.items() };
 }
 
-fn pump() void {
+fn tick() void {
+    if (pump() or esc != .esc) return;
+    // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
+    esc = .none;
+    // the first one within 350 ms of the view closing was a second Esc meant for it (esc_at is read a tick late)
+    if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
+    dash_closed_at = 0;
+}
+
+fn pump() bool {
     pollKids();
-    if (dash_busy) return busyDash();
+    if (dash_busy) {
+        busyDash();
+        return true;
+    }
     var b: [1024]u8 = undefined;
     var got_any = false;
     while (true) {
@@ -1018,20 +1030,17 @@ fn pump() void {
         }
         got_any = true;
         feedKeys(b[0..n]);
-        if (dash_busy) return busyDash();
-    }
-    // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
-    if (!got_any and esc == .esc) {
-        esc = .none;
-        // the first one within 350 ms of the view closing was a second Esc meant for it (esc_at is read a tick late)
-        if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
-        dash_closed_at = 0;
+        if (dash_busy) {
+            busyDash();
+            return true;
+        }
     }
     ui.draft = .{ .bytes = draft_mem[0..draft_n] };
     ui.queued = q_count;
     selcopy.expire(); // a selection still being read after 5 s is dropped
     sys.event_fd = selcopy.pollFd();
     ui.tick();
+    return got_any;
 }
 
 fn feedKeys(b: []const u8) void {

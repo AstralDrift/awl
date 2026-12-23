@@ -25,6 +25,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A paste is text to its last byte, a Ctrl-C or Ctrl-Z in it too, wherever it lands: at the prompt, while the model or
   a `!command` works, at a question, in a picker and in the agents view. If a paste's end never arrives, Ctrl-C twice
   ends it ([docs/paste.md](docs/paste.md)). A paste of 1 MB at the prompt is there at once; it took 6 seconds.
+  Ctrl-C with an Esc or a paste right behind it no longer clears what you had typed.
 - Skills are listed in the order of their folder names, the same on every machine: in `/`, on Tab and in the system
   prompt. A saved prompt names the skills it used once.
 - A new look for what awl prints. Every call is one row: a mark, what it did, to what, what came of it, its time.
