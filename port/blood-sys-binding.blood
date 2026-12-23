@@ -1,0 +1,131 @@
+namespace p3
+
+@repr(C) @derive(Copy)
+pub struct Timespec { sec: i64, nsec: i64 }
+@repr(C) @derive(Copy)
+pub struct Pipe { r: i32, w: i32 }
+@repr(C) @derive(Copy)
+pub struct PollFd { fd: i32, events: i16, revents: i16 }
+@repr(C) @derive(Copy)
+pub struct SigSet { words: [u64; 16] }
+@repr(C) @derive(Copy)
+pub struct Winsize { row: u16, col: u16, xpixel: u16, ypixel: u16 }
+/// Linux kernel/glibc struct termios: 60 bytes.
+@repr(C) @derive(Copy)
+pub struct Termios { iflag: u32, oflag: u32, cflag: u32, lflag: u32, line: u8, cc: [u8; 32], ispeed: u32, ospeed: u32 }
+/// struct statx: 256 bytes.
+@repr(C) @derive(Copy)
+pub struct Statx {
+    mask: u32, blksize: u32, attributes: u64, nlink: u32, uid: u32, gid: u32, mode: u16, pad1: u16,
+    ino: u64, size: u64, blocks: u64, attributes_mask: u64,
+    atime_sec: i64, atime_nsec: u32, atime_pad: i32,
+    btime_sec: i64, btime_nsec: u32, btime_pad: i32,
+    ctime_sec: i64, ctime_nsec: u32, ctime_pad: i32,
+    mtime_sec: i64, mtime_nsec: u32, mtime_pad: i32,
+    rdev_major: u32, rdev_minor: u32, dev_major: u32, dev_minor: u32,
+    spare: [u64; 14],
+}
+@repr(C) @derive(Copy)
+pub struct SockAddrIn { family: u16, port_be: u16, addr: [u8; 4], zero: [u8; 8] }
+@repr(C) @derive(Copy)
+pub struct SockAddrUn { family: u16, path: [u8; 108] }
+@repr(C) @derive(Copy)
+pub struct Rlimit { cur: u64, max: u64 }
+@repr(C) @derive(Copy)
+pub struct Utsname { sysname: [u8; 65], nodename: [u8; 65], release: [u8; 65], version: [u8; 65], machine: [u8; 65], domain: [u8; 65] }
+/// Linux x86-64/arm64 glibc struct sigaction: handler, mask (128 B), flags, restorer.
+@repr(C) @derive(Copy)
+pub struct SigAction { handler: u64, mask: [u64; 16], flags: i32, pad: i32, restorer: u64 }
+
+pub extern service L {
+    fn getpid() -> i32 = "getpid";
+    fn getppid() -> i32 = "getppid";
+    fn getuid() -> u32 = "getuid";
+    fn getgid() -> u32 = "getgid";
+    fn pipe2(mut p: Pipe, flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
+    fn fork() -> i32 fails { std.os.Errno } = "fork";
+    fn dup(a: i32) -> i32 fails { std.os.Errno } = "dup";
+    fn dup2(a: i32, b: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn close(fd: i32) -> i32 = "close";
+    fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve";
+    fn wait4(pid: i32, mut status: i32, options: i32, rusage: u64) -> i32 fails { std.os.Errno } = "wait4";
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+    fn raise(sig: i32) -> i32 = "raise";
+    fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn pread(fd: i32, mut buf: [u8], off: i64) -> i64 fails { std.os.Errno } = "pread";
+    fn pwrite(fd: i32, buf: [u8], off: i64) -> i64 fails { std.os.Errno } = "pwrite";
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
+    fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync";
+    fn setpgid(pid: i32, pgid: i32) -> i32 = "setpgid";
+    fn setsid() -> i32 = "setsid";
+    fn exit_now(code: i32) = "_exit";
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    fn sigprocmask(how: i32, set: SigSet, mut old: SigSet) -> i32 = "sigprocmask";
+    fn signalfd(fd: i32, mask: SigSet, flags: i32) -> i32 fails { std.os.Errno } = "signalfd";
+    fn sigaction(sig: i32, act: SigAction, mut old: SigAction) -> i32 fails { std.os.Errno } = "sigaction";
+    fn clock_gettime(clk: i32, mut ts: Timespec) -> i32 = "clock_gettime";
+    fn nanosleep(req: Timespec, mut rem: Timespec) -> i32 = "nanosleep";
+    fn prctl(opt: i32, ...a: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl";
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    fn openat(dirfd: i32, path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat";
+    fn statx_sys(nr: i64, ...dirfd: i64, path: std.ffi.CStr, flags: i64, mask: i64, mut stx: Statx) -> i64 fails { std.os.Errno } = "syscall";
+    fn getdents64_sys(nr: i64, ...fd: i64, mut buf: DentBuf, count: u64) -> i64 fails { std.os.Errno } = "syscall";
+    fn mkdirat(dirfd: i32, path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "mkdirat";
+    fn unlinkat(dirfd: i32, path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
+    fn renameat(od: i32, old: std.ffi.CStr, nd: i32, new: std.ffi.CStr) -> i32 fails { std.os.Errno } = "renameat";
+    fn renameat2_sys(nr: i64, ...od: i64, old: std.ffi.CStr, nd: i64, new: std.ffi.CStr, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+    fn readlinkat(dirfd: i32, path: std.ffi.CStr, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
+    fn symlinkat(target: std.ffi.CStr, nd: i32, link: std.ffi.CStr) -> i32 fails { std.os.Errno } = "symlinkat";
+    fn linkat(od: i32, old: std.ffi.CStr, nd: i32, new: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "linkat";
+    fn faccessat(dirfd: i32, path: std.ffi.CStr, mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat";
+    fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod";
+    fn fchmodat(dirfd: i32, path: std.ffi.CStr, mode: u32, flags: i32) -> i32 fails { std.os.Errno } = "fchmodat";
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir";
+    fn getcwd(mut buf: [u8]) -> u64 = "getcwd";
+    fn flock(fd: i32, op: i32) -> i32 fails { std.os.Errno } = "flock";
+    fn ioctl_winsize(fd: i32, req: u64, ...mut ws: Winsize) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_termios(fd: i32, req: u64, ...mut t: Termios) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_int(fd: i32, req: u64, ...mut v: i32) -> i32 fails { std.os.Errno } = "ioctl";
+    fn socket(domain: i32, ty: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn connect_in(fd: i32, addr: SockAddrIn, len: u32) -> i32 fails { std.os.Errno } = "connect";
+    fn connect_un(fd: i32, addr: SockAddrUn, len: u32) -> i32 fails { std.os.Errno } = "connect";
+    fn bind_in(fd: i32, addr: SockAddrIn, len: u32) -> i32 fails { std.os.Errno } = "bind";
+    fn bind_un(fd: i32, addr: SockAddrUn, len: u32) -> i32 fails { std.os.Errno } = "bind";
+    fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
+    fn accept4(fd: i32, addr: u64, len: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4";
+    fn setsockopt_int(fd: i32, level: i32, name: i32, mut value: i32, len: u32) -> i32 fails { std.os.Errno } = "setsockopt";
+    fn getsockopt_int(fd: i32, level: i32, name: i32, mut value: i32, mut len: u32) -> i32 fails { std.os.Errno } = "getsockopt";
+    fn getsockname_in(fd: i32, mut addr: SockAddrIn, mut len: u32) -> i32 fails { std.os.Errno } = "getsockname";
+    fn shutdown(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "shutdown";
+    fn socketpair(domain: i32, ty: i32, proto: i32, mut sv: Pipe) -> i32 fails { std.os.Errno } = "socketpair";
+    fn sendto(fd: i32, buf: [u8], flags: i32, addr: u64, len: u32) -> i64 fails { std.os.Errno } = "sendto";
+    fn recvfrom(fd: i32, mut buf: [u8], flags: i32, addr: u64, len: u64) -> i64 fails { std.os.Errno } = "recvfrom";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap";
+    fn madvise(addr: u64, len: u64, advice: i32) -> i32 = "madvise";
+    fn inotify_init1(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1";
+    fn inotify_add_watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch";
+    fn getrlimit(res: i32, mut r: Rlimit) -> i32 fails { std.os.Errno } = "getrlimit";
+    fn setrlimit(res: i32, r: Rlimit) -> i32 fails { std.os.Errno } = "setrlimit";
+    fn uname(mut u: Utsname) -> i32 = "uname";
+    fn getrandom(mut buf: [u8], flags: u32) -> i64 fails { std.os.Errno } = "getrandom";
+    fn close_range_sys(nr: i64, ...first: i64, last: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+    fn setns(fd: i32, nstype: i32) -> i32 fails { std.os.Errno } = "setns";
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare";
+    fn syscall2(nr: i64, ...a: i64, b: i64) -> i64 fails { std.os.Errno } = "syscall";
+    fn syscall4(nr: i64, ...a: i64, b: i64, c: i64, d: i64) -> i64 fails { std.os.Errno } = "syscall";
+    fn errno_ptr() -> u64 = "__errno_location";
+    fn waitid(idtype: i32, id: u32, mut info: SigInfo, options: i32) -> i32 fails { std.os.Errno } = "waitid";
+    fn ppoll(mut fds: [PollFd], timeout: Timespec, sigmask: u64) -> i32 fails { std.os.Errno } = "ppoll";
+}
+
+/// siginfo_t: 128 bytes; for SIGCHLD/waitid: signo@0, errno@4, code@8, pid@16, uid@20, status@24.
+@repr(C) @derive(Copy)
+pub struct SigInfo { signo: i32, errno_: i32, code: i32, pad0: i32, pid: i32, uid: u32, status: i32, pad: [u32; 25] }
+
+@repr(C)
+pub struct DentBuf { b: [u8; 4096] }

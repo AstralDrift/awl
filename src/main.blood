@@ -1,0 +1,222 @@
+/// awl.main: the entry point (Zig: src/main.zig).
+///
+/// PORT STATUS: the command line is read as Zig's main reads it, and `--version`, `-h`/`--help`
+/// and the usage errors behave as in Zig. Everything after the argument loop (`run`) is still to
+/// be ported, as are the subcommands (log, quota, sandbox-hold, sandbox-exec).
+namespace awl.main
+
+pub const version: str = awl.build_options.version
+/// "0.1.0 (8d7c9ae)": the version and the commit this binary was built from.
+pub const version_line: str = "${awl.build_options.version} (${short_commit(awl.build_options.commit)})"
+
+priv fn short_commit(c: str) -> str {
+    if c.len() > 7 { c[0..7].clone() } else { c.clone() }
+}
+
+priv const about: str = r#"awl is a coding agent for the Linux terminal. By default it runs commands in a sandbox.
+
+  awl                             work with it in this folder
+  awl -p "explain this project"   one answer, then exit
+
+"#
+
+pub const usage: str = r#"usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--budget-tokens N] [--full]
+       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
+  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
+  -c          continue the latest session started in this directory; also --continue
+  -r FILE     resume a session file; also --conversation FILE
+  --model M   the model (AWL_MODEL)
+  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, off
+  --deadline S  seconds a run may take (AWL_DEADLINE): a wrap-up note at 80%, then a final report
+  --budget-tokens N  tokens a run may use, prompts and replies, subagents too (AWL_BUDGET_TOKENS): the same
+  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
+  --dangerously-skip-permissions  run without asking (AWL_MODE=auto; network still asks)
+  --full      full-screen mode (also AWL_FULL=1, or /full)
+  --bg        with -p: run as a background agent (the TUI's ← view starts these)
+  --trust     load this repository's own AGENTS.md, skills and prompt files for this run; the
+              TUI asks, and an answer of "always" is kept in ~/.config/awl/trusted
+  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
+  --version   print "awl VERSION (COMMIT)": the build's version and git commit
+  quota [doctor] [--window 24h|7d|30d] [--json]  what your model accounts used and have left (docs/quota.md)
+env: AWL_URL (http:// or https://, name or address; gcp: Vertex AI in the accounts file's project)
+     AWL_ACCOUNTS (the accounts file for /quota and AWL_URL=gcp, or off; default ~/.config/awl/accounts.json)
+     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
+     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL AWL_AGY_MODELS
+     AWL_MCP (MCP servers' config file, or off; docs/settings.md) AWL_MCP_TIMEOUT (s, default 60)
+     AWL_MODEL AWL_KEY AWL_MODE AWL_REASONING AWL_MAX_TOKENS
+     AWL_MAX_STEPS (model calls per prompt, default 10000: a guard against a run that never ends)
+     AWL_RETRIES AWL_TIMEOUT (s without data from the model, default 600; 0: none)
+     AWL_DEADLINE (--deadline; or @UNIX_TIME) AWL_DEADLINE_WRAP (its wrap-up note's %, default 80)
+     AWL_BUDGET_TOKENS (--budget-tokens) AWL_METER (full: the run's tokens after each tool result)
+     AWL_PRICE=IN,CACHED,OUT (dollars per million tokens: with AWL_METER=full, the run's cost too)
+     AWL_CTX (context window in tokens, when the server does not report it)
+     AWL_SYSTEM (FILE: the system prompt instead of the built-in one; default ~/.config/awl/SYSTEM.md, if there)
+     AWL_PROFILE (auto: by model id; off; FILE: its text is added to the system prompt;
+       unset, ~/.config/awl/APPEND_SYSTEM.md is, if there)
+     AWL_AGENTS (off) AWL_WELCOME (off: one line)
+     AWL_ADVISOR (a stronger model the advisor tool asks) AWL_ADVISOR_URL (its server)
+     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
+     AWL_ADVISOR_MAX (advisor calls per prompt, default 3; docs/advisor.md)
+     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,view,think,tokens,branch,dir,session,agents or off)
+     AWL_SANDBOX (off: no sandbox; docker: a Docker container; on: -p runs where it cannot start, commands refused; docs/safety.md) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
+     AWL_SANDBOX_IMAGE AWL_SANDBOX_MEMORY AWL_SANDBOX_CPUS AWL_SANDBOX_PIDS AWL_SANDBOX_FILE_SIZE AWL_SANDBOX_TMP (docker's limits)
+     AWL_DOCKER_PLATFORM_OK (1: run a docker image of another architecture, emulated and slow)
+     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
+     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
+     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
+     AWL_REDACT (off: send credentials found in tool output to the model as they are)
+     AWL_VISION (0: read refuses images, for a model without vision)
+     AWL_SANDBOX_SOCKETS=path:path (sockets that commands may still reach)
+     AWL_SUMMARY=FILE (with -p: write a JSON summary of the run there; docs/embedding.md)
+     AWL_THINK_BUDGET=N (SGLang --enable-strict-thinking: cap reasoning per reply)
+     AWL_THINK_MAX=N (any server: stop a reply that thinks past N tokens, then act)
+     AWL_THINKING (off: ask the chat template for no thinking on every request)
+     AWL_REPEAT (off: let a reply stuck repeating itself run on to the token limit)
+     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
+     AWL_SWITCH_REASONING (keep: old reasoning crosses /model; drop: strip it; default keep)
+     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
+     AWL_CHANGES (on: after a command, list files it created, changed or deleted)
+     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
+     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
+     AWL_THINK_ROWS (reasoning rows at most in peek, 0: off; default: from the window's height)
+     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
+     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
+     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
+     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
+     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
+     AWL_TOOL_DIR (desktop helpers like notify-send: looked for here, then /usr/local/bin, /usr/bin, /bin; never PATH)
+     AWL_COPY_SELECT (off: a selection in awl's terminal does not go on the clipboard)
+     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
+"#
+
+/// The process's one `provide`: everything below holds `needs { awl.os.Os }`.
+pub fn main() -> u8 {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        real_main(mut a)
+    }
+}
+
+/// What the command line asked for (Zig: the locals of `main`).
+pub struct Args {
+    pub prompt: Option<Vec<u8>> = .None
+    pub resume_path: Option<Vec<u8>> = .None
+    pub cont: bool = false
+    pub idle: bool = false
+    pub bg: bool = false
+    pub want_model: Option<Vec<u8>> = .None
+    pub json: bool = false
+    pub skip_perms: bool = false
+    pub trust: bool = false
+    pub deadline: Option<Vec<u8>> = .None
+    pub budget: Option<Vec<u8>> = .None
+    pub effort: Option<Vec<u8>> = .None
+    pub full: bool = false
+    pub sub: bool = false
+    pub t_start: u64 = 0
+}
+
+/// A copy of argument `i`, which is then blanked in place: anyone can read awl's command line (ps),
+/// and with no sandbox a model's `pkill -f NAME` matches it, so a prompt that names NAME would end awl.
+priv fn take_arg(argv: [Vec<u8>], i: u64) -> Vec<u8> needs { awl.os.Os } {
+    let s = argv[i].clone()
+    awl.sys.blank_arg(i)
+    s
+}
+
+priv fn usage_error() -> u8 needs { awl.os.Os } {
+    awl.sys.show(awl.sys.stderr, usage)
+    2
+}
+
+/// Zig's `main` after `tui.bigBuffersLazy()` (every Buf is lazy here).
+pub fn real_main(mut a: awl.app.App) -> u8 needs { awl.os.Os } {
+    a.sys.envp = awl.sys.os_environ()
+    let argv = awl.sys.os_args()
+
+    // TODO(port): `awl log`, `awl sandbox-hold`, `awl sandbox-exec`, `awl quota` dispatch here.
+
+    let x = Args {}
+    x.t_start = awl.sys.now_ns() // -p: AWL_DEADLINE counts from here, startup included
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg: [u8] = argv[i]
+        let value = i + 1 < argv.len()
+        if arg.eq(b"--version") {
+            awl.sys.show(awl.sys.stdout, "awl ")
+            awl.sys.show(awl.sys.stdout, version_line)
+            awl.sys.show(awl.sys.stdout, "\n")
+            return 0
+        } else if (arg.eq(b"-p") || arg.eq(b"--print") || arg.eq(b"--prompt")) && value {
+            i += 1
+            x.prompt = .Some(take_arg(argv, i))
+        } else if (arg.eq(b"-r") || arg.eq(b"--conversation") || arg.eq(b"--resume")) && value {
+            i += 1
+            x.resume_path = .Some(argv[i].clone())
+        } else if arg.eq(b"--model") && value {
+            i += 1
+            x.want_model = .Some(argv[i].clone())
+        } else if arg.eq(b"--deadline") && value {
+            i += 1
+            x.deadline = .Some(argv[i].clone())
+        } else if arg.eq(b"--budget-tokens") && value {
+            i += 1
+            x.budget = .Some(argv[i].clone())
+        } else if arg.eq(b"--effort") && value {
+            i += 1
+            x.effort = .Some(argv[i].clone())
+        } else if arg.eq(b"--output-format") && value {
+            i += 1
+            let f: [u8] = argv[i]
+            if f.eq(b"json") {
+                x.json = true
+            } else if !f.eq(b"text") {
+                awl.sys.show(awl.sys.stderr, "awl: --output-format takes text or json (stream-json is not supported; AWL_SUMMARY=FILE writes a JSON summary of a run)\n")
+                return 2
+            }
+        } else if arg.eq(b"--dangerously-skip-permissions") {
+            x.skip_perms = true // network use still asks: the sandbox decides that, not a flag
+        } else if arg.eq(b"-c") || arg.eq(b"--continue") {
+            x.cont = true
+        } else if arg.eq(b"--full") {
+            x.full = true
+        } else if arg.eq(b"--bg") {
+            x.bg = true
+        } else if arg.eq(b"--trust") {
+            x.trust = true
+        } else if arg.eq(b"--sub") {
+            x.sub = true
+        } else if arg.eq(b"--idle-rss") {
+            x.idle = true
+        } else if arg.eq(b"-h") || arg.eq(b"--help") {
+            awl.sys.show(awl.sys.stdout, about)
+            awl.sys.show(awl.sys.stdout, usage)
+            return 0
+        } else {
+            return usage_error()
+        }
+        i += 1
+    }
+    let empty_prompt = if x.prompt is .Some(p) { p.len() == 0 } else { false }
+    if (x.cont && x.resume_path.is_some()) || empty_prompt { // -c with -r; an empty prompt
+        return usage_error()
+    }
+    run(mut a, move x)
+}
+
+/// TODO(port): the rest of Zig's `main` (from `var stdin_b = Buf.init(1 << 30)` on).
+priv fn run(mut a: awl.app.App, move x: Args) -> u8 needs { awl.os.Os } {
+    awl.sys.setup_signals(mut a)
+    awl.sys.show(awl.sys.stderr, "awl: this build is the Blood port in progress: only --version and -h work yet\n")
+    70
+}
+
+// Hook targets (awl.hooks).
+
+/// session.on_lost. TODO(port): ui.note(...) as in Zig's notSaved.
+pub fn not_saved(mut a: awl.app.App) needs { awl.os.Os } {}
+
+/// sys.settle while main waits for the model server. TODO(port): names agent.cfg.url.host.
+pub fn slow_server(mut a: awl.app.App) needs { awl.os.Os } {
+    a.sys.settle_at = 0
+}

@@ -1,0 +1,257 @@
+/// awl.err: the one error type of the program (Zig: every `error{...}` set and `anyerror`).
+///
+/// A fallible function declares `fails { awl.err.Err }` and nothing else. `E` lists every Zig error
+/// name the program uses, spelled as in Zig; `name(e)` is `@errorName(e)` (session files, the JSON
+/// result and messages print it). A new name goes into `E` and `name` together.
+///
+///     Zig:   return error.NotFound;                 Blood: fail awl.err.Err { e: .NotFound }
+///     Zig:   try f();                               Blood: f()?
+///     Zig:   f() catch return null;                 Blood: f() ?? return .None        (value needed: let x = f() ?? return .None)
+///     Zig:   f() catch |e| switch (e) { error.Cancel => a, else => b }
+///     Blood: f() catch { awl.err.Err { e } => match e { .Cancel => a, _ => b } }
+///     Zig:   if (f()) |v| a(v) else |e| b(e)        Blood: let r = try f()
+///                                                          match r { .Ok(v) => a(v), .Err(x) => b(x.e) }
+///     Zig:   @errorName(e)                          Blood: awl.err.name(e)
+namespace awl.err
+
+@derive(Copy, Eq)
+pub enum E {
+    Sys
+    Interrupted
+    NotFound
+    Exists
+    Access
+    Timeout
+    BadJson
+    BadModel
+    BadName
+    BadUrl
+    Budget
+    Busy
+    Cancel
+    Closed
+    Connect
+    Covered
+    Decode
+    EndOfStream
+    GitSandboxStillThere
+    Hidden
+    Http
+    InvalidNumber
+    IsDir
+    Leak
+    NoBundle
+    NoProject
+    NoSpaceLeft
+    NoTimeLine
+    NotImage
+    NotRefused
+    NotRegular
+    ReadFailed
+    Relative
+    Resolve
+    Server
+    Status
+    Tls
+    TooBig
+    TooLarge
+    TooMany
+    TooMuch
+    UnexpectedToken
+    UnknownField
+    UnknownSkill
+    Unreadable
+    Writable
+    WriteFailed
+    OutOfMemory
+    Overflow
+    InvalidCharacter
+    Malformed
+    SyntaxError
+    UnexpectedEndOfInput
+    BufferUnderrun
+    ValueTooLong
+    MissingField
+    DuplicateField
+    InvalidEnumTag
+    LengthMismatch
+    TlsAlert
+    TlsUnexpectedMessage
+    TlsIllegalParameter
+    TlsDecryptFailure
+    TlsRecordOverflow
+    TlsBadRecordMac
+    TlsBadSignatureScheme
+    TlsBadRsaSignatureBitCount
+    TlsDecodeError
+    TlsDecryptError
+    TlsConnectionTruncated
+    TlsCertificateNotVerified
+    TlsBadLength
+    TlsInitializationFailed
+    UnsupportedTlsVersion
+    CertificateExpired
+    CertificateNotYetValid
+    CertificateHostMismatch
+    CertificateIssuerNotFound
+    CertificateIssuerMismatch
+    CertificateSignatureInvalid
+    CertificatePublicKeyInvalid
+    CertificateSignatureAlgorithmMismatch
+    CertificateSignatureAlgorithmUnsupported
+    CertificateFieldHasInvalidLength
+    CertificateFieldHasWrongDataType
+    CertificateHasUnrecognizedObjectId
+    CertificateHasInvalidBitString
+    CertificateTimeInvalid
+    UnsupportedCertificateVersion
+    InvalidSignature
+    InvalidEncoding
+    IdentityElement
+    NonCanonical
+    SignatureVerificationFailed
+    AuthenticationFailed
+    WeakPublicKey
+    MessageTooLong
+    NegativeIntoUnsigned
+    TargetTooSmall
+    InsufficientEntropy
+    Utf8InvalidStartByte
+    Utf8ExpectedContinuation
+    Utf8OverlongEncoding
+    Utf8EncodesSurrogateHalf
+    Utf8CodepointTooLarge
+    Utf8CannotEncodeSurrogateHalf
+    CodepointTooLarge
+    TruncatedInput
+}
+
+@derive(Copy, Eq)
+pub struct Err { pub e: E }
+
+/// `Err { e }`, for places where a function value reads better than a literal.
+pub fn of(e: E) -> Err { Err { e } }
+
+/// `@errorName(e)`: the Zig spelling.
+pub fn name(e: E) -> str {
+    match e {
+        .Sys => "Sys"
+        .Interrupted => "Interrupted"
+        .NotFound => "NotFound"
+        .Exists => "Exists"
+        .Access => "Access"
+        .Timeout => "Timeout"
+        .BadJson => "BadJson"
+        .BadModel => "BadModel"
+        .BadName => "BadName"
+        .BadUrl => "BadUrl"
+        .Budget => "Budget"
+        .Busy => "Busy"
+        .Cancel => "Cancel"
+        .Closed => "Closed"
+        .Connect => "Connect"
+        .Covered => "Covered"
+        .Decode => "Decode"
+        .EndOfStream => "EndOfStream"
+        .GitSandboxStillThere => "GitSandboxStillThere"
+        .Hidden => "Hidden"
+        .Http => "Http"
+        .InvalidNumber => "InvalidNumber"
+        .IsDir => "IsDir"
+        .Leak => "Leak"
+        .NoBundle => "NoBundle"
+        .NoProject => "NoProject"
+        .NoSpaceLeft => "NoSpaceLeft"
+        .NoTimeLine => "NoTimeLine"
+        .NotImage => "NotImage"
+        .NotRefused => "NotRefused"
+        .NotRegular => "NotRegular"
+        .ReadFailed => "ReadFailed"
+        .Relative => "Relative"
+        .Resolve => "Resolve"
+        .Server => "Server"
+        .Status => "Status"
+        .Tls => "Tls"
+        .TooBig => "TooBig"
+        .TooLarge => "TooLarge"
+        .TooMany => "TooMany"
+        .TooMuch => "TooMuch"
+        .UnexpectedToken => "UnexpectedToken"
+        .UnknownField => "UnknownField"
+        .UnknownSkill => "UnknownSkill"
+        .Unreadable => "Unreadable"
+        .Writable => "Writable"
+        .WriteFailed => "WriteFailed"
+        .OutOfMemory => "OutOfMemory"
+        .Overflow => "Overflow"
+        .InvalidCharacter => "InvalidCharacter"
+        .Malformed => "Malformed"
+        .SyntaxError => "SyntaxError"
+        .UnexpectedEndOfInput => "UnexpectedEndOfInput"
+        .BufferUnderrun => "BufferUnderrun"
+        .ValueTooLong => "ValueTooLong"
+        .MissingField => "MissingField"
+        .DuplicateField => "DuplicateField"
+        .InvalidEnumTag => "InvalidEnumTag"
+        .LengthMismatch => "LengthMismatch"
+        .TlsAlert => "TlsAlert"
+        .TlsUnexpectedMessage => "TlsUnexpectedMessage"
+        .TlsIllegalParameter => "TlsIllegalParameter"
+        .TlsDecryptFailure => "TlsDecryptFailure"
+        .TlsRecordOverflow => "TlsRecordOverflow"
+        .TlsBadRecordMac => "TlsBadRecordMac"
+        .TlsBadSignatureScheme => "TlsBadSignatureScheme"
+        .TlsBadRsaSignatureBitCount => "TlsBadRsaSignatureBitCount"
+        .TlsDecodeError => "TlsDecodeError"
+        .TlsDecryptError => "TlsDecryptError"
+        .TlsConnectionTruncated => "TlsConnectionTruncated"
+        .TlsCertificateNotVerified => "TlsCertificateNotVerified"
+        .TlsBadLength => "TlsBadLength"
+        .TlsInitializationFailed => "TlsInitializationFailed"
+        .UnsupportedTlsVersion => "UnsupportedTlsVersion"
+        .CertificateExpired => "CertificateExpired"
+        .CertificateNotYetValid => "CertificateNotYetValid"
+        .CertificateHostMismatch => "CertificateHostMismatch"
+        .CertificateIssuerNotFound => "CertificateIssuerNotFound"
+        .CertificateIssuerMismatch => "CertificateIssuerMismatch"
+        .CertificateSignatureInvalid => "CertificateSignatureInvalid"
+        .CertificatePublicKeyInvalid => "CertificatePublicKeyInvalid"
+        .CertificateSignatureAlgorithmMismatch => "CertificateSignatureAlgorithmMismatch"
+        .CertificateSignatureAlgorithmUnsupported => "CertificateSignatureAlgorithmUnsupported"
+        .CertificateFieldHasInvalidLength => "CertificateFieldHasInvalidLength"
+        .CertificateFieldHasWrongDataType => "CertificateFieldHasWrongDataType"
+        .CertificateHasUnrecognizedObjectId => "CertificateHasUnrecognizedObjectId"
+        .CertificateHasInvalidBitString => "CertificateHasInvalidBitString"
+        .CertificateTimeInvalid => "CertificateTimeInvalid"
+        .UnsupportedCertificateVersion => "UnsupportedCertificateVersion"
+        .InvalidSignature => "InvalidSignature"
+        .InvalidEncoding => "InvalidEncoding"
+        .IdentityElement => "IdentityElement"
+        .NonCanonical => "NonCanonical"
+        .SignatureVerificationFailed => "SignatureVerificationFailed"
+        .AuthenticationFailed => "AuthenticationFailed"
+        .WeakPublicKey => "WeakPublicKey"
+        .MessageTooLong => "MessageTooLong"
+        .NegativeIntoUnsigned => "NegativeIntoUnsigned"
+        .TargetTooSmall => "TargetTooSmall"
+        .InsufficientEntropy => "InsufficientEntropy"
+        .Utf8InvalidStartByte => "Utf8InvalidStartByte"
+        .Utf8ExpectedContinuation => "Utf8ExpectedContinuation"
+        .Utf8OverlongEncoding => "Utf8OverlongEncoding"
+        .Utf8EncodesSurrogateHalf => "Utf8EncodesSurrogateHalf"
+        .Utf8CodepointTooLarge => "Utf8CodepointTooLarge"
+        .Utf8CannotEncodeSurrogateHalf => "Utf8CannotEncodeSurrogateHalf"
+        .CodepointTooLarge => "CodepointTooLarge"
+        .TruncatedInput => "TruncatedInput"
+    }
+}
+
+/// The name of an errno as awl's Zig error: what `sys.check` returned for it.
+/// EINTR -> Interrupted, ENOENT -> NotFound, EEXIST -> Exists, EACCES and EPERM -> Access, else Sys.
+pub fn from_errno(code: i32) -> E {
+    if code == awl.os.EINTR { return .Interrupted }
+    if code == awl.os.ENOENT { return .NotFound }
+    if code == awl.os.EEXIST { return .Exists }
+    if code == awl.os.EACCES || code == awl.os.EPERM { return .Access }
+    .Sys
+}

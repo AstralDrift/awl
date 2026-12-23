@@ -1,0 +1,474 @@
+/// awl.buf: `Buf`, formatted append, JSON string escaping (Zig: src/buf.zig).
+///
+/// `Buf` is a byte buffer with a fixed capacity. What other code observes is kept from the Zig one:
+/// an append past the capacity is cut without a word, `full()` is `len == cap`, contents never
+/// move under a reader (Blood refuses a view held across a write, so nothing can see a move).
+/// It is backed by `std.bytes.Bytes`, which grows as bytes arrive: a `Buf.init(1 << 30)` costs
+/// nothing until it is written to, as the mmap'ed one did. `truncate` and `reset` give memory back
+/// once the buffer holds more than twice what stays (the Zig one returned pages past 64 KiB).
+///
+/// Differences from Zig, all forced by Blood:
+///   - `b.len` is `b.len()`; `b.len = n` is `b.set_len(n)`.
+///   - `extend(n)` returns how many bytes it added (zeroed); the new tail is `b.tail_mut(k)`.
+///   - `print(fmt, .{a, b})` takes the arguments as a list of `Arg`: `b.print("{s}: {d}", [.S(name), .U(n)])`.
+///     The format is read at run time, so a wrong one is an assert in a test, not a compile error.
+///   - `str` is a Blood type: the JSON string writer is `awl.buf.str_`.
+///   - the capacity is rounded up to 4096 on every CPU (Zig: 65536 on aarch64).
+namespace awl.buf
+
+pub struct Buf {
+    pub data: std.bytes.Bytes
+    pub cap: u64
+}
+
+/// Memory is handed back on a truncate only when more than this stays reserved.
+priv const KEEP: u64 = 64 * 1024
+priv const PAGE: u64 = 4096
+
+/// No allocation, no syscall. At least one page: a cap of 0 still takes text up to a page.
+pub fn Buf.init(cap: u64) -> Buf {
+    let c = if cap < 1 { 1 } else { cap }
+    Buf { data: std.bytes.Bytes.new(), cap: (c + PAGE - 1) / PAGE * PAGE }
+}
+
+pub fn Buf.len(b: Buf) -> u64 { b.data.len() }
+
+/// The contents. A view: finish with it before the next write to `b`.
+pub fn Buf.items(b: Buf) -> [u8] { b.data.view_of() }
+
+/// The contents, writable in place (Zig's `items()` returned `[]u8`).
+pub fn Buf.items_mut(mut b: Buf) -> [u8] { b.data.slice_mut(0, b.data.len()) }
+
+/// `b.items()[i] = c`
+pub fn Buf.set(mut b: Buf, i: u64, c: u8) { b.data.set(i, c) }
+
+/// Grow by `n` zero bytes, cut at capacity; returns how many were added. Read into the new tail
+/// with `b.tail_mut(k)`, then `b.truncate(b.len() - (k - got))`. (`awl.sys.read_into` does all three.)
+pub fn Buf.extend(mut b: Buf, n: u64) -> u64 {
+    let room = b.cap - b.data.len()
+    let k = if n < room { n } else { room }
+    b.data.resize(b.data.len() + k, 0)
+    k
+}
+
+/// The last `k` bytes, writable.
+pub fn Buf.tail_mut(mut b: Buf, k: u64) -> [u8] {
+    let n = b.data.len()
+    b.data.slice_mut(n - k, n)
+}
+
+/// Append, cut at capacity.
+pub fn Buf.add(mut b: Buf, s: [u8]) {
+    let room = b.cap - b.data.len()
+    if s.len() <= room { b.data.push_bytes(s) } else { b.data.push_bytes(s[0..room]) }
+}
+
+pub fn Buf.byte(mut b: Buf, c: u8) {
+    if b.data.len() < b.cap { b.data.push_byte(c) }
+}
+
+/// Formatted append of any length, cut only at capacity. See `fmt_into` for the format.
+pub fn Buf.print(mut b: Buf, fmt: [u8], args: [Arg]) {
+    fmt_into(mut b.data, fmt, args)
+    if b.data.len() > b.cap { b.data.truncate(b.cap) }
+}
+
+/// Give the memory back; the capacity stays and the buffer can be used again.
+pub fn Buf.free(mut b: Buf) {
+    b.data = std.bytes.Bytes.new()
+}
+
+pub fn Buf.full(b: Buf) -> bool { b.data.len() == b.cap }
+
+/// Drop the contents.
+pub fn Buf.reset(mut b: Buf) { b.truncate(0) }
+
+/// Keep the first `n` bytes (nothing happens when `n >= len`).
+pub fn Buf.truncate(mut b: Buf, n: u64) {
+    if n >= b.data.len() { return }
+    let keep = if n > KEEP { n } else { KEEP }
+    if b.data.cap() > 2 * keep + KEEP {
+        let nb = std.bytes.Bytes.with_capacity(n)
+        nb.push_bytes(b.data.view_range(0, n))
+        b.data = move nb
+    } else {
+        b.data.truncate(n)
+    }
+}
+
+/// Zig's `b.len = n`: shrink without giving memory back, or grow (zero bytes) up to the capacity.
+pub fn Buf.set_len(mut b: Buf, n: u64) {
+    let m = if n > b.cap { b.cap } else { n }
+    if m <= b.data.len() { b.data.truncate(m) } else { b.data.resize(m, 0) }
+}
+
+// ---- formatting ---------------------------------------------------------------------------------
+
+/// One argument of a format: Zig's `.{ a, b }` is `[.S(a), .U(b)]`.
+///   S: bytes ({s}; a `str` literal or any `[u8]`)     U: an unsigned integer (`x.to_u64()`)
+///   I: a signed integer (`x.to_i64()`)                C: one byte for {c}
+///   F: a float for {d}, {d:.2}
+pub enum Arg {
+    S([u8])
+    U(u64)
+    I(i64)
+    C(u8)
+    F(f64)
+}
+
+priv struct Spec {
+    kind: u8 = 0
+    fill: u8 = ' '
+    align: u8 = '>'
+    width: u64 = 0
+    prec: Option<u64> = .None
+}
+
+/// Append `fmt` with its placeholders filled from `args`, as Zig's std.fmt writes them:
+///   {s}  bytes        {d}  decimal (integer or float)   {c}  one byte      {x} {X}  hex
+///   {o}  octal        {b}  binary                       {u}  a code point as UTF-8
+///   {}   {any}        the argument's plain form
+///   {{ and }}         a brace
+/// and after a colon `[fill][<^>][width][.precision]`: {d:0>2}  {d: >4}  {d:>6}  {s:<12}  {x:0>4}  {d:.1}.
+/// A width pads to that many BYTES (as Zig 0.16 does: a two-byte character counts 2); without an
+/// alignment a value sits on the right. `{u}` is never padded. A signed integer (`.I`) that is not
+/// negative gets a `+` when a width is given (`{d:0>2}` of `.I(5)` is `+5`): all three are Zig's
+/// behaviour, pinned in src/fmt_tests.blood.
+/// Text from an argument is never read as a format. More placeholders than arguments, or fewer,
+/// is a bug in the caller: it trips an assert.
+pub fn fmt_into(mut out: std.bytes.Bytes, fmt: [u8], args: [Arg]) {
+    let k: u64 = 0
+    let i: u64 = 0
+    let n = fmt.len()
+    while i < n {
+        let at = std.bytes.find_byte2(fmt, i, n, '{', '}')
+        if at > i { out.push_bytes(fmt[i..at]) }
+        if at >= n { break }
+        if at + 1 < n && fmt[at + 1] == fmt[at] {
+            out.push_byte(fmt[at])
+            i = at + 2
+            continue
+        }
+        assert fmt[at] == '{'
+        let end = std.bytes.find_byte(fmt, at, n, '}')
+        assert end < n
+        assert k < args.len()
+        let sp = parse_spec(fmt[at + 1..end])
+        put_arg(mut out, sp, args[k])
+        k += 1
+        i = end + 1
+    }
+    assert k == args.len()
+}
+
+priv fn is_align(c: u8) -> bool { c == '<' || c == '^' || c == '>' }
+
+priv fn parse_spec(s: [u8]) -> Spec {
+    let sp = Spec {}
+    let i: u64 = 0
+    while i < s.len() && s[i] != ':' { i += 1 }
+    let kind = s[0..i]
+    if kind.len() == 1 { sp.kind = kind[0] } else if kind.len() > 1 { sp.kind = 'a' }
+    if i >= s.len() { return sp }
+    i += 1
+    if i + 1 < s.len() && is_align(s[i + 1]) {
+        sp.fill = s[i]
+        sp.align = s[i + 1]
+        i += 2
+    } else if i < s.len() && is_align(s[i]) {
+        sp.align = s[i]
+        i += 1
+    }
+    let w: u64 = 0
+    while i < s.len() && s[i] >= '0' && s[i] <= '9' {
+        w = w * 10 + (s[i] - '0').to_u64()
+        i += 1
+    }
+    sp.width = w
+    if i < s.len() && s[i] == '.' {
+        i += 1
+        let p: u64 = 0
+        while i < s.len() && s[i] >= '0' && s[i] <= '9' {
+            p = p * 10 + (s[i] - '0').to_u64()
+            i += 1
+        }
+        sp.prec = .Some(p)
+    }
+    sp
+}
+
+priv fn put_arg(mut out: std.bytes.Bytes, sp: Spec, a: Arg) {
+    // {u} takes no padding in Zig 0.16 (printUnicodeCodepoint is not handed the options)
+    if sp.width == 0 || sp.kind == 'u' {
+        put_plain(mut out, sp, a)
+        return
+    }
+    let tmp = std.bytes.Bytes.new()
+    put_plain(mut tmp, sp, a)
+    // Zig 0.16 pads to BYTES (Io.Writer.alignBuffer): "é" counts 2 toward the width
+    let w = tmp.len()
+    let pad = if sp.width > w { sp.width - w } else { 0 }
+    let left = if sp.align == '<' { 0 } else if sp.align == '^' { pad / 2 } else { pad }
+    for _ in 0..left { out.push_byte(sp.fill) }
+    out.push_bytes(tmp.view_of())
+    for _ in 0..(pad - left) { out.push_byte(sp.fill) }
+}
+
+priv fn put_plain(mut out: std.bytes.Bytes, sp: Spec, a: Arg) {
+    match a {
+        .S(s) => out.push_bytes(s)
+        .C(c) => {
+            if sp.kind == 'c' || sp.kind == 's' { out.push_byte(c) } else { put_uint(mut out, sp.kind, c.to_u64()) }
+        }
+        .U(u) => {
+            if sp.kind == 'c' { out.push_byte(u.to_u8()) } else if sp.kind == 'u' { put_utf8(mut out, u.to_u32()) } else { put_uint(mut out, sp.kind, u) }
+        }
+        .I(v) => {
+            if sp.kind == 'c' { out.push_byte(v.to_u8()) } else if v < 0 {
+                out.push_byte('-')
+                put_uint(mut out, sp.kind, (0 - (v + 1)).to_u64() + 1)
+            } else {
+                // Zig 0.16 writes the plus sign of a SIGNED integer whenever a width is given:
+                // `{d:0>2}` of an i64 5 is "+5" (printIntAny). Pass `.U` for what is unsigned in Zig.
+                if sp.width > 0 { out.push_byte('+') }
+                put_uint(mut out, sp.kind, v.to_u64())
+            }
+        }
+        .F(f) => {
+            put_float(mut out, f, sp.prec)
+        }
+    }
+}
+
+/// A float as Zig's `{d}` and `{d:.N}` write it: the shortest decimal that reads back as the same
+/// f64, in plain positional form (never an exponent); with a precision, THAT decimal is rounded
+/// half up (so 1.005 at .2 is 1.01 and 0.15 at .1 is 0.2, where a rounding of the exact binary
+/// value would say 1.00 and 0.1). `nan`, `-nan`, `inf`, `-inf`. A value that was an f32 in Zig must be
+/// printed from the f32's shortest decimal; awl prints no f32.
+priv fn put_float(mut out: std.bytes.Bytes, f: f64, prec: Option<u64>) {
+    if f != f {
+        // Zig writes the sign of a NaN too
+        if std.f64.to_bits(f) >> 63 != 0 { out.push_byte('-') }
+        out.push_str("nan")
+        return
+    }
+    let text = "$f"
+    let t: [u8] = text
+    let i: u64 = 0
+    if t.len() > 0 && t[0] == '-' {
+        out.push_byte('-')
+        i = 1
+    }
+    if t[i..].eq(b"inf") {
+        out.push_str("inf")
+        return
+    }
+    // digits without the point; `pt` = how many of them stand before the point
+    let dg: Vec<u8> = []
+    let pt: i64 = 0
+    let seen_point = false
+    while i < t.len() && t[i] != 'e' {
+        if t[i] == '.' { seen_point = true } else {
+            dg.push(t[i])
+            if !seen_point { pt += 1 }
+        }
+        i += 1
+    }
+    if i < t.len() {
+        i += 1
+        let neg = t[i] == '-'
+        if t[i] == '-' || t[i] == '+' { i += 1 }
+        let e: i64 = 0
+        while i < t.len() {
+            e = e * 10 + (t[i] - '0').to_i64()
+            i += 1
+        }
+        pt += if neg { 0 - e } else { e }
+    }
+    let lead: u64 = 0
+    while lead < dg.len() && dg[lead] == '0' { lead += 1 }
+    let d: Vec<u8> = dg[lead..].to_vec()
+    pt -= lead.to_i64()
+    while d.len() > 0 && d[d.len() - 1] == '0' { d.truncate(d.len() - 1) }
+    if d.len() == 0 { pt = 0 }
+    if prec is .Some(p) {
+        let keep = pt + p.to_i64()
+        if keep < 0 {
+            d.clear()
+            pt = 0
+        } else if keep.to_u64() < d.len() {
+            let k = keep.to_u64()
+            let up = d[k] >= '5'
+            d.truncate(k)
+            if up {
+                let j = k
+                let carried = true
+                while j > 0 && carried {
+                    j -= 1
+                    if d[j] == '9' { d[j] = '0' } else {
+                        d[j] += 1
+                        carried = false
+                    }
+                }
+                if carried {
+                    // every kept digit was a 9: the result is a 1 and then those zeros
+                    if k > 0 { d[0] = '1' }
+                    d.push(if k > 0 { '0' } else { '1' })
+                    pt += 1
+                }
+            }
+        }
+    }
+    // the whole part
+    if pt <= 0 { out.push_byte('0') } else {
+        for j in 0..pt.to_u64() { out.push_byte(if j < d.len() { d[j] } else { '0' }) }
+    }
+    // the fraction: digit number `j` after the point is d[pt + j]
+    let frac: u64 = if prec is .Some(p) { p } else if pt >= d.len().to_i64() { 0 } else { (d.len().to_i64() - pt).to_u64() }
+    if frac == 0 { return }
+    out.push_byte('.')
+    for j in 0..frac {
+        let at = pt + j.to_i64()
+        out.push_byte(if at >= 0 && at.to_u64() < d.len() { d[at.to_u64()] } else { '0' })
+    }
+}
+
+priv fn put_uint(mut out: std.bytes.Bytes, kind: u8, u: u64) {
+    let base: u64 = if kind == 'x' || kind == 'X' { 16 } else if kind == 'o' { 8 } else if kind == 'b' { 2 } else { 10 }
+    if base == 10 {
+        out.push_u64(u)
+        return
+    }
+    let digits: [u8; 16] = if kind == 'X' { b"0123456789ABCDEF" } else { b"0123456789abcdef" }
+    let tmp: [u8; 64] = [0; 64]
+    let i: u64 = 64
+    let x = u
+    loop {
+        i -= 1
+        tmp[i] = digits[x % base]
+        x /= base
+        if x == 0 { break }
+    }
+    out.push_bytes(tmp[i..])
+}
+
+/// A code point as UTF-8 (U+FFFD for one that is not a scalar value).
+priv fn put_utf8(mut out: std.bytes.Bytes, cp0: u32) {
+    let cp = if cp0 > 0x10ffff || (cp0 >= 0xd800 && cp0 <= 0xdfff) { 0xfffd } else { cp0 }
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xc0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xe0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    }
+}
+
+/// `std.fmt.allocPrint`: the formatted text, owned.
+pub fn format(fmt: [u8], args: [Arg]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    fmt_into(mut out, fmt, args)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `std.fmt.bufPrint(dst, fmt, args)`: the formatted text into `dst`; returns its length, so the
+/// text is `dst[0..n]`. Fails NoSpaceLeft (and writes nothing) when it does not fit.
+pub fn buf_print(mut dst: [u8], fmt: [u8], args: [Arg]) -> u64 fails { awl.err.Err } {
+    let out = std.bytes.Bytes.new()
+    fmt_into(mut out, fmt, args)
+    if out.len() > dst.len() { fail awl.err.Err { e: .NoSpaceLeft } }
+    std.slice.copy_bytes(mut dst, out.view_of())
+}
+
+/// `std.fmt.bufPrintZ`: as `buf_print`, and a NUL after the text (not counted in the length), so
+/// `dst` can go to an `@ptr path` parameter as it is.
+pub fn buf_print_z(mut dst: [u8], fmt: [u8], args: [Arg]) -> u64 fails { awl.err.Err } {
+    let out = std.bytes.Bytes.new()
+    fmt_into(mut out, fmt, args)
+    if out.len() + 1 > dst.len() { fail awl.err.Err { e: .NoSpaceLeft } }
+    let n = std.slice.copy_bytes(mut dst, out.view_of())
+    dst[n] = 0
+    n
+}
+
+// ---- JSON strings ---------------------------------------------------------------------------------
+
+/// Bytes in the UTF-8 sequence that starts with `c` (std.unicode.utf8ByteSequenceLength); 0 for
+/// a byte that cannot start one.
+pub fn utf8_seq_len(c: u8) -> u64 {
+    if c < 0x80 { 1 } else if c & 0xe0 == 0xc0 { 2 } else if c & 0xf0 == 0xe0 { 3 } else if c & 0xf8 == 0xf0 { 4 } else { 0 }
+}
+
+/// std.unicode.utf8Decode, strict: `.None` for an overlong form, a surrogate, a value past
+/// U+10FFFF or a bad continuation byte. `s` is exactly one sequence (1 to 4 bytes).
+pub fn utf8_decode(s: [u8]) -> Option<u32> {
+    let n = s.len()
+    if n == 1 { return if s[0] < 0x80 { .Some(s[0].to_u32()) } else { .None } }
+    if n < 2 || n > 4 || utf8_seq_len(s[0]) != n { return .None }
+    for i in 1..n { if s[i] & 0xc0 != 0x80 { return .None } }
+    if n == 2 {
+        let v = ((s[0] & 0x1f).to_u32() << 6) | (s[1] & 0x3f).to_u32()
+        return if v < 0x80 { .None } else { .Some(v) }
+    }
+    if n == 3 {
+        let v = ((s[0] & 0x0f).to_u32() << 12) | ((s[1] & 0x3f).to_u32() << 6) | (s[2] & 0x3f).to_u32()
+        return if v < 0x800 || (v >= 0xd800 && v <= 0xdfff) { .None } else { .Some(v) }
+    }
+    let v = ((s[0] & 0x07).to_u32() << 18) | ((s[1] & 0x3f).to_u32() << 12) | ((s[2] & 0x3f).to_u32() << 6) | (s[3] & 0x3f).to_u32()
+    if v < 0x10000 || v > 0x10ffff { .None } else { .Some(v) }
+}
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+/// JSON string escaping with UTF-8 repair: each byte that is not part of a valid sequence
+/// becomes U+FFFD. Short escapes are only \" \\ \n \r \t; other control bytes and 0x7f are \u00XX.
+pub fn escape(mut out: Buf, s: [u8]) {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        if c < 0x80 {
+            if c == '"' {
+                out.add("\\\"")
+            } else if c == '\\' {
+                out.add("\\\\")
+            } else if c == '\n' {
+                out.add("\\n")
+            } else if c == '\r' {
+                out.add("\\r")
+            } else if c == '\t' {
+                out.add("\\t")
+            } else if c < 0x20 || c == 0x7f {
+                out.add("\\u00")
+                out.byte(HEX[(c >> 4).to_u64()])
+                out.byte(HEX[(c & 15).to_u64()])
+            } else {
+                out.byte(c)
+            }
+            i += 1
+            continue
+        }
+        let n = utf8_seq_len(c)
+        if n != 0 && i + n <= s.len() && utf8_decode(s[i..i + n]).is_some() {
+            out.add(s[i..i + n])
+            i += n
+            continue
+        }
+        out.add(b"\xef\xbf\xbd")
+        i += 1
+    }
+}
+
+/// Write `"s"` as a JSON string literal (Zig: `buf.str`).
+pub fn str_(mut out: Buf, s: [u8]) {
+    out.byte('"')
+    escape(mut out, s)
+    out.byte('"')
+}

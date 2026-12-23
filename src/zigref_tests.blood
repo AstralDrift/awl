@@ -1,0 +1,118 @@
+/// awl.zigref: what the differential tests against Zig share. Test-only (this file is not built
+/// into the binary).
+///
+/// How the tests work: a Zig program (scripts/zigref-ref.zig, with the functions of screen.zig and
+/// ui.zig cut out of the sources by scripts/zigref.sh) and a Blood test walk the SAME
+/// inputs, made by the same generator (`Rng`, `pick`, `text`), call the Zig function and its port,
+/// and fold every result into an FNV-1a checksum (`H`). The checksum the Zig program printed is
+/// the constant the test asserts. `scripts/zigref.sh` prints them again; `scripts/zigref.sh <family> t`
+/// prints every folded value, for hunting a difference.
+namespace awl.zigref
+
+pub const FNV0: u64 = 0xcbf29ce484222325
+priv const P: u64 = 0x100000001b3
+
+pub struct H {
+    pub h: u64
+    /// Hunting a difference: `x.on = true` keeps every folded value as a line (`u 12`, `b 6162`),
+    /// the format of `ref <family> t`; `x.dump(path)` writes them out for `diff`.
+    pub on: bool = false
+    pub log: Vec<u8>
+}
+pub fn H.new() -> H { H { h: FNV0, log: [] } }
+priv const HEXD: [u8; 16] = b"0123456789abcdef"
+pub fn H.dump(x: H, path: [u8]) needs { awl.os.Os } { awl.testing.write_file(path, x.log) }
+/// Bytes and a newline.
+pub fn H.b(mut x: H, s: [u8]) {
+    if x.on {
+        x.log.push('b'); x.log.push(' ')
+        for c in s { x.log.push(HEXD[(c >> 4).to_u64()]); x.log.push(HEXD[(c & 15).to_u64()]) }
+        x.log.push(10)
+    }
+    let h = x.h
+    for c in s { h = (h ^ c.to_u64()).wrapping_mul(P) }
+    x.h = (h ^ 10).wrapping_mul(P)
+}
+/// A number, as 8 little-endian bytes.
+pub fn H.u(mut x: H, v: u64) {
+    if x.on {
+        x.log.push('u'); x.log.push(' ')
+        for c in awl.buf.format("{d}", [.U(v)]) { x.log.push(c) }
+        x.log.push(10)
+    }
+    let h = x.h
+    for i in 0..8 { h = (h ^ ((v >> (8 * i)) & 0xff)).wrapping_mul(P) }
+    x.h = h
+}
+pub fn H.o(mut x: H, v: Option<u64>) {
+    if v is .Some(n) { x.u(n + 1) } else { x.u(0) }
+}
+pub fn H.t(mut x: H, v: bool) { x.u(if v { 1 } else { 0 }) }
+/// A part of a text: where it starts (+1) and how long it is; 0 for none.
+pub fn H.p(mut x: H, v: Option<awl.zig.Span>) {
+    if v is .Some(r) {
+        x.u(r.a + 1)
+        x.u(r.b - r.a)
+    } else { x.u(0) }
+}
+pub fn H.span(mut x: H, r: awl.zig.Span) {
+    x.u(r.a + 1)
+    x.u(r.b - r.a)
+}
+/// `it.rest()`: from `at` to the end of a text of `len` bytes.
+pub fn H.rest(mut x: H, at: u64, len: u64) {
+    x.u(at + 1)
+    x.u(len - at)
+}
+
+/// splitmix64
+pub struct Rng { pub seed: u64 }
+pub fn Rng.next(mut r: Rng) -> u64 {
+    r.seed = r.seed.wrapping_add(0x9e3779b97f4a7c15)
+    let z = r.seed
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    z ^ (z >> 31)
+}
+
+/// `n` bytes drawn from `alpha`.
+pub fn pick(mut r: Rng, n: u64, alpha: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(alpha[r.next() % alpha.len()]) }
+    out
+}
+
+/// The bytes of `cp` in the UTF-8 form of `len` bytes, valid or not.
+pub fn raw(mut b: Vec<u8>, cp: u32, len: u64) {
+    if len == 2 {
+        b.push((0xc0 | (cp >> 6)).to_u8())
+        b.push((0x80 | (cp & 0x3f)).to_u8())
+    } else if len == 3 {
+        b.push((0xe0 | (cp >> 12)).to_u8())
+        b.push((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        b.push((0x80 | (cp & 0x3f)).to_u8())
+    } else {
+        b.push((0xf0 | (cp >> 18)).to_u8())
+        b.push((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        b.push((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        b.push((0x80 | (cp & 0x3f)).to_u8())
+    }
+}
+
+priv const ODD: [u8; 11] = [']', 'P', '\\', 7, '\n', '\t', ';', 'm', '0', '?', '(']
+
+/// A text of `toks` pieces: ASCII, escapes, UTF-8 of every length, bad bytes; sometimes cut short.
+/// `safe`: no lead byte without its whole sequence (what the Zig code is defined for).
+pub fn text(mut r: Rng, toks: u64, safe: bool) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..toks {
+        let k = r.next()
+        let v = (k >> 8).to_u32()
+        let t = k % 16
+        if t <= 4 { b.push((0x20 + v % 95).to_u8()) } else if t == 5 { b.push(' ') } else if t == 6 { b.push(0x1b) } else if t == 7 { b.push('[') } else if t == 8 { b.push(ODD[v % 11]) } else if t == 9 { raw(mut b, 0x80 + v % 0x780, 2) } else if t == 10 { raw(mut b, 0x800 + v % 0xf800, 3) } else if t == 11 { raw(mut b, 0x10000 + v % 0x110000, 4) } else if t == 12 {
+            b.push(if !safe { v.to_u8() } else if v & 0x100 != 0 { (0x80 + v % 0x40).to_u8() } else { (0xf8 + v % 8).to_u8() })
+        } else if t == 13 { b.push((v % 0x20).to_u8()) } else if t == 14 { raw(mut b, 0x4e00 + v % 0x100, 3) } else { raw(mut b, 0x300 + v % 0x70, 2) }
+    }
+    if !safe && b.len() > 0 && r.next() % 4 == 0 { b.truncate(b.len() - 1) }
+    b
+}

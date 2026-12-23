@@ -1,0 +1,11 @@
+/// awl.tools: STUB. The port of src/tools.zig replaces this file (keep `State`, `new_state` and the
+/// signatures below: awl.hooks calls them; CONVENTIONS.md says how).
+namespace awl.tools
+
+@derive(Copy, Eq)
+pub enum Answer { yes, no, always, cancel }
+
+pub struct State {
+    pub ask: awl.hooks.Ask = .None
+}
+pub fn new_state() -> State { State {} }

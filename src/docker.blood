@@ -1,0 +1,6 @@
+/// awl.docker: STUB. The port of src/docker.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.docker
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

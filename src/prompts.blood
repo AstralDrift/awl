@@ -1,0 +1,6 @@
+/// awl.prompts: STUB. The port of src/prompts.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.prompts
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

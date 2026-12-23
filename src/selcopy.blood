@@ -1,0 +1,6 @@
+/// awl.selcopy: STUB. The port of src/selcopy.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.selcopy
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

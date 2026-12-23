@@ -1,0 +1,10 @@
+Package {
+    name: "awl"
+    version: "0.6.0"
+    src: "src"
+    entry: "awl.main.main"
+    ffi: Ffi {
+        symbols: ["*"]
+        linux: Link { c_sources: ["src/shim.c"], c_flags: ["-O2", "-Wall"] }
+    }
+}

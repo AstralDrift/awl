@@ -1,0 +1,6 @@
+/// awl.owl: STUB. The port of src/owl.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.owl
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

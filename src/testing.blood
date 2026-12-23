@@ -1,0 +1,72 @@
+/// awl.testing: helpers for tests (there is no src/testing.zig). Nothing reachable from main
+/// calls these, so they are not in the binary.
+namespace awl.testing
+
+/// A fresh, empty folder for a test: `$TMPDIR` (the real environment's) or /tmp, then
+/// `/awl-test-PID-RANDOM`, mode 0700. Give it back with `remove_tree`. Keep fixtures out of the
+/// package folder: a symlink there stops the compiler from loading the tree.
+pub fn tmp_dir() -> Vec<u8> needs { awl.os.Os } {
+    let base: Vec<u8> = std.bytes.of_str("/tmp")
+    for e in awl.sys.os_environ() {
+        if awl.zig.starts_with(e, "TMPDIR=/") { base = e[7..].to_vec() }
+    }
+    let rnd: [u8; 8] = [0; 8]
+    let _ = awl.os.L.getrandom(mut rnd, 0)
+    let path = awl.buf.format("{s}/awl-test-{d}-{x}", [.S(base), .I(awl.os.L.getpid().to_i64()), .U(std.bytes.load_u64_le(rnd, 0))])
+    let rc = awl.os.L.mkdirat(awl.os.AT_FDCWD, awl.sys.zs(path), 448)
+    assert rc == 0
+    path
+}
+
+/// `rm -rf path`: symlinks are removed, not followed. Errors are ignored.
+pub fn remove_tree(path: [u8]) needs { awl.os.Os } {
+    let zp = awl.sys.zs(path)
+    let fd = awl.os.L.openat(awl.os.AT_FDCWD, zp, awl.os.O_RDONLY | awl.os.O_DIRECTORY | awl.os.O_NOFOLLOW | awl.os.O_CLOEXEC, 0)
+    if fd < 0 {
+        let _ = awl.os.L.unlinkat(awl.os.AT_FDCWD, zp, 0)
+        return
+    }
+    let names: Vec<Vec<u8>> = []
+    let buf: [u8; 4096] = [0; 4096]
+    loop {
+        let got = awl.os.L.getdents64(fd, mut buf)
+        if got <= 0 { break }
+        let at: u64 = 0
+        while at < got.to_u64() {
+            let name = awl.os.dirent_name(buf, at)
+            if !name.eq(b".") && !name.eq(b"..") { names.push(name.to_vec()) }
+            at += awl.os.dirent_reclen(buf, at)
+        }
+    }
+    let _ = awl.os.L.close(fd)
+    for n in names {
+        remove_tree(awl.buf.format("{s}/{s}", [.S(path), .S(n)]))
+    }
+    let _ = awl.os.L.unlinkat(awl.os.AT_FDCWD, zp, awl.os.AT_REMOVEDIR)
+}
+
+/// Write a file (created or cut, mode 0644).
+pub fn write_file(path: [u8], data: [u8]) needs { awl.os.Os } {
+    let fd = awl.os.L.openat(awl.os.AT_FDCWD, awl.sys.zs(path), awl.os.O_WRONLY | awl.os.O_CREAT | awl.os.O_TRUNC | awl.os.O_CLOEXEC, 420)
+    assert fd >= 0
+    awl.sys.show(fd, data)
+    let _ = awl.os.L.close(fd)
+}
+
+/// A whole file (empty when it cannot be read).
+pub fn read_file(path: [u8]) -> Vec<u8> needs { awl.os.Os } {
+    let out: Vec<u8> = []
+    let fd = awl.os.L.openat(awl.os.AT_FDCWD, awl.sys.zs(path), awl.os.O_RDONLY | awl.os.O_CLOEXEC, 0)
+    if fd < 0 { return out }
+    let buf: [u8; 4096] = [0; 4096]
+    loop {
+        let n = awl.os.L.read(fd, mut buf)
+        if n <= 0 { break }
+        for i in 0..n.to_u64() { out.push(buf[i]) }
+    }
+    let _ = awl.os.L.close(fd)
+    out
+}
+
+/// `path/name`, owned.
+pub fn join(path: [u8], name: [u8]) -> Vec<u8> { awl.buf.format("{s}/{s}", [.S(path), .S(name)]) }

@@ -1,0 +1,425 @@
+/// awl.look: colours: roles, tints, the terminal's own colours and its answers (Zig: src/look.zig).
+///
+/// A `Role` on a `Tint` with a `Style` is one SGR sequence at one of three depths: mono
+/// (NO_COLOR), 16 colours, or 24-bit colours worked out from what the terminal says its
+/// foreground, background and palette are, so that text can be read on every tint.
+///
+/// Differences from Zig, all forced by Blood or by the port's conventions:
+///   - `Rgb` (Zig: `[3]u8`) is written `[u8; 3]`: Blood has no type alias.
+///   - `Role.type` is `Role.type_` (`type` is a Blood keyword).
+///   - The file-level variables are the fields of `State` (`a.look.mono`, `a.look.waiting`,
+///     `a.look.cursor_row` ...). What reads them takes `a: awl.app.App`, what writes them
+///     `mut a: awl.app.App`. `take` alone takes `mut s: State` (`awl.look.take(mut a.look, mut
+///     keys, n)`): the bytes it filters live in another module's state, and a `mut a` beside a
+///     view into `a` is refused.
+///   - `on` and `chip` return an owner (`Vec<u8>`), not a slice of a static ring of 16 slots:
+///     the result is good for as long as the caller keeps it.
+///   - `question` and `cursor_question` return the literal as `str`.
+///   - `tint_rgb` and `chip` on a terminal whose background is not known (Zig: `bg.?`, which is
+///     checked only in a debug build) trip an assert.
+/// The colour maths is f32, operation for operation as in Zig; `src/look_tests.blood` pins
+/// every sequence of 40 themes against what the Zig code writes.
+namespace awl.look
+
+@derive(Copy, Eq)
+pub enum Role {
+    text
+    strong
+    quiet
+    faint
+    live
+    ok
+    bad
+    you
+    keyword
+    call
+    type_
+    string
+    number
+    comment
+    code
+}
+@derive(Copy, Eq)
+pub enum Tint { none, user, add, add_word, del, del_word, ask, ask_head, cap }
+
+@derive(Copy, Eq)
+pub enum Depth { mono, sixteen, full }
+
+/// `std.enums.values(Role)` / `std.enums.values(Tint)`
+pub const ROLES: [Role; 15] = [.text, .strong, .quiet, .faint, .live, .ok, .bad, .you, .keyword, .call, .type_, .string, .number, .comment, .code]
+pub const TINTS: [Tint; 9] = [.none, .user, .add, .add_word, .del, .del_word, .ask, .ask_head, .cap]
+
+pub struct State {
+    pub mono: bool = false
+    pub truecolor: bool = false
+    pub bg: Option<[u8; 3]> = .None
+    pub fg: [u8; 3] = [200, 200, 200]
+    /// red, green, yellow, blue, magenta, cyan: the palette's 1..6
+    pub hues: [[u8; 3]; 6] = [[224, 90, 100], [120, 180, 90], [210, 160, 80], [90, 140, 230], [170, 130, 220], [60, 160, 180]]
+    pub themed: [bool; 6] = [false; 6]
+    pub waiting: bool = false
+    pub cursor_row: Option<u64> = .None
+    pub cursor_asks: u64 = 0
+    pub asked: bool = false
+    pub part: [u8; 96] = [0; 96]
+    pub part_n: u64 = 0
+}
+pub fn new_state() -> State { State {} }
+
+pub fn depth(a: awl.app.App) -> Depth { depth_s(a.look) }
+priv fn depth_s(s: State) -> Depth {
+    if s.mono {
+        .mono
+    } else if s.truecolor && s.bg is .Some(_) {
+        .full
+    } else {
+        .sixteen
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Hue { red, green, yellow, blue, magenta, cyan }
+priv fn hue_code(h: Hue) -> u64 {
+    match h {
+        .red => 0,
+        .green => 1,
+        .yellow => 2,
+        .blue => 3,
+        .magenta => 4,
+        .cyan => 5,
+    }
+}
+/// `std.meta.stringToEnum(Hue, name)`
+priv fn hue_named(name: [u8]) -> Option<Hue> {
+    if awl.zig.eql(name, "red") { return .Some(.red) }
+    if awl.zig.eql(name, "green") { return .Some(.green) }
+    if awl.zig.eql(name, "yellow") { return .Some(.yellow) }
+    if awl.zig.eql(name, "blue") { return .Some(.blue) }
+    if awl.zig.eql(name, "magenta") { return .Some(.magenta) }
+    if awl.zig.eql(name, "cyan") { return .Some(.cyan) }
+    .None
+}
+
+pub fn dark(a: awl.app.App) -> bool { dark_s(a.look) }
+priv fn dark_s(s: State) -> bool {
+    if s.bg is .Some(b) { lum(b) < 0.18 } else { true }
+}
+
+pub fn theme(mut a: awl.app.App, name: [u8], c: [u8; 3]) {
+    let h: Hue = if awl.zig.eql(name, "accent") { .blue } else { hue_named(name) ?? return }
+    if h == .blue && name[0] != 'a' { return }
+    a.look.hues[hue_code(h)] = c
+    a.look.themed[hue_code(h)] = true
+}
+
+priv const LUM_W: [f32; 3] = [0.2126, 0.7152, 0.0722]
+
+priv fn lum(c: [u8; 3]) -> f32 {
+    let l: f32 = 0.0
+    for i in 0..3 {
+        let w: f32 = LUM_W[i]
+        let v: f32 = c[i].to_f32() / 255.0
+        l += w * v * (v * (v * 0.305306011 + 0.682171111) + 0.012522878)
+    }
+    l
+}
+pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let x: f32 = lum(a) + 0.05
+    let y: f32 = lum(b) + 0.05
+    (if x > y { x } else { y }) / (if x < y { x } else { y })
+}
+priv fn mix(a: [u8; 3], b: [u8; 3], t: u32) -> [u8; 3] {
+    let o: [u8; 3] = [0; 3]
+    for i in 0..3 { o[i] = ((a[i].to_u32() * (256 - t) + b[i].to_u32() * t) >> 8).to_u8() }
+    o
+}
+priv fn toward(c: [u8; 3], back: [u8; 3], want: f32) -> [u8; 3] {
+    let e: u8 = if lum(back) < 0.18 { 255 } else { 0 }
+    let end: [u8; 3] = [e; 3]
+    let t: u32 = 0
+    while t < 256 {
+        let m = mix(c, end, t)
+        if contrast(m, back) >= want { return m }
+        t += 8
+    }
+    end
+}
+priv fn faded(c: [u8; 3], back: [u8; 3], want: f32) -> [u8; 3] {
+    if contrast(c, back) < want { return toward(c, back, want) }
+    let t: u32 = 8
+    while t < 256 && contrast(mix(c, back, t), back) >= want { t += 8 }
+    mix(c, back, t - 8)
+}
+
+priv fn hue(s: State, h: Hue) -> [u8; 3] { s.hues[hue_code(h)] }
+
+/// Zig's `bg.?`
+priv fn bg_(s: State) -> [u8; 3] {
+    if s.bg is .Some(b) { return b }
+    assert false
+    [0, 0, 0]
+}
+
+priv fn pc(x: u32) -> u32 { x * 256 / 100 }
+
+priv fn tint_rgb(s: State, t: Tint) -> [u8; 3] {
+    let b = bg_(s)
+    let d = dark_s(s)
+    match t {
+        .none => b,
+        .user => mix(b, hue(s, .blue), pc(if d { 14 } else { 10 })),
+        .add => mix(b, hue(s, .green), pc(13)),
+        .add_word => mix(b, hue(s, .green), pc(33)),
+        .del => mix(b, hue(s, .red), pc(if d { 13 } else { 10 })),
+        .del_word => mix(b, hue(s, .red), pc(if d { 34 } else { 24 })),
+        .ask => mix(b, hue(s, .yellow), pc(if d { 12 } else { 13 })),
+        .ask_head => mix(b, hue(s, .yellow), pc(if d { 20 } else { 24 })),
+        .cap => mix(b, s.fg, pc(if d { 18 } else { 14 })),
+    }
+}
+
+priv fn role_rgb(s: State, r: Role, back: [u8; 3]) -> [u8; 3] {
+    match r {
+        .text => toward(s.fg, back, 4.5),
+        .strong => toward(s.fg, back, 12.5),
+        .quiet | .comment => faded(s.fg, back, 4.6),
+        .faint => faded(s.fg, back, 2.1),
+        .live | .call => toward(hue(s, .blue), back, 4.5),
+        .ok | .string => toward(hue(s, .green), back, 4.5),
+        .bad => toward(hue(s, .red), back, 4.5),
+        .you | .number => toward(hue(s, .yellow), back, 4.5),
+        .keyword => toward(hue(s, .magenta), back, 4.5),
+        .type_ | .code => toward(hue(s, .cyan), back, 4.5),
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Style {
+    pub bold: bool = false
+    pub under: bool = false
+    pub italic: bool = false
+}
+
+/// `{d}` of a byte
+priv fn dec(mut o: Vec<u8>, v: u8) {
+    if v >= 100 { o.push('0' + v / 100) }
+    if v >= 10 { o.push('0' + v / 10 % 10) }
+    o.push('0' + v % 10)
+}
+priv fn add(mut o: Vec<u8>, s: [u8]) {
+    for c in s { o.push(c) }
+}
+/// `;38;2;R;G;B` (`lead` is the 38 or the 48)
+priv fn rgb(mut o: Vec<u8>, lead: [u8], c: [u8; 3]) {
+    add(mut o, lead)
+    for i in 0..3 {
+        o.push(';')
+        dec(mut o, c[i])
+    }
+}
+
+pub fn on(a: awl.app.App, r: Role, t: Tint, st: Style) -> Vec<u8> { on_s(a.look, r, t, st) }
+priv fn on_s(s: State, r: Role, t: Tint, st: Style) -> Vec<u8> {
+    let w: Vec<u8> = []
+    write(mut w, s, r, t, st)
+    w
+}
+
+priv fn write(mut w: Vec<u8>, s: State, r: Role, t: Tint, st: Style) {
+    add(mut w, "\x1b[0")
+    let word = t == .add_word || t == .del_word
+    let d = depth_s(s)
+    if st.bold || (d != .full && word) || (d == .mono && (r == .bad || r == .you)) { add(mut w, ";1") }
+    if st.italic || (r == .comment && d != .mono) { add(mut w, ";3") }
+    if st.under || (d != .full && word) { add(mut w, ";4") }
+    match d {
+        .mono => {
+            match r {
+                .quiet | .faint | .comment => add(mut w, ";2"),
+                _ => {}
+            }
+        },
+        .sixteen => {
+            let x: [u8] = match r {
+                .text | .strong | .call | .type_ => awl.zig.b(""),
+                .quiet | .comment | .faint => if dark_s(s) { awl.zig.b(";2") } else { awl.zig.b("") },
+                .live => awl.zig.b(";34"),
+                .ok => awl.zig.b(";32"),
+                .bad => awl.zig.b(";31"),
+                .you => awl.zig.b(";33"),
+                .keyword => awl.zig.b(";35"),
+                .string | .number | .code => awl.zig.b(";36"),
+            }
+            add(mut w, x)
+        },
+        .full => {
+            let back = tint_rgb(s, t)
+            if r != .text || t != .none {
+                let c = role_rgb(s, r, back)
+                rgb(mut w, ";38;2", c)
+            }
+            if t != .none { rgb(mut w, ";48;2", back) }
+        }
+    }
+    if t == .cap && d != .full { add(mut w, ";7") }
+    w.push('m')
+}
+
+pub fn chip(a: awl.app.App, r: Role) -> Vec<u8> { chip_s(a.look, r) }
+priv fn chip_s(s: State, r: Role) -> Vec<u8> {
+    if depth_s(s) != .full {
+        let o = on_s(s, r, .none, Style {})
+        add(mut o, "\x1b[1;7m")
+        return o
+    }
+    let b = bg_(s)
+    let back = role_rgb(s, r, b)
+    let c = toward(b, back, 4.5)
+    let o: Vec<u8> = []
+    add(mut o, "\x1b[0;1")
+    rgb(mut o, ";38;2", c)
+    rgb(mut o, ";48;2", back)
+    o.push('m')
+    o
+}
+
+pub fn tinted(a: awl.app.App, t: Tint) -> bool {
+    t != .none && depth_s(a.look) == .full
+}
+
+priv const ask: str = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c"
+
+priv const TRUE_TERMS: [str; 6] = ["ghostty", "kitty", "alacritty", "foot", "wezterm", "direct"]
+
+pub fn question(mut a: awl.app.App) -> str {
+    let ct: [u8] = awl.sys.getenv_in(a.sys.envp, "COLORTERM") ?? awl.zig.b("")
+    let term: [u8] = awl.sys.getenv_in(a.sys.envp, "TERM") ?? awl.zig.b("")
+    a.look.truecolor = awl.zig.eql(ct, "truecolor") || awl.zig.eql(ct, "24bit")
+    for x in TRUE_TERMS {
+        if awl.zig.index_of(term, x) is .Some(_) { a.look.truecolor = true }
+    }
+    if a.look.mono || !a.look.truecolor || awl.zig.eql(term, "dumb") { return "" }
+    a.look.waiting = true
+    a.look.asked = true
+    ask
+}
+
+pub fn cursor_question(mut a: awl.app.App) -> str {
+    a.look.cursor_row = .None
+    a.look.cursor_asks += 1
+    "\x1b[6n"
+}
+
+priv fn cursor_answer(mut st: State, s: [u8]) -> Option<u64> {
+    let n: [u64; 2] = [0, 0]
+    let k: u64 = 0
+    for i in 2..s.len() {
+        let c = s[i]
+        if c >= '0' && c <= '9' {
+            n[k] = std.num.min(n[k] * 10 + (c - '0').to_u64(), 9999)
+        } else if c == ';' {
+            if k == 0 { k = 1 } else { return .Some(0) }
+        } else if c == 'R' {
+            if k == 0 || n[0] == 0 { return .Some(0) }
+            st.cursor_asks -= 1
+            if st.cursor_asks == 0 { st.cursor_row = .Some(n[0] - 1) }
+            return .Some(i + 1)
+        } else {
+            return .Some(0)
+        }
+    }
+    if s.len() > 2 { .None } else { .Some(0) }
+}
+
+/// The terminal's answers taken out of the `n0` bytes of input in `b`, in place; the new length.
+pub fn take(mut st: State, mut b: [u8], n0: u64) -> u64 {
+    if !st.asked && st.cursor_asks == 0 { return n0 }
+    let n = n0
+    if st.part_n > 0 {
+        let k = std.num.min(b.len() - n, st.part_n)
+        awl.zig.copy_within(mut b, k, 0, n)
+        awl.zig.copy(mut b[0..k], st.part[0..k])
+        n += k
+        st.part_n = 0
+    }
+    let i: u64 = 0
+    while awl.zig.index_of_scalar_pos(b[0..n], i, 0x1b) is .Some(at) {
+        let got = answer(mut st, b[at..n])
+        if got is .Some(end) {
+            if end == 0 {
+                i = at + 1
+                continue
+            }
+            awl.zig.copy_within(mut b, at, at + end, n - at - end)
+            n -= end
+            i = at
+        } else {
+            let len = n - at
+            if len > st.part.len() { return n }
+            awl.zig.copy(mut st.part[0..len], b[at..n])
+            st.part_n = len
+            return at
+        }
+    }
+    n
+}
+
+priv fn answer(mut st: State, s: [u8]) -> Option<u64> {
+    if s.len() < 2 { return .Some(0) }
+    if s[1] == '[' {
+        if st.cursor_asks > 0 && s.len() > 2 && s[2] != '?' { return cursor_answer(mut st, s) }
+        if !st.waiting { return .Some(0) }
+        if s.len() > 2 && s[2] != '?' { return .Some(0) }
+        if s.len() == 2 { return .Some(0) }
+        for i in 3..s.len() {
+            let c = s[i]
+            if c == 'c' {
+                st.waiting = false
+                return .Some(i + 1)
+            }
+            if !awl.zig.is_digit(c) && c != ';' { return .Some(0) }
+        }
+        return .None
+    }
+    if s[1] != ']' { return .Some(0) }
+    if s.len() > 2 && s[2] != '1' && s[2] != '4' { return .Some(0) }
+    for i in 2..s.len() {
+        let c = s[i]
+        if c == 7 || c == 0x1b {
+            if c == 0x1b && i + 1 == s.len() { return .None }
+            learn(mut st, s[2..i])
+            return .Some(if c == 7 { i + 1 } else { i + 2 })
+        }
+        if c < 0x20 || i > st.part.len() - 2 { return .Some(0) }
+    }
+    .None
+}
+
+priv fn learn(mut st: State, s: [u8]) {
+    let at = awl.zig.index_of(s, "rgb:") ?? return
+    let c: [u8; 3] = [0; 3]
+    let rest = s[at + 4..]
+    let it = awl.zig.split_scalar('/')
+    for k in 0..3 {
+        let r = it.next(rest) ?? return
+        let h = rest[r.a..r.b]
+        if h.len() == 0 || h.len() > 4 { return }
+        let v = awl.zig.parse_uint(h, 16, 0xffffffff) ?? return
+        let top: u64 = (1u64 << (h.len() * 4)) - 1
+        c[k] = (v * 255 / top).to_u8()
+    }
+    if awl.zig.starts_with(s, "10;") {
+        st.fg = c
+    } else if awl.zig.starts_with(s, "11;") {
+        st.bg = .Some(c)
+    } else if awl.zig.starts_with(s, "4;") && s.len() > 3 && s[2] >= '1' && s[2] <= '6' {
+        let i = (s[2] - '1').to_u64()
+        if !st.themed[i] { st.hues[i] = c }
+    }
+}
+
+pub fn pretend(mut a: awl.app.App, b: Option<[u8; 3]>, f: [u8; 3]) {
+    a.look.truecolor = b is .Some(_)
+    a.look.bg = b
+    a.look.fg = f
+}

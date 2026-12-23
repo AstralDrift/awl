@@ -1,0 +1,6 @@
+/// awl.undo: STUB. The port of src/undo.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.undo
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

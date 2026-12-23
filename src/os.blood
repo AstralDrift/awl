@@ -1,0 +1,629 @@
+/// awl.os: the one binding of the operating system (Zig: `std.os.linux`).
+///
+/// Every op of `L` is a C function of libc or of src/shim.c and returns the C result RAW: a
+/// negative value (-1) means failure and `awl.os.L.errno()` then gives the errno. Nothing here
+/// fails in Blood's sense, so a call can stand anywhere, also in a forked child:
+///
+///     Zig:   if (linux.errno(linux.mkdirat(fd, p, 0o700)) != .SUCCESS) return error.Sys;
+///     Blood: if awl.os.L.mkdirat(fd, p, 448) < 0 { fail awl.err.Err { e: .Sys } }
+///     Zig:   const n = try sys.check(linux.read(fd, b.ptr, b.len));
+///     Blood: let n = awl.sys.check(awl.os.L.read(fd, mut b))?
+///     Zig:   switch (linux.errno(rc)) { .AGAIN => ..., else => ... }
+///     Blood: let e = awl.os.e(rc); if e == awl.os.EAGAIN { ... }       (straight after the call)
+///
+/// Paths are NUL-terminated byte buffers (`@ptr path: [u8]`): `awl.sys.zs(path)` makes one,
+/// `awl.sys.z(mut buf, path)` fills a stack buffer as Zig's `sys.z` did.
+///
+/// Constants carry Linux x86_64's values. The only ones that differ on aarch64 are four O_* bits,
+/// which `openat` translates in the shim, and syscall numbers, which only the shim uses; so there
+/// is no run-time switch in Blood. `awl.os.is_x86_64()` exists for the seccomp filter's tables.
+///
+/// `needs { awl.os.Os }` on every function that (transitively) calls an op; `provide { awl.os.Os }`
+/// once in main and once per test that needs it.
+namespace awl.os
+
+/// The bundle every function that reaches the OS names: the libc binding and the exit cleanup
+/// (the terminal is put back when the program traps).
+pub bundle Os = { L, std.os.ExitCleanup }
+
+// ---- structs passed to calls ------------------------------------------------------------------
+
+@repr(C) @derive(Copy)
+pub struct Timespec { pub sec: i64, pub nsec: i64 }
+
+/// Two fds as `pipe2` and `socketpair` fill them: [0] is `r`, [1] is `w`.
+@repr(C) @derive(Copy)
+pub struct Pipe { pub r: i32, pub w: i32 }
+pub fn Pipe.none() -> Pipe { Pipe { r: -1, w: -1 } }
+
+@repr(C) @derive(Copy)
+pub struct PollFd { pub fd: i32, pub events: i16, pub revents: i16 }
+/// `.{ .fd = fd, .events = POLL.IN, .revents = 0 }`
+pub fn PollFd.in_(fd: i32) -> PollFd { PollFd { fd, events: POLLIN, revents: 0 } }
+
+/// libc's sigset_t (128 bytes); signal N is bit N-1 of word 0.
+@repr(C) @derive(Copy)
+pub struct SigSet { pub words: [u64; 16] }
+/// `linux.sigemptyset()`
+pub fn SigSet.empty() -> SigSet { SigSet { words: [0; 16] } }
+/// `linux.sigaddset(&set, sig)`
+pub fn SigSet.add(mut s: SigSet, sig: i32) { s.words[0] = s.words[0] | (1u64 << (sig - 1).to_u64()) }
+pub fn SigSet.has(s: SigSet, sig: i32) -> bool { s.words[0] & (1u64 << (sig - 1).to_u64()) != 0 }
+/// A set of the given signals.
+pub fn SigSet.of(sigs: [i32]) -> SigSet {
+    let s = SigSet.empty()
+    for g in sigs { s.add(g) }
+    s
+}
+
+@repr(C) @derive(Copy)
+pub struct Winsize { pub row: u16, pub col: u16, pub xpixel: u16, pub ypixel: u16 }
+pub fn Winsize.zero() -> Winsize { Winsize { row: 0, col: 0, xpixel: 0, ypixel: 0 } }
+
+/// The KERNEL's struct termios (TCGETS/TCSETS take this one, not libc's): four flag words, the
+/// line discipline, 19 control characters; 36 bytes, padded here so a longer libc struct fits.
+@repr(C) @derive(Copy)
+pub struct Termios {
+    pub iflag: u32, pub oflag: u32, pub cflag: u32, pub lflag: u32,
+    pub line: u8, pub cc: [u8; 19], pub pad: [u8; 28],
+}
+pub fn Termios.zero() -> Termios { Termios { iflag: 0, oflag: 0, cflag: 0, lflag: 0, line: 0, cc: [0; 19], pad: [0; 28] } }
+
+/// struct statx (256 bytes). Zig's `st.mtime.sec` is `st.mtime_sec` here.
+@repr(C) @derive(Copy)
+pub struct Statx {
+    pub mask: u32, pub blksize: u32, pub attributes: u64, pub nlink: u32, pub uid: u32, pub gid: u32,
+    pub mode: u16, pub pad1: u16, pub ino: u64, pub size: u64, pub blocks: u64, pub attributes_mask: u64,
+    pub atime_sec: i64, pub atime_nsec: u32, pub atime_pad: i32,
+    pub btime_sec: i64, pub btime_nsec: u32, pub btime_pad: i32,
+    pub ctime_sec: i64, pub ctime_nsec: u32, pub ctime_pad: i32,
+    pub mtime_sec: i64, pub mtime_nsec: u32, pub mtime_pad: i32,
+    pub rdev_major: u32, pub rdev_minor: u32, pub dev_major: u32, pub dev_minor: u32,
+    pub spare: [u64; 14],
+}
+pub fn Statx.zero() -> Statx {
+    Statx {
+        mask: 0, blksize: 0, attributes: 0, nlink: 0, uid: 0, gid: 0, mode: 0, pad1: 0, ino: 0, size: 0, blocks: 0,
+        attributes_mask: 0, atime_sec: 0, atime_nsec: 0, atime_pad: 0, btime_sec: 0, btime_nsec: 0, btime_pad: 0,
+        ctime_sec: 0, ctime_nsec: 0, ctime_pad: 0, mtime_sec: 0, mtime_nsec: 0, mtime_pad: 0,
+        rdev_major: 0, rdev_minor: 0, dev_major: 0, dev_minor: 0, spare: [0; 14],
+    }
+}
+/// `linux.S.ISDIR(st.mode)` and friends.
+pub fn S_ISDIR(mode: u16) -> bool { mode.to_u32() & S_IFMT == S_IFDIR }
+pub fn S_ISREG(mode: u16) -> bool { mode.to_u32() & S_IFMT == S_IFREG }
+pub fn S_ISLNK(mode: u16) -> bool { mode.to_u32() & S_IFMT == S_IFLNK }
+pub fn S_ISCHR(mode: u16) -> bool { mode.to_u32() & S_IFMT == S_IFCHR }
+pub fn S_ISSOCK(mode: u16) -> bool { mode.to_u32() & S_IFMT == S_IFSOCK }
+
+/// sockaddr_in: `port_be` and `addr` are in network order (`SockAddrIn.v4` swaps the port).
+@repr(C) @derive(Copy)
+pub struct SockAddrIn { pub family: u16, pub port_be: u16, pub addr: [u8; 4], pub zero: [u8; 8] }
+pub const SOCKADDR_IN_LEN: u32 = 16
+pub fn SockAddrIn.v4(ip: [u8; 4], port: u16) -> SockAddrIn {
+    SockAddrIn { family: AF_INET.to_u16(), port_be: ((port & 255) << 8) | (port >> 8), addr: ip, zero: [0; 8] }
+}
+
+/// sockaddr_un: `path` NUL-terminated (a path longer than 107 bytes is cut).
+@repr(C) @derive(Copy)
+pub struct SockAddrUn { pub family: u16, pub path: [u8; 108] }
+pub const SOCKADDR_UN_LEN: u32 = 110
+pub fn SockAddrUn.of(path: [u8]) -> SockAddrUn {
+    let a = SockAddrUn { family: AF_UNIX.to_u16(), path: [0; 108] }
+    let n = if path.len() < 107 { path.len() } else { 107 }
+    for i in 0..n { a.path[i] = path[i] }
+    a
+}
+
+@repr(C) @derive(Copy)
+pub struct Rlimit { pub cur: u64, pub max: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Utsname {
+    pub sysname: [u8; 65], pub nodename: [u8; 65], pub release: [u8; 65],
+    pub version: [u8; 65], pub machine: [u8; 65], pub domainname: [u8; 65],
+}
+pub fn Utsname.zero() -> Utsname {
+    Utsname { sysname: [0; 65], nodename: [0; 65], release: [0; 65], version: [0; 65], machine: [0; 65], domainname: [0; 65] }
+}
+
+/// siginfo_t as `waitid` fills it (128 bytes): Zig's `si.fields.common.first.piduid.pid` is `si.pid`,
+/// `si.fields.common.second.sigchld.status` is `si.status`.
+@repr(C) @derive(Copy)
+pub struct SigInfo {
+    pub signo: i32, pub errno_: i32, pub code: i32, pub pad0: i32,
+    pub pid: i32, pub uid: u32, pub status: i32, pub pad: [u32; 25],
+}
+pub fn SigInfo.zero() -> SigInfo { SigInfo { signo: 0, errno_: 0, code: 0, pad0: 0, pid: 0, uid: 0, status: 0, pad: [0; 25] } }
+
+/// One classic-BPF instruction (struct sock_filter, 8 bytes).
+@repr(C) @derive(Copy)
+pub struct SockFilter { pub code: u16, pub jt: u8, pub jf: u8, pub k: u32 }
+
+// ---- records read from fds, as bytes ------------------------------------------------------------
+
+/// struct signalfd_siginfo: 128 bytes a signal; the number is the u32 at 0.
+pub const SIGINFO_SIZE: u64 = 128
+pub fn ssi_signo(buf: [u8], at: u64) -> u32 { std.bytes.load_u32_le(buf, at) }
+
+/// struct inotify_event: wd i32 @0, mask u32 @4, cookie u32 @8, len u32 @12, name @16 (len bytes,
+/// NUL-padded). The next event starts at `at + 16 + len`.
+pub const INOTIFY_EVENT_SIZE: u64 = 16
+pub fn inotify_wd(buf: [u8], at: u64) -> i32 { std.bytes.load_i32_le(buf, at) }
+pub fn inotify_mask(buf: [u8], at: u64) -> u32 { std.bytes.load_u32_le(buf, at + 4) }
+pub fn inotify_cookie(buf: [u8], at: u64) -> u32 { std.bytes.load_u32_le(buf, at + 8) }
+pub fn inotify_len(buf: [u8], at: u64) -> u64 { std.bytes.load_u32_le(buf, at + 12).to_u64() }
+/// The event's name without its NUL padding (empty for an event on the watched thing itself).
+pub fn inotify_name(buf: [u8], at: u64) -> [u8] {
+    let from = at + 16
+    let to = from + inotify_len(buf, at)
+    cstr(buf[from..to])
+}
+
+/// struct linux_dirent64: ino u64 @0, off i64 @8, reclen u16 @16, type u8 @18, name @19
+/// (NUL-terminated). The next record starts at `at + reclen`.
+pub fn dirent_ino(buf: [u8], at: u64) -> u64 { std.bytes.load_u64_le(buf, at) }
+pub fn dirent_reclen(buf: [u8], at: u64) -> u64 { std.bytes.load_u16_le(buf, at + 16).to_u64() }
+pub fn dirent_type(buf: [u8], at: u64) -> u8 { buf[at + 18] }
+pub fn dirent_name(buf: [u8], at: u64) -> [u8] { cstr(buf[at + 19..at + dirent_reclen(buf, at)]) }
+
+/// `std.mem.sliceTo(b, 0)`: the bytes before the first NUL (all of `b` when it has none).
+pub fn cstr(b: [u8]) -> [u8] {
+    let i: u64 = 0
+    while i < b.len() && b[i] != 0 { i += 1 }
+    b[0..i]
+}
+
+// ---- wait status ----------------------------------------------------------------------------
+
+/// `linux.W.IFEXITED(status)` etc. for the i32 that `wait4` fills.
+pub fn WIFEXITED(status: i32) -> bool { status & 127 == 0 }
+pub fn WEXITSTATUS(status: i32) -> i32 { (status >> 8) & 255 }
+pub fn WIFSIGNALED(status: i32) -> bool { let s = status & 127; s != 0 && s != 127 }
+pub fn WTERMSIG(status: i32) -> i32 { status & 127 }
+
+// ---- the binding --------------------------------------------------------------------------------
+
+pub extern service L {
+    // errno, argv, environment (shim)
+    /// errno of the C call just made (read it straight after a negative result).
+    fn errno() -> i32 = "awl_errno";
+    fn errno_set(e: i32) = "awl_errno_set";
+    fn last_errno() -> i32 = "awl_last_errno";
+    fn last_errno_set(e: i32) = "awl_last_errno_set";
+    /// Number of arguments, the program's name included (argv.len).
+    fn argc() -> i32 = "awl_argc";
+    fn arg_len(i: i32) -> i64 = "awl_arg_len";
+    fn arg(i: i32, mut buf: [u8]) -> i64 = "awl_arg";
+    fn arg_blank(i: i32) = "awl_arg_blank";
+    fn env_count() -> i32 = "awl_env_count";
+    fn env_len(i: i32) -> i64 = "awl_env_len";
+    fn env(i: i32, mut buf: [u8]) -> i64 = "awl_env";
+    fn is_x86_64() -> i32 = "awl_is_x86_64";
+    fn page_size() -> i64 = "awl_page_size";
+
+    // processes
+    fn getpid() -> i32 = "getpid";
+    fn getppid() -> i32 = "getppid";
+    fn getuid() -> u32 = "getuid";
+    fn getgid() -> u32 = "getgid";
+    fn fork() -> i32 = "fork";
+    /// `path` NUL-terminated; `argv` and `envp` are blobs of NUL-terminated strings (awl.sys.Args).
+    fn execve(@ptr path: [u8], argv: [u8], envp: [u8]) -> i32 = "awl_execve";
+    /// execve with the environment this process was started with (Zig: `sys.envp.ptr`).
+    fn execve_env(@ptr path: [u8], argv: [u8]) -> i32 = "awl_execve_env";
+    fn wait4(pid: i32, mut status: i32, options: i32, rusage: u64) -> i32 = "wait4";
+    fn waitid(idtype: i32, id: u32, mut info: SigInfo, options: i32) -> i32 = "waitid";
+    fn kill(pid: i32, sig: i32) -> i32 = "kill";
+    fn setsid() -> i32 = "setsid";
+    fn setpgid(pid: i32, pgid: i32) -> i32 = "setpgid";
+    /// exit_group: no defer runs, nothing is flushed. Use `awl.sys.exit` unless in a forked child.
+    fn exit_now(code: i32) = "_exit";
+    fn prctl(opt: i32, ...a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
+    fn setns(fd: i32, nstype: i32) -> i32 = "setns";
+    fn pidfd_open(pid: i32, flags: u32) -> i32 = "awl_pidfd_open";
+    fn pidfd_send_signal(pidfd: i32, sig: i32) -> i32 = "awl_pidfd_send_signal";
+    /// seccomp(SET_MODE_FILTER) with this filter (no_new_privs must be set first).
+    fn seccomp(filter: [SockFilter]) -> i32 = "awl_seccomp";
+    fn getrlimit(res: i32, mut r: Rlimit) -> i32 = "getrlimit";
+    fn setrlimit(res: i32, r: Rlimit) -> i32 = "setrlimit";
+    fn uname(mut u: Utsname) -> i32 = "uname";
+    fn chdir(@ptr path: [u8]) -> i32 = "chdir";
+    /// The working directory, NUL-terminated, into `buf`: 0 (NULL) on failure.
+    fn getcwd(mut buf: [u8]) -> u64 = "getcwd";
+
+    // time, randomness
+    fn clock_gettime(clk: i32, mut ts: Timespec) -> i32 = "clock_gettime";
+    fn nanosleep(req: Timespec, rem: u64) -> i32 = "nanosleep";
+    fn getrandom(mut buf: [u8], flags: u32) -> i64 = "getrandom";
+
+    // fds
+    fn read(fd: i32, mut buf: [u8]) -> i64 = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 = "write";
+    fn pread(fd: i32, mut buf: [u8], off: i64) -> i64 = "pread";
+    fn pwrite(fd: i32, buf: [u8], off: i64) -> i64 = "pwrite";
+    /// writev of two pieces (session.zig's record + newline).
+    fn writev2(fd: i32, a: [u8], b: [u8]) -> i64 = "awl_writev2";
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64 = "lseek";
+    fn close(fd: i32) -> i32 = "close";
+    fn close_range(first: u32, last: u32, flags: u32) -> i32 = "awl_close_range";
+    fn dup(fd: i32) -> i32 = "dup";
+    fn dup2(old: i32, new: i32) -> i32 = "dup2";
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl";
+    fn flock(fd: i32, op: i32) -> i32 = "flock";
+    fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate";
+    fn fsync(fd: i32) -> i32 = "fsync";
+    fn fchmod(fd: i32, mode: u32) -> i32 = "fchmod";
+    fn pipe2(mut p: Pipe, flags: i32) -> i32 = "pipe2";
+    fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 = "poll";
+    fn ioctl_winsize(fd: i32, req: u64, ...mut ws: Winsize) -> i32 = "ioctl";
+    fn ioctl_termios(fd: i32, req: u64, ...mut t: Termios) -> i32 = "ioctl";
+    fn ioctl_int(fd: i32, req: u64, ...mut v: i32) -> i32 = "ioctl";
+    fn ioctl_arg(fd: i32, req: u64, ...arg: u64) -> i32 = "ioctl";
+    fn memfd_create(@ptr name: [u8], flags: u32) -> i32 = "memfd_create";
+    fn inotify_init1(flags: i32) -> i32 = "inotify_init1";
+    fn inotify_add_watch(fd: i32, @ptr path: [u8], mask: u32) -> i32 = "inotify_add_watch";
+
+    // paths (NUL-terminated)
+    /// openat; `flags` are awl.os.O_* (x86_64 values, translated for the target in the shim).
+    fn openat(dirfd: i32, @ptr path: [u8], flags: i32, mode: u32) -> i32 = "awl_openat";
+    fn statx(dirfd: i32, @ptr path: [u8], flags: i32, mask: u32, mut stx: Statx) -> i32 = "awl_statx";
+    /// Directory records into `buf` (awl.os.dirent_*): bytes filled, 0 at the end.
+    fn getdents64(fd: i32, mut buf: [u8]) -> i64 = "awl_getdents64";
+    fn mkdirat(dirfd: i32, @ptr path: [u8], mode: u32) -> i32 = "mkdirat";
+    fn unlinkat(dirfd: i32, @ptr path: [u8], flags: i32) -> i32 = "unlinkat";
+    fn renameat(od: i32, @ptr old: [u8], nd: i32, @ptr new: [u8]) -> i32 = "renameat";
+    fn renameat2(od: i32, @ptr old: [u8], nd: i32, @ptr new: [u8], flags: u32) -> i32 = "awl_renameat2";
+    fn linkat(od: i32, @ptr old: [u8], nd: i32, @ptr new: [u8], flags: i32) -> i32 = "linkat";
+    fn symlinkat(@ptr target: [u8], nd: i32, @ptr link: [u8]) -> i32 = "symlinkat";
+    fn readlinkat(dirfd: i32, @ptr path: [u8], mut buf: [u8]) -> i64 = "readlinkat";
+    fn faccessat(dirfd: i32, @ptr path: [u8], mode: i32, flags: i32) -> i32 = "faccessat";
+    fn fchmodat(dirfd: i32, @ptr path: [u8], mode: u32, flags: i32) -> i32 = "fchmodat";
+    fn open_tree(dirfd: i32, @ptr path: [u8], flags: u32) -> i32 = "awl_open_tree";
+    fn move_mount(from_fd: i32, @ptr from: [u8], to_fd: i32, @ptr to: [u8], flags: u32) -> i32 = "awl_move_mount";
+
+    // sockets
+    fn socket(domain: i32, ty: i32, proto: i32) -> i32 = "socket";
+    fn socketpair(domain: i32, ty: i32, proto: i32, mut sv: Pipe) -> i32 = "socketpair";
+    fn connect_in(fd: i32, addr: SockAddrIn, len: u32) -> i32 = "connect";
+    fn connect_un(fd: i32, addr: SockAddrUn, len: u32) -> i32 = "connect";
+    fn bind_in(fd: i32, addr: SockAddrIn, len: u32) -> i32 = "bind";
+    fn bind_un(fd: i32, addr: SockAddrUn, len: u32) -> i32 = "bind";
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen";
+    fn accept4(fd: i32, addr: u64, len: u64, flags: i32) -> i32 = "accept4";
+    fn getsockname_in(fd: i32, mut addr: SockAddrIn, mut len: u32) -> i32 = "getsockname";
+    fn setsockopt_int(fd: i32, level: i32, name: i32, mut value: i32, len: u32) -> i32 = "setsockopt";
+    fn getsockopt_int(fd: i32, level: i32, name: i32, mut value: i32, mut len: u32) -> i32 = "getsockopt";
+    fn shutdown(fd: i32, how: i32) -> i32 = "shutdown";
+    /// sendto with no address (a connected socket).
+    fn send(fd: i32, buf: [u8], flags: i32, addr: u64, len: u32) -> i64 = "sendto";
+    fn sendto_in(fd: i32, buf: [u8], flags: i32, addr: SockAddrIn, len: u32) -> i64 = "sendto";
+    /// recvfrom with no address wanted.
+    fn recv(fd: i32, mut buf: [u8], flags: i32, addr: u64, len: u64) -> i64 = "recvfrom";
+
+    // signals
+    fn sigprocmask(how: i32, set: SigSet, old: u64) -> i32 = "sigprocmask";
+    fn sigprocmask_get(how: i32, set: u64, mut old: SigSet) -> i32 = "sigprocmask";
+    fn signalfd(fd: i32, mask: SigSet, flags: i32) -> i32 = "signalfd";
+
+    // memory
+    /// mmap: the address, or MAP_FAILED (all ones). Reach the bytes with mem_read / mem_write.
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap";
+    fn madvise(addr: u64, len: u64, advice: i32) -> i32 = "madvise";
+    /// Copy `dst.len()` bytes from the address into `dst`.
+    fn mem_read(addr: u64, mut dst: [u8]) = "awl_mem_read";
+    /// Copy `src` to the address.
+    fn mem_write(addr: u64, src: [u8]) = "awl_mem_write";
+}
+
+/// `linux.errno(rc)` as a number: 0 when `rc` is not negative, else errno. Call it straight
+/// after the op that gave `rc`.
+pub fn e(rc: i64) -> i32 needs { Os } {
+    if rc >= 0 { 0 } else { L.errno() }
+}
+/// The same for an op that returns i32.
+pub fn e32(rc: i32) -> i32 needs { Os } {
+    if rc >= 0 { 0 } else { L.errno() }
+}
+/// `builtin.cpu.arch == .x86_64` (false: aarch64).
+pub fn is_x86_64() -> bool needs { Os } { L.is_x86_64() != 0 }
+pub const MAP_FAILED: u64 = 18446744073709551615
+
+// ---- constants (Linux; x86_64 values, see the header) ---------------------------------------------
+
+pub const STDIN: i32 = 0
+pub const STDOUT: i32 = 1
+pub const STDERR: i32 = 2
+
+// errno
+pub const EPERM: i32 = 1
+pub const ENOENT: i32 = 2
+pub const ESRCH: i32 = 3
+pub const EINTR: i32 = 4
+pub const EIO: i32 = 5
+pub const ENXIO: i32 = 6
+pub const E2BIG: i32 = 7
+pub const ENOEXEC: i32 = 8
+pub const EBADF: i32 = 9
+pub const ECHILD: i32 = 10
+pub const EAGAIN: i32 = 11
+pub const ENOMEM: i32 = 12
+pub const EACCES: i32 = 13
+pub const EFAULT: i32 = 14
+pub const EBUSY: i32 = 16
+pub const EEXIST: i32 = 17
+pub const EXDEV: i32 = 18
+pub const ENODEV: i32 = 19
+pub const ENOTDIR: i32 = 20
+pub const EISDIR: i32 = 21
+pub const EINVAL: i32 = 22
+pub const ENFILE: i32 = 23
+pub const EMFILE: i32 = 24
+pub const ENOTTY: i32 = 25
+pub const ETXTBSY: i32 = 26
+pub const EFBIG: i32 = 27
+pub const ENOSPC: i32 = 28
+pub const ESPIPE: i32 = 29
+pub const EROFS: i32 = 30
+pub const EMLINK: i32 = 31
+pub const EPIPE: i32 = 32
+pub const ERANGE: i32 = 34
+pub const ENAMETOOLONG: i32 = 36
+pub const ENOSYS: i32 = 38
+pub const ENOTEMPTY: i32 = 39
+pub const ELOOP: i32 = 40
+pub const ENOTSOCK: i32 = 88
+pub const EOPNOTSUPP: i32 = 95
+pub const EADDRINUSE: i32 = 98
+pub const ENETUNREACH: i32 = 101
+pub const ECONNRESET: i32 = 104
+pub const ENOTCONN: i32 = 107
+pub const ETIMEDOUT: i32 = 110
+pub const ECONNREFUSED: i32 = 111
+pub const EHOSTUNREACH: i32 = 113
+pub const EALREADY: i32 = 114
+pub const EINPROGRESS: i32 = 115
+pub const ESTALE: i32 = 116
+pub const EDQUOT: i32 = 122
+
+/// `@tagName(linux.E)`: "NOENT", "NOSPC", ... ("SUCCESS" for 0; the number for one not listed).
+pub fn errno_name(e: i32) -> str {
+    match e {
+        0 => "SUCCESS", 1 => "PERM", 2 => "NOENT", 3 => "SRCH", 4 => "INTR", 5 => "IO", 6 => "NXIO", 7 => "2BIG",
+        8 => "NOEXEC", 9 => "BADF", 10 => "CHILD", 11 => "AGAIN", 12 => "NOMEM", 13 => "ACCES", 14 => "FAULT",
+        15 => "NOTBLK", 16 => "BUSY", 17 => "EXIST", 18 => "XDEV", 19 => "NODEV", 20 => "NOTDIR", 21 => "ISDIR",
+        22 => "INVAL", 23 => "NFILE", 24 => "MFILE", 25 => "NOTTY", 26 => "TXTBSY", 27 => "FBIG", 28 => "NOSPC",
+        29 => "SPIPE", 30 => "ROFS", 31 => "MLINK", 32 => "PIPE", 33 => "DOM", 34 => "RANGE", 35 => "DEADLK",
+        36 => "NAMETOOLONG", 37 => "NOLCK", 38 => "NOSYS", 39 => "NOTEMPTY", 40 => "LOOP", 61 => "NODATA",
+        75 => "OVERFLOW", 84 => "ILSEQ", 88 => "NOTSOCK", 90 => "MSGSIZE", 95 => "OPNOTSUPP", 97 => "AFNOSUPPORT",
+        98 => "ADDRINUSE", 99 => "ADDRNOTAVAIL", 100 => "NETDOWN", 101 => "NETUNREACH", 103 => "CONNABORTED",
+        104 => "CONNRESET", 105 => "NOBUFS", 106 => "ISCONN", 107 => "NOTCONN", 110 => "TIMEDOUT",
+        111 => "CONNREFUSED", 112 => "HOSTDOWN", 113 => "HOSTUNREACH", 114 => "ALREADY", 115 => "INPROGRESS",
+        116 => "STALE", 122 => "DQUOT", 125 => "CANCELED",
+        _ => "$e",
+    }
+}
+
+// open flags (linux.O); DIRECT, LARGEFILE, DIRECTORY, NOFOLLOW are translated in the shim
+pub const O_RDONLY: i32 = 0
+pub const O_WRONLY: i32 = 1
+pub const O_RDWR: i32 = 2
+pub const O_ACCMODE: i32 = 3
+pub const O_CREAT: i32 = 0x40
+pub const O_EXCL: i32 = 0x80
+pub const O_NOCTTY: i32 = 0x100
+pub const O_TRUNC: i32 = 0x200
+pub const O_APPEND: i32 = 0x400
+pub const O_NONBLOCK: i32 = 0x800
+pub const O_DSYNC: i32 = 0x1000
+pub const O_DIRECT: i32 = 0x4000
+pub const O_LARGEFILE: i32 = 0x8000
+pub const O_DIRECTORY: i32 = 0x10000
+pub const O_NOFOLLOW: i32 = 0x20000
+pub const O_NOATIME: i32 = 0x40000
+pub const O_CLOEXEC: i32 = 0x80000
+pub const O_PATH: i32 = 0x200000
+
+// *at
+pub const AT_FDCWD: i32 = -100
+pub const AT_SYMLINK_NOFOLLOW: i32 = 0x100
+pub const AT_REMOVEDIR: i32 = 0x200
+pub const AT_SYMLINK_FOLLOW: i32 = 0x400
+pub const AT_EMPTY_PATH: i32 = 0x1000
+pub const RENAME_NOREPLACE: u32 = 1
+pub const RENAME_EXCHANGE: u32 = 2
+
+// access
+pub const F_OK: i32 = 0
+pub const X_OK: i32 = 1
+pub const W_OK: i32 = 2
+pub const R_OK: i32 = 4
+
+// statx masks, file types (mode & S_IFMT), dirent types
+pub const STATX_TYPE: u32 = 0x1
+pub const STATX_MODE: u32 = 0x2
+pub const STATX_NLINK: u32 = 0x4
+pub const STATX_UID: u32 = 0x8
+pub const STATX_GID: u32 = 0x10
+pub const STATX_ATIME: u32 = 0x20
+pub const STATX_MTIME: u32 = 0x40
+pub const STATX_CTIME: u32 = 0x80
+pub const STATX_INO: u32 = 0x100
+pub const STATX_SIZE: u32 = 0x200
+pub const STATX_BLOCKS: u32 = 0x400
+pub const STATX_BASIC_STATS: u32 = 0x7ff
+pub const S_IFMT: u32 = 0xf000
+pub const S_IFSOCK: u32 = 0xc000
+pub const S_IFLNK: u32 = 0xa000
+pub const S_IFREG: u32 = 0x8000
+pub const S_IFBLK: u32 = 0x6000
+pub const S_IFDIR: u32 = 0x4000
+pub const S_IFCHR: u32 = 0x2000
+pub const S_IFIFO: u32 = 0x1000
+pub const DT_UNKNOWN: u8 = 0
+pub const DT_FIFO: u8 = 1
+pub const DT_CHR: u8 = 2
+pub const DT_DIR: u8 = 4
+pub const DT_BLK: u8 = 6
+pub const DT_REG: u8 = 8
+pub const DT_LNK: u8 = 10
+pub const DT_SOCK: u8 = 12
+
+// lseek, fcntl, flock
+pub const SEEK_SET: i32 = 0
+pub const SEEK_CUR: i32 = 1
+pub const SEEK_END: i32 = 2
+pub const F_DUPFD: i32 = 0
+pub const F_GETFD: i32 = 1
+pub const F_SETFD: i32 = 2
+pub const F_GETFL: i32 = 3
+pub const F_SETFL: i32 = 4
+pub const F_DUPFD_CLOEXEC: i32 = 1030
+pub const FD_CLOEXEC: i32 = 1
+pub const LOCK_SH: i32 = 1
+pub const LOCK_EX: i32 = 2
+pub const LOCK_NB: i32 = 4
+pub const LOCK_UN: i32 = 8
+
+// poll
+pub const POLLIN: i16 = 0x1
+pub const POLLPRI: i16 = 0x2
+pub const POLLOUT: i16 = 0x4
+pub const POLLERR: i16 = 0x8
+pub const POLLHUP: i16 = 0x10
+pub const POLLNVAL: i16 = 0x20
+
+// signals
+pub const SIGHUP: i32 = 1
+pub const SIGINT: i32 = 2
+pub const SIGQUIT: i32 = 3
+pub const SIGABRT: i32 = 6
+pub const SIGKILL: i32 = 9
+pub const SIGUSR1: i32 = 10
+pub const SIGSEGV: i32 = 11
+pub const SIGUSR2: i32 = 12
+pub const SIGPIPE: i32 = 13
+pub const SIGALRM: i32 = 14
+pub const SIGTERM: i32 = 15
+pub const SIGCHLD: i32 = 17
+pub const SIGCONT: i32 = 18
+pub const SIGSTOP: i32 = 19
+pub const SIGTSTP: i32 = 20
+pub const SIGWINCH: i32 = 28
+pub const SIG_BLOCK: i32 = 0
+pub const SIG_UNBLOCK: i32 = 1
+pub const SIG_SETMASK: i32 = 2
+pub const SFD_NONBLOCK: i32 = 0x800
+pub const SFD_CLOEXEC: i32 = 0x80000
+
+// wait
+pub const WNOHANG: i32 = 1
+pub const WEXITED: i32 = 4
+pub const WNOWAIT: i32 = 0x1000000
+pub const P_ALL: i32 = 0
+pub const P_PID: i32 = 1
+pub const P_PGID: i32 = 2
+pub const P_PIDFD: i32 = 3
+pub const CLD_EXITED: i32 = 1
+pub const CLD_KILLED: i32 = 2
+pub const CLD_DUMPED: i32 = 3
+
+// terminal ioctls and termios bits (kernel values, the same on x86_64 and aarch64)
+pub const TCGETS: u64 = 0x5401
+pub const TCSETS: u64 = 0x5402
+pub const TCSETSW: u64 = 0x5403
+pub const TIOCOUTQ: u64 = 0x5411
+pub const TIOCGWINSZ: u64 = 0x5413
+pub const TIOCSWINSZ: u64 = 0x5414
+pub const NS_GET_USERNS: u64 = 0xb701
+pub const ISIG: u32 = 0x1
+pub const ICANON: u32 = 0x2
+pub const ECHO: u32 = 0x8
+pub const IEXTEN: u32 = 0x8000
+pub const ICRNL: u32 = 0x100
+pub const IXON: u32 = 0x400
+pub const OPOST: u32 = 0x1
+pub const VINTR: u64 = 0
+pub const VQUIT: u64 = 1
+pub const VERASE: u64 = 2
+pub const VKILL: u64 = 3
+pub const VEOF: u64 = 4
+pub const VTIME: u64 = 5
+pub const VMIN: u64 = 6
+
+// clocks
+pub const CLOCK_REALTIME: i32 = 0
+pub const CLOCK_MONOTONIC: i32 = 1
+
+// sockets
+pub const AF_UNIX: i32 = 1
+pub const AF_INET: i32 = 2
+pub const AF_INET6: i32 = 10
+pub const AF_VSOCK: i32 = 40
+pub const SOCK_STREAM: i32 = 1
+pub const SOCK_DGRAM: i32 = 2
+pub const SOCK_SEQPACKET: i32 = 5
+pub const SOCK_NONBLOCK: i32 = 0x800
+pub const SOCK_CLOEXEC: i32 = 0x80000
+pub const SOL_SOCKET: i32 = 1
+pub const SO_ERROR: i32 = 4
+pub const IPPROTO_TCP: i32 = 6
+pub const TCP_NODELAY: i32 = 1
+pub const TCP_QUICKACK: i32 = 12
+pub const SHUT_RD: i32 = 0
+pub const SHUT_WR: i32 = 1
+pub const SHUT_RDWR: i32 = 2
+pub const MSG_NOSIGNAL: i32 = 0x4000
+pub const MSG_DONTWAIT: i32 = 0x40
+
+// memory
+pub const PROT_NONE: i32 = 0
+pub const PROT_READ: i32 = 1
+pub const PROT_WRITE: i32 = 2
+pub const MAP_SHARED: i32 = 0x1
+pub const MAP_PRIVATE: i32 = 0x2
+pub const MAP_ANONYMOUS: i32 = 0x20
+pub const MAP_NORESERVE: i32 = 0x4000
+pub const MADV_DONTNEED: i32 = 4
+pub const MADV_NOHUGEPAGE: i32 = 15
+pub const MFD_CLOEXEC: u32 = 1
+pub const MFD_ALLOW_SEALING: u32 = 2
+
+// inotify
+pub const IN_ACCESS: u32 = 0x1
+pub const IN_MODIFY: u32 = 0x2
+pub const IN_ATTRIB: u32 = 0x4
+pub const IN_CLOSE_WRITE: u32 = 0x8
+pub const IN_MOVED_FROM: u32 = 0x40
+pub const IN_MOVED_TO: u32 = 0x80
+pub const IN_CREATE: u32 = 0x100
+pub const IN_DELETE: u32 = 0x200
+pub const IN_DELETE_SELF: u32 = 0x400
+pub const IN_MOVE_SELF: u32 = 0x800
+pub const IN_Q_OVERFLOW: u32 = 0x4000
+pub const IN_IGNORED: u32 = 0x8000
+pub const IN_ONLYDIR: u32 = 0x1000000
+pub const IN_DONT_FOLLOW: u32 = 0x2000000
+pub const IN_MASK_ADD: u32 = 0x20000000
+pub const IN_NONBLOCK: i32 = 0x800
+pub const IN_CLOEXEC: i32 = 0x80000
+
+// prctl, namespaces, seccomp, rlimit
+pub const PR_SET_PDEATHSIG: i32 = 1
+pub const PR_SET_DUMPABLE: i32 = 4
+pub const PR_CAPBSET_DROP: i32 = 24
+pub const PR_SET_NO_NEW_PRIVS: i32 = 38
+pub const CLONE_NEWNS: i32 = 0x20000
+pub const CLONE_NEWUSER: i32 = 0x10000000
+pub const CLONE_NEWPID: i32 = 0x20000000
+pub const CLONE_NEWNET: i32 = 0x40000000
+pub const SECCOMP_RET_ALLOW: u32 = 0x7fff0000
+pub const SECCOMP_RET_ERRNO: u32 = 0x00050000
+pub const OPEN_TREE_CLONE: u32 = 1
+pub const OPEN_TREE_CLOEXEC: u32 = 0x80000
+pub const MOVE_MOUNT_F_EMPTY_PATH: u32 = 4
+pub const RLIMIT_FSIZE: i32 = 1
+pub const RLIMIT_CORE: i32 = 4
+pub const RLIMIT_NOFILE: i32 = 7
+pub const RLIMIT_AS: i32 = 9

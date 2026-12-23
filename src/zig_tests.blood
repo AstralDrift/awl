@@ -1,0 +1,139 @@
+namespace awl.zig
+
+priv fn e_of(r: Result<u64, awl.err.Err>) -> str {
+    match r { .Ok(_) => "ok", .Err(x) => awl.err.name(x.e) }
+}
+
+test "search helpers" {
+    assert index_of("hello world", "o w") == .Some(4) && index_of("abc", "") == .Some(0) && index_of("ab", "abc") == .None
+    assert index_of_pos("abcabc", 1, "abc") == .Some(3) && index_of_pos("abc", 3, "") == .Some(3)
+    assert last_index_of("abcabc", "bc") == .Some(4) && last_index_of("abc", "x") == .None && last_index_of("", "") == .Some(0)
+    assert index_of_scalar("a=b=c", '=') == .Some(1) && last_index_of_scalar("a=b=c", '=') == .Some(3)
+    assert index_of_scalar_pos("a=b=c", 2, '=') == .Some(3) && index_of_scalar("abc", 'x') == .None
+    assert index_of_any("key: v", ":=") == .Some(3) && index_of_any_pos("a{b}c", 2, "{}") == .Some(3)
+    assert index_of_none("  x", " ") == .Some(2) && index_of_none("   ", " ") == .None
+    assert last_index_of_any("a/b\\c", "/\\") == .Some(3)
+    assert starts_with("abc", "ab") && !starts_with("ab", "abc") && starts_with("x", "")
+    assert ends_with("abc", "bc") && !ends_with("c", "bc")
+    assert count("aaaa", "aa") == 2 && count("abc", "") == 0
+    assert eql("ab", "ab") && !eql("ab", "abc")
+}
+
+test "trim sets" {
+    assert trim("  a b \n", " \n").eq(b"a b") && trim("   ", " ").len() == 0
+    assert trim_left("xxa", "x").eq(b"a") && trim_right("a\r\n", "\r\n").eq(b"a")
+    assert trim("\t a \x0b", WHITESPACE).eq(b"a")
+}
+
+priv fn part(s: [u8], r: Option<Span>) -> [u8] {
+    if r is .Some(x) { s[x.a..x.b] } else { awl.zig.b("<none>") }
+}
+
+test "split keeps empty parts, tokenize drops them" {
+    let s: [u8] = "a,,b,"
+    let it = split_scalar(',')
+    assert part(s, it.next(s)).eq(b"a") && s[it.rest_from(s)..].eq(b",b,")
+    assert it.next(s) == .Some(Span { a: 2, b: 2 }) && part(s, it.peek(s)).eq(b"b")
+    assert part(s, it.next(s)).eq(b"b") && part(s, it.next(s)).eq(b"") && it.next(s) == .None
+    assert s[it.rest_from(s)..].len() == 0
+    let one = split_scalar('\n')
+    assert one.next("") == .Some(Span { a: 0, b: 0 }) && one.next("") == .None
+    let h: [u8] = "a\r\n\r\nb"
+    let sq = split_seq("\r\n\r\n")
+    let f = sq.first(h)
+    assert h[f.a..f.b].eq(b"a") && part(h, sq.next(h)).eq(b"b") && sq.next(h) == .None
+    let any = split_any(" \t")
+    let n: u64 = 0
+    while any.next("a b\tc") is .Some(r) { n += r.len() }
+    assert n == 3
+    let t: [u8] = "  12 kB\t"
+    let tk = tokenize_any(" \t")
+    assert part(t, tk.peek(t)).eq(b"12") && part(t, tk.next(t)).eq(b"12") && t[tk.rest_from(t)..].eq(b"kB\t")
+    assert part(t, tk.next(t)).eq(b"kB") && tk.next(t) == .None && t[tk.rest_from(t)..].len() == 0
+    let ts = tokenize_scalar('/')
+    assert part("//a//b", ts.next("//a//b")).eq(b"a") && part("//a//b", ts.next("//a//b")).eq(b"b") && ts.next("//a//b") == .None
+    let tq = tokenize_seq("--")
+    let q: [u8] = "ab--cd----ef"
+    assert part(q, tq.next(q)).eq(b"ab") && part(q, tq.next(q)).eq(b"cd") && part(q, tq.next(q)).eq(b"ef") && tq.next(q) == .None
+}
+
+priv fn key_value(line: [u8]) -> ([u8], [u8]) {
+    let it = split_scalar('=')
+    let k = it.first(line)
+    (line[k.a..k.b], line[it.rest_from(line)..])
+}
+
+test "parts of one text are held together, and across writes to other things" {
+    let (k, v) = key_value("name=a=b")
+    assert k.eq(b"name") && v.eq(b"a=b")
+    let text: Vec<u8> = std.bytes.of_str("x y z")
+    let out: Vec<u8> = []
+    let it = tokenize_scalar(' ')
+    let .Some(r1) = it.next(text) else { assert false }
+    let .Some(r2) = it.next(text) else { assert false }
+    let first = text[r1.a..r1.b]
+    let second = text[r2.a..r2.b]
+    while it.next(text) is .Some(r) {
+        out.push(text[r.a])
+        out.push(first[0])
+        out.push(second[0])
+    }
+    assert out.eq(b"zxy")
+}
+
+test "parseInt as std.fmt reads it" {
+    assert parse_u64("0", 10)? == 0 && parse_u64("18446744073709551615", 10)? == std.u64.MAX
+    assert parse_u64("+42", 10)? == 42 && parse_u64("1_000", 10)? == 1000 && parse_u64("-0", 10)? == 0
+    assert parse_u64("ff", 16)? == 255 && parse_u64("FF", 16)? == 255 && parse_u64("0x1f", 0)? == 31 && parse_u64("0b101", 0)? == 5 && parse_u64("0o17", 0)? == 15 && parse_u64("12", 0)? == 12
+    assert e_of(try parse_u64("", 10)) == "InvalidCharacter"
+    assert e_of(try parse_u64("12a", 10)) == "InvalidCharacter"
+    assert e_of(try parse_u64(" 1", 10)) == "InvalidCharacter"
+    assert e_of(try parse_u64("_1", 10)) == "InvalidCharacter"
+    assert e_of(try parse_u64("1_", 10)) == "InvalidCharacter"
+    assert e_of(try parse_u64("+", 10)) == "InvalidCharacter"
+    assert e_of(try parse_u64("9", 8)) == "InvalidCharacter"
+    assert e_of(try parse_u64("18446744073709551616", 10)) == "Overflow"
+    assert e_of(try parse_u64("-1", 10)) == "Overflow"
+    assert parse_uint("65535", 10, 65535)? == 65535
+    assert e_of(try parse_uint("65536", 10, 65535)) == "Overflow"
+    assert e_of(try parse_uint("256", 10, 255)) == "Overflow"
+    assert parse_i64("-9223372036854775808", 10)? == std.i64.MIN && parse_i64("9223372036854775807", 10)? == std.i64.MAX
+    assert parse_i64("-5", 10)? == -5 && parse_i64("+5", 10)? == 5
+    let r = try parse_i64("9223372036854775808", 10)
+    assert r == .Err(awl.err.Err { e: .Overflow })
+    assert parse_int("-128", 10, 8)? == -128 && parse_int("127", 10, 8)? == 127
+    let r2 = try parse_int("128", 10, 8)
+    assert r2.is_err()
+    let r3 = try parse_int("-129", 10, 8)
+    assert r3.is_err()
+}
+
+test "ascii classes" {
+    assert is_digit('7') && !is_digit('a') && is_hex('F') && !is_hex('g') && is_alphanumeric('z') && !is_alphanumeric('_')
+    assert is_whitespace(' ') && is_whitespace(0x0b) && !is_whitespace(0) && is_print('~') && !is_print(0x7f) && is_control(0x7f)
+    assert to_lower('A') == 'a' && to_lower('[') == '[' && to_upper('z') == 'Z'
+    assert eql_ignore_case("Content-Length", "content-length") && !eql_ignore_case("a", "ab")
+    assert starts_with_ignore_case("HTTP/1.1", "http") && ends_with_ignore_case("x.PNG", ".png")
+    assert index_of_ignore_case("Transfer-Encoding: Chunked", "chunked") == .Some(19)
+}
+
+test "copies and integers into bytes" {
+    let b: [u8; 8] = b"abcdefgh"
+    copy_within(mut b, 2, 0, 4)
+    assert b.eq(b"ababcdgh")
+    copy_within(mut b, 0, 2, 4)
+    assert b.eq(b"abcdcdgh")
+    copy(mut b[0..2], "XY")
+    assert b[0..3].eq(b"XYc")
+    let w: [u8; 8] = [0; 8]
+    put_u32_be(mut w, 0, 0x01020304)
+    put_u16_le(mut w, 4, 0x0506)
+    put_u16_be(mut w, 6, 0x0708)
+    assert w.eq(b"\x01\x02\x03\x04\x06\x05\x07\x08")
+    put_u64_le(mut w, 0, 0x0102030405060708)
+    assert std.bytes.load_u64_le(w, 0) == 0x0102030405060708
+    put_u64_be(mut w, 0, 0x0102030405060708)
+    assert std.bytes.load_u64_be(w, 0) == 0x0102030405060708
+    put_u32_le(mut w, 0, 0xdeadbeef)
+    assert std.bytes.load_u32_le(w, 0) == 0xdeadbeef
+}

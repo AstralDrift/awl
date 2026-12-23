@@ -5,3 +5,6 @@ arena/recordings/*.raw
 *.key
 sessions/
 __pycache__/
+.blood/
+blood-out/
+src/buildinfo.blood

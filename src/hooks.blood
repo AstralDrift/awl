@@ -1,0 +1,170 @@
+/// awl.hooks: every stored function pointer of the Zig program, as an enum tag plus a dispatcher.
+///
+/// Zig kept hooks in variables (`pub var tick: ?*const fn () void`). Blood cannot store a function
+/// that needs the OS or takes the App, so the variable holds a tag and the call goes through here:
+///
+///     Zig:   sys.tick = &pump;                     Blood: a.sys.tick = .TuiPump
+///     Zig:   sys.tick = null;                      Blood: a.sys.tick = .None
+///     Zig:   if (tick) |f| f();                    Blood: awl.hooks.tick(mut a, a.sys.tick)
+///     Zig:   const f = tools.ask orelse return x;  Blood: if a.tools.ask == .None { return x }
+///            switch (f()) { ... }                         match awl.hooks.ask(mut a, a.tools.ask) { ... }
+///
+/// The tag lives where the Zig variable lived (`a.sys.tick`, `a.tools.ask`, `a.agent.steer`,
+/// `a.session.on_start`, `a.ui.redraw`, a `Wrap`'s `out` field ...). A new hook target is a new
+/// variant here and a new arm in its dispatcher; a test double is a variant too (`.Count`,
+/// `.Fixed(answer)`, `.Capture` below cover the Zig tests' inline functions).
+///
+/// A dispatcher takes `mut a` and reaches the whole program, so to the compiler a call of one
+/// (and of anything that calls one: `awl.sys.maybe_tick`, every wait) may write any field of `a`:
+/// hold no view into `a` across such a call (CONVENTIONS.md, "Views into the App").
+namespace awl.hooks
+
+/// State of the test doubles.
+pub struct State {
+    /// How often a `.Count` hook ran.
+    pub count: u64 = 0
+    /// What `.Capture` sinks were given.
+    pub captured: Vec<u8>
+    /// What `Steer.Fixed` hands out, once.
+    pub steer_text: Option<Vec<u8>> = .None
+}
+pub fn new_state() -> State { State { captured: [] } }
+
+/// sys.tick: run about every 200 ms while a wait is idle.
+@derive(Copy, Eq)
+pub enum Tick { None, TuiPump, UiTick, Count }
+pub fn tick(mut a: awl.app.App, h: Tick) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .TuiPump => awl.tui.pump(mut a)
+        .UiTick => awl.ui.tick(mut a)
+        .Count => { a.hooks.count += 1 }
+    }
+}
+
+/// sys.event: the event fd is readable. False: keys wait on the terminal and go first.
+@derive(Copy, Eq)
+pub enum Event { None, TuiSelected, Count }
+pub fn event(mut a: awl.app.App, h: Event) -> bool needs { awl.os.Os } {
+    match h {
+        .None => true
+        .TuiSelected => awl.tui.selected(mut a)
+        .Count => { a.hooks.count += 1; true }
+    }
+}
+
+/// sys.settle: output held for the next frame is due.
+@derive(Copy, Eq)
+pub enum Settle { None, UiFrame, MainSlowServer, Count }
+pub fn settle(mut a: awl.app.App, h: Settle) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .UiFrame => awl.ui.frame(mut a)
+        .MainSlowServer => awl.main.slow_server(mut a)
+        .Count => { a.hooks.count += 1 }
+    }
+}
+
+/// sys.on_quit: SIGTERM, SIGQUIT or SIGHUP arrived; put the terminal back before the exit.
+@derive(Copy, Eq)
+pub enum Quit { None, TuiRestore, Count }
+pub fn quit(mut a: awl.app.App, h: Quit) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .TuiRestore => awl.tui.restore(mut a)
+        .Count => { a.hooks.count += 1 }
+    }
+}
+
+/// sys.resized: the window changed size.
+@derive(Copy, Eq)
+pub enum Resized { None, TuiResized, Count }
+pub fn resized(mut a: awl.app.App, h: Resized) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .TuiResized => awl.tui.resized(mut a)
+        .Count => { a.hooks.count += 1 }
+    }
+}
+
+/// tools.ask: put the approval question to the person. Callers test for `.None` first (Zig: null
+/// means nobody can be asked); a `.None` that gets here answers `.cancel`.
+@derive(Copy, Eq)
+pub enum Ask { None, TuiAskUser, AgentsBgAsk, Fixed(awl.tools.Answer) }
+pub fn ask(mut a: awl.app.App, h: Ask) -> awl.tools.Answer needs { awl.os.Os } {
+    match h {
+        .None => .cancel
+        .TuiAskUser => awl.tui.ask_user(mut a)
+        .AgentsBgAsk => awl.agents.bg_ask(mut a)
+        .Fixed(x) => x
+    }
+}
+
+/// agent.steer: text the person typed while the agent worked (owned: Zig returned a slice of a
+/// static buffer).
+@derive(Copy, Eq)
+pub enum Steer { None, TuiTakeQueued, AgentsBgSteer, Fixed }
+pub fn steer(mut a: awl.app.App, h: Steer) -> Option<Vec<u8>> needs { awl.os.Os } {
+    match h {
+        .None => .None
+        .TuiTakeQueued => awl.tui.take_queued(mut a)
+        .AgentsBgSteer => awl.agents.bg_steer(mut a)
+        .Fixed => std.mem.replace(mut a.hooks.steer_text, .None)
+    }
+}
+
+/// session.on_start(how): the session file was started ("new", "resumed" ...).
+@derive(Copy, Eq)
+pub enum SessionStart { None, AgentSessionStart, Count }
+pub fn session_start(mut a: awl.app.App, h: SessionStart, how: [u8]) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .AgentSessionStart => awl.agent.session_start(mut a, how)
+        .Count => { a.hooks.count += 1 }
+    }
+}
+
+/// session.on_lost: the session file cannot be written.
+@derive(Copy, Eq)
+pub enum SessionLost { None, MainNotSaved, Count }
+pub fn session_lost(mut a: awl.app.App, h: SessionLost) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .MainNotSaved => awl.main.not_saved(mut a)
+        .Count => { a.hooks.count += 1 }
+    }
+}
+
+/// ui.scene, ui.redraw, ui.step_aside: argument-less hooks the TUI sets on the printer.
+@derive(Copy, Eq)
+pub enum UiHook { None, TuiOwlEnd, TuiFullDraw, TuiStepAside, Count }
+pub fn ui_hook(mut a: awl.app.App, h: UiHook) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .TuiOwlEnd => awl.tui.owl_end(mut a)
+        .TuiFullDraw => awl.tui.full_draw(mut a)
+        .TuiStepAside => awl.tui.step_aside(mut a)
+        .Count => { a.hooks.count += 1 }
+    }
+}
+
+/// ui.prompt_rows(b, w): the prompt's rows while a turn runs, drawn into `b`; returns the row count.
+@derive(Copy, Eq)
+pub enum PromptRows { None, TuiBusyRows }
+pub fn prompt_rows(mut a: awl.app.App, h: PromptRows, mut b: awl.buf.Buf, w: u64) -> u64 needs { awl.os.Os } {
+    match h {
+        .None => 0
+        .TuiBusyRows => awl.tui.busy_rows(mut a, mut b, w)
+    }
+}
+
+/// Wrap.out: where a `wrap.Wrap` sends finished text.
+@derive(Copy, Eq)
+pub enum WrapOut { None, UiEmit, Capture }
+pub fn wrap_out(mut a: awl.app.App, h: WrapOut, s: [u8]) needs { awl.os.Os } {
+    match h {
+        .None => {}
+        .UiEmit => awl.ui.emit(mut a, s)
+        .Capture => { for c in s { a.hooks.captured.push(c) } }
+    }
+}

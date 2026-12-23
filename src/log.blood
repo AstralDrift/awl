@@ -1,0 +1,6 @@
+/// awl.log: STUB. The port of src/log.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.log
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

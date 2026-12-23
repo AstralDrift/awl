@@ -1,0 +1,580 @@
+/// awl.sys: the thin layer over the OS (Zig: src/sys.zig), on top of awl.os.
+///
+/// What changed from Zig, and why:
+///   - `check` takes the raw C result of an awl.os op (`i64`; `check32` for an `i32`) and fails
+///     with `awl.err.Err`; the errno it saw is `last_errno()` (kept on the C side, so the lowest
+///     layer needs no App).
+///   - `z(buf, s)` returns the length; the NUL-terminated path is `buf` itself. `zs(s)` makes an
+///     owned one. Both go to `@ptr path` parameters of awl.os ops.
+///   - `exit`, `panic` return `()` for the type checker although they never return; `exit_as`,
+///     `panic_as`, `unreachable_` return any type, for expression position (see "noreturn").
+///   - `envp` is a list of "NAME=value" byte strings in `a.sys.envp`; an argv or envp for execve
+///     is an `Args` (a blob of NUL-terminated strings).
+///   - the hooks (`tick`, `event`, `settle`, `on_quit`, `resized`) are tags, run through awl.hooks.
+namespace awl.sys
+
+pub const stdin: i32 = 0
+pub const stdout: i32 = 1
+pub const stderr: i32 = 2
+
+/// The file-level variables of sys.zig (`last_errno` is on the C side: `last_errno()`).
+pub struct State {
+    /// The environment, one "NAME=value" a entry; set once from main, swapped by tests.
+    pub envp: Vec<Vec<u8>>
+    /// Called about every 200 ms while a wait (model stream, tool) is idle; set by the TUI.
+    pub tick: awl.hooks.Tick = .None
+    pub last_tick: u64 = 0
+    pub in_tick: bool = false
+    /// One more fd for waits to poll (-1: none), and what to call when it is readable.
+    pub event_fd: i32 = -1
+    pub event: awl.hooks.Event = .None
+    pub in_event: bool = false
+    /// Output held for the next frame: waits wake by `settle_at` (ns, 0: nothing due) and run `settle`.
+    pub settle: awl.hooks.Settle = .None
+    pub settle_at: u64 = 0
+    /// The terminal while the tick hook is set (-1: none).
+    pub key_fd: i32 = -1
+    /// SIGINT (later also TERM, QUIT, HUP) is read from this signalfd.
+    pub sigfd: i32 = -1
+    pub on_quit: awl.hooks.Quit = .None
+    pub winch_fd: i32 = -1
+    pub resized: awl.hooks.Resized = .None
+}
+pub fn new_state() -> State { State { envp: [] } }
+
+pub const tick_ms: u64 = 200
+priv const ns_per_s: u64 = 1000000000
+priv const ns_per_ms: u64 = 1000000
+
+// ---- errors ---------------------------------------------------------------------------------------
+
+/// Convert the raw result of an awl.os op into a value or an error; the errno is kept for
+/// `last_errno()`. EINTR -> Interrupted, ENOENT -> NotFound, EEXIST -> Exists, EACCES and
+/// EPERM -> Access, anything else -> Sys. Call it on the op's result directly:
+/// `awl.sys.check(awl.os.L.read(fd, mut b))?`.
+pub fn check(rc: i64) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    if rc >= 0 { return rc.to_u64() }
+    let e = awl.os.L.errno()
+    awl.os.L.last_errno_set(e)
+    fail awl.err.Err { e: awl.err.from_errno(e) }
+}
+
+/// `check` for an op that returns `i32` (most of them: an fd, a pid, 0).
+pub fn check32(rc: i32) -> i32 needs { awl.os.Os } fails { awl.err.Err } {
+    if rc >= 0 { return rc }
+    let e = awl.os.L.errno()
+    awl.os.L.last_errno_set(e)
+    fail awl.err.Err { e: awl.err.from_errno(e) }
+}
+
+/// The errno of the last failed `check` (Zig: `sys.last_errno`); `awl.os.errno_name` names it.
+pub fn last_errno() -> i32 needs { awl.os.Os } { awl.os.L.last_errno() }
+
+// ---- noreturn -------------------------------------------------------------------------------------
+
+/// exit_group(code): no defer runs. Put the terminal back first.
+/// Returns `()` only for the type checker; use `exit_as` where a value is expected.
+pub fn exit(code: u8) needs { awl.os.Os } {
+    awl.os.L.exit_now(code.to_i32())
+}
+
+/// `exit` in expression position: `let x = o ?? awl.sys.exit_as(2)`, `return awl.sys.exit_as(1)`.
+pub fn exit_as<T>(code: u8) -> T needs { awl.os.Os } {
+    awl.os.L.exit_now(code.to_i32())
+    exit_as(code)
+}
+
+/// Zig's `@panic(msg)` in a release build: the terminal put back (when the TUI registered it with
+/// `term_guard`), one line `awl: panic: MSG` on stderr, exit 134.
+pub fn panic(msg: [u8]) needs { awl.os.Os } {
+    let _ = std.os.ExitCleanup.finish()
+    show(stderr, "awl: panic: ")
+    show(stderr, msg)
+    show(stderr, "\n")
+    awl.os.L.exit_now(134)
+}
+
+/// `panic` in expression position.
+pub fn panic_as<T>(msg: [u8]) -> T needs { awl.os.Os } {
+    panic(msg)
+    panic_as(msg)
+}
+
+/// Zig's `unreachable` where a value is expected: `_ => awl.sys.unreachable_()`.
+pub fn unreachable_<T>() -> T needs { awl.os.Os } {
+    panic_as("reached unreachable code")
+}
+
+/// Register what puts the terminal back if the program traps or panics: `inverse` is written to
+/// stdout and the termios stdin has NOW is restored. Call it before raw mode is set; call
+/// `term_unguard` after the normal restore. False: stdin is not a terminal (nothing registered).
+pub fn term_guard(inverse: [u8]) -> bool needs { awl.os.Os } {
+    let rc = std.os.ExitCleanup.register(stdout, inverse, stdin, 0) ?? -1
+    rc == 0
+}
+
+/// Drop the registration; nothing is written.
+pub fn term_unguard() needs { awl.os.Os } {
+    let _ = std.os.ExitCleanup.clear()
+}
+
+// ---- fds --------------------------------------------------------------------------------------------
+
+/// Write to a terminal, ignoring errors.
+pub fn show(terminal: i32, bytes: [u8]) needs { awl.os.Os } {
+    write_all(terminal, bytes) catch { awl.err.Err { .. } => {} }
+}
+
+/// Write all of `bytes`: loops over short writes, retries EINTR.
+pub fn write_all(fd: i32, bytes: [u8]) needs { awl.os.Os } fails { awl.err.Err } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let rc = awl.os.L.write(fd, bytes[at..])
+        if rc < 0 {
+            let e = awl.os.L.errno()
+            if e == awl.os.EINTR { continue }
+            awl.os.L.last_errno_set(e)
+            fail awl.err.Err { e: awl.err.from_errno(e) }
+        }
+        at += rc.to_u64()
+    }
+}
+
+/// One read, retrying EINTR; 0 is the end.
+pub fn read(fd: i32, mut buf: [u8]) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    loop {
+        let rc = awl.os.L.read(fd, mut buf)
+        if rc >= 0 { return rc.to_u64() }
+        let e = awl.os.L.errno()
+        if e == awl.os.EINTR { continue }
+        awl.os.L.last_errno_set(e)
+        fail awl.err.Err { e: awl.err.from_errno(e) }
+    }
+}
+
+/// Zig's `dst = b.extend(max); n = read(fd, dst); b.truncate(b.len - (dst.len - n))` in one call:
+/// read up to `max` bytes from `fd` onto the end of `b`. Returns the bytes read (0: the end, or
+/// `b` is full).
+pub fn read_into(mut b: awl.buf.Buf, fd: i32, max: u64) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    let k = b.extend(max)
+    let r = try read(fd, mut b.tail_mut(k))
+    match r {
+        .Ok(n) => {
+            b.set_len(b.len() - (k - n))
+            n
+        }
+        .Err(x) => {
+            b.set_len(b.len() - k)
+            fail x
+        }
+    }
+}
+
+/// ACK what arrives on socket `fd` at once (TCP_QUICKACK). The kernel clears the flag again: set
+/// before each read.
+pub fn quick_ack(fd: i32) needs { awl.os.Os } {
+    let one: i32 = 1
+    let _ = awl.os.L.setsockopt_int(fd, awl.os.IPPROTO_TCP, awl.os.TCP_QUICKACK, mut one, 4)
+}
+
+pub fn close(fd: i32) needs { awl.os.Os } {
+    let _ = awl.os.L.close(fd)
+}
+
+/// Zero-terminate `s` into `buf` for calls that need a C path; `s` is cut at `buf.len() - 1`.
+/// Returns the length without the NUL: pass `buf` to the op, read the path back as `buf[0..n]`.
+pub fn z(mut buf: [u8], s: [u8]) -> u64 {
+    let n = if s.len() < buf.len() - 1 { s.len() } else { buf.len() - 1 }
+    let _ = std.slice.copy_bytes(mut buf[0..n], s[0..n])
+    buf[n] = 0
+    n
+}
+
+/// `s` with a NUL after it, owned, cut at 4095 bytes as `z` into a `[4096]u8` was:
+/// `awl.os.L.mkdirat(awl.os.AT_FDCWD, awl.sys.zs(path), 448)`.
+pub fn zs(s: [u8]) -> Vec<u8> {
+    let n = if s.len() < 4095 { s.len() } else { 4095 }
+    let v: Vec<u8> = Vec.with_capacity(n + 1)
+    for i in 0..n { v.push(s[i]) }
+    v.push(0)
+    v
+}
+
+/// openat(AT_FDCWD); `flags` are awl.os.O_* or-ed together. The path is cut at 4095 bytes.
+pub fn open(path: [u8], flags: i32, mode: u32) -> i32 needs { awl.os.Os } fails { awl.err.Err } {
+    check32(awl.os.L.openat(awl.os.AT_FDCWD, zs(path), flags, mode))?
+}
+
+/// A pipe; `flags` are awl.os.O_CLOEXEC, O_NONBLOCK.
+pub fn pipe(flags: i32) -> awl.os.Pipe needs { awl.os.Os } fails { awl.err.Err } {
+    let p = awl.os.Pipe.none()
+    let _ = check32(awl.os.L.pipe2(mut p, flags))?
+    p
+}
+
+// ---- time -------------------------------------------------------------------------------------------
+
+/// CLOCK_MONOTONIC in ns.
+pub fn now_ns() -> u64 needs { awl.os.Os } {
+    let ts = awl.os.Timespec { sec: 0, nsec: 0 }
+    let _ = awl.os.L.clock_gettime(awl.os.CLOCK_MONOTONIC, mut ts)
+    ts.sec.to_u64() * ns_per_s + ts.nsec.to_u64()
+}
+
+pub fn wall_sec() -> i64 needs { awl.os.Os } {
+    let ts = awl.os.Timespec { sec: 0, nsec: 0 }
+    let _ = awl.os.L.clock_gettime(awl.os.CLOCK_REALTIME, mut ts)
+    ts.sec
+}
+
+/// Wall-clock time in milliseconds since 1970 (UTC): the session's record times.
+pub fn wall_ms() -> i64 needs { awl.os.Os } {
+    let ts = awl.os.Timespec { sec: 0, nsec: 0 }
+    let _ = awl.os.L.clock_gettime(awl.os.CLOCK_REALTIME, mut ts)
+    ts.sec * 1000 + ts.nsec / 1000000
+}
+
+/// nanosleep for `ns` nanoseconds (Zig callers build a timespec and call linux.nanosleep).
+pub fn sleep_ns(ns: u64) needs { awl.os.Os } {
+    let ts = awl.os.Timespec { sec: (ns / ns_per_s).to_i64(), nsec: (ns % ns_per_s).to_i64() }
+    let _ = awl.os.L.nanosleep(ts, 0)
+}
+
+// ---- the terminal -----------------------------------------------------------------------------------
+
+/// True iff TIOCGWINSZ works on `fd` (not isatty(3)).
+pub fn isatty(fd: i32) -> bool needs { awl.os.Os } {
+    let ws = awl.os.Winsize.zero()
+    awl.os.L.ioctl_winsize(fd, awl.os.TIOCGWINSZ, mut ws) >= 0
+}
+
+pub fn term_rows() -> u16 needs { awl.os.Os } {
+    let ws = awl.os.Winsize.zero()
+    if awl.os.L.ioctl_winsize(stdout, awl.os.TIOCGWINSZ, mut ws) < 0 || ws.row == 0 { return 24 }
+    ws.row
+}
+
+pub fn term_cols() -> u16 needs { awl.os.Os } {
+    let ws = awl.os.Winsize.zero()
+    if awl.os.L.ioctl_winsize(stdout, awl.os.TIOCGWINSZ, mut ws) < 0 || ws.col == 0 { return 80 }
+    ws.col
+}
+
+// ---- the environment and argv -------------------------------------------------------------------------
+
+/// The value of `name` in `a.sys.envp` (an empty value is `.Some` of nothing); the first match wins.
+/// The view borrows ALL of `a`: use it before the next call that takes `mut a`, copy it
+/// (`.to_vec()`), or use `getenv_in`.
+pub fn getenv(a: awl.app.App, name: [u8]) -> Option<[u8]> {
+    getenv_in(a.sys.envp, name)
+}
+
+/// `getenv` on a list of "NAME=value" entries: `awl.sys.getenv_in(a.sys.envp, "HOME")`. The view
+/// borrows only `a.sys.envp`, which nothing writes after main set it, so it may be held across
+/// calls that take `mut a`.
+pub fn getenv_in(envp: [Vec<u8>], name: [u8]) -> Option<[u8]> {
+    for e in envp {
+        if e.len() > name.len() && e[name.len()] == '=' && e[0..name.len()].eq(name) { return .Some(e[name.len() + 1..]) }
+    }
+    .None
+}
+
+/// `sys.envp = &.{ "HOME=/h", ... }` (tests; main uses `os_environ`).
+pub fn set_envp(mut a: awl.app.App, entries: [str]) {
+    let v: Vec<Vec<u8>> = []
+    for e in entries { v.push(std.bytes.of_str(e)) }
+    a.sys.envp = move v
+}
+
+/// The environment this process was started with, for `a.sys.envp` (main).
+pub fn os_environ() -> Vec<Vec<u8>> needs { awl.os.Os } {
+    let out: Vec<Vec<u8>> = []
+    let n = awl.os.L.env_count()
+    for i in 0..n {
+        let len = awl.os.L.env_len(i).to_u64()
+        let v: Vec<u8> = Vec.filled(len, 0)
+        let _ = awl.os.L.env(i, mut v)
+        out.push(move v)
+    }
+    out
+}
+
+/// The command line, argv[0] included (Zig: `init.args.vector`), as bytes.
+pub fn os_args() -> Vec<Vec<u8>> needs { awl.os.Os } {
+    let out: Vec<Vec<u8>> = []
+    let n = awl.os.L.argc()
+    for i in 0..n {
+        let len = awl.os.L.arg_len(i).to_u64()
+        let v: Vec<u8> = Vec.filled(len, 0)
+        let _ = awl.os.L.arg(i, mut v)
+        out.push(move v)
+    }
+    out
+}
+
+/// Blank argument `i` of the real command line (main.zig takeArg: a prompt must not show in ps).
+pub fn blank_arg(i: u64) needs { awl.os.Os } {
+    awl.os.L.arg_blank(i.to_i32())
+}
+
+/// `sub` in the user's config folder: $XDG_CONFIG_HOME, else ~/.config, formatted into `buf`.
+/// Returns the path's length (the path is `buf[0..n]`); 0 when there is neither or it does not
+/// fit. A relative XDG_CONFIG_HOME is ignored.
+pub fn config_path(a: awl.app.App, mut buf: [u8], sub: [u8]) -> u64 {
+    if getenv(a, "XDG_CONFIG_HOME") is .Some(x) {
+        if x.len() > 0 && x[0] == '/' { return join(mut buf, x, "/", sub) }
+    }
+    home_config(a, mut buf, sub)
+}
+
+/// `sub` in ~/.config, whatever XDG_CONFIG_HOME says.
+pub fn home_config(a: awl.app.App, mut buf: [u8], sub: [u8]) -> u64 {
+    let h = getenv(a, "HOME") ?? return 0
+    if h.len() > 0 && h[0] == '/' { join(mut buf, h, "/.config/", sub) } else { 0 }
+}
+
+priv fn join(mut buf: [u8], a: [u8], b: [u8], c: [u8]) -> u64 {
+    awl.buf.buf_print(mut buf, "{s}{s}{s}", [.S(a), .S(b), .S(c)]) ?? 0
+}
+
+/// An argv or envp for execve: NUL-terminated strings one after another (`n` of them).
+pub struct Args {
+    pub blob: Vec<u8>
+    pub n: u64 = 0
+}
+pub fn Args.new() -> Args { Args { blob: [] } }
+/// Add one string (cut at its first NUL, as C would read it).
+pub fn Args.add(mut x: Args, s: [u8]) {
+    for c in s {
+        if c == 0 { break }
+        x.blob.push(c)
+    }
+    x.blob.push(0)
+    x.n += 1
+}
+/// `[_][]const u8{ "sh", "-c", cmd }` of literals.
+pub fn Args.of(list: [str]) -> Args {
+    let x = Args.new()
+    for s in list { x.add(s) }
+    x
+}
+/// String `i` (without its NUL), for tests and messages.
+pub fn Args.get(x: Args, i: u64) -> [u8] {
+    let at: u64 = 0
+    let k: u64 = 0
+    while k < i {
+        while x.blob[at] != 0 { at += 1 }
+        at += 1
+        k += 1
+    }
+    let end = at
+    while x.blob[end] != 0 { end += 1 }
+    x.blob[at..end]
+}
+
+/// A child's environment from `src`: every entry that starts with "AWL_" is dropped (the test is
+/// on the whole "NAME=value" text), the rest is passed through. At most `max - 1` entries are kept
+/// (Zig: the caller's buffer of `max` pointers, one of them the terminator).
+pub fn child_envp(src: [Vec<u8>], max: u64) -> Args {
+    let out = Args.new()
+    for e in src {
+        if out.n + 1 >= max { break }
+        if std.bytes.starts_with(e, "AWL_") { continue }
+        out.add(e)
+    }
+    out
+}
+
+/// All of `src` as an envp (Zig: `sys.envp.ptr` handed to execve).
+pub fn envp_args(src: [Vec<u8>]) -> Args {
+    let out = Args.new()
+    for e in src { out.add(e) }
+    out
+}
+
+/// execve(path, argv, envp). Returns only when it failed: the raw result (-1), errno in
+/// `awl.os.L.errno()`. In a forked child follow it with `awl.os.L.exit_now(127)`.
+pub fn execve(path: [u8], argv: Args, envp: Args) -> i32 needs { awl.os.Os } {
+    awl.os.L.execve(zs(path), argv.blob, envp.blob)
+}
+
+/// wait4(pid) until it is reaped (EINTR retried). Returns the raw wait status
+/// (`awl.os.WIFEXITED(st)`, `awl.os.WEXITSTATUS(st)`, `awl.os.WTERMSIG(st)`), or -1 when the
+/// wait failed.
+pub fn wait_pid(pid: i32) -> i32 needs { awl.os.Os } {
+    let st: i32 = 0
+    loop {
+        let rc = awl.os.L.wait4(pid, mut st, 0, 0)
+        if rc >= 0 { return st }
+        if awl.os.L.errno() != awl.os.EINTR { return -1 }
+    }
+}
+
+/// A desktop helper awl runs itself, outside the sandbox (notify-send, wl-paste, xclip): from
+/// $AWL_TOOL_DIR, else /usr/local/bin, /usr/bin, /bin. Never from PATH. The path is formatted
+/// into `buf` with a NUL after it; returns its length, `.None` when no folder has the tool.
+pub fn system_tool(a: awl.app.App, name: [u8], mut buf: [u8]) -> Option<u64> needs { awl.os.Os } {
+    for k in 0..4 {
+        let d: [u8] = if k == 0 { getenv(a, "AWL_TOOL_DIR") ?? awl.zig.b("") } else if k == 1 { awl.zig.b("/usr/local/bin") } else if k == 2 { awl.zig.b("/usr/bin") } else { awl.zig.b("/bin") }
+        if d.len() == 0 || d[0] != '/' { continue }
+        let n = awl.buf.buf_print_z(mut buf, "{s}/{s}", [.S(d), .S(name)]) ?? continue
+        if awl.os.L.faccessat(awl.os.AT_FDCWD, buf, awl.os.X_OK, 0) == 0 { return .Some(n) }
+    }
+    .None
+}
+
+// ---- files ------------------------------------------------------------------------------------------
+
+/// Read a whole small file into `buf`; returns the bytes read (cut at `buf.len()` without a word).
+pub fn read_file(path: [u8], mut buf: [u8]) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    let fd = open(path, awl.os.O_CLOEXEC, 0)?
+    defer close(fd)
+    let n: u64 = 0
+    while n < buf.len() {
+        let r = read(fd, mut buf[n..])?
+        if r == 0 { break }
+        n += r
+    }
+    n
+}
+
+pub fn exists(path: [u8]) -> bool needs { awl.os.Os } {
+    awl.os.L.faccessat(awl.os.AT_FDCWD, zs(path), awl.os.F_OK, 0) == 0
+}
+
+/// Peak resident set size in KB (VmHWM from /proc/self/status).
+pub fn peak_rss_kb() -> u64 needs { awl.os.Os } { proc_status("VmHWM:") }
+pub fn rss_kb() -> u64 needs { awl.os.Os } { proc_status("VmRSS:") }
+
+priv fn proc_status(key: [u8]) -> u64 needs { awl.os.Os } {
+    let buf: [u8; 2048] = [0; 2048]
+    let n = read_file("/proc/self/status", mut buf) ?? return 0
+    let s = buf[0..n]
+    let i = std.bytes.find(s, 0, s.len(), key)
+    if i >= s.len() { return 0 }
+    let at = i + key.len()
+    while at < s.len() && (s[at] == ' ' || s[at] == '\t') { at += 1 }
+    let end = at
+    while end < s.len() && s[end] != ' ' && s[end] != '\t' { end += 1 }
+    awl.zig.parse_u64(s[at..end], 10) ?? 0
+}
+
+// ---- hooks ------------------------------------------------------------------------------------------
+
+/// Run the tick hook if one is set and tick_ms have passed since the last run.
+pub fn maybe_tick(mut a: awl.app.App) needs { awl.os.Os } {
+    let f = a.sys.tick
+    if f == .None { return }
+    if a.sys.in_tick { return }
+    let now = now_ns()
+    if now.wrapping_sub(a.sys.last_tick) < tick_ms * ns_per_ms { return }
+    a.sys.last_tick = now
+    a.sys.in_tick = true
+    awl.hooks.tick(mut a, f)
+    a.sys.in_tick = false
+}
+
+/// Run the event hook; true when there is none or it is already running.
+pub fn run_event(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    let f = a.sys.event
+    if f == .None { return true }
+    if a.sys.in_event { return true }
+    a.sys.in_event = true
+    let r = awl.hooks.event(mut a, f)
+    a.sys.in_event = false
+    r
+}
+
+/// The pollfd for the event fd (fd -1, which poll skips, when there is none).
+pub fn event_poll(a: awl.app.App) -> awl.os.PollFd {
+    awl.os.PollFd { fd: if a.sys.event != .None && !a.sys.in_event { a.sys.event_fd } else { -1 }, events: awl.os.POLLIN, revents: 0 }
+}
+
+/// Run the settle hook when it is due.
+pub fn settle_due(mut a: awl.app.App) needs { awl.os.Os } {
+    if a.sys.settle_at != 0 && now_ns() >= a.sys.settle_at {
+        let f = a.sys.settle
+        if f != .None { awl.hooks.settle(mut a, f) }
+    }
+}
+
+/// ms until the settle is due, capped at `ms` (< 0: no cap).
+pub fn settle_ms(a: awl.app.App, ms: i32) -> i32 needs { awl.os.Os } {
+    if a.sys.settle_at == 0 { return ms }
+    let ms_left = a.sys.settle_at.saturating_sub(now_ns()) / ns_per_ms + 1
+    let left: i32 = if ms_left < 1073741823 { ms_left.to_i32() } else { 1073741823 }
+    if ms < 0 { left } else if ms < left { ms } else { left }
+}
+
+/// Run the tick hook now (a key arrived), unless it is running.
+pub fn key_tick(mut a: awl.app.App) needs { awl.os.Os } {
+    let f = a.sys.tick
+    if f == .None { return }
+    if a.sys.in_tick { return }
+    a.sys.last_tick = now_ns()
+    a.sys.in_tick = true
+    awl.hooks.tick(mut a, f)
+    a.sys.in_tick = false
+}
+
+// ---- signals ----------------------------------------------------------------------------------------
+
+/// SIGINT and SIGPIPE are blocked; SIGINT is read from `a.sys.sigfd` instead.
+pub fn setup_signals(mut a: awl.app.App) needs { awl.os.Os } {
+    let set = awl.os.SigSet.of([awl.os.SIGINT, awl.os.SIGPIPE])
+    let _ = awl.os.L.sigprocmask(awl.os.SIG_BLOCK, set, 0)
+    let only_int = awl.os.SigSet.of([awl.os.SIGINT])
+    let fd = awl.os.L.signalfd(-1, only_int, awl.os.SFD_NONBLOCK | awl.os.SFD_CLOEXEC)
+    if fd < 0 { return }
+    a.sys.sigfd = fd
+}
+
+/// The TUI adds SIGTERM, SIGQUIT and SIGHUP: `drain_signals` then runs `f` (the terminal put
+/// back) and exits 128+N, wherever a wait polled the fd.
+pub fn catch_quit(mut a: awl.app.App, f: awl.hooks.Quit) needs { awl.os.Os } {
+    let set = awl.os.SigSet.of([awl.os.SIGINT, awl.os.SIGTERM, awl.os.SIGQUIT, awl.os.SIGHUP])
+    // the same fd, a wider mask; blocked only once the fd reads them, or they would never arrive
+    if a.sys.sigfd < 0 || awl.os.L.signalfd(a.sys.sigfd, set, 0) < 0 { return }
+    a.sys.on_quit = f
+    let _ = awl.os.L.sigprocmask(awl.os.SIG_BLOCK, set, 0)
+}
+
+pub fn watch_resize(mut a: awl.app.App, f: awl.hooks.Resized) needs { awl.os.Os } {
+    let set = awl.os.SigSet.of([awl.os.SIGWINCH])
+    let fd = awl.os.L.signalfd(-1, set, awl.os.SFD_NONBLOCK | awl.os.SFD_CLOEXEC)
+    if fd < 0 { return }
+    a.sys.winch_fd = fd
+    a.sys.resized = f
+    let _ = awl.os.L.sigprocmask(awl.os.SIG_BLOCK, set, 0)
+}
+
+pub fn drain_resize(mut a: awl.app.App) needs { awl.os.Os } {
+    let info: [u8; 128] = [0; 128]
+    while awl.os.L.read(a.sys.winch_fd, mut info) >= 0 {}
+    let f = a.sys.resized
+    if f != .None { awl.hooks.resized(mut a, f) }
+}
+
+/// Read what is on the signal fd. SIGINTs are only consumed (callers take "sigfd readable" as
+/// Ctrl-C); any other signal runs `on_quit` and exits 128+N.
+pub fn drain_signals(mut a: awl.app.App) needs { awl.os.Os } {
+    let info: [u8; 512] = [0; 512]
+    loop {
+        let rc = awl.os.L.read(a.sys.sigfd, mut info)
+        if rc <= 0 { break }
+        let n = rc.to_u64() / awl.os.SIGINFO_SIZE
+        for i in 0..n {
+            let signo = awl.os.ssi_signo(info, i * awl.os.SIGINFO_SIZE)
+            if signo != awl.os.SIGINT.to_u32() {
+                let f = a.sys.on_quit
+                if f != .None { awl.hooks.quit(mut a, f) }
+                exit((128 + (signo & 63)).to_u8())
+            }
+        }
+    }
+}
+
+/// Unblock everything; called in a forked child before execve.
+pub fn unblock_all() needs { awl.os.Os } {
+    let _ = awl.os.L.sigprocmask(awl.os.SIG_SETMASK, awl.os.SigSet.empty(), 0)
+}

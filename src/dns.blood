@@ -1,0 +1,6 @@
+/// awl.dns: STUB. The port of src/dns.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.dns
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

@@ -1,0 +1,29 @@
+namespace awl.lex
+
+/// The test's `S.f`: each piece of `s` as one letter per byte, by its kind.
+priv fn f(s: [u8], name: [u8], mut st: State) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let k: Kind = .plain
+    let letters: [u8] = " cs0kfT"
+    while i < s.len() {
+        let m = next(s[i..], lang_of(name), mut st, mut k)
+        for _ in 0..m { out.push(letters[kind_code(k)]) }
+        i += m
+    }
+    out
+}
+
+test "pieces of a line: strings, numbers, keywords, calls, comments; what stays open" {
+    let st = State {}
+    assert f("def slug(text:str) # x", "a.py", mut st).eq(b"kkk ffff      TTT  ccc")
+    assert f("return \"a\" 6.50", "py", mut st).eq(b"kkkkkk sss 0000")
+    assert f("x \"\"\"ab", "py", mut st).eq(b"  sssss")
+    assert f("c\"\"\"", "py", mut st).eq(b"ssss")
+    assert st.triple == 0
+    assert f("it'", "rs", mut st).eq(b"   ")
+    assert f("/* two", "a.c", mut st).eq(b"cccccc")
+    assert st.block
+    assert f(" */ ;", "a.c", mut st).eq(b"ccc  ")
+    assert !lang_of("notes.txt").known && !lang_of("").known && lang_of("src/Makefile").hash && lang_of("a.tar.py").known
+}

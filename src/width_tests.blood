@@ -1,0 +1,133 @@
+/// Tests of awl.width: the Zig tests of the functions it took over (screen.zig's `cells` test,
+/// ui.zig's `clipCells` and `plainText` tests, titles kept), tests of what Zig left untested, and
+/// the differential ones (see awl.zigref).
+namespace awl.width
+
+test "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty draw them" {
+    for c in ["✅", "❌", "🚀", "🟢", "⭐", "⏳", "中", "가", "🎉"] { assert cells(c) == 2 }
+    for c in ["a", "é", "ж", "✓", "•", "─", "…", "⚠", "→", "█"] { assert cells(c) == 1 }
+    for c in ["\u{301}", "\u{200d}", "\u{1f3fd}"] { assert cells(c) == 0 }
+    assert cells("⚠") + cells("\u{fe0f}") == 2
+}
+
+test "clipCells: a status row cut to the width, escapes kept whole, wide characters two columns" {
+    let row: [u8] = "\x1b[2m⋯ 3s · 漢字 queued\x1b[0m"
+    assert cells_of(row) == 18
+    assert row[0..clip_cells(row, 9)].eq("\x1b[2m⋯ 3s · 漢")
+    assert row[0..clip_cells(row, 8)].eq("\x1b[2m⋯ 3s · ")
+}
+
+priv fn is(input: [u8], want: [u8]) -> bool {
+    let o: [u8; 256] = [0; 256]
+    let n = plain_text(mut o, input)
+    o[0..n].eq(want)
+}
+
+test "plainText: escape sequences whole, controls and bad bytes out, tabs to their stops" {
+    assert is("\x1b[1;31mred\x1b[0m a\tb\n\tc", "red a   b\n        c")
+    assert is(b"x\x1b]52;c;aGk=\x07y\x1b]0;t\x1b\\z\x1bPq1\x1b\\!\x1b(B.\x1b7,\x07\x08\x7f\xc2\x9b;", "xyz!.,;")
+    assert is("a\x1b]0;no end\nb\x1b[3", "a\nb")
+    assert is(b"\xff\xe6\xbc\xa2\xe6\xbc", b"?\xe6\xbc\xa2??")
+}
+
+test "plain_text: an output too small takes what fits, never half a character" {
+    let o: [u8; 4] = [0; 4]
+    assert plain_text(mut o, "abcdef") == 4 && o.eq(b"abcd")
+    assert plain_text(mut o, "ab\tc") == 4 && o.eq(b"ab  ") // the tab stops at the room there is
+    assert plain_text(mut o, "ab漢") == 2 // three bytes do not fit in the two left
+    let none: [u8; 0] = []
+    assert plain_text(mut none, "abc") == 0
+}
+
+test "row_end: after a word when the row has one, else at the width" {
+    assert row_end("hello world", 20) == 11 // all of it
+    assert row_end("hello world", 5) == 5 // the cut falls on the space
+    assert row_end("hello world", 8) == 5 // back to the space
+    assert row_end("helloworld", 4) == 4 // no space: cut at the width
+    assert row_end(" helloworld", 4) == 4 // the only space is at 0: cut at the width
+    assert row_end("漢字 かな", 3) == 3 // one wide character fits, the second would straddle
+    assert row_end("", 5) == 0
+}
+
+test "step, esc_end, escape_end: one sequence at a time" {
+    let cols: u64 = 0
+    assert step("\x1b[1;31mx", 0, mut cols) == 7 && cols == 0
+    assert step(b"\x1b", 0, mut cols) == 1 // a lone ESC at the end
+    assert step("\x1bMx", 0, mut cols) == 2 // not a CSI: ESC and one byte
+    assert step("\x1b[12", 0, mut cols) == 4 // a CSI cut by the end
+    assert step("\tx", 0, mut cols) == 1 && cols == 0 // a control byte takes no column
+    assert step("漢", 0, mut cols) == 3 && cols == 2
+    assert step(b"\xe6\xbc", 0, mut cols) == 2 && cols == 3 // cut inside a character: what is there, one column
+    assert step(b"\xff", 0, mut cols) == 1 && cols == 4
+    assert esc_end("ab\x1b[31mcd", 2) == 7
+    assert esc_end("ab\x1b[31", 2) == 6
+    assert escape_end("\x1b[31mx", 0) == 5
+    assert escape_end("\x1b[3\nx", 0) == 3 // a CSI stops at a byte that cannot be in one
+    assert escape_end("\x1b]0;t\x07x", 0) == 6 && escape_end("\x1b]0;t\x1b\\x", 0) == 7
+    assert escape_end("\x1b]0;t\nx", 0) == 5 // never closed: to the end of the line
+    assert escape_end("\x1b]0;t\x1bx", 0) == 5 // an ESC that is no ST ends it, and stays
+    assert escape_end("\x1b(Bx", 0) == 3 && escape_end("\x1b7x", 0) == 2 && escape_end(b"\x1b", 0) == 1
+}
+
+test "plain_ascii and invisible" {
+    assert plain_ascii("") && plain_ascii("a b~") && !plain_ascii("a\tb") && !plain_ascii("é") && !plain_ascii(b"\x7f")
+    for c in [0u32, 0x1f, 0x7f, 0xa0, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x1680, 0x17b4, 0x17b5, 0x180b, 0x180f, 0x2000, 0x200f, 0x2028, 0x202e, 0x202f, 0x205f, 0x206f, 0x2800, 0x3000, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfff0, 0xfffb, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff] { assert invisible(c) }
+    for c in [0x20u32, 0x7e, 0xa1, 0xac, 0xae, 0x1161, 0x180a, 0x1810, 0x1fff, 0x2010, 0x2027, 0x2030, 0x205e, 0x2070, 0x2801, 0x3001, 0xfdff, 0xfe10, 0xfffc, 0xfffd, 0x1d172, 0x1d17b, 0xdffff, 0xe1000, 0x10ffff] { assert !invisible(c) }
+}
+
+test "zig 0.16: cells and invisible over every code point" {
+    let x = awl.zigref.H.new()
+    for i in 0..0x110000 {
+        let cp = i.to_u32()
+        x.t(invisible(cp))
+        let eb: Vec<u8> = []
+        if cp < 0x80 { eb.push(cp.to_u8()) } else { awl.zigref.raw(mut eb, cp, if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 }) }
+        x.u(cells(eb))
+    }
+    let cp: u32 = 0x110000
+    while cp < 0x200000 {
+        x.t(invisible(cp))
+        cp += 0x101
+    }
+    assert x.h == 0xf919b5a093cb4ca4
+}
+
+priv fn family(seed: u64, safe: bool) -> u64 {
+    let r = awl.zigref.Rng { seed }
+    let x = awl.zigref.H.new()
+    let b4: [u8; 512] = [0; 512]
+    for _ in 0..100000 {
+        let k = r.next()
+        let s = awl.zigref.text(mut r, k % 14, safe)
+        let w = (k >> 8) % 16
+        x.u(cells_of(s)); x.u(clip_cells(s, w)); x.u(row_end(s, w)); x.t(plain_ascii(s))
+        let room = if (k >> 16) % 4 == 0 { (k >> 20) % (s.len() + 1) } else { s.len() + 8 * 14 }
+        let n = plain_text(mut b4[0..room], s)
+        x.b(b4[0..n])
+        for i in 0..s.len() {
+            if s[i] == 0x1b {
+                x.u(escape_end(s, i))
+                x.u(esc_end(s, i))
+            }
+        }
+        let i: u64 = 0
+        let cols: u64 = 0
+        while i < s.len() {
+            i += step(s, i, mut cols)
+            x.u(i); x.u(cols)
+        }
+    }
+    x.h
+}
+
+test "zig 0.16: cellsOf, clipCells, rowEnd, plainText, escapeEnd, escEnd, step over 100000 texts" {
+    // texts where the Zig functions are defined in every build mode: Debug and ReleaseSmall agree
+    assert family(23, true) == 0x25c1be61d22b7609
+}
+
+test "zig 0.16 ReleaseSmall: the same over texts cut inside a character" {
+    // `ui.step` hands `screen.cells` a slice shorter than its lead byte asks for when a text ends
+    // inside a character; std.unicode only asserts that, so a Debug build of the Zig code panics
+    // there and the shipped ReleaseSmall build computes on. This pins what the shipped build does.
+    assert family(22, false) == 0xd48b1824c77d4dc3
+}

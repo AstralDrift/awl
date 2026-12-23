@@ -1,0 +1,6 @@
+/// awl.skills: STUB. The port of src/skills.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.skills
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

@@ -1,0 +1,178 @@
+/// awl.utf8: `std.unicode` as awl's Zig code uses it, over bytes, with Zig 0.16's exact accept and
+/// reject rules. There is no src/utf8.zig: this file exists so that a port is one call for one call.
+///
+///     std.unicode.utf8ByteSequenceLength(c)          awl.utf8.byte_sequence_length(c)      fails Utf8InvalidStartByte
+///     std.unicode.utf8ByteSequenceLength(c) catch 1  awl.utf8.seq_len_or(c, 1)             (no failure path: the cheap form)
+///     std.unicode.utf8CodepointSequenceLength(cp)    awl.utf8.codepoint_sequence_length(cp) fails CodepointTooLarge
+///     std.unicode.utf8Decode(s[i .. i + n])          awl.utf8.decode(s[i..i + n])           fails Utf8ExpectedContinuation,
+///                                                        Utf8OverlongEncoding, Utf8EncodesSurrogateHalf, Utf8CodepointTooLarge
+///     std.unicode.utf8Decode(..) catch null          awl.utf8.decode_opt(..)                -> Option<u32>
+///     std.unicode.utf8Encode(cp, &buf)               awl.utf8.encode(cp, mut buf)           -> the length; fails
+///                                                        Utf8CannotEncodeSurrogateHalf, CodepointTooLarge
+///     std.unicode.utf8ValidCodepoint(cp)             awl.utf8.valid_codepoint(cp)
+///     std.unicode.utf8CountCodepoints(s)             awl.utf8.count_codepoints(s)           fails Utf8InvalidStartByte,
+///                                                        TruncatedInput and the decode errors
+///     std.unicode.utf8ValidateSlice(s)               awl.utf8.validate_slice(s)
+///     Utf8View.init(s) + iterator.nextCodepoint()    awl.utf8.next_codepoint(s, mut i)      (awl's Zig code has no Utf8View today)
+///
+/// A code point is a `u32` (Zig: `u21`). Everything is pure.
+///
+/// `decode` follows Zig to the letter, including the parts a careful reader would not guess:
+///   - a slice of ONE byte decodes to that byte, whatever it is (0x80..0xff too);
+///   - the lead byte of a 2, 3 or 4 byte slice is only ASSERTED to have the right form in Zig. awl
+///     ships as ReleaseSmall, where that assert is not compiled, and some callers do pass a slice
+///     shorter than its lead byte asks for (`ui.step` at the end of a text). Here the lead byte is
+///     masked and the value computed the same way, as the shipped code does; the differential tests
+///     pin that against a ReleaseSmall build of the Zig functions.
+///   - a slice of 0 or more than 4 bytes is `unreachable` in Zig: an assert here.
+namespace awl.utf8
+
+/// Bytes of the sequence that `first_byte` starts: 1 to 4.
+pub fn byte_sequence_length(first_byte: u8) -> u64 fails { awl.err.Err } {
+    let n = seq_len_or(first_byte, 0)
+    if n == 0 { fail awl.err.Err { e: .Utf8InvalidStartByte } }
+    n
+}
+
+/// `utf8ByteSequenceLength(c) catch dflt`.
+pub fn seq_len_or(c: u8, dflt: u64) -> u64 {
+    if c < 0x80 { 1 } else if c < 0xc0 { dflt } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else if c < 0xf8 { 4 } else { dflt }
+}
+
+/// Bytes that the code point `c` takes.
+pub fn codepoint_sequence_length(c: u32) -> u64 fails { awl.err.Err } {
+    if c < 0x80 { return 1 }
+    if c < 0x800 { return 2 }
+    if c < 0x10000 { return 3 }
+    if c < 0x110000 { return 4 }
+    fail awl.err.Err { e: .CodepointTooLarge }
+}
+
+/// Write `c` as UTF-8 at the front of `out` (which must have the room: an assert, as in Zig) and
+/// return how many bytes that took. A surrogate half is refused.
+pub fn encode(c: u32, mut out: [u8]) -> u64 fails { awl.err.Err } {
+    let length = codepoint_sequence_length(c)?
+    assert out.len() >= length
+    if length == 1 {
+        out[0] = c.to_u8()
+    } else if length == 2 {
+        out[0] = (0xc0 | (c >> 6)).to_u8()
+        out[1] = (0x80 | (c & 0x3f)).to_u8()
+    } else if length == 3 {
+        if c >= 0xd800 && c <= 0xdfff { fail awl.err.Err { e: .Utf8CannotEncodeSurrogateHalf } }
+        out[0] = (0xe0 | (c >> 12)).to_u8()
+        out[1] = (0x80 | ((c >> 6) & 0x3f)).to_u8()
+        out[2] = (0x80 | (c & 0x3f)).to_u8()
+    } else {
+        out[0] = (0xf0 | (c >> 18)).to_u8()
+        out[1] = (0x80 | ((c >> 12) & 0x3f)).to_u8()
+        out[2] = (0x80 | ((c >> 6) & 0x3f)).to_u8()
+        out[3] = (0x80 | (c & 0x3f)).to_u8()
+    }
+    length
+}
+
+/// The code point of the one sequence `bytes` (1 to 4 bytes; the length decides how it is read).
+pub fn decode(bytes: [u8]) -> u32 fails { awl.err.Err } {
+    let n = bytes.len()
+    assert n >= 1 && n <= 4
+    if n == 1 { return bytes[0].to_u32() }
+    if n == 2 { return decode2(bytes)? }
+    if n == 3 { return decode3(bytes)? }
+    decode4(bytes)?
+}
+
+/// `utf8Decode(..) catch null`.
+pub fn decode_opt(bytes: [u8]) -> Option<u32> {
+    let v = decode(bytes) ?? return .None
+    .Some(v)
+}
+
+priv fn cont(c: u8) -> bool { c & 0xc0 == 0x80 }
+
+pub fn decode2(bytes: [u8]) -> u32 fails { awl.err.Err } {
+    let value = (bytes[0] & 0x1f).to_u32()
+    if !cont(bytes[1]) { fail awl.err.Err { e: .Utf8ExpectedContinuation } }
+    value = (value << 6) | (bytes[1] & 0x3f).to_u32()
+    if value < 0x80 { fail awl.err.Err { e: .Utf8OverlongEncoding } }
+    value
+}
+
+pub fn decode3(bytes: [u8]) -> u32 fails { awl.err.Err } {
+    let value = (bytes[0] & 0x0f).to_u32()
+    if !cont(bytes[1]) { fail awl.err.Err { e: .Utf8ExpectedContinuation } }
+    value = (value << 6) | (bytes[1] & 0x3f).to_u32()
+    if !cont(bytes[2]) { fail awl.err.Err { e: .Utf8ExpectedContinuation } }
+    value = (value << 6) | (bytes[2] & 0x3f).to_u32()
+    if value < 0x800 { fail awl.err.Err { e: .Utf8OverlongEncoding } }
+    if value >= 0xd800 && value <= 0xdfff { fail awl.err.Err { e: .Utf8EncodesSurrogateHalf } }
+    value
+}
+
+pub fn decode4(bytes: [u8]) -> u32 fails { awl.err.Err } {
+    let value = (bytes[0] & 0x07).to_u32()
+    if !cont(bytes[1]) { fail awl.err.Err { e: .Utf8ExpectedContinuation } }
+    value = (value << 6) | (bytes[1] & 0x3f).to_u32()
+    if !cont(bytes[2]) { fail awl.err.Err { e: .Utf8ExpectedContinuation } }
+    value = (value << 6) | (bytes[2] & 0x3f).to_u32()
+    if !cont(bytes[3]) { fail awl.err.Err { e: .Utf8ExpectedContinuation } }
+    value = (value << 6) | (bytes[3] & 0x3f).to_u32()
+    if value < 0x10000 { fail awl.err.Err { e: .Utf8OverlongEncoding } }
+    if value > 0x10ffff { fail awl.err.Err { e: .Utf8CodepointTooLarge } }
+    value
+}
+
+/// Not a surrogate half and not past U+10FFFF.
+pub fn valid_codepoint(value: u32) -> bool {
+    !(value >= 0xd800 && value <= 0xdfff) && value < 0x110000
+}
+
+/// How many code points `s` holds; fails at the first byte that is not UTF-8.
+pub fn count_codepoints(s: [u8]) -> u64 fails { awl.err.Err } {
+    let len: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let n = byte_sequence_length(s[i])?
+        if i + n > s.len() { fail awl.err.Err { e: .TruncatedInput } }
+        if n != 1 { let _ = decode(s[i..i + n])? }
+        i += n
+        len += 1
+    }
+    len
+}
+
+/// `utf8CountCodepoints(s) catch s.len`, the form every caller in awl has.
+pub fn count_or_len(s: [u8]) -> u64 { count_codepoints(s) ?? s.len() }
+
+/// True when all of `s` is UTF-8: no overlong form, no surrogate half, nothing past U+10FFFF,
+/// nothing cut short.
+pub fn validate_slice(s: [u8]) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s[i]
+        if c < 0x80 {
+            i += 1
+            continue
+        }
+        let k = seq_len_or(c, 0)
+        if k == 0 || i + k > n { return false }
+        if decode_opt(s[i..i + k]).is_none() { return false }
+        i += k
+    }
+    true
+}
+
+/// Utf8Iterator.nextCodepoint over a text that IS valid UTF-8 (check with `validate_slice` first, as
+/// Utf8View.init does): the code point at `i`, and `i` moves past it. `.None` at the end.
+pub fn next_codepoint(s: [u8], mut i: u64) -> Option<u32> {
+    if i >= s.len() { return .None }
+    let k = seq_len_or(s[i], 1)
+    assert i + k <= s.len()
+    let at = i
+    i += k
+    if k == 1 { return .Some(s[at].to_u32()) }
+    if k == 2 { return .Some(((s[at] & 0x1f).to_u32() << 6) | (s[at + 1] & 0x3f).to_u32()) }
+    if k == 3 { return .Some(((s[at] & 0x0f).to_u32() << 12) | ((s[at + 1] & 0x3f).to_u32() << 6) | (s[at + 2] & 0x3f).to_u32()) }
+    .Some(((s[at] & 0x07).to_u32() << 18) | ((s[at + 1] & 0x3f).to_u32() << 12) | ((s[at + 2] & 0x3f).to_u32() << 6) | (s[at + 3] & 0x3f).to_u32())
+}

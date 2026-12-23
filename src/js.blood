@@ -1,0 +1,1371 @@
+/// awl.js: Zig's std.json as awl uses it. There is no Zig file behind this namespace: it stands
+/// in for `std.json.Scanner`, `std.json.validate`, the typed parser (`parseFromSliceLeaky`,
+/// `innerParse`) and `std.json.Stringify.encodeJsonString` of Zig 0.16, so that every module
+/// reads JSON with the rules the Zig program had: the same texts accepted, the same error names,
+/// the same bytes out.
+///
+/// It is a hand-written scanner, not Blood's `std.json.Cursor`. The cursor is lazy (it reads a
+/// field of a document that is broken further on), turns a lone surrogate into U+FFFD and has
+/// its own error type; Zig's scanner validates every byte it passes, refuses `\ud800` alone and
+/// a low half alone (SyntaxError), refuses invalid UTF-8 inside strings, keeps `\u0000` as a NUL
+/// byte, and awl's messages depend on which of SyntaxError / UnexpectedEndOfInput /
+/// UnexpectedToken / UnknownField / MissingField / DuplicateField came back.
+///
+/// `Scanner` is a state-for-state port of lib/std/json/Scanner.zig for complete input
+/// (`initCompleteInput`): same states, same tokens (the `partial_string*` pieces too, because
+/// `innerParse` looks at the FIRST piece of a value when it checks a bool or a `{`), same cursor.
+/// It is checked against Zig 0.16 on a corpus of 1200 nasty texts (src/js_corpus_tests.blood,
+/// made by scripts/js-corpus.py from scripts/js-ref.zig): for each, the tokens with the cursor
+/// after each, the pieces, skip_value, a typed parse, the J reader, std.json's own string, the
+/// writer and jint must come out as Zig printed them. (One-off runs of 12000 and, with another
+/// seed, 30000 texts agreed too.)
+///
+/// What differs from Zig, and why:
+/// - The scanner does not hold the text. Every call takes it (`sc.next(s)`), and tokens carry
+///   `awl.zig.Span`s into it, not slices: a view returned by a method of a `mut` scanner would
+///   freeze the scanner (CONVENTIONS.md section 14, trap 9). `s` must be the same text at each call.
+/// - `true`, `false`, `null` are `true_`, `false_`, `null_` (keywords).
+/// - `partial_string_escaped_1..4` are one tag, `partial_string_escaped(Esc)`, with the length in
+///   `Esc.n`. `partial_number` does not exist: it is only made for streamed input.
+/// - `allocated_number` / `allocated_string` carry nothing: the text is in the `Vec<u8>` handed
+///   to `next_alloc_max`. `text(s, tok, val)` gives the bytes of either form.
+/// - There is no allocator, so no OutOfMemory: nesting is bounded by memory only, one bit a level,
+///   as with Zig's BitStack on a growing allocator. (With awl's FixedBufferAllocator regions Zig
+///   could fail a parse with OutOfMemory; here it cannot.)
+/// - `slice_to_int` (std.json's own integer, reached only for the numbers of a `[]const u8`
+///   written as an array) decides what Zig's `parseFloat(f128, ..)` would make of `12.0` / `1e2`
+///   with decimal arithmetic, f128's rounding included, and makes no float. Two things are
+///   left: a hex float in a JSON STRING (`"0x10.0"`, `"0xe"`: 16 and 14 in Zig) is
+///   InvalidCharacter here; and a number between 10^-4966 and 10^-4965 is compared with
+///   2^-16495 by its first 60 digits only. awl's own integers go through awl.jint and never
+///   reach this.
+/// - `skip_value` asked to skip a `}` or `]` fails with SyntaxError. In Zig that is `unreachable`
+///   (a panic in safe builds, undefined otherwise), and awl's own loops reach it on `[1}`:
+///   mcp.zig's `J.item`, llm.zig's `Says`.
+/// - No float is parsed or written: awl's Zig code never does (jint.zig exists to avoid it).
+///
+/// How a typed parse is written (Zig: `std.json.parseFromSliceLeaky(struct { path: Str, offset:
+/// ?Int(usize) = null, all: bool = false }, a, args, .{ .ignore_unknown_fields = true })`):
+///
+///     let sc = awl.js.Scanner.init_complete_input()
+///     let key: Vec<u8> = []
+///     let seen: u64 = 0
+///     let path: Vec<u8> = []; let offset: Option<u64> = .None; let all = false
+///     awl.js.object_begin(mut sc, args)?
+///     while awl.js.next_field(mut sc, args, mut key)? {
+///         if key.eq(b"path") { awl.js.once(mut seen, 0)?; path = awl.jint.Str.json_parse(mut sc, args)?.v }
+///         else if key.eq(b"offset") {
+///             awl.js.once(mut seen, 1)?
+///             offset = if awl.js.parse_null(mut sc, args)? { .None } else { .Some(awl.jint.Int.json_parse(mut sc, args, std.u64.MAX)?.v) }
+///         } else if key.eq(b"all") { awl.js.once(mut seen, 2)?; all = awl.js.parse_bool(mut sc, args)? }
+///         else { sc.skip_value(args)? }                       // ignore_unknown_fields; else: fail UnknownField
+///     }
+///     if seen & 1 == 0 { fail awl.err.Err { e: .MissingField } }  // a field with no default
+///     awl.js.end_of_document(mut sc, args)?                       // parseFromSlice: nothing may follow
+///
+/// The order matters and is Zig's: a duplicate is refused before its value is read, a missing
+/// field is found when the object closes, text after the value is refused last.
+namespace awl.js
+
+// ---- tokens ---------------------------------------------------------------------------------------
+
+/// std.json.TokenType: what `peek_next_token_type` says the next token will be.
+@derive(Copy, Eq)
+pub enum TokenType {
+    object_begin
+    object_end
+    array_begin
+    array_end
+    true_
+    false_
+    null_
+    number
+    string
+    end_of_document
+}
+
+/// The bytes of one escape (`\n`, `\u00e9`, a surrogate pair) as UTF-8: `b[0..n]`.
+@derive(Copy, Eq)
+pub struct Esc {
+    pub b: [u8; 4]
+    pub n: u64
+}
+
+/// std.json.Token. A span is a range of the scanned text.
+@derive(Copy, Eq)
+pub enum Token {
+    object_begin
+    object_end
+    array_begin
+    array_end
+    true_
+    false_
+    null_
+    /// A whole number, as written.
+    number(awl.zig.Span)
+    /// `next_alloc_max` only: the number's text is in its `val`. (Never made for complete input.)
+    allocated_number
+    /// The last piece of a string (all of it when no piece came before): no escapes in it.
+    string(awl.zig.Span)
+    /// A piece of a string up to an escape.
+    partial_string(awl.zig.Span)
+    /// One escape, decoded.
+    partial_string_escaped(Esc)
+    /// `next_alloc_max` only: the string had escapes and its decoded text is in `val`.
+    allocated_string
+    end_of_document
+}
+
+@derive(Copy, Eq)
+priv enum State {
+    value
+    post_value
+
+    object_start
+    object_post_comma
+
+    array_start
+
+    number_minus
+    number_leading_zero
+    number_int
+    number_post_dot
+    number_frac
+    number_post_e
+    number_post_e_sign
+    number_exp
+
+    string
+    string_backslash
+    string_backslash_u
+    string_backslash_u_1
+    string_backslash_u_2
+    string_backslash_u_3
+    string_surrogate_half
+    string_surrogate_half_backslash
+    string_surrogate_half_backslash_u
+    string_surrogate_half_backslash_u_1
+    string_surrogate_half_backslash_u_2
+    string_surrogate_half_backslash_u_3
+
+    // From http://unicode.org/mail-arch/unicode-ml/y2003-m02/att-0467/01-The_Algorithm_to_Valide_an_UTF-8_String
+    string_utf8_last_byte
+    string_utf8_second_to_last_byte
+    string_utf8_second_to_last_byte_guard_against_overlong
+    string_utf8_second_to_last_byte_guard_against_surrogate_half
+    string_utf8_third_to_last_byte
+    string_utf8_third_to_last_byte_guard_against_overlong
+    string_utf8_third_to_last_byte_guard_against_too_large
+
+    literal_t
+    literal_tr
+    literal_tru
+    literal_f
+    literal_fa
+    literal_fal
+    literal_fals
+    literal_n
+    literal_nu
+    literal_nul
+}
+
+priv const OBJECT_MODE: u8 = 0
+priv const ARRAY_MODE: u8 = 1
+
+/// std.json.default_max_value_len: what `next_alloc` allows a decoded value.
+pub const default_max_value_len: u64 = 4 * 1024 * 1024
+
+priv fn syntax() -> awl.err.Err { awl.err.Err { e: .SyntaxError } }
+priv fn ended() -> awl.err.Err { awl.err.Err { e: .UnexpectedEndOfInput } }
+priv fn unexpected() -> awl.err.Err { awl.err.Err { e: .UnexpectedToken } }
+
+// ---- the scanner ----------------------------------------------------------------------------------
+
+/// std.json.Scanner over complete input. The text is not kept: pass the same `s` to every call.
+pub struct Scanner {
+    priv state: State
+    priv string_is_object_key: bool
+    /// std.BitStack: one bit a nesting level, OBJECT_MODE or ARRAY_MODE.
+    priv stack: Vec<u8>
+    priv bit_len: u64
+    priv value_start: u64
+    priv utf16_code_units: [u16; 2]
+    /// Where the scanner is in the text (Zig code reads `sc.cursor` to cut raw values out).
+    pub cursor: u64
+}
+
+/// Zig: `std.json.Scanner.initCompleteInput(a, text)`; the text comes with each call.
+pub fn Scanner.init_complete_input() -> Scanner {
+    Scanner { state: .value, string_is_object_key: false, stack: [], bit_len: 0, value_start: 0, utf16_code_units: [0; 2], cursor: 0 }
+}
+
+priv fn stack_push(mut sc: Scanner, b: u8) {
+    if sc.bit_len & 7 == 0 { sc.stack.push(0) }
+    let i = sc.bit_len >> 3
+    let m: u8 = 1u8 << (sc.bit_len & 7).to_u8()
+    sc.stack[i] = (sc.stack[i] & ~m) | (if b != 0 { m } else { 0 })
+    sc.bit_len += 1
+}
+
+priv fn stack_peek(sc: Scanner) -> u8 {
+    let k = sc.bit_len - 1
+    (sc.stack[k >> 3] >> (k & 7).to_u8()) & 1
+}
+
+priv fn stack_pop(mut sc: Scanner) -> u8 {
+    let b = stack_peek(sc)
+    sc.bit_len -= 1
+    if sc.bit_len & 7 == 0 { sc.stack.truncate(sc.bit_len >> 3) }
+    b
+}
+
+/// The depth of `{}` or `[]` nesting at the current position.
+pub fn Scanner.stack_height(sc: Scanner) -> u64 { sc.bit_len }
+
+priv fn expect_byte(sc: Scanner, s: [u8]) -> u8 fails { awl.err.Err } {
+    if sc.cursor < s.len() { return s[sc.cursor] }
+    fail ended()
+}
+
+priv fn skip_whitespace(mut sc: Scanner, s: [u8]) {
+    while sc.cursor < s.len() {
+        let c = s[sc.cursor]
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' { sc.cursor += 1 } else { return }
+    }
+}
+
+priv fn skip_whitespace_expect_byte(mut sc: Scanner, s: [u8]) -> u8 fails { awl.err.Err } {
+    skip_whitespace(mut sc, s)
+    expect_byte(sc, s)?
+}
+
+priv fn skip_whitespace_check_end(mut sc: Scanner, s: [u8]) -> bool fails { awl.err.Err } {
+    skip_whitespace(mut sc, s)
+    if sc.cursor >= s.len() {
+        if sc.bit_len == 0 { return true }
+        fail ended()
+    }
+    if sc.bit_len == 0 { fail syntax() }
+    false
+}
+
+priv fn take_value_slice(mut sc: Scanner) -> awl.zig.Span {
+    let r = awl.zig.Span { a: sc.value_start, b: sc.cursor }
+    sc.value_start = sc.cursor
+    r
+}
+
+priv fn end_of_buffer_in_number(mut sc: Scanner, allow_end: bool) -> Option<Token> fails { awl.err.Err } {
+    let slice = take_value_slice(mut sc)
+    if !allow_end { fail ended() }
+    sc.state = .post_value
+    .Some(.number(slice))
+}
+
+priv fn hex_value(c: u8) -> Option<u16> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u16()) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A' + 10).to_u16()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a' + 10).to_u16()) }
+    .None
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// std.unicode.utf8Encode of a scalar value, as the token `partialStringCodepoint` makes.
+priv fn partial_string_codepoint(cp: u32) -> Token {
+    let e = Esc { b: [0; 4], n: 0 }
+    if cp < 0x80 {
+        e.b[0] = cp.to_u8()
+        e.n = 1
+    } else if cp < 0x800 {
+        e.b[0] = (0xc0 | (cp >> 6)).to_u8()
+        e.b[1] = (0x80 | (cp & 0x3f)).to_u8()
+        e.n = 2
+    } else if cp < 0x10000 {
+        e.b[0] = (0xe0 | (cp >> 12)).to_u8()
+        e.b[1] = (0x80 | ((cp >> 6) & 0x3f)).to_u8()
+        e.b[2] = (0x80 | (cp & 0x3f)).to_u8()
+        e.n = 3
+    } else {
+        e.b[0] = (0xf0 | (cp >> 18)).to_u8()
+        e.b[1] = (0x80 | ((cp >> 12) & 0x3f)).to_u8()
+        e.b[2] = (0x80 | ((cp >> 6) & 0x3f)).to_u8()
+        e.b[3] = (0x80 | (cp & 0x3f)).to_u8()
+        e.n = 4
+    }
+    return .partial_string_escaped(e)
+}
+
+/// One byte of a literal (`true`, `false`, `null`): on to `then`.
+priv fn literal(mut sc: Scanner, s: [u8], want: u8, then: State) -> Option<Token> fails { awl.err.Err } {
+    if expect_byte(sc, s)? != want { fail syntax() }
+    sc.cursor += 1
+    sc.state = then
+    .None
+}
+
+/// One hex digit of `\uXXXX` into code unit `unit`, shifted; on to `then`.
+priv fn hex_digit(mut sc: Scanner, s: [u8], unit: u64, shift: u16, then: State) -> Option<Token> fails { awl.err.Err } {
+    if sc.cursor >= s.len() { fail ended() }
+    let v = hex_value(s[sc.cursor]) ?? fail syntax()
+    if shift == 12 { sc.utf16_code_units[unit] = v << 12 } else { sc.utf16_code_units[unit] = sc.utf16_code_units[unit] | (v << shift) }
+    sc.cursor += 1
+    sc.state = then
+    .None
+}
+
+/// One continuation byte of a UTF-8 sequence, which must lie in lo..=hi; on to `then`.
+priv fn utf8_byte(mut sc: Scanner, s: [u8], lo: u8, hi: u8, then: State) -> Option<Token> fails { awl.err.Err } {
+    if sc.cursor >= s.len() { fail ended() }
+    let c = s[sc.cursor]
+    if c < lo || c > hi { fail syntax() } // Invalid UTF-8.
+    sc.cursor += 1
+    sc.state = then
+    .None
+}
+
+/// A key or a value that is a string begins: the cursor is on its `"`.
+priv fn string_begin(mut sc: Scanner, key: bool) -> Option<Token> {
+    sc.cursor += 1
+    sc.value_start = sc.cursor
+    sc.state = .string
+    if key { sc.string_is_object_key = true }
+    .None
+}
+
+/// One turn of Zig's `state_loop`: `.Some(token)` where Zig returns one, `.None` where it
+/// says `continue :state_loop`.
+priv fn step(mut sc: Scanner, s: [u8]) -> Option<Token> fails { awl.err.Err } {
+    match sc.state {
+        .value => {
+            let c = skip_whitespace_expect_byte(mut sc, s)?
+            // Object, Array
+            if c == '{' {
+                stack_push(mut sc, OBJECT_MODE)
+                sc.cursor += 1
+                sc.state = .object_start
+                return .Some(.object_begin)
+            }
+            if c == '[' {
+                stack_push(mut sc, ARRAY_MODE)
+                sc.cursor += 1
+                sc.state = .array_start
+                return .Some(.array_begin)
+            }
+            // String
+            if c == '"' { return string_begin(mut sc, false) }
+            // Number
+            if c >= '1' && c <= '9' {
+                sc.value_start = sc.cursor
+                sc.cursor += 1
+                sc.state = .number_int
+                return .None
+            }
+            if c == '0' {
+                sc.value_start = sc.cursor
+                sc.cursor += 1
+                sc.state = .number_leading_zero
+                return .None
+            }
+            if c == '-' {
+                sc.value_start = sc.cursor
+                sc.cursor += 1
+                sc.state = .number_minus
+                return .None
+            }
+            // literal values
+            if c == 't' {
+                sc.cursor += 1
+                sc.state = .literal_t
+                return .None
+            }
+            if c == 'f' {
+                sc.cursor += 1
+                sc.state = .literal_f
+                return .None
+            }
+            if c == 'n' {
+                sc.cursor += 1
+                sc.state = .literal_n
+                return .None
+            }
+            fail syntax()
+        },
+
+        .post_value => {
+            if skip_whitespace_check_end(mut sc, s)? { return .Some(.end_of_document) }
+
+            let c = s[sc.cursor]
+            if sc.string_is_object_key {
+                sc.string_is_object_key = false
+                if c != ':' { fail syntax() }
+                sc.cursor += 1
+                sc.state = .value
+                return .None
+            }
+
+            if c == '}' {
+                if stack_pop(mut sc) != OBJECT_MODE { fail syntax() }
+                sc.cursor += 1
+                // stay in .post_value state.
+                return .Some(.object_end)
+            }
+            if c == ']' {
+                if stack_pop(mut sc) != ARRAY_MODE { fail syntax() }
+                sc.cursor += 1
+                // stay in .post_value state.
+                return .Some(.array_end)
+            }
+            if c == ',' {
+                sc.state = if stack_peek(sc) == OBJECT_MODE { State.object_post_comma } else { State.value }
+                sc.cursor += 1
+                return .None
+            }
+            fail syntax()
+        },
+
+        .object_start => {
+            let c = skip_whitespace_expect_byte(mut sc, s)?
+            if c == '"' { return string_begin(mut sc, true) }
+            if c == '}' {
+                sc.cursor += 1
+                let _ = stack_pop(mut sc)
+                sc.state = .post_value
+                return .Some(.object_end)
+            }
+            fail syntax()
+        },
+        .object_post_comma => {
+            let c = skip_whitespace_expect_byte(mut sc, s)?
+            if c == '"' { return string_begin(mut sc, true) }
+            fail syntax()
+        },
+
+        .array_start => {
+            let c = skip_whitespace_expect_byte(mut sc, s)?
+            if c == ']' {
+                sc.cursor += 1
+                let _ = stack_pop(mut sc)
+                sc.state = .post_value
+                return .Some(.array_end)
+            }
+            sc.state = .value
+            .None
+        },
+
+        .number_minus => {
+            if sc.cursor >= s.len() { return end_of_buffer_in_number(mut sc, false)? }
+            let c = s[sc.cursor]
+            if c == '0' {
+                sc.cursor += 1
+                sc.state = .number_leading_zero
+                return .None
+            }
+            if c >= '1' && c <= '9' {
+                sc.cursor += 1
+                sc.state = .number_int
+                return .None
+            }
+            fail syntax()
+        },
+        .number_leading_zero => {
+            if sc.cursor >= s.len() { return end_of_buffer_in_number(mut sc, true)? }
+            let c = s[sc.cursor]
+            if c == '.' {
+                sc.cursor += 1
+                sc.state = .number_post_dot
+                return .None
+            }
+            if c == 'e' || c == 'E' {
+                sc.cursor += 1
+                sc.state = .number_post_e
+                return .None
+            }
+            sc.state = .post_value
+            .Some(.number(take_value_slice(mut sc)))
+        },
+        .number_int => {
+            while sc.cursor < s.len() {
+                let c = s[sc.cursor]
+                if is_digit(c) {
+                    sc.cursor += 1
+                    continue
+                }
+                if c == '.' {
+                    sc.cursor += 1
+                    sc.state = .number_post_dot
+                    return .None
+                }
+                if c == 'e' || c == 'E' {
+                    sc.cursor += 1
+                    sc.state = .number_post_e
+                    return .None
+                }
+                sc.state = .post_value
+                return .Some(.number(take_value_slice(mut sc)))
+            }
+            end_of_buffer_in_number(mut sc, true)?
+        },
+        .number_post_dot => {
+            if sc.cursor >= s.len() { return end_of_buffer_in_number(mut sc, false)? }
+            if !is_digit(s[sc.cursor]) { fail syntax() }
+            sc.cursor += 1
+            sc.state = .number_frac
+            .None
+        },
+        .number_frac => {
+            while sc.cursor < s.len() {
+                let c = s[sc.cursor]
+                if is_digit(c) {
+                    sc.cursor += 1
+                    continue
+                }
+                if c == 'e' || c == 'E' {
+                    sc.cursor += 1
+                    sc.state = .number_post_e
+                    return .None
+                }
+                sc.state = .post_value
+                return .Some(.number(take_value_slice(mut sc)))
+            }
+            end_of_buffer_in_number(mut sc, true)?
+        },
+        .number_post_e => {
+            if sc.cursor >= s.len() { return end_of_buffer_in_number(mut sc, false)? }
+            let c = s[sc.cursor]
+            if is_digit(c) {
+                sc.cursor += 1
+                sc.state = .number_exp
+                return .None
+            }
+            if c == '+' || c == '-' {
+                sc.cursor += 1
+                sc.state = .number_post_e_sign
+                return .None
+            }
+            fail syntax()
+        },
+        .number_post_e_sign => {
+            if sc.cursor >= s.len() { return end_of_buffer_in_number(mut sc, false)? }
+            if !is_digit(s[sc.cursor]) { fail syntax() }
+            sc.cursor += 1
+            sc.state = .number_exp
+            .None
+        },
+        .number_exp => {
+            while sc.cursor < s.len() {
+                if is_digit(s[sc.cursor]) {
+                    sc.cursor += 1
+                    continue
+                }
+                sc.state = .post_value
+                return .Some(.number(take_value_slice(mut sc)))
+            }
+            end_of_buffer_in_number(mut sc, true)?
+        },
+
+        .string => {
+            while sc.cursor < s.len() {
+                let c = s[sc.cursor]
+                if c < 0x20 { fail syntax() } // Bare ASCII control code in string.
+
+                // Special characters.
+                if c == '"' {
+                    let result: Token = .string(take_value_slice(mut sc))
+                    sc.cursor += 1
+                    sc.state = .post_value
+                    return .Some(result)
+                }
+                if c == '\\' {
+                    let slice = take_value_slice(mut sc)
+                    sc.cursor += 1
+                    sc.state = .string_backslash
+                    if slice.len() > 0 { return .Some(.partial_string(slice)) }
+                    return .None
+                }
+
+                // ASCII plain text.
+                if c <= 0x7f {
+                    sc.cursor += 1
+                    continue
+                }
+
+                // UTF-8 validation.
+                sc.cursor += 1
+                if c >= 0xc2 && c <= 0xdf {
+                    sc.state = .string_utf8_last_byte
+                } else if c == 0xe0 {
+                    sc.state = .string_utf8_second_to_last_byte_guard_against_overlong
+                } else if (c >= 0xe1 && c <= 0xec) || c == 0xee || c == 0xef {
+                    sc.state = .string_utf8_second_to_last_byte
+                } else if c == 0xed {
+                    sc.state = .string_utf8_second_to_last_byte_guard_against_surrogate_half
+                } else if c == 0xf0 {
+                    sc.state = .string_utf8_third_to_last_byte_guard_against_overlong
+                } else if c >= 0xf1 && c <= 0xf3 {
+                    sc.state = .string_utf8_third_to_last_byte
+                } else if c == 0xf4 {
+                    sc.state = .string_utf8_third_to_last_byte_guard_against_too_large
+                } else {
+                    sc.cursor -= 1
+                    fail syntax() // Invalid UTF-8: 0x80...0xC1, 0xF5...0xFF
+                }
+                return .None
+            }
+            fail ended()
+        },
+        .string_backslash => {
+            if sc.cursor >= s.len() { fail ended() }
+            let c = s[sc.cursor]
+            if c == '"' || c == '\\' || c == '/' {
+                // Since these characters now represent themselves literally,
+                // we can simply begin the next plaintext slice here.
+                sc.value_start = sc.cursor
+                sc.cursor += 1
+                sc.state = .string
+                return .None
+            }
+            let one: u32 = match c {
+                'b' => 0x08
+                'f' => 0x0c
+                'n' => 0x0a
+                'r' => 0x0d
+                't' => 0x09,
+                _ => 0xffff
+            }
+            if one != 0xffff {
+                sc.cursor += 1
+                sc.value_start = sc.cursor
+                sc.state = .string
+                return .Some(partial_string_codepoint(one))
+            }
+            if c == 'u' {
+                sc.cursor += 1
+                sc.state = .string_backslash_u
+                return .None
+            }
+            fail syntax()
+        },
+        .string_backslash_u => hex_digit(mut sc, s, 0, 12, .string_backslash_u_1)?,
+        .string_backslash_u_1 => hex_digit(mut sc, s, 0, 8, .string_backslash_u_2)?,
+        .string_backslash_u_2 => hex_digit(mut sc, s, 0, 4, .string_backslash_u_3)?,
+        .string_backslash_u_3 => {
+            let _ = hex_digit(mut sc, s, 0, 0, .string)?
+            let u = sc.utf16_code_units[0]
+            if u & 0xfc00 == 0xd800 {
+                sc.state = .string_surrogate_half
+                return .None
+            }
+            if u & 0xfc00 == 0xdc00 {
+                // Unexpected low surrogate half. (Zig leaves the state where it was.)
+                sc.state = .string_backslash_u_3
+                fail syntax()
+            }
+            sc.value_start = sc.cursor
+            .Some(partial_string_codepoint(u.to_u32()))
+        },
+        .string_surrogate_half => {
+            if sc.cursor >= s.len() { fail ended() }
+            if s[sc.cursor] != '\\' { fail syntax() } // Expected low surrogate half.
+            sc.cursor += 1
+            sc.state = .string_surrogate_half_backslash
+            .None
+        },
+        .string_surrogate_half_backslash => {
+            if sc.cursor >= s.len() { fail ended() }
+            if s[sc.cursor] != 'u' { fail syntax() } // Expected low surrogate half.
+            sc.cursor += 1
+            sc.state = .string_surrogate_half_backslash_u
+            .None
+        },
+        .string_surrogate_half_backslash_u => {
+            if sc.cursor >= s.len() { fail ended() }
+            let c = s[sc.cursor]
+            if c != 'D' && c != 'd' { fail syntax() } // Expected low surrogate half.
+            sc.cursor += 1
+            sc.utf16_code_units[1] = 0xd000
+            sc.state = .string_surrogate_half_backslash_u_1
+            .None
+        },
+        .string_surrogate_half_backslash_u_1 => {
+            if sc.cursor >= s.len() { fail ended() }
+            let c = s[sc.cursor]
+            if !((c >= 'C' && c <= 'F') || (c >= 'c' && c <= 'f')) { fail syntax() } // Expected low surrogate half.
+            hex_digit(mut sc, s, 1, 8, .string_surrogate_half_backslash_u_2)?
+        },
+        .string_surrogate_half_backslash_u_2 => hex_digit(mut sc, s, 1, 4, .string_surrogate_half_backslash_u_3)?,
+        .string_surrogate_half_backslash_u_3 => {
+            let _ = hex_digit(mut sc, s, 1, 0, .string)?
+            sc.value_start = sc.cursor
+            // std.unicode.utf16DecodeSurrogatePair
+            let hi = (sc.utf16_code_units[0] & 0x03ff).to_u32()
+            let lo = (sc.utf16_code_units[1] & 0x03ff).to_u32()
+            .Some(partial_string_codepoint(0x10000 + ((hi << 10) | lo)))
+        },
+
+        .string_utf8_last_byte => utf8_byte(mut sc, s, 0x80, 0xbf, .string)?,
+        .string_utf8_second_to_last_byte => utf8_byte(mut sc, s, 0x80, 0xbf, .string_utf8_last_byte)?,
+        .string_utf8_second_to_last_byte_guard_against_overlong => utf8_byte(mut sc, s, 0xa0, 0xbf, .string_utf8_last_byte)?,
+        .string_utf8_second_to_last_byte_guard_against_surrogate_half => utf8_byte(mut sc, s, 0x80, 0x9f, .string_utf8_last_byte)?,
+        .string_utf8_third_to_last_byte => utf8_byte(mut sc, s, 0x80, 0xbf, .string_utf8_second_to_last_byte)?,
+        .string_utf8_third_to_last_byte_guard_against_overlong => utf8_byte(mut sc, s, 0x90, 0xbf, .string_utf8_second_to_last_byte)?,
+        .string_utf8_third_to_last_byte_guard_against_too_large => utf8_byte(mut sc, s, 0x80, 0x8f, .string_utf8_second_to_last_byte)?,
+
+        .literal_t => literal(mut sc, s, 'r', .literal_tr)?,
+        .literal_tr => literal(mut sc, s, 'u', .literal_tru)?,
+        .literal_tru => {
+            let _ = literal(mut sc, s, 'e', .post_value)?
+            .Some(.true_)
+        },
+        .literal_f => literal(mut sc, s, 'a', .literal_fa)?,
+        .literal_fa => literal(mut sc, s, 'l', .literal_fal)?,
+        .literal_fal => literal(mut sc, s, 's', .literal_fals)?,
+        .literal_fals => {
+            let _ = literal(mut sc, s, 'e', .post_value)?
+            .Some(.false_)
+        },
+        .literal_n => literal(mut sc, s, 'u', .literal_nu)?,
+        .literal_nu => literal(mut sc, s, 'l', .literal_nul)?,
+        .literal_nul => {
+            let _ = literal(mut sc, s, 'l', .post_value)?
+            .Some(.null_)
+        }
+    }
+}
+
+/// Zig: `Scanner.next`. The next token of `s`; a string comes in pieces (see `Token`).
+pub fn Scanner.next(mut sc: Scanner, s: [u8]) -> Token fails { awl.err.Err } {
+    loop {
+        if step(mut sc, s)? is .Some(t) { return t }
+    }
+}
+
+/// Zig: `Scanner.peekNextTokenType`. Seeks ahead until the first byte of the next token says
+/// what it will be. Idempotent; moves only past commas, colons and white space.
+pub fn Scanner.peek_next_token_type(mut sc: Scanner, s: [u8]) -> TokenType fails { awl.err.Err } {
+    loop {
+        match sc.state {
+            .value => {
+                let c = skip_whitespace_expect_byte(mut sc, s)?
+                if c == '{' { return .object_begin }
+                if c == '[' { return .array_begin }
+                if c == '"' { return .string }
+                if c == '-' || is_digit(c) { return .number }
+                if c == 't' { return .true_ }
+                if c == 'f' { return .false_ }
+                if c == 'n' { return .null_ }
+                fail syntax()
+            },
+
+            .post_value => {
+                if skip_whitespace_check_end(mut sc, s)? { return .end_of_document }
+
+                let c = s[sc.cursor]
+                if sc.string_is_object_key {
+                    sc.string_is_object_key = false
+                    if c != ':' { fail syntax() }
+                    sc.cursor += 1
+                    sc.state = .value
+                    continue
+                }
+
+                if c == '}' { return .object_end }
+                if c == ']' { return .array_end }
+                if c == ',' {
+                    sc.state = if stack_peek(sc) == OBJECT_MODE { State.object_post_comma } else { State.value }
+                    sc.cursor += 1
+                    continue
+                }
+                fail syntax()
+            },
+
+            .object_start => {
+                let c = skip_whitespace_expect_byte(mut sc, s)?
+                if c == '"' { return .string }
+                if c == '}' { return .object_end }
+                fail syntax()
+            },
+            .object_post_comma => {
+                let c = skip_whitespace_expect_byte(mut sc, s)?
+                if c == '"' { return .string }
+                fail syntax()
+            },
+
+            .array_start => {
+                let c = skip_whitespace_expect_byte(mut sc, s)?
+                if c == ']' { return .array_end }
+                sc.state = .value
+                continue
+            },
+
+            .number_minus | .number_leading_zero | .number_int | .number_post_dot | .number_frac | .number_post_e | .number_post_e_sign | .number_exp => { return .number },
+
+            .literal_t | .literal_tr | .literal_tru => { return .true_ },
+            .literal_f | .literal_fa | .literal_fal | .literal_fals => { return .false_ },
+            .literal_n | .literal_nu | .literal_nul => { return .null_ },
+
+            // every string state
+            _ => { return .string }
+        }
+    }
+}
+
+priv fn append_slice(mut list: Vec<u8>, buf: [u8], max_value_len: u64) fails { awl.err.Err } {
+    if list.len() + buf.len() > max_value_len { fail awl.err.Err { e: .ValueTooLong } }
+    for c in buf { list.push(c) }
+}
+
+/// Zig: `Scanner.allocNextIntoArrayListMax` with `.alloc_if_needed`. Reads one number or string
+/// (the next token must be one: ask `peek_next_token_type` first). `.Some(span)`: the value is
+/// that part of `s` as it stands, and `value_list` was not touched. `.None`: the value, escapes
+/// undone, was appended to `value_list`.
+pub fn Scanner.alloc_next_into_array_list_max(mut sc: Scanner, s: [u8], mut value_list: Vec<u8>, max_value_len: u64) -> Option<awl.zig.Span> fails { awl.err.Err } {
+    loop {
+        let token = sc.next(s)?
+        match token {
+            // Accumulate partial values.
+            .partial_string(slice) => append_slice(mut value_list, s[slice.a..slice.b], max_value_len)?,
+            .partial_string_escaped(e) => append_slice(mut value_list, e.b[0..e.n], max_value_len)?,
+
+            // Return complete values.
+            .number(slice) | .string(slice) => {
+                if value_list.len() == 0 {
+                    // No alloc necessary.
+                    return .Some(slice)
+                }
+                append_slice(mut value_list, s[slice.a..slice.b], max_value_len)?
+                // The token is complete.
+                return .None
+            },
+
+            // Only .number and .string token types are allowed here. Check peek_next_token_type() before calling this.
+            _ => assert false
+        }
+    }
+}
+
+/// Zig: `Scanner.nextAllocMax(a, .alloc_if_needed, max_value_len)`. The next token, a number or
+/// a string in one piece: `.number(span)` / `.string(span)` when it is a plain part of `s`
+/// (and `val` is left empty), `.allocated_number` / `.allocated_string` when its text had to be
+/// built, in `val` (emptied first). `text(s, tok, val)` reads either.
+pub fn Scanner.next_alloc_max(mut sc: Scanner, s: [u8], mut val: Vec<u8>, max_value_len: u64) -> Token fails { awl.err.Err } {
+    let token_type = sc.peek_next_token_type(s)?
+    if token_type == .number || token_type == .string {
+        val.truncate(0)
+        if sc.alloc_next_into_array_list_max(s, mut val, max_value_len)? is .Some(slice) {
+            if token_type == .number { return .number(slice) }
+            return .string(slice)
+        }
+        if token_type == .number { return .allocated_number }
+        return .allocated_string
+    }
+    // Simple tokens never alloc.
+    sc.next(s)?
+}
+
+/// Zig: `Scanner.nextAlloc(a, .alloc_if_needed)`: `next_alloc_max` with `default_max_value_len`.
+pub fn Scanner.next_alloc(mut sc: Scanner, s: [u8], mut val: Vec<u8>) -> Token fails { awl.err.Err } {
+    sc.next_alloc_max(s, mut val, default_max_value_len)?
+}
+
+/// The bytes of a number or string token from `next_alloc_max`: a part of `s`, or `val`.
+/// Empty for any other token.
+pub fn text(s: [u8], tok: Token, val: [u8]) -> [u8] {
+    match tok {
+        .number(r) | .string(r) => s[r.a..r.b],
+        .allocated_number | .allocated_string => val,
+        _ => val[0..0]
+    }
+}
+
+/// Zig: `Scanner.skipValue`. Skips one whole value: an object or array to its end, a number or
+/// string in all its pieces, a literal. The next token must not be `}`, `]` or the end.
+pub fn Scanner.skip_value(mut sc: Scanner, s: [u8]) fails { awl.err.Err } {
+    match sc.peek_next_token_type(s)? {
+        .object_begin | .array_begin => sc.skip_until_stack_height(s, sc.stack_height())?,
+        .number | .string => {
+            loop {
+                match sc.next(s)? {
+                    .partial_string(_) | .partial_string_escaped(_) => continue,
+                    .number(_) | .string(_) => break,
+                    _ => assert false
+                }
+            }
+        },
+        .true_ | .false_ | .null_ => {
+            let _ = sc.next(s)?
+        },
+        // Attempt to skip a non-value token. Zig: `unreachable`, which mcp.zig's J.item and llm.zig's
+        // Says reach on `[1}` (peek says `}` where they only look for `]`). Here that is the
+        // SyntaxError the next `next` would give; skipping at the end of the text stays a bug.
+        .object_end | .array_end => fail syntax(),
+        .end_of_document => assert false
+    }
+}
+
+/// Zig: `Scanner.skipUntilStackHeight`. Skips tokens until a `}` or `]` leaves the nesting at
+/// `terminal_stack_height`.
+pub fn Scanner.skip_until_stack_height(mut sc: Scanner, s: [u8], terminal_stack_height: u64) fails { awl.err.Err } {
+    loop {
+        match sc.next(s)? {
+            .object_end | .array_end => {
+                if sc.stack_height() == terminal_stack_height { break }
+            },
+            .end_of_document => assert false,
+            _ => continue
+        }
+    }
+}
+
+/// Zig: `std.json.validate(a, s) catch false`. Whether `s` is one well-formed JSON value with
+/// nothing but white space around it. An empty or all-blank text is not.
+pub fn validate(s: [u8]) -> bool {
+    let sc = Scanner.init_complete_input()
+    loop {
+        let token = sc.next(s) ?? return false
+        if token == .end_of_document { break }
+    }
+    true
+}
+
+// ---- the typed parser's steps (lib/std/json/static.zig, innerParse) -----------------------------------
+
+/// innerParse(bool): `true` or `false`; anything else is UnexpectedToken.
+pub fn parse_bool(mut sc: Scanner, s: [u8]) -> bool fails { awl.err.Err } {
+    match sc.next(s)? {
+        .true_ => true,
+        .false_ => false,
+        _ => fail unexpected()
+    }
+}
+
+/// The first half of innerParse(?T): when the next value is `null` it is taken and the answer
+/// is true (the field is null); otherwise nothing is taken and the caller parses a T.
+pub fn parse_null(mut sc: Scanner, s: [u8]) -> bool fails { awl.err.Err } {
+    if sc.peek_next_token_type(s)? != .null_ { return false }
+    let _ = sc.next(s)?
+    true
+}
+
+/// innerParse(struct), its opening: `if (.object_begin != try source.next()) return
+/// error.UnexpectedToken`.
+pub fn object_begin(mut sc: Scanner, s: [u8]) fails { awl.err.Err } {
+    if sc.next(s)? != .object_begin { fail unexpected() }
+}
+
+/// innerParse(struct), one turn of its loop: the next field's name into `name` (escapes
+/// undone) and true, or false at the `}` (which is taken). The caller then reads or skips the
+/// value. A known field met twice is DuplicateField (`once`), before its value is read.
+pub fn next_field(mut sc: Scanner, s: [u8], mut name: Vec<u8>) -> bool fails { awl.err.Err } {
+    let tok = sc.next_alloc_max(s, mut name, s.len())?
+    match tok {
+        .string(r) => {
+            append_slice(mut name, s[r.a..r.b], std.u64.MAX)?
+            true
+        },
+        .allocated_string => true,
+        // No more fields.
+        .object_end => false,
+        _ => fail unexpected()
+    }
+}
+
+/// The `fields_seen` of innerParse(struct), one bit a field (at most 64): DuplicateField when
+/// field `i` was met before (Zig's default `duplicate_field_behavior`).
+pub fn once(mut seen: u64, i: u64) fails { awl.err.Err } {
+    let m: u64 = 1u64 << i.to_u8()
+    if seen & m != 0 { fail awl.err.Err { e: .DuplicateField } }
+    seen = seen | m
+}
+
+/// innerParse([]const T), its opening: an array must begin (`[` is taken), else UnexpectedToken.
+/// (A `[]const u8` may also be a string: `parse_string`.)
+pub fn array_begin(mut sc: Scanner, s: [u8]) fails { awl.err.Err } {
+    if sc.peek_next_token_type(s)? != .array_begin { fail unexpected() }
+    let _ = sc.next(s)?
+}
+
+/// innerParse([]const T), one turn of its loop: true when an item follows (the caller parses
+/// it), false at the `]` (which is taken).
+pub fn array_next(mut sc: Scanner, s: [u8]) -> bool fails { awl.err.Err } {
+    if sc.peek_next_token_type(s)? == .array_end {
+        let _ = sc.next(s)?
+        return false
+    }
+    true
+}
+
+/// parseFromTokenSourceLeaky's last step: after the value only white space may follow.
+pub fn end_of_document(mut sc: Scanner, s: [u8]) fails { awl.err.Err } {
+    let tok = sc.next(s)?
+    assert tok == .end_of_document
+}
+
+/// innerParse([]const u8), std.json's own string (not awl.jint.Str): a JSON string, or an
+/// array of numbers 0..255, one a byte. awl parses a bare `[]const u8` in summary.zig and in tests.
+pub fn parse_string(mut sc: Scanner, s: [u8]) -> Vec<u8> fails { awl.err.Err } {
+    let out: Vec<u8> = []
+    match sc.peek_next_token_type(s)? {
+        .array_begin => {
+            let _ = sc.next(s)?
+            let val: Vec<u8> = []
+            while array_next(mut sc, s)? { out.push(parse_int(mut sc, s, mut val, 255)?.to_u8()) }
+        },
+        .string => {
+            // Dynamic length string.
+            let tok = sc.next_alloc_max(s, mut out, s.len())?
+            if tok is .string(r) { append_slice(mut out, s[r.a..r.b], std.u64.MAX)? }
+        },
+        _ => fail unexpected()
+    }
+    out
+}
+
+/// innerParse(uN) for an unsigned integer of at most `max`: a number or a string token, read
+/// by `slice_to_int`. `val` is scratch.
+pub fn parse_int(mut sc: Scanner, s: [u8], mut val: Vec<u8>, max: u64) -> u64 fails { awl.err.Err } {
+    let tok = sc.next_alloc_max(s, mut val, s.len())?
+    match tok {
+        .number(_) | .allocated_number | .string(_) | .allocated_string => slice_to_int(text(s, tok, val), max)?,
+        _ => fail unexpected()
+    }
+}
+
+/// Zig: `isNumberFormattedLikeAnInteger`.
+pub fn is_number_formatted_like_an_integer(value: [u8]) -> bool {
+    if awl.zig.eql(value, "-0") { return false }
+    awl.zig.index_of_any(value, ".eE").is_none()
+}
+
+/// static.zig's `sliceToInt(uN, slice)`: a plain integer by parseInt; anything else is what
+/// `std.fmt.parseFloat(f128, slice)` makes of it, which must be whole (InvalidNumber) and within
+/// 0..max (Overflow). No float is made here: the text is read as an exact decimal, and "whole
+/// as an f128" is decided by comparing its fraction with half the gap between f128 values at
+/// that size (2^-m, as decimal digits). See the file header for the two places this leaves Zig.
+pub fn slice_to_int(slice: [u8], max: u64) -> u64 fails { awl.err.Err } {
+    if is_number_formatted_like_an_integer(slice) { return awl.zig.parse_uint(slice, 10, max)? }
+    let i: u64 = 0
+    let neg = slice[0] == '-'
+    if slice[0] == '-' || slice[0] == '+' { i = 1 }
+    if i == slice.len() { fail awl.err.Err { e: .InvalidCharacter } }
+    let body = slice[i..]
+    if !valid_underscores(body) { fail awl.err.Err { e: .InvalidCharacter } }
+    // digits [. digits] [(e|E) [+-] digits], '_' between digits skipped
+    let all: Vec<u8> = [] // every digit's value, the integer part then the fraction
+    let j = scan_digits(body, 0, mut all)
+    let int_len = all.len()
+    if j < body.len() && body[j] == '.' { j = scan_digits(body, j + 1, mut all) }
+    if all.len() == 0 { fail awl.err.Err { e: .InvalidCharacter } }
+    let exp: i64 = 0
+    if j < body.len() && (body[j] | 0x20) == 'e' {
+        j += 1
+        let eneg = false
+        if j < body.len() && (body[j] == '-' || body[j] == '+') {
+            eneg = body[j] == '-'
+            j += 1
+        }
+        if !(j < body.len() && is_digit(body[j])) { fail awl.err.Err { e: .InvalidCharacter } }
+        while j < body.len() && (is_digit(body[j]) || body[j] == '_') {
+            if body[j] != '_' && exp < 0x10000000 { exp = exp * 10 + (body[j] - '0').to_i64() }
+            j += 1
+        }
+        if eneg { exp = 0 - exp }
+    }
+    if j != body.len() { fail awl.err.Err { e: .InvalidCharacter } }
+
+    let first: u64 = 0
+    while first < all.len() && all[first] == 0 { first += 1 }
+    if first == all.len() { return 0 } // 0.0, -0, 0e9
+    // the value v is in [10^(e10-1), 10^e10)
+    let e10: i64 = int_len.to_i64() - first.to_i64() + exp
+    if e10 > 40 { fail awl.err.Err { e: .Overflow } } // past 2^113 every f128 is whole (or it is inf)
+    if e10 < -4965 { return 0 } // below 10^-4966 it rounds to (-)0.0
+    if e10 == -4965 {
+        // [10^-4966, 10^-4965): 0.0 up to 2^-16495 (half the smallest f128), else a fraction
+        for n in 0..HALF_MIN_F128.len() {
+            let d: u8 = if first + n < all.len() { all[first + n] } else { 0 }
+            if d < HALF_MIN_F128[n] - '0' { return 0 }
+            if d > HALF_MIN_F128[n] - '0' { break }
+        }
+        fail awl.err.Err { e: .InvalidNumber }
+    }
+    // v = k + 0.f
+    let k: Vec<u8> = []
+    let f: Vec<u8> = []
+    let point: i64 = int_len.to_i64() + exp
+    for idx in first..all.len() {
+        if idx.to_i64() < point {
+            k.push(all[idx])
+        } else {
+            while f.len().to_i64() < idx.to_i64() - point { f.push(0) }
+            f.push(all[idx])
+        }
+    }
+    if point > all.len().to_i64() {
+        for _ in 0..(point - all.len().to_i64()).to_u64() { k.push(0) }
+    }
+    while f.len() > 0 && f[f.len() - 1] == 0 { f.truncate(f.len() - 1) }
+    if f.len() > 0 {
+        let bits = bit_len(k)
+        if bits >= 113 { fail awl.err.Err { e: .Overflow } } // from 2^112 on the gap is 1: whole, and too big
+        let half_gap = pow2_neg(114 - bits)
+        if bits > 0 && frac_cmp(f, half_gap) <= 0 {
+            // rounds down to k (a tie goes to the even one, and k is)
+        } else {
+            // 1 - 0.f
+            for n in 0..f.len() { f[n] = 9 - f[n] }
+            f[f.len() - 1] += 1
+            if frac_cmp(f, half_gap) > 0 { fail awl.err.Err { e: .InvalidNumber } }
+            // rounds up to k + 1
+            let n = k.len()
+            let carry = true
+            while carry && n > 0 {
+                n -= 1
+                if k[n] == 9 { k[n] = 0 } else {
+                    k[n] += 1
+                    carry = false
+                }
+            }
+            if carry {
+                let one: Vec<u8> = [1]
+                for d in k { one.push(d) }
+                k = move one
+            }
+        }
+    }
+    if k.len() == 0 { return 0 } // -0.0 too: @intFromFloat(-0.0) is 0
+    if neg || k.len() > 20 { fail awl.err.Err { e: .Overflow } }
+    let v: u64 = 0
+    for d in k {
+        if v > (std.u64.MAX - d.to_u64()) / 10 { fail awl.err.Err { e: .Overflow } }
+        v = v * 10 + d.to_u64()
+    }
+    if v > max { fail awl.err.Err { e: .Overflow } }
+    v
+}
+
+/// 2^-16495 (half of f128's smallest value), its first digits: 3.2375...e-4966.
+priv const HALF_MIN_F128: [u8; 60] = b"323758755971901255546221947911382327624978466901734050484494"
+
+/// std.fmt.parse_float's `validUnderscores`: each `_` between two digits.
+priv fn valid_underscores(s: [u8]) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '_' {
+            if i == 0 || i + 1 == s.len() { return false }
+            if !is_digit(s[i - 1]) || !is_digit(s[i + 1]) { return false }
+            i += 1
+        }
+        i += 1
+    }
+    true
+}
+
+/// A run of digits from `at` (FloatStream.scanDigit: `_` is skipped): their values onto `out`;
+/// where the run ends.
+priv fn scan_digits(s: [u8], at: u64, mut out: Vec<u8>) -> u64 {
+    let j = at
+    while j < s.len() && (is_digit(s[j]) || s[j] == '_') {
+        if s[j] != '_' { out.push(s[j] - '0') }
+        j += 1
+    }
+    j
+}
+
+/// How many bits the whole number with decimal digits `k` (values, most significant first) has.
+priv fn bit_len(k: [u8]) -> u64 {
+    let d: Vec<u8> = k.to_vec()
+    let bits: u64 = 0
+    loop {
+        let zero = true
+        let carry: u8 = 0
+        for n in 0..d.len() {
+            let x = carry * 10 + d[n]
+            d[n] = x / 2
+            carry = x % 2
+            if d[n] != 0 { zero = false }
+        }
+        bits += 1
+        if zero { break }
+    }
+    if k.len() == 0 { 0 } else { bits }
+}
+
+/// The decimal digits (values) of 2^-m after the point: 5^m, in m places.
+priv fn pow2_neg(m: u64) -> Vec<u8> {
+    let le: Vec<u8> = [1] // least significant first
+    for _ in 0..m {
+        let carry: u8 = 0
+        for n in 0..le.len() {
+            let x = le[n] * 5 + carry
+            le[n] = x % 10
+            carry = x / 10
+        }
+        if carry != 0 { le.push(carry) }
+    }
+    let out: Vec<u8> = []
+    for _ in le.len()..m { out.push(0) }
+    let n = le.len()
+    while n > 0 {
+        n -= 1
+        out.push(le[n])
+    }
+    out
+}
+
+/// 0.a against 0.b (digit values): -1, 0, 1.
+priv fn frac_cmp(a: [u8], b: [u8]) -> i32 {
+    let n = std.num.max(a.len(), b.len())
+    for i in 0..n {
+        let x: u8 = if i < a.len() { a[i] } else { 0 }
+        let y: u8 = if i < b.len() { b[i] } else { 0 }
+        if x < y { return -1 }
+        if x > y { return 1 }
+    }
+    0
+}
+
+// ---- values as text (mcp.zig's J reader) ------------------------------------------------------------
+
+/// mcp.zig's `J`: a small JSON reader over whole text. Values stay text until a string is
+/// asked for. (Here because agents, llm and mcp all want it; awl.mcp keeps its names.)
+pub struct J {
+    pub sc: Scanner
+}
+
+/// One entry of an object: its key, escapes undone, and where its value's text is.
+pub struct Entry {
+    pub k: Vec<u8>
+    pub v: awl.zig.Span
+}
+
+/// `text` as an object (or, `array`, an array); `.None` when it is not one.
+pub fn J.open(text: [u8], array: bool) -> Option<J> {
+    let j = J { sc: Scanner.init_complete_input() }
+    let tok = j.sc.next(text) ?? return .None
+    if (if array { tok != .array_begin } else { tok != .object_begin }) { return .None }
+    .Some(move j)
+}
+
+/// The next entry: its key, and its value as text. `.None` at the end, or at broken JSON.
+pub fn J.entry(mut j: J, text: [u8]) -> Option<Entry> {
+    let k: Vec<u8> = []
+    let tok = j.sc.next_alloc_max(text, mut k, text.len()) ?? return .None
+    match tok {
+        .string(r) => { for c in text[r.a..r.b] { k.push(c) } },
+        .allocated_string => {},
+        _ => return .None
+    }
+    let v = j.value(text) ?? return .None
+    .Some(Entry { k: move k, v })
+}
+
+/// The next item as text; `.None` at the end.
+pub fn J.item(mut j: J, text: [u8]) -> Option<awl.zig.Span> {
+    if (j.sc.peek_next_token_type(text) ?? return .None) == .array_end { return .None }
+    j.value(text)
+}
+
+priv fn J.value(mut j: J, text: [u8]) -> Option<awl.zig.Span> {
+    let at = j.sc.cursor
+    j.sc.skip_value(text) ?? return .None
+    // std.mem.trim(u8, input[at..cursor], " \t\r\n:,")
+    let a = at
+    let b = j.sc.cursor
+    while a < b && awl.zig.contains_byte(" \t\r\n:,", text[a]) { a += 1 }
+    while b > a && awl.zig.contains_byte(" \t\r\n:,", text[b - 1]) { b -= 1 }
+    .Some(awl.zig.Span { a, b })
+}
+
+/// mcp.zig's `get`: the value of `key` in object `obj`, as text (the first such key).
+/// `.None` when `obj` is no object, has no such key, or is broken before it.
+pub fn get(obj: [u8], key: [u8]) -> Option<[u8]> {
+    let j = J.open(obj, false) ?? return .None
+    while j.entry(obj) is .Some(e) {
+        if awl.zig.eql(e.k, key) { return .Some(obj[e.v.a..e.v.b]) }
+    }
+    return .None
+}
+
+/// mcp.zig's `str`: a JSON string's text, escapes undone; `.None` for any other value.
+pub fn str_(x: [u8]) -> Option<Vec<u8>> {
+    if x.len() == 0 || x[0] != '"' { return .None }
+    let sc = Scanner.init_complete_input()
+    let out: Vec<u8> = []
+    let tok = sc.next_alloc_max(x, mut out, x.len()) ?? return .None
+    match tok {
+        .string(r) => { for c in x[r.a..r.b] { out.push(c) } },
+        .allocated_string => {},
+        _ => return .None
+    }
+    return .Some(move out)
+}
+
+// ---- writing ----------------------------------------------------------------------------------------
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+priv fn output_unicode_escape(mut out: Vec<u8>, codepoint: u32) {
+    if codepoint <= 0xffff {
+        out.push('\\')
+        out.push('u')
+        for k in 0..4 { out.push(HEX[((codepoint >> ((3 - k) * 4).to_u8()) & 15).to_u64()]) }
+    } else {
+        output_unicode_escape(mut out, ((codepoint - 0x10000) >> 10) + 0xd800)
+        output_unicode_escape(mut out, (codepoint & 0x3ff) + 0xdc00)
+    }
+}
+
+priv fn output_special_escape(mut out: Vec<u8>, c: u8) {
+    let two: u8 = match c {
+        '\\' => '\\'
+        '"' => '"'
+        0x08 => 'b'
+        0x0c => 'f'
+        '\n' => 'n'
+        '\r' => 'r'
+        '\t' => 't',
+        _ => 0
+    }
+    if two != 0 {
+        out.push('\\')
+        out.push(two)
+    } else {
+        output_unicode_escape(mut out, c.to_u32())
+    }
+}
+
+/// Zig: `std.json.Stringify.encodeJsonStringChars(chars, .{ .escape_unicode = escape_unicode }, w)`.
+/// Without `escape_unicode`: `"` `\` and the bytes below 0x20 are escaped (`\b \f \n \r \t`, else
+/// `\u00xx` in lower case); everything else, DEL, `/` and bytes that are no UTF-8 included,
+/// goes out as it is. With it, DEL and every non-ASCII character become `\uxxxx` (a pair of them
+/// past U+FFFF); `chars` must then be valid UTF-8, as in Zig (an assert).
+/// awl itself writes JSON strings with `awl.buf.escape`, which is NOT this: it repairs bad UTF-8
+/// and has no `\b` `\f`.
+pub fn encode_json_string_chars(mut out: Vec<u8>, chars: [u8], escape_unicode: bool) {
+    let i: u64 = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if c < 0x20 || c == '\\' || c == '"' {
+            // Always must escape these.
+            output_special_escape(mut out, c)
+        } else if escape_unicode && c >= 0x7f {
+            let ulen = awl.utf8.seq_len_or(c, 0)
+            assert ulen != 0 && i + ulen <= chars.len()
+            let cp = awl.utf8.decode_opt(chars[i..i + ulen])
+            assert cp.is_some()
+            output_unicode_escape(mut out, cp ?? 0)
+            i += ulen - 1
+        } else {
+            out.push(c)
+        }
+        i += 1
+    }
+}
+
+/// Zig: `std.json.Stringify.encodeJsonString`: `chars` between quotes.
+pub fn encode_json_string(mut out: Vec<u8>, string: [u8], escape_unicode: bool) {
+    out.push('"')
+    encode_json_string_chars(mut out, string, escape_unicode)
+    out.push('"')
+}

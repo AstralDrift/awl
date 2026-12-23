@@ -1,0 +1,6 @@
+/// awl.llm: STUB. The port of src/llm.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.llm
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

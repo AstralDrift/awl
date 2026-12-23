@@ -1,0 +1,18 @@
+/// awl.tui: STUB. The port of src/tui.zig replaces this file (keep `State`, `new_state` and the
+/// signatures below: awl.hooks calls them; CONVENTIONS.md says how).
+namespace awl.tui
+
+pub struct State {}
+pub fn new_state() -> State { State {} }
+
+// Hook targets (awl.hooks). Zig: file-private fns stored in sys.tick, tools.ask, ui.redraw ...
+pub fn pump(mut a: awl.app.App) needs { awl.os.Os } {}
+pub fn selected(mut a: awl.app.App) -> bool needs { awl.os.Os } { true }
+pub fn restore(mut a: awl.app.App) needs { awl.os.Os } {}
+pub fn resized(mut a: awl.app.App) needs { awl.os.Os } {}
+pub fn ask_user(mut a: awl.app.App) -> awl.tools.Answer needs { awl.os.Os } { .cancel }
+pub fn take_queued(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+pub fn owl_end(mut a: awl.app.App) needs { awl.os.Os } {}
+pub fn full_draw(mut a: awl.app.App) needs { awl.os.Os } {}
+pub fn step_aside(mut a: awl.app.App) needs { awl.os.Os } {}
+pub fn busy_rows(mut a: awl.app.App, mut b: awl.buf.Buf, w: u64) -> u64 needs { awl.os.Os } { 0 }

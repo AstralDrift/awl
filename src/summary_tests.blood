@@ -1,0 +1,410 @@
+namespace awl.summary
+
+priv fn rep(s: [u8], n: u64) -> Vec<u8> {
+    let o: Vec<u8> = []
+    for _ in 0..n {
+        for c in s { o.push(c) }
+    }
+    o
+}
+
+test "notRunReason: first line, at most 300 bytes, whole code points" {
+    assert not_run_reason("not run: AWL_NETWORK=off: x\nmore").eq(b"not run: AWL_NETWORK=off: x")
+    assert not_run_reason("").eq(b"")
+    let long = rep("a", 310)
+    assert not_run_reason(long).len() == 300
+    let s = rep(b"\xc3\xa9", 150) // 300 bytes of é, then a byte that does not fit
+    s.push('z')
+    assert not_run_reason(s).eq(rep(b"\xc3\xa9", 150))
+    let s2 = rep("a", 299) // é straddles byte 300: dropped whole
+    s2.push(0xc3)
+    s2.push(0xa9)
+    assert not_run_reason(s2).eq(rep("a", 299))
+}
+
+// ---- not in summary.zig: the port against the Zig code ------------------------------------------
+
+/// What the Zig code writes for the same calls (zig run, Zig 0.16).
+priv const WANT_1: str = r#"{"version":1,"awl":"awl 0.6.0 (abc1234)","status":"done","exit":0,"steps":3,"tool_calls":{"read":2,"bash":5,"a_tool_with_a_name_longer_than_t":2,"t0":1,"t1":1,"t2":1,"t3":2,"t4":1,"t5":1,"t6":1,"t7":1,"t8":1,"t9":1,"t10":1,"t11":1,"t19":9},"commands":[{"command":"ls -la","exit":2},{"command":"a\"b\n","then":2,"timed_out":true},{"command":"s","interrupted":true},{"command":null,"background":7},{"command":null,"then":1,"not_run":"not run: AWL_NETWORK=off: x"}],"files_written":["src/a.zig","b \"q\".txt"],"session":"/s/one.jsonl"}"#
+priv const WANT_2: str = r#"{"version":1,"awl":"awl","status":"error","exit":2,"steps":3,"tool_calls":{"read":2,"bash":5,"a_tool_with_a_name_longer_than_t":2,"t0":1,"t1":1,"t2":1,"t3":2,"t4":1,"t5":1,"t6":1,"t7":1,"t8":1,"t9":1,"t10":1,"t11":1,"t19":9},"commands":[{"command":"ls -la","exit":2},{"command":"a\"b\n","then":2,"timed_out":true},{"command":"s","interrupted":true},{"command":null,"background":7},{"command":null,"then":1,"not_run":"not run: AWL_NETWORK=off: x"}],"files_written":[],"session":"","error":"boom 5: why \"so\""}"#
+priv const WANT_3: str = r#"{"version":1,"awl":"awl","status":"step_limit","exit":1,"steps":3,"tool_calls":{"read":2,"bash":5,"a_tool_with_a_name_longer_than_t":2,"t0":1,"t1":1,"t2":1,"t3":2,"t4":1,"t5":1,"t6":1,"t7":1,"t8":1,"t9":1,"t10":1,"t11":1,"t19":9},"commands":[{"command":"ls -la","exit":2},{"command":"a\"b\n","then":2,"timed_out":true},{"command":"s","interrupted":true},{"command":null,"background":7},{"command":null,"then":1,"not_run":"not run: AWL_NETWORK=off: x"}],"files_written":[],"session":"s"}"#
+
+priv fn line(s: [u8]) -> Vec<u8> {
+    let o = s.to_vec()
+    o.push('\n')
+    o
+}
+
+test "a run's calls and the summary written for them are what the Zig code writes" {
+    provide { awl.os.Os } {
+        let dir = awl.testing.tmp_dir()
+        defer awl.testing.remove_tree(dir)
+        let a = awl.app.App.new()
+        let files: Vec<Vec<u8>> = []
+        files.push(b"src/a.zig".to_vec())
+        files.push(b"b \"q\".txt".to_vec())
+        a.summary.then_step = 9
+        call(mut a, "bash", "{}", "x") // off: nothing but then_step cleared
+        assert a.summary.then_step == 0 && a.summary.cmds.len() == 0 && a.summary.n_names == 0 && !on(a)
+        write(a, .done, 0, "", files, "awl") // off: no file
+        let p1 = awl.testing.join(dir, "sum1.json")
+        a.summary.path = .Some(p1.clone())
+        assert on(a)
+        a.summary.steps = 3
+        call(mut a, "read", "{\"path\":\"a\"}", "text")
+        a.summary.ran = .exited(2)
+        call(mut a, "bash", "{\"command\":\"ls -la\"}", "out")
+        assert a.summary.ran == .not_run
+        a.summary.then_step = 2
+        a.summary.ran = .timed_out
+        call(mut a, "bash", "{\"cmd\":\"a\\\"b\\n\"}", "out")
+        a.summary.ran = .interrupted
+        call(mut a, "bash", "{\"script\":\"s\",\"x\":1}", "out")
+        a.summary.ran = .background(7)
+        call(mut a, "bash", "not json", "out")
+        a.summary.then_step = 1
+        call(mut a, "bash", "{\"command\":null}", "not run: AWL_NETWORK=off: x\nmore")
+        call(mut a, "read", "{}", "")
+        call(mut a, "a_tool_with_a_name_longer_than_thirty_two_bytes", "{}", "")
+        call(mut a, "a_tool_with_a_name_longer_than_thirty_two_bytes_too", "{}", "")
+        for i in 0..20 { call(mut a, awl.buf.format("t{d}", [.U(i)]), "{}", "") }
+        call(mut a, "t3", "{}", "")
+        call(mut a, "t19", "{}", "")
+        write(a, .done, 0, "/s/one.jsonl", files, "awl 0.6.0 (abc1234)")
+        assert awl.testing.read_file(p1).eq(line(WANT_1))
+        // nothing is left beside it
+        let tmp = awl.buf.format("{s}.tmp{d}", [.S(p1), .I(awl.os.L.getpid().to_i64())])
+        assert !awl.sys.exists(tmp)
+
+        let p2 = awl.testing.join(dir, "sum2.json")
+        a.summary.path = .Some(p2.clone())
+        note_error(mut a, "boom {d}: {s}", [.U(5), .S("why \"so\"")])
+        assert last_error(a).eq(b"boom 5: why \"so\"")
+        files.truncate(0)
+        write(a, .error_, 2, "", files, "awl")
+        assert awl.testing.read_file(p2).eq(line(WANT_2))
+        // over a file that is there, and not through a link planted where the temp file goes
+        awl.testing.write_file(p2, "old")
+        write(a, .step_limit, 1, "s", files, "awl")
+        assert awl.testing.read_file(p2).eq(line(WANT_3))
+        // a folder that is not there: no summary, no complaint
+        a.summary.path = .Some(awl.testing.join(dir, "none/sum.json"))
+        write(a, .done, 0, "s", files, "awl")
+    }
+}
+
+test "note_error: a long message is cut at 1024 bytes" {
+    let a = awl.app.App.new()
+    assert last_error(a).eq(b"")
+    let long = rep("0123456789", 110)
+    note_error(mut a, "ab{s}cd{d}", [.S(long), .U(7)])
+    assert a.summary.err_n == 1024
+    assert last_error(a)[0..12].eq(b"ab0123456789") && last_error(a)[1020..].eq(b"8901")
+    note_error(mut a, "short", [])
+    assert last_error(a).eq(b"short")
+}
+
+test "status_name is the tag's name" {
+    assert status_name(.done) == "done" && status_name(.step_limit) == "step_limit" && status_name(.deadline) == "deadline"
+    assert status_name(.budget) == "budget" && status_name(.error_) == "error_" && status_name(.cancelled) == "cancelled"
+}
+
+priv fn cmd_is(args: [u8], want: [u8]) -> bool {
+    if args_command(args) is .Some(x) { awl.zig.eql(x, want) } else { false }
+}
+
+test "a bash call's command: command, else cmd, else script; anything std.json refuses is none" {
+    assert cmd_is("{\"command\":\"ls\"}", "ls")
+    assert cmd_is("{\"cmd\":\"a\",\"command\":\"b\"}", "b")
+    assert cmd_is("{\"script\":\"s\",\"cmd\":null}", "s")
+    assert cmd_is("\n{ \"x\" : [1, {\"a\": []}] , \"command\" : \"ok\" }\r\n", "ok")
+    assert cmd_is("{\"command\":\"a\\nb\\u00e9\\ud83d\\ude00\"}", b"a\nb\xc3\xa9\xf0\x9f\x98\x80")
+    assert cmd_is("{\"comm\\u0061nd\":\"esc\"}", "esc")
+    assert cmd_is("{\"command\":[108,\"115\",3.2e1]}", "ls ")
+    assert cmd_is("{\"command\":\"\",\"cmd\":\"y\"}", "")
+    let none: [str; 14] = [
+        "", "[]", "{}", "{\"command\":null}", "{\"command\":1}", "{\"command\":\"a\",\"command\":\"b\"}", "{\"command\":\"ok\"} x",
+        "{\"command\":\"ok\",}", "{\"command\":\"\\ud83d\"}", "{\"command\":\"ok\",\"x\":01}", "{\"command\":\"ok\",\"x\":[1,]}",
+        "{\"command\":[256]}", "{\"command\":[1.5]}", "{\"Command\":\"x\"}",
+    ]
+    for x in none { assert args_command(x) is .None }
+    assert args_command(b"{\"command\":\"\xff\"}") is .None
+    assert args_command(b"{\"command\":\"ok\",\"x\":\"\xed\xa0\x80\"}") is .None
+    assert args_command(b"{\"command\":\"a\x01b\"}") is .None
+}
+
+priv fn hand() -> Vec<Vec<u8>> {
+    let v: Vec<Vec<u8>> = []
+    v.push(b"{\"command\":\"ls\"}".to_vec())
+    v.push(b"{\"cmd\":\"a\",\"command\":\"b\"}".to_vec())
+    v.push(b"{\"script\":\"s\",\"cmd\":null}".to_vec())
+    v.push(b"{\"command\":null,\"cmd\":\"x\"}".to_vec())
+    v.push(Vec.new())
+    v.push(b" ".to_vec())
+    v.push(b"{}".to_vec())
+    v.push(b"[]".to_vec())
+    v.push(b"null".to_vec())
+    v.push(b"\"x\"".to_vec())
+    v.push(b"{\"command\":1}".to_vec())
+    v.push(b"{\"command\":true}".to_vec())
+    v.push(b"{\"command\":{}}".to_vec())
+    v.push(b"{\"command\":\"a\",\"command\":\"b\"}".to_vec())
+    v.push(b"{\"command\":null,\"command\":null}".to_vec())
+    v.push(b"{\"other\":[1,{\"a\":[]}],\"command\":\"ok\"}".to_vec())
+    v.push(b"{\"command\":\"ok\",\"other\":[1,}".to_vec())
+    v.push(b"{\"command\":\"ok\"} x".to_vec())
+    v.push(b"{\"command\":\"ok\"}  \x0a\x09\x0d".to_vec())
+    v.push(b"\x0a{ \"command\" : \"ok\" }".to_vec())
+    v.push(b"{\"command\":\"a\\nb\\t\\\"\\\\\\/\\b\\f\\r\\u0041\\u00e9\\u20ac\\ud83d\\ude00\"}".to_vec())
+    v.push(b"{\"command\":\"\\ud83d\"}".to_vec())
+    v.push(b"{\"command\":\"\\ude00\"}".to_vec())
+    v.push(b"{\"command\":\"\\ud83dx\"}".to_vec())
+    v.push(b"{\"command\":\"\\ud83d\\u0041\"}".to_vec())
+    v.push(b"{\"command\":\"\\uD83D\\uDE00\"}".to_vec())
+    v.push(b"{\"command\":\"\\u00zz\"}".to_vec())
+    v.push(b"{\"command\":\"\\x41\"}".to_vec())
+    v.push(b"{\"command\":\"\xc3\xa9\"}".to_vec())
+    v.push(b"{\"command\":\"\xff\"}".to_vec())
+    v.push(b"{\"command\":\"\xc0\x80\"}".to_vec())
+    v.push(b"{\"command\":\"\xed\xa0\x80\"}".to_vec())
+    v.push(b"{\"command\":\"\xf4\x90\x80\x80\"}".to_vec())
+    v.push(b"{\"command\":\"\xe2\x82\"}".to_vec())
+    v.push(b"{\"command\":\"\xf0\x9f\x98\x80\"}".to_vec())
+    v.push(b"{\"command\":\"a\x01b\"}".to_vec())
+    v.push(b"{\"command\":\"a\x7fb\"}".to_vec())
+    v.push(b"{\"command\":\"tab\x09here\"}".to_vec())
+    v.push(b"{\"comm\\u0061nd\":\"esc key\"}".to_vec())
+    v.push(b"{\"Command\":\"x\"}".to_vec())
+    v.push(b"{\"command\":\"x\",}".to_vec())
+    v.push(b"{,\"command\":\"x\"}".to_vec())
+    v.push(b"{\"command\" \"x\"}".to_vec())
+    v.push(b"{\"command\":\"x\" \"cmd\":\"y\"}".to_vec())
+    v.push(b"{\"command\":[108,115]}".to_vec())
+    v.push(b"{\"command\":[]}".to_vec())
+    v.push(b"{\"command\":[\"108\",115]}".to_vec())
+    v.push(b"{\"command\":[108.0,1.15e2]}".to_vec())
+    v.push(b"{\"command\":[256]}".to_vec())
+    v.push(b"{\"command\":[-1]}".to_vec())
+    v.push(b"{\"command\":[-0]}".to_vec())
+    v.push(b"{\"command\":[-0.0]}".to_vec())
+    v.push(b"{\"command\":[1.5]}".to_vec())
+    v.push(b"{\"command\":[0.5e1]}".to_vec())
+    v.push(b"{\"command\":[5e-1]}".to_vec())
+    v.push(b"{\"command\":[50e-1]}".to_vec())
+    v.push(b"{\"command\":[2550e-1]}".to_vec())
+    v.push(b"{\"command\":[2551e-1]}".to_vec())
+    v.push(b"{\"command\":[0.00255e5]}".to_vec())
+    v.push(b"{\"command\":[1e2]}".to_vec())
+    v.push(b"{\"command\":[1e3]}".to_vec())
+    v.push(b"{\"command\":[1E+2]}".to_vec())
+    v.push(b"{\"command\":[0e99999]}".to_vec())
+    v.push(b"{\"command\":[\"+65\"]}".to_vec())
+    v.push(b"{\"command\":[\"6_5\"]}".to_vec())
+    v.push(b"{\"command\":[\"0x41\"]}".to_vec())
+    v.push(b"{\"command\":[\"\"]}".to_vec())
+    v.push(b"{\"command\":[\"a\"]}".to_vec())
+    v.push(b"{\"command\":[true]}".to_vec())
+    v.push(b"{\"command\":[[65]]}".to_vec())
+    v.push(b"{\"command\":[65,]}".to_vec())
+    v.push(b"{\"command\":[65 66]}".to_vec())
+    v.push(b"{\"command\":[01]}".to_vec())
+    v.push(b"{\"command\":[1.]}".to_vec())
+    v.push(b"{\"command\":[.5]}".to_vec())
+    v.push(b"{\"command\":[1e]}".to_vec())
+    v.push(b"{\"command\":[+1]}".to_vec())
+    v.push(b"{\"x\":01}".to_vec())
+    v.push(b"{\"x\":1.}".to_vec())
+    v.push(b"{\"x\":-}".to_vec())
+    v.push(b"{\"x\":1e+}".to_vec())
+    v.push(b"{\"x\":tru}".to_vec())
+    v.push(b"{\"x\":truex}".to_vec())
+    v.push(b"{\"x\":nul}".to_vec())
+    v.push(b"{\"x\":\"\\q\"}".to_vec())
+    v.push(b"{\"x\":[1,2,],\"command\":\"a\"}".to_vec())
+    v.push(b"{\"x\":{\"command\":\"inner\"},\"cmd\":\"outer\"}".to_vec())
+    v.push(b"{\"x\":-0.0e-0,\"y\":[],\"z\":{},\"command\":\"n\"}".to_vec())
+    v.push(b"{\"x\":1 ,\"command\":\"n\"}".to_vec())
+    v.push(b"{\"x\":1,\"command\":\"n\"".to_vec())
+    v.push(b"{\"command\":\"n\"}}".to_vec())
+    v.push(b"{\"command\":\"n\"}{".to_vec())
+    v.push(b"{\"a\":\"\xc3\"}".to_vec())
+    v.push(b"{\"\xff\":1,\"command\":\"k\"}".to_vec())
+    v.push(b"{\"a\x00\":1}".to_vec())
+    v.push(b"\xef\xbb\xbf{\"command\":\"bom\"}".to_vec())
+    v.push(b"{\"command\":\"x\",\"cmd\":1}".to_vec())
+    v.push(b"{\"cmd\":\"x\",\"script\":[1.0e0]}".to_vec())
+    v.push(b"{\"command\":\"\",\"cmd\":\"y\"}".to_vec())
+    v.push(b"{\"script\":\"only\"}".to_vec())
+    v.push(b"{\"x\":123456789012345678901234567890,\"command\":\"big\"}".to_vec())
+    v.push(b"{\"x\":1e999999,\"command\":\"e\"}".to_vec())
+    v.push(b"{\"x\":-0,\"command\":\"e\"}".to_vec())
+    v.push(b"{\"x\":00,\"command\":\"e\"}".to_vec())
+    v.push(b"{\"x\":0x10,\"command\":\"e\"}".to_vec())
+    v.push(b"{\"x\":NaN}".to_vec())
+    v.push(b"{\"x\":\"a\"b\"}".to_vec())
+    v.push(b"{\"command\":[100e-2]}".to_vec())
+    v.push(b"{\"command\":[1.00]}".to_vec())
+    v.push(b"{\"command\":[25.5e1]}".to_vec())
+    v.push(b"{\"command\":[\"1e2\"]}".to_vec())
+    v.push(b"{\"command\":[\"-0\"]}".to_vec())
+    v.push(b"{\"command\":[\"1.0\"]}".to_vec())
+    v.push(b"{ \"command\" :\x09[ 104 , 105 ] }".to_vec())
+    v.push(b"{\"command\":[104,105],\"command\":\"x\"}".to_vec())
+    v.push(b"{\"\\u0063md\":\"k\"}".to_vec())
+    v.push(b"{\"cmd\\u0000\":\"k\",\"cmd\":\"j\"}".to_vec())
+    v.push(b"{\"command\":\"\\u0000\"}".to_vec())
+    v.push(b"{\"command\":nul}".to_vec())
+    v.push(b"{\"command\":nullx}".to_vec())
+    v.push(b"{\"command\": null , \"script\":\"s\"}".to_vec())
+    v.push(b"{\"command\"}".to_vec())
+    v.push(b"{\"command\":}".to_vec())
+    v.push(b"{:\"x\"}".to_vec())
+    v.push(b"{1:\"x\"}".to_vec())
+    v.push(b"{\"a\":1,,\"b\":2}".to_vec())
+    v.push(b"{\"command\":[\"-5\"]}".to_vec())
+    v.push(b"{\"command\":[\"-0.0\"]}".to_vec())
+    v.push(b"{\"command\":[0.0]}".to_vec())
+    v.push(b"{\"command\":[12.0e0,0.10e1,1200e-2]}".to_vec())
+    v.push(b"{\"command\":[\" 65\"]}".to_vec())
+    v.push(b"{\"command\":[\"65 \"]}".to_vec())
+    v.push(b"{\"command\":[1e-2]}".to_vec())
+    v.push(b"{\"command\":[300e-1]}".to_vec())
+    v.push(b"{\"command\":[3000e-1]}".to_vec())
+    v.push(b"{\"command\":[0.3e3]}".to_vec())
+    v.push(b"{\"command\":[\"1e+2\"]}".to_vec())
+    v.push(b"{\"command\":[\"1e\"]}".to_vec())
+    v.push(b"{\"command\":[\".\"]}".to_vec())
+    v.push(b"{\"command\":[\"-\"]}".to_vec())
+    v.push(b"{\"command\":[\"e5\"]}".to_vec())
+    v.push(b"{\"command\":[\"0.0\"]}".to_vec())
+    v.push(b"{\"command\":[\"1.e1\"]}".to_vec())
+    v.push(b"{\"command\":[\".5e1\"]}".to_vec())
+    v.push(b"{\"command\":[\"00012.000e0\"]}".to_vec())
+    v.push(b"{\"deep\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"command\":\"deep\"}".to_vec())
+    v.push(b"{\"deep\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"command\":\"deep\"}".to_vec())
+    v.push(b"{\"x\":{\"a\":{\"b\":[{\"c\":null},[[]],{}]},\"d\":\"e\"},\"command\":\"nest\"}".to_vec())
+    v.push(b"{\"x\":{\"a\":1,},\"command\":\"n\"}".to_vec())
+    v.push(b"{\"x\":{\"a\"},\"command\":\"n\"}".to_vec())
+    v.push(b"{\"x\":[1 2],\"command\":\"n\"}".to_vec())
+    v.push(b"{\"x\":[1}".to_vec())
+    v.push(b"{\"x\":{\"a\":1]".to_vec())
+    v.push(b"{\"x\":[,1],\"command\":\"n\"}".to_vec())
+    v.push(b"{\"x\":{,\"a\":1},\"command\":\"n\"}".to_vec())
+    v.push(b"{\"x\":{\"a\":1 \"b\":2},\"command\":\"n\"}".to_vec())
+    v
+}
+priv fn base() -> Vec<Vec<u8>> {
+    let v: Vec<Vec<u8>> = []
+    v.push(b"{\"command\":\"ls -la\",\"timeout\":30}".to_vec())
+    v.push(b"{\"cmd\":\"echo \\\"hi\\\"\\n\",\"x\":[1,2.5e3,-0.1,true,false,null,{\"k\":\"v\"}]}".to_vec())
+    v.push(b"{\"script\":\"a\\u00e9\\ud83d\\ude00b\",\"command\":null}".to_vec())
+    v.push(b"{ \"a\" : { \"b\" : [ ] } , \"command\" : [ 104 , 1.05e2 , \"33\" ] }".to_vec())
+    v.push(b"{\"command\":\"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\",\"cmd\":\"no\"}".to_vec())
+    v
+}
+priv fn alpha() -> Vec<Vec<u8>> {
+    let v: Vec<Vec<u8>> = []
+    v.push(b"\"".to_vec())
+    v.push(b"\\".to_vec())
+    v.push(b"{".to_vec())
+    v.push(b"}".to_vec())
+    v.push(b"[".to_vec())
+    v.push(b"]".to_vec())
+    v.push(b",".to_vec())
+    v.push(b":".to_vec())
+    v.push(b" ".to_vec())
+    v.push(b"0".to_vec())
+    v.push(b"1".to_vec())
+    v.push(b"-".to_vec())
+    v.push(b".".to_vec())
+    v.push(b"e".to_vec())
+    v.push(b"u".to_vec())
+    v.push(b"d".to_vec())
+    v.push(b"8".to_vec())
+    v.push(b"n".to_vec())
+    v.push(b"t".to_vec())
+    v.push(b"\xc3".to_vec())
+    v.push(b"\x80".to_vec())
+    v.push(b"\xed".to_vec())
+    v.push(b"\xf0".to_vec())
+    v.push(b"\x1f".to_vec())
+    v.push(b"a".to_vec())
+    v.push(b"command".to_vec())
+    v.push(b"null".to_vec())
+    v.push(b"\\u".to_vec())
+    v.push(b"\\ud83d".to_vec())
+    v.push(b"\\ude00".to_vec())
+    v.push(b"+".to_vec())
+    v.push(b"E".to_vec())
+    v
+}
+
+priv struct Rng { x: u64 = 7 }
+priv fn Rng.rnd(mut r: Rng) -> u64 {
+    r.x = r.x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    r.x >> 33
+}
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+priv fn one(mut w: Vec<u8>, args: [u8]) {
+    if args_command(args) is .Some(v) {
+        for c in v {
+            w.push(HEX[(c >> 4).to_u64()])
+            w.push(HEX[(c & 15).to_u64()])
+        }
+    } else {
+        for c in b"null" { w.push(c) }
+    }
+    w.push('\n')
+}
+
+/// What zigref/sumdiff.zig (the same steps around std.json.parseFromSlice, as summary.zig calls it)
+/// prints: the command of each text of `hand`, then of 20000 texts made from `base` by dropping,
+/// adding and changing bytes; "null" where there is none, else its bytes in hex.
+pub fn diff_out() -> Vec<u8> {
+    let w: Vec<u8> = []
+    for h in hand() { one(mut w, h) }
+    let g = Rng {}
+    let bases = base()
+    let alphas = alpha()
+    let s: [u8; 1024] = [0; 1024]
+    for _ in 0..20000 {
+        let b: [u8] = bases[g.rnd() % bases.len()]
+        let n = b.len()
+        awl.zig.copy(mut s[0..n], b)
+        let times = 1 + g.rnd() % 3
+        for _ in 0..times {
+            let op = g.rnd() % 3
+            let pos = g.rnd() % (n + 1)
+            let x: [u8] = alphas[g.rnd() % alphas.len()]
+            if op == 0 { // drop one or two bytes
+                let k = std.num.min(1 + g.rnd() % 2, n - pos)
+                awl.zig.copy_within(mut s, pos, pos + k, n - pos - k)
+                n -= k
+            } else if op == 1 || pos == n { // put `x` in
+                awl.zig.copy_within(mut s, pos + x.len(), pos, n - pos)
+                awl.zig.copy(mut s[pos..pos + x.len()], x)
+                n += x.len()
+            } else { // `x` in place of one byte
+                awl.zig.copy_within(mut s, pos + x.len(), pos + 1, n - pos - 1)
+                awl.zig.copy(mut s[pos..pos + x.len()], x)
+                n = n + x.len() - 1
+            }
+        }
+        one(mut w, s[0..n])
+    }
+    w
+}
+
+priv fn fnv1a(s: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for c in s { h = (h ^ c.to_u64()).wrapping_mul(0x100000001b3) }
+    h
+}
+
+test "differential: the command of 20156 argument texts, sound and broken, is what std.json gives" {
+    let w = diff_out()
+    assert w.len() == 121340
+    assert fnv1a(w) == 12643121487459487779
+}

@@ -1,0 +1,94 @@
+/// awl.app: the root of all program state.
+///
+/// Blood has no mutable globals, so every Zig file-level `var x` of src/foo.zig is the field `x`
+/// of `awl.foo.State`, and all states hang off this one struct: Zig's `foo.x` is `a.foo.x`.
+/// A function that writes state takes `mut a: awl.app.App` as its FIRST parameter, one that only
+/// reads takes `a: awl.app.App`; a function that touches no state takes neither.
+///
+/// `App.new()` allocates nothing and opens nothing (every `Buf` starts empty, every fd is -1), so
+/// a test makes one for itself: `let a = awl.app.App.new()`.
+namespace awl.app
+
+pub struct App {
+    pub sys: awl.sys.State
+    pub hooks: awl.hooks.State
+    pub agent: awl.agent.State
+    pub agents: awl.agents.State
+    pub agy: awl.agy.State
+    pub auth: awl.auth.State
+    pub dash: awl.dash.State
+    pub diff: awl.diff.State
+    pub dns: awl.dns.State
+    pub docker: awl.docker.State
+    pub fit: awl.fit.State
+    pub http: awl.http.State
+    pub image: awl.image.State
+    pub jint: awl.jint.State
+    pub ledger: awl.ledger.State
+    pub lex: awl.lex.State
+    pub llm: awl.llm.State
+    pub log: awl.log.State
+    pub look: awl.look.State
+    pub mcp: awl.mcp.State
+    pub owl: awl.owl.State
+    pub plan: awl.plan.State
+    pub prompts: awl.prompts.State
+    pub quota: awl.quota.State
+    pub reads: awl.reads.State
+    pub redact: awl.redact.State
+    pub sandbox: awl.sandbox.State
+    pub screen: awl.screen.State
+    pub selcopy: awl.selcopy.State
+    pub session: awl.session.State
+    pub skills: awl.skills.State
+    pub summary: awl.summary.State
+    pub tls: awl.tls.State
+    pub tools: awl.tools.State
+    pub tui: awl.tui.State
+    pub ui: awl.ui.State
+    pub undo: awl.undo.State
+    pub wrap: awl.wrap.State
+}
+
+pub fn App.new() -> App {
+    App {
+        sys: awl.sys.new_state()
+        hooks: awl.hooks.new_state()
+        agent: awl.agent.new_state()
+        agents: awl.agents.new_state()
+        agy: awl.agy.new_state()
+        auth: awl.auth.new_state()
+        dash: awl.dash.new_state()
+        diff: awl.diff.new_state()
+        dns: awl.dns.new_state()
+        docker: awl.docker.new_state()
+        fit: awl.fit.new_state()
+        http: awl.http.new_state()
+        image: awl.image.new_state()
+        jint: awl.jint.new_state()
+        ledger: awl.ledger.new_state()
+        lex: awl.lex.new_state()
+        llm: awl.llm.new_state()
+        log: awl.log.new_state()
+        look: awl.look.new_state()
+        mcp: awl.mcp.new_state()
+        owl: awl.owl.new_state()
+        plan: awl.plan.new_state()
+        prompts: awl.prompts.new_state()
+        quota: awl.quota.new_state()
+        reads: awl.reads.new_state()
+        redact: awl.redact.new_state()
+        sandbox: awl.sandbox.new_state()
+        screen: awl.screen.new_state()
+        selcopy: awl.selcopy.new_state()
+        session: awl.session.new_state()
+        skills: awl.skills.new_state()
+        summary: awl.summary.new_state()
+        tls: awl.tls.new_state()
+        tools: awl.tools.new_state()
+        tui: awl.tui.new_state()
+        ui: awl.ui.new_state()
+        undo: awl.undo.new_state()
+        wrap: awl.wrap.new_state()
+    }
+}

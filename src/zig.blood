@@ -1,0 +1,591 @@
+/// awl.zig: the pieces of Zig's `std.mem`, `std.fmt` and `std.ascii` that awl's code leans on, with
+/// Zig's exact semantics, over bytes. There is no src/zig.zig: this file exists so that a port is
+/// one call for one call.
+///
+///     std.mem.eql(u8, a, b)                 awl.zig.eql(a, b)
+///     std.mem.indexOf(u8, h, n)             awl.zig.index_of(h, n)                -> Option<u64>
+///     std.mem.indexOfPos(u8, h, i, n)       awl.zig.index_of_pos(h, i, n)
+///     std.mem.lastIndexOf(u8, h, n)         awl.zig.last_index_of(h, n)
+///     std.mem.indexOfScalar(u8, h, c)       awl.zig.index_of_scalar(h, c)
+///     std.mem.indexOfScalarPos(u8, h, i, c) awl.zig.index_of_scalar_pos(h, i, c)
+///     std.mem.lastIndexOfScalar(u8, h, c)   awl.zig.last_index_of_scalar(h, c)
+///     std.mem.indexOfAny(u8, h, set)        awl.zig.index_of_any(h, set)
+///     std.mem.indexOfAnyPos(u8, h, i, set)  awl.zig.index_of_any_pos(h, i, set)
+///     std.mem.indexOfNone(u8, h, set)       awl.zig.index_of_none(h, set)
+///     std.mem.lastIndexOfAny(u8, h, set)    awl.zig.last_index_of_any(h, set)
+///     std.mem.startsWith / endsWith         awl.zig.starts_with(h, p) / ends_with(h, s)
+///     std.mem.trim / trimLeft / trimRight   awl.zig.trim(s, set) / trim_left / trim_right
+///     std.mem.count(u8, h, n)               awl.zig.count(h, n)
+///     std.mem.splitScalar(u8, s, c)         awl.zig.split_scalar(c)   then `while it.next(s) is .Some(r) { let part = s[r.a..r.b] }`
+///     std.mem.splitSequence(u8, s, d)       awl.zig.split_seq(d)
+///     std.mem.splitAny(u8, s, set)          awl.zig.split_any(set)
+///     std.mem.tokenizeScalar(u8, s, c)      awl.zig.tokenize_scalar(c)
+///     std.mem.tokenizeAny(u8, s, set)       awl.zig.tokenize_any(set)
+///     it.rest()                             s[it.rest_from(s)..]
+///     std.fmt.parseInt(u64, s, 10)          awl.zig.parse_u64(s, 10)     fails InvalidCharacter / Overflow
+///     std.fmt.parseInt(i64, s, 10)          awl.zig.parse_i64(s, 10)
+///     std.fmt.parseInt(u16, s, 10)          awl.zig.parse_uint(s, 10, 65535)      (max of the type)
+///     std.ascii.isDigit / isAlphabetic / isAlphanumeric / isWhitespace / isHex / isUpper / isLower / isPrint / isControl
+///                                           awl.zig.is_digit(c) ...
+///     std.ascii.toLower / toUpper           awl.zig.to_lower(c) / to_upper(c)
+///     std.ascii.eqlIgnoreCase(a, b)         awl.zig.eql_ignore_case(a, b)
+///     std.ascii.startsWithIgnoreCase        awl.zig.starts_with_ignore_case(h, p)
+///     std.ascii.indexOfIgnoreCase           awl.zig.index_of_ignore_case(h, n)
+///     std.mem.sliceTo(p, 0) / std.mem.span  awl.os.cstr(b)
+///     std.mem.readInt(u32, b[0..4], .little) std.bytes.load_u32_le(b, 0)   (load_u16_be ... in std.bytes)
+///     std.mem.writeInt(u32, b[0..4], x, .big) awl.zig.put_u32_be(mut b, 0, x)
+///     @memcpy(dst, src)                     awl.zig.copy(mut dst, src)   (lengths must match, as in Zig)
+///     @memset(dst, c)                       std.slice.fill(mut dst, c)
+///     std.mem.copyForwards / copyBackwards  awl.zig.copy_within(mut buf, dst_at, src_at, n)   (may overlap)
+///     std.mem.indexOfNonePos(u8, h, i, set) awl.zig.index_of_none_pos(h, i, set)
+///     std.mem.indexOfDiff(u8, a, b)         awl.zig.index_of_diff(a, b)
+///     std.mem.allEqual(u8, s, c)            awl.zig.all_equal(s, c)
+///     std.mem.order(u8, a, b) == .gt        awl.zig.order(a, b) == .gt            (Order: lt, eq, gt)
+///     std.mem.lessThan(u8, a, b)            awl.zig.less_than(a, b)
+///     std.mem.replace(u8, in, n, r, out)    awl.zig.replace(in, n, r, mut out)    -> replacements; the text is out[0..replacement_size(in, n, r)]
+///     std.mem.reverse(u8, s)                awl.zig.reverse(mut s)
+///     std.mem.rotate(u8, s, k)              awl.zig.rotate(mut s, k)
+///     std.mem.concat(a, u8, &.{ x, y })     awl.zig.concat([x, y])                -> Vec<u8>
+///     std.ascii.lowerString(out, s)         awl.zig.lower_string(mut out, s)      -> the length; upper_string too
+///     std.ascii.indexOfIgnoreCasePos        awl.zig.index_of_ignore_case_pos(h, i, n)
+///     std.math.divCeil(u64, a, b) catch ..  awl.zig.div_ceil(a, b)                (b != 0: an assert)
+///     std.math.clamp(x, lo, hi)             std.num.clamp(x, lo, hi)
+///     std.math.lossyCast(u32, x)            awl.zig.lossy_u32(x: i64)             (below 0 is 0, above the top is the top)
+///
+/// Everything here is pure: no `needs`, no App.
+namespace awl.zig
+
+/// A `str` literal where a `[u8]` VALUE is wanted. A literal borrows as bytes by itself only as a
+/// call argument or in a typed `let`; in an `if`/`match` arm or after `??` it stays a `str`:
+///     let d: [u8] = getenv(a, "X") ?? awl.zig.b("")
+///     let how = if resumed { awl.zig.b("resumed") } else { awl.zig.b("new") }
+pub fn b(s: [u8]) -> [u8] { s }
+
+pub fn eql(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+pub fn starts_with(h: [u8], p: [u8]) -> bool {
+    if p.len() > h.len() { return false }
+    eql(h[0..p.len()], p)
+}
+
+pub fn ends_with(h: [u8], s: [u8]) -> bool {
+    if s.len() > h.len() { return false }
+    eql(h[h.len() - s.len()..], s)
+}
+
+pub fn index_of_pos(h: [u8], start: u64, n: [u8]) -> Option<u64> {
+    if n.len() > h.len() { return .None }
+    if n.len() == 0 { return .Some(start) }
+    let last = h.len() - n.len()
+    let i = start
+    while i <= last {
+        if eql(h[i..i + n.len()], n) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn index_of(h: [u8], n: [u8]) -> Option<u64> { index_of_pos(h, 0, n) }
+
+pub fn last_index_of(h: [u8], n: [u8]) -> Option<u64> {
+    if n.len() > h.len() { return .None }
+    let i = h.len() - n.len()
+    loop {
+        if eql(h[i..i + n.len()], n) { return .Some(i) }
+        if i == 0 { return .None }
+        i -= 1
+    }
+}
+
+pub fn index_of_scalar_pos(h: [u8], start: u64, c: u8) -> Option<u64> {
+    let i = start
+    while i < h.len() {
+        if h[i] == c { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn index_of_scalar(h: [u8], c: u8) -> Option<u64> { index_of_scalar_pos(h, 0, c) }
+
+pub fn last_index_of_scalar(h: [u8], c: u8) -> Option<u64> {
+    let i = h.len()
+    while i > 0 {
+        i -= 1
+        if h[i] == c { return .Some(i) }
+    }
+    .None
+}
+
+pub fn contains_byte(set: [u8], c: u8) -> bool {
+    for x in set { if x == c { return true } }
+    false
+}
+
+pub fn index_of_any_pos(h: [u8], start: u64, set: [u8]) -> Option<u64> {
+    let i = start
+    while i < h.len() {
+        if contains_byte(set, h[i]) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn index_of_any(h: [u8], set: [u8]) -> Option<u64> { index_of_any_pos(h, 0, set) }
+
+pub fn index_of_none_pos(h: [u8], start: u64, set: [u8]) -> Option<u64> {
+    let i = start
+    while i < h.len() {
+        if !contains_byte(set, h[i]) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn index_of_none(h: [u8], set: [u8]) -> Option<u64> { index_of_none_pos(h, 0, set) }
+
+/// Where `a` and `b` first differ: the shorter length when one starts with the other, `.None`
+/// when they are equal.
+pub fn index_of_diff(a: [u8], b: [u8]) -> Option<u64> {
+    let shortest = std.num.min(a.len(), b.len())
+    for i in 0..shortest { if a[i] != b[i] { return .Some(i) } }
+    if a.len() == b.len() { .None } else { .Some(shortest) }
+}
+
+/// Every byte of `s` is `c` (true for an empty text).
+pub fn all_equal(s: [u8], c: u8) -> bool {
+    for x in s { if x != c { return false } }
+    true
+}
+
+/// std.math.Order, with Zig's tag names.
+@derive(Copy, Eq)
+pub enum Order { lt, eq, gt }
+
+/// Byte by byte, then the shorter one first.
+pub fn order(lhs: [u8], rhs: [u8]) -> Order {
+    let n = std.num.min(lhs.len(), rhs.len())
+    for i in 0..n {
+        if lhs[i] < rhs[i] { return .lt }
+        if lhs[i] > rhs[i] { return .gt }
+    }
+    if lhs.len() < rhs.len() { .lt } else if lhs.len() > rhs.len() { .gt } else { .eq }
+}
+
+pub fn less_than(lhs: [u8], rhs: [u8]) -> bool { order(lhs, rhs) == .lt }
+
+/// Copy `input` to the front of `output` with every `needle` (not empty: an assert) replaced;
+/// returns how many were replaced. `output` must hold `replacement_size(input, needle,
+/// replacement)` bytes: a shorter one is an index trap (Zig: undefined).
+pub fn replace(input: [u8], needle: [u8], replacement: [u8], mut output: [u8]) -> u64 {
+    assert needle.len() > 0
+    let i: u64 = 0
+    let slide: u64 = 0
+    let replacements: u64 = 0
+    while slide < input.len() {
+        if starts_with(input[slide..], needle) {
+            for k in 0..replacement.len() { output[i + k] = replacement[k] }
+            i += replacement.len()
+            slide += needle.len()
+            replacements += 1
+        } else {
+            output[i] = input[slide]
+            i += 1
+            slide += 1
+        }
+    }
+    replacements
+}
+
+/// The length `replace` writes.
+pub fn replacement_size(input: [u8], needle: [u8], replacement: [u8]) -> u64 {
+    assert needle.len() > 0
+    let i: u64 = 0
+    let size = input.len()
+    while i < input.len() {
+        if starts_with(input[i..], needle) {
+            size = size - needle.len() + replacement.len()
+            i += needle.len()
+        } else {
+            i += 1
+        }
+    }
+    size
+}
+
+pub fn reverse(mut s: [u8]) {
+    let n = s.len()
+    for i in 0..n / 2 {
+        let t = s[i]
+        s[i] = s[n - 1 - i]
+        s[n - 1 - i] = t
+    }
+}
+
+/// Rotate left: what was at `amount` comes first.
+pub fn rotate(mut s: [u8], amount: u64) {
+    reverse(mut s[0..amount])
+    reverse(mut s[amount..])
+    reverse(mut s)
+}
+
+/// The parts one after the other, owned.
+pub fn concat(parts: [[u8]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { for c in p { out.push(c) } }
+    out
+}
+
+/// `std.math.divCeil(u64, a, b)`; `b` is not 0 (an assert).
+pub fn div_ceil(a: u64, b: u64) -> u64 {
+    assert b != 0
+    a / b + (if a % b != 0 { 1 } else { 0 })
+}
+
+/// `std.math.lossyCast(u32, x)`: the nearest u32.
+pub fn lossy_u32(x: i64) -> u32 {
+    if x < 0 { 0 } else if x > 4294967295 { 4294967295 } else { x.to_u32() }
+}
+
+pub fn last_index_of_any(h: [u8], set: [u8]) -> Option<u64> {
+    let i = h.len()
+    while i > 0 {
+        i -= 1
+        if contains_byte(set, h[i]) { return .Some(i) }
+    }
+    .None
+}
+
+/// Non-overlapping occurrences of `n` (0 for an empty needle).
+pub fn count(h: [u8], n: [u8]) -> u64 {
+    if n.len() == 0 { return 0 }
+    let k: u64 = 0
+    let i: u64 = 0
+    while index_of_pos(h, i, n) is .Some(at) {
+        k += 1
+        i = at + n.len()
+    }
+    k
+}
+
+pub fn trim_left(s: [u8], set: [u8]) -> [u8] {
+    let b: u64 = 0
+    while b < s.len() && contains_byte(set, s[b]) { b += 1 }
+    s[b..]
+}
+
+pub fn trim_right(s: [u8], set: [u8]) -> [u8] {
+    let e = s.len()
+    while e > 0 && contains_byte(set, s[e - 1]) { e -= 1 }
+    s[0..e]
+}
+
+pub fn trim(s: [u8], set: [u8]) -> [u8] {
+    let b: u64 = 0
+    let e = s.len()
+    while b < e && contains_byte(set, s[b]) { b += 1 }
+    while e > b && contains_byte(set, s[e - 1]) { e -= 1 }
+    s[b..e]
+}
+
+/// `@memcpy`: the lengths must be equal (an assert, as Zig's safety check).
+pub fn copy(mut dst: [u8], src: [u8]) {
+    assert dst.len() == src.len()
+    for i in 0..src.len() { dst[i] = src[i] }
+}
+
+/// Move `n` bytes inside one buffer from `src_at` to `dst_at`; the ranges may overlap.
+pub fn copy_within(mut b: [u8], dst_at: u64, src_at: u64, n: u64) {
+    if dst_at < src_at {
+        for i in 0..n { b[dst_at + i] = b[src_at + i] }
+    } else if dst_at > src_at {
+        let i = n
+        while i > 0 {
+            i -= 1
+            b[dst_at + i] = b[src_at + i]
+        }
+    }
+}
+
+pub fn put_u16_be(mut b: [u8], at: u64, v: u16) {
+    b[at] = (v >> 8).to_u8()
+    b[at + 1] = v.to_u8()
+}
+pub fn put_u16_le(mut b: [u8], at: u64, v: u16) {
+    b[at] = v.to_u8()
+    b[at + 1] = (v >> 8).to_u8()
+}
+pub fn put_u32_be(mut b: [u8], at: u64, v: u32) {
+    b[at] = (v >> 24).to_u8()
+    b[at + 1] = (v >> 16).to_u8()
+    b[at + 2] = (v >> 8).to_u8()
+    b[at + 3] = v.to_u8()
+}
+pub fn put_u32_le(mut b: [u8], at: u64, v: u32) {
+    b[at] = v.to_u8()
+    b[at + 1] = (v >> 8).to_u8()
+    b[at + 2] = (v >> 16).to_u8()
+    b[at + 3] = (v >> 24).to_u8()
+}
+pub fn put_u64_be(mut b: [u8], at: u64, v: u64) {
+    for i in 0..8 { b[at + i] = (v >> (56 - 8 * i)).to_u8() }
+}
+pub fn put_u64_le(mut b: [u8], at: u64, v: u64) {
+    for i in 0..8 { b[at + i] = (v >> (8 * i)).to_u8() }
+}
+
+// ---- split and tokenize ---------------------------------------------------------------------------
+//
+// The iterators hand out SPANS (index pairs), not views, and take the text at each call:
+//
+//     Zig:   var it = std.mem.splitScalar(u8, s, ',');
+//            while (it.next()) |part| { ... }
+//     Blood: let it = awl.zig.split_scalar(',')
+//            while it.next(s) is .Some(r) { let part = s[r.a..r.b]; ... }
+//     Zig:   it.rest()          Blood: s[it.rest_from(s)..]
+//     Zig:   it.first()         Blood: let r = it.first(s); s[r.a..r.b]
+//
+// Why: in Blood a view returned by a call borrows EVERY argument of that call, so a part returned
+// by `it.next()` would freeze `it` (no second `next` while the first part is in use). A slice
+// `s[r.a..r.b]` borrows only `s`. `s` must be a name (a parameter, a local, a field path), since it
+// is written at each call.
+
+/// A range of a text: `s[r.a..r.b]`.
+@derive(Copy, Eq)
+pub struct Span { pub a: u64, pub b: u64 }
+pub fn Span.len(r: Span) -> u64 { r.b - r.a }
+
+/// What separates the parts: kind 0 one byte, 1 a sequence, 2 any byte of a set (at most 16 bytes).
+@derive(Copy)
+priv struct Delim { kind: u8, n: u64, d: [u8; 16] }
+
+priv fn delim(kind: u8, d: [u8]) -> Delim {
+    assert d.len() <= 16
+    let x = Delim { kind, n: d.len(), d: [0; 16] }
+    for i in 0..d.len() { x.d[i] = d[i] }
+    x
+}
+
+/// Where the next delimiter starts at or after `from` (`.None`: no more).
+priv fn Delim.find(x: Delim, s: [u8], from: u64) -> Option<u64> {
+    if x.kind == 0 { index_of_scalar_pos(s, from, x.d[0]) } else if x.kind == 1 { index_of_pos(s, from, x.d[0..x.n]) } else { index_of_any_pos(s, from, x.d[0..x.n]) }
+}
+
+/// Bytes the delimiter takes at `at` (0: `at` is not at one).
+priv fn Delim.width_at(x: Delim, s: [u8], at: u64) -> u64 {
+    if x.kind == 0 {
+        if s[at] == x.d[0] { 1 } else { 0 }
+    } else if x.kind == 1 {
+        if x.n > 0 && starts_with(s[at..], x.d[0..x.n]) { x.n } else { 0 }
+    } else {
+        if contains_byte(x.d[0..x.n], s[at]) { 1 } else { 0 }
+    }
+}
+
+/// std.mem.SplitIterator: every part between delimiters, empty ones included; a text with no
+/// delimiter is one part; an empty text is one empty part.
+@derive(Copy)
+pub struct Split {
+    /// Where the next part starts; `.None` once the last part was handed out.
+    pub index: Option<u64> = .Some(0)
+    delim: Delim
+}
+
+pub fn split_scalar(c: u8) -> Split { Split { delim: delim(0, [c]) } }
+pub fn split_seq(d: [u8]) -> Split { Split { delim: delim(1, d) } }
+pub fn split_any(set: [u8]) -> Split { Split { delim: delim(2, set) } }
+
+pub fn Split.next(mut it: Split, s: [u8]) -> Option<Span> {
+    let .Some(start) = it.index else { return .None }
+    if it.delim.find(s, start) is .Some(end) {
+        it.index = .Some(end + (if it.delim.kind == 1 { it.delim.n } else { 1 }))
+        .Some(Span { a: start, b: end })
+    } else {
+        it.index = .None
+        .Some(Span { a: start, b: s.len() })
+    }
+}
+
+/// `it.first()`: the first part; call it before any `next`.
+pub fn Split.first(mut it: Split, s: [u8]) -> Span {
+    it.next(s) ?? Span { a: 0, b: 0 }
+}
+
+/// `it.peek()`: the next part, not consumed.
+pub fn Split.peek(it: Split, s: [u8]) -> Option<Span> {
+    let c = it
+    c.next(s)
+}
+
+/// `it.rest()` is `s[it.rest_from(s)..]`: what is left, delimiters included (empty when done).
+pub fn Split.rest_from(it: Split, s: [u8]) -> u64 { it.index ?? s.len() }
+
+/// std.mem.TokenIterator: the non-empty parts between runs of delimiters.
+@derive(Copy)
+pub struct Tokens {
+    pub index: u64 = 0
+    delim: Delim
+}
+
+pub fn tokenize_scalar(c: u8) -> Tokens { Tokens { delim: delim(0, [c]) } }
+pub fn tokenize_any(set: [u8]) -> Tokens { Tokens { delim: delim(2, set) } }
+pub fn tokenize_seq(d: [u8]) -> Tokens { Tokens { delim: delim(1, d) } }
+
+/// `it.rest()` is `s[it.rest_from(s)..]`: what is left after the delimiters at the front.
+pub fn Tokens.rest_from(it: Tokens, s: [u8]) -> u64 {
+    let at = it.index
+    while at < s.len() {
+        let w = it.delim.width_at(s, at)
+        if w == 0 { break }
+        at += w
+    }
+    at
+}
+
+pub fn Tokens.next(mut it: Tokens, s: [u8]) -> Option<Span> {
+    let start = it.rest_from(s)
+    if start == s.len() {
+        it.index = start
+        return .None
+    }
+    let end = start
+    while end < s.len() && it.delim.width_at(s, end) == 0 { end += 1 }
+    it.index = end
+    .Some(Span { a: start, b: end })
+}
+
+pub fn Tokens.peek(it: Tokens, s: [u8]) -> Option<Span> {
+    let c = it
+    c.next(s)
+}
+
+// ---- parseInt --------------------------------------------------------------------------------------
+
+priv fn digit_of(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { .Some((c - '0').to_u64()) } else if c >= 'a' && c <= 'z' { .Some((c - 'a').to_u64() + 10) } else if c >= 'A' && c <= 'Z' { .Some((c - 'A').to_u64() + 10) } else { .None }
+}
+
+/// The magnitude of `s` in `base` (2..36; 0: by prefix 0x 0o 0b, else 10), at most `max`, as
+/// std.fmt.parseInt reads digits: underscores between digits are skipped; an empty text, a leading
+/// or trailing underscore or a foreign character is InvalidCharacter; too large is Overflow.
+priv fn parse_digits(s0: [u8], base0: u8, max: u64) -> u64 fails { awl.err.Err } {
+    if s0.len() == 0 { fail awl.err.Err { e: .InvalidCharacter } }
+    let s = s0
+    let base = base0.to_u64()
+    if base0 == 0 {
+        base = 10
+        if s.len() > 2 && s[0] == '0' {
+            let p = to_lower(s[1])
+            if p == 'b' { base = 2; s = s[2..] } else if p == 'o' { base = 8; s = s[2..] } else if p == 'x' { base = 16; s = s[2..] }
+        }
+    }
+    if s[0] == '_' || s[s.len() - 1] == '_' { fail awl.err.Err { e: .InvalidCharacter } }
+    let acc: u64 = 0
+    for c in s {
+        if c == '_' { continue }
+        let d = digit_of(c) ?? fail awl.err.Err { e: .InvalidCharacter }
+        if d >= base { fail awl.err.Err { e: .InvalidCharacter } }
+        if acc != 0 && acc > max / base { fail awl.err.Err { e: .Overflow } }
+        acc = acc * base
+        if d > max || acc > max - d { fail awl.err.Err { e: .Overflow } }
+        acc += d
+    }
+    acc
+}
+
+/// `std.fmt.parseInt(T, s, base)` for an unsigned T whose largest value is `max`
+/// (u8: 255, u16: 65535, u32: 4294967295; `parse_u64` for u64). A leading `+` is taken; `-0` is 0
+/// and any other negative number is Overflow. The text is read left to right and the first thing
+/// wrong decides the error, as in Zig.
+pub fn parse_uint(s: [u8], base: u8, max: u64) -> u64 fails { awl.err.Err } {
+    if s.len() == 0 { fail awl.err.Err { e: .InvalidCharacter } }
+    if s[0] == '+' { return parse_digits(s[1..], base, max)? }
+    // Zig reads a negative number digit by digit too: the first digit that is not 0 is Overflow,
+    // whatever follows it ("-1x" is Overflow, "-0x" in base 10 is InvalidCharacter).
+    if s[0] == '-' { return parse_digits(s[1..], base, 0)? }
+    parse_digits(s, base, max)?
+}
+
+pub fn parse_u64(s: [u8], base: u8) -> u64 fails { awl.err.Err } { parse_uint(s, base, std.u64.MAX)? }
+
+/// `std.fmt.parseInt(T, s, base)` for a signed T of `bits` bits (8, 16, 32, 64).
+pub fn parse_int(s: [u8], base: u8, bits: u64) -> i64 fails { awl.err.Err } {
+    if s.len() == 0 { fail awl.err.Err { e: .InvalidCharacter } }
+    let top: u64 = 1u64 << (bits - 1)
+    if s[0] == '-' {
+        let v = parse_digits(s[1..], base, top)?
+        if v == top { return if bits == 64 { std.i64.MIN } else { 0 - v.to_i64() } }
+        return 0 - v.to_i64()
+    }
+    let body = if s[0] == '+' { s[1..] } else { s }
+    parse_digits(body, base, top - 1)?.to_i64()
+}
+
+pub fn parse_i64(s: [u8], base: u8) -> i64 fails { awl.err.Err } { parse_int(s, base, 64)? }
+
+// ---- std.ascii --------------------------------------------------------------------------------------
+
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+pub fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+pub fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+pub fn is_alphabetic(c: u8) -> bool { is_upper(c) || is_lower(c) }
+pub fn is_alphanumeric(c: u8) -> bool { is_alphabetic(c) || is_digit(c) }
+pub fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+/// space, \t, \n, \r, vertical tab (0x0b), form feed (0x0c)
+pub fn is_whitespace(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+pub fn is_print(c: u8) -> bool { c >= 0x20 && c <= 0x7e }
+pub fn is_control(c: u8) -> bool { c < 0x20 || c == 0x7f }
+pub fn is_ascii(c: u8) -> bool { c < 0x80 }
+pub fn to_lower(c: u8) -> u8 { if is_upper(c) { c + 32 } else { c } }
+pub fn to_upper(c: u8) -> u8 { if is_lower(c) { c - 32 } else { c } }
+
+pub fn eql_ignore_case(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if to_lower(a[i]) != to_lower(b[i]) { return false } }
+    true
+}
+
+pub fn starts_with_ignore_case(h: [u8], p: [u8]) -> bool {
+    if p.len() > h.len() { return false }
+    eql_ignore_case(h[0..p.len()], p)
+}
+
+pub fn ends_with_ignore_case(h: [u8], s: [u8]) -> bool {
+    if s.len() > h.len() { return false }
+    eql_ignore_case(h[h.len() - s.len()..], s)
+}
+
+pub fn index_of_ignore_case_pos(h: [u8], start: u64, n: [u8]) -> Option<u64> {
+    if n.len() > h.len() { return .None }
+    if n.len() == 0 { return .Some(start) }
+    let last = h.len() - n.len()
+    let i = start
+    while i <= last {
+        if eql_ignore_case(h[i..i + n.len()], n) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn index_of_ignore_case(h: [u8], n: [u8]) -> Option<u64> { index_of_ignore_case_pos(h, 0, n) }
+
+/// `std.ascii.lowerString(out, s)`: `s` in lower case at the front of `out` (at least as long: an
+/// assert); returns the length, so the text is `out[0..n]`.
+pub fn lower_string(mut out: [u8], s: [u8]) -> u64 {
+    assert out.len() >= s.len()
+    for i in 0..s.len() { out[i] = to_lower(s[i]) }
+    s.len()
+}
+
+pub fn upper_string(mut out: [u8], s: [u8]) -> u64 {
+    assert out.len() >= s.len()
+    for i in 0..s.len() { out[i] = to_upper(s[i]) }
+    s.len()
+}
+
+/// The std.ascii.whitespace set, for `trim(s, awl.zig.WHITESPACE)`.
+pub const WHITESPACE: [u8; 6] = [' ', '\t', '\n', '\r', 0x0b, 0x0c]

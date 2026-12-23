@@ -1,0 +1,112 @@
+namespace awl.jint
+
+priv struct S1 {
+    n: u64
+    m: Option<u64>
+}
+
+/// Zig: parseFromSliceLeaky(struct { n: Int(u32), m: ?Int(u8) = null }, a, s, .{})
+priv fn parse_s1(s: [u8]) -> S1 fails { awl.err.Err } {
+    let sc = awl.js.Scanner.init_complete_input()
+    let key: Vec<u8> = []
+    let seen: u64 = 0
+    let r = S1 { n: 0, m: .None }
+    awl.js.object_begin(mut sc, s)?
+    while awl.js.next_field(mut sc, s, mut key)? {
+        if awl.zig.eql(key, "n") {
+            awl.js.once(mut seen, 0)?
+            r.n = Int.json_parse(mut sc, s, std.u32.MAX.to_u64())?.v
+        } else if awl.zig.eql(key, "m") {
+            awl.js.once(mut seen, 1)?
+            r.m = if awl.js.parse_null(mut sc, s)? { .None } else { .Some(Int.json_parse(mut sc, s, 255)?.v) }
+        } else {
+            fail awl.err.Err { e: .UnknownField }
+        }
+    }
+    if seen & 1 == 0 { fail awl.err.Err { e: .MissingField } }
+    awl.js.end_of_document(mut sc, s)?
+    r
+}
+
+priv struct S2 {
+    a: Vec<u8>
+    b: Option<Vec<u8>>
+    c: Vec<u8>
+}
+
+/// Zig: parseFromSliceLeaky(struct { a: Str, b: ?Str = null, c: Str = empty }, a, s, .{})
+priv fn parse_s2(s: [u8]) -> S2 fails { awl.err.Err } {
+    let sc = awl.js.Scanner.init_complete_input()
+    let key: Vec<u8> = []
+    let seen: u64 = 0
+    let r = S2 { a: [], b: .None, c: empty().v }
+    awl.js.object_begin(mut sc, s)?
+    while awl.js.next_field(mut sc, s, mut key)? {
+        if awl.zig.eql(key, "a") {
+            awl.js.once(mut seen, 0)?
+            r.a = Str.json_parse(mut sc, s)?.v
+        } else if awl.zig.eql(key, "b") {
+            awl.js.once(mut seen, 1)?
+            r.b = if awl.js.parse_null(mut sc, s)? { .None } else { .Some(Str.json_parse(mut sc, s)?.v) }
+        } else if awl.zig.eql(key, "c") {
+            awl.js.once(mut seen, 2)?
+            r.c = Str.json_parse(mut sc, s)?.v
+        } else {
+            fail awl.err.Err { e: .UnknownField }
+        }
+    }
+    if seen & 1 == 0 { fail awl.err.Err { e: .MissingField } }
+    awl.js.end_of_document(mut sc, s)?
+    r
+}
+
+test "Int: plain, quoted and .0 numbers; fractions refused" {
+    let u32max = std.u32.MAX.to_u64()
+    assert Int.parse("12", u32max) == .Some(12)
+    assert Int.parse("12.00", u32max) == .Some(12)
+    assert Int.parse("12.5", u32max) == .None
+    assert Int.parse("-1", u32max) == .None
+    let r = parse_s1("{\"n\":\"7\",\"m\":3.0}")?
+    assert r.n == 7
+    assert r.m == .Some(3)
+}
+
+test "Str: strings only" {
+    let r = parse_s2("{\"a\":\"x\\ny\"}")?
+    assert r.a.eq(b"x\ny")
+    assert r.b.is_none()
+    assert r.c.len() == 0
+    let e = try parse_s2("{\"a\":[1,2]}")
+    assert e.is_err()
+    if e is .Err(x) { assert x.e == .UnexpectedToken }
+}
+
+// Not in jint.zig: the edges awl-core.md lists for Int(T).parse, pinned against Zig 0.16
+// (scripts/js-ref.zig printed the same for each; section P of the corpus has more).
+test "Int: edges of parse" {
+    let m = std.u32.MAX.to_u64()
+    assert Int.parse("12.", m) == .Some(12) && Int.parse("12.000", m) == .Some(12)
+    assert Int.parse("12.0e1", m) == .None && Int.parse(".0", m) == .None && Int.parse("", m) == .None
+    assert Int.parse(" 12 ", m) == .Some(12) && Int.parse("\t12", m) == .None
+    assert Int.parse("+7", m) == .Some(7) && Int.parse("1_0", m) == .Some(10) && Int.parse("-0", m) == .Some(0)
+    assert Int.parse("4294967295", m) == .Some(4294967295) && Int.parse("4294967296", m) == .None
+    assert Int.parse("256", 255) == .None && Int.parse("255.0", 255) == .Some(255)
+    assert Int.parse("18446744073709551615", std.u64.MAX) == .Some(18446744073709551615)
+    assert Int.parse("18446744073709551616", std.u64.MAX) == .None
+    assert Int.parse("1e2", m) == .None && Int.parse("0x10", m) == .None && Int.parse("1.0.0", m) == .None
+}
+
+test "Int and Str: json_parse refuses other tokens, as jsonParse does" {
+    let sc = awl.js.Scanner.init_complete_input()
+    let a = try Int.json_parse(mut sc, "true", 255)
+    assert a == .Err(awl.err.Err { e: .UnexpectedToken })
+    let sc2 = awl.js.Scanner.init_complete_input()
+    let b = try Int.json_parse(mut sc2, "\"1\\u0032.0\"", 255)
+    assert b == .Ok(Int { v: 12 })
+    let sc3 = awl.js.Scanner.init_complete_input()
+    let c = try Int.json_parse(mut sc3, "12.5", 255)
+    assert c == .Err(awl.err.Err { e: .InvalidNumber })
+    let sc4 = awl.js.Scanner.init_complete_input()
+    let d = try Str.json_parse(mut sc4, "null")
+    assert d.is_err()
+}

@@ -1,0 +1,267 @@
+namespace awl.sys
+
+test "configPath: a relative or empty XDG_CONFIG_HOME is ignored" {
+    let a = awl.app.App.new()
+    let b: [u8; 100] = [0; 100]
+    let cases: [[str; 2]; 5] = [["XDG_CONFIG_HOME=/x", "/x/awl/a"], ["XDG_CONFIG_HOME=x", "/h/.config/awl/a"], ["XDG_CONFIG_HOME=./x", "/h/.config/awl/a"], ["XDG_CONFIG_HOME=", "/h/.config/awl/a"], ["A=b", "/h/.config/awl/a"]]
+    for c in cases {
+        set_envp(mut a, ["HOME=/h", c[0].clone()])
+        let n = config_path(a, mut b, "awl/a")
+        assert b[0..n].eq(c[1])
+    }
+    set_envp(mut a, ["HOME=h"])
+    assert config_path(a, mut b, "awl/a") == 0
+}
+
+test "systemTool: fixed folders, never PATH" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        set_envp(mut a, ["PATH=/nonexistent", "AWL_TOOL_DIR=/nonexistent2"])
+        let b: [u8; 100] = [0; 100]
+        let n = system_tool(a, "env", mut b) ?? 0
+        assert b[0..n].eq(b"/usr/bin/env")
+        assert b[n] == 0
+        assert system_tool(a, "awl-no-such-tool", mut b) == .None
+    }
+}
+
+test "childEnvp drops AWL_* but keeps the rest" {
+    let a = awl.app.App.new()
+    set_envp(mut a, ["AWL_KEY=secret", "PATH=/bin", "AWL_URL=http://x", "HOME=/home/u", "X=AWL_Y"])
+    let env = child_envp(a.sys.envp, 8)
+    assert env.n == 3
+    assert env.get(0).eq(b"PATH=/bin")
+    assert env.get(1).eq(b"HOME=/home/u")
+    assert env.get(2).eq(b"X=AWL_Y")
+    assert env.blob.eq(b"PATH=/bin\x00HOME=/home/u\x00X=AWL_Y\x00")
+    // entries that do not fit the caller's count are dropped
+    assert child_envp(a.sys.envp, 3).n == 2
+}
+
+test "getenv: first match, empty value, no prefix match" {
+    let a = awl.app.App.new()
+    set_envp(mut a, ["AB=1", "A=2", "A=3", "E=", "NOEQ"])
+    assert (getenv(a, "A") ?? awl.zig.b("")).eq(b"2")
+    assert (getenv(a, "AB") ?? awl.zig.b("")).eq(b"1")
+    assert getenv(a, "E").is_some() && (getenv(a, "E") ?? awl.zig.b("x")).len() == 0
+    assert getenv(a, "NOEQ").is_none()
+    assert getenv(a, "B").is_none()
+    // getenv_in borrows only the list: the value outlives writes to the rest of the App
+    let home = getenv_in(a.sys.envp, "AB") ?? awl.zig.b("")
+    a.sys.settle_at = 5
+    a.hooks.count += 1
+    assert home.eq(b"1")
+}
+
+test "z and zs terminate and cut" {
+    let b: [u8; 4] = [9; 4]
+    assert z(mut b, "ab") == 2
+    assert b[0..3].eq(b"ab\x00")
+    assert z(mut b, "abcdef") == 3
+    assert b.eq(b"abc\x00")
+    assert zs("hi").eq(b"hi\x00")
+}
+
+test "check maps errno and keeps it" {
+    provide { awl.os.Os } {
+        let r = try open("/nonexistent-awl/x", awl.os.O_RDONLY | awl.os.O_CLOEXEC, 0)
+        assert r == .Err(awl.err.Err { e: .NotFound })
+        assert last_errno() == awl.os.ENOENT
+        assert awl.os.errno_name(last_errno()) == "NOENT"
+        let r2 = try open("/proc/1/mem", awl.os.O_WRONLY | awl.os.O_CREAT | awl.os.O_EXCL, 384)
+        assert r2 == .Err(awl.err.Err { e: .Exists })
+        let four: [u8; 4] = [0; 4]
+        let r3 = try check(awl.os.L.read(-1, mut four))
+        assert r3 == .Err(awl.err.Err { e: .Sys })
+        assert last_errno() == awl.os.EBADF
+    }
+}
+
+test "pipe, write_all, read, read_into, read_file, exists" {
+    provide { awl.os.Os } {
+        let p = pipe(awl.os.O_CLOEXEC)?
+        write_all(p.w, "hello ")?
+        write_all(p.w, "world")?
+        let b: [u8; 64] = [0; 64]
+        let n = read(p.r, mut b)?
+        assert b[0..n].eq(b"hello world")
+        write_all(p.w, "abcdef")?
+        close(p.w)
+        let buf = awl.buf.Buf.init(4096)
+        buf.add(">")
+        assert read_into(mut buf, p.r, 4)? == 4
+        assert read_into(mut buf, p.r, 1 << 16)? == 2
+        assert read_into(mut buf, p.r, 1 << 16)? == 0
+        assert buf.items().eq(b">abcdef")
+        close(p.r)
+        assert exists("/proc/self/status") && !exists("/nonexistent-awl")
+        let big: [u8; 8] = [0; 8]
+        assert read_file("/proc/self/status", mut big)? == 8
+        assert big.eq(b"Name:\tbl") || big[0..5].eq(b"Name:")
+        assert rss_kb() > 0 && peak_rss_kb() >= rss_kb() / 2
+    }
+}
+
+test "clocks" {
+    provide { awl.os.Os } {
+        let t0 = now_ns()
+        sleep_ns(2000000)
+        assert now_ns() - t0 >= 2000000
+        assert wall_sec() > 1700000000
+        assert wall_ms() / 1000 - wall_sec() <= 1
+    }
+}
+
+test "isatty and the window size defaults off a terminal" {
+    provide { awl.os.Os } {
+        let p = pipe(awl.os.O_CLOEXEC)?
+        assert !isatty(p.r)
+        close(p.r)
+        close(p.w)
+        assert term_rows() >= 1 && term_cols() >= 1
+    }
+}
+
+test "tick, event and settle hooks run through awl.hooks, not re-entered" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        maybe_tick(mut a)
+        key_tick(mut a)
+        assert a.hooks.count == 0
+        a.sys.tick = .Count
+        maybe_tick(mut a)
+        assert a.hooks.count == 1
+        maybe_tick(mut a) // within tick_ms: not again
+        assert a.hooks.count == 1
+        key_tick(mut a)
+        assert a.hooks.count == 2
+        a.sys.in_tick = true
+        key_tick(mut a)
+        assert a.hooks.count == 2
+        a.sys.in_tick = false
+
+        assert run_event(mut a)
+        assert event_poll(a).fd == -1
+        a.sys.event = .Count
+        a.sys.event_fd = 7
+        assert event_poll(a).fd == 7 && event_poll(a).events == awl.os.POLLIN
+        assert run_event(mut a) && a.hooks.count == 3
+        a.sys.in_event = true
+        assert event_poll(a).fd == -1
+        assert run_event(mut a) && a.hooks.count == 3
+
+        assert settle_ms(a, 500) == 500 && settle_ms(a, -1) == -1
+        a.sys.settle = .Count
+        a.sys.settle_at = now_ns() + 50 * 1000000
+        let left = settle_ms(a, -1)
+        assert left > 0 && left <= 51
+        assert settle_ms(a, 5) == 5
+        settle_due(mut a)
+        assert a.hooks.count == 3
+        a.sys.settle_at = 1
+        assert settle_ms(a, 500) == 1
+        settle_due(mut a)
+        assert a.hooks.count == 4
+    }
+}
+
+test "signals: SIGINT arrives on sigfd; catch_quit widens it; a child unblocks" {
+    provide { awl.os.Os } {
+        // in a child: the test runner's own signal mask stays as it was
+        let pid = awl.os.L.fork()
+        assert pid >= 0
+        if pid == 0 {
+            let a = awl.app.App.new()
+            setup_signals(mut a)
+            if a.sys.sigfd < 0 { awl.os.L.exit_now(10) }
+            let _ = awl.os.L.kill(awl.os.L.getpid(), awl.os.SIGINT)
+            let fds: [awl.os.PollFd; 1] = [awl.os.PollFd.in_(a.sys.sigfd)]
+            if awl.os.L.poll(mut fds, 1000) != 1 { awl.os.L.exit_now(11) }
+            drain_signals(mut a) // SIGINT only: consumed, no exit
+            if awl.os.L.poll(mut fds, 0) != 0 { awl.os.L.exit_now(12) }
+            catch_quit(mut a, .Count)
+            if a.sys.on_quit != .Count { awl.os.L.exit_now(13) }
+            let _ = awl.os.L.kill(awl.os.L.getpid(), awl.os.SIGTERM)
+            if awl.os.L.poll(mut fds, 1000) != 1 { awl.os.L.exit_now(14) }
+            drain_signals(mut a) // runs on_quit, exits 128+15
+            awl.os.L.exit_now(15)
+        }
+        let st = wait_pid(pid)
+        assert awl.os.WIFEXITED(st)
+        assert awl.os.WEXITSTATUS(st) == 143
+
+        // unblock_all in a forked child: a blocked SIGTERM then kills it
+        let pid2 = awl.os.L.fork()
+        if pid2 == 0 {
+            let a = awl.app.App.new()
+            setup_signals(mut a)
+            catch_quit(mut a, .None)
+            unblock_all()
+            let _ = awl.os.L.kill(awl.os.L.getpid(), awl.os.SIGTERM)
+            sleep_ns(1000000000)
+            awl.os.L.exit_now(0)
+        }
+        let st2 = wait_pid(pid2)
+        assert awl.os.WIFSIGNALED(st2) && awl.os.WTERMSIG(st2) == awl.os.SIGTERM
+    }
+}
+
+test "watch_resize: SIGWINCH is read from winch_fd and runs the hook" {
+    provide { awl.os.Os } {
+        let pid = awl.os.L.fork()
+        if pid == 0 {
+            let a = awl.app.App.new()
+            watch_resize(mut a, .Count)
+            if a.sys.winch_fd < 0 { awl.os.L.exit_now(10) }
+            let _ = awl.os.L.kill(awl.os.L.getpid(), awl.os.SIGWINCH)
+            let fds: [awl.os.PollFd; 1] = [awl.os.PollFd.in_(a.sys.winch_fd)]
+            if awl.os.L.poll(mut fds, 1000) != 1 { awl.os.L.exit_now(11) }
+            drain_resize(mut a)
+            if a.hooks.count != 1 { awl.os.L.exit_now(12) }
+            if awl.os.L.poll(mut fds, 0) != 0 { awl.os.L.exit_now(13) }
+            awl.os.L.exit_now(0)
+        }
+        assert wait_pid(pid) == 0
+    }
+}
+
+test "fork, execve with an argv and a filtered environment, wait" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        set_envp(mut a, ["AWL_KEY=secret", "KEEP=yes", "PATH=/usr/bin:/bin"])
+        let p = pipe(awl.os.O_CLOEXEC)?
+        let argv = Args.of(["sh", "-c", "echo \"$$KEEP|$$AWL_KEY|$$0\"; exit 3"])
+        let envp = child_envp(a.sys.envp, 64)
+        let pid = awl.os.L.fork()
+        assert pid >= 0
+        if pid == 0 {
+            let _ = awl.os.L.dup2(p.w, 1)
+            let _ = execve("/bin/sh", argv, envp)
+            awl.os.L.exit_now(127)
+        }
+        close(p.w)
+        let b: [u8; 64] = [0; 64]
+        let n = read(p.r, mut b)?
+        close(p.r)
+        assert b[0..n].eq(b"yes||sh\n")
+        let st = wait_pid(pid)
+        assert awl.os.WIFEXITED(st) && awl.os.WEXITSTATUS(st) == 3
+
+        // a path that is not there: execve returns, errno says why
+        let pid2 = awl.os.L.fork()
+        if pid2 == 0 {
+            let _ = execve("/nonexistent-awl/sh", argv, envp)
+            awl.os.L.exit_now(if awl.os.L.errno() == awl.os.ENOENT { 127 } else { 1 })
+        }
+        assert awl.os.WEXITSTATUS(wait_pid(pid2)) == 127
+    }
+}
+
+test "os_args and os_environ read the real process" {
+    provide { awl.os.Os } {
+        let args = os_args()
+        assert args.len() >= 1 && args[0].len() > 0
+        let env = os_environ()
+        assert env.len() == awl.os.L.env_count().to_u64()
+    }
+}

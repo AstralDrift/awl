@@ -1,0 +1,6 @@
+/// awl.diff: STUB. The port of src/diff.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.diff
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

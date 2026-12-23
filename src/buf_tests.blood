@@ -1,0 +1,176 @@
+namespace awl.buf
+
+test "escape test" {
+    let b = Buf.init(4096)
+    str_(mut b, b"a\"b\\\n\x01\xff\xe2\x82\xac")
+    assert b.items().eq(b"\"a\\\"b\\\\\\n\\u0001\xef\xbf\xbd\xe2\x82\xac\"")
+}
+
+test "escape: control bytes, DEL, and every way a sequence can be wrong" {
+    let b = Buf.init(4096)
+    escape(mut b, b"\x00\x08\x0b\x0c\x1f\x7f/\r\t")
+    assert b.items().eq(b"\\u0000\\u0008\\u000b\\u000c\\u001f\\u007f/\\r\\t")
+    b.reset()
+    // overlong, surrogate, past U+10FFFF, a lone continuation, a sequence cut by the end
+    escape(mut b, b"\xc0\x80|\xed\xa0\x80|\xf4\x90\x80\x80|\x80|\xe2\x82")
+    assert b.items().eq(b"\xef\xbf\xbd\xef\xbf\xbd|\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd|\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd|\xef\xbf\xbd|\xef\xbf\xbd\xef\xbf\xbd")
+    b.reset()
+    escape(mut b, b"\xf0\x9f\x98\x80\xc3\xa9")
+    assert b.items().eq(b"\xf0\x9f\x98\x80\xc3\xa9")
+}
+
+test "a buffer made for no bytes still takes text" {
+    let b = Buf.init(0)
+    b.add("")
+    b.add("x")
+    assert b.items().eq(b"x")
+    assert b.cap == 4096
+}
+
+test "truncate keeps content below n" {
+    let b = Buf.init(1 << 20)
+    let big: Vec<u8> = Vec.filled(200 * 1024, 'x')
+    b.add(big)
+    assert b.len() == 200 * 1024
+    b.truncate(10)
+    assert b.len() == 10
+    b.add("yz")
+    assert b.items().eq(b"xxxxxxxxxxyz")
+    // memory went back
+    assert b.data.cap() < 64 * 1024
+}
+
+test "print: long output is kept whole" {
+    let b = Buf.init(1 << 16)
+    let y: Vec<u8> = Vec.filled(5000, 'y')
+    b.print("<{s}>", [.S(y)])
+    assert b.len() == 5002
+    assert b.items()[5001..].eq(b">")
+}
+
+test "print: {s} and {d} write what std.fmt writes" {
+    let b = Buf.init(4096)
+    let lit = "lit"
+    let part = "{d} {{x}}"
+    let neg: i32 = -7
+    let big: u64 = std.u64.MAX
+    b.print("{{\"a\":\"{s}\",\"b\":{d}}} {s}|{d}|{d}|{s}", [.S(lit), .I(neg.to_i64()), .S(part), .U(big), .U(0), .S("")])
+    assert b.items().eq(b"{\"a\":\"lit\",\"b\":-7} {d} {{x}}|18446744073709551615|0|")
+    b.reset()
+    b.print("no placeholder", [])
+    b.print(" {d: >4} {x} {s}", [.U(5), .U(255), .S(lit)])
+    assert b.items().eq(b"no placeholder    5 ff lit")
+    let small = Buf.init(1)
+    let _ = small.extend(small.cap - 5)
+    small.print("{s}{s}", [.S("abc"), .S("defg")])
+    assert small.items()[small.cap - 5..].eq(b"abcde")
+    assert small.full()
+}
+
+test "print: the other placeholders awl uses" {
+    let b = Buf.init(4096)
+    b.print("{d:0>2}:{d:0>2} {d:0>4} {x:0>4} {X:0>2} {o:0>4} {b} {c}{c} {u}", [.U(3), .U(45), .U(7), .U(0xab), .U(0xab), .U(420), .U(5), .C('h'), .U('i'), .U(0x20ac)])
+    assert b.items().eq(b"03:45 0007 00ab AB 0644 101 hi \xe2\x82\xac")
+    b.reset()
+    b.print("[{s:<6}][{s:>6}][{s:^6}][{d:>6}][{d: >3}][{s:<4}]", [.S("ab"), .S("ab"), .S("ab"), .I(-12), .U(1234), .S("toolong")])
+    assert b.items().eq(b"[ab    ][    ab][  ab  ][   -12][1234][toolong]")
+    b.reset()
+    b.print("{d:.1} {d:.2} {d:.0} {d}", [.F(2.25), .F(3.14159), .F(7.0), .I(std.i64.MIN)])
+    assert b.items().eq(b"2.3 3.14 7 -9223372036854775808")
+    b.reset()
+    // Zig 0.16 (run): a width counts BYTES; a signed integer that is not negative gets a plus sign
+    // when a width is given; {u} is never padded
+    b.print("[{s:<3}] [{d:0>2}] [{d:0>2}] [{d:0>4}] [{d:0>2}] [{d}] [{d: >4}] [{u:>3}]", [.S(b"\xc3\xa9"), .I(5), .U(5), .I(-5), .I(0), .I(5), .I(7), .U('A')])
+    assert b.items().eq(b"[\xc3\xa9 ] [+5] [05] [00-5] [+0] [5] [  +7] [A]")
+}
+
+test "extend, tail_mut, set_len, full, free" {
+    let b = Buf.init(8192)
+    b.add("head")
+    let k = b.extend(6)
+    assert k == 6 && b.len() == 10
+    std.slice.fill(mut b.tail_mut(k), 'z')
+    b.truncate(b.len() - (k - 2))
+    assert b.items().eq(b"headzz")
+    b.set_len(2)
+    assert b.items().eq(b"he")
+    b.set_len(4)
+    assert b.items().eq(b"he\x00\x00")
+    let m = b.items_mut()
+    m[0] = 'H'
+    b.set(1, 'E')
+    assert b.items()[1] == 'E'
+    assert b.items()[0] == 'H'
+    assert b.extend(1 << 20) == 8192 - 4
+    assert b.full()
+    b.byte('x')
+    b.add("more")
+    assert b.len() == 8192
+    b.free()
+    assert b.len() == 0 && b.cap == 8192 && !b.full()
+    b.add("again")
+    assert b.items().eq(b"again")
+}
+
+test "buf_print, buf_print_z, format" {
+    let pb: [u8; 16] = [0; 16]
+    let n = buf_print(mut pb, "{s}/{d}", [.S("/tmp"), .U(42)])?
+    assert pb[0..n].eq(b"/tmp/42")
+    let r = try buf_print(mut pb, "{s}", [.S("seventeen bytes!!")])
+    assert r == .Err(awl.err.Err { e: .NoSpaceLeft })
+    let z = buf_print_z(mut pb, "{s}", [.S("fifteen bytes!!")])?
+    assert z == 15 && pb[15] == 0
+    let r2 = try buf_print_z(mut pb, "{s}", [.S("sixteen bytes!!!")])
+    assert r2.is_err()
+    assert format("{s}-{d}", [.S("a"), .I(-1)]).eq(b"a--1")
+}
+
+test "utf8_decode is strict" {
+    assert utf8_decode(b"a") == .Some(97)
+    assert utf8_decode(b"\xe2\x82\xac") == .Some(0x20ac)
+    assert utf8_decode(b"\xf0\x9f\x98\x80") == .Some(0x1f600)
+    assert utf8_decode(b"\xc0\x80") == .None
+    assert utf8_decode(b"\xe0\x80\x80") == .None
+    assert utf8_decode(b"\xed\xa0\x80") == .None
+    assert utf8_decode(b"\xf4\x90\x80\x80") == .None
+    assert utf8_decode(b"\xe2\x28\xa1") == .None
+    assert utf8_seq_len(0x80) == 0 && utf8_seq_len(0xf8) == 0 && utf8_seq_len(0xf4) == 4
+}
+
+priv fn f4(v: f64) -> Vec<u8> { format("{d:.1} {d:.2} {d:.0} {d}", [.F(v), .F(v), .F(v), .F(v)]) }
+
+// every line is what Zig 0.16 printed for the same value and format
+test "print: floats as std.fmt writes them" {
+    assert f4(2.25).eq(b"2.3 2.25 2 2.25")
+    assert f4(2.35).eq(b"2.4 2.35 2 2.35")
+    assert f4(0.05).eq(b"0.1 0.05 0 0.05")
+    assert f4(0.15).eq(b"0.2 0.15 0 0.15")
+    assert f4(1.005).eq(b"1.0 1.01 1 1.005")
+    assert f4(2.5).eq(b"2.5 2.50 3 2.5")
+    assert f4(3.14159).eq(b"3.1 3.14 3 3.14159")
+    assert f4(7.0).eq(b"7.0 7.00 7 7")
+    assert f4(0.0).eq(b"0.0 0.00 0 0")
+    assert f4(99.95).eq(b"100.0 99.95 100 99.95")
+    assert f4(1234.5678).eq(b"1234.6 1234.57 1235 1234.5678")
+    assert f4(0.125).eq(b"0.1 0.13 0 0.125")
+    assert f4(0.375).eq(b"0.4 0.38 0 0.375")
+    assert f4(1e-7).eq(b"0.0 0.00 0 0.0000001")
+    assert f4(123456789.125).eq(b"123456789.1 123456789.13 123456789 123456789.125")
+    assert f4(-2.25).eq(b"-2.3 -2.25 -2 -2.25")
+    assert f4(-0.04).eq(b"-0.0 -0.04 -0 -0.04")
+    assert f4(1.0 / 3.0).eq(b"0.3 0.33 0 0.3333333333333333")
+    assert f4(2.675).eq(b"2.7 2.68 3 2.675")
+    assert f4(1e21).eq(b"1000000000000000000000.0 1000000000000000000000.00 1000000000000000000000 1000000000000000000000")
+    assert f4(123456789012345680.0).eq(b"123456789012345680.0 123456789012345680.00 123456789012345680 123456789012345680")
+    assert f4(0.000123456).eq(b"0.0 0.00 0 0.000123456")
+    assert f4(9.995).eq(b"10.0 10.00 10 9.995")
+    assert f4(0.5).eq(b"0.5 0.50 1 0.5")
+    assert f4(1.5).eq(b"1.5 1.50 2 1.5")
+    assert f4(0.95).eq(b"1.0 0.95 1 0.95")
+    assert f4(0.994).eq(b"1.0 0.99 1 0.994")
+    assert f4(999.9999).eq(b"1000.0 1000.00 1000 999.9999")
+    let z: f64 = 0.0
+    assert format("{d} {d} {d} {d:.4}", [.F(1.0 / z), .F(-1.0 / z), .F(std.f64.NAN), .F(0.01234)]).eq(b"inf -inf nan 0.0123")
+    // Zig writes a NaN's sign: a run-time 0.0 / 0.0 on x86-64 has it set and prints "-nan" there too
+    assert format("{d} {d}", [.F(std.f64.from_bits(0xfff8000000000000)), .F(std.f64.from_bits(0x7ff8000000000000))]).eq(b"-nan nan")
+}

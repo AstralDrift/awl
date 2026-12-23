@@ -1,0 +1,65 @@
+/// awl.jint: port of src/jint.zig. Integers and strings for typed JSON parses without std.json's
+/// float fallback: `Int` accepts 12, "12" and 12.0 / 12.00 (models write all three); `Str` is a
+/// JSON string and nothing else (std.json's own `[]const u8` would also take an array of byte
+/// numbers: `awl.js.parse_string`).
+///
+/// What differs from Zig, and why:
+/// - `Int(T)` was a type made per integer type; here it is one struct holding a `u64`, and the
+///   type's largest value is an argument: `Int(u32).parse(s)` is `awl.jint.Int.parse(s,
+///   std.u32.MAX.to_u64())`, `Int(usize)` and `Int(u64)` pass `std.u64.MAX`, `Int(u8)` passes 255.
+///   awl uses only unsigned ones (u8, u32, u64, usize).
+/// - `jsonParse(a, source, o)` is `json_parse(mut sc, s)`: the scanner and the text it reads
+///   (awl.js). `o.max_value_len` is the text's length, as parseFromSliceLeaky sets it.
+/// - `Str.v` is an owner (`Vec<u8>`), not a slice of the input or of an arena.
+/// - `empty` is a function: a constant cannot hold a `Vec`.
+namespace awl.jint
+
+pub struct State {}
+pub fn new_state() -> State { State {} }
+
+/// Zig: `Int(T)`; `v` is at most the `max` it was parsed with.
+@derive(Copy, Eq)
+pub struct Int {
+    pub v: u64
+}
+
+pub fn Int.json_parse(mut sc: awl.js.Scanner, s: [u8], max: u64) -> Int fails { awl.err.Err } {
+    let val: Vec<u8> = []
+    let tok = sc.next_alloc_max(s, mut val, s.len())?
+    match tok {
+        .number(_) | .allocated_number | .string(_) | .allocated_string => {},
+        _ => fail awl.err.Err { e: .UnexpectedToken }
+    }
+    let v = Int.parse(awl.js.text(s, tok, val), max) ?? fail awl.err.Err { e: .InvalidNumber }
+    Int { v }
+}
+
+pub fn Int.parse(s0: [u8], max: u64) -> Option<u64> {
+    let s = awl.zig.trim(s0, " ")
+    if awl.zig.index_of_scalar(s, '.') is .Some(dot) { // 12.0 -> 12; 12.5 is not an integer
+        for c in s[dot + 1..] { if c != '0' { return .None } }
+        s = s[0..dot]
+    }
+    let v = awl.zig.parse_uint(s, 10, max) ?? return .None
+    return .Some(v)
+}
+
+/// A JSON string field. std.json would also accept an array of byte numbers for a
+/// []const u8, which instantiates its integer parser and with it the f128 fallback.
+pub struct Str {
+    pub v: Vec<u8>
+}
+
+pub fn Str.json_parse(mut sc: awl.js.Scanner, s: [u8]) -> Str fails { awl.err.Err } {
+    let val: Vec<u8> = []
+    let tok = sc.next_alloc_max(s, mut val, s.len())?
+    match tok {
+        .string(r) => { for c in s[r.a..r.b] { val.push(c) } },
+        .allocated_string => {},
+        _ => fail awl.err.Err { e: .UnexpectedToken }
+    }
+    Str { v: move val }
+}
+
+/// Zig: `pub const empty = Str{ .v = "" };`
+pub fn empty() -> Str { Str { v: [] } }

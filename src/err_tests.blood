@@ -1,0 +1,46 @@
+namespace awl.err
+
+priv fn fails_with(e: E) -> u64 fails { Err } {
+    if e == .Sys { return 1 }
+    fail Err { e }
+}
+priv fn opt(e: E) -> Option<u64> {
+    let x = fails_with(e) ?? return .None
+    .Some(x + 1)
+}
+priv fn switch_(e: E) -> u64 {
+    fails_with(e) catch { Err { e } => match e { .Cancel => 10, .NotFound => 20, _ => 30 } }
+}
+priv fn rethrow(e: E) -> u64 fails { Err } {
+    let v = fails_with(e) catch { Err { e } => if e == .Cancel { 0 } else { fail Err { e: .Sys } } }
+    v
+}
+
+test "names are the Zig spelling" {
+    assert name(.TlsCertificateNotVerified) == "TlsCertificateNotVerified"
+    assert name(.Sys) == "Sys"
+    assert name(.NoSpaceLeft) == "NoSpaceLeft"
+}
+
+test "errno maps as sys.check did" {
+    assert from_errno(awl.os.EINTR) == .Interrupted
+    assert from_errno(awl.os.ENOENT) == .NotFound
+    assert from_errno(awl.os.EEXIST) == .Exists
+    assert from_errno(awl.os.EACCES) == .Access
+    assert from_errno(awl.os.EPERM) == .Access
+    assert from_errno(awl.os.ENOSPC) == .Sys
+}
+
+test "the idioms: ?, ??, catch-switch, try" {
+    assert opt(.Sys) == .Some(2)
+    assert opt(.Timeout) == .None
+    assert switch_(.Cancel) == 10 && switch_(.NotFound) == 20 && switch_(.Busy) == 30 && switch_(.Sys) == 1
+    let r = try fails_with(.Closed)
+    match r {
+        .Ok(_) => assert false
+        .Err(x) => assert x.e == .Closed
+    }
+    assert rethrow(.Cancel)? == 0
+    let r2 = try rethrow(.Busy)
+    assert r2 == .Err(Err { e: .Sys })
+}

@@ -1,0 +1,483 @@
+namespace awl.js
+
+// ---- the dump scripts/js-ref.zig prints, made with awl.js (the corpus tests compare the two) ---------
+
+priv fn hx(mut o: Vec<u8>, s: [u8]) {
+    for c in s {
+        o.push(HEX[(c >> 4).to_u64()])
+        o.push(HEX[(c & 15).to_u64()])
+    }
+}
+
+priv fn lit(mut o: Vec<u8>, s: [u8]) {
+    for c in s { o.push(c) }
+}
+
+priv fn dec(mut o: Vec<u8>, n: u64) {
+    let t = awl.buf.format("{d}", [.U(n)])
+    lit(mut o, t)
+}
+
+priv fn errn(mut o: Vec<u8>, x: awl.err.Err) {
+    o.push('!')
+    lit(mut o, awl.err.name(x.e))
+}
+
+priv fn unhex(h: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < h.len() {
+        out.push(((hex_value(h[i]) ?? 0) * 16 + (hex_value(h[i + 1]) ?? 0)).to_u8())
+        i += 2
+    }
+    out
+}
+
+priv fn tag_name(t: TokenType) -> str {
+    match t {
+        .object_begin => "object_begin",
+        .object_end => "object_end",
+        .array_begin => "array_begin",
+        .array_end => "array_end",
+        .true_ => "true",
+        .false_ => "false",
+        .null_ => "null",
+        .number => "number",
+        .string => "string",
+        .end_of_document => "end_of_document"
+    }
+}
+
+/// One token as the dump writes it; true at the end of the document.
+priv fn dump_token(mut o: Vec<u8>, s: [u8], tok: Token, val: [u8]) -> bool {
+    match tok {
+        .object_begin => o.push('{'),
+        .object_end => o.push('}'),
+        .array_begin => o.push('['),
+        .array_end => o.push(']'),
+        .true_ => o.push('t'),
+        .false_ => o.push('f'),
+        .null_ => o.push('n'),
+        .number(r) => {
+            o.push('N')
+            hx(mut o, s[r.a..r.b])
+        },
+        .allocated_number => {
+            o.push('M')
+            hx(mut o, val)
+        },
+        .string(r) => {
+            o.push('S')
+            hx(mut o, s[r.a..r.b])
+        },
+        .allocated_string => {
+            o.push('A')
+            hx(mut o, val)
+        },
+        .partial_string(r) => {
+            o.push('p')
+            hx(mut o, s[r.a..r.b])
+        },
+        .partial_string_escaped(e) => {
+            o.push('e')
+            hx(mut o, e.b[0..e.n])
+        },
+        .end_of_document => { return true }
+    }
+    false
+}
+
+priv struct Typed {
+    a: Vec<u8>
+    n: Option<u64>
+    b: bool
+    l: Option<Vec<Vec<u8>>>
+    ox: Vec<u8>
+    oy: Option<u64>
+    s: Option<Vec<u8>>
+}
+
+/// js-ref.zig's `T`, parsed the way the header of js.blood says a typed parse is written.
+priv fn typed_parse(s: [u8], ignore: bool) -> Typed fails { awl.err.Err } {
+    let sc = Scanner.init_complete_input()
+    let t = Typed { a: [], n: .None, b: false, l: .None, ox: [], oy: .None, s: .None }
+    let key: Vec<u8> = []
+    let seen: u64 = 0
+    object_begin(mut sc, s)?
+    while next_field(mut sc, s, mut key)? {
+        if awl.zig.eql(key, "a") {
+            once(mut seen, 0)?
+            t.a = awl.jint.Str.json_parse(mut sc, s)?.v
+        } else if awl.zig.eql(key, "n") {
+            once(mut seen, 1)?
+            t.n = if parse_null(mut sc, s)? { .None } else { .Some(awl.jint.Int.json_parse(mut sc, s, std.u32.MAX.to_u64())?.v) }
+        } else if awl.zig.eql(key, "b") {
+            once(mut seen, 2)?
+            t.b = parse_bool(mut sc, s)?
+        } else if awl.zig.eql(key, "l") {
+            once(mut seen, 3)?
+            if parse_null(mut sc, s)? {
+                t.l = .None
+            } else {
+                array_begin(mut sc, s)?
+                let v: Vec<Vec<u8>> = []
+                while array_next(mut sc, s)? {
+                    let it = awl.jint.Str.json_parse(mut sc, s)?
+                    v.push(move it.v)
+                }
+                t.l = .Some(move v)
+            }
+        } else if awl.zig.eql(key, "o") {
+            once(mut seen, 4)?
+            let seen_o: u64 = 0
+            let k2: Vec<u8> = []
+            object_begin(mut sc, s)?
+            while next_field(mut sc, s, mut k2)? {
+                if awl.zig.eql(k2, "x") {
+                    once(mut seen_o, 0)?
+                    t.ox = awl.jint.Str.json_parse(mut sc, s)?.v
+                } else if awl.zig.eql(k2, "y") {
+                    once(mut seen_o, 1)?
+                    t.oy = if parse_null(mut sc, s)? { .None } else { .Some(awl.jint.Int.json_parse(mut sc, s, 255)?.v) }
+                } else if ignore {
+                    sc.skip_value(s)?
+                } else {
+                    fail awl.err.Err { e: .UnknownField }
+                }
+            }
+        } else if awl.zig.eql(key, "s") {
+            once(mut seen, 5)?
+            t.s = if parse_null(mut sc, s)? { .None } else { .Some(parse_string(mut sc, s)?) }
+        } else if ignore {
+            sc.skip_value(s)?
+        } else {
+            fail awl.err.Err { e: .UnknownField }
+        }
+    }
+    if seen & 1 == 0 { fail awl.err.Err { e: .MissingField } }
+    end_of_document(mut sc, s)?
+    t
+}
+
+priv fn dump_typed(mut o: Vec<u8>, s: [u8], ignore: bool) {
+    let r = try typed_parse(s, ignore)
+    match r {
+        .Err(x) => errn(mut o, x),
+        .Ok(t) => {
+            if !ignore {
+                lit(mut o, "ok")
+                return
+            }
+            lit(mut o, "a=")
+            hx(mut o, t.a)
+            lit(mut o, ";n=")
+            if t.n is .Some(n) { dec(mut o, n) } else { o.push('-') }
+            lit(mut o, if t.b { ";b=1" } else { ";b=0" })
+            lit(mut o, ";l=")
+            if t.l is .Some(l) {
+                for x in l {
+                    hx(mut o, x)
+                    o.push('/')
+                }
+            } else {
+                o.push('-')
+            }
+            lit(mut o, ";ox=")
+            hx(mut o, t.ox)
+            lit(mut o, ";oy=")
+            if t.oy is .Some(n) { dec(mut o, n) } else { o.push('-') }
+            lit(mut o, ";s=")
+            if t.s is .Some(x) { hx(mut o, x) } else { o.push('-') }
+        }
+    }
+}
+
+/// std.json.parseFromSliceLeaky([]const u8, a, s, .{})
+priv fn whole_string(s: [u8]) -> Vec<u8> fails { awl.err.Err } {
+    let sc = Scanner.init_complete_input()
+    let v = parse_string(mut sc, s)?
+    end_of_document(mut sc, s)?
+    v
+}
+
+/// The line js-ref.zig prints for `s`.
+priv fn dump(s: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    // A: validate
+    lit(mut o, if validate(s) { "v1 " } else { "v0 " })
+    // B: whole tokens (next_alloc), the cursor after each
+    let sc = Scanner.init_complete_input()
+    let val: Vec<u8> = []
+    let done = false
+    while !done {
+        let r = try sc.next_alloc(s, mut val)
+        match r {
+            .Err(x) => {
+                errn(mut o, x)
+                o.push('@')
+                dec(mut o, sc.cursor)
+                done = true
+            },
+            .Ok(tok) => {
+                if dump_token(mut o, s, tok, val) {
+                    lit(mut o, "E@")
+                    dec(mut o, sc.cursor)
+                    done = true
+                } else {
+                    o.push('@')
+                    dec(mut o, sc.cursor)
+                    o.push(',')
+                }
+            }
+        }
+    }
+    // C: the pieces next() gives
+    o.push(' ')
+    let sc2 = Scanner.init_complete_input()
+    done = false
+    while !done {
+        let r = try sc2.next(s)
+        match r {
+            .Err(x) => {
+                errn(mut o, x)
+                o.push('@')
+                dec(mut o, sc2.cursor)
+                done = true
+            },
+            .Ok(tok) => {
+                if dump_token(mut o, s, tok, val) {
+                    o.push('E')
+                    done = true
+                } else {
+                    o.push(',')
+                }
+            }
+        }
+    }
+    // D: skip_value from the start, then what is next
+    lit(mut o, " K")
+    let sc3 = Scanner.init_complete_input()
+    let pk = try sc3.peek_next_token_type(s)
+    match pk {
+        .Err(x) => errn(mut o, x),
+        .Ok(_) => {
+            let sk = try sc3.skip_value(s)
+            if sk is .Err(x) {
+                errn(mut o, x)
+                o.push('@')
+                dec(mut o, sc3.cursor)
+            } else {
+                o.push('@')
+                dec(mut o, sc3.cursor)
+                o.push('h')
+                dec(mut o, sc3.stack_height())
+                let p2 = try sc3.peek_next_token_type(s)
+                match p2 {
+                    .Ok(tt) => lit(mut o, tag_name(tt)),
+                    .Err(x) => errn(mut o, x)
+                }
+            }
+        }
+    }
+    // E: the typed parser
+    lit(mut o, " T:")
+    dump_typed(mut o, s, true)
+    lit(mut o, " u:")
+    dump_typed(mut o, s, false)
+    // F: the J reader
+    lit(mut o, " G:")
+    let g = get(s, "a")
+    if g is .Some(x) { hx(mut o, x) } else { o.push('-') }
+    lit(mut o, " g:")
+    let gs: Option<Vec<u8>> = if g is .Some(x) { str_(x) } else { .None }
+    if gs is .Some(x) { hx(mut o, x) } else { o.push('-') }
+    lit(mut o, " I:")
+    let jo = J.open(s, true)
+    if jo is .Some(j0) {
+        let j = j0
+        while j.item(s) is .Some(r) {
+            hx(mut o, s[r.a..r.b])
+            o.push('/')
+        }
+    } else {
+        o.push('-')
+    }
+    // G: std.json's own string, and the writer
+    lit(mut o, " Y:")
+    let y = try whole_string(s)
+    match y {
+        .Ok(x) => hx(mut o, x),
+        .Err(x) => errn(mut o, x)
+    }
+    let w: Vec<u8> = []
+    encode_json_string(mut w, s, false)
+    lit(mut o, " W:")
+    if w.len() == s.len() + 2 { o.push('=') } else { hx(mut o, w) }
+    lit(mut o, " U:")
+    if awl.utf8.validate_slice(s) {
+        let u: Vec<u8> = []
+        encode_json_string(mut u, s, true)
+        if u.eq(w) { o.push('=') } else { hx(mut o, u) }
+    } else {
+        o.push('-')
+    }
+    // H: jint on the text itself
+    lit(mut o, " P:")
+    if awl.jint.Int.parse(s, 255) is .Some(x) { dec(mut o, x) } else { o.push('-') }
+    o.push(',')
+    if awl.jint.Int.parse(s, std.u32.MAX.to_u64()) is .Some(x) { dec(mut o, x) } else { o.push('-') }
+    o.push(',')
+    if awl.jint.Int.parse(s, std.u64.MAX) is .Some(x) { dec(mut o, x) } else { o.push('-') }
+    o
+}
+
+/// Whether awl.js makes of the text `in_hex` (hex) the line `want` that Zig printed. (When one
+/// fails after the corpus was made again: print `dump(unhex(in_hex))` with `dbg` and compare.)
+priv fn same(in_hex: [u8], want: [u8]) -> bool {
+    awl.zig.eql(dump(unhex(in_hex)), want)
+}
+
+// ---- tests ---------------------------------------------------------------------------------------------
+
+priv fn eq_opt(got: Option<[u8]>, want: [u8]) -> bool {
+    if got is .Some(x) { x.eq(want) } else { false }
+}
+
+// mcp.zig: test "J: values as text, strings unescaped, items of a list"
+test "J: values as text, strings unescaped, items of a list" {
+    let o: [u8] = " {\"s\": {\"t\":[1, 2]} , \"b\":\"x\\\"y\", \"n\":-3.5,\"id\":5}"
+    assert eq_opt(get(o, "s"), "{\"t\":[1, 2]}")
+    assert eq_opt(get(o, "n"), "-3.5")
+    assert eq_opt(get(o, "id"), "5")
+    let b = get(o, "b") ?? awl.zig.b("")
+    let bs = str_(b)
+    assert bs.is_some()
+    if bs is .Some(x) { assert x.eq(b"x\"y") }
+    assert get(o, "none").is_none() && get("[1]", "s").is_none() && get("{\"s\":", "s").is_none()
+    assert str_(get(o, "n") ?? awl.zig.b("")).is_none()
+    let text: [u8] = "[ \"a\" ,{\"k\":[]}, 3 ]"
+    let lo = J.open(text, true)
+    assert lo.is_some()
+    if lo is .Some(l0) {
+        let l = l0
+        let r = l.item(text) ?? awl.zig.Span { a: 0, b: 0 }
+        assert text[r.a..r.b].eq(b"\"a\"")
+        r = l.item(text) ?? awl.zig.Span { a: 0, b: 0 }
+        assert text[r.a..r.b].eq(b"{\"k\":[]}")
+        r = l.item(text) ?? awl.zig.Span { a: 0, b: 0 }
+        assert text[r.a..r.b].eq(b"3")
+        assert l.item(text).is_none()
+    }
+}
+
+test "validate: one value, white space around it, nothing else" {
+    assert validate("{}") && validate(" [1, 2.5e-3, \"x\", true, false, null, {\"a\":[]}] \n")
+    assert validate("0") && validate("-0") && validate("\"\"") && validate("1E+2")
+    assert !validate("") && !validate("  ") && !validate("{} x") && !validate("{}{}") && !validate("1 2")
+    assert !validate("01") && !validate("1.") && !validate(".5") && !validate("-") && !validate("+1") && !validate("1e")
+    assert !validate("[1,]") && !validate("{\"a\":1,}") && !validate("{a:1}") && !validate("{\"a\" 1}") && !validate("[1 2]")
+    assert !validate("tru") && !validate("nul") && !validate("True") && !validate("'a'")
+    assert !validate("[") && !validate("{\"a\":") && !validate("\"abc") && !validate("[}") && !validate("{]")
+    assert validate("{\"a\":1,\"a\":2}") // duplicate keys are the typed parser's business
+}
+
+test "strings: escapes, surrogates, UTF-8" {
+    let s = str_("\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\\u00e9\\u0000\\ud83d\\ude00\"")
+    assert s.is_some()
+    if s is .Some(x) { assert x.eq(b"a\"b\\c/d\x08\x0c\n\r\t\xc3\xa9\x00\xf0\x9f\x98\x80") }
+    // a lone half of a pair, either one, is refused; so is a pair in the wrong order
+    assert str_("\"\\ud800\"").is_none() && str_("\"\\udc00\"").is_none() && str_("\"\\ud800x\"").is_none()
+    assert str_("\"\\ude00\\ud83d\"").is_none() && str_("\"\\ud83d\\u0041\"").is_none()
+    // bare control bytes and bytes that are no UTF-8 are refused; DEL and raw non-ASCII pass
+    assert str_("\"a\tb\"").is_none() && str_("\"a\nb\"").is_none() && str_(b"\"\xff\"").is_none()
+    assert str_(b"\"\xc0\x80\"").is_none() && str_(b"\"\xed\xa0\x80\"").is_none() && str_(b"\"\xf4\x90\x80\x80\"").is_none()
+    assert str_(b"\"\x7f\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\"").is_some()
+    assert str_("\"\\x41\"").is_none() && str_("\"\\u12\"").is_none() && str_("\"abc").is_none() && str_("abc").is_none()
+    // only the string is read: what follows it is not looked at
+    let t = str_("\"ab\" , junk")
+    if t is .Some(x) { assert x.eq(b"ab") } else { assert false }
+}
+
+test "next_alloc_max: a plain value is a span, an escaped one is built; ValueTooLong" {
+    let s: [u8] = "[\"plain\", \"a\\nb\", 12.5e3, \"\\\"q\"]"
+    let sc = Scanner.init_complete_input()
+    let val: Vec<u8> = []
+    assert sc.next_alloc(s, mut val)? == .array_begin
+    let t1 = sc.next_alloc(s, mut val)?
+    assert t1 == .string(awl.zig.Span { a: 2, b: 7 }) && text(s, t1, val).eq(b"plain")
+    let t2 = sc.next_alloc(s, mut val)?
+    assert t2 == .allocated_string && text(s, t2, val).eq(b"a\nb")
+    let t3 = sc.next_alloc(s, mut val)?
+    assert text(s, t3, val).eq(b"12.5e3") && val.len() == 0
+    // Zig's quirk: \" \\ \/ stand for themselves, so a string that only has those up front is still a span
+    let t4 = sc.next_alloc(s, mut val)?
+    assert text(s, t4, val).eq(b"\"q") && val.len() == 0
+    assert sc.next_alloc(s, mut val)? == .array_end && sc.next_alloc(s, mut val)? == .end_of_document
+    let sc2 = Scanner.init_complete_input()
+    let r = try sc2.next_alloc_max("\"ab\\ncd\"", mut val, 3)
+    assert r == .Err(awl.err.Err { e: .ValueTooLong })
+    let sc3 = Scanner.init_complete_input()
+    let r3 = try sc3.next_alloc_max("\"abcdef\"", mut val, 3) // no build, no limit: as Zig
+    assert r3.is_ok()
+}
+
+test "skip_value and the cursor; deep nesting" {
+    let s: [u8] = "{\"a\": [1, {\"b\": \"}\"}], \"c\": null}"
+    let sc = Scanner.init_complete_input()
+    assert sc.next(s)? == .object_begin
+    let key: Vec<u8> = []
+    assert sc.next_alloc(s, mut key)? == .string(awl.zig.Span { a: 2, b: 3 })
+    sc.skip_value(s)?
+    assert sc.cursor == 21 && sc.stack_height() == 1
+    assert sc.peek_next_token_type(s)? == .string
+    let deep: Vec<u8> = []
+    for _ in 0..100000 { deep.push('[') }
+    for _ in 0..100000 { deep.push(']') }
+    assert validate(deep)
+    deep.truncate(199999)
+    assert !validate(deep)
+}
+
+test "slice_to_int: std.json's own integer" {
+    assert slice_to_int("12", 255)? == 12 && slice_to_int("255", 255)? == 255 && slice_to_int("+1_0", 255)? == 10
+    assert slice_to_int("12.0", 255)? == 12 && slice_to_int("1.2e1", 255)? == 12 && slice_to_int("120e-1", 255)? == 12
+    assert slice_to_int("-0", 255)? == 0 && slice_to_int("0.0", 255)? == 0 && slice_to_int("-0.0e5", 255)? == 0
+    let a = try slice_to_int("256", 255)
+    assert a == .Err(awl.err.Err { e: .Overflow })
+    let b = try slice_to_int("12.5", 255)
+    assert b == .Err(awl.err.Err { e: .InvalidNumber })
+    let c = try slice_to_int("2.56e2", 255)
+    assert c == .Err(awl.err.Err { e: .Overflow })
+    let d = try slice_to_int("-1.0", 255)
+    assert d == .Err(awl.err.Err { e: .Overflow })
+    let e = try slice_to_int("x", 255)
+    assert e == .Err(awl.err.Err { e: .InvalidCharacter })
+    let f = try slice_to_int("1e-1", 255)
+    assert f == .Err(awl.err.Err { e: .InvalidNumber })
+    // what parseFloat takes: '_' between digits, no digit on one side of the point
+    assert slice_to_int("1_0.0", 255)? == 10 && slice_to_int("1.", 255)? == 1 && slice_to_int(".5e1", 255)? == 5 && slice_to_int("+.0", 255)? == 0
+    assert (try slice_to_int("1__0.0", 255)).is_err() && (try slice_to_int("1._0", 255)).is_err() && (try slice_to_int(".", 255)).is_err()
+    assert (try slice_to_int("5e", 255)).is_err() && (try slice_to_int("1.0 ", 255)).is_err() && (try slice_to_int("inf", 255)).is_err()
+    // whole only as an f128: the fraction is under half the gap between f128 values there
+    assert slice_to_int("255.00000000000000000000000000000000000001", 255)? == 255
+    assert slice_to_int("0.99999999999999999999999999999999999999", 255)? == 1
+    assert slice_to_int("1e-5000", 255)? == 0 && slice_to_int("-1e-5000", 255)? == 0
+    let g = try slice_to_int("255.99999999999999999999999999999999999999", 255)
+    assert g == .Err(awl.err.Err { e: .Overflow })
+    // Zig: 16. Here hex floats are not read (the header of js.blood).
+    assert (try slice_to_int("0x10.0", 255)) == .Err(awl.err.Err { e: .InvalidCharacter })
+    assert whole_string("[104, 105.0, \"33\"]")?.eq(b"hi!")
+    assert whole_string("\"h\\u0069\"")?.eq(b"hi")
+}
+
+test "encode_json_string: what Stringify escapes" {
+    let o: Vec<u8> = []
+    encode_json_string(mut o, b"a\"b\\c/\x08\x0c\n\r\t\x00\x1f\x7f\xc3\xa9\xf0\x9f\x98\x80", false)
+    assert o.eq(b"\"a\\\"b\\\\c/\\b\\f\\n\\r\\t\\u0000\\u001f\x7f\xc3\xa9\xf0\x9f\x98\x80\"")
+    let u: Vec<u8> = []
+    encode_json_string(mut u, b"a\x7f\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80", true)
+    assert u.eq(b"\"a\\u007f\\u00e9\\u20ac\\ud83d\\ude00\"")
+    let raw: Vec<u8> = []
+    encode_json_string(mut raw, b"\xff\xfe", false) // no check of UTF-8: as Zig
+    assert raw.eq(b"\"\xff\xfe\"")
+}

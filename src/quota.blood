@@ -1,0 +1,6 @@
+/// awl.quota: STUB. The port of src/quota.zig replaces this file (keep `State` and `new_state`;
+/// CONVENTIONS.md says how).
+namespace awl.quota
+
+pub struct State {}
+pub fn new_state() -> State { State {} }

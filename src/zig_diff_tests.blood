@@ -1,0 +1,154 @@
+/// Differential tests of awl.zig against Zig 0.16's std.mem, std.ascii, std.fmt.parseInt and
+/// std.math (see awl.zigref). The constants are what scripts/zigref.sh printed.
+namespace awl.zig
+
+priv const ALPHA: [u8; 8] = ['a', 'b', ',', ';', ' ', '\t', 'A', '\n']
+
+test "zig 0.16: std.mem search, trim, order, replace, reverse, rotate" {
+    let r = awl.zigref.Rng { seed: 11 }
+    let x = awl.zigref.H.new()
+    let b4: [u8; 4096] = [0; 4096]
+    for _ in 0..40000 {
+        let k = r.next()
+        let s = awl.zigref.pick(mut r, if k % 8 == 0 { 50 + (k >> 8) % 30 } else { (k >> 8) % 14 }, ALPHA)
+        let n = awl.zigref.pick(mut r, if (k >> 16) % 16 == 0 { 5 + (k >> 20) % 3 } else { (k >> 20) % 4 }, ALPHA)
+        let set = awl.zigref.pick(mut r, (k >> 24) % 4, ALPHA)
+        let c = ALPHA[(k >> 28) % 8]
+        let start = (k >> 32) % (s.len() + 3)
+        x.t(eql(s, n)); x.t(starts_with(s, n)); x.t(ends_with(s, n))
+        x.o(index_of(s, n)); x.o(index_of_pos(s, start, n)); x.o(last_index_of(s, n))
+        x.o(index_of_scalar(s, c)); x.o(index_of_scalar_pos(s, start, c)); x.o(last_index_of_scalar(s, c))
+        x.o(index_of_any(s, set)); x.o(index_of_any_pos(s, start, set)); x.o(index_of_none(s, set))
+        x.o(index_of_none_pos(s, start, set)); x.o(last_index_of_any(s, set))
+        if n.len() > 0 { x.u(count(s, n)) }
+        x.b(trim(s, set)); x.b(trim_left(s, set)); x.b(trim_right(s, set))
+        x.o(index_of_diff(s, n)); x.t(all_equal(s, c))
+        x.u(match order(s, n) { .gt => 0, .lt => 1, .eq => 2 }); x.t(less_than(s, n))
+        if n.len() > 0 {
+            let size = replacement_size(s, n, set)
+            x.u(replace(s, n, set, mut b4)); x.b(b4[0..size])
+        }
+        let m = s.len()
+        copy(mut b4[0..m], s); reverse(mut b4[0..m]); x.b(b4[0..m])
+        copy(mut b4[0..m], s); rotate(mut b4[0..m], start % (m + 1)); x.b(b4[0..m])
+    }
+    assert x.h == 0xb014ecee1da7c691
+}
+
+test "zig 0.16: std.mem split and tokenize iterators" {
+    let r = awl.zigref.Rng { seed: 12 }
+    let x = awl.zigref.H.new()
+    for _ in 0..40000 {
+        let k = r.next()
+        let s = awl.zigref.pick(mut r, (k >> 8) % 24, ALPHA)
+        let n = awl.zigref.pick(mut r, 1 + (k >> 20) % 3, ",; a")
+        let c = b",; a\n"[(k >> 28) % 5]
+        let len = s.len()
+        let it = split_scalar(c)
+        x.p(it.peek(s)); x.span(it.first(s)); x.rest(it.rest_from(s), len); x.p(it.next(s)); x.rest(it.rest_from(s), len)
+        while it.next(s) is .Some(p) { x.span(p) }
+        x.rest(it.rest_from(s), len); x.p(it.peek(s))
+        let i2 = split_seq(n)
+        x.span(i2.first(s)); x.rest(i2.rest_from(s), len)
+        while i2.next(s) is .Some(p) { x.span(p) }
+        x.rest(i2.rest_from(s), len)
+        let i3 = split_any(n)
+        x.span(i3.first(s)); x.rest(i3.rest_from(s), len)
+        while i3.next(s) is .Some(p) { x.span(p) }
+        x.rest(i3.rest_from(s), len)
+        let t1 = tokenize_scalar(c)
+        x.p(t1.peek(s)); x.rest(t1.rest_from(s), len); x.p(t1.next(s)); x.rest(t1.rest_from(s), len)
+        while t1.next(s) is .Some(p) { x.span(p) }
+        x.rest(t1.rest_from(s), len); x.p(t1.peek(s))
+        let t2 = tokenize_any(n)
+        x.p(t2.next(s)); x.rest(t2.rest_from(s), len)
+        while t2.next(s) is .Some(p) { x.span(p) }
+        x.rest(t2.rest_from(s), len)
+        let t3 = tokenize_seq(n)
+        x.p(t3.next(s)); x.rest(t3.rest_from(s), len)
+        while t3.next(s) is .Some(p) { x.span(p) }
+        x.rest(t3.rest_from(s), len)
+    }
+    assert x.h == 0x6d580df0e9184894
+}
+
+test "zig 0.16: std.ascii classes and the ignore-case searches" {
+    let r = awl.zigref.Rng { seed: 13 }
+    let x = awl.zigref.H.new()
+    let b4: [u8; 128] = [0; 128]
+    for i in 0..256 {
+        let c = i.to_u8()
+        x.t(is_digit(c)); x.t(is_upper(c)); x.t(is_lower(c)); x.t(is_alphabetic(c)); x.t(is_alphanumeric(c))
+        x.t(is_hex(c)); x.t(is_whitespace(c)); x.t(is_print(c)); x.t(is_control(c)); x.t(is_ascii(c))
+        x.u(to_lower(c).to_u64()); x.u(to_upper(c).to_u64())
+    }
+    for _ in 0..40000 {
+        let k = r.next()
+        let s = awl.zigref.pick(mut r, if k % 8 == 0 { 50 + (k >> 8) % 30 } else { (k >> 8) % 14 }, "aAbB,zZ ")
+        let n = awl.zigref.pick(mut r, if (k >> 16) % 16 == 0 { 5 + (k >> 20) % 3 } else { (k >> 20) % 4 }, "aAbB,zZ ")
+        let start = (k >> 32) % (s.len() + 3)
+        x.t(eql_ignore_case(s, n)); x.t(starts_with_ignore_case(s, n)); x.t(ends_with_ignore_case(s, n))
+        x.o(index_of_ignore_case(s, n)); x.o(index_of_ignore_case_pos(s, start, n))
+        let m = lower_string(mut b4, s); x.b(b4[0..m])
+        let m2 = upper_string(mut b4, s); x.b(b4[0..m2])
+    }
+    assert x.h == 0x5fae10980289399a
+}
+
+test "zig 0.16: writeInt, readInt, divCeil, lossyCast, clamp" {
+    let r = awl.zigref.Rng { seed: 14 }
+    let x = awl.zigref.H.new()
+    let b: [u8; 28] = [0; 28]
+    for _ in 0..20000 {
+        let v = r.next()
+        put_u16_be(mut b, 0, v.to_u16()); put_u16_le(mut b, 2, v.to_u16())
+        put_u32_be(mut b, 4, v.to_u32()); put_u32_le(mut b, 8, v.to_u32())
+        put_u64_be(mut b, 12, v); put_u64_le(mut b, 20, v)
+        x.b(b)
+        x.u(std.bytes.load_u16_be(b, 1).to_u64()); x.u(std.bytes.load_u16_le(b, 1).to_u64())
+        x.u(std.bytes.load_u32_be(b, 13).to_u64()); x.u(std.bytes.load_u32_le(b, 13).to_u64())
+        x.u(std.bytes.load_u64_be(b, 13)); x.u(std.bytes.load_u64_le(b, 13))
+        x.u(std.bytes.load_i32_be(b, 13).to_i64().to_u64()); x.u(std.bytes.load_i64_be(b, 13).to_u64())
+        x.u(div_ceil(v >> 20, 1 + (v & 0xfff)))
+        x.u(lossy_u32(v.to_i64() >> (v % 40).to_i64()).to_u64())
+        x.u(std.num.clamp(v % 100, 20, 60))
+    }
+    assert x.h == 0x5a3d11d776b7742b
+}
+
+priv fn pu(mut x: awl.zigref.H, s: [u8], base: u8, max: u64) {
+    let r = try parse_uint(s, base, max)
+    match r {
+        .Ok(v) => { x.u(7); x.u(v) }
+        .Err(e) => x.u(if e.e == .InvalidCharacter { 0xE001 } else if e.e == .Overflow { 0xE002 } else { 0xE0FF })
+    }
+}
+priv fn pi(mut x: awl.zigref.H, s: [u8], base: u8, bits: u64) {
+    let r = try parse_int(s, base, bits)
+    match r {
+        .Ok(v) => { x.u(7); x.u(v.to_u64()) }
+        .Err(e) => x.u(if e.e == .InvalidCharacter { 0xE001 } else if e.e == .Overflow { 0xE002 } else { 0xE0FF })
+    }
+}
+priv fn p8(mut x: awl.zigref.H, s: [u8], base: u8) {
+    pu(mut x, s, base, 255); pu(mut x, s, base, 65535); pu(mut x, s, base, 4294967295); pu(mut x, s, base, std.u64.MAX)
+    pi(mut x, s, base, 8); pi(mut x, s, base, 16); pi(mut x, s, base, 32); pi(mut x, s, base, 64)
+}
+
+priv const EDGES: [str; 44] = ["", "+", "-", "0", "-0", "+0", "00", "255", "256", "-1", "-128", "-129", "127", "128", "65535", "65536", "4294967295", "4294967296", "18446744073709551615", "18446744073709551616", "-9223372036854775808", "-9223372036854775809", "9223372036854775807", "9223372036854775808", "1_000", "_1", "1_", "1__0", "0x10", "0X10", "0b11", "0o17", "0x", "0x_1", "-0x10", "+0x10", " 1", "1 ", "0xff", "ff", "FF", "zz", "1e3", "\u{661}"]
+
+test "zig 0.16: std.fmt.parseInt, every width, bases 0 2 8 10 16 36" {
+    let r = awl.zigref.Rng { seed: 15 }
+    let x = awl.zigref.H.new()
+    let bases: [u8; 8] = [10, 10, 10, 0, 16, 2, 8, 36]
+    for _ in 0..200000 {
+        let k = r.next()
+        let alpha: [u8] = if k % 3 == 0 { "0123456789" } else if k % 3 == 1 { "0123456789_+-abxXoOfFzZ " } else { "01_-+xb9f" }
+        let s = awl.zigref.pick(mut r, (k >> 8) % 23, alpha)
+        p8(mut x, s, bases[(k >> 16) % 8])
+    }
+    for s in EDGES {
+        for base in [0u8, 2, 8, 10, 16, 36] { p8(mut x, s, base) }
+    }
+    assert x.h == 0x518b9c336d114fc4
+}
