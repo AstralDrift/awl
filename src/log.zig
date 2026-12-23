@@ -110,7 +110,7 @@ fn sv(o: ?Str) []const u8 {
     return if (o) |x| x.v else "";
 }
 
-pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, model, context, end };
+pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, model, context, job, undo, shell, end };
 
 /// One thing that happened. `rec` is its record (empty when the file has none: written before
 /// records, or the record was lost); `t` its time in ms (UTC).
@@ -349,6 +349,8 @@ pub const Stats = struct {
     no: usize = 0,
     net_yes: usize = 0,
     resets: usize = 0,
+    undone: usize = 0,
+    typed: usize = 0,
     files: *[512][]const u8 = &files_b, // paths write/edit changed, each once
     n_files: usize = 0,
     more_files: usize = 0,
@@ -454,6 +456,11 @@ pub const Stats = struct {
                 st.worked_ms += e.rec.num("ms") orelse 0;
                 st.run_open = false;
             },
+            .job => if (!e.rec.flag("agent")) {
+                if (e.rec.num("exit") orelse 0 != 0) st.failed += 1;
+            },
+            .undo => st.undone += 1,
+            .shell => st.typed += 1,
             .mode, .network => {},
             .model => {
                 if (e.rec.opt("to")) |m| st.model = m;
@@ -1002,6 +1009,27 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             clock(o, opts, e.t, day);
             o.print("model {s} to {s} at step {d}\n", .{ r.str("from"), r.str("to"), r.num("step") orelse 0 });
         },
+        .job => {
+            clock(o, opts, e.t, day);
+            const x = r.num("exit");
+            o.print("background {s} {d} ", .{ if (r.flag("agent")) "agent" else "job", r.num("job") orelse 0 });
+            if (x == null) o.add("was stopped") else if (x.? == 0) o.add("ended ok") else {
+                paint(o, opts, red, "FAILED");
+                if (!r.flag("agent")) o.print(" exit {d}", .{x.?});
+            }
+            o.byte('\n');
+        },
+        .undo => {
+            clock(o, opts, e.t, day);
+            const n = r.num("files") orelse 0;
+            o.print("you ran /undo: {d} file{s} put back\n", .{ n, if (n == 1) "" else "s" });
+        },
+        .shell => {
+            clock(o, opts, e.t, day);
+            o.add("you ran ");
+            oneLine(o, r.str("command"), 200);
+            o.print(" · {s}\n", .{if (r.flag("ok")) "ok" else "failed"});
+        },
         .context => {
             clock(o, opts, e.t, day);
             const act = r.str("action");
@@ -1134,6 +1162,7 @@ pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
     const more = st.n_files - named + st.more_files;
     if (more > 0) o.print(", {d} more", .{more});
     if (st.n_files > 0) o.byte(')');
+    if (st.undone > 0) o.print(" · you ran /undo {d}x", .{st.undone});
     o.print("\n  totals: {d} prompt{s}, {d} tool call{s}", .{ st.prompts, if (st.prompts == 1) "" else "s", st.tools, if (st.tools == 1) "" else "s" });
     if (st.start != null) {
         o.print(", {d} model request{s}, {s}↑{s} ↓{s} tokens", .{ st.requests, if (st.requests == 1) "" else "s", if (st.estimated) "~" else "", fmtTokens(st.in, &ib), fmtTokens(st.out, &ob) });

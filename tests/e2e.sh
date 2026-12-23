@@ -3583,6 +3583,8 @@ HH:MM:SS  write notes.txt · ok · DUR · allowed by the user
 HH:MM:SS  fake-model · DUR · ↑102 ↓10
     All done.
 
+HH:MM:SS  background job 1 ended ok
+
 HH:MM:SS  awl (a note to the model)
     [background job 1 (echo begun; sleep 3) exited with code 0; output in /tmp/awl-P-N.log]
 
@@ -3605,7 +3607,7 @@ python3 - "$W/lg/events.json" "$W/lg/list.json" "$LG" <<'EOF' && ok "awl log --j
 import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1])]
 assert [e["type"] for e in ev] == ["session", "start", "prompt", "reply", "approval", "tool", "approval", "tool", "approval", "tool", "tool",
-                                   "approval", "tool", "approval", "mode", "tool", "reply", "prompt", "reply", "end"], [e["type"] for e in ev]
+                                   "approval", "tool", "approval", "mode", "tool", "reply", "job", "prompt", "reply", "end"], [e["type"] for e in ev]
 tools = [e for e in ev if e["type"] == "tool"]
 assert [(e["tool"], e["status"], e.get("exit"), e.get("by")) for e in tools] == [
     ("bash", "ok", 0, "user"), ("bash", "failed", 3, "user"), ("bash", "declined", None, "user"),
@@ -3721,6 +3723,8 @@ HH:MM:SS     8 TOOK write  ok        last.txt
 [ "$got" = "$want" ] && ok "awl log SESSION --calls: a row a call; a pipe's exit code is marked" || bad "awl log --calls" "$(diff <(echo "$want") <(echo "$got"))"
 got=$(rv 1 --review | sed -E 's/after [0-9.]+m?s of/after TOOK of/' | sed -n '3,/^Instructions/p')
 want="Ended           with the model's answer, after TOOK of work
+Still open      1 failed command was not run again with success: #6 exit 127,
+                echo x >made.txt; nosuchtool-e2e
 Files changed   2 with write or edit: last.txt, a.sh; more by 1 command
 Ran after that  no command
 Failed          3 of 5 commands; 1 ok only by the last part
@@ -3804,6 +3808,25 @@ serve "$W/rk.json"
 stop
 got=$(rk job --review)
 grep -qx 'Failed          1 of 3 commands; 2 ok only by the last part' <<<"$got" && grep -qx '  1 command failed, #1, last part job exit 3: sleep 0.3; exit 3' <<<"$got" && ok "awl log --review: a background job that ended with code 3 is a failed command, and a pipe under set -e or in ( ) is ok only by its last part" || bad "review: background job, partial exit codes" "$got"
+[[ $(XDG_STATE_HOME=$W/rk/job "$AWL" log 2>&1) == *"go  [1 failed]" ]] && XDG_STATE_HOME=$W/rk/job "$AWL" log 1 | grep -q 'background job 1 FAILED exit 3$' && ok "awl log: a background job that failed is counted as failed, and its end is in the timeline" || bad "awl log: a failed background job" "$(XDG_STATE_HOME=$W/rk/job "$AWL" log 2>&1)"
+echo '[{"content":"","tool_calls":[{"name":"bash","arguments":{"command":"echo ran >killed.txt; sleep 4'$$'.5"}},{"name":"write","arguments":{"path":"never.txt","content":"x"}}]},{"content":"never"}]' >"$W/rk.json"
+serve "$W/rk.json"
+(cd "$W/rk/proj" && XDG_STATE_HOME=$W/rk/order AWL_SANDBOX=off exec "$AWL" -p go >/dev/null 2>&1 </dev/null) &
+rkpid=$!
+for _ in $(seq 100); do [ -s "$W/rk/proj/killed.txt" ] && break; sleep 0.05; done
+kill -9 "$rkpid"
+wait "$rkpid" 2>/dev/null
+pkill -f "^sleep 4$$.5\$"
+stop
+got=$(rk order --review)
+[ ! -e "$W/rk/proj/never.txt" ] && grep -qx 'Ran after that  not known: no change has a recorded end' <<<"$got" && [[ $(XDG_STATE_HOME=$W/rk/order "$AWL" log 1 --review --json | head -1) == *'"last_change":null,"calls_maybe_later":2,"commands_after":null}' ]] && ok "awl log --review: a write that never ran is not the last change" || bad "review: the order after kill -9" "$got"
+echo '[{"content":"","tool_calls":[{"name":"bash","arguments":{"command":"sleep 5'$$'.5","background":true}},{"name":"bash","arguments":{"command":"echo \"[background job 1 (sleep 5'$$'.5) exited with code 0; output in /x]\""}},{"name":"read","arguments":{"path":"nofile"}},{"name":"edit","arguments":{"path":"nofile","old_string":"a","new_string":"b"}},{"name":"bash","arguments":{"command":"python3 -c \"import nosuchmodule\""}},{"name":"write","arguments":{"path":"README.md","content":"x"}},{"name":"bash","arguments":{"command":"eval \"true\""}}]},{"content":"done"}]' >"$W/rk.json"
+serve "$W/rk.json"
+(cd "$W/rk/proj" && XDG_STATE_HOME=$W/rk/said AWL_SANDBOX=off timeout -s INT 4 "$AWL" -p go >/dev/null 2>&1)
+stop
+got=$(rk said --review)
+grep -qx 'Failed          1 of 4 commands; 1 in the background, no end recorded; 1 not known; 2 other calls failed (edit)' <<<"$got" && grep -q '^  2 other calls failed, the last #4: edit nofile$' <<<"$got" && ok "awl log --review: a printed notice ends no job, a failed read and edit are said, a command awl cannot read is not ok" || bad "review: what is not known" "$got"
+[ "$(sed -n 4p <<<"$got")" = 'Still open      1 failed command was not run again with success: #5 exit 1, python3 -c "import nosuchmodule"' ] && ! grep -q 'none names it' <<<"$got" && ok "awl log --review: a failed command stays open near the top, whatever was edited after it" || bad "review: still open" "$got"
 got=$(for w in 30 44 60; do for v in --review --calls --files --instructions; do rk job $v $w | awk -v w=$w -v v=$v '{ gsub(/…/, "."); if (length($0) > w) print w, v, $0 }'; done; done)
 [ -z "$got" ] && [ "$(rk job --review 30 | wc -l)" -gt 30 ] && ok "awl log: the review and the lists fit 30, 44 and 60 columns" || bad "review width" "$got"
 mkdir -p "$W/rk/fifo/awl/sessions"

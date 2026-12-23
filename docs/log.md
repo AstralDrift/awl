@@ -22,7 +22,7 @@ awl log --approvals DIR  # the same, from that folder of .jsonl files
 
 The list shows, per session: when it started (your time zone), how long it spanned, the folder,
 the model, prompts, tool calls, files written, tokens, the first prompt, and what went wrong, each
-kind that happened: `[2 failed, 1 timed out, 1 refused, 1 declined, stopped mid-run]`. The timeline shows each prompt, each model reply with its thinking, each tool
+kind that happened: `[2 failed, 1 timed out, 1 refused, 1 declined, stopped mid-run]` (a background job that ended with another code than 0 is one that failed). The timeline shows each prompt, each model reply with its thinking, each tool
 call with its arguments, output, status and duration, every question awl asked and the answer, and
 ends with a summary (commands run and failed, refusals, approvals, network approvals, files
 written, tokens) and where the time went: `time: model 2.6s (1.3s to first tokens) · tools 4.5s (4.1s waiting for you) · retry waits 3.0s · other 1.1s`. Retry waits (shown when there were some) run from a failed request's end to the next request; other is awl itself, cutting context, anything not a request, a call or a retry wait. `first tokens unknown` when a reply was recorded without `ttft_ms` (before awl kept it; an empty reply, `ttft_ms: null`, does not count), `first visible tokens` when a reply's reasoning was not streamed, and `other unknown` when a run has no end record (killed): its requests and calls count, its duration does not. A `/compact` typed between runs is in no run: its summary request (and any retry wait) shows on its own line, `outside runs: /compact summaries 3.0s`, not in model. `--json`: `model_ms`, `first_token_ms`, `tool_ms`, `approval_ms`, `retry_ms`, `other_ms`, `compact_ms` (`null` where the text says unknown). Plain text, no pager: pipe it. Colors only on a terminal, never with `NO_COLOR`.
@@ -39,8 +39,11 @@ The number under `#` is the call's place in the session, the same in every list.
 - `--calls`: when, how long (the wait for your approval left out), the tool, how it ended, the command or path. A `*`
   marks an exit code that may be only a part's: `pytest | tail` ends as `tail` does, also under `set -e` without
   `pipefail` or inside `( )`. awl reads the command roughly, and marks it when in doubt (`||`, `;`, `&`, `!`, `$(…)`,
-  `find -exec`, `bash -c '…'`). `job exit 3`: a background job's end, as awl told the model. `no end`: a background job
-  whose end is not in the file. `no result`: the call was started and nothing says how it ended.
+  `find -exec`, `bash -c '…'`). `exit 0?`: awl cannot read the command, so a failure may be hidden in it: `eval`, `source`,
+  a command or script text in a variable, text with several commands given to a program awl does not know
+  (`flock f -c 'a; b'`). A script's or program's own exit code (`bash a.sh`) is taken as it is. `job exit 3`: a background
+  job's end, from awl's own record. `no end`: a background job whose end is not recorded (all of them, before awl kept
+  that record). `no result`: the call was started and nothing says how it ended.
 - `--thoughts`: the model's thinking, its first words; `--full` prints all of it. `~` is an estimate (4 bytes a token).
 - `--files`: the files `write` and `edit` changed, how often, first and last. A command's changes are not listed by
   name: with git trees recorded (below) awl says how many commands changed files, without them that it does not know.
@@ -57,23 +60,27 @@ The number under `#` is the call's place in the session, the same in every list.
 `awl log SESSION --review` is a page of about 30 rows, from the records alone. It never says that the work is right.
 In a pipe it is plain text, ready to paste.
 
-The first lines answer the quick questions: how the last run ended, the files changed, what ran after the last
-change and how it ended, how many commands failed, tokens. `Failed` says `none` only when every command is known to have
-ended with 0. Otherwise it counts, beside the failures (a background job that ended with another code is one): calls that
+The first lines answer the quick questions: how the last run ended, what is still open, the files changed, what ran after
+the last change and how it ended, how many commands failed, tokens. `Still open`: commands that failed or timed out, and the
+same command did not end with 0 later, whatever was edited since. `Ran after that` counts from the last change known to have
+happened, or from your last `/undo`. A call with no result, or a background job, may take effect before or after any
+other: it is never the last change, and the line says how many such calls may have changed files since. `Failed` says `none` only
+when every command is known to have ended with 0. Otherwise it counts, beside the failures (a background job that ended with another code is one): calls that
 were started with no result recorded, which may have had effects (a later one of the same reply may not have started);
-background commands with no end recorded; commands that timed out or were stopped; those that are ok only by their last part.
+background commands with no end recorded; commands that timed out or were stopped; those awl cannot read (`not known`); those
+that are ok only by their last part; and other calls that failed (edits, reads, MCP tools, subagents), with the last one's tool.
 `Not shown` names what this page cannot tell: damaged or cut-off lines of the file, what subagents ran (their own sessions
-have it), what `agy` or an MCP tool did, commands you ran with `!`, changes you took back with `/undo`, and what was done
-after the point you rewound to. Then, each only when there is something to show (instructions always):
+have it), what `agy` or an MCP tool did, commands you ran with `!`, and what was done after the point you rewound to.
+`Files changed` says when you took changes back with `/undo`. Then, each only when there is something to show (instructions always):
 
-- **Files changed.** For each file, the commands after its last change, and the last one that names the file. awl
+- **Files changed.** For each file, the commands after its last change, and the last one that names the file, if one does. awl
   cannot know whether a command checks a file. `N last part`: the exit code may be only a part's
   (the `*` of `--calls`). Where git trees were recorded, `same files` means the folder was exactly as after the
   last command when this one started, `older files` that it was not; nothing is said when a file was written after the last
   command. Files git ignores, over 16 MB, or outside the folder are not in a tree. Without trees "after" is the order
   of the calls, and the first lines say that what the commands changed is not known.
 - **Instructions**, as `--instructions`.
-- **Trouble**: commands that failed, timed out, were stopped or have no end recorded, the last of each named; the first
+- **Trouble**: commands that failed, timed out, were stopped or have no end recorded, and other calls that failed, the last of each named; the first
   call with no result; earlier runs with no end; reads that gave the same text again (while the
   model still had the first); a call that failed again with the same arguments, exit code and output (only times, as in `0.31s`, may
   differ);
@@ -131,6 +138,9 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
 | `model` | when `/model` or Ctrl-P switches models | `from`, `to`, `step` (model replies so far, so a run can be split at the switch) |
 | `retry` | when a reply had no text and no tool call and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
+| `job` | when awl sees that a background job or agent ended | `job` (its number), `agent: true` for an agent, `end` (exited, stopped), `exit` (an agent: 0 done, 1 failed) |
+| `undo` | when `/undo` put files back | `files` (how many) |
+| `shell` | when your own `!` command ended | `ms`, `ok`, `command` (its first 1,000 bytes; the output is only in your next prompt) |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
 | `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error` |
 
@@ -169,9 +179,8 @@ a refused file to `.awl-refused` and withholding a credential from a command (ea
 in the tool result, not a field); the system prompt's text (only its size, and which files went into it); a reply
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
 not); which files a command changed (only `write` and `edit` name theirs; the trees say whether something changed, and awl prunes the trees themselves); the end of a background
-job (it is a line in the next tool result, not a record); your own `!` command (its output is in your
-next prompt); the fresh-context note awl sends after a reset (it is derived from the file); keys
-you pressed, `/commands` other than `/mode`, `/network` and `/model`, and anything shown only on screen.
+job that still ran when awl ended, or when you opened another session; the fresh-context note awl sends after a reset (it is derived from the file); keys
+you pressed, `/commands` other than `/mode`, `/network`, `/model` and `/undo`, and anything shown only on screen.
 
 **Sessions from before records** (and ones written by other tools in the same format) still list,
 show and resume: times read `--:--:--`, tokens `-`, and a call's status is read off its result

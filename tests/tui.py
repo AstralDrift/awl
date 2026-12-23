@@ -3340,6 +3340,51 @@ def bg_answer_latency():
 bg_answer_latency()
 
 
+def undo_then_quit():
+    """/undo and a ! command with no later prompt are in the session file, and the review says them."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"tool_calls": [{"name": "write", "arguments": {"path": "gone.txt", "content": "x"}}]}, {"content": "written"}], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    e = dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state"))
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], e)
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(fd, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+    until("\u203a ")
+    os.write(fd, b"go\r")
+    until("written")
+    time.sleep(0.3)
+    os.write(fd, b"/undo\r")
+    undone = until("removed gone.txt")
+    os.write(fd, b"!echo mine-$((40+2))\r")
+    ran = until("mine-42")
+    os.write(fd, b"/quit\r")
+    end = time.time() + 5
+    while time.time() < end and os.waitpid(pid, os.WNOHANG)[0] == 0:
+        until("\0", 0.1)
+    srv.kill()
+    page = subprocess.run([AWL, "log", "1", "--review"], env=dict(e, COLUMNS="200", NO_COLOR="1"), capture_output=True, text=True).stdout
+    check("review: /undo and a ! command are said, with no later prompt", undone and ran and not os.path.exists(os.path.join(d, "gone.txt"))
+          and "gone.txt; then you took changes back with /undo, 1x\n" in page and "Not shown       1 command you ran yourself\n" in page and len(log_lines(log)) == 2, page or out[0][-300:])
+
+
+undo_then_quit()
+
+
 def shell_undo():
     """/undo puts back what a turn's commands did (a shadow git repository), and the project's own .git is untouched."""
     import hashlib

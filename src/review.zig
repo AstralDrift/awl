@@ -11,16 +11,6 @@ const eq = std.mem.eql;
 
 pub const View = enum { calls, thoughts, files, instructions, review };
 
-pub fn open(o: *Buf, path: []const u8, what: View, opts: log.Opts) bool {
-    var file = log.File{};
-    defer file.text.free();
-    if (!file.read(path)) return false;
-    const at = o.len;
-    render(o, file.text.items(), what, opts, false);
-    log.scrub(o.items()[at..], opts.color, false);
-    return true;
-}
-
 pub fn render(o: *Buf, text: []const u8, what: View, opts: log.Opts, json: bool) void {
     var rd: log.Reader = undefined;
     rd.init(text);
@@ -123,8 +113,9 @@ const Call = struct {
     agent: bool = false,
     over: enum { no, exited, stopped } = .no,
     code: u32 = 0,
+    until: usize = 0,
     behind: bool = false,
-    part: bool = false,
+    read: Reading = .whole,
     before: []const u8 = "",
     after: []const u8 = "",
     bytes: usize = 0,
@@ -136,19 +127,30 @@ const File = struct { path: []const u8, changes: usize = 0, unsure: usize = 0, w
 
 const label_width = 16;
 
+const Reading = enum { whole, part, unread };
+
 const Fate = enum { ok, failed, timed_out, no_result, no_end, stopped, unknown };
 
 fn fate(c: *const Call) Fate {
     const z = c.status;
     if (c.over == .stopped) return .stopped;
-    if (c.over == .exited) return if (c.code == 0) .ok else .failed;
+    const fine: Fate = if (c.read == .unread) .unknown else .ok;
+    if (c.over == .exited) return if (c.code == 0) fine else .failed;
     if (eq(u8, z, "timeout")) return .timed_out;
     if (c.job != null or eq(u8, z, "background")) return .no_end;
-    if (eq(u8, z, "ok")) return .ok;
+    if (eq(u8, z, "ok")) return fine;
     if (eq(u8, z, "failed")) return .failed;
     if (eq(u8, z, "unfinished")) return .no_result;
     if (eq(u8, z, "interrupted")) return .stopped;
     return .unknown;
+}
+
+fn openEnded(c: *const Call) bool {
+    return eq(u8, c.status, "unfinished") or (c.job != null and c.over == .no);
+}
+
+fn mayChange(c: *const Call) bool {
+    return !oneOf(c.tool, "read fetch todo advisor quota grep find");
 }
 
 const Tally = struct {
@@ -161,7 +163,7 @@ const Tally = struct {
         const f = fate(c);
         t.n += 1;
         t.of.getPtr(f).* += 1;
-        if (f == .ok and c.part) t.ok_part += 1;
+        if (f == .ok and c.read == .part) t.ok_part += 1;
         if (f == .no_result and c.behind) t.behind += 1;
     }
     fn clean(t: *const Tally) bool {
@@ -172,91 +174,38 @@ const Tally = struct {
 const Jobs = struct {
     calls: std.ArrayList(*Call) = .empty,
     ends: std.ArrayList(End) = .empty,
-    const End = struct { id: u64, agent: bool, rest: []const u8 };
+    const End = struct { id: ?u64, agent: bool, exit: ?u64, n: usize };
 
-    fn started(js: *Jobs, a: std.mem.Allocator, c: *Call, text: []const u8) bool {
-        const word = "started background agent ";
-        if (eq(u8, c.tool, "agent") and std.mem.startsWith(u8, text[skipNotices(text)..], word)) {
-            c.agent = true;
-            c.job = leadingNumber(text[skipNotices(text) + word.len ..]);
-        }
+    fn started(js: *Jobs, a: std.mem.Allocator, c: *Call) bool {
         if (c.job == null) return true;
         js.calls.append(a, c) catch return false;
         return true;
     }
 
-    fn see(js: *Jobs, a: std.mem.Allocator, text: []const u8, prompt: bool) bool {
-        var i: usize = 0;
-        while (std.mem.indexOfPos(u8, text, i, "[background ")) |at| {
-            i = at + 1;
-            const t = text[at + "[background ".len ..];
-            const agent = std.mem.startsWith(u8, t, "agent ");
-            if (!agent and !std.mem.startsWith(u8, t, "job ")) continue;
-            if (at > 0 and text[at - 1] != '\n' and !(prompt and text[at - 1] == ']')) continue;
-            if (!agent and !prompt and !inNotices(text, at)) continue;
-            const num = t[if (agent) 6 else 4..];
-            const id = leadingNumber(num) orelse continue;
-            const open_at = std.mem.indexOf(u8, num, " (") orelse continue;
-            js.ends.append(a, .{ .id = id, .agent = agent, .rest = num[open_at + 2 ..] }) catch return false;
-        }
+    fn ended(js: *Jobs, a: std.mem.Allocator, r: log.Rec, n: usize) bool {
+        js.ends.append(a, .{ .id = r.num("job"), .agent = r.flag("agent"), .exit = r.num("exit"), .n = n }) catch return false;
         return true;
     }
 
     fn settle(js: *Jobs) void {
-        for (js.ends.items) |e| for (js.calls.items) |c| {
-            if (c.job != e.id or c.agent != e.agent) continue;
-            const said = c.what[0..@min(c.what.len, 60)];
-            const t = if (std.mem.startsWith(u8, e.rest, said)) e.rest[said.len..] else e.rest;
-            if (e.agent) {
-                const bad = std.mem.indexOf(u8, t, ") has failed; it said:]");
-                const good = std.mem.indexOf(u8, t, ") is done; its answer:]");
-                if (bad == null and good == null) continue;
-                close(c, @intFromBool(bad != null and (good == null or bad.? < good.?)));
-                continue;
+        const S = struct {
+            fn id(_: void, x: *Call, y: *Call) bool {
+                return x.job.? < y.job.?;
             }
-            const word = ") exited with code ";
-            const exited = std.mem.indexOf(u8, t, word);
-            const stopped = std.mem.indexOf(u8, t, ") was stopped by the user; output in ");
-            if (stopped != null and (exited == null or stopped.? < exited.?)) {
-                if (c.over == .no) c.over = .stopped;
-            } else if (exited) |x| if (leadingNumber(t[x + word.len ..])) |code| close(c, @intCast(@min(code, std.math.maxInt(u32))));
+            fn order(want: u64, c: *Call) std.math.Order {
+                return std.math.order(want, c.job.?);
+            }
         };
-    }
-
-    fn close(c: *Call, code: u32) void {
-        if (c.over == .exited and c.code != 0) return;
-        c.over = .exited;
-        c.code = code;
+        std.sort.pdq(*Call, js.calls.items, {}, S.id);
+        for (js.ends.items) |e| {
+            const c = js.calls.items[std.sort.binarySearch(*Call, js.calls.items, e.id orelse continue, S.order) orelse continue];
+            if (c.agent != e.agent) continue;
+            c.until = e.n;
+            c.over = if (e.exit == null) .stopped else .exited;
+            c.code = @intCast(@min(e.exit orelse 0, std.math.maxInt(u32)));
+        }
     }
 };
-
-fn leadingNumber(t: []const u8) ?u64 {
-    var n: usize = 0;
-    while (n < t.len and std.ascii.isDigit(t[n])) n += 1;
-    return std.fmt.parseInt(u64, t[0..n], 10) catch null;
-}
-
-fn skipNotices(t: []const u8) usize {
-    var i: usize = 0;
-    while (i < t.len) {
-        if (t[i] == '\n') {
-            i += 1;
-            continue;
-        }
-        if (t[i] != '[') return i;
-        const job = std.mem.startsWith(u8, t[i..], "[background job ");
-        const end = if (job) std.mem.indexOfPos(u8, t, i, "; output in ") orelse return i else i;
-        i = (std.mem.indexOfScalarPos(u8, t, end, '\n') orelse return t.len) + 1;
-    }
-    return i;
-}
-
-fn inNotices(t: []const u8, at: usize) bool {
-    if (at < skipNotices(t)) return true;
-    const step = std.mem.lastIndexOf(u8, t[0..at], "\n[then ") orelse return false;
-    const line = std.mem.indexOfPos(u8, t[0..at], step + 1, "]\n") orelse return false;
-    return at - line - 2 < skipNotices(t[line + 2 ..]);
-}
 
 const Start = struct { t: ?i64, stamp: []const u8, given: ?[]const u8 };
 
@@ -322,6 +271,10 @@ const Work = struct {
     last: *Call = &none,
     cmds: std.ArrayList(*Call) = .empty,
     files: std.ArrayList(File) = .empty,
+    file_at: std.StringHashMapUnmanaged(usize) = .empty,
+    failing: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty,
+    others: Tally = .{},
+    other: *Call = &none,
     opened: std.ArrayList(*Call) = .empty,
     starts: std.ArrayList(Start) = .empty,
     slow: [2]*Call = @splat(&none),
@@ -344,9 +297,7 @@ const Work = struct {
     list: std.ArrayList(*Call) = .empty,
     jobs: Jobs = .{},
     all: Tally = .{},
-    ends: std.enums.EnumArray(Fate, usize) = .initFill(0),
     lasts: std.enums.EnumArray(Fate, *Call) = .initFill(&none),
-    firsts: std.enums.EnumArray(Fate, *Call) = .initFill(&none),
     agents: Tally = .{},
     last_agent: usize = 0,
     outside: usize = 0,
@@ -357,6 +308,7 @@ const Work = struct {
     broken: bool = false,
     typed: usize = 0,
     undone: usize = 0,
+    undone_at: usize = 0,
     terminal: bool = false,
     outcome: []const u8 = "",
     outcome_error: []const u8 = "",
@@ -365,12 +317,18 @@ const Work = struct {
     fn add(w: *Work, e: *const log.Event, st: *const log.Stats) void {
         switch (e.kind) {
             .session => w.cwd = e.rec.str("cwd"),
-            .prompt => {
-                if (!w.jobs.see(w.a, e.text, true)) w.dropped += 1;
-                if (!eq(u8, e.rec.str("by"), "awl")) {
-                    w.typed += std.mem.count(u8, e.text, "[The user ran `");
-                    w.undone += std.mem.count(u8, e.text, "[The user ran /undo.");
-                }
+            .prompt => if (w.old() and !eq(u8, e.rec.str("by"), "awl")) {
+                w.typed += std.mem.count(u8, e.text, "[The user ran `");
+                const n = std.mem.count(u8, e.text, "[The user ran /undo.");
+                if (n > 0) w.tookBack(n);
+            },
+            .job => if (!w.jobs.ended(w.a, e.rec, w.n)) {
+                w.dropped += 1;
+            },
+            .undo => w.tookBack(1),
+            .shell => {
+                w.typed += 1;
+                w.end = "";
             },
             .start => {
                 w.jobs.settle();
@@ -410,6 +368,17 @@ const Work = struct {
         }
     }
 
+    fn old(w: *const Work) bool {
+        const all = w.starts.items;
+        return all.len == 0 or all[all.len - 1].given == null;
+    }
+
+    fn tookBack(w: *Work, n: usize) void {
+        w.undone += n;
+        w.undone_at = w.n;
+        w.end = "";
+    }
+
     fn finish(w: *Work, st: *log.Stats, torn: usize) void {
         w.letGo();
         w.jobs.settle();
@@ -419,14 +388,22 @@ const Work = struct {
         for (w.cmds.items) |c| {
             w.all.add(c);
             const f = fate(c);
-            if (w.lasts.get(f) == &none) w.firsts.set(f, c);
             w.lasts.set(f, c);
+            const key = std.hash.Wyhash.hash(0, std.mem.trim(u8, c.what, " \r\n\t"));
+            if (f == .failed or f == .timed_out) w.failing.put(w.a, key, c) catch {
+                w.dropped += 1;
+            } else if (f == .ok and c.read == .whole) _ = w.failing.swapRemove(key);
         }
         for (w.list.items) |c| if (eq(u8, c.tool, "agent") and ran(c.status)) if (c.agent or !std.mem.startsWith(u8, c.what, "{")) {
             w.agents.add(c);
-            w.last_agent = c.n;
+            if (fate(c) != .no_result) w.last_agent = c.n;
         };
-        if (w.all.of.get(.no_end) + w.all.of.get(.timed_out) > 0) w.end = "";
+        for (w.list.items) |c| if (ran(c.status)) {
+            if (openEnded(c) and mayChange(c)) w.end = "";
+            if (eq(u8, c.tool, "bash")) continue;
+            w.others.add(c);
+            if (fate(c) == .failed) w.other = c;
+        };
     }
 
     fn letGo(w: *Work) void {
@@ -459,7 +436,7 @@ const Work = struct {
         w.list.append(w.a, c) catch {
             w.dropped += 1;
         };
-        if (!w.jobs.see(w.a, e.text, false) or !w.jobs.started(w.a, c, e.text)) w.dropped += 1;
+        if (!w.jobs.started(w.a, c)) w.dropped += 1;
         if (!ran(c.status)) {
             w.not_run += 1;
             return;
@@ -505,19 +482,20 @@ const Work = struct {
             const sure = eq(u8, c.status, "ok");
             w.end = "";
             const p = short(c.what, w.cwd);
-            const f = for (w.files.items) |*f| {
-                if (eq(u8, f.path, p)) break f;
-            } else blk: {
-                w.files.append(w.a, .{ .path = p, .first = c, .last = c }) catch {
-                    w.dropped += 1;
-                    return;
-                };
-                break :blk &w.files.items[w.files.items.len - 1];
+            const at = w.file_at.getOrPutValue(w.a, p, w.files.items.len) catch {
+                w.dropped += 1;
+                return;
             };
+            if (at.value_ptr.* == w.files.items.len) w.files.append(w.a, .{ .path = p, .first = c, .last = c }) catch {
+                w.dropped += 1;
+                return;
+            };
+            const f = &w.files.items[at.value_ptr.*];
+            if (sure and f.changes == 0) f.first = c;
+            if (sure or f.changes == 0) f.last = c;
             f.changes += @intFromBool(sure);
             f.unsure += @intFromBool(!sure);
             f.writes += @intFromBool(sure and c.tool[0] == 'w');
-            f.last = c;
         }
     }
 
@@ -553,8 +531,14 @@ fn callOf(e: *const log.Event, n: usize, asked: u64, steps_of: []const u8, a: st
         if (log.arg(e.args, k, a)) |v| break v;
     } else e.args;
     if (c.what.len == 0) c.what = "(the call is not in the file)";
-    c.part = bash and partly(cmd orelse "|");
+    if (bash) c.read = if (cmd) |t| reading(t) else .unread;
+    c.agent = eq(u8, e.name, "agent") and (c.job != null or (eq(u8, e.status, "ok") and inBackground(e.args)));
+    if (c.agent and c.job == null) c.job = 0;
     return c;
+}
+
+fn inBackground(args: []const u8) bool {
+    return std.mem.indexOf(u8, args, "\"background\":true") != null or std.mem.indexOf(u8, args, "\"background\": true") != null;
 }
 
 fn stepOf(args: []const u8, k: u64, a: std.mem.Allocator) ?[]const u8 {
@@ -603,7 +587,12 @@ fn wordEnd(cmd: []const u8, from: usize) ?usize {
     return cmd.len;
 }
 
-fn partly(cmd0: []const u8) bool {
+fn reading(cmd: []const u8) Reading {
+    return readingAt(cmd, 0);
+}
+
+fn readingAt(cmd0: []const u8, depth: usize) Reading {
+    if (depth > 8) return .unread;
     var cmd = std.mem.trim(u8, cmd0, " \r\n\t;");
     var errexit = false;
     var pipefail = false;
@@ -616,12 +605,12 @@ fn partly(cmd0: []const u8) bool {
             pipefail = pipefail or eq(u8, x, "pipefail");
             named = false;
         } else {
-            if (x.len < 2 or x[0] != '-' or x[1] == '-') return true;
+            if (x.len < 2 or x[0] != '-' or x[1] == '-') return .part;
             errexit = errexit or std.mem.indexOfScalar(u8, x, 'e') != null;
             named = x[x.len - 1] == 'o';
         };
         const both = std.mem.startsWith(u8, cmd[end..], "&&");
-        if (!both and (cmd[end] == '&' or cmd[end] == '|')) return true;
+        if (!both and (cmd[end] == '&' or cmd[end] == '|')) return .part;
         cmd = std.mem.trimStart(u8, cmd[end + @as(usize, if (both) 2 else 1) ..], " \r\n\t");
     }
     var i: usize = 0;
@@ -633,12 +622,20 @@ fn partly(cmd0: []const u8) bool {
     var several = false;
     var chain = false;
     var shell = false;
+    var target = false;
+    var code = false;
+    var wrapper = false;
+    var text = false;
     while (i < cmd.len) {
         const c = cmd[i];
         const next: u8 = if (i + 1 < cmd.len) cmd[i + 1] else 0;
+        if (c == '\\' and next == '\n') {
+            i += 2;
+            continue;
+        }
         switch (c) {
             ' ', '\t', '\r' => i += 1,
-            '#' => i = std.mem.indexOfScalarPos(u8, cmd, i, '\n') orelse return false,
+            '#' => i = std.mem.indexOfScalarPos(u8, cmd, i, '\n') orelse return .whole,
             ';' => {
                 split = true;
                 first = true;
@@ -653,7 +650,7 @@ fn partly(cmd0: []const u8) bool {
                         const end = std.mem.indexOfScalarPos(u8, cmd, i, '\n') orelse cmd.len;
                         const line = std.mem.trim(u8, cmd[i..end], "\t\r");
                         if (eq(u8, line, doc) or end == cmd.len) {
-                            if (!doc_raw and hidesOne(cmd[from..i])) return true;
+                            if (!doc_raw and hidesOne(cmd[from..i])) return .part;
                             i = @min(end + 1, cmd.len);
                             break;
                         }
@@ -668,40 +665,44 @@ fn partly(cmd0: []const u8) bool {
                 }
             },
             '|' => {
-                if (next == '|' or !pipefail) return true;
+                if (next == '|' or !pipefail) return .part;
                 i += if (next == '&') 2 else 1;
                 first = true;
                 shell = false;
             },
             '&' => if (next == '&') {
-                if (several) return true;
+                if (several) return .part;
                 chain = true;
                 first = true;
                 shell = false;
                 i += 2;
             } else if (next == '>') {
                 i += 2;
-            } else return true,
+                if (i < cmd.len and cmd[i] == '>') i += 1;
+                target = true;
+            } else return .part,
             '>' => {
-                if (next == '(') return true;
+                if (next == '(') return .part;
                 i += if (next == '&' or next == '>' or next == '|') 2 else 1;
+                target = true;
             },
             '<' => if (std.mem.startsWith(u8, cmd[i..], "<<<")) {
-                if (shell) return true;
+                if (shell) return .part;
                 i += 3;
             } else if (next == '<') {
-                if (shell or doc.len > 0) return true;
+                if (shell or doc.len > 0) return .part;
                 i += 2;
                 while (i < cmd.len and (cmd[i] == '-' or cmd[i] == ' ')) i += 1;
-                const end = wordEnd(cmd, i) orelse return true;
+                const end = wordEnd(cmd, i) orelse return .part;
                 const raw = cmd[i..end];
                 doc = std.mem.trim(u8, raw, "'\"\\");
                 doc_raw = doc.len != raw.len;
-                if (doc.len == 0) return true;
+                if (doc.len == 0) return .part;
                 i = end;
             } else {
-                if (next == '(') return true;
+                if (next == '(') return .part;
                 i += if (next == '&') 2 else 1;
+                target = true;
             },
             ')' => {
                 first = false;
@@ -709,29 +710,75 @@ fn partly(cmd0: []const u8) bool {
             },
             else => {
                 if (split) {
-                    if (!errexit or chain) return true;
+                    if (!errexit or chain) return .part;
                     several = true;
                     split = false;
                 }
                 some = true;
                 if (c == '(') {
-                    if (!first) return true;
+                    if (!first) return .part;
                     i += 1;
                     continue;
                 }
-                const end = @min(wordEnd(cmd, i) orelse return true, cmd.len);
+                const end = @min(wordEnd(cmd, i) orelse return .part, cmd.len);
                 const x = cmd[i..end];
                 i = end;
-                if (first and oneOf(x, "! { if while until for case select function trap set coproc")) return true;
-                if (oneOf(x, "-exec -execdir -ok -okdir")) return true;
-                if (shell and std.mem.startsWith(u8, x, "\\")) return true;
-                if (shell) if (std.mem.indexOfAny(u8, x, "'\"")) |q| if (partly(x[q + 1 .. @max(q + 1, x.len - 1)])) return true;
-                if (oneOf(std.fs.path.basename(x), "sh bash zsh dash ksh fish busybox eval ssh su")) shell = true;
-                const set = std.mem.indexOfScalar(u8, x, '=') orelse 0;
-                if (first and !eq(u8, x, "time") and (set == 0 or !std.ascii.isAlphabetic(x[0]))) first = false;
+                if (target or (end < cmd.len and (cmd[end] == '>' or cmd[end] == '<') and std.mem.indexOfNone(u8, x, "0123456789") == null)) {
+                    target = false;
+                    continue;
+                }
+                if (oneOf(x, "-exec -execdir -ok -okdir foreach")) return .part;
+                const name = std.fs.path.basename(x);
+                if (first) {
+                    if (oneOf(x, "! { if while until for case select function trap set coproc")) return .part;
+                    const set = std.mem.indexOfScalar(u8, x, '=') orelse 0;
+                    if (oneOf(x, "time command builtin") or (set > 0 and (std.ascii.isAlphabetic(x[0]) or x[0] == '_'))) continue;
+                    if (oneOf(x, "eval source .") or std.mem.indexOfAny(u8, x, "$'\"\\") != null) return .unread;
+                    first = false;
+                    code = false;
+                    wrapper = oneOf(name, "timeout sudo env nice nohup uv poetry");
+                    text = takesText(name);
+                }
+                text = text or (wrapper and takesText(x));
+                if (oneOf(name, shells)) shell = true;
+                const given = if (std.mem.indexOfScalar(u8, x, '=')) |k| (if (x[0] == '-') x[0..k] else x) else x;
+                const flag = given.len > 1 and given[0] == '-' and (oneOf(given, "--command --run --exec") or (given[1] != '-' and given[given.len - 1] == 'c'));
+                if (shell or !text) {
+                    if ((code or flag or oneOf(name, "ssh su")) and expands(x)) return .unread;
+                    const r = readingOfWord(x, depth);
+                    if (r != .whole) return if (shell) r else .unread;
+                }
+                code = flag or oneOf(x, "ssh su") or (code and shell);
             },
         }
     }
+    return .whole;
+}
+
+const shells = "sh bash zsh dash ksh fish busybox ssh su";
+
+fn takesText(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "python") or oneOf(name, "echo printf grep egrep fgrep rg sed awk gawk mawk jq yq git gh curl perl ruby node php find cat ls sqlite3 psql mysql go cargo jest vitest pytest");
+}
+
+fn readingOfWord(x: []const u8, depth: usize) Reading {
+    if (std.mem.indexOfAny(u8, x, "'\"")) |q| {
+        const r = readingAt(x[q + 1 .. @max(q + 1, x.len - 1)], depth + 1);
+        if (r != .whole) return r;
+    }
+    for (x, 0..) |c, i| if (c == '\\' and i + 1 < x.len and std.mem.indexOfScalar(u8, ";|&()", x[i + 1]) != null) return .part;
+    return .whole;
+}
+
+fn expands(x: []const u8) bool {
+    var quote: u8 = 0;
+    var i: usize = 0;
+    while (i < x.len) : (i += 1) switch (x[i]) {
+        '\\' => i += @intFromBool(quote != '\''),
+        '\'', '"' => |q| quote = if (quote == 0) q else if (quote == q) 0 else quote,
+        '$' => if (quote != '\'') return true,
+        else => {},
+    };
     return false;
 }
 
@@ -755,7 +802,7 @@ fn sameButTimes(t: []const u8) u64 {
         var k = j;
         if (k < t.len and t[k] == ' ') k += 1;
         const unit = k;
-        while (k < t.len and (std.ascii.isAlphabetic(t[k]) or t[k] >= 0x80)) k += 1;
+        while (j > i and k < t.len and (std.ascii.isAlphabetic(t[k]) or t[k] >= 0x80)) k += 1;
         const time = j > i and oneOf(t[unit..k], "ms s us µs ns sec secs second seconds") and !(k < t.len and wordByte(t[k]) and t[k] != '.');
         const end = if (time) k else @max(i + 1, j);
         for (if (time) "\x00" else t[i..end]) |c| h = (h ^ c) *% 0x100000001b3;
@@ -776,7 +823,7 @@ fn short(p: []const u8, cwd: []const u8) []const u8 {
 
 fn mentions(cmd: []const u8, path: []const u8) bool {
     const name = std.fs.path.basename(path);
-    if (name.len == 0) return false;
+    if (name.len == 0 or name.len > 255) return false;
     var from: usize = 0;
     while (std.mem.indexOfPos(u8, cmd, from, name)) |i| {
         const end = i + name.len;
@@ -894,7 +941,7 @@ fn how(c: *const Call) []const u8 {
     if (c.over == .stopped) return cat(b, word, "stopped");
     if (c.over == .exited) {
         if (c.agent) return if (c.code == 0) "ok" else "failed";
-        return if (c.code == 0) cat(b, word, "ok") else numbered(b, if (word[0] == 't') "timed out, exit " else "job exit ", c.code);
+        return if (c.code == 0) cat(b, word, if (c.read == .unread) "exit 0?" else "ok") else numbered(b, if (word[0] == 't') "timed out, exit " else "job exit ", c.code);
     }
     return switch (fate(c)) {
         .ok => "ok",
@@ -903,7 +950,7 @@ fn how(c: *const Call) []const u8 {
         .no_result => "no result",
         .no_end => "no end",
         .stopped => "stopped",
-        .unknown => if (z.len == 0) "?" else if (eq(u8, z, "cut")) "cut off" else z,
+        .unknown => if (eq(u8, z, "ok")) "exit 0?" else if (z.len == 0) "?" else if (eq(u8, z, "cut")) "cut off" else z,
     };
 }
 
@@ -934,12 +981,17 @@ fn regular(at: i32, path: []const u8, flags: u32) !bool {
     return st.mode & linux.S.IFMT == linux.S.IFREG;
 }
 
+fn doubtful(c: *const Call) bool {
+    return fate(c) == .unknown and c.read == .unread and (eq(u8, c.status, "ok") or c.over == .exited);
+}
+
 const Out = struct {
     o: *Buf,
     opts: log.Opts,
     json: bool,
     day: i64 = std.math.minInt(i64),
     starred: bool = false,
+    unread: bool = false,
     lost: bool = false,
     adrift: bool = false,
 
@@ -951,7 +1003,8 @@ const Out = struct {
         const f = fate(c);
         p.lost = p.lost or f == .no_result;
         p.adrift = p.adrift or f == .no_end;
-        if (!c.part or (f != .ok and f != .failed)) return how(c);
+        p.unread = p.unread or doubtful(c);
+        if (c.read == .whole or (f != .ok and f != .failed)) return how(c);
         p.starred = true;
         const h = how(c);
         return if (last_part.len == 1) cat(room(), h, last_part) else cat(room(), last_part, h);
@@ -964,6 +1017,7 @@ const Out = struct {
     }
 
     fn unsaid(p: *Out, w: *const Work) void {
+        if (p.unread) p.o.add("exit 0?: awl cannot read this command (eval, source, a variable, text given to a program), so it may hide a failure\n");
         if (p.lost) put(p.o, &.{ "no result: the call was started", if (w.terminal) " (or waited for your answer)" else "", " and nothing says how it ended; it may have had effects. One right after another such call may not have started\n" });
         if (p.adrift) p.o.add("no end: it ran in the background, and how it ended is not recorded\n");
     }
@@ -991,8 +1045,13 @@ const Out = struct {
 
     fn tail(p: *Out, t: []const u8, w: usize) void {
         var i: usize = 0;
-        if (!p.opts.full and fit.cols(t) > w) {
-            while (i < t.len and fit.cols(t[i..]) >= w) i += std.unicode.utf8ByteSequenceLength(t[i]) catch 1;
+        var left = fit.cols(t);
+        if (!p.opts.full and left > w) {
+            while (i < t.len and left >= w) {
+                const n = @min(t.len - i, std.unicode.utf8ByteSequenceLength(t[i]) catch 1);
+                left -|= fit.cols(t[i .. i + n]);
+                i += n;
+            }
             p.o.add("…");
         }
         _ = fit.addRow(p.o, t[@min(i, t.len)..], std.math.maxInt(u32));
@@ -1024,7 +1083,7 @@ const Out = struct {
         p.str("tool", c.tool);
         p.stamp("status", c.status);
         if (c.exit) |x| p.num("exit", x);
-        if (c.part and (fate(c) == .ok or fate(c) == .failed)) p.o.add(",\"exit_of\":\"last_part\"");
+        if (c.read != .whole and (doubtful(c) or fate(c) == .ok or fate(c) == .failed)) p.str("exit_of", if (c.read == .part) "last_part" else "not_known");
         if (c.before.len > 0) p.str("tree_before", c.before);
         if (c.after.len > 0) p.str("tree_after", c.after);
         if (c.job) |x| {
@@ -1154,6 +1213,8 @@ const Out = struct {
         }
         if (w.files.items.len == 0) o.add("no file was changed with write or edit\n");
         if (unsure) o.add("?: how a write or edit ended is not recorded, so the file may have changed\n");
+        if (w.undone > 0) put(o, &.{ "you took changes back with /undo, ", digits(w.undone), "x: which of these is not said\n" });
+        if (w.typed > 0) put(o, &.{ "what ", count(w.typed, "command"), " you ran yourself changed is not recorded\n" });
         p.byCommands(w);
         if (w.outside > 0) put(o, &.{ "what ", count(w.outside, "call"), " of other tools (", w.outsider.tool, ") changed is not recorded\n" });
     }
@@ -1286,11 +1347,11 @@ const Out = struct {
 
     fn review(p: *Out, w: *Work, st: *const log.Stats) void {
         const all = w.files.items;
-        const last = if (w.cmds.items.len > 0) w.cmds.items[w.cmds.items.len - 1].n else 0;
-        for (all, 0..) |*f, i| for (all[i + 1 ..]) |*g| {
-            const later = if ((g.last.n > last) == (f.last.n > last)) g.last.n > f.last.n else g.last.n > last;
-            if (later) std.mem.swap(File, f, g);
-        };
+        std.sort.pdq(File, all, {}, struct {
+            fn later(_: void, f: File, g: File) bool {
+                return f.last.n > g.last.n;
+            }
+        }.later);
         var given_last: ?*const Start = null;
         var sets: usize = 0;
         for (w.starts.items) |*q| if (q.given) |g| {
@@ -1302,13 +1363,32 @@ const Out = struct {
 
     fn lastChange(w: *const Work) usize {
         var n = w.changer.n;
-        for (w.files.items) |*f| n = @max(n, f.last.n);
+        for (w.files.items) |*f| if (f.changes > 0) {
+            n = @max(n, f.last.n);
+        };
+        return if (n > 0) @max(n, w.undone_at) else 0;
+    }
+
+    fn laterMaybe(w: *const Work, last: usize) usize {
+        var n: usize = 0;
+        for (w.list.items) |c| if (ran(c.status) and mayChange(c) and !(last > 0 and c.n > last and eq(u8, c.tool, "bash"))) {
+            n += @intFromBool(openEnded(c) or (c.n < last and c.until >= last));
+        };
         return n;
+    }
+
+    fn lastFailing(w: *const Work) *const Call {
+        var c: *const Call = &none;
+        for (w.failing.values()) |x| if (x.n > c.n) {
+            c = x;
+        };
+        return c;
     }
 
     fn reviewJson(p: *Out, w: *Work, st: *const log.Stats, given_last: ?*const Start) void {
         const o = p.o;
-        const r = after(w, lastChange(w), "");
+        const last = lastChange(w);
+        const r = after(w, last, "");
         p.begin("summary");
         const cut_off = st.run_open or w.broken;
         p.stamp("outcome", if (cut_off) "" else w.outcome);
@@ -1327,9 +1407,15 @@ const Out = struct {
         p.num("subagents_failed", w.agents.of.get(.failed));
         p.num("calls_of_other_tools", w.outside);
         p.num("files", w.files.items.len);
-        p.num("last_change", if (lastChange(w) > 0) lastChange(w) else null);
-        if (lastChange(w) > 0) p.counts(&r);
+        p.num("other_calls_failed", w.others.of.get(.failed));
+        p.num("failed_not_passed_since", w.failing.count());
+        p.num("undone", w.undone);
+        p.num("commands_of_yours", w.typed);
+        p.num("last_change", if (last > 0) last else null);
+        p.num("calls_maybe_later", laterMaybe(w, last));
+        if (last > 0) p.counts(&r) else p.num("commands_after", null);
         o.add("}\n");
+        if (w.failing.count() > 0) p.jcall("not_passed_since", lastFailing(w));
         for (w.files.items) |*f| p.evidenceJson(w, f);
         if (w.changers > 0) p.evidenceJson(w, &.{ .path = "", .changes = w.changers, .first = w.changer1, .last = w.changer });
         if (given_last) |q| p.start(w, q, 0);
@@ -1414,6 +1500,7 @@ const Out = struct {
         if (w.changers > 0) put(l, &.{ "; more by ", count(w.changers, "command") });
         const unknown = w.cmds.items.len - w.trees;
         if (unknown > 0) put(l, &.{ "; by ", count(unknown, "command"), ": not known" });
+        if (w.undone > 0) put(l, &.{ "; then you took changes back with /undo, ", digits(w.undone), "x" });
     }
 
     fn summary(p: *Out, w: *const Work, st: *const log.Stats) void {
@@ -1426,17 +1513,31 @@ const Out = struct {
         }
         p.line("Ended", cut_off or !eq(u8, w.outcome, "done"), &l);
 
-        p.changed(w, &l);
-        p.line("Files changed", false, &l);
+        if (w.failing.count() > 0) {
+            const c = lastFailing(w);
+            const n = w.failing.count();
+            put(&l, &.{ count(n, "failed command"), " ", if (n == 1) "was" else "were", " not run again with success", if (n == 1) ": #" else ", the last #", digits(c.n), " ", how(c), ", ", c.what[0..log.cutAt(c.what, 100)] });
+            p.line("Still open", true, &l);
+        }
 
-        if (lastChange(w) > 0) {
-            const r = after(w, lastChange(w), "");
+        p.changed(w, &l);
+        p.line("Files changed", w.undone > 0, &l);
+
+        const last = lastChange(w);
+        const maybe = laterMaybe(w, last);
+        if (last == 0 and w.files.items.len > 0) {
+            put(&l, &.{"not known: no change has a recorded end"});
+            p.line("Ran after that", true, &l);
+        }
+        if (last > 0) {
+            const r = after(w, last, "");
             if (r.t.n == 0) l.add("no command") else {
                 put(&l, &.{ count(r.t.n, "command"), ": " });
                 p.results(&l, &r.t);
             }
-            if (w.last_agent > lastChange(w)) l.add(", and a subagent");
-            p.line("Ran after that", r.t.n == 0 or !r.t.clean(), &l);
+            if (w.last_agent > last) l.add(", and a subagent");
+            if (maybe > 0) put(&l, &.{ "; ", count(maybe, "unfinished or background call"), " may have changed files since" });
+            p.line("Ran after that", r.t.n == 0 or maybe > 0 or !r.t.clean(), &l);
             if (r.t.n > 0) {
                 l.add("not proof of a check: awl does not know what they check");
                 p.line("", false, &l);
@@ -1455,9 +1556,16 @@ const Out = struct {
             if (t.of.get(f) > 0) put(&l, &.{ "; ", digits(t.of.get(f)), word });
         }
         if (t.ok_part > 0) put(&l, &.{ "; ", digits(t.ok_part), " ok only by the last part" });
+        var others: usize = 0;
+        for ([_]Fate{ .failed, .stopped, .unknown }, [_][]const u8{ " failed", " stopped", " not known" }) |f, word| {
+            const n = w.others.of.get(f);
+            if (n > 0) put(&l, &.{ "; ", count(n, "other call"), word, if (f == .failed) " (" else "", if (f == .failed) w.other.tool else "", if (f == .failed) ")" else "" });
+            others += n;
+        }
         if (w.requests.n > 0) put(&l, &.{ "; ", count(w.requests.n, "model request") });
         p.starred = p.starred or t.ok_part > 0;
-        p.line("Failed", !t.clean() or w.requests.n > 0, &l);
+        for (w.cmds.items) |c| p.unread = p.unread or doubtful(c);
+        p.line("Failed", !t.clean() or w.requests.n + others > 0, &l);
 
         p.notShown(w, &l);
 
@@ -1479,7 +1587,6 @@ const Out = struct {
         }
         if (w.outside > 0) put(l, &.{ "; what ", count(w.outside, "call"), " of other tools did (", w.outsider.tool, ")" });
         if (w.typed > 0) put(l, &.{ "; ", count(w.typed, "command"), " you ran yourself" });
-        if (w.undone > 0) put(l, &.{ "; changes you took back with /undo, ", digits(w.undone), "x" });
         if (w.rewound) l.add("; what was done after the point you rewound to (in the session before)");
         if (l.len == 0) return;
         std.mem.copyForwards(u8, l.items()[0 .. l.len - 2], l.items()[2..]);
@@ -1532,6 +1639,8 @@ const Out = struct {
         p.section("Trouble");
         const empty = o.len;
         for ([_]Fate{ .failed, .timed_out, .no_end, .stopped }, [_][]const u8{ "failed", "timed out", "in the background, no end recorded", "stopped" }) |f, word| p.lastOf(w.all.of.get(f), word, w.lasts.get(f));
+        const lost = w.others.of.get(.failed);
+        if (lost > 0) p.row(&.{ "  ", count(lost, "other call"), " failed", if (lost > 1) ", the last #" else ", #", digits(w.other.n), ": ", w.other.tool, " ", w.other.what });
         if (st.unfinished > 0) {
             const c = for (w.list.items) |c| {
                 if (fate(c) == .no_result) break c;
@@ -1587,7 +1696,7 @@ const Out = struct {
     fn footnotes(p: *Out, w: *const Work, instructions_known: bool, timed: bool) void {
         const o = p.o;
         const same_files = w.trees > 0 and w.end.len > 0 and w.files.items.len + w.changers > 0;
-        if (p.starred or p.lost or p.adrift or same_files or !instructions_known or !timed) o.byte('\n');
+        if (p.starred or p.unread or p.lost or p.adrift or same_files or !instructions_known or !timed) o.byte('\n');
         if (p.starred) o.add("last part: the exit code may be only a part's (pipe, several commands, nested)\n");
         p.unsaid(w);
         if (same_files) o.add("same files: the folder was as at the end of the run; older files: it was not (git-ignored aside)\n");
@@ -1612,13 +1721,18 @@ const Out = struct {
 
     fn evidenceJson(p: *Out, w: *const Work, f: *const File) void {
         const o = p.o;
-        const r = after(w, f.last.n, f.path);
+        const r = after(w, since(w, f), f.path);
         p.begin("changed");
         p.stamp("path", f.path);
         p.str("by", if (f.path.len > 0) "write_edit" else "commands");
         p.num("changes", f.changes);
         if (f.unsure > 0) p.num("not_known", f.unsure);
         p.num("last_call", f.last.n);
+        if (w.undone_at >= f.last.n) p.num("undone_since", w.undone);
+        if (f.changes == 0) {
+            p.num("commands_after", null);
+            return o.add("}\n");
+        }
         p.counts(&r);
         for ([_][]const u8{ "last", "last_naming_it" }, [_]?*const Call{ r.last, r.named }) |key, c0| {
             put(o, &.{ ",\"", key, "\":" });
@@ -1634,15 +1748,20 @@ const Out = struct {
         o.add("}\n");
     }
 
+    fn since(w: *const Work, f: *const File) usize {
+        return @max(f.last.n, w.undone_at);
+    }
+
     fn evidence(p: *Out, w: *const Work, f: *const File) void {
         const o = p.o;
-        const r = after(w, f.last.n, f.path);
+        const r = after(w, since(w, f), f.path);
         var l = Buf.init(4096);
         defer l.free();
         put(&l, &.{ if (p.narrow()) "\n    " else "  ", if (f.changes > 0 or f.unsure == 0) count(f.changes, "change") else "" });
         if (f.unsure > 0) put(&l, &.{ if (f.changes > 0) ", " else "", digits(f.unsure), " with no result, may have changed it" });
-        l.add(", then ");
-        if (r.t.n == 0) l.add("no command") else {
+        if (w.undone_at >= f.last.n) l.add(", then your /undo");
+        if (f.changes > 0) l.add(", then ") else l.add("; what ran after is not known");
+        if (f.changes == 0) {} else if (r.t.n == 0) l.add("no command") else {
             put(&l, &.{ count(r.t.n, "command"), ": " });
             p.results(&l, &r.t);
         }
@@ -1650,9 +1769,9 @@ const Out = struct {
         p.tail(if (f.path.len > 0) f.path else "files, by commands", if (p.narrow()) p.opts.width - 2 else @max(24, p.opts.width -| 2 -| l.len));
         o.add(l.items());
         o.byte('\n');
-        if (r.t.n == 0) return;
+        if (r.t.n == 0 or f.changes == 0 or (r.named == null and f.path.len > 0)) return;
         const c = r.named orelse r.last.?;
-        p.row(&.{ "    ", if (r.named != null) "last to name it: #" else if (f.path.len > 0) "none names it; the last: #" else "the last: #", digits(c.n), " ", p.endedInWords(c), filesThen(w, c), ": ", c.what });
+        p.row(&.{ "    ", if (r.named != null) "last to name it: #" else "the last: #", digits(c.n), " ", p.endedInWords(c), filesThen(w, c), ": ", c.what });
     }
 };
 
@@ -1690,7 +1809,7 @@ pub const Repeats = struct {
         while (rd.next()) |e| switch (e.kind) {
             .session => cwd = e.rec.str("cwd"),
             .start => r.settle(),
-            .prompt => if (!r.jobs.see(a, e.text, true)) {
+            .job => if (!r.jobs.ended(a, e.rec, 0)) {
                 r.lost += 1;
             },
             .approval => asked += e.rec.num("ms") orelse 0,
@@ -1702,7 +1821,7 @@ pub const Repeats = struct {
                 };
                 c.* = callOf(&e, 0, asked, steps_of, a);
                 asked = 0;
-                if (!r.jobs.see(a, e.text, false) or !r.jobs.started(a, c, e.text)) r.lost += 1;
+                if (!r.jobs.started(a, c)) r.lost += 1;
                 if (!ran(c.status) or fate(c) == .no_result) continue;
                 r.calls += 1;
                 if (eq(u8, c.tool, "read") and eq(u8, c.status, "ok")) {
@@ -1873,7 +1992,7 @@ fn cat(b: []u8, x: []const u8, y: []const u8) []const u8 {
 
 const tst = std.testing;
 
-test "partly: whenever the exit code may be only a part's, it is said" {
+test "reading: whenever the exit code may be only a part's, it is said" {
     for ([_][]const u8{
         "pytest | tail",                        "make; echo done",                       "make || true",                       "a\nb",
         "python3 - <<'E'\nx\nE\nls",            "cat <<E | wc\nx\nE",                    "# all\nmake\nls",                    "set -e; pytest | tail",
@@ -1889,7 +2008,7 @@ test "partly: whenever the exit code may be only a part's, it is said" {
         "while ! pytest; do ls; done",          "echo a\\;b; pytest",                    "echo pipefail | cat",                "ssh host pytest \\| tail",
     }) |c| {
         errdefer std.debug.print("{s}\n", .{c});
-        try tst.expect(partly(c));
+        try tst.expect(reading(c) != .whole);
     }
     for ([_][]const u8{
         "pytest -q",                            "cd a && make test",      "echo 'a|b;c' \"d;\\\"|\"",  "python3 - <<'E'\na; b | c\nE", "# all\nmake",
@@ -1900,8 +2019,30 @@ test "partly: whenever the exit code may be only a part's, it is said" {
         "set -o errexit -o pipefail\na | b\nc",
     }) |c| {
         errdefer std.debug.print("{s}\n", .{c});
-        try tst.expect(!partly(c));
+        try tst.expect(reading(c) == .whole);
     }
+}
+
+test "reading: a command awl cannot read is not ok" {
+    for ([_][]const u8{
+        "flock f -c 'false; true'", "eval \"$X\"",           "source FILE",     ". FILE",                    "$X",              "\"$X\" a",
+        "flock f -c \"$X\"",        "flock f sh -c \"$X\"",  "command eval x",  ">log eval x",               "2>/dev/null . f", "\"eval\" x",
+        "flock f -c false\\;true",  "bash -c \"$X\"",        "ssh host \"$X\"", "cd a && source env.sh",     "2>&1 source x",   "_A=1 eval x",
+        "parallel ::: 'a; b'",      "nix develop -c 'a; b'", "x --run='a | b'", "make && eval \"$(cat x)\"", "e'v'al x",        "timeout 9 flock f -c 'a; b'",
+        "flock git -c 'a; b'",
+    }) |c| {
+        errdefer std.debug.print("{s}\n", .{c});
+        try tst.expect(reading(c) == .unread);
+    }
+    try tst.expect(reading("git submodule foreach 'a; b'") == .part);
+    for ([_][]const u8{ "flock f -c 'cd a && make'", "go test -run 'A|B'", "timeout 9 python3 -c 'a; b'", "jq '.a | .b' \"$f\"", "bash a.sh", "bash -c 'echo $x'", "git commit -m \"a; $b\"", "make >\"$out\" 2>&1" }) |c| {
+        errdefer std.debug.print("{s}\n", .{c});
+        try tst.expect(reading(c) == .whole);
+    }
+    var nested = Buf.init(1 << 20);
+    defer nested.free();
+    for (0..50_000) |_| nested.add("bash \"bash '");
+    try tst.expect(reading(nested.items()) != .whole);
 }
 
 test "missingName: what a shell or Python says is not there" {
@@ -1970,6 +2111,8 @@ fn expectView(text: []const u8, what: View, json: bool, want: []const u8) !void 
 test "review: the evidence by the files' trees, what was given, what came again, where tokens and time went" {
     try expectView(fixture, .review, false,
         \\Ended           with the model's answer, after 17.5s of work
+        \\Still open      1 failed command was not run again with success: #4 exit 1,
+        \\                pytest a.py
         \\Files changed   2 with write or edit: b.txt, a.py
         \\Ran after that  1 command: 1 ok (1 last part)
         \\                not proof of a check: awl does not know what they check
@@ -1979,7 +2122,6 @@ test "review: the evidence by the files' trees, what was given, what came again,
         \\
         \\Files changed
         \\  b.txt  1 change, then 1 command: 1 ok (1 last part)
-        \\    none names it; the last: #8 last part ok, same files: pytest a.py | tail; c…
         \\  a.py  2 changes, then 1 command: 1 ok (1 last part)
         \\    last to name it: #8 last part ok, same files: pytest a.py | tail; cat AGENT…
         \\  0 of 3 commands changed files (git-ignored ones aside)
@@ -2073,7 +2215,6 @@ test "a session from before the records: what is not known is said" {
         \\Files changed
         \\  b  1 change, then no command
         \\  a  1 change, then 1 command: 1 not known
-        \\    none names it; the last: #2 ?: make
         \\
         \\Instructions
         \\  not recorded
@@ -2165,6 +2306,9 @@ const Seen = struct {
         bufm.str(&s.b, text);
         s.line("}");
     }
+    fn over(s: *Seen, more: []const u8) void {
+        put(&s.b, &.{ "{\"awl\":\"job\",\"t\":\"2026-12-12T10:00:03.000Z\"", more, "}\n" });
+    }
     fn end(s: *Seen) void {
         s.line("{\"awl\":\"end\",\"t\":\"2026-12-12T10:00:09.000Z\",\"outcome\":\"done\",\"ms\":900}");
     }
@@ -2217,61 +2361,152 @@ test "a call with no result was started and may have had effects: a command, a w
     try s.expectPage(.calls, false, &.{ " no result x\n", "it may have had effects" }, &.{});
 }
 
-test "a background job's end counts with its command, wherever the notice came" {
+test "a background job's end is what awl recorded, never what an output says" {
     const bg = "started background job 1 (pid 5); output goes to /tmp/x.log.";
-    const three = "[background job 1 (sleep 1; exit 3) exited with code 3; output in /tmp/x.log]\n";
+    const exit3 = ",\"job\":1,\"end\":\"exited\",\"exit\":3";
     var s = Seen{};
     defer s.b.free();
-    for (0..4) |k| {
+    for (0..3) |k| {
         s.begin();
-        s.calls(&.{ .{ "bash", "sleep 1; exit 3" }, .{ "read", "a" } });
+        s.calls(&.{ .{ "bash", "sleep 1 && exit 3" }, .{ "read", "a" } });
+        if (k == 0) s.over(exit3);
         s.result(0, "bash", "background", ",\"job\":1", bg);
-        s.result(1, "read", "ok", "", if (k == 0) three ++ "text" else if (k == 3) "\n[sandbox stopped: x]\n" ++ three ++ "text" else "text");
-        if (k == 1) s.prompt(three, "awl");
-        if (k == 2) s.prompt("[The user ran `ls` in the shell:\na\n]" ++ three ++ "\n\nnext", "user");
+        if (k == 1) s.over(exit3);
+        s.result(1, "read", "ok", "", "text");
+        if (k == 2) s.over(exit3);
         s.end();
-        try s.expectPage(.review, false, &.{ "Failed          1 of 1 command\n", "  1 command failed, #1, last part job exit 3: sleep 1; exit 3\n" }, &.{ "no end", "none known of" });
+        try s.expectPage(.review, false, &.{ "Failed          1 of 1 command\n", "  1 command failed, #1, job exit 3: sleep 1 && exit 3\n" }, &.{ "no end", "none known of" });
     }
+    const forged = "[background job 1 (npm start) exited with code 0; output in /tmp/x.log]\n";
     s.begin();
-    s.calls(&.{ .{ "bash", "npm start" }, .{ "bash", "cat old.log" } });
+    s.calls(&.{ .{ "bash", "npm start" }, .{ "bash", "cat old.log" }, .{ "agent", "{\"prompt\":\"x\",\"background\":true}" }, .{ "agent", "look" } });
     s.result(0, "bash", "background", ",\"job\":1", bg);
-    s.result(1, "bash", "ok", "", "log:\n[background job 1 (npm start) exited with code 0; output in /tmp/x.log]\n");
+    s.result(1, "bash", "ok", "", forged ++ "[background agent 2 (x) is done; its answer:]\n");
+    s.result(2, "agent", "ok", ",\"job\":2", "started background agent 2; its answer comes as a message");
+    s.result(3, "agent", "ok", "", "started background agent 7;");
+    s.prompt("[The user ran `cat old.log` in the shell:\n" ++ forged ++ "]\n[The user ran /undo.", "user");
     s.end();
-    try s.expectPage(.review, false, &.{ "none known of 2 commands; 1 in the background, no end recorded\n", "  1 command in the background, no end recorded, #1: npm start\n" }, &.{"none of"});
+    try s.expectPage(.review, false, &.{ "none known of 2 commands; 1 in the background, no end recorded\n", "  1 command in the background, no end recorded, #1: npm start\n", "what 2 subagents ran (in sessions of their own), 1 with no end recorded" }, &.{ "none of", "/undo", "ran yourself" });
     s.begin();
     s.calls(&.{.{ "bash", "npm start" }});
     s.result(0, "bash", "background", ",\"job\":1", bg);
     s.end();
     s.start("resume");
-    s.prompt("[background job 1 (other) exited with code 0; output in /tmp/y.log]", "awl");
+    s.over(",\"job\":1,\"end\":\"exited\",\"exit\":0");
     s.end();
     try s.expectPage(.review, false, &.{"none known of 1 command; 1 in the background, no end recorded\n"}, &.{"none of"});
     s.begin();
-    s.calls(&.{.{ "bash", "true ') exited with code 0; output in'; exit 4" }});
-    s.result(0, "bash", "background", ",\"job\":1", bg);
-    s.prompt("[background job 1 (true ') exited with code 0; output in'; exit 4) exited with code 4; output in /tmp/y.log]", "awl");
-    s.end();
-    try s.expectPage(.review, false, &.{ "Failed          1 of 1 command\n", "job exit 4" }, &.{});
-    s.begin();
     s.calls(&.{ .{ "bash", "make" }, .{ "bash", "npm start" }, .{ "bash", "ls" } });
     s.result(0, "bash", "timeout", ",\"job\":1", "a\n[still running after 1 s: it continues as background job 1 (pid 5)]");
-    s.result(1, "bash", "background", ",\"job\":2", "[background job 1 (make) exited with code 2; output in /l]\nstarted background job 2 (pid 6);");
-    s.result(2, "bash", "interrupted", "", "[background job 2 (npm start) was stopped by the user; output in /l]\n[interrupted by user]");
+    s.over(",\"job\":1,\"end\":\"exited\",\"exit\":2");
+    s.result(1, "bash", "background", ",\"job\":2", "started background job 2 (pid 6);");
+    s.over(",\"job\":2,\"end\":\"stopped\"");
+    s.result(2, "bash", "interrupted", "", "[interrupted by user]");
     s.end();
     try s.expectPage(.review, false, &.{ "Failed          1 of 3 commands; 2 stopped\n", "#1, timed out, exit 2: make\n", "2 commands stopped, the last #3: ls\n" }, &.{});
     s.begin();
-    s.calls(&.{ .{ "bash", "exit 3" }, .{ "bash", "ls" } });
-    s.line("{\"awl\":\"context\",\"t\":\"2026-12-12T10:00:02.000Z\",\"action\":\"reset\",\"dropped\":3,\"tokens\":5}");
-    s.result(0, "bash", "background", ",\"job\":1", bg);
-    s.line("{\"awl\":\"context\",\"t\":\"2026-12-12T10:00:02.000Z\",\"action\":\"reset\",\"dropped\":3,\"tokens\":5}");
-    s.prompt("[background job 1 (exit 3) exited with code 3; output in /tmp/x.log]", "awl");
-    try s.expectPage(.review, false, &.{ "Failed          1 of 2 commands; 1 started, no result recorded, may have had effects\n", "2x older messages left the context" }, &.{});
-    s.begin();
     s.calls(&.{.{ "bash", "exit 3" }});
     s.result(0, "bash", "background", ",\"job\":1", bg);
-    s.prompt("[background job 1 (exit 3) exited with code 3; output in /tmp/x.log]", "awl");
+    s.over(exit3);
     s.end();
     try s.expectPage(.review, true, &.{ "\"commands_failed\":1,", "\"job\":1,\"job_end\":\"exited\",\"job_exit\":3," }, &.{});
+}
+
+test "a call with no result is neither before nor after another" {
+    var s = Seen{};
+    defer s.b.free();
+    for ([_]bool{ false, true }) |json| {
+        s.begin();
+        s.calls(&.{ .{ "bash", "make -k && sleep 9" }, .{ "write", "a.txt" } });
+        try s.expectPage(.review, json, if (json) &.{ "\"last_change\":null,\"calls_maybe_later\":2,\"commands_after\":null}", "\"last_call\":2,\"commands_after\":null}" } else &.{ "Ran after that  not known: no change has a recorded end\n", "1 with no result, may have changed it; what ran after is not known\n" }, &.{ "no command", "\"commands_after\":0" });
+        s.begin();
+        s.calls(&.{.{ "write", "a.txt" }});
+        s.result(0, "write", "ok", "", "x");
+        s.calls(&.{ .{ "bash", "make" }, .{ "write", "a.txt" }, .{ "mcp_x", "{}" } });
+        s.start("resume");
+        s.calls(&.{.{ "bash", "ls" }});
+        s.result(0, "bash", "ok", ",\"tree_before\":\"aa\",\"tree_after\":\"aa\"", "x");
+        s.end();
+        try s.expectPage(.review, json, if (json) &.{"\"last_change\":1,\"calls_maybe_later\":2,\"commands_after\":2,"} else &.{ "Ran after that  2 commands: 1 no result, 1 ok; 2 unfinished or background calls may have changed files since\n", "  a.txt  1 change, 1 with no result, may have changed it, then 2 commands" }, &.{ "same files:", "\"commands_after\":0" });
+        s.begin();
+        s.calls(&.{ .{ "bash", "watch" }, .{ "bash", "fix" }, .{ "write", "a.txt" } });
+        s.result(0, "bash", "background", ",\"job\":1", "x");
+        s.result(1, "bash", "background", ",\"job\":2", "x");
+        s.result(2, "write", "ok", "", "x");
+        s.over(",\"job\":2,\"end\":\"exited\",\"exit\":0");
+        s.end();
+        try s.expectPage(.review, json, if (json) &.{"\"calls_maybe_later\":2,\"commands_after\":0,"} else &.{"Ran after that  no command; 2 unfinished or background calls may have changed files since\n"}, &.{});
+    }
+}
+
+test "/undo and the user's own commands are said, with no later prompt too" {
+    var s = Seen{};
+    defer s.b.free();
+    for ([_]bool{ false, true }) |json| {
+        s.begin();
+        s.calls(&.{ .{ "write", "a.txt" }, .{ "bash", "make" } });
+        s.result(0, "write", "ok", "", "x");
+        s.result(1, "bash", "ok", "", "x");
+        s.end();
+        s.line("{\"awl\":\"undo\",\"t\":\"2026-12-12T10:00:10.000Z\",\"files\":1}");
+        s.line("{\"awl\":\"shell\",\"t\":\"2026-12-12T10:00:11.000Z\",\"ms\":5,\"ok\":true,\"command\":\"ls\"}");
+        try s.expectPage(.review, json, if (json) &.{ "\"undone\":1,\"commands_of_yours\":1,\"last_change\":2,", "\"undone_since\":1,\"commands_after\":0," } else &.{ "; then you took changes back with /undo, 1x\n", "Ran after that  no command\n", "Not shown       1 command you ran yourself\n", "  a.txt  1 change, then your /undo, then no command\n" }, &.{});
+    }
+    s.begin();
+    s.calls(&.{.{ "write", "a.txt" }});
+    s.result(0, "write", "ok", "", "x");
+    s.line("{\"awl\":\"undo\",\"t\":\"2026-12-12T10:00:10.000Z\",\"files\":1}");
+    try s.expectPage(.files, false, &.{"you took changes back with /undo, 1x: which of these is not said\n"}, &.{});
+}
+
+test "failed calls that are not commands are in Failed and in Trouble" {
+    var s = Seen{};
+    defer s.b.free();
+    s.begin();
+    s.calls(&.{ .{ "edit", "a" }, .{ "read", "b" }, .{ "mcp_db_run", "{}" }, .{ "bash", "ls" } });
+    s.result(0, "edit", "failed", "", "x");
+    s.result(1, "read", "failed", "", "x");
+    s.result(2, "mcp_db_run", "failed", "", "x");
+    s.result(3, "bash", "ok", "", "x");
+    s.end();
+    try s.expectPage(.review, false, &.{ "Failed          none of 1 command; 3 other calls failed (mcp_db_run)\n", "  3 other calls failed, the last #3: mcp_db_run {}\n" }, &.{});
+}
+
+test "a command that failed stays open until the same one ends well, whatever is edited later" {
+    var s = Seen{};
+    defer s.b.free();
+    for ([_][]const u8{ "none", "ok", "failed", "part" }) |later| {
+        s.begin();
+        const last = if (later[0] == 'n') "git status" else "pytest";
+        s.calls(&.{ .{ "bash", "pytest" }, .{ "edit", "README.md" }, .{ "bash", last } });
+        s.result(0, "bash", "failed", ",\"exit\":1", "x");
+        s.result(1, "edit", "ok", "", "x");
+        s.result(2, "bash", if (later[0] == 'f') "failed" else if (later[0] == 'p') "background" else "ok", if (later[0] == 'p') ",\"job\":1" else ",\"exit\":1", "x");
+        s.end();
+        const want = if (later[0] == 'f') "Still open      1 failed command was not run again with success: #3 exit 1, pytest\n" else "Still open      1 failed command was not run again with success: #1 exit 1, pytest\n";
+        try s.expectPage(.review, false, if (later[0] == 'o') &.{} else &.{want}, if (later[0] == 'o') &.{"Still open"} else &.{"none names it"});
+    }
+}
+
+test "a long path, a long output, many files: read in time" {
+    var s = Seen{ .b = Buf.init(1 << 26) };
+    defer s.b.free();
+    const long = try tst.allocator.alloc(u8, 300_000);
+    defer tst.allocator.free(long);
+    @memset(long, 'a');
+    s.begin();
+    s.calls(&.{ .{ "write", long[0..200_000] }, .{ "bash", long }, .{ "bash", long } });
+    s.result(0, "write", "ok", "", "x");
+    s.result(1, "bash", "failed", ",\"exit\":1", long);
+    s.result(2, "bash", "failed", ",\"exit\":1", long);
+    for (0..5000) |i| {
+        s.calls(&.{.{ "write", digits(i) }});
+        s.result(0, "write", "ok", "", "x");
+    }
+    s.end();
+    const from = sys.nowNs();
+    try s.expectPage(.review, false, &.{"failed again with the same output"}, &.{});
+    try tst.expect(sys.nowNs() - from < 5 * std.time.ns_per_s);
 }
 
 test "what the page cannot show is said: subagents, other tools, a cut file, the user's own commands, a rewind" {
@@ -2280,16 +2515,18 @@ test "what the page cannot show is said: subagents, other tools, a cut file, the
     s.begin();
     s.calls(&.{ .{ "agent", "look" }, .{ "agent", "{\"prompt\":\"more\",\"background\":true}" }, .{ "agent", "{\"prompt\":\"last\",\"background\":true}" }, .{ "mcp_db_run", "{}" } });
     s.result(0, "agent", "ok", "", "found it");
-    s.result(1, "agent", "ok", "", "started background agent 1; its answer comes as a message");
-    s.result(2, "agent", "ok", "", "started background agent 2; its answer comes as a message");
-    s.result(3, "mcp_db_run", "ok", "", "[background agent 1 (more) has failed; it said:]\nno\nfine");
-    s.start("rewind");
+    s.result(1, "agent", "ok", ",\"job\":1", "started background agent 1; its answer comes as a message");
+    s.result(2, "agent", "ok", ",\"job\":2", "started background agent 2; its answer comes as a message");
+    s.over(",\"job\":1,\"agent\":true,\"end\":\"exited\",\"exit\":1");
+    s.result(3, "mcp_db_run", "ok", "", "fine");
+    s.line("{\"awl\":\"start\",\"t\":\"2026-12-12T10:00:03.000Z\",\"how\":\"rewind\"}");
     s.prompt("[The user ran `make` in the shell:\nx\n]\n[The user ran /undo. Your file changes were reverted]\n\ngo on", "user");
     s.end();
     s.b.add("{\"role\":\"assistant\",\"content\":\"cut he");
     try s.expectPage(.review, false, &.{
-        "Failed          no command in what can be read\n",
-        "Not shown       1 line of the session file, damaged or cut off; what 3 subagents ran (in sessions of their own), 1 failed, 1 with no end recorded; what 1 call of other tools did (mcp_db_run); 1 command you ran yourself; changes you took back with /undo, 1x; what was done after the point you rewound to (in the session before)\n",
+        "Failed          no command in what can be read; 1 other call failed (agent)\n",
+        "; then you took changes back with /undo, 1x\n",
+        "Not shown       1 line of the session file, damaged or cut off; what 3 subagents ran (in sessions of their own), 1 failed, 1 with no end recorded; what 1 call of other tools did (mcp_db_run); 1 command you ran yourself; what was done after the point you rewound to (in the session before)\n",
     }, &.{"no command ran\n"});
     s.begin();
     s.calls(&.{.{ "write", "a" }});
@@ -2429,8 +2666,9 @@ test "repeats: a job that failed in the background is a command that failed" {
     s.begin();
     s.calls(&.{ .{ "bash", "exit 3" }, .{ "bash", "exit 3" } });
     s.result(0, "bash", "background", ",\"job\":1", "started");
-    s.result(1, "bash", "background", ",\"job\":2", "[background job 1 (exit 3) exited with code 3; output in /l]\nstarted");
-    s.prompt("[background job 2 (exit 3) exited with code 3; output in /l]", "awl");
+    s.over(",\"job\":1,\"end\":\"exited\",\"exit\":3");
+    s.result(1, "bash", "background", ",\"job\":2", "started");
+    s.over(",\"job\":2,\"end\":\"exited\",\"exit\":3");
     var mem: [2 << 20]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&mem);
     var r = Repeats{ .a = fba.allocator() };

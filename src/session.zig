@@ -71,6 +71,7 @@ pub fn create(meta: []const u8) void {
 /// Said once per session file when it cannot be made or a line cannot be written (no permission, a
 /// full disk): awl goes on, and the user knows this conversation is not being saved. Set by main.
 pub var on_lost: ?*const fn () void = null;
+pub var opened: u32 = 0;
 var lost = false;
 var torn = false; // the last write stopped inside a line
 
@@ -90,6 +91,7 @@ fn open_(meta: []const u8) bool {
         return false;
     };
     _ = linux.flock(fd, LOCK_EX | LOCK_NB); // see load
+    opened += 1;
     append(meta);
     @import("agents.zig").begin();
     return true;
@@ -787,6 +789,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     lost = false;
     torn = false;
     fd = wfd;
+    opened += 1;
     if (fd < 0) notSaved();
     if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') torn = true; // the next line closes it
     @import("agents.zig").begin();

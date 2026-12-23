@@ -3552,6 +3552,7 @@ const ToolEv = struct {
         e.network = tools.verdict.network;
         e.early = tools.verdict.early_ms;
         e.trees = tools.verdict.trees;
+        e.job = tools.verdict.job;
         e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
         if (!std.mem.eql(u8, name, "bash")) return;
         switch (ran) {

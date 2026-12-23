@@ -10,12 +10,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   change to each file and how they went, what the model was given, what was repeated, and which tool outputs cost most
   by being sent again. It says `none` or `ok` only where the records show it: a call that was running when awl was
   killed, a background job's exit code, an exit code that may be only a part's and what subagents or other tools did
-  are each named. `--calls`, `--thoughts`, `--files` and `--instructions` list one kind of thing, a row each, and `awl
+  are each named. A command that failed and was not run again with success is said near the top, whatever was edited
+  later; a command awl cannot read (`eval`, `source`) is not ok but not known. `--calls`, `--thoughts`, `--files` and `--instructions` list one kind of thing, a row each, and `awl
   log --repeats` counts what came back across sessions. All take `--json`
   ([docs/log.md](docs/log.md#one-list-a-row-each), #237).
 - The session file records which `AGENTS.md`, prompt files and skills the model was given, and which were left out and
   why. An `AGENTS.md` that is left out because all of them together pass 24 KB, or that cannot be read, is now said at
   start; only the model was told. What the model is sent is unchanged (#237).
+- The session file records the end of each background job and agent, `/undo` and your own `!` commands when they happen,
+  and `awl log` counts a background job that failed (#237).
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 - The sandbox starts however many descriptors awl inherits. Started with about 90 open, awl gave bubblewrap two
   things under the same number, and every command was refused with `Bad file descriptor`. It also starts with a

@@ -1277,7 +1277,13 @@ fn shell(cmd: []const u8) void {
     var o = Buf.init(64 << 10);
     defer o.free();
     ui.tool("!", c);
+    const t = sys.wallMs();
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
+    if (session.event("shell", t)) |w| {
+        w.print(",\"ms\":{d},\"ok\":{},\"command\":", .{ @max(0, sys.wallMs() - t), ok });
+        @import("buf.zig").str(w, agents.cutUtf8(c, 1000));
+        session.eventEnd();
+    }
     agent.withhold(&o);
     ui.toolOutput(o.items(), ok);
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
@@ -1421,6 +1427,10 @@ fn command(text: []const u8) ?bool {
             ui.note("nothing to undo{s}{s}", .{ if (list.len > 0) "\n" else "", list });
         } else {
             ui.note("{s}", .{list});
+            if (session.event("undo", sys.wallMs())) |w| {
+                w.print(",\"files\":{d}", .{n});
+                session.eventEnd();
+            }
             agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nThe files are back to how they were before that turn.]", .{list});
         }
     } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
