@@ -867,7 +867,11 @@ fn startFailed2(s: *Server, what: []const u8, msg: ?[]const u8) void {
     var w = Buf.init(4096);
     defer w.free();
     w.add(what);
-    if (msg) |x| w.print(": {s}", .{x[0..@min(x.len, 200)]});
+    if (msg) |x| {
+        w.add(": ");
+        _ = capped(&w, x, 200);
+        if (redact.on) w.truncate(redact.scan(w.items()).len); // it may quote the key it refuses
+    }
     if (st) |code| w.print(" (exit {d})", .{code});
     if (s.log.len > 0) w.print("; its stderr: {s}", .{s.log});
     clean(w.items());
@@ -1383,6 +1387,18 @@ test "send: a message cut off (its pipe full past the deadline) stops the server
     defer t.rb.free();
     try tst.expectError(error.Timeout, send(&t, "{}\n", sys.nowNs() + 20 * std.time.ns_per_ms));
     try tst.expect(t.state == .ready);
+}
+
+test "a server that quotes a key as it refuses to start: the key is withheld, also one the cut goes through" {
+    const was = redact.on;
+    defer redact.on = was;
+    redact.on = true;
+    const key = "sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2; // in pieces: no credential shape in the repository
+    for ([_][]const u8{ "bad key " ++ key ++ " (401)", "x" ** 180 ++ " " ++ key }) |said| {
+        var s = Server{ .name = "k", .state = .starting };
+        startFailed2(&s, "refused initialize", said);
+        try tst.expect(std.mem.startsWith(u8, s.why, "refused initialize: ") and std.mem.indexOf(u8, s.why, key[0..12]) == null);
+    }
 }
 
 test "setup: PATH without folders commands can write, own caches, the config's folder as cwd" {
