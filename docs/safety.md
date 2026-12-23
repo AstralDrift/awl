@@ -34,8 +34,9 @@
   `config.worktree` of linked worktrees that lie outside the folders commands can write.
   When the project is itself a linked worktree, commands can also write the main repository's `.git`,
   under the same rule, because git keeps the index, branches and objects there.
-  A guarded path that does not exist yet cannot be made read-only, so if a command creates it awl moves it
-  to `<name>.awl-refused` after that tool call and says so (`.git/commondir`, which normally does not exist;
+  A guarded path that does not exist yet cannot be made read-only, so if one that was not there appears while a command
+  or background job runs, awl moves it to `<name>.awl-refused` after that tool call and says so; if you made it just then, move it
+  back. One you make while nothing of the model's runs is yours, and stays (`.git/commondir`, which normally does not exist;
   and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). A guarded symbolic link that a
   command replaced is put back the same way. A git command that stops on one of these (a reset, checkout or
   pull that changes `AGENTS.md` or adds a skill) tells the model to ask you to run it yourself, as
@@ -67,8 +68,29 @@
     ordinary project files, like a Makefile.
   - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model
     creates with `git init` is its own, hooks and config included.
-- Other limits: an `AGENTS.md` in a subfolder is guarded for write/edit only (a command can still create or
-  change one), and a guarded file you approve mid-session is not read-only to commands until the next session.
+- **A guarded file that is replaced while awl runs.** git saves `.git/config` (`git config`, `git push -u`) and many
+  editors `AGENTS.md` by renaming a new file over the old one. The read-only mount goes with the old file, and
+  nothing unprivileged can stop that. awl ends the sandbox when it happens, and also when you move or remove such a file or approve
+  a write to one: the running command and background jobs end, the model's tool result says
+  `[sandbox stopped: a file that is read-only to commands ...]`, and the next command
+  starts a new sandbox with the new file read-only.
+  - *What stays open:* a process already running that waits for this can write to the file before awl ends it, once or, in a
+    tight loop, many times. One write is enough: it stays in the file, and git runs the programs that
+    `.git/config` and hooks name. If a command, a background job or something one left was running, awl shows a note that names the
+    file: look at it before you use git there again.
+  - *A file that is there again.* One that was there in this session, went away (another branch, a stash,
+    a rebase, an editor's save, your `rm`) and comes back is never moved, whoever made it. (Not yet so for
+    a link: change or delete an `AGENTS.md` that is one while a background job runs, and awl puts the old link back and
+    keeps yours as `AGENTS.md.awl-refused`.) If a command or
+    background job was running then, awl cannot tell whether you or it made the file: it says so, keeps the file, and ends the
+    sandbox so that the next command has it read-only. Until the running command returns, commands can write to it.
+  - When other programs use up inotify's instances or watches (`fs.inotify.max_user_instances`,
+    `fs.inotify.max_user_watches`), awl looks 20 times a second instead of being woken, and says so once. Commands with
+    `AWL_SANDBOX_HIDE` do not run then.
+  - With `AWL_SANDBOX=docker` this needs the container's first process to be visible to awl; where it is not
+    (a daemon on another machine or in a VM), a replaced file is writable to commands until awl is started again.
+- Other limit: an `AGENTS.md` in a subfolder is guarded for write/edit only (a command can still create or
+  change one).
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
@@ -203,12 +225,9 @@
     commands can neither write it nor put another in its place: a config in the project, `/tmp` or
     `AWL_SANDBOX_WRITE`, or in a folder inside one (a project that is the home holds
     `~/.config/awl`), or behind a link in one, is refused with a note. Its servers run in the folder
-    of the file the config resolves to. Where commands could change it, `~/.config/awl` (and
-    `AWL_MCP`'s folder, unless it is `/tmp` or a cache) is read-only to them and to `write` and `edit`, and pinned like the session
-    folder (below), so no command makes a config there or swaps the folder for the next session;
-    not where that folder is or holds the project, the home, the session folder or a folder
-    commands write, or is in a project other than the home (no server starts there, and those stay
-    as they are). **No server starts through a link** in
+    of the file the config resolves to. Where commands could change it, it is locked ("awl's own settings",
+    below), and so is `AWL_MCP`'s folder, but not one that is or holds the project, the home, the session
+    folder or a folder commands write, or is in a project other than the home: there only the file. **No server starts through a link** in
     a folder of yours on the way to the config or the session folder (a stow or dotfiles setup):
     a command that can write that folder in some session moves the link aside and puts a real
     folder in its place, which no mount stops; give both real files and folders. A link a session's
@@ -302,6 +321,41 @@
       server installed under another project you run awl in (`~/src/foo-mcp`) can be rewritten by a
       session there, and then runs here as you.
     A server's stderr goes to a log in awl's session folder, which commands cannot read.
+- **awl's own settings.** `mcp.json`, `accounts.json` (its `token_cmd`) and `trusted` say what a later awl, in
+  any project, starts outside the sandbox and which folders it trusts. In most projects commands cannot reach
+  them. They could when the project is or holds `~/.config` or awl's folder in it, or when links lead from
+  there into the project (dotfiles). awl follows each path to them, folder by folder and link by link: in this
+  run's config folder, in `~/.config/awl`, and what `AWL_MCP` and `AWL_ACCOUNTS` name.
+  - *Commands can change nothing on the way*: nothing is done.
+  - *What they could change is real folders and files*: awl's config folder (made if it is not there), or the
+    single file a link leads to, is read-only to commands, `write` and `edit` from before the first command,
+    and nothing above it can be renamed. The rest of the project is writable. A git command that would change
+    them stops, and you can run it yourself. If the project is awl's config folder itself, only the three files
+    are read-only; a missing one is made, empty.
+  - *Otherwise nothing of the model's runs there*: a link in a folder commands can write, a file that is not
+    there yet, a file with a second name (a hard link) where commands can write, the project mounted a second
+    time around them. So it is with awl started in your home folder when `~/.config` is a link. When it
+    starts (`awl -p`: exit 2) awl names the path and what to type: `cd` to your project's folder (a dotfiles
+    set-up can stay as it is), the command that makes a missing file, or the variable to unset.
+
+  `/tmp` and the caches count as folders commands can write. Only when `XDG_CONFIG_HOME` (or `HOME`) itself
+  names a place there that cannot be locked (CI, embedders) do commands run all the same: the `trusted` and
+  `accounts.json` in it are then not used, and awl says so. `awl quota` decides as a session in the same folder
+  would: where the project holds the accounts file (your home folder, say), it is not read.
+
+  A relative `XDG_CONFIG_HOME` is ignored, as its specification says. Not covered:
+    - a file that only a variable names (`AWL_MCP`, `AWL_ACCOUNTS`, `XDG_CONFIG_HOME`), or another `HOME`, when
+      the session did not have the variable: a session in a project that holds the folder, and for one in
+      `/tmp` or a cache any session, can fill it for a later run that names it. Set `XDG_CONFIG_HOME` for
+      every run or none, and to a folder outside `/tmp` and your projects;
+    - sessions with `AWL_SANDBOX=off` or of an older awl, and what they left: look at the files once;
+    - the milliseconds after you save a file that is locked alone by a rename, as many editors do, or make a
+      folder on the way anew: the lock is on the old one. awl stops the running command and background jobs
+      then, and the next command has the new one locked, but one writing in a tight loop gets some writes in;
+    - what the settings name: a script in an MCP server's `args`, the program in `token_cmd`, and, where only the
+      files are read-only, modules beside `mcp.json`;
+    - `AGENTS.md`, `prompts/` and skills that are links into the project;
+    - a home or config folder mounted a second time somewhere inside the project.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset (that note does quote the model's
   last words, 400 bytes at most, with the note's own markers and the checklist header defused); a line close to a header
@@ -312,7 +366,7 @@
   `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project, a
   skill that is a link into the project, `AWL_SANDBOX=off`). `~/.config/awl` is the exception: where
   commands could write it, it is read-only to them and to `write` and `edit` (its `trusted`,
-  `AGENTS.md` and prompts too), unless it is the project or holds it.
+  `AGENTS.md` and prompts too), unless it is the project (above).
 
 ## Your home folder
 
