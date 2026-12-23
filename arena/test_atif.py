@@ -7,10 +7,14 @@ trial logs dir. When Harbor is installed, the same trajectories go through
 its ATIF validator. A session path, if given, is converted and validated too
 (CI passes the copy tests/e2e.sh leaves).
 """
+import asyncio
 import json
+import logging
 import os
+import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 try:
@@ -57,6 +61,71 @@ def validate(traj, label):
     v = TrajectoryValidator()
     ok = v.validate(traj)
     check(f"Harbor ATIF validator accepts {label}", ok, "; ".join(v.get_errors()[:8]))
+
+
+def adapter_instruction(W):
+    """harbor/awl_agent.py hands awl the exact instruction and keeps it off the wrapper shell's command line, which
+    `pkill -f` with a word of the task would match. Harbor is stubbed; a script stands in for awl."""
+    class Base:
+        logger = logging.getLogger("awl")
+
+        def __init_subclass__(cls, **kw):
+            pass
+
+        async def exec_as_agent(self, environment, command, env=None):
+            environment.run(command)
+
+    stubs = {"harbor.agents.capabilities": ["AgentCapabilities"], "harbor.environments.base": ["BaseEnvironment"],
+             "harbor.agents.installed.base": ["BaseInstalledAgent", "with_prompt_template"],
+             "harbor.models.agent.context": ["AgentContext"], "harbor.models.trajectories": ["Trajectory"],
+             "harbor.agents.installed.mini_swe_agent": ["MiniSweAgent"], "harbor.agents.installed.hermes": ["Hermes"],
+             "harbor.agents.installed.pi": ["Pi"], "harbor.agents.installed.opencode": ["OpenCode"]}
+    mods = {}
+    for name, attrs in stubs.items():
+        parts = name.split(".")
+        for i in range(1, len(parts) + 1):
+            mods.setdefault(".".join(parts[:i]), types.ModuleType(".".join(parts[:i])))
+        for a in attrs:
+            setattr(mods[name], a, Base)
+    mods["harbor.agents.installed.base"].with_prompt_template = lambda fn: fn
+    mods["harbor.agents.capabilities"].AgentCapabilities = dict
+    root = Path(W) / "container"
+    (root / "installed-agent").mkdir(parents=True)
+    (root / "logs/agent").mkdir(parents=True)
+    awl = root / "installed-agent/awl"
+    awl.write_text(f"#!/bin/bash\ntr '\\0' ' ' </proc/$PPID/cmdline >{root}/wrapper\nprintf '%s|' \"$@\"\n")
+    awl.chmod(0o755)
+
+    class Env:
+        async def upload_file(self, src, dst):
+            subprocess.run(["cp", "-p", str(src), f"{root}{dst}"], check=True)
+
+        def run(self, command):
+            command = command.replace("/installed-agent/", f"{root}/installed-agent/").replace("/logs/", f"{root}/logs/")
+            self.rc = subprocess.run(["bash", "-c", "set -o pipefail; " + command], capture_output=True).returncode
+
+    saved, old = {k: sys.modules.get(k) for k in mods}, dict(os.environ)
+    sys.modules.update(mods)
+    os.environ.update(AWL_TB_URL="http://127.0.0.1:1", AWL_TB_MODEL="m")
+    try:
+        sys.path.insert(0, str(HERE / "harbor"))
+        import awl_agent
+        for label, text in (("quotes, $ and newlines at the end", "stop the-named-server 'a' \"b\" $HOME `id` \\n é\n\n"),
+                            ("a leading dash", "-p the-named-server")):
+            env = Env()
+            asyncio.run(awl_agent.Awl().run(text, env, None))
+            got = (root / "logs/agent/answer.md").read_bytes()
+            check(f"Harbor adapter: awl gets the instruction byte for byte ({label})",
+                  env.rc == 0 and got == f"--trust|-p|{text}|".encode(), (env.rc, got))
+            line = (root / "wrapper").read_text()
+            check(f"Harbor adapter: the wrapper shell's command line has no instruction ({label})",
+                  "installed-agent/awl" in line and "the-named-server" not in line, line)
+    finally:
+        sys.path.remove(str(HERE / "harbor"))
+        os.environ.clear()
+        os.environ.update(old)
+        for k, v in saved.items():
+            sys.modules.pop(k) if v is None else sys.modules.__setitem__(k, v)
 
 
 def main():
@@ -351,6 +420,8 @@ def main():
           atif.proxy_cost(cost_dir) == 0.03, atif.proxy_cost(cost_dir))
     check("proxy cost: a session file with no cost field adds nothing",
           atif.proxy_cost(logs) is None, atif.proxy_cost(logs))
+
+    adapter_instruction(W)
 
     # --- optional real session from e2e ---
     extra = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AWL_ATIF_SESSION")

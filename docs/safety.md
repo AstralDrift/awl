@@ -527,7 +527,9 @@ The ways on, for the person who runs the benchmark:
   it.** The container is then the only sandbox. Commands run as awl's own user with nothing of awl's
   around them: they read and write whatever that user can, reach the network (`network: true` and
   `AWL_NETWORK=off` are no longer enforced), and can see awl's process, read its environment in `/proc`
-  (where `AWL_KEY` is) and signal it. `write` and `edit` have no path rules either: they change any file
+  (where `AWL_KEY` is) and signal it. awl blanks the prompt on its own command line, so a `pkill -f` with a word
+  of the task does not match awl; a script that starts awl should read the prompt from a file (`awl -p "$(cat FILE)"`),
+  or the script's own shell matches. `write` and `edit` have no path rules either: they change any file
   the user can, the guarded files (`.git/config`, `.git/hooks`, `AGENTS.md`, `.agents`) included. What
   still holds: commands get only the environment allowlist, so `AWL_KEY` and your own variables are not in
   theirs ([embedding.md](embedding.md#environment)); `read`, `write` and `edit` refuse the paths

@@ -42,13 +42,13 @@ pub const max_id = 1 << 20;
 pub const max_calls = 16;
 /// AWL_THINK_MAX (tokens, kept as bytes at ~4 per token): stop a reply whose thinking runs past this before it acts. 0 = off.
 pub var think_max: usize = 0;
-/// AWL_REPEAT (on unless "off"): stop a reply whose reasoning or text is stuck repeating itself (looping()).
+/// AWL_REPEAT (on unless "off"): stop a reply whose reasoning, text or call arguments are stuck repeating (looping()).
 pub var repeat_on = true;
 pub const Call = struct {
     id: Small = .{},
     name: Small = .{},
     args: Buf = Buf.init(32 << 20),
-    next_bash_check: usize = 0,
+    rep_next: usize = 0, // the arguments' length at their next look (stuckCall)
     // Gemini's thought signature (tool_calls[i].extra_content.google.thought_signature): sent back
     // with the call exactly as it came, or the next request is refused (400). Virtual space only
     // until a Gemini server sends one.
@@ -71,7 +71,8 @@ pub const Turn = struct {
     // Reasoning passed think_max before any content or call (AWL_THINK_MAX): the stream was stopped there.
     think_cut: bool = false,
     // The reasoning or the text was stuck repeating one block (AWL_REPEAT, looping()) before any call: the stream
-    // was stopped there, and that buffer cut after the block's first copy. repeat_block: the block's length.
+    // was stopped there, and that buffer cut after the block's first copy. Or a call's arguments were (stuckCall), and
+    // nothing is cut. repeat_block: the block's length.
     repeat: Where = .none,
     repeat_block: usize = 0,
     repeat_cut: usize = 0, // bytes the stop cut off (a stopped stream sends no usage)
@@ -85,7 +86,7 @@ pub const Turn = struct {
         self.reasoning.reset();
         for (self.calls[0..self.n]) |*c| {
             c.args.reset();
-            c.next_bash_check = 0;
+            c.rep_next = 0;
             c.sig.reset();
             c.id.clear();
             c.name.clear();
@@ -412,17 +413,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
                 if (f.name) |n| fits = call.name.add(n.v) and fits;
                 if (f.arguments) |a| {
                     call.args.add(a.v);
-                    if (fits and repeat_on and call.args.len >= call.next_bash_check and std.mem.eql(u8, call.name.get(), "bash")) {
-                        const limit = 32 * std.heap.pageSize();
-                        call.next_bash_check = @max(limit, call.args.len + rep_span);
-                        if (call.args.len >= limit) if (looping(call.args.items())) |loop| {
-                            if (tooLarge(call.args.items(), limit)) {
-                                t.repeat = .bash;
-                                t.repeat_block = loop.block;
-                                return;
-                            }
-                        };
-                    }
+                    if (fits and stuckCall(t, call)) return;
                 }
                 ui.forming(call.name.get(), call.args.len);
             }
@@ -438,7 +429,28 @@ fn event(data: []const u8, t: *Turn) Error!void {
     }
 }
 
-pub const Where = enum { none, reasoning, content, bash };
+pub const Where = enum { none, reasoning, content, bash, args };
+
+/// A call's arguments loop for this many bytes, whatever the tool: the reply is stopped. High on purpose, since a
+/// call can carry any data (zeros, a table's blank rows): twice what Linux takes as one bash command, so repetition
+/// that a command could still carry runs, while a loop with no end is stopped. In 17,717 calls saved from
+/// real runs the longest such stretch was 154 bytes.
+pub const rep_args = 256 << 10;
+
+/// After `call`'s arguments grew: stop the stream when they are stuck repeating, before any call of the reply runs.
+/// Either the repeated run is rep_args long, or a bash command ends in a loop and is already too long to start.
+fn stuckCall(t: *Turn, call: *Call) bool {
+    const argv_max = 32 * std.heap.pageSize();
+    const bash = std.mem.eql(u8, call.name.get(), "bash");
+    const b = call.args.items();
+    const floor: usize = if (bash) @min(argv_max, rep_args) else rep_args;
+    if (!repeat_on or b.len < @max(floor, call.rep_next)) return false;
+    call.rep_next = b.len + rep_span;
+    const l = looping(b) orelse return false;
+    t.repeat = if (bash and tooLarge(b, argv_max)) .bash else if (b.len - l.start >= rep_args) .args else return false;
+    t.repeat_block = l.block;
+    return true;
+}
 
 /// Bash receives the command as one argv entry. Linux limits it to 32 pages
 /// including NUL. Only count the first command string, conservatively counting
@@ -1433,6 +1445,73 @@ test "streamed bash loop requires an oversized argument, respects off and resets
         }
         try std.testing.expectEqual(if (enabled) Where.bash else Where.none, t.repeat);
         t.reset();
-        try std.testing.expectEqual(@as(usize, 0), t.calls[0].next_bash_check);
+        try std.testing.expectEqual(@as(usize, 0), t.calls[0].rep_next);
     }
+}
+
+test "a streamed call whose arguments repeat for rep_args bytes stops the reply, whatever the tool; less, or a run that ended, does not" {
+    const quiet = ui.quiet;
+    defer ui.quiet = quiet;
+    ui.quiet = true;
+    defer repeat_on = true;
+    var t = Turn{};
+    defer for (t.calls[0..2]) |*c| c.args.free();
+    const H = struct {
+        fn args(turn: *Turn, i: usize, s: []const u8) !void {
+            var ev = Buf.init(1 << 20);
+            defer ev.free();
+            ev.print("{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":{d},\"function\":{{\"arguments\":", .{i});
+            @import("buf.zig").str(&ev, s);
+            ev.add("}}]}}]}");
+            try event(ev.items(), turn);
+        }
+        /// Two calls: a small one, then `name` with its content still open.
+        fn open(turn: *Turn, comptime name: []const u8) !void {
+            turn.reset();
+            try event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"date\\\"}\"}}]}}]}", turn);
+            try event("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"" ++ name ++ "\",\"arguments\":\"{\\\"path\\\":\\\"x\\\",\\\"content\\\":\\\"\"}}]}}]}", turn);
+        }
+    };
+    const unit = "|foo[0-9]+bar";
+    inline for (.{ "write", "edit", "mcp__x__y", "bash" }) |name| { // bash: a loop outside its command
+        try H.open(&t, name);
+        const from = t.calls[1].args.len;
+        while (t.repeat == .none and t.calls[1].args.len < 2 * rep_args) try H.args(&t, 1, unit ** 64);
+        try std.testing.expectEqual(Where.args, t.repeat);
+        try std.testing.expect(t.repeat_block % unit.len == 0);
+        const run = t.calls[1].args.len - from;
+        try std.testing.expect(run >= rep_args and run < rep_args + 2 * rep_span);
+    }
+    // off: never
+    repeat_on = false;
+    try H.open(&t, "write");
+    while (t.calls[1].args.len < 2 * rep_args) try H.args(&t, 1, unit ** 64);
+    try std.testing.expectEqual(Where.none, t.repeat);
+    repeat_on = true;
+    // just under the floor, ending in one-byte deltas: zeros, spaces, an escaped newline, one line of a table
+    inline for (.{ "0", " ", "\\n", "AAAA", "0.0,0.0,0.0\\n" }) |u| {
+        try H.open(&t, "write");
+        while (t.calls[1].args.len + 4096 + u.len * 512 < rep_args) try H.args(&t, 1, u ** 512);
+        while (t.calls[1].args.len + u.len < rep_args) try H.args(&t, 1, u);
+        try std.testing.expectEqual(Where.none, t.repeat);
+        try H.args(&t, 1, "\"}");
+        try std.testing.expectEqual(Where.none, t.repeat);
+    }
+    // well past the floor: long runs with something else between them, and lines that differ in a number
+    try H.open(&t, "write");
+    for (0..6) |i| {
+        for (0..100) |_| try H.args(&t, 1, "0" ** 1024);
+        var nb: [32]u8 = undefined;
+        try H.args(&t, 1, try std.fmt.bufPrint(&nb, "block {d}\\n", .{i}));
+    }
+    try std.testing.expect(t.calls[1].args.len > 2 * rep_args);
+    try std.testing.expectEqual(Where.none, t.repeat);
+    try H.open(&t, "write");
+    var row: usize = 0;
+    while (t.calls[1].args.len < 2 * rep_args) : (row += 1) {
+        var nb: [128]u8 = undefined;
+        try H.args(&t, 1, try std.fmt.bufPrint(&nb, "    case {d}: return table[{d}] + offset; // same shape\\n", .{ row, row }));
+    }
+    try std.testing.expectEqual(Where.none, t.repeat);
+    t.reset();
 }

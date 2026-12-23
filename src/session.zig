@@ -302,7 +302,8 @@ pub fn append(json: []const u8) void {
 
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
 /// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false };
+/// `awl`: a user message awl wrote itself (a cut-off reply, a reset's note), known from its `prompt` record.
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
 pub const Call = struct { name: []const u8, args: []const u8 };
@@ -751,9 +752,12 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     var text = mb.items();
     if (text.len > 0 and text[text.len - 1] == '\n') text = text[0 .. text.len - 1];
     var it = std.mem.splitScalar(u8, text, '\n');
+    var by_awl = false; // the line before is the `prompt` record of a message awl wrote
     while (it.next()) |line| {
         if (text.len == 0) break;
         lines += 1;
+        const awl = by_awl;
+        by_awl = std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",") and std.mem.endsWith(u8, line, ",\"by\":\"awl\"}");
         const m = parser.msg(line) orelse continue;
         var due = std.mem.splitScalar(u8, parser.due.items(), '\n'); // results the calls before this message never got
         while (due.next()) |d| if (d.len > 0) {
@@ -767,6 +771,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         }
         r.n = lines;
         r.todo = isTodo(m);
+        r.awl = awl;
         onMsg(line, r);
         count += 1;
     }

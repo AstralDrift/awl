@@ -1,5 +1,6 @@
 """Harbor adapter for awl: uploads the static binary into the task container and runs
-`awl --trust -p INSTRUCTION` there (--trust: the task's AGENTS.md loads, as other harnesses read it).
+`awl --trust -p INSTRUCTION` there, the instruction read from a file (--trust: the task's AGENTS.md loads,
+as other harnesses read it).
 awl needs no runtime, so install is one file copy.
 
 Env (host side, read when the job starts):
@@ -17,6 +18,7 @@ import json
 import os
 import shlex
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 from harbor.agents.capabilities import AgentCapabilities
@@ -140,10 +142,18 @@ class Awl(BaseInstalledAgent):
         # after the run (docs/safety.md, "Running awl in a benchmark or CI container"). Set last: a host's
         # own AWL_SANDBOX (docker, on) cannot work in there, and awl -p would stop before its first request.
         env["AWL_SANDBOX"] = "off"
+        # The instruction goes in a file: on this shell's command line, a model's `pkill -f` with a word of it would
+        # end the run (awl blanks its own copy). x: $() drops newlines at the end.
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "instruction"
+            file.write_bytes(instruction.encode())
+            file.chmod(0o644)  # the agent user reads it
+            await environment.upload_file(file, "/installed-agent/instruction")
         await self.exec_as_agent(
             environment,
             command=(
-                f"/installed-agent/awl --trust -p {shlex.quote(instruction)} "
+                "p=$(cat /installed-agent/instruction && printf x) && "
+                "/installed-agent/awl --trust -p \"${p%x}\" "
                 ">/logs/agent/answer.md 2>/logs/agent/awl.log; rc=$?; "
                 "tail -c 2000 /logs/agent/awl.log; exit $rc"
             ),
