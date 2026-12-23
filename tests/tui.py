@@ -3628,7 +3628,12 @@ def prompt_commands():
         n = len(open(lg).readlines())
         out[0] = b""
         os.write(f, b"/tdd x\r")
-        check("/tdd: no request, the note names /skill:tdd", until("the skill runs as /skill:tdd") and len(open(lg).readlines()) == n, out[0][-300:])
+        until("on it")
+        check("/tdd x: the same request as /skill:tdd x", len(open(lg).readlines()) == n + 1 and last_user() == tdd_block + "\n\nx", last_user())
+        n = len(open(lg).readlines())
+        out[0] = b""
+        os.write(f, b"/help me\r")
+        check("/help me: a built-in command's name is never the skill of that name", until("the skill runs as /skill:help") and len(open(lg).readlines()) == n, out[0][-300:])
         out[0] = b""
         os.write(f, b"/skill:big\r")
         check("/skill:big: a SKILL.md over 1 MiB is refused, not cut", until("1 MiB or more; not sent") and len(open(lg).readlines()) == n, out[0][-300:])
@@ -3713,6 +3718,240 @@ def prompt_commands():
 
 
 prompt_commands()
+
+
+def skill_anywhere():
+    """A loaded skill's name works anywhere in the prompt; pasted and attached text never loads one."""
+    d = tempfile.mkdtemp()
+    home, cfg = os.path.join(d, "home"), os.path.join(d, "cfg")
+    block = {}
+    for name, body in (("tdd", "TDD BODY, not /tidy"), ("tidy", "TIDY BODY"), ("tags", "TAGS BODY")):
+        p = os.path.join(home, ".agents", "skills", name)
+        os.makedirs(p)
+        open(os.path.join(p, "SKILL.md"), "w").write(f"---\nname: {name}\ndescription: about {name}\ndisable-model-invocation: true\n---\n{body}\n")
+        block[name] = f'<skill name="{name}" location="{p}/SKILL.md">\nReferences are relative to {p}.\n\n{body}\n</skill>'
+    open(os.path.join(d, "note.txt"), "w").write("use /tdd here\n")
+    sp, lg = os.path.join(d, "s.json"), os.path.join(d, "req.jsonl")
+    slow = {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 2"}}]}
+    json.dump([{"content": "ANSWER-%d" % i} for i in range(12)] + [slow] + [{"content": "ANSWER-STEER"}] + [{"content": "ANSWER-END"}] * 9, open(sp, "w"))
+    srv_p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_p.stdout.readline().decode().strip()
+    kenv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home, AWL_WELCOME="off")
+
+    def start(**more):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(kenv, **more))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        return pid, f
+
+    pid, f = start()
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 1 << 20)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def quiet(t=0.4):
+        until("\0never", t)
+
+    def users():
+        return [m["content"] for m in json.loads(open(lg).readlines()[-1])["messages"] if m["role"] == "user"]
+
+    def count():
+        return len(open(lg).readlines()) if os.path.exists(lg) else 0
+
+    def ask(keys, *more):
+        """The user message sent for `keys`, and what the screen got after the last Enter."""
+        for k in (keys, *more):
+            os.write(f, k.encode() if isinstance(k, str) else k)
+            quiet(0.25)
+        n = count()
+        out[0] = b""
+        os.write(f, b"\r")
+        until("ANSWER-")
+        until(" step", 2)
+        quiet(0.2)
+        return users()[-1] if count() == n + 1 else f"{count() - n} requests"
+
+    def shown():
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\r", "")
+
+    def pasted(s):
+        return "\x1b[200~" + s + "\x1b[201~"
+
+    try:
+        until("› ")
+        u = ask("fix the parser /tdd and see src/tdd, /etc/hosts")
+        check("a skill in the middle: its block first, the sentence as written", u == block["tdd"] + "\n\nfix the parser /tdd and see src/tdd, /etc/hosts", u)
+        check("... one line names it", shown().count("skills used: /tdd\n") == 1, shown()[-400:])
+        u = ask("one /tidy,\x1b\r/tdd two /tidy.")
+        check("several skills, any line, each sent once", u == block["tidy"] + "\n\n" + block["tdd"] + "\n\none /tidy,\n/tdd two /tidy.", u)
+        check("... named together", "skills used: /tidy, /tdd\n" in shown(), shown()[-400:])
+        for text in ("see /etc/hosts /tdd/file src/tdd", "https://x.dev/tdd or `/tdd` or /nope or (/tdd)"):
+            u = ask(text)
+            check("stays text: " + text, u == text and "skills used" not in shown(), u)
+        u = ask(pasted("log says /tdd and /skill:nope"), " ok")
+        check("a pasted name stays text, and a line says so", u == "log says /tdd and /skill:nope ok" and "pasted, so left as text: /tdd\n" in shown(), (u, shown()[-300:]))
+        u = ask(pasted("/skill:tdd go"))
+        check("a pasted /skill:tdd at the start stays text", u == "/skill:tdd go", u)
+        u = ask("\x1b[A")
+        check("the same from the history", u == "/skill:tdd go", u)
+        u = ask(pasted("log /tdd"), " use /tidy")
+        check("a typed name beside a pasted one: only the typed one", u == block["tidy"] + "\n\nlog /tdd use /tidy", u)
+        u = ask("@note.txt with /tidy")
+        check("an attached file's text loads nothing", u == block["tidy"] + '\n\n@note.txt with /tidy\n\n<file path="note.txt">\nuse /tdd here\n</file>', u)
+
+        n = count()
+        out[0] = b""
+        os.write(f, b"please /skill:nope now\r")
+        ok = until("/skill:nope: no such skill; not sent (/help lists the skills)")
+        quiet()
+        check("an unknown /skill:NAME in the middle: said, not sent, the text back in the prompt",
+              ok and count() == n and "› please /skill:nope now" in shown()[shown().find("no such skill"):], shown()[-400:])
+        os.write(f, b"\x15")
+        quiet()
+
+        out[0] = b""
+        os.write(f, b"go /tdd now")
+        quiet()
+        check("the name is painted in the prompt: bold and the accent", re.search(rb"\x1b\[1m\x1b\[(34|38;2;[0-9;]+)m/tdd\x1b\[0m now", out[0]), out[0][-300:])
+        out[0] = b""
+        os.write(f, b"\x15" + pasted("go /tdd now").encode())
+        quiet()
+        check("... a pasted one is not", b"\x1b[1m" not in out[0] and "go /tdd now" in shown(), out[0][-300:])
+
+        out[0] = b""
+        os.write(f, b"\x15first  last\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D/")
+        quiet()
+        menu = shown()[shown().rfind("›"):]
+        check("/ in the middle offers the skills, and only them",
+              all(s in menu for s in ("/tdd", "about tdd", "/tidy", "/tags", "Tab or Enter fills in")) and "/skill:" not in menu and "/help" not in menu, menu)
+        out[0] = b""
+        os.write(f, b"ti")
+        quiet()
+        menu = shown()[shown().rfind("›"):]
+        check("... typing narrows them", "about tidy" in menu and "about tdd" not in menu, menu)
+        out[0] = b""
+        os.write(f, b"\t")
+        quiet()
+        check("... Tab fills the name in at the cursor, the rest kept", "› first /tidy last" in shown() and "about tidy" not in shown(), shown())
+        out[0] = b""
+        os.write(f, b"\x05 /t")
+        quiet()
+        os.write(f, b"\x1b[B\x1b[B")
+        quiet()
+        os.write(f, b"\x1b[A")
+        quiet()
+        order = re.findall(r"▸ /(\w+)", shown())
+        out[0] = b""
+        os.write(f, b"\r")
+        quiet()
+        check("... ↑↓ choose, Enter fills in and does not send", len(order) == 3 and order[0] != order[2] and f"› first /tidy last /{order[-1]} " in shown() and count() == n, (order, shown()))
+        out[0] = b""
+        os.write(f, b"\x15a /t")
+        quiet()
+        out[0] = b""
+        os.write(f, b"\x1b")
+        quiet()
+        check("... Esc closes it, the text stays", "› a /t" in shown() and "about" not in shown(), shown())
+        os.write(f, b"\x15ls /t")
+        quiet()
+        out[0] = b""
+        os.write(f, b"mp/x")
+        quiet()
+        last = shown()[shown().rfind("›"):]
+        check("... a path closes it by itself", last.startswith("› ls /tmp/x") and "about" not in last, last)
+        u = ask("")
+        check("... and Enter then sends the path as typed", u == "ls /tmp/x", u)
+
+        out[0] = b""
+        os.write(f, b"\x1b\x1b")
+        quiet(0.2)
+        os.write(f, b"\x1b")
+        quiet(0.2)
+        os.write(f, b"\x1b")
+        until("rewind to before")
+        quiet()
+        check("/rewind lists prompts as typed", "fix the parser /tdd and see" in shown() and "<skill" not in shown(), shown()[-900:])
+        os.write(f, b"\x1b")
+        quiet()
+
+        while count() < 12:
+            ask("fill")
+        out[0] = b""
+        os.write(f, b"run it\r")
+        until("sleep 2")
+        os.write(f, b"then /skill:nope\r")
+        ok = until("/skill:nope: no such skill; not sent")
+        os.write(f, b"\x15then /tdd it ")
+        quiet()
+        check("while it works: the name is painted in the draft too", re.search(rb"then \x1b\[1m\x1b\[(34|38;2;[0-9;]+)m/tdd\x1b\[0m", out[0]), out[0][-300:])
+        os.write(f, b"\r")
+        until("ANSWER-STEER", 8)
+        quiet()
+        check("a message typed while it works: the skill goes with it, an unknown one is refused",
+              ok and users()[-1] == block["tdd"] + "\n\nthen /tdd it" and "skills used: /tdd\n" in shown(), (ok, users()[-1]))
+
+        n = count()
+        os.write(f, b"/bg look at /tidy please\r")
+        end = time.time() + 10
+        while time.time() < end and count() == n:
+            time.sleep(0.1)
+        check("/bg: a skill in the middle of the task", users()[-1] == block["tidy"] + "\n\nlook at /tidy please", users()[-1])
+        quiet()
+        n = count()
+        out[0] = b""
+        os.write(f, b"\x1b[D")
+        quiet()
+        os.write(f, b"n")
+        quiet()
+        os.write(f, b"do /skill:nope\r")
+        ok = until("/skill:nope: no such skill; not sent")
+        quiet()
+        os.write(f, b"\x15" + pasted("log /tdd").encode())
+        quiet()
+        os.write(f, b" and /tidy")
+        quiet()
+        ok = ok and count() == n and b"\xff" not in out[0] and "log /tdd and /tidy" in shown()
+        os.write(f, b"\r")
+        end = time.time() + 10
+        while time.time() < end and count() == n:
+            time.sleep(0.1)
+        check("a message to a background agent: an unknown skill is refused, a pasted name stays text, a typed one goes",
+              ok and users()[-1] == block["tidy"] + "\n\nlog /tdd and /tidy", (ok, users()[-1]))
+        os.write(f, b"\x1b")
+        quiet()
+        out[0] = b""
+        os.write(f, b"/resume\r")
+        until("resume a conversation")
+        quiet()
+        check("/resume: a conversation is named by its sentence, not the skill", "look at /tidy please" in shown() and "<skill" not in shown(), shown()[-600:])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+
+    pid, f = start(NO_COLOR="1")
+    try:
+        out[0] = b""
+        until("› ")
+        os.write(f, b"go /tdd now")
+        quiet()
+        check("NO_COLOR: the name is bold", b"\x1b[1m/tdd\x1b[0m now" in out[0], out[0][-300:])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_p.kill()
+
+
+skill_anywhere()
 
 
 def context_prompt():

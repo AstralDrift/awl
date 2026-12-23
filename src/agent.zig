@@ -808,6 +808,29 @@ pub fn user(text: []const u8) void {
     begin(text, "user");
 }
 
+pub fn noteSkills() void {
+    noteText(&prompts.skills_used);
+}
+
+pub fn noteText(b: *Buf) void {
+    if (b.len > 0) ui.note("{s}", .{b.items()});
+}
+
+pub fn say(text: []const u8, by: []const u8) void {
+    var full = Buf.init(16 << 20);
+    defer full.free();
+    const sent = prompts.withSkills(text, &full) catch blk: {
+        prompts.skill_refusal.add("; sent as text");
+        noteText(&prompts.skill_refusal);
+        prompts.skills_used.reset();
+        full.reset();
+        prompts.addShown(&full, text);
+        break :blk full.items();
+    };
+    if (std.mem.eql(u8, by, "steer")) addUser(sent, by) else user(sent);
+    noteSkills();
+}
+
 /// A background job or agent finished while the TUI sat at an empty prompt: its notice (reapJobs's
 /// text) starts a turn of its own, as awl's message, and the model goes on.
 pub fn wake(note: []const u8) void {
@@ -1197,7 +1220,7 @@ fn runSteps() Outcome {
         }
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
-            addUser(text, "steer");
+            say(text, "steer");
         };
         if (step > 0 or ctx_mode != .compact) _ = compact(false); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();

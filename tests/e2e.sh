@@ -759,6 +759,25 @@ err=$(cd "$W/skp/sub" && "$AWL" --trust -p "/skill:nope x" 2>&1 >/dev/null | tai
 [ "$out" = "rc=2" ] && [ "$err" = "/skill:nope: no such skill" ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p /skill:nope: exit 2, says so, no request" || bad "-p unknown skill" "$out $err"
 out=$(cd "$W/skp/sub" && "$AWL" -p "/skill:demo x" 2>/dev/null; echo "rc=$?")
 [ "$out" = "rc=2" ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p /skill:demo in an untrusted folder: no such skill, no request" || bad "untrusted /skill:demo" "$out"
+# a skill named anywhere in the prompt: -p and --bg -p; paths, code and an untrusted folder's skills stay text
+n=$(wc -l <"$LOG")
+named=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /noname, then see /etc/hosts" 2>&1 >/dev/null)
+(cd "$W/skp/sub" && "$AWL" --trust --bg -p "look at this /skill:noname" >/dev/null 2>&1 </dev/null)
+for _ in $(seq 100); do [ "$(wc -l <"$LOG")" -ge $((n + 2)) ] && break; sleep 0.05; done
+(cd "$W/skp/sub" && "$AWL" --trust -p "read /etc/noname, src/noname, /noname/x and \`/noname\`" >/dev/null 2>&1)
+(cd "$W/skp/sub" && "$AWL" -p "fix it /noname" >/dev/null 2>&1)
+python3 - "$LOG" "$n" "$W" "$named" <<'PY' && ok "a skill in the middle of -p and --bg -p: its block, then the prompt as written; paths, code and an untrusted folder's skill stay text" || bad "skill anywhere" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]):]
+u = [[m for m in x["messages"] if m["role"] == "user"][0]["content"] for x in r]
+p = f"{sys.argv[3]}/skp/.agents/skills/noname"
+block = f'<skill name="noname" location="{p}/SKILL.md">\nReferences are relative to {p}.\n\nNONAME-BODY\n</skill>\n\n'
+assert u == [block + "fix it /noname, then see /etc/hosts", block + "look at this /skill:noname", "read /etc/noname, src/noname, /noname/x and `/noname`", "fix it /noname"], u
+assert "skills used: /noname" in sys.argv[4].splitlines(), sys.argv[4]
+PY
+n=$(wc -l <"$LOG")
+err=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /skill:nope, please" 2>&1 >/dev/null | tail -1; echo "rc=${PIPESTATUS[0]}")
+[ "$err" = $'/skill:nope: no such skill\nrc=2' ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p with an unknown /skill:NAME in the middle: exit 2, says so, no request" || bad "unknown skill in the middle" "$err"
 # the repository's /review: not in an untrusted folder (-p, --bg), the built-in runs; with --trust, the file
 (cd "$W/skp/sub" && "$AWL" -p "/review the last commit" >/dev/null 2>&1)
 (cd "$W/skp/sub" && "$AWL" --bg -p "/review in the background" >/dev/null 2>&1 </dev/null)

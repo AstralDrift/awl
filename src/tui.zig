@@ -19,6 +19,7 @@ const fit = @import("fit.zig");
 const agents = @import("agents.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
+const skills = @import("skills.zig");
 const selcopy = @import("selcopy.zig");
 
 var orig: linux.termios = undefined;
@@ -163,6 +164,14 @@ fn fullDraw() void {
             S.cut(&b, &ends, &n);
         }
         cursor = .{ first + r.cur_row - lo, r.cur_col };
+        lb.reset();
+        e.offerRows(&lb, w);
+        var offered = std.mem.splitSequence(u8, lb.items(), "\r\n");
+        _ = offered.first();
+        while (offered.next()) |row| {
+            b.add(row);
+            S.cut(&b, &ends, &n);
+        }
     } else {
         b.add(ui.accent());
         b.add(prompt);
@@ -171,7 +180,7 @@ fn fullDraw() void {
             const d = ui.draft;
             var st = d.len -| (w -| 4);
             while (st < d.len and (d[st] & 0xC0) == 0x80) st += 1;
-            for (d[st..]) |c| b.byte(if (c == '\n') ' ' else c);
+            ui.draftRow(&b, st, "");
             cursor = .{ n, 2 + (std.unicode.utf8CountCodepoints(d[st..]) catch d.len - st) };
         }
         S.cut(&b, &ends, &n);
@@ -322,14 +331,21 @@ pub fn repl() u8 {
         }
         // One line: several that start with ! are pasted text (a markdown image), as they are mid-turn.
         if (!from_file and text[0] == '!' and std.mem.indexOfScalar(u8, text, '\n') == null) {
-            shell(text[1..]);
+            prompts.addShown(&expanded, text[1..]);
+            shell(expanded.items());
             continue;
         }
-        var msg = Buf.init(text.len + (1 << 20));
+        const sent = if (from_file) text else prompts.withSkills(text, &expanded) catch {
+            noteRefused();
+            ed.keep(text);
+            continue;
+        };
+        var msg = Buf.init(sent.len + (1 << 20));
         defer msg.free();
-        msg.add(text);
+        msg.add(sent);
         if (!from_file) attach(text, &msg);
         agent.user(msg.items());
+        agent.noteSkills();
         runAgent(&ed);
         if (screen.on) ui.raw("") else ui.write("\n");
     }
@@ -589,7 +605,7 @@ fn runAgent(ed: *Editor) void {
         if (o != .done or q_count == 0) break;
         const t = takeQueued().?;
         ui.userEcho(t);
-        agent.user(t);
+        agent.say(t, "user");
     }
     if (agents.focus == .out and o != .cancelled) if (agents.notifyMinSecs()) |min| if (secs >= @as(f64, @floatFromInt(min))) notify(o, secs);
     // Interrupted: nothing auto-sends; queued text and the draft go back to the prompt.
@@ -624,6 +640,7 @@ fn runAgent(ed: *Editor) void {
     ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
     ed.in_i = 0;
     if (!ed.pasting) paste = .{};
+    if (!ed.pasting) prompts.settlePaste(ed.text[0..n]);
     replay_n = 0;
     q_n = 0;
     q_count = 0;
@@ -965,7 +982,14 @@ const paste_hint = "Ctrl-V is not paste in a terminal: press Ctrl-Shift-V or Shi
 
 fn key(c: u8) void {
     if (ta_paste) {
-        if (paste.feed(c)) |t| addDraft(t) else ta_paste = false;
+        if (paste.feed(c)) |t| {
+            const from = draft_n;
+            addDraft(t);
+            std.mem.replaceScalar(u8, draft_mem[from..draft_n], '/', prompts.pasted_slash);
+        } else {
+            ta_paste = false;
+            prompts.settlePaste(draft_mem[0..draft_n]);
+        }
         return;
     }
     switch (esc) {
@@ -1072,6 +1096,7 @@ fn queueDraft() void {
         ui.held = cmd_mem[0..cmd_n];
         return;
     }
+    if (prompts.refuses(t)) return noteRefused();
     const sep: []const u8 = if (q_n > 0) "\n\n" else "";
     if (q_n + sep.len + t.len > q_mem.len) return;
     @memcpy(q_mem[q_n .. q_n + sep.len], sep);
@@ -1208,6 +1233,21 @@ test "shownLine makes control bytes visible" {
     try std.testing.expectEqualStrings("a^[[2Jb\tc^?^?2J\xc2\xa0", b.items());
 }
 
+fn noteRefused() void {
+    prompts.skill_refusal.add("; not sent (/help lists the skills)");
+    agent.noteText(&prompts.skill_refusal);
+}
+
+fn commandWins(text: []const u8) bool {
+    const word = text[0 .. std.mem.indexOfAny(u8, text, " \t\n") orelse text.len];
+    if (word.len < 2 or word[0] != '/') return false;
+    for (commands) |c| if (std.mem.eql(u8, c.name, word)) return true;
+    for ([_][]const u8{ "/clear", "/exit", "/online", "/offline" }) |c| if (std.mem.eql(u8, c, word)) return true;
+    var saved = Buf.init(1 << 20);
+    defer saved.free();
+    return prompts.load(agent.projectRoot(session.start_cwd), word[1..], &saved);
+}
+
 /// `/name args` for a prompt command (prompts.zig): its text, filled in, in `out`.
 /// "/word" or "/word args" with a plain word: a command that does not exist, not a path like
 /// /etc/hosts or /tmp/x.py that the user meant as text.
@@ -1239,14 +1279,16 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     const root = agent.projectRoot(session.start_cwd);
     var d = Buf.init(4096);
     defer d.free();
-    const kind = (prompts.expandLine(root, text, dst, &d) catch |e| {
-        ui.note("/{s}: {s} (/help lists the skills)", .{ name, switch (e) {
-            error.UnknownSkill => "no such skill",
-            error.TooBig => "SKILL.md is 1 MiB or more; not sent",
-            error.Unreadable => "cannot read its SKILL.md",
-        } });
-        return true; // handled: nothing is sent
+    const kind = (prompts.expandLine(root, text, dst, &d) catch {
+        noteRefused();
+        dst.reset();
+        if (!std.mem.startsWith(u8, prompts.skill_refusal.items(), text[0 .. name.len + 1])) if (editor) |ed| ed.keep(text);
+        return true;
     }) orelse return false;
+    if (kind == .skill and !std.mem.startsWith(u8, name, "skill:") and commandWins(text)) {
+        dst.reset();
+        return false;
+    }
     // One line on what is about to happen; the prompt itself waits behind /expand. A project's
     // prompt file is untrusted: its description is shown with control bytes made visible, and
     // /expand prints the prompt through putSafe.
@@ -1263,6 +1305,7 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     ui.note("/{s} · {s}{s} · /expand shows the prompt", .{ name, desc.items(), n });
     ui.last_tool.reset();
     ui.last_tool.add(dst.items());
+    agent.noteSkills();
     return true;
 }
 
@@ -1511,10 +1554,13 @@ fn command(text: []const u8) ?bool {
         const task = std.mem.trim(u8, text[3..], " ");
         if (task.len == 0) {
             ui.note("/bg TASK starts a background agent on TASK in this folder; ← shows it", .{});
-        } else if (std.mem.startsWith(u8, task, "/skill:") and @import("skills.zig").find(task[7 .. std.mem.indexOfAny(u8, task, " \t\n") orelse task.len]) == null) {
-            ui.note("{s}: no such skill (/help lists the skills)", .{task[0 .. std.mem.indexOfAny(u8, task, " \t\n") orelse task.len]});
+            return false;
+        }
+        if (prompts.refuses(task)) {
+            noteRefused();
         } else if (agents.spawn(task, null, agent.cfg.model, @tagName(tools.mode))) {
             ui.note("◆ background agent started · ← to watch it", .{});
+            agent.noteSkills();
             watch_until = sys.nowNs() + 15 * std.time.ns_per_s;
         } else ui.err("could not start a background agent", .{});
     } else if (eq(u8, text, "/full")) {
@@ -2133,6 +2179,7 @@ const help_keys = [_][2][]const u8{
     .{ "Alt-Enter, Ctrl-J", "new line" },
     .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
     .{ "Tab", "complete; after / or @, pick a command or a file" },
+    .{ "/SKILL", "use a skill, anywhere in the prompt; / offers the names" },
     .{ "Shift-Tab", "next mode, as /mode lists them (also while it works)" },
     .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
     .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
@@ -2260,7 +2307,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 39) else 54); // 80 columns: one row per command; 39 and 54 with /agy, /quota, /advisor, /mcp and /view
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 40) else 55);
     }
 }
 
@@ -2323,6 +2370,7 @@ fn keylog(bytes: []const u8) void {
 
 const prompt = "› ";
 const indent = "  ";
+const offer_rows = 6;
 
 // Big buffers cost nothing in the binary or until touched (text_mem: see bigBuffersLazy).
 var text_mem: *[input_cap]u8 = undefined;
@@ -2347,6 +2395,8 @@ const Editor = struct {
     search_n: ?usize = null, // Ctrl-R query length while searching
     search_pos: usize = 0, // search continues in hist before this offset
     foot: bool = true, // draw the status line under the input
+    offering: bool = false,
+    offer_at: usize = 0,
 
     fn byte(self: *Editor) ?u8 {
         if (self.in_i == self.in_n) {
@@ -2418,6 +2468,7 @@ const Editor = struct {
         self.len = self.preset;
         self.cur = self.preset;
         self.preset = 0;
+        self.offering = false;
         self.row = 0;
         self.hpos = null;
         self.foot = true;
@@ -2434,7 +2485,11 @@ const Editor = struct {
                 return "";
             };
             if (self.pasting and !(c == 3 and self.in_n == 1)) { // (Ctrl-C on its own: a key, the way out of a paste whose end never came)
-                if (paste.feed(c)) |t| self.insert(t) else self.pasteEnd();
+                if (paste.feed(c)) |t| {
+                    const from = self.cur;
+                    self.insert(t);
+                    std.mem.replaceScalar(u8, self.text[from..self.cur], '/', prompts.pasted_slash);
+                } else self.pasteEnd();
                 if (self.in_i == self.in_n) self.render();
                 continue;
             }
@@ -2449,6 +2504,10 @@ const Editor = struct {
                     if (self.burst()) { // pasted, not pressed
                         self.insert("\n");
                         self.last_cr = true;
+                        continue;
+                    }
+                    if (self.takeOffer()) {
+                        self.render();
                         continue;
                     }
                     self.cur = self.len;
@@ -2526,6 +2585,10 @@ const Editor = struct {
                 },
                 27 => self.escape(),
                 else => if (c >= 32 or c == '\t') {
+                    if (c == '/') {
+                        self.offering = true;
+                        self.offer_at = 0;
+                    }
                     self.insert(&[_]u8{c});
                     // take the rest of a UTF-8 sequence in one go
                     const n = std.unicode.utf8ByteSequenceLength(c) catch 1;
@@ -2568,12 +2631,17 @@ const Editor = struct {
             self.aside();
             cycleMode();
         } //
-        else if (eq(u8, s, "A")) self.history(-1) //
-        else if (eq(u8, s, "B")) self.history(1);
+        else if (eq(u8, s, "A")) (if (self.offers() > 0) {
+            self.offer_at -|= 1;
+        } else self.history(-1)) //
+        else if (eq(u8, s, "B")) (if (self.offers() > 0) {
+            self.offer_at = @min(self.offer_at + 1, self.offers() - 1);
+        } else self.history(1));
     }
 
     /// Esc at an empty prompt arms rewind (the status line says so); a second Esc opens it.
     fn loneEsc(self: *Editor) void {
+        self.offering = false;
         if (self.len > 0) return;
         const now = sys.nowNs();
         if (esc_armed != 0 and now -| esc_armed < 2 * std.time.ns_per_s) {
@@ -2599,7 +2667,10 @@ const Editor = struct {
         const bb = body.extend(4 << 20);
         for (0..um.len) |k| {
             const m = agent.message(um[um.len - 1 - k]);
-            const t = promptText(agents.userText(m, bb));
+            var typed = Buf.init(4 << 20);
+            defer typed.free();
+            const t = prompts.asTyped(promptText(agents.userText(m, bb)), &typed);
+            std.mem.replaceScalar(u8, t, prompts.pasted_slash, '/');
             const line = std.mem.trim(u8, t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " ");
             text.print("{s}{s}", .{ fit.row(line, @as(usize, sys.termCols()) -| 20), if (k == 0) "  (last)" else "" });
             ends[k] = text.len;
@@ -2618,7 +2689,9 @@ const Editor = struct {
             const opts = [_][]const u8{ "conversation and files: put back the files changed since", "conversation only: files stay as they are now" };
             put_back = (pick("rewind", &opts, "", .{}) orelse return) == 0;
         }
-        const prompt_text = promptText(agents.userText(agent.message(i), bb));
+        var typed = Buf.init(4 << 20);
+        defer typed.free();
+        const prompt_text = prompts.asTyped(promptText(agents.userText(agent.message(i), bb)), &typed);
         // the conversation as it was stays, as its own session
         var ob: [600]u8 = undefined;
         const old = ob[0..session.path.len];
@@ -2656,6 +2729,11 @@ const Editor = struct {
         const path = sandbox.scratch(&pb, "prompt.md") orelse return;
         _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
         const f = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600) catch return ui.note("cannot write {s}", .{path});
+        var before = Buf.init(self.len + 1);
+        defer before.free();
+        before.add(self.text[0..self.len]);
+        defer prompts.holdAsPasted(self.text[0..self.len], before.items());
+        std.mem.replaceScalar(u8, self.text[0..self.len], prompts.pasted_slash, '/');
         sys.writeAll(f, self.text[0..self.len]) catch {};
         sys.close(f);
         defer _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
@@ -2732,6 +2810,8 @@ const Editor = struct {
 
     fn pasteEnd(self: *Editor) void {
         self.pasting = false;
+        self.offering = false;
+        prompts.settlePaste(self.text[0..self.len]);
         if (self.dropped > 0) {
             ui.note("input limit reached: {d} KB of the paste were not added (limit {d} MB)", .{ (self.dropped + 1023) / 1024, input_cap >> 20 });
             self.dropped = 0;
@@ -2783,6 +2863,14 @@ const Editor = struct {
         while (s > 0 and self.text[s - 1] != ' ' and self.text[s - 1] != '\n') s -= 1;
         const word = self.text[s..self.cur];
         if (s == 0 and word.len > 0 and word[0] == '/') return self.completeCommand(word);
+        if (word.len > 0 and word[0] == '/') {
+            const was_open = self.offering;
+            self.offering = true;
+            if (self.offers() > 0) {
+                if (was_open or self.offers() == 1) _ = self.takeOffer();
+                return;
+            }
+        }
         if (word.len == 0 or word[0] != '@') return self.insert("\t");
         const p = word[1..];
         const slash = std.mem.lastIndexOfScalar(u8, p, '/');
@@ -2939,6 +3027,59 @@ const Editor = struct {
         if (takes_arg) self.insert(" ");
     }
 
+    fn keep(self: *Editor, text: []const u8) void {
+        if (self.preset > 0) return;
+        std.mem.copyForwards(u8, self.text[0..text.len], text);
+        self.preset = text.len;
+    }
+
+    fn offers(self: *Editor) usize {
+        var found: [skills.capacity]u16 = undefined;
+        return if (self.offering) prompts.skillsStarting(self.text[0..self.len], self.cur, &found).len else 0;
+    }
+
+    fn takeOffer(self: *Editor) bool {
+        var found: [skills.capacity]u16 = undefined;
+        const list = if (self.offering) prompts.skillsStarting(self.text[0..self.len], self.cur, &found) else found[0..0];
+        if (list.len == 0) return false;
+        const from = std.mem.lastIndexOfScalar(u8, self.text[0..self.cur], '/').?;
+        self.cut(from, self.cur);
+        self.insert("/");
+        self.insert(skills.all()[list[@min(self.offer_at, list.len - 1)]].name);
+        if (self.cur == self.len) self.insert(" ");
+        self.offering = false;
+        return true;
+    }
+
+    fn offerRows(self: *Editor, b: *Buf, w: usize) void {
+        var found: [skills.capacity]u16 = undefined;
+        if (!self.offering or !self.foot) return;
+        const list = prompts.skillsStarting(self.text[0..self.len], self.cur, &found);
+        if (list.len == 0) return;
+        self.offer_at = @min(self.offer_at, list.len - 1);
+        const room = @min(offer_rows, @as(usize, sys.termRows()) / 3);
+        const first = (self.offer_at + 1) -| room;
+        for (list[first..@min(list.len, first + room)], first..) |k, i| {
+            const sk = skills.all()[k];
+            var line = Buf.init(4096);
+            defer line.free();
+            const picked = i == self.offer_at;
+            line.add(if (picked) "▸ /" else "  /");
+            line.add(sk.name);
+            pad(&line, 18 -| sk.name.len);
+            line.add(sk.desc);
+            self.offerRow(b, if (picked) ui.accent() else ui.muted(), line.items(), w);
+        }
+        self.offerRow(b, ui.muted(), "  skills · ↑↓ · Tab or Enter fills in · Esc closes", w);
+    }
+
+    fn offerRow(_: *Editor, b: *Buf, color: []const u8, text: []const u8, w: usize) void {
+        b.add("\r\n");
+        b.add(color);
+        b.add(fit.row(text, w -| 1));
+        b.add(ui.plain());
+    }
+
     fn commonLen(a: []const u8, b: []const u8) usize {
         var i: usize = 0;
         while (i < a.len and i < b.len and a[i] == b[i]) i += 1;
@@ -2947,6 +3088,7 @@ const Editor = struct {
 
     /// Ctrl-R: the newest history entry containing what was typed; again for older ones.
     fn search(self: *Editor) void {
+        self.offering = false;
         const h = self.hist.items();
         if (self.search_n == null) {
             const q = std.mem.trim(u8, self.text[0..self.len], " \n");
@@ -2976,6 +3118,7 @@ const Editor = struct {
 
     /// Walk history entries (newest last). dir -1 = older, +1 = newer.
     fn history(self: *Editor, dir: i2) void {
+        self.offering = false;
         const h = self.hist.items();
         if (h.len == 0) return;
         var pos: usize = self.hpos orelse h.len;
@@ -3032,7 +3175,11 @@ const Editor = struct {
         if (screen.on) return fullDraw();
         const w: usize = sys.termCols();
         const foot = self.foot and statusOn();
-        const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + @as(usize, @intFromBool(foot))), 3);
+        var offered = Buf.init(64 << 10);
+        defer offered.free();
+        self.offerRows(&offered, w);
+        const offered_rows = std.mem.count(u8, offered.items(), "\r\n");
+        const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + offered_rows + @as(usize, @intFromBool(foot))), 3);
         const all = self.layout(w, 0, 0, null);
         var lo: usize = 0;
         var hi: usize = all.rows;
@@ -3049,6 +3196,8 @@ const Editor = struct {
         const top: usize = @intFromBool(lo > 0); // the header row
         var last = hi - 1 - lo + top; // screen row (from the prompt top) where output ended
         const cur = r.cur_row - lo + top;
+        b.add(offered.items());
+        last += offered_rows;
         if (foot) {
             b.add("\r\n\x1b[K");
             footer(&b, w -| 1);
@@ -3092,8 +3241,28 @@ const Editor = struct {
             o.add(prompt);
             o.add(ui.plain());
         };
+        var named = prompts.Mentions{ .text = self.text[0..self.len] };
+        const plain_line = hi == 0 or self.len == 0 or (self.text[0] == '!' and std.mem.indexOfScalar(u8, self.text[0..self.len], '\n') == null);
+        if (plain_line) named.at = self.len;
+        var mention = named.next();
+        if (mention) |m| if (m.start == 0 and !std.mem.startsWith(u8, self.text[0..self.len], "/skill:") and commandWins(self.text[0..self.len])) {
+            mention = named.next();
+        };
+        var marked = false;
         var i: usize = 0;
         while (i <= self.len) {
+            if (mention) |m| if (b) |o| {
+                if (i == m.start and m.skill != null and show(row, lo, hi)) {
+                    o.add("\x1b[1m");
+                    o.add(ui.accent());
+                    marked = true;
+                }
+                if (i == m.end) {
+                    if (marked) o.add(ui.plain());
+                    marked = false;
+                    mention = named.next();
+                }
+            };
             if (i == self.cur) {
                 res.cur_row = row;
                 res.cur_col = col;
@@ -3108,7 +3277,7 @@ const Editor = struct {
                 continue;
             }
             const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, self.len - i);
-            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else self.text[i .. i + n]);
+            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else if (c == prompts.pasted_slash) "/" else self.text[i .. i + n]);
             i += n;
             col += 1;
             if (col == w) { // force the wrap now so positions stay exact; line up under the text
@@ -3117,6 +3286,7 @@ const Editor = struct {
                 if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
             }
         }
+        if (marked) b.?.add(ui.plain());
         res.rows = row + 1;
         return res;
     }

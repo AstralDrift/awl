@@ -17,7 +17,8 @@ pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 /// `/skill:NAME` (prompts.zig) and the command picker read this, not the disk.
 /// `id`: the SKILL.md's (device, inode), so one file reached by two links is one skill.
 pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8, id: [2]u64 };
-var table: [512]Skill = undefined; // 32 KB of .bss: untouched pages cost no memory
+pub const capacity = 512;
+var table: [capacity]Skill = undefined; // 32 KB of .bss: untouched pages cost no memory
 var known: usize = 0;
 var store: [1 << 20]u8 = undefined; // the table's strings
 var stored: usize = 0;

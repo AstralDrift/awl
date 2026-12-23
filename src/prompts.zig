@@ -96,43 +96,258 @@ pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
 
 pub const Kind = enum { prompt, builtin, skill };
 
-/// `text` ("/name args") as the message to send, in `out`, and the command's description in
-/// `desc`; null when `name` is no prompt command. A prompt's placeholders are filled (expand); a
-/// skill's text is never touched.
-pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) error{ UnknownSkill, TooBig, Unreadable }!?Kind {
+pub var skill_refusal = Buf.init(4096);
+pub var skills_used = Buf.init(1 << 16);
+
+pub var user_wrote_it = true;
+
+pub const pasted_slash: u8 = 0xFF;
+const blank = " \t\r\n";
+const closing = ".,;:!?)";
+
+pub const Mention = struct { start: usize, end: usize, skill: ?usize };
+
+fn isBlank(c: u8) bool {
+    return switch (c) {
+        ' ', '\t', '\r', '\n' => true,
+        else => false,
+    };
+}
+
+fn mentionAt(text: []const u8, slash: usize) ?Mention {
+    var word_end = slash + 1;
+    while (word_end < text.len and !isBlank(text[word_end])) word_end += 1;
+    const prefixed = std.mem.startsWith(u8, text[slash + 1 .. word_end], "skill:");
+    const name = slash + 1 + if (prefixed) "skill:".len else 0;
+    var end = word_end;
+    while (end > name) : (end -= 1) {
+        for (skills.all(), 0..) |sk, k| if (std.mem.eql(u8, sk.name, text[name..end])) return .{ .start = slash, .end = end, .skill = k };
+        if (std.mem.indexOfScalar(u8, closing, text[end - 1]) == null) break;
+    }
+    if (!prefixed or end == name or std.mem.indexOfScalar(u8, text[name..end], '/') != null) return null;
+    return .{ .start = slash, .end = end, .skill = null };
+}
+
+fn ticksEnd(text: []const u8, from: usize) usize {
+    var i = from;
+    while (i < text.len and text[i] == '`') i += 1;
+    return i;
+}
+
+fn codeEnd(text: []const u8, tick: usize) usize {
+    const open = ticksEnd(text, tick);
+    const run = open - tick;
+    const fenced = run >= 3;
+    var at = open;
+    while (at < text.len) : (at += 1) {
+        if (text[at] == '`') {
+            const end = ticksEnd(text, at);
+            if (end - at == run or (fenced and end - at > run)) return end;
+            at = end - 1;
+        } else if (!fenced and std.mem.startsWith(u8, text[at..], "\n\n")) break;
+    }
+    return if (fenced) text.len else open;
+}
+
+pub const Mentions = struct {
+    text: []const u8,
+    at: usize = 0,
+
+    pub fn next(self: *Mentions) ?Mention {
+        while (self.at < self.text.len) {
+            const i = self.at;
+            if (self.text[i] == '`') {
+                self.at = codeEnd(self.text, i);
+                continue;
+            }
+            self.at += 1;
+            if (self.text[i] != '/' or (i > 0 and !isBlank(self.text[i - 1]))) continue;
+            if (!user_wrote_it and !(i == 0 and std.mem.startsWith(u8, self.text, "/skill:"))) continue;
+            const m = mentionAt(self.text, i) orelse continue;
+            self.at = m.end;
+            return m;
+        }
+        return null;
+    }
+};
+
+pub fn settlePaste(text: []u8) void {
+    for (text, 0..) |*c, i| if (c.* == pasted_slash and ((i > 0 and !isBlank(text[i - 1])) or mentionAt(text, i) == null)) {
+        c.* = '/';
+    };
+}
+
+pub fn holdAsPasted(text: []u8, before: []const u8) void {
+    var it = Mentions{ .text = text };
+    while (it.next()) |m| {
+        text[m.start] = pasted_slash;
+        if (std.mem.indexOf(u8, before, text[m.start..m.end]) == null) text[m.start] = '/';
+    }
+}
+
+pub fn addShown(out: *Buf, text: []const u8) void {
+    const from = out.len;
+    out.add(text);
+    std.mem.replaceScalar(u8, out.items()[from..], pasted_slash, '/');
+}
+
+pub fn paint(out: *Buf, text: []const u8, from: usize, accent: []const u8, after: []const u8) void {
+    var it = Mentions{ .text = text };
+    var i = from;
+    while (it.next()) |m| {
+        if (m.skill == null or m.start < from) continue;
+        addShown(out, text[i..m.start]);
+        out.add("\x1b[1m");
+        out.add(accent);
+        out.add(text[m.start..m.end]);
+        out.add("\x1b[0m");
+        out.add(after);
+        i = m.end;
+    }
+    addShown(out, text[i..]);
+}
+
+pub fn skillsStarting(text: []const u8, cursor: usize, found: *[skills.capacity]u16) []const u16 {
+    var start = cursor;
+    while (start > 0 and !isBlank(text[start - 1])) start -= 1;
+    if (start == 0 or start == cursor or text[start] != '/' or text[0] == '!') return found[0..0];
+    if (cursor < text.len and !isBlank(text[cursor])) return found[0..0];
+    var in_code = false;
+    for (text[0..start]) |c| in_code = if (c == '`') !in_code else in_code and c != '\n';
+    if (in_code) return found[0..0];
+    const name = text[start + 1 .. cursor];
+    var n: usize = 0;
+    for (skills.all(), 0..) |sk, k| {
+        if (std.mem.eql(u8, sk.name, name)) return found[0..0];
+        if (!std.mem.startsWith(u8, sk.name, name)) continue;
+        found[n] = @intCast(k);
+        n += 1;
+    }
+    return found[0..n];
+}
+
+fn addBlock(sk: skills.Skill, out: *Buf) ?[]const u8 {
+    var t = Buf.init(1 << 20);
+    defer t.free();
+    if (!readAll(sk.path, &t)) return ": cannot read its SKILL.md";
+    if (t.full()) return ": SKILL.md is 1 MiB or more";
+    out.add(block_open);
+    xml(out, sk.name);
+    out.add("\" location=\"");
+    xml(out, sk.path);
+    out.add("\">\nReferences are relative to ");
+    xml(out, sk.path[0 .. sk.path.len - "/SKILL.md".len]);
+    out.add(".\n\n");
+    out.add(std.mem.trim(u8, split(lf(t.items())).body, blank));
+    out.add("\n</skill>\n\n");
+    return if (out.full()) ": too much for one message" else null;
+}
+
+fn refuse(name: []const u8, reason: []const u8) error{Refused} {
+    skill_refusal.reset();
+    skill_refusal.add(name);
+    skill_refusal.add(reason);
+    return error.Refused;
+}
+
+fn addBlocks(text: []const u8, from: usize, out: *Buf) error{Refused}!void {
+    var sent = [_]bool{false} ** skills.capacity;
+    skills_used.reset();
+    var it = Mentions{ .text = text, .at = from };
+    while (it.next()) |m| {
+        const name = text[m.start..m.end];
+        const k = m.skill orelse return refuse(name, ": no such skill");
+        if (sent[k]) continue;
+        sent[k] = true;
+        if (addBlock(skills.all()[k], out)) |reason| return refuse(name, reason);
+        skills_used.add(if (skills_used.len == 0) "skills used: /" else ", /");
+        skills_used.add(skills.all()[k].name);
+    }
+    const slash = std.mem.indexOfScalar(u8, text, pasted_slash) orelse return;
+    const m = mentionAt(text, slash) orelse return;
+    if (skills_used.len > 0) skills_used.add("; ");
+    skills_used.add("pasted, so left as text: /");
+    skills_used.add(text[slash + 1 .. m.end]);
+}
+
+pub fn withSkills(text: []const u8, out: *Buf) error{Refused}![]const u8 {
+    try addBlocks(text, 0, out);
+    if (skills_used.len == 0) return text;
+    var rest = text;
+    var it = Mentions{ .text = text };
+    if (it.next()) |m| if (m.start == 0 and (m.end == text.len or isBlank(text[m.end]))) {
+        rest = std.mem.trim(u8, text[m.end..], " \t\n");
+    };
+    addShown(out, rest);
+    if (rest.len == 0) out.truncate(out.len - 2);
+    return if (out.full()) refuse("the message", " is too long") else out.items();
+}
+
+pub fn refuses(text: []const u8) bool {
+    var full = Buf.init(16 << 20);
+    defer full.free();
+    _ = withSkills(text, &full) catch return true;
+    return false;
+}
+
+const block_open = "<skill name=\"";
+
+fn blockOf(blocks: []const u8, name: []const u8) ?usize {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, blocks, from, name)) |i| : (from = i + 1) {
+        if (std.mem.endsWith(u8, blocks[0..i], block_open) and blocks[i + name.len] == '"') return i;
+    }
+    return null;
+}
+
+pub fn asTyped(message: []const u8, out: *Buf) []u8 {
+    const close = "\n</skill>";
+    var rest = message;
+    while (std.mem.startsWith(u8, rest, block_open)) {
+        rest = rest[(std.mem.indexOf(u8, rest, close) orelse break) + close.len ..];
+        if (std.mem.startsWith(u8, rest, "\n\n")) rest = rest[2..];
+    }
+    const blocks = message[0 .. message.len - rest.len];
+    var named = blocks.len == 0;
+    if (!named) {
+        out.add("/skill:");
+        out.add(blocks[block_open.len..std.mem.indexOfScalarPos(u8, blocks, block_open.len, '"').?]);
+        out.byte(' ');
+    }
+    const start = out.len;
+    out.add(rest);
+    const typed = out.items()[start..];
+    var it = Mentions{ .text = typed };
+    while (it.next()) |m| {
+        const at = if (m.skill) |k| blockOf(blocks, skills.all()[k].name) else null;
+        if (at == null) typed[m.start] = pasted_slash;
+        if (at == block_open.len) named = true;
+    }
+    return if (named) typed else out.items();
+}
+
+pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) error{Refused}!?Kind {
     const end = std.mem.indexOfAny(u8, text, " \t\n") orelse text.len;
     const name = text[1..end];
-    const args = std.mem.trim(u8, text[end..], " \t\n");
-    if (std.mem.startsWith(u8, name, "skill:")) {
-        const sk = skills.find(name[6..]) orelse return error.UnknownSkill;
-        var t = Buf.init(1 << 20);
-        defer t.free();
-        if (!readAll(sk.path, &t)) return error.Unreadable;
-        if (t.full()) return error.TooBig;
-        const body = std.mem.trim(u8, split(lf(t.items())).body, " \t\r\n");
-        out.add("<skill name=\"");
-        xml(out, sk.name);
-        out.add("\" location=\"");
-        xml(out, sk.path);
-        out.add("\">\nReferences are relative to ");
-        xml(out, sk.path[0 .. sk.path.len - "/SKILL.md".len]);
-        out.add(".\n\n");
-        out.add(body);
-        out.add("\n</skill>");
-        if (args.len > 0) {
-            out.add("\n\n");
-            out.add(args);
-        }
-        desc.add(sk.desc);
-        return .skill;
-    }
+    const prefixed = std.mem.startsWith(u8, name, "skill:");
     var raw = Buf.init(1 << 20);
     defer raw.free();
-    if (!load(root, name, &raw)) return null;
-    const s = split(raw.items());
-    expand(s.body, args, out);
-    desc.add(s.description);
-    return if (builtIn(name, raw.items())) .builtin else .prompt;
+    if (!prefixed and load(root, name, &raw)) {
+        const s = split(raw.items());
+        try addBlocks(text, end, out);
+        const from = out.len;
+        expand(s.body, std.mem.trim(u8, text[end..], " \t\n"), out);
+        std.mem.replaceScalar(u8, out.items()[from..], pasted_slash, '/');
+        desc.add(s.description);
+        return if (builtIn(name, raw.items())) .builtin else .prompt;
+    }
+    var it = Mentions{ .text = text };
+    const m = it.next();
+    if (m == null or m.?.start > 0) return if (prefixed) refuse(text[0..end], ": no such skill") else null;
+    _ = try withSkills(text, out);
+    desc.add(skills.all()[m.?.skill.?].desc);
+    if (std.mem.indexOfAny(u8, skills_used.items(), ",;") == null) skills_used.reset();
+    return .skill;
 }
 
 /// `s` for an XML attribute: & < > " as entities.
@@ -286,6 +501,182 @@ test "a skill's body: CRLF front matter dropped, `$` left alone" {
     var raw = "---\r\nname: x\r\n---\r\nawk '{print $1}' \"$2\" $ARGUMENTS\r\n".*;
     const body = std.mem.trim(u8, split(lf(&raw)).body, " \t\r\n");
     try std.testing.expectEqualStrings("awk '{print $1}' \"$2\" $ARGUMENTS", body);
+}
+
+fn testSkills(dir: []const u8, names: []const []const u8) !void {
+    const linux = std.os.linux;
+    var zb: [600]u8 = undefined;
+    var pb: [600]u8 = undefined;
+    var head = Buf.init(1 << 16);
+    defer head.free();
+    _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o700);
+    for (names) |n| {
+        const folder = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, n });
+        _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, folder), 0o700);
+        const f = try sys.open(try std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, n }), .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+        defer sys.close(f);
+        var tb: [200]u8 = undefined;
+        try sys.writeAll(f, try std.fmt.bufPrint(&tb, "---\ndescription: d\n---\nBODY of {s}, not /b\n", .{n}));
+    }
+    _ = skills.add(&head, &.{dir});
+}
+
+fn dropTestSkills(dir: []const u8, names: []const []const u8) void {
+    const linux = std.os.linux;
+    var zb: [600]u8 = undefined;
+    var pb: [600]u8 = undefined;
+    var head = Buf.init(1 << 16);
+    defer head.free();
+    for (names) |n| for ([_][]const u8{ "/SKILL.md", "" }, [_]u32{ 0, linux.AT.REMOVEDIR }) |file, flag| {
+        const p = std.fmt.bufPrint(&pb, "{s}/{s}{s}", .{ dir, n, file }) catch unreachable;
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), flag);
+    };
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, dir), linux.AT.REMOVEDIR);
+    _ = skills.add(&head, &.{});
+}
+
+test "skills in a prompt: where a name counts, and where it stays text" {
+    const t = std.testing;
+    const names = [_][]const u8{ "tdd", "b", "review-pr" };
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-mentions-{d}", .{std.os.linux.getpid()});
+    try testSkills(dir, &names);
+    defer dropTestSkills(dir, &names);
+    const cases = [_][2][]const u8{
+        .{ "/tdd", "/tdd" },
+        .{ "fix this /tdd", "/tdd" },
+        .{ "fix /tdd this", "/tdd" },
+        .{ "one\n/tdd\ttwo", "/tdd" },
+        .{ "fix this (with /tdd), then /b.", "/tdd|/b" },
+        .{ "/tdd, /b; /tdd: /b! /tdd? /b)...", "/tdd|/b|/tdd|/b|/tdd|/b" },
+        .{ "use /skill:tdd and /skill:nope.", "/skill:tdd|/skill:nope" },
+        .{ "/review-pr not /review-p nor /review-prs", "/review-pr" },
+        .{ "/etc/hosts /tdd/file src/tdd ./tdd ~/tdd /tdd.md", "" },
+        .{ "https://x.dev/tdd http://tdd //tdd /", "" },
+        .{ "/nope /TDD /tdd's (/tdd) \"/tdd\" -/tdd @/tdd", "" },
+        .{ "/skill: /skill:/etc/x", "" },
+        .{ "run `/tdd` and ``a ` /tdd `` now", "" },
+        .{ "```\n/tdd\n\n/b\n```\n/b", "/b" },
+        .{ "```\n/tdd\n\n/b", "" },
+        .{ "a ` alone /tdd\n\n` b", "/tdd" },
+        .{ "pasted \xfftdd \xffskill:b", "" },
+    };
+    for (cases) |c| {
+        var got = Buf.init(4096);
+        defer got.free();
+        var it = Mentions{ .text = c[0] };
+        while (it.next()) |m| got.print("{s}{s}", .{ if (got.len > 0) "|" else "", c[0][m.start..m.end] });
+        try t.expectEqualStrings(c[1], got.items());
+    }
+    user_wrote_it = false;
+    defer user_wrote_it = true;
+    var it = Mentions{ .text = "/tdd use /b" };
+    try t.expectEqual(null, it.next());
+    it = Mentions{ .text = "/skill:tdd use /b" };
+    try t.expectEqual(0, it.next().?.start);
+    try t.expectEqual(null, it.next());
+}
+
+test "skills in a prompt: the message, and the prompt back from it" {
+    const t = std.testing;
+    const names = [_][]const u8{ "tdd", "b" };
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-message-{d}", .{std.os.linux.getpid()});
+    try testSkills(dir, &names);
+    defer dropTestSkills(dir, &names);
+    var bb: [2][400]u8 = undefined;
+    var block: [2][]const u8 = undefined;
+    for (names, 0..) |n, i| block[i] = try std.fmt.bufPrint(&bb[i], "<skill name=\"{s}\" location=\"{s}/{s}/SKILL.md\">\nReferences are relative to {s}/{s}.\n\nBODY of {s}, not /b\n</skill>", .{ n, dir, n, dir, n, n });
+    const Case = struct { typed: []const u8, blocks: []const usize, rest: []const u8, used: []const u8, back: []const u8 };
+    for ([_]Case{
+        .{ .typed = "do it /tdd now", .blocks = &.{0}, .rest = "do it /tdd now", .used = "skills used: /tdd", .back = "do it /tdd now" },
+        .{ .typed = "/b x /tdd,\n/b", .blocks = &.{ 1, 0 }, .rest = "x /tdd,\n/b", .used = "skills used: /b, /tdd", .back = "x /tdd,\n/b" },
+        .{ .typed = "/skill:tdd  go ", .blocks = &.{0}, .rest = "go", .used = "skills used: /tdd", .back = "/skill:tdd go" },
+        .{ .typed = "/tdd", .blocks = &.{0}, .rest = "", .used = "skills used: /tdd", .back = "/skill:tdd " },
+        .{ .typed = "/tdd, then go", .blocks = &.{0}, .rest = "/tdd, then go", .used = "skills used: /tdd", .back = "/tdd, then go" },
+        .{ .typed = "log: \xfftdd end /b", .blocks = &.{1}, .rest = "log: /tdd end /b", .used = "skills used: /b; pasted, so left as text: /tdd", .back = "log: \xfftdd end /b" },
+        .{ .typed = "log: \xfftdd end", .blocks = &.{}, .rest = "log: /tdd end", .used = "pasted, so left as text: /tdd", .back = "log: \xfftdd end" },
+        .{ .typed = "see /etc/hosts", .blocks = &.{}, .rest = "see /etc/hosts", .used = "", .back = "see /etc/hosts" },
+    }) |c| {
+        var want = Buf.init(4096);
+        defer want.free();
+        for (c.blocks, 0..) |k, i| want.print("{s}{s}", .{ if (i > 0) "\n\n" else "", block[k] });
+        if (c.blocks.len > 0 and c.rest.len > 0) want.add("\n\n");
+        want.add(c.rest);
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        const sent = try withSkills(c.typed, &out);
+        try t.expectEqualStrings(want.items(), sent);
+        try t.expectEqualStrings(c.used, skills_used.items());
+        var back = Buf.init(1 << 16);
+        defer back.free();
+        try t.expectEqualStrings(c.back, asTyped(sent, &back));
+    }
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    try t.expectError(error.Refused, withSkills("a /tdd b /skill:nope, c", &out));
+    try t.expectEqualStrings("/skill:nope: no such skill", skill_refusal.items());
+}
+
+test "skills in a prompt: a saved prompt's words name skills, its own text does not" {
+    const t = std.testing;
+    const names = [_][]const u8{ "tdd", "b", "review" };
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-saved-{d}", .{std.os.linux.getpid()});
+    try testSkills(dir, &names);
+    defer dropTestSkills(dir, &names);
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var desc = Buf.init(4096);
+    defer desc.free();
+    try t.expectEqual(Kind.builtin, (try expandLine(dir, "/review the parser /tdd", &out, &desc)).?);
+    try t.expectEqualStrings("skills used: /tdd", skills_used.items());
+    try t.expect(std.mem.startsWith(u8, out.items(), "<skill name=\"tdd\""));
+    try t.expect(std.mem.endsWith(u8, out.items(), "Do not change any files.\nthe parser /tdd"));
+    try t.expectEqual(null, try expandLine(dir, "/etc/hosts /tdd", &out, &desc));
+    try t.expectError(error.Refused, expandLine(dir, "/skill:a/b x", &out, &desc));
+    try t.expectEqualStrings("/skill:a/b: no such skill", skill_refusal.items());
+}
+
+test "skills in a prompt: painted, offered while typed, and a paste settled" {
+    const t = std.testing;
+    const names = [_][]const u8{ "tdd", "tidy", "b" };
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-offered-{d}", .{std.os.linux.getpid()});
+    try testSkills(dir, &names);
+    defer dropTestSkills(dir, &names);
+    var out = Buf.init(4096);
+    defer out.free();
+    paint(&out, "x /tdd, \xffb /skill:no", 0, "<", ">");
+    try t.expectEqualStrings("x \x1b[1m</tdd\x1b[0m>, /b /skill:no", out.items());
+    out.reset();
+    paint(&out, "x /tdd /b", 4, "<", ">");
+    try t.expectEqualStrings("dd \x1b[1m</b\x1b[0m>", out.items());
+    const Offer = struct { text: []const u8, n: usize, cursor: ?usize = null };
+    for ([_]Offer{
+        .{ .text = "go /", .n = 3 },
+        .{ .text = "go /t", .n = 2 },
+        .{ .text = "go\n/ti", .n = 1 },
+        .{ .text = "go /t now", .n = 2, .cursor = 5 },
+        .{ .text = "go /tdd", .n = 0 },
+        .{ .text = "go /tdd now", .n = 0, .cursor = 5 },
+        .{ .text = "go /tmp", .n = 0 },
+        .{ .text = "go /t/", .n = 0 },
+        .{ .text = "go src/t", .n = 0 },
+        .{ .text = "/t", .n = 0 },
+        .{ .text = "!ls /t", .n = 0 },
+        .{ .text = "go `/t", .n = 0 },
+        .{ .text = "go ", .n = 0 },
+    }) |c| {
+        var found: [skills.capacity]u16 = undefined;
+        try t.expectEqual(c.n, skillsStarting(c.text, c.cursor orelse c.text.len, &found).len);
+    }
+    var pasted = "\xffetc\xffhosts @src\xfftdd \xfftdd, \xffskill:no \xff".*;
+    settlePaste(&pasted);
+    var edited = "/tdd and /b".*;
+    holdAsPasted(&edited, "x \xfftdd");
+    try t.expectEqualStrings("\xfftdd and /b", &edited);
+    try t.expectEqualStrings("/etc/hosts @src/tdd \xfftdd, \xffskill:no /", &pasted);
 }
 
 // --- Per-model profiles (AWL_PROFILE) ---

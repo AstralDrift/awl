@@ -2,6 +2,7 @@
 //! One-shot mode (-p) writes the answer to stdout and everything else to stderr.
 const std = @import("std");
 const sys = @import("sys.zig");
+const prompts = @import("prompts.zig");
 
 pub var quiet = false; // tests
 pub var color = false; // stdout is a terminal
@@ -949,10 +950,12 @@ fn drawLive() void {
             start += 1;
             while (start < draft.len and (draft[start] & 0xC0) == 0x80) start += 1;
         }
-        for (draft[start..]) |c| {
-            b[n] = if (c == '\n' or c == '\t') ' ' else c;
-            n += 1;
-        }
+        var shown = @import("buf.zig").Buf.init(b.len);
+        defer shown.free();
+        draftRow(&shown, start, sgr(&th.fg));
+        const k = @min(shown.len, b.len - 512 - n);
+        @memcpy(b[n..][0..k], shown.items()[0..k]);
+        n += k;
     }
     const r = reset();
     @memcpy(b[n .. n + r.len], r);
@@ -2461,7 +2464,12 @@ pub fn userEcho(text: []const u8) void {
     while (it.next()) |l| {
         if (!first) put("\n  ");
         first = false;
-        put(l);
+        var pieces = std.mem.splitScalar(u8, l, prompts.pasted_slash);
+        put(pieces.first());
+        while (pieces.next()) |piece| {
+            put("/");
+            put(piece);
+        }
     }
     put("\n");
     flush();
@@ -2474,6 +2482,14 @@ pub fn raw(s: []const u8) void {
     put(reset());
     put("\n");
     flush();
+}
+
+pub fn draftRow(o: *@import("buf.zig").Buf, start: usize, color_after: []const u8) void {
+    const from = o.len;
+    prompts.paint(o, draft, start, accent(), color_after);
+    for (o.items()[from..]) |*c| if (c.* == '\n' or c.* == '\t') {
+        c.* = ' ';
+    };
 }
 
 pub fn note(comptime f: []const u8, a: anytype) void {

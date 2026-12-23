@@ -717,6 +717,13 @@ pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
         if (std.mem.startsWith(u8, body, "[")) { // a note from /undo, /mode or !cmd comes first
             if (std.mem.indexOf(u8, body, "]\\n\\n")) |k| body = body[k + 5 ..];
         }
+        const skill_open = "<skill name=\\\"";
+        const skill_close = "\\n</skill>\\n\\n";
+        var named: [80]u8 = undefined;
+        while (std.mem.startsWith(u8, body, skill_open)) {
+            const name = body[skill_open.len .. std.mem.indexOfScalarPos(u8, body, skill_open.len, '\\') orelse break];
+            body = if (std.mem.indexOf(u8, body, skill_close)) |k| body[k + skill_close.len ..] else std.fmt.bufPrint(&named, "/{s}\"", .{name}) catch break;
+        }
         var whole: [1024]u8 = undefined; // more than a title holds: a key that the title's end cuts is seen too
         const s0 = withheld(&whole, unquote(body, &whole));
         const s = out[0..cutUtf8(s0, out.len).len];
@@ -747,6 +754,10 @@ test "a title withholds a key, whole or cut by the title's end" {
     var small: [20]u8 = undefined;
     try t.expectEqualStrings("why does [REDACTED]", firstPrompt(head ++ "why does " ++ key ++ " fail\"}\n", &small));
     try t.expectEqualStrings("a b", firstPrompt(head ++ "a\\nb\"}\n", &out));
+    const skill = "<skill name=\\\"tdd\\\" location=\\\"/s/SKILL.md\\\">\\nBODY";
+    try t.expectEqualStrings("fix it /tdd now", firstPrompt(head ++ skill ++ "\\n</skill>\\n\\nfix it /tdd now\"}\n", &out));
+    try t.expectEqualStrings("/tdd", firstPrompt(head ++ skill ++ "\\n</skill>\"}\n", &out));
+    try t.expectEqualStrings("/tdd", firstPrompt(head ++ skill ++ " cut", &out));
 }
 
 /// One saved session, for the dashboard.

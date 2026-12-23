@@ -13,6 +13,7 @@ const tools = @import("tools.zig");
 const screen = @import("screen.zig");
 const fit = @import("fit.zig");
 const redact = @import("redact.zig");
+const prompts = @import("prompts.zig");
 const Buf = @import("buf.zig").Buf;
 const Row = agents.Row;
 
@@ -397,6 +398,7 @@ fn spinFrame() []const u8 {
 fn key(k: Key) ?Action {
     if (k == .paste_start or k == .paste_end) {
         pasting = k == .paste_start;
+        if (!pasting) prompts.settlePaste(line_b[0..line_n]);
         return null;
     }
     // pasted text fills an input line; in the list its letters are not keys (y would answer an agent, x stop one)
@@ -533,6 +535,7 @@ fn key(k: Key) ?Action {
 }
 
 fn startInput(m: Mode, text: []const u8) void {
+    flash_n = 0;
     mode = m;
     line_n = @min(text.len, line_b.len);
     @memcpy(line_b[0..line_n], text[0..line_n]);
@@ -572,7 +575,7 @@ fn inputKey(k: Key) ?Action {
                 mode = .list;
                 return null;
             }
-            addInput(c);
+            addInput(if (c == '/' and pasting and (mode == .message or mode == .new_agent)) prompts.pasted_slash else c);
         },
         .tab => addInput(' '),
         else => {},
@@ -599,6 +602,11 @@ fn submit() ?Action {
     var pb: [600]u8 = undefined;
     const r = selected();
     const agent = @import("agent.zig");
+    if ((m == .message or m == .new_agent) and prompts.refuses(text)) {
+        mode = m;
+        flash(true, "{s}; not sent", .{prompts.skill_refusal.items()});
+        return null;
+    }
     switch (m) {
         .list, .search => {},
         .confirm_stop => stopSelected(),
@@ -608,6 +616,7 @@ fn submit() ?Action {
                 pending_n = @min(text.len, pending_b.len);
                 @memcpy(pending_b[0..pending_n], text[0..pending_n]);
                 while (pending_n > 0 and (pending_b[pending_n - 1] & 0x80) != 0) pending_n -= 1; // never half a character
+                std.mem.replaceScalar(u8, pending_b[0..pending_n], prompts.pasted_slash, '/');
                 for (pending_b[0..pending_n]) |*c| if (c.* == '\n' or c.* == '\t') {
                     c.* = ' ';
                 };
@@ -850,11 +859,18 @@ fn draw() void {
             .confirm_stop => std.fmt.bufPrint(&ask_b, " stop background job {d} and the processes in its group? y/n ", .{stop_id}) catch "",
             .list => "",
         };
+        if (flash_n > 0 and flash_bad) {
+            o.sgr(ui.yellow());
+            o.text(" ", 1);
+            o.text(flash_b[0..flash_n], w / 2);
+        }
         o.sgr(ui.accent());
         o.text(label, w);
         o.sgr(ui.fg());
         const room = w -| (o.col + 1);
-        var t = line_b[0..line_n];
+        var shown = line_b;
+        std.mem.replaceScalar(u8, shown[0..line_n], prompts.pasted_slash, '/');
+        var t: []const u8 = shown[0..line_n];
         const tc = cols(t);
         if (tc > room) { // show the end of a long line
             var skip = tc - room;

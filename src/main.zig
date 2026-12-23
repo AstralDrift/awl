@@ -394,18 +394,14 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         if (skills.untrusted + skills.untrusted_prompts + skills.untrusted_agents > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{skills.offText(&ob, skills.untrusted, skills.untrusted_prompts, skills.untrusted_agents)}) catch "") catch {};
         if (skills.notes().len > 0) sys.writeAll(sys.stderr, skills.notes()) catch {};
     }
-    // `-p "/review"` or `-p "/skill:NAME args"` expands as at the TUI's prompt, in a background
-    // agent too; other text, /etc/hosts included, goes as typed. An unknown skill is exit 2 with
-    // no request.
     var ex = bufm.Buf.init(8 << 20);
     var desc = bufm.Buf.init(4096);
     const p = prompt orelse "";
-    const kind = if (p.len > 1 and p[0] == '/') (@import("prompts.zig").expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch |e| die("{s}: {s}", .{ p[0 .. std.mem.indexOfScalar(u8, p, ' ') orelse p.len], switch (e) {
-        error.UnknownSkill => "no such skill",
-        error.TooBig => "SKILL.md is 1 MiB or more",
-        error.Unreadable => "cannot read its SKILL.md",
-    } })) else null;
-    const sent = if (kind != null) ex.items() else p;
+    const prompts = @import("prompts.zig");
+    prompts.user_wrote_it = !tools.subagent;
+    const kind = if (p.len > 1 and p[0] == '/') (prompts.expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch die("{s}", .{prompts.skill_refusal.items()})) else null;
+    const sent = if (kind != null) ex.items() else prompts.withSkills(p, &ex) catch die("{s}", .{prompts.skill_refusal.items()});
+    if (!bg and !json) agent.noteSkills();
     if (prompt != null and !bg and !tools.subagent) sandboxGate(json);
     agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
     if (bg) return background(sent);
@@ -535,7 +531,7 @@ fn background(prompt: []const u8) u8 {
     var o = agent.run();
     while (o == .done) {
         const more = agents.bgSteer() orelse break;
-        agent.user(more);
+        agent.say(more, "user");
         o = agent.run();
     }
     const end: agents.State = switch (o) {

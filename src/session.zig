@@ -898,48 +898,14 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     cw.byte('}');
     if (!std.mem.endsWith(u8, meta, cw.items())) return false;
     if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
-    while (it.next()) |line| {
-        const body = @import("agents.zig").promptBody(line) orelse continue;
-        var whole: [1024]u8 = undefined; // more than is shown: a key that the end cuts is seen too
-        var c = unescape(body, &whole);
-        if (std.mem.startsWith(u8, c, "[")) { // skip a leading [note] from /undo, /mode or !cmd
-            if (std.mem.indexOf(u8, line, "]\\n\\n")) |k| c = unescape(line[k + 5 ..], &whole);
-        }
-        const s = if (redact.on) whole[0..redact.scan(whole[0..c.len]).len] else c;
-        e.first_n = @import("agents.zig").cutUtf8(s, e.first.len).len;
-        @memcpy(e.first[0..e.first_n], s[0..e.first_n]);
-        @memcpy(e.name[0..name.len], name);
-        e.name_n = name.len;
-        return true;
-    }
-    return false;
-}
-
-/// The start of a JSON string body as one line of text (escapes decoded, cut to `out`).
-fn unescape(s: []const u8, out: []u8) []const u8 {
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < s.len and n < out.len) : (i += 1) {
-        var c = s[i];
-        if (c == '"') break;
-        if (c == '\\' and i + 1 < s.len) {
-            i += 1;
-            c = switch (s[i]) {
-                'n', 't', 'r' => ' ',
-                'u' => blk: {
-                    i += 4;
-                    break :blk '?';
-                },
-                else => s[i],
-            };
-        }
-        if (n == 0 and c == ' ') continue;
-        out[n] = c;
-        n += 1;
-    }
-    while (n > 0 and n == out.len and (out[n - 1] & 0xC0) == 0x80) n -= 1; // whole utf-8 chars
-    while (n > 0 and (out[n - 1] & 0xC0) == 0xC0) n -= 1; // a cut lead byte
-    return out[0..n];
+    var shown: [e.first.len]u8 = undefined;
+    const first = @import("agents.zig").firstPrompt(text, &shown);
+    if (first.len == 0) return false;
+    @memcpy(e.first[0..first.len], first);
+    e.first_n = first.len;
+    @memcpy(e.name[0..name.len], name);
+    e.name_n = name.len;
+    return true;
 }
 
 pub fn pathOf(e: *const Entry, out: []u8) ?[]const u8 {
