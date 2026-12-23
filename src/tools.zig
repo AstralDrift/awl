@@ -99,7 +99,12 @@ pub var ask: ?*const fn () Answer = null;
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
 pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
-pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null } = .{};
+pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null } } = .{};
+
+fn treeSeen(i: usize) void {
+    var x: [40]u8 = undefined;
+    if (undo.copyLast(&x)) verdict.trees[i] = x;
+}
 
 fn refuse(by: By) void {
     verdict = .{ .status = if (by == .user) .declined else .refused, .by = by };
@@ -681,12 +686,16 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (track) undo.shellBefore() else if (note) undo.noteSnap();
         var before: [40]u8 = undefined;
         const have_before = note and undo.copyLast(&before);
+        if (track or note) treeSeen(0);
         if (p.background) {
             r.ok = startJob(cmd, out);
             return r;
         }
         var tracked_after = false;
-        defer if (track and !tracked_after) undo.shellAfter(); // Cancel: still record the tree
+        defer if (track and !tracked_after) { // Cancel: still record the tree
+            undo.shellAfter();
+            treeSeen(1);
+        };
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
         verdict.network = online; // the host network, for this command, by the user's yes
@@ -708,6 +717,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             undo.shellAfter();
             tracked_after = true;
         } else if (have_before) undo.noteSnap();
+        if (track or have_before) treeSeen(1);
         if (have_before) {
             var after: [40]u8 = undefined;
             changes_at = out.len;

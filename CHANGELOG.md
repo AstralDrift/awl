@@ -13,6 +13,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The session file records which `AGENTS.md`, prompt files and skills the model was given, and which were left out and
   why. An `AGENTS.md` that is left out because all of them together pass 24 KB, or that cannot be read, is now said at
   start; only the model was told. What the model is sent is unchanged (#237).
+- Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 - Ubuntu 24.04: awl's sandbox is tested with Ubuntu's protection left on. It needs one set-up step, in the new
   [docs/ubuntu.md](docs/ubuntu.md). The docs no longer say to turn the protection off for the whole machine. If
   you did, load that page's profile, then turn the protection on again: remove `/etc/sysctl.d/60-awl-userns.conf`

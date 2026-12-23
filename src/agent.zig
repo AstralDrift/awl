@@ -3542,6 +3542,7 @@ const ToolEv = struct {
     network: bool = false,
     early: ?u64 = null,
     then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
+    trees: [2]?[40]u8 = .{ null, null },
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
     fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
@@ -3550,6 +3551,7 @@ const ToolEv = struct {
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
         e.early = tools.verdict.early_ms;
+        e.trees = tools.verdict.trees;
         e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
         if (!std.mem.eql(u8, name, "bash")) return;
         switch (ran) {
@@ -3574,6 +3576,7 @@ const ToolEv = struct {
         if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.then) |k| w.print(",\"then\":{d}", .{k});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
+        for ([_][]const u8{ "tree_before", "tree_after" }, &e.trees) |k, *tree| if (tree.*) |*x| w.print(",\"{s}\":\"{s}\"", .{ k, @as([]const u8, x) });
         session.eventEnd();
     }
 };

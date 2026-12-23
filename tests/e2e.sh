@@ -3670,7 +3670,7 @@ got=$(XDG_STATE_HOME=$W/lg/state "$AWL" log -g "$(head -c 257 /dev/zero | tr '\0
 [ $u = 0 ] && ok "awl log, used wrongly: one line that says what is wrong, exit 2" || bad "awl log usage errors" "see above"
 
 # 8e5c2. `awl log SESSION --instructions | --calls | --files | --review` over a run
-# in a folder whose second AGENTS.md is past the 24 KB limit. The user is told
+# with git trees (AWL_CHANGES=on) in a folder whose second AGENTS.md is past the 24 KB limit. The user is told
 # of that file, and the request holds what it held before: the first file, and the line that names the second.
 mkdir -p "$W/rv/proj/api" "$W/rv/cfg/awl"
 (cd "$W/rv/proj" && git init -q . && { echo ROOT-RULE; head -c 7000 /dev/zero | tr '\0' a; } >AGENTS.md && head -c 19400 /dev/zero | tr '\0' b >api/AGENTS.md)
@@ -3679,9 +3679,9 @@ cat >"$W/rv.json" <<'EOF'
  {"content":"","tool_calls":[{"name":"edit","arguments":{"path":"a.sh","old_string":"exit 3","new_string":"echo hi"}},{"name":"bash","arguments":{"command":"bash a.sh | cat"}},{"name":"bash","arguments":{"command":"echo x >made.txt; nosuchtool-e2e"}},{"name":"bash","arguments":{"command":"bash a.sh"}},{"name":"write","arguments":{"path":"last.txt","content":"x"}}]},
  {"content":"done"}]
 EOF
-rvrun() { (cd "$W/rv/proj/api" && AWL_SANDBOX=off XDG_CONFIG_HOME=$W/rv/cfg XDG_STATE_HOME=$W/rv/$1 "$AWL" --trust -p go >/dev/null 2>"$W/rv/err"); }
+rvrun() { (cd "$W/rv/proj/api" && AWL_SANDBOX=off AWL_CHANGES=$1 XDG_CONFIG_HOME=$W/rv/cfg XDG_STATE_HOME=$W/rv/$2 "$AWL" --trust -p go >/dev/null 2>"$W/rv/err"); }
 serve "$W/rv.json"
-rvrun state
+rvrun on state
 err=$(cat "$W/rv/err")
 python3 - "$LOG" "$W/rv/state/awl/sessions" "$err" "$W/rv/proj" <<'EOF' && ok "instructions: the start record says what was sent and what was left out; the user is told; the request is as it was" || bad "instructions record" "$err"
 import glob, json, sys
@@ -3692,6 +3692,9 @@ assert f"api/AGENTS.md is not sent to the model: over the 24 KB limit for all of
 recs = [json.loads(l) for l in open(glob.glob(sys.argv[2] + "/*.jsonl")[0])]
 got = [(i["as"], i["file"], i["bytes"], i["state"], i.get("why")) for i in [r for r in recs if r.get("awl") == "start"][0]["instructions"]]
 assert got[0][0] == "system" and got[0][3] == "sent" and got[1:] == [("agents", root + "/AGENTS.md", 7010, "sent", None), ("agents", root + "/api/AGENTS.md", 19400, "out", "over the 24 KB limit for all of them")], got
+trees = [(r["tree_before"], r["tree_after"]) for r in recs if r.get("awl") == "tool" and r["tool"] == "bash"]
+assert len(trees) == 5 and [a == b for a, b in trees] == [True, True, True, False, True] and trees[3][1] == trees[4][0], trees
+assert not any("tree_before" in r for r in recs if r.get("awl") == "tool" and r["tool"] != "bash")
 EOF
 stop
 rv() { XDG_STATE_HOME=$W/rv/state TZ=UTC NO_COLOR=1 "$AWL" log "$@" 2>&1; }
@@ -3718,11 +3721,13 @@ HH:MM:SS     8 TOOK write  ok        last.txt
 [ "$got" = "$want" ] && ok "awl log SESSION --calls: a row a call; a pipe's exit code is marked" || bad "awl log --calls" "$(diff <(echo "$want") <(echo "$got"))"
 got=$(rv 1 --review | sed -n '/^changed/,/^instructions/p')
 want='changed with write or edit, and what ran after that (not proof of a check)
-  by the order of events: the state of the files was not recorded
+  same files: the folder was as at the end when it ran (ignored files aside)
   last.txt · 1 change · no command ran after the last one
   a.sh · 2 changes · then 3 commands: 2 ok, 1 failed
     last to name it: #7 ok: bash a.sh
-  5 commands ran: which files a command changed is not recorded
+  files, by commands · 1 change · then 1 command: 1 ok
+    the last: #7 ok: bash a.sh
+  1 of 5 commands changed files (by git trees, which leave ignored files out)
 instructions the model was given'
 [ "$got" = "$want" ] && rv 1 --review | grep -q '^  1x failed again the same way .* most: bash a.sh$' && ok "awl log SESSION --review: what ran after the last change to each file, and what failed again" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
 rv 1 --files --json >"$W/rv/files.json"
@@ -3734,10 +3739,17 @@ assert [(x["type"], x["path"], x["changes"], x["writes"], x["edits"], x["last_ca
 by = {}
 for x in r: by.setdefault(x["type"], []).append(x)
 c = by["changed"]
-assert [(x["path"], x["by"], x["commands_after"]) for x in c] == [("last.txt", "write_edit", 0), ("a.sh", "write_edit", 3)], c
-assert c[0]["last"] is None and c[1]["last_naming_it"]["what"] == "bash a.sh", c
+assert [(x["path"], x["by"], x["commands_after"]) for x in c] == [("last.txt", "write_edit", 0), ("a.sh", "write_edit", 3), (None, "commands", 1)], c
+assert c[0]["last"] is None and c[1]["last_naming_it"]["what"] == "bash a.sh" and c[1]["last_naming_it"]["same_files_as_the_end"] is None, c
 assert [x["kind"] for x in by["repeated"]] == ["same_failure"] and len(by["instruction"]) == 3 and len(by["tokens"]) == len(by["time"]) == 1, r
 EOF
+# without trees nothing but the order of events is known, and under -p none are taken unasked
+serve "$W/rv.json"
+rm -f "$W"/rv/proj/api/*.txt "$W/rv/proj/api/a.sh"
+rvrun off state2
+stop
+grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | sed -n 4p)
+[ "$got" = "  by the order of events: the state of the files was not recorded" ] && ok "awl -p takes no trees by itself; the review says it goes by the order of events" || bad "review without trees" "$got"
 got=$(for a in "--review" "1 --calls --files" "1 --calls --approvals"; do
   # shellcheck disable=SC2086
   rv $a

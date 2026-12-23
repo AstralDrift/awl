@@ -40,7 +40,7 @@ The number under `#` is the call's place in the session, the same in every list.
   roughly to say so.
 - `--thoughts`: the model's thinking, its first words; `--full` prints all of it. `~` is an estimate (4 bytes a token).
 - `--files`: the files `write` and `edit` changed, how often, first and last. A command's changes are not listed by
-  name: awl does not record them, and says so.
+  name: with git trees recorded (below) awl says how many commands changed files, without them that it does not know.
 - `--instructions`: each system prompt file, `AGENTS.md`, `GEMINI.md` and skills folder awl looked at when it
   started: `sent`, or `left out` and why (the folder is not trusted; over the 24 KB limit for all of them, which leaves
   a file out whole; cannot be read; commands can write it; a setting). `(changed since)`: the file on disk is not
@@ -53,7 +53,10 @@ The number under `#` is the call's place in the session, the same in every list.
 
 1. **What changed, and what ran after.** For each file, the commands after its last change, how they ended, and the last
    one that names the file. awl cannot know whether a command checks a file. `no command ran after the last one` is
-   said plainly. The review goes by the order of events, and says so.
+   said plainly. Where git trees were recorded, `same files` means the folder was exactly as after the
+   last command when this one started, `older files` that it was not; nothing is said when a file was written after the last
+   command. Files git ignores, over 16 MB, or outside the folder are not in a tree. Without trees the
+   review goes by the order of events, and says so.
 2. **What the model was given**, as `--instructions`.
 3. **Repeated or lost**: reads that gave the same text again (while the model still had the first), a call that failed
    again with the same arguments, exit code and output (numbers aside), timeouts, waits for you, failed
@@ -93,7 +96,7 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 | `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (scheme and host; no path, query or key), `model`, `profile`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `elide`, `reset_at`, `git_branch`, `git_commit` (the project's, in a repository), `instructions` (last; what the process gave the model or left out, up to 24 KB of it: objects with `as` (system, append, agents, skills), `file` (empty: built in), `bytes`, `state` (sent, out), then `why` for one left out, `hash` of the text of a file that was sent, and for a skills folder `found`, `listed` and `names`, the first 40) |
 | `prompt` | before a user message | `by`: user, steer (typed while the agent worked) or awl (a note awl wrote: a cut-off reply, the step limit, a summary) |
 | `request` | per model request, each retry included; before the assistant message it produced | `ms`, `ttft_ms` (until the first thinking, text or call arrived: connecting, the server's queue and reading the prompt; `null` when none did), `last_ms` (until the last one), `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `reasoning_tokens` (of `out`, when the server counts it; `reasoning_hidden: true` when less than a byte a token was streamed), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
-| `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `early` (an agent call started with the agent calls before it: ms from its start to its turn, so it ran `early` + `ms` if it had not ended by then, at most `early` otherwise), `then` (an `AWL_PLAN` step of the bash call before it: its number from 1; it made no request of its own, and its record follows its call's result, which holds its output: `awl log` shows it inside that result, and counts it in its totals as a call of its own; in `--json` it is a `tool` event with empty `arguments` and `output`), `by` |
+| `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `early` (an agent call started with the agent calls before it: ms from its start to its turn, so it ran `early` + `ms` if it had not ended by then, at most `early` otherwise), `then` (an `AWL_PLAN` step of the bash call before it: its number from 1; it made no request of its own, and its record follows its call's result, which holds its output: `awl log` shows it inside that result, and counts it in its totals as a call of its own; in `--json` it is a `tool` event with empty `arguments` and `output`), `by`, `tree_before`, `tree_after` (bash: the project's files as git tree ids of awl's own repository, where awl took them: in the full-screen interface for `/undo`, elsewhere with `AWL_CHANGES=on`) |
 | `approval` | when a question is answered | `for` (command, file, guarded, network, mcp), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
 | `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
@@ -136,7 +139,7 @@ the token limit (awl does not keep it in the message then, and there is no recor
 a refused file to `.awl-refused` and withholding a credential from a command (each is a sentence
 in the tool result, not a field); the system prompt's text (only its size, and which files went into it); a reply
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
-not); which files a command changed (only `write` and `edit` name theirs); the end of a background
+not); which files a command changed (only `write` and `edit` name theirs; the trees say whether something changed, and awl prunes the trees themselves); the end of a background
 job (it is a line in the next tool result, not a record); your own `!` command (its output is in your
 next prompt); the fresh-context note awl sends after a reset (it is derived from the file); keys
 you pressed, `/commands` other than `/mode`, `/network` and `/model`, and anything shown only on screen.

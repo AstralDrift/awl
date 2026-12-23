@@ -65,6 +65,8 @@ const Call = struct {
     exit: ?u32 = null,
     job: ?u64 = null,
     part: bool = false,
+    before: []const u8 = "",
+    after: []const u8 = "",
 };
 var none = Call{};
 const File = struct { path: []const u8, changes: usize = 0, writes: usize = 0, first: *Call, last: *Call };
@@ -135,6 +137,11 @@ const Work = struct {
     opened: std.ArrayList(*Call) = .empty,
     starts: std.ArrayList(Start) = .empty,
     slow: [2]*Call = @splat(&none),
+    end: []const u8 = "",
+    trees: usize = 0,
+    changers: usize = 0,
+    changer: *Call = &none,
+    changer1: *Call = &none,
     reads: Table = .{},
     fails: Table = .{},
     reread: Again = .{},
@@ -196,6 +203,15 @@ const Work = struct {
             w.cmds.append(w.a, c) catch {
                 w.dropped += 1;
             };
+            w.end = c.after;
+            if (c.before.len > 0 and c.after.len > 0) {
+                w.trees += 1;
+                if (!eq(u8, c.before, c.after)) {
+                    if (w.changers == 0) w.changer1 = c;
+                    w.changers += 1;
+                    w.changer = c;
+                }
+            }
         }
         if (namesGiven(c.what) and (eq(u8, c.tool, "bash") or eq(u8, c.tool, "read"))) w.opened.append(w.a, c) catch {
             w.dropped += 1;
@@ -212,6 +228,7 @@ const Work = struct {
             r.name = short(c.what, w.cwd);
         }
         if (eq(u8, c.status, "ok") and changes(c.tool)) {
+            w.end = "";
             const p = short(c.what, w.cwd);
             const f = for (w.files.items) |*f| {
                 if (eq(u8, f.path, p)) break f;
@@ -244,6 +261,8 @@ fn changes(tool: []const u8) bool {
 fn callOf(e: *const log.Event, n: usize, asked: u64, a: std.mem.Allocator) Call {
     var c = Call{ .n = n, .t = e.t, .stamp = e.rec.str("t"), .asked = asked, .tool = e.name, .status = e.status, .exit = e.exit, .job = e.rec.num("job") };
     if (e.rec.num("ms")) |m| c.ms = m -| asked;
+    c.before = e.rec.str("tree_before");
+    c.after = e.rec.str("tree_after");
     c.what = if (e.rec.num("then")) |k| numbered(a.alloc(u8, 48) catch return c, "a step of the call before it: ", k) else if (eq(u8, e.name, "bash")) log.arg(e.args, "command", a) orelse e.args else for ([_][]const u8{ "path", "url", "prompt" }) |k| {
         if (log.arg(e.args, k, a)) |v| break v;
     } else e.args;
@@ -374,6 +393,11 @@ fn after(w: *const Work, f: *const File) After {
     return r;
 }
 
+fn filesThen(w: *const Work, c: *const Call) []const u8 {
+    if (w.end.len == 0 or c.before.len == 0) return "";
+    return if (eq(u8, c.before, w.end)) ", same files" else ", older files";
+}
+
 fn pl(n: u64) []const u8 {
     return if (n == 1) "" else "s";
 }
@@ -489,6 +513,8 @@ const Out = struct {
         p.stamp("status", c.status);
         if (c.exit) |x| p.num("exit", x);
         if (c.part) p.o.add(",\"exit_of\":\"last_part\"");
+        if (c.before.len > 0) p.str("tree_before", c.before);
+        if (c.after.len > 0) p.str("tree_after", c.after);
         if (c.job) |x| p.num("job", x);
         p.str("what", c.what);
     }
@@ -577,7 +603,8 @@ const Out = struct {
     fn byCommands(p: *Out, w: *const Work, indent: []const u8) void {
         const n = w.cmds.items.len;
         if (n == 0) return;
-        p.o.print("{s}{d} command{s} ran: which files a command changed is not recorded\n", .{ indent, n, pl(n) });
+        if (w.trees == 0) return p.o.print("{s}{d} command{s} ran: which files a command changed is not recorded\n", .{ indent, n, pl(n) });
+        p.o.print("{s}{d} of {d} commands changed files (by git trees, which leave ignored files out)\n", .{ indent, w.changers, w.trees });
     }
 
     fn given(p: *Out, g: log.Rec, now: bool) void {
@@ -671,7 +698,7 @@ const Out = struct {
 
         if (!p.json) {
             p.head("changed with write or edit, and what ran after that (not proof of a check)");
-            if (w.cmds.items.len > 0) o.add("  by the order of events: the state of the files was not recorded\n");
+            if (w.cmds.items.len > 0) o.add(if (w.trees == 0) "  by the order of events: the state of the files was not recorded\n" else "  same files: the folder was as at the end when it ran (ignored files aside)\n");
         }
         const all = w.files.items;
         const last = if (w.cmds.items.len > 0) w.cmds.items[w.cmds.items.len - 1].n else 0;
@@ -686,8 +713,9 @@ const Out = struct {
             }
             p.evidence(w, f);
         }
+        if (w.changers > 0) p.evidence(w, &.{ .path = "", .changes = w.changers, .first = w.changer1, .last = w.changer });
         if (!p.json) {
-            if (w.files.items.len == 0) o.add("  no file\n");
+            if (w.files.items.len == 0 and w.changers == 0) o.add("  no file\n");
             p.byCommands(w, "  ");
         }
 
@@ -757,8 +785,8 @@ const Out = struct {
         const r = after(w, f);
         if (p.json) {
             p.begin("changed");
-            p.str("path", f.path);
-            p.str("by", "write_edit");
+            if (f.path.len > 0) p.str("path", f.path) else o.add(",\"path\":null");
+            p.str("by", if (f.path.len > 0) "write_edit" else "commands");
             p.num("changes", f.changes);
             p.num("last_call", f.last.n);
             p.num("commands_after", r.n);
@@ -774,13 +802,13 @@ const Out = struct {
                     p.callFields(c);
                     std.mem.copyForwards(u8, o.items()[at .. o.len - 1], o.items()[at + 1 ..]);
                     o.truncate(o.len - 1);
-                    o.byte('}');
+                    if (filesThen(w, c).len > 0) o.print(",\"same_files_as_the_end\":{s}}}", .{if (eq(u8, c.before, w.end)) "true" else "false"}) else o.add(",\"same_files_as_the_end\":null}");
                 } else o.add("null");
             }
             return o.add("}\n");
         }
         o.add("  ");
-        p.tail(f.path, 24);
+        p.tail(if (f.path.len > 0) f.path else "files, by commands", 24);
         o.print(" · {d} change{s} · ", .{ f.changes, pl(f.changes) });
         if (r.n == 0) return o.add("no command ran after the last one\n");
         o.print("then {d} command{s}:", .{ r.n, pl(r.n) });
@@ -792,7 +820,7 @@ const Out = struct {
         o.byte('\n');
         var b: [24]u8 = undefined;
         const c = r.named orelse r.last.?;
-        p.row("    {s} #{d} {s}: {s}", .{ if (r.named != null) "last to name it:" else "none names it; the last:", c.n, p.ended(c, &b), c.what });
+        p.row("    {s} #{d} {s}{s}: {s}", .{ if (r.named != null) "last to name it:" else if (f.path.len > 0) "none names it; the last:" else "the last:", c.n, p.ended(c, &b), filesThen(w, c), c.what });
     }
 };
 
@@ -836,11 +864,11 @@ const fixture =
     \\{"awl":"tool","t":"2026-12-12T10:00:02.000Z","ms":1,"tool":"read","status":"ok","by":"mode"}
     \\{"role":"tool","tool_call_id":"a","content":"12345678\n[time 1s]"}
     \\{"awl":"approval","t":"2026-12-12T10:00:02.000Z","ms":3000,"for":"command","answer":"yes","by":"user"}
-    \\{"awl":"tool","t":"2026-12-12T10:00:02.000Z","ms":5000,"tool":"bash","status":"failed","exit":1,"by":"user"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:02.000Z","ms":5000,"tool":"bash","status":"failed","exit":1,"by":"user","tree_before":"aaaa","tree_after":"aaaa"}
     \\{"role":"tool","tool_call_id":"b","content":"FAILED in 0.3s\nbash: line 1: rg: command not found\n[exit 1]\n[time 2s]"}
     \\{"awl":"tool","t":"2026-12-12T10:00:08.000Z","ms":1,"tool":"edit","status":"ok","by":"mode"}
     \\{"role":"tool","tool_call_id":"c","content":"edited a.py"}
-    \\{"awl":"tool","t":"2026-12-12T10:00:09.000Z","ms":1500,"tool":"bash","status":"failed","exit":1,"by":"mode"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:09.000Z","ms":1500,"tool":"bash","status":"failed","exit":1,"by":"mode","tree_before":"bbbb","tree_after":"bbbb"}
     \\{"role":"tool","tool_call_id":"d","content":"FAILED in 0.9s\nbash: line 1: rg: command not found\n[exit 1]\n[time 9s]"}
     \\{"awl":"request","t":"2026-12-12T10:00:11.000Z","ms":1000,"ttft_ms":100,"model":"m1","in":2000,"out":10,"cached":900}
     \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"read","arguments":"{\"path\":\"/p/a.py\"}"}},{"id":"b","type":"function","function":{"name":"edit","arguments":"{\"path\":\"/p/a.py\"}"}},{"id":"c","type":"function","function":{"name":"write","arguments":"{\"path\":\"b.txt\",\"content\":\"x\"}"}},{"id":"d","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pytest a.py | tail; cat AGENTS.md\"}"}},{"id":"e","type":"function","function":{"name":"write","arguments":"{\"path\":\"/etc/x\",\"content\":\"x\"}"}}]}
@@ -850,7 +878,7 @@ const fixture =
     \\{"role":"tool","tool_call_id":"b","content":"edited a.py"}
     \\{"awl":"tool","t":"2026-12-12T10:00:13.000Z","ms":1,"tool":"write","status":"ok","by":"mode"}
     \\{"role":"tool","tool_call_id":"c","content":"wrote 1 bytes"}
-    \\{"awl":"tool","t":"2026-12-12T10:00:14.000Z","ms":2000,"tool":"bash","status":"ok","exit":0,"by":"mode"}
+    \\{"awl":"tool","t":"2026-12-12T10:00:14.000Z","ms":2000,"tool":"bash","status":"ok","exit":0,"by":"mode","tree_before":"cccc","tree_after":"cccc"}
     \\{"role":"tool","tool_call_id":"d","content":"1 passed"}
     \\{"awl":"tool","t":"2026-12-12T10:00:16.000Z","ms":0,"tool":"write","status":"refused","by":"sandbox"}
     \\{"role":"tool","tool_call_id":"e","content":"not written: outside"}
@@ -867,16 +895,16 @@ fn expectView(text: []const u8, what: View, json: bool, want: []const u8) !void 
     try tst.expectEqualStrings(want, o.items());
 }
 
-test "review: the evidence, what was given, what came again, where tokens and time went" {
+test "review: the evidence by the files' trees, what was given, what came again, where tokens and time went" {
     try expectView(fixture, .review, false,
         \\1 prompt, 9 tool calls, 3 model requests
         \\changed with write or edit, and what ran after that (not proof of a check)
-        \\  by the order of events: the state of the files was not recorded
+        \\  same files: the folder was as at the end when it ran (ignored files aside)
         \\  b.txt · 1 change · then 1 command: 1 ok
-        \\    none names it; the last: #8 ok*: pytest a.py | tail; cat AGENTS.md
+        \\    none names it; the last: #8 ok*, same files: pytest a.py | tail; cat AGENTS…
         \\  a.py · 2 changes · then 1 command: 1 ok
-        \\    last to name it: #8 ok*: pytest a.py | tail; cat AGENTS.md
-        \\  3 commands ran: which files a command changed is not recorded
+        \\    last to name it: #8 ok*, same files: pytest a.py | tail; cat AGENTS.md
+        \\  0 of 3 commands changed files (by git trees, which leave ignored files out)
         \\instructions the model was given
         \\  sent        305  awl's built-in prompt
         \\  sent       2.0k  /p/AG}EN"TS.md
@@ -922,7 +950,7 @@ test "the lists: calls, thoughts, files, instructions" {
         \\changes  first     last         #  file
         \\      2  10:00:08  10:00:12     6  a.py
         \\      1  10:00:13  10:00:13     7  b.txt
-        \\3 commands ran: which files a command changed is not recorded
+        \\0 of 3 commands changed files (by git trees, which leave ignored files out)
         \\
     );
     try expectView(fixture, .instructions, false,
