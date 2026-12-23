@@ -5,7 +5,7 @@ A release is a `vX.Y.Z` tag on a `main` commit that passed CI. The Release workf
 
 ## Verifying a download
 
-Every release after v0.1.0 carries a signed statement (a GitHub artifact attestation) that the
+Every release carries a signed statement (a GitHub artifact attestation) that the
 Release workflow built its binaries from the release's tag. Check yours with the
 [GitHub CLI](https://cli.github.com), logged in (`gh auth login`), with the version and file you
 downloaded:
@@ -16,8 +16,7 @@ downloaded:
       --source-ref refs/tags/vX.Y.Z
 
 The second command exits 0 only if this repository's `release.yml` built that exact file from that
-tag. v0.1.0 was built and published by hand and has no attestation, so the command fails on it;
-check it with `SHA256SUMS` or rebuild it, as below.
+tag.
 
 ## Rebuilding a release
 
@@ -25,14 +24,14 @@ Releases (tags `vX.Y.Z`) attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA
 (`sha256sum` format). These names and that format stay as they are. The bytes depend only on the
 source and the Zig version, so you can rebuild a release and compare:
 
-    git checkout v0.1.0
+    git checkout v0.6.0
     scripts/release.sh    # fetches Zig 0.16.0 from ziglang.org, checks its sha256, runs `zig build release`
     cat zig-out/release/SHA256SUMS
 
 `zig build release` builds both binaries with Zig 0.16.0, ReleaseSmall, `-Dcpu=baseline`, static
 with no libc. That gives the same bytes as `zig build -Dtarget=<arch>-linux -Dcpu=baseline` and as
 a cross build from any host. A plain `zig build` targets your own CPU, so its bytes differ.
-`awl --version` prints the version and commit (`awl 0.1.0 (8d7c9ae)`); without git the build has
+`awl --version` prints the version and commit (`awl X.Y.Z (COMMIT)`); without git the build has
 `(unknown)` in place of the commit, so build from a git checkout of the tag to match. The Release
 workflow builds on x86_64 and arm64 runners and publishes only if all four builds are identical.
 
@@ -69,8 +68,8 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the slow and netwo
 3. Tag that commit and push the tag:
 
        git checkout main && git pull --ff-only
-       git tag -a v0.1.0 -m "awl v0.1.0"
-       git push origin v0.1.0
+       git tag -a vX.Y.Z -m "awl vX.Y.Z"
+       git push origin vX.Y.Z
 
 4. The Release workflow checks the tag against `build.zig.zon`, checks the commit is on
    `main` and that `lint` and both `test` jobs passed on it, builds both binaries on two
