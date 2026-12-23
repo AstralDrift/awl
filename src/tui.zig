@@ -1364,14 +1364,25 @@ fn startsCommand(text: []const u8) bool {
     return prompts.mentionAt(text, 0) == null or commandWins(text);
 }
 
+fn isNamed(table: []const Cmd, name: []const u8) bool {
+    for (table) |c| {
+        if (std.mem.eql(u8, c.name[1..], name)) return true;
+        for (c.also) |alias| if (std.mem.eql(u8, alias[1..], name)) return true;
+    }
+    return false;
+}
+
+test "isNamed: a command's name and its aliases, not a name in its description" {
+    const table = [_]Cmd{.{ .name = "/diff", .also = &.{"/changes"}, .desc = "changes, as /tidy shows them (also /clean)" }};
+    for ([_][]const u8{ "diff", "changes" }) |name| try std.testing.expect(isNamed(&table, name));
+    for ([_][]const u8{ "tidy", "clean", "dif", "" }) |name| try std.testing.expect(!isNamed(&table, name));
+    for ([_][]const u8{ "new", "clear", "online", "offline", "quit", "exit" }) |name| try std.testing.expect(isNamed(&commands, name));
+}
+
 fn commandWins(text: []const u8) bool {
     const word = text[0 .. std.mem.indexOfAny(u8, text, " \t\n") orelse text.len];
     if (word.len < 2 or marked.shown(word[0]) != '/' or std.mem.startsWith(u8, word[1..], "skill:")) return false;
-    for (commands) |c| {
-        if (std.mem.eql(u8, c.name[1..], word[1..])) return true;
-        var also = std.mem.tokenizeAny(u8, c.desc, " (),");
-        while (also.next()) |alias| if (alias[0] == '/' and std.mem.eql(u8, alias[1..], word[1..])) return true;
-    }
+    if (isNamed(&commands, word[1..])) return true;
     var saved = Buf.init(1 << 20);
     defer saved.free();
     return prompts.load(agent.projectRoot(session.start_cwd), word[1..], &saved);
@@ -1435,7 +1446,6 @@ fn promptCommand(marked_text: marked.Text, dst: *Buf) bool {
     ui.note("/{s} · {s}{s} · /expand shows the prompt", .{ name, desc.items(), n });
     ui.last_tool.reset();
     ui.last_tool.add(dst.items());
-    agent.noteSkills();
     return true;
 }
 
@@ -2240,10 +2250,10 @@ test "picker ranking" {
 }
 
 /// The built-in commands, in the order /help and the Tab picker show them. `arg` in [] is optional.
-const Cmd = struct { name: []const u8, arg: []const u8 = "", desc: []const u8 };
+const Cmd = struct { name: []const u8, also: []const []const u8 = &.{}, arg: []const u8 = "", desc: []const u8 };
 const commands = [_]Cmd{
     .{ .name = "/help", .desc = "this list" },
-    .{ .name = "/new", .desc = "new conversation (also /clear)" },
+    .{ .name = "/new", .also = &.{"/clear"}, .desc = "new conversation (also /clear)" },
     .{ .name = "/resume", .arg = "[N]", .desc = "open a saved conversation" },
     .{ .name = "/rewind", .desc = "go back to an earlier prompt" },
     .{ .name = "/diff", .desc = "show the uncommitted changes" },
@@ -2252,7 +2262,7 @@ const commands = [_]Cmd{
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
     .{ .name = "/advisor", .arg = "[MODEL]", .desc = "model the advisor asks; on, off" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },
-    .{ .name = "/network", .desc = "on, off (also /online, /offline)" },
+    .{ .name = "/network", .also = &.{ "/online", "/offline" }, .desc = "on, off (also /online, /offline)" },
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
@@ -2267,7 +2277,7 @@ const commands = [_]Cmd{
     .{ .name = "/compact", .desc = "summarize to free up context" },
     .{ .name = "/full", .desc = "full-screen mode on or off" },
     .{ .name = "/theme", .desc = "reload the theme colours" },
-    .{ .name = "/quit", .desc = "leave awl (also /exit, Ctrl-D)" },
+    .{ .name = "/quit", .also = &.{"/exit"}, .desc = "leave awl (also /exit, Ctrl-D)" },
 };
 
 /// The built-in command a mistyped `word` most likely meant: one it begins, or one a letter or

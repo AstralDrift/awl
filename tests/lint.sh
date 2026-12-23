@@ -23,7 +23,9 @@ if grep -n '== {}' src/*.zig; then fail "'== {}' in src (see tests/lint.sh)"; el
 
 # A pasted '/' is marked in the prompt's text, so that no name in a paste loads a skill (src/marked.zig).
 # One byte written straight into that text took the mark off twice; only insertFrom, addDraft and marked.enter write there.
-if grep -nE "\\b(text|draft_mem|line_b|bytes)\\[[^]]*\\] = |items\\(\\)\\[[^]]*\\] = |= '/';" src/tui.zig src/dash.zig | grep -v 'line_b\[line_n\] = c;'; then
+n='\b(text|draft_mem|line_b|bytes)\b'
+if grep -nE "$n\\[[^]]*\\] = |items\\(\\)\\[[^]]*\\] = |= '/';|replaceScalar\\(u8, [^,]*$n|for \\(.*$n.*\\|\\*" src/tui.zig src/dash.zig src/prompts.zig |
+  grep -vE 'line_b\[line_n\] = c;|prompts\.zig:[0-9]+: +text\[n\] = c;'; then
   fail "a byte written into the prompt's text past src/marked.zig (use insertFrom or marked.enter)"
 else ok "the prompt's text is written only with its marks"; fi
 
@@ -243,7 +245,7 @@ fi
 
 # The slash commands are written twice in tui.zig: the `commands` table (/help, the Tab picker, the
 # did-you-mean note) and the if-chain in command() that runs them. A command in one and not the
-# other is listed and does nothing, or works and is never shown. An alias is in a row's "(also /x, /y)".
+# other is listed and does nothing, or works and is never shown. An alias is in a row's `.also`.
 if python3 - <<'PY'
 import re, sys
 t = open("src/tui.zig", encoding="utf-8").read()
@@ -252,7 +254,7 @@ chain = re.search(r"^fn command\(text: \[\]const u8, marked_text: marked\.Text\)
 if not table or not chain:
     print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8, marked_text: marked.Text) ?bool`")
     sys.exit(1)
-listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"also (/[a-z]+(?:, /[a-z]+)*)", table.group(1)) for a in g.split(", ")}
+listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"\.also = &\.\{([^}]*)\}", table.group(1)) for a in re.findall(r"/[a-z]+", g)}
 run = set(re.findall(r'(?:eq|startsWith)\(u8, text, "(/[a-z]+)', chain.group(1)))
 bad = ["  %s is in the commands table but command() does not run it" % c for c in sorted(listed - run)]
 bad += ["  %s is run by command() but is not in the commands table" % c for c in sorted(run - listed)]

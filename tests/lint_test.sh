@@ -57,6 +57,12 @@ fires "'== {}'" "'== {}' in src"
 echo "fn planted(self: *Editor) void { self.text[0] = '/'; }" >>src/tui.zig
 fires "a pasted slash's mark overwritten" "a byte written into the prompt's text past src/marked.zig"
 
+echo "fn planted(self: *Editor) void { std.mem.replaceScalar(u8, self.text[0..1], 0, 1); }" >>src/tui.zig
+fires "a mark overwritten by a replace" "a byte written into the prompt's text past src/marked.zig"
+
+echo "fn planted(text: []u8) void { for (text) |*c| c.* = 0; }" >>src/prompts.zig
+fires "a mark overwritten in a loop, in prompts.zig" "a byte written into the prompt's text past src/marked.zig"
+
 sed -i '/_ = @import("jint.zig");/d' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 
