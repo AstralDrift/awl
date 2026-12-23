@@ -2781,6 +2781,7 @@ const Editor = struct {
                 '\t' => if (self.burst()) self.insert("\t") else self.complete(),
                 15 => ui.cycleView(), // Ctrl-O: how much of the work shows, now and in later turns (the status line names it)
                 12 => { // Ctrl-L
+                    out(vector.hide());
                     out("\x1b[H\x1b[2J");
                     self.up = false;
                     ui.floor = 0;

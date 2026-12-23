@@ -1789,12 +1789,12 @@ def welcome_vector():
         ok = g.until(lambda: gone() == 1, 1)
         g.keys(b"\x15")
         check("corner: it makes room for a long line and comes back after", ok and g.until(lambda: g.pics() == 2, 1), (gone(), g.pics()))
-        g.keys(b"\n".join([b"m"] * 3))
-        g.wait(0.3)
+        g.keys(b"\x0c")
+        check("corner: Ctrl-L clears the screen and draws it again", g.until(lambda: g.pics() == 3 and gone() == 2, 1), (gone(), g.pics()))
         fcntl.ioctl(g.f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 50, 0, 0))
-        ok = g.until(lambda: gone() == 2, 1)
+        ok = g.until(lambda: gone() == 3, 1)
         fcntl.ioctl(g.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 1200, 600))
-        ok = ok and g.until(lambda: g.pics() == 3, 1)
+        ok = ok and g.until(lambda: g.pics() == 4, 1)
         check("corner: a window too narrow has none, a larger one has it at its own corner", ok and re.findall(rb"\x1b\[(\d+);(\d+)H\x1b_Ga=T", g.out)[-1] == (b"27", b"111"), (gone(), g.pics()))
         Glass.COLORS = dark
         theme = os.path.join(d, "home/.local/state/omarchy/current/theme")
@@ -2860,7 +2860,7 @@ def narrow_picker():
 
     try:
         until("› ")
-        plain = re.sub(rb"\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        plain = re.sub(rb"\x1b[\]_][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("welcome at 50 columns: no row wider than the terminal", max(len(l) for l in plain.split("\r\n")) <= 50, plain)
         time.sleep(0.3)
         out[0] = b""
