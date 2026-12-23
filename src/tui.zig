@@ -307,7 +307,10 @@ pub fn repl() u8 {
         }
         var text = std.mem.trim(u8, line, " \t\r\n");
         if (text.len == 0) continue;
-        if (text[0] == '/') if (command(text)) |quit| {
+        var typed = Buf.init(text.len);
+        defer typed.free();
+        prompts.addShown(&typed, text);
+        if (text[0] == '/') if (command(if (std.mem.startsWith(u8, text, "/bg ")) text else typed.items())) |quit| {
             if (quit) return 0;
             continue;
         };
@@ -331,8 +334,7 @@ pub fn repl() u8 {
         }
         // One line: several that start with ! are pasted text (a markdown image), as they are mid-turn.
         if (!from_file and text[0] == '!' and std.mem.indexOfScalar(u8, text, '\n') == null) {
-            prompts.addShown(&expanded, text[1..]);
-            shell(expanded.items());
+            shell(typed.items()[1..]);
             continue;
         }
         const sent = if (from_file) text else prompts.withSkills(text, &expanded) catch {
@@ -343,7 +345,7 @@ pub fn repl() u8 {
         var msg = Buf.init(sent.len + (1 << 20));
         defer msg.free();
         msg.add(sent);
-        if (!from_file) attach(text, &msg);
+        if (!from_file) attach(typed.items(), &msg);
         agent.user(msg.items());
         agent.noteSkills();
         runAgent(&ed);
@@ -1086,9 +1088,10 @@ fn heldCommand() []const u8 {
 }
 
 fn queueDraft() void {
+    allowCommand(draft_mem[0..draft_n]);
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
     if (t.len == 0) return;
-    if ((t[0] == '/' or t[0] == '!') and t.len <= cmd_mem.len and std.mem.indexOfScalar(u8, t, '\n') == null) {
+    if ((t[0] == '!' or (t[0] == '/' and !std.mem.startsWith(u8, t, "/skill:"))) and t.len <= cmd_mem.len and std.mem.indexOfScalar(u8, t, '\n') == null) {
         @memcpy(cmd_mem[0..t.len], t);
         cmd_n = t.len;
         draft_n = 0;
@@ -1236,6 +1239,13 @@ test "shownLine makes control bytes visible" {
 fn noteRefused() void {
     prompts.skill_refusal.add("; not sent (/help lists the skills)");
     agent.noteText(&prompts.skill_refusal);
+}
+
+fn allowCommand(text: []u8) void {
+    const at = std.mem.indexOfNone(u8, text, " \t\r\n") orelse return;
+    if (text[at] != prompts.pasted_slash) return;
+    text[at] = '/';
+    if (!commandWins(text[at..])) text[at] = prompts.pasted_slash;
 }
 
 fn commandWins(text: []const u8) bool {
@@ -2397,6 +2407,8 @@ const Editor = struct {
     foot: bool = true, // draw the status line under the input
     offering: bool = false,
     offer_at: usize = 0,
+    offer_typed: bool = false,
+    offer_moved: bool = false,
 
     fn byte(self: *Editor) ?u8 {
         if (self.in_i == self.in_n) {
@@ -2506,7 +2518,7 @@ const Editor = struct {
                         self.last_cr = true;
                         continue;
                     }
-                    if (self.takeOffer()) {
+                    if (self.enterFills() and self.takeOffer()) {
                         self.render();
                         continue;
                     }
@@ -2515,6 +2527,7 @@ const Editor = struct {
                         self.showAll();
                     } else self.leave();
                     const t = self.text[0..self.len];
+                    allowCommand(t);
                     if (std.mem.trim(u8, t, " \n").len > 0) {
                         histPush(&self.hist, t);
                         session.appendHistory(t);
@@ -2586,7 +2599,9 @@ const Editor = struct {
                 27 => self.escape(),
                 else => if (c >= 32 or c == '\t') {
                     if (c == '/') {
-                        self.offering = true;
+                        self.offering = self.in_n == 1;
+                        self.offer_typed = true;
+                        self.offer_moved = false;
                         self.offer_at = 0;
                     }
                     self.insert(&[_]u8{c});
@@ -2633,9 +2648,11 @@ const Editor = struct {
         } //
         else if (eq(u8, s, "A")) (if (self.offers() > 0) {
             self.offer_at -|= 1;
+            self.offer_moved = true;
         } else self.history(-1)) //
         else if (eq(u8, s, "B")) (if (self.offers() > 0) {
             self.offer_at = @min(self.offer_at + 1, self.offers() - 1);
+            self.offer_moved = true;
         } else self.history(1));
     }
 
@@ -2669,8 +2686,7 @@ const Editor = struct {
             const m = agent.message(um[um.len - 1 - k]);
             var typed = Buf.init(4 << 20);
             defer typed.free();
-            const t = prompts.asTyped(promptText(agents.userText(m, bb)), &typed);
-            std.mem.replaceScalar(u8, t, prompts.pasted_slash, '/');
+            const t = prompts.plain(prompts.asTyped(promptText(agents.userText(m, bb)), &typed));
             const line = std.mem.trim(u8, t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " ");
             text.print("{s}{s}", .{ fit.row(line, @as(usize, sys.termCols()) -| 20), if (k == 0) "  (last)" else "" });
             ends[k] = text.len;
@@ -2733,8 +2749,7 @@ const Editor = struct {
         defer before.free();
         before.add(self.text[0..self.len]);
         defer prompts.holdAsPasted(self.text[0..self.len], before.items());
-        std.mem.replaceScalar(u8, self.text[0..self.len], prompts.pasted_slash, '/');
-        sys.writeAll(f, self.text[0..self.len]) catch {};
+        sys.writeAll(f, prompts.plain(self.text[0..self.len])) catch {};
         sys.close(f);
         defer _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
         self.aside();
@@ -2865,6 +2880,10 @@ const Editor = struct {
         if (s == 0 and word.len > 0 and word[0] == '/') return self.completeCommand(word);
         if (word.len > 0 and word[0] == '/') {
             const was_open = self.offering;
+            if (!was_open) {
+                self.offer_typed = false;
+                self.offer_moved = false;
+            }
             self.offering = true;
             if (self.offers() > 0) {
                 if (was_open or self.offers() == 1) _ = self.takeOffer();
@@ -3035,12 +3054,20 @@ const Editor = struct {
 
     fn offers(self: *Editor) usize {
         var found: [skills.capacity]u16 = undefined;
-        return if (self.offering) prompts.skillsStarting(self.text[0..self.len], self.cur, &found).len else 0;
+        return self.offerList(&found).len;
+    }
+
+    fn offerList(self: *Editor, found: *[skills.capacity]u16) []const u16 {
+        return if (self.offering and self.foot) prompts.skillsStarting(self.text[0..self.len], self.cur, found) else found[0..0];
+    }
+
+    fn enterFills(self: *Editor) bool {
+        return self.offer_moved or (self.offer_typed and self.cur > 0 and self.text[self.cur - 1] != '/');
     }
 
     fn takeOffer(self: *Editor) bool {
         var found: [skills.capacity]u16 = undefined;
-        const list = if (self.offering) prompts.skillsStarting(self.text[0..self.len], self.cur, &found) else found[0..0];
+        const list = self.offerList(&found);
         if (list.len == 0) return false;
         const from = std.mem.lastIndexOfScalar(u8, self.text[0..self.cur], '/').?;
         self.cut(from, self.cur);
@@ -3053,8 +3080,7 @@ const Editor = struct {
 
     fn offerRows(self: *Editor, b: *Buf, w: usize) void {
         var found: [skills.capacity]u16 = undefined;
-        if (!self.offering or !self.foot) return;
-        const list = prompts.skillsStarting(self.text[0..self.len], self.cur, &found);
+        const list = self.offerList(&found);
         if (list.len == 0) return;
         self.offer_at = @min(self.offer_at, list.len - 1);
         const room = @min(offer_rows, @as(usize, sys.termRows()) / 3);
@@ -3068,12 +3094,12 @@ const Editor = struct {
             line.add(sk.name);
             pad(&line, 18 -| sk.name.len);
             line.add(sk.desc);
-            self.offerRow(b, if (picked) ui.accent() else ui.muted(), line.items(), w);
+            offerRow(b, if (picked) ui.accent() else ui.muted(), line.items(), w);
         }
-        self.offerRow(b, ui.muted(), "  skills · ↑↓ · Tab or Enter fills in · Esc closes", w);
+        offerRow(b, ui.muted(), if (self.enterFills()) "  skills · ↑↓ · Tab or Enter fills in · Esc closes" else "  skills · ↑↓ · Tab fills in · Esc closes", w);
     }
 
-    fn offerRow(_: *Editor, b: *Buf, color: []const u8, text: []const u8, w: usize) void {
+    fn offerRow(b: *Buf, color: []const u8, text: []const u8, w: usize) void {
         b.add("\r\n");
         b.add(color);
         b.add(fit.row(text, w -| 1));
@@ -3097,14 +3123,18 @@ const Editor = struct {
             self.search_n = k;
             self.search_pos = h.len;
         }
-        const q = self.search_q[0..self.search_n.?];
+        const q = prompts.plain(self.search_q[0..self.search_n.?]);
+        var shown = Buf.init(input_cap);
+        defer shown.free();
         var end = self.search_pos; // entries are "text\0"; walk back from `end`
         while (end > 0) {
             const stop = end - 1; // the 0 ending this entry
             const start = if (std.mem.lastIndexOfScalar(u8, h[0..stop], 0)) |i| i + 1 else 0;
             const e = h[start..stop];
             end = start;
-            if (std.mem.indexOf(u8, e, q) != null and !std.mem.eql(u8, e, self.text[0..self.len])) {
+            shown.reset();
+            prompts.addShown(&shown, e);
+            if (std.mem.indexOf(u8, shown.items(), q) != null and !std.mem.eql(u8, e, self.text[0..self.len])) {
                 @memcpy(self.text[0..e.len], e);
                 self.len = e.len;
                 self.cur = e.len;
@@ -3241,28 +3271,14 @@ const Editor = struct {
             o.add(prompt);
             o.add(ui.plain());
         };
-        var named = prompts.Mentions{ .text = self.text[0..self.len] };
-        const plain_line = hi == 0 or self.len == 0 or (self.text[0] == '!' and std.mem.indexOfScalar(u8, self.text[0..self.len], '\n') == null);
-        if (plain_line) named.at = self.len;
-        var mention = named.next();
-        if (mention) |m| if (m.start == 0 and !std.mem.startsWith(u8, self.text[0..self.len], "/skill:") and commandWins(self.text[0..self.len])) {
-            mention = named.next();
-        };
-        var marked = false;
+        const text = self.text[0..self.len];
+        var painter = prompts.Painter{ .names = .{ .text = text }, .accent = ui.accent(), .after = "" };
+        if (hi == 0 or (std.mem.startsWith(u8, text, "!") and std.mem.indexOfScalar(u8, text, '\n') == null)) {
+            painter.names.at = text.len;
+        } else if (!std.mem.startsWith(u8, text, "/skill:") and commandWins(text)) painter.names.at = 1;
         var i: usize = 0;
         while (i <= self.len) {
-            if (mention) |m| if (b) |o| {
-                if (i == m.start and m.skill != null and show(row, lo, hi)) {
-                    o.add("\x1b[1m");
-                    o.add(ui.accent());
-                    marked = true;
-                }
-                if (i == m.end) {
-                    if (marked) o.add(ui.plain());
-                    marked = false;
-                    mention = named.next();
-                }
-            };
+            if (b) |o| if (show(row, lo, hi)) painter.at(i, o);
             if (i == self.cur) {
                 res.cur_row = row;
                 res.cur_col = col;
@@ -3286,7 +3302,7 @@ const Editor = struct {
                 if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
             }
         }
-        if (marked) b.?.add(ui.plain());
+        if (painter.on) b.?.add(ui.plain());
         res.rows = row + 1;
         return res;
     }

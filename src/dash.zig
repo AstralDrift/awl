@@ -616,8 +616,7 @@ fn submit() ?Action {
                 pending_n = @min(text.len, pending_b.len);
                 @memcpy(pending_b[0..pending_n], text[0..pending_n]);
                 while (pending_n > 0 and (pending_b[pending_n - 1] & 0x80) != 0) pending_n -= 1; // never half a character
-                std.mem.replaceScalar(u8, pending_b[0..pending_n], prompts.pasted_slash, '/');
-                for (pending_b[0..pending_n]) |*c| if (c.* == '\n' or c.* == '\t') {
+                for (prompts.plain(pending_b[0..pending_n])) |*c| if (c.* == '\n' or c.* == '\t') {
                     c.* = ' ';
                 };
                 pending_until = sys.nowNs() + 6 * std.time.ns_per_s;
@@ -869,8 +868,7 @@ fn draw() void {
         o.sgr(ui.fg());
         const room = w -| (o.col + 1);
         var shown = line_b;
-        std.mem.replaceScalar(u8, shown[0..line_n], prompts.pasted_slash, '/');
-        var t: []const u8 = shown[0..line_n];
+        var t: []const u8 = prompts.plain(shown[0..line_n]);
         const tc = cols(t);
         if (tc > room) { // show the end of a long line
             var skip = tc - room;

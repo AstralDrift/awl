@@ -776,8 +776,8 @@ assert u == [block + "fix it /noname, then see /etc/hosts", block + "look at thi
 assert "skills used: /noname" in sys.argv[4].splitlines(), sys.argv[4]
 PY
 n=$(wc -l <"$LOG")
-err=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /skill:nope, please" 2>&1 >/dev/null | tail -1; echo "rc=${PIPESTATUS[0]}")
-[ "$err" = $'/skill:nope: no such skill\nrc=2' ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p with an unknown /skill:NAME in the middle: exit 2, says so, no request" || bad "unknown skill in the middle" "$err"
+err=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /skill:nope, please" 2>&1 >/dev/null | grep -c "no such skill"; echo "rc=${PIPESTATUS[0]}")
+[ "$err" = $'0\nrc=0' ] && [ "$(tail -1 "$LOG" | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["messages"][-1]["content"])')" = "fix it /skill:nope, please" ] && ok "-p with an unknown /skill:NAME in the middle: text, as before" || bad "unknown skill in the middle" "$err"
 # the repository's /review: not in an untrusted folder (-p, --bg), the built-in runs; with --trust, the file
 (cd "$W/skp/sub" && "$AWL" -p "/review the last commit" >/dev/null 2>&1)
 (cd "$W/skp/sub" && "$AWL" --bg -p "/review in the background" >/dev/null 2>&1 </dev/null)

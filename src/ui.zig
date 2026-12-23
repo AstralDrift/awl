@@ -934,7 +934,7 @@ fn drawLive() void {
     if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
     if (sys.nowNs() < sel_until) n += (std.fmt.bufPrint(b[n..], " · {s}", .{sel_hint}) catch b[n..n]).len;
     if (held.len > 0) n += (std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch b[n..n]).len;
-    const cols = cellsOf(b[head_at..n]);
+    const cols = cellsOf(prompts.plain(b[head_at..n]));
     if (cols > w) { // cut, with "…"
         n = head_at + clipCells(b[head_at..n], w -| 1);
         @memcpy(b[n .. n + "…".len], "…");
@@ -2456,17 +2456,15 @@ pub fn userEcho(text: []const u8) void {
     put(accent());
     put("› ");
     put(reset());
-    var it = std.mem.splitScalar(u8, text, '\n');
+    var shown = @import("buf.zig").Buf.init(text.len);
+    defer shown.free();
+    prompts.addShown(&shown, text);
+    var it = std.mem.splitScalar(u8, shown.items(), '\n');
     var first = true;
     while (it.next()) |l| {
         if (!first) put("\n  ");
         first = false;
-        var pieces = std.mem.splitScalar(u8, l, prompts.pasted_slash);
-        put(pieces.first());
-        while (pieces.next()) |piece| {
-            put("/");
-            put(piece);
-        }
+        put(l);
     }
     put("\n");
     flush();

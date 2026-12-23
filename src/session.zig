@@ -955,7 +955,7 @@ pub fn appendHistory(entry: []const u8) void {
     defer sys.close(f);
     var b = Buf.init(entry.len + 1);
     defer b.free();
-    b.add(entry);
+    @import("prompts.zig").addShown(&b, entry);
     b.byte(0);
     sys.writeAll(f, b.items()) catch {};
 }

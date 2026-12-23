@@ -813,7 +813,7 @@ pub fn noteSkills() void {
 }
 
 pub fn noteText(b: *Buf) void {
-    if (b.len > 0) ui.note("{s}", .{b.items()});
+    if (b.len > 0) ui.note("{s}", .{prompts.plain(b.items())});
 }
 
 pub fn say(text: []const u8, by: []const u8) void {
@@ -919,7 +919,11 @@ pub fn rewind(i: usize) void {
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
-fn addUser(text: []const u8, by: []const u8) void {
+fn addUser(marked: []const u8, by: []const u8) void {
+    var unmarked = Buf.init(marked.len);
+    defer unmarked.free();
+    prompts.addShown(&unmarked, marked);
+    const text = unmarked.items();
     withhold(&pending_note); // notices of what ended, from more than one place
     var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64 + image.partsLen());
     defer m.free();
@@ -937,7 +941,7 @@ fn addUser(text: []const u8, by: []const u8) void {
         pending_note.add(keep.items());
         mode_note = "";
     }
-    var shown = text;
+    var shown: []const u8 = text;
     if (pending_note.len > 0) {
         pending_note.add("\n\n");
         pending_note.add(text);
@@ -3684,4 +3688,15 @@ test "the record of files read goes with the messages: a rewind and /new, not a 
         reads.note(&o, "bash", true);
         try std.testing.expectEqualStrings(if (how == 'n') "\n[changed since you read it: /nonexistent/a (gone)]" else "", o.items());
     }
+}
+
+test "a request never carries the marker of a pasted slash" {
+    const n = n_msgs;
+    const len = msgs.len;
+    addUser("see \xfftmp \xff", "awl");
+    defer {
+        n_msgs = n;
+        msgs.truncate(len);
+    }
+    try std.testing.expect(std.mem.endsWith(u8, message(n), "see /tmp /\"}"));
 }

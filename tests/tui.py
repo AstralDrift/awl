@@ -3725,7 +3725,7 @@ def skill_anywhere():
     d = tempfile.mkdtemp()
     home, cfg = os.path.join(d, "home"), os.path.join(d, "cfg")
     block = {}
-    for name, body in (("tdd", "TDD BODY, not /tidy"), ("tidy", "TIDY BODY"), ("tags", "TAGS BODY")):
+    for name, body in (("tdd", "TDD BODY, not /tidy"), ("tidy", "TIDY BODY"), ("tags", "TAGS BODY"), ("test", "TEST BODY"), ("diff", "DIFF BODY")):
         p = os.path.join(home, ".agents", "skills", name)
         os.makedirs(p)
         open(os.path.join(p, "SKILL.md"), "w").write(f"---\nname: {name}\ndescription: about {name}\ndisable-model-invocation: true\n---\n{body}\n")
@@ -3733,10 +3733,10 @@ def skill_anywhere():
     open(os.path.join(d, "note.txt"), "w").write("use /tdd here\n")
     sp, lg = os.path.join(d, "s.json"), os.path.join(d, "req.jsonl")
     slow = {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 2"}}]}
-    json.dump([{"content": "ANSWER-%d" % i} for i in range(12)] + [slow] + [{"content": "ANSWER-STEER"}] + [{"content": "ANSWER-END"}] * 9, open(sp, "w"))
+    json.dump([{"content": "ANSWER-%d" % i} for i in range(40)] + [slow] + [{"content": "ANSWER-STEER"}] + [{"content": "ANSWER-END"}] * 9, open(sp, "w"))
     srv_p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
     url = "http://127.0.0.1:" + srv_p.stdout.readline().decode().strip()
-    kenv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home, AWL_WELCOME="off")
+    kenv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home, AWL_WELCOME="off", VISUAL="sed -i s/log/LOG/")
 
     def start(**more):
         pid, f = pty.fork()
@@ -3829,11 +3829,13 @@ def skill_anywhere():
         check("... a pasted one is not", b"\x1b[1m" not in out[0] and "go /tdd now" in shown(), out[0][-300:])
 
         out[0] = b""
-        os.write(f, b"\x15first  last\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D/")
+        os.write(f, b"\x15first  last\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D")
+        quiet()
+        os.write(f, b"/")
         quiet()
         menu = shown()[shown().rfind("›"):]
         check("/ in the middle offers the skills, and only them",
-              all(s in menu for s in ("/tdd", "about tdd", "/tidy", "/tags", "Tab or Enter fills in")) and "/skill:" not in menu and "/help" not in menu, menu)
+              all(s in menu for s in ("/tdd", "about tdd", "/tidy", "/tags", "Tab fills in")) and "/skill:" not in menu and "/help" not in menu, menu)
         out[0] = b""
         os.write(f, b"ti")
         quiet()
@@ -3844,8 +3846,9 @@ def skill_anywhere():
         quiet()
         check("... Tab fills the name in at the cursor, the rest kept", "› first /tidy last" in shown() and "about tidy" not in shown(), shown())
         out[0] = b""
-        os.write(f, b"\x05 /t")
-        quiet()
+        for k in (b"\x05", b" ", b"/", b"t"):
+            os.write(f, k)
+            quiet(0.1)
         os.write(f, b"\x1b[B\x1b[B")
         quiet()
         os.write(f, b"\x1b[A")
@@ -3854,16 +3857,18 @@ def skill_anywhere():
         out[0] = b""
         os.write(f, b"\r")
         quiet()
-        check("... ↑↓ choose, Enter fills in and does not send", len(order) == 3 and order[0] != order[2] and f"› first /tidy last /{order[-1]} " in shown() and count() == n, (order, shown()))
+        check("... ↑↓ choose, Enter fills in and does not send", len(order) == 4 and order[1] != order[3] and f"› first /tidy last /{order[-1]} " in shown() and count() == n, (order, shown()))
         out[0] = b""
-        os.write(f, b"\x15a /t")
-        quiet()
+        for k in (b"\x15", b"a ", b"/", b"t"):
+            os.write(f, k)
+            quiet(0.1)
         out[0] = b""
         os.write(f, b"\x1b")
         quiet()
         check("... Esc closes it, the text stays", "› a /t" in shown() and "about" not in shown(), shown())
-        os.write(f, b"\x15ls /t")
-        quiet()
+        for k in (b"\x15", b"ls ", b"/", b"t"):
+            os.write(f, k)
+            quiet(0.1)
         out[0] = b""
         os.write(f, b"mp/x")
         quiet()
@@ -3884,21 +3889,82 @@ def skill_anywhere():
         os.write(f, b"\x1b")
         quiet()
 
-        while count() < 12:
+        raw = lambda: open(lg, "rb").read()
+        u = ask(pasted("look in /test"), "/unit.py")
+        check("a pasted skill's name typed on into a path: the path, no marker byte", u == "look in /test/unit.py" and b"\xff" not in raw() and "\ufffd" not in u, ascii(u))
+        u = ask(pasted("look in /test"), "\x7f")
+        check("... or cut with Backspace", u == "look in /tes" and b"\xff" not in raw(), ascii(u))
+        u = ask(pasted("/test x"), "\x01", "see ")
+        check("... or with words typed before it", u == "see /test x" and b"\xff" not in raw(), ascii(u))
+        files = [x for x in glob.glob(os.path.join(d, "state", "**"), recursive=True) if os.path.isfile(x)]
+        check("no marker byte in any file awl wrote", len(files) > 1 and not [x for x in files if b"\xff" in open(x, "rb").read()], files)
+
+        u = ask("what uses space on ", "/")
+        check("a prompt ending in / is sent as it stands", u == "what uses space on /", u)
+        u = ask("see /", "\t")
+        check("... and when Tab opened the list", u == "see /", u)
+        u = ask("look in /t")
+        check("a paste without marks that ends in /t is sent as it stands", u == "look in /t", u)
+        os.write(f, b"go ")
+        quiet()
+        os.write(f, b"/")
+        quiet()
+        out[0] = b""
+        os.write(f, b"\x1b[B")
+        quiet()
+        moved = re.search(r"▸ /(\w+)", shown())[1]
+        out[0] = b""
+        os.write(f, b"\r")
+        quiet()
+        check("after ↓ Enter fills in the chosen one", f"› go /{moved} " in shown(), shown())
+        os.write(f, b"\x15")
+        quiet()
+
+        n = count()
+        out[0] = b""
+        os.write(f, pasted("/diff").encode())
+        quiet()
+        os.write(f, b"\r")
+        quiet(1)
+        check("a pasted /diff runs the command, also with a skill of that name", count() == n and ("/diff: " in shown() or "no changes" in shown() or "fatal" in shown() or "not a git" in shown().lower()), shown()[-300:])
+        u = ask(pasted("log /tdd"), " use /tdd", "\x07")
+        check("Ctrl-G keeps a typed name beside the same one pasted", u == block["tdd"] + "\n\nLOG /tdd use /tdd", u)
+        ask(pasted("needle /tdd here"))
+        os.write(f, b"needle /tdd")
+        quiet()
+        out[0] = b""
+        os.write(f, b"\x12")
+        quiet()
+        check("Ctrl-R finds a pasted prompt", "› needle /tdd here" in shown(), shown())
+        os.write(f, b"\x15")
+        quiet()
+
+        while count() < 40:
             ask("fill")
         out[0] = b""
         os.write(f, b"run it\r")
         until("sleep 2")
         os.write(f, b"then /skill:nope\r")
         ok = until("/skill:nope: no such skill; not sent")
-        os.write(f, b"\x15then /tdd it ")
+        os.write(f, b"\x15" + pasted("mid /test").encode() + b"/a.py")
+        quiet()
+        os.write(f, b"\r")
+        quiet()
+        os.write(f, b"/skill:tags one\r")
+        quiet()
+        os.write(f, b"/skill:tidy two\r")
+        quiet()
+        os.write(f, b"then /tdd it ")
         quiet()
         check("while it works: the name is painted in the draft too", re.search(rb"then \x1b\[1m\x1b\[(34|38;2;[0-9;]+)m/tdd\x1b\[0m", out[0]), out[0][-300:])
         os.write(f, b"\r")
         until("ANSWER-STEER", 8)
         quiet()
         check("a message typed while it works: the skill goes with it, an unknown one is refused",
-              ok and users()[-1] == block["tdd"] + "\n\nthen /tdd it" and "skills used: /tdd\n" in shown(), (ok, users()[-1]))
+              ok and users()[-1].endswith("then /tdd it") and block["tdd"] in users()[-1] and "/tdd\n" in shown(), (ok, users()[-1]))
+        got = "\n\n".join(users())
+        check("... two /skill: lines beside it: neither is lost, no marker byte",
+              block["tags"] in got and block["tidy"] in got and "\n\n".join(["mid /test/a.py", "/skill:tags one", "/skill:tidy two"]) in got and b"\xff" not in raw(), got[-900:])
 
         n = count()
         os.write(f, b"/bg look at /tidy please\r")
@@ -3920,13 +3986,17 @@ def skill_anywhere():
         quiet()
         os.write(f, b" and /tidy")
         quiet()
-        ok = ok and count() == n and b"\xff" not in out[0] and "log /tdd and /tidy" in shown()
+        os.write(f, pasted(" /test").encode())
+        quiet()
+        os.write(f, b"/b.py")
+        quiet()
+        ok = ok and count() == n and b"\xff" not in out[0] and "log /tdd and /tidy /test/b.py" in shown()
         os.write(f, b"\r")
         end = time.time() + 10
         while time.time() < end and count() == n:
             time.sleep(0.1)
         check("a message to a background agent: an unknown skill is refused, a pasted name stays text, a typed one goes",
-              ok and users()[-1] == block["tidy"] + "\n\nlog /tdd and /tidy", (ok, users()[-1]))
+              ok and users()[-1] == block["tidy"] + "\n\nlog /tdd and /tidy /test/b.py" and b"\xff" not in raw(), (ok, users()[-1]))
         os.write(f, b"\x1b")
         quiet()
         out[0] = b""

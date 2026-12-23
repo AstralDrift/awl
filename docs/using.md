@@ -220,23 +220,27 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   comes from its front matter (`.agents/skills/*/SKILL.md`, the project's first; a home skill of the
   same name is hidden). `/NAME` and `/skill:NAME` both work, at the start, in the middle, at the end
   and on any line; name several to send several (one named twice goes once). The name turns bold in
-  the accent colour when awl takes it, and one line names the skills used after you send. Type `/` at
-  the start of a word to pick from your skills: ↑↓ choose, Tab or Enter fills the name in, Esc closes.
+  the accent colour when awl takes it, and one line names the skills used after you send. Type `/`
+  after a space to pick from your skills: ↑↓ choose, Tab fills the name in, Esc closes. Enter fills in
+  too once you have typed a letter of the name or moved with ↑↓; before that it sends the prompt as it
+  stands. At the very start of the prompt `/` opens nothing by itself: Tab does, with the commands.
 - A skill's name counts only as a word of its own, with a space or line start before it, and a space,
   the end or `. , ; : ! ? )` after it. Paths, URLs, names awl does not know, and code in backticks
   stay text. At the very start a command or saved prompt of that name wins; `/skill:NAME` is always
   the skill. An unknown `/skill:NAME` is not sent: awl says so and gives you the text back.
 - **Pasted text never loads a skill.** A name in a paste stays text and is not highlighted, also when
-  you recall the prompt with ↑, and a line says so after you send; type the name to use the skill. An
+  you recall the prompt with ↑ before you leave awl (the history file does not keep what was pasted), and a line says so after you send; type the name to use the skill. An
   attached `@file` never loads one either. This needs a terminal that marks its pastes
   ([docs/paste.md](paste.md)); without the marks a paste counts as typed.
 - What is sent: the skill's text as written, `$1` and `$ARGUMENTS` included, without front matter, in a
   `<skill>` block that names its file, then your prompt as you wrote it. When the prompt starts with
   the skill's name, only the words after it follow the block. `-p`, `--bg -p`, `/bg`, a message typed
-  while awl works and a message to a background agent follow the same rules; an unknown
-  `/skill:NAME` with `-p` exits 2 before any request.
+  while awl works and a message to a background agent follow the same rules.
   This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
   used at all. A SKILL.md of 1 MiB or more is refused, not cut.
+- The text given to `-p` counts as typed, whatever wrote it: a script that puts other text into it can
+  name a skill that way. There an unknown `/skill:NAME` exits 2 before any request only at the start of
+  the prompt; elsewhere it is text.
 
 ## Planned steps (AWL_PLAN)
 
