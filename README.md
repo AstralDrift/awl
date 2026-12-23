@@ -128,7 +128,8 @@ open models. In short, and the license itself is what counts:
 - **Everyone** may use, change, share and sell awl for free, for any purpose, at work too: people, companies, schools.
   You do not have to credit anyone in your product; pass the license on with awl.
 - **AI labs whose models are all open** are welcome like everyone else. Open means that anyone can download the
-  weights for free, run them and change them. A model they train with awl has to stay open too.
+  weights for free, run them and change them. A model trained on awl has to stay open too,
+  even if the lab is sold, turns for-profit or closes its other models.
 - **AI labs that keep any model closed** need written permission to use awl, train on it or on what it writes, or
   build it into a product. That ends when they open their models. People who work there may use awl for themselves.
 - **You can use awl with any lab's models.** That gives the lab no rights to awl.
