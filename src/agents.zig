@@ -652,13 +652,20 @@ pub const title_head = 4096;
 
 /// The name a session goes by: its title file, else its first prompt (one line).
 pub fn titleOf(jsonl: []const u8, out: []u8, scratch: []u8) []const u8 {
-    var pb: [600]u8 = undefined;
-    if (sys.readFile(sidecar(jsonl, ".title", &pb), out)) |t| {
-        const s = withheld(out, std.mem.trim(u8, t, " \r\n\t"));
-        if (s.len > 0) return s;
-    } else |_| {}
+    const named = titleFile(jsonl, out);
+    if (named.len > 0) return named;
     const text = sys.readFile(jsonl, scratch) catch return out[0..0];
     return firstPrompt(text, out);
+}
+
+/// The name in a session's title file, or "".
+fn titleFile(jsonl: []const u8, out: []u8) []const u8 {
+    var pb: [600]u8 = undefined;
+    var whole: [1024]u8 = undefined;
+    const t = sys.readFile(sidecar(jsonl, ".title", &pb), &whole) catch return out[0..0];
+    const s = cutUtf8(withheld(&whole, std.mem.trim(u8, t, " \r\n\t")), out.len);
+    @memcpy(out[0..s.len], s);
+    return out[0..s.len];
 }
 
 /// A user message's text as it is in the JSON, after its opening quote: the content string, or the
@@ -840,12 +847,8 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         @memcpy(r.parent_b[0..r.parent_n], pn[0..r.parent_n]);
         r.model_n = field(meta, "model", &r.model_b).len;
         r.has_live = readRowLive(p, &r.live);
-        var tb: [600]u8 = undefined;
-        var title_b: [160]u8 = undefined;
-        const t = if (sys.readFile(sidecar(p, ".title", &tb), &title_b)) |x| withheld(&title_b, std.mem.trim(u8, x, " \r\n\t")) else |_| "";
-        const shown = if (t.len > 0) t else firstPrompt(text, &r.title_b);
-        if (t.len > 0) @memcpy(r.title_b[0..shown.len], shown);
-        r.title_n = shown.len;
+        const named = titleFile(p, &r.title_b);
+        r.title_n = if (named.len > 0) named.len else firstPrompt(text, &r.title_b).len;
         if (r.title_n == 0 and !(r.has_live and r.live.alive)) continue;
         n += 1;
     }

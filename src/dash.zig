@@ -1330,6 +1330,16 @@ test "the preview of a session written with a key in it withholds the key" {
     loadPreview(&r);
     defer pv.reset();
     try t.expectEqualStrings("uwhy does [REDACTED] fail\x00", pv.items());
+    var es: [1]session.Entry = undefined; // what /resume lists
+    const l = session.list("/w", &es);
+    try t.expectEqual(@as(usize, 1), l.len);
+    try t.expectEqualStrings("why does [REDACTED] fail", l[0].prompt());
+    // a name that the title's end cuts inside the key
+    var ob: [160]u8 = undefined;
+    var sb: [512]u8 = undefined;
+    _ = agents.putSidecar(session.path, ".title", "a" ** 140 ++ " sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2);
+    defer _ = agents.putSidecar(session.path, ".title", "");
+    try t.expectEqualStrings("a" ** 140 ++ " [REDACTED]", agents.titleOf(session.path, &ob, &sb));
 }
 
 test "wrap breaks at spaces and keeps prefixes" {
