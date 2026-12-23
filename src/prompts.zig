@@ -212,14 +212,29 @@ pub fn paint(out: *Buf, text: marked.Text, from: usize, accent: []const u8, afte
     painter.at(text.bytes.len, out);
 }
 
-pub fn skillsStarting(text: []const u8, cursor: usize, found: *[skills.capacity]u16) []const u16 {
-    var start = cursor;
+pub fn wordStart(text: []const u8) usize {
+    var start = text.len;
     while (start > 0 and !isBlank(text[start - 1])) start -= 1;
-    if (start == 0 or start == cursor or text[start] != '/' or text[0] == '!') return found[0..0];
+    return start;
+}
+
+fn inCode(text: []const u8, at: usize) bool {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, text[0..at], i, '`')) |tick| {
+        i = codeEnd(text, tick);
+        if (i > at) return true;
+        if (i == ticksEnd(text, tick) and std.mem.indexOfScalar(u8, text[i..at], '\n') == null) return true;
+    }
+    return false;
+}
+
+pub fn skillsStarting(prompt: marked.Text, cursor: usize, only_typed: bool, found: *[skills.capacity]u16) []const u16 {
+    const text = prompt.bytes;
+    const start = wordStart(text[0..cursor]);
+    if (start == 0 or start == cursor or marked.shown(text[start]) != '/' or text[0] == '!') return found[0..0];
+    if (only_typed and marked.isPasted(text[start])) return found[0..0];
     if (cursor < text.len and !isBlank(text[cursor])) return found[0..0];
-    var in_code = false;
-    for (text[0..start]) |c| in_code = if (c == '`') !in_code else in_code and c != '\n';
-    if (in_code) return found[0..0];
+    if (inCode(text, start)) return found[0..0];
     const name = text[start + 1 .. cursor];
     var n: usize = 0;
     for (skills.all(), 0..) |sk, k| {
@@ -280,10 +295,11 @@ fn addBlocks(text: marked.Text, from: usize, out: *Buf) error{Refused}!void {
         }
     }
     messages = text.messages();
-    while (messages.next()) |message| if (firstPasted(message)) |m| {
+    at = from;
+    while (messages.next()) |message| : (at = 0) if (firstPasted(message[at..])) |m| {
         if (skills_used.len > 0) skills_used.add("; ");
         skills_used.add("pasted, so left as text: ");
-        (marked.Text{ .bytes = message[m.start..m.end] }).addPlain(&skills_used);
+        (marked.Text{ .bytes = message[at..][m.start..m.end] }).addPlain(&skills_used);
         return;
     };
 }
@@ -325,15 +341,33 @@ fn blockName(text: []const u8) ?[]const u8 {
     return if (name.len > 0 and std.mem.startsWith(u8, text[block_open.len + name.len ..], "\" location=\"")) name else null;
 }
 
+pub const Blocks = struct {
+    rest: []const u8,
+
+    pub fn next(self: *Blocks) ?[]const u8 {
+        const close = "\n</skill>";
+        const name = blockName(self.rest) orelse return null;
+        const end = std.mem.indexOf(u8, self.rest, close) orelse return null;
+        self.rest = self.rest[end + close.len ..];
+        if (std.mem.startsWith(u8, self.rest, "\n\n")) self.rest = self.rest[2..];
+        return name;
+    }
+};
+
+pub fn withoutBlocks(message: []const u8, name_b: *[80]u8) []const u8 {
+    var blocks = Blocks{ .rest = message };
+    var last: ?[]const u8 = null;
+    while (blocks.next()) |name| last = name;
+    const name = blockName(blocks.rest) orelse if (blocks.rest.len == 0) last orelse "" else "";
+    if (name.len == 0) return blocks.rest;
+    return std.fmt.bufPrint(name_b, "/{s}", .{name}) catch blocks.rest;
+}
+
 pub fn asTyped(message: []const u8, out: *Buf) marked.Text {
-    const close = "\n</skill>";
     var sent = [_]bool{false} ** skills.capacity;
-    var rest = message;
+    var blocks = Blocks{ .rest = message };
     var first: ?[]const u8 = null;
-    while (blockName(rest)) |name| {
-        const end = std.mem.indexOf(u8, rest, close) orelse break;
-        rest = rest[end + close.len ..];
-        if (std.mem.startsWith(u8, rest, "\n\n")) rest = rest[2..];
+    while (blocks.next()) |name| {
         if (first == null) first = name;
         for (skills.all(), 0..) |sk, k| if (std.mem.eql(u8, sk.name, name)) {
             sent[k] = true;
@@ -341,7 +375,7 @@ pub fn asTyped(message: []const u8, out: *Buf) marked.Text {
     }
     if (first) |name| out.print("/skill:{s} ", .{name});
     const start = out.len;
-    out.add(rest);
+    out.add(blocks.rest);
     const typed = out.items()[start..];
     _ = marked.enter(typed, .typed);
     var named = first == null;
@@ -772,7 +806,7 @@ test "skills in a prompt: painted, and offered while typed" {
     out.reset();
     paint(&out, .{ .bytes = "x /tdd /b" }, 4, "<", ">");
     try t.expectEqualStrings("dd \x1b[1m</b\x1b[0m>", out.items());
-    const Offer = struct { text: []const u8, n: usize, cursor: ?usize = null };
+    const Offer = struct { text: []const u8, n: usize, cursor: ?usize = null, only_typed: bool = true };
     for ([_]Offer{
         .{ .text = "go /", .n = 3 },
         .{ .text = "go /t", .n = 2 },
@@ -786,10 +820,17 @@ test "skills in a prompt: painted, and offered while typed" {
         .{ .text = "/t", .n = 0 },
         .{ .text = "!ls /t", .n = 0 },
         .{ .text = "go `/t", .n = 0 },
+        .{ .text = "go `ls /t", .n = 0 },
+        .{ .text = "go ```\n\n/t", .n = 0 },
+        .{ .text = "go `a` /t", .n = 2 },
+        .{ .text = "go ``a ` /t", .n = 0 },
+        .{ .text = "a ` b\n/t", .n = 2 },
+        .{ .text = "go \xfft", .n = 0 },
+        .{ .text = "go \xfft", .n = 2, .only_typed = false },
         .{ .text = "go ", .n = 0 },
     }) |c| {
         var found: [skills.capacity]u16 = undefined;
-        try t.expectEqual(c.n, skillsStarting(c.text, c.cursor orelse c.text.len, &found).len);
+        try t.expectEqual(c.n, skillsStarting(.{ .bytes = c.text }, c.cursor orelse c.text.len, c.only_typed, &found).len);
     }
 }
 

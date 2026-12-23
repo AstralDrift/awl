@@ -54,6 +54,9 @@ fires "unformatted Zig" "zig fmt"
 echo '// return f() == {};' >>src/jint.zig
 fires "'== {}'" "'== {}' in src"
 
+echo "fn planted(self: *Editor) void { self.text[0] = '/'; }" >>src/tui.zig
+fires "a pasted slash's mark overwritten" "a byte written into the prompt's text past src/marked.zig"
+
 sed -i '/_ = @import("jint.zig");/d' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 

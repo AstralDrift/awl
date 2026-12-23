@@ -40,12 +40,6 @@ pub const Text = struct {
         return std.mem.indexOfAny(u8, self.bytes, &.{ slash, message_end }) == null;
     }
 
-    pub fn looksLike(self: Text, plain: []const u8) bool {
-        if (self.bytes.len != plain.len) return false;
-        for (self.bytes, plain) |a, b| if (shown(a) != b) return false;
-        return true;
-    }
-
     pub fn messages(self: Text) std.mem.SplitIterator(u8, .scalar) {
         return std.mem.splitScalar(u8, self.bytes, message_end);
     }
@@ -75,5 +69,4 @@ test "marked: pasted slashes come out as slashes, and the marks' own bytes never
     try t.expectEqualStrings(&typed, it.next().?);
     const last = Text{ .bytes = it.next().? };
     try t.expect(it.next() == null and isPasted(last.bytes[0]));
-    try t.expect(last.looksLike("/c \xf8") and !last.looksLike("/d \xf8"));
 }

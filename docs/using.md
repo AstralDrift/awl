@@ -235,7 +235,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   you edit it (a pasted path cut down to `/tdd`) or recall the prompt with ↑ before you leave awl (the history
   file and `/rewind` do not know what was pasted), and a line says so after you send; type the name to use the skill. An
   attached `@file` never loads one either. The slash decides: one you type yourself in front of a pasted
-  word (`/`, then a pasted `tdd`) makes it a typed name. When a prompt with a pasted `/` in it comes back
+  word (`/`, then a pasted `tdd`) makes it a typed name, and so does a name you pick from the list; opening
+  the list with Tab changes nothing. When a prompt with a pasted `/` in it comes back
   changed from the editor (Ctrl-G), awl cannot tell the parts apart: all of it counts as pasted, the names
   you typed too, and a line says so. Type or pick a name after that to use it. This needs a terminal that marks its pastes
   ([docs/paste.md](paste.md)); without the marks a paste counts as typed.

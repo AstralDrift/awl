@@ -322,7 +322,8 @@ pub fn repl() u8 {
         var typed = Buf.init(text.len);
         defer typed.free();
         (marked.Text{ .bytes = text }).addPlain(&typed);
-        if (text[0] == '/') if (command(if (std.mem.startsWith(u8, text, "/bg ")) text else typed.items())) |quit| {
+        const is_command = text[0] == '/' or startsCommand(text);
+        if (is_command) if (command(typed.items(), .{ .bytes = text })) |quit| {
             if (quit) {
                 quitUnsent();
                 return 0;
@@ -334,11 +335,11 @@ pub fn repl() u8 {
         // A prompt command's body comes from a file, maybe the project's (.agents/prompts in a cloned
         // repo): it is text for the model, never a `!` command to run here or `@` files to attach.
         var from_file = false;
-        if (text[0] == '/' and promptCommand(.{ .bytes = text }, &expanded)) {
+        if (is_command and promptCommand(.{ .bytes = text }, &expanded)) {
             if (expanded.len == 0) continue; // an unknown skill, or nothing to send
             text = expanded.items();
             from_file = true;
-        } else if (text[0] == '/' and looksLikeCommand(typed.items())) {
+        } else if (is_command and looksLikeCommand(typed.items())) {
             const word = typed.items()[0 .. std.mem.indexOfScalar(u8, text, ' ') orelse text.len];
             if (@import("skills.zig").find(word[1..]) != null) {
                 ui.note("unknown command {s} · the skill runs as /skill:{s}", .{ word, word[1..] });
@@ -1190,7 +1191,6 @@ fn heldCommand() []const u8 {
     dropQueued(0, end + 1);
     ui.userEcho(.{ .bytes = taken.items() });
     remember(.{ .bytes = taken.items() });
-    allowCommand(taken.items());
     return taken.items();
 }
 
@@ -1359,11 +1359,6 @@ fn noteRefused() void {
     agent.noteText(&prompts.skill_refusal);
 }
 
-fn allowCommand(text: []u8) void {
-    const at = std.mem.indexOfNone(u8, text, " \t\r\n") orelse return;
-    if (marked.isPasted(text[at]) and startsCommand(text[at..])) text[at] = '/';
-}
-
 fn startsCommand(text: []const u8) bool {
     if (marked.shown(text[0]) != '/') return false;
     return prompts.mentionAt(text, 0) == null or commandWins(text);
@@ -1372,8 +1367,11 @@ fn startsCommand(text: []const u8) bool {
 fn commandWins(text: []const u8) bool {
     const word = text[0 .. std.mem.indexOfAny(u8, text, " \t\n") orelse text.len];
     if (word.len < 2 or marked.shown(word[0]) != '/' or std.mem.startsWith(u8, word[1..], "skill:")) return false;
-    for (commands) |c| if (std.mem.eql(u8, c.name[1..], word[1..])) return true;
-    for ([_][]const u8{ "clear", "exit", "online", "offline" }) |c| if (std.mem.eql(u8, c, word[1..])) return true;
+    for (commands) |c| {
+        if (std.mem.eql(u8, c.name[1..], word[1..])) return true;
+        var also = std.mem.tokenizeAny(u8, c.desc, " (),");
+        while (also.next()) |alias| if (alias[0] == '/' and std.mem.eql(u8, alias[1..], word[1..])) return true;
+    }
     var saved = Buf.init(1 << 20);
     defer saved.free();
     return prompts.load(agent.projectRoot(session.start_cwd), word[1..], &saved);
@@ -1414,9 +1412,7 @@ fn promptCommand(marked_text: marked.Text, dst: *Buf) bool {
     const kind = (prompts.expandLine(root, marked_text, dst, &d) catch {
         noteRefused();
         dst.reset();
-        const reason = prompts.skill_refusal.items();
-        const word = marked.Text{ .bytes = text[0 .. name.len + 1] };
-        if (!word.looksLike(reason[0..@min(reason.len, word.bytes.len)])) if (editor) |ed| ed.keep(text);
+        if (editor) |ed| ed.keep(text);
         return true;
     }) orelse return false;
     if (kind == .skill and !std.mem.startsWith(u8, name, "skill:") and commandWins(text)) {
@@ -1539,7 +1535,7 @@ fn isImagePath(w: []const u8) bool {
 }
 
 /// Returns null if `text` is not a known command, true to quit.
-fn command(text: []const u8) ?bool {
+fn command(text: []const u8, marked_text: marked.Text) ?bool {
     const eq = std.mem.eql;
     if (eq(u8, text, "/quit") or eq(u8, text, "/exit")) return true;
     if (eq(u8, text, "/clear") or eq(u8, text, "/new")) {
@@ -1690,13 +1686,14 @@ fn command(text: []const u8) ?bool {
     } else if (eq(u8, text, "/agents")) {
         if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
     } else if (eq(u8, text, "/bg") or std.mem.startsWith(u8, text, "/bg ")) {
-        const task = marked.Text{ .bytes = std.mem.trim(u8, text[3..], " ") };
+        const task = marked.Text{ .bytes = std.mem.trim(u8, marked_text.bytes[3..], " ") };
         if (task.bytes.len == 0) {
             ui.note("/bg TASK starts a background agent on TASK in this folder; ← shows it", .{});
             return false;
         }
         if (prompts.refuses(task)) {
             noteRefused();
+            if (editor) |ed| ed.keep(marked_text.bytes);
         } else if (agents.spawn(task, null, agent.cfg.model, @tagName(tools.mode))) {
             ui.note("◆ background agent started · ← to watch it", .{});
             agent.noteSkills();
@@ -2460,7 +2457,7 @@ fn plain() u8 {
         while (std.mem.indexOfScalar(u8, buf.items(), '\n') orelse (if (n == 0 and buf.len > 0) buf.len else null)) |i| {
             const text = std.mem.trim(u8, buf.items()[0..i], " \t\r");
             if (text.len > 0) {
-                if (text[0] == '/' and command(text) == true) return 0;
+                if (text[0] == '/' and command(text, .{ .bytes = text }) == true) return 0;
                 if (text[0] != '/') {
                     agent.user(text);
                     _ = agent.run();
@@ -2658,7 +2655,6 @@ const Editor = struct {
                         histPush(&self.hist, t);
                         session.appendHistory(.{ .bytes = t });
                     }
-                    allowCommand(t);
                     return t;
                 },
                 '\n' => if (!after_cr) self.insert("\n"),
@@ -2977,6 +2973,10 @@ const Editor = struct {
         self.insertFrom(.typed, s);
     }
 
+    fn insertPath(self: *Editor, path: []const u8) void {
+        self.insertFrom(if (std.mem.indexOfAny(u8, path, " \t\r\n") != null) .pasted else .typed, path);
+    }
+
     fn insertFrom(self: *Editor, source: marked.Source, s: []const u8) void {
         if (self.len + s.len > self.text.len) {
             self.dropped += s.len;
@@ -3033,10 +3033,9 @@ const Editor = struct {
                 self.offer_moved = false;
             }
             self.offering = true;
-            const was = self.text[s];
-            self.text[s] = '/';
-            if (self.offers() == 0) self.text[s] = was;
-            if (self.offers() > 0) {
+            if (self.offers() == 0) {
+                self.offering = was_open;
+            } else {
                 if (was_open or self.offers() == 1) _ = self.takeOffer();
                 return;
             }
@@ -3083,8 +3082,7 @@ const Editor = struct {
             return;
         }
         if (count == 1) {
-            self.insert(common[base.len..]);
-            self.insert(names[nn - 1 .. nn]); // '/' for a directory, ' ' for a file
+            self.insertPath(names[base.len..nn]);
             return;
         }
         if (common.len > base.len) return self.insert(common[base.len..]);
@@ -3138,7 +3136,7 @@ const Editor = struct {
         const path = al[choice];
         self.cut(s, self.cur);
         self.insert("@");
-        self.insert(path);
+        self.insertPath(path);
         self.insert(" ");
         return true;
     }
@@ -3209,7 +3207,7 @@ const Editor = struct {
     }
 
     fn offerList(self: *Editor, found: *[skills.capacity]u16) []const u16 {
-        return if (self.offering and self.foot) prompts.skillsStarting(self.text[0..self.len], self.cur, found) else found[0..0];
+        return if (self.offering and self.foot) prompts.skillsStarting(self.whole(), self.cur, self.offer_typed, found) else found[0..0];
     }
 
     fn enterFills(self: *Editor) bool {
@@ -3220,8 +3218,7 @@ const Editor = struct {
         var found: [skills.capacity]u16 = undefined;
         const list = self.offerList(&found);
         if (list.len == 0) return false;
-        const from = std.mem.lastIndexOfScalar(u8, self.text[0..self.cur], '/').?;
-        self.cut(from, self.cur);
+        self.cut(prompts.wordStart(self.text[0..self.cur]), self.cur);
         self.insert("/");
         self.insert(skills.all()[list[@min(self.offer_at, list.len - 1)]].name);
         if (self.cur == self.len) self.insert(" ");

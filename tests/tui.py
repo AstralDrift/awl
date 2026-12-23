@@ -3658,7 +3658,7 @@ def prompt_commands():
         os.write(f, b"/skill:big\r")
         check("/skill:big: a SKILL.md over 1 MiB is refused, not cut", until("1 MiB or more; not sent") and len(log_lines(lg)) == n, out[0][-300:])
         out[0] = b""
-        os.write(f, b"/review focus on the parser\r")
+        os.write(f, b"\x15/review focus on the parser\r")
         until("on it")
         u = last_user()
         check("/review is built in; the words after it are added", u.startswith("Review the changes in this repository") and u.endswith("Do not change any files.\nfocus on the parser"), u[-200:])
@@ -3713,7 +3713,7 @@ def prompt_commands():
         os.write(f, b"/bg /skill:nope go\r")
         check("/bg /skill:nope: says so, starts nothing", until("/skill:nope: no such skill"), out[0][-300:])
         n = len(log_lines(lg))
-        os.write(f, b"/bg /skill:tdd in the background\r")
+        os.write(f, b"\x15/bg /skill:tdd in the background\r")
         end = time.time() + 10
         while time.time() < end and not any(l.startswith(tdd_block) for l in [json.loads(x)["messages"][1]["content"] for x in log_lines(lg)[n:]]):
             time.sleep(0.1)
@@ -4312,6 +4312,67 @@ def typed_while_busy():
     check("... or an unknown command, recalled and cut", u == "/tdd", u)
     u = ask(paste(b"see src/tdd"), "\x01", "/tidy ")
     check("... and a typed name before it still loads its skill", u == block["tidy"] + "see src/tdd", u)
+
+    see_t = paste(b"see /t")
+    for name, keys, want in (
+        ("then Esc and a paste", (b"\x1b", paste(b"dd")), "see /tdd"),
+        ("then the rest of the name typed", ("dd",), "see /tdd"),
+        ("then Enter", (), "see /t"),
+        ("then a second Tab picks", ("\t",), block["tdd"] + "see /tdd "),
+        ("then an arrow and Enter pick", (b"\x1b[B", "\r"), block["tidy"] + "see /tidy "),
+    ):
+        s.out = b""
+        s.type(see_t, "\t")
+        opened = "about tidy" in s.shown()
+        u = ask(*keys)
+        check("Tab opens the list on a pasted /t, " + name, opened and u == want.rstrip(" "), (opened, u))
+    u = ask(paste(b"see /ti"), "\t")
+    check("Tab on a pasted /ti fills in the only skill it can be: picked", u == block["tidy"] + "see /tidy", u)
+    spaced = os.path.join(d, "odd ")
+    os.makedirs(spaced)
+    open(os.path.join(spaced, "tdd"), "w").write("x\n")
+    u = ask("@od", "\t", "tdd")
+    check("Tab fills in a folder whose name ends in a space: its slash names no skill", u == "@odd /tdd", u)
+
+    def cut_back():
+        """Refused: the text is back; cut it to its first word and send that."""
+        back = "\u203a /tdd/x.py /skill:nope" in s.shown()
+        s.type(*["\x7f"] * len("/x.py /skill:nope"))
+        return back
+    s.out = b""
+    s.type(paste(b"/tdd/x.py"), " /skill:nope", "\r")
+    said = s.until("/skill:nope: no such skill; not sent")
+    s.type("")
+    s.out = s.out[s.out.find(b"no such skill"):]
+    back = cut_back()
+    u = ask()
+    check("a pasted path refused for a name typed after it, then cut to a skill's name: stays text", said and back and u == "/tdd", (said, back, u))
+    for line in ("/skill:nope the text", "/bg go /skill:nope now", "/bg /skill:nope go"):
+        s.out = b""
+        s.type(line, "\r")
+        said = s.until("/skill:nope: no such skill; not sent")
+        s.type("")
+        s.out = s.out[s.out.find(b"no such skill"):]
+        check("refused, and the text is back in the prompt: " + line, said and "\u203a " + line in s.shown(), s.shown()[-300:])
+        s.type("\x15")
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type(paste(b"/tdd/x.py"), " /skill:nope", "\r")
+    said = s.until("/skill:nope: no such skill; not sent")
+    s.type("")
+    s.out = s.out[s.out.find(b"no such skill"):]
+    back = cut_back()
+    s.type("\r")
+    u = s.users(3)
+    check("... and the same queued during a turn", said and back and u[-1] == "/tdd", (said, back, u))
+    s.close()
+
+    s = Run([])
+    s.type(paste(b"/bg look at /tidy"), " and /tdd", "\r")
+    u = s.users(1)
+    check("a pasted /bg line runs, its names stay text beside a typed one", u == [block["tdd"] + "look at /tidy and /tdd"], u)
     s.close()
 
     s = Run([busy])

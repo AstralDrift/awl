@@ -21,6 +21,12 @@ if "$ZIG" fmt --check src build.zig build.zig.zon; then ok "zig fmt"; else fail 
 # means quit (it made /resume quit awl). Write the call, then `return false`.
 if grep -n '== {}' src/*.zig; then fail "'== {}' in src (see tests/lint.sh)"; else ok "no '== {}'"; fi
 
+# A pasted '/' is marked in the prompt's text, so that no name in a paste loads a skill (src/marked.zig).
+# One byte written straight into that text took the mark off twice; only insertFrom, addDraft and marked.enter write there.
+if grep -nE "\\b(text|draft_mem|line_b|bytes)\\[[^]]*\\] = |items\\(\\)\\[[^]]*\\] = |= '/';" src/tui.zig src/dash.zig | grep -v 'line_b\[line_n\] = c;'; then
+  fail "a byte written into the prompt's text past src/marked.zig (use insertFrom or marked.enter)"
+else ok "the prompt's text is written only with its marks"; fi
+
 # A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
 t=0
 for f in src/*.zig; do
@@ -242,9 +248,9 @@ if python3 - <<'PY'
 import re, sys
 t = open("src/tui.zig", encoding="utf-8").read()
 table = re.search(r"^const commands = \[_\]Cmd\{\n(.*?)^\};", t, re.S | re.M)
-chain = re.search(r"^fn command\(text: \[\]const u8\) \?bool \{\n(.*?)^\}", t, re.S | re.M)
+chain = re.search(r"^fn command\(text: \[\]const u8, marked_text: marked\.Text\) \?bool \{\n(.*?)^\}", t, re.S | re.M)
 if not table or not chain:
-    print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8) ?bool`")
+    print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8, marked_text: marked.Text) ?bool`")
     sys.exit(1)
 listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"also (/[a-z]+(?:, /[a-z]+)*)", table.group(1)) for a in g.split(", ")}
 run = set(re.findall(r'(?:eq|startsWith)\(u8, text, "(/[a-z]+)', chain.group(1)))
