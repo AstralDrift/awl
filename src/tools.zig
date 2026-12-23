@@ -169,19 +169,54 @@ var prefixes: [16][64]u8 = undefined;
 var prefix_len: [16]usize = undefined;
 var n_prefixes: usize = 0;
 
-/// What "always allow" would cover for `cmd`: its first word, plus the second for tools whose
+/// The words that name what `cmd` runs: its first word, plus the second for tools whose
 /// second word is a subcommand ("zig build test" → "zig build"; "echo hi" → "echo").
 pub fn commandPrefix(cmd: []const u8) []const u8 {
     const c0 = std.mem.trim(u8, cmd, " \t");
     var it = std.mem.tokenizeScalar(u8, c0, ' ');
     const first = it.next() orelse return "";
     const second = it.next() orelse return first;
-    const sub = [_][]const u8{ "git", "cargo", "npm", "pnpm", "yarn", "bun", "go", "zig", "docker", "podman", "kubectl", "uv", "pip", "mise", "gh", "dotnet", "mvn", "gradle", "deno", "swift", "systemctl", "just" };
+    const sub = [_][]const u8{ "git", "cargo", "npm", "pnpm", "yarn", "bun", "go", "zig", "docker", "podman", "kubectl", "uv", "pip", "mise", "mix", "gh", "dotnet", "mvn", "gradle", "deno", "swift", "systemctl", "just" };
     for (sub) |x| if (std.mem.eql(u8, first, x)) {
         for (second) |c| if (!(std.ascii.isLower(c) or c == '-' or c == '_')) return first;
         return c0[0 .. @intFromPtr(second.ptr) - @intFromPtr(c0.ptr) + second.len];
     };
     return first;
+}
+
+/// The commands whose prefix `p` can allow: ones whose arguments name files or things, and the build and test
+/// tools, which run the project's code whatever stands behind them. By name: a list of what must not be here
+/// (sh, env, taskset, find, test, printf -v, …: their arguments are commands or are evaluated; sort, tree and
+/// uniq: they can name a file to overwrite) never ends.
+const offered = "cat,basename,black,bun test,cargo bench,cargo build,cargo check,cargo clippy,cargo doc,cargo fmt,cargo run,cargo test,cmp,ctest,cut,deno check,deno lint,deno test,df,diff,dirname,dotnet build,dotnet run,dotnet test,du,echo,eslint,file,git add,git blame,git commit,git diff,git log,git ls-files,git rev-parse,git show,git status,go build,go run,go test,go vet,gradle build,gradle check,gradle test,./gradlew,grep,head,jest,jq,ls,make,md5sum,mix test,mkdir,mvn compile,mvn package,mvn test,mvn verify,./mvnw,mypy,ninja,nl,npm run,npm test,pnpm run,pnpm test,prettier,pwd,pytest,readlink,realpath,rg,ruff,sha256sum,stat,swift build,swift run,swift test,tac,tail,touch,tsc,vitest,wc,yarn run,yarn test,zig build,zig fmt,zig run,zig test";
+
+/// Is the option `o` in `cmd` once the shell has taken the quotes out?
+fn hasOption(cmd: []const u8, o: []const u8) bool {
+    var n: usize = 0; // how much of o stands before c
+    for (cmd) |c| switch (c) {
+        '"', '\'', '\\' => {},
+        else => {
+            while (n > 0 and c != o[n]) n = if (n == 2 and c == '-') 1 else 0;
+            if (c == o[n]) n += 1;
+            if (n == o.len) return true;
+        },
+    };
+    return false;
+}
+
+/// The prefix `p` allows for the session, or "": not for a command that chains, substitutes, redirects or has
+/// a second line. `${x@P}` and `$[a[…]]` run what a quoted string holds, so no `${` or `$[` either.
+pub fn sessionPrefix(cmd: []const u8) []const u8 {
+    if (std.mem.indexOfAny(u8, cmd, ";&|`<>\n\r") != null) return "";
+    for ([_][]const u8{ "$(", "${", "$[" }) |s| if (std.mem.indexOf(u8, cmd, s) != null) return "";
+    const p = commandPrefix(cmd);
+    // Options that start a program or name a file to overwrite, also with quotes in them. Not a guard against every
+    // way to write one (a file name behind a `*`): rg may start a program as `go test -exec` does.
+    if (std.mem.eql(u8, p, "rg") and (hasOption(cmd, "--pre") or hasOption(cmd, "--hostname-bin"))) return "";
+    if (std.mem.startsWith(u8, p, "git ") and hasOption(cmd, "--ou")) return "";
+    var it = std.mem.splitScalar(u8, offered, ',');
+    while (it.next()) |x| if (std.mem.eql(u8, x, p)) return p;
+    return "";
 }
 
 pub fn allowPrefix(p: []const u8) void {
@@ -191,14 +226,14 @@ pub fn allowPrefix(p: []const u8) void {
     n_prefixes += 1;
 }
 
-/// An allowed prefix covers `cmd` unless it chains, substitutes or redirects (then it asks).
-fn prefixAllowed(cmd0: []const u8) bool {
-    const cmd = std.mem.trim(u8, cmd0, " \t");
-    if (std.mem.indexOfAny(u8, cmd, ";&|`<>\n") != null or std.mem.indexOf(u8, cmd, "$(") != null) return false;
-    for (0..n_prefixes) |i| {
-        const p = prefixes[i][0..prefix_len[i]];
-        if (std.mem.startsWith(u8, cmd, p) and (cmd.len == p.len or cmd[p.len] == ' ')) return true;
-    }
+/// Another conversation (/new, /resume): what was allowed for the last one asks again.
+pub fn endPrefixes() void {
+    n_prefixes = 0;
+}
+
+fn prefixAllowed(cmd: []const u8) bool {
+    const p = sessionPrefix(cmd);
+    if (p.len > 0) for (0..n_prefixes) |i| if (std.mem.eql(u8, prefixes[i][0..prefix_len[i]], p)) return true;
     return false;
 }
 
@@ -209,12 +244,46 @@ test "command prefixes" {
     try std.testing.expectEqualStrings("make", commandPrefix("make"));
     try std.testing.expectEqualStrings("echo", commandPrefix("echo one"));
     try std.testing.expectEqualStrings("git", commandPrefix("git -C x status"));
-    allowPrefix("zig build");
-    defer n_prefixes = 0;
-    try std.testing.expect(prefixAllowed("zig build test"));
-    try std.testing.expect(!prefixAllowed("zig build && rm -rf ~"));
-    try std.testing.expect(!prefixAllowed("zig buildx"));
-    try std.testing.expect(!prefixAllowed("zig fmt ."));
+}
+
+test "p is offered for the commands of a list, by name, and covers only plain calls of them" {
+    for ([_][2][]const u8{
+        .{ "zig build test", "zig build" },         .{ " make -j8", "make" },           .{ "cargo test --all", "cargo test" },
+        .{ "cargo run", "cargo run" },              .{ "./gradlew test", "./gradlew" }, .{ "./mvnw -q test", "./mvnw" },
+        .{ "git log --oneline", "git log" },        .{ "npm run build", "npm run" },    .{ "echo $HOME 'a b'", "echo" },
+        .{ "rg -n 'a.*b' src", "rg" },              .{ "jq .a x.json", "jq" },          .{ "mix test", "mix test" },
+        .{ "git log --pretty=oneline", "git log" },
+    }) |c| {
+        try std.testing.expectEqualStrings(c[1], sessionPrefix(c[0]));
+        defer endPrefixes();
+        allowPrefix(c[1]);
+        try std.testing.expect(prefixAllowed(c[0]));
+    }
+    // a prefix allowed by name still covers none of these: their arguments are commands or are evaluated,
+    // or the command chains, substitutes, redirects or is another one
+    for ([_][2][]const u8{
+        .{ "find", "find . -name x" },         .{ "find", "find . -d*" },                    .{ "/usr/bin/find", "/usr/bin/find . -delete" },
+        .{ "test", "test -v 'a[$''(rm x)]'" }, .{ "[", "[ -v 'a[$''(rm x)]' ]" },            .{ "printf", "printf -v 'a[$''(rm x)]' x" },
+        .{ "let", "let 'a[$''(rm x)]'" },      .{ "read", "read 'a[$''(rm x)]'" },           .{ "trap", "trap 'rm x' EXIT" },
+        .{ "taskset", "taskset 1 rm x" },      .{ "env", "env rm x" },                       .{ "sudo", "sudo rm x" },
+        .{ "timeout", "timeout 5 rm x" },      .{ "xargs", "xargs rm" },                     .{ "sh", "sh -c 'rm x'" },
+        .{ "X=1", "X=1 rm x" },                .{ "git", "git -c alias.x=!sh x" },           .{ "bun run", "bun run rm x" },
+        .{ "/tmp/ls", "/tmp/ls" },             .{ "echo", "echo ${x:='$''(rm x)'} ${x@P}" }, .{ "echo", "echo $[a[1]]" },
+        .{ "echo", "echo a && rm x" },         .{ "echo", "echo a\nrm x" },                  .{ "echo", "echo a >f" },
+        .{ "echo", "echo $(rm x)" },           .{ "echo", "X=1 echo a" },                    .{ "zig build", "zig buildx" },
+        .{ "rg", "rg --pre sh x" },            .{ "rg", "rg --pre=sh x" },                   .{ "git diff", "git diff --output=f" },
+        .{ "rg", "rg \"--pre\" sh x" },        .{ "rg", "rg a\t--pre=sh x" },                .{ "git diff", "git diff \"--output=f\"" },
+        .{ "rg", "rg --p're' sh x" },          .{ "rg", "rg --hostname-bin=sh x" },          .{ "git log", "git log \\--output=f" },
+        .{ "tree", "tree -o f" },              .{ "uniq", "uniq a b" },                      .{ "sort", "sort -o f f" },
+        .{ "zig build", "zig fmt ." },         .{ "", "" },
+    }) |c| {
+        defer endPrefixes();
+        allowPrefix(c[0]);
+        if (sessionPrefix(c[1]).len > 0 and !std.mem.eql(u8, sessionPrefix(c[1]), "zig fmt") or prefixAllowed(c[1])) {
+            std.debug.print("p for {s} covers {s}\n", .{ c[0], c[1] });
+            return error.Covered;
+        }
+    }
 }
 
 /// May this file change or command run? false: refused, and `out` says why.
@@ -1310,8 +1379,15 @@ pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
     for (jobs) |j| busy = busy or j.pid != 0;
     const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck, &back, &n_back, busy);
     for (back[0..n_back]) |g| {
-        ui.note("{s} is there again, and a command or background job was running: awl cannot tell whether you or it made it, so it stays, and is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
-        if (out) |o| o.print("\n[awl: {s} is there again and read-only to commands from now on; the sandbox was restarted, so background jobs ended.]", .{g[1..]});
+        for (sandbox.guarded, sandbox.changed) |x, c| {
+            if (c and std.mem.eql(u8, x, g)) break;
+        } else {
+            ui.note("{s} is there again, and a command or background job was running: awl cannot tell whether you or it made it, so it stays, and is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
+            if (out) |o| o.print("\n[awl: {s} is there again and read-only to commands from now on; the sandbox was restarted, so background jobs ended.]", .{g[1..]});
+            continue;
+        }
+        ui.note("{s} was a link and was replaced or removed while a command or background job was running: awl cannot tell whether you or it did that, so it stays as it is; what is there is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
+        if (out) |o| o.print("\n[awl: the link {s} was replaced or removed; what is there is read-only to commands from now on. The sandbox was restarted, so background jobs ended.]", .{g[1..]});
     }
     for (moved[0..n_moved]) |g| {
         ui.note("{s} was not there and appeared while a command could run; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions). If you made it, move it back", .{ g[1..], g[1..] });
@@ -1651,6 +1727,11 @@ fn hideStopped(out: ?*Buf) void {
     var note = false;
     const why = sandbox.watchStopped(&note);
     if (why == 0) return;
+    if (why == 5) {
+        if (out) |o| o.add("\n[sandbox stopped: Herdr or tmux made a new control socket outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox, which hides that socket]\n");
+        if (note) terminalNote();
+        return;
+    }
     if (why != 3) {
         if (out) |o| o.add("\n[sandbox stopped: a file that is read-only to commands (AGENTS.md, skills, git config or hooks, mise configs, awl's settings) was saved, moved or removed outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox]\n");
         if (note and why == 4) replacedNote(); // (6: sweepGuarded says it)
@@ -1658,6 +1739,10 @@ fn hideStopped(out: ?*Buf) void {
     }
     if (out) |o| o.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
     if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
+}
+
+fn terminalNote() void {
+    ui.note("Herdr or tmux made a new control socket where commands could reach it: awl stopped the sandbox (the running command and background jobs), and the next one hides it", .{});
 }
 
 /// For the user: what one write can have done meanwhile is theirs to see.
@@ -1708,7 +1793,9 @@ fn sandboxReady(out: *Buf) bool {
     if (sandbox.ended != .no) {
         var n: usize = 0;
         for (jobs) |j| n += @intFromBool(j.pid != 0);
-        if (n > 0) out.add("[awl restarted the sandbox: a file that is read-only to commands changed outside it; background jobs ended, start those you need again]\n");
+        const term = sandbox.ended == .terminal;
+        if (n > 0) out.print("[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else "a file that is read-only to commands changed outside it"});
+        if (term) terminalNote();
         if (sandbox.ended == .replaced) replacedNote();
         sandbox.ended = .no;
     }

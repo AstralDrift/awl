@@ -92,6 +92,10 @@ To give commands one socket of yours on purpose, name it: `AWL_SANDBOX_SOCKETS=/
 (`:`-separated full paths, matched exactly). Every other socket stays hidden. Prefer this to relying on
 the depth.
 
+tmux's folder (`/tmp/tmux-<uid>`, made if it is not there) is always such an empty folder, and the sockets that `TMUX`,
+`HERDR_SOCKET_PATH` and `HERDR_CLIENT_SOCKET_PATH` name are hidden at any depth, in the project too: they control
+terminals outside the sandbox.
+
 Under `/run` awl hides every socket the user running it could connect to, at `/run/NAME` down to
 `/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
 systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
@@ -105,7 +109,7 @@ Everywhere else commands can see (`/var`, `/srv`, a cache in the home), awl hide
 kernel lists with a path in `/proc/net/unix` that the user could connect to, at any depth: lxd's and
 incus's sockets under `/var` give root to their group. `AWL_SANDBOX_SOCKETS` keeps named ones here too
 (the Nix daemon's, `/nix/var/nix/daemon-socket/socket`, for `nix` in a command); the project's own
-sockets and SSSD's name lookups (`/var/lib/sss/pipes`) are left alone.
+sockets (unless the project holds `~/.config`) and SSSD's name lookups (`/var/lib/sss/pipes`) are left alone.
 
 ### What commands see of `HOME`
 

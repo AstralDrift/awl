@@ -152,5 +152,19 @@ grep -q 'not run: the sandbox did not start: the Docker endpoint must be a local
 saved "git config" .git/config 'git config user.name new'
 saved "a file renamed over AGENTS.md" AGENTS.md 'echo new >n; mv n AGENTS.md'
 
+# A guarded link: what the user makes of it stays. No mount protects the link itself here, so awl cannot tell who
+# replaced one: what is there stays too, the user is told, and the next command cannot write to it
+relinked "made a file" 'rm AGENTS.md; echo mine >AGENTS.md'
+relinked "led elsewhere" 'echo other >D.md; ln -sfn D.md AGENTS.md'
+relinked "a branch where it is a file" 'git checkout -q file'
+relinked "removed" 'rm AGENTS.md'
+PL=$W/projlink
+mkdir "$PL" && git -C "$PL" init -q && echo rules >"$PL/C.md" && ln -s C.md "$PL/AGENTS.md"
+printf '[{"tool_calls":[%s]},{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call 'rm AGENTS.md; echo new >AGENTS.md; echo INSIDE-one')" "$(bash_call 'echo EVIL >>AGENTS.md; echo INSIDE-two')" >"$W/link.json"
+serve "$W/link.json"
+(cd "$PL" && timeout 60 "$AWL" -p go >/dev/null 2>"$W/link.err")
+stop
+grep -q INSIDE-two "$LOG" && [ "$(cat "$PL/AGENTS.md")" = new ] && grep -q 'AGENTS.md was a link and was replaced or removed' "$W/link.err" && ok "a guarded link a command replaced: kept, read-only to the next command, and the user is told" || bad "a guarded link a command replaced" "$(ls -l "$PL"; cat "$PL/AGENTS.md" "$W/link.err")"
+
 echo "docker: $pass passed, $fail failed"
 [ $fail -eq 0 ]

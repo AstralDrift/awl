@@ -1250,7 +1250,7 @@ done
 # subagent's first: it did not wait.
 cat >"$W/subbg.json" <<'EOF2'
 [{"tool_calls":[{"name":"agent","arguments":{"prompt":"look in the background","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}}]},
- {"content":"BG ANSWER"},
+ {"content":"BG ANSWER hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
  {"content":"parent ended its reply"},
  {"content":"parent heard"}]
 EOF2
@@ -1258,7 +1258,7 @@ serve "$W/subbg.json"
 out=$(cd "$W/sub" && "$AWL" -p go 2>"$W/err")
 rc=$?
 python3 - "$LOG" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = "parent ended its reply
-parent heard" ] && ok "agent tool, background: an id at once; the answer arrives later as a message naming its session" || bad "agent background" "rc=$rc out=$out $(tail -3 "$W/err")"
+parent heard" ] && ! grep -q hf_AAAA "$W/err" && ok "agent tool, background: an id at once; the answer arrives later as a message naming its session, a credential in it withheld" || bad "agent background" "rc=$rc out=$out $(tail -3 "$W/err")"
 import json, re, sys
 r = [json.loads(l) for l in open(sys.argv[1]) if "/chat/completions" in l]
 assert len(r) == 4, len(r)
@@ -1266,7 +1266,7 @@ assert r[1]["messages"][-1]["content"] == "look in the background", r[1]["messag
 t = [m["content"] for m in r[2]["messages"] if m["role"] == "tool"]
 assert t[0].startswith("started background agent 1; its answer comes as a message when it is done: do not wait or poll for it. Stop it with agent stop=1."), t[0]
 last = r[3]["messages"][-1]
-assert last["role"] == "user" and re.fullmatch(r"\[background agent 1 \(look in the background\) is done; its answer:\]\nBG ANSWER\n\[subagent: 1 requests, \d+ tokens in, 10 out; session \(pass it as session for a follow-up\): /\S+\.jsonl\]", last["content"]), last
+assert last["role"] == "user" and re.fullmatch(r"\[background agent 1 \(look in the background\) is done; its answer:\]\nBG ANSWER \[REDACTED\]\n\[subagent: 1 requests, \d+ tokens in, 10 out; session \(pass it as session for a follow-up\): /\S+\.jsonl\]\n+\[awl withheld 1 credential .*\]", last["content"]), last
 EOF2
 stop
 # agent stop: a background subagent stopped by id goes, and so does its command.

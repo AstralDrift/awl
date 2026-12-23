@@ -43,6 +43,33 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A subagent's cached input counts as cached in its parent's `/usage` totals; it was shown as new. The `usage` of
   `-p` counts background subagents that were still running at its end, too.
 
+## v0.4.5 (2026-12-23)
+
+- Security: a command of the model's could reach the control socket of tmux or Herdr, and so run programs in your
+  terminals, outside the sandbox. Every earlier version is affected when tmux was first started after awl's first
+  command (with no tmux used since the last boot); when Herdr ran and awl's project was your home folder, `~/.config`
+  or a dotfiles repository that `~/.config/herdr` links into, or `AWL_SANDBOX_WRITE` named `~/.config`; or when
+  such a socket was in the project or more than two folders deep in `/tmp`. awl started inside tmux or
+  Herdr in an ordinary project was not. What to do: update, and start awl again. If you ran awl in one of these ways
+  with a repository or a model you do not trust, look at what your terminals ran and at your shell's startup files.
+  Now these sockets are hidden, and when tmux or Herdr makes a new one that commands could reach, awl stops the sandbox
+  (the running command and background jobs) and the next command has it hidden too. With your home folder or
+  `~/.config` as the project, every other program's sockets there are hidden as well; `AWL_SANDBOX_SOCKETS` keeps
+  the ones you name. What stays open is in [docs/safety.md](docs/safety.md).
+- Security: `p` at a command's question allowed more than it said. It went on after `/new` and `/resume`, and it
+  covered commands that run something else than they show: `p` for `find` let `find . -delete` run without a
+  question, `p` for `echo`, `printf` or `test` a command hidden in a string. Now `p` ends with the conversation, is
+  offered only for a list of everyday commands and build and test tools, and a command with `${…}` always asks.
+  `python3`, `node`, `find`, `sort`, `sed`, `rm`, `git push` and others not on the list ask each time.
+- A socket of another program that went away while awl started its sandbox (a display that closed) refused the
+  command: `the sandbox did not start: bwrap: Can't create file ...`. awl now lists the sockets again and tries once more.
+- Credentials are withheld in four more places: a background agent's answer and other notices awl adds to a
+  message, the agents view's preview of a session written with `AWL_REDACT=off` or before redaction, session titles
+  (the agents view, `/resume`, desktop notices), and the error of an MCP server that does not start.
+- A guarded path that is a link (`AGENTS.md`, `.agents`, hooks) and that you replaced or removed while a background job ran stays
+  as you left it. Until now awl moved yours to `<name>.awl-refused`, or put the link you removed back. Commands can no longer replace
+  such a link at all; with `AWL_SANDBOX=docker` awl keeps what is there and tells you.
+
 ## v0.4.4 (2026-12-23)
 
 - Security: `.git/config`, `.git/hooks`, `AGENTS.md`, skills, mise configs and the other files awl keeps read-only to

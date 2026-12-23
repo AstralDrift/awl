@@ -897,6 +897,7 @@ pub fn rewind(i: usize) void {
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
 fn addUser(text: []const u8, by: []const u8) void {
+    withhold(&pending_note); // notices of what ended, from more than one place
     var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64 + image.partsLen());
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
@@ -1386,6 +1387,7 @@ fn runSteps() Outcome {
                 }
             }
             if (out.len > 0) {
+                withhold(&out);
                 const note = std.mem.trimEnd(u8, out.items(), "\n");
                 ui.note("{s}", .{note});
                 addUser(note, "awl");
