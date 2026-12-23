@@ -5945,6 +5945,47 @@ def quit_signals():
 
 
 approvals()
+
+
+def asked_once():
+    """The command under a question stands on the screen once, as it runs, in every view."""
+    for view in ("compact", "normal", "detailed", "behind"):
+        d = os.path.realpath(tempfile.mkdtemp())
+        sp = os.path.join(d, "s.json")
+        cmd = "cd /var/tmp\nls -d %s\necho last-part" % d
+        json.dump([{"content": "I look first.", "tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]}, {"content": "ok"}], open(sp, "w"))
+        srv_x = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        url = "http://127.0.0.1:" + srv_x.stdout.readline().decode().strip()
+        pid, f = pty.fork()
+        if pid == 0:
+            time.sleep(0.1)
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=url, AWL_MODE="ask", AWL_VIEW=view, AWL_SANDBOX="off", XDG_STATE_HOME=os.path.join(d, "state")))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+        out = b""
+
+        def until(pat, t):
+            nonlocal out
+            end = time.time() + t
+            while pat not in out and time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 1 << 20)
+            return pat in out
+
+        until("\u203a ".encode(), 5)
+        os.write(f, b"go\r")
+        asked = until(ASKS.encode(), 6)
+        until(b"\0never\0", 0.4)
+        rows = [l.rstrip() for l in screen(out, 40, 120)[0]]
+        at = [i for i, l in enumerate(rows) if l.startswith("\u258c? Run this command?")]
+        check("a question in view %s has the command once, whole and as it runs" % view, asked and len(at) == 1 and rows[at[0] + 1:at[0] + 4] == ["\u258c  " + l for l in cmd.split("\n")]
+              and all(sum(p in l for l in rows) == 1 for p in ("cd /var/tmp", "ls -d", "last-part")), rows[:20])
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_x.kill()
+
+
+asked_once()
 view_while_busy()
 log_on_a_terminal()
 interrupts()
