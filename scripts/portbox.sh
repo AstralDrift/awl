@@ -6,12 +6,14 @@
 #   scripts/portbox.sh LABEL                 make (or refresh) the box, print its directory
 #   scripts/portbox.sh --land LABEL FILE...  copy the named files (src/foo.blood ...) from the box
 #                                            into the home tree, once `blood check` passes in the
-#                                            box AND in the home tree with those files in place
+#                                            box AND, in the home tree with those files in place,
+#                                            `blood check` passes and `blood test` has no failed
+#                                            and no refused test
 #   scripts/portbox.sh --diff LABEL          which files differ between the box and the home tree
 #   scripts/portbox.sh --merged LABEL FILE.. after merging the home tree's changes to FILE into the
 #                                            box's copy by hand: the box has now seen the home copy
 #
-# The box holds package.blood, build.zig.zon, src/*.blood, src/*.c, scripts/; not .git, .blood,
+# The box holds package.blood, package.lock (if any), build.zig.zon, src/*.blood, src/*.c, scripts/; not .git, .blood,
 # the Zig sources or tests/ (read those in the home tree). It has its own compiler store
 # (BOX/.blood), so `blood check`, `blood test` and scripts/*.sh run there as they are.
 #
@@ -29,7 +31,7 @@ PATH="$HOME/.blood/bin:$PATH"; export PATH
 
 usage() { sed -n '2,14p' "$0" >&2; exit 2; }
 files_of() { # the package files of tree $1, relative
-    (cd "$1" && { ls package.blood build.zig.zon 2>/dev/null; ls src/*.blood src/*.c src/*.h scripts/* 2>/dev/null; } | sort)
+    (cd "$1" && { ls package.blood package.lock build.zig.zon 2>/dev/null || true; ls src/*.blood src/*.c src/*.h scripts/* 2>/dev/null || true; } | sort)
 }
 
 refresh() {
@@ -87,10 +89,16 @@ case "$1" in
     trap 'rmdir "$lock"' EXIT
     stage=$ROOT/.landing
     mkdir -p "$stage/src" "$stage/scripts"
-    rm -f "$stage"/src/*.blood "$stage"/src/*.c "$stage"/src/*.h
+    rm -f "$stage"/src/*.blood "$stage"/src/*.c "$stage"/src/*.h "$stage"/scripts/* "$stage"/package.lock
     for f in $(files_of "$HOME_TREE"); do cp -p "$HOME_TREE/$f" "$stage/$f"; done
     for f in "$@"; do mkdir -p "$(dirname "$stage/$f")"; cp -p "$box/$f" "$stage/$f"; done
     (cd "$stage" && blood check) || { echo "portbox: with these files the HOME tree fails blood check (another module changed? refresh the box): nothing landed" >&2; exit 1; }
+    # The whole suite, in the staging copy (its compiler store is kept, so unchanged tests are cached).
+    if ! (cd "$stage" && blood test >"$stage/.test.out" 2>&1) || ! tail -1 "$stage/.test.out" | grep -q 'failed=0 .*refused=0'; then
+        grep -E '^  (fail|refused)|rejected' "$stage/.test.out" | head -20 >&2
+        tail -1 "$stage/.test.out" >&2
+        echo "portbox: with these files the HOME tree has failing or refused tests (full output: $stage/.test.out): nothing landed" >&2; exit 1
+    fi
     for f in "$@"; do
         mkdir -p "$(dirname "$HOME_TREE/$f")" "$(dirname "$box/.base/$f")"
         cp -p "$box/$f" "$HOME_TREE/$f"; cp -p "$box/$f" "$box/.base/$f"

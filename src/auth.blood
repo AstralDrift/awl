@@ -1,6 +1,99 @@
-/// awl.auth: STUB. The port of src/auth.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.auth: port of src/auth.zig. Where the model server's key comes from.
+///
+/// A key is fixed (AWL_KEY, Omarchy's gateway key) or a token that expires: AWL_KEY_CMD, a shell
+/// command that prints one (any server). Such a token is fetched again before it expires, and
+/// once more when the server answers 401.
+///
+/// SKELETON (sk-net): State and signatures are final, function bodies are STUBS (`// zig:` names
+/// the lines to port). One unit: this file + src/auth_tests.blood (auth.zig:1-221).
+///
+/// Parameter style: `mut a: awl.app.App` (`run` drains the signal fd: awl.sys.drain_signals).
+///
+/// Differences from Zig (decided by the skeleton, callers rely on them):
+/// - `key: *?[]const u8` (the caller's `cfg.key`) is `mut key: Option<Vec<u8>>`: an owner, set to
+///   a copy of the token / AWL_KEY / the gateway key. A caller whose key lives in `a`
+///   (`a.agent.cfg.key`) takes it out, calls, and puts it back (CONVENTIONS 4.6).
+/// - `tok_b` + `tok_n` are ONE field `tok` (at most 8192 bytes); `detail` + `detail_b` are ONE
+///   field `detail` (at most 600 bytes: a longer message is "could not get a token", as Zig's
+///   bufPrint fallback gives).
+/// - The anonymous enum of `source` is `Source`.
+/// - `default_cmd: ?[]const u8` is `Option<Vec<u8>>` (awl.quota sets it; `fetch` clones it).
+/// - `fail` is `fail_` (CONVENTIONS section 3).
+/// - `run(cmd, out, err, err_n) ?usize` is `run(mut a, cmd, mut out, mut err, mut err_n) ->
+///   Option<u64>`: `out` and `err` are the CALLER's buffers (not places of `a`: `from_cmd` reads
+///   into a local and then stores `a.auth.tok`).
 namespace awl.auth
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+/// Where the key comes from (Zig: the anonymous enum of `source`).
+@derive(Copy, Eq)
+pub enum Source { fixed, cmd }
+
+pub struct State {
+    /// The server is Google's (any *.googleapis.com): Gemini thought signatures are checked.
+    pub google: bool = false
+    /// The current token (Zig: tok_b[0..tok_n], at most 8192 bytes).
+    pub tok: Vec<u8>
+    /// Wall seconds when the token stops working.
+    pub expires: i64 = 0
+    pub source: Source = .fixed
+    /// The token command when AWL_KEY_CMD is unset: an account's (AWL_URL=gcp takes the accounts
+    /// file's token_cmd).
+    pub default_cmd: Option<Vec<u8>> = .None
+    /// Why the last fetch failed (for messages).
+    pub detail: Vec<u8>
+}
+pub fn new_state() -> State { State { tok: [], detail: [] } }
+
+/// Formats `detail` (cut: see the header), returns false.
+// zig: auth.zig:24-27
+priv fn fail_(mut a: awl.app.App, f: [u8], args: [awl.buf.Arg]) -> bool {
+    awl.app.clobber(mut a)
+    false
+}
+
+/// The key for this server, or null for none. False when a token was needed and could not be had
+/// (`a.auth.detail` says why).
+// zig: auth.zig:29-49
+pub fn init(mut a: awl.app.App, u: awl.http.Url, mut key: Option<Vec<u8>>, gateway: Option<[u8]>) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+/// Before a request: a token about to expire (or refused: `force`) is fetched again. False when
+/// that failed (`a.auth.detail` says why); the key stays as it was.
+// zig: auth.zig:51-59
+pub fn fresh(mut a: awl.app.App, mut key: Option<Vec<u8>>, force: bool) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+/// Can a 401 be cured by fetching the token again?
+// zig: auth.zig:61-64
+pub fn refreshable(a: awl.app.App) -> bool {
+    a.auth.source != .fixed
+}
+
+// zig: auth.zig:66-71
+priv fn fetch(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+/// A token printed by a command: its first line. Taken to last 30 minutes (a 401 sooner fetches
+/// it again).
+// zig: auth.zig:73-85
+priv fn from_cmd(mut a: awl.app.App, cmd: [u8]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+/// Run `cmd` with /bin/sh as the user (not the model: no sandbox, awl's own environment), stdin
+/// from /dev/null; stdout into `out` (its length is returned), stderr's start into `err` (its
+/// length into `err_n`). Null when it could not run, exited non-zero, took over a minute, or
+/// Ctrl-C stopped it.
+// zig: auth.zig:89-166
+pub fn run(mut a: awl.app.App, cmd: [u8], mut out: [u8], mut err: [u8], mut err_n: u64) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    err_n = 0
+    .None
+}

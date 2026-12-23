@@ -113,26 +113,17 @@ test "24-bit: one sequence, pinned" {
     assert chip(a, .ok).eq(b"\x1b[0;32m\x1b[1;7m")
 }
 
-priv struct Rng { x: u64 = 43 }
-priv fn Rng.rnd(mut r: Rng) -> u64 {
-    r.x = r.x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
-    r.x >> 33
-}
-priv fn Rng.rb(mut r: Rng) -> u8 { (r.rnd() & 0xff).to_u8() }
 
-priv fn put(mut w: Vec<u8>, s: [u8]) {
-    for c in s { w.push(c) }
-}
 priv fn all(mut w: Vec<u8>, a: awl.app.App) {
     for ti in TINTS {
         for r in ROLES {
-            put(mut w, on(a, r, ti, Style {}))
-            put(mut w, on(a, r, ti, Style { bold: true, italic: true }))
-            put(mut w, on(a, r, ti, Style { under: true }))
+            awl.zig.append(mut w, on(a, r, ti, Style {}))
+            awl.zig.append(mut w, on(a, r, ti, Style { bold: true, italic: true }))
+            awl.zig.append(mut w, on(a, r, ti, Style { under: true }))
             w.push('\n')
         }
     }
-    for r in ROLES { put(mut w, chip(a, r)) }
+    for r in ROLES { awl.zig.append(mut w, chip(a, r)) }
     w.push('\n')
     w.push(if dark(a) { '1' } else { '0' })
     w.push(match depth(a) {
@@ -149,12 +140,12 @@ priv const FRAGS: [str; 40] = [
 ]
 priv const NAMES: [str; 8] = ["red", "green", "yellow", "blue", "magenta", "cyan", "accent", "pink"]
 
-/// What /tmp/.../zigref/lookdiff.zig (the same steps around look.zig) writes: every sequence of
+/// What scripts/zigref-look.zig (the same steps around look.zig) writes: every sequence of
 /// 4 known and 36 made-up themes, of 16 colours and of none; then 3000 rounds of made-up terminal
 /// input through `take`, with what is left of it and the colours learnt after each.
 pub fn diff_out() -> Vec<u8> {
     let w: Vec<u8> = []
-    let g = Rng {}
+    let g = awl.zigref.Lcg { x: 43 }
     let a = awl.app.App.new()
     let fixed: [[[u8; 3]; 2]; 4] = [[[26, 27, 38], [169, 177, 214]], [[239, 241, 245], [76, 79, 105]], [[0, 0, 0], [255, 255, 255]], [[253, 246, 227], [101, 123, 131]]]
     for p in fixed {
@@ -184,12 +175,12 @@ pub fn diff_out() -> Vec<u8> {
     all(mut w, a)
     a.look.mono = false
     awl.sys.set_envp(mut a, ["COLORTERM=truecolor", "TERM=xterm"])
-    put(mut w, question(mut a))
+    awl.zig.append(mut w, question(mut a))
     let b: [u8; 256] = [0; 256]
     for _ in 0..3000 {
         let what = g.rnd() % 16
-        if what < 4 { put(mut w, cursor_question(mut a)) }
-        if what == 5 { put(mut w, question(mut a)) }
+        if what < 4 { awl.zig.append(mut w, cursor_question(mut a)) }
+        if what == 5 { awl.zig.append(mut w, question(mut a)) }
         let n: u64 = 0
         let count = 1 + g.rnd() % 6
         for _ in 0..count {
@@ -199,28 +190,23 @@ pub fn diff_out() -> Vec<u8> {
             n += f.len()
         }
         n = take(mut a.look, mut b, n)
-        put(mut w, b[0..n])
+        awl.zig.append(mut w, b[0..n])
         let row: i64 = if a.look.cursor_row is .Some(r) { r.to_i64() } else { -1 }
-        put(mut w, awl.buf.format("|{d}|{d}|", [.U(if a.look.waiting { 1 } else { 0 }), .I(row)]))
-        put(mut w, on(a, .bad, .del, Style {}))
-        put(mut w, on(a, .ok, .add, Style {}))
-        put(mut w, on(a, .you, .ask, Style {}))
-        put(mut w, on(a, .keyword, .user, Style {}))
-        put(mut w, on(a, .code, .cap, Style {}))
-        put(mut w, on(a, .live, .none, Style {}))
+        awl.zig.append(mut w, awl.buf.format("|{d}|{d}|", [.U(if a.look.waiting { 1 } else { 0 }), .I(row)]))
+        awl.zig.append(mut w, on(a, .bad, .del, Style {}))
+        awl.zig.append(mut w, on(a, .ok, .add, Style {}))
+        awl.zig.append(mut w, on(a, .you, .ask, Style {}))
+        awl.zig.append(mut w, on(a, .keyword, .user, Style {}))
+        awl.zig.append(mut w, on(a, .code, .cap, Style {}))
+        awl.zig.append(mut w, on(a, .live, .none, Style {}))
         w.push('\n')
     }
     w
 }
 
-priv fn fnv1a(s: [u8]) -> u64 {
-    let h: u64 = 0xcbf29ce484222325
-    for c in s { h = (h ^ c.to_u64()).wrapping_mul(0x100000001b3) }
-    h
-}
 
 test "differential: the sequences of 40 themes and 3000 rounds of terminal answers are what look.zig writes" {
     let w = diff_out()
     assert w.len() == 1194705
-    assert fnv1a(w) == 17326479229604772430
+    assert awl.zigref.fnv1a(w) == 17326479229604772430
 }

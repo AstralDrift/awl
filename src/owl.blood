@@ -1,6 +1,79 @@
-/// awl.owl: STUB. The port of src/owl.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.owl: SKELETON of src/owl.zig (the start-up emblem and its animation). Types, constants and
+/// final signatures; the bodies marked STUB are ported next (unit: this file, tests in
+/// src/owl_tests.blood).
+///
+/// Parameter style: the module has no state of its own. `row_at` and `paint` only READ the
+/// colours of awl.ui, so they take `a: awl.app.App`; `print` writes through `awl.ui.raw` and
+/// takes `mut a` + the OS.
+///
+/// Changed from Zig:
+/// - `packed_cells` is computed at compile time in Zig from `art`; here the 98 bytes are written
+///   out (two cells to a byte, a level 0-9 in each nibble, low nibble first). The Zig test "the
+///   emblem is symmetric, in the ramp, and packed in half" checks them against `art`.
+/// - `row: *const [w]u8` is `row: [u8]` (one row of `levels()`, 25 bytes).
+/// - `art` rows shorter than `w` are as in Zig (not padded).
 namespace awl.owl
 
 pub struct State {}
 pub fn new_state() -> State { State {} }
+
+pub const ramp: str = " .:-=+*#%@"
+pub const art: [str; 15] = [
+    ".#                     #.",
+    ":@*                   *@:",
+    "=@@#=:.           .:=#@@=",
+    "+@@@@%#*+=-:::-=+*#%@@@@+",
+    "*@@%+-:..:-=*=-:..:-+%@@*",
+    "#@%-       :@:       -%@#",
+    "#@#.       .@.       .#@#",
+    "#@%-       :@:       -%@#",
+    "*@@%+-:..:-=@=-:..:-+%@@*",
+    "=@@@@%#*+=-.@.-=+*#%@@@@=",
+    " *@@@@@%%#=.@.=#%%@@@@@*",
+    "  =%@@@@%#- % -#%@@@@%=",
+    "   .-+*#%#: * :#%#*+-.",
+    "            -",
+    "            .",
+]
+pub const h: u64 = 15
+pub const w: u64 = 25
+pub const mid: u64 = 12
+pub const indent: str = "  "
+
+/// The art is symmetric, so only its left half and the centre column are stored, two cells
+/// to a byte (a level 0-9 in each nibble).
+pub const half: u64 = 13
+pub const packed_cells: [u8; 98] = [
+    113, 0, 0, 0, 0, 0, 32, 105, 0, 0, 0, 0, 0, 148, 121, 36, 1, 0, 0, 80, 153, 153, 120, 86, 52,
+    34, 150, 137, 53, 18, 33, 67, 118, 137, 3, 0, 0, 0, 146, 151, 23, 0, 0, 0, 16, 121, 137, 3, 0,
+    0, 0, 146, 150, 137, 53, 18, 33, 67, 73, 153, 153, 120, 86, 52, 145, 96, 153, 153, 137, 120,
+    20, 9, 64, 152, 153, 137, 55, 128, 0, 16, 83, 118, 120, 2, 6, 0, 0, 0, 0, 0, 48, 0, 0, 0, 0, 0,
+    0, 1,
+]
+
+pub const frames: u64 = 40 // 40 ms each
+pub const reveal: u64 = 24 // frames of the climb; the shimmer runs in the rest
+
+// zig: owl.zig:45-54   STUB
+priv fn levels() -> [[u8; 25]; 15] {
+    [[0; 25]; 15]
+}
+
+/// Room for the emblem, the text under it, the prompt and some of the conversation.
+// zig: owl.zig:60-62
+pub fn fits(rows: u64, cols: u64) -> bool {
+    rows >= h + 13 && cols >= w + 2 + 2
+}
+
+// zig: owl.zig:64-87   STUB. `row` is one row of levels() (w bytes).
+priv fn row_at(a: awl.app.App, mut b: awl.buf.Buf, row: [u8], r: u64, t: u64) {
+}
+
+// zig: owl.zig:89-98   STUB
+pub fn print(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: owl.zig:100-121   STUB
+pub fn paint(a: awl.app.App, mut b: awl.buf.Buf, t: u64, was: u64, up: u64) {
+}

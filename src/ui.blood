@@ -3,6 +3,14 @@
 namespace awl.ui
 
 pub struct State {
+    // ui.zig's first file-level variables, pinned because every module reads them (the owner of
+    // the port adds the other ~125).
+    pub quiet: bool = false
+    pub color: bool = false
+    pub no_color: bool = false
+    pub oneshot: bool = false
+    pub json_out: bool = false
+    pub busy: bool = false
     pub scene: awl.hooks.UiHook = .None
     pub redraw: awl.hooks.UiHook = .None
     pub step_aside: awl.hooks.UiHook = .None
@@ -11,6 +19,22 @@ pub struct State {
 pub fn new_state() -> State { State {} }
 
 // Hook targets (awl.hooks).
-pub fn tick(mut a: awl.app.App) needs { awl.os.Os } {}
-pub fn frame(mut a: awl.app.App) needs { awl.os.Os } {}
-pub fn emit(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } {}
+pub fn tick(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+pub fn frame(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+pub fn emit(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// Pinned signatures of the most-called functions (CONVENTIONS.md section 5.5); bodies are STUBS.
+// The colour helpers return OWNERS: they are used as arguments of `mut a` calls
+// (`awl.ui.note(mut a, "{s}x{s}", [.S(awl.ui.yellow(a)), .S(awl.ui.plain(a))])`), where a view
+// into `a` would be refused.
+pub fn note(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+pub fn err(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+pub fn warn(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+pub fn accent(a: awl.app.App) -> Vec<u8> { [] }
+pub fn muted(a: awl.app.App) -> Vec<u8> { [] }
+pub fn yellow(a: awl.app.App) -> Vec<u8> { [] }
+pub fn red(a: awl.app.App) -> Vec<u8> { [] }
+pub fn green(a: awl.app.App) -> Vec<u8> { [] }
+pub fn fg(a: awl.app.App) -> Vec<u8> { [] }
+pub fn plain(a: awl.app.App) -> Vec<u8> { [] }
+pub fn sty(a: awl.app.App, r: awl.look.Role) -> Vec<u8> { [] }

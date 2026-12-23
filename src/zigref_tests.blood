@@ -116,3 +116,26 @@ pub fn text(mut r: Rng, toks: u64, safe: bool) -> Vec<u8> {
     if !safe && b.len() > 0 && r.next() % 4 == 0 { b.truncate(b.len() - 1) }
     b
 }
+
+/// The generator of the per-module differentials (scripts/zigref-look.zig, -redact, -summary):
+/// a 64-bit LCG, 31 bits a draw. `Lcg { x: 43 }`.
+pub struct Lcg { pub x: u64 }
+pub fn Lcg.rnd(mut r: Lcg) -> u64 {
+    r.x = r.x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    r.x >> 33
+}
+pub fn Lcg.rb(mut r: Lcg) -> u8 { (r.rnd() & 0xff).to_u8() }
+
+/// FNV-1a of a whole output: what those differentials pin, beside its length.
+pub fn fnv1a(s: [u8]) -> u64 {
+    let h: u64 = FNV0
+    for c in s { h = (h ^ c.to_u64()).wrapping_mul(P) }
+    h
+}
+
+/// Zig's `s ** n` at run time (`a ++ b ++ c` is `awl.zig.concat([a, b, c])`).
+pub fn rep(s: [u8], n: u64) -> Vec<u8> {
+    let o: Vec<u8> = []
+    for _ in 0..n { for c in s { o.push(c) } }
+    o
+}

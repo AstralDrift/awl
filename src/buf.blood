@@ -472,3 +472,37 @@ pub fn str_(mut out: Buf, s: [u8]) {
     escape(mut out, s)
     out.byte('"')
 }
+
+// ---- std.Io.Writer.fixed ----------------------------------------------------------------------------
+
+/// Zig's `var w = std.Io.Writer.fixed(&buf)` over a `[N]u8`: a writer of exactly `cap` bytes
+/// (not rounded, unlike `Buf`) that FAILS with `WriteFailed` when the text does not fit, after
+/// writing what does fit (so `w.buffered()` is then the text cut at `cap`, as in Zig).
+///
+///     Zig:   var w = std.Io.Writer.fixed(&b);              Blood: let w = awl.buf.Fixed.init(96)
+///            w.print("{s}={d}", .{ k, v }) catch return;          w.print("{s}={d}", [.S(k), .U(v)]) ?? return
+///            use(w.buffered());                                   use(w.buffered())
+pub struct Fixed {
+    pub data: Vec<u8>
+    pub cap: u64
+}
+pub fn Fixed.init(cap: u64) -> Fixed { Fixed { data: [], cap } }
+/// `w.buffered()`.
+pub fn Fixed.buffered(w: Fixed) -> [u8] { w.data[0..] }
+/// `w.end`.
+pub fn Fixed.len(w: Fixed) -> u64 { w.data.len() }
+pub fn Fixed.write_all(mut w: Fixed, s: [u8]) fails { awl.err.Err } {
+    let room = w.cap - w.data.len()
+    let n = std.num.min(room, s.len())
+    for i in 0..n { w.data.push(s[i]) }
+    if s.len() > room { fail awl.err.Err { e: .WriteFailed } }
+}
+pub fn Fixed.write_byte(mut w: Fixed, c: u8) fails { awl.err.Err } {
+    if w.data.len() == w.cap { fail awl.err.Err { e: .WriteFailed } }
+    w.data.push(c)
+}
+pub fn Fixed.print(mut w: Fixed, fmt: [u8], args: [Arg]) fails { awl.err.Err } {
+    let tmp = std.bytes.Bytes.new()
+    fmt_into(mut tmp, fmt, args)
+    w.write_all(tmp.view_of())?
+}

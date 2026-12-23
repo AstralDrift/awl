@@ -1,6 +1,175 @@
-/// awl.selcopy: STUB. The port of src/selcopy.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.selcopy: SKELETON of src/selcopy.zig (copy on select). Types, State and final signatures;
+/// the bodies marked STUB are ported next (unit: this file, tests in src/selcopy_tests.blood).
+///
+/// Copy on select. Inline, awl leaves the mouse to the terminal, so its wheel scrollback and its
+/// selection keep working, and a highlight only fills PRIMARY. On Wayland a child,
+/// `wl-paste --primary --watch wc -c`, prints one line per PRIMARY change anywhere on the desktop:
+/// the byte count, never the text. A change read while awl's terminal has the focus (it reported
+/// focus in, and every key and focus report already waiting has been read) is read without
+/// blocking (`wl-paste --primary`) and put on the clipboard. Fails closed: no focus report yet,
+/// focus out, a stop and continue (Ctrl-Z, fg) or a focus change all drop what is queued.
+/// AWL_COPY_SELECT=off, tmux, screen and zellij start no child.
+///
+/// Parameter style: the App (`a` / `mut a`); the module writes `a.sys.event_fd` and calls
+/// awl.agents.
+///
+/// Changed from Zig:
+/// - `Got.copy` carries no slice: after `.copy` the caller reads `a.selcopy.cap.items()` (the
+///   selection), then calls `done(mut a)` (CONVENTIONS 3: a pointer to the module's own buffer).
+/// - `spawn` takes an `awl.sys.Args` (the argv; CONVENTIONS 3) and reads `a.sys.envp`.
+/// - `part` + `part_n` stay two fields: `part_n` counts past the 32 bytes kept.
 namespace awl.selcopy
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub struct State {
+    /// the watcher's stdout
+    pub fd: i32 = -1
+    pub pid: i32 = 0
+    /// SIGCONT: awl was stopped and continued
+    pub cont_fd: i32 = -1
+    /// change lines read; the first is the selection there was at start
+    pub lines: u64 = 0
+    /// a line not yet ended
+    pub part: [u8; 32] = [0; 32]
+    pub part_n: u64 = 0
+    // The selection being read: a second wl-paste, its pipe polled in place of the watcher's.
+    pub cap_fd: i32 = -1
+    pub cap_pid: i32 = 0
+    pub cap_until: u64 = 0
+    /// Zig: `undefined` until `ready` makes it (`Buf.init(max_bytes + 1)`).
+    pub cap: awl.buf.Buf
+    pub cap_on: bool = false
+}
+pub fn new_state() -> State { State { cap: awl.buf.Buf.init(0) } }
+
+/// A larger selection is not copied: the status line says so.
+pub const max_bytes: u64 = 262144
+pub const cap_ns: u64 = 5000000000
+
+pub struct Child {
+    pub fd: i32
+    pub pid: i32
+}
+
+/// What a readable copy on select fd came to.
+@derive(Copy, Eq)
+pub enum Got {
+    none,
+    /// keys or focus reports wait on the terminal: read them first, then come back
+    later,
+    /// the selection to put on the clipboard is `a.selcopy.cap.items()`; `done` after
+    copy,
+    too_large,
+}
+
+/// Is copy on select on? AWL_COPY_SELECT=off turns it off.
+// zig: selcopy.zig:35-38   STUB
+pub fn enabled(a: awl.app.App) -> bool {
+    true
+}
+
+/// Start the watcher: Wayland only, not under tmux, screen or zellij, and only when wl-paste and
+/// wc are in a system folder (awl.sys.system_tool, never PATH).
+// zig: selcopy.zig:43-60   STUB
+pub fn start(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// argv with stdout on a non-blocking pipe for awl; `own`: in its own session (the terminal's
+/// Ctrl-C is for awl) and gone when awl is.
+// zig: selcopy.zig:66-96   STUB
+priv fn spawn(a: awl.app.App, argv: awl.sys.Args, own: bool) -> Option<Child> needs { awl.os.Os } {
+    .None
+}
+
+/// Stop the watcher (awl is leaving).
+// zig: selcopy.zig:99-106   STUB
+pub fn stop(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: selcopy.zig:108-111   STUB
+priv fn reap(p: i32) needs { awl.os.Os } {
+}
+
+/// The fd waits poll for copy on select (-1: none): the selection being read, else the watcher.
+// zig: selcopy.zig:114-116
+pub fn poll_fd(a: awl.app.App) -> i32 {
+    if a.selcopy.cap_on { a.selcopy.cap_fd } else { a.selcopy.fd }
+}
+
+/// A selection is being read: waits wake to end it at its deadline (see `expire`).
+// zig: selcopy.zig:119-121
+pub fn busy(a: awl.app.App) -> bool {
+    a.selcopy.cap_on
+}
+
+/// Drop everything queued: the watcher's backlog and a selection being read. On every focus
+/// change, and after a stop and continue.
+// zig: selcopy.zig:125-128   STUB
+pub fn discard(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: selcopy.zig:130-139   STUB
+priv fn abort(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Was awl stopped and continued (Ctrl-Z, fg) since the last look?
+// zig: selcopy.zig:144-150   STUB
+pub fn resumed(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// A selection read for longer than 5 s is dropped.
+// zig: selcopy.zig:153-155   STUB
+pub fn expire(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Read the watcher's backlog; the newest change's size (a burst is one change), none if none.
+// zig: selcopy.zig:158-181   STUB
+priv fn drain(mut a: awl.app.App) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// The watcher's output, one byte count per line: the newest size of a line that ended, not
+/// counting the selection there was at start or a cleared one.
+// zig: selcopy.zig:185-198   STUB
+priv fn feed(mut a: awl.app.App, data: [u8]) -> Option<u64> {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// The fd from `poll_fd` is readable. `keys_waiting`: the terminal has input not read yet.
+// zig: selcopy.zig:209-225   STUB
+pub fn ready(mut a: awl.app.App, keys_waiting: bool) -> Got needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .none
+}
+
+// zig: selcopy.zig:227-259   STUB
+priv fn reading(mut a: awl.app.App) -> Got needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .none
+}
+
+/// The text from `.copy` is on the clipboard: free it.
+// zig: selcopy.zig:262-266   STUB
+pub fn done(mut a: awl.app.App) {
+    awl.app.clobber(mut a)
+}
+
+/// Should a selection be copied? Only after the terminal reported focus in, and not after it
+/// reported focus out. Unknown fails closed.
+// zig: selcopy.zig:272-274
+pub fn wanted(focus: awl.agents.Focus) -> bool {
+    focus == .in_
+}
+
+/// Lines in a copied text, for the hint.
+// zig: selcopy.zig:277-279
+pub fn line_count(t: [u8]) -> u64 {
+    awl.zig.count(awl.zig.trim_right(t, "\n"), "\n") + 1
+}

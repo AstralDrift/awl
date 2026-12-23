@@ -1,0 +1,32 @@
+namespace awl.agents
+
+priv fn probe_each(mut a: awl.app.App, p: [u8], i: Info) needs { awl.os.Os } { a.hooks.count += awl.sys.now_ns() % 1 + p.len() + i.doing().len() }
+
+test "skeleton: the types of awl.agents build and their one-line methods answer" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let r = Row.init()
+        r.name = b"x.jsonl".to_vec()
+        r.live.doing = b"thinking".to_vec()
+        assert awl.zig.eql(r.name(), "x.jsonl") && r.title().len() == 0 && r.cwd().len() == 0 && r.model().len() == 0 && r.parent().len() == 0
+        assert awl.zig.eql(r.live.doing(), "thinking") && r.live.question().len() == 0 && !r.live.active()
+        assert r.final.why().len() == 0 && r.final.state == .idle
+        let i = Info.init()
+        i.kind = .bg
+        i.state = .running
+        assert shown_state(i) == .failed
+        i.alive = true
+        assert shown_state(i) == .running && i.active()
+        assert Kind.from_name("bg") == .Some(.bg) && Kind.from_name("x") == .None && Kind.bg.tag_name() == "bg"
+        assert RunState.from_name("timed_out") == .Some(.timed_out) && RunState.timed_out.tag_name() == "timed_out"
+        assert awl.zig.eql(cut_utf8(b"a\xc3\xa9", 2), "a") && a.agents.focus == .unknown && run_start(a) == 0
+        let got = poll(mut a, .None) { mut x, p, inf => x.hooks.count += awl.sys.now_ns() % 1 + p.len() + inf.doing().len() }
+        assert got.events.len() == 0 && got.sum.running == 0
+        let got2 = poll(mut a, .Some(4), probe_each)
+        assert got2.events.len() == 0
+        let e = Event.init()
+        assert e.state == .idle && a.agents.seen_names.len() == 0 && a.agents.live_fd == -1
+        let s = Server {}
+        assert s.url == .None
+    }
+}

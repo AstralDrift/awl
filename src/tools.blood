@@ -1,11 +1,492 @@
-/// awl.tools: STUB. The port of src/tools.zig replaces this file (keep `State`, `new_state` and the
-/// signatures below: awl.hooks calls them; CONVENTIONS.md says how).
+/// awl.tools: SKELETON of src/tools.zig (5266 lines, 65 tests). Types, constants and State are
+/// final; every function whose body is marked `// STUB` is to be ported from the Zig lines its
+/// comment names. The module is cut into nine files, all `namespace awl.tools`:
+///
+///   src/tools.blood         types, State, constants; modes, approvals, prefixes, schema, run   (zig 1-558)
+///   src/tools_run.blood     run_tool: argument parsing and dispatch of every tool             (zig 560-880)
+///   src/tools_agents.blood  agy, subagents, background agents                                 (zig 883-1373)
+///   src/tools_guard.blood   workdir, guards, network/MCP approval, fetch, sandbox, bad args   (zig 1375-2018)
+///   src/tools_files.blood   error text, path hints, read, PDF, write, todo                    (zig 2020-2561)
+///   src/tools_edit.blood    edit, replace_all, the not-found hint                             (zig 2563-2908)
+///   src/tools_jobs.blood    PathSet, background jobs, the user's view of them                 (zig 2910-3437)
+///   src/tools_live.blood    live_text, Preview, collapse, utf8_floor                          (zig 3439-3551, 3889-3923)
+///   src/tools_spawn.blood   spawn, the tail ring, shape                                       (zig 3553-3887)
+///   src/tools_shared_tests.blood   test helpers more than one unit's tests use (ported)
+///
+/// Only THIS file holds types, constants and State. A signature that another file or module
+/// calls is fixed; a `priv fn` that only its own file calls may be reshaped by that file's porter.
+///
+/// Parameter style: `mut a: awl.app.App` first where state is written (or a hook, awl.ui, the
+/// sandbox, a session record is reached), `a` where it is only read, nothing where no state is
+/// touched; where Zig reads only `redact.on` the function takes `on: bool` (as awl.redact does),
+/// so that it can run on an element of a State table. Parameters keep the ZIG ORDER (`out` stays
+/// where Zig has it: `run(mut a, name, args, mut out)`, `tell(mut a, mut out, fmt, args)`).
+///
+/// What differs from the Zig file, and why (decided by the skeleton):
+///
+/// - `ask` is the hook tag `a.tools.ask: awl.hooks.Ask` (`.None`: nobody to ask); `ask_for` takes
+///   the tag. tools.zig stores no other function. Its three function-pointer ARGUMENTS (`&write`
+///   to undo.undo / undoFrom, `&hadRead` to undo.appendChanges, `opMoved` to sandbox.sweepOps) are
+///   closure arguments that are handed the App back (CONVENTIONS section 5): pass `write`,
+///   or `{ mut x, p => had_read(x, p) }` as the owner's closure type asks.
+/// - `prefixes[16][64]` + `prefix_len` + `n_prefixes` are ONE field `prefixes: Vec<Vec<u8>>`
+///   (`n_prefixes` is `prefixes.len()`, at most `prefixes_max`; a prefix is at most 64 bytes).
+/// - `ask_reason` ... `ask_command` are owners (`Vec<u8>`), set with `.to_vec()`.
+/// - `said_to: ?usize` is `have_said_to` + `said_to` (agent.zig writes it in place: 4.3).
+/// - `t0_ns: i128` is an `i64` (nanoseconds since 1970 fit until 2262).
+/// - `Advisor.model` / `.cmd` are `Option<Vec<u8>>` as awl.agents.Server's fields are; the static
+///   buffer of advisorCommand is gone (the 256-byte limit and its message stay).
+/// - `arg_region`, `arg_fba`, `argAlloc`, `argFree` are gone (no allocator: parsed arguments are
+///   owners). `aliased(args)` and awl.reads.words return owners. mcpApproved's
+///   `concat(arg_fba, ..) catch name` is a plain concat.
+/// - `Result.summary` + `summary_n` is `summary: Vec<u8>` (at most 160 bytes: `sum` cuts it).
+///   Result is not Copy: `.clone()`; bad_args returns a clone of `r`.
+/// - `Sub.args` is an OWNED copy of the call's argument text, `Sub.file_b` + `file_n` is `file`.
+///   takeSub matched `args` by POINTER; here by content (two identical calls of one reply: either
+///   may take either's subagent, which was started with the same prompt). keepBg empties it.
+///   Sub is not Copy. A `*Sub` that lives in State (`subs[i]`, `bg[i].sub`) cannot be passed
+///   beside `mut a`: clone it out, call, store it back (`end_sub` zeroes `share`).
+/// - `sub_now: ?*const Sub` is `have_sub_now` + an owned copy `sub_now` (children() reads it).
+/// - `subs[16]` + `subs_n` is `subs: Vec<Sub>` (at most `subs_max`). `bg[8]` is `bg: Vec<Bg>`,
+///   EMPTY at start and grown by `push` up to `bg_max`; a slot with `id == 0` is free; every reader
+///   loops over `a.tools.bg` as it is. A `*Bg` parameter is the index `bi`.
+/// - `jobs[32]`, `past[8]`, `ends[40]` are `Vec`s, empty at start (16 KB of inline arrays cost
+///   every `App.new()`): write with `awl.zig.put_at(mut a.tools.jobs, i, j, Job {})`, loop over
+///   what is there (a missing element is a free slot / an unused end). `free_slot` returns the
+///   index: the first with `pid == 0`, else `jobs.len()` while that is under `jobs_len`.
+///   `ends_n % ends_max` is the ring index as in Zig. A `*Job` / `*End` is its index.
+/// - `tail_ring` (32 KB) and `tail_line` (12 KB) are `Vec<u8>`, sized by spawn
+///   (`awl.zig.bytes_at_least`). `Preview.raw` / `.a` / `.b` (33 KB, 33 KB, 264 KB) are `Vec<u8>`,
+///   sized by `Preview.start` (and by `feed` / `make` when they are still empty: the tests feed
+///   a `Preview {}`); `b` + `b_n` stay two fields because the tests write `b_n`.
+/// - `Preview.text` returns the LENGTH; the text is `p.b[0..n]` (a view from a `mut` method
+///   freezes the struct: 4.7). `Preview.feed` / `trim` / `text` / `make` take `on: bool`
+///   (`a.redact.on`), so they run on `a.tools.running` in place.
+/// - `live_text(on, mut s, lost, open)` returns an `awl.zig.Span` into `s` (Zig returns a
+///   sub-slice that need not start at `s[0]`).
+/// - `PathSet` holds `items: Vec<Vec<u8>>` (Zig: `buf[64][200]`, `len[64]`, `n`); `n` is
+///   `items.len()` (method `count()`), a path is `items[i]`.
+/// - `children(out: []Child)` and `jobViews(out: []JobView)` return a `Vec` of at most `max`
+///   elements; `Child.path`, `JobView.cmd` / `.log` are owners.
+/// - `endAt` returns the index into `a.tools.ends` (Zig: `?*End`).
+/// - An optional output buffer (`out: ?*Buf` of sweepGuarded, hideStopped, endSub) is
+///   `mut out: awl.buf.Buf, have_out: bool`; a caller with none passes a scratch `Buf.init(0)`
+///   and `false`.
+/// - `calls: anytype` of agentRun / startAgents is `[Call]`: the agent copies name and argument
+///   text of the calls from the first agent call on (`Call { name, args }`, owners).
+/// - `Map` owns the file's bytes (`Vec<u8>`, read with pread): Blood has no slice over an mmap.
+///   `Map.deinit` is kept and does nothing. DEVIATION: a file is in memory once more than in Zig.
+/// - `Pair` owns its texts (Zig: slices of the arguments or of `conv`); `Keys` (the JSON key
+///   walker of bad_args) takes its text at every call and returns spans (4.7).
+/// - `workdir()` returns an owner and takes no App (Zig: a static buffer).
+/// - `interrupt`'s and the wait loops' `status` is the `i32` awl.os.L.wait4 writes.
+/// - `findProc(comptime by: enum {parent, group})` takes `ProcBy`; `goneSoon(comptime alive: fn)`
+///   (tests only) takes `ProcBy`-like `Alive` instead of a function.
+/// - `schema_core` is the five tools WITHOUT the todo entry Zig appends at comptime when
+///   `with_todo`: `schema` adds `schema_todo` after it, and `then_at()` computes Zig's comptime
+///   index at run time. bad_args walks `schema_core, schema_todo, ..` as Zig does.
+/// - `errMsg(.., e: anyerror)` takes `awl.err.E`.
+/// - Enum tags print through `Mode.tag_name()`, `Answer.tag_name()`, `Status.tag_name()`,
+///   `By.tag_name()` (`@tagName`); `std.enums.values(Mode)` is `MODES`.
 namespace awl.tools
+
+// ---- constants ----
+
+pub const out_cap: u64 = 65536
+pub const sub_ms: u64 = 1800000
+pub const with_todo: bool = !awl.build_options.no_todo
+pub const prefixes_max: u64 = 16
+pub const subs_max: u64 = 16
+pub const bg_max: u64 = 8
+pub const jobs_len: u64 = 32
+pub const job_max: u64 = 16
+pub const past_max: u64 = 8
+pub const ends_max: u64 = 40
+pub const read_budget: u64 = 16384
+pub const pdf_pages: u64 = 3
+pub const log_cap: u64 = 67108864
+pub const log_capped: str = "\n[awl: log capped at 64 MB; the command went on]\n"
+pub const log_flags: i32 = awl.os.O_WRONLY | awl.os.O_CREAT | awl.os.O_EXCL | awl.os.O_NOFOLLOW | awl.os.O_CLOEXEC
+pub const max_edits: u64 = 64
+/// Zig: Preview.cap, Preview.room, Preview.every, Preview.lost.
+pub const preview_cap: u64 = 32768
+pub const preview_room: u64 = 32768 + awl.redact.stub_max
+pub const preview_every: u64 = 1000000000
+pub const preview_lost: u64 = 1024
+
+pub const schema_core: str = r#"{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
+{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
+{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
+{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}"#
+pub const schema_todo: str = r#",{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}"#
+pub const schema_agent: str = r#",{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}"#
+pub const schema_agy: str = r#",{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}"#
+pub const schema_quota: str = r#",{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}"#
+pub const schema_advisor_a: str = r#",{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most"#
+pub const schema_advisor_b: str = r#" calls per prompt you get. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"question":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"session":{"type":"string"}},"required":["question"]}}}"#
+pub const advisor_preamble: str = r#"You are advising another coding agent, a smaller model working in this project, which asked you the question below. You see only what it wrote here and the files attached; you may read more of the project, read-only. Answer directly: your recommendation, the risks or bugs you see (with file:line where you can), and what it should verify before calling the work done. Say plainly if its plan is sound. Do not edit files."#
+pub const offered: str = r#"cat,basename,black,bun test,cargo bench,cargo build,cargo check,cargo clippy,cargo doc,cargo fmt,cargo run,cargo test,cmp,ctest,cut,deno check,deno lint,deno test,df,diff,dirname,dotnet build,dotnet run,dotnet test,du,echo,eslint,file,git add,git blame,git commit,git diff,git log,git ls-files,git rev-parse,git show,git status,go build,go run,go test,go vet,gradle build,gradle check,gradle test,./gradlew,grep,head,jest,jq,ls,make,md5sum,mix test,mkdir,mvn compile,mvn package,mvn test,mvn verify,./mvnw,mypy,ninja,nl,npm run,npm test,pnpm run,pnpm test,prettier,pwd,pytest,readlink,realpath,rg,ruff,sha256sum,stat,swift build,swift run,swift test,tac,tail,touch,tsc,vitest,wc,yarn run,yarn test,zig build,zig fmt,zig run,zig test"#
+pub const advisor_hint: str = r#"A stronger model is on call through the advisor tool. Before you call a change done that touches security (auth, tokens, crypto, file paths from users, permissions, secrets) or code many callers depend on, ask it to review, and act on what it finds."#
+pub const not_seen: str = r#"not attached here (only the model's own read attaches an image)"#
+pub const poppler_hint: str = r#"it needs poppler's {s}, which is not installed (Arch: pacman -S poppler; Debian/Ubuntu: apt install poppler-utils; Fedora: dnf install poppler-utils)"#
+pub const in_docker_pdf_text: str = r#"; with AWL_SANDBOX=docker it runs in the sandbox's image, which needs poppler-utils"#
+pub const todo_marker: str = r#"Checklist (current):"#
+pub const fd_path: str = r#"/usr/bin/fd"#
+
+/// Argument names that other harnesses' tools use: {alias, awl's name} (zig: tools.zig:1958-1964).
+pub const arg_aliases: [[[u8]; 2]; 20] = [
+    ["file_path", "path"], ["filePath", "path"], ["absolute_path", "path"], ["filename", "path"],
+    ["file", "path"], ["cmd", "command"], ["script", "command"], ["old_str", "old_string"],
+    ["oldText", "old_string"], ["old_text", "old_string"], ["new_str", "new_string"], ["newText", "new_string"],
+    ["new_text", "new_string"], ["contents", "content"], ["replaceAll", "replace_all"], ["start_line", "offset"],
+    ["line_start", "offset"], ["max_lines", "limit"], ["timeout_seconds", "timeout"], ["timeoutSeconds", "timeout"],
+]
+
+// ---- types ----
+
+/// The permission ladder, least to most allowed, then plan (outside it). The tag is the AWL_MODE
+/// value and what session records say; `mode_name` is what the user sees.
+@derive(Copy, Eq)
+pub enum Mode { ask, edits, auto, full, plan }
+pub const MODES: [Mode; 5] = [.ask, .edits, .auto, .full, .plan]
+pub fn Mode.tag_name(m: Mode) -> str {
+    match m {
+        .ask => "ask",
+        .edits => "edits",
+        .auto => "auto",
+        .full => "full",
+        .plan => "plan",
+    }
+}
 
 @derive(Copy, Eq)
 pub enum Answer { yes, no, always, cancel }
+pub fn Answer.tag_name(x: Answer) -> str {
+    match x {
+        .yes => "yes",
+        .no => "no",
+        .always => "always",
+        .cancel => "cancel",
+    }
+}
+
+/// How a call ended and who decided it, for the session's `tool` record (agent.zig writes it).
+@derive(Copy, Eq)
+pub enum Status { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut }
+pub fn Status.tag_name(x: Status) -> str {
+    match x {
+        .ok => "ok",
+        .failed => "failed",
+        .timeout => "timeout",
+        .background => "background",
+        .interrupted => "interrupted",
+        .refused => "refused",
+        .declined => "declined",
+        .invalid => "invalid",
+        .unknown => "unknown",
+        .skipped => "skipped",
+        .cut => "cut",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum By { none, user, mode, prefix, env, no_terminal, sandbox, awl }
+pub fn By.tag_name(x: By) -> str {
+    match x {
+        .none => "none",
+        .user => "user",
+        .mode => "mode",
+        .prefix => "prefix",
+        .env => "env",
+        .no_terminal => "no_terminal",
+        .sandbox => "sandbox",
+        .awl => "awl",
+    }
+}
+
+/// Zig: the anonymous struct of `verdict`.
+@derive(Copy)
+pub struct Verdict {
+    pub status: Option<Status> = .None
+    pub by: By = .none
+    pub network: bool = false
+    pub early_ms: Option<u64> = .None
+}
+
+/// AWL_ADVISOR*: a second model the model may ask (the advisor tool). main fills it.
+pub struct Advisor {
+    pub model: Option<Vec<u8>> = .None      // AWL_ADVISOR: a child awl on this model, read-only
+    pub server: awl.agents.Server           // AWL_ADVISOR_URL, _KEY, _KEY_CMD
+    pub cmd: Option<Vec<u8>> = .None        // AWL_ADVISOR_CMD: a headless command instead
+    pub max: u64 = 3                        // AWL_ADVISOR_MAX: calls per prompt
+    pub used: u64 = 0                       // this prompt's calls (agent resets it when a prompt starts)
+    pub off: bool = false                   // /advisor off
+}
+
+/// What `run` returns. `summary`: at most 160 bytes (Zig: summary[160] + summary_n).
+pub struct Result {
+    pub ok: bool = false
+    pub open_items: Option<u64> = .None
+    pub summary: Vec<u8>
+}
+pub fn Result.init(ok: bool) -> Result { Result { ok, summary: [] } }
+
+/// One tool call of a reply, as agent_run / start_agents take them (Zig: `calls: anytype`).
+pub struct Call {
+    pub name: Vec<u8>
+    pub args: Vec<u8>
+}
+
+/// A started subagent. `args`: the call's argument text (owned; see the header). `fd`: the read
+/// end of its stdout pipe. `from`: its session's size before. `file`: its session file ("" for
+/// AWL_ADVISOR_CMD). `err`: AWL_ADVISOR_CMD's stderr memfd, or -1.
+pub struct Sub {
+    pub args: Vec<u8>
+    pub pid: i32 = 0
+    pub fd: i32 = -1
+    pub from: u64 = 0
+    pub t0: u64 = 0
+    pub file: Vec<u8>
+    pub err: i32 = -1
+    pub share: u64 = 0
+}
+pub fn Sub.init() -> Sub { Sub { args: [], file: [] } }
+
+/// A subagent this awl started and has not taken the answer of.
+pub struct Child {
+    pub path: Vec<u8>
+    pub pid: i32
+    pub t0: u64
+}
+
+/// A background agent. `id == 0`: the slot is free. `what`: the first 60 bytes of its prompt.
+pub struct Bg {
+    pub sub: Sub
+    pub id: u64 = 0
+    pub what: Vec<u8>
+}
+pub fn Bg.init() -> Bg { Bg { sub: Sub.init(), what: [] } }
+
+/// One item of a todo call (Zig: the anonymous struct of runTool; `status` defaults to "pending").
+pub struct TodoItem {
+    pub text: Vec<u8>
+    pub status: Vec<u8>
+}
+
+/// One change of an edit call.
+pub struct Pair {
+    pub old: Vec<u8>
+    pub new: Vec<u8>
+}
+
+/// Where a change is in the new text (showChanged).
+@derive(Copy)
+pub struct Span {
+    pub at: u64
+    pub len: u64
+}
+
+/// A file's bytes (Zig: an mmap).
+pub struct Map {
+    pub bytes: Vec<u8>
+}
+pub fn Map.deinit(m: Map) {}
+
+/// Zig: the result of `entity`.
+@derive(Copy)
+pub struct Entity {
+    pub cp: u32
+    pub len: u64
+}
+
+/// The keys of a JSON object text (not those of the objects inside it). `s` is given at each call.
+@derive(Copy)
+pub struct Keys {
+    pub i: u64 = 1
+    pub depth: u64 = 1
+}
+
+/// find: the @file picker's fd listing; agent: a subagent (awl --sub); agy: Antigravity's CLI.
+@derive(Copy, Eq)
+pub enum Kind { bash, find, agent, agy }
+
+/// Paths the model read or changed this session (for compaction summaries). Up to 64 each, each
+/// at most 200 bytes.
+pub struct PathSet {
+    pub items: Vec<Vec<u8>>
+}
+pub fn PathSet.init() -> PathSet { PathSet { items: [] } }
+pub fn PathSet.count(self_: PathSet) -> u64 { self_.items.len() }
+
+/// A background job (bash with background=true): own session, output in a log file.
+/// grp != 0: what a command left running in the background (`cmd &`) still writes to its output
+/// after it exited; pid is then the drainer that copies that output to the log, and grp the
+/// command's process group.
+@derive(Copy)
+pub struct Job {
+    pub pid: i32 = 0
+    pub grp: i32 = 0
+    pub id: u64 = 0
+    pub log: [u8; 96] = [0; 96]
+    pub log_n: u64 = 0
+    pub cmd: [u8; 60] = [0; 60]
+    pub cmd_n: u64 = 0
+    pub inner: bool = false     // in awl's sandbox: the command leads a group of its own, under the waiter `pid`
+    pub stopped: bool = false   // by the user, in the dashboard's view
+    pub end: u64 = 0            // when awl saw that it had ended (0: it runs)
+    pub code: u32 = 0
+    pub t0: u64 = 0
+    pub line: [u8; 300] = [0; 300]   // the command again, as much as a preview shows
+    pub line_n: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum EndHow { exited, stopped, ended, done, failed }
+
+/// A job or background agent that ended, for the screen (awl.ui).
+@derive(Copy)
+pub struct End {
+    pub id: u64 = 0
+    pub agent: bool = false
+    pub how: EndHow = .exited
+    pub code: u32 = 0
+    pub ms: u64 = 0
+    pub line: [u8; 300] = [0; 300]
+    pub line_n: u64 = 0
+}
+
+pub struct JobView {
+    pub id: u64
+    pub cmd: Vec<u8>
+    pub log: Vec<u8>
+    pub t0: u64
+    pub end: u64
+    pub code: u32
+    pub stopped: bool
+    pub held: bool
+}
+
+@derive(Copy, Eq)
+pub enum Stop { stopped, ended, left }
+
+/// Zig: `comptime by: enum { parent, group }` of findProc.
+@derive(Copy, Eq)
+pub enum ProcBy { parent, group }
+
+/// Zig: the `alive` function goneSoon is given (tests): groupAlive or procAlive.
+@derive(Copy, Eq)
+pub enum Alive { group, proc }
+
+/// Zig: the result of `collapse`.
+@derive(Copy)
+pub struct Collapsed {
+    pub n: u64
+    pub fresh: Option<u64>
+}
+
+/// The running command's newest output, for the live area (`live_text`).
+pub struct Preview {
+    pub raw: Vec<u8>            // [preview_room]: progress frames dropped
+    pub n: u64 = 0
+    pub cr: bool = false        // a \r came last: what follows decides if the line starts again
+    pub cut: bool = false       // text before `raw` was dropped that a credential in it may have begun in
+    pub on: bool = false        // a command runs
+    pub lines: u64 = 0
+    pub shown: u64 = 0          // `lines` when the text was made
+    pub last: u64 = 0           // when it last wrote (ns); 0: not yet
+    pub fresh: bool = false     // bytes came since the text was made
+    pub made: u64 = 0
+    pub a: Vec<u8>              // [preview_room]
+    pub b: Vec<u8>              // [8 * preview_room]: a tab can take eight columns
+    pub b_n: u64 = 0
+}
+pub fn Preview.init() -> Preview { Preview { raw: [], a: [], b: [] } }
+
+// ---- state ----
 
 pub struct State {
+    pub mode: Mode = .auto
+    /// Set by the TUI. `.None`: nobody to ask (one-shot, pipes).
     pub ask: awl.hooks.Ask = .None
+    pub verdict: Verdict
+    pub net_by_user: bool = false
+    /// What the pending question is about.
+    pub ask_reason: Vec<u8>
+    pub ask_why: Vec<u8>
+    pub ask_tool: Vec<u8>
+    pub ask_text: Vec<u8>
+    pub ask_command: Vec<u8>
+    /// Zig: prefixes[16][64] + prefix_len[16] + n_prefixes.
+    pub prefixes: Vec<Vec<u8>>
+    pub have_fd: bool = false
+    /// When awl started (wall clock, ns). Zig: i128.
+    pub t0_ns: i64 = 0
+    pub subagent: bool = false
+    pub advisor: Advisor
+    pub own_at: u64 = 0
+    /// Zig: said_to: ?usize.
+    pub have_said_to: bool = false
+    pub said_to: u64 = 0
+    pub changes_at: Option<u64> = .None
+    pub agy_err_fd: i32 = -1
+    pub last_exit: u32 = 0
+    pub agy_out: awl.buf.Buf
+    /// Started by start_agents, not yet waited for. Zig: subs[16] + subs_n.
+    pub subs: Vec<Sub>
+    /// The one spawn waits on. Zig: sub_now: ?*const Sub.
+    pub have_sub_now: bool = false
+    pub sub_now: Sub
+    /// Zig: bg[8]. Grown by push up to bg_max; id == 0 is a free slot.
+    pub bg: Vec<Bg>
+    pub notes: awl.buf.Buf
+    pub asking_once: bool = false
+    pub guard_ok: bool = false
+    pub net_once: bool = false
+    pub ro_once: bool = false
+    pub told_not_started: bool = false
+    pub told_lock: u64 = 0
+    pub dry: bool = false
+    pub files_read: PathSet
+    pub files_changed: PathSet
+    /// Zig: jobs[32]. Grown with awl.zig.put_at up to jobs_len; pid == 0 is a free slot.
+    pub jobs: Vec<Job>
+    pub job_seq: u64 = 0
+    pub spawn_t0: u64 = 0
+    /// Zig: past[8], newest first.
+    pub past: Vec<Job>
+    /// Zig: ends[40], a ring written at ends_n % ends_max.
+    pub ends: Vec<End>
+    pub ends_n: u64 = 0
+    pub running: Preview
+    /// Zig: tail_ring[out_cap / 2], tail_line[12 * 1024]; sized by spawn.
+    pub tail_ring: Vec<u8>
+    pub tail_line: Vec<u8>
+    pub log_seq: u64 = 0
 }
-pub fn new_state() -> State { State {} }
+
+pub fn new_state() -> State {
+    State {
+        verdict: Verdict {}
+        ask_reason: []
+        ask_why: []
+        ask_tool: []
+        ask_text: []
+        ask_command: []
+        prefixes: []
+        advisor: Advisor { server: awl.agents.Server {} }
+        agy_out: awl.buf.Buf.init(16 << 20)
+        subs: []
+        sub_now: Sub.init()
+        bg: []
+        notes: awl.buf.Buf.init(16 << 10)
+        files_read: PathSet.init()
+        files_changed: PathSet.init()
+        jobs: []
+        past: []
+        ends: []
+        running: Preview.init()
+        tail_ring: []
+        tail_line: []
+    }
+}

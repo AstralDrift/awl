@@ -43,8 +43,12 @@ pub struct State {
 pub fn new_state() -> State { State { envp: [] } }
 
 pub const tick_ms: u64 = 200
-priv const ns_per_s: u64 = 1000000000
-priv const ns_per_ms: u64 = 1000000
+/// std.time.ns_per_s / ns_per_ms / ns_per_us / ms_per_s / s_per_day.
+pub const ns_per_s: u64 = 1000000000
+pub const ns_per_ms: u64 = 1000000
+pub const ns_per_us: u64 = 1000
+pub const ms_per_s: u64 = 1000
+pub const s_per_day: u64 = 86400
 
 // ---- errors ---------------------------------------------------------------------------------------
 
@@ -111,6 +115,16 @@ pub fn unreachable_<T>() -> T needs { awl.os.Os } {
 pub fn term_guard(inverse: [u8]) -> bool needs { awl.os.Os } {
     let rc = std.os.ExitCleanup.register(stdout, inverse, stdin, 0) ?? -1
     rc == 0
+}
+
+/// A change of what must be undone WHILE the guard is set (tui.zig's enterFull: the alternate
+/// screen and mouse reports; dash.open; a title): writes `on` to the terminal and puts `off` in
+/// front of the registered inverse, so a trap or panic after it undoes this step first. Leaving
+/// the mode is a plain write of `off` (writing it twice at exit is harmless for these sequences),
+/// or `term_unguard` + `term_guard` afresh. False: nothing is registered (not a terminal); `on`
+/// was not written then, write it yourself.
+pub fn term_step(on: [u8], off: [u8]) -> bool needs { awl.os.Os } {
+    std.os.ExitCleanup.step(on, off) == 0
 }
 
 /// Drop the registration; nothing is written.

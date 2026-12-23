@@ -174,3 +174,18 @@ test "print: floats as std.fmt writes them" {
     // Zig writes a NaN's sign: a run-time 0.0 / 0.0 on x86-64 has it set and prints "-nan" there too
     assert format("{d} {d}", [.F(std.f64.from_bits(0xfff8000000000000)), .F(std.f64.from_bits(0x7ff8000000000000))]).eq(b"-nan nan")
 }
+
+test "Fixed: std.Io.Writer.fixed: exact capacity, WriteFailed with what fits kept" {
+    let w = Fixed.init(8)
+    w.print("{s}={d}", [.S("ab"), .U(12)])?
+    assert w.buffered().eq(b"ab=12") && w.len() == 5
+    w.write_byte('!')?
+    let r = try w.print("{s}", [.S("wxyz")])
+    assert r.is_err()
+    assert w.buffered().eq(b"ab=12!wx")
+    let r2 = try w.write_byte('.')
+    assert r2.is_err() && w.len() == 8
+    let z = Fixed.init(0)
+    z.write_all("")?
+    assert z.len() == 0
+}

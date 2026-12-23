@@ -1,6 +1,370 @@
-/// awl.llm: STUB. The port of src/llm.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.llm: port of src/llm.zig. OpenAI-compatible chat streaming: SSE events -> content,
+/// reasoning, tool calls.
+///
+/// SKELETON (sk-net): State, types and signatures are final, function bodies are STUBS (`// zig:`
+/// names the lines to port). Two units, both `namespace awl.llm`:
+///   src/llm.blood      + src/llm_tests.blood       llm.zig:1-616 and the tests of 1157-1571
+///                                                  (types, said, the kept connection, stream,
+///                                                  event, the repeat guards, looping)
+///   src/llm_text.blood + src/llm_text_tests.blood  llm.zig:618-1155 (the model listing, a tool
+///                                                  call written as text, quota_gone, hint_ms)
+///
+/// Parameter style: `mut a: awl.app.App` for what talks to the server or prints (awl.ui); the
+/// parsers and guards are pure or take the one flag they read (`repeat_on`).
+///
+/// How Zig's file-level variables map (all in `State`):
+///   think_max, repeat_on, last_status, retry_ms, spent, template_err, err_event, lasting,
+///   kept_fd, kept_epoch, kept_at, kept_tls, kept_port            the same fields
+///   detail + detail_len                                          detail (a Vec<u8>, at most detail_cap = 512 bytes)
+///   key                                                          key (an owner: a copy of cfg.key)
+///   kept_host_b + kept_host                                      kept_host (at most 256 bytes)
+///   scratch (the JSON parse arena)                               gone: there is no allocator
+///   said()'s static `S.b`                                        gone: `said` returns an owner
+///
+/// Differences from Zig (decided by the skeleton, callers rely on them):
+/// - `Cfg` OWNS its texts (`key: Option<Vec<u8>>`, `model: Vec<u8>`, `url` owns too): made with
+///   `Cfg.init(move url)`; `cfg.clone()` copies it. `awl.llm.stream(mut a, cfg, body, mut t)`
+///   takes a Cfg that is NOT a place of `a` (the agent clones `a.agent.cfg`, or takes it out).
+/// - `Small`, `Call`, `Turn` hold Bufs: made with `Small.init()`, `Call.init()`, `Turn.init()`.
+///   `Turn.calls` is `[Call; 16]`; `&t.calls[i]` is the index `ci` (CONVENTIONS 4.5).
+/// - `said()` is `said(a) -> Vec<u8>` (an owner; it only reads state).
+/// - `open` returns `Opened { fd, reused }`.
+/// - `stuck(t, b, w)`: `b` was always `&t.reasoning` or `&t.content`, chosen by `w`; it is gone.
+///   `stuck` and `stuck_call` take `on: bool` (`a.llm.repeat_on`) instead of the App.
+///   `stuck_call` needs the OS for the page size (Zig: std.heap.pageSize()).
+/// - `ModelInfo.id` is an owner; so `models(cfg, ids: *Buf, out: []ModelInfo)` loses `ids` and
+///   `out` and returns `Vec<ModelInfo>` of at most `max` entries (Zig: out.len, 1024 at both
+///   callers); `pick_model(cfg, want, out: []u8)` takes `max: u64` (Zig: out.len, the cut of the
+///   id) instead of `out`. `parse_models(body, max)` likewise.
+/// - `TextCall` OWNS `format` and `name` (the caller keeps it across `mut a` calls).
+/// - `Says.jsonParse` / `Arch.jsonParse` are `Says.json_parse(mut sc, s)` on awl.js.Scanner, as
+///   awl.jint's are.
+/// - `Chunk` (the typed parse of one event) has no struct here: `event` reads the fields with the
+///   awl.js steps (CONVENTIONS 10.6), keeping std.json's rules (ignore_unknown_fields, duplicate
+///   field = error, a missing `choices` = empty).
+/// - Errors are `awl.err.Err`: awl.http's, plus .Status, .Server, .Budget.
+/// - `delta` (a helper of the tests, llm.zig:1364-1367) belongs to src/llm_tests.blood.
 namespace awl.llm
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub struct State {
+    /// AWL_THINK_MAX (tokens, kept as bytes at ~4 per token): stop a reply whose thinking runs
+    /// past this before it acts. 0 = off.
+    pub think_max: u64 = 0
+    /// AWL_REPEAT (on unless "off"): stop a reply whose reasoning, text or call arguments are
+    /// stuck repeating (looping()).
+    pub repeat_on: bool = true
+    /// Status/error detail for the last failure (for messages); at most detail_cap bytes.
+    pub detail: Vec<u8>
+    /// HTTP status of the last non-200 reply (0 when the failure was not an HTTP status).
+    pub last_status: u16 = 0
+    /// The wait the last non-200 reply asked for (Retry-After, retry-after-ms), in ms.
+    pub retry_ms: Option<u64> = .None
+    /// The last failure's error code says the plan's quota or credit is spent: no retry can succeed.
+    pub spent: bool = false
+    /// The last failure was the server's chat template raising (llama.cpp: HTTP 500 "Jinja Exception").
+    pub template_err: bool = false
+    /// The last .Server was an error event in the stream, its message in detail; not a stream
+    /// that broke.
+    pub err_event: bool = false
+    /// The last .Server comes again on the same request (a tool call id or name over 1 MB): not retried.
+    pub lasting: bool = false
+    /// The key of the request in progress.
+    pub key: Vec<u8>
+    // The model server's connection, kept open between requests (HTTP/1.1 keep-alive).
+    pub kept_fd: i32 = -1
+    pub kept_epoch: u32 = 0
+    /// Boot clock (counts suspend) when the connection last finished a response.
+    pub kept_at: u64 = 0
+    pub kept_tls: bool = false
+    pub kept_port: u16 = 0
+    /// At most 256 bytes of the Url's `host`.
+    pub kept_host: Vec<u8>
+}
+pub fn new_state() -> State { State { detail: [], key: [], kept_host: [] } }
+
+/// Zig: `detail.len` (`pub var detail: [512]u8`).
+pub const detail_cap: u64 = 512
+
+// zig: llm.zig:13-17
+pub struct Cfg {
+    pub url: awl.http.Url
+    pub key: Option<Vec<u8>> = .None
+    pub model: Vec<u8>
+}
+/// Zig: `.{ .url = url }`.
+pub fn Cfg.init(move url: awl.http.Url) -> Cfg { Cfg { url: move url, model: [] } }
+
+/// The longest id or name kept. A longer one fails the reply (it was cut silently at the buffer's end).
+pub const max_id: u64 = 1 << 20
+pub const max_calls: u64 = 16
+
+/// A tool call's id or name, whole up to max_id bytes.
+// zig: llm.zig:19-38
+pub struct Small {
+    pub m: awl.buf.Buf
+    /// m.len(), for the callers that read it as a field.
+    pub n: u64 = 0
+}
+pub fn Small.init() -> Small { Small { m: awl.buf.Buf.init(max_id) } }
+pub fn Small.get(s: Small) -> [u8] { s.m.items() }
+/// False, and nothing added, when it would pass max_id.
+pub fn Small.add(mut s: Small, x: [u8]) -> bool {
+    if x.len() > max_id - s.m.len() { return false }
+    s.m.add(x)
+    s.n = s.m.len()
+    true
+}
+pub fn Small.clear(mut s: Small) {
+    s.m.reset()
+    s.n = 0
+}
+
+// zig: llm.zig:47-56
+pub struct Call {
+    pub id: Small
+    pub name: Small
+    pub args: awl.buf.Buf
+    /// The arguments' length at their next look (stuck_call).
+    pub rep_next: u64 = 0
+    /// Gemini's thought signature (tool_calls[i].extra_content.google.thought_signature): sent
+    /// back with the call exactly as it came, or the next request is refused (400).
+    pub sig: awl.buf.Buf
+}
+pub fn Call.init() -> Call {
+    Call { id: Small.init(), name: Small.init(), args: awl.buf.Buf.init(32 << 20), sig: awl.buf.Buf.init(1 << 20) }
+}
+
+// zig: llm.zig:482
+@derive(Copy, Eq)
+pub enum Where { none, reasoning, content, bash, args }
+/// @intFromEnum
+pub fn Where.code(w: Where) -> u64 {
+    match w { .none => 0, .reasoning => 1, .content => 2, .bash => 3, .args => 4 }
+}
+/// @tagName (the session's records print it)
+pub fn Where.tag_name(w: Where) -> str {
+    match w { .none => "none", .reasoning => "reasoning", .content => "content", .bash => "bash", .args => "args" }
+}
+
+// zig: llm.zig:58-110
+pub struct Turn {
+    pub content: awl.buf.Buf
+    /// Sent back with the turn (AWL_KEEP_REASONING).
+    pub reasoning: awl.buf.Buf
+    pub calls: [Call; 16]
+    pub n: u64 = 0
+    pub prompt_tokens: u64 = 0
+    pub completion_tokens: u64 = 0
+    /// Of prompt_tokens, served from the server's prompt cache (0 when it does not say).
+    pub cached_tokens: u64 = 0
+    pub reasoning_bytes: u64 = 0
+    pub length_cut: bool = false
+    /// The reply started a call past max_calls: the stream was stopped there, and only the first
+    /// max_calls run.
+    pub overflow: bool = false
+    /// Reasoning passed think_max before any content or call (AWL_THINK_MAX): the stream was stopped there.
+    pub think_cut: bool = false
+    /// The reasoning or the text was stuck repeating one block (AWL_REPEAT, looping()) before any
+    /// call: the stream was stopped there, and that buffer cut after the block's first copy. Or a
+    /// call's arguments were (stuck_call), and nothing is cut. repeat_block: the block's length.
+    pub repeat: Where = .none
+    pub repeat_block: u64 = 0
+    /// Bytes the stop cut off (a stopped stream sends no usage).
+    pub repeat_cut: u64 = 0
+    /// The reasoning's and the text's length at their next look.
+    pub rep_next: [u64; 2] = [4096, 4096]
+    /// When the first reasoning, text or call arrived (awl.sys.now_ns), 0 before.
+    pub first_ns: u64 = 0
+    /// When the last one arrived: the end of generating, before the usage event and the body's end.
+    pub last_ns: u64 = 0
+    /// Of completion_tokens, the server's count of reasoning (0 when it does not say).
+    pub reasoning_tokens: u64 = 0
+}
+/// Zig: `Turn{}`.
+pub fn Turn.init() -> Turn {
+    Turn {
+        content: awl.buf.Buf.init(32 << 20)
+        reasoning: awl.buf.Buf.init(32 << 20)
+        calls: [
+            Call.init(), Call.init(), Call.init(), Call.init(), Call.init(), Call.init(), Call.init(), Call.init(),
+            Call.init(), Call.init(), Call.init(), Call.init(), Call.init(), Call.init(), Call.init(), Call.init(),
+        ]
+    }
+}
+// zig: llm.zig:84-109
+pub fn Turn.reset(mut t: Turn) {
+    t.content.reset()
+    t.reasoning.reset()
+    for i in 0..t.n {
+        t.calls[i].args.reset()
+        t.calls[i].rep_next = 0
+        t.calls[i].sig.reset()
+        t.calls[i].id.clear()
+        t.calls[i].name.clear()
+    }
+    t.n = 0
+    t.prompt_tokens = 0
+    t.completion_tokens = 0
+    t.cached_tokens = 0
+    t.reasoning_bytes = 0
+    t.length_cut = false
+    t.overflow = false
+    t.think_cut = false
+    t.repeat = .none
+    t.repeat_block = 0
+    t.repeat_cut = 0
+    t.rep_next = [rep_span, rep_span]
+    t.first_ns = 0
+    t.last_ns = 0
+    t.reasoning_tokens = 0
+}
+
+/// What to do about a 401 when no key was sent: the gateway key goes to this machine only (awl.auth).
+pub const need_key: str = "the server wants a key: export AWL_KEY=YOUR_KEY"
+
+/// The last failure as a person reads it: the message out of the server's JSON when `detail`
+/// holds one, else `detail` as it is. Zig returned a slice of a static buffer.
+// zig: llm.zig:166-185  (awl.agents.unquote, awl.fit.add_row, awl.redact.scan_buf)
+pub fn said(a: awl.app.App) -> Vec<u8> {
+    []
+}
+
+/// Keep `s`, what the server said, for the screen and the session's records. Servers quote the
+/// key they refuse: it is withheld whatever its shape (8 bytes or more), and so are the shapes
+/// awl.redact knows, before the text is cut (at detail_cap).
+// zig: llm.zig:208-224
+priv fn set_detail(mut a: awl.app.App, s: [u8]) {
+    awl.app.clobber(mut a)
+}
+
+/// A connection idle longer is not reused.
+// zig: llm.zig:234
+priv const max_idle_ns: u64 = 30000000000
+
+/// CLOCK_BOOTTIME in ns.
+// zig: llm.zig:236-240
+priv fn boot_ns() -> u64 needs { awl.os.Os } {
+    0
+}
+
+/// Zig: the anonymous `struct { fd: sys.fd_t, reused: bool }` of `open`.
+@derive(Copy)
+pub struct Opened {
+    pub fd: i32
+    pub reused: bool
+}
+
+/// A socket to the model server and whether it was kept from an earlier request.
+// zig: llm.zig:246-262
+priv fn open(mut a: awl.app.App, u: awl.http.Url) -> Opened needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Connect }
+}
+
+/// Nothing to read on a kept socket: the server has not closed it and sent nothing out of turn.
+// zig: llm.zig:264-269
+priv fn idle(fd: i32) -> bool needs { awl.os.Os } {
+    false
+}
+
+// zig: llm.zig:271-274
+priv fn drop(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// End the connection for the server too (shutdown, then close).
+// zig: llm.zig:276-281
+priv fn shut(fd: i32) needs { awl.os.Os } {
+}
+
+/// After a request: keep the socket when the response was read to its end, else close it.
+// zig: llm.zig:283-293
+priv fn release(mut a: awl.app.App, mut r: awl.http.Response) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Send the request and read the response head. A kept connection the server closed in the
+/// meantime fails before any byte of a response: the request goes again on a new connection, at once.
+// zig: llm.zig:295-313
+priv fn request(mut a: awl.app.App, cfg: Cfg, method: [u8], path: [u8], body: [[u8]]) -> awl.http.Response needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+// zig: llm.zig:315-318
+priv fn send_head(mut a: awl.app.App, cfg: Cfg, mut r: awl.http.Response, method: [u8], path: [u8], body: [[u8]]) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// One chat request: `body` is the request's JSON in pieces; the reply streams into `t`.
+/// `cfg`, `body` and `t` are not places of `a` (CONVENTIONS 5.5: the agent takes them out).
+// zig: llm.zig:320-380
+pub fn stream(mut a: awl.app.App, cfg: Cfg, body: [[u8]], mut t: Turn) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// A token count as the server gave it, 32 bits at most.
+// zig: llm.zig:382-386
+priv fn token_count(n: awl.jint.Int) -> u64 {
+    std.num.min(n.v, 4294967295)
+}
+
+/// One SSE event's data into `t` (the typed parse of Zig's `Chunk`, llm.zig:112-138, written out
+/// with the awl.js steps). Calls awl.agents.beat, awl.ui.reasoning / content / forming.
+// zig: llm.zig:388-480
+priv fn event(mut a: awl.app.App, data: [u8], mut t: Turn) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Server }
+}
+
+/// A call's arguments loop for this many bytes, whatever the tool: the reply is stopped.
+pub const rep_args: u64 = 262144
+
+/// After the arguments of call `ci` of `t` grew: stop the stream when they are stuck repeating,
+/// before any call of the reply runs. `on`: a.llm.repeat_on.
+// zig: llm.zig:490-503
+priv fn stuck_call(on: bool, mut t: Turn, ci: u64) -> bool needs { awl.os.Os } {
+    false
+}
+
+/// Bash receives the command as one argv entry. Linux limits it to 32 pages including NUL.
+// zig: llm.zig:505-538
+priv fn too_large(args: [u8], limit: u64) -> bool {
+    false
+}
+
+// A reply stuck in a loop (AWL_REPEAT): llm.zig:551-561
+pub const rep_block: u64 = 200
+pub const rep_copies: u64 = 4
+pub const rep_span: u64 = 4096
+/// The span for a block made of a shorter unit (a JSON array of one object, a blank grid).
+pub const rep_span_short: u64 = 16384
+/// The longest block looked for.
+priv const rep_max: u64 = 8192
+/// Bytes between looks.
+priv const rep_every: u64 = 512
+priv const rep_needle: u64 = 32
+
+/// After `t.reasoning` (w == .reasoning) or `t.content` (w == .content) grew: stop the stream
+/// when its tail is stuck repeating (no call started yet), cutting it after the block's first
+/// copy. `on`: a.llm.repeat_on.
+// zig: llm.zig:563-583
+priv fn stuck(on: bool, mut t: Turn, w: Where) -> bool {
+    false
+}
+
+/// start: where the repeated run begins.
+// zig: llm.zig:585
+@derive(Copy, Eq)
+pub struct Loop {
+    pub block: u64
+    pub start: u64
+}
+
+/// The tail of `b` is one block repeated: the block's length and where the run of copies starts.
+// zig: llm.zig:587-614
+pub fn looping(b: [u8]) -> Option<Loop> {
+    .None
+}

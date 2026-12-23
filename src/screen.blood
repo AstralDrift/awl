@@ -1,6 +1,238 @@
-/// awl.screen: STUB. The port of src/screen.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.screen: port of src/screen.zig. Full-screen mode (awl --full, /full): the alternate screen
+/// holds the conversation in a view that scrolls, with the live area, the input and the status
+/// line pinned at the bottom. ui's output stream is kept as a transcript of lines and drawn from
+/// there.
+///
+/// SKELETON (sk-ui): types and State are final, function bodies are STUBS (`// zig:` names the
+/// lines to port).
+///
+/// Parameter style (CONVENTIONS 4.4 rule 3): the module's own state. Every function that touches
+/// state takes `s: awl.screen.State` / `mut s: awl.screen.State` and is called
+/// `awl.screen.feed(mut a.screen, bytes)`; none takes the App. `before`, `at`, `press`, `drag` and
+/// `draw` read the window size (`awl.sys.term_cols`), so they need the OS.
+///
+/// Differences from Zig:
+/// - `draw` takes the SGR of `ui.sty(.quiet)` as `quiet` (Zig imports ui.zig for that one call):
+///   `let q = awl.ui.sty(a, .quiet); awl.screen.draw(mut a.screen, q, rows, cursor)`.
+/// - `Row.sgr` (a slice into the line) is a Span of the line.
+/// - functions that fill `out: []Row` / `rows: []Slot` and return the filled slice return the count.
+/// - `shown: [512]Slot` (20 KB) is a `Vec<Slot>`, empty until `draw` sizes it to 512 slots
+///   (`shown_cap`); readers test `i < s.shown.len()`.
+/// - `cells` and `esc_end` forward to awl.width.
 namespace awl.screen
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+@derive(Copy, Eq)
+pub enum Esc { none, esc, csi, osc }
+
+/// A cell: its line, and its bytes [a, b) in that line.
+@derive(Copy, Eq)
+pub struct Point { pub l: u64 = 0, pub a: u64 = 0, pub b: u64 = 0 }
+
+@derive(Copy, Eq)
+pub struct Hang { pub cols: u64 = 0, pub bar: bool = false }
+
+/// One screen row of a line: bytes [a, b) and the last color set before a (a Span of the line).
+@derive(Copy)
+pub struct Row { pub a: u64 = 0, pub b: u64 = 0, pub sgr: awl.zig.Span = awl.zig.Span { a: 0, b: 0 } }
+
+@derive(Copy)
+pub struct Slot { pub l: u64 = 0, pub r: Row = Row {} }
+
+/// Prose is wrapped at 100 columns at most, however wide the window is; other lines at its width.
+/// ui writes the mark at the start of such a line, and the line's start has the top bit set.
+pub const prose_cols: u64 = 103
+pub const prose_mark: str = "\x1b[=p"
+priv const prose_bit: u32 = 0x80000000
+/// Zig: `shown.len`.
+pub const shown_cap: u64 = 512
+
+pub struct State {
+    pub on: bool = false
+    /// The transcript: lines separated by '\n', SGR codes kept.
+    pub text: awl.buf.Buf
+    /// u32 (little endian) offset of each line's start; bit 31: prose.
+    pub starts: awl.buf.Buf
+    pub esc: Esc = .none
+    pub seq: [u8; 96] = [0; 96]
+    pub seq_n: u64 = 0
+    /// A bare '\r': what follows rewrites the line.
+    pub cr: bool = false
+    /// Rows the view is moved up from the bottom.
+    pub scroll: u64 = 0
+    /// Where the drag started.
+    pub anchor: Option<Point> = .None
+    /// Where the pointer is now.
+    pub head: Point = Point {}
+    /// Lines added while scrolled up.
+    pub unseen: u64 = 0
+    /// Scrolled up: the text at the top of the last frame (line, byte).
+    pub hold: Option<[u64; 2]> = .None
+    /// Rows scrolled since that frame.
+    pub moved: i64 = 0
+    /// The colors in force where the text goes on.
+    pub color: [u8; 128] = [0; 128]
+    pub color_n: u64 = 0
+    /// The last frame's view rows, bottom first (Zig: [512]Slot).
+    pub shown: Vec<Slot>
+    pub shown_fill: u64 = 0
+    pub shown_view: u64 = 0
+}
+pub fn new_state() -> State {
+    State { text: awl.buf.Buf.init(1 << 30), starts: awl.buf.Buf.init(64 << 20), shown: Vec.new() }
+}
+
+// zig: screen.zig:35-42
+priv fn set_color(mut s: State, m: [u8]) {
+}
+
+// zig: screen.zig:44-46
+pub fn line_count(s: State) -> u64 { s.starts.len() / 4 }
+
+// zig: screen.zig:54-56
+priv fn line_start(s: State, i: u64) -> u64 {
+    0
+}
+
+// zig: screen.zig:58-62
+priv fn line(s: State, i: u64) -> [u8] {
+    s.text.items()
+}
+
+// zig: screen.zig:64-71
+priv fn new_line(mut s: State) {
+}
+
+// zig: screen.zig:73-76
+priv fn mark_prose(mut s: State) {
+}
+
+// zig: screen.zig:78-81   (returns the number of rows put into `out`)
+/// The rows of line `i` in a window `w` wide.
+priv fn rows_of(s: State, i: u64, w: u64, mut out: [Row]) -> u64 {
+    0
+}
+
+// zig: screen.zig:83-85
+priv fn is_prose(s: State, i: u64) -> bool {
+    false
+}
+
+// zig: screen.zig:88-110
+priv fn hang_of(l: [u8], w: u64) -> Hang {
+    Hang {}
+}
+
+// zig: screen.zig:112-116
+priv fn before(s: State, x: Slot) -> Hang needs { awl.os.Os } {
+    Hang {}
+}
+
+// zig: screen.zig:118-120
+priv fn indent_of(s: State, i: u64, w: u64) -> u64 {
+    0
+}
+
+// zig: screen.zig:122-129
+/// Empty the current line (a "\r\x1b[K" rewrite).
+priv fn clear_line(mut s: State) {
+}
+
+// zig: screen.zig:131-185
+pub fn feed(mut s: State, bytes: [u8]) {
+}
+
+// zig: screen.zig:187-199
+pub fn cut_to(mut s: State, n: u64) {
+}
+
+// zig: screen.zig:201-214
+priv fn line_cols(l: [u8]) -> u64 {
+    0
+}
+
+// zig: screen.zig:216-226
+/// Forget everything (leaving the mode).
+pub fn reset(mut s: State) {
+}
+
+// zig: screen.zig:228-231
+/// The whole transcript, for printing on the normal screen.
+pub fn all(s: State) -> [u8] { s.text.items() }
+
+// zig: screen.zig:233-242
+pub fn scroll_by(mut s: State, rows: i64) {
+}
+
+// zig: screen.zig:244-250
+/// Back to the newest output, which the view follows again.
+pub fn to_end(mut s: State) {
+    s.scroll = 0
+    s.unseen = 0
+    s.hold = .None
+    s.moved = 0
+}
+
+// zig: screen.zig:252-280
+pub fn cells(c: [u8]) -> u64 { awl.width.cells(c) }
+
+// zig: screen.zig:292-342   (returns the number of rows put into `out`; `Row.sgr` is a Span of `l`)
+/// Split `l` into rows of at most `w` columns, after a space where the row has one.
+priv fn wrap(l: [u8], w: u64, hang: u64, mut out: [Row]) -> u64 {
+    0
+}
+
+// zig: screen.zig:349-390
+/// The rows the view shows, bottom first (at most `view`).
+priv fn collect(mut s: State, view: u64, w: u64, mut rows: [Slot]) -> u64 {
+    0
+}
+
+// zig: screen.zig:392-408
+/// Rows from the one that shows byte `p[1]` of line `p[0]` to the last.
+priv fn rows_from(s: State, p: [u64; 2], w: u64) -> u64 {
+    0
+}
+
+// zig: screen.zig:410-455   (`quiet`: awl.ui.sty(a, .quiet))
+/// Draw the screen: the transcript in the top rows, then `bottom` at the foot.
+pub fn draw(mut s: State, quiet: [u8], bottom: [[u8]], cursor: Option<[u64; 2]>) needs { awl.os.Os } {
+}
+
+// zig: screen.zig:457-481
+priv fn at(s: State, x: u64, y: u64, clamp: bool) -> Option<Point> needs { awl.os.Os } {
+    .None
+}
+
+// zig: screen.zig:483-488
+/// Just past the CSI sequence that starts at `i`.
+priv fn esc_end(l: [u8], i: u64) -> u64 { awl.width.esc_end(l, i) }
+
+// zig: screen.zig:490-494
+/// Mouse: a press starts a selection (and clears the last one), a drag moves its end.
+pub fn press(mut s: State, x: u64, y: u64) needs { awl.os.Os } {
+}
+
+// zig: screen.zig:496-498
+pub fn drag(mut s: State, x: u64, y: u64) needs { awl.os.Os } {
+}
+
+// zig: screen.zig:500-508
+/// The selection as [start, end) positions (line, byte), or None.
+priv fn range(s: State) -> Option<[[u64; 2]; 2]> {
+    .None
+}
+
+// zig: screen.zig:510-517
+/// The selected bytes of line `l` within [a, b).
+priv fn part(s: State, l: u64, a: u64, b: u64) -> [u64; 2] {
+    [a, a]
+}
+
+// zig: screen.zig:519-540
+priv fn draw_row(s: State, mut b: awl.buf.Buf, li: u64, a: u64, e: u64) {
+}
+
+// zig: screen.zig:542-559
+/// The selected text, without colors; lines joined by '\n'.
+pub fn selection(s: State, mut out: awl.buf.Buf) {
+}

@@ -1,6 +1,102 @@
-/// awl.fit: STUB. The port of src/fit.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.fit: port of src/fit.zig. Text from elsewhere on one screen row: tabs opened, wide characters
+/// two columns, and "…" where it was cut. Escape sequences go whole from an output (`add`); in a
+/// command or a title (`row`, `add_row`) what they hold stays readable, so none can hide a part of
+/// what is about to run.
+///
+/// SKELETON (sk-ui): types are final, function bodies are STUBS (`// zig:` names the lines to port).
+///
+/// Parameter style: PURE. No function takes the App or the State, none needs the OS.
+///
+/// Differences from Zig (decided by the skeleton, callers rely on them):
+/// - `Piece.show: ?[]const u8` is `has_show` + the text INLINE (`show[0..show_n]`, at most 16
+///   bytes: eight spaces, "?", or a spelling such as `\u{e0001}`), so a Piece is Copy and holds no
+///   view. Zig's `p.show orelse s[i .. i + p.len]` is `awl.fit.add_piece(mut b, p, s, i)`, or
+///   `if p.has_show { p.show[0..p.show_n] } else { s[i..i + p.len] }` written at the call site.
+/// - `spelled(s, i, b: *[16]u8)` loses `b` (it was only where the spelling lived).
+/// - `row(s, w)` returns an OWNER; fit.zig's ring of four static 64 KB buffers is gone, so
+///   `awl.fit.State` stays empty and `row` takes no state. The 64 KB cut is kept (a local Buf).
+/// - `screen.cells` is `awl.width.cells`, `ui.invisible` is `awl.width.invisible`.
 namespace awl.fit
 
 pub struct State {}
 pub fn new_state() -> State { State {} }
+
+/// One piece of `s` at `i`: how many bytes, how many columns, and what to show for it
+/// (`has_show` false: the bytes as they are).
+@derive(Copy)
+pub struct Piece {
+    pub len: u64
+    pub cols: u64
+    pub has_show: bool = false
+    pub show: [u8; 16] = [0; 16]
+    pub show_n: u64 = 0
+}
+
+/// Zig: `.{ .len = len, .cols = cols, .show = text }` (text of at most 16 bytes).
+pub fn Piece.shown(len: u64, cols: u64, text: [u8]) -> Piece {
+    let p = Piece { len, cols, has_show: true, show_n: text.len() }
+    for k in 0..text.len() { p.show[k] = text[k] }
+    p
+}
+
+/// Zig: `b.add(p.show orelse s[i .. i + p.len])`.
+pub fn add_piece(mut b: awl.buf.Buf, p: Piece, s: [u8], i: u64) {
+    if p.has_show { b.add(p.show[0..p.show_n]) } else { b.add(s[i..i + p.len]) }
+}
+
+// zig: fit.zig:11-34
+pub fn piece(s: [u8], i: u64, col: u64, drop: bool) -> Piece {
+    Piece { len: 1, cols: 1 }
+}
+
+// zig: fit.zig:36-42   (None: the character at `i` shows as it is)
+pub fn spelled(s: [u8], i: u64) -> Option<Piece> {
+    .None
+}
+
+// zig: fit.zig:44-65
+/// Bytes of the escape sequence at s[i]; 0: there is none.
+pub fn escape(s: [u8], i: u64) -> u64 {
+    0
+}
+
+// zig: fit.zig:67-77
+/// The columns `s` takes on a row as `add_row` shows it.
+pub fn cols(s: [u8]) -> u64 {
+    0
+}
+
+// zig: fit.zig:79-90
+/// The bytes of `s` that fit in `w` columns as `add_row` shows it.
+pub fn prefix(s: [u8], w: u64) -> u64 {
+    0
+}
+
+// zig: fit.zig:92-95
+/// Add a line of an output to `b` as at most `w` columns of one row. Returns its columns.
+pub fn add(mut b: awl.buf.Buf, s: [u8], w: u64) -> u64 {
+    put(mut b, s, w, true)
+}
+
+// zig: fit.zig:97-100
+/// The same for a command or a title.
+pub fn add_row(mut b: awl.buf.Buf, s: [u8], w: u64) -> u64 {
+    put(mut b, s, w, false)
+}
+
+// zig: fit.zig:102-112   (an owner; a local `awl.buf.Buf.init(64 << 10)` keeps the 64 KB cut)
+/// `add_row` as an owned text.
+pub fn row(s: [u8], w: u64) -> Vec<u8> {
+    Vec.new()
+}
+
+// zig: fit.zig:114-132
+priv fn put(mut b: awl.buf.Buf, s: [u8], w: u64, drop: bool) -> u64 {
+    0
+}
+
+// zig: fit.zig:134-159
+/// A command's output as a terminal leaves it, in place. Returns the new length.
+pub fn plain(mut s: [u8]) -> u64 {
+    0
+}

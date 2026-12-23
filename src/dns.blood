@@ -1,6 +1,58 @@
-/// awl.dns: STUB. The port of src/dns.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.dns: port of src/dns.zig. Host names for AWL_URL without libc: /etc/hosts first, then one A
+/// query over UDP to each nameserver in /etc/resolv.conf (2 s each). IPv4 only, like the rest of
+/// awl.http.
+///
+/// SKELETON (sk-net): signatures are final, function bodies are STUBS (`// zig:` names the lines
+/// to port). One unit: this file + src/dns_tests.blood (dns.zig:1-138).
+///
+/// Parameter style: no state at all (`awl.dns.State` is empty; no function takes the App).
+/// `resolve` and `query` reach the OS, the rest is pure.
+///
+/// Differences from Zig:
+/// - `?[4]u8` is `Option<[u8; 4]>`; `id: [2]u8` is `[u8; 2]`.
+/// - `buildQuery(pkt: *[512]u8, ..)` takes `mut pkt: [u8]` (the caller's 512-byte array) and
+///   returns the length; `pkt.len` is `pkt.len()`.
 namespace awl.dns
 
 pub struct State {}
 pub fn new_state() -> State { State {} }
+
+/// The IPv4 address of `name`, or null when nothing answers.
+// zig: dns.zig:7-25
+pub fn resolve(name: [u8]) -> Option<[u8; 4]> needs { awl.os.Os } {
+    .None
+}
+
+/// "a.b.c.d" as bytes, else null.
+// zig: dns.zig:27-34
+pub fn parse_ip(s: [u8]) -> Option<[u8; 4]> {
+    .None
+}
+
+// zig: dns.zig:36-45
+priv fn from_hosts(text: [u8], name: [u8]) -> Option<[u8; 4]> {
+    .None
+}
+
+// zig: dns.zig:47-62  (socket AF_INET/SOCK_DGRAM|SOCK_CLOEXEC, sendto_in port 53, poll 2000 ms, recv 1024)
+priv fn query(ns: [u8; 4], name: [u8]) -> Option<[u8; 4]> needs { awl.os.Os } {
+    .None
+}
+
+/// A standard recursive A query for `name`; its length in `pkt`, or null for a bad name.
+// zig: dns.zig:64-77
+pub fn build_query(mut pkt: [u8], id: [u8; 2], name: [u8]) -> Option<u64> {
+    .None
+}
+
+/// The first A record in a reply to the query `id`, or null (wrong id, error code, no A record).
+// zig: dns.zig:79-98
+pub fn parse_answer(r: [u8], id: [u8; 2]) -> Option<[u8; 4]> {
+    .None
+}
+
+/// Past a (possibly compressed) name starting at `i`.
+// zig: dns.zig:100-110
+priv fn skip_name(r: [u8], start: u64) -> Option<u64> {
+    .None
+}

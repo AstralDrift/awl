@@ -1,6 +1,202 @@
-/// awl.http: STUB. The port of src/http.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.http: port of src/http.zig. Minimal HTTP/1.1 client over a raw IPv4 socket: plain HTTP, or
+/// HTTPS through awl.tls, with host names resolved by awl.dns. The body is written from
+/// caller-owned segments (no request buffer); the response is read through a fixed 16 KB buffer
+/// and de-chunked line by line.
+///
+/// SKELETON (sk-net): types and signatures are final, function bodies are STUBS (`// zig:` names
+/// the lines to port). One unit: this file + src/http_tests.blood (http.zig:1-453). A trial port
+/// of wait_for and Response that passes "a response reads the same wherever the network splits
+/// it" is /tmp/claude-0/s/888852506525/scratchpad/work/crit-sys/src/http.blood.
+///
+/// Parameter style: `mut a: awl.app.App` (every wait runs the hooks: CONVENTIONS 5.5).
+///
+/// Differences from Zig (decided by the skeleton, callers rely on them):
+/// - `Url` OWNS its texts (`host`, `name`, `base` are `Vec<u8>`): Zig's are slices of the URL text
+///   and of `base_b`. Make one with `Url.init()` (Zig: `Url{}`) or `parse_url`; `u.clone()` copies
+///   it (a Url that lives in `a`, such as `a.agent.cfg.url`, is cloned before a call that takes
+///   `mut a`).
+/// - `parse_url` keeps the pinned `mut a` (CONVENTIONS 5.5): Zig's `base_b` is the State field
+///   `base_b` and holds the last base that needed "/v1" added; the Url's own `base` is a copy.
+/// - `Response` is built with `Response.init(fd)` (Zig: `Response{ .fd = fd }`), then `r.tls =
+///   ..`; `buf` is a 16 KB `Vec<u8>`; `location_b` + `location_n` are ONE field `location`.
+/// - A method that needs the App takes it after the receiver: `r.read_head(mut a)`.
+/// - `Response.rawLine` returns a `awl.zig.Span` of `r.buf` (CONVENTIONS 4.7); `Response.body`
+///   and `next_line` still hand out a view for callers that finish with it before the next call;
+///   `body_span` (new) is what `next_line` uses inside.
+/// - `Response.waitMs` is the static `awl.http.Response.wait_ms(v, unit)`.
+/// - `api_head`, `idle_ms` are `a.http.api_head`, `a.http.idle_ms`.
+/// - Errors are `awl.err.Err` (BadUrl, Connect, Http, Closed, Cancel, Resolve, Tls, Timeout, Sys...).
+/// - `linesOf` (a helper of the tests) belongs to src/http_tests.blood.
 namespace awl.http
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub struct State {
+    /// A base that needed /v1 added (one URL per run).
+    pub base_b: Vec<u8>
+    /// No byte from the model for this long ends the request (AWL_TIMEOUT; < 0: wait forever).
+    pub idle_ms: i32 = 600000
+    /// A JSON API's request (awl.quota): its extra header lines, each ending in CRLF, and Accept:
+    /// application/json. Set around one request; empty for every other.
+    pub api_head: Vec<u8>
+}
+pub fn new_state() -> State { State { base_b: [], api_head: [] } }
+
+/// Connecting: a dropped SYN would otherwise block ~2 minutes per attempt with Ctrl-C ignored.
+pub const connect_ms: i32 = 15000
+
+pub struct Url {
+    pub ip: [u8; 4] = [127, 0, 0, 1]
+    pub port: u16 = 80
+    /// As typed: name or address, with its port if any.
+    pub host: Vec<u8>
+    /// Host without the port (Host header, TLS server name).
+    pub name: Vec<u8>
+    /// Path the API's routes hang off (/chat/completions, /models): "/v1" by default.
+    pub base: Vec<u8>
+    pub tls: bool = false
+    /// ip comes from resolve(), not the URL.
+    pub named: bool = false
+}
+/// Zig: `Url{}` (127.0.0.1, port 80, base "/v1").
+pub fn Url.init() -> Url {
+    Url { host: std.bytes.of_str("127.0.0.1"), name: std.bytes.of_str("127.0.0.1"), base: std.bytes.of_str("/v1") }
+}
+
+/// http://host[:port][/path] or https://...; a host name needs resolve() before connect().
+// zig: http.zig:28-59
+pub fn parse_url(mut a: awl.app.App, s0: [u8]) -> Url fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .BadUrl }
+}
+
+/// Look up a host name once (/etc/hosts, then the resolv.conf nameservers). Addresses pass through.
+// zig: http.zig:61-65
+pub fn resolve(mut u: Url) needs { awl.os.Os } fails { awl.err.Err } {
+    fail awl.err.Err { e: .Resolve }
+}
+
+/// Block until `fd` is readable. SIGINT (via a.sys.sigfd) turns into .Cancel.
+/// timeout_ms < 0 waits forever; returns false on timeout.
+// zig: http.zig:73-78
+pub fn wait(mut a: awl.app.App, fd: i32, timeout_ms: i32) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    wait_for(mut a, fd, awl.os.POLLIN, timeout_ms)?
+}
+
+// zig: http.zig:80-119
+pub fn wait_for(mut a: awl.app.App, fd: i32, events: i16, timeout_ms: i32) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// A connected socket; for https the TLS handshake is done (a.tls.detail says why when it fails).
+// zig: http.zig:121-148
+pub fn connect(mut a: awl.app.App, u: Url) -> i32 needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Connect }
+}
+
+// zig: http.zig:150-152
+priv fn write_out(mut a: awl.app.App, fd: i32, u: Url, data: [u8]) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Send a request. `body` segments are written back to back after the header.
+/// `keep`: ask the server to keep the connection open for the next request (HTTP/1.1 keep-alive).
+// zig: http.zig:158-179
+pub fn send(mut a: awl.app.App, fd: i32, u: Url, method: [u8], path: [u8], key: Option<[u8]>, body: [[u8]], keep: bool) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+// zig: http.zig:181-199
+pub struct Response {
+    pub fd: i32
+    pub tls: bool = false
+    /// 16 KB (Zig: `buf: [16 * 1024]u8`).
+    pub buf: Vec<u8>
+    pub pos: u64 = 0
+    pub end: u64 = 0
+    pub status: u16 = 0
+    pub chunked: bool = false
+    /// Content-Length remaining, or bytes left in the current chunk.
+    pub left: Option<u64> = .None
+    pub done: bool = false
+    /// A chunk's trailing CRLF is still unread.
+    pub crlf: bool = false
+    pub line: awl.buf.Buf
+    pub carry: u64 = 0
+    /// Content-Type says HTML.
+    pub html: bool = false
+    /// The server ends the connection after this response (Connection: close, or HTTP/1.0).
+    pub close: bool = false
+    /// A redirect's Location (fetch), at most 2048 bytes (Zig: location_b + location_n).
+    pub location: Vec<u8>
+    /// How long the server asks to wait before the next request (Retry-After in seconds, or
+    /// retry-after-ms, which wins). A date form is not read: the caller's backoff applies.
+    pub retry_ms: Option<u64> = .None
+}
+/// Zig: `Response{ .fd = fd }`.
+pub fn Response.init(fd: i32) -> Response {
+    Response { fd, buf: Vec.filled(16 * 1024, 0), line: awl.buf.Buf.init(64 << 20), location: [] }
+}
+
+// zig: http.zig:201-221
+pub fn Response.fill(mut r: Response, mut a: awl.app.App) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// A raw CRLF line from the wire (headers, chunk sizes), as a span of `r.buf`. Short lines only.
+// zig: http.zig:223-235
+pub fn Response.raw_line(mut r: Response, mut a: awl.app.App) -> awl.zig.Span needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// A Retry-After style value in `unit` ms (1000 for seconds, 1 for ms): a non-negative decimal
+/// number ("30", "1.5"). Null for anything else (an HTTP date, garbage).
+// zig: http.zig:237-255
+pub fn Response.wait_ms(v: [u8], unit: u64) -> Option<u64> {
+    .None
+}
+
+// zig: http.zig:257-284
+pub fn Response.read_head(mut r: Response, mut a: awl.app.App) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Next run of decoded body bytes (a view of `r.buf`), or null at end of body.
+// zig: http.zig:286-326
+pub fn Response.body(mut r: Response, mut a: awl.app.App) -> Option<[u8]> needs { awl.os.Os } fails { awl.err.Err } {
+    let sp = r.body_span(mut a)? ?? return .None
+    return .Some(r.buf[sp.a..sp.b])
+}
+/// `body` as a span of `r.buf` (no Zig counterpart: what `body` and `next_line` share).
+// zig: http.zig:286-326
+pub fn Response.body_span(mut r: Response, mut a: awl.app.App) -> Option<awl.zig.Span> needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Next body line without the trailing newline (a view of `r.line`), or null at end.
+/// The returned slice is valid until the next call.
+// zig: http.zig:328-345
+pub fn Response.next_line(mut r: Response, mut a: awl.app.App) -> Option<[u8]> needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+// zig: http.zig:346-352
+pub fn Response.consume(mut r: Response) {
+}
+
+/// The connection can carry another request: this response was read to its end and nothing follows it.
+// zig: http.zig:354-357
+pub fn Response.reusable(r: Response, a: awl.app.App) -> bool {
+    false
+}
+
+/// Closes the socket unless fd was set to -1 (kept for the next request).
+// zig: http.zig:359-363
+pub fn Response.deinit(mut r: Response) needs { awl.os.Os } {
+}

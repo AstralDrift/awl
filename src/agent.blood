@@ -8,4 +8,4 @@ pub struct State {
 pub fn new_state() -> State { State {} }
 
 // Hook target (awl.hooks).
-pub fn session_start(mut a: awl.app.App, how: [u8]) needs { awl.os.Os } {}
+pub fn session_start(mut a: awl.app.App, how: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }

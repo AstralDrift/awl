@@ -1,25 +1,18 @@
 namespace awl.summary
 
-priv fn rep(s: [u8], n: u64) -> Vec<u8> {
-    let o: Vec<u8> = []
-    for _ in 0..n {
-        for c in s { o.push(c) }
-    }
-    o
-}
 
 test "notRunReason: first line, at most 300 bytes, whole code points" {
     assert not_run_reason("not run: AWL_NETWORK=off: x\nmore").eq(b"not run: AWL_NETWORK=off: x")
     assert not_run_reason("").eq(b"")
-    let long = rep("a", 310)
+    let long = awl.zigref.rep("a", 310)
     assert not_run_reason(long).len() == 300
-    let s = rep(b"\xc3\xa9", 150) // 300 bytes of é, then a byte that does not fit
+    let s = awl.zigref.rep(b"\xc3\xa9", 150) // 300 bytes of é, then a byte that does not fit
     s.push('z')
-    assert not_run_reason(s).eq(rep(b"\xc3\xa9", 150))
-    let s2 = rep("a", 299) // é straddles byte 300: dropped whole
+    assert not_run_reason(s).eq(awl.zigref.rep(b"\xc3\xa9", 150))
+    let s2 = awl.zigref.rep("a", 299) // é straddles byte 300: dropped whole
     s2.push(0xc3)
     s2.push(0xa9)
-    assert not_run_reason(s2).eq(rep("a", 299))
+    assert not_run_reason(s2).eq(awl.zigref.rep("a", 299))
 }
 
 // ---- not in summary.zig: the port against the Zig code ------------------------------------------
@@ -96,7 +89,7 @@ test "a run's calls and the summary written for them are what the Zig code write
 test "note_error: a long message is cut at 1024 bytes" {
     let a = awl.app.App.new()
     assert last_error(a).eq(b"")
-    let long = rep("0123456789", 110)
+    let long = awl.zigref.rep("0123456789", 110)
     note_error(mut a, "ab{s}cd{d}", [.S(long), .U(7)])
     assert a.summary.err_n == 1024
     assert last_error(a)[0..12].eq(b"ab0123456789") && last_error(a)[1020..].eq(b"8901")
@@ -339,11 +332,6 @@ priv fn alpha() -> Vec<Vec<u8>> {
     v
 }
 
-priv struct Rng { x: u64 = 7 }
-priv fn Rng.rnd(mut r: Rng) -> u64 {
-    r.x = r.x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
-    r.x >> 33
-}
 
 priv const HEX: [u8; 16] = b"0123456789abcdef"
 
@@ -359,13 +347,13 @@ priv fn one(mut w: Vec<u8>, args: [u8]) {
     w.push('\n')
 }
 
-/// What zigref/sumdiff.zig (the same steps around std.json.parseFromSlice, as summary.zig calls it)
+/// What scripts/zigref-summary.zig (the same steps around std.json.parseFromSlice, as summary.zig calls it)
 /// prints: the command of each text of `hand`, then of 20000 texts made from `base` by dropping,
 /// adding and changing bytes; "null" where there is none, else its bytes in hex.
 pub fn diff_out() -> Vec<u8> {
     let w: Vec<u8> = []
     for h in hand() { one(mut w, h) }
-    let g = Rng {}
+    let g = awl.zigref.Lcg { x: 7 }
     let bases = base()
     let alphas = alpha()
     let s: [u8; 1024] = [0; 1024]
@@ -397,14 +385,9 @@ pub fn diff_out() -> Vec<u8> {
     w
 }
 
-priv fn fnv1a(s: [u8]) -> u64 {
-    let h: u64 = 0xcbf29ce484222325
-    for c in s { h = (h ^ c.to_u64()).wrapping_mul(0x100000001b3) }
-    h
-}
 
 test "differential: the command of 20156 argument texts, sound and broken, is what std.json gives" {
     let w = diff_out()
     assert w.len() == 121340
-    assert fnv1a(w) == 12643121487459487779
+    assert awl.zigref.fnv1a(w) == 12643121487459487779
 }

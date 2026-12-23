@@ -1,6 +1,100 @@
-/// awl.wrap: STUB. The port of src/wrap.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.wrap: port of src/wrap.zig. Streaming word wrap with a hanging indent and SGR carry-over.
+///
+/// SKELETON (sk-ui): types are final, function bodies are STUBS (`// zig:` names the lines to port).
+///
+/// Parameter style: `marker` and `Wrap.sticks` are pure. A `Wrap` sends finished text through its
+/// `out` hook tag (Zig: `out: *const fn ([]const u8) void`), so every method that can emit takes
+/// the App after the receiver and needs the OS: `x.feed(mut a, s)`. The Wrap must then NOT live
+/// inside `a` during the call: `a.ui.prose_line` is taken out and put back (CONVENTIONS 4.6).
+/// `awl.wrap.State` is empty (wrap.zig has no file-level variable).
+///
+/// Differences from Zig:
+/// - `Wrap{ .out = out }` is `Wrap.init(out)` (the struct owns `bar`, so it has no literal default).
+/// - `bar: []const u8` is an owner (`Vec<u8>`), copied by `start`.
+/// - the anonymous `esc` enum is `awl.wrap.Esc`.
+/// - `screen.cells` is `awl.width.cells`.
+/// - wrap.zig's `Test` struct (a static 4096-byte sink) is the `.Capture` hook: the tests read
+///   `a.hooks.captured`.
 namespace awl.wrap
 
 pub struct State {}
 pub fn new_state() -> State { State {} }
+
+@derive(Copy, Eq)
+pub enum Mark { none, item, bar }
+
+// zig: wrap.zig:6-25
+pub fn marker(word: [u8]) -> Mark {
+    .none
+}
+
+@derive(Copy, Eq)
+pub enum Esc { none, esc, csi, osc }
+
+pub struct Wrap {
+    pub out: awl.hooks.WrapOut
+    pub on: bool = false
+    pub w: u64 = 0
+    pub term: u64 = 0
+    pub bar: Vec<u8>
+    pub col: u64 = 0
+    pub gap: u64 = 0
+    pub hang: u64 = 0
+    pub quote: bool = false
+    pub first: bool = true
+    pub long: bool = false
+    pub word: [u8; 1024] = [0; 1024]
+    pub n: u64 = 0
+    pub cols: u64 = 0
+    pub wide: bool = false
+    pub char: u64 = 0
+    pub char_len: u64 = 0
+    pub esc: Esc = .none
+    pub style: [u8; 96] = [0; 96]
+    pub style_n: u64 = 0
+}
+
+/// Zig: `Wrap{ .out = out }`. Allocates nothing.
+pub fn Wrap.init(out: awl.hooks.WrapOut) -> Wrap {
+    Wrap { out, bar: Vec.new() }
+}
+
+// zig: wrap.zig:49-51
+pub fn Wrap.start(mut x: Wrap, w: u64, term: u64, bar: [u8]) {
+}
+
+// zig: wrap.zig:53-65
+pub fn Wrap.feed(mut x: Wrap, mut a: awl.app.App, s: [u8]) -> u64 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    s.len()
+}
+
+// zig: wrap.zig:67-116
+pub fn Wrap.byte(mut x: Wrap, mut a: awl.app.App, c: u8) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: wrap.zig:118-123
+pub fn Wrap.sticks(cp: u32) -> bool {
+    false
+}
+
+// zig: wrap.zig:125-133
+pub fn Wrap.add(mut x: Wrap, mut a: awl.app.App, w: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: wrap.zig:135-150
+pub fn Wrap.space(mut x: Wrap, mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: wrap.zig:152-160
+pub fn Wrap.row_end(mut x: Wrap, mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: wrap.zig:162-191
+pub fn Wrap.flush(mut x: Wrap, mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}

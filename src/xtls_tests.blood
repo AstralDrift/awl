@@ -1,0 +1,137 @@
+/// Proof that the vendored TLS package (src/xtls_*.blood, namespace `tls`) does what the port
+/// needs: a TLS 1.3 handshake and a request against `openssl s_server` holding the very
+/// certificate tests/e2e.sh makes (self-signed, cA set, its own trust anchor), with the session
+/// kept in `a.tls.sess` between calls, and the refusal of a server the bundle does not know.
+namespace awl.xtls
+
+priv fn sh(a: awl.app.App, cmd: [u8]) -> i32 needs { awl.os.Os } {
+    let argv = awl.sys.Args.of(["sh", "-c"]); argv.add(cmd)
+    let envp = awl.sys.envp_args(a.sys.envp)
+    let pid = awl.os.L.fork()
+    if pid == 0 {
+        awl.sys.unblock_all()
+        let _ = awl.sys.execve("/bin/sh", argv, envp)
+        awl.os.L.exit_now(127)
+    }
+    pid
+}
+
+priv fn dial(port: u16) -> i32 needs { awl.os.Os } {
+    for i in 0..200 {
+        let fd = awl.os.L.socket(awl.os.AF_INET, awl.os.SOCK_STREAM | awl.os.SOCK_CLOEXEC, 0)
+        if awl.os.L.connect_in(fd, awl.os.SockAddrIn.v4([127, 0, 0, 1], port), awl.os.SOCKADDR_IN_LEN) == 0 { return fd }
+        awl.sys.close(fd)
+        awl.sys.sleep_ns(50000000)
+    }
+    -1
+}
+
+priv fn pump_out(fd: i32, mut tx: std.bytes.Bytes) needs { awl.os.Os } {
+    if tx.len() > 0 { let _ = try awl.sys.write_all(fd, tx.view_of()); tx.clear() }
+}
+
+priv fn pump_in(fd: i32, mut rx: std.bytes.Bytes) -> u64 needs { awl.os.Os } {
+    let chunk: [u8; 16640] = [0; 16640]
+    let n = awl.sys.read(fd, mut chunk) ?? 0
+    rx.push_bytes(chunk[0..n])
+    n
+}
+
+/// The handshake; the session goes into the App. The name of what went wrong otherwise.
+priv fn connect(mut a: awl.app.App, fd: i32, pem: [u8], mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> Vec<u8> needs { awl.os.Os } {
+    let roots = tls.TrustStore.from_pem(pem) catch { _ => return b"pem".to_vec() }
+    let name = tls.ServerName.parse("localhost") catch { _ => return b"name".to_vec() }
+    let seed: [u8; 32] = [0; 32]
+    let _ = awl.os.L.getrandom(mut seed, 0)
+    let now = std.time.Timestamp { ns: awl.sys.wall_sec() * 1000000000 }
+    let hs = tls.TlsHandshake.client(tls.ClientConfig { server_name: name, roots }, seed, now)
+    loop {
+        let st = try hs.step(mut rx, mut tx)
+        pump_out(fd, mut tx)
+        match move st {
+            .Err(x) => {
+                return match x {
+                    tls.Error.Cert { fault, depth } => match fault {
+                        .UnknownIssuer => b"UnknownIssuer".to_vec(),
+                        .CaAsLeaf => b"CaAsLeaf".to_vec(),
+                        _ => b"Cert".to_vec(),
+                    },
+                    _ => b"other".to_vec(),
+                }
+            },
+            .Ok(pr) => match move pr {
+                tls.Progress.Established { session, peer } => {
+                    a.tls.sess = .Some(move session)
+                    return []
+                },
+                tls.Progress.NeedMore { hs: h2 } => {
+                    hs = move h2
+                    if pump_in(fd, mut rx) == 0 { let _ = hs.abort(); return b"eof".to_vec() }
+                },
+            },
+        }
+    }
+}
+
+/// One request on the session the App holds: taken out, used, put back.
+priv fn get(mut a: awl.app.App, fd: i32, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> Vec<u8> needs { awl.os.Os } {
+    let .Some(s) = std.mem.replace(mut a.tls.sess, .None) else { return [] }
+    tx.reserve(tls.sealed_len(64))
+    let _ = s.seal("GET / HTTP/1.0\r\nHost: localhost\r\n\r\n", mut tx)
+    pump_out(fd, mut tx)
+    let plain = std.bytes.Bytes.new()
+    loop {
+        let o = try s.open(mut rx, mut plain, mut tx)
+        pump_out(fd, mut tx)
+        match o {
+            .Err(_) => break,
+            .Ok(what) => match what {
+                .Data => {},
+                .Handled => {},
+                .PeerClosed => break,
+                .NeedMore => { if pump_in(fd, mut rx) == 0 { break } },
+            },
+        }
+    }
+    a.tls.sess = .Some(move s)
+    plain.view_of().to_vec()
+}
+
+test "vendored tls: the e2e certificate is accepted, the session lives in the App, an unknown server is refused" {
+    provide { awl.os.Os } {
+        if !awl.sys.exists("/usr/bin/openssl") && !awl.sys.exists("/bin/openssl") { return }
+        let a = awl.app.App.new()
+        a.sys.envp = awl.sys.os_environ()
+        let dir = awl.testing.tmp_dir()
+        defer awl.testing.remove_tree(dir)
+        // tests/e2e.sh's line, and a second certificate (another subject) that the server does not hold.
+        let req = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout \"{s}/{s}k.pem\" -out \"{s}/{s}c.pem\" -subj /CN={s} -addext subjectAltName=DNS:localhost -days 2 >/dev/null 2>&1"
+        assert awl.os.WEXITSTATUS(awl.sys.wait_pid(sh(a, awl.buf.format(req, [.S(dir), .S(""), .S(dir), .S(""), .S("localhost")])))) == 0
+        assert awl.os.WEXITSTATUS(awl.sys.wait_pid(sh(a, awl.buf.format(req, [.S(dir), .S("x"), .S(dir), .S("x"), .S("elsewhere")])))) == 0
+        let port: u16 = (20000 + awl.os.L.getpid() % 20000).to_u16()
+        let srv = sh(a, awl.buf.format("exec openssl s_server -accept {d} -cert \"{s}/c.pem\" -key \"{s}/k.pem\" -www -quiet >/dev/null 2>&1", [.U(port.to_u64()), .S(dir), .S(dir)]))
+        defer { let _ = awl.os.L.kill(srv, awl.os.SIGKILL); let _ = awl.sys.wait_pid(srv) }
+
+        let pem = awl.testing.read_file(awl.testing.join(dir, "c.pem"))
+        let fd = dial(port)
+        assert fd >= 0
+        let rx = std.bytes.Bytes.new()
+        let tx = std.bytes.Bytes.new()
+        let why = connect(mut a, fd, pem, mut rx, mut tx)
+        assert why.len() == 0
+        assert a.tls.sess is .Some(_)
+        let page = get(mut a, fd, mut rx, mut tx)
+        assert awl.zig.starts_with(page, "HTTP/1.0 200 ok")
+        if std.mem.replace(mut a.tls.sess, .None) is .Some(s) { s.abort() }
+        awl.sys.close(fd)
+
+        let other = awl.testing.read_file(awl.testing.join(dir, "xc.pem"))
+        let fd2 = dial(port)
+        assert fd2 >= 0
+        let rx2 = std.bytes.Bytes.new()
+        let tx2 = std.bytes.Bytes.new()
+        let why2 = connect(mut a, fd2, other, mut rx2, mut tx2)
+        assert awl.zig.eql(why2, "UnknownIssuer")
+        awl.sys.close(fd2)
+    }
+}

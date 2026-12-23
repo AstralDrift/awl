@@ -1,0 +1,141 @@
+/// awl.llm, second unit: the model listing (GET /v1/models), a tool call the model wrote into its
+/// reply text, and what an error's text says (a spent quota, a wait). Port of llm.zig:618-1155;
+/// tests in src/llm_text_tests.blood. Types, State and the header notes are in src/llm.blood.
+///
+/// SKELETON (sk-net): signatures are final, function bodies are STUBS.
+namespace awl.llm
+
+/// `vision`: whether the listing says the model takes images (llama.cpp's "capabilities",
+/// OpenRouter's "input_modalities"); null when it does not say. `id` is an owner.
+// zig: llm.zig:616-618
+pub struct ModelInfo {
+    pub id: Vec<u8>
+    pub ctx: u64
+    pub vision: Option<bool> = .None
+}
+
+/// The model to use, from GET /v1/models: `want` (AWL_MODEL) when the server lists it, else the
+/// first one. The id is cut at `max` bytes (Zig: out.len); ctx is the context length the server
+/// reports for that model, or 0.
+// zig: llm.zig:620-640
+pub fn pick_model(mut a: awl.app.App, cfg: Cfg, want: Option<[u8]>, max: u64) -> ModelInfo needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Every model GET /v1/models lists (at most `max`; Zig: out.len).
+// zig: llm.zig:642-653
+pub fn models(mut a: awl.app.App, cfg: Cfg, max: u64) -> Vec<ModelInfo> needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// A list of strings in a model listing: whether it names one of `yes` (null: not such a list).
+// zig: llm.zig:655-680
+@derive(Copy, Eq)
+pub struct Says {
+    pub v: Option<bool> = .None
+}
+pub fn Says.json_parse(mut sc: awl.js.Scanner, s: [u8]) -> Says fails { awl.err.Err } {
+    fail awl.err.Err { e: .SyntaxError }
+}
+
+/// OpenRouter's "architecture": its input_modalities; anything else (a string) says nothing.
+// zig: llm.zig:682-698
+@derive(Copy, Eq)
+pub struct Arch {
+    pub v: Option<bool> = .None
+}
+pub fn Arch.json_parse(mut sc: awl.js.Scanner, s: [u8]) -> Arch fails { awl.err.Err } {
+    fail awl.err.Err { e: .SyntaxError }
+}
+
+/// The listing's models, at most `max` (the typed parse of Zig's `M`, written out with the awl.js
+/// steps). .Server for a body that does not parse or lists none.
+// zig: llm.zig:700-724
+priv fn parse_models(body: [u8], max: u64) -> Vec<ModelInfo> fails { awl.err.Err } {
+    fail awl.err.Err { e: .Server }
+}
+
+/// A tool call the model wrote into its reply text instead of the tool_calls field (the formats
+/// are listed at llm.zig:726-740). `name` is the tool the text names; the caller checks that it
+/// is one of its tools. Both fields are owners.
+// zig: llm.zig:741
+pub struct TextCall {
+    pub format: Vec<u8>
+    pub name: Vec<u8>
+}
+
+// zig: llm.zig:743-806
+pub fn text_tool_call(text: [u8]) -> Option<TextCall> {
+    .None
+}
+
+/// The call in what follows a `<tool_call>` opener.
+// zig: llm.zig:808-843
+priv fn hermes_call(after: [u8], last: bool) -> Option<TextCall> {
+    .None
+}
+
+/// A JSON object that calls a tool, or an array whose last element does.
+// zig: llm.zig:845-862
+priv fn json_call(v: [u8]) -> Option<TextCall> {
+    .None
+}
+
+/// `<function=NAME>` at the start of `s`: its NAME, when it is a plain identifier.
+// zig: llm.zig:864-871
+priv fn coder_call(s: [u8], format: [u8]) -> Option<TextCall> {
+    .None
+}
+
+/// The tool a JSON object's text calls (a view of `obj`).
+// zig: llm.zig:873-895
+priv fn call_name(obj: [u8], need_args: bool, depth: u8) -> Option<[u8]> {
+    .None
+}
+
+/// The raw text of `want`'s value at the top level of the JSON object `obj` (a view of `obj`).
+// zig: llm.zig:896-916
+priv fn field(obj: [u8], want: [u8]) -> Option<[u8]> {
+    .None
+}
+
+/// Whether `s` ends inside an argument's value.
+// zig: llm.zig:917-927
+priv fn in_open(s: [u8]) -> bool {
+    false
+}
+
+// zig: llm.zig:929-933
+priv fn skip_blank(s: [u8], from: u64) -> u64 {
+    from
+}
+
+// zig: llm.zig:935-939
+priv fn skip_ws(s: [u8], from: u64) -> u64 {
+    from
+}
+
+/// Where the JSON value starting at `s[i]` ends (one past its last byte), or null.
+// zig: llm.zig:941-976
+priv fn value_end(s: [u8], i: u64) -> Option<u64> {
+    .None
+}
+
+// zig: llm.zig:978-982
+priv fn ident(s: [u8]) -> bool {
+    false
+}
+
+/// The plan's quota, credit or usage limit is spent, read from the error's code or type.
+// zig: llm.zig:1086-1094
+priv fn quota_gone(body: [u8]) -> bool {
+    false
+}
+
+/// The wait an error's text names when no header does. Null when the text names none.
+// zig: llm.zig:1117-1141
+priv fn hint_ms(text: [u8]) -> Option<u64> {
+    .None
+}

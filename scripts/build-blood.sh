@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the Blood port of awl.
 #
-#   scripts/build-blood.sh            static musl release binary -> blood-out/awl
+#   scripts/build-blood.sh            static musl release binary -> blood-out/awl; prints its size,
+#                                     the peak RSS of `--version` and the GNU_EH_FRAME header count
 #   scripts/build-blood.sh --dev      fast unoptimized build (host libc) -> blood-out/awl-dev
 #   scripts/build-blood.sh --gen      only write src/buildinfo.blood
 #
@@ -88,3 +89,14 @@ case "$target" in
 esac
 # shellcheck disable=SC2086
 BLOOD_CPU=${BLOOD_CPU:-generic} blood $db build --target "$target" -o "$out"
+# Size and startup memory, so that a regression shows as modules land (tests/check.sh gates the
+# peak RSS of a 50-turn session at 8192 KB; the Zig binary's --version peaks at about 680 KB).
+if [ "$target" = x86_64-unknown-linux-musl ] && [ "$(uname -m)" = x86_64 ]; then
+    kb="?"
+    if { command -v musl-gcc >/dev/null && musl-gcc -static -Os -o blood-out/.rss scripts/rss.c 2>/dev/null; } ||
+       cc -Os -o blood-out/.rss scripts/rss.c 2>/dev/null; then
+        case "$out" in /*) abs=$out ;; *) abs=$PWD/$out ;; esac
+        kb=$(blood-out/.rss "$abs" --version)
+    fi
+    echo "size: $(wc -c < "$out") bytes; peak RSS of --version: $kb KB; GNU_EH_FRAME headers: $(readelf -lW "$out" 2>/dev/null | grep -c GNU_EH_FRAME || true)"
+fi

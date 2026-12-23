@@ -5,6 +5,9 @@
 /// A function that writes state takes `mut a: awl.app.App` as its FIRST parameter, one that only
 /// reads takes `a: awl.app.App`; a function that touches no state takes neither.
 ///
+/// `clobber(mut a)` is the borrow checker's stand-in for "anything may happen below this call":
+/// every awl.hooks dispatcher and every STUB that takes `mut a` calls it first (see below).
+///
 /// `App.new()` allocates nothing and opens nothing (every `Buf` starts empty, every fd is -1), so
 /// a test makes one for itself: `let a = awl.app.App.new()`.
 namespace awl.app
@@ -91,4 +94,68 @@ pub fn App.new() -> App {
         undo: awl.undo.new_state()
         wrap: awl.wrap.new_state()
     }
+}
+
+/// Never does anything at run time (`a.hooks.clobber` is always false), but tells the compiler
+/// that the caller may write EVERY field of every module's state, except `a.sys.envp` (written
+/// only at startup; `awl.sys.getenv_in(a.sys.envp, ..)` results may be held across calls).
+///
+/// The compiler follows borrows through calls, so code that holds a view into `a` across a call
+/// of a function that happens not to write the viewed field compiles today and stops compiling
+/// when a write is added anywhere below. With this as the first statement of every awl.hooks
+/// dispatcher and of every STUB body that takes `mut a`, such code is refused from the first day,
+/// in its author's own box. A real port drops the call from its functions; the dispatchers keep it.
+pub fn clobber(mut a: App) {
+    if !a.hooks.clobber { return }
+    a.hooks = awl.hooks.new_state()
+    a.agent = awl.agent.new_state()
+    a.agents = awl.agents.new_state()
+    a.agy = awl.agy.new_state()
+    a.auth = awl.auth.new_state()
+    a.dash = awl.dash.new_state()
+    a.diff = awl.diff.new_state()
+    a.dns = awl.dns.new_state()
+    a.docker = awl.docker.new_state()
+    a.fit = awl.fit.new_state()
+    a.http = awl.http.new_state()
+    a.image = awl.image.new_state()
+    a.jint = awl.jint.new_state()
+    a.ledger = awl.ledger.new_state()
+    a.lex = awl.lex.new_state()
+    a.llm = awl.llm.new_state()
+    a.log = awl.log.new_state()
+    a.look = awl.look.new_state()
+    a.mcp = awl.mcp.new_state()
+    a.owl = awl.owl.new_state()
+    a.plan = awl.plan.new_state()
+    a.prompts = awl.prompts.new_state()
+    a.quota = awl.quota.new_state()
+    a.reads = awl.reads.new_state()
+    a.redact = awl.redact.new_state()
+    a.sandbox = awl.sandbox.new_state()
+    a.screen = awl.screen.new_state()
+    a.selcopy = awl.selcopy.new_state()
+    a.session = awl.session.new_state()
+    a.skills = awl.skills.new_state()
+    a.summary = awl.summary.new_state()
+    a.tls = awl.tls.new_state()
+    a.tools = awl.tools.new_state()
+    a.tui = awl.tui.new_state()
+    a.ui = awl.ui.new_state()
+    a.undo = awl.undo.new_state()
+    a.wrap = awl.wrap.new_state()
+    // a.sys, field by field: everything but `envp`. A new field of awl.sys.State goes here too.
+    a.sys.tick = .None
+    a.sys.last_tick = 0
+    a.sys.in_tick = false
+    a.sys.event_fd = -1
+    a.sys.event = .None
+    a.sys.in_event = false
+    a.sys.settle = .None
+    a.sys.settle_at = 0
+    a.sys.key_fd = -1
+    a.sys.sigfd = -1
+    a.sys.on_quit = .None
+    a.sys.winch_fd = -1
+    a.sys.resized = .None
 }

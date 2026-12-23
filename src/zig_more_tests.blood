@@ -1,0 +1,76 @@
+/// Tests of src/zig_more.blood. The checksum is what `scripts/zigref.sh more` printed.
+namespace awl.zig
+
+priv const MORE_ALPHA: [u8; 8] = ['a', 'b', '/', '.', 'c', ' ', 0xff, 0]
+
+test "zig 0.16: Wyhash (one call and in pieces), fs.path, time.epoch, base64" {
+    let r = awl.zigref.Rng { seed: 41 }
+    let x = awl.zigref.H.new()
+    for _ in 0..40000 {
+        let k = r.next()
+        let n = if k % 4 == 0 { (k >> 8) % 200 } else { (k >> 8) % 40 }
+        let s = awl.zigref.pick(mut r, n, MORE_ALPHA)
+        let sd = r.next() >> ((k >> 16) % 64)
+        x.u(wyhash(sd, s))
+        let w = Wyhash.init(sd)
+        let c1 = (k >> 24) % (n + 1)
+        let c2 = c1 + (k >> 32) % (n - c1 + 1)
+        w.update(s[0..c1]); w.update(s[c1..c2]); x.u(w.final_()); w.update(s[c2..]); x.u(w.final_())
+        let p = awl.zigref.pick(mut r, (k >> 40) % 12, "ab/.")
+        if dirname(p) is .Some(d) { x.u(1); x.u(d.len()) } else { x.u(0) }
+        x.b(basename(p)); x.b(extension(p)); x.b(stem(p))
+        let secs = r.next() % 253402300800
+        let d = epoch_ymd(secs)
+        let ds = day_seconds(secs)
+        x.u(d.year); x.u(d.month); x.u(d.day); x.u(ds / 3600); x.u(ds % 3600 / 60); x.u(ds % 60)
+        let e: Vec<u8> = []
+        base64_encode(mut e, s)
+        assert e.len() == base64_size(s.len())
+        x.b(e)
+    }
+    assert x.h == 0x9541dbbb2b47fd09
+}
+
+test "Wyhash: the vectors of std/hash/wyhash.zig" {
+    assert wyhash(0, "") == 0x409638ee2bde459
+    assert wyhash(1, "a") == 0xa8412d091b5fe0a9
+    assert wyhash(2, "abc") == 0x32dd92e4b2915153
+    assert wyhash(3, "message digest") == 0x8619124089a3a16b
+    assert wyhash(4, "abcdefghijklmnopqrstuvwxyz") == 0x7a43afb61d7f5f40
+    assert wyhash(5, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") == 0xff42329b90e50d58
+    assert wyhash(6, "12345678901234567890123456789012345678901234567890123456789012345678901234567890") == 0xc39cab13b115aad3
+}
+
+test "paths, dates and base64 by hand" {
+    assert (dirname("/a/b") ?? b("?")).eq(b"/a")
+    assert (dirname("/a") ?? b("?")).eq(b"/")
+    assert dirname("a") is .None && dirname("/") is .None && dirname("") is .None
+    assert basename("/a/b/").eq(b"b") && basename("/").len() == 0
+    assert stem("x/y.tar.gz").eq(b"y.tar") && extension("x/y.tar.gz").eq(b".gz")
+    assert epoch_ymd(0) == Ymd { year: 1970, month: 1, day: 1 }
+    assert epoch_ymd(1792682774) == Ymd { year: 2026, month: 10, day: 22 }
+    assert day_seconds(1792682774) == 15 * 3600 + 26 * 60 + 14
+    let e: Vec<u8> = []
+    base64_encode(mut e, "hi!?")
+    assert eql(e, "aGkhPw==")
+}
+
+test "never, append, bytes_at_least, put_at, sort_range" {
+    let o: Option<u64> = .Some(4)
+    assert (o ?? never()) == 4
+    let v: Vec<u8> = []
+    append(mut v, "ab"); append(mut v, v[0..1].to_vec())
+    assert eql(v, "aba")
+    bytes_at_least(mut v, 5); bytes_at_least(mut v, 2)
+    assert v.len() == 5 && v[4] == 0
+    let t: Vec<u32> = []
+    put_at(mut t, 3, 9, 7)
+    put_at(mut t, 1, 5, 7)
+    assert t.len() == 4 && t[0] == 7 && t[1] == 5 && t[3] == 9
+    let xs: [u32; 6] = [9, 5, 3, 8, 1, 0]
+    sort_range(mut xs, 1, 5) { p, q => p < q }
+    assert xs == [9, 1, 3, 5, 8, 0]
+    let ys: Vec<u64> = [3, 2, 1]
+    sort_range(mut ys, 0, 3) { p, q => p < q }
+    assert ys[0] == 1 && ys[2] == 3
+}

@@ -1,0 +1,282 @@
+/// awl.zig, second file: the std pieces several modules share that are not std.mem.
+///   std.hash.Wyhash (`wyhash`, `Wyhash`), std.time.epoch (`epoch_ymd`, `day_seconds`),
+///   std.fs.path (`dirname`, `basename`, `stem`, `extension`), std.base64 (`base64_encode`),
+///   std.sort over a range (`sort_range`), and the helpers the State rules of CONVENTIONS.md name
+///   (`put_at`, `bytes_at_least`, `append`, `never`).
+/// Every one that has a Zig original is pinned against Zig 0.16 in src/zig_more_tests.blood
+/// (family `more` of scripts/zigref.sh).
+namespace awl.zig
+
+// ---- std.hash.Wyhash ----------------------------------------------------------------------------
+
+priv const WY0: u64 = 0xa0761d6478bd642f
+priv const WY1: u64 = 0xe7037ed1a0b428db
+priv const WY2: u64 = 0x8ebc6af09c88c6e3
+priv const WY3: u64 = 0x589965cc75374cc3
+
+priv fn wy_mix(x: u64, y: u64) -> u64 { x.wrapping_mul(y) ^ x.mul_hi(y) }
+priv fn wy_r8(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24) | (d[at + 4].to_u64() << 32) | (d[at + 5].to_u64() << 40) | (d[at + 6].to_u64() << 48) | (d[at + 7].to_u64() << 56)
+}
+priv fn wy_r4(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
+}
+priv fn wy_secret(i: u64) -> u64 { if i == 0 { WY0 } else if i == 1 { WY1 } else if i == 2 { WY2 } else { WY3 } }
+
+/// std.hash.Wyhash, the streaming form: `let h = awl.zig.Wyhash.init(0); h.update(a); h.update(b);
+/// h.final_()`. `final_` may be called more than once and updates may follow it, as in Zig.
+pub struct Wyhash {
+    pub state: [u64; 3]
+    pub total_len: u64
+    pub buf: [u8; 48]
+    pub buf_len: u64
+}
+
+pub fn Wyhash.init(seed: u64) -> Wyhash {
+    let s = seed ^ wy_mix(seed ^ WY0, WY1)
+    Wyhash { state: [s, s, s], total_len: 0, buf: [0; 48], buf_len: 0 }
+}
+
+priv fn Wyhash.round(mut w: Wyhash, d: [u8], at: u64) {
+    for i in 0..3 {
+        let x = wy_r8(d, at + 8 * (2 * i))
+        let y = wy_r8(d, at + 8 * (2 * i + 1))
+        w.state[i] = wy_mix(x ^ wy_secret(i + 1), y ^ w.state[i])
+    }
+}
+
+pub fn Wyhash.update(mut w: Wyhash, input: [u8]) {
+    let n = input.len()
+    w.total_len += n
+    if n <= 48 - w.buf_len {
+        for k in 0..n { w.buf[w.buf_len + k] = input[k] }
+        w.buf_len += n
+        return
+    }
+    let i: u64 = 0
+    if w.buf_len > 0 {
+        i = 48 - w.buf_len
+        for k in 0..i { w.buf[w.buf_len + k] = input[k] }
+        let whole = w.buf
+        w.round(whole, 0)
+        w.buf_len = 0
+    }
+    while i + 48 < n {
+        w.round(input, i)
+        i += 48
+    }
+    let rem_len = n - i
+    if rem_len < 16 && i >= 48 {
+        let rem = 16 - rem_len
+        for k in 0..rem { w.buf[48 - rem + k] = input[i - rem + k] }
+    }
+    for k in 0..rem_len { w.buf[k] = input[i + k] }
+    w.buf_len = rem_len
+}
+
+/// Zig: `final()`.
+pub fn Wyhash.final_(w: Wyhash) -> u64 {
+    let a: u64 = 0
+    let b: u64 = 0
+    let s0 = w.state[0]
+    if w.total_len <= 16 {
+        let n = w.buf_len
+        if n >= 4 {
+            let end = n - 4
+            let quarter = (n >> 3) << 2
+            a = (wy_r4(w.buf, 0) << 32) | wy_r4(w.buf, quarter)
+            b = (wy_r4(w.buf, end) << 32) | wy_r4(w.buf, end - quarter)
+        } else if n > 0 {
+            a = (w.buf[0].to_u64() << 16) | (w.buf[n >> 1].to_u64() << 8) | w.buf[n - 1].to_u64()
+        }
+    } else {
+        // `input_lb` is the buffer, or the 16 bytes that end the input when fewer than 16 are buffered.
+        let lb: [u8; 48] = w.buf
+        let lb_len = w.buf_len
+        let offset: u64 = 0
+        if w.buf_len < 16 {
+            let rem = 16 - w.buf_len
+            for k in 0..rem { lb[k] = w.buf[48 - rem + k] }
+            for k in 0..w.buf_len { lb[rem + k] = w.buf[k] }
+            lb_len = 16
+            offset = rem
+        }
+        s0 = s0 ^ w.state[1] ^ w.state[2]
+        let i: u64 = offset
+        while i + 16 < lb_len {
+            s0 = wy_mix(wy_r8(lb, i) ^ WY1, wy_r8(lb, i + 8) ^ s0)
+            i += 16
+        }
+        a = wy_r8(lb, lb_len - 16)
+        b = wy_r8(lb, lb_len - 8)
+    }
+    a = a ^ WY1
+    b = b ^ s0
+    let lo = a.wrapping_mul(b)
+    let hi = a.mul_hi(b)
+    wy_mix(lo ^ WY0 ^ w.total_len, hi ^ WY1)
+}
+
+/// `std.hash.Wyhash.hash(seed, bytes)`.
+pub fn wyhash(seed: u64, input: [u8]) -> u64 {
+    let w = Wyhash.init(seed)
+    w.update(input)
+    w.final_()
+}
+
+// ---- std.time.epoch -----------------------------------------------------------------------------
+
+/// `month` is `md.month.numeric()` (1..12), `day` is `md.day_index + 1` (1..31).
+@derive(Copy, Eq)
+pub struct Ymd { pub year: u64, pub month: u64, pub day: u64 }
+
+/// `EpochSeconds{ .secs = secs }.getEpochDay().calculateYearDay()` + `.calculateMonthDay()`.
+pub fn epoch_ymd(secs: u64) -> Ymd {
+    // Days since 1970-01-01 to a civil date (the usual era arithmetic; March-based year).
+    let z = secs / 86400 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    Ymd { year, month, day }
+}
+
+/// `es.getDaySeconds().secs`: then `/ 3600` is getHoursIntoDay, `% 3600 / 60` getMinutesIntoHour,
+/// `% 60` getSecondsIntoMinute.
+pub fn day_seconds(secs: u64) -> u64 { secs % 86400 }
+
+// ---- std.fs.path (posix) ------------------------------------------------------------------------
+
+priv fn path_root_end(p: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < p.len() && p[i] == '/' { i += 1 }
+    i
+}
+
+/// The last component of `p` as a span; `.None` when there is none ("", "/", "//").
+priv fn path_last(p: [u8], root_end: u64, from: u64) -> Option<Span> {
+    let end = from
+    while true {
+        if end == root_end { return .None }
+        if p[end - 1] != '/' { break }
+        end -= 1
+    }
+    let start = end
+    while start != root_end && p[start - 1] != '/' { start -= 1 }
+    if start == end { return .None }
+    return .Some(Span { a: start, b: end })
+}
+
+/// `std.fs.path.dirname` (dirnamePosix): "/a/b" -> "/a", "a/b/" -> "a", "/a" -> "/", "a" -> none,
+/// "/" -> none, "" -> none. The result is a prefix of `p`.
+pub fn dirname(p: [u8]) -> Option<[u8]> {
+    let root_end = path_root_end(p)
+    let last = path_last(p, root_end, p.len()) ?? return .None
+    if path_last(p, root_end, last.a) is .Some(up) { return .Some(p[0..up.b]) }
+    if root_end == 0 { return .None }
+    .Some(p[0..1])
+}
+
+/// `std.fs.path.basename` (basenamePosix): "/a/b/" -> "b", "/" -> "".
+pub fn basename(p: [u8]) -> [u8] {
+    if path_last(p, path_root_end(p), p.len()) is .Some(r) { return p[r.a..r.b] }
+    p[0..0]
+}
+
+/// `std.fs.path.extension`: ".txt" of "a/b.txt"; "" for "a", ".profile", "a.".. see Zig.
+pub fn extension(p: [u8]) -> [u8] {
+    let f = basename(p)
+    let i = last_index_of_scalar(f, '.') ?? return p[p.len()..]
+    if i == 0 { return p[p.len()..] }
+    f[i..]
+}
+
+/// `std.fs.path.stem`: "b" of "a/b.txt". As in Zig, a name that starts with its only dot gives
+/// the whole PATH back (".profile" in "x/.profile" -> "x/.profile").
+pub fn stem(p: [u8]) -> [u8] {
+    let f = basename(p)
+    let i = last_index_of_scalar(f, '.') ?? return f
+    if i == 0 { return p }
+    f[0..i]
+}
+
+// ---- std.base64 ---------------------------------------------------------------------------------
+
+priv const B64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// `std.base64.standard.Encoder.calcSize(n)`.
+pub fn base64_size(n: u64) -> u64 { (n + 2) / 3 * 4 }
+
+/// `std.base64.standard.Encoder.encode`: appended to `out`, padded with `=`.
+pub fn base64_encode(mut out: Vec<u8>, s: [u8]) {
+    let i: u64 = 0
+    while i + 3 <= s.len() {
+        let v = (s[i].to_u32() << 16) | (s[i + 1].to_u32() << 8) | s[i + 2].to_u32()
+        out.push(B64[((v >> 18) & 63).to_u64()]); out.push(B64[((v >> 12) & 63).to_u64()])
+        out.push(B64[((v >> 6) & 63).to_u64()]); out.push(B64[(v & 63).to_u64()])
+        i += 3
+    }
+    let left = s.len() - i
+    if left == 1 {
+        let v = s[i].to_u32() << 16
+        out.push(B64[((v >> 18) & 63).to_u64()]); out.push(B64[((v >> 12) & 63).to_u64()])
+        out.push('='); out.push('=')
+    } else if left == 2 {
+        let v = (s[i].to_u32() << 16) | (s[i + 1].to_u32() << 8)
+        out.push(B64[((v >> 18) & 63).to_u64()]); out.push(B64[((v >> 12) & 63).to_u64()])
+        out.push(B64[((v >> 6) & 63).to_u64()]); out.push('=')
+    }
+}
+
+// ---- helpers the State rules name (CONVENTIONS.md section 4) --------------------------------------
+
+/// Zig's `unreachable` (and `catch unreachable`, `.?` that cannot be null) in a function that
+/// holds no `needs`: traps as an assert (`awl: panic: assertion_failed in ...`, exit 134). Where
+/// `{ awl.os.Os }` is already held, `awl.sys.unreachable_()` prints Zig's own text.
+pub fn never<T>() -> T {
+    assert false
+    never()
+}
+
+/// Append bytes to an owner (`v.extend(view)` is refused: it wants to be handed the list).
+pub fn append(mut v: Vec<u8>, s: [u8]) {
+    v.reserve(s.len())
+    for c in s { v.push(c) }
+}
+
+/// A byte scratch buffer of State that Zig declared `[N]u8`: make it at least `n` long (zeros).
+/// Call it at the top of the one function that fills the buffer.
+pub fn bytes_at_least(mut v: Vec<u8>, n: u64) {
+    if v.len() >= n { return }
+    v.reserve(n - v.len())
+    while v.len() < n { v.push(0) }
+}
+
+/// `table[i] = x` for a State table that Zig declared `[N]T` and that is a `Vec<T>` here,
+/// empty until used: grows with `fill` up to `i`, then stores. Readers test `i < v.len()`.
+pub fn put_at<T: std.Clone>(mut v: Vec<T>, i: u64, move x: T, fill: T) {
+    while v.len() <= i { v.push(fill.clone()) }
+    v[i] = move x
+}
+
+/// `std.sort.pdq(T, xs[from..to], {}, lessThan)` / `std.mem.sort`: sorts that range in place.
+/// A stable insertion sort (the ranges awl sorts are short lists on screen). Zig's pdq is NOT
+/// stable: when `lt` leaves ties between different items, the order may differ from Zig's and
+/// the Zig algorithm has to be ported literally instead.
+pub fn sort_range<T: Copy>(mut xs: [T], from: u64, to: u64, lt: (T, T) -> bool) {
+    let i = from + 1
+    while i < to {
+        let x = xs[i]
+        let j = i
+        while j > from && lt(x, xs[j - 1]) {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        xs[j] = x
+        i += 1
+    }
+}

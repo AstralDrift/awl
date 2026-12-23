@@ -1,0 +1,11 @@
+namespace awl.ui
+
+test "pinned ui signatures: colour helpers as arguments of a mut a call" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        note(mut a, "{s}x{s}", [.S(yellow(a)), .S(plain(a))])
+        warn(mut a, "{s}{d}", [.S(sty(a, .type_)), .U(1)])
+        err(mut a, "x", [])
+        assert !a.ui.quiet && !a.screen.on
+    }
+}

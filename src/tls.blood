@@ -1,6 +1,129 @@
-/// awl.tls: STUB. The port of src/tls.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.tls: port of src/tls.zig. HTTPS for AWL_URL over awl's raw socket. One connection at a
+/// time (awl never has two model requests in flight), so the session and its buffers are state.
+/// Server certificates are checked against the system CA bundle (or AWL_CA_FILE).
+///
+/// SKELETON (sk-net): State and signatures are final, function bodies are STUBS (`// zig:` names
+/// the lines to port). One unit: this file + src/tls_tests.blood (tls.zig:1-186).
+///
+/// tls.zig drives Zig's std.crypto.tls.Client; this port drives the vendored sans-I/O package
+/// `tls` (src/xtls_*.blood): CONVENTIONS.md section 5.6 says how, and the critic's trial port that
+/// did a real HTTPS GET is /tmp/claude-0/s/888852506525/scratchpad/work/crit-sys/src/tls.blood
+/// (there `connect` RETURNED the session; here it stays in `a.tls.sess`, taken out and put back
+/// around each use: section 4.6).
+///
+/// Parameter style: `mut a: awl.app.App` (every wait is awl.http.wait, which runs the hooks).
+///
+/// How Zig's file-level variables map:
+///   fd, epoch, cancelled, timed_out, bundle_loaded, detail      the same fields
+///   client                                                      sess
+///   sock_in + in_buf (ciphertext read from the socket)          rx
+///   tls_in (decrypted, not yet taken)                           plain, plain_at
+///   tls_out (plaintext written, not yet sealed)                 out
+///   sock_out + out_buf (ciphertext not yet sent)                tx
+///   bundle                                                      roots
+///   bundle_lock, no_io, the two vtables                         gone
+///
+/// Differences from Zig (decided by the skeleton, callers rely on them):
+/// - `streamIn` / `drainOut` were std.Io vtable functions; here `stream_in(mut a)` waits and reads
+///   one piece of ciphertext onto `a.tls.rx` (0: end of stream), and `drain_out(mut a)` sends
+///   `a.tls.tx`.
+/// - `write_all` and `flush` take `mut a` and need the OS (Zig's writer may drain to the socket).
+/// - `detail` is an owner (`Vec<u8>`); Zig's `@errorName(e)` of std.crypto becomes the nearest Zig
+///   name for the package's fault (`tls.Error.Cert { fault: .UnknownIssuer }` ->
+///   "TlsCertificateNotVerified": tests/e2e.sh greps for it). List the mapping here when porting.
+/// - Errors are `awl.err.Err`: .Tls, .Closed, .Cancel, .Timeout; load_bundle: .NoBundle, .Decode.
+/// - TLS 1.3 only (Zig's client also speaks 1.2).
 namespace awl.tls
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub struct State {
+    pub fd: i32 = -1
+    /// Counts handshakes: the one TLS session belongs to the connection made last, so a kept
+    /// connection whose epoch is older (fetch or a token request used TLS since) cannot be read
+    /// or written.
+    pub epoch: u32 = 0
+    pub cancelled: bool = false
+    pub timed_out: bool = false
+    /// The one TLS connection (tls.zig: `client`). Take it out to use it, put it back:
+    /// `let .Some(s) = std.mem.replace(mut a.tls.sess, .None) else { .. }` ... `a.tls.sess = .Some(move s)`.
+    pub sess: Option<tls.Session> = .None
+    /// Ciphertext read from the socket, not yet opened.
+    pub rx: std.bytes.Bytes
+    /// Ciphertext sealed (or handshake bytes), not yet written to the socket.
+    pub tx: std.bytes.Bytes
+    /// Decrypted bytes; `plain[plain_at..]` is not yet taken (`pending`).
+    pub plain: std.bytes.Bytes
+    pub plain_at: u64 = 0
+    /// Plaintext given to `write_all`, sealed by `flush`.
+    pub out: std.bytes.Bytes
+    /// The CA bundle, once per process.
+    pub roots: Option<tls.TrustStore> = .None
+    pub bundle_loaded: bool = false
+    /// The last failure, for the error message.
+    pub detail: Vec<u8>
+}
+pub fn new_state() -> State {
+    State { rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), plain: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), detail: [] }
+}
+
+// zig: tls.zig:147-152
+pub const bundle_paths: [[u8]; 4] = [
+    "/etc/ssl/certs/ca-certificates.crt",   // Debian, Ubuntu, Arch, Alpine
+    "/etc/pki/tls/certs/ca-bundle.crt",     // Fedora, RHEL
+    "/etc/ssl/ca-bundle.pem",               // openSUSE
+    "/etc/ssl/cert.pem",                    // macOS-style layouts, some containers
+]
+
+/// Wait for the socket (awl.http.wait, a.http.idle_ms), then one read onto `a.tls.rx`. Returns
+/// the bytes read, 0 at the end of the stream. Sets `cancelled` / `timed_out` as Zig does.
+// zig: tls.zig:43-59
+priv fn stream_in(mut a: awl.app.App) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .ReadFailed }
+}
+
+/// Send what is in `a.tls.tx` to the socket.
+// zig: tls.zig:61-73
+priv fn drain_out(mut a: awl.app.App) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .WriteFailed }
+}
+
+/// Handshake on the connected socket `s` as a client for `host`. `a.tls.detail` says why on failure.
+// zig: tls.zig:75-106
+pub fn connect(mut a: awl.app.App, s: i32, host: [u8]) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Tls }
+}
+
+// zig: tls.zig:108-110
+pub fn write_all(mut a: awl.app.App, data: [u8]) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Encrypt what is buffered and send it.
+// zig: tls.zig:112-116
+pub fn flush(mut a: awl.app.App) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Decrypted bytes read from the socket and not yet taken.
+// zig: tls.zig:118-121
+pub fn pending(a: awl.app.App) -> u64 {
+    a.tls.plain.len() - a.tls.plain_at
+}
+
+/// Some decrypted bytes into `dest` (at least one, blocking for the next record); 0 at the end of the stream.
+// zig: tls.zig:123-135
+pub fn read(mut a: awl.app.App, mut dest: [u8]) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// The CA bundle, once per process: AWL_CA_FILE, else the first well-known path.
+// zig: tls.zig:154-190
+pub fn load_bundle(mut a: awl.app.App) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .NoBundle }
+}

@@ -1,0 +1,68 @@
+/// awl.session, unit 2 (Zig: src/session.zig:561-1030): rewind, locks, load, the session list,
+/// prompt history. SKELETON: bodies are STUBS. Types and State are in src/session.blood.
+/// Tests of this unit: src/session_load_tests.blood.
+namespace awl.session
+
+// zig: session.zig:592-630
+pub fn restart_copy(mut a: awl.app.App, upto: u32) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false }
+
+// zig: session.zig:637-641
+pub fn locked(p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: session.zig:646-663. Pure: a scan of the lock table's text.
+priv fn flock_on(locks: [u8], pid: i32, dev: [u8], ino: u64) -> Option<Flock> { .None }
+
+// zig: session.zig:667-680
+priv fn lock_pid(p: [u8]) -> i32 needs { awl.os.Os } { 0 }
+
+// zig: session.zig:683-694. An owner (Zig: a slice of the caller's `buf`, 4500 bytes in both callers, or a
+// literal when the text does not fit it).
+pub fn busy_note(p: [u8]) -> Vec<u8> needs { awl.os.Os } { [] }
+
+// zig: session.zig:703-714
+priv fn slurp(f: i32, mut mb: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { false }
+
+// zig: session.zig:733-800. `on_msg` is handed the App back (CONVENTIONS section 5).
+pub fn load(mut a: awl.app.App, p: [u8], on_msg: (mut awl.app.App, [u8], Rec) -> ()) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    0
+}
+
+// zig: session.zig:802-804
+pub fn Entry.file(e: Entry) -> [u8] { e.name[0..e.name_n] }
+
+// zig: session.zig:805-807
+pub fn Entry.prompt(e: Entry) -> [u8] { e.first[0..e.first_n] }
+
+// zig: session.zig:810-812. Into `out`; the length.
+pub fn Entry.age(e: Entry, mut out: [u8]) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: session.zig:816-841. Into `out` (also the literal "just now"); the length, 0 for "".
+priv fn ago(f: [u8], now: i64, mut out: [u8]) -> u64 { 0 }
+
+// zig: session.zig:854-885. Fills `out`; how many entries.
+pub fn list(a: awl.app.App, cwd: [u8], mut out: [Entry]) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: session.zig:888-918
+priv fn describe(a: awl.app.App, d: [u8], name: [u8], cwd: [u8], mut e: Entry) -> bool needs { awl.os.Os } { false }
+
+// zig: session.zig:921-945. Into `out`; the length.
+priv fn unescape(s: [u8], mut out: [u8]) -> u64 { 0 }
+
+// zig: session.zig:947-951
+pub fn path_of(a: awl.app.App, e: Entry, mut out: [u8]) -> Option<u64> { .None }
+
+// zig: session.zig:954-958
+priv fn history_path(a: awl.app.App, mut buf: [u8]) -> Option<u64> { .None }
+
+// zig: session.zig:961-983
+pub fn load_history(a: awl.app.App, mut out: awl.buf.Buf) needs { awl.os.Os } {}
+
+// zig: session.zig:985-995
+pub fn append_history(a: awl.app.App, entry: [u8]) needs { awl.os.Os } {}
+
+// zig: session.zig:998-1003
+pub fn close(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: session.zig:1006-1030. Into `out`; the length.
+pub fn latest(a: awl.app.App, mut out: [u8]) -> Option<u64> needs { awl.os.Os } { .None }

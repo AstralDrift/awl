@@ -1,6 +1,987 @@
-/// awl.redact: STUB. The port of src/redact.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.redact: credentials in tool output (issue 43; Zig: src/redact.zig). One pass over the bytes
+/// already in the buffer replaces high-confidence credential shapes with a marker, in place, before
+/// they reach the model, the session file or its view. On every endpoint: a localhost AWL_URL can
+/// be a proxy to a cloud model, and session files stay on disk. AWL_REDACT=off sends tool output as is.
+/// Shapes: PEM private key blocks, AWS access key ids and secret keys, GitHub tokens, sk- API keys
+/// (OpenAI, Anthropic, OpenRouter), Stripe and Google API keys, Slack tokens, JWTs, GitLab, Hugging
+/// Face and npm tokens. Each must start a word, so "task-…" or a base64 blob never match. An AWS
+/// secret key is 40 bytes of base64 with no prefix: it counts after a name that says so
+/// (aws_secret_access_key=, "SecretAccessKey": ) or within 160 bytes after an access key id (the CSV
+/// the console hands out).
+/// Shapes are matched on the text as a terminal shows it: `skip` steps over color codes, and every
+/// matcher reads through it (`lit`, `run`). A code inside a key goes with the key.
+///
+/// Differences from Zig, all forced by Blood or by the port's conventions:
+///   - `on` is `a.redact.on`. What reads it takes the flag, not the App: `edge(on, s)`, `lead(on, s)`,
+///     `stub(on, s, at)`, `k.cut(on, lo, hi)`, `scan_buf(mut b, on)`; so they can be called from a
+///     method of a table element, where no `a` can be passed. The whole module is pure.
+///   - `pass(comptime live, ..)` takes `live` at run time.
+///   - `Tok.ok` (a function pointer in a comptime table) is a class number (`C_ALNUM`, `C_B64URL`,
+///     `C_WORD`): a `const` cannot hold a function. `toks`, `heads` and `first`, which Zig puts
+///     together at comptime, are written out. `head` returns the index into `heads`.
+///   - `Keys.mark` is `keys_mark` (no constant inside a struct).
+///   - `stub(on, s, at)` has no `buf`: `Stub.line` is an owner. (The Zig one returns null when the
+///     line does not fit `buf`; the one caller's `stub_max` bytes always hold it.)
+///   - `names(k)` returns an owner and has no `out` (the one caller's 128 bytes hold every name).
+///   - Reads that the Zig code never makes out of range are guarded where Blood would trap and a
+///     release build of Zig would read on: `secret_name("")` is false, `pem_text`'s blank at 0
+///     ends the text.
 namespace awl.redact
 
-pub struct State {}
+pub const marker: str = "[REDACTED]"
+
+pub struct State {
+    pub on: bool = true
+}
 pub fn new_state() -> State { State {} }
+
+pub const kinds: [str; 7] = ["private key", "AWS key", "GitHub token", "API key", "Slack token", "JWT", "access token"]
+
+@derive(Copy, Eq)
+pub struct Result {
+    pub len: u64
+    pub hits: u32 = 0
+    /// bit k: kinds[k] was found
+    pub kinds: u8 = 0
+    /// Of the result, what `Part` asked for: where the text to show starts, and up to where no later byte can change it.
+    pub start: u64 = 0
+    pub sure: u64 = 0
+}
+
+/// A text that is a part of a longer one, for `scan_part`.
+@derive(Copy, Eq)
+pub struct Part {
+    /// more may follow
+    pub open: bool = false
+    /// what is shown starts here (0: at the start); the bytes before it are read all the same
+    pub from: u64 = 0
+    /// text before `b` was dropped: up to here an AWS key id or name in it may count
+    pub near: u64 = 0
+}
+
+/// Replace each credential in `b` with `marker`, moving the rest down. Returns the new length
+/// (never longer: every shape is at least marker.len bytes). No allocation.
+pub fn scan(mut b: [u8]) -> Result {
+    pass(false, mut b, Part {})
+}
+/// The same for a text that may not be all there. For a text T that starts with `b`, scan(T) starts with the
+/// result up to `sure`: the pass goes over all of `b`, and `sure` is taken where it first comes to a byte that what
+/// follows can give another meaning (`held`, `may_start`: a key or a color code cut short; `opens`: a private key), less the
+/// lines before that an END line would take along (`end_from`). So what is shown is cut from a finished scan, and
+/// no cut can undo a match.
+pub fn scan_part(mut b: [u8], part: Part) -> Result {
+    pass(true, mut b, part)
+}
+/// Zig's `if (redact.on) b.truncate(redact.scan(b.items()).len);` in one call (`on` is
+/// `a.redact.on`, read by the caller: `awl.redact.scan_buf(mut a.agent.out, on)` after `let on = a.redact.on`).
+pub fn scan_buf(mut b: awl.buf.Buf, on: bool) {
+    if !on { return }
+    let all = b.items_mut()
+    let r = scan(mut all)
+    b.truncate(r.len)
+}
+/// `live`: with the bookkeeping for a part; the finished output's scan goes without.
+priv fn pass(live: bool, mut b: [u8], part: Part) -> Result {
+    let r = Result { len: 0 }
+    let none: u64 = std.u64.MAX
+    let whole = awl.zig.trim_right(b, "\r").len() // the first half of a line end
+    let word_at = if part.open { held(b[0..whole], key_byte).at } else { none } // the word being written: a match in it may grow
+    let stop = if part.open { held(b[0..whole], b64pad).at } else { none } // may be a secret key, or a private key's line
+    // the line being written may be drawn over (\r): the text may go on from its start too
+    let line: u64 = if !live {
+        0
+    } else if awl.zig.last_index_of_scalar(b, '\n') is .Some(x) {
+        x + 1
+    } else {
+        0
+    }
+    let sure: Option<u64> = .None
+    let shows: Option<u64> = if part.from == 0 { .Some(0) } else { .None }
+    let w: u64 = 0
+    let i: u64 = 0
+    // the two bytes before b[i] as they were (b[w..] is being overwritten behind us)
+    let p1: u8 = ' '
+    let p2: u8 = ' '
+    let near: u64 = 0 // an AWS key id ended just before: its secret key may follow, up to here
+    let maybe = part.near // the same, for one that is not in `b`
+    let from = part.from
+    let after: u64 = 0 // another escape sequence (a cursor move) ended here: a word starts
+    let dead: [u64; 23] = [0; 23]
+    loop {
+        if live && shows is .None && i >= from { shows = .Some(w) }
+        if i == b.len() { break }
+        let c = b[i]
+        if live && sure is .None && (i >= stop || (i >= word_at && (i == after || starts_after(p2, p1)) && may_start(b, i)) || (part.open && c == '-' && opens(b, i, b[0..w], line))) {
+            sure = .Some(end_from(b[0..w]))
+        }
+        if esc(c) {
+            let n = skip(b, i) - i
+            if n > 0 { // color codes: a word starts after them
+                awl.zig.copy_within(mut b, w, i, n)
+                w += n
+                i += n
+                p1 = ' '
+                p2 = ' '
+                continue
+            }
+            after = i + code_len(b[i..])
+        }
+        if c == '-' || i < near || (live && i < maybe) || awl.zig.is_alphabetic(c) {
+            let start = i == after || starts_after(p2, p1)
+            let inside = p1 == '/' || p1 == '+' || p1 == '=' // in a longer base64 run or a path: no secret key starts here
+            if live && i < maybe && start && !inside {
+                if aws_secret(b, i) is .Some(end) { // in doubt it is passed over, not replaced: a replaced line is no private key's
+                    from = std.num.max(from, end)
+                    shows = .None
+                    maybe = end + 160
+                }
+            }
+            let found: Option<Match> = if c == '-' {
+                pem(b, i, b[0..w])
+            } else if start {
+                match_(b, i, i < near && !inside, mut dead)
+            } else {
+                .None
+            }
+            if found is .Some(m) {
+                if live && sure is .None && m.end > word_at { sure = .Some(end_from(b[0..w])) }
+                p2 = b[m.end - 2]
+                p1 = b[m.end - 1]
+                w -= m.back
+                if live {
+                    if shows is .Some(x) {
+                        shows = .Some(std.num.min(x, w))
+                    } else if m.end > from {
+                        shows = .Some(w)
+                    }
+                }
+                awl.zig.copy_within(mut b, w, i, m.keep) // the name before a secret key
+                w += m.keep
+                awl.zig.copy(mut b[w..w + marker.len()], marker)
+                w += marker.len()
+                i = m.end
+                r.hits += 1
+                r.kinds = r.kinds | (1u8 << m.kind)
+                if m.kind == 1 { near = i + 160 }
+                continue
+            }
+        }
+        b[w] = c
+        w += 1
+        i += 1
+        p2 = p1
+        p1 = c
+    }
+    r.len = w
+    r.start = shows ?? w
+    r.sure = if sure is .Some(x) {
+        x
+    } else if part.open {
+        end_from(b[0..w])
+    } else {
+        w
+    }
+    r
+}
+
+/// The credential ends at `end`. `keep`: bytes at its start copied as they are (a secret key's name), the rest replaced.
+/// `back`: bytes before it that go too (a private key's lines, found at their END line).
+@derive(Copy, Eq)
+priv struct Match {
+    end: u64
+    kind: u8
+    keep: u64 = 0
+    back: u64 = 0
+}
+
+/// The kinds of byte a `Tok` takes (Zig: its `ok` function).
+priv const C_ALNUM: u8 = 0
+priv const C_B64URL: u8 = 1
+priv const C_WORD: u8 = 2
+/// `Tok.need`
+priv const N_ANY: u8 = 0
+priv const N_DIGIT: u8 = 1
+priv const N_STRETCH: u8 = 2
+
+/// A prefix (`heads[k]` for `toks[k]`: a `const` struct cannot hold bytes), then `min` or more bytes of `ok`. `need`: a digit among them, or a stretch without a dash of
+/// 20 or more holding one: sk-proj-…, sk-ant-api03-…, sk-or-v1-<hex> have it, "sk-learn-model-selection" not.
+@derive(Copy, Eq)
+priv struct Tok {
+    min: u8
+    kind: u8
+    ok: u8 = 0
+    need: u8 = 0
+}
+priv const toks: [Tok; 21] = [
+    Tok { min: 35, kind: 3, ok: C_B64URL }, // AIza: Google API key
+    Tok { min: 20, kind: 3 }, // sk_live_: Stripe: secret and restricted keys, live and test
+    Tok { min: 20, kind: 3 }, // sk_test_
+    Tok { min: 20, kind: 3 }, // rk_live_
+    Tok { min: 20, kind: 3 }, // rk_test_
+    Tok { min: 20, kind: 6, ok: C_B64URL }, // glpat-: GitLab
+    Tok { min: 30, kind: 6 }, // hf_: Hugging Face
+    Tok { min: 36, kind: 6 }, // npm_
+    Tok { min: 22, kind: 2, ok: C_WORD }, // github_pat_
+    Tok { min: 20, kind: 3, ok: C_B64URL, need: N_STRETCH }, // sk-
+    Tok { min: 36, kind: 2 }, // ghp_
+    Tok { min: 36, kind: 2 }, // gho_
+    Tok { min: 36, kind: 2 }, // ghu_
+    Tok { min: 36, kind: 2 }, // ghs_
+    Tok { min: 36, kind: 2 }, // ghr_
+    Tok { min: 10, kind: 4, ok: C_B64URL, need: N_DIGIT }, // xoxa-
+    Tok { min: 10, kind: 4, ok: C_B64URL, need: N_DIGIT }, // xoxb-
+    Tok { min: 10, kind: 4, ok: C_B64URL, need: N_DIGIT }, // xoxp-
+    Tok { min: 10, kind: 4, ok: C_B64URL, need: N_DIGIT }, // xoxo-
+    Tok { min: 10, kind: 4, ok: C_B64URL, need: N_DIGIT }, // xoxs-
+    Tok { min: 10, kind: 4, ok: C_B64URL, need: N_DIGIT }, // xoxr-
+]
+
+/// What a credential starts with; after a color code it ends the key before it. The first 21 are the prefixes of `toks`, in its order.
+priv const heads: [[u8]; 28] = [
+    "AIza", "sk_live_", "sk_test_", "rk_live_", "rk_test_", "glpat-", "hf_", "npm_", "github_pat_", "sk-",
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-",
+    "AKIA", "ASIA", "eyJ", "-----BEGIN ", "aws_secret", "AWS_SECRET", "SecretAccessKey",
+]
+/// The bytes they start with.
+priv fn first(c: u8) -> bool {
+    c == 'A' || c == 's' || c == 'r' || c == 'g' || c == 'h' || c == 'n' || c == 'x' || c == 'e' || c == '-' || c == 'a' || c == 'S'
+}
+
+// Per shape, how far a failed match read (Zig: `Dead`, toks.len + 2 of them). A start before that is in the
+// same run of key bytes, so it has less of what was missing and fails too: not read again, which keeps
+// "sk-sk-sk-…" linear.
+priv const DEAD_JWT: u64 = 21
+priv const DEAD_NAMED: u64 = 22
+
+priv fn tok_run(s: [u8], from: u64, max: u64, cl: u8) -> Run {
+    if cl == C_B64URL {
+        run(s, from, max, b64url)
+    } else if cl == C_WORD {
+        run(s, from, max, word)
+    } else {
+        run(s, from, max, awl.zig.is_alphanumeric)
+    }
+}
+
+priv fn match_(b: [u8], i: u64, near: bool, mut dead: [u64]) -> Option<Match> {
+    if near {
+        if aws_secret(b, i) is .Some(end) { return .Some(Match { end, kind: 1 }) }
+    }
+    if first(b[i]) {
+        for t in 0..toks.len() {
+            let k = toks[t]
+            let p = heads[t]
+            if p[0] != b[i] || i < dead[t] { continue }
+            let from = lit(b, i, p) ?? continue
+            let r = tok_run(b, from, b.len(), k.ok)
+            if r.n >= k.min.to_u64() {
+                let has = if k.need == N_ANY {
+                    true
+                } else if k.need == N_DIGIT {
+                    r.digit
+                } else {
+                    stretch(b, from)
+                }
+                if has { return .Some(Match { end: r.end, kind: k.kind }) }
+            }
+            dead[t] = r.next
+        }
+        if b[i] == 'A' {
+            if aws_id(b, i) is .Some(end) { return .Some(Match { end, kind: 1 }) }
+        }
+        if b[i] == 'e' && i >= dead[DEAD_JWT] {
+            let d = dead[DEAD_JWT]
+            let got = jwt(b, i, mut d)
+            dead[DEAD_JWT] = d
+            if got is .Some(end) { return .Some(Match { end, kind: 5 }) }
+        }
+    }
+    // any word: MY_AWS_SECRET_ACCESS_KEY=
+    if awl.zig.is_alphabetic(b[i]) && i >= dead[DEAD_NAMED] {
+        let d = dead[DEAD_NAMED]
+        let got = aws_named(b, i, mut d)
+        dead[DEAD_NAMED] = d
+        return got
+    }
+    .None
+}
+
+/// A word starts after these two bytes; `\n` in JSON text (a resumed session) is no part of one.
+priv fn starts_after(p2: u8, p1: u8) -> bool {
+    !word(p1) || (p2 == '\\' && (p1 == 'n' || p1 == 't' || p1 == 'r'))
+}
+priv fn word(c: u8) -> bool {
+    awl.zig.is_alphanumeric(c) || c == '_'
+}
+priv fn b64url(c: u8) -> bool {
+    word(c) || c == '-'
+}
+priv fn b64(c: u8) -> bool {
+    awl.zig.is_alphanumeric(c) || c == '+' || c == '/'
+}
+/// A byte a key can hold: a cut through a run of these may have cut a key in two.
+pub fn key_byte(c: u8) -> bool {
+    b64url(c) || b64(c) || c == '.' || c == '='
+}
+
+/// ESC as output has it, and as JSON text, scripts and `cat -v` write it.
+priv const escs: [[u8]; 9] = ["\x1b", "\\u001b", "\\u001B", "\\x1b", "\\x1B", "\\033", "\\e", "\\E", "^["]
+priv fn esc(c: u8) -> bool {
+    c == 0x1b || c == '\\' || c == '^'
+}
+priv fn param(c: u8) -> bool {
+    awl.zig.is_digit(c) || c == ';' || c == ':' || c == '?'
+}
+/// The bytes of the color code `s` starts with (ESC [ 32 m; ESC ( B, which `tput sgr0` prints before one); 0: none.
+priv fn code_len(s: [u8]) -> u64 {
+    for e in escs {
+        if awl.zig.starts_with(s, e) {
+            if awl.zig.starts_with(s[e.len()..], "(B") { return e.len() + 2 }
+            if s.len() == e.len() || s[e.len()] != '[' { continue }
+            let n = e.len() + 1
+            while n < s.len() && param(s[n]) { n += 1 }
+            return if n < s.len() && awl.zig.is_alphabetic(s[n]) { n + 1 } else { 0 }
+        }
+    }
+    0
+}
+/// `s` is the start of a color code that goes on after it.
+priv fn code_cut(s: [u8]) -> bool {
+    if s.len() > 0 && !esc(s[0]) { return false }
+    for e in escs {
+        if s.len() <= e.len() {
+            if awl.zig.starts_with(e, s) { return true }
+        } else if awl.zig.starts_with(s, e) {
+            if s[e.len()] == '(' && s.len() == e.len() + 1 { return true }
+            if s[e.len()] == '[' {
+                for k in e.len() + 1..s.len() {
+                    if !param(s[k]) { return false }
+                }
+                return true
+            }
+        }
+    }
+    false
+}
+/// The first byte at or after `i` that is no part of a color code. Only what leaves the cursor where it is
+/// (m, K, `(B`): after a move the text goes on somewhere else.
+priv fn skip(s: [u8], i: u64) -> u64 {
+    let j = i
+    while j < s.len() && esc(s[j]) {
+        let n = code_len(s[j..])
+        if n == 0 { break }
+        let last = s[j + n - 1]
+        if last != 'm' && last != 'K' && last != 'B' { break }
+        j += n
+    }
+    j
+}
+/// Past `p` at `from`, color codes in it aside; none: something else is there.
+priv fn lit(s: [u8], from: u64, p: [u8]) -> Option<u64> {
+    let j = from
+    for c in p {
+        j = skip(s, j)
+        if j >= s.len() || s[j] != c { return .None }
+        j += 1
+    }
+    .Some(j)
+}
+/// The first place where `p` is, color codes in it aside.
+pub fn find(s: [u8], p: [u8]) -> Option<u64> {
+    for i in 0..s.len() {
+        if s[i] == p[0] && lit(s, i, p) is .Some(_) { return .Some(i) }
+    }
+    .None
+}
+/// The one of `heads` that is at `i` (its index).
+priv fn head(s: [u8], i: u64) -> Option<u64> {
+    if !first(s[i]) { return .None }
+    for k in 0..heads.len() {
+        let h = heads[k]
+        if h[0] == s[i] && lit(s, i, h) is .Some(_) { return .Some(k) }
+    }
+    .None
+}
+
+/// `n` bytes of a kind in a row, color codes among them aside: the last one ends at `end`; `next` is what stopped it.
+@derive(Copy, Eq)
+priv struct Run {
+    end: u64
+    next: u64
+    n: u64 = 0
+    digit: bool = false
+}
+priv fn run(s: [u8], from: u64, max: u64, ok: fn(u8) -> bool) -> Run {
+    let r = Run { end: from, next: from }
+    while r.n < max {
+        r.next = skip(s, r.end)
+        if r.next == s.len() || !ok(s[r.next]) { break }
+        if (r.next > r.end || s[r.next] == '-') && head(s, r.next) is .Some(_) { break } // another key, in a color of its own; BEGIN also without
+        r.digit = r.digit || awl.zig.is_digit(s[r.next])
+        r.end = r.next + 1
+        r.n += 1
+    }
+    r
+}
+priv fn stretch(s: [u8], from: u64) -> bool {
+    let i = from
+    loop {
+        let r = run(s, i, s.len(), word)
+        if r.n >= 20 && r.digit { return true }
+        i = lit(s, r.end, "-") ?? return false
+    }
+}
+
+/// Where the key bytes that run up to the end of `s` start, with the color codes among and after them, a code
+/// cut short by the end included. `n`: how many.
+@derive(Copy, Eq)
+priv struct Held {
+    at: u64
+    n: u64
+}
+priv fn held(s: [u8], ok: fn(u8) -> bool) -> Held {
+    let at = s.len()
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if esc(s[i]) {
+            let j = skip(s, i)
+            if j > i {
+                i = j
+                continue
+            }
+            if code_cut(s[i..]) { return Held { at: std.num.min(at, i), n } }
+        }
+        if !ok(s[i]) {
+            at = s.len()
+            n = 0
+        } else {
+            if n == 0 { at = i }
+            n += 1
+        }
+        i += 1
+    }
+    Held { at, n }
+}
+/// Output cut short (a long command's kept head and tail, a long line) may cut a key in two, and
+/// neither half matches a shape: the key bytes that run up to the end of `s` (at most 1024) go with
+/// what was cut. Returns how many bytes that is.
+pub fn edge(on: bool, s: [u8]) -> u64 {
+    if !on { return 0 }
+    let h = held(s, key_byte)
+    if h.n > 1024 { 1024 } else { s.len() - h.at }
+}
+/// The same for what is kept after a cut: the bytes at the start of `s` that may be the rest of a key.
+pub fn lead(on: bool, s: [u8]) -> u64 {
+    let i = code_rest(s)
+    while on {
+        let r = run(s, i, 1024, key_byte)
+        if r.next == i || r.n == 1024 || r.next == s.len() || !key_byte(s[r.next]) { return r.end }
+        i = r.next // the second eyJ of a JWT, in a color of its own
+    }
+    0
+}
+/// The bytes at the start of `s` that are the rest of a color code cut in two ("[32m", "001b[1;32m", ";32m").
+priv fn code_rest(s: [u8]) -> u64 {
+    if awl.zig.starts_with(s, "(B") { return 2 }
+    let i: u64 = 0
+    while i < std.num.min(s.len(), 5) && awl.zig.is_alphanumeric(s[i]) { i += 1 }
+    while i < std.num.min(s.len(), 7) && s[i] == '[' { i += 1 }
+    if i == 0 || s[i - 1] != '[' { i = 0 }
+    while i < s.len() && param(s[i]) { i += 1 }
+    if i > 0 && i < s.len() && (s[i] == 'm' || s[i] == 'K') { i + 1 } else { 0 }
+}
+/// `s` holds a run of key bytes as long as a key's.
+pub fn key_like(s: [u8]) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let r = run(s, i, 20, key_byte)
+        if r.n == 20 { return true }
+        i = r.end + 1
+    }
+    false
+}
+/// The last private key's BEGIN that starts before `end`.
+priv fn last_head(s: [u8], end: u64) -> Option<u64> {
+    let i = end
+    while i > 0 {
+        i -= 1
+        if s[i] == '-' && pem_head(s, i) is .Some(_) { return .Some(i) }
+    }
+    .None
+}
+/// What `pem` finds at the dash at `i` may change with what follows `s`: a BEGIN line cut short, or a private key
+/// that goes on to the end of `s` by either way its text is read. `before`: as for `pem`.
+/// `line`: where the last line starts; one that goes on into it is open too, as that line may be drawn over.
+priv fn opens(s: [u8], i: u64, before: [u8], line: u64) -> bool {
+    let p: [u8] = "-----BEGIN "
+    let from: u64 = if pem_head(s, i) is .Some(f) {
+        f
+    } else {
+        return if lit(s, i, p) is .Some(h) { line_open(s, h, "PRIVATE KEY-----") } else { to_end(s, i, p) }
+    }
+    let nexts: [u64; 2] = [pem_body(s, from, line_start(before)).next, pem_text(s, from).next]
+    for next in nexts {
+        if i < line && next >= line { return true }
+        if lit(s, next, "-----END ") is .Some(e) { return line_open(s, e, "-----") }
+        if to_end(s, next, "-----END ") || next + 1 == s.len() || (next + 48 >= s.len() && next >= code_at(s)) { return true } // "name." and "name.pem" are not the same
+    }
+    false
+}
+/// Where a color code starts that the end of `s` cuts short; s.len: none.
+priv fn code_at(s: [u8]) -> u64 {
+    let i = s.len().saturating_sub(48)
+    while i < s.len() {
+        if esc(s[i]) && code_cut(s[i..]) { break }
+        i += 1
+    }
+    i
+}
+/// The word being written at `i` starts like a key (`heads`), or is too short to tell.
+priv fn may_start(s: [u8], i: u64) -> bool {
+    if s[i] == '-' || !first(s[i]) { return false } // a dash: `opens`
+    for h in heads {
+        if h[0] == s[i] && (lit(s, i, h) is .Some(_) || to_end(s, i, h)) { return true }
+    }
+    false
+}
+/// `pem_line` finds no `p`, but may once more of the line is there.
+priv fn line_open(s: [u8], from: u64, p: [u8]) -> bool {
+    let j = from
+    for _ in 0..54 + p.len() {
+        j = skip(s, j)
+        if j == s.len() || code_cut(s[j..]) { return pem_line(s, from, p) is .None }
+        if s[j] == '\n' || s[j] == '\\' { return false }
+        j += 1
+    }
+    false
+}
+/// From `i` on `s` has nothing but color codes and the first part of `p`, cut short by its end.
+priv fn to_end(s: [u8], i: u64, p: [u8]) -> bool {
+    let j = i
+    for c in p {
+        j = skip(s, j)
+        if j == s.len() || code_cut(s[j..]) { return true }
+        if s[j] != c { return false }
+        j += 1
+    }
+    false
+}
+/// Where the rest of a private key that `s` may start with stops; s.len: it may go on after `s`.
+pub fn pem_rest(s: [u8]) -> u64 {
+    let next = pem_body(s, code_rest(s), "").next
+    if to_end(s, next, "-----END ") { s.len() } else { next }
+}
+
+/// What `stub` gives: `line` stands for what goes, `from` is where the rest starts.
+pub struct Stub {
+    pub line: Vec<u8>
+    pub from: u64
+}
+/// Text is to be dropped before `at`, inside a private key: `line` stands for what goes, a BEGIN line with what the
+/// key's lines have before them and enough base64 to count as a key (at most `stub_max` long), and `from` is where
+/// the rest starts, at a line break. Near its BEGIN (its header lines may be there) the key stays whole: no `line`, and
+/// `from` is before `at`. No `line` either where the key ends before `from`. None: `at` is in no key. What the line has before BEGIN may be another key's text.
+pub fn stub(on: bool, s: [u8], at: u64) -> Option<Stub> {
+    if !on { return .None }
+    // a BEGIN after `at` in its line counts: what the line has before it is needed
+    let i = last_head(s, awl.zig.index_of_scalar_pos(s[0..std.num.min(s.len(), at + 256)], at, '\n') ?? at) ?? return .None
+    let end = if opens(s, i, s[0..i], 0) {
+        s.len()
+    } else {
+        let m = pem(s, i, s[0..i]) ?? return .None
+        m.end
+    }
+    if end <= at { return .None }
+    let p = line_start(s[0..i])
+    let start = i - p.len()
+    let ph = pem_head(s, i) ?? return .None
+    if at < ph + 256 && at <= start + stub_max { return .Some(Stub { line: [], from: start }) }
+    let br = awl.zig.index_of_scalar_pos(s, at, '\n') ?? s.len()
+    let from = std.num.min(br, awl.zig.index_of_pos(s, at, "\\n") ?? br)
+    if from >= end { return .Some(Stub { line: [], from }) } // nothing of the key is left; a stub would take what follows for it
+    let plain = pem_text(s, ph).next > at // else a color code stops that walk at the stub too
+    let line: Vec<u8> = p.to_vec()
+    for c in b"-----BEGIN " { line.push(c) }
+    for c in b"PRIVATE KEY-----" { line.push(c) }
+    for _ in 0..32 { line.push('A') }
+    if !plain {
+        for c in b"\x1b[m" { line.push(c) }
+    }
+    .Some(Stub { line, from })
+}
+pub const stub_max: u64 = 1024
+
+/// `pem_body` and `pem_text`: `end`: past the last base64 byte, `n`: how many, `next`: what stopped it.
+@derive(Copy, Eq)
+priv struct Body {
+    end: u64
+    n: u64
+    next: u64
+}
+/// The private key text from `from` on, up to END or the first byte that is none of it: base64, line breaks,
+/// JSON's \n, header lines ("DEK-Info: AES-128-CBC,…"), and what each line has before it, as the BEGIN line has
+/// `p`. A last line that is prose, a path or another key is no part of it.
+priv fn pem_body(s: [u8], from: u64, p: [u8]) -> Body {
+    let end = from
+    let n: u64 = 0
+    let line = from // this line's text starts here; `end` and `n` before it:
+    let line_end = from
+    let line_n: u64 = 0
+    let headers = true // no line of base64 yet: header lines may come
+    let colon = false // this line has one: it is a header
+    let j = from
+    loop {
+        let color = skip(s, j) > j
+        j = skip(s, j)
+        if j == s.len() { return Body { end, n, next: j } }
+        let c = s[j]
+        let br: u64 = if c == '\n' {
+            1
+        } else if awl.zig.starts_with(s[j..], "\\n") {
+            2
+        } else {
+            0
+        }
+        if br > 0 {
+            headers = headers && (n == line_n || colon)
+            colon = false
+            line = line_text(s, j + br, p)
+            line_end = end
+            line_n = n
+            j = line - 1
+        } else if b64pad(c) {
+            if color {
+                if head(s, j) is .Some(h) {
+                    if awl.zig.index_of_any(heads[h], "-_") is .Some(_) { break } // another key, in a color of its own; AKIA or eyJ is in base64 by chance
+                }
+            }
+            n += 1
+            end = j + 1
+        } else if c == '\r' {
+        } else if c == ':' || c == ',' {
+            if headers { colon = true } else { break }
+        } else if c == '-' {
+            if lit(s, j, "-----END ") is .Some(_) || head(s, j) is .Some(_) { break }
+        } else if c == '\\' {
+            if code_len(s[j..]) > 0 { break }
+        } else if c == ' ' {
+            if j == 0 || s[j - 1] != ':' { break }
+        } else {
+            break
+        }
+        j += 1
+    }
+    let c = s[j]
+    let other = if c == '.' || c == '_' || c == ':' {
+        line > from && j + 1 < s.len() && word(s[j + 1]) // a file's name, not "..."
+    } else if c == ' ' || c == ',' {
+        false
+    } else {
+        return Body { end, n, next: j }
+    }
+    if other || n - line_n < 32 || head(s, line) is .Some(_) {
+        end = line_end
+        n = line_n
+    }
+    Body { end, n, next: j }
+}
+priv fn b64pad(c: u8) -> bool {
+    b64(c) || c == '='
+}
+
+/// What the line that `s` ends in has so far (its last 256 bytes): "     1\t" (cat -n), "key.pem:1:" (grep -n), "+".
+priv fn line_start(s: [u8]) -> [u8] {
+    let p = s[s.len().saturating_sub(256)..]
+    let a: u64 = if awl.zig.last_index_of_scalar(p, '\n') is .Some(i) { i + 1 } else { 0 }
+    let b: u64 = if awl.zig.last_index_of(p, "\\n") is .Some(i) { i + 2 } else { 0 } // JSON text
+    p[std.num.max(a, b)..]
+}
+/// Where the text of the line at `i` starts, after what it has like `p`, or like `p` after its last quote (JSON text).
+priv fn line_text(s: [u8], i: u64, p: [u8]) -> u64 {
+    let j = like(s, i, p)
+    if awl.zig.last_index_of_scalar(p, '"') is .Some(q) { std.num.max(j, like(s, i, p[q + 1..])) } else { j }
+}
+/// Past what `s` at `i` has in common with `p`: any number is like any other, blanks and marks count for nothing.
+priv fn like(s: [u8], i: u64, p: [u8]) -> u64 {
+    let j = marks(s, i)
+    let k = marks(p, 0)
+    while j < s.len() && k < p.len() {
+        if awl.zig.is_digit(s[j]) && awl.zig.is_digit(p[k]) {
+            while j < s.len() && awl.zig.is_digit(s[j]) { j += 1 }
+            while k < p.len() && awl.zig.is_digit(p[k]) { k += 1 }
+        } else if s[j] == p[k] {
+            j += 1
+            k += 1
+        } else {
+            break
+        }
+        j = marks(s, j)
+        k = marks(p, k)
+    }
+    j
+}
+/// Past the blanks, color codes and marks at `i`: a diff's + - < >, a quote's > |, the : or - after a line's number.
+priv fn marks(s: [u8], i: u64) -> u64 {
+    let j = i
+    loop {
+        j = skip(s, j)
+        if j == s.len() { return j }
+        let c = s[j]
+        if c == ' ' || c == '\t' || c == '+' || c == '<' || c == '>' || c == '|' || c == ':' {
+            j += 1
+        } else if c == '-' {
+            if lit(s, j, "-----END ") is .Some(_) || lit(s, j, "-----BEGIN ") is .Some(_) { return j }
+            j += 1
+        } else if c == '\\' {
+            if awl.zig.starts_with(s[j..], "\\t") { j += 2 } else { return j }
+        } else {
+            return j
+        }
+    }
+}
+
+/// The lines at the end of `s` that are a private key's if an END line follows, its BEGIN not in view (`tail key.pem`):
+/// each ends with 48 or more bytes of base64, the last one with any number. None: no such line.
+priv fn pem_lines(s: [u8]) -> Option<u64> {
+    let near = s.len().saturating_sub(256) // the END line's start
+    let nl = awl.zig.last_index_of_scalar(s[near..], '\n') ?? return .None
+    pem_up(s, near + nl)
+}
+/// The start of the lines that an END line still to come would take along, whatever the last line of `s`, which
+/// is not whole, turns into; s.len: none.
+priv fn end_from(s: [u8]) -> u64 {
+    let nl = awl.zig.last_index_of_scalar(s, '\n') ?? return s.len()
+    let at = pem_up(s, nl) ?? return s.len()
+    if awl.zig.last_index_of_scalar(s[0..at], '\n') is .Some(i) { i + 1 } else { 0 }
+}
+/// `pem_lines` for the lines up to the line end at `end`.
+priv fn pem_up(s: [u8], end: u64) -> Option<u64> {
+    let e = end
+    let at: Option<u64> = .None
+    let short: Option<u64> = .None // the last line, when it is short: it counts with one before it
+    loop {
+        let b: u64 = if awl.zig.last_index_of_scalar(s[0..e], '\n') is .Some(i) { i + 1 } else { 0 }
+        let h = held(awl.zig.trim_right(s[b..e], "\r"), b64pad)
+        if h.n >= 48 {
+            at = .Some(b + h.at)
+        } else if at is .None && short is .None && h.n > 0 {
+            short = .Some(b + h.at)
+        } else {
+            return at
+        }
+        if b == 0 { return at }
+        e = b - 1
+    }
+}
+
+priv const KM_BEGIN: str = "-----BEGIN "
+priv const KM_MID: str = "PRIVATE KEY----------END "
+priv const KM_END: str = "PRIVATE KEY-----"
+/// Stands for a key that is left out: `scan` replaces it and counts it. (Zig: `Keys.mark`)
+pub const keys_mark: str = "${KM_BEGIN}${KM_MID}${KM_END}"
+
+/// The private keys in a text, first to last: for one shown in parts (a file's lines, numbered), where a part
+/// may hold too little of the key to know it. `Keys { s: text }`.
+pub struct Keys {
+    pub s: [u8]
+    pub start: u64 = 0
+    /// 0: none looked for yet
+    pub end: u64 = 0
+}
+/// A key that has bytes in s[lo..hi]. `lo` never goes back from call to call.
+pub fn Keys.in_(mut k: Keys, on: bool, lo: u64, hi: u64) -> bool {
+    while on && k.end <= lo && k.start < k.s.len() { k.find() }
+    on && k.start < hi && k.end > lo
+}
+/// It is there in part: the rest is before `lo` or after `hi`.
+pub fn Keys.cut(mut k: Keys, on: bool, lo: u64, hi: u64) -> bool {
+    k.in_(on, lo, hi) && (k.start < lo || k.end > hi)
+}
+priv fn Keys.find(mut k: Keys) {
+    let i = k.end
+    while awl.zig.index_of_scalar_pos(k.s, i, '-') is .Some(at) {
+        if pem(k.s, at, k.s[k.end..at]) is .Some(m) {
+            k.start = at - m.back
+            k.end = m.end
+            return
+        }
+        i = at + 1
+    }
+    k.start = k.s.len()
+    k.end = k.s.len()
+}
+/// Past "-----BEGIN … PRIVATE KEY-----" at `i`.
+priv fn pem_head(s: [u8], i: u64) -> Option<u64> {
+    let from = lit(s, i, "-----BEGIN ") ?? return .None
+    pem_line(s, from, "PRIVATE KEY-----")
+}
+/// Past `p`, on the line that `from` is in and near it.
+priv fn pem_line(s: [u8], from: u64, p: [u8]) -> Option<u64> {
+    let j = from
+    for _ in 0..54 {
+        if lit(s, j, p) is .Some(end) { return .Some(end) }
+        j = skip(s, j)
+        if j == s.len() || s[j] == '\n' || s[j] == '\\' { return .None }
+        j += 1
+    }
+    .None
+}
+
+/// A private key block through the END line that closes its body: prose or a JSON line's closing
+/// quote ends the body, so a later -----END elsewhere in the output is never reached.
+/// A body cut off before END (truncated output) counts with 32 key bytes or more; a header that is
+/// only mentioned is left alone. An END line with no BEGIN takes the key's lines right before it along
+/// (`before`: the text up to `i`).
+priv fn pem(s: [u8], i: u64, before: [u8]) -> Option<Match> {
+    let from: u64 = if pem_head(s, i) is .Some(f) {
+        f
+    } else {
+        let e0 = lit(s, i, "-----END ") ?? return .None
+        let end = pem_line(s, e0, "PRIVATE KEY-----") ?? return .None
+        let up = pem_lines(before) ?? return .None
+        return .Some(Match { end, kind: 0, back: before.len() - up })
+    }
+    let body = pem_body(s, from, line_start(before))
+    if lit(s, body.next, "-----END ") is .Some(e) { return .Some(Match { end: pem_line(s, e, "-----") ?? e, kind: 0 }) }
+    let text = pem_text(s, from) // the longer of the two goes
+    if lit(s, text.next, "-----END ") is .Some(e) { return .Some(Match { end: pem_line(s, e, "-----") ?? e, kind: 0 }) }
+    if std.num.max(body.n, text.n) < 32 { return .None }
+    let j = std.num.max(if body.n < 32 { 0 } else { body.end }, if text.n < 32 { 0 } else { text.end })
+    let more = j + 1 < s.len() && (s[j] == '.' || s[j] == '_') && word(s[j + 1]) // it took the start of another key: the rest goes too
+    .Some(Match { end: if more { run(s, j, s.len(), key_byte).end } else { j }, kind: 0 })
+}
+/// The plain key text from `from` on, whatever its lines look like: base64, line breaks and what header lines have,
+/// up to END, another BEGIN or a byte that is none of it. A last line that starts a file's name or another key is left out.
+priv fn pem_text(s: [u8], from: u64) -> Body {
+    let end = from
+    let n: u64 = 0
+    let lines = false // `end` and `n` before the last line:
+    let line_end = from
+    let line_n: u64 = 0
+    let j = from
+    while j < s.len() {
+        let c = s[j]
+        if c == '\n' {
+            lines = true
+            line_end = end
+            line_n = n
+        } else if c == '\r' || c == ':' || c == ',' {
+        } else if c == '\\' {
+            if code_len(s[j..]) > 0 { break } // a key may follow the color code
+        } else if c == '-' {
+            if lit(s, j, "-----END ") is .Some(_) || lit(s, j, "-----BEGIN ") is .Some(_) { break }
+        } else if c == ' ' {
+            if j == 0 || s[j - 1] != ':' { break }
+        } else {
+            if !b64pad(c) { break }
+            n += 1
+            end = j + 1
+        }
+        j += 1
+    }
+    if lines && j + 1 < s.len() && (s[j] == '.' || s[j] == '_') && word(s[j + 1]) { return Body { end: line_end, n: line_n, next: j } }
+    Body { end, n, next: j }
+}
+
+/// AKIA/ASIA + 16 upper-case letters or digits, then not a word byte.
+priv fn aws_id(s: [u8], i: u64) -> Option<u64> {
+    let from: u64 = if lit(s, i, "AKIA") is .Some(x) {
+        x
+    } else {
+        lit(s, i, "ASIA") ?? return .None
+    }
+    let r = run(s, from, 16, upper_or_digit)
+    if r.n == 16 && (r.end == s.len() || !word(s[r.end])) { .Some(r.end) } else { .None }
+}
+priv fn upper_or_digit(c: u8) -> bool {
+    awl.zig.is_upper(c) || awl.zig.is_digit(c)
+}
+
+/// An AWS secret access key: 40 bytes of base64 with upper and lower case (a hex digest has one),
+/// then no more of it. Where a color code is in it, none after the next code either.
+priv fn aws_secret(s: [u8], i: u64) -> Option<u64> {
+    let r = run(s, i, 40, b64)
+    if r.n < 40 { return .None }
+    let next = if r.end - i == 40 { r.end } else { skip(s, r.end) }
+    if next < s.len() && (word(s[next]) || b64(s[next]) || s[next] == '=') { return .None }
+    let up = false
+    let low = false
+    let j = i
+    while j < r.end {
+        j = skip(s, j)
+        up = up || awl.zig.is_upper(s[j])
+        low = low || awl.zig.is_lower(s[j])
+        j += 1
+    }
+    if up && low { .Some(r.end) } else { .None }
+}
+
+/// A name ending in secret access key, any case, `_` or none (AWS_SECRET_ACCESS_KEY, SecretAccessKey),
+/// then `=` or `:` (quotes and spaces around it), then the key: the name stays.
+priv fn aws_named(s: [u8], i: u64, mut dead: u64) -> Option<Match> {
+    let id = run(s, i, s.len(), word)
+    dead = id.next
+    if !secret_name(s[i..id.end]) { return .None }
+    let v = id.end
+    let set = false
+    let n: u64 = 0 // bytes between the name and the key, escape sequences aside
+    while v < s.len() {
+        let code = code_len(s[v..])
+        if code == 0 {
+            if n == 8 || awl.zig.index_of_scalar(" \t\"'\\:=", s[v]) is .None { break }
+            set = set || s[v] == '=' || s[v] == ':'
+            n += 1
+        }
+        v += std.num.max(code, 1)
+    }
+    if !set { return .None }
+    let end = aws_secret(s, v) ?? return .None
+    .Some(Match { end, kind: 1, keep: v - i })
+}
+priv fn secret_name(s: [u8]) -> bool {
+    if s.len() == 0 { return false }
+    if (s[s.len() - 1] | 0x20) != 'y' { return false } // most words, at once
+    let want: [u8] = "secretaccesskey"
+    let last: [u8; 15] = [0; 15] // the last letters, `_` left out
+    let j: u64 = 0
+    while j < s.len() {
+        j = skip(s, j)
+        if s[j] != '_' {
+            for k in 0..14 { last[k] = last[k + 1] }
+            last[14] = awl.zig.to_lower(s[j])
+        }
+        j += 1
+    }
+    awl.zig.eql(last, want)
+}
+
+/// eyJ….eyJ….… : header and payload are base64url JSON objects, then a signature.
+priv fn jwt(s: [u8], i: u64, mut dead: u64) -> Option<u64> {
+    let a0 = lit(s, i, "eyJ") ?? return .None
+    let a = run(s, a0, s.len(), b64url)
+    dead = a.next
+    let b0 = lit(s, a.end, ".eyJ") ?? return .None
+    let b = run(s, b0, s.len(), b64url)
+    let c0 = lit(s, b.end, ".") ?? return .None
+    let c = run(s, c0, s.len(), b64url)
+    if a.n >= 7 && b.n >= 7 && c.n >= 10 { .Some(c.end) } else { .None }
+}
+
+/// "private key, AWS key" for the kinds in `k`.
+pub fn names(k: u8) -> Vec<u8> {
+    let w: Vec<u8> = []
+    let n: u64 = 0
+    for j in 0..kinds.len() {
+        if (k >> j.to_u8()) & 1 != 0 {
+            if n > 0 {
+                w.push(',')
+                w.push(' ')
+            }
+            let name: [u8] = kinds[j]
+            for c in name { w.push(c) }
+            n += 1
+        }
+    }
+    w
+}

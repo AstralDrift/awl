@@ -390,4 +390,27 @@ pub fn main(init: std.process.Init.Minimal) void {
     }
     }
     done("fmt");
+    if (want("more")) {
+    // ---- std.hash.Wyhash, std.fs.path, std.time.epoch, std.base64 (awl.zig, src/zig_more.blood) ---
+    seed = 41;
+    for (0..40000) |_| {
+        const r = next();
+        const n = if (r % 4 == 0) (r >> 8) % 200 else (r >> 8) % 40;
+        const s = pick(&b1, n, "ab/.c \xff\x00");
+        const sd = next() >> @intCast((r >> 16) % 64);
+        hu(std.hash.Wyhash.hash(sd, s));
+        var w = std.hash.Wyhash.init(sd);
+        const c1 = (r >> 24) % (n + 1);
+        const c2 = c1 + (r >> 32) % (n - c1 + 1);
+        w.update(s[0..c1]); w.update(s[c1..c2]); hu(w.final()); w.update(s[c2..]); hu(w.final());
+        const p = pick(&b2, (r >> 40) % 12, "ab/.");
+        hpart(p, std.fs.path.dirname(p)); hb(std.fs.path.basename(p)); hb(std.fs.path.extension(p)); hb(std.fs.path.stem(p));
+        const secs = next() % 253402300800; // before the year 10000
+        const es = std.time.epoch.EpochSeconds{ .secs = secs };
+        const yd = es.getEpochDay().calculateYearDay(); const md = yd.calculateMonthDay(); const ds = es.getDaySeconds();
+        hu(yd.year); hu(md.month.numeric()); hu(md.day_index + 1); hu(ds.getHoursIntoDay()); hu(ds.getMinutesIntoHour()); hu(ds.getSecondsIntoMinute());
+        hb(std.base64.standard.Encoder.encode(&b4, s));
+    }
+    }
+    done("more");
 }

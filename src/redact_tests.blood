@@ -1,0 +1,633 @@
+namespace awl.redact
+
+
+/// How much of the result is sure when more may follow.
+priv fn settled(s: [u8]) -> u64 {
+    let b = s.to_vec()
+    scan_part(mut b, Part { open: true }).sure
+}
+
+priv fn expect_scan(in_: [u8], want: [u8], hits: u32) -> bool {
+    let b = in_.to_vec()
+    let r = scan(mut b)
+    let ok = awl.zig.eql(b[0..r.len], want) && r.hits == hits
+    if !ok {
+        dbg(std.bytes.to_str(in_) ?? "(not UTF-8)")
+        dbg(std.bytes.to_str(b[0..r.len]) ?? "(not UTF-8)")
+        dbg(std.bytes.to_str(want) ?? "(not UTF-8)")
+        dbg(r.hits)
+    }
+    ok
+}
+
+// The shapes are put together at run time, never written whole (secret scanners flag them).
+priv const PK: str = "PRIVATE KEY-----"
+priv fn aws_id_() -> Vec<u8> { awl.zig.concat(["AK", "IA", "Z3QX7M2LPNW4RTY6"]) }
+priv fn ghp() -> Vec<u8> { awl.zig.concat(["gh", "p_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"]) }
+priv fn sk() -> Vec<u8> { awl.zig.concat(["sk", "-ant-api03-", "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k-Xy_Z"]) }
+priv fn slk() -> Vec<u8> { awl.zig.concat(["xo", "xp-", "2741063-48261957-Zq9VbN3mK7wR"]) }
+priv fn jw() -> Vec<u8> { awl.zig.concat(["ey", "JhbGciOiJIUzI1NiJ9.ey", "JzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"]) }
+priv fn pem_key() -> Vec<u8> {
+    awl.zig.concat(["-----BEGIN OPENSSH ", PK, "\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n-----END OPENSSH ", PK])
+}
+
+test "each shape is replaced; the text around it is kept" {
+    assert expect_scan(awl.zig.concat(["AWS_ACCESS_KEY_ID=", aws_id_(), "\n"]), "AWS_ACCESS_KEY_ID=[REDACTED]\n", 1)
+    assert expect_scan(awl.zig.concat(["token: ", ghp(), " ok"]), "token: [REDACTED] ok", 1)
+    assert expect_scan(awl.zig.concat(["\"", sk(), "\""]), "\"[REDACTED]\"", 1)
+    assert expect_scan(slk(), "[REDACTED]", 1)
+    assert expect_scan(awl.zig.concat(["Bearer ", jw(), "."]), "Bearer [REDACTED].", 1)
+    assert expect_scan(awl.zig.concat(["key:\n", pem_key(), "\nafter"]), "key:\n[REDACTED]\nafter", 1)
+    assert expect_scan(awl.zig.concat([aws_id_(), " ", ghp()]), "[REDACTED] [REDACTED]", 2)
+}
+
+priv fn stripe() -> Vec<u8> { awl.zig.concat(["sk", "_live_", "51HqZ8kL2mN4pR6sT8vW0xY2zA4bC6"]) }
+priv fn google() -> Vec<u8> { awl.zig.concat(["AI", "za", "SyD4kL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k"]) }
+priv fn gitlab() -> Vec<u8> { awl.zig.concat(["gl", "pat-", "x7Kq2LmN4pR6sT8vW0yZ"]) }
+priv fn hf() -> Vec<u8> { awl.zig.concat(["hf", "_", "QzKpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSd"]) }
+priv fn npm() -> Vec<u8> { awl.zig.concat(["np", "m_", "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k"]) }
+priv fn aws_secret_() -> Vec<u8> { awl.zig.concat(["wJalrXUtnFEMI", "/K7MDENG/", "bPxRfiCY", "EXAMPLEKEY"]) }
+
+priv fn all_keys() -> Vec<Vec<u8>> {
+    let v: Vec<Vec<u8>> = []
+    v.push(ghp())
+    v.push(sk())
+    v.push(slk())
+    v.push(jw())
+    v.push(aws_id_())
+    v.push(stripe())
+    v.push(google())
+    v.push(gitlab())
+    v.push(hf())
+    v.push(npm())
+    v
+}
+
+test "a key right after a color code; the code stays" {
+    let all = all_keys()
+    // plain and 256 colors, what grep --color prints, and the codes as JSON text (a resumed session)
+    let codes: [str; 11] = [
+        "\x1b[32m", "\x1b[m", "\x1b[38;5;208m", "\x1b[01;31m\x1b[K", "\\u001b[1;32m", "\\u001B[0m",
+        // as scripts write it, and bold with a 24-bit color for text and ground (the longest in use)
+        "\\x1b[1m", "\\x1B[1m", "\\033[1m", "\\e[1m", "\x1b[1;38;2;255;255;255;48;2;255;255;255m",
+    ]
+    for k in all {
+        for c in codes {
+            assert expect_scan(awl.zig.concat(["key: ", c, k, "\x1b[0m end"]), awl.zig.concat(["key: ", c, "[REDACTED]\x1b[0m end"]), 1)
+        }
+    }
+    assert expect_scan(awl.zig.concat([ghp(), "\x1b[0m\x1b[32m", gitlab()]), "[REDACTED]\x1b[0m\x1b[32m[REDACTED]", 2)
+    // an AWS secret key: its name in color, its value, and both as `jq -C` prints them
+    assert expect_scan(awl.zig.concat(["\x1b[32mMY_AWS_SECRET_ACCESS_KEY\x1b[0m=", aws_secret_()]), "\x1b[32mMY_AWS_SECRET_ACCESS_KEY\x1b[0m=[REDACTED]", 1)
+    assert expect_scan(awl.zig.concat(["aws_secret_access_key=\x1b[32m", aws_secret_()]), "aws_secret_access_key=\x1b[32m[REDACTED]", 1)
+    assert expect_scan(awl.zig.concat(["\x1b[34;1m\"SecretAccessKey\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"", aws_secret_(), "\""]), "\x1b[34;1m\"SecretAccessKey\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"[REDACTED]\"", 1)
+    // no color code: an index or a word before the shape still makes it part of that word
+    let before: [str; 5] = ["a[32m", "x[0]m", "item", "u001b[32m", "32m"]
+    for p in before {
+        let x = awl.zig.concat([p, ghp()])
+        assert expect_scan(x, x, 0)
+    }
+}
+
+priv const grep_on: str = "\x1b[01;31m\x1b[K" // what grep --color=always puts around a match
+priv const grep_off: str = "\x1b[m\x1b[K"
+
+test "a color code inside a key goes with it; the codes around the key stay" {
+    let all = all_keys()
+    for k in all {
+        for cut in 1..k.len() {
+            // the start of the key matched, then its end, as grep prints it and as JSON text has it
+            assert expect_scan(awl.zig.concat(["k=", grep_on, k[0..cut], grep_off, k[cut..], " end"]), awl.zig.concat(["k=", grep_on, "[REDACTED] end"]), 1)
+            assert expect_scan(awl.zig.concat(["k=", k[0..cut], "\\u001b[1m", k[cut..], "\\u001b[0m end"]), "k=[REDACTED]\\u001b[0m end", 1)
+            assert expect_scan(awl.zig.concat(["k=", k[0..cut], "\x1b(B\x1b[m", k[cut..], "\x1b(B\x1b[m"]), "k=[REDACTED]\x1b(B\x1b[m", 1) // tput sgr0
+        }
+    }
+    // both eyJ of a JWT matched
+    let j = jw()
+    assert expect_scan(awl.zig.concat([grep_on, "eyJ", grep_off, j[3..21], grep_on, "eyJ", grep_off, j[24..]]), awl.zig.concat([grep_on, "[REDACTED]"]), 1)
+    // two keys with nothing but codes between them: neither hides the other
+    for x in all {
+        for y in all {
+            let n = awl.zig.concat([x, "\x1b[0m\x1b[32m", y])
+            let r = scan(mut n)
+            assert awl.zig.starts_with(n[0..r.len], marker)
+            assert awl.zig.index_of(n[0..r.len], y[y.len() - 6..]) is .None && awl.zig.index_of(n[0..r.len], x[x.len() - 6..]) is .None
+        }
+    }
+    assert expect_scan(awl.zig.concat([gitlab(), "\x1b[0m", pem_key(), "\x1b[0m", sk(), "\x1b[0maws_secret_access_key=", aws_secret_()]), "[REDACTED]\x1b[0m[REDACTED]\x1b[0m[REDACTED]\x1b[0maws_secret_access_key=[REDACTED]", 4)
+    // a cursor move is no color: what follows it is somewhere else on the screen
+    assert expect_scan(awl.zig.concat([ghp(), "\x1b[5Cword"]), "[REDACTED]\x1b[5Cword", 1)
+}
+
+test "a color code inside an AWS secret key's name or its value" {
+    let name: [u8] = "aws_secret_access_key"
+    let secret = aws_secret_()
+    for cut in 1..name.len() {
+        let colored = awl.zig.concat([name[0..cut], grep_on, name[cut..], grep_off, " = [REDACTED]\n"])
+        assert expect_scan(awl.zig.concat([name[0..cut], grep_on, name[cut..], grep_off, " = ", secret, "\n"]), colored, 1)
+    }
+    assert expect_scan(awl.zig.concat([name, "=", secret[0..9], grep_on, secret[9..], grep_off]), awl.zig.concat([name, "=[REDACTED]", grep_off]), 1)
+    assert expect_scan(awl.zig.concat([aws_id_(), ",", secret[0..9], grep_on, secret[9..], grep_off, "\n"]), awl.zig.concat(["[REDACTED],[REDACTED]", grep_off, "\n"]), 2)
+    // a name that only starts like it, colored; forty bytes that only codes put together
+    let s1 = awl.zig.concat(["aws_secret_", grep_on, "access", grep_off, "_keys = ", secret])
+    assert expect_scan(s1, s1, 0)
+    let s2 = awl.zig.concat(["aws_secret_access_key: ", secret[0..20], "\x1b[0m", secret[20..], "\x1b[32mAndMore"])
+    assert expect_scan(s2, s2, 0)
+}
+
+/// `before`, the line, `after` for each line of `key`.
+priv fn wrap_lines(key: [u8], before: [u8], after: [u8]) -> Vec<u8> {
+    let w: Vec<u8> = []
+    let lines = awl.zig.split_scalar('\n')
+    while lines.next(key) is .Some(r) {
+        for c in before { w.push(c) }
+        for c in key[r.a..r.b] { w.push(c) }
+        for c in after { w.push(c) }
+    }
+    w
+}
+
+test "a private key printed in color, whole or cut off" {
+    // a code on each line, as bat and ls-like tools print it
+    let w = wrap_lines(pem_key(), "\x1b[38;5;231m", "\x1b[0m\n")
+    assert expect_scan(w, "\x1b[38;5;231m[REDACTED]\x1b[0m\n", 1)
+    let end = awl.zig.index_of(w, "-----END") ?? 0
+    assert end > 0
+    let cut: [u8] = "\x1b[0m\n\x1b[38;5;231m"
+    assert expect_scan(w[0..end - cut.len()], "\x1b[38;5;231m[REDACTED]", 1)
+    // grep --color -A3 BEGIN
+    let pk = pem_key()
+    assert expect_scan(awl.zig.concat(["-----", grep_on, "BEGIN", grep_off, pk[10..], "\nafter"]), "[REDACTED]\nafter", 1)
+    // grep --color eyJ: a code before what a JWT starts with, in the key's own base64
+    assert expect_scan(awl.zig.concat(["-----BEGIN RSA ", PK, "\nMIIEowIBAAKCAQEA", grep_on, "eyJ", grep_off, "q7Bzq7Bzq7Bz\nq7Bz\n-----END RSA ", PK]), "[REDACTED]", 1)
+    // codes are no key bytes: a header with next to nothing after it stays
+    let mention = awl.zig.concat(["-----BEGIN RSA ", PK, "\x1b[38;5;231m\x1b[38;5;231m\x1b[38;5;231m\x1b[38;5;231m\nMIIE"])
+    assert expect_scan(mention, mention, 0)
+    // one cut off, then a key of another kind: the key is found, its color code too
+    let part = awl.zig.concat(["-----BEGIN RSA ", PK, "\nMIIEowIBAAKCAQEAq7Bzq7Bzq7Bzq7Bzq7Bz\n"])
+    assert expect_scan(awl.zig.concat([part, ghp(), "."]), "[REDACTED]\n[REDACTED].", 2)
+    assert expect_scan(awl.zig.concat([part, jw(), " ", part, google(), ";"]), "[REDACTED]\n[REDACTED] [REDACTED];", 3)
+    assert expect_scan(awl.zig.concat([part, pem_key(), "."]), "[REDACTED]\n[REDACTED].", 2)
+    assert expect_scan(awl.zig.concat([part, "\\u001b[32m", ghp(), "."]), "[REDACTED]\n\\u001b[32m[REDACTED].", 2)
+}
+
+/// `fmt` for each line of a private key, with its number.
+priv fn each_line(key: [u8], fmt: [u8]) -> Vec<u8> {
+    let w: Vec<u8> = []
+    let lines = awl.zig.split_scalar('\n')
+    let n: u64 = 8 // over 10 on the way: the numbers get wider
+    while lines.next(key) is .Some(r) {
+        for c in awl.buf.format(fmt, [.U(n), .S(key[r.a..r.b])]) { w.push(c) }
+        n += 1
+    }
+    w
+}
+priv fn long_key() -> Vec<u8> {
+    awl.zig.concat(["-----BEGIN RSA ", PK, "\n", awl.zigref.rep("MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d\n", 5), "5rS7tU9vQ==\n-----END RSA ", PK])
+}
+
+test "a private key with something before each line: numbers, a path, a diff's marks, indentation" {
+    let fmts: [str; 7] = [
+        "{d:>6}\t{s}\n", // cat -n, nl
+        "{d}:{s}\n", // grep -n, rg -n
+        "conf/server-2.pem:{d}:{s}\n", // grep -rn
+        "\x1b[35mkey.pem\x1b[m\x1b[36m:\x1b[m\x1b[32m{d}\x1b[m\x1b[36m:\x1b[m{s}\n",
+        "{d:>4} | {s}\n",
+        "web-1  | 2026-12-22T10:00:{d}Z {s}\n", // a container's log
+        "{d:>6}\\t{s}\\n", // cat -n as JSON text (a resumed session)
+    ]
+    let two: Vec<Vec<u8>> = []
+    two.push(pem_key())
+    two.push(long_key())
+    for fmt in fmts {
+        for key in two {
+            let s = each_line(key, fmt)
+            let from = awl.zig.index_of(s, "-----BEGIN") ?? 9999
+            let last = (awl.zig.last_index_of(s, "-----") ?? 9999) + 5
+            let want = awl.zig.concat([s[0..from], "[REDACTED]", s[last..]])
+            assert expect_scan(s, want, 1)
+        }
+    }
+    let marks_: [str; 9] = ["+", "-", " ", "    ", "> ", "# ", " * ", "// ", "\t"]
+    for mark in marks_ {
+        for key in two {
+            assert expect_scan(wrap_lines(key, mark, "\n"), awl.zig.concat([mark, "[REDACTED]\n"]), 1)
+        }
+    }
+    // the key in a diff changed, its first and last line did not
+    assert expect_scan(awl.zig.concat([" -----BEGIN RSA ", PK, "\n-MIIEowIBAAKCAQEAq7Bz\n+MIIEowIBAAKCAQEAr8Cz\n -----END RSA ", PK, "\n"]), " [REDACTED]\n", 1)
+    // grep -A: the matched line has :, the others -; a value in quotes, its other lines without the name
+    assert expect_scan(awl.zig.concat(["a.pem:1:-----BEGIN RSA ", PK, "\na.pem-2-MIIEowIBAAKCAQEAq7Bz\na.pem-3-MIIEowIBAAKCAQEAr8Cz\n"]), "a.pem:1:[REDACTED]\n", 1)
+    assert expect_scan(awl.zig.concat(["     3\tKEY=\"-----BEGIN RSA ", PK, "\n     4\tMIIEowIBAAKCAQEAq7Bz\n     5\t-----END RSA ", PK, "\"\n     6\tA=1\n"]), "     3\tKEY=\"[REDACTED]\"\n     6\tA=1\n", 1)
+    assert expect_scan(awl.zig.concat(["{\"content\":\"     1\\t-----BEGIN RSA ", PK, "\\n     2\\tMIIEowIBAAKCAQEAq7Bz\\n     3\\t-----END RSA ", PK, "\\n\"}"]), "{\"content\":\"     1\\t[REDACTED]\\n\"}", 1)
+    // indented YAML; the END line cut off
+    assert expect_scan(awl.zig.concat(["tls:\n  key: |\n    -----BEGIN RSA ", PK, "\n    MIIEowIBAAKCAQEAq7Bz\n    MIIEowIBAAKCAQEAr8Cz\n  port: 80\n"]), "tls:\n  key: |\n    [REDACTED]\n  port: 80\n", 1)
+}
+
+test "the end of a private key whose BEGIN is not in view" {
+    let line: [u8] = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d\n"
+    let end = awl.zig.concat(["-----END RSA ", PK])
+    assert expect_scan(awl.zig.concat(["tail:\n", line, line, "5rS7tU9v==\n", end, "\nnext"]), "tail:\n[REDACTED]\nnext", 1)
+    assert expect_scan(awl.zig.concat(["k.pem:26:", line, "k.pem:27:5rS7tU9v==\nk.pem:28:", end, "\n"]), "k.pem:26:[REDACTED]\n", 1)
+    // coming in: held back until it is clear
+    assert settled(awl.zig.concat(["tail:\n", line, line])) == 6
+    assert settled(awl.zig.concat(["tail:\n", line, line, "5rS7tU9v==\n-----EN"])) == 6
+    // a certificate's end, an END line alone, and base64 that no END line follows
+    let same: Vec<Vec<u8>> = []
+    same.push(awl.zig.concat([line, "-----END CERTIFICATE-----\n"]))
+    same.push(awl.zig.concat([line, "-----END PUBLIC KEY-----\n"]))
+    same.push(awl.zig.concat(["the last line is\n", end, "\n"]))
+    same.push(awl.zig.concat(["ends with:\nabc\n", end, "\n"]))
+    same.push(awl.zig.concat([line, line, "done\n"]))
+    for s in same { assert expect_scan(s, s, 0) }
+}
+
+test "text after a header that is only mentioned stays, with something before each line too" {
+    let h = awl.zig.concat(["-----BEGIN RSA ", PK])
+    let same: Vec<Vec<u8>> = []
+    same.push(awl.zig.concat(["a.py:12:", h, "\nsrc/components/authentication/providers/keys.ts:3:", h, "\n"]))
+    same.push(awl.zig.concat(["# ", h, "\n# This is how the file starts, internationalization aside\n"]))
+    same.push(awl.zig.concat(["  1\t", h, "\n  2\tsrc/components/authentication/providers/keys.ts\n  3\t\n"]))
+    same.push(awl.zig.concat(["+markers = [\"", h, "\",\n+  \"internationalizationinternationalization\"]\n"]))
+    same.push(awl.zig.concat([h, "\n+-----BEGIN CERTIFICATE-----\n+MIIBowIBAAKCAQEAq7BzMIIEowIBAAKCAQEAq7Bz\n+-----END CERTIFICATE-----\n"]))
+    for s in same { assert expect_scan(s, s, 0) }
+}
+
+test "settled and edge: a key or a private key in color is held back whole, wherever it stops" {
+    let a = awl.app.App.new()
+    let all = all_keys()
+    for k in all {
+        for cut in 1..k.len() {
+            let s = awl.zig.concat(["k: ", k[0..cut], grep_on, k[cut..], grep_off])
+            for n in 4..s.len() + 1 {
+                assert settled(s[0..n]) == 3
+                assert edge(a.redact.on, s[0..n]) == n - 3
+            }
+        }
+    }
+    let s = wrap_lines(pem_key(), "\x1b[32m", "\x1b[0m\n")
+    let lo = awl.zig.index_of(s, "\n") ?? 9999
+    let hi = awl.zig.index_of(s, "-----END") ?? 0
+    assert lo < hi
+    for n in lo..hi { assert settled(s[0..n]) == 5 }
+    let rest: [u8] = "\x1b[32m\x1b[0m\n"
+    assert settled(s) == rest.len() + marker.len()
+}
+
+/// What `scan` takes, and what is asked of a text cut short; the shorter of two runs, as another process may hold one up.
+priv fn scan_times(a: awl.app.App, mut b: [u8], p: [u8]) -> [u64; 2] needs { awl.os.Os } {
+    let best: [u64; 2] = [std.u64.MAX; 2]
+    for _ in 0..2 {
+        for part in 0..2 {
+            for i in 0..b.len() { b[i] = p[i % p.len()] }
+            let t0 = awl.sys.now_ns()
+            if part == 0 {
+                let _ = scan(mut b)
+            } else {
+                let _ = edge(a.redact.on, b)
+                let _ = lead(a.redact.on, b)
+                let _ = scan_part(mut b, Part { open: true })
+            }
+            best[part] = std.num.min(best[part], awl.sys.now_ns() - t0)
+        }
+    }
+    best
+}
+
+test "a scan takes time in line with its input, whatever is in it" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let parts: Vec<Vec<u8>> = []
+        let plain: [str; 15] = [
+            "sk-", "eyJ-", "eyJabcdefgh.", "xoxb-", "", "AIza-", "a\x1b[m", "\x1b[m", "sk-\x1b[m", "\\e[1", "y\x1b[1m", "", "-\x1b[m", "-", "-----BEGIN ",
+        ]
+        for p in plain { parts.push(awl.zig.concat([p])) }
+        parts[4] = awl.zig.concat(["gl", "pat-"])
+        parts[11] = awl.zig.concat(["-----BEGIN ", PK, "\n"])
+        let b: Vec<u8> = Vec.filled(1 << 18, 0)
+        let ns_per_ms: u64 = 1000000
+        let ns_per_s: u64 = 1000000000
+        for p in parts {
+            let small = scan_times(a, mut b[0..b.len() / 8], p)
+            let all = scan_times(a, mut b, p)
+            let slack = 20 * ns_per_ms
+            let ok = true
+            for k in 0..2 {
+                ok = ok && all[k] < 2 * ns_per_s // some 20 ms; minutes when each start reads on to the end
+                ok = ok && all[k] < 24 * small[k] + slack // 8 times as long; 64 times when it does
+            }
+            ok = ok && all[1] < 8 * all[0] + slack // some 3 times a plain scan
+            if !ok {
+                dbg(std.bytes.to_str(p) ?? "?")
+                dbg(small[0])
+                dbg(small[1])
+                dbg(all[0])
+                dbg(all[1])
+            }
+            assert ok
+        }
+    }
+}
+
+test "Stripe, Google, GitLab, Hugging Face and npm keys" {
+    assert expect_scan(awl.zig.concat(["STRIPE=", stripe(), " GOOGLE=", google()]), "STRIPE=[REDACTED] GOOGLE=[REDACTED]", 2)
+    let st = stripe()
+    assert expect_scan(awl.zig.concat(["r", st[1..], "\n", gitlab(), "\n", hf(), "\n", npm()]), "[REDACTED]\n[REDACTED]\n[REDACTED]\n[REDACTED]", 4)
+    assert names(0b1001000).eq(b"API key, access token")
+    let same: [str; 2] = ["hf_hub_download huggingface_hub npm_config_cache_folder_for_this_project_build", "sk_live_short AIzaShort glpat-x"]
+    for x in same { assert expect_scan(x, x, 0) }
+}
+
+test "an AWS secret key: after its name, or after a key id" {
+    let secret = aws_secret_()
+    let id = aws_id_()
+    assert expect_scan(awl.zig.concat(["aws_secret_access_key = ", secret, "\n"]), "aws_secret_access_key = [REDACTED]\n", 1)
+    assert expect_scan(awl.zig.concat(["export AWS_SECRET_ACCESS_KEY=", secret]), "export AWS_SECRET_ACCESS_KEY=[REDACTED]", 1)
+    assert expect_scan(awl.zig.concat(["{\"SecretAccessKey\": \"", secret, "\"}"]), "{\"SecretAccessKey\": \"[REDACTED]\"}", 1)
+    assert expect_scan(awl.zig.concat(["MY_AWS_SECRET_ACCESS_KEY=", secret]), "MY_AWS_SECRET_ACCESS_KEY=[REDACTED]", 1)
+    assert expect_scan(awl.zig.concat(["TF_VAR_aws_secret_access_key: ", secret]), "TF_VAR_aws_secret_access_key: [REDACTED]", 1)
+    assert expect_scan(awl.zig.concat(["user,", id, ",", secret, "\n"]), "user,[REDACTED],[REDACTED]\n", 2)
+    assert expect_scan(awl.zig.concat([id, "\n", secret, "."]), "[REDACTED]\n[REDACTED].", 2)
+    // 40 bytes of base64 alone, a hex digest beside a key id, a name with no value: kept
+    let same: Vec<Vec<u8>> = []
+    same.push(awl.zig.concat([secret, " alone"]))
+    same.push(awl.zig.concat([id[0..19], " ", secret]))
+    same.push(awl.zig.concat(["aws_secret_access_key = (unset) secret_access_key"]))
+    for x in same { assert expect_scan(x, x, 0) }
+    // after a key id, the tail of a longer base64 run or a path is not a secret key
+    assert expect_scan(awl.zig.concat([id, " x/", secret, " a+", secret, " =", secret]), awl.zig.concat(["[REDACTED] x/", secret, " a+", secret, " =", secret]), 1)
+    assert expect_scan(awl.zig.concat([id, " 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"]), "[REDACTED] 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", 1)
+}
+
+test "edge: the key bytes at a cut" {
+    let a = awl.app.App.new()
+    let g = ghp()
+    assert edge(a.redact.on, awl.zig.concat(["output: ", g[0..12]])) == 12
+    assert edge(a.redact.on, "done\n") == 0
+}
+
+test "lead: the rest of a key, or of a color code, after a cut" {
+    let a = awl.app.App.new()
+    let j = jw()
+    let s = awl.zig.concat(["x", grep_on, "eyJ", grep_off, j[3..21], grep_on, "eyJ", grep_off, j[24..]])
+    for n in 1..s.len() { assert lead(a.redact.on, s[n..]) == s.len() - n } // and no more than that:
+    assert lead(a.redact.on, " it goes on") == 0
+    assert lead(a.redact.on, "[a, b]") == 0
+    assert lead(a.redact.on, ": 12;") == 0
+    let codes: [str; 6] = ["[32m", "1;32m", ";32m", "u001b[32m", "33[m", "(B"]
+    for c in codes { assert lead(a.redact.on, awl.zig.concat([c, " it goes on"])) == c.len() }
+}
+
+test "settled: half a key at the end, and a private key with no END yet, are held back" {
+    let g = ghp()
+    let pk = pem_key()
+    assert settled(awl.zig.concat(["output: ", g[0..12]])) == 8
+    assert settled("done\n") == 5
+    let end = awl.zig.index_of(pk, "-----END") ?? 0
+    let lo = awl.zig.index_of(pk, "\n") ?? 9999
+    assert lo < end
+    let keyed = awl.zig.concat(["key:\n", pk])
+    for k in lo..end { assert settled(keyed[0..5 + k]) == 5 }
+    assert settled(awl.zig.concat([pk, "\nafter"])) == marker.len() + 1
+    let prose = awl.zig.concat(["-----BEGIN RSA ", PK, "\nis how it starts\n"])
+    assert settled(prose) == prose.len()
+    // a cut at the last line would leave too little of the key to know it
+    let h = awl.zig.concat(["-----BEGIN RSA ", PK, "\n"])
+    assert settled(awl.zig.concat([h, "MIIEowIBAAKCAQEAq7Bz\nq7BzW1xY3z5AaB3d."])) == 0
+    assert settled(awl.zig.concat(["     1\t", h, "     2\tMIIEowIBAAKCAQEA\n   "])) - 7 == 0
+    // JSON text with CRLF and a header line: only the plain walk reads on
+    assert settled(awl.zig.concat(["{\"key\": \"", h[0..h.len() - 1], "\\r\\nX: 4\\r\\nMIIEowIBAAKCAQEA\\r\\n"])) == 9
+}
+
+
+/// The pieces the made-up texts are put together from.
+priv fn pieces() -> Vec<Vec<u8>> {
+    let l: [u8] = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d"
+    let h = awl.zig.concat(["-----BEGIN RSA ", PK])
+    let e = awl.zig.concat(["-----END RSA ", PK])
+    let v: Vec<Vec<u8>> = []
+    v.push(ghp())
+    v.push(sk())
+    v.push(jw())
+    v.push(aws_id_())
+    v.push(aws_secret_())
+    v.push(slk())
+    v.push(h.clone())
+    v.push(h.clone())
+    v.push(e.clone())
+    v.push(e.clone())
+    v.push(l.to_vec())
+    v.push(l.to_vec())
+    v.push(awl.zig.concat([l, "\n"]))
+    v.push(awl.zig.concat([l, "\n"]))
+    v.push(l[0..20].to_vec())
+    let plain: [str; 31] = [
+        "\n", "\n", "\n", "\\n", "\r\n",
+        "\x1b[32m", grep_on, grep_off, "\x1b[20G", "\\u001b[1m", "aws_secret_access_key=", "\"SecretAccessKey\": \"", " ", ": ", ".",
+        "-", "_", "/", "+", "k.pem:12:", "     7\t", "word", "the end is here", "DEK-Info: AES-128-CBC,0A1B", "-----BEGIN CERTIFICATE-----",
+        "\r", "\\033[1m", "-----END ", "", "", "x.",
+    ]
+    for p in plain { v.push(awl.zig.concat([p])) }
+    v[43] = awl.zig.concat(["PRIVATE ", "KEY-----"])
+    v[44] = gitlab()
+    v
+}
+
+test "what is sure of a text cut anywhere is how the scan of the whole starts" {
+    let parts = pieces()
+    assert parts.len() == 46
+    let g = awl.zigref.Lcg { x: 43 }
+    for _ in 0..400 {
+        let text: Vec<u8> = []
+        let count = 1 + g.rnd() % 10
+        for _ in 0..count {
+            let x: [u8] = parts[g.rnd() % parts.len()]
+            for c in x { text.push(c) }
+        }
+        let n = text.len()
+        let whole = text.clone()
+        let all_n = scan(mut whole).len
+        for k in 0..n + 1 {
+            let part = text[0..k].to_vec()
+            let s = scan_part(mut part, Part { open: true })
+            let ok = awl.zig.starts_with(whole[0..all_n], part[0..s.sure])
+            if !ok {
+                dbg(k)
+                dbg(std.bytes.to_str(text) ?? "?")
+                dbg(std.bytes.to_str(whole[0..all_n]) ?? "?")
+                dbg(std.bytes.to_str(part[0..s.sure]) ?? "?")
+            }
+            assert ok
+        }
+    }
+}
+
+test "a PEM block cut off before END runs to the end of the key body" {
+    assert expect_scan(awl.zig.concat(["-----BEGIN RSA ", PK, "\nMIIEowIBAAKCAQEAq7Bz\nq7Bzq7Bzq7Bzq7Bzq7Bz"]), "[REDACTED]", 1)
+    // in JSON text the closing quote ends it, so the line stays valid
+    assert expect_scan(awl.zig.concat(["{\"c\":\"-----BEGIN RSA ", PK, "\\nMIIEowIBAAKCAQEAq7Bzq7Bzq7Bzq7Bz\"}"]), "{\"c\":\"[REDACTED]\"}", 1)
+    // too short to be a key body: a header with a word after it
+    let short = awl.zig.concat(["-----BEGIN RSA ", PK, "\nMIIE"])
+    assert expect_scan(short, short, 0)
+}
+
+test "a private key goes as far as its plain text runs: escaped CRLF headers, a truncation mark, a short last line" {
+    let b1: [u8] = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d"
+    let h = awl.zig.concat(["-----BEGIN RSA ", PK])
+    assert expect_scan(awl.zig.concat(["{\"key\": \"", h, "\\r\\nProc-Type: 4,ENCRYPTED\\r\\nDEK-Info: AES-128-CBC,0A1B\\r\\n\\r\\n", b1, "\\r\\n", b1, "\\r\\n-----END RSA ", PK, "\\r\\n\"}"]), "{\"key\": \"[REDACTED]\\r\\n\"}", 1)
+    assert expect_scan(awl.zig.concat(["key: \"", h, "\n", b1, "...\""]), "key: \"[REDACTED]...\"", 1)
+    assert expect_scan(awl.zig.concat([h, "\n", b1, "\n", b1, "\n", b1, "..."]), "[REDACTED]...", 1)
+    assert expect_scan(awl.zig.concat([h, "\n", b1, "\nXt3pZpMHdjePqWl6DFtK # note"]), "[REDACTED] # note", 1)
+    // a second key cut off right after the first is still found
+    assert expect_scan(awl.zig.concat([h, "\n", b1, "\n", h, "\n", b1, "\n"]), "[REDACTED]\n[REDACTED]\n", 2)
+}
+
+test "a header that is only mentioned is kept, and never reaches a later END" {
+    let same: Vec<Vec<u8>> = []
+    same.push(awl.zig.concat(["the -----BEGIN EC ", PK, " line starts the file"]))
+    same.push(awl.zig.concat(["-----BEGIN RSA ", PK, "\nThis key was rotated, see the vault.\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"]))
+    same.push(awl.zig.concat(["{\"c\":\"-----BEGIN RSA ", PK, "\"}\n{\"c\":\"x -----END CERTIFICATE-----\"}"]))
+    for s in same { assert expect_scan(s, s, 0) }
+    assert expect_scan(awl.zig.concat(["-----BEGIN RSA ", PK, "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,3F17F5316E2BAC89\n\nMIIEowIBAAKC\n-----END RSA ", PK, "\nnext"]), "[REDACTED]\nnext", 1)
+}
+
+test "JSON-escaped text (a resumed session): a key after \\n still starts a word" {
+    assert expect_scan(awl.zig.concat(["\"AWS=x\\n", aws_id_(), "\\n\""]), "\"AWS=x\\n[REDACTED]\\n\"", 1)
+}
+
+test "look-alikes pass unchanged" {
+    let same: Vec<Vec<u8>> = []
+    same.push(awl.zig.concat(["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]))
+    same.push(awl.zig.concat(["123e4567-e89b-12d3-a456-426614174000"]))
+    same.push(awl.zig.concat(["aGVsbG8gd29ybGQgdGhpcyBpcyBhIGJhc2U2NCB0ZXN0IGZpeHR1cmU="]))
+    same.push(awl.zig.concat(["task-runner-configuration-for-the-whole-build disk-usage-report"]))
+    same.push(awl.zig.concat(["sk-learn-model-selection-and-cross-validation"]))
+    same.push(awl.zig.concat(["AKIA_IS_NOT_A_KEY AKIAshort -----BEGIN CERTIFICATE----- -----BEGIN PUBLIC KEY-----"]))
+    same.push(awl.zig.concat(["x", aws_id_()])) // inside a word
+    same.push(awl.zig.concat(["mask-", "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k"])) // "sk-" inside a word
+    same.push(awl.zig.concat(["ghp_short gho_ xoxb-nodigitsatall eyJhbGciOi.notjwt"]))
+    same.push(Vec.new())
+    for s in same { assert expect_scan(s, s, 0) }
+}
+
+test "names lists the kinds found" {
+    assert names(0b101).eq(b"private key, GitHub token")
+}
+
+// ---- not in redact.zig: the port against the Zig code -------------------------------------------
+
+priv fn bit(b: bool) -> u8 {
+    if b { '1' } else { '0' }
+}
+
+/// The pieces of the Zig test, and more: halves of color codes, of shapes and of private keys.
+priv fn more_pieces() -> Vec<Vec<u8>> {
+    let v = pieces()
+    let plain: [str; 49] = [
+        "\x1b[38;5;231m", "\x1b(B", "^[[1m", "\\e[", "\x1b[", "\x1b", "\\", "sk-", "eyJ", "AKIA", "ASIA", "xoxb-", "=", ",", "\"", "Proc-Type: 4,ENCRYPTED", "\t", "> ", "1234",
+        "ABCDEFGHIJ0123456789", "abcdefghijklmnopqrstuvwxyz0123456789ABCD", "SecretAccessKey", "AWS_SECRET_ACCESS_KEY", ".eyJ", "MIIEowIBAAKCAQEAq7Bz", "", "", "", "", "",
+        "-----BEGIN ", "-----BEGIN OPENSSH ", "github_pat_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "\\x1b[0m", "\x1b[K", "'", "y", "KEY", "_KEY", "5rS7tU9v==\n", "     8\t", "a.pem-2-", "\\t",
+        "", "", "", "", "",
+    ]
+    for i in 0..44 { v.push(awl.zig.concat([plain[i]])) }
+    v[46 + 25] = stripe()
+    v[46 + 26] = google()
+    v[46 + 27] = hf()
+    v[46 + 28] = npm()
+    v[46 + 29] = pem_key()
+    v
+}
+
+/// What scripts/zigref-redact.zig (the same steps around redact.zig) prints for 4000 texts put together
+/// from 90 pieces: the scan of each and its counts, a `scan_part` of it with made-up `Part`s, `edge`,
+/// `lead`, `key_like`, `pem_rest` and `find` on it and on a part of it, a `stub` somewhere in it, and
+/// `Keys.cut` for each of its lines.
+pub fn diff_out() -> Vec<u8> {
+    let a = awl.app.App.new()
+    let parts = more_pieces()
+    let w: Vec<u8> = []
+    let g = awl.zigref.Lcg { x: 43 }
+    for round in 0..4000 {
+        let t: Vec<u8> = []
+        let count = 1 + g.rnd() % 12
+        for _ in 0..count {
+            let p: [u8] = parts[g.rnd() % parts.len()]
+            for c in p { t.push(c) }
+        }
+        let n = t.len()
+        awl.zig.append(mut w, awl.buf.format("#{d}\n", [.U(round)]))
+        let b = t.clone()
+        let r = scan(mut b)
+        awl.zig.append(mut w, b[0..r.len])
+        awl.zig.append(mut w, awl.buf.format("\n{d} {d} {d} {s}\n", [.U(r.len), .U(r.hits.to_u64()), .U(r.kinds.to_u64()), .S(names(r.kinds))]))
+        let open = g.rnd() % 2 == 0
+        let from = if g.rnd() % 3 == 0 { g.rnd() % (n + 1) } else { 0 }
+        let near = if g.rnd() % 4 == 0 { g.rnd() % 200 } else { 0 }
+        let b2 = t.clone()
+        let q = scan_part(mut b2, Part { open, from, near })
+        awl.zig.append(mut w, b2[0..q.len])
+        awl.zig.append(mut w, awl.buf.format("\n{d} {d} {d} {d} {d}\n", [.U(q.len), .U(q.hits.to_u64()), .U(q.kinds.to_u64()), .U(q.start), .U(q.sure)]))
+        let k = g.rnd() % (n + 1)
+        let found: i64 = if find(t, "-----BEGIN") is .Some(i) { i.to_i64() } else { -1 }
+        awl.zig.append(mut w, awl.buf.format("{d} {d} {c} {d} {d} {d} {d} {d}\n", [.U(edge(a.redact.on, t)), .U(lead(a.redact.on, t)), .C(bit(key_like(t))), .U(pem_rest(t)), .I(found), .U(edge(a.redact.on, t[0..k])), .U(lead(a.redact.on, t[k..])), .U(pem_rest(t[k..]))]))
+        let at = g.rnd() % (n + 1)
+        if stub(a.redact.on, t, at) is .Some(s) {
+            awl.zig.append(mut w, awl.buf.format("{d} {d} ", [.U(at), .U(s.from)]))
+            awl.zig.append(mut w, s.line)
+            w.push('\n')
+        } else {
+            awl.zig.append(mut w, awl.buf.format("{d} n\n", [.U(at)]))
+        }
+        let keys = Keys { s: t }
+        let lo: u64 = 0
+        while lo < n {
+            let hi = if awl.zig.index_of_scalar_pos(t, lo, '\n') is .Some(i) { i + 1 } else { n }
+            w.push(bit(keys.cut(a.redact.on, lo, hi)))
+            lo = hi
+        }
+        w.push('\n')
+    }
+    w
+}
+
+
+test "differential: 4000 made-up texts through every public function give what redact.zig gives" {
+    let w = diff_out()
+    assert w.len() == 878083
+    assert awl.zigref.fnv1a(w) == 13738576979474001422
+}
+
+test "off: nothing is held back, no key is looked for" {
+    let a = awl.app.App.new()
+    a.redact.on = false
+    let g = ghp()
+    assert edge(a.redact.on, awl.zig.concat(["output: ", g[0..12]])) == 0
+    assert lead(a.redact.on, g[12..]) == 0
+    let text = awl.zig.concat(["x\n", pem_key(), "\ny"])
+    assert stub(a.redact.on, text, 40) is .None
+    let keys = Keys { s: text }
+    assert !keys.cut(a.redact.on, 2, 30)
+    a.redact.on = true
+    assert keys.cut(a.redact.on, 2, 30)
+    assert keys.start == 2 && keys.end == text.len() - 2
+    assert !keys.cut(a.redact.on, 0, text.len())
+    assert keys_mark.len() == 52
+    assert expect_scan(keys_mark, "[REDACTED]", 1)
+}
+
+test "scan_buf: a Buf redacted in place, a state Buf too, nothing when off" {
+    let a = awl.app.App.new()
+    let b = awl.buf.Buf.init(4096)
+    b.add("key "); b.add(ghp()); b.add(" end")
+    let n = b.len()
+    scan_buf(mut b, false)
+    assert b.len() == n
+    scan_buf(mut b, a.redact.on)
+    assert b.items().eq(b"key [REDACTED] end")
+    a.hooks.captured = ghp()
+    let cap = awl.buf.Buf.init(4096)
+    cap.add(a.hooks.captured)
+    let on = a.redact.on
+    scan_buf(mut cap, on)
+    assert cap.items().eq(b"[REDACTED]")
+}
