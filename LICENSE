@@ -1,15 +1,26 @@
-No Anthropic License v1.0 (NAL)
+AstralDrift License v1.0
 
-This license differs from the Apache License, Version 2.0. It restricts
-use by Anthropic and integration with Anthropic products (Section 11)
-and requires model attribution (Section 10).
+Copyright (c) 2026 AstralDrift
+
+This license is based on the No Anthropic License v1.0, which is based on
+the Apache License, Version 2.0. It is neither of them, and it is not an
+open source license. In short:
+
+   - Individuals may use the Work for anything they do for themselves,
+     self-employed work included, except for an AI Lab. Use for an employer
+     is use by a Company.
+   - Companies may use it only with explicit written permission from
+     AstralDrift (Section 11).
+   - AI Labs, Anthropic among them, may not use it, train on it or have
+     others do so without that permission (Section 11).
+   - Everyone credits AstralDrift (Section 10).
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
    1. Definitions.
 
       "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 11 of this document.
+      and distribution as defined by Sections 1 through 12 of this document.
 
       "Licensor" shall mean the copyright owner or entity authorized by
       the copyright owner that is granting the License.
@@ -22,8 +33,39 @@ and requires model attribution (Section 10).
       otherwise, or (ii) ownership of fifty percent (50%) or more of the
       outstanding shares, or (iii) beneficial ownership of such entity.
 
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
+      "AstralDrift" shall mean the copyright owner of awl, who controls the
+      GitHub account https://github.com/AstralDrift, and his, her or their
+      successors in those rights.
+
+      "Individual" shall mean a natural person who acts for himself or
+      herself, for any purpose, including self-employed paid work for any
+      client, under his or her own name or a trade name. A person who uses
+      the Work as an employee, officer or agent of a Company, or as a
+      contractor working as part of its staff, uses it for that Company.
+
+      "Company" shall mean any Legal Entity or organization that is not an
+      Individual, whether or not it is run for profit, together with the
+      people who act for it.
+
+      "AI Lab" shall mean any Company that develops, trains or offers
+      artificial intelligence models, and every entity that controls it, is
+      controlled by it or is under common control with it, and their
+      successors. Anthropic, PBC is an AI Lab. An Individual is not an AI
+      Lab, also when he or she trains, adapts or shares models.
+
+      "Written Permission" shall mean explicit permission in writing from
+      AstralDrift that names the Company or AI Lab and the use that is
+      allowed. It covers only the entity it names, for the use and time it
+      states. It does not cover that entity's parents, subsidiaries,
+      affiliates, contractors or successors unless it names them. It
+      cannot be transferred, and it ends if an AI Lab that it does not
+      name gains control of that entity. Silence, a reply that does not
+      grant it, a purchase of another product, or a contribution to the
+      Work is not Written Permission.
+
+      "You" (or "Your") shall mean an Individual, or a Company or AI Lab
+      within its Written Permission, exercising permissions granted by
+      this License.
 
       "Source" form shall mean the preferred form for making modifications,
       including but not limited to software source code, documentation
@@ -36,8 +78,14 @@ and requires model attribution (Section 10).
 
       "Work" shall mean the work of authorship, whether in Source or
       Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
+      copyright notice that is included in or attached to the work. The
+      Work includes awl, in every version released under this License:
+      its source code, its programs, its documentation, its tests and
+      its scripts.
+
+      "Outputs" shall mean text, code, commands, records and other
+      results that the Work produces when it is run. AstralDrift claims no
+      ownership of Outputs.
 
       "Derivative Works" shall mean any work, whether in Source or Object
       form, that is based on (or derived from) the Work and for which the
@@ -70,13 +118,16 @@ and requires model attribution (Section 10).
       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
       copyright license to reproduce, prepare Derivative Works of,
       publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
+      Work and such Derivative Works in Source or Object form. You may
+      sublicense only under the terms of this License. The license is
+      irrevocable except as stated in Section 12.
 
    3. Grant of Patent License. Subject to the terms and conditions of
       this License, each Contributor hereby grants to You a perpetual,
       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
+      (except as stated in this section and in Section 12) patent license
+      to make, have made, use, offer to sell, sell, import, and otherwise
+      transfer the Work,
       where such license applies only to those patent claims licensable
       by such Contributor that are necessarily infringed by their
       Contribution(s) alone or by combination of their Contribution(s)
@@ -122,20 +173,19 @@ and requires model attribution (Section 10).
           that such additional attribution notices cannot be construed
           as modifying the License.
 
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
+      You may add Your own copyright statement to Your modifications.
+      The Work and every Derivative Work, as a whole and in each part
+      taken from the Work, may be distributed or made available only
+      under this License, with Sections 10 and 11 unchanged. You may not
+      offer terms that remove, weaken or work around them.
 
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
+   5. Submission of Contributions. Any Contribution intentionally
+      submitted for inclusion in the Work, by anyone, is under this
+      License. Other terms apply only if AstralDrift accepts them in
+      writing. Whoever submits it also grants AstralDrift a perpetual,
+      worldwide, irrevocable, royalty-free, transferable right to use,
+      change, distribute and license it as part of the Work on any terms.
+      The contributor keeps the copyright.
 
    6. Trademarks. This License does not grant permission to use the trade
       names, trademarks, service marks, or product names of the Licensor,
@@ -156,13 +206,14 @@ and requires model attribution (Section 10).
       whether in tort (including negligence), contract, or otherwise,
       unless required by applicable law (such as deliberate and grossly
       negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
+      liable to You or to anyone else who uses the Work for damages,
+      including any direct, indirect, special, incidental, or consequential
+      damages of any character arising as a result of this License or out
+      of the use or inability to use the Work (including but not limited to
+      damages for loss of goodwill, work stoppage, computer failure or
+      malfunction, or any and all other commercial damages or losses), even
+      if such Contributor has been advised of the possibility of such
+      damages.
 
    9. Accepting Warranty or Additional Liability. While redistributing
       the Work or Derivative Works thereof, You may choose to offer,
@@ -175,70 +226,118 @@ and requires model attribution (Section 10).
       incurred by, or claims asserted against, such Contributor by reason
       of your accepting any such warranty or additional liability.
 
-   10. Model attribution.
+   10. Attribution.
 
-      "Model" means the model weights and checkpoints made available
-      under this License, including any modified, quantized, fine-tuned
-      or merged version incorporating those weights.
+      As a condition of all permissions under this License, You must
+      credit the Work as "Powered by awl by AstralDrift". For Derivative
+      Works, use "Based on awl by AstralDrift" and say that the Work was
+      modified. Link the credit to https://github.com/AstralDrift/awl
+      where links are supported.
 
-      As a condition of all permissions under this License, whenever
-      You run the Model or provide access to it, You must credit it as
-      "Powered by [Model Name] by Loyal" using the original model name
-      from the release. For modified versions, use "Based on [Model Name]
-      by Loyal" and identify the modification. Link Loyal to
-      https://loyal.ai where links are supported.
+      (a) In a user interface that runs the Work or shows its Outputs,
+          display the credit legibly while the Work is in use. A single
+          persistent credit suffices for a session.
 
-      (a) In a user interface, display the credit legibly beside the
-          model selector or output while the Model is in use. A single
-          persistent credit suffices for a session. For a command-line
-          tool, print it at startup or with each result.
+      (b) For an API or a hosted service that runs the Work, include the
+          credit in the response headers or metadata and in the
+          documentation. If You also provide a user interface, paragraph
+          (a) applies to that interface.
 
-      (b) For an API, include the credit in each inference response
-          header or metadata and in the API documentation. One credit
-          per stream suffices. If You also provide a user interface,
-          paragraph (a) applies to that interface.
+      (c) For unattended runs without a user interface or API, record the
+          credit in the log or result metadata for each run.
 
-      (c) For unattended runs without a user interface or API, record
-          the credit in the log or result metadata for each run.
+      (d) Include the credit in the documentation of any copy or
+          Derivative Work that You distribute.
 
-      (d) Include the credit in any redistributed Model's documentation
-          and model card, if present. Do not imply endorsement by Loyal.
+      Where You run the Work itself, or a modified copy that You do not
+      offer to others, the name and version that it prints or records
+      satisfy (a) and (c) if You leave them in place. You need not repeat
+      the credit in Outputs. Do not imply that AstralDrift endorses You.
 
-      These obligations apply to private and commercial use, including
-      hosted inference without distribution. Users need not repeat the
-      credit in exported content solely because the Model generated it.
+      Publishing a fork or branch that keeps the Work's README, LICENSE and
+      version history satisfies paragraph (d) and Section 4(b). Passing on
+      an unchanged copy with its LICENSE satisfies paragraph (d).
+      Paragraphs (a) to (c) still apply to whoever runs the Work or a
+      Derivative Work.
 
-   11. Anthropic restrictions.
+   11. Companies and AI Labs.
 
-      "Anthropic" means Anthropic, PBC and its direct and indirect
-      subsidiaries. "Anthropic Products" means any present or future
-      model, product, or service developed or offered by Anthropic,
-      including Claude and Claude Code, regardless of branding or
-      whether accessed directly or through a third party.
+      (a) Individuals need no permission beyond this License. They may use
+          the Work for any purpose, except on behalf of a Company or an AI
+          Lab that has no Written Permission, as paragraph (d) states.
 
-      (a) No permission is granted to Anthropic under this License.
-          Anthropic may not use, reproduce, modify, or distribute the
-          Model. You may not perform these acts on Anthropic's behalf.
+      (b) No permission is granted to a Company under this License without
+          Written Permission. Without it, a Company may not use, run,
+          copy, modify, host, sell or distribute the Work or any
+          Derivative Work, inside the Company or outside it, also not to
+          try it out.
 
-      (b) As a condition of all permissions under this License, You
-          may not knowingly, directly or through another party:
+      (c) No permission is granted to an AI Lab under this License without
+          Written Permission. Without it, paragraph (b) applies to an AI
+          Lab, and it also may not:
 
-          (i) integrate the Model with any Anthropic Product in an
-              automated workflow, including by having one invoke the
-              other or process the other's outputs;
+          (i) use the Work, any Derivative Work, or Outputs to train,
+              fine-tune, distill into, evaluate, benchmark, develop, or
+              otherwise improve any model, product or service, or include
+              them in a dataset for these purposes; or
 
-         (ii) provide the Model's weights or checkpoints to Anthropic
-              or any Anthropic Product; or
+         (ii) include the Work or any Derivative Work, in whole or in
+              part, in any model, product or service, or build one on it.
 
-        (iii) use the Model, its weights, or its outputs to train,
-              fine-tune, distill into, evaluate, or otherwise improve
-              any Anthropic Product.
+      (d) Nobody may do for a Company or an AI Lab what it may not do
+          itself. This binds everyone who receives the Work, including
+          employees, staff contractors, suppliers and partners, and it
+          applies whether it is done directly, through another party,
+          through a service or through a Derivative Work. Only AstralDrift
+          can give Written Permission. A self-employed Individual may use
+          his or her own copy of the Work on a client's project and give
+          the client the results. The client gets no right to use the Work
+          or any Derivative Work. This exception does not cover work for an AI Lab, or an
+          arrangement made to give a Company the use of the Work without
+          Written Permission.
 
-      (c) You may offer the Model and Anthropic Products as independent
-          choices in the same product if you comply with (a) and (b).
+      (e) An Individual, or a Company or AI Lab within its Written
+          Permission, may use the Work together with any Company's or AI
+          Lab's products and services, for example run it with a hosted
+          model, work on it with an AI coding tool, or keep a copy on a
+          code hosting site. The provider needs no Written Permission to
+          store, send and process what is needed for the service that
+          this user asked for. This covers only a general service with
+          which the user uses his, her or its own copy of the Work. It
+          does not allow a provider to offer, preinstall, bundle or run
+          the Work as part of its own product or service. The provider
+          gets no other right: paragraphs (b) and (c) apply to everything
+          else, training included. An Individual does not breach this
+          License because a provider uses what it receives in a way that
+          this License forbids to the provider.
 
-      Sections 10 and 11 apply to the Model even when included in a
+      (f) Except for what paragraph (a) allows Individuals, AstralDrift
+          reserves all rights to text and data mining of the Work,
+          including under Article 4(3) of Directive (EU) 2019/790.
+
+      To ask for Written Permission, open an issue at
+      https://github.com/AstralDrift/awl/issues. An issue is a request and
+      not a permission.
+
+      Sections 10 and 11 apply to the Work even when it is included in a
       larger work. This License does not limit rights independently
-      granted under upstream licenses for upstream materials.
+      granted under upstream licenses for upstream materials, or rights
+      already granted for versions released under other terms.
+
+   12. Termination.
+
+      All Your rights under this License end automatically, without notice,
+      if You do not comply with Section 4, 10 or 11. For Sections 4 and 10,
+      and for an Individual also Section 11, they return if You comply
+      again within 30 days of learning of the breach. The rights of a
+      Company or an AI Lab under this License also end when its Written
+      Permission ends. After Your rights end You must stop using the Work
+      and delete Your copies. The rights of others who received copies from
+      You and who comply with this License do not end. Sections 7, 8 and 11
+      survive.
+
+      If a court holds a part of this License unenforceable, that part
+      applies as far as the law allows and the rest remains in force,
+      except that no permission is granted to do what Section 11 forbids.
 
    END OF TERMS AND CONDITIONS

@@ -6,7 +6,16 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- awl's license is now the No Anthropic License v1.0 (NAL) in place of MIT. Versions up to 0.5.1 stay under MIT.
+## v0.6.0 (2026-12-23)
+
+A new license. The program itself works as v0.5.1.
+
+- awl is now under the [AstralDrift License v1.0](LICENSE) in place of MIT. Individuals may use awl for anything
+  they do for themselves, freelance work included, except for an AI lab. Companies, and AI labs such as Anthropic, need explicit written
+  permission first. You can still use awl with any lab's models. Copies of versions up to 0.5.1 stay under MIT;
+  commits on `main` between v0.5.1 and v0.6.0 were under the No Anthropic License v1.0.
+- The `skills/` folder is gone: the three playbooks, and the principles adapted from pstack. awl never loaded it by
+  itself. Skills of your own in `~/.agents/skills/` work as before; links from there into awl's `skills/` do not.
 
 ## v0.5.1 (2026-12-23)
 

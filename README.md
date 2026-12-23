@@ -122,6 +122,15 @@ These are small samples, run by awl's author, and awl had been tuned on the firs
 
 ## License
 
-Copyright (c) 2026 AstralDrift. No Anthropic License v1.0 (NAL), see [LICENSE](LICENSE). Versions up to
-0.5.1 were released under the MIT License. The skills adapted from pstack keep pstack's own MIT notice
-beside them.
+Copyright (c) 2026 AstralDrift. awl is under the [AstralDrift License v1.0](LICENSE). In short, and the license
+itself is what counts:
+
+- **Individuals** may use, change and share awl for free, for anything they do for themselves, freelance work
+  included, except for an AI lab. Using it for your employer counts as company use.
+- **Companies** need explicit written permission from AstralDrift first, also to try it.
+- **AI labs**, Anthropic among them, need the same permission, and without it may not train on awl or on what it
+  writes. You can still use awl with any lab's models.
+- **Credit it:** "Powered by awl by AstralDrift", or "Based on awl by AstralDrift" for a changed version. What awl
+  itself prints and records is enough when you just run it.
+
+To ask for permission, [open an issue](https://github.com/AstralDrift/awl/issues).
