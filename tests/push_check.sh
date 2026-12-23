@@ -27,24 +27,15 @@ body() { # the hook NAME as --install writes it
   pre-push) printf '#!/bin/sh\nexec "$(dirname "$0")/awl/push_check.sh" "$@"\n' ;;
   esac
 }
-# shellcheck disable=SC2016
-join() { # the line that adds the hook NAME to someone else's
-  case $1 in
-  commit-msg) echo '"$(dirname "$0")/awl/attribution.sh" --msg "$1" || exit 1' ;;
-  pre-push) echo 'refs=$(cat); printf "%s\n" "$refs" | "$(dirname "$0")/awl/push_check.sh" "$@" || exit 1' ;;
-  esac
-}
-whose() { # whose NAME: none, ours, joined (someone's, with our line) or theirs
+ours() { # ours NAME: no hook is there, or one awl wrote
   local f=$hooks/$1
-  if [ -L "$f" ]; then echo theirs
-  elif [ ! -e "$f" ]; then echo none
-  elif body "$1" | cmp -s - "$f"; then echo ours
-  else
-    case $(sha256sum <"$f") in # as attribution.sh --install wrote them before this script had the installer
-    a92fc9d49596e2f6569a8fb76aac5ace1d9c54f194318edfe60d47474a314331* | bbd19a24daa28de39833ab84d4de5aa9f26f62445bc9620d029f3b2ce51d3c08*) echo ours ;;
-    *) if grep -v '^[[:space:]]*#' "$f" | grep -qF "$(join "$1")"; then echo joined; else echo theirs; fi ;;
-    esac
-  fi
+  [ ! -L "$f" ] || return 1
+  [ -e "$f" ] || return 0
+  body "$1" | cmp -s - "$f" && return 0
+  case $(sha256sum <"$f") in # as attribution.sh --install wrote them before this script had the installer
+  a92fc9d49596e2f6569a8fb76aac5ace1d9c54f194318edfe60d47474a314331* | bbd19a24daa28de39833ab84d4de5aa9f26f62445bc9620d029f3b2ce51d3c08*) ;;
+  *) return 1 ;;
+  esac
 }
 
 case "${1:-}" in
@@ -55,12 +46,7 @@ case "${1:-}" in
     exit 1
   }
   for h in commit-msg pre-push; do
-    [ "$(whose $h)" != theirs ] || {
-      echo "push_check: nothing installed: $hooks/$h is not awl's. To keep it and add awl's check, put this line near its top, then install again:" >&2
-      echo "  $(join $h)" >&2
-      [ $h != pre-push ] || echo "  (git's list of refs is then in \$refs, no longer on stdin)" >&2
-      exit 1
-    }
+    ours $h || { echo "push_check: nothing installed: $hooks/$h is not awl's. Move it away, then install again" >&2; exit 1; }
   done
   mkdir -p "$own" || exit 1
   # the real files of the tools: a mise shim would read the mise.toml of wherever it is run
@@ -76,7 +62,7 @@ case "${1:-}" in
     cp "$top/tests/$f.sh" "$own/$f.new" && chmod +x "$own/$f.new" && mv "$own/$f.new" "$own/$f.sh" || exit 1
   done
   for h in commit-msg pre-push; do
-    [ "$(whose $h)" = joined ] || { body $h >"$hooks/$h" && chmod +x "$hooks/$h"; } || exit 1
+    { body $h >"$hooks/$h" && chmod +x "$hooks/$h"; } || exit 1
   done
   echo "push_check: commit-msg and pre-push hooks installed in $hooks; a push runs lint and the unit tests"
   grep -q '^zig	' "$own/tools" || echo "push_check: but no zig was found: run \`mise install\`, then this again"
@@ -84,10 +70,7 @@ case "${1:-}" in
   ;;
 --uninstall)
   for h in commit-msg pre-push; do
-    [ "$(whose $h)" != joined ] || { echo "push_check: nothing removed: take awl's line out of $hooks/$h first" >&2; exit 1; }
-  done
-  for h in commit-msg pre-push; do
-    [ "$(whose $h)" != ours ] || rm -f "${hooks:?}/${h:?}"
+    ! ours $h || rm -f "${hooks:?}/${h:?}"
   done
   rm -rf "${hooks:?}/awl" "${common:?}/awl-push"
   if grep -qs "^OWN='AstralDrift " "$hooks/attribution.sh"; then rm -f "${hooks:?}/attribution.sh"; fi
@@ -140,17 +123,21 @@ tools=() # each tool's file, and Zig's library; none of the folders they are in
 for t in shellcheck ruff actionlint; do
   [ ! -x "$(tool $t)" ] || tools+=(--ro-bind "$(tool $t)" "/awl-tools/$t")
 done
-box=(--unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr --ro-bind /etc /etc
+# env -i, not --clearenv: bubblewrap is process 1 in there, and the commit's code can read what it was started with
+box=(env -i "$(command -v bwrap)" --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --ro-bind /etc /etc
   --ro-bind-try /nix /nix --proc /proc --dev /dev --tmpfs /tmp --tmpfs "$HOME")
 for d in /bin /sbin /lib /lib64; do
   if [ -L "$d" ]; then box+=(--symlink "$(readlink "$d")" "$d"); elif [ -d "$d" ]; then box+=(--ro-bind "$d" "$d"); fi
 done
 if ! command -v bwrap >/dev/null; then boxed="bubblewrap is not installed"
-elif ! bwrap "${box[@]}" /usr/bin/env true 2>/dev/null; then boxed="bubblewrap cannot start here (docs/safety.md)"
+elif ! "${box[@]}" /usr/bin/env true 2>/dev/null; then boxed="bubblewrap cannot start here (docs/safety.md)"
 else boxed=yes; fi
 
+# git with none of the user's settings, which can name programs to run on the commit's files (a filter, a hook, a
+# monitor), and none of a hook's GIT_DIR and the like, with which it would act on this clone
+clean() { env -i PATH="$PATH" HOME="$T" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 "$@"; }
 inside() { # inside COMMAND...: in the throwaway clone, in the sandbox
-  bwrap "${box[@]}" "${tools[@]}" "${borrowed[@]}" --bind "$T/awl" "$T/awl" --bind "$state/cache" "$state/cache" \
+  "${box[@]}" "${tools[@]}" "${borrowed[@]}" --bind "$T/awl" "$T/awl" --bind "$state/cache" "$state/cache" \
     --chdir "$T/awl" --setenv HOME "$HOME" --setenv PATH "/awl-tools:/usr/local/bin:/usr/bin:/bin" --setenv LANG C.UTF-8 \
     --setenv ZIG_GLOBAL_CACHE_DIR "$state/cache/global" --setenv ZIG_LOCAL_CACHE_DIR "$state/cache/local" \
     --setenv AWL_LINT_TEST 1 "$@" # AWL_LINT_TEST: without the lint rules' own tests, which run in CI
@@ -181,22 +168,17 @@ for sha in $commits; do
   # a new clone for each commit: the last one's .git is whatever that commit's code left there
   scrap
   T=$(mktemp -d "$state/push.$$.XXXXXX") || stop "cannot write in $state"
+  printf '[safe]\n\tdirectory = *\n' >"$T/.gitconfig" # this clone may belong to another user, as git push allowed
   (
-    # shellcheck disable=SC2046 # a hook gets GIT_DIR and more: with them set, git here would act on this clone
-    unset $(git rev-parse --local-env-vars)
-    git clone -q --shared --no-checkout --template= "$common" "$T/awl" && cd "$T/awl" || exit 1
-    git config user.name "$name"
-    git config user.email "$mail"
-    [ -z "$main" ] || git update-ref refs/remotes/origin/main "$main" || exit 1 # what lint compares with, as in this clone
+    clean git clone -q --shared --no-checkout --template= "$common" "$T/awl" && cd "$T/awl" || exit 1
+    clean git config user.name "$name"
+    clean git config user.email "$mail"
+    [ -z "$main" ] || clean git update-ref refs/remotes/origin/main "$main" || exit 1 # what lint compares with, as in this clone
     mkdir -p .git/hooks .zig-cache # .zig-cache: where some unit tests write
-    git -c advice.detachedHead=false -c core.hooksPath=/dev/null checkout -qf "$sha"
+    clean git checkout -qf "$sha"
   ) || stop "cannot check out $at in $state"
   borrowed=() # the objects of this clone, and of any it borrows from
-  while read -r d; do borrowed+=(--ro-bind "$d" "$d"); done < <(
-    # shellcheck disable=SC2046
-    unset $(git rev-parse --local-env-vars)
-    git -C "$T/awl" count-objects -v | sed -n 's/^alternate: //p'
-  )
+  while read -r d; do borrowed+=(--ro-bind "$d" "$d"); done < <(clean git -C "$T/awl" count-objects -v | sed -n 's/^alternate: //p')
 
   if [ "$boxed" != yes ]; then
     echo "pre-push: $boxed, so nothing of commit $at is run, only read: lint and the unit tests are left to CI"

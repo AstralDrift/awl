@@ -13,7 +13,7 @@ W=$(mktemp -d)
 # names devices as stat does not
 mkdir -p "$HERE/../.zig-cache"
 D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"; [ -n "${ended:-}" ] || { echo "FAIL e2e.sh ended before its last line"; exit 1; }' EXIT
 export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
@@ -5513,4 +5513,5 @@ fi # tui2
 
 echo "e2e: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
+ended=1
 [ $fail -eq 0 ]

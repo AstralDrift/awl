@@ -62,12 +62,7 @@ printf '#!/bin/sh\necho mine\n' >$H/pre-push && chmod +x $H/pre-push
 says "someone's own hook stops the install, by name" fail "$H/pre-push is not awl's" tests/push_check.sh --install
 says "the older command does the same" fail "$H/pre-push is not awl's" tests/attribution.sh --install
 if [ "$(cat $H/pre-push)" = "$(printf '#!/bin/sh\necho mine')" ] && [ ! -e $H/commit-msg ]; then yes "and nothing was written"; else no "and nothing was written" "$(ls $H; cat $H/pre-push)"; fi
-line=$(tests/push_check.sh --install 2>&1 | sed -n 's/^  \(refs=.*\)/\1/p')
-printf '#!/bin/sh\n%s\necho "mine: $refs"\n' "$line" >$H/pre-push
-says "with the line it gives, both hooks live together" pass "installed" tests/push_check.sh --install
-git add -A && git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm one
-says "and both run on a push" pass "mine: refs/heads/main" git push origin main
-says "a joined hook stops the uninstall" fail "take awl's line out of" tests/push_check.sh --uninstall
+git add -A && git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm one && git -c core.hooksPath=/dev/null push -q origin main
 rm $H/pre-push
 says "installs" pass "hooks installed" tests/attribution.sh --install
 if [ -x $H/pre-push ] && [ -x $H/commit-msg ] && cmp -s tests/push_check.sh $H/awl/push_check.sh; then yes "one installer: the older command installs the push's checks"; else no "one installer" "$(ls -R $H)"; fi
@@ -159,6 +154,31 @@ if [ "$(tail -n +2 "$T/net")" = control ]; then yes "none of them reached the ne
 left=$(find "$HOME" "$T/r/.git" -name 'pwned*')
 if [ -z "$left" ]; then yes "none of them wrote in the home folder or in this clone"; else no "files were written" "$left"; fi
 if [ ! -s "$T/mise.log" ]; then yes "mise is not asked about the commit's mise.toml"; else no "mise ran during a push" "$(cat "$T/mise.log")"; fi
+
+# the caller's environment: a made-up value in it, looked for in every process the commit's code can see
+save_lint() { printf '%s\n' "$2" 'echo "INSIDE $n"; exit 1' >tests/lint.sh && save "$1"; }
+# shellcheck disable=SC2016 # the commit's code
+save_lint environ 'n=0; l=; for p in /proc/[0-9]*; do cat $p/environ >/dev/null && n=$((n + 1)); ! grep -qa made-up-value $p/environ || l=LEAK; done; n=$l$n'
+PLANTED=made-up-value push "nothing of the caller's environment is in any process the commit can see" fail 0 "INSIDE 2" origin hostile
+
+# the user's own git settings name programs: none may run on the commit's files, which are the pushed ones to the byte
+printf 'a filter=planted\nb filter=own\nc export-ignore\nd export-subst\n' >.gitattributes
+# shellcheck disable=SC2016
+echo '$Format:%H$' | tee a b c >d
+# shellcheck disable=SC2016
+save_lint attributes 'n=$(git ls-files -s | while read -r _ sha _ f; do [ "$(git hash-object --no-filters "$f")" = "$sha" ] || echo "CHANGED $f"; done; ls a b c d | wc -l)'
+cp "$GIT_CONFIG_GLOBAL" "$T/config"
+mkdir "$T/hooks" && printf '#!/bin/sh\ntouch "%s/pwned-hook"\n' "$HOME" >"$T/hooks/post-checkout" && chmod +x "$T/hooks/post-checkout"
+git config --global filter.planted.smudge "touch $HOME/pwned-smudge; echo smudged"
+git config --global core.fsmonitor "touch $HOME/pwned-fsmonitor; false"
+git config --global core.hooksPath "$T/hooks"
+git config core.hooksPath "$PWD/$H"
+git config filter.own.smudge "touch $HOME/pwned-own; echo smudged"
+push "the files checked are the files pushed, whatever .gitattributes says" fail 0 "INSIDE 4" origin hostile
+cp "$T/config" "$GIT_CONFIG_GLOBAL"
+git config --unset core.hooksPath
+left=$(find "$HOME" "$T/r/.git" -name 'pwned*')
+if [ -z "$left" ]; then yes "no filter, hook or monitor of the user's settings ran on them"; else no "the user's settings ran a program" "$left"; fi
 
 # without bubblewrap: the commit is read, not run
 cp -rs /usr/bin "$T/nobwrap" && rm "$T/nobwrap/bwrap"

@@ -69,7 +69,9 @@ def main():
         t0 = time.time()
         try:
             exec(compile(ast.Module([node], []), TUI, "exec"), env)
-        except SystemExit:  # tui.py's last line
+        except SystemExit:
+            if node is not steps[-1][1]:
+                raise SystemExit("FAIL tui.py:%d ended before its last line" % node.lineno)
             for name, s in took.items():
                 print("time %5.1f s  %s" % (s, name))
             raise
