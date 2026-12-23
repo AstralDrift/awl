@@ -206,12 +206,13 @@ open source license. In short:
       unless required by applicable law (such as deliberate and grossly
       negligent acts) or agreed to in writing, shall any Contributor be
       liable to You or to anyone else who uses the Work for damages,
-      including any direct, indirect, special, incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
+      including any direct, indirect, special, incidental, or consequential
+      damages of any character arising as a result of this License or out
+      of the use or inability to use the Work (including but not limited to
+      damages for loss of goodwill, work stoppage, computer failure or
+      malfunction, or any and all other commercial damages or losses), even
+      if such Contributor has been advised of the possibility of such
+      damages.
 
    9. Accepting Warranty or Additional Liability. While redistributing
       the Work or Derivative Works thereof, You may choose to offer,
@@ -321,13 +322,13 @@ open source license. In short:
 
    12. Termination.
 
-      All Your rights under this License end automatically, without
-      notice, if You do not comply with Section 4, 10 or 11. For Sections
-      4 and 10, and for an Individual also Section 11, they return if You
-      comply again within 30 days of learning of the breach. After Your
-      rights end You must stop using the Work and delete Your copies. The rights of others who received copies
-      from You and who comply with this License do not end. Sections 7, 8
-      and 11 survive.
+      All Your rights under this License end automatically, without notice,
+      if You do not comply with Section 4, 10 or 11. For Sections 4 and 10,
+      and for an Individual also Section 11, they return if You comply
+      again within 30 days of learning of the breach. After Your rights end
+      You must stop using the Work and delete Your copies. The rights of
+      others who received copies from You and who comply with this License
+      do not end. Sections 7, 8 and 11 survive.
 
       If a court holds a part of this License unenforceable, that part
       applies as far as the law allows and the rest remains in force,
