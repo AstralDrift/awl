@@ -184,7 +184,8 @@
   and sandbox ([docs/agy.md](agy.md)). It is gated like a command, and awl finds agy only in fixed places
   (`AWL_AGY`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`), never on `PATH`, and skips one the model's
   commands could write (the project, `/tmp`, `AWL_SANDBOX_WRITE`), so a command cannot plant a program
-  that then runs unsandboxed. agy's file changes are not covered by `/undo`, and awl's guarded files are not
+  that then runs unsandboxed. Once you set agy's model (`/agy model`, `AWL_AGY_MODEL`, `AWL_AGY_MODELS`), a
+  call naming any other is refused in every mode. agy's file changes are not covered by `/undo`, and awl's guarded files are not
   guarded from it.
 - **MCP servers** ([settings.md](settings.md#mcp-servers)) run outside the sandbox, as you: with your
   environment (less the `AWL_` variables) and their config's `env`, your files and the host network.
@@ -313,6 +314,26 @@
   skill that is a link into the project, `AWL_SANDBOX=off`). `~/.config/awl` is the exception: where
   commands could write it, it is read-only to them and to `write` and `edit` (its `trusted`,
   `AGENTS.md` and prompts too), unless it is the project or holds it.
+- **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) is held to more, since it
+  instructs every later run. It is not used, and a note says why, where commands can write it (`/tmp`, the
+  project), behind a link in a folder of yours, or where such a link was replaced. Where awl makes the
+  folder read-only to commands (the project is the home, `AWL_SANDBOX_WRITE` names a folder above it) it
+  is used. In a project that is or
+  holds `~/.config/awl`, the two files, and the `AGENTS.md` or `GEMINI.md` there, are guarded as a project's
+  `AGENTS.md` is: read-only to commands, moved aside if a command makes one, and `write` and `edit` ask you.
+  With `XDG_CONFIG_HOME` set, all of this holds for its `awl` folder and for `~/.config/awl`, which a later
+  run without it reads. Not covered:
+    - `AWL_SANDBOX=off`, and `AWL_SANDBOX_WRITE` naming `~/.config/awl` itself (a file made there is used by
+      a later run without that setting);
+    - an `XDG_CONFIG_HOME` that only a later run sets, to a folder this run's commands can write (`cfg` in
+      the project): awl cannot know of it. That run uses a file planted there unless its own commands can
+      write the folder too;
+    - a run with `HOME` unset or empty in a project that is the home: awl does not know the folder to guard;
+    - a prompt file with a second name (a hard link) in a project: a command there can change it through
+      that name;
+    - `AGENTS.md` behind a link on the way whose target a command wrote or that it replaced: only the two prompt files are checked
+      for that;
+    - the files `AWL_SYSTEM` and `AWL_PROFILE` name, which are read wherever they are.
 
 ## Your home folder
 
@@ -442,6 +463,7 @@ of your own distribution (the default, `ubuntu:24.04`, for Ubuntu 24.04).
 | Setting | Default | What it sets |
 |---|---|---|
 | `AWL_SANDBOX_IMAGE` | `ubuntu:24.04` | The image. It must already be installed (`docker pull ubuntu:24.04`): awl never pulls one, and runs the exact image it found at start, by its ID (`--pull=never`) |
+| `AWL_DOCKER_PLATFORM_OK` | unset | `1`: run an image of another architecture than this machine's (see below) |
 | `AWL_SANDBOX_MEMORY` | 4096 | MiB of memory; the same with swap, so no swap (`--memory`, `--memory-swap`) |
 | `AWL_SANDBOX_CPUS` | unset | CPUs, `0.5` for half of one (`--cpus`); unset: no limit |
 | `AWL_SANDBOX_PIDS` | 1024 | Processes and threads at once (`--pids-limit`) |
@@ -467,6 +489,13 @@ process limits (or a CPU quota when one is set), one that runs containers withou
 rootless or `userns-remap` engine (your user id would not be yours there), an image that is not a Linux
 image, and a path to show or hide with a line break in its name. The docker CLI must be at
 `/usr/bin/docker` or `/usr/local/bin/docker` (never found through `PATH`). Docker 23 or later.
+An image of another architecture than this machine's (`docker image inspect` against `uname -m`) is
+refused too: with qemu's handlers installed it would run without a word, its programs 10 to 40 times
+slower. The refusal names both architectures and the `docker pull --platform` that gets the right image;
+`AWL_DOCKER_PLATFORM_OK=1` runs it anyway. An image that records no architecture (none, or `unknown`) is
+not refused, nor is a `386` image on x86_64, which runs it natively; one awl does not know is compared by
+name. The sandbox line in the system prompt names the
+image's architecture.
 Unlike bubblewrap's sandbox, `/proc/key-users` (how many kernel keys each user id holds) is readable:
 Docker lets no mount be put there.
 

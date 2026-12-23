@@ -78,14 +78,15 @@ const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.co
 /// (and two more: the MCP configs at AWL_MCP and in awl's config folder, wherever they are: hideSecret)
 var secrets_at: [secrets.len + 2][]const u8 = @splat("");
 var extra_secret_b: [2][4096]u8 = undefined;
-/// The MCP configs' folders (~/.config/awl, AWL_MCP's), resolved, where commands could change
+/// The MCP configs' folders (awl's config folder, AWL_MCP's, and ~/.config/awl when XDG_CONFIG_HOME
+/// names another: a later run without it reads that one), resolved, where commands could change
 /// them: read-only to commands and write/edit, and pinned (options). Not one that is or holds the
 /// project, the home, the session folder or a folder commands write, nor one in the project but
 /// where the project is the home: MCP is off there (exposed), and those stay as they are.
-var ro_dirs: [2][]const u8 = .{ "", "" };
-var ro_dirs_b: [2][4096]u8 = undefined;
+var ro_dirs: [3][]const u8 = .{ "", "", "" };
+var ro_dirs_b: [3][4096]u8 = undefined;
 
-pub fn configDir(i: u1, d: []const u8) void {
+pub fn configDir(i: u2, d: []const u8) void {
     ro_dirs[i] = "";
     // awl's own, where a mount or an open home shows it: made, so that it is hidden whole (a
     // config made in it while awl runs stays hidden)
@@ -104,9 +105,15 @@ pub fn configDir(i: u1, d: []const u8) void {
     // nor /tmp or a cache: commands write them in every session, so no config there is read
     var cb: [4200]u8 = undefined;
     for (caches) |c| if (under(r0, inHome(&cb, c) orelse continue)) return;
-    if (i == 0) session.mkdirs(d); // else a command could make it, and a config in it, for the next session
+    if (i != 1) session.mkdirs(d); // else a command could make it, and a config in it, for the next session
     const r = resolve(d, &ro_dirs_b[i]);
     if (kindOf(r) == linux.S.IFDIR and !under(root, r)) ro_dirs[i] = r;
+}
+
+/// `p` is in awl's config folder, and that is read-only and pinned (configDir).
+pub fn pinned(p: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    return under(resolve(p, &rb), ro_dirs[0]);
 }
 
 /// AWL_MCP's `p` is a file, or nothing yet: not a folder, a device or a file of /proc or /sys,
@@ -741,7 +748,16 @@ pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
 /// /HEAD: with .git/HEAD removed, git takes a project folder that has one for a bare repository
 /// and reads the config next to it. That one is only moved aside (made), never read-only.
 /// mise's configs: their hooks and [env] run in the user's shell at every prompt once the path is trusted.
-pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml" };
+/// SYSTEM.md, APPEND_SYSTEM.md and awl/AGENTS.md (or GEMINI.md) are the user's own files in `prompt_dir`, never the
+/// project's; .config/awl's are those in `prompt_home`, for a later run without this XDG_CONFIG_HOME.
+pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/SYSTEM.md", "/APPEND_SYSTEM.md", "/awl/AGENTS.md", "/awl/GEMINI.md", "/.config/awl/SYSTEM.md", "/.config/awl/APPEND_SYSTEM.md", "/.config/awl/AGENTS.md", "/.config/awl/GEMINI.md" };
+/// awl's config folder, resolved, when it is or is in the project and the project is not the home
+/// (then the folder stays the project's; elsewhere configDir makes it read-only). "" when not.
+var prompt_dir: []const u8 = "";
+var prompt_dir_b: [4096]u8 = undefined;
+/// ~/.config/awl in the same way, when XDG_CONFIG_HOME names another folder.
+var prompt_home: []const u8 = "";
+var prompt_home_b: [4096]u8 = undefined;
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
 /// create one: sweepGuarded moves it aside after every tool call.
@@ -885,6 +901,7 @@ pub fn setup(project_root: []const u8) void {
         if (writable(d) and kindOf(d) == linux.S.IFDIR) gitdir = d;
     }
     if (hide_n > 0) hideNotes(kind != 0);
+    promptDir();
     // A project with no .git yet: a repository the model creates (git init) is its own work,
     // so git's files are only watched where a repository already exists.
     var used: usize = 0;
@@ -932,8 +949,30 @@ pub fn scratch(buf: []u8, name: []const u8) ?[:0]const u8 {
     return std.fmt.bufPrintZ(buf, "{s}/.awl-{d}-{s}", .{ d, linux.getpid(), name }) catch null;
 }
 
-/// Where a guarded path is: "/.git/config" in the git folder, the others in the project.
+noinline fn promptDir() void { // (out of line, as hideStart)
+    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
+    prompt_home = configIn(home, "/.config/awl", &prompt_home_b);
+    prompt_dir = if (x.len > 0) configIn(x, "/awl", &prompt_dir_b) else prompt_home;
+    if (std.mem.eql(u8, prompt_home, prompt_dir)) prompt_home = ""; // named once
+}
+
+/// The config folder `base` ++ `sub`, resolved; "" when it is not in the project, or that is the home.
+fn configIn(base: []const u8, sub: []const u8, out: *[4096]u8) []const u8 {
+    var pb: [4200]u8 = undefined;
+    const d = std.fmt.bufPrint(&pb, "{s}{s}", .{ base, sub }) catch return "";
+    if (base.len == 0 or d[0] != '/' or std.mem.eql(u8, root, home)) return "";
+    const r = resolve(d, out);
+    return if (under(r, root)) r else "";
+}
+
+/// Where a guarded path is: "/.git/config" in the git folder, the prompt files in awl's config
+/// folders (null when that is not in the project), the others in the project.
 fn guardedAt(buf: []u8, g: []const u8) ?[]const u8 {
+    const in_home = std.mem.startsWith(u8, g, "/.config/awl/");
+    if (in_home or std.mem.startsWith(u8, g, "/awl/") or std.mem.endsWith(u8, g, "SYSTEM.md")) {
+        const d = if (in_home) prompt_home else prompt_dir;
+        return if (d.len == 0) null else std.fmt.bufPrint(buf, "{s}/{s}", .{ d, std.fs.path.basename(g) }) catch null;
+    }
     if (!std.mem.startsWith(u8, g, "/.git/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ root, g }) catch null;
     if (gitdir.len == 0) return null;
     return std.fmt.bufPrint(buf, "{s}{s}", .{ gitdir, g["/.git".len..] }) catch null;
@@ -1225,8 +1264,8 @@ pub fn sweepOps(report: *const fn ([]const u8, bool) void) void {
 pub fn describe(buf: []u8) []const u8 {
     if (missing) return missingWhy();
     if (!on) return "sandbox off";
-    var db: [400]u8 = undefined;
-    const in_docker = if (backend == .docker) std.fmt.bufPrint(&db, " commands run in a Docker container of the image {s} (its programs, not the host's; the project and the folders awl shows are at their host paths);", .{docker.config.image}) catch "" else "";
+    var db: [480]u8 = undefined;
+    const in_docker = if (backend == .docker) std.fmt.bufPrint(&db, " commands run in a Docker container of the image {s}{s}{s} (its programs, not the host's; the project and the folders awl shows are at their host paths);", .{ docker.config.image, if (docker.image_arch.len > 0) ", " else "", docker.image_arch }) catch "" else "";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
@@ -1415,7 +1454,7 @@ fn options(a: *Args, with_net: bool) void {
     const whole = wholeDir().len > 0;
     for (ro_dirs, 0..) |d, i| if (d.len > 0) {
         pin(a, d);
-        if (i == 1 or !whole) a.bindIf("--ro-bind", d); // (else the tmpfs below)
+        if (i != 0 or !whole) a.bindIf("--ro-bind", d); // (else the tmpfs below)
     };
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     for (secrets_at, 0..) |s, i| {
@@ -1667,7 +1706,7 @@ fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
 }
 
 /// What `p` itself is, no link followed: S.IFDIR, S.IFREG, S.IFLNK, ...; 0 when it is not there.
-fn kindOf(p: []const u8) u32 {
+pub fn kindOf(p: []const u8) u32 {
     var zb: [4200]u8 = undefined;
     if (p.len == 0 or p.len >= zb.len) return 0;
     var st: linux.Statx = undefined;
@@ -2710,6 +2749,16 @@ test "sandbox: write rule and path normalization" {
         try t.expect(guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
     try t.expect(!guardedPath("/home/u/proj/mise.lock"));
+    // the user's prompt files where awl's config folder is in the project; a project's own SYSTEM.md is not one
+    try t.expect(!guardedPath("/home/u/proj/SYSTEM.md"));
+    prompt_dir = "/home/u/proj/cfg/awl";
+    defer prompt_dir = "";
+    try t.expect(guardedPath("/home/u/proj/cfg/awl/SYSTEM.md") and guardedPath("/home/u/proj/cfg/awl/APPEND_SYSTEM.md"));
+    try t.expect(!guardedPath("/home/u/proj/SYSTEM.md") and !guardedPath("/home/u/proj/cfg/awl/notes.md"));
+    prompt_home = "/home/u/proj/.config/awl"; // the one a run without XDG_CONFIG_HOME reads
+    defer prompt_home = "";
+    try t.expect(guardedPath("/home/u/proj/.config/awl/SYSTEM.md") and guardedPath("/home/u/proj/.config/awl/APPEND_SYSTEM.md"));
+    try t.expect(!guardedPath("/home/u/proj/.config/awl/notes.md") and guardedPath("/home/u/proj/cfg/awl/SYSTEM.md"));
     try t.expect(hidden("/home/u/.config/gcloud/application_default_credentials.json"));
     try t.expect(hidden("/home/u/.gemini/oauth_creds.json"));
     try t.expect(hidden("/home/u/.ssh/id_ed25519"));

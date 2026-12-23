@@ -27,7 +27,8 @@ The model calls agy when you ask for agy, Antigravity or Gemini, or for work on 
 | Setting | Effect |
 |---|---|
 | `AWL_AGY` | an absolute path to agy, or `off` for no agy tool. Unset: the first of `~/.local/bin/agy` (where agy's installer puts it), `/usr/local/bin/agy`, `/usr/bin/agy` |
-| `AWL_AGY_MODEL` | passed to agy as `--model` (`agy models` lists them). Unset: agy's own default. `/agy model NAME` replaces it until awl exits (background agents too), and a call's own `model` replaces both for that call |
+| `AWL_AGY_MODEL` | passed to agy as `--model` (`agy models` lists them). Unset: agy's own default. `/agy model NAME` replaces it until awl exits (background agents too) |
+| `AWL_AGY_MODELS` | more models a call may name, separated by commas or spaces: `gemini-4-flash,gemini-4-carbon-high` |
 
 awl never looks for agy on `PATH`: the model's commands can write folders that are often on it
 (a project's `.venv/bin`). agy runs as you, outside awl's sandbox, so awl skips an agy that the
@@ -46,11 +47,15 @@ awl runs, in the folder it started in:
   and enterprise accounts. `--sandbox` turns on agy's own terminal sandbox where the machine has one.
 - **Model.** A call can name its own agy model (`model`), so the model can hand a review to a stronger
   one and a quick search to a faster one mid-session when you say, for example, "have agy use
-  gemini-4-carbon-high for this". The model is told to name only a model you gave. Without one the
+  gemini-4-carbon-high for this". Once you set a model (`/agy model`, `AWL_AGY_MODEL`) or a list
+  (`AWL_AGY_MODELS`), awl holds calls to it: one naming any other model is refused, in every mode, before
+  agy starts. `/agy model NAME` replaces `AWL_AGY_MODEL` in that rule too; the list stays. To let calls
+  choose between models, put them in `AWL_AGY_MODELS`. With none of these set, a call may name any model,
+  and the model is only told to use a name you gave. Without one the
   call runs on the session's model: `/agy model NAME`, else `AWL_AGY_MODEL`, else agy's default. A name
   must be letters, digits and `- _ . : /`, starting with a letter or digit, so it cannot pass agy a
   flag. The approval and the result name the model when there is one (`[agy on M: …]`).
-  `/agy model` shows the session's model and `agy models`; `/agy model none` uses agy's own default;
+  `/agy model` shows the session's model and `agy models`; `/agy model none` uses agy's own default, and holds calls to it;
   `/agy model default` goes back to `AWL_AGY_MODEL` (so `none` and `default` are not model names there; a
   call's `model` can still be either). Background agents (`/bg`) get the session's model.
 - **Approval.** The call is gated like a command: Supervised and Auto-accept edits ask first, Auto and

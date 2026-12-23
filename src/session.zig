@@ -242,7 +242,7 @@ pub fn size(p: []const u8) u64 {
     return st.size;
 }
 
-pub const Usage = struct { requests: u64 = 0, in: u64 = 0, out: u64 = 0 };
+pub const Usage = struct { requests: u64 = 0, in: u64 = 0, out: u64 = 0, cached: u64 = 0 };
 
 /// The model requests recorded in session file `p` from byte `from` on, and their tokens.
 pub fn usageSince(p: []const u8, from: u64) Usage {
@@ -264,6 +264,7 @@ pub fn usageSince(p: []const u8, from: u64) Usage {
         u.requests += 1;
         u.in += field(line, ",\"in\":");
         u.out += field(line, ",\"out\":");
+        u.cached += field(line, ",\"cached\":");
     }
     return u;
 }

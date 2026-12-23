@@ -3146,6 +3146,56 @@ def prompt_commands():
 prompt_commands()
 
 
+def context_prompt():
+    """/context names the system prompt in use: built-in, or each file with its size."""
+    d = tempfile.mkdtemp()
+    cfg = os.path.join(d, "cfg", "awl")
+    os.makedirs(cfg)
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "ok"}], open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+
+    def shown(**extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            e = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE")}
+            os.execve(AWL, [AWL], dict(e, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_SANDBOX="off", AWL_URL=url, HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 300, 0, 0))
+        out = b""
+        sent = False
+        end = time.time() + 5
+        while time.time() < end and b"tokens: no requests yet" not in out:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 65536)
+            if not sent and "\u203a ".encode() in out:
+                os.write(f, b"/context\r")
+                sent = True
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out).decode("utf-8", "replace")
+        m = re.search(r"system prompt: (.*?)\s*\r?\n", plain)
+        return m.group(1) if m else plain[-400:]
+
+    try:
+        got = shown()
+        check("/context: the system prompt is the built-in one", got == "built-in", got)
+        open(os.path.join(cfg, "SYSTEM.md"), "w").write("Mine.\n")
+        open(os.path.join(cfg, "APPEND_SYSTEM.md"), "w").write("And more.\n")
+        got = shown()
+        check("/context: names the user's prompt files and their sizes", re.fullmatch(r"\S*cfg/awl/SYSTEM\.md \(6 bytes\) \+ \S*cfg/awl/APPEND_SYSTEM\.md \(10 bytes\)", got), got)
+        open(os.path.join(d, "empty.txt"), "w")
+        got = shown(AWL_SYSTEM=os.path.join(d, "empty.txt"), AWL_PROFILE="off")
+        check("/context: names AWL_SYSTEM's file, an empty one too", re.fullmatch(r"\S*empty\.txt \(0 bytes\)", got), got)
+    finally:
+        srv.kill()
+
+
+context_prompt()
+
+
 def trust_line_break():
     """'a' in a folder whose path holds a line break keeps nothing: the trust file is one root a line, so
     "<d>/odd\nX" would trust <d>/odd, a folder never asked about."""
