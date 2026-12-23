@@ -111,7 +111,7 @@ records that are left.
 
 `--calls` is the numbered rows and the jobs alone, `--files` the paths, `--instructions` the instructions, `--thoughts` the model's thinking, a row
 each (`tokens`: `reasoning_tokens` of its `request` record, `-` when it has none). Rows are as wide as the terminal (`COLUMNS` sets it; 80 in a pipe) and end
-with `…` when cut, from 60 columns on; under 72 a call takes two lines; `--full` cuts nothing. `--json`: the same facts, an object a line, by `type`: `session`, `start`,
+with `…` when cut, from 60 columns on; under 72 a call takes two lines, and so does one whose long tool name leaves no room for the rest; `--full` cuts nothing. `--json`: the same facts, an object a line, by `type`: `session`, `start`,
 `prompt`, `call`, `record`, `job`, `undo`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `not_in_the_record`, `unreadable`.
 
 `tests/log_oracle.py` reads made and damaged sessions a second time, by this table, and wants the same page line for line.
@@ -198,7 +198,7 @@ a refused file to `.awl-refused` and withholding a credential from a command (ea
 in the tool result, not a field); the system prompt's text (only its size, and which files went into it); a reply
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
 not); which files a command changed (only `write` and `edit` name theirs; the trees say whether the files in them changed while it ran, and awl prunes the trees themselves); the end of a background
-job that still ran when awl ended, or when you opened another session; the fresh-context note awl sends after a reset (it is derived from the file); keys
+job that still ran when awl ended, or when you opened another session (`/rewind` is none: the end is in the file the conversation goes on in); the fresh-context note awl sends after a reset (it is derived from the file); keys
 you pressed, `/commands` other than `/mode`, `/network`, `/model` and `/undo`, and anything shown only on screen.
 
 **Sessions from before records** (and ones written by other tools in the same format) still list,

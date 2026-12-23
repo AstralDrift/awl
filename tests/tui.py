@@ -3930,6 +3930,21 @@ def review_rows():
     check("/rewind with files writes the record /undo writes, and the review shows it", back and not os.path.exists(os.path.join(s.d, "a.txt")) and [(r.get("how"), r.get("files")) for r in recs if r.get("awl") in ("start", "undo")][-2:] == [("rewind", None), (None, 1)]
           and re.search(r" start +rewind .*\n[\d:]{8} +undo +files 1 ", page), (recs, page, s.out[-300:]))
 
+    s = Drive([bash_calls({"command": "sleep 3; exit 7", "background": True}), {"content": "first done"}, {"content": "second done"}, {"content": "job seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    s.say("two", "second done")
+    s.until("\0", 0.3)
+    s.say("/rewind", "rewind to before this prompt")
+    os.write(s.fd, b"\r")
+    s.until("\0", 0.5)
+    os.write(s.fd, b"\x15")
+    seen = s.until("job seen")
+    s.end()
+    page = s.page()
+    check("review: a background job that ends after /rewind: its end is in the conversation that goes on", seen and re.search(r" 1 +[\d.]+m?s +bash +background, job 1 +sleep 3; exit 7\n", page)
+          and re.search(r"start +rewind .*\n[\d:]{8}  ! +job 1 +exit 7\n", page) and "second done" not in page and " two" not in page, page or s.out[-500:])
+
 
 review_rows()
 

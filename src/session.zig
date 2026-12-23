@@ -613,6 +613,7 @@ pub fn restartCopy(upto: u32) bool {
     w.add(start_meta[k..]);
     close();
     if (!open_(if (k < start_meta.len) w.items() else start_meta)) return true;
+    opened -= 1;
     var parser = Parser.init();
     defer parser.deinit();
     var it = std.mem.splitScalar(u8, mb.items(), '\n');

@@ -37,7 +37,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   why. An `AGENTS.md` that is left out because all of them together pass 24 KB, or that cannot be read, is now said at
   start; only the model was told. What the model is sent is unchanged (#237).
 - The session file records the end of each background job and agent, files put back by `/undo` or `/rewind`, and that you
-  ran a `!` command (never its text), when they happen, and `awl log` counts a background job that failed. Each `start`
+  ran a `!` command (never its text), when they happen, and `awl log` counts a background job that failed.
+  A job that ends after `/rewind` is recorded in the file the conversation goes on in. Each `start`
   record names its folder (`cwd`), each `tool` record its call (`id`), a `prompt`
   record how many lines of the message are awl's own note (`note_lines`) (#237).
 - `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
