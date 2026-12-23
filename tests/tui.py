@@ -1211,7 +1211,57 @@ def reset_carry():
         srv.kill()
 
 
+def model_window():
+    """A window that a refusal names belongs to the model that named it, and only until a longer prompt goes through."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    call = {"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 3000"}}], "usage": {"prompt_tokens": 9000, "completion_tokens": 5}}
+    say_ = lambda t, n: {"content": t, "usage": {"prompt_tokens": n, "completion_tokens": 5}}
+    json.dump([call, call, say_("a-one", 20000), {"status": 400, "content": "This model's maximum context length is 8192 tokens."}, say_("b-one", 5000),
+               say_("a-two", 6000), say_("b-two", 7000), say_("b-three", 12000)], open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    out = [b""]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_CTX="131072", XDG_STATE_HOME=os.path.join(d, "state"), HOME=d))
+
+    def say(text, pat):
+        out[0] = b""
+        os.write(f, text.encode() + b"\r")
+        end = time.time() + 10
+        while not re.search(pat.encode(), out[0]) and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        time.sleep(0.2)  # back at the prompt
+        return re.search(pat.encode(), out[0])
+
+    def window():
+        m = say("/context", r"context: [\d.]+k of (\d+)k")
+        return m and m.group(1).decode()
+
+    try:
+        time.sleep(0.5)
+        got = [say("one", "a-one") and window()]
+        for steps in ("/model model-b", "two", "b-one"), ("/model model-a", "three", "a-two"), ("/model model-b", "four", "b-two"):
+            say(steps[0], "model: " + steps[0][7:])
+            got += [window(), say(steps[1], steps[2]) and window()]
+        check("a window named in a refusal stays with its model", got == ["131", "131", "8", "131", "131", "8", "8"], got)
+        got = say("five", "b-three") and window()
+        check("a longer prompt than the window named went through: awl no longer keeps to it", got == "131", got)
+    finally:
+        os.kill(p, signal.SIGKILL)
+        os.waitpid(p, 0)
+        os.close(f)
+        srv.kill()
+
+
 reset_carry()
+model_window()
 switch_reasoning()
 images()
 quota_then_drop()

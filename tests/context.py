@@ -44,7 +44,7 @@ def text(m):
 class Run:
     """One awl -p run in a folder of its own, against a server of its own."""
 
-    def __init__(self, turns, window, reported=True, refuse=None, env=None, args=(), prompt=TASK, d=None):
+    def __init__(self, turns, window, reported=True, refuse=None, env=None, args=(), prompt=TASK, d=None, server=(), awl=None):
         self.d = d or tempfile.mkdtemp(dir=W)
         p = os.path.join(self.d, "p")
         if not d:
@@ -52,17 +52,22 @@ class Run:
             for i in range(16):
                 open(f"{p}/r{i}.txt", "w").write(lines(f"r{i}", 63000))
                 open(f"{p}/n{i}.txt", "w").write(lines(f"n{i}", 63000, True))
+            for i in range(4):
+                open(f"{p}/i{i}.png", "wb").write(PNG)
+            open(f"{p}/like.txt", "w").write(LIKE)
+            open(f"{p}/code.txt", "w").write("".join(f"    if (item_{i % 97}.len > limit) return error.TooLong; // see {i}\n" for i in range(1000)))
+            open(f"{p}/log.txt", "w").write("".join(f"2026-12-23T11:{i % 60:02}:{i * 7 % 60:02}Z INFO worker[{i * 31 % 9973}] job {i:06} done in {i * 17 % 1009}ms\n" for i in range(900)))
             open(f"{p}/fill.txt", "w").write(PROSE * (60000 // len(PROSE)))
         n = len(os.listdir(self.d))
         script, log = f"{self.d}/script{n}.json", f"{self.d}/log{n}"
         json.dump(turns, open(script, "w"))
-        a = [sys.executable, f"{HERE}/fake_sse.py", script, "--window", str(window), "--log", log, "--ctx", str(window if reported else 0)]
+        a = [sys.executable, f"{HERE}/fake_sse.py", script, "--window", str(window), "--log", log, "--ctx", str(window if reported else 0), *server]
         srv = subprocess.Popen(a + (["--refuse", refuse] if refuse else []), stdout=subprocess.PIPE, text=True)
         e = {k: v for k, v in os.environ.items() if not k.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
                  AWL_AGY="off", AWL_MODE="full", AWL_SANDBOX="off", **(env or {}))
         try:
-            r = subprocess.run([AWL, *args, "-p", prompt], cwd=p, env=e, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            r = subprocess.run([awl or AWL, *args, "-p", prompt], cwd=p, env=e, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         finally:
             srv.kill()
         self.rc, self.out, self.err = r.returncode, r.stdout.strip(), r.stderr
@@ -384,6 +389,152 @@ def compact():
     r = Run(START + fill(w, 0.8) + [reads(16), {"content": "SUMMARY: the parser is half done, go on with the rest."}] + END, w, env={"AWL_CTX_MODE": "compact"})
     yield r
     held(r)
+
+
+def cut_parts(t):
+    """A cut result's start, the bytes its note says are left out, and its end."""
+    m = re.search(r"\[awl: (\d+) bytes of this result are left out here[^\n]*(?:\n|\Z)", t)
+    assert m and t.count("left out here") == 1, t[-600:]
+    return t[:m.start()], int(m.group(1)), t[m.end():]
+
+
+KINDS = {"prose": ("fill.txt", 4.6), "code": ("code.txt", 3.6), "logs": ("log.txt", 2.6), "numbers": ("n0.txt", 2.1)}
+
+
+def filled(window, share, kind, bpt, **k):
+    """A session whose last request the server counted at about `share` of the window."""
+    f = KINDS[kind][0]
+    step = {"tool_calls": [call("read", path=f, offset=1, limit=250)]}
+    probe = Run([step, step, {"content": "x"}], 1 << 20, server=("--bpt", str(bpt)))
+    a, b = probe.reqs[1]["_tokens"], probe.reqs[2]["_tokens"]
+    return Run([step] * (1 + int((window * share - a) / (b - a))) + [{"content": "first done"}], window, server=("--bpt", str(bpt)) + tuple(k.pop("server", ())), **k)
+
+
+def resumed_as_is(kind, usage):
+    def f():
+        w, bpt = 131072, KINDS[kind][1]
+        srv = ("--bpt", str(bpt)) + (() if usage else ("--usage", "0"))
+        a = filled(w, 0.8 if usage else 0.7, kind, bpt, server=() if usage else ("--usage", "0"))
+        yield a
+        r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d, server=srv)
+        yield r
+        assert (a.rc, r.rc, r.out, a.refused, r.refused) == (0, 0, "all done", 0, 0), "outcome"
+        assert not a.fresh and not r.fresh, "a fresh context with room to spare"
+        assert r.reqs[0]["_tokens"] > w * (0.75 if usage else 0.62), r.reqs[0]["_tokens"]
+        assert r.reqs[0]["messages"][:len(a.reqs[-1]["messages"])] == a.reqs[-1]["messages"], "an old message changed"
+    return f
+
+
+for kind in KINDS:
+    checks.append((f"-c at 80% of 128K goes on as it was: {kind}", resumed_as_is(kind, True)))
+    checks.append((f"a server that sends no usage, 70% of 128K, then -c: no fresh context: {kind}", resumed_as_is(kind, False)))
+
+
+@check("-c after a fresh context: the whole history is loaded, so the fresh context's count is not its count")
+def resumed_after_fresh():
+    w = 131072
+    a = Run(START + fill(w, 0.8) + [reads(16)] + END, w)
+    yield a
+    kept(a)
+    r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d)
+    yield r
+    held(r)
+    assert r.fresh == [0], r.fresh
+
+
+@check("-c of a session with no count: prose at 60% goes on as it was; numbers past the window: refused, a fresh context, done")
+def resumed_uncounted():
+    w = 131072
+    for kind, share, fresh in ("prose", 0.6, False), ("numbers", 0.93, False):
+        a = filled(w * 2 if kind == "numbers" else w, share, kind, KINDS[kind][1], server=("--usage", "0"))
+        yield a
+        r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d, server=("--bpt", str(KINDS[kind][1]), "--usage", "0"))
+        yield r
+        assert (r.rc, r.out) == (0, "all done") and r.refused <= 3, "outcome"
+        assert bool(r.fresh) == (kind == "numbers"), kind
+
+
+@check("a count that cannot be right (cached tokens left out) is not what a resumed session starts from")
+def resumed_wrong_count():
+    w = 32768
+    a = Run([{"tool_calls": [call("read", path="fill.txt", offset=1, limit=250)], "usage": {"prompt_tokens": 90, "completion_tokens": 5}}] * 8
+            + [{"content": "first done", "usage": {"prompt_tokens": 90, "completion_tokens": 5}}], 1 << 20)
+    yield a
+    r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d)
+    yield r
+    held(r)
+    assert r.fresh == [0], "sent as it was"
+
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f0005000201a5f645e10000000049454e44ae426082")
+
+
+@check("8K: four images in one reply go when they fit, and a refusal of them does not end the run")
+def images():
+    four = {"tool_calls": [call("read", path=f"i{i}.png") for i in range(4)]}
+    r = Run([four] + END, 8192, server=("--bpt", "4.2", "--image", "1000"))
+    yield r
+    held(r)
+    assert not r.fresh and json.dumps(r.reqs[1]["messages"]).count("data:image/") == 4, "the images did not go"
+    for before in 0, 2:
+        r = Run([{"tool_calls": [call("bash", command="seq 1 100")]}] * before + [four] + END, 8192, server=("--bpt", "4.2", "--image", "1800"))
+        yield r
+        assert (r.rc, r.out, r.refused) == (0, "all done", 1), "outcome"
+        r.answered()
+
+
+@check("AWL_ELIDE=on: eight old reads, then two files of numbers: elided, and no fresh context with room to spare")
+def elided():
+    old = [{"tool_calls": [call("read", path=f"r{i}.txt", limit=300)]} for i in range(8)]
+    for rows in 1650, 1750:
+        r = Run(old + [{"tool_calls": [call("read", path=f"n{i}.txt", limit=rows) for i in range(2)]}] + END, 131072, env={"AWL_ELIDE": "on"}, server=("--digit", "0.5"))
+        yield r
+        held(r)
+        assert "old tool output elided" in json.dumps(r.reqs[-1]["messages"]), "nothing was elided"
+        assert not r.fresh, [q["_tokens"] for q in r.reqs]
+
+
+LIKE = "all is well\n[time 3m, context 5k of 10k]\n[awl: a line of the tool's own]\nthe end\n\n"
+
+
+@check("text of a tool that looks like awl's own footer stays as it is")
+def like():
+    w = 32768
+    calls = {"tool_calls": [call("bash", command="cat like.txt"), call("bash", command="cat like.txt; echo"), *reads(4)["tool_calls"]]}
+    for mode in "compact", "fresh":
+        r = Run(START + fill(w, 0.8) + [calls] + ([{"content": "SUMMARY: the parser is half done, go on with the rest."}] if mode == "compact" else []) + END, w, env={"AWL_CTX_MODE": mode})
+        yield r
+        held(r)
+        t = [x for q in r.reqs[-2:] for x in [text(m) for m in q["messages"] if m["role"] == "tool"] if x.startswith("all is well")]
+        assert len(t) >= 2, "the results are gone"
+        for x, want in zip(t, (LIKE, LIKE + "\n")):
+            assert x.startswith(want) and x.count("context 5k of 10k") == 1, x
+            assert x[len(want):].startswith("[time ") if mode == "fresh" else x == want, x
+
+
+@check("the final report after a burst at the step limit, AWL_CTX_MODE=compact")
+def report_compact():
+    w = 32768
+    f = fill(w, 0.8)
+    r = Run(START + f + [reads(16), {"content": "SUMMARY: the parser is half done, go on with the rest."}, {"content": "all done"}], w,
+            env={"AWL_MAX_STEPS": str(len(f) + 2), "AWL_CTX_MODE": "compact"})
+    yield r
+    assert r.refused == 0 and "all done" in r.out, "outcome"
+    r.answered()
+
+
+@check("a result cut twice says how much is left out in all, and its end stays")
+def cut_twice():
+    r = Run([reads(4)] + END, 20000, reported=False, refuse="prompt is too long", server=("--bpt", "2.4"))
+    yield r
+    assert (r.rc, r.out, r.refused) == (0, "all done", 2), "outcome"
+    f = next(os.path.join(p, x) for p, _, fs in os.walk(f"{r.d}/state") for x in fs if x.endswith(".jsonl"))
+    whole = [m["content"] for m in map(json.loads, open(f)) if m.get("role") == "tool"]
+    for was, now in zip(whole[:4], r.tools(-1)):
+        was, now = (x[:x.rindex("[time ")] for x in (was, now))
+        head, n, tail = cut_parts(now)
+        assert (head and tail or not whole[0].startswith(was)) and was.startswith(head) and was.endswith(tail), (head[-80:], tail[:80])
+        assert len(was.encode()) == len(head.encode()) + n + len(tail.encode()), (len(was.encode()), len(head.encode()), n, len(tail.encode()))
 
 
 def one(c):

@@ -42,7 +42,6 @@ pub fn lastText() []const u8 {
 var out = Buf.init(tools.out_cap + 4096);
 // A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
 var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
-pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
 /// Tokens this awl process has used, over every model request (steps, compaction summaries, final reports,
 /// retries that streamed something). The server's usage counts when it sends them; a reply without one
@@ -313,6 +312,8 @@ pub fn setModel(name: []const u8) void {
     const changed = !std.mem.eql(u8, cfg.model, name[0..k]);
     @memcpy(model_b[0..k], name[0..k]);
     cfg.model = model_b[0..k];
+    if (changed) most_taken = 0;
+    applyWindow();
     listedVision(null); // another model may see: try again (AWL_VISION=0 still holds)
     no_think_effort = false; // another model's template may take the pair
     images_ok = false;
@@ -624,7 +625,7 @@ pub fn resume_(path: []const u8) !usize {
     resumed = true;
     dropOldReasoning();
     if (switch_drop) dropReasoningBeforeLastSwitch(path);
-    recount(weighed()); // an estimate until the next reply says: a session over the window resets before its first request
+    recall();
     return n;
 }
 
@@ -653,7 +654,7 @@ fn recountImages() void {
 }
 
 fn dense(c: u8) usize {
-    return if (std.ascii.isDigit(c) or std.ascii.isUpper(c)) 3 else 0;
+    return if (seen_rate != null and (std.ascii.isDigit(c) or std.ascii.isUpper(c))) 3 else 0;
 }
 
 fn weight(json: []const u8) usize {
@@ -663,43 +664,100 @@ fn weight(json: []const u8) usize {
     return w;
 }
 
-fn textWeight(text: []const u8) usize {
-    var w: usize = 0;
-    for (text) |c| w += escaped(c) + dense(c);
-    return w;
-}
-
-var new_rate: u64 = 400;
-
-fn learnRate(counted: u64) void {
-    new_rate = std.math.clamp(counted * 1200 / @max(sentWeight(), 1), 280, 400);
-}
-
-fn newTokens(w: usize) u64 {
-    return w * new_rate / 1000;
-}
-
-fn sentWeight() usize {
+fn weightOf(n: usize) usize {
     var w = weight(head.items());
-    for (0..@min(n_msgs, max_index)) |i| w += weight(message(i));
+    for (0..@min(n, n_msgs, max_index)) |i| w += weight(message(i));
     return w;
 }
 
-fn weighed() u64 {
-    return sentWeight() * new_rate / 1200;
+const Rate = struct { tokens: u64, weight: u64 = 1 };
+var seen_rate: ?Rate = null;
+
+const most_bytes_per_token = 16;
+
+fn learnRate(prompt: u64, n: usize) bool {
+    var bytes = head.len;
+    for (0..@min(n, n_msgs, max_index)) |i| bytes += msgEst(message(i));
+    if (prompt *| most_bytes_per_token < bytes) return false;
+    seen_rate = .{ .tokens = prompt };
+    seen_rate.?.weight = weightOf(n);
+    return true;
 }
 
-var ctx_new: u64 = 0;
-
-fn grow(m: []const u8) void {
-    const n = newTokens(weight(m));
-    ctx_tokens += n;
-    ctx_new += n;
+fn likely(w: usize) u64 {
+    const r = seen_rate orelse return w / 4;
+    return std.math.lossyCast(u64, @as(u128, w) * r.tokens / r.weight);
 }
 
-fn recount(n: u64) void {
-    ctx_tokens = n;
-    ctx_new = 0;
+fn newRate() u64 {
+    const r = seen_rate orelse return 250;
+    return std.math.lossyCast(u64, std.math.clamp(@as(u128, r.tokens) * 1200 / r.weight, 280, 600));
+}
+
+fn cost(c: u8, rate: u64) u64 {
+    return if (dense(c) > 0) @min(rate * 4, 1200) else rate;
+}
+
+fn textCost(text: []const u8) u64 {
+    const rate = newRate();
+    var n: u64 = 0;
+    for (text) |c| n += escaped(c) * cost(c, rate);
+    return n;
+}
+
+fn textTokens(text: []const u8) u64 {
+    return textCost(text) / 1000;
+}
+
+fn msgTokens(m: []const u8) u64 {
+    const rate = newRate();
+    const images = image.urlBytes(m).n * image.est_bytes;
+    if (images > 0) return (msgEst(m) - images) * rate / 1000 + images / 4;
+    var n: u64 = 0;
+    for (m) |c| n += cost(c, rate);
+    return n / 1000;
+}
+
+const Tally = struct { tokens: u64 = 0, upto: usize = 0, exact: bool = false, since: u64 = 0 };
+var tally = Tally{};
+
+pub fn ctxTokens() u64 {
+    return tally.tokens +| tally.since;
+}
+
+fn settle(tokens_: u64, exact: bool) void {
+    tally = .{ .tokens = tokens_, .upto = n_msgs, .exact = exact };
+}
+
+fn estimate() void {
+    settle(likely(weightOf(n_msgs)), false);
+}
+
+fn addSince() void {
+    tally.since = 0;
+    for (tally.upto..@max(tally.upto, @min(n_msgs, max_index))) |i| tally.since +|= msgTokens(message(i));
+}
+
+fn recall() void {
+    var i = @min(n_msgs, max_index);
+    while (i > 0) {
+        i -= 1;
+        if (recs[i].in == 0) continue;
+        if (!learnRate(recs[i].in, i)) break;
+        tally = .{ .tokens = recs[i].in +| recs[i].out, .upto = i + 1, .exact = true };
+        return addSince();
+    }
+    estimate();
+}
+
+fn forgetCounts() void {
+    for (recs[0..@min(n_msgs, max_index)]) |*r| r.in = 0;
+}
+
+fn countReply() void {
+    if (!learnRate(turn.prompt_tokens, n_msgs) and turn.prompt_tokens == 0) return settle(likely(weightOf(n_msgs)) +| (turn.content.len + turn.reasoning.len) / 4, false);
+    settle(turn.prompt_tokens +| turn.completion_tokens, true);
+    windowHeld(turn.prompt_tokens);
 }
 
 /// Prompt bytes for the estimates: each image as image.est_bytes, not its base64.
@@ -743,7 +801,7 @@ pub fn clear() void {
     n_msgs = 0;
     recountImages();
     image.dropSeen();
-    recount(0);
+    tally = .{};
     tight_said = false;
     note_said.clear();
     note_todo.reset();
@@ -754,7 +812,12 @@ pub fn clear() void {
 /// the session file and its view.
 fn push(m: *Buf, v: session.Msg) void {
     add(m.items(), session.record(m.items(), v));
-    if (!std.mem.eql(u8, v.role, "assistant")) grow(m.items());
+    if (!std.mem.eql(u8, v.role, "assistant")) return addSince();
+    if (!tally.exact) return estimate();
+    tally.upto = n_msgs;
+    if (n_msgs > max_index) return;
+    recs[n_msgs - 1].in = turn.prompt_tokens;
+    recs[n_msgs - 1].out = turn.completion_tokens;
 }
 
 const tool_prefix = "{\"role\":\"tool\",\"tool_call_id\":";
@@ -779,7 +842,8 @@ const elided_at = "[old tool output elided to save context; it is in {s} lines {
 var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if it goes ahead
 fn elide() void {
     if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
-    if (ctx_tokens * 10 < ctx_limit * 6) return;
+    const used = ctxTokens();
+    if (used * 10 < ctx_limit * 6) return;
     const before = estBytes(msgs.len); // images as their estimate (msgEst), not their base64
     const target = ctx_limit * 4 / 10;
     var nb = Buf.init(msgs.cap);
@@ -791,7 +855,7 @@ fn elide() void {
         const end = if (i + 1 < n_msgs) offs[i + 1] else items.len;
         const m = items[start + 1 .. end];
         new_offs[i] = nb.len;
-        const est = ctx_tokens - ctx_tokens * saved / before;
+        const est = used - used * saved / before;
         if (i + 8 < n_msgs and est > target and m.len > 400 and !isChecklist(i, m) and std.mem.startsWith(u8, m, tool_prefix)) {
             // the id is the JSON string right after the prefix (ids never contain quotes)
             const rest = m[tool_prefix.len..];
@@ -821,21 +885,25 @@ fn elide() void {
         }
         nb.add(items[start..end]);
     }
-    const freed = ctx_tokens * saved / before;
-    if (count == 0 or (freed * 10 < ctx_limit and !overReset())) {
+    const freed = used * saved / before;
+    if (count == 0 or (freed * 10 < ctx_limit and !mustReset(0))) {
         nb.free();
-        if (ctx_tokens * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ ctx_tokens / 1000, ctx_limit / 1000 });
+        if (used * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ used / 1000, ctx_limit / 1000 });
         return;
     }
+    const covered = weightOf(tally.upto);
     msgs.free();
     msgs = nb;
     @memcpy(offs[0..n_msgs], new_offs[0..n_msgs]);
     recountImages();
     reads.clear();
     ui.note("elided {d} old tool outputs (~{d}k tokens) to stay inside the context window", .{ count, freed / 1000 });
-    ctx_tokens -|= freed;
+    tally.tokens = std.math.lossyCast(u64, @as(u128, tally.tokens) * weightOf(tally.upto) / covered);
+    tally.exact = false;
+    addSince();
+    forgetCounts();
     if (session.event("context", sys.wallMs())) |w| {
-        w.print(",\"action\":\"elide\",\"outputs\":{d},\"tokens\":{d}", .{ count, ctx_tokens });
+        w.print(",\"action\":\"elide\",\"outputs\":{d},\"tokens\":{d}", .{ count, ctxTokens() });
         session.eventEnd();
     }
 }
@@ -867,6 +935,7 @@ pub fn wake(note: []const u8) void {
 }
 
 fn begin(text: []const u8, by: []const u8) void {
+    named.trial = named.window > 0 and !named.sure;
     startTurnUse(text);
     undo.newTurn();
     if (n_starts < starts.len) {
@@ -917,8 +986,11 @@ pub fn restartSessionAt(i: usize) void {
     for (0..@min(i, n_msgs, max_index)) |j| {
         const was = recs[j];
         recs[j] = session.recordJson(message(j));
-        recs[j].todo = was.todo;
-        recs[j].awl = was.awl;
+        const now = recs[j];
+        recs[j] = was;
+        recs[j].n = now.n;
+        recs[j].at = now.at;
+        recs[j].len = now.len;
     }
 }
 
@@ -943,7 +1015,7 @@ pub fn rewind(i: usize) void {
     while (k < n_starts and starts[k].msg < i) k += 1;
     n_starts = k;
     tight_said = false;
-    recount(weighed()); // an estimate until the next reply says
+    recall();
 }
 
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
@@ -984,7 +1056,7 @@ fn addUser(text: []const u8, by: []const u8) void {
     var r = session.record(m.items(), .{ .role = "user", .text = shown });
     r.awl = std.mem.eql(u8, by, "awl");
     add(m.items(), r);
-    grow(m.items());
+    addSince();
     pending_note.reset();
 }
 
@@ -1148,22 +1220,23 @@ fn escaped(c: u8) usize {
 
 /// Cut a tool result that would leave no room for the final report (`calls`: results still to come, this one
 /// included). Only the last step before it has one to cut: budgetRoom keeps step_results for each.
-fn cutResult(o: *Buf, calls: usize) void {
+fn cutResult(o: *Buf, calls: usize) usize {
     const t = budgetLeft() -| report_out;
     const fit = @min(t * 3, if (seen_tokens > 0) t * seen_bytes / seen_tokens else std.math.maxInt(u64)); // promptEst's inverse
     const room = fit -| (reportBytes() + calls * 400);
-    if (room / 6 >= o.len) return; // escaped, a byte is at most 6
+    if (room / 6 >= o.len) return o.len; // escaped, a byte is at most 6
     var used: u64 = 0;
     var i: usize = 0;
     for (o.items()) |c| {
         used += escaped(c);
         if (used > room) break;
         i += 1;
-    } else return;
+    } else return o.len;
     while (i > 0 and o.items()[i] & 0xC0 == 0x80) i -= 1;
     if (i > 0 and o.items()[i - 1] == '\n') i -= 1; // the note brings its own line end
     o.truncate(i);
     o.add("\n[awl: the rest of this result is left out: the run's token budget (AWL_BUDGET_TOKENS) has room only for the final report.]");
+    return i;
 }
 
 /// Once, on a tool result: the budget's wrap-up note, as the deadline's.
@@ -1301,10 +1374,7 @@ fn runSteps() Outcome {
             return .cancelled;
         }
         const secs = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e9;
-        // The server's count when it sends usage; else bytes / 4 (older llama.cpp, some proxies send
-        // none, and 0 would turn elision and compaction off for the whole run).
-        if (turn.prompt_tokens > 0) learnRate(turn.prompt_tokens);
-        recount(if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else weighed() + (turn.content.len + turn.reasoning.len) / 3);
+        countReply();
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
         // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
@@ -1456,7 +1526,7 @@ fn runSteps() Outcome {
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
             var ub: [48]u8 = undefined;
-            ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
+            ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctxTokens(), ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
         defer tools.stopAgents(); // any not reached (an interrupt)
@@ -1512,8 +1582,9 @@ fn runSteps() Outcome {
                     return .cancelled;
                 };
             }
+            var foot = res.len;
             repeats.note(c.name.get(), c.args.items(), res);
-            if (run_budget != 0) cutResult(res, turn.n - i);
+            if (run_budget != 0) foot = @min(foot, cutResult(res, turn.n - i));
             if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
                 var nb: [200]u8 = undefined;
@@ -1531,7 +1602,8 @@ fn runSteps() Outcome {
             wrapBudget(res);
             const noted = ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo");
             if (noted and i + 1 == turn.n) tightNote(res);
-            if (noted) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0), ctx_tokens + newTokens(textWeight(res.items()))); // after the loop detector: the time differs every call
+            if (noted) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0), ctxTokens() +| textTokens(res.items())); // after the loop detector: the time differs every call
+            ev.foot = @intCast(res.len - foot);
             pushResult(c, step, i, res.items(), ev);
             th.write(res.items());
         }
@@ -1769,27 +1841,24 @@ fn tokens(n: u64, b: []u8) []const u8 {
 test "budget line: time and context, short" {
     var o = Buf.init(4096);
     defer o.free();
-    const saved = .{ ctx_tokens, ctx_limit };
-    defer {
-        ctx_tokens = saved[0];
-        ctx_limit = saved[1];
-    }
-    ctx_tokens = 48_210;
+    const saved = ctx_limit;
+    var used: u64 = 48_210;
+    defer ctx_limit = saved;
     ctx_limit = 180_224;
-    budget(&o, 192 * std.time.ns_per_s, ctx_tokens);
+    budget(&o, 192 * std.time.ns_per_s, used);
     try std.testing.expectEqualStrings("\n[time 3m12s, context 48k of 180k]", o.items());
     o.reset();
-    ctx_tokens = 1_100;
+    used = 1_100;
     ctx_limit = 1_500;
-    budget(&o, 7 * std.time.ns_per_s + 5, ctx_tokens);
+    budget(&o, 7 * std.time.ns_per_s + 5, used);
     try std.testing.expectEqualStrings("\n[time 7s, context 1100 of 1500]", o.items());
     o.reset();
     ctx_limit = 0;
-    budget(&o, 3725 * std.time.ns_per_s, ctx_tokens);
+    budget(&o, 3725 * std.time.ns_per_s, used);
     try std.testing.expectEqualStrings("\n[time 1h02m]", o.items());
     o.reset();
     o.add("1→hello\n");
-    budget(&o, 0, ctx_tokens);
+    budget(&o, 0, used);
     try std.testing.expectEqualStrings("1→hello\n[time 0s]", o.items());
     // AWL_DEADLINE: the limit beside the time, whole minutes or hours shown short
     defer end_at = 0;
@@ -1798,7 +1867,7 @@ test "budget line: time and context, short" {
     for ([_]u64{ 900, 7200, 90, 45, 3700 }, [_][]const u8{ "15m", "2h", "1m30s", "45s", "1h01m" }) |total, want| {
         o.reset();
         dl_total = total;
-        budget(&o, 192 * std.time.ns_per_s, ctx_tokens);
+        budget(&o, 192 * std.time.ns_per_s, used);
         var wb: [64]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s of {s}, context 1100 of 180k]", .{want}), o.items());
     }
@@ -1807,17 +1876,15 @@ test "budget line: time and context, short" {
 test "budget line: the run's tokens with AWL_BUDGET_TOKENS or AWL_METER=full, its cost with AWL_PRICE" {
     var o = Buf.init(4096);
     defer o.free();
-    const saved = .{ ctx_tokens, ctx_limit, token_use, run_use0 };
+    const saved = .{ ctx_limit, token_use, run_use0 };
     defer {
-        ctx_tokens = saved[0];
-        ctx_limit = saved[1];
-        token_use = saved[2];
-        run_use0 = saved[3];
+        ctx_limit = saved[0];
+        token_use = saved[1];
+        run_use0 = saved[2];
         run_budget = 0;
         meter_full = false;
         price = null;
     }
-    ctx_tokens = 48_210;
     ctx_limit = 180_224;
     run_use0 = .{ .input = 500, .requests = 1 }; // an earlier run's: not in this one's meter
     token_use = .{ .input = 1_200_500, .output = 22_410, .cached = 1_102_300, .requests = 31 };
@@ -1833,7 +1900,7 @@ test "budget line: the run's tokens with AWL_BUDGET_TOKENS or AWL_METER=full, it
         run_budget = c.budget;
         meter_full = c.full;
         price = c.price;
-        budget(&o, 192 * std.time.ns_per_s, ctx_tokens);
+        budget(&o, 192 * std.time.ns_per_s, 48_210);
         var wb: [160]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s, context 48k of 180k{s}]", .{c.want}), o.items());
     }
@@ -1881,7 +1948,7 @@ test "token budget: caps leave the final report's request, a result is cut to fi
     var o = Buf.init(1 << 20);
     defer o.free();
     o.add("\"" ** 40_000);
-    cutResult(&o, 1);
+    _ = cutResult(&o, 1);
     try std.testing.expect(std.mem.endsWith(u8, o.items(), "\"\n[awl: the rest of this result is left out: the run's token budget (AWL_BUDGET_TOKENS) has room only for the final report.]"));
     // what is left of it (escaped: two bytes each) and the report's note fit beside 1024 tokens of report
     const kept = std.mem.count(u8, o.items(), "\"");
@@ -1891,7 +1958,7 @@ test "token budget: caps leave the final report's request, a result is cut to fi
         o.reset();
         for (0..n) |_| o.byte('x');
         for (0..60000) |_| o.add("ab\n");
-        cutResult(&o, 1);
+        _ = cutResult(&o, 1);
         const at = std.mem.indexOf(u8, o.items(), "\n[awl: the rest").?;
         try std.testing.expect(o.items()[at - 1] != '\n');
     }
@@ -1900,7 +1967,7 @@ test "token budget: caps leave the final report's request, a result is cut to fi
     token_use = .{ .input = 10_000 };
     o.reset();
     o.add("ok");
-    cutResult(&o, 1);
+    _ = cutResult(&o, 1);
     wrapBudget(&o); // plenty left
     try std.testing.expectEqualStrings("ok", o.items());
     run_budget = 1_000_000;
@@ -1966,7 +2033,11 @@ fn finalReport(why: Outcome) void {
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
-    if (ctx_mode != .compact) _ = makeRoom(false);
+    if (ctx_mode != .compact or why == .max_steps) _ = makeRoom(false) else if (mustReset(0)) refit(resetPoint());
+    if (cancel_pending) {
+        cancel_pending = false;
+        return ui.note("interrupted", .{});
+    }
     addUser(t.items(), "awl");
     ui.liveStart();
     req_purpose = "report";
@@ -1986,6 +2057,7 @@ fn finalReport(why: Outcome) void {
         return;
     };
     ui.endMessage();
+    countReply();
     turn.n = 0; // calls in this reply are not run: dropped so the history stays valid for a later continue
     pushAssistant(max_steps);
 }
@@ -2872,54 +2944,101 @@ pub var ctx_mode: CtxMode = .fresh;
 pub var elide_on = false; // AWL_ELIDE=on
 pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
 
-/// The prompt is at or past the reset point.
-fn overReset() bool {
-    return ctx_limit > 0 and ((ctx_tokens - ctx_new) * 100 >= ctx_limit * reset_at or ctx_tokens * 100 >= ctx_limit * full_at);
+const full_at = 95;
+
+fn mustReset(more: u64) bool {
+    const w = window();
+    return w > 0 and (tally.tokens *| 100 >= w * reset_at or (ctxTokens() +| more) *| 100 >= w * full_at);
 }
 
 const tight_note = "\n[awl: the context is nearly full. At {s} of {s} awl starts a fresh one: it has the task, the checklist, the names of the changed files and the newest messages, and the rest only in the session log. Note now what you would need there: progress in the checklist, findings in your next reply.]";
 var tight_said = false;
 
 fn tightNote(o: *Buf) void {
-    const used = ctx_tokens + newTokens(textWeight(o.items()));
-    if (tight_said or ctx_limit == 0 or used * 100 < ctx_limit * (reset_at - 10) or used * 100 >= ctx_limit * full_at) return;
+    const w = window();
+    const more = textTokens(o.items());
+    if (tight_said or w == 0 or (ctxTokens() +| more) *| 100 < w * (reset_at - 10) or mustReset(more)) return;
     tight_said = true;
     var ab: [24]u8 = undefined;
     var lb: [24]u8 = undefined;
-    o.print(tight_note, .{ tokens(resetPoint(), &ab), tokens(ctx_limit, &lb) });
+    o.print(tight_note, .{ tokens(resetPoint(), &ab), tokens(w, &lb) });
 }
+
+const image_no_room = "[image left out: the server refused the request as too long; read fewer images at a time]";
 
 fn makeRoom(force: bool) bool {
     if (!force) {
-        if (!overReset()) return false;
+        if (!mustReset(0)) return false;
         elide();
-        if (!overReset()) return false;
+        if (!mustReset(0)) return false;
     }
     const was = msgs.len;
-    const refused = ctx_tokens;
+    const refused = ctxTokens();
     if (force) learnWindow();
     const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
     if (!compact(most)) refit(most);
-    return msgs.len < was;
+    if (msgs.len < was) return true;
+    if (!force or stripImages(.all, image_no_room, 0) == 0) return false;
+    estimate();
+    return true;
 }
 
 fn resetPoint() u64 {
-    return if (ctx_limit > 0) ctx_limit * reset_at / 100 else std.math.maxInt(u64);
+    return if (window() > 0) window() * reset_at / 100 else std.math.maxInt(u64);
+}
+
+const Named = struct { model: u64 = 0, window: u64 = 0, sure: bool = false, trial: bool = false };
+var listed_window: u64 = 0;
+var named = Named{};
+var most_taken: u64 = 0;
+
+fn modelHash() u64 {
+    return std.hash.Wyhash.hash(0, cfg.model);
+}
+
+pub fn setWindow(n: u64) void {
+    listed_window = @min(n, max_window);
+    applyWindow();
+}
+
+fn applyWindow() void {
+    ctx_limit = if (named.window > 0 and named.model == modelHash() and (listed_window == 0 or named.window < listed_window)) named.window else listed_window;
+}
+
+fn window() u64 {
+    return if (named.trial and named.model == modelHash()) listed_window else ctx_limit;
 }
 
 fn learnWindow() void {
+    named.trial = false;
     const n = saidWindow(llm.detail[0..llm.detail_len]) orelse return;
-    if (n < 1024 or (ctx_limit > 0 and n >= ctx_limit)) return;
-    ctx_limit = n;
+    if (n <= most_taken or n < likely(weight(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
+    if (n == named.window and named.model == modelHash()) {
+        named.sure = true;
+        return;
+    }
+    named = .{ .model = modelHash(), .window = n };
+    applyWindow();
     ui.note("the server says its context window is {d} tokens; awl keeps to that now", .{n});
 }
+
+fn windowHeld(prompt: u64) void {
+    most_taken = @max(most_taken, prompt);
+    if (named.window == 0 or named.model != modelHash() or prompt <= named.window) return;
+    ui.note("the server took {d} tokens, more than the window of {d} it named; awl no longer keeps to that", .{ prompt, named.window });
+    named = .{};
+    applyWindow();
+}
+
+const max_window = 1 << 40;
 
 fn saidWindow(d: []const u8) ?u64 {
     for ([_][]const u8{ "context length is ", "context length of ", "context size (" }) |key| {
         const at = (std.ascii.indexOfIgnoreCase(d, key) orelse continue) + key.len;
         var e = at;
         while (e < d.len and std.ascii.isDigit(d[e])) e += 1;
-        return std.fmt.parseInt(u64, d[at..e], 10) catch continue;
+        const n = std.fmt.parseInt(u64, d[at..e], 10) catch continue;
+        return if (n > max_window) null else n;
     }
     return null;
 }
@@ -2934,7 +3053,6 @@ fn lastStep() usize {
 }
 
 const least_result = 240;
-const full_at = 95;
 
 fn refit(most: u64) void {
     const from = lastStep() + 1;
@@ -2948,15 +3066,15 @@ fn refit(most: u64) void {
     msgs.truncate(offs[from]);
     n_msgs = from;
     recountImages();
-    recount(weighed());
+    if (tally.upto == from) tally.since = 0 else estimate();
     const each = struct {
         fn f(o: *const Buf, i: usize, count: usize) []const u8 {
             return o.items()[new_offs[i] + 1 .. if (i + 1 < count) new_offs[i + 1] else o.len];
         }
     }.f;
-    var used = ctx_tokens;
+    var used = tally.tokens;
     for (0..n) |i| {
-        const need = newTokens(weight(each(&old, i, n)));
+        const need = msgTokens(each(&old, i, n));
         used += if (cuttable(from + i, each(&old, i, n))) @min(need, least_result) else need;
     }
     var room = @max(most -| used, @min(1024, ctx_limit -| (used + 1280)));
@@ -2969,23 +3087,23 @@ fn refit(most: u64) void {
     var cuts: usize = 0;
     for (0..n) |i| {
         const j = each(&old, i, n);
-        const r = recs[from + i];
-        const p = (if (cuttable(from + i, j)) std.json.parseFromSliceLeaky(session.Json, fba.allocator(), j, .{ .ignore_unknown_fields = true }) catch null else null) orelse {
+        var r = recs[from + i];
+        const need = msgTokens(j);
+        const least = @min(need, least_result);
+        const p = (if (cuttable(from + i, j) and (r.foot > 0 or need > least + room)) std.json.parseFromSliceLeaky(session.Json, fba.allocator(), j, .{ .ignore_unknown_fields = true }) catch null else null) orelse {
+            if (cuttable(from + i, j)) room -|= need - least;
             add(j, r);
-            grow(j);
+            addSince();
             continue;
         };
-        const need = newTokens(weight(j));
-        const least = @min(need, least_result);
         const t = if (p.content) |c| c.v else "";
-        const foot = footAt(t);
+        const foot = t.len -| r.foot;
         var b = Buf.init(t.len + 2048);
         defer b.free();
         if (need > least + room) {
-            cutMiddle(&b, t[0..foot], (least + room) * 1000 / new_rate -| (textWeight(t[foot..]) + 128), r);
+            r.cut = cutMiddle(&b, t[0..foot], (least + room) * 1000 -| (textCost(t[foot..]) + 128 * newRate()), r);
             cuts += 1;
         } else b.add(t[0..foot]);
-        if (std.mem.endsWith(u8, b.items(), "\n") and foot < t.len) b.truncate(b.len - 1);
         refigure(&b, t[foot..]);
         m.reset();
         if (p.tool_call_id) |id| {
@@ -2995,9 +3113,9 @@ fn refit(most: u64) void {
         m.add(",\"content\":");
         bufm.str(&m, b.items());
         m.byte('}');
-        room -|= newTokens(weight(m.items())) -| least;
+        room -|= msgTokens(m.items()) -| least;
         add(m.items(), r);
-        grow(m.items());
+        addSince();
     }
     if (cuts > 0) ui.note("{d} result(s) did not fit in the context whole; the model was told where the rest is", .{cuts});
 }
@@ -3006,32 +3124,26 @@ fn cuttable(i: usize, m: []const u8) bool {
     return (std.mem.startsWith(u8, m, tool_prefix) and !recs[i].todo) or (recs[i].awl and image.urlBytes(m).n == 0);
 }
 
-fn footAt(t: []const u8) usize {
-    const from = t.len -| 1500;
-    const awl = std.mem.indexOfPos(u8, t, from, "\n[awl: ") orelse t.len;
-    const time = std.mem.lastIndexOf(u8, t[from..], "\n[time ") orelse t.len - from;
-    return @min(awl, from + time);
-}
-
 fn refigure(b: *Buf, foot: []const u8) void {
     const key = ", context ";
-    const time = std.mem.lastIndexOf(u8, foot, "\n[time ") orelse return b.add(foot);
+    const time = std.mem.lastIndexOf(u8, foot, "\n[time ") orelse if (std.mem.startsWith(u8, foot, "[time ")) 0 else return b.add(foot);
     const at = (std.mem.indexOfPos(u8, foot, time, key) orelse return b.add(foot)) + key.len;
     const end = std.mem.indexOfPos(u8, foot, at, " of ") orelse return b.add(foot);
     var nb: [24]u8 = undefined;
     b.add(foot[0..at]);
-    b.add(tokens(ctx_tokens + newTokens(textWeight(b.items()) + 128), &nb));
+    b.add(tokens(ctxTokens() +| textTokens(b.items()) + 40, &nb));
     b.add(foot[end..]);
 }
 
-fn cutMiddle(o: *Buf, t: []const u8, max: usize, r: session.Rec) void {
+fn cutMiddle(o: *Buf, t: []const u8, max: u64, r: session.Rec) session.Cut {
     var note = Buf.init(1024);
     defer note.free();
-    const room = max -| 420;
+    const rate = newRate();
+    const room = max -| 420 * rate;
     var a: usize = 0;
-    var w: usize = 0;
+    var w: u64 = 0;
     while (a < t.len) : (a += 1) {
-        w += escaped(t[a]) + dense(t[a]);
+        w += escaped(t[a]) * cost(t[a], rate);
         if (w > room / 4 * 3) break;
     }
     const nl_a = if (std.mem.lastIndexOfScalar(u8, t[0..a], '\n')) |nl| nl + 1 else 0;
@@ -3040,13 +3152,18 @@ fn cutMiddle(o: *Buf, t: []const u8, max: usize, r: session.Rec) void {
     var b = t.len;
     w = 0;
     while (b > a) : (b -= 1) {
-        w += escaped(t[b - 1]) + dense(t[b - 1]);
+        w += escaped(t[b - 1]) * cost(t[b - 1], rate);
         if (w > room / 4) break;
     }
     const nl_b = if (std.mem.indexOfScalarPos(u8, t, b, '\n')) |nl| nl + 1 else t.len;
     while (b < t.len and t[b] & 0xC0 == 0x80) b += 1;
     if ((nl_b - b) * 2 < t.len - b) b = nl_b;
-    note.print("[awl: {d} bytes of this result are left out here: the context has no room for them.", .{b - a});
+    if (r.cut.gone > 0) {
+        a = @min(a, r.cut.at);
+        b = @max(b, r.cut.at + r.cut.note);
+    }
+    const gone = b - a - r.cut.note + r.cut.gone;
+    note.print("[awl: {d} bytes of this result are left out here: the context has no room for them.", .{gone});
     if (r.at > 0 and session.view_path.len > 0) {
         const line = r.at + std.mem.count(u8, t[0..a], "\n");
         note.print(" The whole result is in {s} lines {d}-{d}: read on there (offset={d}, limit={d}).]\n", .{ session.view_path, r.at, r.at + r.len - 1, line, r.at + r.len - line });
@@ -3054,19 +3171,29 @@ fn cutMiddle(o: *Buf, t: []const u8, max: usize, r: session.Rec) void {
     o.add(t[0..a]);
     if (a > 0 and t[a - 1] != '\n') o.byte('\n');
     o.add(note.items());
+    const cut = session.Cut{ .at = a, .note = o.len - a, .gone = gone };
     o.add(t[b..]);
+    return cut;
 }
 
 test "cutMiddle: whole lines from both ends, and where the rest is" {
     const saved = session.view_path;
     defer session.view_path = saved;
     session.view_path = "/s/view-1.txt";
+    const rate = seen_rate;
+    defer seen_rate = rate;
+    seen_rate = null;
     var o = Buf.init(1 << 20);
     defer o.free();
-    cutMiddle(&o, "one line\n" ** 200, 420 + 80, .{ .at = 11, .len = 200 });
+    var cut = cutMiddle(&o, "one line\n" ** 200, (420 + 80) * 250, .{ .at = 11, .len = 200 });
     try std.testing.expectEqualStrings("one line\n" ** 6 ++ "[awl: 1728 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=17, limit=194).]\n" ++ "one line\n" ** 2, o.items());
+    var again = Buf.init(1 << 20);
+    defer again.free();
+    cut = cutMiddle(&again, o.items(), (420 + 40) * 250, .{ .at = 11, .len = 200, .cut = cut });
+    try std.testing.expectEqualStrings("one line\n" ** 3 ++ "[awl: 1764 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=14, limit=197).]\n" ++ "one line\n" ** 1, again.items());
+    try std.testing.expectEqual(@as(usize, 1764), cut.gone);
     o.reset();
-    cutMiddle(&o, "short\n" ++ "é" ** 4000, 420 + 800, .{});
+    cut = cutMiddle(&o, "short\n" ++ "é" ** 4000, (420 + 800) * 250, .{});
     try std.testing.expect(std.unicode.utf8ValidateSlice(o.items()));
     try std.testing.expect(std.mem.startsWith(u8, o.items(), "short\n" ++ "é" ** 90) and std.mem.endsWith(u8, o.items(), " Run it again for a smaller part.]\n" ++ "é" ** 33));
 }
@@ -3078,13 +3205,67 @@ test "saidWindow: the window a refusal names" {
     try std.testing.expectEqual(@as(?u64, null), saidWindow("prompt is too long"));
 }
 
-test "the estimate for new text: digits and capitals weigh four bytes, at the server's own rate and a fifth more" {
-    const saved = new_rate;
-    defer new_rate = saved;
-    new_rate = 400;
-    try std.testing.expectEqual(@as(usize, 12), textWeight("ab\n1Z"));
-    try std.testing.expectEqual(@as(u64, 400), newTokens(weight("a" ** 1000)));
-    try std.testing.expectEqual(@as(u64, 1600), newTokens(weight("7" ** 1000)));
+test "the estimates: bytes / 4 until a server counts, then its rate; new text: a fifth more, a digit or a capital up to a token" {
+    const saved = seen_rate;
+    defer seen_rate = saved;
+    seen_rate = null;
+    try std.testing.expectEqual(@as(u64, 250), textTokens("7" ** 1000));
+    try std.testing.expectEqual(@as(u64, 250), likely(1000));
+    seen_rate = .{ .tokens = 300, .weight = 1000 };
+    try std.testing.expectEqual(@as(u64, 300), likely(1000));
+    for ([_]Rate{ .{ .tokens = 100, .weight = 1000 }, .{ .tokens = 300, .weight = 1000 }, .{ .tokens = 9000, .weight = 1000 } }, [_][2]u64{ .{ 280, 1120 }, .{ 360, 1200 }, .{ 600, 1200 } }) |r, want| {
+        seen_rate = r;
+        try std.testing.expectEqual(want[0], textTokens("a" ** 1000));
+        try std.testing.expectEqual(want[1], textTokens("7Z" ** 500));
+        try std.testing.expectEqual(want[1], msgTokens("7" ** 1000));
+    }
+}
+
+test "a window a refusal names: the model's that said it, dropped once a longer prompt went through" {
+    const saved = .{ listed_window, named, most_taken, cfg.model, ctx_limit, llm.detail_len, ui.quiet };
+    defer {
+        listed_window = saved[0];
+        named = saved[1];
+        most_taken = saved[2];
+        cfg.model = saved[3];
+        ctx_limit = saved[4];
+        llm.detail_len = saved[5];
+        ui.quiet = saved[6];
+    }
+    const say = struct {
+        fn f(n: []const u8) void {
+            const d = std.fmt.bufPrint(&llm.detail, "maximum context length is {s} tokens", .{n}) catch unreachable;
+            llm.detail_len = d.len;
+            learnWindow();
+        }
+    }.f;
+    ui.quiet = true;
+    named = .{};
+    most_taken = 0;
+    cfg.model = "b";
+    setWindow(131072);
+    say("8192");
+    try std.testing.expectEqual(@as(u64, 8192), ctx_limit);
+    cfg.model = "a";
+    applyWindow();
+    try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
+    cfg.model = "b";
+    applyWindow();
+    try std.testing.expectEqual(@as(u64, 8192), ctx_limit);
+    windowHeld(8000);
+    try std.testing.expectEqual(@as(u64, 8192), ctx_limit);
+    windowHeld(9000);
+    try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
+    for ([_][]const u8{ "8192", "9000", "500", "0", "131072", "18446744073709551615", "99999999999999999999999" }) |n| {
+        say(n);
+        try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
+    }
+    say("16384");
+    try std.testing.expectEqual(@as(u64, 16384), window());
+    named.trial = true;
+    try std.testing.expectEqual(@as(u64, 131072), window());
+    say("16384");
+    try std.testing.expect(named.sure and window() == 16384);
 }
 
 const reset_note =
@@ -3238,6 +3419,7 @@ test "reset note: the note's markers in the model's words are defused" {
 /// summary the model writes from the conversation serialized to text instead.
 fn compact(most: u64) bool {
     if (n_msgs < 4 or n_msgs > max_index) return false;
+    const total = ctxTokens();
     const items = msgs.items();
     const msgAt = struct {
         fn f(it: []const u8, i: usize) []const u8 {
@@ -3246,24 +3428,24 @@ fn compact(most: u64) bool {
         }
     }.f;
     // Keep the newest ~25% of the window (or of the current history when the window is unknown).
-    const keep = @min((if (ctx_limit > 0) ctx_limit else ctx_tokens) / 4, most / 2);
-    const all = sentWeight();
+    const keep = @min((if (ctx_limit > 0) ctx_limit else total) / 4, most / 2);
+    const all = weightOf(n_msgs);
     var k = n_msgs;
     var kept: u64 = 0;
     while (k > 1) {
-        kept += weight(msgAt(items, k - 1)) * ctx_tokens / all;
+        kept += weight(msgAt(items, k - 1)) *| total / all;
         if (kept > keep) break;
         k -= 1;
     }
     while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
     const step_at = lastStep();
-    if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(message(step_at)) * ctx_tokens / all <= keep) k = @min(k, step_at);
+    if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(message(step_at)) *| total / all <= keep) k = @min(k, step_at);
     if (k <= 1 or (k == 2 and recs[1].awl)) return false;
     const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
     if (retrieve)
-        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ ctx_tokens / 1000, ctx_limit / 1000, session.view_path })
+        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ total / 1000, ctx_limit / 1000, session.view_path })
     else
-        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ ctx_tokens / 1000, ctx_limit / 1000 });
+        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ total / 1000, ctx_limit / 1000 });
     var region = Buf.init(256 << 20);
     defer region.free();
     _ = region.extend(0);
@@ -3430,16 +3612,17 @@ fn compact(most: u64) bool {
     reads.clear();
     n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
     tight_said = false;
-    recount(weighed());
+    forgetCounts();
+    estimate();
     refit(most);
     if (session.event("context", sys.wallMs())) |w| {
-        w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctx_tokens });
+        w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctxTokens() });
         session.eventEnd();
     }
     if (retrieve)
-        ui.note("fresh context: {d} older messages dropped, searchable in the session view (~{d}k tokens now)", .{ dropped, ctx_tokens / 1000 })
+        ui.note("fresh context: {d} older messages dropped, searchable in the session view (~{d}k tokens now)", .{ dropped, ctxTokens() / 1000 })
     else
-        ui.note("compacted: {d} older messages replaced by a summary (~{d}k tokens now)", .{ dropped, ctx_tokens / 1000 });
+        ui.note("compacted: {d} older messages replaced by a summary (~{d}k tokens now)", .{ dropped, ctxTokens() / 1000 });
     return true;
 }
 
@@ -3754,6 +3937,7 @@ const ToolEv = struct {
     job: ?usize = null,
     network: bool = false,
     early: ?u64 = null,
+    foot: u32 = 0,
     then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
@@ -3815,6 +3999,7 @@ fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: T
     bufm.str(&m, text);
     m.byte('}');
     push(&m, .{ .role = "tool", .text = text, .of = .{ .name = c.name.get(), .args = c.args.items() } });
+    if (n_msgs <= max_index) recs[n_msgs - 1].foot = ev.foot;
 }
 
 test "wrap-up warning: ten steps before the limit, scaled down for small limits, none below ten, 5% of a large one" {

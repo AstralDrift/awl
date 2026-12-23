@@ -26,6 +26,8 @@ A turn with "gemini": true sends its tool calls as Gemini does (whole, no index,
 --window N counts each request's tokens itself (`count`: one per digit and capital, one per 3.5 other bytes: near the
 densest tokenizer in docs/development.md), reports that count as its usage, and refuses a
 request over N with HTTP 400 and the words of --refuse. --ctx is what the model list says, so the two can differ.
+--digit N counts N per digit and capital, --bpt N one token per N bytes instead; an image counts --image tokens either way. --usage 0 reports no usage,
+and --strict 1 also refuses a request whose tokens and max_tokens together pass N.
 With --log each request then has "_tokens" and "_refused".
 """
 import json
@@ -39,7 +41,7 @@ args = sys.argv[1:]
 script = json.load(open(args[0]))
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
        "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
-       "--window": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
+       "--window": "0", "--bpt": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -79,7 +81,10 @@ def events(turn, model, parts=False):
         for i in range(0, len(a), 7):
             out.append(ev({"tool_calls": [{"index": idx, "function": {"arguments": a[i:i + 7]}}]}))
     out.append(ev({}, turn.get("finish") or ("tool_calls" if turn.get("tool_calls") else "stop")))
-    out.append({"id": "x", "choices": [], "usage": turn.get("usage") or {"prompt_tokens": 100 + served, "completion_tokens": 10}})
+    if opt["--usage"] == "0":
+        out.append({"id": "x", "choices": []})
+    else:
+        out.append({"id": "x", "choices": [], "usage": turn.get("usage") or {"prompt_tokens": 100 + served, "completion_tokens": 10}})
     sep = b": OPENROUTER PROCESSING\n\n" if int(opt["--comments"]) else b""
     if parts:
         return [b"data: " + json.dumps(e).encode() + b"\n\n" for e in out] + [b"data: [DONE]\n\n"]
@@ -91,8 +96,11 @@ def count(body):
     """The tokens this server counts in a request body (its prompt: tools and messages)."""
     r = json.loads(body)
     b = json.dumps([r.get("tools"), r.get("messages")], ensure_ascii=False).encode()
+    b, images = re.subn(rb"data:image/[^\"]*", b"", b)
+    if float(opt["--bpt"]):
+        return int(len(b) / float(opt["--bpt"])) + images * int(opt["--image"])
     dense = len(re.findall(rb"[0-9A-Z]", b))
-    return dense + (len(b) - dense) * 2 // 7
+    return int(dense * float(opt["--digit"])) + (len(b) - dense) * 2 // 7 + images * int(opt["--image"])
 
 
 def fill(turn, body):
@@ -178,13 +186,14 @@ def handle(conn, cid=0):
             extra, window = {}, int(opt["--window"])
             n = count(rest) if window else 0
             if window:
-                extra = {"_tokens": n, "_refused": n > window}
-            if n > window:  # refused: no turn used
+                over = n + (req.get("max_tokens") or 0) * int(opt["--strict"]) > window
+                extra = {"_tokens": n, "_refused": over}
+            if window and over:  # refused: no turn used
                 turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n)}
             else:
                 turn = fill(script[k], rest.decode("utf-8", "replace"))
                 if window:
-                    turn["usage"] = {"prompt_tokens": n, "completion_tokens": 10}
+                    turn.setdefault("usage", {"prompt_tokens": n, "completion_tokens": 10})
                 if not script[k].get("hold"):
                     served += 1
             if opt["--log"]:
