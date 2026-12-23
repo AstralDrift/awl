@@ -125,6 +125,8 @@
   part of a key shows nothing either. Not known: lines from a key's middle that a command prints with neither
   BEGIN nor END, a key with something after each line (`cat -A`, quotes in source code), one whose lines have
   unlike text before them (`git blame` over several commits), and one joined with spaces on a single line.
+  Nor, in the view of a background job whose log is over 64 KB (it shows the last part, on your screen only), a
+  private key that has something before each line and starts before that part.
   This holds for every `AWL_URL` (a localhost URL can be a proxy to a cloud model) and for a resumed
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,

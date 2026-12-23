@@ -72,7 +72,7 @@ const usage =
     \\     AWL_ADVISOR (a stronger model the advisor tool asks) AWL_ADVISOR_URL (its server)
     \\     AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD (a headless command instead: prompt on stdin)
     \\     AWL_ADVISOR_MAX (advisor calls per prompt, default 3; docs/advisor.md)
-    \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,think,tokens,branch,dir,session,agents or off)
+    \\     AWL_MODELS (Ctrl-P cycles) AWL_STATUS (model,ctx,mode,view,think,tokens,branch,dir,session,agents or off)
     \\     AWL_SANDBOX (off: no sandbox; docker: a Docker container; on: -p runs where it cannot start, commands refused; docs/safety.md) AWL_SANDBOX_NET (on: every command gets the network) AWL_SANDBOX_WRITE=dir:dir
     \\     AWL_SANDBOX_IMAGE AWL_SANDBOX_MEMORY AWL_SANDBOX_CPUS AWL_SANDBOX_PIDS AWL_SANDBOX_FILE_SIZE AWL_SANDBOX_TMP (docker's limits)
     \\     AWL_DOCKER_PLATFORM_OK (1: run a docker image of another architecture, emulated and slow)
@@ -91,8 +91,9 @@ const usage =
     \\     AWL_SWITCH_REASONING (keep: old reasoning crosses /model; drop: strip it; default keep)
     \\     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
     \\     AWL_CHANGES (on: after a command, list files it created, changed or deleted)
-    \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default peek)
-    \\     AWL_THINK_ROWS (reasoning rows shown live in peek, default 6; 0: off)
+    \\     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
+    \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
+    \\     AWL_THINK_ROWS (reasoning rows at most in peek, 0: off; default: from the window's height)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
     \\     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
     \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
@@ -313,8 +314,9 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_SWITCH_REASONING")) |s| {
         if (std.mem.eql(u8, s, "keep")) agent.switch_drop = false else if (std.mem.eql(u8, s, "drop")) agent.switch_drop = true else die("AWL_SWITCH_REASONING must be keep or drop, not \"{s}\"", .{s});
     }
-    ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 6), 64);
-    if (ui.think_rows == 0) ui.think_view = .off; // AWL_THINK_ROWS=0 meant the timer only before AWL_THINK_VIEW
+    if (sys.getenv("AWL_THINK_ROWS") != null) ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 0), 64);
+    if (sys.getenv("AWL_VIEW")) |v| ui.view = std.meta.stringToEnum(ui.View, v) orelse die("AWL_VIEW must be compact, normal, detailed or behind, not \"{s}\"", .{v});
+    ui.think_view = ui.viewThink(ui.view); // AWL_THINK_ROWS=0: the timer only
     if (sys.getenv("AWL_THINK_VIEW")) |v| {
         ui.think_view = std.meta.stringToEnum(ui.ThinkView, v) orelse die("AWL_THINK_VIEW must be off, peek or full, not \"{s}\"", .{v});
         ui.think_chosen = true;
@@ -539,6 +541,7 @@ fn background(prompt: []const u8) u8 {
     const end: agents.State = switch (o) {
         .done => .done,
         .cancelled => .stopped,
+        .deadline => .timed_out,
         else => .failed,
     };
     agents.set(end);
@@ -626,6 +629,7 @@ test {
     _ = @import("ui.zig");
     _ = @import("agents.zig");
     _ = @import("dash.zig");
+    _ = @import("fit.zig");
     _ = @import("prompts.zig");
     _ = @import("dns.zig");
     _ = @import("tls.zig");

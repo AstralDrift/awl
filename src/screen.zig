@@ -22,13 +22,37 @@ const Point = struct { l: usize, a: usize, b: usize }; // a cell: its line, and 
 var anchor: ?Point = null; // where the drag started
 var head: Point = undefined; // where the pointer is now
 var unseen: usize = 0; // lines added while scrolled up
+/// Scrolled up: the text at the top of the last frame (line, byte), which stays there whatever is added
+/// below it or however the lines wrap now. `moved`: rows scrolled since that frame.
+var hold: ?[2]usize = null;
+var moved: isize = 0;
+
+/// The colors in force where the text goes on. A terminal keeps them over a line end; here each line stands alone,
+/// so a new line starts with them.
+var color: [64]u8 = undefined;
+var color_n: usize = 0;
+
+fn setColor(m: []const u8) void { // the parameters and the "m"
+    if (m[0] == 'm' or m[0] == '0') color_n = 0;
+    if (m[0] == 'm' or std.mem.eql(u8, m, "0m")) return;
+    if (color_n + 2 + m.len > color.len) color_n = 0; // the newest one counts most
+    @memcpy(color[color_n..][0..2], "\x1b[");
+    @memcpy(color[color_n + 2 ..][0..m.len], m);
+    color_n += 2 + m.len;
+}
 
 fn lineCount() usize {
     return starts.len / 4;
 }
 
+/// Prose is wrapped at 100 columns at most, however wide the window is; other lines at its width.
+/// ui writes the mark at the start of such a line, and the line's start has the top bit set.
+const prose_cols = 100;
+pub const prose_mark = "\x1b[=p";
+const prose_bit = 1 << 31;
+
 fn lineStart(i: usize) usize {
-    return std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little);
+    return std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little) & (prose_bit - 1);
 }
 
 fn line(i: usize) []const u8 {
@@ -42,10 +66,19 @@ fn newLine() void {
     var b: [4]u8 = undefined;
     std.mem.writeInt(u32, &b, @intCast(text.len), .little);
     starts.add(&b);
-    if (scroll > 0) { // scrolled up: keep the view where it is
-        scroll += 1;
-        unseen += 1;
-    }
+    text.add(color[0..color_n]);
+    if (scroll > 0) unseen += 1;
+}
+
+fn markProse() void {
+    const at_ = starts.items()[starts.len - 4 ..][0..4];
+    std.mem.writeInt(u32, at_, std.mem.readInt(u32, at_, .little) | prose_bit, .little);
+}
+
+/// The rows of line `i` in a window `w` wide.
+fn rowsOf(i: usize, w: usize, out: []Row) []Row {
+    const is_prose = std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little) & prose_bit != 0;
+    return wrap(line(i), if (is_prose) @min(w, prose_cols) else w, out);
 }
 
 /// Empty the current line (a "\r\x1b[K" rewrite).
@@ -54,6 +87,7 @@ fn clearLine() void {
         anchor = null; // its offsets would point into the new text
     };
     text.truncate(lineStart(lineCount() - 1));
+    text.add(color[0..color_n]);
 }
 
 pub fn feed(s: []const u8) void {
@@ -92,7 +126,9 @@ pub fn feed(s: []const u8) void {
                     cr = false;
                     text.add("\x1b[");
                     text.add(seq[0..@min(seq_n, seq.len)]);
+                    if (seq_n <= seq.len) setColor(seq[0..seq_n]);
                 },
+                'p' => if (seq_n == 2 and seq[0] == '=') markProse(),
                 'K', 'J' => if (cr) {
                     clearLine();
                     cr = false;
@@ -112,10 +148,10 @@ pub fn feed(s: []const u8) void {
 pub fn reset() void {
     text.reset();
     starts.reset();
-    scroll = 0;
-    unseen = 0;
+    toEnd();
     cr = false;
     esc = .none;
+    color_n = 0;
     anchor = null;
     shown_fill = 0;
 }
@@ -126,10 +162,22 @@ pub fn all() []const u8 {
 }
 
 pub fn scrollBy(rows: isize) void {
+    if (hold != null) { // `scroll` is as old as the last frame: collect() moves from the text itself
+        moved += rows;
+        return;
+    }
     if (rows < 0) {
         scroll -|= @intCast(-rows);
     } else scroll += @intCast(rows);
     if (scroll == 0) unseen = 0;
+}
+
+/// Back to the newest output, which the view follows again.
+pub fn toEnd() void {
+    scroll = 0;
+    unseen = 0;
+    hold = null;
+    moved = 0;
 }
 
 /// Columns a character takes: 2 for East Asian wide and emoji, else 1. The main blocks
@@ -210,15 +258,21 @@ var shown_view: usize = 0;
 /// pulled back so the first page shows.
 fn collect(view: usize, w: usize, rows: []Slot) usize {
     const room = @min(view, rows.len);
+    if (hold) |h| {
+        const up = @as(isize, @intCast(rowsFrom(h, w) -| room)) + moved;
+        if (up > 0) scroll = @intCast(up) else toEnd();
+        hold = null;
+        moved = 0;
+    }
     var got: usize = 0; // rows passed so far, from the bottom
     var skip = scroll;
     var fill: usize = 0;
     var li = lineCount();
     if (li > 0 and line(li - 1).len == 0) li -= 1; // the line being written is still empty
-    var wr: [256]Row = undefined;
+    var wr: [1024]Row = undefined; // a line of 30 KB and more, also at prose_cols
     while (li > 0 and fill < room) {
         li -= 1;
-        const rs = wrap(line(li), w, &wr);
+        const rs = rowsOf(li, w, &wr);
         var k = rs.len;
         while (k > 0 and fill < room) {
             k -= 1;
@@ -239,7 +293,26 @@ fn collect(view: usize, w: usize, rows: []Slot) usize {
             return collect(view, w, rows);
         }
     }
+    if (scroll > 0 and fill > 0) hold = .{ rows[fill - 1].l, rows[fill - 1].r.a };
     return fill;
+}
+
+/// Rows from the one that shows byte `p[1]` of line `p[0]` to the last.
+fn rowsFrom(p: [2]usize, w: usize) usize {
+    var n: usize = 0;
+    var li = lineCount();
+    if (li > 0 and line(li - 1).len == 0) li -= 1;
+    var wr: [1024]Row = undefined; // a line of 30 KB and more, also at prose_cols
+    while (li > p[0]) {
+        li -= 1;
+        const rs = rowsOf(li, w, &wr);
+        var k: usize = 0;
+        if (li == p[0]) while (k + 1 < rs.len and rs[k + 1].a <= p[1]) {
+            k += 1;
+        };
+        n += rs.len - k;
+    }
+    return n;
 }
 
 /// Draw the screen: the transcript in the top rows, then `bottom` (rows already cut to
@@ -392,6 +465,18 @@ pub fn selection(out: *Buf) void {
 
 const tt = std.testing;
 
+test "a color that spans lines is kept on each of them, until it is reset" {
+    reset();
+    defer reset();
+    feed("\x1b[90m  one\n  two\n\x1b[1mthree\x1b[0m\nplain\n");
+    try std.testing.expectEqualStrings("\x1b[90m  one", line(0));
+    try std.testing.expectEqualStrings("\x1b[90m  two", line(1));
+    try std.testing.expectEqualStrings("\x1b[90m\x1b[1mthree\x1b[0m", line(2));
+    try std.testing.expectEqualStrings("plain", line(3));
+    feed("\x1b[31mold\r\x1b[Knew");
+    try std.testing.expectEqualStrings("\x1b[31mnew", line(4)); // a line written again keeps it too
+}
+
 test "transcript: lines, colors kept, \\r\\x1b[K rewrites a line, cursor moves dropped" {
     reset();
     feed("one\n\x1b[90mtwo\x1b[0m\nthinking…");
@@ -433,8 +518,11 @@ test "scrolling past the top shows the first page, not a blank view" {
 test "new lines while scrolled up keep the view; OSC ended by ESC backslash" {
     reset();
     feed("a\nb\nc\n");
+    var rows: [8]Slot = undefined;
     scroll = 1;
+    _ = collect(2, 80, &rows);
     feed("d\n");
+    _ = collect(2, 80, &rows);
     try tt.expectEqual(@as(usize, 2), scroll);
     feed("x\x1b]0;title\x1b\\y\n");
     try tt.expectEqualStrings("xy", line(lineCount() - 2));
@@ -498,4 +586,56 @@ test "wrap: breaks after a space when the row has one, carrying colors" {
     try tt.expectEqualStrings("\x1b[31mworld ", l[rs[1].a..rs[1].b]);
     try tt.expectEqualStrings("foo", l[rs[2].a..rs[2].b]);
     try tt.expectEqualStrings("\x1b[31m", rs[2].sgr);
+}
+
+/// The text at the top of a view of `view` rows, `w` columns wide.
+fn topText(view: usize, w: usize) []const u8 {
+    var rows: [16]Slot = undefined;
+    const n = collect(view, w, &rows);
+    return line(rows[n - 1].l)[rows[n - 1].r.a..rows[n - 1].r.b];
+}
+
+test "prose wraps at a readable width in a wide window, other lines at the window's" {
+    reset();
+    defer reset();
+    feed("x" ** 150 ++ "\n" ++ prose_mark ++ "word " ** 30 ++ "\ny" ++ "\n");
+    var rows: [512]Slot = undefined;
+    try tt.expectEqual(@as(usize, 4), collect(20, 200, &rows)); // 1 + 2 + 1
+    try tt.expectEqual(@as(usize, 100), rows[2].r.b);
+    try tt.expectEqual(@as(usize, 7), collect(20, 60, &rows)); // narrower than the cap: 3 + 3 + 1
+    try tt.expect(std.mem.indexOfScalar(u8, all(), '=') == null); // the mark is not text
+}
+
+test "scrolled up, the top row stays put: wrapped new lines, a growing line, a resize, a taller input" {
+    reset();
+    feed("l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\n");
+    scrollBy(3);
+    try tt.expectEqualStrings("l2", topText(3, 10));
+    feed("aaaa bbbb cccc dddd eeee\n"); // 3 rows of 10
+    try tt.expectEqualStrings("l2", topText(3, 10));
+    feed("one two "); // a line still being written grows from 1 row to 3
+    try tt.expectEqualStrings("l2", topText(3, 10));
+    feed("three four five six");
+    try tt.expectEqualStrings("l2", topText(3, 10));
+    try tt.expectEqualStrings("l2", topText(3, 5)); // narrower: the lines below take more rows
+    try tt.expectEqualStrings("l2", topText(2, 80)); // one row less for the view
+    // new output and a key press between two frames: the key moves from where the reader was
+    feed("\nm0\nm1\nm2\nm3\nm4\nm5\n");
+    scrollBy(-1);
+    try tt.expectEqualStrings("l3", topText(2, 80));
+    toEnd();
+    try tt.expectEqualStrings("m4", topText(2, 80));
+    feed("m6\n"); // at the end again: it follows
+    try tt.expectEqualStrings("m5", topText(2, 80));
+    reset();
+}
+
+test "the end of a reply line of 30,000 characters shows in a wide window" {
+    reset();
+    defer reset();
+    feed(prose_mark ++ "word " ** 6000 ++ "END\n");
+    var rows: [512]Slot = undefined;
+    _ = collect(20, 200, &rows);
+    const r = rows[0];
+    try tt.expect(std.mem.endsWith(u8, line(r.l)[r.r.a..r.r.b], "END"));
 }

@@ -1437,6 +1437,7 @@ fn runSteps() Outcome {
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
             ui.toolOutput(out.items(), r.ok);
+            ui.callFacts(ev.ms, out.len);
             var th = Thens{};
             var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
             if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and plan.member(c.args.items(), "then") != null) {
@@ -1580,6 +1581,7 @@ const Thens = struct {
             withholdAt(&sbuf, &own); // its note goes before the marker, which stays last
             const shown = if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items();
             if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok);
+            ui.callFacts(ev.ms, shown.len);
             if (was) sbuf.add(mark);
             o.add(sbuf.items());
             th.keep(ev, args, .{ at, o.len });
@@ -2389,6 +2391,20 @@ var req_purpose: []const u8 = "";
 /// prompt, apart from generating; ttft_ms null for a reply with no token), the model asked, the tokens it used (the server's count, or
 /// `estimated`), and the error when it failed. The assistant message it produced, if any, is the next line.
 fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
+    const used: Usage = use orelse .{};
+    const got = turn.first_ns > t0;
+    ui.requestFacts(.{
+        .purpose = req_purpose,
+        .in = used.input,
+        .cached = used.cached,
+        .out = used.output,
+        .estimated = used.estimated > 0,
+        .limit = ctx_limit,
+        .ms = (sys.nowNs() - t0) / std.time.ns_per_ms,
+        .first_ms = if (got) (turn.first_ns - t0) / std.time.ns_per_ms else null,
+        .last_ms = if (got) (turn.last_ns - t0) / std.time.ns_per_ms else 0,
+        .failed = if (err) |e| @errorName(e) else null,
+    });
     const w = session.event("request", t_wall) orelse return;
     w.print(",\"ms\":{d}", .{(sys.nowNs() - t0) / std.time.ns_per_ms});
     if (turn.first_ns > t0) w.print(",\"ttft_ms\":{d},\"last_ms\":{d}", .{ (turn.first_ns - t0) / std.time.ns_per_ms, (turn.last_ns - t0) / std.time.ns_per_ms }) else if (err == null) w.add(",\"ttft_ms\":null"); // an empty reply: no token came (not a record from before ttft_ms)

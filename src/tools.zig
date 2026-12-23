@@ -15,6 +15,7 @@ const quota = @import("quota.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
+const fit = @import("fit.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -147,7 +148,7 @@ pub fn setNetwork(on: bool) usize {
     if (on == sandbox.net) return 0;
     net_by_user = on;
     var n: usize = 0;
-    for (jobs) |j| n += @intFromBool(j.pid != 0 and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
+    for (jobs) |j| n += @intFromBool(j.pid != 0 and !j.stopped and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
     sandbox.net = on;
     sandbox.stop();
     const w = session.event("network", sys.wallMs()) orelse return n;
@@ -516,17 +517,19 @@ pub var own_at: usize = 0;
 
 /// Record a one-line summary of the call and show it before the tool runs.
 fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
-    var full: [1024]u8 = undefined;
-    const s0 = std.fmt.bufPrint(&full, f, a) catch full[0..];
-    var sb: [1024]u8 = undefined;
-    const short = ui.shorten(s0, &sb); // paths under the project read as relative
+    var full = Buf.init(1 << 20); // reserved: pages as the text needs them
+    defer full.free();
+    full.print(f, a);
+    var sb = Buf.init(full.len + 1);
+    defer sb.free();
+    const short = ui.shorten(full.items(), sb.extend(full.len)); // paths under the project read as relative
     const s = r.summary[0..@min(short.len, r.summary.len)];
     @memcpy(s, short[0..s.len]);
     r.summary_n = s.len;
     for (r.summary[0..r.summary_n]) |*c| if (c.* == '\n') {
         c.* = ' ';
     };
-    ui.tool(name, r.summary[0..r.summary_n]);
+    ui.tool(name, short);
 }
 
 /// Run tool `name` with JSON `args`. Output text goes to `out` (bounded), then the files the model read
@@ -1004,15 +1007,32 @@ pub fn agyModel(arg: []const u8, out: *Buf) void {
 // comes back in its call's place. A subagent session runs one call at a time: the subagent holds the
 // lock on its file that every awl holds on the session it writes (session.load).
 
-const sub_ms = 30 * 60 * 1000;
+pub const sub_ms = 30 * 60 * 1000;
 const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0, err: i32 = -1, share: u64 = 0 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
-var sub_waiting = false; // spawn is waiting on a subagent
+var sub_now: ?*const Sub = null; // the one spawn waits on
 
-/// A subagent of this awl may be running: the TUI then looks for their status files.
-pub fn subsStarted() bool {
-    return subs_n > 0 or sub_waiting;
+/// A subagent this awl started and has not taken the answer of.
+pub const Child = struct { path: []const u8, pid: linux.pid_t, t0: u64 };
+
+/// The subagents under way, in the order they started (the advisor's too, when it is an awl).
+pub fn children(out: []Child) []Child {
+    var n: usize = 0;
+    const C = struct {
+        fn add(o: []Child, k: *usize, s: *const Sub) void {
+            if (s.file_n == 0 or k.* == o.len) return;
+            for (o[0..k.*]) |x| if (x.pid == s.pid) return; // a background one whose answer is being read
+            var i = k.*;
+            while (i > 0 and o[i - 1].t0 > s.t0) : (i -= 1) o[i] = o[i - 1];
+            o[i] = .{ .path = s.file_b[0..s.file_n], .pid = s.pid, .t0 = s.t0 };
+            k.* += 1;
+        }
+    };
+    if (sub_now) |s| C.add(out, &n, s);
+    for (subs[0..subs_n]) |*s| C.add(out, &n, s);
+    for (&bg) |*b| if (b.id != 0) C.add(out, &n, &b.sub);
+    return out[0..n];
 }
 
 /// Whether `name` is a tool this awl offers (as run() takes it) or a connected MCP server's: for a call
@@ -1323,8 +1343,14 @@ pub fn stopBgAll() void {
 fn finishBg(b: *Bg, out: *Buf) void {
     var s = b.sub;
     s.t0 = sys.nowNs(); // spawn's deadline counts from here: the answer is already written
-    out.print("[background agent {d} ({s}) is done; its answer:]\n", .{ b.id, b.what[0..b.what_n] });
-    _ = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch {};
+    const done = "is done; its answer:";
+    const failed = "has failed; it said:"; // as long as `done`: it takes its place once the exit is known
+    comptime std.debug.assert(done.len == failed.len);
+    out.print("[background agent {d} ({s}) ", .{ b.id, b.what[0..b.what_n] });
+    const at = out.len;
+    out.add(done ++ "]\n");
+    const ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch false;
+    if (!ok and out.len >= at + failed.len) @memcpy(out.items()[at..][0..failed.len], failed);
     endSub(&s, out);
     out.add("\n");
     b.id = 0;
@@ -2866,7 +2892,36 @@ fn hadRead(gitpath: []const u8) bool {
 // Background jobs (bash with background=true): own session, output in a log file.
 // grp != 0: what a command left running in the background (`cmd &`) still writes to its output after it exited;
 // pid is then the drainer that copies that output to the log, and grp the command's process group.
-const Job = struct { pid: linux.pid_t = 0, grp: linux.pid_t = 0, id: usize = 0, log: [96]u8 = undefined, log_n: usize = 0, cmd: [60]u8 = undefined, cmd_n: usize = 0 };
+const Job = struct {
+    pid: linux.pid_t = 0,
+    grp: linux.pid_t = 0,
+    id: usize = 0,
+    log: [96]u8 = undefined,
+    log_n: usize = 0,
+    cmd: [60]u8 = undefined,
+    cmd_n: usize = 0,
+    inner: bool = false, // in awl's sandbox: the command leads a group of its own, under the waiter `pid`
+    stopped: bool = false, // by the user, in the ← view
+    end: u64 = 0, // when awl saw that it had ended (0: it runs); reapJobs tells the model later
+    code: u32 = 0,
+    t0: u64 = 0,
+    line: [300]u8 = undefined, // the command again, as much as a preview shows
+    line_n: usize = 0,
+
+    fn command(j: *Job, cmd_: []const u8) void {
+        j.cmd_n = @min(cmd_.len, j.cmd.len);
+        @memcpy(j.cmd[0..j.cmd_n], cmd_[0..j.cmd_n]);
+        const l = agents.cutUtf8(cmd_, j.line.len);
+        @memcpy(j.line[0..l.len], l);
+        const whole = l.len - if (l.len < cmd_.len) redact.edge(l) else 0; // no half of a key
+        j.line_n = if (redact.on) redact.scan(j.line[0..whole]).len else whole;
+    }
+    /// One the end of a reply waits for, and whose end wakes the model: not what a command left behind,
+    /// nor one the user stopped (that is told with the next tool result or prompt).
+    fn awaited(j: *const Job) bool {
+        return j.pid != 0 and j.grp == 0 and !j.stopped;
+    }
+};
 var jobs: [32]Job = [_]Job{.{}} ** 32; // 16 for jobs, 16 for held output: a quiet `cmd &` never takes a job's place
 const job_max = 16;
 
@@ -2934,8 +2989,8 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
     }
     const c = std.mem.span(cmd);
-    slot.* = .{ .pid = pid, .id = job_seq, .log = slot.log, .log_n = path.len, .cmd_n = @min(c.len, 60) };
-    @memcpy(slot.cmd[0..slot.cmd_n], c[0..slot.cmd_n]);
+    slot.* = .{ .pid = pid, .id = job_seq, .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
+    slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
     const life = if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
@@ -3011,25 +3066,32 @@ fn drain(pipe_fd_in: i32, log_fd_in: i32, logged: usize) noreturn {
 fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) void {
     job_seq += 1;
     const cmd: []const u8 = if (argv[0] != null and argv[1] != null and argv[2] != null) std.mem.span(argv[2].?) else "command";
-    slot.* = .{ .pid = pid, .grp = grp, .id = job_seq, .log_n = @min(log_path.len, slot.log.len), .cmd_n = @min(cmd.len, slot.cmd.len) };
+    slot.* = .{ .pid = pid, .grp = grp, .id = job_seq, .log_n = @min(log_path.len, slot.log.len), .t0 = spawn_t0 };
     @memcpy(slot.log[0..slot.log_n], log_path[0..slot.log_n]);
-    @memcpy(slot.cmd[0..slot.cmd_n], cmd[0..slot.cmd_n]);
+    slot.command(cmd);
 }
+var spawn_t0: u64 = 0; // when the command spawn runs started
 
 /// Note finished background jobs and agents in `out` (and reap them): at the top of the next tool
 /// result, or as a message of their own when the model's reply ends (agent.zig). held: also held output that
-/// ended, which waits for a tool result or a prompt (false: that alone starts no turn of the model's).
+/// ended, and a job the user stopped, which wait for a tool result or a prompt (false: that alone starts no
+/// turn of the model's).
 pub fn reapJobs(out: *Buf, held: bool) void {
+    seeEnds();
     for (&jobs) |*j| {
-        if (j.pid == 0 or (j.grp != 0 and !held)) continue;
+        if (j.pid == 0 or (!j.awaited() and !held)) continue;
         var status: u32 = 0;
         const rc = linux.wait4(j.pid, &status, 1, null); // WNOHANG
         if (linux.errno(rc) != .SUCCESS or rc == 0) continue;
         const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
-        if (j.grp != 0) {
+        if (j.stopped) {
+            out.print("[background job {d} ({s}) was stopped by the user; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
+        } else if (j.grp != 0) {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
         if (code > 128) hideStopped(out);
+        std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
+        past[0] = j.*;
         j.pid = 0;
     }
     for (&bg) |*b| if (b.id != 0 and bgReady(b)) finishBg(b, out);
@@ -3046,7 +3108,7 @@ pub fn agentsRunning() usize {
 /// Not counted: output a command left behind (`cmd &`); nobody asked to wait for that (a server never ends).
 pub fn jobsRunning() usize {
     var n: usize = 0;
-    for (jobs) |j| n += @intFromBool(j.pid != 0 and j.grp == 0);
+    for (&jobs) |*j| n += @intFromBool(j.awaited());
     for (bg) |b| n += @intFromBool(b.id != 0);
     return n;
 }
@@ -3056,7 +3118,7 @@ pub fn jobsRunning() usize {
 pub fn waitJobs(ms: u64, out: *Buf) error{Cancel}!void {
     var fds: [jobs.len + bg.len + 1]linux.pollfd = undefined;
     var n: usize = 0;
-    for (jobs) |j| if (j.pid != 0 and j.grp == 0) { // held output is not waited for (reapJobs leaves it)
+    for (&jobs) |*j| if (j.awaited()) { // held output is not waited for (reapJobs leaves it)
         const rc = linux.pidfd_open(j.pid, 0);
         if (linux.errno(rc) != .SUCCESS) continue;
         fds[n] = .{ .fd = @intCast(rc), .events = linux.POLL.IN, .revents = 0 };
@@ -3101,6 +3163,148 @@ fn ownGroup(grp: linux.pid_t) bool {
     return linux.errno(linux.kill(grp, @enumFromInt(0))) == .SRCH;
 }
 
+// ---- the user's view of the shell jobs (dash.zig) ----
+
+var past: [8]Job = [_]Job{.{}} ** 8; // the last ones the model was told about, newest first
+
+/// Note which jobs ended, without reaping them: that is for reapJobs, which tells the model.
+fn seeEnds() void {
+    for (&jobs) |*j| if (j.pid != 0 and j.end == 0) {
+        var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
+        if (linux.errno(linux.waitid(.PID, j.pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null)) != .SUCCESS or si.fields.common.first.piduid.pid != j.pid) continue;
+        j.end = sys.nowNs();
+        const st: u32 = @bitCast(si.fields.common.second.sigchld.status);
+        j.code = if (si.code == 1) st & 0xff else 128 + (st & 0x7f); // CLD_EXITED, else a signal's number
+    };
+}
+
+pub const JobView = struct { id: usize, cmd: []const u8, log: []const u8, t0: u64, end: u64, code: u32, stopped: bool, held: bool };
+
+/// The shell jobs, oldest first: those that run and the last ones that ended. Their text is good until the next tool call.
+pub fn jobViews(out: []JobView) []JobView {
+    seeEnds();
+    var n: usize = 0;
+    for ([_][]Job{ &past, &jobs }) |list| for (list) |*j| {
+        if (j.pid == 0 or n == out.len) continue;
+        const v: JobView = .{ .id = j.id, .cmd = j.line[0..j.line_n], .log = j.log[0..j.log_n], .t0 = j.t0, .end = j.end, .code = j.code, .stopped = j.stopped, .held = j.grp != 0 };
+        var i = n;
+        while (i > 0 and out[i - 1].id > v.id) : (i -= 1) out[i] = out[i - 1];
+        out[i] = v;
+        n += 1;
+    };
+    return out[0..n];
+}
+
+/// Shell jobs that run, with what a command left running in the background.
+pub fn shellJobs() usize {
+    seeEnds();
+    var n: usize = 0;
+    for (jobs) |j| n += @intFromBool(j.pid != 0 and j.end == 0);
+    return n;
+}
+
+/// The first process in /proc that is a child of `id`, or that is in the process group `id` and not a zombie.
+fn findProc(comptime by: enum { parent, group }, id: linux.pid_t) ?linux.pid_t {
+    const d = sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null;
+    defer sys.close(d);
+    var b: [8192]u8 align(8) = undefined;
+    while (true) {
+        const got = sys.check(linux.getdents64(d, &b, b.len)) catch return null;
+        if (got == 0) return null;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            off += e.reclen;
+            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+            const pid = std.fmt.parseInt(linux.pid_t, nm, 10) catch continue;
+            var pb: [32]u8 = undefined;
+            var sb: [512]u8 = undefined;
+            const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch continue, &sb) catch continue;
+            const at = std.mem.lastIndexOfScalar(u8, st, ')') orelse continue; // PID (COMM) STATE PPID PGRP …
+            var it = std.mem.tokenizeScalar(u8, st[at + 1 ..], ' ');
+            const state = it.next() orelse continue;
+            const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
+            const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
+            if (switch (by) {
+                .parent => ppid == id,
+                .group => pgrp == id and state[0] != 'Z' and state[0] != 'X',
+            }) return pid;
+        }
+    }
+}
+
+pub const Stop = enum { stopped, ended, left };
+
+/// The user stops shell job `id`: SIGTERM to its process group, SIGKILL to what is left of it after half a second.
+/// ended: it had ended by itself. left: something it started runs on in a group of its own.
+pub fn stopJob(id: usize) Stop {
+    seeEnds();
+    const j = for (&jobs) |*j| {
+        if (j.pid != 0 and j.id == id) break j;
+    } else return .ended;
+    if (j.end != 0) return .ended;
+    // In the sandbox `pid` only waits for the command; stopping that alone would leave what the command started.
+    const g = if (j.grp != 0) j.grp else if (j.inner) (findProc(.parent, j.pid) orelse j.pid) else j.pid;
+    // No other process can have this group's number: `pid` is not reaped yet, and a held job's group is looked at.
+    if (j.grp != 0 and !ownGroup(g)) return .left;
+    _ = linux.kill(-g, .TERM);
+    const nap = linux.timespec{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
+    for (0..25) |_| {
+        if (findProc(.group, g) == null) break;
+        _ = linux.nanosleep(&nap, null);
+    } else _ = linux.kill(-g, .KILL);
+    for (0..25) |_| { // its waiter, or what copies its output, ends right after it
+        seeEnds();
+        if (j.end != 0) break;
+        _ = linux.nanosleep(&nap, null);
+    }
+    // slow to go after SIGKILL is still the user's doing; what a held job's other groups do is not
+    j.stopped = j.end != 0 or j.grp == 0;
+    return if (j.end != 0) .stopped else .left;
+}
+
+test "stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it" {
+    ui.quiet = true;
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    // a child that ignores SIGTERM, one that does not, and a second job beside it
+    _ = try run("bash", "{\"command\":\"(trap '' TERM; sleep 31.5; sleep 31.5) & sleep 32.5; echo no\",\"background\":true}", &out);
+    _ = try run("bash", "{\"command\":\"sleep 33.5\",\"background\":true}", &out);
+    defer killJobs();
+    var vb: [40]JobView = undefined;
+    var v = jobViews(&vb);
+    const a = v[v.len - 2].id;
+    const b = v[v.len - 1].id;
+    var g: linux.pid_t = 0;
+    var other: linux.pid_t = 0;
+    for (jobs) |j| if (j.pid != 0 and j.id == a) {
+        g = j.pid;
+    } else if (j.pid != 0 and j.id == b) {
+        other = j.pid;
+    };
+    _ = linux.nanosleep(&.{ .sec = 0, .nsec = 200 * std.time.ns_per_ms }, null);
+    try t.expectEqual(@as(usize, 2), shellJobs());
+    try t.expectEqual(Stop.stopped, stopJob(a));
+    try t.expectEqual(@as(?linux.pid_t, null), findProc(.group, g));
+    try t.expect(findProc(.group, other) != null);
+    try t.expectEqual(Stop.ended, stopJob(a)); // again: nothing to stop
+    try t.expectEqual(@as(usize, 1), shellJobs());
+    try t.expectEqual(@as(usize, 1), jobsRunning()); // not waited for at the end of a reply
+    out.reset();
+    reapJobs(&out, false);
+    try t.expectEqualStrings("", out.items()); // no turn for it alone
+    reapJobs(&out, true);
+    var wb: [200]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; sleep 31.5; sleep 31.5) & sleep 32.5; echo no) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
+    out.reset();
+    reapJobs(&out, true);
+    try t.expectEqualStrings("", out.items());
+    v = jobViews(&vb); // still in the list, as stopped
+    try t.expect(v[v.len - 2].id == a and v[v.len - 2].stopped and v[v.len - 1].end == 0);
+    var zb: [64]u8 = undefined;
+    for ([_]usize{ a, b }) |id| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id }) catch unreachable));
+}
+
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
 pub fn killJobs() void {
     defer {
@@ -3136,6 +3340,120 @@ pub fn killJobs() void {
     };
 }
 
+/// Output that may still go on (`open`), as it can be shown: the one way to the screen for the live lines of a
+/// running command and for a background job's log. As in the finished output, progress frames are dropped and then
+/// all of the text goes through the credential scan with its color codes in place; what is shown is cut from the
+/// result, up to where later bytes can still change it, and only then are escape sequences taken out. `lost`: 0, or
+/// text before `s` was dropped, and a credential that began there ends within that many bytes, or as a private
+/// key's lines do. In place.
+pub fn liveText(s: []u8, lost: usize, open: bool) []u8 {
+    const f = collapse(s, lost);
+    var v = s[0..f.n];
+    if (!redact.on) return v[0..fit.plain(v)];
+    const r = redact.scanPart(v, .{ .open = open, .near = lost, .from = if (lost == 0) 0 else clearOf(v, f.fresh) });
+    v = v[@min(r.start, r.sure)..r.sure];
+    v = v[0..fit.plain(v)];
+    return v[0..redact.scanPart(v, .{ .open = open }).sure]; // and as shown: an escape sequence may have cut a key in two
+}
+
+/// Text was dropped before `s`: where what follows is no more the rest of a credential that began there. `fresh`: the
+/// first line, or frame of a progress line, that starts far enough from the cut.
+fn clearOf(s: []const u8, fresh: ?usize) usize {
+    const at = fresh orelse return s.len;
+    if (!redact.keyLike(s[0..at])) return at; // `seq` prints nothing but digits: no private key
+    const rest = redact.pemRest(s);
+    if (rest <= at) return at;
+    return if (std.mem.indexOfScalarPos(u8, s, rest, '\n')) |i| i + 1 else s.len;
+}
+
+/// The running command's newest output, for the live area (`liveText`).
+pub const Preview = struct {
+    const cap = 32 << 10;
+    const room = cap + redact.stub_max;
+    const every = std.time.ns_per_s; // new text at most this often: rows that change faster cannot be read
+    raw: [room]u8 = undefined, // progress frames dropped
+    n: usize = 0,
+    cr: bool = false, // a \r came last: what follows decides if the line starts again
+    cut: bool = false, // text before `raw` was dropped that a credential in it may have begun in
+    on: bool = false, // a command runs
+    lines: usize = 0,
+    shown: usize = 0, // `lines` when the text was made
+    last: u64 = 0, // when it last wrote (ns); 0: not yet
+    fresh: bool = false, // bytes came since the text was made
+    made: u64 = 0,
+    a: [room]u8 = undefined,
+    b: [8 * room]u8 = undefined, // a tab can take eight columns
+    b_n: usize = 0,
+
+    fn start(p: *Preview) void {
+        p.n = 0;
+        p.cr = false;
+        p.cut = false;
+        p.lines = 0;
+        p.last = 0;
+        p.fresh = false;
+        p.made = 0;
+        p.b_n = 0;
+        p.on = true;
+    }
+
+    fn feed(p: *Preview, c0: []const u8, now: u64) void {
+        p.last = now;
+        p.fresh = true;
+        p.lines += std.mem.count(u8, c0, "\n");
+        var c = c0;
+        while (c.len > 0) {
+            if (p.cr and c[0] != '\n') p.n = if (std.mem.lastIndexOfScalar(u8, p.raw[0..p.n], '\n')) |i| i + 1 else 0;
+            p.cr = c[0] == '\r';
+            if (p.cr) {
+                c = c[1..];
+                continue;
+            }
+            const k = @min(std.mem.indexOfScalar(u8, c, '\r') orelse c.len, cap / 2);
+            if (p.n + k > cap) p.trim(p.n - cap / 2); // the newest half stays
+            @memcpy(p.raw[p.n..][0..k], c[0..k]);
+            p.n += k;
+            c = c[k..];
+        }
+    }
+
+    /// Past this a key that a cut went through has ended, and so has the reach of an AWS key id before the cut; one
+    /// after it counts as in the whole text (`Part.near`).
+    const lost = 1024;
+
+    /// Drop what is before `at0`. A private key that `at0` is inside of keeps a BEGIN line: its lines are known by that.
+    fn trim(p: *Preview, at0: usize) void {
+        var at = at0;
+        var sb: [redact.stub_max]u8 = undefined;
+        var line: []const u8 = "";
+        p.cut = true;
+        if (redact.stub(p.raw[0..p.n], at, &sb)) |k| {
+            line = k.line;
+            at = k.from;
+        }
+        std.mem.copyForwards(u8, p.raw[line.len..][0 .. p.n - at], p.raw[at..p.n]); // `at` is past that line
+        @memcpy(p.raw[0..line.len], line);
+        p.n = line.len + p.n - at;
+    }
+
+    /// The text to show at `now`: whole lines, and what is certain of the one being written.
+    pub fn text(p: *Preview, now: u64) []const u8 {
+        if (p.fresh and now -| p.made >= every) {
+            p.fresh = false;
+            p.made = now;
+            p.shown = @max(p.lines, 1);
+            p.b_n = p.make();
+        }
+        return p.b[0..p.b_n];
+    }
+
+    fn make(p: *Preview) usize {
+        @memcpy(p.a[0..p.n], p.raw[0..p.n]);
+        return ui.plainText(&p.b, liveText(p.a[0..p.n], if (p.cut) lost else 0, true));
+    }
+};
+pub var running: Preview = .{};
+
 var tail_ring: [out_cap / 2]u8 = undefined;
 var tail_line: [12 * 1024]u8 = undefined;
 
@@ -3155,8 +3473,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     // A model command may outlive its timeout as a background job; inside the sandbox the model needs the inner pid to stop it.
     const adoptable = model and kind == .bash and !net_once and !ro_once;
     var pp: [2]i32 = .{ -1, -1 };
-    sub_waiting = sub != null;
-    defer sub_waiting = false;
+    spawn_t0 = sys.nowNs();
+    sub_now = sub;
+    defer sub_now = null;
     if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
     sandbox.foreground(model);
     defer sandbox.foreground(false);
@@ -3232,6 +3551,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var in_tail = false; // bash: the head is full; every later byte goes on in the tail
     var pend_n: usize = 0; // bash: the tail's current line, held back until its \n so a \r can drop its frame
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
+    if (kind == .bash) running.start();
+    defer running.on = false;
     while (true) {
         const now = sys.nowNs();
         if (now >= deadline) {
@@ -3278,6 +3599,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;
         if (n == 0) break;
+        agents.beat();
         var c = chunk[0..n];
         total += n;
         nl += std.mem.count(u8, c, "\n");
@@ -3286,6 +3608,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             log_total += n;
             if (log_total >= log_cap) sys.writeAll(log_fd, log_capped) catch {};
         }
+        if (kind == .bash and sys.tick != null) running.feed(c, now);
         if (kind == .bash) { // progress frames (text\r) collapse to the last as they come, so they do not fill the head
             while (c.len > 0 and !in_tail and out.len - base < head_cap) : (c = c[1..]) {
                 if (cr) {
@@ -3465,18 +3788,29 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
 
 /// Each line keeps what follows its last \r (a progress bar's last frame); \r\n becomes \n. In place; the new length.
 fn collapseCr(s: []u8) usize {
+    return collapse(s, 0).n;
+}
+/// `fresh`: where the first line or frame that starts after byte `after` is in the result.
+fn collapse(s: []u8, after: usize) struct { n: usize, fresh: ?usize } {
     var w: usize = 0;
     var line0: usize = 0;
+    var fresh: ?usize = null;
     for (s, 0..) |c, i| {
         if (c == '\r') {
-            if (i + 1 < s.len and s[i + 1] != '\n') w = line0;
+            if (i + 1 < s.len and s[i + 1] != '\n') {
+                w = line0;
+                if (i >= after and fresh == null) fresh = w;
+            }
             continue;
         }
         s[w] = c;
         w += 1;
-        if (c == '\n') line0 = w;
+        if (c == '\n') {
+            line0 = w;
+            if (i >= after and fresh == null) fresh = w;
+        }
     }
-    return w;
+    return .{ .n = w, .fresh = fresh };
 }
 
 /// The longest start of `s` that does not end inside a UTF-8 character.
@@ -3490,6 +3824,295 @@ fn utf8Floor(s: []const u8) usize {
 
 // ---- tests ----
 const t = std.testing;
+
+// Put together at comptime, never written whole (secret scanners flag them).
+const test_keys = [_][]const u8{
+    "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A",
+    "sk" ++ "-ant-api03-" ++ "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k-Xy_Z",
+    "ey" ++ "JhbGciOiJIUzI1NiJ9.ey" ++ "JzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+    "AK" ++ "IA" ++ "Z3QX7M2LPNW4RTY6",
+    "-----BEGIN RSA " ++ "PRIVATE KEY-----\n" ++ "MIIEowIBAAKCAQEA\nq7BzW1xY3z5AaB3d\nE5fG7hJ9kL1mN3pQ\n5rS7tU9v" ++ "\n-----END RSA " ++ "PRIVATE KEY-----",
+    "aws_secret_access_key = " ++ "wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY",
+    "AK" ++ "IA" ++ "Z3QX7M2LPNW4RTY6\n" ++ "wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY",
+};
+
+test "Preview: a credential never shows, wherever two reads or the kept text cut it" {
+    const p = &running;
+    defer p.* = .{};
+    const cap = Preview.cap;
+    for (test_keys ++ test_keys, 0..) |key, nth| {
+        var b: [1024]u8 = undefined;
+        var w = std.Io.Writer.fixed(&b);
+        try w.writeAll("first line\nkey: ");
+        for (key, 0..) |c, i| { // the second time in color, codes inside the key too
+            if (nth >= test_keys.len and (i % 9 == 4 or i == 0)) try w.writeAll("\x1b[1;32m");
+            try w.writeByte(c);
+        }
+        const key_len = w.end - "first line\nkey: ".len;
+        try w.writeAll(" after\nlast line\n");
+        const text = w.buffered();
+        for (0..text.len) |k| { // in two reads
+            p.start();
+            p.feed(text[0..k], 1);
+            p.b_n = p.make();
+            try leaks(p.b[0..p.b_n], key);
+            p.feed(text[k..], 1);
+            p.b_n = p.make();
+            try leaks(p.b[0..p.b_n], key);
+            try t.expect(std.mem.startsWith(u8, p.b[0..p.b_n], "first line\n") and std.mem.endsWith(u8, p.b[0..p.b_n], "last line\n"));
+            try t.expect(std.mem.indexOf(u8, p.b[0..p.b_n], redact.marker) != null);
+        }
+        for (0..key_len + 8) |k| { // older bytes dropped up to byte k of it
+            p.start();
+            const fill = "ab cd\n" ** (cap / 6 / 2);
+            const at = cap / 2 - k - 8;
+            p.feed(fill[0..at], 1);
+            p.feed(text["first line\n".len..], 1);
+            const left = cap - 8 - p.n;
+            p.feed(fill[0..@min(left, cap / 2)], 1);
+            p.feed(fill[0 .. cap - 8 - p.n], 1);
+            p.feed("the end is\nhere now\n", 1);
+            try t.expect(p.lines > std.mem.count(u8, p.raw[0..p.n], "\n")); // so they were
+            p.b_n = p.make();
+            try leaks(p.b[0..p.b_n], key);
+            try t.expect(std.mem.endsWith(u8, p.b[0..p.b_n], "ab cd\nthe end is\nhere now\n") or std.mem.endsWith(u8, p.b[0..p.b_n], "the end is\nhere now\n"));
+        }
+    }
+}
+
+/// Every 8 bytes of `secret` in the preview are in the finished output too.
+fn notAhead(p: *Preview, secret: []const u8, finished: []const u8) !void {
+    p.b_n = p.make();
+    const shown = p.b[0..p.b_n];
+    var i: usize = 0;
+    while (i + 8 <= secret.len) : (i += 1) {
+        const part = secret[i .. i + 8];
+        if (std.mem.indexOf(u8, shown, part) == null or std.mem.indexOf(u8, finished, part) != null) continue;
+        std.debug.print("\n\"{s}\" shows in:\n{s}\nfinished:\n{s}\n", .{ part, shown[0..@min(shown.len, 2000)], finished });
+        return error.Leak;
+    }
+}
+
+test "Preview: shows nothing the finished output withholds, in color, with a prefix on each line, cut anywhere" {
+    const p = &running;
+    defer p.* = .{};
+    const l64 = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d";
+    const long = "-----BEGIN RSA " ++ "PRIVATE KEY-----\n" ++ l64 ++ "\nQ2" ++ l64[2..] ++ "\nR3" ++ l64[2..] ++ "\nS4" ++ l64[2..] ++ "\nT5" ++ l64[2..] ++ "\nU6" ++ l64[2..] ++ "\nV7" ++ l64[2..] ++ "\nW8" ++ l64[2..] ++ "\n5rS7tU9vZz==\n-----END RSA " ++ "PRIVATE KEY-----";
+    const Style = enum { plain, inside, lines, cat_n, grep, diff, indent, json };
+    const Part = enum { whole, no_end, no_begin, dots };
+    const fill = "ab cd\n" ** 50;
+    for (test_keys ++ [_][]const u8{long}) |key| for (std.enums.values(Style)) |style| for (std.enums.values(Part)) |part| {
+        const is_pem = key[0] == '-';
+        if (part != .whole and !is_pem) continue;
+        const body = switch (part) {
+            .whole => key,
+            .no_begin => key[std.mem.indexOfScalar(u8, key, '\n').? + 1 ..],
+            .no_end, .dots => key[0..std.mem.indexOf(u8, key, "\n-----END").?],
+        };
+        var b: [2048]u8 = undefined;
+        var w = std.Io.Writer.fixed(&b);
+        try w.writeAll("first line\n");
+        var it = std.mem.splitScalar(u8, body, '\n');
+        var ln: usize = 8;
+        while (it.next()) |l| {
+            ln += 1;
+            switch (style) {
+                .plain, .inside, .json => {},
+                .lines => try w.writeAll("\x1b[32m"),
+                .cat_n => try w.print("{d: >6}\t", .{ln}),
+                .grep => try w.print("etc/key.pem:{d}:", .{ln}),
+                .diff => try w.writeAll("+"),
+                .indent => try w.writeAll("    "),
+            }
+            for (l, 0..) |c, i| {
+                if (style == .inside and i % 9 == 4) try w.writeAll("\x1b[1;32m");
+                try w.writeByte(c);
+            }
+            if (style == .lines) try w.writeAll("\x1b[0m");
+            if (it.peek() != null) try w.writeAll(if (style == .json) "\\n" else "\n");
+        }
+        try w.writeAll(if (part == .dots) "... and so on\nlast line\n" else "\nlast line\n");
+        const text = w.buffered();
+        // the bytes that are secret: the key without its BEGIN and END lines and its name
+        const secret = if (is_pem) std.mem.trimStart(u8, body, "-BEGINRSPVATKY ") else if (std.mem.startsWith(u8, key, "aws_")) key["aws_secret_access_key = ".len..] else key;
+        const stop = std.mem.indexOf(u8, secret, "\n-----END") orelse secret.len;
+        var fb: [2048]u8 = undefined;
+        var done: [2048]u8 = undefined;
+        @memcpy(fb[0..text.len], text);
+        const finished = done[0..ui.plainText(&done, fb[0..redact.scan(fb[0..text.len]).len])];
+        const step: usize = if (text.len < 300) 1 else 7;
+        var k: usize = 0;
+        while (k <= text.len) : (k += step) { // in two reads
+            p.start();
+            p.feed(text[0..k], 1);
+            try notAhead(p, secret[0..stop], finished);
+            p.feed(text[k..], 1);
+            try notAhead(p, secret[0..stop], finished);
+            try t.expect(std.mem.endsWith(u8, p.b[0..p.b_n], " line\n")); // what is no key shows
+        }
+        k = 1;
+        while (k < text.len) : (k += 2 * step + 1) { // what came before byte k dropped, the rest coming in two reads
+            errdefer std.debug.print("{s} {s} cut at {d} of {d}\n", .{ @tagName(style), @tagName(part), k, text.len });
+            for ([_]usize{ @min(k + 150, text.len), text.len }) |to| { // feed keeps 16 KB after the cut
+                p.start();
+                p.feed(fill, 1);
+                p.feed(text[0..to], 1);
+                p.trim(fill.len + k);
+                try notAhead(p, secret[0..stop], finished);
+                p.feed(text[to..], 1);
+                p.feed(fill, 1);
+                try notAhead(p, secret[0..stop], finished);
+            }
+        }
+    };
+}
+
+/// `raw` as the live lines and as a job's log show it, all at once: neither may have `secret` in it, both must have `seen`.
+fn expectViews(raw: []const u8, secret: []const u8, seen: []const u8) !void {
+    const p = &running;
+    defer p.* = .{};
+    p.start();
+    p.feed(raw, 1);
+    p.b_n = p.make();
+    var b: [4096]u8 = undefined;
+    @memcpy(b[0..raw.len], raw);
+    for ([_][]const u8{ p.b[0..p.b_n], liveText(b[0..raw.len], 0, true) }) |v| {
+        errdefer std.debug.print("\nshown:\n{s}\n", .{v});
+        try t.expect(std.mem.indexOf(u8, v, secret) == null);
+        try t.expect(std.mem.indexOf(u8, v, seen) != null);
+    }
+}
+
+test "live output: base64 right after an END line does not undo the private key before it" {
+    const l64 = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d";
+    const end = "-----END " ++ "PRIVATE KEY-----";
+    // tail -n +2 key.pem; cat ca.b64: the file has no line end
+    try expectViews("start\n" ++ l64 ++ "\n" ++ l64 ++ "\n5rS7tU9v==\n" ++ end ++ "Q2" ++ l64[2..] ++ "\n", l64[8..], "start\n");
+    try expectViews("start\nk.pem:-----BEGIN " ++ "PRIVATE KEY-----\nk.pem:" ++ l64 ++ "\nk.pem:" ++ end ++ "Q2" ++ l64[2..] ++ "\n", l64[8..], "start\n");
+}
+
+test "live output: a key joined to its neighbour text once the escape sequences are out" {
+    const key = test_keys[0];
+    const secret = "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1wX2yZ3a";
+    try expectViews("\x1b[1mtoken\x1b[0m" ++ key ++ "\n", key[4..], "token" ++ redact.marker ++ "\n");
+    try expectViews("token\x1b[20G" ++ key ++ "\n", key[4..], "token" ++ redact.marker ++ "\n");
+    try expectViews("aws_secret_access_key=" ++ secret ++ "\x1b[0mregion=us-east-1\n", secret, "aws_secret_access_key=" ++ redact.marker ++ "region=us-east-1\n");
+}
+
+test "live output: no byte of a key that is still being written" {
+    for (1..test_keys[0].len) |k| {
+        var b: [64]u8 = undefined;
+        const s = try std.fmt.bufPrint(&b, "ready\nkey {s}", .{test_keys[0][0..k]});
+        try t.expectEqualStrings("ready\nkey ", liveText(s, 0, true));
+    }
+}
+
+test "Preview: text dropped up to a private key's END line; the next key, with other text before its lines, is still known" {
+    const p = &running;
+    defer p.* = .{};
+    const l64 = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d";
+    const h = "-----BEGIN " ++ "PRIVATE KEY-----\n";
+    const e = "-----END " ++ "PRIVATE KEY-----\n";
+    const one = "    10\t" ++ h ++ ("    11\t" ++ l64 ++ "\n") ** 20 ++ "    12\t" ++ e;
+    p.start();
+    p.feed(one ++ "web-1 | 10:00:38Z " ++ h ++ ("web-1 | 10:00:39Z Q2" ++ l64[2..] ++ "\n") ** 5 ++ "all is done\nand well\n", 1);
+    p.trim(one.len - 9);
+    p.b_n = p.make();
+    try t.expect(std.mem.indexOf(u8, p.b[0..p.b_n], l64[8..]) == null);
+}
+
+test "Preview: an AWS secret whose key name, id or neighbour secret was dropped just before it does not show" {
+    const p = &running;
+    defer p.* = .{};
+    const secret = "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1wX2yZ3a";
+    const befores = [_][]const u8{ "aws_secret_access_key = " ++ "wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY\n", test_keys[3] ++ "\n", test_keys[3] ++ "\n" ++ ("Zz" ++ secret[2..] ++ "\n") ** 40 };
+    for (befores) |before| for (0..12) |j| {
+        p.start();
+        // the buffer is full, with its middle a little after the secret's line starts
+        const lead = "\n" ** (16 << 10);
+        const key = before.len + j * 4;
+        p.feed(lead[0 .. lead.len - @min(key, lead.len)], 1);
+        p.feed(before, 1);
+        p.feed(secret ++ "\n", 1);
+        while (p.n + 100 <= Preview.cap) p.feed("{\"a\": 1, \"b\": 22}, {\"a\": 1}\n", 1);
+        for (0..8) |_| p.feed("{\"a\": 1, \"b\": 22}, {\"a\": 1}\n", 1);
+        p.b_n = p.make();
+        try t.expect(std.mem.indexOf(u8, p.b[0..p.b_n], secret) == null);
+        try t.expect(std.mem.endsWith(u8, p.b[0..p.b_n], "{\"a\": 1}\n"));
+    };
+}
+
+test "live output: the word being written shows as far as it can be no key" {
+    const cases = [_][2][]const u8{
+        .{ "tests/a.py .....", "tests/a.py ....." }, .{ "Compiling serde v1.0.219", "Compiling serde v1.0." },
+        .{ "saved as report_final_v2.", "saved as report_final_v2." }, .{ "port 3000", "port " }, // may be a private key's line
+        .{ "run sk-", "run " },                                        .{ "x npm_", "x " },
+        .{ "a ----", "a " },
+    };
+    var b: [64]u8 = undefined;
+    for (cases) |c| {
+        @memcpy(b[0..c[0].len], c[0]);
+        try t.expectEqualStrings(c[1], liveText(b[0..c[0].len], 0, true));
+    }
+}
+
+test "Preview: output of digits alone goes on showing" {
+    const p = &running;
+    defer p.* = .{};
+    p.start();
+    for (0..20000) |i| {
+        var fb: [16]u8 = undefined;
+        p.feed(try std.fmt.bufPrint(&fb, "{d}\n", .{i}), 1);
+    }
+    p.b_n = p.make();
+    try t.expect(std.mem.endsWith(u8, p.b[0..p.b_n], "\n19999\n"));
+}
+
+test "Preview: lines after a long progress bar show at once" {
+    const p = &running;
+    defer p.* = .{};
+    p.start();
+    for (0..4000) |i| {
+        var fb: [64]u8 = undefined;
+        p.feed(try std.fmt.bufPrint(&fb, "\r{d} of 4000 files done", .{i + 1}), 1);
+    }
+    p.feed("\nlinking\n", 1);
+    p.b_n = p.make();
+    try t.expectEqualStrings("4000 of 4000 files done\nlinking\n", p.b[0..p.b_n]);
+}
+
+test "Preview: the finished output's redaction and more; no control or escape sequence" {
+    const p = &running;
+    defer p.* = .{};
+    p.start();
+    p.feed("\x1b[31mred\x1b[0m\x1b]52;c;aGk=\x07 \xc2\x9b2J\x07ok\x08\n10%\r55%\r99% of it", 5);
+    p.b_n = p.make();
+    try t.expectEqualStrings("red 2Jok\n99% of ", p.b[0..p.b_n]); // the word being written is not certain yet
+    // colors inside a key: joined on screen, so masked as joined
+    p.start();
+    p.feed(test_keys[0][0..20] ++ "\x1b[1m" ++ test_keys[0][20..] ++ "\n", 5);
+    p.b_n = p.make();
+    try t.expectEqualStrings(redact.marker ++ "\n", p.b[0..p.b_n]);
+    p.start(); // and the first part of one, before the rest comes
+    p.feed("x " ++ test_keys[0][0..20] ++ "\x1b[1m", 5);
+    p.b_n = p.make();
+    try t.expectEqualStrings("x ", p.b[0..p.b_n]);
+    // a long progress line, with no line end in all of the kept text: its last frame
+    p.start();
+    for (0..2000) |i| {
+        var fb: [64]u8 = undefined;
+        p.feed(try std.fmt.bufPrint(&fb, "\r{d} of 2000 files done", .{i + 1}), 5);
+    }
+    p.b_n = p.make();
+    try t.expectEqualStrings("2000 of 2000 files ", p.b[0..p.b_n]);
+    // AWL_REDACT=off: as the finished output, everything
+    redact.on = false;
+    defer redact.on = true;
+    p.start();
+    p.feed(test_keys[0], 5);
+    p.b_n = p.make();
+    try t.expectEqualStrings(test_keys[0], p.b[0..p.b_n]);
+}
 fn tmpdir(buf: []u8) []const u8 {
     const p = std.fmt.bufPrint(buf, "/tmp/awl-test-{d}", .{linux.getpid()}) catch unreachable;
     var zb: [256]u8 = undefined;

@@ -5,7 +5,7 @@
 //! steering messages from `<session>.inbox` and approval answers from `<session>.answer`.
 //! Other sidecars: `<session>.title` (a name the user gave it), `<session>.log` (a background
 //! agent's own output). A subagent (`awl --sub`, the agent tool's) keeps a status file while it runs,
-//! so its parent's status line and ← view can show it.
+//! so its parent's status line and ← view can show it; how it ended is in its session (finalOf).
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -20,7 +20,7 @@ const LOCK_EX = 2;
 const LOCK_NB = 4;
 
 pub const Kind = enum { tui, bg, sub };
-pub const State = enum { idle, running, waiting, done, failed, stopped };
+pub const State = enum { idle, running, waiting, done, failed, stopped, timed_out };
 
 /// `<session path minus .jsonl><ext>` in `buf`.
 pub fn sidecar(path: []const u8, ext: []const u8, buf: []u8) []const u8 {
@@ -118,16 +118,25 @@ pub fn activity(name: []const u8, summary: []const u8) void {
     writeSoon();
 }
 
+/// Something arrived (from the model, or a command's output): a reader can tell slow from stuck.
+/// At most one write in 2 s.
+pub fn beat() void {
+    if (live_fd < 0 or kind == .tui or sys.nowNs() -| wrote < 2 * std.time.ns_per_s) return;
+    write();
+}
+var wrote: u64 = 0; // nowNs of the last write
+
 fn writeSoon() void {
     write(); // one small pwrite per step or tool call
 }
 
 fn write() void {
     if (live_fd < 0) return;
+    wrote = sys.nowNs();
     var b = Buf.init(8192 + now_ask.len * 6); // an escaped byte is at most 6
     defer b.free();
-    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"doing\":", .{
-        linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,
+    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"at\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"doing\":", .{
+        linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,                                       sys.wallSec(),
         if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,  @intFromBool(focus == .in and kind == .tui),
     });
     bufm.str(&b, now_doing);
@@ -491,7 +500,8 @@ pub const Info = struct {
     pid: i32 = 0,
     step: u32 = 0,
     since: i64 = 0,
-    secs: u32 = 0,
+    at: i64 = 0, // wall clock of the last write: when it last did anything
+    secs: u32 = 0, // of its run, at that time
     changed: u32 = 0,
     tin: u64 = 0, // tokens in and out so far
     tout: u64 = 0,
@@ -507,11 +517,22 @@ pub const Info = struct {
     pub fn question(i: *const Info) []const u8 {
         return i.ask_b[0..i.ask_n];
     }
+    /// Seconds since its run started.
+    pub fn elapsed(i: *const Info) u32 {
+        return std.math.lossyCast(u32, i.secs + @max(sys.wallSec() - i.at, 0));
+    }
+    /// Seconds since it last did anything, when long enough to say so (else 0).
+    pub fn quiet(i: *const Info) u32 {
+        const q = sys.wallSec() - i.at;
+        return if (i.state == .running and i.at > 0 and q >= quiet_min) std.math.lossyCast(u32, q) else 0;
+    }
     /// Running or waiting in a live background agent.
     pub fn active(i: *const Info) bool {
         return i.alive and i.kind == .bg and (i.state == .running or i.state == .waiting);
     }
 };
+
+pub const quiet_min = 10;
 
 /// The status file of the session at `jsonl`, if it has one.
 pub fn readLive(jsonl: []const u8, out: *Info) bool {
@@ -530,6 +551,7 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.pid = @intCast(num(j, "pid"));
     out.step = @intCast(@max(num(j, "step"), 0));
     out.since = num(j, "since");
+    out.at = num(j, "at");
     out.secs = @intCast(@max(num(j, "secs"), 0));
     out.changed = @intCast(@max(num(j, "changed"), 0));
     out.tin = @intCast(@max(num(j, "tin"), 0));
@@ -743,6 +765,7 @@ pub const Row = struct {
     size: u64 = 0,
     has_live: bool = false,
     live: Info = .{},
+    final: Final = .{}, // a subagent's or background agent's that no longer runs
     pub fn name(r: *const Row) []const u8 {
         return r.name_b[0..r.name_n];
     }
@@ -766,9 +789,88 @@ pub const Row = struct {
     /// Re-read only the status file (cheap; the dashboard does it several times a second).
     pub fn refreshLive(r: *Row) void {
         var pb: [600]u8 = undefined;
-        r.has_live = readRowLive(r.path(&pb), &r.live);
+        const p = r.path(&pb);
+        r.has_live = readRowLive(p, &r.live);
+        r.readFinal(p, true); // it had a status file: it ran
+    }
+    fn readFinal(r: *Row, p: []const u8, started: bool) void {
+        r.final = if (r.has_live and (r.live.alive or r.live.kind != .bg) or !r.has_live and r.parent_n == 0) .{} else finalOf(p, started);
     }
 };
+
+/// How the last run in a session ended, from its `end` record (docs/log.md): the session file keeps it
+/// after the status file is gone. `idle`: not known (a session from before there were records).
+pub const Final = struct {
+    state: State = .idle,
+    ms: u64 = 0,
+    why_b: [300]u8 = undefined,
+    why_n: usize = 0,
+    pub fn why(f: *const Final) []const u8 {
+        return f.why_b[0..f.why_n];
+    }
+};
+
+/// `started`: a process ran in this session, so no `end` record at its end means it was killed.
+/// Only for a session nothing runs in now.
+pub fn finalOf(jsonl: []const u8, started: bool) Final {
+    var out: Final = .{};
+    const f = sys.open(jsonl, .{ .CLOEXEC = true }, 0) catch return out;
+    defer sys.close(f);
+    const size = linux.lseek(f, 0, linux.SEEK.END);
+    if (linux.errno(size) != .SUCCESS) return out;
+    var b: [12 << 10]u8 = undefined; // an `end` record's error is at most 1 KB, each byte six at most
+    const n = sys.check(linux.pread(f, &b, b.len, @intCast(size -| b.len))) catch return out;
+    const text = std.mem.trimEnd(u8, b[0..n], "\n");
+    const line = text[if (std.mem.lastIndexOfScalar(u8, text, '\n')) |i| i + 1 else 0..];
+    if (!std.mem.startsWith(u8, line, "{\"awl\":\"end\"")) {
+        if (started) out.state = .failed;
+        return out;
+    }
+    out.ms = @intCast(@max(num(line, "ms"), 0));
+    out.why_n = field(line, "error", &out.why_b).len;
+    var ob: [16]u8 = undefined;
+    const o = field(line, "outcome", &ob);
+    const eq = std.mem.eql;
+    out.state = if (eq(u8, o, "done")) .done else if (eq(u8, o, "deadline")) .timed_out else if (eq(u8, o, "cancelled"))
+        // its parent stops a subagent at its time limit as a user would, with SIGINT: only the time tells
+        (if (out.ms + 2000 >= tools.sub_ms) .timed_out else .stopped)
+    else if (std.mem.indexOf(u8, out.why(), "(AWL_TIMEOUT)") != null) .timed_out else .failed;
+    if (eq(u8, o, "max_steps") and out.why_n == 0) {
+        const m = "it reached its step limit (AWL_MAX_STEPS)";
+        @memcpy(out.why_b[0..m.len], m);
+        out.why_n = m.len;
+    }
+    return out;
+}
+
+test "finalOf: a run's end record is its state; none is a killed one" {
+    const t = std.testing;
+    var pb: [64]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "/tmp/awl-final-{d}.jsonl", .{linux.getpid()});
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    const head = "{\"awl\":\"start\"}\n{\"role\":\"user\",\"content\":\"go\"}\n";
+    for ([_]struct { []const u8, State, []const u8 }{
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"done\",\"ms\":1200}\n", .done, "" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5,\"error\":\"model error: HTTP 400\"}\n", .failed, "model error: HTTP 400" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5,\"error\":\"no data for 2 s (AWL_TIMEOUT); giving up\"}\n", .timed_out, "no data for 2 s (AWL_TIMEOUT); giving up" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"max_steps\",\"ms\":5}\n", .failed, "it reached its step limit (AWL_MAX_STEPS)" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"deadline\",\"ms\":5}\n", .timed_out, "" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"cancelled\",\"ms\":5}\n", .stopped, "" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"cancelled\",\"ms\":1799990}\n", .timed_out, "" }, // its parent's 30 minutes
+        .{ "", .failed, "" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"done\",\"ms\":5}\n{\"awl\":\"prompt\"}\n", .failed, "" }, // a follow-up run, killed
+    }) |c| {
+        const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+        try sys.writeAll(f, head);
+        try sys.writeAll(f, c[0]);
+        sys.close(f);
+        const got = finalOf(p, true);
+        try t.expectEqual(c[1], got.state);
+        try t.expectEqualStrings(c[2], got.why());
+        if (c[0].len == 0) try t.expectEqual(State.idle, finalOf(p, false).state);
+    }
+}
 
 /// readLive for a list row: a subagent's status file left by one that was killed says nothing.
 fn readRowLive(jsonl: []const u8, out: *Info) bool {
@@ -850,6 +952,7 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         @memcpy(r.parent_b[0..r.parent_n], pn[0..r.parent_n]);
         r.model_n = field(meta, "model", &r.model_b).len;
         r.has_live = readRowLive(p, &r.live);
+        r.readFinal(p, std.mem.indexOf(u8, text, "\n{\"awl\":\"start\"") != null);
         const named = titleFile(p, &r.title_b);
         r.title_n = if (named.len > 0) named.len else firstPrompt(text, &r.title_b).len;
         if (r.title_n == 0 and !(r.has_live and r.live.alive)) continue;
@@ -872,11 +975,16 @@ var baselined = false; // the first poll only records what is there
 
 /// Look at every status file: count what runs, and report background agents whose state
 /// changed since the last poll (or that appeared already finished). Cheap: one directory
-/// read and a few small files.
-pub fn poll(events: []Event) struct { sum: Summary, events: []Event } {
+/// read and a few small files. `events` null: report and remember nothing (a turn runs: the
+/// next poll at the prompt has the news). `each` gets every background agent's status.
+pub fn poll(events_: ?[]Event, each: ?*const fn (jsonl: []const u8, info: *const Info) void) struct { sum: Summary, events: []Event } {
     var s = Summary{};
     var ne: usize = 0;
-    defer baselined = true;
+    var none: [0]Event = .{};
+    const events = events_ orelse &none;
+    defer if (events_ != null) {
+        baselined = true;
+    };
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse return .{ .sum = s, .events = events[0..0] };
     const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return .{ .sum = s, .events = events[0..0] };
@@ -898,6 +1006,8 @@ pub fn poll(events: []Event) struct { sum: Summary, events: []Event } {
             const st = shownState(&info);
             if (st == .running) s.running += 1;
             if (st == .waiting) s.waiting += 1;
+            if (each) |f| f(jsonl, &info);
+            if (events_ == null) continue;
             const base = nm[0 .. nm.len - 5];
             var slot: ?usize = null;
             for (0..seen_n) |i| if (std.mem.eql(u8, seen_names[i][0..seen_len[i]], base)) {
@@ -922,30 +1032,9 @@ pub fn poll(events: []Event) struct { sum: Summary, events: []Event } {
     return .{ .sum = s, .events = events[0..ne] };
 }
 
-/// Subagents of the session at `parent` (its agent tool's) running now.
-pub fn subsRunning(parent: []const u8) usize {
-    if (parent.len == 0) return 0;
-    var db: [400]u8 = undefined;
-    const d = session.dirPath(&db) orelse return 0;
-    const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return 0;
-    defer sys.close(dfd);
-    var n: usize = 0;
-    var b: [8192]u8 align(8) = undefined;
-    while (true) {
-        const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return n;
-        if (got == 0) return n;
-        var off: usize = 0;
-        while (off < got) {
-            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
-            off += e.reclen;
-            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
-            if (!std.mem.endsWith(u8, nm, ".live") or nm.len > 72) continue;
-            var pb: [600]u8 = undefined;
-            const jsonl = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, nm[0 .. nm.len - 5] }) catch continue;
-            var info: Info = .{};
-            if (readLive(jsonl, &info) and info.alive and info.kind == .sub and session.isChild(jsonl, parent)) n += 1;
-        }
-    }
+/// The wall clock when this awl's turn started.
+pub fn runStart() i64 {
+    return run_t0;
 }
 
 /// The state to show: a status file says running, but nobody holds its lock → the agent died.
@@ -1154,7 +1243,7 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
     try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
 }
 
-test "a subagent's session: listed with its parent's name; counted for that parent while it runs" {
+test "a subagent's session: listed with its parent's name, live only while it runs" {
     const t = std.testing;
     const saved = sys.envp;
     defer sys.envp = saved;
@@ -1191,15 +1280,12 @@ test "a subagent's session: listed with its parent's name; counted for that pare
         kid = r;
     };
     try t.expectEqualStrings(std.fs.path.basename(parent), kid.?.parent());
-    try t.expectEqual(@as(usize, 0), subsRunning(parent));
     // its status file while it runs: kind sub, its lock held
     const l = try sys.open(live, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600);
     try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(l, LOCK_EX)));
     try sys.writeAll(l, "{\"pid\":1,\"kind\":\"sub\",\"state\":\"running\",\"doing\":\"\"}\n");
-    try t.expectEqual(@as(usize, 1), subsRunning(parent));
-    try t.expectEqual(@as(usize, 0), subsRunning(child)); // another session's
-    sys.close(l); // it ended (killed: the file stays) and nothing says running
-    try t.expectEqual(@as(usize, 0), subsRunning(parent));
     var info: Info = .{};
+    try t.expect(readRowLive(child, &info));
+    sys.close(l); // it ended (killed: the file stays) and nothing says running
     try t.expect(!readRowLive(child, &info));
 }

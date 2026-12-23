@@ -20,22 +20,57 @@ pub const Result = struct {
     len: usize,
     hits: u32 = 0,
     kinds: u8 = 0, // bit k: kinds[k] was found
+    /// Of the result, what `Part` asked for: where the text to show starts, and up to where no later byte can change it.
+    start: usize = 0,
+    sure: usize = 0,
+};
+
+/// A text that is a part of a longer one, for `scanPart`.
+pub const Part = struct {
+    open: bool = false, // more may follow
+    from: usize = 0, // what is shown starts here (0: at the start); the bytes before it are read all the same
+    near: usize = 0, // text before `b` was dropped: up to here an AWS key id or name in it may count
 };
 
 /// Replace each credential in `b` with `marker`, moving the rest down. Returns the new length
 /// (never longer: every shape is at least marker.len bytes). No allocation.
 pub fn scan(b: []u8) Result {
+    return pass(false, b, .{});
+}
+/// The same for a text that may not be all there. For a text T that starts with `b`, scan(T) starts with the
+/// result up to `sure`: the pass goes over all of `b`, and `sure` is taken where it first comes to a byte that what
+/// follows can give another meaning (`held`, `mayStart`: a key or a color code cut short; `opens`: a private key), less the
+/// lines before that an END line would take along (`endFrom`). So what is shown is cut from a finished scan, and
+/// no cut can undo a match.
+pub fn scanPart(b: []u8, part: Part) Result {
+    return pass(true, b, part);
+}
+/// `live`: with the bookkeeping for a part; the finished output's scan goes without.
+fn pass(comptime live: bool, b: []u8, part: Part) Result {
     var r = Result{ .len = 0 };
+    const none = std.math.maxInt(usize);
+    const whole = std.mem.trimEnd(u8, b, "\r"); // the first half of a line end
+    const word_at = if (part.open) held(whole, keyByte).at else none; // the word being written: a match in it may grow
+    const stop = if (part.open) held(whole, b64pad).at else none; // may be a secret key, or a private key's line
+    // the line being written may be drawn over (\r): the text may go on from its start too
+    const line = if (!live) 0 else if (std.mem.lastIndexOfScalar(u8, b, '\n')) |x| x + 1 else 0;
+    var sure: ?usize = null;
+    var shows: ?usize = if (part.from == 0) 0 else null;
     var w: usize = 0;
     var i: usize = 0;
     // the two bytes before b[i] as they were (b[w..] is being overwritten behind us)
     var p1: u8 = ' ';
     var p2: u8 = ' ';
     var near: usize = 0; // an AWS key id ended just before: its secret key may follow, up to here
+    var maybe = part.near; // the same, for one that is not in `b`
+    var from = part.from;
     var after: usize = 0; // another escape sequence (a cursor move) ended here: a word starts
     var dead: Dead = @splat(0);
-    while (i < b.len) {
+    while (true) {
+        if (live and shows == null and i >= from) shows = w;
+        if (i == b.len) break;
         const c = b[i];
+        if (live and sure == null and (i >= stop or (i >= word_at and (i == after or startsAfter(p2, p1)) and mayStart(b, i)) or (part.open and c == '-' and opens(b, i, b[0..w], line)))) sure = endFrom(b[0..w]);
         if (esc(c)) {
             const n = skip(b, i) - i;
             if (n > 0) { // color codes: a word starts after them
@@ -48,13 +83,22 @@ pub fn scan(b: []u8) Result {
             }
             after = i + codeLen(b[i..]);
         }
-        if (c == '-' or i < near or std.ascii.isAlphabetic(c)) {
+        if (c == '-' or i < near or (live and i < maybe) or std.ascii.isAlphabetic(c)) {
             const start = i == after or startsAfter(p2, p1);
             const inside = p1 == '/' or p1 == '+' or p1 == '='; // in a longer base64 run or a path: no secret key starts here
+            if (live and i < maybe and start and !inside) if (awsSecret(b, i)) |end| { // in doubt it is passed over, not replaced: a replaced line is no private key's
+                from = @max(from, end);
+                shows = null;
+                maybe = end + 160;
+            };
             if (if (c == '-') pem(b, i, b[0..w]) else if (start) match(b, i, i < near and !inside, &dead) else null) |m| {
+                if (live and sure == null and m.end > word_at) sure = endFrom(b[0..w]);
                 p2 = b[m.end - 2];
                 p1 = b[m.end - 1];
                 w -= m.back;
+                if (live) {
+                    if (shows) |x| shows = @min(x, w) else if (m.end > from) shows = w;
+                }
                 std.mem.copyForwards(u8, b[w..][0..m.keep], b[i..][0..m.keep]); // the name before a secret key
                 w += m.keep;
                 @memcpy(b[w..][0..marker.len], marker);
@@ -73,6 +117,8 @@ pub fn scan(b: []u8) Result {
         p1 = c;
     }
     r.len = w;
+    r.start = shows orelse w;
+    r.sure = sure orelse if (part.open) endFrom(b[0..w]) else w;
     return r;
 }
 
@@ -181,6 +227,7 @@ fn codeLen(s: []const u8) usize {
 }
 /// `s` is the start of a color code that goes on after it.
 fn codeCut(s: []const u8) bool {
+    if (s.len > 0 and !esc(s[0])) return false;
     for (escs) |e| {
         if (s.len <= e.len) {
             if (std.mem.startsWith(u8, e, s)) return true;
@@ -303,6 +350,97 @@ fn codeRest(s: []const u8) usize {
     while (i < s.len and param(s[i])) i += 1;
     return if (i > 0 and i < s.len and (s[i] == 'm' or s[i] == 'K')) i + 1 else 0;
 }
+/// `s` holds a run of key bytes as long as a key's.
+pub fn keyLike(s: []const u8) bool {
+    var i: usize = 0;
+    while (i < s.len) {
+        const r = run(s, i, 20, keyByte);
+        if (r.n == 20) return true;
+        i = r.end + 1;
+    }
+    return false;
+}
+/// The last private key's BEGIN that starts before `end`.
+fn lastHead(s: []const u8, end: usize) ?usize {
+    var i = end;
+    while (i > 0) {
+        i -= 1;
+        if (s[i] == '-' and pemHead(s, i) != null) return i;
+    }
+    return null;
+}
+/// What `pem` finds at the dash at `i` may change with what follows `s`: a BEGIN line cut short, or a private key
+/// that goes on to the end of `s` by either way its text is read. `before`: as for `pem`.
+/// `line`: where the last line starts; one that goes on into it is open too, as that line may be drawn over.
+fn opens(s: []const u8, i: usize, before: []const u8, line: usize) bool {
+    const p = "-----BEGIN ";
+    const from = pemHead(s, i) orelse return if (lit(s, i, p)) |h| lineOpen(s, h, "PRIVATE KEY-----") else toEnd(s, i, p);
+    for ([_]usize{ pemBody(s, from, lineStart(before)).next, pemText(s, from).next }) |next| {
+        if (i < line and next >= line) return true;
+        if (lit(s, next, "-----END ")) |e| return lineOpen(s, e, "-----");
+        if (toEnd(s, next, "-----END ") or next + 1 == s.len or (next + 48 >= s.len and next >= codeAt(s))) return true; // "name." and "name.pem" are not the same
+    }
+    return false;
+}
+/// Where a color code starts that the end of `s` cuts short; s.len: none.
+fn codeAt(s: []const u8) usize {
+    var i = s.len -| 48;
+    while (i < s.len) : (i += 1) if (esc(s[i]) and codeCut(s[i..])) break;
+    return i;
+}
+/// The word being written at `i` starts like a key (`heads`), or is too short to tell.
+fn mayStart(s: []const u8, i: usize) bool {
+    if (s[i] == '-' or !first[s[i]]) return false; // a dash: `opens`
+    for (heads) |h| if (h[0] == s[i] and (lit(s, i, h) != null or toEnd(s, i, h))) return true;
+    return false;
+}
+/// `pemLine` finds no `p`, but may once more of the line is there.
+fn lineOpen(s: []const u8, from: usize, p: []const u8) bool {
+    var j = from;
+    for (0..54 + p.len) |_| {
+        j = skip(s, j);
+        if (j == s.len or codeCut(s[j..])) return pemLine(s, from, p) == null;
+        if (s[j] == '\n' or s[j] == '\\') return false;
+        j += 1;
+    }
+    return false;
+}
+/// From `i` on `s` has nothing but color codes and the first part of `p`, cut short by its end.
+fn toEnd(s: []const u8, i: usize, p: []const u8) bool {
+    var j = i;
+    for (p) |c| {
+        j = skip(s, j);
+        if (j == s.len or codeCut(s[j..])) return true;
+        if (s[j] != c) return false;
+        j += 1;
+    }
+    return false;
+}
+/// Where the rest of a private key that `s` may start with stops; s.len: it may go on after `s`.
+pub fn pemRest(s: []const u8) usize {
+    const next = pemBody(s, codeRest(s), "").next;
+    return if (toEnd(s, next, "-----END ")) s.len else next;
+}
+/// Text is to be dropped before `at`, inside a private key: `line` stands for what goes, a BEGIN line with what the
+/// key's lines have before them and enough base64 to count as a key (in `buf`, `stub_max` long), and `from` is where
+/// the rest starts, at a line break. Near its BEGIN (its header lines may be there) the key stays whole: no `line`, and
+/// `from` is before `at`. No `line` either where the key ends before `from`. Null: `at` is in no key. What the line has before BEGIN may be another key's text.
+pub fn stub(s: []const u8, at: usize, buf: []u8) ?struct { line: []const u8, from: usize } {
+    if (!on) return null;
+    // a BEGIN after `at` in its line counts: what the line has before it is needed
+    const i = lastHead(s, std.mem.indexOfScalarPos(u8, s[0..@min(s.len, at + 256)], at, '\n') orelse at) orelse return null;
+    const end = if (opens(s, i, s[0..i], 0)) s.len else (pem(s, i, s[0..i]) orelse return null).end;
+    if (end <= at) return null;
+    const p = lineStart(s[0..i]);
+    const start = i - p.len;
+    if (at < pemHead(s, i).? + 256 and at <= start + stub_max) return .{ .line = "", .from = start };
+    const br = std.mem.indexOfScalarPos(u8, s, at, '\n') orelse s.len;
+    const from = @min(br, std.mem.indexOfPos(u8, s, at, "\\n") orelse br);
+    if (from >= end) return .{ .line = "", .from = from }; // nothing of the key is left; a stub would take what follows for it
+    const plain = pemText(s, pemHead(s, i).?).next > at; // else a color code stops that walk at the stub too
+    return .{ .line = std.fmt.bufPrint(buf, "{s}-----BEGIN " ++ "PRIVATE KEY-----" ++ "A" ** 32 ++ "{s}", .{ p, if (plain) "" else "\x1b[m" }) catch return null, .from = from };
+}
+pub const stub_max = 1024;
 /// The private key text from `from` on, up to END or the first byte that is none of it: base64, line breaks,
 /// JSON's \n, header lines ("DEK-Info: AES-128-CBC,…"), and what each line has before it, as the BEGIN line has
 /// `p`. `end`: past the last base64 byte, `n`: how many, `next`: what stopped it. A last line that is prose, a
@@ -411,7 +549,17 @@ fn marks(s: []const u8, i: usize) usize {
 /// each ends with 48 or more bytes of base64, the last one with any number. Null: no such line.
 fn pemLines(s: []const u8) ?usize {
     const near = s.len -| 256; // the END line's start
-    var e = near + (std.mem.lastIndexOfScalar(u8, s[near..], '\n') orelse return null);
+    return pemUp(s, near + (std.mem.lastIndexOfScalar(u8, s[near..], '\n') orelse return null));
+}
+/// The start of the lines that an END line still to come would take along, whatever the last line of `s`, which
+/// is not whole, turns into; s.len: none.
+fn endFrom(s: []const u8) usize {
+    const at = pemUp(s, std.mem.lastIndexOfScalar(u8, s, '\n') orelse return s.len) orelse return s.len;
+    return if (std.mem.lastIndexOfScalar(u8, s[0..at], '\n')) |i| i + 1 else 0;
+}
+/// `pemLines` for the lines up to the line end at `end`.
+fn pemUp(s: []const u8, end: usize) ?usize {
+    var e = end;
     var at: ?usize = null;
     var short: ?usize = null; // the last line, when it is short: it counts with one before it
     while (true) {
@@ -604,6 +752,13 @@ pub fn names(k: u8, out: []u8) []const u8 {
 
 const t = std.testing;
 
+/// How much of the result is sure when more may follow.
+fn settled(s: []const u8) usize {
+    const b = t.allocator.dupe(u8, s) catch unreachable;
+    defer t.allocator.free(b);
+    return scanPart(b, .{ .open = true }).sure;
+}
+
 fn expectScan(in: []const u8, want: []const u8, hits: u32) !void {
     var b: [1024]u8 = undefined;
     @memcpy(b[0..in.len], in);
@@ -773,7 +928,9 @@ test "the end of a private key whose BEGIN is not in view" {
     const end = "-----END RSA " ++ "PRIVATE KEY-----";
     try expectScan("tail:\n" ++ line ++ line ++ "5rS7tU9v==\n" ++ end ++ "\nnext", "tail:\n[REDACTED]\nnext", 1);
     try expectScan("k.pem:26:" ++ line ++ "k.pem:27:5rS7tU9v==\nk.pem:28:" ++ end ++ "\n", "k.pem:26:[REDACTED]\n", 1);
-
+    // coming in: held back until it is clear
+    try t.expectEqual(@as(usize, 6), settled("tail:\n" ++ line ++ line));
+    try t.expectEqual(@as(usize, 6), settled("tail:\n" ++ line ++ line ++ "5rS7tU9v==\n-----EN"));
     // a certificate's end, an END line alone, and base64 that no END line follows
     const same = [_][]const u8{
         line ++ "-----END CERTIFICATE-----\n",
@@ -797,31 +954,58 @@ test "text after a header that is only mentioned stays, with something before ea
     for (same) |s| try expectScan(s, s, 0);
 }
 
-test "edge: a key in color is held back whole, wherever it stops" {
+test "settled and edge: a key or a private key in color is held back whole, wherever it stops" {
     const all = [_][]const u8{ ghp, sk, slk, jw, aws_id, stripe, google, gitlab, hf, npm };
     var b: [1024]u8 = undefined;
     for (all) |k| for (1..k.len) |cut| {
         const s = try std.fmt.bufPrint(&b, "k: {s}" ++ grep_on ++ "{s}" ++ grep_off, .{ k[0..cut], k[cut..] });
         for (4..s.len + 1) |n| {
+            try t.expectEqual(@as(usize, 3), settled(s[0..n]));
             try t.expectEqual(n - 3, edge(s[0..n]));
         }
     };
+    var w = std.Io.Writer.fixed(&b);
+    var lines = std.mem.splitScalar(u8, pem_key, '\n');
+    while (lines.next()) |l| try w.print("\x1b[32m{s}\x1b[0m\n", .{l});
+    const s = w.buffered();
+    for (std.mem.indexOf(u8, s, "\n").?..std.mem.indexOf(u8, s, "-----END").?) |n| try t.expectEqual(@as(usize, 5), settled(s[0..n]));
+    try t.expectEqual("\x1b[32m\x1b[0m\n".len + marker.len, settled(s));
 }
 
 test "a scan takes time in line with its input, whatever is in it" {
     const parts = [_][]const u8{
-        "sk-", "eyJ-", "eyJabcdefgh.", "xoxb-", "gl" ++ "pat-", "AIza-", "a\x1b[m", "\x1b[m", "sk-\x1b[m", "\\e[1", "y\x1b[1m", "-----BEGIN " ++ "PRIVATE KEY-----\n", "-\x1b[m",
+        "sk-", "eyJ-", "eyJabcdefgh.", "xoxb-", "gl" ++ "pat-", "AIza-", "a\x1b[m", "\x1b[m", "sk-\x1b[m", "\\e[1", "y\x1b[1m", "-----BEGIN " ++ "PRIVATE KEY-----\n", "-\x1b[m", "-", "-----BEGIN ",
     };
-    const sys = @import("sys.zig");
     var b: [1 << 18]u8 = undefined;
     for (parts) |p| {
-        for (&b, 0..) |*c, i| c.* = p[i % p.len];
-        const t0 = sys.nowNs();
-        _ = scan(&b);
-        _ = edge(&b);
-        _ = lead(&b);
-        try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s); // some 20 ms; minutes when each start reads on to the end
+        const small = scanTimes(b[0 .. b.len / 8], p);
+        const all = scanTimes(&b, p);
+        errdefer std.debug.print("\n\"{f}\": {any} ns, {any} ns for 8 times the text\n", .{ std.zig.fmtString(p), small, all });
+        const slack = 20 * std.time.ns_per_ms;
+        for (small, all) |x, y| {
+            try t.expect(y < 2 * std.time.ns_per_s); // some 20 ms; minutes when each start reads on to the end
+            try t.expect(y < 24 * x + slack); // 8 times as long; 64 times when it does
+        }
+        try t.expect(all[1] < 8 * all[0] + slack); // some 3 times a plain scan
     }
+}
+/// What `scan` takes, and what is asked of a text cut short; the shorter of two runs, as another process may hold one up.
+fn scanTimes(b: []u8, p: []const u8) [2]u64 {
+    const sys = @import("sys.zig");
+    var best: [2]u64 = @splat(std.math.maxInt(u64));
+    for (0..2) |_| for (&best, 0..) |*x, part| {
+        for (b, 0..) |*c, i| c.* = p[i % p.len];
+        const t0 = sys.nowNs();
+        if (part == 0) {
+            _ = scan(b);
+        } else {
+            _ = edge(b);
+            _ = lead(b);
+            _ = scanPart(b, .{ .open = true });
+        }
+        x.* = @min(x.*, sys.nowNs() - t0);
+    };
+    return best;
 }
 
 test "Stripe, Google, GitLab, Hugging Face and npm keys" {
@@ -865,6 +1049,56 @@ test "lead: the rest of a key, or of a color code, after a cut" {
     try t.expectEqual(@as(usize, 0), lead("[a, b]"));
     try t.expectEqual(@as(usize, 0), lead(": 12;"));
     inline for ([_][]const u8{ "[32m", "1;32m", ";32m", "u001b[32m", "33[m", "(B" }) |c| try t.expectEqual(c.len, lead(c ++ " it goes on"));
+}
+
+test "settled: half a key at the end, and a private key with no END yet, are held back" {
+    try t.expectEqual(@as(usize, 8), settled("output: " ++ ghp[0..12]));
+    try t.expectEqual(@as(usize, 5), settled("done\n"));
+    const end = std.mem.indexOf(u8, pem_key, "-----END").?;
+    for (std.mem.indexOf(u8, pem_key, "\n").?..end) |k| try t.expectEqual(@as(usize, 5), settled(("key:\n" ++ pem_key)[0 .. 5 + k]));
+    try t.expectEqual(marker.len + 1, settled(pem_key ++ "\nafter"));
+    const prose = "-----BEGIN RSA " ++ "PRIVATE KEY-----\nis how it starts\n";
+    try t.expectEqual(prose.len, settled(prose));
+    // a cut at the last line would leave too little of the key to know it
+    const h = "-----BEGIN RSA " ++ "PRIVATE KEY-----\n";
+    try t.expectEqual(@as(usize, 0), settled(h ++ "MIIEowIBAAKCAQEAq7Bz\nq7BzW1xY3z5AaB3d."));
+    try t.expectEqual(@as(usize, 0), settled("     1\t" ++ h ++ "     2\tMIIEowIBAAKCAQEA\n   ") - 7);
+    // JSON text with CRLF and a header line: only the plain walk reads on
+    try t.expectEqual(@as(usize, 9), settled("{\"key\": \"" ++ h[0 .. h.len - 1] ++ "\\r\\nX: 4\\r\\nMIIEowIBAAKCAQEA\\r\\n"));
+}
+
+test "what is sure of a text cut anywhere is how the scan of the whole starts" {
+    const l = "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7d";
+    const h = "-----BEGIN RSA " ++ "PRIVATE KEY-----";
+    const e = "-----END RSA " ++ "PRIVATE KEY-----";
+    const parts = [_][]const u8{
+        ghp,        sk,         jw,          aws_id,                   aws_secret,   slk,                      h,                         h,                 e,                            e,
+        l,          l,          l ++ "\n",   l ++ "\n",                l[0..20],     "\n",                     "\n",                      "\n",              "\\n",                        "\r\n",
+        "\x1b[32m", grep_on,    grep_off,    "\x1b[20G",               "\\u001b[1m", "aws_secret_access_key=", "\"SecretAccessKey\": \"", " ",               ": ",                         ".",
+        "-",        "_",        "/",         "+",                      "k.pem:12:",  "     7\t",               "word",                    "the end is here", "DEK-Info: AES-128-CBC,0A1B", "-----BEGIN CERTIFICATE-----",
+        "\r",       "\\033[1m", "-----END ", "PRIVATE " ++ "KEY-----", gitlab,       "x.",
+    };
+    var rng = std.Random.DefaultPrng.init(43);
+    const r = rng.random();
+    var text: [1200]u8 = undefined;
+    var whole: [1200]u8 = undefined;
+    var part: [1200]u8 = undefined;
+    for (0..400) |_| {
+        var n: usize = 0;
+        for (0..r.intRangeAtMost(usize, 1, 10)) |_| {
+            const x = parts[r.uintLessThan(usize, parts.len)];
+            @memcpy(text[n..][0..x.len], x);
+            n += x.len;
+        }
+        @memcpy(whole[0..n], text[0..n]);
+        const all = whole[0..scan(whole[0..n]).len];
+        for (0..n + 1) |k| {
+            @memcpy(part[0..k], text[0..k]);
+            const s = scanPart(part[0..k], .{ .open = true });
+            errdefer std.debug.print("\n{d} of: {s}\nwhole: {s}\npart: {s}\n", .{ k, text[0..n], all, part[0..s.sure] });
+            try t.expect(std.mem.startsWith(u8, all, part[0..s.sure]));
+        }
+    }
 }
 
 test "a PEM block cut off before END runs to the end of the key body" {

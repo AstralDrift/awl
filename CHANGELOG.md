@@ -47,6 +47,46 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   price table ([#141](https://github.com/AstralDrift/awl/issues/141)).
 - A subagent's cached input counts as cached in its parent's `/usage` totals; it was shown as new. The `usage` of
   `-p` counts background subagents that were still running at its end, too.
+- Full screen: scrolled up, the text you read stays in place. A new line that wrapped, a resize or a taller
+  input moved it. End returns to the newest output.
+- The ← view says how a subagent ended: done, failed, stopped or timed out, with the reason. Every finished
+  one read "saved", a failed one too. A failed background agent shows its reason and its log's path; it said
+  "see its log" and not where. An agent that ends at `AWL_DEADLINE` reads "timed out", not "failed".
+- During a turn each running subagent and background agent has a row above the timer line: task, step, current
+  action, time, and how long it has been quiet. The ← view shows the running time and the quiet time too, and
+  the state also when the list is narrow (windows of 110 to 148 columns hid it).
+- The ← view lists background shell jobs: command, running time, exit code, and the end of the output,
+  without the credentials that the finished output withholds. `x` stops one, after a question, with its whole process group. The model is told that the
+  user stopped it, with its next tool result or your next prompt; that starts no turn. The status and timer lines
+  count the jobs that run.
+- A row too long for the window ends in "…" at every width: a tool's command stopped after 160 bytes without a
+  sign, and output lines at the window's edge. Tabs, wide characters (Chinese, emoji) and Cyrillic are counted as
+  the terminal draws them, and colour codes in a command's output no longer leave `[31m` behind. The ← preview
+  keeps the indentation of code.
+- The message that brings a background agent's result says "has failed; it said:" when the agent failed. It said
+  "is done; its answer:" then too.
+- Thinking is calm to watch. `peek` shows whole sentences, a new one every 2 seconds at most, in place
+  of the newest six rows redrawn 30 times a second, where a word stayed about a second. The number of
+  rows follows the window's height unless `AWL_THINK_ROWS` sets it, and the timer line counts the
+  tokens thought so far. `/think last` still prints everything.
+- Resizing the window while the model works leaves no old rows of the live area behind. Narrowing it left
+  up to eight, and a window of six rows filled tmux's scrollback with hundreds.
+- A command that runs for a second or more shows its newest lines while it works, with the number of
+  lines and the time since the last output. Only a timer showed. They go through the credential scan
+  of the finished output, and what later output could still make part of a key waits: the last letters and digits of an unfinished line, and
+  lines of base64 until another line follows. Escape sequences are left out.
+- Four views, on Ctrl-O, `/view` and `AWL_VIEW`: `compact` (one line a step, failures in full), `normal`,
+  `detailed` (all thinking, commands, output and diffs) and `behind` the scenes (also tokens, cached
+  share, context use and times of each request and call). Ctrl-O cycled the thinking view; it still
+  reaches `off`, `peek` and `full`, each with its view, and `/think` and `AWL_THINK_VIEW` still set it
+  alone. The status line shows `view` in place of `think`, which `AWL_STATUS` still takes. What the
+  model is sent does not change.
+- Full-screen mode: all of a command's output is dim, not only its first line, and any color that goes on over a line
+  end stays.
+- Wide and tall windows are used: tool lines, command output, diffs and the pinned checklist take their size
+  from the window, not from fixed counts. A cut row ends in “…”, widths count columns and not bytes, tabs
+  line up, and a color code no longer leaves `[31m` behind. In full screen, replies and thinking wrap at 100 columns;
+  code, tables and tool output keep the full width.
 
 ## v0.4.5 (2026-12-23)
 
