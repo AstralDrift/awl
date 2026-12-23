@@ -606,6 +606,8 @@ test "skills in a prompt: where a name counts, and where it stays text" {
     const dir = try std.fmt.bufPrint(&db, "/tmp/awl-mentions-{d}", .{std.os.linux.getpid()});
     try testSkills(dir, &names);
     defer dropTestSkills(dir, &names);
+    try t.expectEqual(3, skills.all().len);
+    for ([_][]const u8{ "b", "review-pr", "tdd" }, skills.all()) |name, sk| try t.expectEqualStrings(name, sk.name);
     const cases = [_][2][]const u8{
         .{ "/tdd", "/tdd" },
         .{ "fix this /tdd", "/tdd" },
