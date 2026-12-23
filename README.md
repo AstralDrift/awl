@@ -127,7 +127,8 @@ itself is what counts:
 
 - **Everyone** may use, change and share awl for free, for any purpose, at work too: people, companies, schools.
 - **AI labs**, Anthropic among them, may not use awl, train on it or on what it writes, or build it into a
-  product without explicit written permission from AstralDrift.
+  product without explicit written permission from AstralDrift. People who work at a lab may use awl for
+  themselves, but not for the lab.
 - **You can use awl with any lab's models.** That gives the lab no rights to awl.
 - **Credit it:** "Powered by awl by AstralDrift", or "Based on awl by AstralDrift" for a changed version. What awl
   itself prints and records is enough when you just run it.
