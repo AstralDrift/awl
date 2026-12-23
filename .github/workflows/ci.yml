@@ -60,6 +60,8 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+          # Ubuntu 26.04 loads its own profile for bubblewrap, which forbids one inside another (the ubuntu26 job keeps it)
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
           # No check may skip under CI: e2e resolves this name through /etc/hosts
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
@@ -156,6 +158,8 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+          # Ubuntu 26.04 loads its own profile for bubblewrap, which forbids one inside another (the ubuntu26 job keeps it)
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
           # the sandbox test puts a stand-in user bus in /run/user/<uid> to prove it is hidden
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
@@ -225,6 +229,8 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+          # Ubuntu 26.04 loads its own profile for bubblewrap, which forbids one inside another (the ubuntu26 job keeps it)
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: The release binary

@@ -403,11 +403,11 @@ stop
 # change is made while the model answers request 2, as from an editor.
 mkdir -p "$W/rc"
 edit_at() { # edit_at N TEXT FILE: FILE holds TEXT once the server has request N (its reply takes longer)
-  (for _ in $(seq 500); do [ "$(wc -l <"$LOG")" -ge "$1" ] && break; sleep 0.02; done; printf '%s\n' "$2" >"$3") &
+  (for _ in $(seq 500); do [ "$(wc -l <"$LOG")" -ge "$1" ] && break; sleep 0.02; done; printf '%s\n' "$2" >"$3"; touch "$3.changed") &
 }
 cat >"$W/rc.json" <<'EOF2'
 [{"tool_calls":[{"name":"read","arguments":{"path":"a.py"}},{"name":"read","arguments":{"path":"b.py"}}]},
- {"delay":0.8,"tool_calls":[{"name":"bash","arguments":{"command":"echo 1"}},{"name":"bash","arguments":{"command":"echo 2"}}]},
+ {"delay":0.8,"tool_calls":[{"name":"bash","arguments":{"command":"until ls *.changed; do sleep 0.02; done"}},{"name":"bash","arguments":{"command":"echo 2"}}]},
  {"tool_calls":[{"name":"bash","arguments":{"command":"sed -i s/one/two/ b.py"}},{"name":"bash","arguments":{"command":"sh gen.sh"}}]},
  {"tool_calls":[{"name":"read","arguments":{"path":"b.py"}},{"name":"bash","arguments":{"command":"sleep 0.4; echo four >b.py","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}},{"name":"bash","arguments":{"command":"echo 3"}}]},
  {"content":"rc done"}]
