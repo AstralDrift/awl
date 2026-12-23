@@ -30,6 +30,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   It was worked out from bytes / 3, so a reply got 1,024 tokens at most while a quarter of the window was free. It
   now starts from the server's last count, and when there is too little room for a useful reply a fresh context
   comes first.
+- awl is now under the [Open Together License 1.0](LICENSE) in place of the AstralDrift License v1.0: free for everyone,
+  built for open models. Nobody has to credit AstralDrift in a product any more, and no closed lab is named. AI labs whose
+  models are all open are welcome; one that keeps any model closed needs written permission. An open lab may train on
+  awl if the model stays open, also after the lab is sold, turns for-profit or closes. You can still use awl with any lab's models. v0.6.0 stays under the license it came with.
 - A new look for what awl prints. Every call is one row: a mark, what it did, to what, what came of it, its time.
   A failure adds the lines that say why, a change its diff with the file's line numbers, the changed words marked and
   tints that fit your terminal's background (asked once; without an answer, or with 16 colors, signs and the
@@ -52,12 +56,27 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
+- `awl log SESSION --review`: a page that answers "what did my agent do?" from the session file: the prompts, every call
+  with the result recorded for it, background jobs with their own end, `/undo`, the paths `write` and `edit` wrote and by
+  which call, the instructions the model was given. It shows what is recorded, in the order it was recorded, and works
+  nothing out; [docs/log.md](docs/log.md#a-review-of-one-session) names the record behind each line. `--calls`,
+  `--files`, `--instructions` and `--thoughts` print one part. All take `--json` (#237).
+- The session file records which `AGENTS.md`, prompt files and skills the model was given, and which were left out and
+  why. An `AGENTS.md` that is left out because all of them together pass 24 KB, or that cannot be read, is now said at
+  start; only the model was told. What the model is sent is unchanged (#237).
+- The session file records the end of each background job and agent, files put back by `/undo` or `/rewind`, and that you
+  ran a `!` command (never its text), when they happen, and `awl log` counts a background job that failed.
+  A job that ends after `/rewind` is recorded in the file the conversation goes on in. Each `start`
+  record names its folder (`cwd`), each `tool` record its call (`id`), a `prompt`
+  record how many lines of the message are awl's own note (`note_lines`) (#237).
+- `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
+- Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 
 ## v0.6.0 (2026-12-23)
 
 A new license. The program itself works as v0.5.1.
 
-- awl is now under the [AstralDrift License v1.0](LICENSE) in place of MIT. Everyone may use, change and share
+- awl is now under the [AstralDrift License v1.0](https://github.com/AstralDrift/awl/blob/v0.6.0/LICENSE) in place of MIT. Everyone may use, change and share
   awl for free, companies too, and credits AstralDrift. AI labs that keep models closed, Anthropic among them,
   may not use it or train on it without explicit written permission; labs whose models are all open may. You can
   still use awl with any lab's models. Copies of versions up to 0.5.1 stay under MIT; commits on `main` between

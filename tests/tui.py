@@ -3892,6 +3892,189 @@ def bg_answer_latency():
 bg_answer_latency()
 
 
+class Drive:
+    """awl's TUI in a folder of its own, against a fake model that answers with `turns`."""
+
+    def __init__(self, turns, setup="", **more):
+        self.d = os.path.join(tempfile.mkdtemp(), "proj")
+        os.mkdir(self.d)
+        subprocess.run(["bash", "-c", setup], cwd=self.d, check=True, capture_output=True)
+        sp = self.d + ".json"
+        json.dump(turns, open(sp, "w"))
+        self.log = self.d + ".req"
+        self.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", self.log], stdout=subprocess.PIPE)
+        self.env = dict(env, AWL_URL=f"http://127.0.0.1:{self.srv.stdout.readline().decode().strip()}", XDG_STATE_HOME=self.d + ".state", **more)
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(self.d)
+            os.execve(AWL, [AWL], self.env)
+        self.out = b""
+        self.until("\u203a ")
+
+    def until(self, pat, t=8.0):
+        end = time.time() + t
+        while pat.encode() not in self.out and time.time() < end:
+            if select.select([self.fd], [], [], 0.05)[0]:
+                try:
+                    self.out += os.read(self.fd, 65536)
+                except OSError:
+                    break
+        return pat.encode() in self.out
+
+    def say(self, text, pat):
+        """Type `text` and Enter, in pieces a terminal takes; whether `pat` came."""
+        self.out = b""
+        for i in range(0, len(text), 200):
+            os.write(self.fd, text[i:i + 200].encode())
+            self.until("\0", 0.05)
+        os.write(self.fd, b"\r")
+        return self.until(pat)
+
+    def end(self, how="/quit"):
+        """Quit (or SIGKILL); the session file's text."""
+        if how == "/quit":
+            self.until("\0", 0.3)
+            os.write(self.fd, b"/quit\r")
+            end = time.time() + 5
+            while time.time() < end and os.waitpid(self.pid, os.WNOHANG)[0] == 0:
+                self.until("\0", 0.1)
+        else:
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+        os.close(self.fd)
+        self.srv.kill()
+        self.srv.stdout.close()
+        return open(glob.glob(self.d + ".state/awl/sessions/*.jsonl")[0]).read()
+
+    def page(self, *args):
+        return subprocess.run([AWL, "log", "1", *(args or ["--review"])], env=dict(self.env, COLUMNS="400", NO_COLOR="1"), capture_output=True, text=True).stdout
+
+
+def bash_calls(*commands):
+    return {"tool_calls": [{"name": "bash", "arguments": c if isinstance(c, dict) else {"command": c}} for c in commands]}
+
+
+def undo_then_quit():
+    """/undo and a ! command with no later prompt are in the session file, and the review shows both records."""
+    s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "gone.txt", "content": "x"}}]}, {"content": "written"}])
+    s.say("go", "written")
+    s.until("\0", 0.3)
+    undone = s.say("/undo", "removed gone.txt")
+    ran = s.say("!echo mine-$((40+2))", "mine-42")
+    s.end()
+    page = s.page()
+    check("review: /undo and a ! command are rows, with no later prompt", undone and ran and not os.path.exists(os.path.join(s.d, "gone.txt"))
+          and re.search(r"\n[\d:]{8} +undo +files 1 +files put back by /undo or /rewind\n[\d:]{8} +\d+ms +! +ok +a command of yours: its text is not recorded\n!  recorded", page) and len(log_lines(s.log)) == 2, page or s.out[-300:])
+
+
+undo_then_quit()
+
+
+def own_commands_on_disk():
+    """What the user runs with ! and no later prompt leaves nothing of its text on disk: no key, no part of one, no value."""
+    key = "ghp" + "_" + "k3Y9" * 9
+    for name, cmd, secret in (("a key past the first 1,000 bytes", "!true " + "y" * 955 + " " + key, key[:12]),
+                              ("the value of an assignment", "!export DB_PASSWORD=hunter-2-hunter", "hunter-2")):
+        s = Drive([{"content": "hello"}])
+        s.say("hi", "hello")
+        s.until("\0", 0.3)
+        s.say(cmd, "\u203a ")
+        saved = s.end()
+        shown = s.page("--json") + s.page() + s.page("--full")
+        kind = [json.loads(line) for line in saved.splitlines() if '"awl":"shell"' in line]
+        check(f"a ! command with no later prompt: {name} is not saved", len(kind) == 1 and kind[0]["ok"] and secret not in saved + shown and "a command of yours" in shown, saved[-1500:])
+
+
+own_commands_on_disk()
+
+
+def review_rows():
+    """awl log --review of real sessions: each row is a record, and none is taken for more than it says."""
+    late = {"command": "sleep 2; echo late", "timeout": 1}
+    s = Drive([bash_calls(late), bash_calls("sleep 2"), {"content": "finished"}])
+    s.say("go", "finished")
+    s.end()
+    page = s.page()
+    check("review: a command that timed out, went on in the background and ended with 0: both records, and no word on what failed last",
+          re.search(r"  !    1 +[\d.]+s  bash +timed out, job 1 +sleep 2; echo late\n", page) and re.search(r"\n[\d:]{8} +job 1 +exit 0\n", page) and "ailed last" not in page, page)
+
+    s = Drive([bash_calls({"command": "sleep 60", "timeout": 1}), {"content": "finished"}])
+    s.say("go", "finished")
+    s.end()
+    page = s.page()
+    check("review: the same, and awl quits while the job runs: it timed out and became job 1, no more", re.search(r"  !    1 +[\d.]+s  bash +timed out, job 1 +sleep 60\n", page) and "ailed last" not in page
+          and not re.search(r"\n[\d:]{8} +!? +job 1 +exit", page), page)
+
+    s = Drive([bash_calls({"command": "sleep 300", "background": True}), bash_calls("kill -TERM $(pgrep -f '^sleep 300'); sleep 0.5; echo stopped-it"), bash_calls("echo next"), {"content": "finished"}])
+    s.say("go", "finished")
+    s.end()
+    page = s.page()
+    check("review: a job the model stops with kill has its exit code, 143", re.search(r"\n[\d:]{8}  ! +job 1 +exit 143\n", page) and "[1 failed]" not in subprocess.run([AWL, "log"], env=s.env, capture_output=True, text=True).stdout, page)
+
+    s = Drive([bash_calls("touch started"), {"content": "never"}], AWL_MODE="ask")
+    asked = s.say("go", "NEEDS YOU")
+    s.until("\0", 0.3)
+    s.end("kill")
+    page = s.page()
+    check("review: a command waiting for the user's yes when awl was killed: its result is not recorded", asked and not os.path.exists(os.path.join(s.d, "started")) and re.search(r"\n--:--:--  \?    1 +bash +not recorded +touch started\n", page), page)
+
+    s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "a.txt", "content": "x"}}]}, {"content": "written"}])
+    s.say("first prompt", "written")
+    s.until("\0", 0.3)
+    s.say("/rewind", "rewind to before this prompt")
+    os.write(s.fd, b"\r")
+    s.until("conversation and files")
+    os.write(s.fd, b"\r")
+    back = s.until("put back 1 file")
+    os.write(s.fd, b"\x15")
+    s.end()
+    recs = [json.loads(line) for line in open(sorted(glob.glob(s.d + ".state/awl/sessions/*.jsonl"))[-1])]
+    page = s.page()
+    check("/rewind with files writes the record /undo writes, and the review shows it", back and not os.path.exists(os.path.join(s.d, "a.txt")) and [(r.get("how"), r.get("files")) for r in recs if r.get("awl") in ("start", "undo")][-2:] == [("rewind", None), (None, 1)]
+          and re.search(r" start +rewind .*\n[\d:]{8} +undo +files 1 ", page), (recs, page, s.out[-300:]))
+
+    s = Drive([bash_calls({"command": "sleep 3; exit 7", "background": True}), {"content": "first done"}, {"content": "second done"}, {"content": "job seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    s.say("two", "second done")
+    s.until("\0", 0.3)
+    s.say("/rewind", "rewind to before this prompt")
+    os.write(s.fd, b"\r")
+    s.until("\0", 0.5)
+    os.write(s.fd, b"\x15")
+    seen = s.until("job seen")
+    s.end()
+    page = s.page()
+    check("review: a background job that ends after /rewind: its end is in the conversation that goes on", seen and re.search(r" 1 +[\d.]+m?s +bash +background, job 1 +sleep 3; exit 7\n", page)
+          and re.search(r"start +rewind .*\n[\d:]{8}  ! +job 1 +exit 7\n", page) and "second done" not in page and " two" not in page, page or s.out[-500:])
+
+
+review_rows()
+
+
+def review_own_words():
+    """After /mode, ! and /undo awl puts notes before the next prompt: the review shows what the user typed, not the notes."""
+    s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "a.txt", "content": "x"}}]}, {"content": "written"}, {"content": "second"}, {"content": "third"}, {"content": "fourth"}])
+    for text, pat in (("first words", "written"), ("/undo", "removed a.txt"), ("!printf '[1]\\n\\nnot mine\\n]\\n\\nnor this'", "\r\n"), ("!printf 'bad \\377 byte'", "\r\n"),
+                      ("/mode auto", "\r\n"), ("second words", "second"), ("/mode edits", "\r\n"), ("third words", "third")):
+        s.say(text, pat)
+        s.until("\0", 0.5)
+    s.say("\x1b[200~[The user is right]\n\nfourth words\x1b[201~", "fourth words")
+    os.write(s.fd, b"\r")
+    s.until("fourth\r")
+    s.end()
+    sent = [m["content"] for m in json.loads(log_lines(s.log)[-1])["messages"] if m["role"] == "user"]
+    page = s.page()
+    said = [json.loads(line)["what"] for line in s.page("--review", "--json").splitlines() if '"type":"prompt"' in line]
+    want = ["first words", "second words", "third words", "[The user is right]\n\nfourth words"]
+    check("review: after /undo, ! and /mode the row is the user's words, not awl's notes; typed text that starts with [ is whole",
+          said == want and re.findall(r"\n[\d:]{8} +prompt +user +(.*)", page) == [" ".join(w.split("\n")) for w in want]
+          and all(t in sent[1] for t in ("[Mode is now auto", "[The user ran /undo", "nor this\n]\n[The user ran `", "]\n\nsecond words")) and sent[2].startswith("[Mode is now auto-accept"), (said, sent, page))
+
+
+review_own_words()
+
+
 def shell_undo():
     """/undo puts back what a turn's commands did (a shadow git repository), and the project's own .git is untouched."""
     import hashlib
@@ -4107,9 +4290,10 @@ def rewind_and_editor():
         old_f = [x for x in files if os.path.exists(os.path.join(sess, x[:-6] + ".title")) and open(os.path.join(sess, x[:-6] + ".title")).read().endswith("(before rewind)")]
         new_l = open(os.path.join(sess, files[-1])).read().split("\n")[:-1]
         old_l = open(os.path.join(sess, old_f[0])).read().split("\n")[:-1] if old_f else []
-        check("rewind: the new session file keeps the old one's line numbers", old_f and files[-1] != old_f[0] and len(new_l) > 2 and new_l[1:-1] == old_l[1:len(new_l) - 1], (files, old_f, new_l[:3]))
-        last = json.loads(new_l[-1]) if new_l else {}
-        check("rewind: after the copied lines, a start record says this file is a rewind", last.get("awl") == "start" and last.get("how") == "rewind" and not any('"awl":"prompt"' in x for x in new_l[-2:-1]), new_l[-2:])
+        check("rewind: the new session file keeps the old one's line numbers", old_f and files[-1] != old_f[0] and len(new_l) > 2 and new_l[1:-2] == old_l[1:len(new_l) - 2], (files, old_f, new_l[:3]))
+        last = [json.loads(x) for x in new_l[-2:]]
+        check("rewind: after the copied lines, a start record says this file is a rewind, and an undo record that a file was put back",
+              [x.get("awl") for x in last] == ["start", "undo"] and last[0].get("how") == "rewind" and last[1].get("files") == 1 and '"awl":"prompt"' not in new_l[-3], new_l[-3:])
         os.write(f, b"\r")  # the prompt came back in the input: send it again
         until("again")
         reqs = [json.loads(l) for l in log_lines(lg)]
