@@ -3697,7 +3697,7 @@ assert len(trees) == 5 and [a == b for a, b in trees] == [True, True, True, Fals
 assert not any("tree_before" in r for r in recs if r.get("awl") == "tool" and r["tool"] != "bash")
 EOF
 stop
-rv() { XDG_STATE_HOME=$W/rv/state TZ=UTC NO_COLOR=1 "$AWL" log "$@" 2>&1; }
+rv() { COLUMNS=80 XDG_STATE_HOME=$W/rv/state TZ=UTC NO_COLOR=1 "$AWL" log "$@" 2>&1; }
 got=$(rv 1 --instructions --full | sed "s#$W#W#g")
 want="  given       bytes  to the model with every request
   sent        BYTES  awl's built-in prompt
@@ -3717,19 +3717,29 @@ HH:MM:SS     5 TOOK bash   ok*       bash a.sh | cat
 HH:MM:SS     6 TOOK bash   exit 127* echo x >made.txt; nosuchtool-e2e
 HH:MM:SS     7 TOOK bash   ok        bash a.sh
 HH:MM:SS     8 TOOK write  ok        last.txt
-* the exit code of its last part: a pipe, or several commands'
+* a pipe or several commands: only the last one'\''s exit code is known'
 [ "$got" = "$want" ] && ok "awl log SESSION --calls: a row a call; a pipe's exit code is marked" || bad "awl log --calls" "$(diff <(echo "$want") <(echo "$got"))"
-got=$(rv 1 --review | sed -n '/^changed/,/^instructions/p')
-want='changed with write or edit, and what ran after that (not proof of a check)
-  same files: the folder was as at the end when it ran (ignored files aside)
-  last.txt · 1 change · no command ran after the last one
-  a.sh · 2 changes · then 3 commands: 2 ok, 1 failed
+got=$(rv 1 --review | sed -E 's/after [0-9.]+m?s of/after TOOK of/' | sed -n '3,/^Instructions/p')
+want="Ended           with the model's answer, after TOOK of work
+Files changed   2 with write or edit: last.txt, a.sh
+Ran after that  no command
+Failed          3 of 5 commands
+Work            1 prompt, 8 tool calls, 3 model requests
+Tokens
+Files changed
+  last.txt  1 change, then no command
+  a.sh  2 changes, then 3 commands: 1 failed, 2 ok (1 last part)
     last to name it: #7 ok: bash a.sh
-  files, by commands · 1 change · then 1 command: 1 ok
+  files, by commands  1 change, then 1 command: 1 ok
     the last: #7 ok: bash a.sh
-  1 of 5 commands changed files (by git trees, which leave ignored files out)
-instructions the model was given'
-[ "$got" = "$want" ] && rv 1 --review | grep -q '^  1x failed again the same way .* most: bash a.sh$' && ok "awl log SESSION --review: what ran after the last change to each file, and what failed again" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
+  1 of 5 commands changed files (git-ignored ones aside)
+
+Instructions"
+got=$(sed '/^Tokens/{s/ .*//;n;d;}' <<<"$got")
+[ "$got" = "$want" ] && rv 1 --review | grep -q '^  1x failed again the same way, .* most: bash a.sh$' && ok "awl log SESSION --review: how it ended, what ran after the last change to each file, and what failed again" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
+wide=$(XDG_STATE_HOME=$W/rv/state COLUMNS=200 "$AWL" log 1 --instructions)
+narrow=$(rv 1 --instructions)
+[ "${#wide}" -gt "${#narrow}" ] || grep -q "${W}/rv/proj/AGENTS.md" <<<"$narrow" && ! grep -q $'\e' <<<"$wide" && ok "awl log lists use the width there is; no escapes in a pipe" || bad "awl log width" "$wide"
 rv 1 --files --json >"$W/rv/files.json"
 rv 1 --review --json >"$W/rv/review.json"
 python3 - "$W/rv/files.json" "$W/rv/review.json" <<'EOF' && ok "awl log SESSION --files, --review --json: an object a row" || bad "awl log --review --json" "$(head -c 600 "$W/rv/review.json")"
@@ -3739,6 +3749,8 @@ assert [(x["type"], x["path"], x["changes"], x["writes"], x["edits"], x["last_ca
 by = {}
 for x in r: by.setdefault(x["type"], []).append(x)
 c = by["changed"]
+s = by["summary"][0]
+assert (s["outcome"], s["files"], s["last_change"], s["commands_after"], s["commands_failed"]) == ("done", 2, 8, 0, 3), s
 assert [(x["path"], x["by"], x["commands_after"]) for x in c] == [("last.txt", "write_edit", 0), ("a.sh", "write_edit", 3), (None, "commands", 1)], c
 assert c[0]["last"] is None and c[1]["last_naming_it"]["what"] == "bash a.sh" and c[1]["last_naming_it"]["same_files_as_the_end"] is None, c
 assert [x["kind"] for x in by["repeated"]] == ["same_failure"] and len(by["instruction"]) == 3 and len(by["tokens"]) == len(by["time"]) == 1, r
@@ -3753,8 +3765,8 @@ serve "$W/rv.json"
 rm -f "$W"/rv/proj/api/*.txt "$W/rv/proj/api/a.sh"
 rvrun off state2
 stop
-grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | sed -n 4p)
-[ "$got" = "  by the order of events: the state of the files was not recorded" ] && ok "awl -p takes no trees by itself; the review says it goes by the order of events" || bad "review without trees" "$got"
+grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | tail -1)
+[ "$got" = "not recorded: files changed by commands" ] && ok "awl -p takes no trees by itself; the review says what it does not know" || bad "review without trees" "$got"
 got=$(for a in "--review" "1 --calls --files" "1 --calls --repeats" "--approvals --repeats" "--repeats /nonexistent"; do
   # shellcheck disable=SC2086
   rv $a

@@ -13,7 +13,7 @@ awl log 3                # one session as a timeline: a number from the list,
 awl log 20261212-1614    #   the start of its name, or a file (a path with a /, or ending in .jsonl)
 awl log 3 --full         # whole thoughts, arguments and outputs (long ones are folded)
 awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
-awl log 3 --review       # a page: what changed, what ran after it, what the model was given, where it went
+awl log 3 --review       # a page: how it ended, what changed, what ran after, trouble, time, tokens
 awl log 3 --calls        # one list, a row each: also --thoughts, --files, --instructions
 awl log --repeats --here # what came back across this folder's sessions
 awl log --approvals      # approvals across saved sessions, candidates, -p refusals
@@ -33,7 +33,7 @@ too, marked `[agent]`.
 
 ### One list, a row each
 
-`awl log SESSION` with one of these prints rows of at most 80 columns (`--full`: whole; `--json`: an object a row).
+`awl log SESSION` with one of these prints rows as wide as the terminal (`COLUMNS` sets it; 80 in a pipe; `--full`: whole; `--json`: an object a row).
 The number under `#` is the call's place in the session, the same in every list.
 
 - `--calls`: when, how long (the wait for your approval left out), the tool, how it ended, the command or path. A `*`
@@ -50,21 +50,27 @@ The number under `#` is the call's place in the session, the same in every list.
 
 ### A review of one session
 
-`awl log SESSION --review` is about 30 rows, from the records alone. It never says that the work is right.
+`awl log SESSION --review` is a page of about 30 rows, from the records alone. It never says that the work is right.
+In a pipe it is plain text, ready to paste.
 
-1. **What changed, and what ran after.** For each file, the commands after its last change, how they ended, and the last
-   one that names the file. awl cannot know whether a command checks a file. `no command ran after the last one` is
-   said plainly. Where git trees were recorded, `same files` means the folder was exactly as after the
-   last command when this one started, `older files` that it was not; nothing is said when a file was written after the last
-   command. Files git ignores, over 16 MB, or outside the folder are not in a tree. Without trees the
-   review goes by the order of events, and says so.
-2. **What the model was given**, as `--instructions`.
-3. **Repeated or lost**: reads that gave the same text again (while the model still had the first), a call that failed
-   again with the same arguments, exit code and output (numbers aside), timeouts, waits for you, failed
-   requests, context cuts, calls that did not run. Repeated is not always wasted: a test run again after a fix is good work.
-4. **Tokens and time.** `sent again`: each request holds every earlier output, so an output of 5k tokens followed by
-   20 requests costs about 95k more. It is counted from the output's size (4 bytes a token) and the replies until the
-   context was next cut: about, not exact. Cached tokens, which cost less, are shown beside the total.
+The first lines answer the quick questions: how the last run ended, the files changed, what ran after the last
+change and how it ended, how many commands failed, tokens. Then, each only when there is something to show (instructions always):
+
+- **Files changed.** For each file, the commands after its last change, and the last one that names the file. awl
+  cannot know whether a command checks a file. `N last part`: the command was a pipe or several commands, so only the exit
+  code of its last part is known. Where git trees were recorded, `same files` means the folder was exactly as after the
+  last command when this one started, `older files` that it was not; nothing is said when a file was written after the last
+  command. Files git ignores, over 16 MB, or outside the folder are not in a tree. Without trees "after" is the order
+  of the calls, and the last line says that files changed by commands were not recorded.
+- **Instructions**, as `--instructions`.
+- **Trouble**: commands that failed or timed out, the last of each named; reads that gave the same text again (while the
+  model still had the first); a call that failed again with the same arguments, exit code and output (numbers aside);
+  failed requests, context cuts, calls that did not run. Repeated is not always wasted: a test run again after a fix is
+  good work.
+- **Time and tokens**: where the time went, the slowest calls, and the tool outputs that cost most by being sent
+  again: each request holds every earlier output, so an output of 5k tokens followed by 20 requests costs about 95k more.
+  It is counted from the output's size (4 bytes a token) and the replies until the context was next cut: about, not
+  exact. Cached tokens, which cost less, are shown beside the total.
 
 ### Across sessions
 

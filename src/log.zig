@@ -739,7 +739,7 @@ pub fn fmtDur(ms: u64, b: []u8) []const u8 {
 
 // ---- printing ----
 
-pub const Opts = struct { full: bool = false, color: bool = false, zone: *const Zone };
+pub const Opts = struct { full: bool = false, color: bool = false, width: usize = 80, zone: *const Zone };
 
 const dim = "\x1b[2m";
 pub const red = "\x1b[31m";
@@ -1601,12 +1601,17 @@ fn across(o: *Buf, folder: []const u8, f: Filter, opts: Opts, repeats: bool) u8 
     return 0;
 }
 
+fn screenWidth() usize {
+    const named = if (sys.getenv("COLUMNS")) |v| std.fmt.parseInt(usize, v, 10) catch 0 else 0;
+    return std.math.clamp(if (named > 0) named else sys.termCols(), 60, 400);
+}
+
 pub fn main(argv: []const [*:0]const u8) u8 {
     var zone: Zone = undefined;
     zone.load();
     const eq = std.mem.eql;
     var f = Filter{};
-    var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true) };
+    var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true), .width = screenWidth() };
     var which: ?[]const u8 = null;
     var approvals = false;
     var repeats = false;
@@ -1703,7 +1708,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         }
         if (!file.read(p)) return fail("cannot read {s}", .{p});
         if (view) |v| {
-            if (v == .review and !f.json) o.print("review of {s}\n", .{nm});
+            if (v == .review and !f.json) o.print("review of {s}\n\n", .{nm});
             review.render(&o, file.text.items(), v, opts, f.json);
             flush(&o, true);
             return 0;
