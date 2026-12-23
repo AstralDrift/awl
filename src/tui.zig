@@ -290,7 +290,7 @@ pub fn repl() u8 {
     sys.event = &selected;
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
-    terminal.start(orig.cc[@intFromEnum(linux.V.INTR)], orig.cc[@intFromEnum(linux.V.SUSP)], &keylog) catch return plain();
+    terminal.start(&orig, &keylog) catch return plain();
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
     terminal.takeBack();
     ui.askColors();

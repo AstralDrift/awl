@@ -18,8 +18,12 @@ var held = Buf.init(64 << 20);
 var held_at: usize = 0;
 var sorter = Sorter{};
 
-pub fn start(stop_key: u8, suspend_key: u8, on_input: *const fn ([]const u8) void) sys.Error!void {
-    sorter = .{ .stop_key = stop_key, .suspend_key = suspend_key };
+pub fn start(orig: *const linux.termios, on_input: *const fn ([]const u8) void) sys.Error!void {
+    sorter = .{
+        .stop_key = orig.cc[@intFromEnum(linux.V.INTR)],
+        .suspend_key = orig.cc[@intFromEnum(linux.V.SUSP)],
+        .drops_output = !orig.lflag.NOFLSH,
+    };
     log = on_input;
     filled = @intCast(try sys.check(linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK)));
     if (openAgain()) |again| {
@@ -108,6 +112,11 @@ fn dropTyped() void {
     if (inside) held.add(paste_end);
 }
 
+fn dropOutput() void {
+    const TCOFLUSH = 1;
+    _ = linux.ioctl(tty, linux.T.CFLSH, TCOFLUSH);
+}
+
 fn empty() void {
     held.reset();
     held_at = 0;
@@ -183,6 +192,7 @@ const Sorter = struct {
     const again = paste_end ++ "\x03";
     stop_key: u8 = 0,
     suspend_key: u8 = 0,
+    drops_output: bool = false,
     signals: bool = false,
     open: bool = false,
     m: u8 = 0,
@@ -229,11 +239,9 @@ const Sorter = struct {
             self.m = 0;
         }
         if (self.open or !self.signals or c == 0) return false;
-        if (c == self.stop_key) {
-            _ = linux.kill(0, .INT);
-        } else if (c == self.suspend_key) {
-            _ = linux.kill(0, .TSTP);
-        } else return false;
+        const signal: linux.SIG = if (c == self.stop_key) .INT else if (c == self.suspend_key) .TSTP else return false;
+        if (self.drops_output) dropOutput();
+        _ = linux.kill(0, signal);
         return true;
     }
 };

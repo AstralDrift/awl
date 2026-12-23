@@ -2091,9 +2091,9 @@ def sub_view():
 sub_view()
 class Tui:
     """awl's TUI on a pseudo-terminal against a fake server of its own, read all the time by a thread."""
-    def __init__(self, turns, rows=30, cols=160, args=(), **extra):
+    def __init__(self, turns, rows=30, cols=160, args=(), run=(AWL,), **extra):
         import threading
-        self.rows, self.cols, self.out = rows, cols, b""
+        self.rows, self.cols, self.out, self.reading = rows, cols, b"", True
         self.d = tempfile.mkdtemp()
         self.log = os.path.join(self.d, "req.jsonl")
         spx = os.path.join(self.d, "s.json")
@@ -2107,7 +2107,7 @@ class Tui:
             for f in glob.glob("/tmp/awl-%d-*" % os.getpid()):  # left by a killed awl that had this pid: jobs would be numbered after its
                 os.unlink(f)
             os.chdir(self.d)
-            os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, **{"XDG_STATE_HOME": os.path.join(self.d, "state"), "AWL_MODE": "auto", **extra}))
+            os.execvpe(run[0], [*run, *args], dict(env, AWL_URL=url, **{"XDG_STATE_HOME": os.path.join(self.d, "state"), "AWL_MODE": "auto", **extra}))
         fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         threading.Thread(target=self.drain, daemon=True).start()
         self.until("\u203a ")
@@ -2115,7 +2115,9 @@ class Tui:
     def drain(self):
         while True:
             try:
-                if select.select([self.f], [], [], 0.05)[0]:
+                if not self.reading:
+                    time.sleep(0.01)
+                elif select.select([self.f], [], [], 0.05)[0]:
                     self.out += os.read(self.f, 1 << 20)
             except (OSError, ValueError):
                 return
@@ -6073,6 +6075,67 @@ def stop_at_once():
     hang(False)
 
 
+def key_drops_output():
+    """What a slow terminal has not taken yet is dropped at Ctrl-C and Ctrl-Z in a turn, as the kernel does for a
+    program that leaves the keys to it (not with stty noflsh). The terminal is not read at all until awl can write no
+    more: of what awl wrote before the key, part never arrives, whatever the machine's speed."""
+    reply = {"pace": 0.001, "content": " ".join("w%05d" % i for i in range(20000))}
+
+    def key(k, end, run=(AWL,)):
+        t = Tui([reply, {"content": "NEXT"}], run=run, AWL_SANDBOX="off")
+        t.send("go\r")
+        t.until("w00020")
+        awl = os.tcgetpgrp(t.f)  # awl's own process, also under a shell
+        wrote = lambda: int(re.search(r"wchar: (\d+)", open("/proc/%d/io" % awl).read()).group(1))
+        t.reading = False
+        time.sleep(0.1)
+        t.out = b""
+        start = last = wrote()
+        still, give_up = time.time(), time.time() + 30
+        while (last - start < 6000 or time.time() - still < 0.5) and time.time() < give_up:
+            time.sleep(0.02)
+            now = wrote()
+            if now != last:
+                last, still = now, time.time()
+        os.write(t.f, k)
+        time.sleep(0.3)
+        t.reading = True
+        ended = end(t)
+        return t, ended, last - start, len(t.out)
+
+    def stopped(t):
+        return t.until("STOPPED", 15)
+
+    t, ended, before, after = key(b"\x03", stopped)
+    check("Ctrl-C in a streaming reply: what the terminal has not taken is dropped", ended and before >= 6000 and after < before, (ended, before, after))
+    t.until("\u203a ")
+    time.sleep(0.3)
+    state = dict(re.findall(rb"\x1b\[\?(7|25|1049|2004|2026)([hl])", t.out))  # the last word on each
+    check("... and the terminal is as a prompt needs it: it wraps lines, marks pastes and holds no frame back", state == {b"7": b"h", b"2004": b"h", b"2026": b"l"}, state)
+    t.send("still here\r")
+    check("... and what is typed next is a prompt", t.until("NEXT") and t.reqs()[-1]["messages"][-1]["content"].endswith("still here"), t.reqs()[-1]["messages"][-1])
+    t.close()
+
+    t, ended, before, after = key(b"\x03", stopped, run=("sh", "-c", 'stty noflsh; exec "$0"', AWL))
+    check("Ctrl-C with stty noflsh: all of it arrives", ended and before >= 6000 and after >= before, (ended, before, after))
+    t.close()
+
+    def kid(t):
+        return int(subprocess.run(["pgrep", "-P", str(t.pid), "-x", "awl"], capture_output=True, text=True).stdout)
+
+    def quiet(t):
+        had = -1
+        while had != len(t.out):
+            had = len(t.out)
+            time.sleep(0.5)
+        return open("/proc/%d/stat" % kid(t)).read().rsplit(")", 1)[1].split()[0]
+
+    t, state, before, after = key(b"\x1a", quiet, run=("bash", "-mc", '"$0"; exec sleep 60', AWL))
+    check("Ctrl-Z in a streaming reply: awl stops, and what the terminal has not taken is dropped", state == "T" and before >= 6000 and after < before, (state, before, after))
+    os.kill(kid(t), signal.SIGKILL)
+    t.close()
+
+
 def interrupts():
     """Ctrl-C with the sandbox on: it ends the command even when it lands before the command's
     process exists, and it leaves the session's background jobs running."""
@@ -7522,6 +7585,7 @@ view_while_busy()
 log_on_a_terminal()
 interrupts()
 stop_at_once()
+key_drops_output()
 quit_signals()
 notifications()
 copy_on_select()
