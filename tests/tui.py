@@ -33,6 +33,12 @@ def check(name, cond, detail=""):
     fails += 0 if cond else 1
 
 
+def log_lines(path):
+    """The lines of a request log without one the server is still writing (a request of 100 KB is several writes)."""
+    with open(path) as f:
+        return [line for line in f if line.endswith("\n")]
+
+
 # The command Ctrl-C must end. Its length is this run's own: "sleep 100" matched (and a pkill here
 # ended) every such process on the machine, another checkout's test run included.
 SLEEP = "sleep 1%d.5" % os.getpid()
@@ -126,7 +132,7 @@ def send_drain(s):
 
 
 def requests():
-    return [json.loads(l) for l in open(log)] if os.path.exists(log) else []
+    return [json.loads(l) for l in log_lines(log)] if os.path.exists(log) else []
 
 
 check("banner + prompt", read_until("› "), buf[-200:])
@@ -389,7 +395,7 @@ def safety():
         return pat.encode() in out[0]
 
     def reqs():
-        return [json.loads(l) for l in open(log3)]
+        return [json.loads(l) for l in log_lines(log3)]
     until("› ")
     os.write(fd3, b"/mode ask\r")
     check("mode set", until("mode: Supervised"))
@@ -498,7 +504,7 @@ def lockdown():
         return pat.encode() in out[0]
 
     def last_tool():
-        m = [json.loads(l) for l in open(log8)][-1]["messages"]
+        m = [json.loads(l) for l in log_lines(log8)][-1]["messages"]
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
     os.write(f8, b"fetch\r")
@@ -576,7 +582,7 @@ def mcp_approval():
         return pat.encode() in out[0]
 
     def last_tool():
-        msgs = [json.loads(l) for l in open(log9)][-1]["messages"]
+        msgs = [json.loads(l) for l in log_lines(log9)][-1]["messages"]
         return [x for x in msgs if x["role"] == "tool"][-1]["content"]
     until("\u203a ")
     os.write(f9, b"go\r")
@@ -672,7 +678,7 @@ def permission_modes():
         srv.kill()
         sdir = os.path.join(state, "awl", "sessions")
         got = [(r["status"], r.get("by")) for x in sorted(os.listdir(sdir) if os.path.isdir(sdir) else []) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"tool"') for r in [json.loads(l)]]
-        reqs = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        reqs = [json.loads(l) for l in log_lines(lg)] if os.path.exists(lg) else []
         tools_out = [x["content"].split("\n")[0][:24] for x in reqs[-1]["messages"] if x["role"] == "tool"] if reqs else []
         check(f"AWL_MODE={mode}: edit, bash, network, outside -> {recs}", got == recs and asked == sum(b == "user" for _, b in recs), (got, asked, tools_out))
         check(f"AWL_MODE={mode}: the edit, the command and the network ran; the outside write did not",
@@ -733,7 +739,7 @@ def mode_key_and_network():
         return pat.encode() in out[0]
 
     def last_tool():
-        m = [json.loads(l) for l in open(lg)][-1]["messages"]
+        m = [json.loads(l) for l in log_lines(lg)][-1]["messages"]
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
     names = rb"mode: (Supervised|Auto-accept edits|Auto|Full access|Plan)"
@@ -777,7 +783,7 @@ def mode_key_and_network():
     until("net ok")
     t = last_tool()
     check("/network on: a bash call reaches the host without asking", re.search(r"REACHED-[1-5]", t) is not None and b"allow?" not in out[0], t[:200])
-    um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
+    um = [x for x in [json.loads(l) for l in log_lines(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
     check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
     time.sleep(0.3)
     shift_tab("Plan")
@@ -875,7 +881,7 @@ def images():
         return pat.encode() in out[0]
 
     def reqs():
-        return [json.loads(l) for l in open(log)]
+        return [json.loads(l) for l in log_lines(log)]
 
     def parts(r):
         c = r["messages"][-1]["content"]
@@ -994,7 +1000,7 @@ def inputs():
         return pat.encode() in out[0]
 
     def reqs():
-        return [json.loads(l) for l in open(log4)]
+        return [json.loads(l) for l in log_lines(log4)]
     p4, f4 = start()
     until(f4, "› ")
     os.write(f4, b"read @src/par\t")
@@ -1141,7 +1147,7 @@ def switch_reasoning():
         except (OSError, ChildProcessError):
             pass
         os.close(f)
-        reqs = [json.loads(l) for l in open(log)]
+        reqs = [json.loads(l) for l in log_lines(log)]
         last = reqs[-1]
         asst = [m for m in last["messages"] if m.get("role") == "assistant"]
         return last.get("model"), [m.get("reasoning_content") for m in asst]
@@ -1197,7 +1203,7 @@ def reset_carry():
         until("› ")
         ran = [say("TASK-ONE", "r-one"), say("TASK-TWO", "r-two"), say("TASK-THREE", "r-three"), say("/model other-model", "model: other-model"),
                say("TASK-FOUR", "r-four"), say("/new", "new conversation"), say("TASK-FIVE", "r-five")]
-        reqs = [json.loads(l)["messages"] for l in open(log)]
+        reqs = [json.loads(l)["messages"] for l in log_lines(log)]
         notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if 2 < len(b) < len(a)]  # each reset's first request
         said = [(n.startswith("[Context reset:"), n.count("TASK-TWO"), n.count("TASK-THREE"), n.count("port the parser")) for n in notes]
         check("each reset keeps the prompts no longer in the conversation and the checklist once; /new ends both",
@@ -1297,7 +1303,7 @@ def resume_held():
     os.close(held)
     os.write(f, b"and now\r")
     until("still here")
-    m = [x["content"] for x in [json.loads(l) for l in open(log3)][-1]["messages"] if x["role"] == "user"]
+    m = [x["content"] for x in [json.loads(l) for l in log_lines(log3)][-1]["messages"] if x["role"] == "user"]
     check("... and the conversation at the prompt goes on", m == ["hello tui", "and now"], m)
     out[0] = b""
     os.write(f, ("/resume %s\r" % n).encode())
@@ -1305,7 +1311,7 @@ def resume_held():
           until("resumed 2 messages") and until("1 call(s) had no result"), out[0][-300:])
     os.write(f, b"go on\r")
     until("picked up")
-    m = [json.loads(l) for l in open(log3)][-1]["messages"]
+    m = [json.loads(l) for l in log_lines(log3)][-1]["messages"]
     got = [(x["role"], x.get("tool_call_id") or x["content"][:12]) for x in m if x["role"] != "system"]
     check("... and the request gives that call a result", got == [("user", "deploy it"), ("assistant", "Deploying."), ("tool", "call_0"), ("user", "go on")] and "may have run in part" in m[3]["content"], got)
     out[0] = b""
@@ -1472,7 +1478,7 @@ def welcome_owl():
         cut = time.time() - t0
         os.write(f, b"\r")
         ok = until(b"owl reply")
-        sent = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        sent = [json.loads(l) for l in log_lines(lg)] if os.path.exists(lg) else []
         last = sent[-1]["messages"][-1]["content"] if sent else None
         check("owl: keys typed during the animation reach the editor and end it early", ok and last == "typed early" and cut < 1.5, (last, cut, plain(out[0])[-300:]))
         close(pid)
@@ -1536,7 +1542,7 @@ def todo_panel():
     items = lambda st: [{"text": "read the parser", "status": st[0]}, {"text": "fix tokenize", "status": st[1]}, {"text": "add a test", "status": st[2]}]
     turns = [
         {"tool_calls": [{"name": "todo", "arguments": {"items": items(["done", "doing", "pending"])}}]},
-        {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 2"}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e seen ]; do sleep 0.1; done"}}]},
         {"tool_calls": [{"name": "todo", "arguments": {"items": items(["done", "done", "done"])}}]},
         {"content": "panel done"},
     ]
@@ -1550,19 +1556,27 @@ def todo_panel():
         os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port6}", XDG_STATE_HOME=os.path.join(d, "state")))
     fcntl.ioctl(f6, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     out = b""
-    end = time.time() + 1
-    while time.time() < end:
-        if select.select([f6], [], [], 0.05)[0]:
-            out += os.read(f6, 65536)
+    strip = lambda b: re.sub(rb"\x1b\[[0-9;]*m", b"", b)
+
+    def until(done, t=30):
+        nonlocal out
+        end = time.time() + t
+        while not done() and time.time() < end:
+            if select.select([f6], [], [], 0.05)[0]:
+                out += os.read(f6, 65536)
+        return done()
+
+    until(lambda: "› ".encode() in out)
     os.write(f6, b"go\r")
     out = b""
-    end = time.time() + 4
-    while b"panel done" not in out and time.time() < end:
-        if select.select([f6], [], [], 0.05)[0]:
-            out += os.read(f6, 65536)
-    during = out.split(b"sleep 2")[1].split(b"(no output)")[0] if b"(no output)" in out else out
+    # the command runs until the test has seen the panel and the timer beside it
+    during = lambda: strip(out.partition(b"until [ -e seen ]")[2])
+    pinned = until(lambda: b"1 done" in during() and "▸ fix tokenize".encode() in during() and re.search("⋯ [1-9][0-9]*s".encode(), during()) is not None)
+    shown = during()
+    open(os.path.join(d, "seen"), "w").close()
+    until(lambda: b"panel done" in out)
     check("todo output drawn as a checklist", "  ✓ read the parser".encode() in re.sub(rb"\x1b\[[0-9;]*m", b"", out), out[:300])
-    check("checklist pinned while a tool runs", b"1 done" in during and "▸ fix tokenize".encode() in re.sub(rb"\x1b\[[0-9;]*m", b"", during) and b"\xe2\x8b\xaf 1s" in during, during[-300:])
+    check("checklist pinned while a tool runs", pinned, shown[-300:])
     # The screen as the next output starts: its first words are the last thing on it, with no old panel or timer row below
     scr = Screen(24, 80)
     scr.feed(out[:out.find(b" 3/3 done")])
@@ -1680,7 +1694,7 @@ def subagents():
     asked = until("allow? y/n")
     os.write(fx, b"n")
     done = until("agent declined")
-    reqs = [json.loads(l) for l in open(logx)]
+    reqs = [json.loads(l) for l in log_lines(logx)]
     check("ask mode: a subagent is asked about before it starts; declined, it never runs", asked and done and not any(r["messages"][-1].get("content") == "ASKED" for r in reqs), out[0][-300:])
     os.kill(px, signal.SIGKILL)
     os.waitpid(px, 0)
@@ -1878,6 +1892,8 @@ class Tui:
         self.pid, self.f = pty.fork()
         if self.pid == 0:
             time.sleep(0.1)  # the size is set by then
+            for f in glob.glob("/tmp/awl-%d-*" % os.getpid()):  # left by a killed awl that had this pid: jobs would be numbered after its
+                os.unlink(f)
             os.chdir(self.d)
             os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(self.d, "state"), AWL_MODE="auto", **extra))
         fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -1920,7 +1936,7 @@ class Tui:
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", self.out).decode("utf-8", "replace")
 
     def reqs(self):
-        return [json.loads(x) for x in open(self.log)] if os.path.exists(self.log) else []
+        return [json.loads(x) for x in log_lines(self.log)] if os.path.exists(self.log) else []
 
     def close(self):
         os.kill(self.pid, signal.SIGKILL)
@@ -1946,14 +1962,15 @@ def child_ends():
     x.send("\x1b[D")
     check("\u2190 view: a subagent whose server went silent timed out", x.seen(r"\u2514 \u2717 agent: one on a silent server +timed out after 1s: no "), "\n".join(x.view()[:8]))
     x.close()
-    x = Tui([{"tool_calls": [ask("a hung one", background=True)]}, {"content": "it runs"}, {"delay": 30, "content": "late"}, {"content": "heard"}])
+    x = Tui([{"tool_calls": [ask("a hung one", background=True)]}, {"content": "it runs"}, {"for": "a hung one", "delay": 90, "content": "late"}, {"content": "heard"}])
     x.send("go\r")
-    x.until("it runs")
+    ran = x.until("it runs", 20)
     x.send("\x1b[D")
-    x.seen(r"agent: a hung one +step 1")
-    x.send("\x1b[B", 0.3)
+    ran = ran and x.seen(r"agent: a hung one +step 1", 20)
+    x.send("\x1b[B")
+    ran = ran and x.seen(r"\u258c.*agent: a hung one +step 1", 20)  # selected
     x.send("x")
-    check("\u2190 view: a hung background subagent is stopped with x, and says so", x.seen(r"\u2514 \u25a0 agent: a hung one +stopped after"), "\n".join(x.view()[:8]))
+    check("\u2190 view: a hung background subagent is stopped with x, and says so", ran and x.seen(r"\u2514 \u25a0 agent: a hung one +stopped after", 20), "\n".join(x.view()[:8]))
     x.close()
     x = Tui([{"status": 400, "content": "boom"}])
     x.send("/bg write a summary\r")
@@ -2142,7 +2159,7 @@ def job_wake():
         held = b"heard B" not in out[0]
         os.write(fx, b"\r")
         check("…with a draft being typed it does not wake: the notice goes with that prompt", held and until("heard B", 5), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
-        told = [m["content"] for m in json.loads(open(lg).readlines()[-1])["messages"] if m["role"] == "user" and "exited with code 0" in m["content"]]
+        told = [m["content"] for m in json.loads(log_lines(lg)[-1])["messages"] if m["role"] == "user" and "exited with code 0" in m["content"]]
         check("…and a credential in either notice is withheld from the model", len(told) == 2 and all("[REDACTED]) exited" in t and key not in t for t in told), told)
     finally:
         os.kill(px, signal.SIGKILL)
@@ -3514,7 +3531,7 @@ def rewind_and_editor():
         check("Ctrl-G: the prompt comes back from $EDITOR", until("start and more from the editor"), out[0][-300:])
         os.write(f, b"\r")
         until("wrote one")
-        reqs = [json.loads(l) for l in open(lg)]
+        reqs = [json.loads(l) for l in log_lines(lg)]
         check("Ctrl-G: the edited prompt is what is sent", reqs and reqs[0]["messages"][-1]["content"] == "start and more from the editor", reqs[0]["messages"][-1] if reqs else "")
         until("› ", 2)
         os.write(f, b"make it two\r")
@@ -3543,7 +3560,7 @@ def rewind_and_editor():
         check("rewind: after the copied lines, a start record says this file is a rewind", last.get("awl") == "start" and last.get("how") == "rewind" and not any('"awl":"prompt"' in x for x in new_l[-2:-1]), new_l[-2:])
         os.write(f, b"\r")  # the prompt came back in the input: send it again
         until("again")
-        reqs = [json.loads(l) for l in open(lg)]
+        reqs = [json.loads(l) for l in log_lines(lg)]
         last = reqs[-1]["messages"]
         users = [m["content"] for m in last if m["role"] == "user"]
         check("rewind: the prompt returns to the input, and the history ends before it", users == ["start and more from the editor", "make it two"], users)
@@ -3599,7 +3616,7 @@ def prompt_commands():
         return pat.encode() in out[0]
 
     def last_user():
-        reqs = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        reqs = [json.loads(l) for l in log_lines(lg)] if os.path.exists(lg) else []
         return reqs[-1]["messages"][-1]["content"] if reqs else ""
 
     try:
@@ -3613,7 +3630,7 @@ def prompt_commands():
         os.write(f, b"parser quickly\r")
         until("on it")
         check("/fixit: front matter dropped, $1 and $ARGUMENTS filled", last_user() == "Fix parser now. Context: parser quickly", last_user())
-        sysp = json.loads(open(lg).readline())["messages"][0]["content"]
+        sysp = json.loads(log_lines(lg)[0])["messages"][0]["content"]
         out[0] = b""
         os.write(f, b"/skill:tdd the parser\r")
         until("on it")
@@ -3628,13 +3645,13 @@ def prompt_commands():
         until("on it")
         check("/skill:help: named by its front matter, not its folder; a TUI command of that name is no clash",
               "- help (folder help-folder): a skill named help" in sysp and last_user().startswith(f'<skill name="help" location="{hk}/SKILL.md">') and last_user().endswith("HELP SKILL\n</skill>\n\ngo"), (last_user(), sysp[-300:]))
-        n = len(open(lg).readlines())
+        n = len(log_lines(lg))
         out[0] = b""
         os.write(f, b"/tdd x\r")
-        check("/tdd: no request, the note names /skill:tdd", until("the skill runs as /skill:tdd") and len(open(lg).readlines()) == n, out[0][-300:])
+        check("/tdd: no request, the note names /skill:tdd", until("the skill runs as /skill:tdd") and len(log_lines(lg)) == n, out[0][-300:])
         out[0] = b""
         os.write(f, b"/skill:big\r")
-        check("/skill:big: a SKILL.md over 1 MiB is refused, not cut", until("1 MiB or more; not sent") and len(open(lg).readlines()) == n, out[0][-300:])
+        check("/skill:big: a SKILL.md over 1 MiB is refused, not cut", until("1 MiB or more; not sent") and len(log_lines(lg)) == n, out[0][-300:])
         out[0] = b""
         os.write(f, b"/review focus on the parser\r")
         until("on it")
@@ -3646,13 +3663,13 @@ def prompt_commands():
 
         turn_over()
         out[0] = b""
-        n = len(open(lg).readlines())
+        n = len(log_lines(lg))
         os.write(f, b"/init\r")
         until("on it", 10)
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/init: one line says what it does before the request",
               re.search(r"› /init\r*\n/init \u00b7 write AGENTS\.md \(creates it\) \u00b7 /expand shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
-        check("/init still sends its prompt", len(open(lg).readlines()) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
+        check("/init still sends its prompt", len(log_lines(lg)) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
         turn_over()
         out[0] = b""
         os.write(f, b"/expand\r")
@@ -3690,25 +3707,25 @@ def prompt_commands():
         out[0] = b""
         os.write(f, b"/bg /skill:nope go\r")
         check("/bg /skill:nope: says so, starts nothing", until("/skill:nope: no such skill"), out[0][-300:])
-        n = len(open(lg).readlines())
+        n = len(log_lines(lg))
         os.write(f, b"/bg /skill:tdd in the background\r")
         end = time.time() + 10
-        while time.time() < end and not any(l.startswith(tdd_block) for l in [json.loads(x)["messages"][1]["content"] for x in open(lg).readlines()[n:]]):
+        while time.time() < end and not any(l.startswith(tdd_block) for l in [json.loads(x)["messages"][1]["content"] for x in log_lines(lg)[n:]]):
             time.sleep(0.1)
         check("/bg /skill:tdd: the background agent sends the skill, as -p does (trusted as this awl is)",
-              any(l == tdd_block + "\n\nin the background" for l in [json.loads(x)["messages"][1]["content"] for x in open(lg).readlines()[n:]]), open(lg).readlines()[n:])
+              any(l == tdd_block + "\n\nin the background" for l in [json.loads(x)["messages"][1]["content"] for x in log_lines(lg)[n:]]), log_lines(lg)[n:])
         # -p expands the same commands; other text goes as typed
         penv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home)
-        n = len(open(lg).readlines())
+        n = len(log_lines(lg))
         r = subprocess.run([AWL, "-p", "/skill:tdd go"], cwd=d, env=penv, capture_output=True, timeout=20)
         check("-p /skill:tdd: expanded as in the TUI", r.returncode == 0 and last_user() == tdd_block + "\n\ngo", (r.returncode, last_user(), r.stderr[-300:]))
         r = subprocess.run([AWL, "-p", "/review"], cwd=d, env=penv, capture_output=True, timeout=20)
         check("-p /review: the built-in prompt", r.returncode == 0 and last_user().startswith("Review the changes in this repository"), last_user()[:100])
         r = subprocess.run([AWL, "-p", "/etc/hosts is odd"], cwd=d, env=penv, capture_output=True, timeout=20)
         check("-p with a path: sent as typed", r.returncode == 0 and last_user() == "/etc/hosts is odd", last_user()[:100])
-        n = len(open(lg).readlines())
+        n = len(log_lines(lg))
         r = subprocess.run([AWL, "-p", "/skill:nope"], cwd=d, env=penv, capture_output=True, timeout=20)
-        check("-p /skill:nope: an error, no request", r.returncode != 0 and b"no such skill" in r.stderr and len(open(lg).readlines()) == n, (r.returncode, r.stderr[-200:]))
+        check("-p /skill:nope: an error, no request", r.returncode != 0 and b"no such skill" in r.stderr and len(log_lines(lg)) == n, (r.returncode, r.stderr[-200:]))
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -4176,7 +4193,7 @@ def hidden_attach():
         check("AWL_SANDBOX_HIDE: an @file of a hidden path is not attached, and awl says so", until("@secret.txt: hidden by AWL_SANDBOX_HIDE; not attached"), out[0][-400:])
         until("ok", 5)
         time.sleep(0.3)
-        c = [json.loads(l) for l in open(lg)][-1]["messages"][-1]["content"]
+        c = [json.loads(l) for l in log_lines(lg)][-1]["messages"][-1]["content"]
         check("AWL_SANDBOX_HIDE: ... the other file is, and the hidden one's text never reaches the model", "plain-attach" in c and "HIDDEN-attach" not in c, c[:300])
     finally:
         os.kill(pid, signal.SIGKILL)
@@ -4240,12 +4257,15 @@ def pastes():
                             except OSError:
                                 return
                         if w:
-                            i += os.write(f, part[i:i + 4096])
+                            end = i + 4096
+                            while end < len(part) and part[end - 1] in b"\r\n":  # a pause right behind a newline makes it an Enter
+                                end -= 1
+                            i += os.write(f, part[i:end])
                     if gap:
                         time.sleep(gap)
 
             def reqs(s):
-                return [json.loads(l) for l in open(log)] if os.path.exists(log) else []
+                return [json.loads(l) for l in log_lines(log)] if os.path.exists(log) else []
 
             def users(s):
                 r = s.reqs()
@@ -4532,7 +4552,7 @@ def pastes():
     subprocess.run(tmux + ["new-session", "-d", "-x", "80", "-y", "24", "-c", d, AWL], env=tenv, check=True)
     try:
         open(os.path.join(d, "buf"), "w").write("first line\n/new\n\tthird 世界\nlast")
-        sent = lambda: [[m["content"] for m in json.loads(l)["messages"] if m["role"] == "user"][-1] for l in open(log)] if os.path.exists(log) else []
+        sent = lambda: [[m["content"] for m in json.loads(l)["messages"] if m["role"] == "user"][-1] for l in log_lines(log)] if os.path.exists(log) else []
         time.sleep(0.5)
         for k, flags in enumerate((["-p"], [], ["-pr"], ["-r"])):
             subprocess.run(tmux + ["load-buffer", os.path.join(d, "buf")], check=True)
@@ -4993,7 +5013,7 @@ def view_while_busy():
                 return [l.rstrip(b"\r").split(b"\r")[-1].decode("utf-8", "replace") for l in csi.sub(b"", b).split(b"\n")]
 
             def reqs(s):
-                return [json.loads(l) for l in open(log)] if os.path.exists(log) else []
+                return [json.loads(l) for l in log_lines(log)] if os.path.exists(log) else []
 
             def has(s, n):
                 return os.path.exists(os.path.join(d, n))
