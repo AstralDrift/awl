@@ -42,6 +42,7 @@ pub fn render(o: *Buf, text: []const u8, what: View, opts: log.Opts, json: bool)
             out.thought(&e, w.thoughts);
         }
     }
+    w.letGo();
     if (st.run_open) st.no_end += 1;
     if (w.dropped > 0 and !json) o.print("{d} entries did not fit in memory and are left out\n", .{w.dropped});
     switch (what) {
@@ -67,6 +68,9 @@ const Call = struct {
     part: bool = false,
     before: []const u8 = "",
     after: []const u8 = "",
+    bytes: usize = 0,
+    from: usize = 0,
+    resent: usize = 0,
 };
 var none = Call{};
 const File = struct { path: []const u8, changes: usize = 0, writes: usize = 0, first: *Call, last: *Call };
@@ -137,6 +141,10 @@ const Work = struct {
     opened: std.ArrayList(*Call) = .empty,
     starts: std.ArrayList(Start) = .empty,
     slow: [2]*Call = @splat(&none),
+    replies: usize = 0,
+    held: std.ArrayList(*Call) = .empty,
+    heavy: [2]*Call = @splat(&none),
+    resent: u64 = 0,
     end: []const u8 = "",
     trees: usize = 0,
     changers: usize = 0,
@@ -169,8 +177,10 @@ const Work = struct {
             },
             .context => {
                 for (w.reads.rows()) |*r| r.sig = 0;
+                w.letGo();
             },
             .reply, .request => {
+                if (e.kind == .reply) w.replies += 1;
                 const x = if (e.rec.opt("error")) |err| (if (eq(u8, err, "Cancel")) return else &w.requests) else if (eq(u8, e.rec.str("purpose"), "summary")) &w.summaries else return;
                 x.n += 1;
                 x.ms += e.rec.num("ms") orelse 0;
@@ -181,9 +191,24 @@ const Work = struct {
         }
     }
 
+    fn letGo(w: *Work) void {
+        for (w.held.items) |h| {
+            h.resent = w.replies - h.from -| 1;
+            w.resent += h.bytes * h.resent;
+            var x = h;
+            for (&w.heavy) |*y| if (x.bytes * x.resent > y.*.bytes * y.*.resent) std.mem.swap(*Call, y, &x);
+        }
+        w.held.clearRetainingCapacity();
+    }
+
     fn tool(w: *Work, e: *const log.Event) void {
         const c = w.a.create(Call) catch return;
         c.* = callOf(e, w.n + 1, w.asked, w.a);
+        c.bytes = e.text.len;
+        c.from = w.replies;
+        w.held.append(w.a, c) catch {
+            w.dropped += 1;
+        };
         w.n += 1;
         w.asked = 0;
         w.last = c;
@@ -753,6 +778,7 @@ const Out = struct {
             p.num("in", st.in);
             p.num("cached", st.cached);
             p.num("out", st.out);
+            p.num("outputs_sent_again", w.resent / 4);
             o.add("}\n");
             p.begin("time");
             p.num("worked_ms", st.worked_ms);
@@ -768,8 +794,18 @@ const Out = struct {
                 o.add("  not recorded: this session is from before awl kept it\n");
                 return p.stars();
             }
-            o.print("  tokens {s} in, {s} of them cached · {s} out\n", .{ fmtTokens(st.in, b[0][0..16]), fmtTokens(st.cached, b[1][0..16]), fmtTokens(st.out, b[2][0..16]) });
+            o.print("  tokens {s} in, {s} of them cached · {s} out · about {s} were tool outputs sent again\n", .{ fmtTokens(st.in, b[0][0..16]), fmtTokens(st.cached, b[1][0..16]), fmtTokens(st.out, b[2][0..16]), fmtTokens(w.resent / 4, b[3][0..16]) });
         }
+        for (&w.heavy) |c| if (c.bytes * c.resent >= 4) {
+            if (p.json) {
+                p.begin("carried");
+                p.num("tokens", c.bytes * c.resent / 4);
+                p.num("each", c.bytes / 4);
+                p.num("requests", c.resent);
+                p.callFields(c);
+                o.add("}\n");
+            } else p.row("  ~{s} by #{d}: ~{s} sent again in {d} request{s}: {s} {s}", .{ fmtTokens(c.bytes * c.resent / 4, b[0][0..16]), c.n, fmtTokens(c.bytes / 4, b[1][0..16]), c.resent, pl(c.resent), c.tool, c.what });
+        };
         if (!p.json) {
             o.print("  model {s} · tools {s}, {s} of it waiting for you", .{ log.fmtDur(st.model_ms, &b[0]), log.fmtDur(st.tool_ms, &b[1]), log.fmtDur(st.asked_ms, &b[2]) });
             if (log.otherMs(st)) |ms| o.print(" · other {s}\n", .{log.fmtDur(ms + st.retry_ms, &b[3])}) else o.add(" · other unknown\n");
@@ -917,7 +953,9 @@ test "review: the evidence by the files' trees, what was given, what came again,
         \\  1x waited for your answer · 3.0s
         \\  1x a call did not run (refused, declined, invalid, cut off)
         \\where the tokens and the time went
-        \\  tokens 6.0k in, 3.8k of them cached · 25 out
+        \\  tokens 6.0k in, 3.8k of them cached · 25 out · about 41 were tool outputs sent again
+        \\  ~17 by #2: ~17 sent again in 1 request: bash pytest a.py
+        \\  ~17 by #4: ~17 sent again in 1 request: bash pytest a.py
         \\  model 2.5s · tools 8.5s, 3.0s of it waiting for you · other 6.4s
         \\  2.0s  #2 exit 1  bash pytest a.py
         \\  2.0s  #8 ok*  bash pytest a.py | tail; cat AGENTS.md

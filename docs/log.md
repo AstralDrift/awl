@@ -61,7 +61,9 @@ The number under `#` is the call's place in the session, the same in every list.
 3. **Repeated or lost**: reads that gave the same text again (while the model still had the first), a call that failed
    again with the same arguments, exit code and output (numbers aside), timeouts, waits for you, failed
    requests, context cuts, calls that did not run. Repeated is not always wasted: a test run again after a fix is good work.
-4. **Tokens and time**, and the slowest calls. Cached tokens, which cost less, are shown beside the total.
+4. **Tokens and time.** `sent again`: each request holds every earlier output, so an output of 5k tokens followed by
+   20 requests costs about 95k more. It is counted from the output's size (4 bytes a token) and the replies until the
+   context was next cut: about, not exact. Cached tokens, which cost less, are shown beside the total.
 
 `awl log --approvals [DIR]` reads every session in the usual folder, or in `DIR`.
 `--here`, a day, `--since` and `-n` still narrow which files it opens.
