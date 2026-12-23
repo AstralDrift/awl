@@ -237,16 +237,17 @@ const Page = struct {
         var db: [24]u8 = undefined;
         log.right(o, if (x.ms) |m| log.fmtDur(m, &db) else "", 7);
         o.add("  ");
-        pad(o, x.name, 7);
-        o.byte(' ');
+        const name = if (p.opts.full) whole else @max(p.opts.width -| (26 + fit.cols(x.result)), 16);
+        const named = fit.addRow(o, x.name, name);
+        for (named..@max(named, 7) + 1) |_| o.byte(' ');
         if (color.len > 0 and p.opts.color) o.add(color);
         pad(o, x.result, wide);
         if (color.len > 0 and p.opts.color) o.add("\x1b[0m");
-        const narrow = p.opts.width < 72;
+        const used = 34 + wide + (named -| 7) + (fit.cols(x.result) -| wide);
+        const narrow = p.opts.width < 72 or used + 20 > p.opts.width;
         if (narrow) trimEnd(o);
         o.add(if (narrow and x.what.len > 0) "\n    " else " ");
-        const used = 34 + wide + (fit.cols(x.name) -| 7) + (fit.cols(x.result) -| wide);
-        _ = fit.addRow(o, std.mem.trim(u8, x.what, " \r\n\t"), if (p.opts.full) whole else if (narrow) p.opts.width -| 4 else @max(p.opts.width -| used, 20));
+        _ = fit.addRow(o, std.mem.trim(u8, x.what, " \r\n\t"), if (p.opts.full) whole else if (narrow) p.opts.width -| 4 else p.opts.width - used);
         trimEnd(o);
         o.byte('\n');
     }
@@ -653,6 +654,34 @@ test "a session of an older awl: a status is only what a record says, a path is 
         \\  10:00:08  start resume: not recorded
         \\
     );
+}
+
+test "a long tool name: the row is no wider than the terminal, --full has the whole name" {
+    const long = "mcp__github__" ++ "add_issue_comment_" ** 2 ++ "add_issue_comme";
+    const text =
+        "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"mcp__fake__echo_twice\",\"arguments\":\"{\\\"x\\\":1,\\\"y\\\":\\\"0123456789012345678901234567890123456789\\\"}\"}}," ++
+        "{\"id\":\"b\",\"function\":{\"name\":\"" ++ long ++ "\",\"arguments\":\"{\\\"x\\\":1}\"}}]}\n" ++
+        "{\"awl\":\"tool\",\"t\":\"2026-12-12T10:00:06.000Z\",\"ms\":1,\"tool\":\"mcp__fake__echo_twice\",\"id\":\"a\",\"status\":\"ok\"}\n" ++
+        "{\"awl\":\"tool\",\"t\":\"2026-12-12T10:00:07.000Z\",\"ms\":1,\"tool\":\"" ++ long ++ "\",\"id\":\"b\",\"status\":\"refused\",\"by\":\"sandbox\"}\n";
+    try expectView(text, .calls, 80, false,
+        \\time      ! call   took  tool    result       what
+        \\10:00:06       1    1ms  mcp__fake__echo_twice ok           {"x":1,"y":"0123456…
+        \\10:00:07  !    2    1ms  mcp__github__add_issue_comment_add_… refused by sandbox
+        \\    {"x":1}
+        \\!  recorded as anything but ok, exit 0, done or background    ?  not recorded
+        \\
+    );
+    var z = log.Zone{};
+    for ([_]usize{ 60, 71, 72, 80, 99, 100, 120, 160 }) |w| {
+        var o = Buf.init(1 << 16);
+        defer o.free();
+        try render(&o, text, .calls, .{ .zone = &z, .width = w }, false);
+        var it = std.mem.splitScalar(u8, o.items(), '\n');
+        while (it.next()) |l| if (!std.mem.startsWith(u8, l, "!  recorded")) try tst.expect(fit.cols(l) <= w);
+        o.truncate(0);
+        try render(&o, text, .calls, .{ .zone = &z, .width = w, .full = true }, false);
+        try tst.expect(std.mem.indexOf(u8, o.items(), " " ++ long ++ " refused by sandbox") != null);
+    }
 }
 
 test "a prompt is the user's words: awl's notes before it are left out, typed text never" {
