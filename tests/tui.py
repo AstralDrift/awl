@@ -2980,7 +2980,9 @@ def live_turn():
           and sum("answered on try 2" in l for l in text) == 1 and not any("RETRYING" in l for l in text), (failed, text))
     marked = [l.rstrip() for l in text if "\u25cf" in l]
     check("live turn: only the answer has the mark, not the remark before a call", marked == [" \u25cf All of it works now."] and any(l.rstrip() == "   I will run the tests first." for l in text), text)
-    check("live turn: a key in a command, its output or an error is not shown", key not in term.text() and key[4:20].encode() not in raw, "")
+    check("live turn: the question has the command whole, a part like a key too: what is allowed is what is read", any(l.rstrip().endswith("  echo %s; sleep 1.2; echo tests-ran" % key) for l in question), question)
+    others = [l for r in seen for l in r if key[4:20] in l and not l.startswith("\u258c")]
+    check("live turn: outside the question a key in a command, its output or an error is not shown", key not in term.text() and others == [] and any("run      echo [REDACTED]; sleep 1.2" in l for l in text), others[:2])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_l.kill()

@@ -3,6 +3,7 @@ const Buf = @import("buf.zig").Buf;
 const fit = @import("fit.zig");
 const lex = @import("lex.zig");
 const look = @import("look.zig");
+const redact = @import("redact.zig");
 
 pub const Opts = struct {
     path: []const u8 = "",
@@ -13,6 +14,7 @@ pub const Opts = struct {
     fill: bool = false,
     first: usize = 1,
     color: bool = true,
+    masked_file: ?[]const u8 = null,
 };
 pub const Facts = struct { plus: usize = 0, minus: usize = 0, places: usize = 0, hidden: usize = 0 };
 
@@ -259,6 +261,19 @@ fn number(b: *Buf, n: ?usize, w: usize) void {
     b.add(s);
 }
 
+fn maskedLine(l: []const u8, masked_file: ?[]const u8) []const u8 {
+    const text = masked_file orelse return l;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |m| if (std.mem.eql(u8, m, l)) return l;
+    const S = struct {
+        var b = Buf.init(64 << 10);
+    };
+    S.b.truncate(0);
+    S.b.add(l[0..@min(l.len, S.b.cap)]);
+    const r = redact.scan(S.b.items());
+    return if (r.hits > 0) S.b.items()[0..r.len] else "[REDACTED]";
+}
+
 pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     var xb = Buf.init((std.mem.count(u8, old, "\n") + 2) * 4);
     defer xb.free();
@@ -323,7 +338,8 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     var gap: usize = 0;
     while (i < ops.len) : (i += 1) {
         const op = ops[i];
-        const l = if (op.kind == .del) x.get(op.a) else y.get(op.b);
+        const raw = if (op.kind == .del) x.get(op.a) else y.get(op.b);
+        const l = if (op.kind == .add or show[i] == 0 or rows >= limit) raw else maskedLine(raw, o.masked_file);
         if (show[i] == 0 or rows >= limit) {
             if (show[i] != 0) f.hidden += 1 else gap += 1;
             if (op.kind != .add) lex.skip(x.get(op.a), lang, &sx);
@@ -356,7 +372,7 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         var mark: ?*const Mask = null;
         for (pairs[0..np]) |p| if (op.kind != .same and (p.del == i or p.add == i)) {
             _ = words(x.get(ops[p.del].a), y.get(ops[p.add].b), &mx[0], &mx[1]);
-            mark = &mx[@intFromBool(p.add == i)];
+            mark = if (l.ptr == raw.ptr) &mx[@intFromBool(p.add == i)] else null;
         };
         const tint: look.Tint = if (fresh) .none else switch (op.kind) {
             .same => .none,

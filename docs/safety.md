@@ -164,8 +164,10 @@
 - **A question shows all of what it asks about.** Above `allow?` stands the whole command (or the
   file's path). One of several lines, or too long for one row, has `│` where each of its lines starts and `┊` where
   a long one goes on. What you could not see is written out: control and invisible characters and direction
-  overrides as `\u{202e}`, a credential as `[REDACTED]` (`AWL_REDACT`), more than 40 spaces in a row as `[3000 spaces]`, more than two blank lines as
-  `[199 blank lines]`. A command taller than the screen says how many rows it has, and `p` is offered only
+  overrides as `\u{202e}`, more than 40 spaces in a row as `[3000 spaces]`, more than two blank lines as
+  `[199 blank lines]`. Nothing in the command or in the lines a change adds is masked there, not even what looks like a
+  credential: what you allow is what you read. The row that stays after the answer, the log and `/expand` are masked, and
+  so are lines a file already has. A command taller than the screen says how many rows it has, and `p` is offered only
   for a prefix the question can show in full. A key pressed before the question stands is not its answer. In
   `--full` a view scrolled up comes down to the question, and the question is asked again when the window
   changes size. The agents view shows a background agent's question the same way; when it does not fit, `y`

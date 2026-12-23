@@ -2272,7 +2272,7 @@ fn callRow(b: []u8) ledger.Row {
     return r;
 }
 
-const Change = struct { facts: difft.Facts, new: bool, no: usize = 0 };
+const Change = struct { facts: difft.Facts, new: bool, no: usize = 0, for_approval: bool = false };
 const difft = @import("diff.zig");
 var change: ?Change = null;
 var change_rows = Buf.init(8 << 20);
@@ -2302,7 +2302,13 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
     defer b.free();
     a.add(was[from .. was.len - ends]);
     b.add(new[from .. new.len - ends]);
-    if (redact.on) for ([_]*Buf{ &a, &b }) |x| x.truncate(redact.scan(x.items()).len);
+    const for_approval = asked and @import("tools.zig").mode == .ask;
+    var masked_file = Buf.init(if (for_approval) a.len + 16 else 16);
+    defer masked_file.free();
+    if (for_approval) {
+        masked_file.add(a.items());
+        if (redact.on) masked_file.truncate(redact.scan(masked_file.items()).len);
+    } else if (redact.on) for ([_]*Buf{ &a, &b }) |x| x.truncate(redact.scan(x.items()).len);
     var o = difft.Opts{
         .path = path,
         .context = if (inFull()) 3 else 1,
@@ -2312,10 +2318,11 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         .fill = screen.on or capture != null or asked,
         .first = std.mem.count(u8, was[0..from], "\n") + 1,
         .color = color,
+        .masked_file = if (for_approval) masked_file.items() else null,
     };
     change_rows.truncate(0);
-    var c = Change{ .facts = difft.draw(&change_rows, a.items(), b.items(), o), .new = old == null };
-    if (c.facts.hidden > 0 and view != .compact and !(asked and @import("tools.zig").mode == .ask)) {
+    var c = Change{ .facts = difft.draw(&change_rows, a.items(), b.items(), o), .new = old == null, .for_approval = for_approval };
+    if (c.facts.hidden > 0 and view != .compact and !for_approval) {
         o.rows = wide;
         var whole = Buf.init(16 << 20);
         defer whole.free();
@@ -2326,7 +2333,7 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
 }
 
 fn printChange(c: *Change) void {
-    if (change_rows.len == 0) return;
+    if (change_rows.len == 0 or c.for_approval) return;
     put(change_rows.items());
     if (c.facts.hidden > 0) print("     {s}… {d} more row{s} · /expand {d}{s}\n", .{ sty(.quiet), c.facts.hidden, if (c.facts.hidden == 1) "" else "s", c.no, reset() });
 }
@@ -2958,11 +2965,7 @@ fn askMake(q: *Question, w: usize) void {
     b.truncate(0);
     const name = @import("tools.zig").ask_tool;
     const room = ledger.measure(w + 1) -| 6;
-    var kb = Buf.init(q.text.len + 1);
-    defer kb.free();
-    kb.add(q.text);
-    if (redact.on) kb.truncate(redact.scan(kb.items()).len);
-    const text = kb.items();
+    const text = q.text;
     const plain_ = std.mem.indexOfScalar(u8, text, '\n') == null and plainAscii(text) and cellsOf(text) <= room;
     var tb: [512]u8 = undefined;
     const bash = std.mem.eql(u8, name, "bash");
@@ -3288,6 +3291,32 @@ test "a change is a row and its diff; a planted key shows in neither; compact ha
     try tt.expect(std.mem.endsWith(u8, got, "      2 - x = 1\n      2 + x = 2\n"));
     view = .compact;
     try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try render(S.f, .{false}), "\n"));
+}
+
+test "a question shows what the call writes as it is, and a key the file has only masked" {
+    const tools = @import("tools.zig");
+    color = true;
+    const was = .{ redact.on, tools.mode };
+    redact.on = true;
+    tools.mode = .ask;
+    defer {
+        color = false;
+        redact.on, tools.mode = was;
+        change = null;
+        above = .blank;
+    }
+    const key = "ghp_" ++ "a1B2c3D4e5" ** 3 ++ "f6G7h8";
+    const theirs = "ghp_" ++ "z9Y8x7W6v5" ** 3 ++ "u4T3s2";
+    diff("a.sh", "token=" ++ theirs ++ "; old\n", "token=" ++ theirs ++ "; old\nx=" ++ key ++ "; rm -r build\n", true);
+    const rows = try stripSgr(change_rows.items());
+    try tt.expectEqualStrings("      1   token=[REDACTED]; old\n      2 + x=" ++ key ++ "; rm -r build", std.mem.trimEnd(u8, rows, " \n"));
+    try tt.expectEqualStrings("", try render(printChange, .{&change.?}));
+
+    var q = Question{ .text = "echo " ++ key ++ "; rm -r build", .why = "", .keys = &.{}, .t0 = 0, .w = 0 };
+    tools.ask_tool = "bash";
+    change = null;
+    askMake(&q, 100);
+    try tt.expect(std.mem.indexOf(u8, try stripSgr(ask_rows.items()), "echo " ++ key ++ "; rm -r build") != null);
 }
 
 test "copy: last code block and OSC 52" {
