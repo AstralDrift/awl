@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the awl TUI through a pseudo-terminal against fake_sse.py.
 Usage: tui.py path/to/awl"""
+import concurrent.futures
 import glob
 import json
 import re
@@ -5254,6 +5255,276 @@ def pastes():
 
 
 pastes()
+
+
+def paste_bytes():
+    """A paste is text to its last byte, a Ctrl-C (0x03) or Ctrl-Z (0x1a) in it too, in every state and wherever the
+    reads cut it; a Ctrl-C pressed after it is a key, and two pressed on their own end a paste whose end never comes."""
+    P0, P1 = b"\x1b[200~", b"\x1b[201~"
+    d = tempfile.mkdtemp()
+    skill = os.path.join(d, "home", ".agents", "skills", "tdd")
+    os.makedirs(skill)
+    open(os.path.join(skill, "SKILL.md"), "w").write("---\nname: tdd\ndescription: about tdd\n---\ntdd body\n")
+    slow = {"delay": 1.6, "content": "SLOW"}
+    asks = {"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}
+
+    class Run:
+        def __init__(s, *turns, tmux=None, **more):
+            s.dir = tempfile.mkdtemp(dir=d)
+            sp, s.log = s.dir + ".json", s.dir + ".jsonl"
+            json.dump([*turns, {"content": "ACK"}], open(sp, "w"))
+            s.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", s.log], stdout=subprocess.PIPE)
+            e = dict(env, HOME=os.path.join(d, "home"), XDG_STATE_HOME=s.dir + "-state", XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_SANDBOX="off", AWL_WELCOME="off", AWL_MODE="auto",
+                     AWL_URL="http://127.0.0.1:" + s.srv.stdout.readline().decode().strip())
+            e.pop("TMUX", None)
+            e.update(more)
+            s.pid, s.f = pty.fork()
+            if s.pid == 0:
+                os.chdir(s.dir)
+                argv = [*tmux, "new-session", "-x", "100", "-y", "30", AWL] if tmux else [AWL]
+                os.execvpe(argv[0], argv, e)
+            fcntl.ioctl(s.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+            s.out = b""
+            s.until("\u203a ")
+            s.idle(0.2)
+
+        def until(s, pat, t=5.0):
+            end = time.time() + t
+            while pat.encode() not in s.out and time.time() < end:
+                if select.select([s.f], [], [], 0.02)[0]:
+                    try:
+                        s.out += os.read(s.f, 1 << 20)
+                    except OSError:
+                        break
+            return pat.encode() in s.out
+
+        def idle(s, t):
+            s.until("\0never", t)
+
+        def type(s, *parts, gap=0.25):
+            """Each part is its own write, and its own read of awl's."""
+            for part in parts:
+                os.write(s.f, part)
+                s.idle(gap)
+
+        def turn(s):
+            s.type(b"go", b"\r", gap=0.1)
+            s.idle(0.2)
+            s.out = b""
+
+        def users(s):
+            r = [json.loads(line)["messages"] for line in log_lines(s.log)] if os.path.exists(s.log) else []
+            return [m["content"] for m in r[-1] if m["role"] == "user"] if r else []
+
+        def enter(s):
+            """Press Enter; every message of the request that follows."""
+            s.idle(0.15)
+            n = len(log_lines(s.log)) if os.path.exists(s.log) else 0
+            os.write(s.f, b"\r")
+            end = time.time() + 5
+            while time.time() < end and (not os.path.exists(s.log) or len(log_lines(s.log)) == n):
+                s.idle(0.05)
+            s.idle(0.3)
+            return s.users()
+
+        def close(s):
+            for stop in (lambda: os.kill(s.pid, signal.SIGKILL), lambda: os.waitpid(s.pid, 0)):
+                try:
+                    stop()
+                except (ProcessLookupError, ChildProcessError):
+                    pass
+            os.close(s.f)
+            s.srv.kill()
+            s.srv.stdout.close()
+
+    text = "look at this use /tdd here"
+    whole = [P0 + b"look at this\x03 use /tdd here" + P1]
+    pieces = [P0 + b"look at this", b"\x03", b" use /tdd here", P1]
+    every = [P0 + b"look at this" + bytes(c for c in range(1, 32) if c not in (9, 10, 13, 27)) + b" use /tdd here" + P1]
+    ways = (("whole", whole), ("Ctrl-C in a read of its own", pieces), ("every control byte", every))
+
+    def in_turn(name, parts):
+        s = Run(slow)
+        s.turn()
+        s.type(*parts)
+        ended = s.until("SLOW", 4)
+        s.idle(0.3)
+        n, u = len(s.users()), s.enter()
+        check("paste bytes: during a turn, %s: the turn goes on, and it is one text" % name, ended and n == 1 and b"interrupted" not in s.out and u == ["go", text], (ended, n, u))
+        s.close()
+
+    def at_prompt(name, parts):
+        s = Run()
+        s.type(*parts)
+        u = s.enter()
+        check("paste bytes: at the prompt, %s: one text" % name, u == [text], u)
+        s.close()
+
+    def at_question(name, parts):
+        s = Run(asks, AWL_MODE="ask")
+        s.turn()
+        s.until("allow?")
+        s.type(*parts)
+        s.type(P0 + b"\x03y", b"y", b"\r", P1)
+        still = not os.path.exists(os.path.join(s.dir, "ran-it")) and b"stopped" not in s.out and b"allowed" not in s.out
+        s.type(b"y")
+        s.until("ACK")
+        s.idle(0.2)
+        u = s.enter()
+        check("paste bytes: at a question, %s: no answer, and it is in the prompt after it" % name, still and os.path.exists(os.path.join(s.dir, "ran-it")) and u == ["go", text + "yy"], (still, u, s.out[-200:]))
+        s.close()
+
+    def in_command(name, parts):
+        s = Run()
+        s.type(b"!sleep 1.5; echo SHELL-$((40+2))", b"\r", gap=0.1)
+        s.type(*parts)
+        ended = s.until("SHELL-42", 4)
+        s.idle(0.3)
+        n, u = len(s.users()), s.enter()
+        check("paste bytes: during a !command, %s: the command goes on, and it is one text" % name, ended and n == 0 and len(u) == 1 and u[0].endswith("\n" + text) and "tdd body" not in u[0], (ended, n, u))
+        s.close()
+
+    def in_views():
+        s = Run()
+        s.type(b"/", b"\t")
+        s.until("commands")
+        s.out = b""
+        s.type(b"\x1b", gap=0.005)
+        s.type(P0[1:] + b"mo", b"\x03", b"del", P1)
+        check("paste bytes: in a picker it filters, and the picker stays", "\u203a \x1b[0m/model".encode() in s.out, s.out[-200:])
+        s.type(b"\x03", b"\x15")
+        s.type(b"\x1b[D")
+        s.until("\x1b[?1049h")
+        s.type(b"n")
+        s.type(b"\x1b", gap=0.005)
+        s.type(P0[1:] + b"new\x03 agent", b"\x03", b" text", P1)
+        check("paste bytes: in the agents view it fills the line, and the view stays", b"\x1b[?1049l" not in s.out and b"new agent text" in s.out, s.out[-300:])
+        s.type(b"\x03", b"\x03")
+        check("... and a Ctrl-C after it is a key there", s.until("\x1b[?1049l", 2), s.out[-200:])
+        s.close()
+
+    def over_a_turn():
+        s = Run(slow)
+        s.turn()
+        s.type(b"\x1b[D")
+        s.until("\x1b[?1049h")
+        s.type(b"n", P0 + b"new\x03 agent", b"\x03", b" text", P1)
+        seen = b"\x1b[?1049l" not in s.out and b"new agent text" in s.out
+        check("paste bytes: in the agents view over a turn: the view and the turn go on", seen and s.until("SLOW", 3) and b"interrupted" not in s.out, s.out[-300:])
+        s.close()
+
+    def key_behind_a_paste():
+        s = Run({"delay": 20, "content": "late"})
+        s.turn()
+        s.type(P0 + b"some text" + P1 + b"\x03")
+        ended = s.until("interrupted", 2)
+        u = s.enter()
+        check("a Ctrl-C right behind a paste, in one read, stops the turn; the text comes back", ended and u[-1].endswith("some text") and len(u) == 2, (ended, u))
+        s.close()
+
+    def no_end_in_turn():
+        s = Run({"delay": 20, "content": "late"})
+        s.turn()
+        s.type(P0 + b"no end", b"\x03")
+        first = b"interrupted" in s.out
+        s.type(b"\x03")
+        ended = s.until("interrupted", 2)
+        s.type(b" typed on")
+        u = s.enter()
+        check("a paste with no end during a turn: Ctrl-C twice ends it and stops the turn", not first and ended and u[-1].endswith("no end typed on"), (first, ended, u))
+        s.close()
+
+    def no_end_at_prompt():
+        s = Run()
+        s.type(P0 + b"no end", b"\x03", b"\x03", b"typed")
+        u = s.enter()
+        check("a paste with no end at the prompt: Ctrl-C twice ends it and clears the line", u == ["typed"], u)
+        s.close()
+
+    def key_at_question():
+        s = Run(asks, AWL_MODE="ask")
+        s.turn()
+        s.until("allow?")
+        s.type(b"\x03")
+        check("Ctrl-C at a question stops the turn", s.until("stopped", 2) and not os.path.exists(os.path.join(s.dir, "ran-it")), s.out[-200:])
+        s.close()
+
+    def key_in_command():
+        s = Run()
+        t0 = time.time()
+        s.type(b"!sleep 30", b"\r", b"typed ahead", b"\x03", b"new")
+        u = s.enter()
+        check("Ctrl-C ends a !command and drops what was typed ahead of it", time.time() - t0 < 8 and len(u) == 1 and u[0].endswith("\nnew") and "ahead" not in u[0], u)
+        s.close()
+
+    def behind_enter():
+        s = Run(slow)
+        s.type(b"go", b"\r" + P0 + b"one\r", b"/tdd two" + P1)
+        s.until("SLOW", 4)
+        s.idle(0.3)
+        n, u = len(s.users()), s.enter()
+        check("a paste in the same read as the Enter before it is one text of the next prompt", n == 1 and u == ["go", "one\n/tdd two"], (n, u))
+        s.close()
+
+    def behind_esc():
+        s = Run()
+        s.type(b"\x1b" + P0 + b"/tdd\rtwo" + P1)
+        u = s.enter()
+        check("a paste right behind an Esc is text", u == ["/tdd\ntwo"], u)
+        s.close()
+
+    def behind_a_cut_letter():
+        s = Run()
+        s.type(b"\xe9" + P0 + b"/tdd\rtwo" + P1)
+        u = s.enter()
+        check("a paste right behind a letter cut short is text", len(u) == 1 and u[0].endswith("/tdd\ntwo") and "200~" not in u[0] and "tdd body" not in u[0], u)
+        s.close()
+
+    def saved_prompt():
+        s = Run()
+        saved = os.path.join(d, "cfg", "awl", "prompts")
+        os.makedirs(saved)
+        open(os.path.join(saved, "fix.md"), "w").write("Fix this: $ARGUMENTS\n")
+        s.type(b"/fix it with /tdd", b"\r")
+        s.until("ACK")
+        s.idle(0.3)
+        check("a saved prompt names the skills used once", s.out.count(b"skills used: /tdd") == 1 and s.users()[-1].endswith("Fix this: it with /tdd"), (s.out.count(b"skills used: /tdd"), s.users()))
+        s.close()
+
+    def late_marker():
+        s = Run()
+        s.type(b"a\x1b", b"[20", b"0~ /tdd\rtwo" + P1)
+        u = s.enter()
+        check("a start marker that comes in late pieces still starts a paste", len(u) == 1 and u[0].endswith(" /tdd\ntwo") and "tdd body" not in u[0], u)
+        s.close()
+
+    def through_tmux():
+        if not shutil.which("tmux"):
+            print("skip paste bytes through tmux (no tmux)")
+            return
+        tmux = ["tmux", "-L", "awl-bytes-%d" % os.getpid(), "-f", "/dev/null"]
+        s = Run(slow, tmux=tmux)
+        try:
+            s.turn()
+            open(os.path.join(s.dir, "buf"), "wb").write(b"look at this\x03 use /tdd here")
+            subprocess.run(tmux + ["load-buffer", os.path.join(s.dir, "buf")], check=True)
+            subprocess.run(tmux + ["paste-buffer", "-p"], check=True)
+            ended = s.until("SLOW", 4)
+            s.idle(0.3)
+            n, u = len(s.users()), s.enter()
+            check("paste bytes: during a turn, through tmux: the turn goes on, and it is one text", ended and n == 1 and u == ["go", text], (ended, n, u))
+        finally:
+            subprocess.run(tmux + ["kill-server"], capture_output=True)
+            s.close()
+
+    with concurrent.futures.ThreadPoolExecutor(4) as side_by_side:
+        runs = [side_by_side.submit(case, *way) for way in ways for case in (in_turn, at_prompt, at_question, in_command)]
+        runs += [side_by_side.submit(case) for case in (in_views, over_a_turn, key_behind_a_paste, no_end_in_turn, no_end_at_prompt, key_at_question, key_in_command, behind_enter, behind_esc, behind_a_cut_letter, saved_prompt, late_marker, through_tmux)]
+        for run in runs:
+            run.result()
+
+
+paste_bytes()
 
 
 def interrupts():

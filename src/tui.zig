@@ -1,6 +1,4 @@
 //! Interactive prompt: a small raw-mode line editor, inline (no alternate screen).
-//! Raw mode is on only while typing. While the agent runs the terminal is
-//! cooked with echo off, so Ctrl-C arrives as SIGINT and cancels the turn.
 //! SIGTERM, SIGQUIT and SIGHUP put the terminal back before awl exits (sys.catchQuit).
 const std = @import("std");
 const linux = std.os.linux;
@@ -26,21 +24,18 @@ const selcopy = @import("selcopy.zig");
 var orig: linux.termios = undefined;
 var have_orig = false;
 
-/// Raw input the whole session, so keys typed while the agent works reach the
-/// editor unmangled. `signals` turns ISIG on while the agent runs: Ctrl-C then
-/// arrives as SIGINT on the signalfd and cancels the turn. Ctrl-\ quits nothing.
 fn setMode(signals: bool) void {
     if (!have_orig) return;
+    terminal.signals = signals;
     var t = orig;
     t.lflag.ECHO = false;
     t.lflag.ICANON = false;
-    t.lflag.ISIG = signals;
+    t.lflag.ISIG = false;
     t.lflag.IEXTEN = false;
     t.iflag.IXON = false;
     t.iflag.ICRNL = false;
     t.cc[@intFromEnum(linux.V.MIN)] = 1;
     t.cc[@intFromEnum(linux.V.TIME)] = 0;
-    t.cc[@intFromEnum(linux.V.QUIT)] = 0; // _POSIX_VDISABLE: no SIGQUIT (and core dump) mid-turn
     _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&t));
     out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
 }
@@ -277,6 +272,7 @@ pub fn repl() u8 {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return plain();
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     defer restore();
+    defer listen(null);
     if (have_orig) sys.catchQuit(&restore);
     selcopy.start(); // copy on select: needs the focus reports (turned on after the welcome)
     sys.event_fd = selcopy.pollFd();
@@ -294,10 +290,12 @@ pub fn repl() u8 {
     editor = &ed;
     session.loadHistory(&ed.hist);
     while (true) {
+        listen(null);
         setMode(false);
         if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
         if (takeQueued()) |t| {
             setMode(true);
+            listen(&ed);
             ui.userEcho(t);
             agent.say(t, "user");
             runAgent(&ed);
@@ -307,6 +305,7 @@ pub fn repl() u8 {
         const line = if (q_n > 0) heldCommand() else ed.read() orelse return 0;
         showQueue();
         setMode(true);
+        listen(&ed);
         if (wake_note.len > 0) { // background work finished at an empty prompt: the model hears it now
             agent.withhold(&wake_note);
             const note = std.mem.trimEnd(u8, wake_note.items(), "\n");
@@ -656,7 +655,7 @@ fn runAgent(ed: *Editor) void {
             replayAdd(ta_seq[0..@min(seq_n, ta_seq.len)]);
         }
     }
-    ed.pasting = ta_paste and o != .cancelled; // Ctrl-C makes the kernel drop the rest of a paste, end marker included
+    ed.pasting = ta_paste;
     @memcpy(ed.in[0..replay_n], replay[0..replay_n]);
     ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
     ed.in_i = 0;
@@ -670,6 +669,7 @@ fn runAgent(ed: *Editor) void {
 /// Text inside a bracketed paste (ESC[200~ … ESC[201~) is data, never keys: a pasted Ctrl-C, Ctrl-D,
 /// backspace or escape sequence must not edit, run or quit anything. Only the end marker is read.
 const Paste = struct {
+    const start = "\x1b[200~";
     const end = "\x1b[201~";
     m: u8 = 0, // bytes of the end marker seen so far (it may arrive split across reads)
     cr: bool = false, // the last byte was '\r': "\r\n" is one newline
@@ -710,6 +710,126 @@ test "pasted bytes are text: only the end marker, whole or in pieces, ends a pas
     try std.testing.expectEqual(@as(u8, 0), p.m);
 }
 
+const Terminal = struct {
+    const alone_ns = 100 * std.time.ns_per_ms;
+    const again = Paste.end ++ "\x03";
+    signals: bool = false,
+    open: bool = false,
+    m: u8 = 0,
+    leaving: bool = false,
+    read_at: u64 = 0,
+    stopped: usize = 0,
+
+    fn read(self: *Terminal, dst: []u8) usize {
+        const seen = if (self.open) 0 else self.m;
+        const n = sys.read(sys.stdin, dst[seen .. dst.len - again.len]) catch 0;
+        const got = dst[seen..][0..n];
+        keylog(got);
+        const before = self.read_at;
+        self.read_at = sys.nowNs();
+        if (self.open and n == 1 and got[0] == 3 and self.read_at -| before >= alone_ns and !typed(30)) {
+            self.leaving = !self.leaving;
+            return self.keys(dst, if (self.leaving) got else again);
+        }
+        self.leaving = self.leaving and n == 1 and got[0] == 3;
+        if (seen > 0 and std.mem.startsWith(u8, got, Paste.start[seen..])) {
+            self.m = 0;
+            @memcpy(dst[0..seen], Paste.start[0..seen]);
+            return self.keys(dst, dst[0 .. seen + n]);
+        }
+        return self.keys(dst, got);
+    }
+
+    fn keys(self: *Terminal, dst: []u8, got: []const u8) usize {
+        self.stopped = 0;
+        for (dst[0..got.len], got, 1..) |*to, c, next| {
+            to.* = c;
+            if (!self.isSignal(c)) continue;
+            to.* = 0;
+            self.stopped = next;
+        }
+        return got.len;
+    }
+
+    fn isSignal(self: *Terminal, c: u8) bool {
+        const marker = if (self.open) Paste.end else Paste.start;
+        self.m = if (c == marker[self.m]) self.m + 1 else @intFromBool(c == 27);
+        if (self.m == marker.len) {
+            self.open = !self.open;
+            self.m = 0;
+        }
+        if (self.open or !self.signals or c == 0) return false;
+        if (c == orig.cc[@intFromEnum(linux.V.INTR)]) {
+            _ = linux.kill(linux.getpid(), .INT);
+        } else if (c == orig.cc[@intFromEnum(linux.V.SUSP)]) {
+            _ = linux.kill(0, .TSTP);
+        } else return false;
+        return true;
+    }
+
+    fn typed(ms: i32) bool {
+        var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
+        return (sys.check(linux.poll(&p, 1, ms)) catch 0) > 0;
+    }
+};
+var terminal = Terminal{};
+
+test "terminal: a marker cut in pieces is given whole, and what is between the markers is no key" {
+    var in = Terminal{};
+    var b: [64]u8 = undefined;
+    for ([_]struct { []const u8, bool }{
+        .{ "a\x1b[20", false }, .{ "0~x\x03", true }, .{ "\x1b[200~\x1b[201", true }, .{ "~", false }, .{ "\x1b[201~", false }, .{ "\x1b\x1b[200~", true },
+    }) |c| {
+        try std.testing.expectEqual(c[0].len, in.keys(&b, c[0]));
+        try std.testing.expectEqualStrings(c[0], b[0..c[0].len]);
+        try std.testing.expectEqual(c[1], in.open);
+    }
+}
+
+var held = Buf.init(64 << 20);
+var held_at: usize = 0;
+
+fn dropHeld() void {
+    held.reset();
+    held_at = 0;
+}
+
+fn keysWait(ms: i32) bool {
+    return held.len > 0 or Terminal.typed(ms);
+}
+
+fn readKeys(dst: []u8) usize {
+    if (held.len == 0) return terminal.read(dst);
+    const n = @min(dst.len, held.len - held_at);
+    @memcpy(dst[0..n], held.items()[held_at..][0..n]);
+    held_at += n;
+    if (held_at == held.len) dropHeld();
+    return n;
+}
+
+fn listen(to: ?*Editor) void {
+    sys.tick = if (to != null) &holdKeys else null;
+    sys.key_fd = if (to != null) sys.stdin else -1;
+    const ed = to orelse return;
+    const unread = ed.in[ed.in_i..ed.in_n];
+    if (held.len > 0) held_at -= unread.len else held.add(unread);
+    ed.in_n = 0;
+    ed.in_i = 0;
+}
+
+fn holdKeys() void {
+    if (modal) return;
+    var b: [4096]u8 = undefined;
+    while (Terminal.typed(0)) {
+        const n = if (held.cap - held.len < b.len) 0 else terminal.read(&b);
+        if (n == 0) {
+            sys.key_fd = -1;
+            return;
+        }
+        if (terminal.stopped > 0) dropHeld();
+        held.add(b[terminal.stopped..n]);
+    }
+}
 var paste = Paste{}; // one paste at a time: it carries over when a turn ends in the middle of one
 
 var replay: [256]u8 = undefined;
@@ -770,6 +890,7 @@ fn askUser() tools.Answer {
     var quiet_until: u64 = 0;
     if (took_over) {
         closeBusyDash();
+        followPaste();
         quiet_until = sys.nowNs() + quiet_ns;
         ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
     }
@@ -814,10 +935,10 @@ fn askUser() tools.Answer {
             return .cancel;
         }
         var b: [256]u8 = undefined;
-        var n = sys.read(sys.stdin, &b) catch 0;
+        var n = readKeys(&b);
         if (n == 0) return .cancel;
-        keylog(b[0..n]);
         if (sys.nowNs() < quiet_until) { // still keys aimed at the view
+            followPaste();
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
@@ -835,8 +956,7 @@ fn askUser() tools.Answer {
                     key(c);
                 }
                 if (!inBurst("", 60)) break;
-                n = sys.read(sys.stdin, &b) catch 0;
-                keylog(b[0..n]);
+                n = readKeys(&b);
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 ui.draft = .{ .bytes = draft_mem[0..draft_n] };
@@ -877,13 +997,17 @@ const quiet_ns = std.time.ns_per_s;
 fn dropKeys() bool {
     var got = false;
     var b: [1024]u8 = undefined;
-    while (http.wait(sys.stdin, 0) catch false) {
-        const n = sys.read(sys.stdin, &b) catch 0;
-        if (n == 0) break;
-        keylog(b[0..n]);
+    while (keysWait(0)) {
+        if (readKeys(&b) == 0) break;
         got = true;
     }
+    followPaste();
     return got;
+}
+
+fn followPaste() void {
+    ta_paste = terminal.open;
+    paste = .{ .m = if (terminal.open) terminal.m else 0 };
 }
 
 fn takeQueued() ?marked.Text {
@@ -907,14 +1031,12 @@ fn pump() void {
     var b: [1024]u8 = undefined;
     var got_any = false;
     while (true) {
-        var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
-        if ((sys.check(linux.poll(&p, 1, 0)) catch 0) == 0) break;
-        const n = sys.read(sys.stdin, &b) catch 0;
+        if (!keysWait(0)) break;
+        const n = readKeys(&b);
         if (n == 0) { // the terminal is gone: waits stop waking for it
             sys.key_fd = -1;
             break;
         }
-        keylog(b[0..n]);
         got_any = true;
         feedKeys(b[0..n]);
         if (dash_busy) return busyDash();
@@ -989,6 +1111,7 @@ fn closeBusyDash() void {
     dash_busy = false;
     modal = false;
     if (editor) |ed| ed.in_i = ed.in_n; // a second Esc behind the first: not an interrupt
+    if (editor) |ed| ed.pasting = false;
     dash_closed_at = sys.nowNs();
     setMode(true);
     ui.hold(false);
@@ -1003,8 +1126,7 @@ fn closeBusyDash() void {
 const burst_ms = 8;
 fn inBurst(rest: []const u8, ms: i32) bool {
     if (rest.len > 0) return rest[0] != 27 or std.mem.startsWith(u8, rest, Paste.end);
-    var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
-    return (sys.check(linux.poll(&p, 1, ms)) catch 0) > 0;
+    return keysWait(ms);
 }
 
 /// Ctrl-V reaches awl as a key with no text: the terminal pastes on other keys (Omarchy's Super-V presses Ctrl-Shift-V).
@@ -1022,6 +1144,7 @@ fn key(c: u8) void {
         }
         return;
     }
+    if (c == 27) esc = .none;
     switch (esc) {
         .esc => {
             esc = if (c == '[' or c == 'O') .seq else .none;
@@ -1935,7 +2058,7 @@ fn dashWait(ms: i32) sys.Error!bool {
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
     if (ed.in_i == ed.in_n) {
-        const ready = if (dash.waitFd() < 0) http.wait(sys.stdin, ms) catch return .eof else dashWait(ms) catch return .eof;
+        const ready = held.len > 0 or if (dash.waitFd() < 0) http.wait(sys.stdin, ms) catch return .eof else dashWait(ms) catch return .eof;
         if (!ready) return .none;
     }
     const c = ed.byte() orelse return .eof;
@@ -1951,12 +2074,16 @@ fn dashKey(ms: i32) dash.Key {
             const c2 = ed.peekSoon() orelse return .esc;
             if (c2 == 27) { // Esc Esc: two keys
                 ed.in_i -= 1;
-                return .esc;
+                return if (ed.pasteNext()) .none else .esc;
             }
             if (c2 != '[' and c2 != 'O') return .none; // Alt-x: not used here
             var seq: [16]u8 = undefined;
             var k: usize = 0;
             while (ed.byte()) |x| {
+                if (x == 27) {
+                    ed.in_i -= 1;
+                    return .none;
+                }
                 if (k < seq.len) seq[k] = x;
                 k += 1;
                 if (x >= 0x40 and x <= 0x7e) break;
@@ -2120,12 +2247,17 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
             21 => qn = 0, // Ctrl-U
             27 => {
                 const c2 = ed.peekSoon() orelse 0;
+                if (c2 == 27) ed.in_i -= 1;
                 if (c2 != '[' and c2 != 'O') {
-                    cancel = true;
+                    cancel = !ed.pasteNext();
                 } else {
                     var seq: [8]u8 = undefined;
                     var k: usize = 0;
                     while (ed.byte()) |x| {
+                        if (x == 27) {
+                            ed.in_i -= 1;
+                            break;
+                        }
                         if (k < seq.len) seq[k] = x;
                         k += 1;
                         if (x >= 0x40 and x <= 0x7e) break;
@@ -2549,7 +2681,7 @@ const Editor = struct {
     fn byte(self: *Editor) ?u8 {
         if (self.in_i == self.in_n) {
             // A Ctrl-C pressed just as a turn ended arrives as SIGINT: treat it as the key.
-            if (screen.on) { // full screen: redraw when the window changes size
+            if (held.len > 0) {} else if (screen.on) { // full screen: redraw when the window changes size
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(sys.stdin, 250) catch return 3)) {
                     if (self.woken()) return null;
@@ -2571,9 +2703,8 @@ const Editor = struct {
                 _ = pollAgents();
                 self.render();
             }
-            const n = sys.read(sys.stdin, self.in) catch 0;
+            const n = readKeys(self.in);
             if (n == 0) return null;
-            keylog(self.in[0..n]);
             self.in_n = n;
             self.in_i = 0;
         }
@@ -2606,10 +2737,14 @@ const Editor = struct {
     /// Next byte if one is already buffered or arrives within 30 ms (to split ESC from Alt-x).
     fn peekSoon(self: *Editor) ?u8 {
         if (self.in_i == self.in_n) {
-            const ready = http.wait(sys.stdin, 30) catch false;
+            const ready = held.len > 0 or http.wait(sys.stdin, 30) catch false;
             if (!ready) return null;
         }
         return self.byte();
+    }
+
+    fn pasteNext(self: *Editor) bool {
+        return std.mem.startsWith(u8, self.in[self.in_i..self.in_n], Paste.start);
     }
 
     fn read(self: *Editor) ?[]const u8 {
@@ -2632,14 +2767,13 @@ const Editor = struct {
                 self.leave();
                 return "";
             };
-            if (self.pasting and !(c == 3 and self.in_n == 1)) { // (Ctrl-C on its own: a key, the way out of a paste whose end never came)
+            if (self.pasting) {
                 if (paste.feed(c)) |t| {
                     self.insertFrom(.pasted, t);
                 } else self.pasteEnd();
                 if (self.in_i == self.in_n) self.render();
                 continue;
             }
-            self.pasting = false;
             if (c != 3) self.ctrl_c = false;
             if (c != 18) self.search_n = null;
             if (c != 27) esc_armed = 0;
@@ -2741,7 +2875,14 @@ const Editor = struct {
                     // take the rest of a UTF-8 sequence in one go
                     const n = std.unicode.utf8ByteSequenceLength(c) catch 1;
                     var k: usize = 1;
-                    while (k < n) : (k += 1) self.insert(&[_]u8{self.byte() orelse 0});
+                    while (k < n) : (k += 1) {
+                        const next_byte = self.byte() orelse 0;
+                        if (next_byte == 27) {
+                            self.in_i -= 1;
+                            break;
+                        }
+                        self.insert(&[_]u8{next_byte});
+                    }
                 },
             }
             if (self.in_i == self.in_n) self.render(); // batch redraws (pastes)
@@ -2750,11 +2891,19 @@ const Editor = struct {
 
     fn escape(self: *Editor) void {
         const c = self.peekSoon() orelse return self.loneEsc();
+        if (c == 27) {
+            self.in_i -= 1;
+            return;
+        }
         if (c == '\r') return self.insert("\n"); // Alt-Enter
         if (c != '[' and c != 'O') return;
         var seq: [16]u8 = undefined;
         var n: usize = 0;
         while (self.byte()) |b| {
+            if (b == 27) {
+                self.in_i -= 1;
+                return;
+            }
             if (n < seq.len) seq[n] = b;
             n += 1;
             if (b >= 0x40 and b <= 0x7e) break;

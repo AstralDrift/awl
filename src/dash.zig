@@ -178,6 +178,7 @@ pub fn open() void {
     if (!screen.on) out("\x1b[?1049h");
     out("\x1b[?25l\x1b[H\x1b[2J");
     mode = .list;
+    pasting = false;
     zoom = false;
     scroll = 0;
     flash_n = 0;

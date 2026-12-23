@@ -132,18 +132,20 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
             ok = false;
             break;
         }
-        var p = [3]linux.pollfd{
+        var p = [4]linux.pollfd{
             .{ .fd = fds[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = fds[1], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+            sys.keyPoll(),
         };
-        const rc = sys.check(linux.poll(&p, if (sys.sigfd >= 0) 3 else 2, @intCast(left))) catch |e| {
+        const rc = sys.check(linux.poll(&p, p.len, @intCast(left))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;
         };
         if (rc == 0) continue;
-        if (sys.sigfd >= 0 and p[2].revents != 0) {
+        if (p[3].revents != 0) sys.keyTick();
+        if (p[2].revents != 0) {
             sys.drainSignals();
             ok = false;
             break;

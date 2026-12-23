@@ -17,6 +17,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   a waiting message stays with it, and a message to a background agent that cannot be delivered stays in the input
   line. What `/quit` leaves unsent, a half-typed prompt too, is named and is in the history next time. `/bg`
   takes a task of any length and of several lines, also while awl works.
+- A paste is text to its last byte, a Ctrl-C or Ctrl-Z in it too, wherever it lands: at the prompt, while the model or
+  a `!command` works, at a question, in a picker and in the agents view. If a paste's end never arrives, Ctrl-C twice
+  ends it ([docs/paste.md](docs/paste.md)).
+- Skills are listed in the order of their folder names, the same on every machine: in `/`, on Tab and in the system
+  prompt. A saved prompt names the skills it used once.
 - awl's license is now the No Anthropic License v1.0 (NAL) in place of MIT. Versions up to 0.5.1 stay under MIT.
 
 ## v0.5.1 (2026-12-23)

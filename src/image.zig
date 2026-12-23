@@ -314,11 +314,12 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: 
             ok = false;
             break;
         }
-        var fds = [2]linux.pollfd{
+        var fds = [3]linux.pollfd{
             .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (int) sys.sigfd else -1, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
+            sys.keyPoll(),
         };
-        const n_ready = sys.check(linux.poll(&fds, 2, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
+        const n_ready = sys.check(linux.poll(&fds, 3, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;
@@ -330,6 +331,8 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: 
             cancelled = true;
             break;
         }
+        if (fds[2].revents != 0) sys.keyTick();
+        if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;
         if (n == 0) break;
         if (out.len + n > cap) {

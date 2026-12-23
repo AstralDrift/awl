@@ -288,6 +288,10 @@ pub fn keyTick() void {
     f();
 }
 
+pub fn keyPoll() linux.pollfd {
+    return .{ .fd = if (tick != null and !in_tick) key_fd else -1, .events = linux.POLL.IN, .revents = 0 };
+}
+
 /// SIGINT and SIGPIPE are blocked; SIGINT is read from this fd instead. The TUI adds SIGTERM,
 /// SIGQUIT and SIGHUP (catchQuit): drainSignals then runs `on_quit` (the terminal put back) and
 /// exits 128+N, wherever a wait polled the fd.
