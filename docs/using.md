@@ -106,8 +106,8 @@ A mistyped command names the one you meant. A message typed while the model work
 its next step, or as the next prompt if it finished first. A command waits for the turn to end, and
 what you type after a command waits behind it, so everything happens in the order you typed it; the
 timer line names the commands that wait. A skill, `/NAME` too, is a message, not a command. Ctrl-C gives
-the messages back to the prompt, and the commands still run. What `/quit` leaves behind it unsent is
-named, and ↑ has it next time.
+the messages back to the prompt, and the commands still run. What `/quit` leaves behind it unsent, a
+half-typed prompt too, is named, and ↑ has it next time.
 
 ## The screen
 
@@ -234,7 +234,10 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - **Pasted text never loads a skill.** A name in a paste stays text and is not highlighted, also when
   you edit it (a pasted path cut down to `/tdd`) or recall the prompt with ↑ before you leave awl (the history
   file and `/rewind` do not know what was pasted), and a line says so after you send; type the name to use the skill. An
-  attached `@file` never loads one either. This needs a terminal that marks its pastes
+  attached `@file` never loads one either. The slash decides: one you type yourself in front of a pasted
+  word (`/`, then a pasted `tdd`) makes it a typed name. When a prompt with a pasted `/` in it comes back
+  changed from the editor (Ctrl-G), awl cannot tell the parts apart: all of it counts as pasted, the names
+  you typed too, and a line says so. Type or pick a name after that to use it. This needs a terminal that marks its pastes
   ([docs/paste.md](paste.md)); without the marks a paste counts as typed.
 - What is sent: the skill's text as written, `$1` and `$ARGUMENTS` included, without front matter, in a
   `<skill>` block that names its file, then your prompt as you wrote it. When the prompt starts with

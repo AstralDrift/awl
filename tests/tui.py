@@ -3948,7 +3948,7 @@ def skill_anywhere():
         quiet(1)
         check("a pasted /diff runs the command, also with a skill of that name", count() == n and ("/diff: " in shown() or "no changes" in shown() or "fatal" in shown() or "not a git" in shown().lower()), shown()[-300:])
         u = ask(pasted("log /tdd"), " use /tdd", "\x07")
-        check("Ctrl-G keeps a typed name beside the same one pasted", u == block["tdd"] + "\n\nLOG /tdd use /tdd", u)
+        check("Ctrl-G changed a prompt that holds a pasted /: no name in it loads", u == "LOG /tdd use /tdd", u)
         ask(pasted("needle /tdd here"))
         os.write(f, b"needle /tdd")
         quiet()
@@ -4058,8 +4058,12 @@ def typed_while_busy():
         block[name] = f'<skill name="{name}" location="{p}/SKILL.md">\nReferences are relative to {p}.\n\n{name} body\n</skill>\n\n'
     open(os.path.join(d, "raw.txt"), "wb").write(b"r\xffw /tdd\n")
     ed = os.path.join(d, "ed")
-    open(ed, "w").write(f'#!/bin/sh\ncat "$1" >>{d}/edited; sed -i "s/src//" "$1"\n')
+    open(ed, "w").write(f'#!/bin/sh\ncat "$1" >>{d}/edited; sed -i -f {d}/ed.sed "$1"\n')
     os.chmod(ed, 0o755)
+
+    def edits(sed):
+        open(os.path.join(d, "ed.sed"), "w").write(sed + "\n")
+    edits("s/src//")
     bindir = os.path.join(d, "bin")
     os.makedirs(bindir)
     png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
@@ -4199,6 +4203,33 @@ def typed_while_busy():
 
     s = Run([busy])
     s.go()
+    s.type("/quit", "\r", "half a draft")
+    s.until("not sent, awl quit first")
+    check("typed while busy: a draft behind /quit is named and kept in the history", "half a draft" in s.shown()[s.shown().find("not sent, awl quit first"):] and b"half a draft\0" in s.history(), s.shown()[-300:])
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("a ``` b", "\r", "/skill:tdd the fix", "\r")
+    u = s.users(2)
+    check("typed while busy: an open ``` in one message does not make the next one code", u == ["go", block["tdd"] + "a ``` b\n\n/skill:tdd the fix"] and "skills used: /tdd\n" in s.shown(), u)
+    s.type(b"\x1b[A", "\r")
+    u = s.users(3)
+    check("... and the up arrow has each message by itself", u[-1] == block["tdd"] + "the fix", u)
+    s.close()
+
+    for name, task in (("over 1,024 bytes", "long " * 300 + "/tidy end"), ("of two lines", "one\x1b\rtwo /tidy")):
+        s = Run([busy])
+        s.go()
+        s.type("/bg " + task, "\r")
+        r = s.requests(3)
+        u = sorted([m["content"] for m in x if m["role"] == "user"] for x in r)
+        check(f"typed while busy: a /bg task {name} starts an agent and is not sent to the model here",
+              u == sorted([["go"], ["go"], [block["tidy"] + task.replace("\x1b\r", "\n")]]) and "background agent started" in s.shown(), [[y[-80:] for y in x] for x in u])
+        s.close()
+
+    s = Run([busy])
+    s.go()
     s.type("/tdd one", "\r", b"\x1b[D")
     opened = s.until("agents & sessions", 2)
     s.type("qafter the view", "\r")
@@ -4243,6 +4274,34 @@ def typed_while_busy():
     u = ask(paste(b"see src/tdd now"), b"\x07")
     check("... cut in the editor (Ctrl-G) too", u == "see /tdd now", u)
     check("... whose file held a slash, no mark", b"see src/tdd now" in open(os.path.join(d, "edited"), "rb").read() and b"\xff" not in open(os.path.join(d, "edited"), "rb").read())
+    said = "edited with pasted text in it: no skill name in it loads"
+    log = paste(b"ci log: step /tdd failed")
+    for name, keys, sed, want in (
+        ("a typed name deleted, a word added", ("/tdd ", log), r"s/^.tdd //;s/$/ again/", "ci log: step /tdd failed again"),
+        ("a pasted path cut to a name", (paste(b"src/a-tdd"),), "s/src.a-/\\//", "/tdd"),
+        ("a pasted name moved to the front", (paste(b"see /tdd now"),), r"s/see \(.tdd\) now/\1 see/", "/tdd see"),
+        ("a pasted name doubled", ("use ", paste(b"/tdd")), r"s/.tdd/& &/", "use /tdd /tdd"),
+        ("a line above a typed name", ("/tdd fix", paste(b" a/b")), r"1i\top", "top\n/tdd fix a/b"),
+    ):
+        edits(sed)
+        s.out = b""
+        u = ask(*keys, b"\x07")
+        check("Ctrl-G: " + name + ": no name loads, a line says so", u == want and said in s.shown() and "skills used" not in s.shown(), (u, s.shown()[-300:]))
+    edits("s/log/LOG/")
+    u = ask(log, b"\x07", " use /tidy")
+    check("... and a name typed afterwards loads", u == block["tidy"] + "ci LOG: step /tdd failed use /tidy", u)
+    u = ask(log, b"\x07", " use ", "/", "ti", "\t")
+    check("... and one picked from the list", u == block["tidy"] + "ci LOG: step /tdd failed use /tidy", u)
+    u = ask(log, b"\x07", b"\x07", " x")
+    check("... and a second visit to the editor changes nothing of that", u == "ci LOG: step /tdd failed x", u)
+    s.out = b""
+    u = ask("log /tdd", b"\x07")
+    check("Ctrl-G on a prompt with nothing pasted: a typed name loads", u == block["tdd"] + "LOG /tdd" and said not in s.shown(), u)
+    s.out = b""
+    u = ask("use /tidy ", paste(b"step /tdd"), b"\x07")
+    check("Ctrl-G that changes nothing: what was typed and what was pasted stay so", u == block["tidy"] + "use /tidy step /tdd" and said not in s.shown(), u)
+    u = ask("use /", paste(b"tdd"))
+    check("a slash the user types makes the pasted word after it a name", u == block["tdd"] + "use /tdd", u)
     ask(paste(b"src/tdd"))
     u = ask(b"\x1b[A", left)
     check("... recalled with the up arrow and cut", u == "/tdd", u)

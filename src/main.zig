@@ -402,10 +402,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var desc = bufm.Buf.init(4096);
     const p = prompt orelse "";
     const prompts = @import("prompts.zig");
-    prompts.marked = prompt == null or typed;
+    var given = bufm.Buf.init(p.len);
+    given.add(p);
+    const text: @import("marked.zig").Text = if (typed) .{ .bytes = p } else @import("marked.zig").enter(given.items(), .typed);
     if (prompt != null) prompts.writer = if (tools.subagent) .model else .argument;
-    const kind = if (p.len > 1 and p[0] == '/') (prompts.expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch die("{s}", .{prompts.skill_refusal.items()})) else null;
-    const sent = if (kind != null) ex.items() else prompts.withSkills(p, &ex) catch die("{s}", .{prompts.skill_refusal.items()});
+    const kind = if (p.len > 1 and p[0] == '/') (prompts.expandLine(agent.projectRoot(cwd), text, &ex, &desc) catch die("{s}", .{prompts.skill_refusal.items()})) else null;
+    const sent = if (kind != null) ex.items() else prompts.withSkills(text, &ex) catch die("{s}", .{prompts.skill_refusal.items()});
     if (!bg and !json) agent.noteSkills();
     if (prompt != null and !bg and !tools.subagent) sandboxGate(json);
     agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
@@ -645,5 +647,6 @@ test {
     _ = @import("image.zig");
     _ = @import("owl.zig");
     _ = @import("selcopy.zig");
+    _ = @import("marked.zig");
     _ = @import("quota.zig");
 }

@@ -67,8 +67,6 @@ pub fn partsLen() usize {
     return n;
 }
 
-/// The held images whose marker is in `text`, as `,{"type":"image_url",…}` parts appended to `out`;
-/// then forgets them all. Returns how many were written.
 pub fn writeParts(text: []const u8, out: *Buf) usize {
     defer if (!waiting) reset();
     var k: usize = 0;

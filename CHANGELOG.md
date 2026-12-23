@@ -10,12 +10,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   middle, at the end or on any line sends that skill with your text; the name is highlighted before you send, `/`
   in the middle of a prompt offers your skills, and a line names the skills used. Also in `-p`, `--bg -p`, `/bg`, a
   message typed while awl works and a message to a background agent. Paths, URLs, code in backticks and pasted text
-  stay text. An unknown `/skill:NAME` is not sent. Conversations that begin with a skill are now listed by what you
+  stay text; so does a whole prompt with a pasted `/` in it that you change in the editor (Ctrl-G). An unknown `/skill:NAME` is not sent. Conversations that begin with a skill are now listed by what you
   wrote ([docs/using.md](docs/using.md)).
 - Everything typed while awl works is kept and happens in the order typed. A second command no longer replaces the
   first, and text typed after a command waits for it. A held `/review` no longer drops a half-typed prompt, an image in
   a waiting message stays with it, and a message to a background agent that cannot be delivered stays in the input
-  line. `/bg` takes a task of any length.
+  line. What `/quit` leaves unsent, a half-typed prompt too, is named and is in the history next time. `/bg`
+  takes a task of any length and of several lines, also while awl works.
 - The sandbox starts however many descriptors awl inherits. Started with about 90 open, awl gave bubblewrap two
   things under the same number, and every command was refused with `Bad file descriptor`. It also starts with a
   `ulimit -n` of 100 or less (#248).

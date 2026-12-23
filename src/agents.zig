@@ -13,6 +13,7 @@ const redact = @import("redact.zig");
 const session = @import("session.zig");
 const tools = @import("tools.zig");
 const Buf = @import("buf.zig").Buf;
+const marked = @import("marked.zig");
 const bufm = @import("buf.zig");
 
 const LOCK_SH = 1;
@@ -217,12 +218,12 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
 
 /// Start a detached background agent in this folder on `prompt`; it continues the session
 /// at `resume_path` when given. It uses the current model and mode.
-pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mode: []const u8) bool {
+pub fn spawn(prompt: marked.Text, resume_path: ?[]const u8, model: []const u8, mode: []const u8) bool {
     const memfd = linux.memfd_create("prompt", linux.MFD.CLOEXEC);
     if (linux.errno(memfd) != .SUCCESS) return false;
     const pf: sys.fd_t = @intCast(memfd);
     defer sys.close(pf);
-    sys.writeAll(pf, prompt) catch return false;
+    sys.writeAll(pf, prompt.bytes) catch return false;
     _ = linux.lseek(pf, 0, linux.SEEK.SET);
     var rb: [600]u8 = undefined;
     var ce: ChildEnv = .{};
@@ -341,7 +342,7 @@ pub fn bgAsk() tools.Answer {
 var inbox_mem = Buf.init(64 << 20);
 
 /// --bg: messages sent from the dashboard, taken before the next step.
-pub fn bgSteer() ?[]const u8 {
+pub fn bgSteer() ?marked.Text {
     var ib: [600]u8 = undefined;
     var tb: [600]u8 = undefined;
     const ip = sidecar(session.path, ".inbox", &ib);
@@ -366,8 +367,9 @@ pub fn bgSteer() ?[]const u8 {
         if (got == 0) break;
     }
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tp), 0);
-    const t = std.mem.trim(u8, inbox_mem.items(), " \n");
-    return if (t.len > 0) t else null;
+    const t = marked.enter(inbox_mem.items(), .typed);
+    const sent = std.mem.trim(u8, t.bytes, " \n");
+    return if (sent.len > 0) .{ .bytes = sent } else null;
 }
 
 // ---- desktop notifications ----
@@ -1174,7 +1176,7 @@ test "inbox: a message sent while the agent takes its inbox is not lost" {
     // sender first, agent after, and two messages before one take
     try t.expect(sendInbox(jsonl, "one"));
     try t.expect(sendInbox(jsonl, "two"));
-    try t.expectEqualStrings("one\n\ntwo", bgSteer().?);
+    try t.expectEqualStrings("one\n\ntwo", bgSteer().?.bytes);
     try t.expect(bgSteer() == null);
     try t.expect(!sys.exists(inbox));
 }
@@ -1196,8 +1198,8 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
     try sys.writeAll(o, "old\n\n");
     sys.close(o);
     try t.expect(sendInbox(jsonl, "new"));
-    try t.expectEqualStrings("old", bgSteer().?);
-    try t.expectEqualStrings("new", bgSteer().?);
+    try t.expectEqualStrings("old", bgSteer().?.bytes);
+    try t.expectEqualStrings("new", bgSteer().?.bytes);
     try t.expect(bgSteer() == null);
     // a stopped process holds the lock: the sender says it could not send and the agent goes on
     // with its step, both within a second; the message is taken once the lock is let go
@@ -1209,7 +1211,7 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
     try t.expect(bgSteer() == null);
     try t.expect(sys.nowNs() - t0 < std.time.ns_per_s);
     sys.close(h);
-    try t.expectEqualStrings("held", bgSteer().?);
+    try t.expectEqualStrings("held", bgSteer().?.bytes);
     try t.expect(bgSteer() == null);
     try t.expect(!sys.exists(inbox) and !sys.exists(taking));
 }

@@ -5,6 +5,7 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
+const marked = @import("marked.zig");
 const Str = @import("jint.zig").Str;
 
 pub var fd: sys.fd_t = -1;
@@ -939,7 +940,6 @@ pub fn loadHistory(out: *Buf) void {
         got += n;
     }
     out.truncate(out.len - (dst.len - got));
-    _ = @import("prompts.zig").foreign(out.items());
     if (from > 0) { // drop the partial first entry
         const items = out.items();
         const z = std.mem.indexOfScalar(u8, items, 0) orelse return out.truncate(0);
@@ -947,16 +947,18 @@ pub fn loadHistory(out: *Buf) void {
         out.truncate(items.len - z - 1);
     }
     if (out.len > 0 and out.items()[out.len - 1] != 0) out.byte(0);
+    var at: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, out.items(), at, 0)) |end| : (at = end + 1) _ = marked.enter(out.items()[at..end], .typed);
 }
 
-pub fn appendHistory(entry: []const u8) void {
+pub fn appendHistory(entry: marked.Text) void {
     var pb: [512]u8 = undefined;
     const p = historyPath(&pb) orelse return;
     const f = sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch return;
     defer sys.close(f);
-    var b = Buf.init(entry.len + 1);
+    var b = Buf.init(entry.bytes.len + 1);
     defer b.free();
-    @import("prompts.zig").addShown(&b, entry);
+    entry.addPlain(&b);
     b.byte(0);
     sys.writeAll(f, b.items()) catch {};
 }

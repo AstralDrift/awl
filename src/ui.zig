@@ -3,6 +3,7 @@
 const std = @import("std");
 const sys = @import("sys.zig");
 const prompts = @import("prompts.zig");
+const marked = @import("marked.zig");
 
 pub var quiet = false; // tests
 pub var color = false; // stdout is a terminal
@@ -834,7 +835,7 @@ var live_rows: usize = 0; // rows the live area was drawn as (the cursor is on t
 var live_cells: [128]u16 = undefined; // the columns each of them has text in
 var live_below = false; // drawn under a line (reply or `full` reasoning) still being written; the cursor waits at its end
 var live_t0: u64 = 0;
-pub var draft: []const u8 = ""; // text typed while the agent works (owned by tui)
+pub var draft: marked.Text = .{ .bytes = "" }; // text typed while the agent works (owned by tui)
 pub var queued: usize = 0; // messages waiting for the next step
 pub var draft_changed = false;
 pub var held: []const u8 = ""; // a /command waiting for the turn to end
@@ -926,7 +927,7 @@ fn drawLive() void {
     const head = std.fmt.bufPrint(b[n..], "{s}{s} {d}s", .{ muted(), if (thinking) "∴" else "⋯", secs }) catch return;
     n += head.len;
     n += thoughtLabel(b[n..]).len;
-    if (draft.len == 0 or w > 80) n += outputLabel(b[n..]).len; // a narrow window: what is typed comes first
+    if (draft.bytes.len == 0 or w > 80) n += outputLabel(b[n..]).len; // a narrow window: what is typed comes first
     n += formingLabel(b[n..]).len;
     n += tasksLabel(b[n..]).len;
     n += subsLabel(b[n..]).len;
@@ -934,21 +935,21 @@ fn drawLive() void {
     if (queued > 0) n += (std.fmt.bufPrint(b[n..], " · {d} queued", .{queued}) catch b[n..n]).len;
     if (sys.nowNs() < sel_until) n += (std.fmt.bufPrint(b[n..], " · {s}", .{sel_hint}) catch b[n..n]).len;
     if (held.len > 0) n += (std.fmt.bufPrint(b[n..], " · then {s}", .{held[0..@min(held.len, 40)]}) catch b[n..n]).len;
-    const cols = cellsOf(prompts.plain(b[head_at..n]));
+    const cols = cellsOf(b[head_at..n]);
     if (cols > w) { // cut, with "…"
         n = head_at + clipCells(b[head_at..n], w -| 1);
         @memcpy(b[n .. n + "…".len], "…");
         n += "…".len;
-    } else if (draft.len > 0 and w > cols + 4) {
+    } else if (draft.bytes.len > 0 and w > cols + 4) {
         const p = std.fmt.bufPrint(b[n..], "{s}  › {s}", .{ reset(), sgr(&th.fg) }) catch "";
         n += p.len;
         // show the end of the draft, on one line: as much of it as fits
         const room = w - cols - 4;
-        var start = draft.len -| @min(room * 4, b.len - n - 1024); // never more bytes than 4 per column
-        while (start < draft.len and (draft[start] & 0xC0) == 0x80) start += 1;
-        while (start < draft.len and cellsOf(draft[start..]) > room) {
+        var start = draft.bytes.len -| @min(room * 4, b.len - n - 1024); // never more bytes than 4 per column
+        while (start < draft.bytes.len and (draft.bytes[start] & 0xC0) == 0x80) start += 1;
+        while (start < draft.bytes.len and cellsOf(draft.bytes[start..]) > room) {
             start += 1;
-            while (start < draft.len and (draft[start] & 0xC0) == 0x80) start += 1;
+            while (start < draft.bytes.len and (draft.bytes[start] & 0xC0) == 0x80) start += 1;
         }
         var shown = @import("buf.zig").Buf.init(b.len);
         defer shown.free();
@@ -1254,7 +1255,7 @@ pub fn content(s0: []const u8) void {
     }
     // What the user is typing, or has queued, stays on screen under the streaming text (put() cleared it).
     // One frame per frame_ms: the text waits in the buffer and goes out with the redrawn area, in one write.
-    if ((draft.len > 0 or queued > 0) and color and !screen.on and !quiet and capture == null and !holding) {
+    if ((draft.bytes.len > 0 or queued > 0) and color and !screen.on and !quiet and capture == null and !holding) {
         const due = last_frame + frame_ms * std.time.ns_per_ms;
         if (sys.nowNs() >= due) return frame();
         sys.settle = &frame;
@@ -2451,14 +2452,14 @@ pub fn answered(word: []const u8) void {
 }
 
 /// A message the user queued mid-run, shown where the model receives it.
-pub fn userEcho(text: []const u8) void {
+pub fn userEcho(text: marked.Text) void {
     endMessage();
     put(accent());
     put("› ");
     put(reset());
-    var shown = @import("buf.zig").Buf.init(text.len);
+    var shown = @import("buf.zig").Buf.init(2 * text.bytes.len);
     defer shown.free();
-    prompts.addShown(&shown, text);
+    text.addPlain(&shown);
     var it = std.mem.splitScalar(u8, shown.items(), '\n');
     var first = true;
     while (it.next()) |l| {

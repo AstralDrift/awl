@@ -10,6 +10,7 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
 const skills = @import("skills.zig");
+const marked = @import("marked.zig");
 
 const builtin = [_]struct { name: []const u8, body: []const u8 }{
     .{ .name = "review", .body =
@@ -100,9 +101,7 @@ pub var skill_refusal = Buf.init(4096);
 pub var skills_used = Buf.init(1 << 16);
 
 pub var writer: enum { person, argument, model, sent } = .person;
-pub var marked = true;
 
-pub const pasted_slash: u8 = 0xFF;
 const blank = " \t\r\n";
 const closing = ".,;:!?)";
 
@@ -115,6 +114,11 @@ fn isBlank(c: u8) bool {
     };
 }
 
+fn hasSlash(name: []const u8) bool {
+    for (name) |c| if (marked.shown(c) == '/') return true;
+    return false;
+}
+
 pub fn mentionAt(text: []const u8, slash: usize) ?Mention {
     var word_end = slash + 1;
     while (word_end < text.len and !isBlank(text[word_end])) word_end += 1;
@@ -125,7 +129,7 @@ pub fn mentionAt(text: []const u8, slash: usize) ?Mention {
         for (skills.all(), 0..) |sk, k| if (std.mem.eql(u8, sk.name, text[name..end])) return .{ .start = slash, .end = end, .skill = k };
         if (std.mem.indexOfScalar(u8, closing, text[end - 1]) == null) break;
     }
-    if (!prefixed or end == name or std.mem.indexOfAny(u8, text[name..end], &.{ '/', pasted_slash }) != null) return null;
+    if (!prefixed or end == name or hasSlash(text[name..end])) return null;
     return .{ .start = slash, .end = end, .skill = null };
 }
 
@@ -173,63 +177,6 @@ pub const Mentions = struct {
     }
 };
 
-fn sameShown(a: u8, b: u8) bool {
-    return a == b or (a == '/' and b == pasted_slash);
-}
-
-fn typedIn(before: []const u8, name: []const u8) bool {
-    var it = Mentions{ .text = before };
-    while (it.next()) |m| if (std.mem.eql(u8, before[m.start + 1 .. m.end], name)) return true;
-    return false;
-}
-
-fn pastedIn(before: []const u8, name: []const u8) bool {
-    var at: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, before, at, pasted_slash)) |i| : (at = i + 1) {
-        if (std.mem.startsWith(u8, before[i + 1 ..], name)) return true;
-    }
-    return false;
-}
-
-pub fn holdAsPasted(text: []u8, before: []const u8) void {
-    const most = @min(text.len, before.len);
-    var head: usize = 0;
-    while (head < most and sameShown(text[head], before[head])) head += 1;
-    var tail: usize = 0;
-    while (tail < most - head and sameShown(text[text.len - 1 - tail], before[before.len - 1 - tail])) tail += 1;
-    for (head..text.len - tail) |i| if (text[i] == '/') {
-        const word = text[i + 1 .. std.mem.indexOfAnyPos(u8, text, i + 1, blank ++ "/") orelse text.len];
-        const name = std.mem.trimEnd(u8, word, closing);
-        if (name.len > 0 and pastedIn(before, name) and !typedIn(before, name)) text[i] = pasted_slash;
-    };
-    @memcpy(text[0..head], before[0..head]);
-    @memcpy(text[text.len - tail ..], before[before.len - tail ..]);
-}
-
-pub fn foreign(text: []u8) []u8 {
-    std.mem.replaceScalar(u8, text, pasted_slash, 0xFE);
-    return text;
-}
-
-pub fn plain(text: []u8) []u8 {
-    std.mem.replaceScalar(u8, text, pasted_slash, '/');
-    return text;
-}
-
-pub fn addShown(out: *Buf, text: []const u8) void {
-    const from = out.len;
-    out.add(text);
-    _ = plain(out.items()[from..]);
-}
-
-fn addTyped(out: *Buf, text: []const u8) void {
-    if (marked) addShown(out, text) else out.add(text);
-}
-
-fn hasPasted(text: []const u8) bool {
-    return marked and std.mem.indexOfScalar(u8, text, pasted_slash) != null;
-}
-
 pub const Painter = struct {
     names: Mentions,
     now: ?Mention = null,
@@ -256,13 +203,13 @@ pub const Painter = struct {
     }
 };
 
-pub fn paint(out: *Buf, text: []const u8, from: usize, accent: []const u8, after: []const u8) void {
-    var painter = Painter{ .names = .{ .text = text }, .accent = accent, .after = after };
-    for (text[from..], from..) |c, i| {
+pub fn paint(out: *Buf, text: marked.Text, from: usize, accent: []const u8, after: []const u8) void {
+    var painter = Painter{ .names = .{ .text = text.bytes }, .accent = accent, .after = after };
+    for (text.bytes[from..], from..) |c, i| {
         painter.at(i, out);
-        out.byte(if (c == pasted_slash) '/' else c);
+        out.byte(marked.shown(c));
     }
-    painter.at(text.len, out);
+    painter.at(text.bytes.len, out);
 }
 
 pub fn skillsStarting(text: []const u8, cursor: usize, found: *[skills.capacity]u16) []const u16 {
@@ -303,50 +250,67 @@ fn addBlock(sk: skills.Skill, out: *Buf) ?[]const u8 {
 
 fn refuse(name: []const u8, reason: []const u8) error{Refused} {
     skill_refusal.reset();
-    skill_refusal.add(name);
+    (marked.Text{ .bytes = name }).addPlain(&skill_refusal);
     skill_refusal.add(reason);
     return error.Refused;
 }
 
-fn addBlocks(text: []const u8, from: usize, out: *Buf) error{Refused}!void {
+fn firstPasted(text: []const u8) ?Mention {
+    for (text, 0..) |c, slash| if (marked.isPasted(c) and (slash == 0 or isBlank(text[slash - 1]))) {
+        return mentionAt(text, slash) orelse continue;
+    };
+    return null;
+}
+
+fn addBlocks(text: marked.Text, from: usize, out: *Buf) error{Refused}!void {
     var sent = [_]bool{false} ** skills.capacity;
     skills_used.reset();
-    var it = Mentions{ .text = text, .at = from };
-    while (it.next()) |m| {
-        const name = text[m.start..m.end];
-        const k = m.skill orelse return refuse(name, ": no such skill");
-        if (sent[k]) continue;
-        sent[k] = true;
-        if (addBlock(skills.all()[k], out)) |reason| return refuse(name, reason);
-        skills_used.add(if (skills_used.len == 0) "skills used: /" else ", /");
-        skills_used.add(skills.all()[k].name);
+    var messages = text.messages();
+    var at = from;
+    while (messages.next()) |message| : (at = 0) {
+        var it = Mentions{ .text = message, .at = at };
+        while (it.next()) |m| {
+            const name = message[m.start..m.end];
+            const k = m.skill orelse return refuse(name, ": no such skill");
+            if (sent[k]) continue;
+            sent[k] = true;
+            if (addBlock(skills.all()[k], out)) |reason| return refuse(name, reason);
+            skills_used.add(if (skills_used.len == 0) "skills used: /" else ", /");
+            skills_used.add(skills.all()[k].name);
+        }
     }
-    if (!hasPasted(text)) return;
-    for (text, 0..) |c, slash| if (c == pasted_slash and (slash == 0 or isBlank(text[slash - 1]))) {
-        const m = mentionAt(text, slash) orelse continue;
+    messages = text.messages();
+    while (messages.next()) |message| if (firstPasted(message)) |m| {
         if (skills_used.len > 0) skills_used.add("; ");
-        skills_used.add("pasted, so left as text: /");
-        skills_used.add(text[slash + 1 .. m.end]);
+        skills_used.add("pasted, so left as text: ");
+        (marked.Text{ .bytes = message[m.start..m.end] }).addPlain(&skills_used);
         return;
     };
 }
 
-pub fn withSkills(text: []const u8, out: *Buf) error{Refused}![]const u8 {
+fn withoutLeadingName(message: []const u8) []const u8 {
+    var it = Mentions{ .text = message };
+    const m = it.next() orelse return message;
+    if (m.start > 0 or (m.end < message.len and !isBlank(message[m.end]))) return message;
+    return std.mem.trim(u8, message[m.end..], " \t\n");
+}
+
+pub fn withSkills(text: marked.Text, out: *Buf) error{Refused}![]const u8 {
     skills_used.reset();
-    if (writer == .sent) return text;
-    try addBlocks(text, 0, out);
-    if (skills_used.len == 0 and !hasPasted(text)) return text;
-    var rest = text;
-    var it = Mentions{ .text = text };
-    if (it.next()) |m| if (m.start == 0 and (m.end == text.len or isBlank(text[m.end]))) {
-        rest = std.mem.trim(u8, text[m.end..], " \t\n");
-    };
-    addTyped(out, rest);
-    if (rest.len == 0) out.truncate(out.len -| 2);
+    if (writer != .sent) try addBlocks(text, 0, out);
+    if (skills_used.len == 0 and text.isPlain()) return text.bytes;
+    var messages = text.messages();
+    const first = marked.Text{ .bytes = withoutLeadingName(messages.first()) };
+    first.addPlain(out);
+    if (first.bytes.len == 0) out.truncate(out.len -| 2);
+    while (messages.next()) |message| {
+        if (out.len > 0) out.add("\n\n");
+        (marked.Text{ .bytes = message }).addPlain(out);
+    }
     return if (out.full()) refuse("the message", " is too long") else out.items();
 }
 
-pub fn refuses(text: []const u8) bool {
+pub fn refuses(text: marked.Text) bool {
     var full = Buf.init(16 << 20);
     defer full.free();
     _ = withSkills(text, &full) catch return true;
@@ -361,7 +325,7 @@ fn blockName(text: []const u8) ?[]const u8 {
     return if (name.len > 0 and std.mem.startsWith(u8, text[block_open.len + name.len ..], "\" location=\"")) name else null;
 }
 
-pub fn asTyped(message: []const u8, out: *Buf) []u8 {
+pub fn asTyped(message: []const u8, out: *Buf) marked.Text {
     const close = "\n</skill>";
     var sent = [_]bool{false} ** skills.capacity;
     var rest = message;
@@ -379,17 +343,19 @@ pub fn asTyped(message: []const u8, out: *Buf) []u8 {
     const start = out.len;
     out.add(rest);
     const typed = out.items()[start..];
+    _ = marked.enter(typed, .typed);
     var named = first == null;
     var it = Mentions{ .text = typed };
     while (it.next()) |m| {
         if (m.skill == null or !sent[m.skill.?]) {
-            typed[m.start] = pasted_slash;
+            _ = marked.enter(typed[m.start..][0..1], .pasted);
         } else if (first) |name| named = named or std.mem.eql(u8, skills.all()[m.skill.?].name, name);
     }
-    return if (named) typed else out.items();
+    return .{ .bytes = if (named) typed else out.items() };
 }
 
-pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) error{Refused}!?Kind {
+pub fn expandLine(root: []const u8, marked_text: marked.Text, out: *Buf, desc: *Buf) error{Refused}!?Kind {
+    const text = marked_text.bytes;
     const end = std.mem.indexOfAny(u8, text, " \t\n") orelse text.len;
     const name = text[1..end];
     const prefixed = std.mem.startsWith(u8, name, "skill:");
@@ -397,10 +363,10 @@ pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) err
     defer raw.free();
     if (!prefixed and load(root, name, &raw)) {
         const s = split(raw.items());
-        try addBlocks(text, end, out);
+        try addBlocks(marked_text, end, out);
         var args = Buf.init(text.len);
         defer args.free();
-        addTyped(&args, std.mem.trim(u8, text[end..], " \t\n"));
+        (marked.Text{ .bytes = std.mem.trim(u8, text[end..], " \t\n") }).addPlain(&args);
         expand(s.body, args.items(), out);
         desc.add(s.description);
         return if (builtIn(name, raw.items())) .builtin else .prompt;
@@ -408,7 +374,7 @@ pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) err
     var it = Mentions{ .text = text };
     const m = it.next();
     if (m == null or m.?.start > 0) return if (prefixed) refuse(text[0..end], ": no such skill") else null;
-    _ = try withSkills(text, out);
+    _ = try withSkills(marked_text, out);
     desc.add(skills.all()[m.?.skill.?].desc);
     if (std.mem.indexOfAny(u8, skills_used.items(), ",;") == null) skills_used.reset();
     return .skill;
@@ -672,16 +638,16 @@ test "skills in a prompt: the message, and the prompt back from it" {
         want.add(c.rest);
         var out = Buf.init(1 << 16);
         defer out.free();
-        const sent = try withSkills(c.typed, &out);
+        const sent = try withSkills(.{ .bytes = c.typed }, &out);
         try t.expectEqualStrings(want.items(), sent);
         try t.expectEqualStrings(c.used, skills_used.items());
         var back = Buf.init(1 << 16);
         defer back.free();
-        try t.expectEqualStrings(c.back, asTyped(sent, &back));
+        try t.expectEqualStrings(c.back, asTyped(sent, &back).bytes);
     }
     var out = Buf.init(1 << 16);
     defer out.free();
-    try t.expectError(error.Refused, withSkills("a /tdd b /skill:nope, c", &out));
+    try t.expectError(error.Refused, withSkills(.{ .bytes = "a /tdd b /skill:nope, c" }, &out));
     try t.expectEqualStrings("/skill:nope: no such skill", skill_refusal.items());
 }
 
@@ -696,7 +662,7 @@ test "skills in a prompt: no marker byte leaves withSkills, whatever a pasted na
         .{ "none", "none" },
     }) |c| {
         out.reset();
-        try t.expectEqualStrings(c[1], try withSkills(c[0], &out));
+        try t.expectEqualStrings(c[1], try withSkills(.{ .bytes = c[0] }, &out));
     }
 }
 
@@ -713,21 +679,39 @@ test "skills in a prompt: a byte 0xFF that nobody typed stays that byte" {
     sys.close(f);
     var out = Buf.init(1 << 16);
     defer out.free();
-    try t.expect(std.mem.endsWith(u8, try withSkills("go \xffx /raw", &out), "BODY \xffraw\n</skill>\n\ngo /x /raw"));
-    marked = false;
-    writer = .argument;
-    defer {
-        marked = true;
-        writer = .person;
-    }
-    out.reset();
-    try t.expectEqualStrings("a \xffraw", try withSkills("a \xffraw", &out));
-    try t.expectEqualStrings("", skills_used.items());
-    try t.expect(std.mem.endsWith(u8, try withSkills("go \xffx /raw", &out), "BODY \xffraw\n</skill>\n\ngo \xffx /raw"));
+    var typed = "go \xffx /raw".*;
+    const text = marked.enter(&typed, .typed);
+    try t.expect(std.mem.endsWith(u8, try withSkills(text, &out), "BODY \xffraw\n</skill>\n\ngo \xf8x /raw"));
     writer = .sent;
+    defer writer = .person;
     out.reset();
-    try t.expectEqualStrings("go \xffx /raw", try withSkills("go \xffx /raw", &out));
+    try t.expectEqualStrings("go \xf8x /raw", try withSkills(text, &out));
     try t.expectEqual(0, out.len);
+}
+
+test "skills in a prompt: messages sent together are read each by itself" {
+    const t = std.testing;
+    const names = [_][]const u8{ "tdd", "b" };
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-joined-{d}", .{std.os.linux.getpid()});
+    try testSkills(dir, &names);
+    defer dropTestSkills(dir, &names);
+    for ([_]struct { messages: []const []const u8, used: []const u8, rest: []const u8 }{
+        .{ .messages = &.{ "a ``` b", "/skill:tdd the fix" }, .used = "skills used: /tdd", .rest = "</skill>\n\na ``` b\n\n/skill:tdd the fix" },
+        .{ .messages = &.{ "/tdd", "x /b", "/tdd" }, .used = "skills used: /tdd, /b", .rest = "</skill>\n\nx /b\n\n/tdd" },
+        .{ .messages = &.{ "a ` b", "c ` \xfftdd" }, .used = "pasted, so left as text: /tdd", .rest = "a ` b\n\nc ` /tdd" },
+        .{ .messages = &.{ "one", "two" }, .used = "", .rest = "one\n\ntwo" },
+    }) |c| {
+        var joined = Buf.init(4096);
+        defer joined.free();
+        for (c.messages) |m| marked.addMessage(&joined, .{ .bytes = m });
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        const sent = try withSkills(.{ .bytes = joined.items() }, &out);
+        try t.expectEqualStrings(c.used, skills_used.items());
+        try t.expect(std.mem.endsWith(u8, sent, c.rest));
+        if (std.mem.startsWith(u8, c.used, "skills")) try t.expect(std.mem.startsWith(u8, sent, block_open)) else try t.expectEqualStrings(c.rest, sent);
+    }
 }
 
 test "skills in a prompt: a message that only looks like a block comes back as it is" {
@@ -747,11 +731,11 @@ test "skills in a prompt: a message that only looks like a block comes back as i
         defer t.allocator.free(exact);
         var back = Buf.init(1 << 16);
         defer back.free();
-        try t.expectEqualStrings(c, asTyped(exact, &back));
+        try t.expectEqualStrings(c, asTyped(exact, &back).bytes);
     }
     var back = Buf.init(1 << 16);
     defer back.free();
-    try t.expectEqualStrings("/skill:x <skill name=\"y", asTyped("<skill name=\"x" ++ at ++ "\n\n<skill name=\"y", &back));
+    try t.expectEqualStrings("/skill:x <skill name=\"y", asTyped("<skill name=\"x" ++ at ++ "\n\n<skill name=\"y", &back).bytes);
 }
 
 test "skills in a prompt: a saved prompt's words name skills, its own text does not" {
@@ -765,16 +749,16 @@ test "skills in a prompt: a saved prompt's words name skills, its own text does 
     defer out.free();
     var desc = Buf.init(4096);
     defer desc.free();
-    try t.expectEqual(Kind.builtin, (try expandLine(dir, "/review the parser /tdd", &out, &desc)).?);
+    try t.expectEqual(Kind.builtin, (try expandLine(dir, .{ .bytes = "/review the parser /tdd" }, &out, &desc)).?);
     try t.expectEqualStrings("skills used: /tdd", skills_used.items());
     try t.expect(std.mem.startsWith(u8, out.items(), "<skill name=\"tdd\""));
     try t.expect(std.mem.endsWith(u8, out.items(), "Do not change any files.\nthe parser /tdd"));
-    try t.expectEqual(null, try expandLine(dir, "/etc/hosts /tdd", &out, &desc));
-    try t.expectError(error.Refused, expandLine(dir, "/skill:a/b x", &out, &desc));
+    try t.expectEqual(null, try expandLine(dir, .{ .bytes = "/etc/hosts /tdd" }, &out, &desc));
+    try t.expectError(error.Refused, expandLine(dir, .{ .bytes = "/skill:a/b x" }, &out, &desc));
     try t.expectEqualStrings("/skill:a/b: no such skill", skill_refusal.items());
 }
 
-test "skills in a prompt: painted, offered while typed, and a paste held through an edit" {
+test "skills in a prompt: painted, and offered while typed" {
     const t = std.testing;
     const names = [_][]const u8{ "tdd", "tidy", "b" };
     var db: [100]u8 = undefined;
@@ -783,10 +767,10 @@ test "skills in a prompt: painted, offered while typed, and a paste held through
     defer dropTestSkills(dir, &names);
     var out = Buf.init(4096);
     defer out.free();
-    paint(&out, "x /tdd, \xffb /skill:no", 0, "<", ">");
+    paint(&out, .{ .bytes = "x /tdd, \xffb /skill:no" }, 0, "<", ">");
     try t.expectEqualStrings("x \x1b[1m</tdd\x1b[0m>, /b /skill:no", out.items());
     out.reset();
-    paint(&out, "x /tdd /b", 4, "<", ">");
+    paint(&out, .{ .bytes = "x /tdd /b" }, 4, "<", ">");
     try t.expectEqualStrings("dd \x1b[1m</b\x1b[0m>", out.items());
     const Offer = struct { text: []const u8, n: usize, cursor: ?usize = null };
     for ([_]Offer{
@@ -807,18 +791,6 @@ test "skills in a prompt: painted, offered while typed, and a paste held through
         var found: [skills.capacity]u16 = undefined;
         try t.expectEqual(c.n, skillsStarting(c.text, c.cursor orelse c.text.len, &found).len);
     }
-    var edited = "/tdd and /b".*;
-    holdAsPasted(&edited, "x \xfftdd");
-    try t.expectEqualStrings("\xfftdd and /b", &edited);
-    var both = "log /tdd use /tdd".*;
-    holdAsPasted(&both, "log \xfftdd use /tdd");
-    try t.expectEqualStrings("log \xfftdd use /tdd", &both);
-    var cut = "see /tdd, now".*;
-    holdAsPasted(&cut, "see src\xfftdd now");
-    try t.expectEqualStrings("see \xfftdd, now", &cut);
-    var same = "a /x/y /b".*;
-    holdAsPasted(&same, "a \xffx\xffy /b");
-    try t.expectEqualStrings("a \xffx\xffy /b", &same);
 }
 
 // --- Per-model profiles (AWL_PROFILE) ---

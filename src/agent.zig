@@ -18,6 +18,7 @@ const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const plan = @import("plan.zig");
 const prompts = @import("prompts.zig");
+const marked = @import("marked.zig");
 const summ = @import("summary.zig");
 const Buf = bufm.Buf;
 
@@ -812,11 +813,11 @@ pub fn noteSkills() void {
     noteText(&prompts.skills_used);
 }
 
-pub fn noteText(b: *Buf) void {
-    if (b.len > 0) ui.note("{s}", .{prompts.plain(b.items())});
+pub fn noteText(b: *const Buf) void {
+    if (b.len > 0) ui.note("{s}", .{b.items()});
 }
 
-pub fn say(text: []const u8, by: []const u8) void {
+pub fn say(text: marked.Text, by: []const u8) void {
     var full = Buf.init(16 << 20);
     defer full.free();
     const sent = prompts.withSkills(text, &full) catch blk: {
@@ -824,7 +825,7 @@ pub fn say(text: []const u8, by: []const u8) void {
         noteText(&prompts.skill_refusal);
         prompts.skills_used.reset();
         full.reset();
-        prompts.addShown(&full, text);
+        text.addPlain(&full);
         break :blk full.items();
     };
     if (std.mem.eql(u8, by, "steer")) addUser(sent, by) else user(sent);
@@ -1145,7 +1146,7 @@ fn wrapBudget(o: *Buf) void {
 }
 
 /// Messages the user typed while the agent worked; taken before each later step.
-pub var steer: ?*const fn () ?[]const u8 = null;
+pub var steer: ?*const fn () ?marked.Text = null;
 
 /// The last run, for the summary line and notifications.
 pub var run_secs: f64 = 0;

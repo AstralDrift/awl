@@ -14,6 +14,7 @@ const screen = @import("screen.zig");
 const fit = @import("fit.zig");
 const redact = @import("redact.zig");
 const prompts = @import("prompts.zig");
+const marked = @import("marked.zig");
 const Buf = @import("buf.zig").Buf;
 const Row = agents.Row;
 
@@ -544,6 +545,7 @@ fn startInput(m: Mode, text: []const u8) void {
     mode = m;
     line_n = @min(text.len, line_b.len);
     @memcpy(line_b[0..line_n], text[0..line_n]);
+    _ = marked.enter(line_b[0..line_n], .typed);
 }
 
 fn inputKey(k: Key) ?Action {
@@ -580,7 +582,9 @@ fn inputKey(k: Key) ?Action {
                 mode = .list;
                 return null;
             }
-            addInput(if (c == prompts.pasted_slash) 0xFE else if (c == '/' and pasting and (mode == .message or mode == .new_agent)) prompts.pasted_slash else c);
+            var one = [1]u8{c};
+            const pasted = pasting and (mode == .message or mode == .new_agent);
+            addInput(marked.enter(&one, if (pasted) .pasted else .typed).bytes[0]);
         },
         .tab => addInput(' '),
         else => {},
@@ -608,33 +612,37 @@ fn notSent(m: Mode, why: []const u8) void {
 fn submit() ?Action {
     const m = mode;
     mode = .list;
-    const text = std.mem.trim(u8, line_b[0..line_n], " \n\t");
+    const text = marked.Text{ .bytes = std.mem.trim(u8, line_b[0..line_n], " \n\t") };
+    const empty = text.bytes.len == 0;
     var pb: [600]u8 = undefined;
     const r = selected();
     const agent = @import("agent.zig");
     var full = Buf.init(16 << 20);
     defer full.free();
-    var sent = text;
+    var plain = Buf.init(line_b.len);
+    defer plain.free();
+    text.addPlain(&plain);
+    var sent: []const u8 = plain.items();
     if (m == .message or m == .new_agent) sent = prompts.withSkills(text, &full) catch {
-        notSent(m, prompts.plain(prompts.skill_refusal.items()));
+        notSent(m, prompts.skill_refusal.items());
         return null;
     };
     switch (m) {
         .list, .search => {},
         .confirm_stop => stopSelected(),
-        .new_agent => if (text.len > 0) {
+        .new_agent => if (!empty) {
             if (agents.spawn(text, null, agent.cfg.model, @tagName(tools.mode))) {
                 flash(false, "◆ started a background agent · it shows up here in a moment", .{});
-                pending_n = @min(text.len, pending_b.len);
-                @memcpy(pending_b[0..pending_n], text[0..pending_n]);
+                pending_n = @min(plain.len, pending_b.len);
+                @memcpy(pending_b[0..pending_n], plain.items()[0..pending_n]);
                 while (pending_n > 0 and (pending_b[pending_n - 1] & 0x80) != 0) pending_n -= 1; // never half a character
-                for (prompts.plain(pending_b[0..pending_n])) |*c| if (c.* == '\n' or c.* == '\t') {
+                for (pending_b[0..pending_n]) |*c| if (c.* == '\n' or c.* == '\t') {
                     c.* = ' ';
                 };
                 pending_until = sys.nowNs() + 6 * std.time.ns_per_s;
             } else notSent(m, "could not start an agent");
         },
-        .message => if (text.len > 0) if (r) |x| {
+        .message => if (!empty) if (r) |x| {
             const p = x.path(&pb);
             if (x.has_live and x.live.alive and x.live.kind == .bg) {
                 if (agents.sendInbox(p, sent)) flash(false, "sent · it reads it before its next step", .{}) else notSent(m, "could not reach the agent");
@@ -643,7 +651,7 @@ fn submit() ?Action {
             } else notSent(m, "could not start an agent");
         } else notSent(m, "no session is selected"),
         .rename => if (r) |x| {
-            _ = agents.putSidecar(x.path(&pb), ".title", text);
+            _ = agents.putSidecar(x.path(&pb), ".title", sent);
             rescan();
         },
         .confirm_delete => if (r) |x| {
@@ -879,8 +887,10 @@ fn draw() void {
         o.text(label, w);
         o.sgr(ui.fg());
         const room = w -| (o.col + 1);
-        var shown = line_b;
-        var t: []const u8 = prompts.plain(shown[0..line_n]);
+        var shown = Buf.init(line_b.len);
+        defer shown.free();
+        (marked.Text{ .bytes = line_b[0..line_n] }).addPlain(&shown);
+        var t: []const u8 = shown.items();
         const tc = cols(t);
         if (tc > room) { // show the end of a long line
             var skip = tc - room;
