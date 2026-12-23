@@ -333,7 +333,7 @@ const glimmer_prompt =
     \\Return short plain text: the answer, or what changed and how it was checked.
     \\
     \\## Completion
-    \\Stop when each requirement of the task has been checked by running or reading something. If a requirement is not met or could not be checked, go on with it. If that is impossible, say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+    \\Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
     \\
 ;
 

@@ -972,7 +972,7 @@ Use native tool calls. Read a file or run a command when the answer or the next 
 Return short plain text: the answer, or what changed and how it was checked.
 
 ## Completion
-Stop when each requirement of the task has been checked by running or reading something. If a requirement is not met or could not be checked, go on with it. If that is impossible, say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
 EOF2
 gl() { (cd "$G/p" && env HOME="$G/home" "$@" >"$W/o1" 2>"$W/o"); }
 serve "$W/fl.json" --raw "$G/raw"
@@ -1087,6 +1087,15 @@ for r in map(json.loads, open(sys.argv[1])):
     s = r['messages'][0]['content']
     print(r['reasoning_effort'], s.count('\nREASONING EFFORT: low\n'), s.count('Hard bugs. Reasoning strength: 512'), s.count('\nreasoning strength: 8\n'))" "$LOG" | tr '\n' /)
 [ "$a" = "$want" ] && [ -z "$b" ] && [ "$got" = "high 1 1 1/medium 1 1 1/" ] && ok "Glimmer: text that overrides the effort is named once with its files and left as it is; other models: nothing said" || bad "Glimmer effort in the prompt" "$a | $b | $got"
+stop
+
+# a skill folder's name is its author's: its control bytes reach the terminal as `?` in that note too
+E=$(realpath "$D")/glimname
+mkdir -p "$E/p/.git" "$E/p/.agents/skills/"$'a\e]0;T\ab\xc2\x9b2J'
+printf -- '---\nname: deep\ndescription: Reasoning effort: low\n---\nx\n' >"$E/p/.agents/skills/"$'a\e]0;T\ab\xc2\x9b2J'/SKILL.md
+serve "$W/fl.json"
+(cd "$E/p" && env HOME="$E" AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" --trust -p hi >/dev/null 2>"$W/o")
+[ "$(cat "$W/o")" = "$E/p/.agents/skills/a?]0;T?b?2J/SKILL.md: its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to Muse-Glimmer-1.5-30B" ] && ok "Glimmer: control bytes in a skill folder's name do not reach the terminal" || bad "Glimmer: a folder's name in the note" "$(cat -v "$W/o")"
 stop
 
 # earlier reasoning goes back; calls to one tool in one reply are answered in call order; nothing stops on a token

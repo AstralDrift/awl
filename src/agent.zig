@@ -116,7 +116,10 @@ var recs: [max_index]session.Rec = undefined;
 /// The per-model profile in use (AWL_PROFILE): its match, "file", "off", or "none".
 pub var profile: []const u8 = "none";
 var prof: ProfileRef = null;
-var schema_len: usize = 0;
+const Part = enum { open, model, options, effort, limits, tools, mcp, system, prompt, facts, name, rest };
+var part_end: [std.enums.values(Part).len]usize = @splat(0);
+var effort_refused = false;
+var effort_refused_by_profile = false;
 var effort_files = Buf.init(1 << 16);
 var effort_files_told = false;
 
@@ -208,78 +211,89 @@ pub fn effortRefused(model: []const u8) ?[]const u8 {
     var names = Buf.init(256);
     defer names.free();
     for (p.efforts, 0..) |x, i| names.print("{s}{s}", .{ if (i > 0) ", " else "", x });
-    return std.fmt.bufPrint(&prompt_why, "{s} does not take the effort \"{s}\": set --effort or AWL_REASONING to one of {s} (off sends none)", .{ model, e, names.items() }) catch "this model does not take that effort";
+    const why = std.fmt.bufPrint(&prompt_why, "{s} does not take the effort \"{s}\": set --effort or AWL_REASONING to one of {s} (off sends none)", .{ model, e, names.items() }) catch return "this model does not take that effort";
+    return skills.clean(why, why);
 }
 
 const ProfileRef = ?*const prompts.Profile;
 
-fn addEffort(o: *Buf, p: ProfileRef) void {
+fn sentEffort() ?[]const u8 {
+    if (if (prof == null) effort_refused else effort_refused_by_profile) return null;
     // Reasoning level. Default medium, as pi sends: Local AI's Qwen defaults to xhigh,
     // which wrote about twice the tokens per turn for the same work. AWL_REASONING=off
     // sends nothing; a server that rejects the field gets the request again without it.
-    const re = userEffort() orelse (if (p) |x| x.effort else null) orelse "medium";
-    if (std.mem.indexOfAny(u8, re, "\"\\") != null) { // a JSON string as written: effortAt() finds its end
-        ui.note("effort {s} not sent: it has a quote or backslash", .{re});
-    } else if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
-        o.add(",\"reasoning_effort\":");
-        bufm.str(o, re);
+    const re = userEffort() orelse (if (prof) |p| p.effort else null) orelse "medium";
+    return if (re.len == 0 or std.mem.eql(u8, re, "off") or std.mem.indexOfAny(u8, re, "\"\\") != null) null else re;
+}
+
+fn partAt(p: Part) [2]usize {
+    const i = @intFromEnum(p);
+    return .{ if (i == 0) 0 else part_end[i - 1], part_end[i] };
+}
+
+fn endPart(p: Part) void {
+    part_end[@intFromEnum(p)] = head.len;
+}
+
+fn setPart(p: Part, text: []const u8) void {
+    const from, const to = partAt(p);
+    var after = Buf.init(head.len);
+    defer after.free();
+    after.add(head.items()[to..]);
+    head.truncate(from);
+    head.add(text);
+    head.add(after.items());
+    for (part_end[@intFromEnum(p)..]) |*e| e.* = e.* - (to - from) + text.len;
+}
+
+fn writePart(o: *Buf, p: Part) void {
+    switch (p) {
+        .model => bufm.str(o, cfg.model),
+        .effort => if (sentEffort()) |e| {
+            o.add(",\"reasoning_effort\":");
+            bufm.str(o, e);
+        },
+        .tools => {
+            const at = o.len;
+            tools.schema(o);
+            for (profileTools(prof)) |t| _ = prompts.overrideTool(o, at, t.name, t.description);
+        },
+        .prompt => {
+            const own = if (prof) |x| x.prompt else null;
+            bufm.escape(o, if (prompt_base.path.len > 0) prompt_base.text else own orelse prompt_base.text);
+            if (prof) |x| addPrompt(o, x.suffix);
+        },
+        .name => bufm.escape(o, cfg.model),
+        else => unreachable,
     }
 }
 
-fn addSchema(o: *Buf, p: ProfileRef) void {
-    const at = o.len;
-    tools.schema(o);
-    for (profileTools(p)) |t| _ = prompts.overrideTool(o, at, t.name, t.description);
-    schema_len = o.len - at;
+fn addPart(p: Part) void {
+    writePart(&head, p);
+    endPart(p);
 }
 
 fn profileTools(p: ProfileRef) []const prompts.ToolDesc {
     return if (p) |x| x.tools else &.{};
 }
 
-fn addPrompt(o: *Buf, p: ProfileRef) void {
-    const own = if (p) |x| x.prompt else null;
-    bufm.escape(o, if (prompt_base.path.len > 0) prompt_base.text else own orelse prompt_base.text);
-    if (p) |x| addPart(o, x.suffix);
-}
-
-fn addPart(o: *Buf, text: []const u8) void {
+fn addPrompt(o: *Buf, text: []const u8) void {
     const t = std.mem.trim(u8, text, " \n\r\t");
     if (t.len == 0) return;
     bufm.escape(o, "\n");
     bufm.escape(o, t);
 }
 
-const head_options = ",\"stream\":true,\"stream_options\":{\"include_usage\":true}";
-const head_tools = ",\"tools\":[";
-const head_system = "],\"messages\":[{\"role\":\"system\",\"content\":\"";
-
-fn switchProfile(model: []const u8) void {
-    const was = prof;
-    chooseProfile(model);
-    if (prof != was) rewriteHead(was, prof);
-}
-
-fn rewriteHead(was: ProfileRef, now: ProfileRef) void {
-    var prompt = Buf.init(1 << 20);
-    defer prompt.free();
-    addPrompt(&prompt, was);
-    var old = Buf.init(head.len);
-    defer old.free();
-    old.add(head.items());
-    const h = old.items();
-    const options = (std.mem.indexOf(u8, h, head_options) orelse return) + head_options.len;
-    const rest = if (effortAt(h)) |at| at[1] else options;
-    const tools_at = (std.mem.indexOfPos(u8, h, rest, head_tools) orelse return) + head_tools.len;
-    const system_at = (std.mem.indexOfPos(u8, h, tools_at, head_system) orelse return) + head_system.len;
-    const tools_end = tools_at + schema_len;
-    head.truncate(options);
-    addEffort(&head, now);
-    head.add(h[rest..tools_at]);
-    if (profileTools(was).len + profileTools(now).len > 0) addSchema(&head, now) else head.add(h[tools_at..tools_end]);
-    head.add(h[tools_end..system_at]);
-    addPrompt(&head, now);
-    head.add(h[system_at + prompt.len ..]);
+fn rewriteHead(was: ProfileRef) void {
+    const new_tools = profileTools(was).len + profileTools(prof).len > 0;
+    var text = Buf.init(1 << 20);
+    defer text.free();
+    for ([_]Part{ .model, .effort, .tools, .prompt, .name }) |p| {
+        if (p == .tools and !new_tools) continue;
+        text.truncate(0);
+        writePart(&text, p);
+        setPart(p, text.items());
+    }
 }
 
 fn effortFile(path: []const u8, text: []const u8) void {
@@ -292,14 +306,17 @@ fn tellEffortFiles() void {
     const p = prompts.pick(&prompts.profiles, cfg.model) orelse return;
     if (!p.prompt_sets_effort) return;
     effort_files_told = true;
-    ui.note("{s}: its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to {s}", .{ effort_files.items(), cfg.model });
+    effort_files.print(": its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to {s}", .{cfg.model});
+    ui.note("{s}", .{skills.clean(effort_files.items(), effort_files.items())});
 }
 
 pub fn init(cwd: []const u8) void {
     chooseProfile(cfg.model);
     head.add("{\"model\":");
-    bufm.str(&head, cfg.model);
-    head.add(head_options);
+    endPart(.open);
+    addPart(.model);
+    head.add(",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
+    endPart(.options);
     redact.on = !std.mem.eql(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
     ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
@@ -312,7 +329,8 @@ pub fn init(cwd: []const u8) void {
     const vis = sys.getenv("AWL_VISION") orelse "";
     vision_env = !(std.mem.eql(u8, vis, "0") or std.mem.eql(u8, vis, "off"));
     listedVision(listed_vision);
-    addEffort(&head, prof);
+    if (userEffort()) |e| if (std.mem.indexOfAny(u8, e, "\"\\") != null) ui.note("effort {s} not sent: it has a quote or backslash", .{e});
+    addPart(.effort);
     // Output cap per reply (AWL_MAX_TOKENS, 0 = none). Generous on purpose: heavy
     // thinkers (Nanbeige4.3 ran past pi's 16384 on one reply) must not be cut off, and the
     // model card suggests up to 65536 for agent loops. The cap is only a backstop against a
@@ -323,18 +341,24 @@ pub fn init(cwd: []const u8) void {
     // AWL_THINK_BUDGET=N: SGLang's per-request thinking cap (server started with --enable-strict-thinking forces
     // </think> after N reasoning tokens). Off by default: other servers may not accept custom_params.
     if (sys.getenv("AWL_THINK_BUDGET")) |v| if (std.fmt.parseInt(u32, v, 10) catch null) |n| head.print(",\"custom_params\":{{\"thinking_budget\":{d}}}", .{n});
-    head.add(head_tools);
-    addSchema(&head, prof);
-    head.add(head_system);
-    addPrompt(&head, prof);
-    addPart(&head, prompt_more.text);
+    head.add(",\"tools\":[");
+    endPart(.limits);
+    addPart(.tools);
+    endPart(.mcp);
+    head.add("],\"messages\":[{\"role\":\"system\",\"content\":\"");
+    endPart(.system);
+    addPart(.prompt);
+    addPrompt(&head, prompt_more.text);
     effortFile(prompt_base.path, prompt_base.text);
     effortFile(prompt_more.path, prompt_more.text);
     const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     var tb: [4608]u8 = undefined;
-    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nWorking directory: {s}\nModel: {s}\nDate: {d}-{d:0>2}-{d:0>2}", .{ cwd, cfg.model, yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
+    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nWorking directory: {s}\nModel: ", .{cwd}) catch "");
+    endPart(.facts);
+    addPart(.name);
+    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nDate: {d}-{d:0>2}-{d:0>2}", .{ yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
     var ob: [4096]u8 = undefined;
     var nb: [160]u8 = undefined;
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
@@ -351,18 +375,11 @@ pub fn init(cwd: []const u8) void {
     // A repository's own skills only when its folder is trusted (main.zig decides): they are
     // text a stranger wrote, put in front of the model.
     const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
-    const skills_at = head.len;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
         _ = skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir });
-    for (skills.all()) |sk| {
-        const desc = skills.cut(sk.desc, skills.max_desc);
-        if (!prompts.setsEffort(desc)) continue;
-        var line = Buf.init(4096);
-        defer line.free();
-        bufm.escape(&line, desc);
-        if (std.mem.indexOf(u8, head.items()[skills_at..], line.items()) != null) effortFile(sk.path, desc);
-    }
+    for (skills.all()) |sk| if (sk.listed) effortFile(sk.path, skills.cut(sk.desc, skills.max_desc));
     head.add("\"}");
+    endPart(.rest);
     tellEffortFiles();
 }
 
@@ -399,12 +416,6 @@ pub var switch_drop = false;
 
 /// Switch models for the next request (the conversation is kept).
 pub fn setModel(name: []const u8) void {
-    // The system prompt's "Model:" fact names the old model: find it before cfg.model (maybe model_b) changes.
-    var from = Buf.init(1 << 16); // reserved, not committed: a start-up model name has no length cap
-    defer from.free();
-    bufm.escape(&from, "\nModel: ");
-    bufm.escape(&from, cfg.model);
-    bufm.escape(&from, "\n");
     var from_b: [256]u8 = undefined;
     const from_n = @min(cfg.model.len, from_b.len);
     @memcpy(from_b[0..from_n], cfg.model[0..from_n]);
@@ -413,7 +424,9 @@ pub fn setModel(name: []const u8) void {
     const changed = !std.mem.eql(u8, cfg.model, name[0..k]);
     @memcpy(model_b[0..k], name[0..k]);
     cfg.model = model_b[0..k];
-    switchProfile(cfg.model);
+    const was = prof;
+    chooseProfile(cfg.model);
+    rewriteHead(was);
     listedVision(null); // another model may see: try again (AWL_VISION=0 still holds)
     no_think_effort = false; // another model's template may take the pair
     images_ok = false;
@@ -421,24 +434,6 @@ pub fn setModel(name: []const u8) void {
         switchRecord(from_name, cfg.model);
         if (switch_drop) dropSwitchReasoning();
     }
-    const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse {
-        session.setMeta(cfg.model, session.start_cwd);
-        return;
-    };
-    var tail = Buf.init(head.len);
-    defer tail.free();
-    tail.add(head.items()[rest..]);
-    head.reset();
-    head.add("{\"model\":");
-    bufm.str(&head, cfg.model);
-    const t = tail.items();
-    if (std.mem.indexOf(u8, t, from.items())) |i| {
-        head.add(t[0..i]);
-        bufm.escape(&head, "\nModel: ");
-        bufm.escape(&head, cfg.model);
-        bufm.escape(&head, "\n");
-        head.add(t[i + from.len ..]);
-    } else head.add(t);
     session.setMeta(cfg.model, session.start_cwd);
     tellEffortFiles();
 }
@@ -1300,13 +1295,7 @@ fn addMcpTools() void {
     var t = Buf.init(1 << 20);
     defer t.free();
     mcp.schema(&t);
-    // the end of the tools array: the first `],"messages":[` (a description's quotes are escaped)
-    const i = std.mem.indexOf(u8, head.items(), "],\"messages\":[") orelse return;
-    const n = t.len;
-    _ = head.extend(n);
-    const h = head.items();
-    std.mem.copyBackwards(u8, h[i + n ..], h[i .. h.len - n]);
-    @memcpy(h[i..][0..n], t.items());
+    setPart(.mcp, t.items());
 }
 
 fn runSteps() Outcome {
@@ -2363,22 +2352,14 @@ fn aboutThinking() bool {
     return std.ascii.indexOfIgnoreCase(d, "reasoning") != null or std.ascii.indexOfIgnoreCase(d, "thinking") != null;
 }
 
-/// Where `,"reasoning_effort":"…"` is in the request head: its start and end.
-fn effortAt(h: []const u8) ?[2]usize {
-    const i = std.mem.indexOf(u8, h, ",\"reasoning_effort\":\"") orelse return null;
-    const end = std.mem.indexOfScalarPos(u8, h, i + 21, '"') orelse return null;
-    return .{ i, end + 1 };
-}
-
 /// The server refused the request because of reasoning_effort: stop sending it.
 fn dropReasoning() bool {
     const d = llm.detail[0..llm.detail_len];
     if (std.ascii.indexOfIgnoreCase(d, "reasoning") == null) return false;
-    const h = head.items();
-    const at = effortAt(h) orelse return false;
-    const n = at[1] - at[0];
-    std.mem.copyForwards(u8, h[at[0] .. h.len - n], h[at[1]..]);
-    head.len -= n;
+    if (sentEffort() == null) return false;
+    effort_refused = true;
+    if (prof != null) effort_refused_by_profile = true;
+    setPart(.effort, "");
     ui.note("the server does not take reasoning_effort ({s}); continuing without it", .{d[0..@min(d.len, 120)]});
     return true;
 }
@@ -2437,13 +2418,12 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         // A no-think request leaves reasoning_effort out once the server's template raised on the pair (no_think_effort)
         const h = head.items();
         const no_think = std.mem.indexOf(u8, tail, "\"enable_thinking\":false") != null;
-        const at = effortAt(h);
-        const with_effort = at != null and !(no_think and no_think_effort);
+        const from, const to = partAt(.effort);
+        const with_effort = from < to and !(no_think and no_think_effort);
         const low = if (with_effort and (no_think or std.mem.eql(u8, req_purpose, "summary"))) (if (prof) |p| p.no_think_effort else null) else null;
         var low_b: [64]u8 = undefined;
-        const swap = if (low) |e| std.fmt.bufPrint(&low_b, ",\"reasoning_effort\":\"{s}\"", .{e}) catch unreachable else "";
-        const cut = (if (with_effort and low == null) null else at) orelse [2]usize{ h.len, h.len };
-        llm.stream(cfg, &.{ h[0..cut[0]], swap, h[cut[1]..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
+        const swap = if (low) |e| std.fmt.bufPrint(&low_b, ",\"reasoning_effort\":\"{s}\"", .{e}) catch unreachable else if (with_effort) h[from..to] else "";
+        llm.stream(cfg, &.{ h[0..from], swap, h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
@@ -3477,50 +3457,185 @@ test "withholdAt: one scan (a key id in a job notice covers the secret after it)
     try t.expect(std.mem.endsWith(u8, o.items()[0..own], ") exited with code 0; output in /tmp/awl-job-1.log]\n"));
 }
 
-test "a model switch rewrites the request's model and the system prompt's Model: fact" {
-    const saved = cfg.model;
-    defer cfg.model = saved;
-    defer head.reset();
-    head.reset();
-    head.add("{\"model\":\"a\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: a\\nDate: 1\"}");
-    cfg.model = "a";
-    setModel("b/c");
-    try std.testing.expectEqualStrings("{\"model\":\"b/c\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: b/c\\nDate: 1\"}", head.items());
+const HeadTest = struct {
+    dir: []const u8,
+    env: @TypeOf(sys.envp),
+    model: []const u8,
+
+    var db: [64]u8 = undefined;
+    var eb: [2][96:0]u8 = undefined;
+    var envp: [2][*:0]const u8 = undefined;
+    var shown = Buf.init(1 << 20);
+
+    fn start() HeadTest {
+        const h = HeadTest{ .dir = std.fmt.bufPrint(&db, "/tmp/awl-head-{d}", .{std.os.linux.getpid()}) catch unreachable, .env = sys.envp, .model = cfg.model };
+        envp = .{ std.fmt.bufPrintZ(&eb[0], "HOME={s}/home", .{h.dir}) catch unreachable, std.fmt.bufPrintZ(&eb[1], "XDG_CONFIG_HOME={s}/cfg", .{h.dir}) catch unreachable };
+        sys.envp = &envp;
+        skills.project_trusted = true;
+        ui.capture = &shown;
+        return h;
+    }
+
+    fn put(h: HeadTest, name: []const u8, text: []const u8) !void {
+        var b: [128]u8 = undefined;
+        const path = try std.fmt.bufPrintZ(&b, "{s}{s}", .{ h.dir, name });
+        for (path[1..], 1..) |c, i| if (c == '/') {
+            path[i] = 0;
+            _ = std.os.linux.mkdir(path[0..i :0], 0o700);
+            path[i] = '/';
+        };
+        const fd = try sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
+        defer sys.close(fd);
+        try sys.writeAll(fd, text);
+    }
+
+    fn fresh(h: HeadTest, model: []const u8, mcp: []const u8) void {
+        var b: [80]u8 = undefined;
+        forget();
+        cfg.model = model;
+        init(std.fmt.bufPrint(&b, "{s}/p", .{h.dir}) catch unreachable);
+        setPart(.mcp, mcp);
+    }
+
+    fn forget() void {
+        head.reset();
+        part_end = @splat(0);
+        effort_files.reset();
+        effort_files_told = false;
+        effort_refused = false;
+        effort_refused_by_profile = false;
+    }
+
+    fn end(h: HeadTest) void {
+        forget();
+        ui.capture = null;
+        shown.free();
+        prof = null;
+        profile = "none";
+        effort = null;
+        cap_max = 0;
+        prompt_base = .{ .text = base_prompt };
+        prompt_more = .{};
+        project_agents_md = false;
+        skills.project_trusted = false;
+        cfg.model = h.model;
+        var b: [80]u8 = undefined;
+        const av = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", std.fmt.bufPrintZ(&b, "{s}", .{h.dir}) catch unreachable };
+        const pid = std.os.linux.fork();
+        if (pid == 0) {
+            _ = std.os.linux.execve("/bin/rm", &av, @ptrCast(h.env.ptr));
+            std.os.linux.exit(1);
+        }
+        var st: u32 = 0;
+        _ = std.os.linux.wait4(@intCast(pid), &st, 0, null);
+        sys.envp = h.env;
+    }
+};
+
+test "a model switch: the head is a fresh start's, whatever markers and Model: lines the texts hold (random chains)" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    const models = [_][]const u8{ "qwen3.8-27b", "Muse-Glimmer-1.5-30B", "a", "Muse-Glimmer-1.0-30B", "x/muse-glimmer-1.5", "q\"uo\\te", "tools" };
+    const bits = [_][]const u8{
+        "\nModel: qwen3.8-27b\n",                              "\nModel: Muse-Glimmer-1.5-30B\n", "\nModel: a\n",                  "Model: ",                                                      "\n",                         "\"",  "\\",                    "\\\"",                                      "\\n",       "\x1b]0;x\x07",               "\x00",   "\x7f", "\xff", "\xc3", "\u{e9}",
+        "],\"messages\":[{\"role\":\"system\",\"content\":\"", ",\"tools\":[",                    ",\"reasoning_effort\":\"low\"", ",\"stream\":true,\"stream_options\":{\"include_usage\":true}", ",\"max_tokens\":     65536", "\"}", "Reasoning effort: low", "\nWorking directory: /\nModel: a\nDate: 1", base_prompt, prompts.profiles[0].prompt.?, "words ", "",
+    };
+    const efforts = [_]?[]const u8{ null, null, "off", "", "low", "xhigh", "a\"b", "c\\" };
+    var rng = std.Random.DefaultPrng.init(259);
+    const r = rng.random();
+    var texts: [5]Buf = @splat(Buf.init(1 << 16));
+    defer for (&texts) |*x| x.free();
+    var want: [models.len]Buf = @splat(Buf.init(1 << 20));
+    defer for (&want) |*x| x.free();
+    var switches: usize = 0;
+    for (0..150) |case| {
+        for (&texts) |*x| {
+            x.truncate(0);
+            for (0..r.uintLessThan(usize, 7)) |_| x.add(bits[r.uintLessThan(usize, bits.len)]);
+        }
+        prompt_base = if (r.boolean()) .{ .path = "/SYSTEM.md", .text = texts[0].items() } else .{ .text = base_prompt };
+        prompt_more = if (r.boolean()) .{ .path = "/APPEND_SYSTEM.md", .text = texts[1].items() } else .{};
+        effort = efforts[r.uintLessThan(usize, efforts.len)];
+        try h.put("/p/AGENTS.md", texts[2].items());
+        var skill = Buf.init(1 << 16);
+        defer skill.free();
+        skill.print("---\nname: s\ndescription: |\n  d {s}\n---\n", .{texts[3].items()});
+        try h.put("/p/.agents/skills/s/SKILL.md", skill.items());
+        var mcp = Buf.init(1 << 20);
+        defer mcp.free();
+        if (r.boolean()) {
+            mcp.add(",{\"type\":\"function\",\"function\":{\"name\":\"m__t\",\"description\":\"");
+            bufm.escape(&mcp, texts[4].items());
+            mcp.add("\",\"parameters\":{\"examples\":[{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"low\",\"tools\":[],\"messages\":[{\"role\":\"system\",\"content\":\"\\nModel: a\\n\"}]}]}}}");
+        }
+        for (models, &want) |m, *w| {
+            h.fresh(m, mcp.items());
+            w.truncate(0);
+            w.add(head.items());
+            w.add("]}");
+            try t.expect(try std.json.validate(t.allocator, w.items()));
+            w.truncate(w.len - 2);
+        }
+        h.fresh(models[case % models.len], mcp.items());
+        for (0..12) |_| {
+            const k = r.uintLessThan(usize, models.len);
+            setModel(models[k]);
+            try t.expectEqualStrings(want[k].items(), head.items());
+            switches += 1;
+        }
+    }
+    try t.expectEqual(@as(usize, 1800), switches);
 }
 
-test "a profile switch rewrites effort, tools and prompt, keeps the rest, and switches back byte for byte" {
+test "a profile's suffix and tool descriptions come with it and go with it" {
     const t = std.testing;
-    const saved = schema_len;
-    defer {
-        schema_len = saved;
-        head.reset();
-    }
-    const p = prompts.Profile{ .match = "x", .prompt = "Own.", .suffix = "And \"more\".", .effort = "high", .tools = &.{.{ .name = "bash", .description = "Run." }} };
-    const build = struct {
-        fn f(o: *Buf, q: ProfileRef) void {
-            o.add("{\"model\":\"m\"" ++ head_options);
-            addEffort(o, q);
-            o.add(",\"max_tokens\":     65536" ++ head_tools);
-            addSchema(o, q);
-            o.add(",{\"mcp\":1}" ++ head_system);
-            addPrompt(o, q);
-            o.add("\\nMine.\\nModel: m\"}");
-        }
-    }.f;
+    const h = HeadTest.start();
+    defer h.end();
+    const p = prompts.Profile{ .match = "x", .prompt = "Own.", .suffix = "And \"more\".", .effort = "high", .tools = &.{.{ .name = "bash", .description = "Run \"it\"." }} };
+    h.fresh("a", ",{\"mcp\":1}");
     var plain = Buf.init(1 << 20);
     defer plain.free();
-    build(&plain, null);
-    var own = Buf.init(1 << 20);
-    defer own.free();
-    build(&own, &p);
-    head.reset();
-    build(&head, null);
-    rewriteHead(null, &p);
-    try t.expectEqualStrings(own.items(), head.items());
-    try t.expect(std.mem.indexOf(u8, head.items(), "{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":     65536,") != null);
-    try t.expect(std.mem.endsWith(u8, head.items(), "\"content\":\"Own.\\nAnd \\\"more\\\".\\nMine.\\nModel: m\"}"));
-    rewriteHead(&p, null);
+    plain.add(head.items());
+    prof = &p;
+    rewriteHead(null);
+    try t.expect(std.mem.indexOf(u8, head.items(), "\"reasoning_effort\":\"high\"") != null);
+    try t.expect(std.mem.indexOf(u8, head.items(), "\"name\":\"bash\",\"description\":\"Run \\\"it\\\".\",") != null);
+    try t.expect(std.mem.indexOf(u8, head.items(), ",{\"mcp\":1}],\"messages\":[{\"role\":\"system\",\"content\":\"Own.\\nAnd \\\"more\\\".\\nWorking directory: ") != null);
+    prof = null;
+    rewriteHead(&p);
     try t.expectEqualStrings(plain.items(), head.items());
+}
+
+test "a model switch: the head to the letter, and an effort the server refused stays out" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    prompt_base = .{ .path = "/SYSTEM.md", .text = "Mine.\nModel: a\n" };
+    h.fresh("a", ",{\"mcp\":\",\\\"tools\\\":[\"}");
+    const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"medium\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
+    const sys_a = ",{\"mcp\":\",\\\"tools\\\":[\"}],\"messages\":[{\"role\":\"system\",\"content\":\"Mine.\\nModel: a\\n\\nWorking directory: ";
+    try t.expect(std.mem.startsWith(u8, head.items(), a));
+    setModel("muse-glimmer-1.5");
+    try t.expect(std.mem.startsWith(u8, head.items(), g));
+    try t.expect(std.mem.indexOf(u8, head.items(), sys_a) != null);
+    try t.expect(std.mem.indexOf(u8, head.items(), "/p\\nModel: muse-glimmer-1.5\\nDate: ") != null);
+    const said = "reasoning_effort is not supported";
+    @memcpy(llm.detail[0..said.len], said);
+    llm.detail_len = said.len;
+    defer llm.detail_len = 0;
+    const none = "{\"model\":\"b\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":     65536,\"tools\":[";
+    setModel("a");
+    try t.expect(dropReasoning());
+    try t.expect(!dropReasoning());
+    setModel("b");
+    try t.expect(std.mem.startsWith(u8, head.items(), none));
+    setModel("muse-glimmer-1.5");
+    try t.expect(std.mem.startsWith(u8, head.items(), g));
+    try t.expect(dropReasoning());
+    setModel("b");
+    try t.expect(std.mem.startsWith(u8, head.items(), none));
 }
 
 test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {
@@ -3531,7 +3646,6 @@ test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep
     defer clear();
     defer head.reset();
     head.reset();
-    head.add("{\"model\":\"a\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: a\\nDate: 1\"}");
     cfg.model = "a";
     clear();
     add("{\"role\":\"user\",\"content\":\"go\"}", .{});

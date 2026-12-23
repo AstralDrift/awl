@@ -16,7 +16,7 @@ pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 /// Every skill found at startup, the project's first: a name the project has hides the home one.
 /// `/skill:NAME` (prompts.zig) and the command picker read this, not the disk.
 /// `id`: the SKILL.md's (device, inode), so one file reached by two links is one skill.
-pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8, id: [2]u64 };
+pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8, id: [2]u64, listed: bool = false };
 var table: [512]Skill = undefined; // 32 KB of .bss: untouched pages cost no memory
 var known: usize = 0;
 var store: [1 << 20]u8 = undefined; // the table's strings
@@ -299,6 +299,7 @@ fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
             var fb2: [300]u8 = undefined;
             const named = if (std.mem.eql(u8, folder, m.name)) "" else std.fmt.bufPrint(&fb2, " (folder {s})", .{folder}) catch "";
             bufm.escape(h, std.fmt.bufPrint(&lb, "\n- {s}{s}: {s}{s}", .{ m.name, named, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
+            table[known - 1].listed = true;
             l[0] += 1;
         }
     }

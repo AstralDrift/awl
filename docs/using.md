@@ -493,9 +493,9 @@ chat format and other effort names. How the profile does on real tasks has not b
 
 - **System prompt.** Meta advises a role, an objective, priority rules, the output format and when to stop, with the
   rules that must always hold first. awl's prompt for Glimmer has that outline. It tells the model to stop when
-  each requirement has been checked, and to name one that is not met or could not be checked. It does not ask for
-  short reasoning, as the shared prompt does, because the effort decides that. A `SYSTEM.md` or `AWL_SYSTEM` of yours
-  replaces it.
+  each requirement has been checked once, to stay within the limits you set, and to name a requirement that cannot be
+  met or checked within them. It does not ask for short reasoning, as the shared prompt does, because the effort
+  decides that. A `SYSTEM.md` or `AWL_SYSTEM` of yours replaces it.
 - **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
   then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`, and awl refuses anything
   else before a request.

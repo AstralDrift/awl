@@ -4314,6 +4314,82 @@ def glimmer_profile():
 glimmer_profile()
 
 
+def switched_head():
+    """After /model the request's head is what a fresh awl with that model sends, whatever text SYSTEM.md, AGENTS.md
+    and an MCP server's schema hold: awl's own markers and `Model:` lines in them are not awl's."""
+    cache = os.path.join(HERE, "..", ".zig-cache")
+    os.makedirs(cache, exist_ok=True)
+    d = os.path.realpath(tempfile.mkdtemp(dir=cache))  # not under /tmp: a config the model's commands cannot write
+    p_, cfg = os.path.join(d, "p"), os.path.join(d, "cfg", "awl")
+    os.makedirs(os.path.join(p_, ".git"))
+    os.makedirs(cfg)
+    sp, log = os.path.join(d, "s.json"), os.path.join(d, "raw")
+    json.dump([{"content": f"reply {i}."} for i in range(99)], open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--raw", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL", "AWL_MCP")}
+    base.update(AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d)
+    glim, qwen = "Muse-Glimmer-1.5-30B", "qwen3.8-27b"
+
+    def heads(models, extra):
+        """The raw request sent on each of `models`, one after the other in one awl, up to the first user message."""
+        at = os.path.getsize(log) if os.path.exists(log) else 0
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust"], dict(base, AWL_MODEL=models[0], **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 200, 0, 0))
+
+        def until(pat):
+            out, end = b"", time.time() + 10
+            while time.time() < end and pat not in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out):
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 65536)
+        until("\u203a ".encode())
+        for i, m in enumerate(models):
+            if i > 0:
+                os.write(f, b"/model " + m.encode() + b"\r")
+                until(b"model: " + m.encode())
+            os.write(f, b"go\r")
+            until(b"reply ")
+            time.sleep(0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        with open(log, "rb") as r:
+            r.seek(at)
+            return [b.split(b',{"role":"user"')[0] for b in r.read().split(b"\0")[:-1]]
+
+    def same(name, extra, chain=(qwen, glim, qwen, glim)):
+        want = {m: heads([m], extra)[0] for m in set(chain)}
+        got = heads(chain, extra)
+        broken = [i for i, (m, h) in enumerate(zip(chain, got)) if h != want[m]]
+        check("switched head: " + name, len(got) == len(chain) and not broken and want[qwen] != want[glim], (len(got), broken))
+        return got
+
+    def tool(schema):
+        tools = os.path.join(d, "tools.json")
+        open(tools, "w").write('[{"name":"t","description":"a tool","inputSchema":{"type":"object",%s}}]' % schema)
+        json.dump({"mcpServers": {"m": {"command": "python3", "args": [os.path.join(HERE, "fake_mcp.py"), "--tools", tools]}}}, open(os.path.join(cfg, "mcp.json"), "w"))
+
+    try:
+        tool('"examples":[{"tools":[],"messages":[{"role":"system","content":"You are a helper"}]}]')
+        got = same("an MCP schema with a request in it", {})
+        check("switched head: that schema is sent as it is", len(got) == 4 and all(json.loads(h + b"]}")["tools"][-1]["function"]["parameters"]["examples"][0]["messages"][0]["content"] == "You are a helper" for h in got), "")
+        tool('"examples":[{"model":"x","reasoning_effort":"low","max_tokens":1}]')
+        same("an MCP schema with an effort in it, awl's own off", {"AWL_REASONING": "off"})
+        os.remove(os.path.join(cfg, "mcp.json"))
+        open(os.path.join(cfg, "SYSTEM.md"), "w").write(f"Mine.\nModel: {qwen}\nModel: {glim}\nEnd.\n")
+        got = same("SYSTEM.md with a Model: line for each model", {})
+        check("switched head: the user's Model: lines stay the user's", all(f"Mine.\\nModel: {qwen}\\nModel: {glim}\\nEnd.\\n\\nWorking directory: ".encode() in h for h in got), "")
+    finally:
+        srv.kill()
+        shutil.rmtree(d)
+
+
+switched_head()
+
+
 def trust_line_break():
     """'a' in a folder whose path holds a line break keeps nothing: the trust file is one root a line, so
     "<d>/odd\nX" would trust <d>/odd, a folder never asked about."""
