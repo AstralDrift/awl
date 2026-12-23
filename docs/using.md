@@ -474,7 +474,8 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
   in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session starts from the server's last
   count in its file (with none, from bytes / 4); one that is already over the reset point does this before its first request.
 - A burst of large results does not overfill the window. awl estimates each result as it arrives, and when the
-  next request would pass 95% of the window it starts the fresh context before it sends, with the newest reply and
+  next request would leave less than 5% of the window, or too little for a useful reply (4096 tokens; a sixteenth of a
+  window under 64K, at least 1024 from 8K up; `AWL_MAX_TOKENS` when that is less), it starts the fresh context before it sends, with the newest reply and
   all its results in it. Results that do not fit even there are cut in the middle, in the order of the calls (a
   small one stays whole): the result says how much is left out and the lines of the view that hold it
   (`[awl: 41200 bytes of this result are left out here: … read on there (offset=…, limit=…).]`). With no view
@@ -482,7 +483,7 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
   result. Images are not cut: when the server refuses a request as too long and nothing else can go, they are
   left out with a note. A line of over 2000 bytes in the view needs a command to read whole (`cut`, `python3`).
 - From 10 points below the reset point (75%) one tool result tells the model, once per context, that room is
-  tight and to note its progress. A burst that goes past 95% in one step resets without it.
+  tight and to note its progress. A burst that fills the window in one step resets without it.
 - A server that does not report its window has to refuse one request before awl knows. When the refusal names the
   window, awl keeps to it for that model and says so, also when it is under `AWL_CTX`; `/model` to another model goes
   back to that one's own window. A number that cannot be right (under a prompt the model has taken, or too small for

@@ -672,6 +672,7 @@ fn weightOf(n: usize) usize {
 
 const Rate = struct { tokens: u64, weight: u64 = 1 };
 var seen_rate: ?Rate = null;
+var never_counts = false;
 
 const most_bytes_per_token = 16;
 
@@ -755,7 +756,8 @@ fn forgetCounts() void {
 }
 
 fn countReply() void {
-    if (!learnRate(turn.prompt_tokens, n_msgs) and turn.prompt_tokens == 0) return settle(likely(weightOf(n_msgs)) +| (turn.content.len + turn.reasoning.len) / 4, false);
+    never_counts = !learnRate(turn.prompt_tokens, n_msgs) and seen_rate == null;
+    if (turn.prompt_tokens == 0) return settle(likely(weightOf(n_msgs)) +| (turn.content.len + turn.reasoning.len) / 4, false);
     settle(turn.prompt_tokens +| turn.completion_tokens, true);
     windowHeld(turn.prompt_tokens);
 }
@@ -2150,12 +2152,12 @@ fn setCap(n: u64) void {
 
 /// Servers refuse prompt + max_tokens > context (SGLang: "Requested token count exceeds the model's maximum
 /// context length"). Before each request: the cap, or less when the window is known and the prompt is big
-/// (prompt estimated at bytes / 3, which overcounts tokens; never below 1024).
-fn fitCap(prompt_bytes: usize) void {
+fn fitCap(prompt_bytes: usize, with_msgs: bool, tail: []const u8) void {
     if (cap_max == 0) return;
-    var n: u64 = cap_max;
-    if (ctx_limit > 0) n = @min(n, @max(ctx_limit -| (prompt_bytes / 3 + 256), 1024));
-    setCap(n);
+    const w = window();
+    if (w == 0) return setCap(cap_max);
+    const prompt = if (seen_rate == null) prompt_bytes / @as(usize, if (never_counts) 3 else 2) else if (!with_msgs) likely(weight(head.items()) + weight(tail)) *| 6 / 5 else if (tally.exact) ctxTokens() else ctxTokens() +| tally.tokens / 5;
+    setCap(@min(cap_max, @max(w -| (prompt +| margin(w)), leastReply(w))));
 }
 
 /// The server said exactly how many input tokens it counted ("…a total of N tokens: M tokens from the input
@@ -2414,7 +2416,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     if (with_msgs) capImages();
     const sent = estBytes(head.len + (if (with_msgs) msgs.len else 0) + tail.len);
     var reauth = false;
-    fitCap(sent);
+    fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
     while (true) : (attempt += 1) {
         if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
@@ -2944,11 +2946,17 @@ pub var ctx_mode: CtxMode = .fresh;
 pub var elide_on = false; // AWL_ELIDE=on
 pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
 
-const full_at = 95;
+fn margin(w: u64) u64 {
+    return @min(256, w / 32);
+}
+
+fn leastReply(w: u64) u64 {
+    return @min(cap_max, 4096, @max(@min(1024, w / 8), w / 16));
+}
 
 fn mustReset(more: u64) bool {
     const w = window();
-    return w > 0 and (tally.tokens *| 100 >= w * reset_at or (ctxTokens() +| more) *| 100 >= w * full_at);
+    return w > 0 and (tally.tokens *| 100 >= w * reset_at or ctxTokens() +| more +| @max(w / 20, margin(w) + leastReply(w)) > w);
 }
 
 const tight_note = "\n[awl: the context is nearly full. At {s} of {s} awl starts a fresh one: it has the task, the checklist, the names of the changed files and the newest messages, and the rest only in the session log. Note now what you would need there: progress in the checklist, findings in your next reply.]";

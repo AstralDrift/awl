@@ -97,6 +97,7 @@ class Run:
 START = [{"tool_calls": [call("write", path="made.txt", content="x\n"), call("todo", items=[{"text": "CHECK-ONE", "status": "doing"}])]}]
 END = [{"tool_calls": [call("bash", command="echo after")]}, {"content": "all done"}]
 base = 0  # tokens of the request after START
+size = each = line = 0  # bytes in a request, by the count of --bpt 1: the first one, a read, a line it gives
 
 
 def fill(window, share):
@@ -537,6 +538,69 @@ def cut_twice():
         assert len(was.encode()) == len(head.encode()) + n + len(tail.encode()), (len(was.encode()), len(head.encode()), n, len(tail.encode()))
 
 
+def nearly(window, share, bpt, **k):
+    """A run whose last request is at `share` of the window by the server's count, in steps of 5% of it."""
+    want, turns = window * share * bpt - size - 2 * each, []
+    while want > each:
+        step = min(window * 0.05 * bpt, want)
+        want -= step
+        n = []
+        while step > each + line:
+            n.append(min(640, int((step - each) / line)))
+            step -= each + n[-1] * line
+        turns.append({"tool_calls": [call("read", path="fill.txt", offset=1, limit=x) for x in n]} if n else {"tool_calls": [call("bash", command="true")]})
+    return Run(turns + END, window, server=("--bpt", str(bpt), "--strict", "1"), **k)
+
+
+def caps(w, bpt):
+    def f():
+        for share in 0.75, 0.80, 0.835:
+            r = nearly(w, share, bpt)
+            yield r
+            held(r)
+            q = r.reqs[-1]
+            assert not r.fresh and abs(q["_tokens"] / w - share) < 0.012, (share, q["_tokens"] / w)
+            left = w - q["_tokens"]
+            assert min(left, 65536) - 400 <= q["max_tokens"] <= left, (share, left, q["max_tokens"])
+    return f
+
+
+for w, label in (32768, "32K"), (131072, "128K"), (524288, "512K"):
+    for bpt in 2, 3, 4, 5:
+        checks.append((f"max_tokens is the room left at 75, 80 and 84% of {label}, {bpt} bytes a token", caps(w, bpt)))
+
+
+@check("max_tokens: never too small for a reply, a fresh context comes first; AWL_MAX_TOKENS and AWL_BUDGET_TOKENS limit it")
+def least():
+    small = [{"tool_calls": [call("read", path="fill.txt", offset=1, limit=30)]} for _ in range(60)]
+    for w, need in (8192, 1024), (32768, 2048), (65536, 4096):
+        for bpt in "2.2", "4.5":
+            r = Run(small + END, w, server=("--bpt", bpt, "--strict", "1"), env={"AWL_RESET_AT": "95"})
+            yield r
+            held(r)
+            assert min(q["max_tokens"] for q in r.reqs) >= need, (w, bpt, [q["max_tokens"] for q in r.reqs])
+            assert r.fresh or w * float(bpt) > 180000, (w, bpt)
+    r = nearly(32768, 0.8, 4, env={"AWL_MAX_TOKENS": "3000"})
+    yield r
+    held(r)
+    assert {q["max_tokens"] for q in r.reqs} == {3000}, [q["max_tokens"] for q in r.reqs]
+    r = Run(small[:2] + END, 131072, env={"AWL_BUDGET_TOKENS": "40000"})
+    yield r
+    assert r.out == "all done" and all(q["max_tokens"] < 12000 for q in r.reqs), [q["max_tokens"] for q in r.reqs]
+
+
+@check("max_tokens of a server that sends no usage: at 70% there is still room for a reply")
+def uncounted_cap():
+    r = nearly(131072, 0.7, 4.5, env={})
+    yield r
+    a = r.reqs[-1]["max_tokens"]
+    r = filled(131072, 0.7, "prose", 4.6, server=("--usage", "0", "--strict", "1"))
+    yield r
+    assert r.rc == 0 and not r.refused and not r.fresh, "outcome"
+    assert a > 30000 and min(q["max_tokens"] for q in r.reqs) >= 4096, (a, [q["max_tokens"] for q in r.reqs])
+
+
+
 def one(c):
     name, f = c
     runs = []
@@ -559,6 +623,10 @@ try:
     probe = Run(START + [{"content": "x"}], 524288)
     base = probe.reqs[-1]["_tokens"]
     files = f"{probe.d}/p"
+    probe = Run([{"tool_calls": [call("read", path="fill.txt", offset=1, limit=n)]} for n in (100, 400)] + [{"content": "x"}], 1 << 20, server=("--bpt", "1"))
+    size, one_read, two = (q["_tokens"] for q in probe.reqs)
+    line = (two - 2 * one_read + size) / 300
+    each = one_read - size - 100 * line
     os.chdir(files)
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
     web = httpd.server_port

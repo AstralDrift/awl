@@ -19,6 +19,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   request goes through.
 - When images alone make a request too long for the server, they are left out with a note and the run goes on.
 - The final report (`AWL_MAX_STEPS`, `AWL_DEADLINE`) makes room for its request too.
+- `max_tokens` is the room that is really left in the window ([#249](https://github.com/AstralDrift/awl/issues/249)).
+  It was worked out from bytes / 3, so a reply got 1,024 tokens at most while a quarter of the window was free. It
+  now starts from the server's last count, and when there is too little room for a useful reply a fresh context
+  comes first.
 
 ## v0.5.0 (2026-12-23)
 

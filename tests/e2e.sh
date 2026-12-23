@@ -429,19 +429,19 @@ python3 - "$W/rr.json" <<'EOF2'
 import json, sys
 def step(cmd, p, **k):
     return {"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}, **k}
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": {"prompt_tokens": 300, "completion_tokens": 5}}]
-t += [step("seq 1 250", 400 + 20 * i) for i in range(12)]
-t.append(step("echo full", 1400))
-json.dump(t + [step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1], "w"))
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": {"prompt_tokens": 1500, "completion_tokens": 5}}]
+t += [step("seq 1 250", 2000 + 100 * i) for i in range(12)]
+t.append(step("echo full", 7000))
+json.dump(t + [step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1], "w"))
 # compact asks for a summary first: one more reply
-json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
+json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
 EOF2
 printf 'date +%%N >a.py\n' >"$W/rc/gen.sh"
 for how in room fresh compact elide; do
   f=$W/rr.json
-  ctx=1500
+  ctx=7500
   set --
-  case $how in room) ctx=9000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
+  case $how in room) ctx=45000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
   serve "$f" --ctx "$ctx"
   out=$(cd "$W/rc" && env "$@" "$AWL" -p go 2>"$W/o")
   want=0; [ "$how" = room ] && want=1
@@ -2439,7 +2439,7 @@ done
 # previous request's, byte for byte (the server's cached prefix holds)
 python3 - "$W/noel.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5750), "completion_tokens": 5}} for i in range(12)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5000), "completion_tokens": 5}} for i in range(12)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
@@ -2460,10 +2460,10 @@ EOF
   stop
 done
 
-# 8b4. AWL_RESET_AT moves the reset: at 81% of the window 80 resets, the default (85) waits for 90%
+# 8b4. AWL_RESET_AT moves the reset: at 80% of the window 80 resets, the default (85) waits for 90%
 python3 - "$W/rat.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (2500, 5000, 7500, 10000, 12200, 13500)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (2500, 5000, 7500, 10000, 12050, 13500)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
@@ -2522,7 +2522,7 @@ stop
 # 8c2. compaction with a bigger window keeps recent messages, starting at an assistant turn
 python3 - "$W/cmp2.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}; seq 1 250"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 7000, 7600))]
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}; seq 1 250"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 6500, 7600))]
 t.append({"content": "SUMMARY: ran seven steps of echo commands; next: finish.", "usage": {"prompt_tokens": 7600, "completion_tokens": 30}})
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
