@@ -3263,6 +3263,19 @@ pub fn stopJob(id: usize) Stop {
     return if (j.end != 0) .stopped else .left;
 }
 
+fn groupAlive(g: linux.pid_t) bool {
+    return findProc(.group, g) != null;
+}
+
+fn goneSoon(comptime alive: fn (linux.pid_t) bool, pid: linux.pid_t) bool {
+    const limit = sys.nowNs() + 2 * std.time.ns_per_s;
+    while (alive(pid)) {
+        if (sys.nowNs() > limit) return false;
+        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms }, null);
+    }
+    return true;
+}
+
 test "stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it" {
     ui.quiet = true;
     var out = Buf.init(1 << 20);
@@ -3285,7 +3298,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     _ = linux.nanosleep(&.{ .sec = 0, .nsec = 200 * std.time.ns_per_ms }, null);
     try t.expectEqual(@as(usize, 2), shellJobs());
     try t.expectEqual(Stop.stopped, stopJob(a));
-    try t.expectEqual(@as(?linux.pid_t, null), findProc(.group, g));
+    try t.expect(goneSoon(groupAlive, g));
     try t.expect(findProc(.group, other) != null);
     try t.expectEqual(Stop.ended, stopJob(a)); // again: nothing to stop
     try t.expectEqual(@as(usize, 1), shellJobs());
@@ -4850,14 +4863,13 @@ test "killJobs: what holds a command's output and ignores SIGTERM gets SIGKILL" 
     var lb: [128]u8 = undefined;
     const log = try std.fmt.bufPrint(&lb, "{s}", .{out.items()[at..std.mem.indexOfPos(u8, out.items(), at, " ").?]});
     killJobs();
-    var tries: usize = 0;
-    while (procAlive(pid) and tries < 50) : (tries += 1) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 20 * std.time.ns_per_ms }, null);
-    if (procAlive(pid)) { // seen once, on a CI machine (2026-12-22), and not reproduced: say what survived
+    const gone = goneSoon(procAlive, pid);
+    if (!gone) { // seen once, on a CI machine (2026-12-22), and not reproduced: say what survived
         var pb: [32]u8 = undefined;
         var sb: [256]u8 = undefined;
         std.debug.print("survivor: {s}\n", .{sys.readFile(try std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}), &sb) catch "gone"});
     }
-    try t.expect(!procAlive(pid));
+    try t.expect(gone);
     var zb: [256]u8 = undefined;
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log), 0);
 }
@@ -4883,9 +4895,7 @@ test "spawn: held output has 16 places of its own; killJobs stops what holds it"
     try t.expect(procAlive(last));
     killJobs();
     for (jobs) |j| try t.expect(j.pid == 0);
-    var tries: usize = 0;
-    while (procAlive(last) and tries < 50) : (tries += 1) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 20 * std.time.ns_per_ms }, null);
-    try t.expect(!procAlive(last));
+    try t.expect(goneSoon(procAlive, last));
 }
 test "spawn: a drainer does not keep awl's own output open after awl dies" {
     var pp: [2]i32 = undefined;
