@@ -1031,15 +1031,15 @@ instead() { echo "$1 does not take the effort \"$2\": using high (AWL_PROFILE=of
 said=
 for e in minimal none High 'a"b'; do
   gl AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" -p hi --effort "$e"
-  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 $FLAG $(instead Muse-Glimmer-1.5-30B "$e")" ] || said="$said$e: $(cat "$W/o") "
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok $(instead Muse-Glimmer-1.5-30B "$e")" ] || said="$said$e: $(cat "$W/o") "
 done
 for m in muse-glimmer:1.5 meta/muse_glimmer_1.5; do
   gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
-  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 $FLAG $(instead $m minimal)" ] || said="$said$m: $(cat "$W/o") "
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok $(instead $m minimal)" ] || said="$said$m: $(cat "$W/o") "
 done
 for m in muse-glimmer-1.50 muse-glimmer-1.0 fake-model; do
   gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
-  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 $FLAG " ] || said="$said$m: $(cat "$W/o") "
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok " ] || said="$said$m: $(cat "$W/o") "
 done
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi --effort minimal
 [ "$? $(cat "$W/o")" = "0 " ] || said="${said}off: $(cat "$W/o") "
