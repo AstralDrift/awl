@@ -620,6 +620,39 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
     bufm.escape(&head, t);
 }
 
+/// Why a request failed, in a few words.
+fn failure(e: anyerror) []const u8 {
+    const S = struct {
+        var b: [320]u8 = undefined;
+    };
+    return switch (e) {
+        error.Status, error.Server => @import("fit.zig").row(llm.said(), 100),
+        error.Connect => std.fmt.bufPrint(&S.b, "cannot connect to {s}", .{cfg.url.host}) catch "cannot connect",
+        error.Closed => "the server closed the connection",
+        error.Timeout => "no data from the server",
+        else => @errorName(e),
+    };
+}
+
+/// A JSON string's text, scanned for credentials again: an escape can hide one from the scan of the file.
+fn decode(b: *Buf, json: []const u8) void {
+    b.truncate(0);
+    b.truncate(@import("agents.zig").unquote(json, b.extend(json.len)).len);
+    if (redact.on) b.truncate(redact.scan(b.items()).len);
+}
+
+/// The newest prompt and the newest reply with text after it, decoded into `prompt` and `reply` (empty: none).
+pub fn lastExchange(prompt: *Buf, reply: *Buf) void {
+    const said = "{\"role\":\"assistant\",\"content\":\"";
+    var i = @min(n_msgs, max_index);
+    while (i > 0) {
+        i -= 1;
+        const m = message(i);
+        if (reply.len == 0 and std.mem.startsWith(u8, m, said)) decode(reply, m[said.len..]);
+        if (@import("agents.zig").promptBody(m)) |p| return decode(prompt, p);
+    }
+}
+
 pub fn resume_(path: []const u8) !usize {
     const n = try session.load(path, add);
     if (session.cut) ui.note("the session file is over 1 GB: only its first 1 GB was read", .{});
@@ -1230,10 +1263,11 @@ fn runSteps() Outcome {
                     ui.note("interrupted", .{});
                     return .cancelled;
                 },
-                error.Connect => ui.err("cannot reach the model at {s}. Is a Local AI model running?", .{cfg.url.host}),
+                error.Connect => ui.err("cannot reach the model server at {s}. Is it running?", .{cfg.url.host}),
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
-                error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.detail[0..llm.detail_len], if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "" }),
+                error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "" }),
+                error.Closed => ui.err("the model server at {s} closed the connection", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
             return .failed;
@@ -1393,7 +1427,7 @@ fn runSteps() Outcome {
                 addUser(note, "awl");
                 continue;
             }
-            if (open_items != 0) ui.note("checklist still has {d} open item(s)", .{open_items});
+            if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
             if (wait_jobs and waited_out and tools.jobsRunning() != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
@@ -2365,7 +2399,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             if (end_at != 0) { // AWL_DEADLINE: a step's retry waits not past the stop point, the final report's not past the deadline
                 const limit = if (std.mem.eql(u8, req_purpose, "report")) end_at else stop_at;
                 if (sys.nowNs() + @as(u64, ms) * std.time.ns_per_ms >= limit) {
-                    ui.note("model request failed ({s}); no time for a retry before the run's deadline (AWL_DEADLINE)", .{if (e == error.Status or e == error.Server) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e)});
+                    ui.note("model request failed ({s}); no time for a retry before the run's deadline (AWL_DEADLINE)", .{failure(e)});
                     retry_past_deadline = req_purpose.len == 0;
                     return e;
                 }
@@ -2373,7 +2407,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // A reply cut off mid-stream was never added to the conversation, and none of its calls ran:
             // it is asked for again whole, and the screen says the text above it is dropped.
             const partial = turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
-            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ if (e == error.Status or e == error.Server) llm.detail[0..@min(llm.detail_len, 60)] else @errorName(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
+            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };

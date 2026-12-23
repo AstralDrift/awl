@@ -95,6 +95,21 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   from the window, not from fixed counts. A cut row ends in “…”, widths count columns and not bytes, tabs
   line up, and a color code no longer leaves `[31m` behind. In full screen, replies and thinking wrap at 100 columns;
   code, tables and tool output keep the full width.
+- Replies, drafts and awl's own notes break between words, at 100 columns in a wider window, and a list item's or a
+  quote's later rows keep its indent. They broke inside words at the window's edge. Prose copied with the mouse now has
+  these line breaks; `/copy` gives the reply as written.
+- The prompt is ready at once: the owl plays above it while you type, and stays in the scrollback. It held the first
+  prompt back 1.6 s, or until a key.
+- Chinese, Japanese, Korean and emoji: a draft that passes the end of a row is no longer printed again for every key,
+  and table columns line up under them. `---:` aligns a column right.
+- A resize redraws a draft of several rows at once; it stayed broken until the next key.
+- A long table that streams counts its rows on the timer line; nothing showed until it was whole.
+- `/resume`, `-c` and `-r` show the last prompt and the reply to it.
+- Messages say what happened and what to do: no server and a server without a model are told apart, with an `AWL_URL`
+  or `AWL_MODEL` example, and Omarchy Local AI is named only on Omarchy; a server's error is its message, not JSON; a
+  retry names the server; a server that is slow to answer at start is named after a second; `/diff` outside a git
+  repository is one line, not git's help. `awl -h` starts with what awl is.
+- Full screen: a tab is as wide as a tab. A subagent's result ends with what it used, not with a note to the model.
 
 ## v0.4.3 (2026-12-22)
 

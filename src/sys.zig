@@ -281,6 +281,22 @@ pub fn catchQuit(f: *const fn () void) void {
     on_quit = f;
     _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
 }
+/// The window changed size: readable then, and `resized` is called by the next wait. TUI only (watchResize).
+pub var winch_fd: fd_t = -1;
+pub var resized: ?*const fn () void = null;
+pub fn watchResize(f: *const fn () void) void {
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, .WINCH);
+    winch_fd = @intCast(check(linux.signalfd(-1, &set, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC)) catch return);
+    resized = f;
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+}
+pub fn drainResize() void {
+    var info: linux.signalfd_siginfo = undefined;
+    while (linux.errno(linux.read(winch_fd, @ptrCast(&info), @sizeOf(@TypeOf(info)))) == .SUCCESS) {}
+    if (resized) |f| f();
+}
+
 pub fn drainSignals() void {
     var info: [4]linux.signalfd_siginfo = undefined;
     while (true) {

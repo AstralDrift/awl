@@ -17,6 +17,7 @@ VERSION = re.search(rb'\.version = "([^"]+)"', open(os.path.join(os.path.dirname
 import tempfile
 import termios
 import time
+import unicodedata
 
 import budget
 
@@ -255,7 +256,7 @@ check("tall paste sent whole", got == rows + "tail", repr(got[:80]) + " ... " + 
 import base64
 buf = b""
 send("/copy\r")
-check("/copy emits OSC 52", read_until("copied 1 lines", 2) and b"\x1b]52;c;" + base64.b64encode(b"pasted ok") + b"\x07" in buf, buf[-200:])
+check("/copy emits OSC 52", read_until("copied 1 line", 2) and b"\x1b]52;c;" + base64.b64encode(b"pasted ok") + b"\x07" in buf, buf[-200:])
 buf = b""
 send("/expand\r")
 check("/expand shows the last tool output", read_until("+ BETA", 2) or read_until("edited", 2), buf[-200:])
@@ -1361,7 +1362,7 @@ def screens():
     until(f5, "› ")
     until(f5, "of 32k · Auto", 2)  # the footer is drawn after the prompt; "Auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 fake-model\r\n" in plain, plain[:300])
+    check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 coding agent \xc2\xb7 fake-model\r\n" in plain, plain[:300])
     check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
     check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 view normal \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
     check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
@@ -1405,43 +1406,111 @@ def screens():
 screens()
 
 
+def screen(data, rows, cols):
+    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column)."""
+    g = [[" "] * cols for _ in range(rows)]
+    top = y = x = 0  # g[top:] is the window
+    saved = (0, 0)
+    s = data.decode("utf-8", "replace")
+    i = 0
+
+    def down():
+        nonlocal y, top
+        y += 1
+        if y == rows:
+            y -= 1
+            top += 1
+            g.append([" "] * cols)
+
+    while i < len(s):
+        c = s[i]
+        if c == "\x1b":
+            m = re.match(r"\x1b\[([?>0-9;]*)([A-Za-z])", s[i:]) or re.match(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)()?", s[i:])
+            i += len(m.group(0)) if m else 2
+            if not m:
+                if s[i - 1] == "7":
+                    saved = (y, x)
+                elif s[i - 1] == "8":
+                    y, x = saved
+                continue
+            if m.group(0)[1] == "]" or m.group(1)[:1] in ("?", ">"):
+                continue
+            op, n = m.group(2), int(m.group(1).split(";")[0] or 1) if m.group(2) in "ABCDG" else 0
+            if op == "A":
+                y = max(y - n, 0)
+            elif op == "B":
+                y = min(y + n, rows - 1)
+            elif op == "C":
+                x = min(x + n, cols - 1)
+            elif op == "D":
+                x = max(x - n, 0)
+            elif op == "G":
+                x = n - 1
+            elif op == "H":
+                p = [int(v or 1) for v in m.group(1).split(";")]
+                y, x = min(p[0], rows) - 1, (p[1] if len(p) > 1 else 1) - 1
+            elif op in "JK":
+                row = g[top + y]
+                row[x:] = [" "] * (cols - min(x, cols))
+                if op == "J":
+                    g[top + y + 1:] = [[" "] * cols for _ in range(rows - y - 1)]
+            continue
+        i += 1
+        if c == "\r":
+            x = 0
+        elif c == "\n":
+            down()
+        elif c >= " ":
+            wide = unicodedata.east_asian_width(c) in "WF"
+            if x + 1 + wide > cols:
+                x = 0
+                down()
+            g[top + y][x] = c
+            if wide:
+                g[top + y][x + 1] = ""
+            x += 1 + wide
+    return ["".join(r).rstrip() for r in g], (y, x)
+
+
+ART = re.findall(r'^    "(.*)",$', open(os.path.join(HERE, "..", "src", "owl.zig")).read(), re.M)
 OWL = b"=@@@@%#*+=-.@.-=+*#%@@@@="  # the owl's widest row, the awl point in the middle
 
 
 def welcome_owl():
-    """The owl emblem: drawn on a fresh start in a tall terminal, animated, never in a short one, with
-    AWL_WELCOME=off or on resume; still with NO_COLOR; keys typed while it animates reach the editor;
-    a resize too small ends it. The welcome names a project AGENTS.md and an unconfined AWL_SANDBOX=off."""
+    """The owl plays above a prompt that is already in use, on a fresh start in a tall terminal: whatever is
+    typed, sent or resized meanwhile, the text is exact and the finished owl is in the scrollback once. Never
+    in a short terminal, with AWL_WELCOME=off or on resume; still with NO_COLOR. The welcome names a project
+    AGENTS.md and an unconfined AWL_SANDBOX=off."""
     d = tempfile.mkdtemp()
     sp = os.path.join(d, "s.json")
     json.dump([{"content": "owl reply"}], open(sp, "w"))
     lg = os.path.join(d, "req.jsonl")
     srv_o = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
     url = "http://127.0.0.1:" + srv_o.stdout.readline().decode().strip()
+    frame = b"\x1b7\x1b[?25l"  # a frame of the animation starts so
 
-    def run(rows, cols, args=(), early=b"", **extra):
-        """awl in a rows x cols terminal until its prompt; `early` is typed once the first frame is out."""
+    def run(rows, cols, args=(), wait=0, **extra):
+        """awl in a rows x cols terminal until its prompt and `wait` frames of the animation."""
         pid, f = pty.fork()
         if pid == 0:
             os.chdir(d)
-            os.execve(AWL, [AWL, *args], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, **extra))
-        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.execve(AWL, [AWL, *args], dict(env, HOME=os.path.join(d, "home"), XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, **extra))
         out = [b""]
 
         def until(pat, t=4.0):
             end = time.time() + t
-            while pat not in out[0] and time.time() < end:
+            while not (pat() if callable(pat) else pat in out[0]) and time.time() < end:
                 if select.select([f], [], [], 0.02)[0]:
                     try:
                         out[0] += os.read(f, 1 << 20)
                     except OSError:
                         break
-            return pat in out[0]
+            return pat() if callable(pat) else pat in out[0]
 
-        if early:
-            until(b"\x1b[15A")  # the space for the emblem is reserved: the animation is running
-            os.write(f, early)
         until("\u203a ".encode())
+        if wait:
+            until(lambda: out[0].count(frame) >= wait)
         return pid, f, out, until
 
     def close(pid):
@@ -1451,31 +1520,82 @@ def welcome_owl():
     def plain(b):
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
 
+    def owls(rows):
+        """How many whole owls the rows hold, and how many begun ones."""
+        art = ["  " + a for a in ART]
+        return sum(rows[i:i + len(art)] == art for i in range(len(rows))), sum(art[0] in r for r in rows)
+
+    def last_prompt():
+        sent = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
+        return sent[-1]["messages"][-1]["content"] if sent else None
+
     try:
+        t0 = time.time()
         pid, f, out, until = run(40, 100)
-        until(b"auto", 1)
-        p = plain(out[0])
-        check("owl: drawn on a tall terminal, the name under it", OWL in p and p.index(OWL) < p.index(b"awl " + VERSION), p[:600])
-        check("owl: animated (the rows are redrawn in place)", out[0].count(b"\x1b[15A") > 5, out[0][:300])
+        first = time.time() - t0
+        check("owl: the prompt is there before its first frame", first < 0.8 and frame not in out[0].split("\u203a ".encode())[0], (first, out[0][:300]))
+        until(b"never", 2)
+        rows, cur = screen(out[0], 40, 100)
+        check("owl: animated in place, whole at the end, the name under it", out[0].count(frame) > 10 and owls(rows) == (1, 1)
+              and rows[len(ART) + 1].startswith("  awl " + VERSION.decode() + " · "), rows)
+        check("owl: the cursor is at the prompt after the last frame", rows[cur[0]].startswith("\u203a") and cur[1] == 2, (cur, rows))
+        wakes = lambda: re.search(r"\nvoluntary_ctxt_switches:\s*(\d+)", open("/proc/%d/status" % pid).read()).group(1)
+        a, n = wakes(), len(out[0])
+        until(b"never", 1)
+        check("owl: nothing is written and awl does not wake after the last frame", (wakes(), len(out[0])) == (a, n), (a, wakes(), out[0][n:]))
         close(pid)
         pid, f, out, until = run(24, 100)
         check("owl: absent on a short terminal", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
         pid, f, out, until = run(40, 100, AWL_WELCOME="off")
+        until(b"never", 0.3)
         check("owl: AWL_WELCOME=off draws none", OWL not in plain(out[0]) and b"awl \xc2\xb7 fake-model" in plain(out[0]), plain(out[0])[:300])
         close(pid)
         pid, f, out, until = run(40, 100, NO_COLOR="1")
-        check("owl: NO_COLOR draws it still, without the animation", OWL in plain(out[0]) and b"\x1b[15A" not in out[0], out[0][:300])
+        until(b"never", 0.3)
+        check("owl: NO_COLOR draws it still, without the animation or a color", owls(screen(out[0], 40, 100)[0]) == (1, 1) and frame not in out[0] and b"\x1b[33m" not in out[0], out[0][:300])
         close(pid)
-        t0 = time.time()
-        pid, f, out, until = run(40, 100, early=b"typed early")
-        cut = time.time() - t0
+
+        pid, f, out, until = run(40, 100, wait=2)
+        typed = "typed early, 中文 and é too"
+        for ch in typed:
+            os.write(f, ch.encode())
+            until(b"never", 0.03)
+        os.write(f, b"\x1b[I\x1b[200~ + pasted\x1b[201~")
+        until(b"never", 1.5)
+        rows, cur = screen(out[0], 40, 100)
+        check("owl: typing during it gives the exact text and the exact owl", owls(rows) == (1, 1) and "\u203a " + typed + " + pasted" in rows, rows)
         os.write(f, b"\r")
-        ok = until(b"owl reply")
-        sent = [json.loads(l) for l in open(lg)] if os.path.exists(lg) else []
-        last = sent[-1]["messages"][-1]["content"] if sent else None
-        check("owl: keys typed during the animation reach the editor and end it early", ok and last == "typed early" and cut < 1.5, (last, cut, plain(out[0])[-300:]))
+        check("... and that text is what is sent", until(b"owl reply") and last_prompt() == typed + " + pasted", last_prompt())
         close(pid)
+
+        pid, f, out, until = run(40, 100, wait=5)
+        os.write(f, b"sent at frame five\r")
+        ok = until(b"owl reply")
+        until(b"never", 1.2)
+        rows, _ = screen(out[0], 40, 100)
+        check("owl: a prompt sent at frame 5 finishes it first", ok and owls(rows) == (1, 1) and last_prompt() == "sent at frame five"
+              and "\u203a sent at frame five" in rows and "owl reply" in rows, rows)
+        close(pid)
+
+        pid, f, out, until = run(40, 100, wait=5)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 90, 0, 0))  # no row is that long: the terminal moves nothing
+        until(b"never", 0.3)
+        n = out[0].count(frame)
+        until(b"never", 1.2)
+        rows, _ = screen(out[0], 40, 100)
+        check("owl: a resize at frame 5 finishes it at once", owls(rows) == (1, 1) and out[0].count(frame) == n, rows)
+        close(pid)
+
+        pid, f, out, until = run(30, 100, wait=5)
+        lines = ["line %d" % i for i in range(16)]
+        os.write(f, b"\x1b[200~" + "\n".join(lines).encode() + b"\x1b[201~")
+        until(b"never", 1.6)
+        rows, _ = screen(out[0], 30, 100)
+        check("owl: a prompt that grows until the owl scrolls off leaves it whole above", owls(rows) == (1, 1)
+              and "\n".join(["\u203a line 0"] + ["  " + l for l in lines[1:]]) in "\n".join(rows), rows)
+        close(pid)
+
         pid, f, out, until = run(40, 100, args=("-c",))
         check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
@@ -1483,29 +1603,9 @@ def welcome_owl():
         one = os.path.join(d, "one.jsonl")
         open(one, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n{"role":"user","content":"only this"}\n' % d)
         pid, f, out, until = run(40, 100, args=("-r", one))
-        check("owl: absent on resuming a session of one message", b"resumed 1 messages" in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
-        close(pid)
-        # a resize too small mid-animation: the rows drawn so far are cleared, no owl, the text still
-        pid, f = pty.fork()
-        if pid == 0:
-            os.chdir(d)
-            os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state2"), AWL_URL=url))
-        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
-        out = [b""]
-        end = time.time() + 4
-        while b"\x1b[15A" not in out[0] and time.time() < end:
-            if select.select([f], [], [], 0.02)[0]:
-                out[0] += os.read(f, 1 << 20)
-        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 100, 0, 0))
-        end = time.time() + 4
-        while "\u203a ".encode() not in out[0] and time.time() < end:
-            if select.select([f], [], [], 0.02)[0]:
-                out[0] += os.read(f, 1 << 20)
-        p = plain(out[0])
-        check("owl: a resize too small mid-animation clears it, the text follows", OWL not in p and b"\x1b[J" in out[0] and b"awl " + VERSION in p, p[-300:])
+        check("owl: absent on resuming a session of one message", b"resumed 1 message " in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
         pid, f, out, until = run(40, 100)
-        check("owl: focus reports turned on only after the welcome, so none ends the animation", out[0].find(b"\x1b[?1004h") > out[0].rfind(b"\x1b[15A") > 0, out[0][:200])
         check("welcome: no project AGENTS.md, no line for it", b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         pid, f, out, until = run(40, 100, AWL_SANDBOX="off")
@@ -1513,7 +1613,7 @@ def welcome_owl():
         close(pid)
         open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
         pid, f, out, until = run(40, 100, ("--trust",))
-        check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
+        check("welcome: a project AGENTS.md is named", b"AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         pid, f, out, until = run(40, 100)  # untrusted: the question comes before any prompt
         check("an untrusted folder's AGENTS.md: asked about before the TUI starts",
@@ -1527,6 +1627,99 @@ def welcome_owl():
         srv_o.kill()
 
 
+def polish():
+    """Literal screens: replies, drafts and notes break between words; wide characters; a resized draft; /diff
+    outside a repository; a table while it streams; where a resumed conversation left off."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    cells = "| Test | OK | Time |\n|---|---|---:|\n| \u89e3\u6790 | \u2705 | 7 |\n| lexer | no | 120 |\n"
+    json.dump([
+        {"content": "The parser keeps its state in one struct, so a restart is safe.\n- item with enough words to need a second row\n\n" + cells},
+        {"content": "Rows:\n" + cells, "pace": 0.15},
+        {"status": 401, "body": '{"error": {"message": "Invalid API key", "code": 401}}'},
+    ], open(sp, "w"))
+    srv_p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_p.stdout.readline().decode().strip()
+    key = "ghp_" + "aB3dE5gH7jK9" * 3
+    size = [24, 40]
+
+    def start(*args):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", size[0], size[1], 0, 0))
+            os.execve(AWL, [AWL, *args], dict(env, HOME=d, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url))
+        out = [b""]
+
+        def see(want, t=5.0):
+            """The rows once `want` (rows in a row, joined by newlines) is among them, or after t seconds."""
+            end = time.time() + t
+            while True:
+                rows, cur = screen(out[0], *size)
+                if want in "\n".join(rows) or time.time() > end:
+                    return want in "\n".join(rows), rows, cur
+                if select.select([f], [], [], 0.05)[0]:
+                    try:
+                        out[0] += os.read(f, 1 << 20)
+                    except OSError:
+                        end = 0
+        return pid, f, out, see
+
+    def close(pid, f):
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+
+    try:
+        pid, f, out, see = start()
+        see("\u203a")
+        os.write(f, "please look at the wide words here and look 中文测试中文测试中文".encode())
+        want = "\u203a please look at the wide words here\n  and look 中文测试中文测试中文"
+        ok, rows, cur = see(want)
+        see("never", 0.3)
+        ok, rows, cur = see(want)
+        check("a draft wraps between words and is drawn once, wide characters and all", ok and sum("please look" in r for r in rows) == 1 and cur[1] == 31, (cur, rows))
+        size[1] = 30
+        out[0] = b""
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
+        ok, rows, cur = see("\u203a please look at the wide\n  words here and look 中文测\n  试中文测试中文")
+        check("a resized draft is drawn again at once, no key needed", ok, rows)
+        os.write(f, b"\x03/diff\r")
+        ok, rows, cur = see("no git repository here")
+        check("/diff outside a repository: one line", ok and "usage:" not in "\n".join(rows), rows)
+        close(pid, f)
+
+        size[1] = 40
+        pid, f, out, see = start()
+        see("\u203a")
+        os.write(f, b"go\r")
+        ok, rows, cur = see("The parser keeps its state in one\nstruct, so a restart is safe.\n\u2022 item with enough words to need a\n  second row\n\n"
+                            "  Test   OK  Time\n  \u2500" + "\u2500" * 14 + "\n  解析   ✅     7\n  lexer  no   120\n")
+        check("a reply's rows break between words, an item hangs, a table lines up", ok, rows)
+        os.write(f, b"again\r")
+        ok, rows, cur = see(" \u00b7 table, 1 rows")
+        check("a table that streams counts its rows by the timer", ok, rows)
+        see("lexer  no   120\n\u2500", 10)
+        os.write(f, b"third\r")
+        ok, rows, cur = see("model error: HTTP 401: Invalid API key")
+        check("a server's error is its message, not JSON", ok and '{"' not in "\n".join(rows), rows)
+        close(pid, f)
+
+        old = os.path.join(d, "old.jsonl")
+        esc = key.replace("_", "\\u005f")
+        open(old, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n' % d
+                             + '{"role":"user","content":"first"}\n{"role":"assistant","content":"one"}\n'
+                             + '{"role":"user","content":"where is %s"}\n{"role":"assistant","content":"It is **here**: %s, %s"}\n' % (esc, esc, key))
+        size[1] = 100
+        pid, f, out, see = start("-r", old)
+        ok, rows, cur = see("\u203a where is [REDACTED]\nIt is here: [REDACTED], [REDACTED]\n\u203a")
+        check("a resumed conversation shows its last prompt and reply, keys masked", ok and key.encode() not in out[0] and "one" not in rows, rows)
+        close(pid, f)
+    finally:
+        srv_p.kill()
+
+
+polish()
 welcome_owl()
 
 
@@ -1720,8 +1913,9 @@ def sub_tokens():
     until("\u203a ")
     os.write(fx, b"go\r")
     until("parent done")
-    until("\u21935.0k", 2)
-    marks = sorted(set(re.findall(r"\u2191[0-9.k]+ \u2193[0-9.k]+", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
+    until("\u219150.3k \u21935.0k", 2)
+    # the lines that name the model: the subagent's own line shows its share alone
+    marks = sorted(set(re.findall(r"fake-model[^\r\n]*(\u2191[0-9.k]+ \u2193[0-9.k]+)", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
     check("status line: a subagent's tokens count (100 + 50,000 + 200 in, 1 + 5,000 + 2 out)", marks == ["\u219150.3k \u21935.0k"], marks)
     os.kill(px, signal.SIGKILL)
     os.waitpid(px, 0)
@@ -2352,7 +2546,7 @@ def think_levels():
                     chunk = os.read(f, 65536)
                     got[0] += chunk
                     scr.feed(chunk)
-                    if on_think and "ta5 " in strip(got[0]):
+                    if on_think and " ta5" in strip(got[0]):
                         on_think()
                         on_think = None
                     if "∴ thought" not in strip(got[0]) and any(l.rstrip().endswith("› xyz") for l in scr.lines) and any(re.search(r"ta\d*$", l.rstrip()) for l in scr.lines):
@@ -2376,7 +2570,7 @@ def think_levels():
             check("/think last: both thoughts of the turn, in full", words <= set(re.findall(r"t[ab]\d+", last)) and "thought 1 of 2" in last and "thought 2 of 2" in last, last[-400:])
             got[0] = b""
             os.write(f, b"/think\r")
-            pump(b"Ctrl-O cycles", 5)
+            pump("view normal · thinking off".encode(), 5)
             check("/think: names the current view", "thinking off" in strip(got[0]), strip(got[0])[-200:])
             check("AWL_THINK_VIEW: the status line names a thinking view that is not the view's own", "view normal · thinking off" in strip(got[0]), strip(got[0])[-300:])
         else:
@@ -2641,7 +2835,7 @@ def narrow_live_line():
     pump("w399", 20)
     pump("q ok", 5)
     text = term.text()
-    check("narrow live line: the reply comes out whole under a long timer line", reply in text.replace("\n", ""), text[-1500:])
+    check("narrow live line: the reply comes out whole under a long timer line", reply.strip() in " ".join(text.split()), text[-1500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_n.kill()
@@ -2820,7 +3014,9 @@ def wide_window():
             outs = [l for l in text if re.match(r"  r\d+ ", l)]
             check("200x60: 20 lines of output, tabs resolved, each cut with an ellipsis", len(outs) == 20 and all(len(l) <= 200 and l.endswith("…") and "\t" not in l for l in outs), (len(outs), outs[:2]))
             check("60 rows: a diff of 15 lines is whole", sum(l.startswith("  - old") for l in text) == 14 and "  + new" in text, [l for l in text if l.startswith("  -")])
-            check("inline: a reply's lines are not broken", prose in text, [l[:60] for l in text])
+            said = [l.rstrip() for l in text if "word" in l]
+            check("inline, 200 columns: prose breaks between words at 100, none lost", " ".join(" ".join(said).split()) == prose + " \u2022 " + prose
+                  and 90 < max(map(len, said)) <= 100 and said[-1].startswith("  word"), said)
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         srv_w.kill()
@@ -3005,7 +3201,7 @@ def full_screen():
     out[0] = b""
     os.write(f7, f"\x1b[<0;5;{r50}M".encode() + f"\x1b[<0;5;{r50}m".encode())  # a click, no drag
     until("no such text", 0.6)
-    check("copy on select: a click without a drag copies nothing", b"\x1b]52;" not in out[0] and b"copied 1 lines" not in out[0], osc52())
+    check("copy on select: a click without a drag copies nothing", b"\x1b]52;" not in out[0] and b"copied 1 line" not in out[0], osc52())
     out[0] = b""
     os.write(f7, b"\x1b[<0;3;23M\x1b[<32;10;23M\x1b[<0;10;23m")  # a drag on the input row (status line is 24)
     until("no such text", 0.6)
@@ -3521,7 +3717,7 @@ def rewind_and_editor():
         os.write(f, b"\r")  # before "make it two"
         check("then: conversation and files, or conversation only", until("conversation and files"), out[0][-300:])
         os.write(f, b"\r")
-        check("rewind put the file back and kept the old conversation", until("put back 1 file") and until("(before rewind)"), out[0][-400:])
+        check("rewind put the file back and kept the old conversation", until("put back 1 file") and until("(before") and until("rewind)"), out[0][-400:])
         check("rewind: a.txt as it was before that prompt", open(os.path.join(proj, "a.txt")).read() == "one\n", open(os.path.join(proj, "a.txt")).read())
         titles = [open(os.path.join(sess, x)).read() for x in os.listdir(sess) if x.endswith(".title")]
         check("rewind: the old session is titled ... (before rewind)", any(t.endswith("(before rewind)") for t in titles), titles)

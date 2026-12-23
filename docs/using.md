@@ -110,7 +110,10 @@ as the next prompt.
 
 awl draws inline, so the terminal keeps its scrollback and plain copy and paste. Replies stream
 with light markdown (headings, **bold**, `code`, bullets, task lists, quotes, rules, clickable
-links, code blocks without fence lines, tables with aligned columns that wrap to fit). Edits show
+links, code blocks without fence lines, tables with aligned columns that wrap to fit). Rows
+break between words, at 100 columns in a wider window; a list item's later rows start under its text. These are real
+line breaks, so prose copied with the mouse has them too: `/copy` copies the reply as the model wrote it. A long table
+appears when it is whole; until then the timer line counts its rows. Edits show
 the changed lines in red and green; a read is one line (how much), a command shows its last
 lines, a search its first (how many follows the window's height, and so do the lines of a diff; a row
 too long for the window ends in “…”); a dim `⋯ 12s` line shows that a slow model call or command is still
@@ -173,7 +176,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 ## Conversations
 
 - `/resume` lists the conversations started in this folder, `/resume N` opens one, `awl -c`
-  continues the newest, `awl -r FILE` opens a session file; `/new` starts over. Prompt history is
+  continues the newest, `awl -r FILE` opens a session file; each shows the last prompt and the reply to it.
+  `/new` starts over. Prompt history is
   kept across sessions.
 - `awl log` (in a shell) lists every project's conversations, `awl log SESSION` prints one as a
   timeline: [log.md](log.md).

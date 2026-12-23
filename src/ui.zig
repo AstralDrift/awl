@@ -104,17 +104,23 @@ pub fn plain() []const u8 {
 var ob: [8192]u8 = undefined;
 var on: usize = 0;
 pub var capture: ?*@import("buf.zig").Buf = null; // tests: collect output here instead
+/// The line of prose under way, broken between words (off in full screen, which does that when it draws).
+var prose_line = @import("wrap.zig").Wrap{ .out = &emit };
 fn put(s: []const u8) void {
+    const k = if (prose_line.on) prose_line.feed(s) else 0;
+    if (k < s.len) emit(s[k..]);
+}
+fn emit(s: []const u8) void {
     if (live and live_below) { // the live area is under a line (reply or reasoning) still being written
         live = false;
         live_below = false;
         live_rows = 0;
-        put("\x1b[J");
+        emit("\x1b[J");
     } else if (live) { // the live area is on screen: clear it before real output
         live = false;
         const up = liveUp(sys.termCols());
         var cb: [32]u8 = undefined; // never ESC[J from the top left corner: tmux saves such a clear in its history
-        put(if (up > 0) std.fmt.bufPrint(&cb, "\x1b[{d}A\r\x1b[K\r\n\x1b[J\x1b[A", .{up}) catch "\r\x1b[K" else "\r\x1b[K");
+        emit(if (up > 0) std.fmt.bufPrint(&cb, "\x1b[{d}A\r\x1b[K\r\n\x1b[J\x1b[A", .{up}) catch "\r\x1b[K" else "\r\x1b[K");
         live_rows = 0;
     }
     var rest = s;
@@ -143,6 +149,7 @@ fn trackCol(s: []const u8) void {
         .none => switch (c) {
             0x1b => out_esc = .esc,
             '\r', '\n' => {
+                if (c == '\n') if (row_log) |l| l.add(out_col);
                 out_col = 0;
                 out_cp_n = 0;
             },
@@ -173,7 +180,28 @@ fn trackCol(s: []const u8) void {
     };
 }
 
+/// The widths of the rows printed while `row_log` is set.
+pub const RowLog = struct {
+    cols: [32]usize = undefined,
+    n: usize = 0,
+    fn add(l: *RowLog, c: usize) void {
+        if (l.n < l.cols.len) l.cols[l.n] = c;
+        l.n += 1;
+    }
+};
+pub var row_log: ?*RowLog = null;
+
+/// Set while something above the prompt is still being drawn (the welcome's owl): called once, before
+/// any output that moves the cursor or scrolls, to finish it.
+pub var scene: ?*const fn () void = null;
+pub fn sceneEnd() void {
+    const f = scene orelse return;
+    scene = null;
+    f();
+}
+
 fn flushTo(fd: sys.fd_t) void {
+    if (on > 0) sceneEnd();
     if (on > 0) last_out = sys.nowNs();
     trackCol(ob[0..on]);
     if (capture) |c| c.add(ob[0..on]) else if (screen.on) {
@@ -258,6 +286,7 @@ pub fn hold(on_: bool) void {
 
 /// Bytes for the terminal, held while the agents view is up.
 pub fn write(s: []const u8) void {
+    sceneEnd();
     if (holding and !screen.on) held_out.add(s) else if (!quiet) sys.writeAll(sys.stdout, s) catch {};
 }
 
@@ -319,6 +348,7 @@ pub fn liveRows(b: *@import("buf.zig").Buf, w: usize) void {
     b.add(thoughtLabel(&fb));
     b.add(outputLabel(&fb));
     b.add(formingLabel(&fb));
+    b.add(tableLabel(&fb));
     b.add(tasksLabel(&fb));
     b.add(subsLabel(&fb));
     b.add(viewLabel(&fb));
@@ -842,11 +872,16 @@ pub var held: []const u8 = ""; // a /command waiting for the turn to end
 /// the rows again when it gets narrower (xterm and the Linux console cut them), and one above its top
 /// edge is out of reach.
 fn liveUp(cols: usize) usize {
-    if (rewraps == null) rewraps = sys.getenv("TMUX") != null or (sys.getenv("XTERM_VERSION") == null and !std.mem.eql(u8, sys.getenv("TERM") orelse "", "linux"));
-    if (!rewraps.?) return @min(live_rows, sys.termRows()) -| 1;
     var n: usize = 0;
-    for (live_cells[0..@min(live_rows, live_cells.len)]) |c| n += @max(std.math.divCeil(usize, c, @max(cols, 1)) catch 1, 1);
-    return @min(n, sys.termRows()) -| 1;
+    for (live_cells[0..@min(live_rows, live_cells.len)]) |c| n += rowsNow(c, cols);
+    return @min(if (rewraps.?) n else live_rows, sys.termRows()) -| 1;
+}
+
+/// The rows a row printed with `c` columns takes in a window `cols` wide.
+pub fn rowsNow(c: usize, cols: usize) usize {
+    if (rewraps == null) rewraps = sys.getenv("TMUX") != null or (sys.getenv("XTERM_VERSION") == null and !std.mem.eql(u8, sys.getenv("TERM") orelse "", "linux"));
+    if (!rewraps.?) return 1;
+    return @max(std.math.divCeil(usize, c, @max(cols, 1)) catch 1, 1);
 }
 
 var rewraps: ?bool = null;
@@ -889,7 +924,7 @@ pub fn tick() void {
         last_frame = 0; // (frame() waits out a pending wrap)
         return;
     }
-    if (on > 0 or (!bol and !draft_changed)) return; // mid-line: only a key draws, under the line
+    if (on > 0 or (!bol and !tline and !draft_changed)) return; // mid-line: only a key draws, under the line
     const now = sys.nowNs();
     const changed = draft_changed;
     draft_changed = false;
@@ -908,7 +943,7 @@ fn drawLive() void {
     const secs = (sys.nowNs() - live_t0) / std.time.ns_per_s;
     live_secs = secs;
     const w = @as(usize, sys.termCols()) -| 1;
-    const below = !bol; // a reply or `full` reasoning line is half written: draw under it and come back to its end
+    const below = !bol and !tline; // a reply or `full` reasoning line is half written: draw under it and come back to its end
     const rows = panel(b[n .. b.len - kid_max - (32 << 10)], w);
     n += rows.len;
     const trows = thoughtRows(b[n .. b.len - kid_max - 1024], w);
@@ -927,6 +962,7 @@ fn drawLive() void {
     n += thoughtLabel(b[n..]).len;
     if (draft.len == 0 or w > 80) n += outputLabel(b[n..]).len; // a narrow window: what is typed comes first
     n += formingLabel(b[n..]).len;
+    n += tableLabel(b[n..]).len;
     n += tasksLabel(b[n..]).len;
     n += subsLabel(b[n..]).len;
     n += viewLabel(b[n..]).len;
@@ -989,7 +1025,7 @@ fn drawLive() void {
 }
 
 /// Display columns of a row: escape sequences take none, a wide character two.
-fn cellsOf(s: []const u8) usize {
+pub fn cellsOf(s: []const u8) usize {
     var c: usize = 0;
     var i: usize = 0;
     while (i < s.len) i += step(s, i, &c);
@@ -1455,6 +1491,7 @@ var star = false; // one '*' held back: maybe the start of "**"
 var bold = false;
 var code = false; // inside `inline code`
 var heading = false;
+var fence_bare = false; // this line is a ``` with no language after it
 
 const Lead = enum { wait, heading, bullet, done, todo, fence, quote, table, text };
 
@@ -1490,10 +1527,8 @@ var tbl = @import("buf.zig").Buf.init(1 << 20);
 var tline = false; // this line is a table row being collected
 
 fn cellWidth(c: []const u8) usize {
-    var n: usize = 0;
-    for (c) |b| {
-        if ((b & 0xC0) != 0x80 and b != '`' and b != '*') n += 1;
-    }
+    var n = cellsOf(c);
+    for (c) |b| n -= @intFromBool(b == '`' or b == '*');
     return n;
 }
 
@@ -1507,6 +1542,7 @@ fn flushTable() void {
     defer tbl.reset();
     const text = tbl.items();
     var widths: [16]usize = .{0} ** 16;
+    var right: [16]bool = .{false} ** 16; // "---:" under its header
     var ncols: usize = 0;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
@@ -1515,7 +1551,7 @@ fn flushTable() void {
         var rule = true;
         while (cells.next()) |c| : (k += 1) {
             if (k == widths.len) return rawTable(text);
-            if (!isRule(c)) rule = false;
+            if (!isRule(c)) rule = false else right[k] = std.mem.endsWith(u8, std.mem.trim(u8, c, " "), "-:") and std.mem.trim(u8, c, " ")[0] != ':';
             if (!isRule(c)) widths[k] = @max(widths[k], cellWidth(std.mem.trim(u8, c, " ")));
         }
         if (line.len > 0 and !rule) ncols = @max(ncols, k);
@@ -1570,9 +1606,11 @@ fn flushTable() void {
             if (row == 0) put("\x1b[1m");
             for (cell[0..ncols], 0..) |*c, kk| {
                 const piece = wrapPiece(c.*, widths[kk]);
+                const room = widths[kk] -| cellsOf(piece);
+                if (right[kk] and piece.len > 0) for (0..room) |_| put(" ");
                 put(piece);
                 c.* = std.mem.trimStart(u8, c.*[piece.len..], " ");
-                if (kk + 1 < ncols) for (0..widths[kk] - textCols(piece) + 2) |_| put(" ");
+                if (kk + 1 < ncols) for (0..(if (right[kk] and piece.len > 0) 0 else room) + 2) |_| put(" ");
             }
             if (row == 0) put(reset());
             put("\n");
@@ -1588,29 +1626,12 @@ fn flushTable() void {
     }
 }
 
-fn textCols(s: []const u8) usize {
-    var n: usize = 0;
-    for (s) |b| {
-        if ((b & 0xC0) != 0x80) n += 1;
-    }
-    return n;
-}
-
 /// The longest start of `s` that fits `w` columns, broken after a space when there is one.
 fn wrapPiece(s: []const u8, w: usize) []const u8 {
-    if (textCols(s) <= w) return s;
-    var end: usize = 0;
-    var c: usize = 0;
-    var last_space: usize = 0;
-    while (end < s.len) {
-        var e = end + 1;
-        while (e < s.len and (s[e] & 0xC0) == 0x80) e += 1;
-        if (c + 1 > w) break;
-        if (s[end] == ' ') last_space = end;
-        c += 1;
-        end = e;
-    }
-    return if (last_space > 0) s[0..last_space] else s[0..end];
+    const end = @max(clipCells(s, w), @min(s.len, 1));
+    if (end >= s.len or s[end] == ' ') return s[0..end];
+    const sp = std.mem.lastIndexOfScalar(u8, s[0..end], ' ') orelse 0;
+    return s[0..if (sp > 0) sp else end];
 }
 
 /// A table too wide for the terminal: each row as a record, its first cell bold, then "Header: value" lines
@@ -1665,9 +1686,33 @@ fn rawTable(text: []const u8) void {
     put("\n");
 }
 
-/// Full screen wraps this line at a readable width: it is prose. Code, tables and tool output are not marked.
+/// The line that begins is prose: broken between words at a readable width, here or, in full screen, when it is
+/// drawn. Code, tables and tool output are not: they have the whole width and copy as they are.
 fn prose() void {
-    if (screen.on and !fence) put(screen.prose_mark);
+    if (fence) return;
+    if (screen.on) return put(screen.prose_mark);
+    const w = sys.termCols();
+    startProse(@min(w -| 1, screen.prose_cols), w);
+}
+
+fn startProse(w: usize, term: usize) void {
+    emit(""); // a live area goes before the line begins, not with its first whole word
+    const S = struct {
+        var bar: [64]u8 = undefined;
+    };
+    prose_line.start(w, term, std.fmt.bufPrint(&S.bar, "{s}│{s} ", .{ muted(), reset() }) catch "");
+}
+
+/// Lines of awl's own, or of the user's: broken between words at the window's width.
+fn putLines(s: []const u8) void {
+    var it = std.mem.splitScalar(u8, s, '\n');
+    var first = true;
+    while (it.next()) |l| {
+        if (!first) put("\n");
+        first = false;
+        if (color and !oneshot and !screen.on) startProse(sys.termCols(), sys.termCols());
+        put(l);
+    }
 }
 
 fn md(c: u8) void {
@@ -1690,12 +1735,14 @@ fn md(c: u8) void {
             put(reset());
         } else if (lead) flushPend();
         endLine();
-        put("\n");
+        if (!fence_bare) put("\n"); // a fence line with nothing on it takes no row
+        fence_bare = false;
         bol = true;
         lead = true;
         return;
     }
     bol = false;
+    if (c != ' ' and c != '`') fence_bare = false;
     if (!lead) return inline_(c);
     pend[pend_n] = c;
     pend_n += 1;
@@ -1746,6 +1793,7 @@ fn md(c: u8) void {
         },
         .fence => { // no ``` on screen: the language (if any) in muted text, then the code indented and green
             fence = !fence;
+            fence_bare = true;
             put(indent);
             put(if (fence) muted() else reset());
         },
@@ -1909,6 +1957,12 @@ fn formingLabel(b: []u8) []const u8 {
     if (form_n == 0) return b[0..0];
     const kb = (form_bytes + 512) / 1024;
     return (if (kb > 0) std.fmt.bufPrint(b, " · {s} {d} KB", .{ form_name[0..form_n], kb }) else std.fmt.bufPrint(b, " · {s}", .{form_name[0..form_n]})) catch b[0..0];
+}
+
+/// " · table, 23 rows": a table is printed when it is whole, as its columns depend on every row.
+fn tableLabel(b: []u8) []const u8 {
+    if (tbl.len == 0) return b[0..0];
+    return std.fmt.bufPrint(b, " · table, {d} rows", .{std.mem.count(u8, tbl.items(), "\n") -| 2}) catch b[0..0];
 }
 
 /// End of an assistant message: close any open line and color.
@@ -2126,10 +2180,26 @@ pub fn toolOutput(text: []const u8, ok: bool) void {
     while (it.next()) |l| : (i += 1) {
         if (body.len == 0 or if (at_end) i + keep < total else i >= keep) continue;
         put("  ");
-        put(outRow(l, if (inFull()) wide else w));
+        var sb: [96]u8 = undefined;
+        put(if (inFull()) outRow(l, wide) else subFacts(l, &sb) orelse outRow(l, w));
         put("\n");
     }
     if (!at_end and total > keep) print("  … {d} more lines\n", .{total - keep});
+}
+
+/// The last line of a subagent's result is a note for the model; a person sees what it used.
+fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
+    if (!std.mem.eql(u8, tool_name[0..tool_name_n], "agent") or !std.mem.startsWith(u8, l, "[subagent: ")) return null;
+    var n: [3]u64 = undefined;
+    var it = std.mem.tokenizeAny(u8, l["[subagent: ".len..], " ,;");
+    for ([_][]const u8{ "requests", "tokens", "out" }, 0..) |word, i| {
+        n[i] = std.fmt.parseInt(u64, it.next() orelse return null, 10) catch return null;
+        if (!std.mem.eql(u8, it.next() orelse return null, word)) return null;
+        if (i == 1) _ = it.next(); // "in"
+    }
+    var tb: [2][16]u8 = undefined;
+    const tokens = @import("agent.zig").fmtTokens;
+    return std.fmt.bufPrint(b, "{d} request{s} · ↑{s} ↓{s}", .{ n[0], if (n[0] == 1) "" else "s", tokens(n[1], &tb[0]), tokens(n[2], &tb[1]) }) catch null;
 }
 
 const wide = std.math.maxInt(usize); // no cut: the terminal wraps it
@@ -2240,7 +2310,9 @@ pub fn err(comptime f: []const u8, a: anytype) void {
     @import("summary.zig").noteError(f, a);
     endMessage();
     put(sgr(&th.red));
-    print(f, a);
+    print_buf.truncate(0);
+    print_buf.print(f, a);
+    putLines(print_buf.items());
     put(reset());
     put("\n");
     flushTo(sys.stderr);
@@ -2453,15 +2525,14 @@ pub fn answered(word: []const u8) void {
 /// A message the user queued mid-run, shown where the model receives it.
 pub fn userEcho(text: []const u8) void {
     endMessage();
-    put(accent());
-    put("› ");
-    put(reset());
     var it = std.mem.splitScalar(u8, text, '\n');
     var first = true;
     while (it.next()) |l| {
-        if (!first) put("\n  ");
-        first = false;
+        if (!first) put("\n");
+        if (color and !screen.on) startProse(sys.termCols(), sys.termCols());
+        if (first) print("{s}› {s}", .{ accent(), reset() }) else put("  ");
         put(l);
+        first = false;
     }
     put("\n");
     flush();
@@ -2488,7 +2559,7 @@ pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
     print_buf.print(f, a);
     var sb = @import("buf.zig").Buf.init(print_buf.len + 16);
     defer sb.free();
-    put(if (short) shorten(print_buf.items(), sb.extend(print_buf.len)) else print_buf.items());
+    putLines(if (short) shorten(print_buf.items(), sb.extend(print_buf.len)) else print_buf.items());
     put(reset());
     put("\n");
     flush();
@@ -2505,6 +2576,8 @@ fn render(f: anytype, args: anytype) ![]const u8 {
     capture = &S.b;
     defer capture = null;
     @call(.auto, f, args);
+    if (prose_line.on) prose_line.flush(); // the word under way, which waits for its end
+    prose_line.on = false;
     flush();
     return S.b.items();
 }
@@ -2524,8 +2597,7 @@ test "markdown-lite: headings, bullets, bold, code, fences" {
         "\x1b[1mTitle\x1b[0m\n" ++
             "•\x1b[0m item \x1b[1mbold\x1b[22m and x\x1b[0m\n" ++
             "zig\x1b[0m\n  const a = 1; // **no**\x1b[0m\n" ++
-            "\x1b[0m\n" ++
-            "plain * star\n#include\n",
+            "\x1b[0mplain * star\n#include\n",
         got,
     );
 }
@@ -2535,9 +2607,40 @@ test "markdown-lite: tables align, quotes get a bar, a table in a fence stays as
     defer color = false;
     const got = try render(mdAll, .{"| a | long name |\n|---|:---:|\n| `x` | **y** |\nafter\n> q\n```\n| raw |\n```\n"});
     try tt.expectEqualStrings(
-        "  a  long name\n  " ++ "─" ** 12 ++ "\n  x  y\nafter\n│ q\n\n  | raw |\n\n",
+        "  a  long name\n  " ++ "─" ** 12 ++ "\n  x  y\nafter\n│ q\n  | raw |\n",
         try stripSgr(got),
     );
+}
+
+test "a table's columns line up under wide characters and signs; ---: aligns right" {
+    color = true;
+    defer color = false;
+    const got = try stripSgr(try render(mdAll, .{"| Test | OK | Time |\n|---|---|---:|\n| 解析 | ✅ | 7 |\n| lexer | ❌ 🚀 | 120 |\n"}));
+    try tt.expectEqualStrings(
+        "  Test   OK     Time\n  " ++ "─" ** 18 ++ "\n" ++
+            "  解析   ✅        7\n" ++
+            "  lexer  ❌ 🚀   120\n",
+        got,
+    );
+}
+
+test "a reply's rows end between words, a list item's later rows under its text; code keeps its own" {
+    color = true;
+    defer color = false;
+    const got = try stripSgr(try render(mdAll, .{"- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n"}));
+    try tt.expectEqualStrings("• " ++ "alpha beta " ** 6 ++ "alpha beta\n  " ++ "alpha beta " ** 3 ++ "end\n  " ++ "x = 1; " ** 14 ++ "\n", got);
+}
+
+test "a subagent's last line shows what it used, not the note to the model" {
+    color = true;
+    defer color = false;
+    const S = struct {
+        fn f() void {
+            tool("agent", "look");
+            toolOutput("Found it.\n[subagent: 1 requests, 1234 tokens in, 10 out; session (pass it as session for a follow-up): /tmp/x.jsonl]", true);
+        }
+    };
+    try tt.expectEqualStrings("▸ agent look\n  Found it.\n  1 request · ↑1.2k ↓10\n", try stripSgr(try render(S.f, .{})));
 }
 
 test "markdown-lite: links, rules, task items; brackets that are not links print as typed" {
@@ -2572,7 +2675,7 @@ test "markdown-lite: a wide table wraps its cells to fit; too many columns becom
     const got = try stripSgr(try render(mdAll, .{"| n | note |\n|---|---|\n| a | " ++ words ++ " " ++ words ++ " |\n"}));
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, got, "\n"), '\n');
     var rows: usize = 0;
-    while (it.next()) |l| : (rows += 1) try tt.expect(textCols(l) <= 80);
+    while (it.next()) |l| : (rows += 1) try tt.expect(cellsOf(l) <= 80);
     try tt.expect(rows >= 4 and std.mem.startsWith(u8, got, "  n  note"));
     const many = "| a | b | c | d | e | f | g | h | i |\n|-|-|-|-|-|-|-|-|-|\n| " ++ ("xxxxxxxxxxxx | " ** 8) ++ "x |\n";
     try tt.expect(std.mem.indexOf(u8, try stripSgr(try render(mdAll, .{many})), "  b: xxxxxxxxxxxx\n") != null);
