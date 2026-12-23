@@ -17,6 +17,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   a waiting message stays with it, and a message to a background agent that cannot be delivered stays in the input
   line. What `/quit` leaves unsent, a half-typed prompt too, is named and is in the history next time. `/bg`
   takes a task of any length and of several lines, also while awl works.
+- awl's license is now the No Anthropic License v1.0 (NAL) in place of MIT. Versions up to 0.5.1 stay under MIT.
 
 ## v0.5.1 (2026-12-23)
 
