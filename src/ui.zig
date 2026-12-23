@@ -905,7 +905,7 @@ pub fn takeDownIn(b: *Buf) void {
 pub fn takeDown() void {
     var b = Buf.init(256);
     defer b.free();
-    if (pending.len > 0 and std.mem.endsWith(u8, pending.items(), "\n")) frame();
+    if (pending.len > 0 and std.mem.endsWith(u8, pending.items(), "\n")) frameNow();
     takeDownIn(&b);
     if (b.len > 0) sys.show(sys.stdout, b.items());
 }
@@ -915,6 +915,7 @@ pub fn endTurn() void {
     retryOver(null);
     tool_on = false;
     flush();
+    if (zoned()) frameNow();
     busy = false;
     turn_t0 = 0;
     step_no = 0;
@@ -954,7 +955,23 @@ fn later() void {
     sys.settle_at = @max(last_frame + frame_ms * std.time.ns_per_ms, sys.nowNs() + 1);
 }
 
+const resize_ns = 300 * std.time.ns_per_ms;
+var window = [2]usize{ 0, 0 };
+var window_at: u64 = 0;
+
 fn frame() void {
+    const now = sys.nowNs();
+    const size = [2]usize{ sys.termRows(), sys.termCols() };
+    if (window[1] > 0 and !std.meta.eql(size, window)) window_at = now;
+    window = size;
+    if (!live or !busy or now >= window_at + resize_ns or pending.len > pending.cap / 2) return frameNow();
+    stash(sys.stdout);
+    if (!zoned()) return;
+    sys.settle = &frame;
+    sys.settle_at = window_at + resize_ns;
+}
+
+fn frameNow() void {
     stash(sys.stdout);
     if (sys.settle == &frame) sys.settle_at = 0;
     draft_changed = false;
@@ -1015,8 +1032,8 @@ fn frame() void {
             const own = ends or std.mem.indexOfScalar(u8, r, 0x1b) == null;
             const old = was.next();
             if (!closed or !own or old == null or it.peek() == null or !std.mem.eql(u8, r, old.?)) {
-                o.add(r);
                 o.add("\x1b[K");
+                o.add(r);
             }
             closed = ends or closed and own;
             if (rows < live_cells.len) live_cells[rows] = @intCast(@min(cellsOf(r), std.math.maxInt(u16)));
@@ -3031,7 +3048,9 @@ pub fn ask(q: Question) void {
 var next_ask: Question = undefined;
 pub fn askKeys() void {
     question = next_ask;
-    if (screen.on) drawNow() else flush();
+    if (screen.on) return drawNow();
+    stash(sys.stdout);
+    if (zoned()) frameNow();
 }
 pub fn askHint(s: []const u8) void {
     if (question) |*q| q.hint = s;

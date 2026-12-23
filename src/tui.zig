@@ -857,8 +857,14 @@ fn askUser() tools.Answer {
     const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
-        const now = [2]u16{ sys.termRows(), sys.termCols() };
+        var now = [2]u16{ sys.termRows(), sys.termCols() };
         if (size == null or !std.mem.eql(u16, &now, &size.?)) {
+            if (size != null and !screen.on) {
+                var w = [1]linux.pollfd{.{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 }};
+                while (sys.check(linux.poll(&w, 1, 300)) catch 0 > 0) sys.drainResize();
+                _ = dropKeys();
+                now = .{ sys.termRows(), sys.termCols() };
+            }
             size = now;
             screen.toEnd(); // a view scrolled up would hide it
             const again = ui.asking();

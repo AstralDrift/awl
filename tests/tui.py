@@ -2654,15 +2654,18 @@ class Term:
         self.rows, self.cols = rows, cols
         self.grid = [[" "] * cols for _ in range(rows)]
         self.wrapped = [False] * rows
+        self.used = [0] * rows  # columns ever written since the row was erased from its start: tmux wraps those again
         self.back = []  # rows scrolled off the top: (text, wrapped)
         self.r = self.c = 0
         self.pend = False
         self.saved = (0, 0)
+        self.drawing = False  # inside a frame (synchronized output)
+        self.cut = b""  # the start of a sequence or a character whose end the next read brings
 
     def resize(self, rows, cols):
         """What kitty, foot, ghostty, alacritty and tmux do: rows that wrapped are joined and wrapped again
         for the new width, and the cursor stays on its character."""
-        all_ = self.back + [("".join(g), w) for g, w in zip(self.grid, self.wrapped)]
+        all_ = self.back + [("".join(g)[:max(u, len("".join(g).rstrip()))], w) for g, w, u in zip(self.grid, self.wrapped, self.used)]
         at = len(self.back) + self.r
         while len(all_) > at + 1 and not all_[-1][0].strip():
             all_.pop()
@@ -2670,7 +2673,7 @@ class Term:
         for i, (t, w) in enumerate(all_):
             if i == at:
                 cur = len(text) + self.c
-            text += t if w else t.rstrip()
+            text += t if w or i >= len(self.back) else t.rstrip()
             if w and i + 1 < len(all_):
                 continue
             n = max(1, -(-len(text) // cols))
@@ -2685,17 +2688,23 @@ class Term:
         shown = out[top:top + rows] + [(" " * cols, False)] * (rows - len(out[top:]))
         self.rows, self.cols, self.r, self.c, self.pend = rows, cols, row - top, col, False
         self.grid, self.wrapped = [list(t) for t, _ in shown], [w for _, w in shown]
+        self.used = [len(t.rstrip()) for t, _ in shown]
 
     def down(self):
         if self.r == self.rows - 1:
             self.back.append(("".join(self.grid[0]), self.wrapped[0]))
             self.grid = self.grid[1:] + [[" "] * self.cols]
             self.wrapped = self.wrapped[1:] + [False]
+            self.used = self.used[1:] + [0]
         else:
             self.r += 1
 
     def feed(self, data):
-        s = data.decode("utf-8", "replace")
+        data = self.cut + data
+        self.cut = re.search(rb"(?:\x1b(?:\[[?0-9;]*[ -/]*|\][^\x07\x1b]*\x1b?)?|[\xc0-\xf7][\x80-\xbf]{0,2})?$", data).group(0)
+        if self.cut[:1] >= b"\xc0" and len(self.cut) >= (2 if self.cut[0] < 0xe0 else 3 if self.cut[0] < 0xf0 else 4):
+            self.cut = b""
+        s = data[:len(data) - len(self.cut)].decode("utf-8", "replace")
         i = 0
         while i < len(s):
             ch = s[i]
@@ -2703,6 +2712,7 @@ class Term:
                 m = re.match(r"\x1b(\[[?0-9;]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)", s[i:], re.S)
                 seq = m.group(1)
                 i += 1 + len(seq)
+                self.drawing = seq == "[?2026h" or self.drawing and seq != "[?2026l"
                 if seq in ("D", "7", "8"):
                     self.pend = False
                     if seq == "D":
@@ -2719,6 +2729,7 @@ class Term:
                     elif seq[-1] == "G":
                         self.c = min(self.cols - 1, n - 1)
                     elif seq[-1] == "K":
+                        self.used[self.r] = 0 if self.c == 0 else self.used[self.r]
                         self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
                         self.wrapped[self.r] = False
                     else:  # J: to the end of the screen
@@ -2729,6 +2740,7 @@ class Term:
                         for k in range(self.r + 1, self.rows):
                             self.grid[k] = [" "] * self.cols
                             self.wrapped[k] = False
+                            self.used[k] = 0
                 continue
             i += 1
             if ch == "\r":
@@ -2742,6 +2754,7 @@ class Term:
                     self.down()
                     self.c, self.pend = 0, False
                 self.grid[self.r][self.c] = ch
+                self.used[self.r] = max(self.used[self.r], self.c + 1)
                 if self.c == self.cols - 1:
                     self.pend = True
                 else:
@@ -2891,13 +2904,22 @@ def resize_live():
     term = Term(30, 100)
 
     def size(rows, cols):
+        while True:  # all awl wrote for the old size is on the screen before the new one, no frame half written
+            os.kill(pid, signal.SIGSTOP)
+            while select.select([f], [], [], 0.02)[0]:
+                term.feed(os.read(f, 65536))
+            if not term.drawing:
+                break
+            os.kill(pid, signal.SIGCONT)
+            time.sleep(0.005)
         if (rows, cols) != (term.rows, term.cols):
             term.resize(rows, cols)
         fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(pid, signal.SIGCONT)
 
     def pump(pat, secs):
         end = time.time() + secs
-        while time.time() < end and not (pat and pat in term.text()):
+        while term.drawing or time.time() < end and not (pat and pat in term.text()):
             if select.select([f], [], [], 0.05)[0]:
                 term.feed(os.read(f, 65536))
 
@@ -2946,11 +2968,11 @@ def live_turn():
         os.chdir(d)
         os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="ask", AWL_SANDBOX="off"))
     fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
-    term, at, seen, raw = Term(24, 100), [], [], b""
+    term, at, seen, raw, rest = Term(24, 100), [], [], b"", b""
 
     def pump(pat, secs):
-        nonlocal raw
-        end, rest = time.time() + secs, b""
+        nonlocal raw, rest  # what came of the next frame stays for the next call
+        end = time.time() + secs
         while time.time() < end:
             if select.select([f], [], [], 0.05)[0]:
                 rest += os.read(f, 65536)
@@ -2963,8 +2985,10 @@ def live_turn():
                 seen.append(rows)
             if pat and any(pat in l for l in (seen or [[]])[-1]):
                 return True
-        term.feed(rest)
-        raw += rest
+        done, frame, rest = rest.partition(b"\x1b[?2026h")
+        rest = frame + rest
+        term.feed(done)
+        raw += done
         return not pat
 
     pump("\u203a", 3)
@@ -6152,6 +6176,52 @@ def question_texts():
     t.close()
 
 
+def resized_rows():
+    """A window made narrower or wider while a command runs or a question is open, once and as by a drag, where the
+    terminal has the new size a moment before awl hears of it: no live row stays in what is printed for good."""
+    say = [{"content": "\n\n".join("p%d" % i for i in range(30)), **bash("for i in 1 2 3 4 5 6 7; do echo line $i; sleep 0.4; done")}, {"content": "all finished"}]
+    turns = {}
+    for mode in ("auto", "ask"):
+        for a in (50, 80, 100, 120):
+            for b in (50, 80, 100, 120):
+                if a != b:
+                    turns[mode, a, b, 0.0] = None
+        turns[mode, 120, 60, 0.2] = turns[mode, 100, 50, 0.2] = None
+
+    def turn(at):
+        mode, a, b, late = at
+        t = Asked(say, 30, a, AWL_MODE=mode)
+        if mode == "auto":
+            t.until("line 1")
+        t.wait(0.2)
+        if late:
+            fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, a - 10, 0, 0))
+            t.term.resize(30, a - 10)
+            t.wait(0.05)
+            t.term.resize(30, b)
+            if mode == "auto":
+                t.send("x")
+            for _ in range(4):
+                t.wait(late / 4)
+        t.size(30, b)
+        if mode == "ask":
+            t.key("y")
+        ended = t.until("all finished", 12)
+        t.wait(0.6)
+        left = [l for l in t.term.text().split("\n") if STATE.match(l) or l.startswith(" \u25ba") or l.startswith("\u258c?")]
+        turns[at] = left if ended and "all finished" in t.term.text() else ["no end: " + t.term.text()[-600:]]
+        t.close()
+
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        list(pool.map(turn, list(turns)))
+    for mode, what in (("auto", "a command runs"), ("ask", "a question is open")):
+        for late in (0.0, 0.2):
+            bad = {k[1:3]: v for k, v in turns.items() if k[0] == mode and k[3] == late and v}
+            check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
+
+
+resized_rows()
 questions()
 question_texts()
 asked_once()
