@@ -159,6 +159,7 @@ jobs:
         run: zig build -Doptimize=ReleaseSmall
       - name: Blocked, awl says so and names docs/ubuntu.md; then the steps of that page
         run: |
+          if bwrap --ro-bind / / true; then echo 'bubblewrap is not blocked here'; exit 1; fi
           bash tests/nosandbox.sh zig-out/bin/awl blocked
           # the page's own commands, so that they cannot go stale
           grep -E '^    (cd |sudo (install -m 644|apparmor_parser -r) )' docs/ubuntu.md | tee /dev/stderr | bash -e
@@ -167,6 +168,10 @@ jobs:
           bash tests/sandbox.sh zig-out/bin/awl
           bash tests/nosandbox.sh zig-out/bin/awl
           [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
+      - name: The page's steps to undo it
+        run: |
+          grep -E '^    sudo (apparmor_parser -R|rm) /' docs/ubuntu.md | tee /dev/stderr | bash -e
+          if bwrap --ro-bind / / true; then echo 'the profile is still loaded'; exit 1; fi
 
   # The bytes a release ships (baseline CPU, zig build release). On a pull request this job
   # builds those bytes and runs check.sh (static, startup, RSS, .debug). The same suites as

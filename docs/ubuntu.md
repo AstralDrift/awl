@@ -13,6 +13,11 @@ takes the protection from every program on the machine, and awl does not need th
 
 ## Ubuntu 24.04
 
+**If you use Flatpak apps, read this first.** Flatpak uses bubblewrap too, so the profile below applies to its
+apps. Ubuntu once turned it on for everyone in 24.04 and [took it
+back](https://bugs.launchpad.net/ubuntu/noble/+source/apparmor/+bug/2072811), because some of them, KeePassXC
+for one, could no longer save files, and Steam failed. If one of yours stops working, undo it as shown below.
+
 First look for a profile that something else added for bubblewrap. Two of them for one program conflict:
 
     sudo grep -Rln '/usr/bin/bwrap' /etc/apparmor.d/
@@ -23,7 +28,7 @@ If it prints nothing, load the profile Ubuntu ships for bubblewrap but leaves of
 `apparmor-profiles`. Take it out of the package and do not install that: it would also turn on 19 profiles for other
 programs, file sharing (`smbd`) and `ping` among them.
 
-    sudo apt install bubblewrap
+    sudo apt update && sudo apt install bubblewrap
     cd "$(mktemp -d)" && apt download apparmor-profiles && dpkg-deb -x apparmor-profiles_*.deb .
     sudo install -m 644 usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
     sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
@@ -31,10 +36,7 @@ programs, file sharing (`smbd`) and `ping` among them.
 It is loaded again at each start of the machine. It lets bubblewrap make a sandbox and takes the
 capabilities from what runs inside.
 
-**If you use Flatpak apps, read this first.** Flatpak uses bubblewrap too, so the profile applies to its apps. Ubuntu
-once turned it on for everyone in 24.04 and
-[took it back](https://bugs.launchpad.net/ubuntu/noble/+source/apparmor/+bug/2072811), because some of them, KeePassXC
-for one, could no longer save files, and Steam failed. If one of yours stops working, undo it:
+To undo it:
 
     sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
     sudo rm /etc/apparmor.d/bwrap-userns-restrict
@@ -44,9 +46,10 @@ A command in awl's sandbox cannot make a sandbox of its own (a browser's, for ex
 ### Before an upgrade to 26.04
 
 Ubuntu 26.04 has the same profile, in a file of the same name. A profile of another name for `/usr/bin/bwrap`,
-such as many guides have you write, conflicts with it, and people have been
-[left without a login screen](https://www.lowlevelmanager.com/2026/11/blank-gdm-after-ubuntu-2604-lts-upgrade.html).
-The `grep` above finds most of them. Unload such a one with `sudo apparmor_parser -R FILE`, then delete the file.
+such as many guides have you write, conflicts with it, and people have been [left without a login
+screen](https://www.lowlevelmanager.com/2026/11/blank-gdm-after-ubuntu-2604-lts-upgrade.html). The `grep`
+above finds most of them, and `sudo aa-status` lists every loaded one. Unload such a one with `sudo
+apparmor_parser -R FILE`, then delete the file.
 
 Undo the profile from this page too, with the two commands above: 26.04 brings its own, newer one. The upgrade has
 not been tested, with or without it.
