@@ -100,11 +100,15 @@ machine.
 - A sandbox promise in [safety.md](safety.md) gets a line in `tests/claims.txt` naming the
   check that proves it.
 
+## Small and light
+
+Small and light is a guide, not a limit. Performance, features, experience, polish, maintainability,
+clean code and reliability come before file size. `zig build check` prints the size and fails only on a
+slow start or high memory use. Spend bytes on what earns them; do not waste them.
+
 ## Commits
 
 - One identity: commits carry the repository's configured author and no co-author,
   generated-by or session line (`tests/attribution.sh`, in lint and two hooks).
-- A commit that touches `src/` or `build.zig` names a size, RSS or startup figure in its
-  message (`zig build check` prints them).
 
 Measuring a change on real tasks: [benchmarks.md](benchmarks.md). Releases: [releasing.md](releasing.md).
