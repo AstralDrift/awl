@@ -12,6 +12,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   message typed while awl works and a message to a background agent. Paths, URLs, code in backticks and pasted text
   stay text. An unknown `/skill:NAME` is not sent. Conversations that begin with a skill are now listed by what you
   wrote ([docs/using.md](docs/using.md)).
+- Everything typed while awl works is kept and happens in the order typed. A second command no longer replaces the
+  first, and text typed after a command waits for it. A held `/review` no longer drops a half-typed prompt, an image in
+  a waiting message stays with it, and a message to a background agent that cannot be delivered stays in the input
+  line. `/bg` takes a task of any length.
 
 ## v0.5.0 (2026-12-23)
 

@@ -102,9 +102,12 @@ changes, and the status line then names it (“view normal · thinking off”). 
 thought that folded or scrolled past before a tool call can still be read. The view is a display
 choice only: what the model is sent and its token budget do not change.
 
-A mistyped command names the one you meant. A command typed while the model works runs when the
-turn ends. A message queued with Enter that the model did not get to before it finished is sent
-as the next prompt.
+A mistyped command names the one you meant. A message typed while the model works reaches it before
+its next step, or as the next prompt if it finished first. A command waits for the turn to end, and
+what you type after a command waits behind it, so everything happens in the order you typed it; the
+timer line names the commands that wait. A skill, `/NAME` too, is a message, not a command. Ctrl-C gives
+the messages back to the prompt, and the commands still run. What `/quit` leaves behind it unsent is
+named, and ↑ has it next time.
 
 ## The screen
 

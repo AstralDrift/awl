@@ -4121,6 +4121,88 @@ def typed_while_busy():
     def paste(b):
         return b"\x1b[200~" + b + b"\x1b[201~"
 
+    s = Run([busy])
+    s.go()
+    s.type("/tdd one", "\r", "/tidy two", "\r")
+    u = s.users(2)
+    check("typed while busy: two skills by their short names both reach the model, in order", u == ["go", block["tdd"] + block["tidy"] + "one\n\n/tidy two"], u)
+    check("... and both are in the history", b"/tdd one" in s.history() and b"/tidy two" in s.history(), s.history())
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("text a", "\r", "!echo SHELL-RAN", "\r", "text b", "\r", "/context", "\r", "/skill:tdd c", "\r")
+    check("typed while busy: every waiting command is named", "then !echo SHELL-RAN, /context" in s.shown() and "3 queued" in s.shown(), s.shown()[-300:])
+    u = s.users(4)
+    check("typed while busy: text, a shell command, text, a command, a skill: each goes, in the order typed",
+          len(u) == 4 and u[1] == "text a" and "SHELL-RAN" in u[2] and u[2].endswith("\n\ntext b") and u[3] == block["tdd"] + "c", u)
+    seen = s.shown()
+    order = [seen.rfind(x) for x in ("\u203a text a", "\u203a !echo SHELL-RAN", "\u203a text b", "\u203a /context", "\u203a /skill:tdd c")]
+    check("... and the screen shows them in that order", -1 not in order and order == sorted(order) and "context: " in seen[order[3]:order[4]], order)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/mode plan", "\r", "/clear", "\r", "fresh start", "\r")
+    r = s.requests(3)
+    u = [m["content"] for m in r[-1] if m["role"] == "user"]
+    check("typed while busy: two built-in commands, then text: both run, and the text goes to the new conversation", len(r) == 3 and len(u) == 1 and u[0].endswith("fresh start") and "Plan mode is on" in u[0] and "new conversation" in s.shown(), (len(r), u))
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/review the parser", "\r", "half a draft")
+    s.requests(3)
+    s.out = b""
+    s.type("\r")
+    u = s.users(4)
+    check("typed while busy: the draft outlives a held command that starts a turn", u[-1] == "half a draft" and len(u) == 3, [x[-60:] for x in u])
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("keep one", "\r", "/context", "\r", "keep two", "\r", "and a draft", "\x03")
+    s.until("context: ")
+    s.requests(1)
+    s.out = b""
+    s.type("\r")
+    u = s.users(2)
+    check("typed while busy: Ctrl-C gives back every text, and the command runs", u[-1].endswith("keep one\n\nkeep two\nand a draft") and b"/context" in s.history(), u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/quit", "\r", "too late", "\r")
+    s.until("not sent, awl quit first")
+    check("typed while busy: text behind /quit is named and kept in the history", "too late" in s.shown()[s.shown().find("not sent, awl quit first"):] and b"too late" in s.history(), s.shown()[-300:])
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/tdd one", "\r", b"\x1b[D")
+    opened = s.until("agents & sessions", 2)
+    s.type("qafter the view", "\r")
+    u = s.users(2)
+    check("typed while busy: the agents view: what was queued before it and typed right behind its close both go", opened and u == ["go", block["tdd"] + "one\n\nafter the view"], u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/context", "\r", "behind it", "\r", b"\x1b[D")
+    s.requests(2)
+    s.type("q")
+    u = s.users(3)
+    check("typed while busy: the turn ends under the agents view: the held command and the text behind it follow", u[-1] == "behind it" and "context: " in s.shown(), u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/review it", "\r", b"\x16", "look at this", "\r")
+    c = s.users(4)[-1]
+    check("typed while busy: an image in a message behind a command goes with that message",
+          isinstance(c, list) and c[0]["text"] == "[image 1] look at this" and len(c) == 2 and c[1]["type"] == "image_url", str(c)[:200])
+    s.close()
+
     s = Run([])
     n = [0]
 

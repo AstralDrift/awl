@@ -925,7 +925,7 @@ fn addUser(text: []const u8, by: []const u8) void {
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
     // only what the user typed carries the held images: awl's own notes leave them for that message
-    const with_images = image.count() > 0 and !std.mem.eql(u8, by, "awl");
+    const with_images = image.count() > 0 and !std.mem.eql(u8, by, "awl") and (!image.waiting or image.named(text));
     if (with_images) m.add("[{\"type\":\"text\",\"text\":");
     if (mode_note.len > 0) {
         var keep = Buf.init(64 << 10);

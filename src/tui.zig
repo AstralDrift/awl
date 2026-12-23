@@ -295,7 +295,16 @@ pub fn repl() u8 {
     while (true) {
         setMode(false);
         if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
-        const line = if (cmd_n > 0) heldCommand() else ed.read() orelse return 0;
+        if (takeQueued()) |t| {
+            setMode(true);
+            ui.userEcho(t);
+            agent.say(t, "user");
+            runAgent(&ed);
+            if (screen.on) ui.raw("") else ui.write("\n");
+            continue;
+        }
+        const line = if (q_n > 0) heldCommand() else ed.read() orelse return 0;
+        showQueue();
         setMode(true);
         if (wake_note.len > 0) { // background work finished at an empty prompt: the model hears it now
             agent.withhold(&wake_note);
@@ -313,7 +322,10 @@ pub fn repl() u8 {
         defer typed.free();
         prompts.addShown(&typed, text);
         if (text[0] == '/') if (command(if (std.mem.startsWith(u8, text, "/bg ")) text else typed.items())) |quit| {
-            if (quit) return 0;
+            if (quit) {
+                quitUnsent();
+                return 0;
+            }
             continue;
         };
         var expanded = Buf.init(8 << 20);
@@ -580,6 +592,11 @@ fn bgUsage(o: *Buf) void {
 /// unsent draft in the editor.
 fn runAgent(ed: *Editor) void {
     hist = &ed.hist;
+    if (ed.preset > 0) addDraft(ed.text[0..ed.preset]);
+    ed.preset = 0;
+    ta_paste = ta_paste or ed.pasting;
+    ed.pasting = false;
+    showQueue();
     ui.busy = true;
     defer ui.busy = false;
     agents.set(.running);
@@ -606,15 +623,15 @@ fn runAgent(ed: *Editor) void {
         o = agent.run();
         secs += agent.run_secs;
         pump();
-        if (o != .done or q_count == 0) break;
-        const t = takeQueued().?;
+        if (o != .done) break;
+        const t = takeQueued() orelse break;
         ui.userEcho(t);
         agent.say(t, "user");
     }
     if (agents.focus == .out and o != .cancelled) if (agents.notifyMinSecs()) |min| if (secs >= @as(f64, @floatFromInt(min))) notify(o, secs);
     // Interrupted: nothing auto-sends; queued text and the draft go back to the prompt.
-    var n: usize = 0;
-    for ([_][]const u8{ q_mem[0..q_n], if (q_n > 0 and draft_n > 0) "\n" else "", draft_mem[0..draft_n] }) |part| {
+    var n: usize = if (o == .done) 0 else textsBack(ed.text);
+    for ([_][]const u8{ if (n > 0 and draft_n > 0) "\n" else "", draft_mem[0..draft_n] }) |part| {
         const k = @min(part.len, ed.text.len - n);
         @memcpy(ed.text[n .. n + k], part[0..k]);
         n += k;
@@ -623,8 +640,6 @@ fn runAgent(ed: *Editor) void {
     dash.busy = false;
     if (dash_busy) { // the agents view is up and reads ed.in: its keys and paste state stay
         replay_n = 0;
-        q_n = 0;
-        q_count = 0;
         draft_n = 0;
         esc = .none;
         ta_paste = false;
@@ -645,8 +660,6 @@ fn runAgent(ed: *Editor) void {
     ed.in_i = 0;
     if (!ed.pasting) paste = .{};
     replay_n = 0;
-    q_n = 0;
-    q_count = 0;
     draft_n = 0;
     esc = .none;
     ta_paste = false;
@@ -872,16 +885,18 @@ fn dropKeys() bool {
 }
 
 fn takeQueued() ?[]const u8 {
-    if (q_count == 0) return null;
-    const t = q_mem[0..q_n];
-    if (hist) |h| {
-        histPush(h, t);
-        session.appendHistory(t);
+    taken.reset();
+    var at: usize = 0;
+    while (at < q_n and q_mem[at] == queued_text) {
+        const end = queuedEnd(at);
+        if (at > 0) taken.add("\n\n");
+        taken.add(q_mem[at + 1 .. end]);
+        at = end + 1;
     }
-    q_n = 0;
-    q_count = 0;
-    ui.queued = 0;
-    return t;
+    if (at == 0) return null;
+    dropQueued(0, at);
+    remember(taken.items());
+    return taken.items();
 }
 
 fn pump() void {
@@ -951,9 +966,19 @@ fn busyDash() void {
     while (true) {
         const k = dashKey(0);
         if (k == .none) break;
-        if (dash.feed(k) != null) return closeBusyDash(); // only .close: opening waits for the turn
+        if (dash.feed(k) != null) return closeThenType(); // only .close: opening waits for the turn
     }
     dash.tick();
+}
+
+fn closeThenType() void {
+    var b: [4096]u8 = undefined;
+    const ed = editor orelse return closeBusyDash();
+    const rest = b[0 .. ed.in_n - ed.in_i];
+    @memcpy(rest, ed.in[ed.in_i..ed.in_n]);
+    closeBusyDash();
+    const second_esc = rest.len > 0 and rest[0] == 27 and (rest.len == 1 or (rest[1] != '[' and rest[1] != 'O'));
+    feedKeys(rest[@intFromBool(second_esc)..]);
 }
 
 fn closeBusyDash() void {
@@ -990,7 +1015,10 @@ fn key(c: u8) void {
             addDraft(t);
             _ = prompts.foreign(draft_mem[from..draft_n]);
             std.mem.replaceScalar(u8, draft_mem[from..draft_n], '/', prompts.pasted_slash);
-        } else ta_paste = false;
+        } else {
+            ta_paste = false;
+            noteDropped(&draft_dropped);
+        }
         return;
     }
     switch (esc) {
@@ -1064,50 +1092,123 @@ fn key(c: u8) void {
     }
 }
 
+var draft_dropped: usize = 0;
+
+fn noteDropped(n: *usize) void {
+    if (n.* == 0) return;
+    ui.note("input limit reached: {d} KB of the paste were not added (limit {d} MB)", .{ (n.* + 1023) / 1024, input_cap >> 20 });
+    n.* = 0;
+}
+
 fn addDraft(s: []const u8) void {
-    const k = @min(s.len, draft_mem.len - draft_n);
+    const k = @min(s.len, draft_mem.len -| (draft_n + q_n));
     @memcpy(draft_mem[draft_n .. draft_n + k], s[0..k]);
     draft_n += k;
+    draft_dropped += s.len - k;
     ui.draft_changed = true;
 }
 
 // A /command or !command typed during a run waits for the turn to end, then runs.
-var cmd_mem: [1024]u8 = undefined;
-var cmd_n: usize = 0;
-var cmd_out: [1024]u8 = undefined;
+const held_max = 1024;
+const queued_text = 't';
+const queued_command = 'c';
+var held_b: [64]u8 = undefined;
+var taken = Buf.init(input_cap);
+
+fn waitsForTurn(t: []const u8) bool {
+    if (t.len > held_max or std.mem.indexOfScalar(u8, t, '\n') != null) return false;
+    return t[0] == '!' or startsCommand(t);
+}
+
+fn queuedEnd(at: usize) usize {
+    return std.mem.indexOfScalarPos(u8, q_mem[0..q_n], at, 0).?;
+}
+
+fn dropQueued(from: usize, to: usize) void {
+    std.mem.copyForwards(u8, q_mem[from .. q_n - (to - from)], q_mem[to..q_n]);
+    q_n -= to - from;
+    showQueue();
+}
+
+fn showQueue() void {
+    q_count = 0;
+    var n: usize = 0;
+    var at: usize = 0;
+    while (at < q_n) : (at = queuedEnd(at) + 1) {
+        if (q_mem[at] == queued_text) {
+            q_count += 1;
+            continue;
+        }
+        for ([_][]const u8{ if (n > 0) ", " else "", q_mem[at + 1 .. queuedEnd(at)] }) |part| {
+            const k = @min(part.len, held_b.len - n);
+            @memcpy(held_b[n .. n + k], part[0..k]);
+            n += k;
+        }
+    }
+    ui.held = prompts.plain(held_b[0..n]);
+    ui.queued = q_count;
+    const draft = if (editor) |ed| ed.text[0..ed.preset] else "";
+    image.waiting = false;
+    for ([_][]const u8{ q_mem[0..q_n], draft_mem[0..draft_n], draft }) |rest| image.waiting = image.waiting or image.named(rest);
+}
+
+fn textsBack(out_b: []u8) usize {
+    var n: usize = 0;
+    var at: usize = 0;
+    while (at < q_n) {
+        const end = queuedEnd(at);
+        if (q_mem[at] == queued_command) {
+            at = end + 1;
+            continue;
+        }
+        for ([_][]const u8{ if (n > 0) "\n\n" else "", q_mem[at + 1 .. end] }) |part| {
+            @memcpy(out_b[n .. n + part.len], part);
+            n += part.len;
+        }
+        dropQueued(at, end + 1);
+    }
+    return n;
+}
+
+fn remember(t: []const u8) void {
+    if (hist) |h| histPush(h, t);
+    session.appendHistory(t);
+}
 
 fn heldCommand() []const u8 {
-    const n = cmd_n;
-    cmd_n = 0;
-    @memcpy(cmd_out[0..n], cmd_mem[0..n]);
-    ui.userEcho(cmd_out[0..n]);
-    if (hist) |h| histPush(h, cmd_out[0..n]);
-    session.appendHistory(cmd_out[0..n]);
-    return cmd_out[0..n];
+    const end = queuedEnd(0);
+    taken.reset();
+    taken.add(q_mem[1..end]);
+    dropQueued(0, end + 1);
+    ui.userEcho(taken.items());
+    remember(taken.items());
+    allowCommand(taken.items());
+    return taken.items();
+}
+
+fn quitUnsent() void {
+    while (q_n > 0) {
+        const end = queuedEnd(0);
+        const t = q_mem[1..end];
+        remember(t);
+        ui.note("not sent, awl quit first (↑ has it next time): {s}", .{prompts.plain(t)});
+        dropQueued(0, end + 1);
+    }
 }
 
 fn queueDraft() void {
-    allowCommand(draft_mem[0..draft_n]);
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
     if (t.len == 0) return;
-    if ((t[0] == '!' or (t[0] == '/' and !std.mem.startsWith(u8, t, "/skill:"))) and t.len <= cmd_mem.len and std.mem.indexOfScalar(u8, t, '\n') == null) {
-        @memcpy(cmd_mem[0..t.len], t);
-        cmd_n = t.len;
-        draft_n = 0;
-        ui.draft_changed = true;
-        ui.held = cmd_mem[0..cmd_n];
-        return;
-    }
-    if (prompts.refuses(t)) return noteRefused();
-    const sep: []const u8 = if (q_n > 0) "\n\n" else "";
-    if (q_n + sep.len + t.len > q_mem.len) return;
-    @memcpy(q_mem[q_n .. q_n + sep.len], sep);
-    q_n += sep.len;
-    @memcpy(q_mem[q_n .. q_n + t.len], t);
-    q_n += t.len;
-    q_count += 1;
+    const kind: u8 = if (waitsForTurn(t)) queued_command else queued_text;
+    if (kind == queued_text and prompts.refuses(t)) return noteRefused();
+    if (q_n + t.len + 2 > q_mem.len) return ui.note("too much is queued: not sent yet", .{});
+    q_mem[q_n] = kind;
+    @memcpy(q_mem[q_n + 1 ..][0..t.len], t);
+    q_mem[q_n + 1 + t.len] = 0;
+    q_n += t.len + 2;
     draft_n = 0;
     ui.draft_changed = true;
+    showQueue();
 }
 
 /// /diff: every change git sees, new files included, colored.
@@ -1531,7 +1632,12 @@ fn command(text: []const u8) ?bool {
     } else if (eq(u8, text, "/diff")) {
         showDiff();
     } else if (eq(u8, text, "/rewind")) {
-        if (editor) |e| e.rewind() else ui.note("/rewind needs a terminal", .{});
+        if (editor) |e| {
+            if (e.preset > 0) histPush(&e.hist, e.text[0..e.preset]);
+            e.len = e.preset;
+            e.rewind();
+            e.preset = e.len;
+        } else ui.note("/rewind needs a terminal", .{});
     } else if (eq(u8, text, "/agy") or std.mem.startsWith(u8, text, "/agy ") or std.mem.startsWith(u8, text, "/agy\t")) {
         const arg = std.mem.trim(u8, text[4..], " \t");
         var o = Buf.init(64 << 10);
@@ -2819,7 +2925,7 @@ const Editor = struct {
         ui.hold(false);
         switch (a) {
             .close => {},
-            .open => |p| openSession(p),
+            .open => |p| if (q_n > 0) ui.note("not opened: what you queued here runs first; open it again after that", .{}) else openSession(p),
         }
         watch_until = sys.nowNs() + 15 * std.time.ns_per_s;
         _ = pollAgentsAs(true);
@@ -2830,10 +2936,7 @@ const Editor = struct {
     fn pasteEnd(self: *Editor) void {
         self.pasting = false;
         self.offering = false;
-        if (self.dropped > 0) {
-            ui.note("input limit reached: {d} KB of the paste were not added (limit {d} MB)", .{ (self.dropped + 1023) / 1024, input_cap >> 20 });
-            self.dropped = 0;
-        }
+        noteDropped(&self.dropped);
     }
 
     fn insert(self: *Editor, s: []const u8) void {
