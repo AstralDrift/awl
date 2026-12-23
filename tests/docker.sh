@@ -45,7 +45,7 @@ tool_run() (
   python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG" 2>/dev/null
 )
 bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","arguments":{"command":sys.argv[1]}}))' "$1"; }
-containers() { docker ps -aq --filter "name=^awl-$1-" | wc -l; }
+containers() { docker ps -aq --filter "name=^awl-$1-" --filter "volume=$W/proj" | wc -l; } # this run's: another may run beside it
 
 # 1. Commands run in the image, as the user, in the project; what they write there is the user's.
 CALLS=$(bash_call 'grep -h ^ID= /etc/os-release; echo "uid=$(id -u) gid=$(id -g)"; pwd; echo made >made.txt; env | grep -c PROBE_SECRET_TOKEN')
@@ -66,7 +66,7 @@ grep -qx 1048576 <<<"$got" && grep -qx 1024 <<<"$got" && grep -qx 4294967296 <<<
 grep -q 'NoNewPrivs:.1' <<<"$got" && grep -q 'CapEff:.0000000000000000' <<<"$got" && ok "no_new_privs, no capabilities, awl's seccomp filter on top of Docker's" || bad "privileges" "$got"
 grep -qx bg-ran <<<"$got" && ok "a background job runs in the container" || bad "background job" "$got"
 [ "$(grep -cx 1 <<<"$got")" -ge 2 ] && ok "no user namespaces inside" || bad "unshare" "$got"
-sleep 2
+for _ in $(seq 50); do [ "$(containers '[0-9]*')" = 0 ] && break; sleep 0.2; done
 [ "$(containers '[0-9]*')" = 0 ] && ok "the container (and the background job in it) is gone once awl exits" || bad "leftover containers" "$(docker ps -a --filter name=^awl-)"
 
 # 2. The settings: limits, a private /tmp, the network.
@@ -147,6 +147,10 @@ got=$(tool_run AWL_SANDBOX_IMAGE=awl-no-such-image:1)
 grep -q 'not run: the sandbox did not start: the image awl-no-such-image:1 is not installed (awl never pulls one' <<<"$got" && ! grep -q BASH-ran <<<"$got" && ok "an image that is not installed: commands refused, never pulled" || bad "missing image" "$got"
 got=$(tool_run DOCKER_HOST=tcp://127.0.0.1:2375)
 grep -q 'not run: the sandbox did not start: the Docker endpoint must be a local unix:// socket' <<<"$got" && ok "a remote Docker endpoint is refused" || bad "tcp endpoint" "$got"
+
+# A guarded file the user saves by a rename during a session (lib.sh): the container ends, and the next has it read-only
+saved "git config" .git/config 'git config user.name new'
+saved "a file renamed over AGENTS.md" AGENTS.md 'echo new >n; mv n AGENTS.md'
 
 echo "docker: $pass passed, $fail failed"
 [ $fail -eq 0 ]

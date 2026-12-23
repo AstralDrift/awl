@@ -6,6 +6,36 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.4.4 (2026-12-23)
+
+- Security: `.git/config`, `.git/hooks`, `AGENTS.md`, skills, mise configs and the other files awl keeps read-only to
+  the model's commands lost that when something outside the sandbox replaced them during a session: `git config`,
+  `git push -u` or `git branch` with `-D` or `--set-upstream-to` in another terminal, an editor that saves by renaming, a write you
+  approved. Until awl was started again, a later command could change the file, and git, mise and later sessions act on what these
+  files say. Every earlier version is affected, with bubblewrap and with Docker. If you ran awl that way, look at
+  `.git/config` and `.git/hooks` (also with `git config --local --list`), and at `AGENTS.md`, `.agents` and mise configs in
+  `git diff`, for anything you did not write. Now awl ends the sandbox when such a file is replaced, with
+  the command and background jobs running in it, and the next command has the new file read-only. **This does not
+  close it whole:** a process already running and waiting for that can still write to the file once, sometimes more,
+  before awl ends it. What it wrote stays, and git runs the programs `.git/config` and hooks name. awl then names the
+  file: look at it before you use git there again. More in [docs/safety.md](docs/safety.md).
+- A guarded file of yours (`AGENTS.md`, `.agents`, git's and mise's configs) that is away for a while during a session (another
+  branch, a stash, a rebase), or that you make while no command runs, stays where it is and is read-only
+  to the next command (not yet a link you change while a background job runs). Until now awl moved one that was not there when it started to `<name>.awl-refused` and said a command
+  had made it.
+- When other programs use up the system's inotify instances or watches, commands run all the same: awl then looks 20
+  times a second whether a file it keeps read-only was replaced, and says once which setting to raise.
+- Security: the model's commands could change awl's own `mcp.json`, `accounts.json` or `trusted` in a session run in
+  `~/.config` or `~/.config/awl`, in a dotfiles repository that links from there lead into, or with `XDG_CONFIG_HOME`,
+  `AWL_MCP` or `AWL_ACCOUNTS` naming a place in the project, or in any project when the way to them led through `/tmp`
+  or `~/.cache`. A later awl in any project used them: they name programs
+  it starts outside the sandbox and folders it trusts. If you ran awl that way, look at the three files in
+  `~/.config/awl` (and where those variables point) for anything you did not write. Now they are read-only to commands,
+  `write` and `edit` there, and the rest of the project stays writable. Where that cannot be made certain (awl started
+  in the home folder with `~/.config` a link, a link in the project on the way to them, a missing or hard-linked file), commands
+  do not run and awl says which path and what to do; `awl -p` exits 2. Other projects see no change. `awl quota`
+  no longer reads an accounts file that a session in the same folder would not (in your home folder, say). A relative
+  `XDG_CONFIG_HOME` is ignored. What is not covered is in [docs/safety.md](docs/safety.md).
 - Every context reset keeps the user's newest message and the checklist. From the second reset
   on both were lost, so a resumed or interactive session went on with only its first prompt.
   A message that starts with `[Context reset:` is kept too, notes awl writes itself no longer

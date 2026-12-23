@@ -194,23 +194,22 @@ pub noinline fn load(root: []const u8) void {
 }
 
 fn userPath(b: []u8) []const u8 {
-    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
-    return if (x.len > 0) std.fmt.bufPrint(b, "{s}/awl/mcp.json", .{x}) catch "" else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(b, "{s}/.config/awl/mcp.json", .{h}) catch "" else "";
+    return sys.configPath(b, "awl/mcp.json");
 }
 
 var user_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
-/// AWL_NETWORK=off, a subagent), and the user's folder pinned. Before the sandbox's first command.
+/// AWL_NETWORK=off, a subagent), and awl's settings locked. Before the sandbox's first command.
 pub fn hide() void {
     if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/' and sandbox.plainFile(v)) {
         sandbox.hideSecret(0, v);
-        var rb: [4096]u8 = undefined;
-        sandbox.configDir(1, std.fs.path.dirname(sandbox.resolve(v, &rb)) orelse "");
     };
     const user = userPath(&user_b);
-    if (user.len == 0) return;
-    sandbox.hideSecret(1, user);
-    sandbox.configDir(0, std.fs.path.dirname(user) orelse "");
+    if (user.len > 0) {
+        sandbox.hideSecret(1, user);
+        sandbox.showConfig(std.fs.path.dirname(user) orelse "");
+    }
+    _ = sandbox.lockSettings();
 }
 
 noinline fn readFile(path: []const u8) void {

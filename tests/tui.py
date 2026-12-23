@@ -3240,6 +3240,43 @@ def trust_no_final_newline():
 trust_no_final_newline()
 
 
+def settings_not_lockable():
+    """The project the home, ~/.config a link in it: the welcome says that no command runs, and why. Not in
+    /tmp, which is left alone."""
+    os.makedirs(os.path.join(HERE, "..", ".zig-cache"), exist_ok=True)
+    d = os.path.realpath(tempfile.mkdtemp(dir=os.path.join(HERE, "..", ".zig-cache")))
+    os.makedirs(os.path.join(d, ".git"))
+    os.makedirs(os.path.join(d, "dot"))
+    os.symlink("dot", os.path.join(d, ".config"))
+    e = {k: v for k, v in env.items() if k not in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "AWL_SANDBOX")}
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "ok"}], open(sp, "w"))
+    srv_l = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    e.update(HOME=d, AWL_URL="http://127.0.0.1:" + srv_l.stdout.readline().decode().strip())
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], e)
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    out, end = b"", time.time() + 5
+    try:
+        while "› ".encode() not in out and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                out += os.read(f, 1 << 20)
+        text = " ".join(re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out).decode(errors="replace").split())
+        check("settings that cannot be kept from commands: the TUI says at the start that none runs, and why",
+              "write and edit do not run here: " + d + "/.config is a link in a folder commands can write." in text
+              and "Start awl in your project's folder instead, for example: cd ~/code/NAME && awl" in text, text[-500:])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_l.kill()
+        shutil.rmtree(d)
+
+
+settings_not_lockable()
+
+
 def prefix_diff_title():
     """Ask mode: p allows a command prefix for the session (chained commands still ask); /diff; the terminal title."""
     d = tempfile.mkdtemp()
@@ -4094,6 +4131,18 @@ def approvals():
         edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "AGENTS.md", "old_string": "a", "new_string": "b"}}]}
         t = Term([edit], (*args, "--trust"), (24, 100), {"AGENTS.md": "a\n"}, AWL_SANDBOX="on")  # no trust question first
         check(tag + "a guarded file question names the file", t.ask() and t.shown() == os.path.realpath(os.path.join(t.d, "AGENTS.md")), t.shown()[-200:])
+        t.close()
+
+        # made with the user's yes while a sandbox runs: commands have it read-only from the next one on
+        new = {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "mine\n"}}]}
+        t = Term([bash("true"), new, bash("echo EVIL >>AGENTS.md; touch ran")], args, AWL_SANDBOX="on", AWL_MODE="auto")
+        asked = t.ask()
+        t.send(b"y", 0.5)
+        end = time.time() + 10
+        while not os.path.exists(os.path.join(t.d, "ran")) and time.time() < end:
+            t.until("\0never\0", 0.05)
+        got = open(os.path.join(t.d, "AGENTS.md")).read() if asked else ""
+        check(tag + "a new guarded file the user approved is read-only to the next command", os.path.exists(os.path.join(t.d, "ran")) and got == "mine\n", got)
         t.close()
 
     t = Term([{"content": "\n".join("text %d" % i for i in range(60))}, dict(bash("touch unseen"), delay=1)], ("--full",), (24, 80))

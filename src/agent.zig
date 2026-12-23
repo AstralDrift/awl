@@ -490,8 +490,8 @@ fn addAgentsMd(cwd: []const u8) void {
     if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return;
     var used: usize = 0;
     var cb: [4200]u8 = undefined;
-    const cfg_dir = if (sys.getenv("XDG_CONFIG_HOME")) |x| std.fmt.bufPrint(&cb, "{s}/awl", .{x}) catch null else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&cb, "{s}/.config/awl", .{h}) catch null else null;
-    if (cfg_dir) |d| addAgentsFile(d, &used);
+    const cfg_dir = sys.configPath(&cb, "awl");
+    if (cfg_dir.len > 0) addAgentsFile(cfg_dir, &used);
     const user_bytes = used;
     defer project_agents_md = used > user_bytes;
     // The project's files are text whoever wrote the repository put in front of the model: they
