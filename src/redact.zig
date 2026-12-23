@@ -35,7 +35,7 @@ pub const Part = struct {
 /// Replace each credential in `b` with `marker`, moving the rest down. Returns the new length
 /// (never longer: every shape is at least marker.len bytes). No allocation.
 pub fn scan(b: []u8) Result {
-    return scanPart(b, .{});
+    return pass(false, b, .{});
 }
 /// The same for a text that may not be all there. For a text T that starts with `b`, scan(T) starts with the
 /// result up to `sure`: the pass goes over all of `b`, and `sure` is taken where it first comes to a byte that what
@@ -43,13 +43,17 @@ pub fn scan(b: []u8) Result {
 /// lines before that an END line would take along (`endFrom`). So what is shown is cut from a finished scan, and
 /// no cut can undo a match.
 pub fn scanPart(b: []u8, part: Part) Result {
+    return pass(true, b, part);
+}
+/// `live`: with the bookkeeping for a part; the finished output's scan goes without.
+fn pass(comptime live: bool, b: []u8, part: Part) Result {
     var r = Result{ .len = 0 };
     const none = std.math.maxInt(usize);
     const whole = std.mem.trimEnd(u8, b, "\r"); // the first half of a line end
     const word_at = if (part.open) held(whole, keyByte).at else none; // the word being written: a match in it may grow
     const stop = if (part.open) held(whole, b64pad).at else none; // may be a secret key, or a private key's line
     // the line being written may be drawn over (\r): the text may go on from its start too
-    const line = if (std.mem.lastIndexOfScalar(u8, b, '\n')) |x| x + 1 else 0;
+    const line = if (!live) 0 else if (std.mem.lastIndexOfScalar(u8, b, '\n')) |x| x + 1 else 0;
     var sure: ?usize = null;
     var shows: ?usize = if (part.from == 0) 0 else null;
     var w: usize = 0;
@@ -63,10 +67,10 @@ pub fn scanPart(b: []u8, part: Part) Result {
     var after: usize = 0; // another escape sequence (a cursor move) ended here: a word starts
     var dead: Dead = @splat(0);
     while (true) {
-        if (shows == null and i >= from) shows = w;
+        if (live and shows == null and i >= from) shows = w;
         if (i == b.len) break;
         const c = b[i];
-        if (sure == null and (i >= stop or (i >= word_at and (i == after or startsAfter(p2, p1)) and mayStart(b, i)) or (part.open and c == '-' and (opens(b, i, b[0..w]) or (i < line and opens(b[0..line], i, b[0..w])))))) sure = endFrom(b[0..w]);
+        if (live and sure == null and (i >= stop or (i >= word_at and (i == after or startsAfter(p2, p1)) and mayStart(b, i)) or (part.open and c == '-' and opens(b, i, b[0..w], line)))) sure = endFrom(b[0..w]);
         if (esc(c)) {
             const n = skip(b, i) - i;
             if (n > 0) { // color codes: a word starts after them
@@ -79,20 +83,22 @@ pub fn scanPart(b: []u8, part: Part) Result {
             }
             after = i + codeLen(b[i..]);
         }
-        if (c == '-' or i < @max(near, maybe) or std.ascii.isAlphabetic(c)) {
+        if (c == '-' or i < near or (live and i < maybe) or std.ascii.isAlphabetic(c)) {
             const start = i == after or startsAfter(p2, p1);
             const inside = p1 == '/' or p1 == '+' or p1 == '='; // in a longer base64 run or a path: no secret key starts here
-            if (i < maybe and start and !inside) if (awsSecret(b, i)) |end| { // in doubt it is passed over, not replaced: a replaced line is no private key's
+            if (live and i < maybe and start and !inside) if (awsSecret(b, i)) |end| { // in doubt it is passed over, not replaced: a replaced line is no private key's
                 from = @max(from, end);
                 shows = null;
                 maybe = end + 160;
             };
             if (if (c == '-') pem(b, i, b[0..w]) else if (start) match(b, i, i < near and !inside, &dead) else null) |m| {
-                if (sure == null and m.end > word_at) sure = endFrom(b[0..w]);
+                if (live and sure == null and m.end > word_at) sure = endFrom(b[0..w]);
                 p2 = b[m.end - 2];
                 p1 = b[m.end - 1];
                 w -= m.back;
-                if (shows) |x| shows = @min(x, w) else if (m.end > from) shows = w;
+                if (live) {
+                    if (shows) |x| shows = @min(x, w) else if (m.end > from) shows = w;
+                }
                 std.mem.copyForwards(u8, b[w..][0..m.keep], b[i..][0..m.keep]); // the name before a secret key
                 w += m.keep;
                 @memcpy(b[w..][0..marker.len], marker);
@@ -221,6 +227,7 @@ fn codeLen(s: []const u8) usize {
 }
 /// `s` is the start of a color code that goes on after it.
 fn codeCut(s: []const u8) bool {
+    if (s.len > 0 and !esc(s[0])) return false;
     for (escs) |e| {
         if (s.len <= e.len) {
             if (std.mem.startsWith(u8, e, s)) return true;
@@ -364,12 +371,14 @@ fn lastHead(s: []const u8, end: usize) ?usize {
 }
 /// What `pem` finds at the dash at `i` may change with what follows `s`: a BEGIN line cut short, or a private key
 /// that goes on to the end of `s` by either way its text is read. `before`: as for `pem`.
-fn opens(s: []const u8, i: usize, before: []const u8) bool {
+/// `line`: where the last line starts; one that goes on into it is open too, as that line may be drawn over.
+fn opens(s: []const u8, i: usize, before: []const u8, line: usize) bool {
     const p = "-----BEGIN ";
     const from = pemHead(s, i) orelse return if (lit(s, i, p)) |h| lineOpen(s, h, "PRIVATE KEY-----") else toEnd(s, i, p);
     for ([_]usize{ pemBody(s, from, lineStart(before)).next, pemText(s, from).next }) |next| {
+        if (i < line and next >= line) return true;
         if (lit(s, next, "-----END ")) |e| return lineOpen(s, e, "-----");
-        if (toEnd(s, next, "-----END ") or next + 1 == s.len or next >= codeAt(s)) return true; // "name." and "name.pem" are not the same
+        if (toEnd(s, next, "-----END ") or next + 1 == s.len or (next + 48 >= s.len and next >= codeAt(s))) return true; // "name." and "name.pem" are not the same
     }
     return false;
 }
@@ -381,16 +390,16 @@ fn codeAt(s: []const u8) usize {
 }
 /// The word being written at `i` starts like a key (`heads`), or is too short to tell.
 fn mayStart(s: []const u8, i: usize) bool {
-    for (heads) |h| if (lit(s, i, h) != null or toEnd(s, i, h)) return true;
+    if (s[i] == '-' or !first[s[i]]) return false; // a dash: `opens`
+    for (heads) |h| if (h[0] == s[i] and (lit(s, i, h) != null or toEnd(s, i, h))) return true;
     return false;
 }
 /// `pemLine` finds no `p`, but may once more of the line is there.
 fn lineOpen(s: []const u8, from: usize, p: []const u8) bool {
-    if (pemLine(s, from, p) != null) return false;
     var j = from;
     for (0..54 + p.len) |_| {
         j = skip(s, j);
-        if (j == s.len or codeCut(s[j..])) return true;
+        if (j == s.len or codeCut(s[j..])) return pemLine(s, from, p) == null;
         if (s[j] == '\n' or s[j] == '\\') return false;
         j += 1;
     }
@@ -420,7 +429,7 @@ pub fn stub(s: []const u8, at: usize, buf: []u8) ?struct { line: []const u8, fro
     if (!on) return null;
     // a BEGIN after `at` in its line counts: what the line has before it is needed
     const i = lastHead(s, std.mem.indexOfScalarPos(u8, s[0..@min(s.len, at + 256)], at, '\n') orelse at) orelse return null;
-    const end = if (opens(s, i, s[0..i])) s.len else (pem(s, i, s[0..i]) orelse return null).end;
+    const end = if (opens(s, i, s[0..i], 0)) s.len else (pem(s, i, s[0..i]) orelse return null).end;
     if (end <= at) return null;
     const p = lineStart(s[0..i]);
     const start = i - p.len;
@@ -965,19 +974,38 @@ test "settled and edge: a key or a private key in color is held back whole, wher
 
 test "a scan takes time in line with its input, whatever is in it" {
     const parts = [_][]const u8{
-        "sk-", "eyJ-", "eyJabcdefgh.", "xoxb-", "gl" ++ "pat-", "AIza-", "a\x1b[m", "\x1b[m", "sk-\x1b[m", "\\e[1", "y\x1b[1m", "-----BEGIN " ++ "PRIVATE KEY-----\n", "-\x1b[m",
+        "sk-", "eyJ-", "eyJabcdefgh.", "xoxb-", "gl" ++ "pat-", "AIza-", "a\x1b[m", "\x1b[m", "sk-\x1b[m", "\\e[1", "y\x1b[1m", "-----BEGIN " ++ "PRIVATE KEY-----\n", "-\x1b[m", "-", "-----BEGIN ",
     };
-    const sys = @import("sys.zig");
     var b: [1 << 18]u8 = undefined;
     for (parts) |p| {
-        for (&b, 0..) |*c, i| c.* = p[i % p.len];
-        const t0 = sys.nowNs();
-        _ = edge(&b);
-        _ = lead(&b);
-        _ = settled(&b);
-        _ = scan(&b);
-        try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s); // some 20 ms; minutes when each start reads on to the end
+        const small = scanTimes(b[0 .. b.len / 8], p);
+        const all = scanTimes(&b, p);
+        errdefer std.debug.print("\n\"{f}\": {any} ns, {any} ns for 8 times the text\n", .{ std.zig.fmtString(p), small, all });
+        const slack = 20 * std.time.ns_per_ms;
+        for (small, all) |x, y| {
+            try t.expect(y < 2 * std.time.ns_per_s); // some 20 ms; minutes when each start reads on to the end
+            try t.expect(y < 24 * x + slack); // 8 times as long; 64 times when it does
+        }
+        try t.expect(all[1] < 8 * all[0] + slack); // some 3 times a plain scan
     }
+}
+/// What `scan` takes, and what is asked of a text cut short; the shorter of two runs, as another process may hold one up.
+fn scanTimes(b: []u8, p: []const u8) [2]u64 {
+    const sys = @import("sys.zig");
+    var best: [2]u64 = @splat(std.math.maxInt(u64));
+    for (0..2) |_| for (&best, 0..) |*x, part| {
+        for (b, 0..) |*c, i| c.* = p[i % p.len];
+        const t0 = sys.nowNs();
+        if (part == 0) {
+            _ = scan(b);
+        } else {
+            _ = edge(b);
+            _ = lead(b);
+            _ = scanPart(b, .{ .open = true });
+        }
+        x.* = @min(x.*, sys.nowNs() - t0);
+    };
+    return best;
 }
 
 test "Stripe, Google, GitLab, Hugging Face and npm keys" {
