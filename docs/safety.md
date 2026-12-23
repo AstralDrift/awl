@@ -662,8 +662,8 @@ mirror or registry outage does not block a merge.
 |---|---|
 | Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; on `main` and nightly, the same suites on the release binary |
 | Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
-| Ubuntu 22.04 (bubblewrap 0.6) | every suite |
-| Fedora, Debian 12, Arch Linux | the sandbox suite |
+| Ubuntu 26.04, x86_64 | every suite; and the sandbox suite with its protection on and no set-up |
+| Arch Linux | the sandbox suite |
 | root in a container | the sandbox suite: no capability survives into a command |
 | Stock Ubuntu 24.04 | commands are refused with the reason and the page that says what to do; see below |
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
@@ -673,7 +673,7 @@ mirror or registry outage does not block a merge.
 | WSL1 | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2. Not maintained with WSL2. |
 
 Ubuntu 24.04 blocks bubblewrap through AppArmor until its own profile for it is loaded, once, with sudo;
-Ubuntu 26.04 comes with that profile loaded (tried by hand, not in CI). [ubuntu.md](ubuntu.md) has the commands and the choices
+Ubuntu 26.04 comes with that profile loaded. [ubuntu.md](ubuntu.md) has the commands and the choices
 without sudo. Until then awl refuses the model's commands rather than run them unsandboxed (and `awl -p`
 stops before it starts, as above), and the message names that page.
 
