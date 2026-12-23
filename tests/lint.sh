@@ -145,6 +145,12 @@ then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sa
 # Against the commit this branch left main at, so a later change on main is not held against it.
 cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
+
+# No new comment and no new `catch {}` in src/: agents copy both (tests/newcode.py).
+if [ -z "$cbase" ]; then echo "skip new comments (no origin/main or main)"
+elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new 'catch {}': $out"
+else echo "$out"; fail "new comments or ignored errors in src (tests/newcode.py)"; fi
+
 if [ ! -s docs/safety.md ]; then
   fail "no docs/safety.md (tests/lint.sh compares it with tests/claims.txt)"
 elif ! grep -q '](docs/safety.md)' README.md; then
