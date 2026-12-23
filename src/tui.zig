@@ -345,7 +345,7 @@ pub fn repl() u8 {
         var msg = Buf.init(sent.len + (1 << 20));
         defer msg.free();
         msg.add(sent);
-        if (!from_file) attach(typed.items(), &msg);
+        if (!from_file) attach(text, &msg);
         agent.user(msg.items());
         agent.noteSkills();
         runAgent(&ed);
@@ -642,7 +642,7 @@ fn runAgent(ed: *Editor) void {
     ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
     ed.in_i = 0;
     if (!ed.pasting) paste = .{};
-    if (!ed.pasting) prompts.settlePaste(ed.text[0..n]);
+    if (!ed.pasting) (prompts.Line{ .text = ed.text, .len = &ed.preset, .cur = &n }).settle();
     replay_n = 0;
     q_n = 0;
     q_count = 0;
@@ -676,7 +676,7 @@ const Paste = struct {
         if (c == '\r' or (c == '\n' and !after_cr)) {
             p.b[n] = '\n';
             n += 1;
-        } else if (c == '\t' or (c >= 32 and c != 127)) {
+        } else if (c == '\t' or (c >= 32 and c != 127 and c < prompts.chip_file)) {
             p.b[n] = c;
             n += 1;
         }
@@ -823,7 +823,7 @@ fn askUser() tools.Answer {
                 keylog(b[0..n]);
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
-                ui.draft = draft_mem[0..draft_n];
+                showDraft();
                 ui.answered("text kept for the prompt · answer with one key");
                 ui.ask(question);
                 ui.drawNow();
@@ -908,7 +908,7 @@ fn pump() void {
         if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
         dash_closed_at = 0;
     }
-    ui.draft = draft_mem[0..draft_n];
+    showDraft();
     ui.queued = q_count;
     selcopy.expire(); // a selection still being read after 5 s is dropped
     sys.event_fd = selcopy.pollFd();
@@ -990,7 +990,15 @@ fn key(c: u8) void {
             std.mem.replaceScalar(u8, draft_mem[from..draft_n], '/', prompts.pasted_slash);
         } else {
             ta_paste = false;
-            prompts.settlePaste(draft_mem[0..draft_n]);
+            const before = draftLine().pasteStart();
+            draftLine().settle();
+            ui.draft_changed = true;
+            if (before != null and before.? < draft_n and draft_mem[before.?] == prompts.chip_shut and !asking) {
+                var b = Buf.init(4096);
+                defer b.free();
+                if (!largeNote(draftLine(), &b)) b.add("pasted text folded");
+                ui.note("{s} · Tab shows it", .{b.items()});
+            }
         }
         return;
     }
@@ -1011,6 +1019,7 @@ fn key(c: u8) void {
                     agents.setFocused(s[0] == 'I');
                 } else if (std.mem.eql(u8, s, "200~")) {
                     ta_paste = true;
+                    addDraft("\xfe");
                 } else if (std.mem.eql(u8, s, "201~")) {
                     ta_paste = false;
                 } else if (std.mem.eql(u8, s, "Z")) {
@@ -1039,10 +1048,20 @@ fn key(c: u8) void {
             addDraft("\n");
             paste.cr = true;
         } else queueDraft(),
-        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replayAdd("\t"), // completion runs in the editor
+        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else if (draftLine().chip()) |c_| {
+            ui.last_tool.reset();
+            prompts.addShown(&ui.last_tool, draft_mem[c_[0] + 1 .. c_[1] - 1]);
+            ui.expand();
+        } else replayAdd("\t"), // completion runs in the editor
+        6 => {
+            keepAsFile(draftLine());
+            ui.draft_changed = true;
+        },
         '\n' => if (!after_cr) addDraft("\n"),
         127, 8 => {
-            while (draft_n > 0) {
+            if (draft_n > 0 and draft_mem[draft_n - 1] == prompts.chip_end) {
+                draft_n = prompts.chipStart(draft_mem, draft_n);
+            } else while (draft_n > 0) {
                 draft_n -= 1;
                 if ((draft_mem[draft_n] & 0xC0) != 0x80) break;
             }
@@ -1061,12 +1080,12 @@ fn key(c: u8) void {
                 addDraft(" ");
             }
         },
-        else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{c}),
+        else => if (c >= 32 and c < prompts.chip_file) addDraft(&[_]u8{c}),
     }
 }
 
 fn addDraft(s: []const u8) void {
-    const k = @min(s.len, draft_mem.len - draft_n);
+    const k = @min(s.len, draft_mem.len -| (draft_n + 2));
     @memcpy(draft_mem[draft_n .. draft_n + k], s[0..k]);
     draft_n += k;
     ui.draft_changed = true;
@@ -1368,50 +1387,110 @@ fn holdImage(bytes: []const u8, what: []const u8, mb: *[16]u8) ?[]const u8 {
 /// `@path` words: append each small text file to the message, so the model has it now; an image
 /// file goes with it as an image.
 fn attach(text: []const u8, msg: *Buf) void {
-    var it = std.mem.tokenizeAny(u8, text, " \t\n");
+    var typed = Buf.init(text.len + 4096);
+    defer typed.free();
+    _ = prompts.folded(text, 0, &typed);
+    var it = std.mem.tokenizeAny(u8, typed.items(), " \t\n\xfd\xfe");
     var n: usize = 0;
     while (it.next()) |w0| {
+        if (n == 16) return;
         if (w0.len < 2 or w0[0] != '@') continue;
-        const w = std.mem.trimEnd(u8, w0[1..], ".,;:!?)\"'");
-        if (sandbox.userHidden(w)) {
-            ui.note("@{s}: hidden by AWL_SANDBOX_HIDE; not attached", .{w});
-            continue;
-        }
-        if (isImagePath(w)) {
-            var ib = Buf.init(image.max_bytes + 1);
-            defer ib.free();
-            const bytes = sys.readFile(w, ib.extend(image.max_bytes + 1)) catch continue;
-            var mb: [16]u8 = undefined;
-            if (holdImage(bytes, w, &mb)) |m| {
-                msg.print("\n\n{s} is {s}", .{ m, w });
-                n += 1;
-            }
-            continue;
-        }
-        var fb: [32 << 10]u8 = undefined;
-        const body = sys.readFile(w, &fb) catch continue; // not a file: leave the word as text
-        if (body.len == fb.len or std.mem.indexOfScalar(u8, body, 0) != null) {
-            ui.note("@{s}: too large or binary to attach; the model can read it", .{w});
-            continue;
-        }
-        var kept = Buf.init(body.len + 512);
-        defer kept.free();
-        kept.add(body);
-        agent.withhold(&kept);
-        const k = kept.items();
-        msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ w, k, if (k.len > 0 and k[k.len - 1] != '\n') "\n" else "" });
-        tools.files_read.note(w);
-        ui.note("attached {s} ({d} lines)", .{ w, std.mem.count(u8, body, "\n") });
-        n += 1;
-        if (n == 16) break;
+        n += @intFromBool(attachFile(std.mem.trimEnd(u8, w0[1..], ".,;:!?)\"'"), msg));
+    }
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, text, i, prompts.chip_file)) |start| {
+        if (n == 16) return;
+        i = prompts.chipEnd(text, start);
+        n += @intFromBool(attachFile(text[start + 1 .. i - 1], msg));
     }
 }
 
-fn isImagePath(w: []const u8) bool {
-    for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".webp", ".gif" }) |e| {
-        if (w.len > e.len and std.ascii.endsWithIgnoreCase(w, e)) return true;
+fn attachFile(w: []const u8, msg: *Buf) bool {
+    if (sandbox.userHidden(w)) {
+        ui.note("@{s}: hidden by AWL_SANDBOX_HIDE; not attached", .{w});
+        return false;
     }
-    return false;
+    if (prompts.isImagePath(w)) {
+        var ib = Buf.init(image.max_bytes + 1);
+        defer ib.free();
+        const bytes = sys.readFile(w, ib.extend(image.max_bytes + 1)) catch return false;
+        var mb: [16]u8 = undefined;
+        const m = holdImage(bytes, w, &mb) orelse return false;
+        msg.print("\n\n{s} is {s}", .{ m, w });
+        return true;
+    }
+    var fb: [attach_max]u8 = undefined;
+    const body = sys.readFile(w, &fb) catch return false; // not a file: leave the word as text
+    if (body.len == fb.len or std.mem.indexOfScalar(u8, body, 0) != null) {
+        ui.note("@{s}: too large or binary to attach; the model can read it", .{w});
+        return false;
+    }
+    var kept = Buf.init(body.len + 512);
+    defer kept.free();
+    kept.add(body);
+    agent.withhold(&kept);
+    const k = kept.items();
+    msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ w, k, if (k.len > 0 and k[k.len - 1] != '\n') "\n" else "" });
+    tools.files_read.note(w);
+    ui.note("attached {s} ({d} lines)", .{ w, std.mem.count(u8, body, "\n") });
+    return true;
+}
+
+const attach_max = 32 << 10;
+
+fn whyNotAttached(path: []const u8) ?[]const u8 {
+    if (sandbox.userHidden(path)) return "hidden by AWL_SANDBOX_HIDE; its path is in the prompt";
+    var zb: [4200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, path), 0, .{ .SIZE = true, .TYPE = true }, &st)) != .SUCCESS) return "cannot be read; its path is in the prompt";
+    if (linux.S.ISDIR(st.mode)) return "a folder; its path is in the prompt";
+    const is_image = prompts.isImagePath(path);
+    if (!linux.S.ISREG(st.mode) or st.size >= @as(u64, if (is_image) image.max_bytes + 1 else attach_max)) return "too large to attach; its path is in the prompt";
+    var fb: [attach_max]u8 = undefined;
+    const body = sys.readFile(path, &fb) catch return "cannot be read; its path is in the prompt";
+    return if (!is_image and std.mem.indexOfScalar(u8, body, 0) != null) "not a text file; its path is in the prompt" else null;
+}
+
+fn keepAsFile(line: prompts.Line) void {
+    const c = largePaste(line) orelse return;
+    const held = line.text[c[0] + 1 .. c[1] - 1];
+    var whole = Buf.init(held.len + 4096);
+    defer whole.free();
+    prompts.addShown(&whole, held);
+    var pb: [64]u8 = undefined;
+    const path = tools.keepPaste(whole.items(), &pb) orelse return ui.note("cannot write a file in /tmp; the text stays in the prompt", .{});
+    const from = whole.len;
+    whole.add("[pasted text · ");
+    prompts.addSize(&whole, whole.items()[0..from]);
+    whole.print(" · saved in {s}; read it in parts]", .{path});
+    const with = whole.items()[from..];
+    line.splice(c[0], c[1], with);
+    line.cur.* = c[0] + with.len;
+}
+
+fn largePaste(line: prompts.Line) ?[2]usize {
+    const c = line.chip() orelse return null;
+    return if (agent.ctx_limit > 0 and line.text[c[0]] != prompts.chip_file and c[1] - c[0] > agent.ctx_limit) c else null;
+}
+
+fn largeNote(line: prompts.Line, out_b: *Buf) bool {
+    const c = largePaste(line) orelse return false;
+    out_b.print("the pasted text would take about {d}% of the context · Ctrl-F keeps it as a file the model reads in parts", .{(c[1] - c[0]) * 25 / agent.ctx_limit});
+    return true;
+}
+
+fn draftLine() prompts.Line {
+    return .{ .text = draft_mem, .len = &draft_n, .cur = &draft_n };
+}
+
+var draft_folded = Buf.init(input_cap + 4096);
+
+fn showDraft() void {
+    ui.draft = draft_mem[0..draft_n];
+    if (draftLine().chip() == null) return;
+    draft_folded.reset();
+    _ = prompts.folded(ui.draft, 0, &draft_folded);
+    ui.draft = prompts.plain(draft_folded.items());
 }
 
 /// Returns null if `text` is not a known command, true to quit.
@@ -2564,10 +2643,13 @@ const Editor = struct {
                 23 => { // Ctrl-W: delete word back
                     var s = self.cur;
                     while (s > 0 and self.text[s - 1] == ' ') s -= 1;
-                    while (s > 0 and self.text[s - 1] != ' ' and self.text[s - 1] != '\n') s -= 1;
+                    if (s > 0 and self.text[s - 1] == prompts.chip_end) {
+                        s = self.prev(s);
+                    } else while (s > 0 and std.mem.indexOfScalar(u8, " \n\xfc\xfd", self.text[s - 1]) == null) s -= 1;
                     self.cut(s, self.cur);
                 },
                 18 => self.search(), // Ctrl-R
+                6 => keepAsFile(self.field()),
                 7 => self.externalEditor(), // Ctrl-G
                 20 => { // Ctrl-T: show or hide the model's checklist
                     self.aside();
@@ -2597,7 +2679,7 @@ const Editor = struct {
                     self.cut(s, self.cur);
                 },
                 27 => self.escape(),
-                else => if (c >= 32 or c == '\t') {
+                else => if (c >= 32 and c < prompts.chip_file) {
                     if (c == '/') {
                         self.offering = self.in_n == 1;
                         self.offer_typed = true;
@@ -2632,6 +2714,7 @@ const Editor = struct {
         if (eq(u8, s, "200~")) {
             self.pasting = true;
             self.dropped = 0;
+            if (!self.inOpenChip()) self.insert("\xfe");
         } //
         else if (eq(u8, s, "D")) (if (self.len == 0) self.dashboard() else {
             self.cur = self.prev(self.cur);
@@ -2649,10 +2732,16 @@ const Editor = struct {
         else if (eq(u8, s, "A")) (if (self.offers() > 0) {
             self.offer_at -|= 1;
             self.offer_moved = true;
+        } else if (self.inOpenChip()) {
+            const from = self.lineStart();
+            if (self.text[from -| 1] == '\n') self.cur = from - 1;
         } else self.history(-1)) //
         else if (eq(u8, s, "B")) (if (self.offers() > 0) {
             self.offer_at = @min(self.offer_at + 1, self.offers() - 1);
             self.offer_moved = true;
+        } else if (self.inOpenChip()) {
+            const e = self.lineEnd();
+            if (e < self.len and self.text[e] == '\n') self.cur = e + 1;
         } else self.history(1));
     }
 
@@ -2729,12 +2818,26 @@ const Editor = struct {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
         }
         ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)});
-        const n = @min(prompt_text.len, self.text.len);
-        @memcpy(self.text[0..n], prompt_text[0..n]);
+        const typed_text = self.fromHistory(prompt_text);
+        const n = @min(typed_text.len, self.text.len);
+        @memcpy(self.text[0..n], typed_text[0..n]);
         self.len = n;
         self.cur = n;
         self.row = 0;
         if (screen.on) fullDraw();
+    }
+
+    fn fromHistory(self: *Editor, sent: []u8) []const u8 {
+        const want = prompts.plain(sent);
+        var it = std.mem.splitBackwardsScalar(u8, self.hist.items(), 0);
+        while (it.next()) |entry| {
+            if (std.mem.indexOfScalar(u8, entry, prompts.chip_end) == null) continue;
+            var shown = Buf.init(entry.len + 1);
+            defer shown.free();
+            prompts.addShown(&shown, entry);
+            if (std.mem.eql(u8, std.mem.trim(u8, shown.items(), " \t\n"), std.mem.trim(u8, want, " \t\n"))) return entry;
+        }
+        return want;
     }
 
     /// Ctrl-G: write the prompt in $VISUAL / $EDITOR (vi if neither is set).
@@ -2748,8 +2851,9 @@ const Editor = struct {
         var before = Buf.init(self.len + 1);
         defer before.free();
         before.add(self.text[0..self.len]);
-        defer prompts.holdAsPasted(self.text[0..self.len], before.items());
-        sys.writeAll(f, prompts.plain(self.text[0..self.len])) catch {};
+        defer self.refold(before.items());
+        self.len = prompts.plain(self.text[0..self.len]).len;
+        sys.writeAll(f, self.text[0..self.len]) catch {};
         sys.close(f);
         defer _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
         self.aside();
@@ -2790,6 +2894,24 @@ const Editor = struct {
         if (screen.on) fullDraw();
     }
 
+    fn refold(self: *Editor, before: []const u8) void {
+        self.cur = self.len;
+        var i: usize = 0;
+        var from: usize = 0;
+        while (std.mem.indexOfAnyPos(u8, before, i, "\xfb\xfc\xfe")) |start| {
+            i = prompts.chipEnd(before, start);
+            var held = Buf.init(i - start);
+            defer held.free();
+            prompts.addShown(&held, before[start..i]);
+            const at = std.mem.indexOfPos(u8, self.text[0..self.len], from, held.items()) orelse continue;
+            self.field().splice(at + held.len, at + held.len, "\xfd");
+            self.field().splice(at, at, before[start .. start + 1]);
+            from = at + held.len + 2;
+        }
+        self.cur = self.len;
+        prompts.holdAsPasted(self.text[0..self.len], before);
+    }
+
     /// ← at an empty prompt (or /agents): the agents & sessions view.
     fn dashboard(self: *Editor) void {
         self.aside();
@@ -2826,28 +2948,81 @@ const Editor = struct {
     fn pasteEnd(self: *Editor) void {
         self.pasting = false;
         self.offering = false;
-        prompts.settlePaste(self.text[0..self.len]);
+        if (self.field().pasteStart()) |start| self.takePaths(start);
+        self.field().settle();
         if (self.dropped > 0) {
             ui.note("input limit reached: {d} KB of the paste were not added (limit {d} MB)", .{ (self.dropped + 1023) / 1024, input_cap >> 20 });
             self.dropped = 0;
         }
     }
 
+    fn field(self: *Editor) prompts.Line {
+        return .{ .text = self.text, .len = &self.len, .cur = &self.cur };
+    }
+
+    fn inOpenChip(self: *Editor) bool {
+        const i = std.mem.lastIndexOfAny(u8, self.text[0..self.cur], "\xfb\xfc\xfd\xfe") orelse return false;
+        return self.text[i] == prompts.chip_open;
+    }
+
+    fn takePaths(self: *Editor, start: usize) void {
+        if (self.cur - start > 16 << 10 or self.text[0] == '!' or self.text[0] == '/') return;
+        if (start > 0 and std.mem.indexOfScalar(u8, " \t\n\xfd", self.text[start - 1]) == null) return;
+        var pasted = Buf.init(16 << 10);
+        defer pasted.free();
+        prompts.addShown(&pasted, self.text[start..self.cur]);
+        var with = Buf.init(32 << 10);
+        defer with.free();
+        for ([_]bool{ false, true }) |tell| {
+            var pb: [4096]u8 = undefined;
+            var words = prompts.Words{ .text = pasted.items(), .buf = &pb };
+            while (words.next()) |path| {
+                if (!tell) {
+                    if (path[0] != '/' or path.len == pb.len or std.mem.indexOfAny(u8, path, "\n\xfd") != null or !sys.exists(path)) return;
+                    continue;
+                }
+                const why = whyNotAttached(path);
+                if (why) |w| {
+                    self.aside();
+                    ui.note("{s}: {s}", .{ path, w });
+                }
+                with.add(if (why == null) "\xfb" else "");
+                with.add(path);
+                with.add(if (why == null) "\xfd " else " ");
+            }
+        }
+        if (with.len == 0) return;
+        self.field().splice(start, self.cur, with.items());
+        self.cur = start + with.len;
+    }
+
     fn insert(self: *Editor, s: []const u8) void {
-        if (self.len + s.len > self.text.len) {
+        if (self.len + s.len + 2 > self.text.len) {
             self.dropped += s.len;
             return;
         }
-        std.mem.copyBackwards(u8, self.text[self.cur + s.len .. self.len + s.len], self.text[self.cur..self.len]);
-        @memcpy(self.text[self.cur .. self.cur + s.len], s);
-        self.len += s.len;
+        self.field().splice(self.cur, self.cur, s);
         self.cur += s.len;
     }
 
     fn cut(self: *Editor, a: usize, b: usize) void {
-        std.mem.copyForwards(u8, self.text[a .. self.len - (b - a)], self.text[b..self.len]);
-        self.len -= b - a;
+        const marks = "\xfb\xfc\xfd\xfe";
+        var kept: [2]u8 = undefined;
+        var n: usize = 0;
+        if (std.mem.indexOfAny(u8, self.text[a..b], marks)) |i| if (self.text[a + i] == prompts.chip_end) {
+            kept[n] = prompts.chip_end;
+            n += 1;
+        };
+        if (std.mem.lastIndexOfAny(u8, self.text[a..b], marks)) |i| if (self.text[a + i] == prompts.chip_open) {
+            kept[n] = prompts.chip_open;
+            n += 1;
+        };
+        self.field().splice(a, b, kept[0..n]);
         self.cur = a;
+        if (a > 0 and a < self.len and self.text[a - 1] == prompts.chip_open and self.text[a] == prompts.chip_end) {
+            self.field().splice(a - 1, a + 1, "");
+            self.cur = a - 1;
+        }
     }
 
     fn delete(self: *Editor) void {
@@ -2855,27 +3030,44 @@ const Editor = struct {
     }
 
     fn prev(self: *Editor, i: usize) usize {
+        if (i > 0 and prompts.chip_file <= self.text[i - 1] and self.text[i - 1] < prompts.pasted_slash) {
+            const s = if (self.text[i - 1] == prompts.chip_end) prompts.chipStart(self.text, i) else i - 1;
+            return if (self.text[s] == prompts.chip_open) self.prev(i - 1) else s;
+        }
         var j = i -| 1;
         while (j > 0 and (self.text[j] & 0xC0) == 0x80) j -= 1;
         return j;
     }
     fn next(self: *Editor, i: usize) usize {
         if (i >= self.len) return self.len;
+        switch (self.text[i]) {
+            prompts.chip_file, prompts.chip_shut => return prompts.chipEnd(self.text[0..self.len], i),
+            prompts.chip_open, prompts.chip_end => return self.next(i + 1),
+            else => {},
+        }
         var j = i + 1;
         while (j < self.len and (self.text[j] & 0xC0) == 0x80) j += 1;
         return j;
     }
     fn lineStart(self: *Editor) usize {
-        return if (std.mem.lastIndexOfScalar(u8, self.text[0..self.cur], '\n')) |i| i + 1 else 0;
+        var s = self.cur;
+        while (s > 0) {
+            const p = self.prev(s);
+            if (self.text[p] == '\n') return p + 1;
+            s = p;
+        }
+        return 0;
     }
     fn lineEnd(self: *Editor) usize {
-        return if (std.mem.indexOfScalarPos(u8, self.text[0..self.len], self.cur, '\n')) |i| i else self.len;
+        var e = self.cur;
+        while (e < self.len and self.text[e] != '\n') e = self.next(e);
+        return e;
     }
 
     /// Tab after `@part`: complete a file or directory name; list the choices when several.
     fn complete(self: *Editor) void {
         var s = self.cur;
-        while (s > 0 and self.text[s - 1] != ' ' and self.text[s - 1] != '\n') s -= 1;
+        while (s > 0 and std.mem.indexOfScalar(u8, " \n\xfc\xfd", self.text[s - 1]) == null) s -= 1;
         const word = self.text[s..self.cur];
         if (s == 0 and word.len > 0 and word[0] == '/') return self.completeCommand(word);
         if (word.len > 0 and word[0] == '/') {
@@ -2890,7 +3082,7 @@ const Editor = struct {
                 return;
             }
         }
-        if (word.len == 0 or word[0] != '@') return self.insert("\t");
+        if (word.len == 0 or word[0] != '@') return if (!self.field().toggle()) self.insert("\t");
         const p = word[1..];
         const slash = std.mem.lastIndexOfScalar(u8, p, '/');
         const dir = if (slash) |i| p[0 .. i + 1] else "";
@@ -3080,8 +3272,9 @@ const Editor = struct {
 
     fn offerRows(self: *Editor, b: *Buf, w: usize) void {
         var found: [skills.capacity]u16 = undefined;
+        if (!self.foot) return;
         const list = self.offerList(&found);
-        if (list.len == 0) return;
+        if (list.len == 0) return self.chipRow(b, w);
         self.offer_at = @min(self.offer_at, list.len - 1);
         const room = @min(offer_rows, @as(usize, sys.termRows()) / 3);
         const first = (self.offer_at + 1) -| room;
@@ -3097,6 +3290,19 @@ const Editor = struct {
             offerRow(b, if (picked) ui.accent() else ui.muted(), line.items(), w);
         }
         offerRow(b, ui.muted(), if (self.enterFills()) "  skills · ↑↓ · Tab or Enter fills in · Esc closes" else "  skills · ↑↓ · Tab fills in · Esc closes", w);
+    }
+
+    fn chipRow(self: *Editor, b: *Buf, w: usize) void {
+        const c = self.field().chip() orelse return;
+        var hint = Buf.init(4096);
+        defer hint.free();
+        hint.add("  ");
+        if (!largeNote(self.field(), &hint)) hint.add(switch (self.text[c[0]]) {
+            prompts.chip_shut => "Tab opens the pasted text · Backspace removes it",
+            prompts.chip_open => "↑↓ moves in the pasted text · Tab closes it",
+            else => "sent with the message · Tab leaves only its path",
+        });
+        offerRow(b, ui.muted(), hint.items(), w);
     }
 
     fn offerRow(b: *Buf, color: []const u8, text: []const u8, w: usize) void {
@@ -3258,6 +3464,14 @@ const Editor = struct {
     /// Walk the text as the terminal will wrap it. Rows in [lo, hi) are written to `b`
     /// (hi == 0 writes nothing). Returns the row count and the cursor position.
     fn layout(self: *Editor, w: usize, lo: usize, hi: usize, b: ?*Buf) Layout {
+        var view = Buf.init(self.len * 2 + (64 << 10));
+        defer view.free();
+        var text: []const u8 = self.text[0..self.len];
+        var cur = self.cur;
+        if (std.mem.indexOfScalar(u8, text, prompts.chip_end) != null or self.pasting) {
+            cur = prompts.folded(text, cur, &view);
+            text = view.items();
+        }
         var row: usize = 0;
         var col: usize = 2;
         var res = Layout{ .rows = 1, .cur_row = 0, .cur_col = 2 };
@@ -3271,20 +3485,24 @@ const Editor = struct {
             o.add(prompt);
             o.add(ui.plain());
         };
-        const text = self.text[0..self.len];
         var painter = prompts.Painter{ .names = .{ .text = text }, .accent = ui.accent(), .after = "" };
         if (hi == 0 or (std.mem.startsWith(u8, text, "!") and std.mem.indexOfScalar(u8, text, '\n') == null)) {
             painter.names.at = text.len;
         } else if (!std.mem.startsWith(u8, text, "/skill:") and commandWins(text)) painter.names.at = 1;
         var i: usize = 0;
-        while (i <= self.len) {
+        while (i <= text.len) {
             if (b) |o| if (show(row, lo, hi)) painter.at(i, o);
-            if (i == self.cur) {
+            if (i == cur) {
                 res.cur_row = row;
                 res.cur_col = col;
             }
-            if (i == self.len) break;
-            const c = self.text[i];
+            if (i == text.len) break;
+            const c = text[i];
+            if (c >= prompts.chip_open and c <= prompts.chip_shut) {
+                if (b) |o| if (show(row, lo, hi)) o.add(if (c == prompts.chip_shut) ui.accent() else ui.plain());
+                i += 1;
+                continue;
+            }
             if (c == '\n') {
                 row += 1;
                 col = 2;
@@ -3292,8 +3510,8 @@ const Editor = struct {
                 i += 1;
                 continue;
             }
-            const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, self.len - i);
-            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else if (c == prompts.pasted_slash) "/" else self.text[i .. i + n]);
+            const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, text.len - i);
+            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else if (c == prompts.pasted_slash) "/" else text[i .. i + n]);
             i += n;
             col += 1;
             if (col == w) { // force the wrap now so positions stay exact; line up under the text

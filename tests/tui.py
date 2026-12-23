@@ -3720,6 +3720,190 @@ def prompt_commands():
 prompt_commands()
 
 
+def paste_chips():
+    """A long paste is one chip in the prompt, a dropped file is attached: both can be looked at before sending."""
+    import base64
+    import zlib
+    d = tempfile.mkdtemp()
+    home, drop = os.path.join(d, "home"), os.path.join(d, "drop")
+    os.makedirs(home)
+    os.makedirs(os.path.join(drop, "dir"))
+    chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xFFFFFFFF)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b"")
+    for name, body in (("plain.txt", b"alpha\n"), ("it's \"q\" $x.txt", b"beta\n"), ("my shot.png", png), ("big.log", b"x" * 40000), ("bin.dat", b"a\0b"), ("secret.env", b"KEY=1\n")):
+        open(os.path.join(drop, name), "wb").write(body)
+    sp, lg = os.path.join(d, "s.json"), os.path.join(d, "req.jsonl")
+    slow = {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 4"}}]}
+    json.dump([{"content": "ANSWER-%d" % i} for i in range(14)] + [slow] + [{"content": "ANSWER-END"}] * 9, open(sp, "w"))
+    srv_p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_p.stdout.readline().decode().strip()
+    ed = os.path.join(d, "ed.sh")
+    open(ed, "w").write("#!/bin/sh\ncp \"$1\" '%s/seen'\nsed -i 's/^before/BEFORE/' \"$1\"\n" % d)
+    os.chmod(ed, 0o755)
+    kenv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_SANDBOX="off", AWL_URL=url, HOME=home,
+                AWL_WELCOME="off", AWL_CTX="20000", AWL_SANDBOX_HIDE=os.path.join(drop, "secret.env"), VISUAL=ed)
+    out = [b""]
+    pid = f = None
+
+    def start(*args):
+        nonlocal pid, f
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL, *args], kenv)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+        out[0] = b""
+        until("› ")
+        quiet()
+
+    def stop():
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 1 << 20)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def quiet(t=0.3):
+        until("\0never", t)
+
+    def last():
+        return [m["content"] for m in json.loads(open(lg).readlines()[-1])["messages"] if m["role"] == "user"][-1]
+
+    def count():
+        return len(open(lg).readlines()) if os.path.exists(lg) else 0
+
+    def keys(*ks):
+        """What the screen got for the last of `ks`, without its escape sequences."""
+        for k in ks:
+            quiet(0.1)
+            out[0] = b""
+            os.write(f, k.encode() if isinstance(k, str) else k)
+            quiet()
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\r", "")
+
+    def send():
+        n = count()
+        out[0] = b""
+        os.write(f, b"\r")
+        until("ANSWER-")
+        until(" step", 2)
+        quiet(0.2)
+        return last() if count() == n + 1 else f"{count() - n} requests"
+
+    def pasted(s):
+        return "\x1b[200~" + s.replace("\n", "\r") + "\x1b[201~"
+
+    log = "\n".join("log line %02d" % i for i in range(84))
+    chip = "[pasted text 1 · 84 lines · 1,007 characters]"
+    try:
+        start()
+        s = keys("before ", pasted(log), " after")
+        check("a long paste is one chip, the words around it stay", f"› before {chip} after" in s and "log line" not in s, s)
+        check("... a line says how to look at it", "Tab opens the pasted text · Backspace removes it" in s, s)
+        s = keys("\t")
+        check("... Tab opens it in place", f"{chip}\n  log line 00\n  log line 01" in s and "Tab closes it" in s, s)
+        s = keys("\x1b[B", "\x1b[B", "NEW ", "\t")
+        check("... it can be edited there, and Tab closes it again", "› before [pasted text 1 · 84 lines · 1,011 characters] after" in s and "log line" not in s, s)
+        keys("\t", "\x1b[B", "\x1b[B", *["\x1b[3~"] * 4, "\t")
+        want = "before " + log + " after"
+        u = send()
+        check("the request holds the text where the chip stood", u == want, u[:200])
+        s = keys(pasted(log), " x ", pasted("a\n" * 11), "\x1b[D")
+        check("two chips, numbered", "› [pasted text 1 · 84 lines · 1,007 characters] x [pasted text 2 · 11 lines · 22 characters]" in s, s)
+        s = keys("\x1b[C", "\x7f")
+        check("Backspace removes a chip whole", "› [pasted text 1 · 84 lines · 1,007 characters] x \n" in s, s)
+        u = send()
+        check("... and only it; the text exactly as pasted", u == log + " x", u[-60:])
+        check("after sending the chip stands in the conversation", "› [pasted text 1 · 84 lines · 1,007 characters] x" in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace"), out[0][:300])
+        s = keys("\x1b[A", "\t")
+        check("↑ brings the chip back, Tab opens it", "log line 00" in s, s)
+        s = keys("\x15", "\x0b", "\x03", pasted("one\ntwo"))
+        check("a short paste stays text", "› one\n  two\n" in s and "pasted text" not in s, s)
+        keys("\x03")
+        s = keys("before ", pasted(log), "\x07")
+        check("Ctrl-G writes the whole text, and the chip is there again", open(os.path.join(d, "seen")).read() == "before " + log and "› BEFORE " + chip in s, s)
+        u = send()
+        check("... with what the editor changed", u == "BEFORE " + log, u[:80])
+
+        big = "\n".join("row %05d of a very large paste" % i for i in range(400))
+        s = keys(pasted(big))
+        check("a very large paste: one line says so and offers a file", "the pasted text would take about 15% of the context" not in s and "Tab opens" in s, s)
+        keys("\x03")
+        big = "\n".join("row %05d of a very large paste" % i for i in range(1200))
+        s = keys("sum up ", pasted(big))
+        check("... over a quarter of the context it does", "the pasted text would take about 46% of the context · Ctrl-F keeps it as a file" in s, s)
+        s = keys("\x06")
+        m = re.search(r"› sum up \[pasted text · 1,200 lines · 38,399 characters · saved in (/tmp/awl-\d+-\d+\.txt); read it in parts\]", s.replace("\n  ", ""))
+        check("Ctrl-F keeps it as a file, and the prompt says where", m is not None and open(m[1]).read() == big and os.stat(m[1]).st_mode & 0o777 == 0o600, s)
+        u = send()
+        check("... the request names the file, not the text", m is not None and u == f"sum up [pasted text · 1,200 lines · 38,399 characters · saved in {m[1]}; read it in parts]", u[:200])
+
+        plain, odd, shot = (os.path.join(drop, n) for n in ("plain.txt", "it's \"q\" $x.txt", "my shot.png"))
+        s = keys("read ", pasted(re.sub(r"([ '\"$])", r"\\\1", odd) + "\n" + plain + "\n"), "now")
+        check("dropped files show by name", "› read [file it's \"q\" $x.txt] [file plain.txt] now" in s and "Tab leaves only its path" in s, s)
+        u = send()
+        check("... and are attached", u == f'read {odd} {plain} now\n\n<file path="{odd}">\nbeta\n</file>\n\n<file path="{plain}">\nalpha\n</file>', u)
+        s = keys(pasted("'" + shot + "' "))
+        check("a dropped image shows as one", "› [image my shot.png] " in s, s)
+        u = send()
+        check("... and goes as an image", isinstance(u, list) and u[0]["text"] == f"{shot}\n\n[image 1] is {shot}" and u[1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode(), str(u)[:300])
+        s = keys(pasted(plain + "\n"), "\t")
+        check("Tab leaves the plain path", f"› {plain} \n" in s, s)
+        u = send()
+        check("... and nothing is attached", u == plain, u)
+        for name, why in (("big.log", "too large to attach"), ("bin.dat", "not a text file"), ("dir", "a folder"), ("secret.env", "hidden by AWL_SANDBOX_HIDE")):
+            s = keys("\x03", pasted(os.path.join(drop, name)))
+            check(f"dropped {name}: its path, and why", f"{name}: {why}; its path is in the prompt" in s and f"› {os.path.join(drop, name)} \n" in s, s)
+        keys("\x03")
+        s = keys(pasted(f"see {plain} please"))
+        check("a path among other pasted text stays text", f"› see {plain} please\n" in s, s)
+        s = keys("\x03", pasted(os.path.join(drop, "none.txt")))
+        check("a path of no file stays text", f"› {drop}/none.txt\n" in s, s)
+        s = keys("\x03", "!cat ", pasted(plain))
+        check("a path pasted in a ! line stays text", f"› !cat {plain}\n" in s, s)
+        keys("\x03")
+        while count() < 14:
+            keys("n")
+            send()
+        os.write(f, b"go\r")
+        until("sleep 4")
+        s = keys("look: ", pasted(log))
+        check("a paste while awl works: a chip, and Tab shows it", chip in s and "pasted text folded · Tab shows it" in s, s)
+        s = keys("\t")
+        check("... Tab prints it", "log line 00\nlog line 01" in s, s)
+        s = keys(pasted(log), "\x7f")
+        check("... Backspace removes a chip whole", "look: " + chip in s and "text 2" not in s, s)
+        os.write(f, b"\r")
+        until("ANSWER-END")
+        until(" step", 2)
+        check("... and the queued message holds it", last() == "look: " + log, last()[:80])
+        s = keys("\x1b", "\x1b", "\r")
+        check("/rewind gives the chip back", "› look: " + chip in s, s)
+        stop()
+        kept = [x for x in glob.glob(os.path.join(d, "state", "**"), recursive=True) if os.path.isfile(x)]
+        check("no marker byte in a request or in a file awl wrote", len(kept) > 1 and not [x for x in kept + [lg] if re.search(rb"[\xfb-\xff]", open(x, "rb").read())], kept)
+        start("--full")
+        s = keys("before ", pasted(log), " after")
+        check("--full: the chip and its hint", f"before {chip} after" in s and "Tab opens the pasted text" in s, s)
+        s = keys("\r")
+        until(" step", 3)
+        check("--full: the chip joins the conversation", last() == want, last()[:80])
+    finally:
+        stop()
+        srv_p.kill()
+
+
+paste_chips()
+
+
 def skill_anywhere():
     """A loaded skill's name works anywhere in the prompt; pasted and attached text never loads one."""
     d = tempfile.mkdtemp()

@@ -2456,14 +2456,13 @@ pub fn userEcho(text: []const u8) void {
     put(accent());
     put("› ");
     put(reset());
-    var shown = @import("buf.zig").Buf.init(text.len);
+    var shown = @import("buf.zig").Buf.init(text.len * 2 + 4096);
     defer shown.free();
-    prompts.addShown(&shown, text);
-    var it = std.mem.splitScalar(u8, shown.items(), '\n');
-    var first = true;
+    _ = prompts.folded(text, 0, &shown);
+    var it = std.mem.splitScalar(u8, prompts.plain(shown.items()), '\n');
+    put(it.first());
     while (it.next()) |l| {
-        if (!first) put("\n  ");
-        first = false;
+        put("\n  ");
         put(l);
     }
     put("\n");

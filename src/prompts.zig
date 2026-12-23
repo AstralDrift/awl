@@ -102,6 +102,11 @@ pub var skills_used = Buf.init(1 << 16);
 pub var writer: enum { person, argument, model } = .person;
 
 pub const pasted_slash: u8 = 0xFF;
+pub const chip_file: u8 = 0xFB;
+pub const chip_open: u8 = 0xFC;
+pub const chip_end: u8 = 0xFD;
+pub const chip_shut: u8 = 0xFE;
+const chip_starts = [_]u8{ chip_file, chip_open, chip_shut };
 const blank = " \t\r\n";
 const closing = ".,;:!?)";
 
@@ -109,7 +114,7 @@ pub const Mention = struct { start: usize, end: usize, skill: ?usize };
 
 fn isBlank(c: u8) bool {
     return switch (c) {
-        ' ', '\t', '\r', '\n' => true,
+        ' ', '\t', '\r', '\n', chip_file...chip_shut => true,
         else => false,
     };
 }
@@ -140,7 +145,9 @@ fn codeEnd(text: []const u8, tick: usize) usize {
     const fenced = run >= 3;
     var at = open;
     while (at < text.len) : (at += 1) {
-        if (text[at] == '`') {
+        if (isChip(text[at])) {
+            at = chipEnd(text, at) - 1;
+        } else if (text[at] == '`') {
             const end = ticksEnd(text, at);
             if (end - at == run or (fenced and end - at > run)) return end;
             at = end - 1;
@@ -158,6 +165,10 @@ pub const Mentions = struct {
             const i = self.at;
             if (self.text[i] == '`') {
                 self.at = codeEnd(self.text, i);
+                continue;
+            }
+            if (isChip(self.text[i])) {
+                self.at = chipEnd(self.text, i);
                 continue;
             }
             self.at += 1;
@@ -189,15 +200,196 @@ pub fn holdAsPasted(text: []u8, before: []const u8) void {
 }
 
 pub fn plain(text: []u8) []u8 {
-    std.mem.replaceScalar(u8, text, pasted_slash, '/');
-    return text;
+    var n: usize = 0;
+    for (text) |c| {
+        if (c >= chip_file and c < pasted_slash) continue;
+        text[n] = if (c == pasted_slash) '/' else c;
+        n += 1;
+    }
+    return text[0..n];
 }
 
 pub fn addShown(out: *Buf, text: []const u8) void {
     const from = out.len;
     out.add(text);
-    _ = plain(out.items()[from..]);
+    out.truncate(from + plain(out.items()[from..]).len);
 }
+
+pub fn isChip(c: u8) bool {
+    return c == chip_file or c == chip_open or c == chip_shut;
+}
+
+pub fn chipEnd(text: []const u8, start: usize) usize {
+    return if (std.mem.indexOfScalarPos(u8, text, start, chip_end)) |i| i + 1 else text.len;
+}
+
+pub fn chipStart(text: []const u8, end: usize) usize {
+    return std.mem.lastIndexOfAny(u8, text[0..end], &chip_starts) orelse end - 1;
+}
+
+pub fn isLong(text: []const u8) bool {
+    return countLines(text) > 10 or countChars(text) > 1000;
+}
+
+fn countLines(text: []const u8) usize {
+    return std.mem.count(u8, text, "\n") + @intFromBool(!std.mem.endsWith(u8, text, "\n"));
+}
+
+fn countChars(text: []const u8) usize {
+    var n: usize = 0;
+    for (text) |c| n += @intFromBool(c & 0xC0 != 0x80);
+    return n;
+}
+
+fn addCount(out: *Buf, n: usize) void {
+    if (n < 1000) return out.print("{d}", .{n});
+    addCount(out, n / 1000);
+    out.byte(',');
+    for ([_]usize{ 100, 10, 1 }) |unit| out.byte('0' + @as(u8, @intCast(n / unit % 10)));
+}
+
+pub fn addSize(out: *Buf, text: []const u8) void {
+    const lines = countLines(text);
+    addCount(out, lines);
+    out.add(if (lines == 1) " line · " else " lines · ");
+    addCount(out, countChars(text));
+    out.add(" characters");
+}
+
+pub fn isImagePath(w: []const u8) bool {
+    for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".webp", ".gif" }) |e| {
+        if (w.len > e.len and std.ascii.endsWithIgnoreCase(w, e)) return true;
+    }
+    return false;
+}
+
+pub fn folded(text: []const u8, cur: usize, out: *Buf) usize {
+    var at: ?usize = null;
+    var i: usize = 0;
+    var number: usize = 0;
+    while (std.mem.indexOfAnyPos(u8, text, i, &chip_starts)) |start| {
+        if (cur <= start and at == null) at = out.len + cur - i;
+        out.add(text[i..start]);
+        i = chipEnd(text, start);
+        const held = text[start + 1 .. @max(start + 1, i - @intFromBool(text[i - 1] == chip_end))];
+        out.byte(chip_shut);
+        if (text[start] == chip_file) {
+            out.add(if (isImagePath(held)) "[image " else "[file ");
+            out.add(std.fs.path.basename(held));
+        } else {
+            number += 1;
+            out.print("[pasted text {d} · ", .{number});
+            addSize(out, held);
+        }
+        out.add("]\xfd");
+        if (text[start] != chip_open) {
+            if (cur < i and at == null) at = out.len;
+            continue;
+        }
+        out.add("\n\xfc");
+        if (cur < i and at == null) at = out.len + cur - start - 1;
+        out.add(held);
+        out.print("\xfd\n\xfe[end of pasted text {d}]\xfd", .{number});
+    }
+    defer out.add(text[i..]);
+    return at orelse out.len + cur - i;
+}
+
+pub const Line = struct {
+    text: []u8,
+    len: *usize,
+    cur: *usize,
+
+    pub fn splice(self: Line, a: usize, b: usize, with: []const u8) void {
+        const end = a + with.len;
+        const tail = self.len.* - b;
+        if (end + tail > self.text.len) return;
+        @memmove(self.text[end .. end + tail], self.text[b..self.len.*]);
+        @memcpy(self.text[a..end], with);
+        self.len.* = end + tail;
+    }
+
+    pub fn pasteStart(self: Line) ?usize {
+        const i = std.mem.lastIndexOfAny(u8, self.text[0..self.cur.*], &(chip_starts ++ [_]u8{chip_end})) orelse return null;
+        return if (self.text[i] == chip_shut) i else null;
+    }
+
+    pub fn settle(self: Line) void {
+        if (self.pasteStart()) |start| {
+            if (isLong(self.text[start + 1 .. self.cur.*])) {
+                self.splice(self.cur.*, self.cur.*, "\xfd");
+                self.cur.* += 1;
+            } else {
+                self.splice(start, start + 1, "");
+                self.cur.* -= 1;
+            }
+        }
+        settlePaste(self.text[0..self.len.*]);
+    }
+
+    pub fn chip(self: Line) ?[2]usize {
+        const text = self.text[0..self.len.*];
+        var found: ?[2]usize = null;
+        var i: usize = 0;
+        while (std.mem.indexOfAnyPos(u8, text, i, &chip_starts)) |start| {
+            i = chipEnd(text, start);
+            found = .{ start, i };
+            if (i >= self.cur.*) break;
+        }
+        return found;
+    }
+
+    pub fn toggle(self: Line) bool {
+        const c = self.chip() orelse return false;
+        const start = &self.text[c[0]];
+        self.cur.* = c[1];
+        switch (start.*) {
+            chip_shut => {
+                start.* = chip_open;
+                self.cur.* = c[0] + 1;
+            },
+            chip_open => start.* = chip_shut,
+            else => {
+                self.splice(c[1] - 1, c[1], "");
+                self.splice(c[0], c[0] + 1, "");
+                self.cur.* -= 2;
+            },
+        }
+        return true;
+    }
+};
+
+pub const Words = struct {
+    text: []const u8,
+    buf: []u8,
+    at: usize = 0,
+
+    pub fn next(self: *Words) ?[]const u8 {
+        while (self.at < self.text.len and isBlank(self.text[self.at])) self.at += 1;
+        if (self.at == self.text.len) return null;
+        var n: usize = 0;
+        var quote: u8 = 0;
+        while (self.at < self.text.len) : (self.at += 1) {
+            var c = self.text[self.at];
+            if (quote == 0 and isBlank(c)) break;
+            if (c == quote) {
+                quote = 0;
+                continue;
+            }
+            if (quote == 0 and (c == '\'' or c == '"')) {
+                quote = c;
+                continue;
+            }
+            if (c == '\\' and quote != '\'' and self.at + 1 < self.text.len) {
+                self.at += 1;
+                c = self.text[self.at];
+            }
+            if (n < self.buf.len) self.buf[n] = c;
+            n += 1;
+        }
+        return self.buf[0..@min(n, self.buf.len)];
+    }
+};
 
 pub const Painter = struct {
     names: Mentions,
@@ -229,7 +421,7 @@ pub fn paint(out: *Buf, text: []const u8, from: usize, accent: []const u8, after
     var painter = Painter{ .names = .{ .text = text }, .accent = accent, .after = after };
     for (text[from..], from..) |c, i| {
         painter.at(i, out);
-        out.byte(if (c == pasted_slash) '/' else c);
+        if (c < chip_file) out.byte(c) else if (c == pasted_slash) out.byte('/');
     }
     painter.at(text.len, out);
 }
@@ -240,7 +432,7 @@ pub fn skillsStarting(text: []const u8, cursor: usize, found: *[skills.capacity]
     if (start == 0 or start == cursor or text[start] != '/' or text[0] == '!') return found[0..0];
     if (cursor < text.len and !isBlank(text[cursor])) return found[0..0];
     var in_code = false;
-    for (text[0..start]) |c| in_code = if (c == '`') !in_code else in_code and c != '\n';
+    for (text[0..start]) |c| in_code = if (c == '`') !in_code else in_code and c != '\n' and c != chip_end;
     if (in_code) return found[0..0];
     const name = text[start + 1 .. cursor];
     var n: usize = 0;
@@ -299,7 +491,7 @@ fn addBlocks(text: []const u8, from: usize, out: *Buf) error{Refused}!void {
 
 pub fn withSkills(text: []const u8, out: *Buf) error{Refused}![]const u8 {
     try addBlocks(text, 0, out);
-    if (skills_used.len == 0 and std.mem.indexOfScalar(u8, text, pasted_slash) == null) return text;
+    if (skills_used.len == 0 and std.mem.indexOfAny(u8, text, &(chip_starts ++ [_]u8{pasted_slash})) == null) return text;
     var rest = text;
     var it = Mentions{ .text = text };
     if (it.next()) |m| if (m.start == 0 and (m.end == text.len or isBlank(text[m.end]))) {
@@ -364,7 +556,7 @@ pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) err
         try addBlocks(text, end, out);
         const at = out.len;
         expand(s.body, std.mem.trim(u8, text[end..], " \t\n"), out);
-        _ = plain(out.items()[at..]);
+        out.truncate(at + plain(out.items()[at..]).len);
         desc.add(s.description);
         return if (builtIn(name, raw.items())) .builtin else .prompt;
     }
@@ -808,4 +1000,100 @@ test "profiles: a tool's description is replaced and escaped; the rest is untouc
     try std.testing.expect(overrideTool(&j, 1, "read", "New \"two\"\nlines."));
     try std.testing.expectEqualStrings("x[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"New \\\"two\\\"\\nlines.\",\"parameters\":{}}},{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run.\",\"parameters\":{}}}]", j.items());
     try std.testing.expect(!overrideTool(&j, 1, "agent", "x"));
+}
+
+test "pasted text: long ones become a chip, and the request holds them exactly" {
+    const t = std.testing;
+    var mem: [8192]u8 = undefined;
+    const ten = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10";
+    const x1000 = "\u{e9}" ** 1000;
+    const cases = [_]struct { paste: []const u8, shown: []const u8 }{
+        .{ .paste = "one line", .shown = "fix one line now" },
+        .{ .paste = ten, .shown = "fix " ++ ten ++ " now" },
+        .{ .paste = ten ++ "\n11", .shown = "fix \xfe[pasted text 1 · 11 lines · 23 characters]\xfd now" },
+        .{ .paste = x1000, .shown = "fix " ++ x1000 ++ " now" },
+        .{ .paste = x1000 ++ "y", .shown = "fix \xfe[pasted text 1 · 1 line · 1,001 characters]\xfd now" },
+    };
+    for (cases) |c| {
+        var len: usize = 0;
+        var cur: usize = 0;
+        const line = Line{ .text = &mem, .len = &len, .cur = &cur };
+        line.splice(0, 0, "fix  now");
+        cur = 4;
+        line.splice(4, 4, "\xfe");
+        line.splice(5, 5, c.paste);
+        cur = 5 + c.paste.len;
+        line.settle();
+        var out = Buf.init(16 << 10);
+        defer out.free();
+        const at = folded(mem[0..len], cur, &out);
+        try t.expectEqualStrings(c.shown, out.items());
+        try t.expectEqualStrings(" now", out.items()[at..]);
+        out.reset();
+        addShown(&out, mem[0..len]);
+        try t.expect(std.mem.startsWith(u8, out.items(), "fix ") and std.mem.endsWith(u8, out.items(), " now"));
+        try t.expectEqualStrings(c.paste, out.items()[4 .. out.len - 4]);
+    }
+}
+
+test "pasted text: a chip opens and closes in place, a file gives its path back" {
+    const t = std.testing;
+    var mem: [256]u8 = undefined;
+    var len: usize = 0;
+    var cur: usize = 0;
+    const line = Line{ .text = &mem, .len = &len, .cur = &cur };
+    line.splice(0, 0, "a \xfel1\nl2\xfd b \xfb/x/my shot.png\xfd c");
+    cur = 9;
+    var out = Buf.init(4096);
+    defer out.free();
+    _ = folded(mem[0..len], cur, &out);
+    try t.expectEqualStrings("a \xfe[pasted text 1 · 2 lines · 5 characters]\xfd b \xfe[image my shot.png]\xfd c", out.items());
+    try t.expect(line.toggle());
+    out.reset();
+    const at = folded(mem[0..len], cur, &out);
+    try t.expectEqualStrings("a \xfe[pasted text 1 · 2 lines · 5 characters]\xfd\n\xfcl1\nl2\xfd\n\xfe[end of pasted text 1]\xfd b \xfe[image my shot.png]\xfd c", out.items());
+    try t.expect(std.mem.startsWith(u8, out.items()[at..], "l1\nl2"));
+    try t.expect(line.toggle());
+    try t.expectEqualStrings("a \xfel1\nl2\xfd b \xfb/x/my shot.png\xfd c", mem[0..len]);
+    cur = len;
+    try t.expect(line.toggle());
+    try t.expectEqualStrings("a \xfel1\nl2\xfd b /x/my shot.png c", mem[0..len]);
+    cur = 0;
+    line.splice(0, len, "plain");
+    try t.expect(!line.toggle());
+}
+
+test "pasted text: a skill's name in a chip is text, one typed after it is not" {
+    const t = std.testing;
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-test-chips-{d}", .{std.os.linux.getpid()});
+    const names = [_][]const u8{ "tdd", "b" };
+    try testSkills(dir, &names);
+    defer dropTestSkills(dir, &names);
+    var out = Buf.init(16 << 10);
+    defer out.free();
+    const text = "see \xfe\xfftdd ` x\xfd/b now";
+    const sent = try withSkills(text, &out);
+    try t.expect(std.mem.startsWith(u8, sent, "<skill name=\"b\""));
+    try t.expect(std.mem.endsWith(u8, sent, "</skill>\n\nsee /tdd ` x/b now"));
+    try t.expectEqual(1, std.mem.count(u8, sent, "<skill name="));
+}
+
+test "a dropped path: what each terminal writes for it" {
+    const t = std.testing;
+    const cases = [_]struct { in: []const u8, want: []const u8 }{
+        .{ .in = "/tmp/f/with\\ space.txt\n", .want = "/tmp/f/with space.txt|" },
+        .{ .in = "/tmp/f/it\\'s\\ \\\"q\\\"\\ \\$x.txt\n/b\n", .want = "/tmp/f/it's \"q\" $x.txt|/b|" },
+        .{ .in = "/tmp/f/plain.txt '/tmp/f/it'\\''s \"q\" $x.txt' ", .want = "/tmp/f/plain.txt|/tmp/f/it's \"q\" $x.txt|" },
+        .{ .in = "/a 'open", .want = "/a|open|" },
+        .{ .in = "  ", .want = "" },
+    };
+    for (cases) |c| {
+        var b: [256]u8 = undefined;
+        var got = Buf.init(4096);
+        defer got.free();
+        var it = Words{ .text = c.in, .buf = &b };
+        while (it.next()) |w| got.print("{s}|", .{w});
+        try t.expectEqualStrings(c.want, got.items());
+    }
 }
