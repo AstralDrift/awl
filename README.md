@@ -18,7 +18,7 @@ awl used 11% fewer output tokens and 7% less model time in that run.
 
 You need Linux (x86_64 or aarch64) and
 [bubblewrap](https://github.com/containers/bubblewrap), which most distributions package as
-`bubblewrap`. WSL and macOS are not maintained.
+`bubblewrap`. On Ubuntu, see [docs/ubuntu.md](docs/ubuntu.md). WSL and macOS are not maintained.
 
 Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
 
@@ -124,8 +124,8 @@ the session file sees them.
 
 If bubblewrap is missing or cannot start, awl refuses the model's commands instead of running
 them unprotected, and `awl -p` stops before it starts (exit 2) and says why. In a benchmark or CI
-container, see [Running awl in a benchmark or CI container](docs/safety.md#running-awl-in-a-benchmark-or-ci-container). Ubuntu 24.04 blocks bubblewrap until you change one system setting. That fix,
-every rule and its limits, and where each one is tested are in [docs/safety.md](docs/safety.md).
+container, see [Running awl in a benchmark or CI container](docs/safety.md#running-awl-in-a-benchmark-or-ci-container). Ubuntu 24.04 needs one set-up step, and 26.04 none: [docs/ubuntu.md](docs/ubuntu.md).
+Every rule and its limits, and where each one is tested are in [docs/safety.md](docs/safety.md).
 
 ## What awl saves
 

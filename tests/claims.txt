@@ -320,3 +320,5 @@ src/sandbox.zig | ".config/mise/conf.d/a.toml", ".config/mise.toml" | write/edit
 tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project that is the home folder: pinning the folder around .config/mise.toml uncovers no secret
 tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does
 tests/e2e.sh | its command line shows no prompt, so pkill -f with a word of the task leaves it running | awl blanks the prompt on its own command line, so a pkill -f with a word of the task does not match awl
+.github/workflows/ci.yml | awl's sandbox suites, the protection still on | awl's sandbox works on Ubuntu 24.04 and 26.04 with their AppArmor protection on and Ubuntu's own bubblewrap profile
+tests/nosandbox.sh | blocked by Ubuntu's AppArmor: awl names the set-up page | where Ubuntu blocks bubblewrap, the refusal names docs/ubuntu.md
