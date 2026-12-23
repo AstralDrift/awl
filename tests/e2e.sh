@@ -1,6 +1,11 @@
 #!/bin/bash
-# End-to-end checks against tests/fake_sse.py (no GPU). Usage: tests/e2e.sh [path/to/awl]
+# End-to-end checks against tests/fake_sse.py (no GPU). Usage: tests/e2e.sh [path/to/awl [PART]]
+# Without PART: everything, in order. CI runs the parts as jobs at the same time:
+#   core  every check in this file but the TUI's    tui1, tui2  the halves of tests/tui.py (tests/tui_part.py)
+# tests/parts_test.sh (in lint) fails when a check here is in no part.
 set -u
+PART=${2:-all}
+case $PART in all | core | tui1 | tui2) ;; *) echo "e2e: no part '$PART' (core, tui1, tui2)" >&2; exit 2 ;; esac
 AWL=$(realpath "${1:-zig-out/bin/awl}")
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
@@ -8,7 +13,7 @@ W=$(mktemp -d)
 # names devices as stat does not
 mkdir -p "$HERE/../.zig-cache"
 D=$(mktemp -d "$HERE/../.zig-cache/e2e.XXXXXX")
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W" "$D"; [ -n "${ended:-}" ] || { echo "FAIL e2e.sh ended before its last line"; exit 1; }' EXIT
 export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
@@ -25,6 +30,7 @@ skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run
 
 . "$HERE/lib.sh"
 
+if [ "$PART" = all ] || [ "$PART" = core ]; then # to `fi # core`; not indented, to keep the file's history
 # 1. streaming in every transfer mode and split size
 echo '[{"content":"héllo ✓ there"}]' >"$W/hi.json"
 for m in "chunked 0" "chunked 1" "chunked 7" "length 3" "close 2"; do
@@ -397,11 +403,11 @@ stop
 # change is made while the model answers request 2, as from an editor.
 mkdir -p "$W/rc"
 edit_at() { # edit_at N TEXT FILE: FILE holds TEXT once the server has request N (its reply takes longer)
-  (for _ in $(seq 500); do [ "$(wc -l <"$LOG")" -ge "$1" ] && break; sleep 0.02; done; printf '%s\n' "$2" >"$3") &
+  (for _ in $(seq 500); do [ "$(wc -l <"$LOG")" -ge "$1" ] && break; sleep 0.02; done; printf '%s\n' "$2" >"$3"; touch "$3.changed") &
 }
 cat >"$W/rc.json" <<'EOF2'
 [{"tool_calls":[{"name":"read","arguments":{"path":"a.py"}},{"name":"read","arguments":{"path":"b.py"}}]},
- {"delay":0.8,"tool_calls":[{"name":"bash","arguments":{"command":"echo 1"}},{"name":"bash","arguments":{"command":"echo 2"}}]},
+ {"delay":0.8,"tool_calls":[{"name":"bash","arguments":{"command":"until ls *.changed; do sleep 0.02; done"}},{"name":"bash","arguments":{"command":"echo 2"}}]},
  {"tool_calls":[{"name":"bash","arguments":{"command":"sed -i s/one/two/ b.py"}},{"name":"bash","arguments":{"command":"sh gen.sh"}}]},
  {"tool_calls":[{"name":"read","arguments":{"path":"b.py"}},{"name":"bash","arguments":{"command":"sleep 0.4; echo four >b.py","background":true}},{"name":"bash","arguments":{"command":"sleep 1"}},{"name":"bash","arguments":{"command":"echo 3"}}]},
  {"content":"rc done"}]
@@ -5512,11 +5518,19 @@ kill "$GPID" 2>/dev/null
 rm -rf "${D:?}/quota-cfg"
 stop
 
+fi # core
+
 # 9. interactive TUI through a pty
-python3 "$HERE/tui.py" "$AWL" >"$W/tui.out" 2>&1 && ok "tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "tui" "$(grep FAIL "$W/tui.out" || { echo "no check failed; it ended with:"; tail -n 15 "$W/tui.out"; })"
+if [ "$PART" != core ]; then # every part but core runs its own half of tui.py, and all of it without a PART
+tui=${PART/all/tui}
+python3 "$HERE/tui_part.py" "$AWL" "$PART" >"$W/tui.out" 2>&1 && ok "$tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "$tui" "$(grep FAIL "$W/tui.out" || { echo "no check failed; it ended with:"; tail -n 15 "$W/tui.out"; })"
+fi # tui
+if [ "$PART" = all ] || [ "$PART" = tui2 ]; then
 # type-ahead is echoed as fast during a stream, a tool or a /bg agent as at an idle prompt
 python3 "$HERE/typing_lag.py" "$AWL" --keys 30 --check >"$W/lag.out" 2>&1 && ok "typing lag ($(grep -E '^(stream|tool) ' "$W/lag.out" | awk '{print $1, "p99", $8, "ms"}' | paste -sd, -))" || bad "typing lag" "$(grep -E 'FAIL|setup' "$W/lag.out" || tail -n 8 "$W/lag.out")"
+fi # tui2
 
 echo "e2e: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
+ended=1
 [ $fail -eq 0 ]

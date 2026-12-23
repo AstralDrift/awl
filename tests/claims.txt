@@ -1,6 +1,7 @@
 # Every promise the docs make about the sandbox, and the check that proves it.
 # file | text that must appear in that file (the check) | the promise (docs/safety.md, docs/embedding.md)
 # tests/lint.sh fails when a check named here is gone. Add a line with every new promise.
+.github/workflows/ci.yml | with no set-up and the protection on | Ubuntu 26.04: the sandbox starts with no set-up and the protection on, and its suite passes there
 tests/sandbox.sh | ESCAPED-net | commands have no network
 tests/sandbox.sh | ESCAPED-hostlocal | commands cannot reach the host's localhost
 tests/sandbox.sh | ESCAPED-metadata | commands have no route to the cloud metadata address
