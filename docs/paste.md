@@ -13,8 +13,8 @@ answers with the keys that paste text. awl asks for
   prompt and never sends; a tab is a tab; other control bytes (Ctrl-C, Ctrl-D, backspace, …) are
   dropped; an escape sequence in the text loses its Esc and stays as characters. A line that starts
   with `/` or `!` is not run. Only Enter, pressed after the paste, sends.
-- The same holds while the model or a `!command` works (the text goes to the draft, or to the next prompt), at an
-  `allow? y/n` question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
+- The same holds while the model or a `!command` works (the text goes to the draft under the output, or to the next
+  prompt), at an approval question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
   text filters, nothing is picked) and in the agents view (no letter of it is a key).
 - The markers may arrive cut anywhere across reads, any time apart. A paste that is still arriving
   when a turn ends continues in the prompt.

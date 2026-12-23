@@ -5,7 +5,7 @@ A release is a `vX.Y.Z` tag on a `main` commit that passed CI. The Release workf
 
 ## Verifying a download
 
-Every release after v0.1.0 carries a signed statement (a GitHub artifact attestation) that the
+Every release carries a signed statement (a GitHub artifact attestation) that the
 Release workflow built its binaries from the release's tag. Check yours with the
 [GitHub CLI](https://cli.github.com), logged in (`gh auth login`), with the version and file you
 downloaded:
@@ -16,8 +16,7 @@ downloaded:
       --source-ref refs/tags/vX.Y.Z
 
 The second command exits 0 only if this repository's `release.yml` built that exact file from that
-tag. v0.1.0 was built and published by hand and has no attestation, so the command fails on it;
-check it with `SHA256SUMS` or rebuild it, as below.
+tag.
 
 ## Rebuilding a release
 
@@ -25,14 +24,14 @@ Releases (tags `vX.Y.Z`) attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA
 (`sha256sum` format). These names and that format stay as they are. The bytes depend only on the
 source and the Zig version, so you can rebuild a release and compare:
 
-    git checkout v0.1.0
+    git checkout v0.6.0
     scripts/release.sh    # fetches Zig 0.16.0 from ziglang.org, checks its sha256, runs `zig build release`
     cat zig-out/release/SHA256SUMS
 
 `zig build release` builds both binaries with Zig 0.16.0, ReleaseSmall, `-Dcpu=baseline`, static
 with no libc. That gives the same bytes as `zig build -Dtarget=<arch>-linux -Dcpu=baseline` and as
 a cross build from any host. A plain `zig build` targets your own CPU, so its bytes differ.
-`awl --version` prints the version and commit (`awl 0.1.0 (8d7c9ae)`); without git the build has
+`awl --version` prints the version and commit (`awl X.Y.Z (COMMIT)`); without git the build has
 `(unknown)` in place of the commit, so build from a git checkout of the tag to match. The Release
 workflow builds on x86_64 and arm64 runners and publishes only if all four builds are identical.
 
@@ -54,12 +53,12 @@ first bytes and that its build-id is that hash.
 | `zig build lint` | `zig fmt`, the `== {}` and test-import rules, the Zig version matches in its four places, no arena/LOG.md promise older than two weeks, shellcheck, ruff (pyflakes), actionlint | CI `lint` job; locally, `mise install` gives the pinned tools |
 | `zig build test` | unit tests in Debug (overflow, bounds and `unreachable` checks on) | CI on x86_64 and aarch64 |
 | `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary with no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports size and idle RSS (size is not a gate) | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
-| `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64, aarch64) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 22.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |
-| CI `platforms` job | the sandbox suite as root, on Fedora and on Debian; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand; `arch` runs the sandbox suite on Arch Linux |
+| `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64, aarch64) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 26.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |
+| CI `platforms` job | the sandbox suite as root; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand; `arch` runs the sandbox suite on Arch Linux |
 
 Every push to `main` also uploads `awl-<commit>` (both binaries and `SHA256SUMS`) as a
 workflow artifact, kept 14 days. A nightly scheduled run adds the slow and network-heavy jobs
-(Ubuntu 22.04, every release build, other distributions, Arch) and catches runner image changes.
+(Ubuntu 26.04, every release build, containers, Arch) and catches runner image changes.
 
 ## Cutting a release
 
@@ -69,11 +68,11 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the slow and netwo
 3. Tag that commit and push the tag:
 
        git checkout main && git pull --ff-only
-       git tag -a v0.1.0 -m "awl v0.1.0"
-       git push origin v0.1.0
+       git tag -a vX.Y.Z -m "awl vX.Y.Z"
+       git push origin vX.Y.Z
 
 4. The Release workflow checks the tag against `build.zig.zon`, checks the commit is on
-   `main` and that `lint` and both `test` jobs passed on it, builds both binaries on two
+   `main` and that `lint`, both `test` and `sandbox` jobs and each part of the suite passed on it, builds both binaries on two
    runners, runs the unit tests (a Debug build of the same source) and, against the native
    release binary on each, the end-to-end, embedder-contract and sandbox suites
    (`tests/e2e.sh`, `embed.sh`, `sandbox.sh`, `nosandbox.sh`), and publishes only if all four builds are byte-identical
@@ -102,7 +101,7 @@ path in `release.yml`. `zig build lint` fails until they agree.
 
 These live on GitHub, not in the repo:
 
-- Ruleset for `main`: require a pull request, require the `lint`, `test (ubuntu-24.04)`,
-  `test (ubuntu-24.04-arm)`, `sandbox (ubuntu-24.04)` and `sandbox (ubuntu-24.04-arm)` checks,
-  block force-pushes and deletion.
+- Ruleset for `main`: require a pull request, require the `lint`, `test (ubuntu-24.04)` and
+  `test (ubuntu-24.04-arm)` checks, block force-pushes and deletion. The two `sandbox` jobs are not
+  required for a merge, so look at them before one; the Release workflow's gate does require them.
 - Ruleset for tags `v*`: block deletion and updates, so a published tag cannot move.

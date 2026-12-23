@@ -24,7 +24,7 @@ run() { # run NAME COMMAND...: one line saying how it went; the full output stay
   local name=$1 t0=$SECONDS line
   shift
   if "$@" >"$out/$name.log" 2>&1 </dev/null; then
-    line=$(grep -E '^(LINT PASS|CHECK PASS|(e2e|sandbox|embed|nosandbox): [0-9]+ passed|Build Summary)|tests passed' "$out/$name.log" | tr '\n' ';' | sed 's/;$//; s/;/; /g')
+    line=$(grep -E '^(LINT PASS|CHECK PASS|(e2e|sandbox|embed|nosandbox): [0-9]+ passed|Build Summary)|tests passed|^PUSH CHECK TEST PASS' "$out/$name.log" | tr '\n' ';' | sed 's/;$//; s/;/; /g')
     printf 'ok   %-8s %4d s  %s\n' "$name" $((SECONDS - t0)) "${line:-$(tail -n 1 "$out/$name.log")}"
   else
     printf 'FAIL %-8s %4d s  %s   (full output: %s)\n' "$name" $((SECONDS - t0)) "$*" "$out/$name.log"
@@ -49,8 +49,11 @@ if touched '^(src/|build\.zig|mise\.toml)'; then
 elif touched '^tests/(check|peak)\.sh'; then
   run check zig build check -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh|skills/)'; then
+if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|tui_part|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
+fi
+if touched '^tests/(push_check|push_check_test|attribution)\.sh'; then
+  run hooks bash tests/push_check_test.sh
 fi
 # any src file: the suite takes seconds, and the session view, the skills and the background agents
 # it probes live outside the five files this line used to name

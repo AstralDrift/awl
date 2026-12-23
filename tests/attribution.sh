@@ -6,7 +6,7 @@
 #   the commit-msg hook   tests/attribution.sh --msg FILE   the message and identity about to commit
 #   the pre-push hook     tests/attribution.sh REV...       everything reachable from what is pushed
 #   lint, so CI           tests/attribution.sh              everything reachable from HEAD, every tag
-# tests/attribution.sh --install puts both hooks in this clone (they are shared by its worktrees);
+# tests/attribution.sh --install (tests/push_check.sh) puts both hooks in this clone (they are shared by its worktrees);
 # outside CI the check fails until that is done, or when the installed copy is not this file.
 set -u
 OWN='AstralDrift <190562877+AstralDrift@users.noreply.github.com>'
@@ -36,22 +36,7 @@ identity() { # the identity the next commit here would carry
 
 case "${1:-}" in
 --install)
-  mkdir -p "$hooks"
-  cp tests/attribution.sh "$hooks/attribution.sh" && chmod +x "$hooks/attribution.sh"
-  cat >"$hooks/commit-msg" <<'HOOK'
-#!/bin/sh
-exec "$(dirname "$0")/attribution.sh" --msg "$1"
-HOOK
-  cat >"$hooks/pre-push" <<'HOOK'
-#!/bin/sh
-# stdin: local-ref local-sha remote-ref remote-sha, one line per ref pushed (all zeros: a deletion)
-revs=$(awk '$2 !~ /^0+$/ {print $2}')
-# shellcheck disable=SC2086 # one argument per pushed commit
-[ -z "$revs" ] || exec "$(dirname "$0")/attribution.sh" $revs
-HOOK
-  chmod +x "$hooks/commit-msg" "$hooks/pre-push"
-  echo "attribution: commit-msg and pre-push hooks installed in $hooks"
-  exit 0
+  exec tests/push_check.sh --install # the one installer: both hooks, with the checks a push runs
   ;;
 --msg)
   if grep -inE "$BANNED" "$2"; then bad "the commit message credits someone or carries a tool signature (lines above): remove them"; fi
@@ -82,7 +67,7 @@ while IFS=$'\t' read -r tag tagger; do
 done < <(git for-each-ref refs/tags --format='%(refname:short)%09%(taggername) %(taggeremail)')
 [ "${CI:-}" = true ] || identity
 if [ "${CI:-}" != true ] && [ $# -eq 0 ]; then # the whole-history run, as lint makes it: is this clone guarded?
-  cmp -s tests/attribution.sh "$hooks/attribution.sh" && [ -x "$hooks/commit-msg" ] && [ -x "$hooks/pre-push" ] ||
+  cmp -s tests/attribution.sh "$hooks/awl/attribution.sh" && [ -x "$hooks/commit-msg" ] && [ -x "$hooks/pre-push" ] ||
     bad "the commit-msg and pre-push hooks are missing or out of date in this clone: run tests/attribution.sh --install"
 fi
 [ $rc = 0 ] && echo "attribution: $n commits and every tag name only the project's own identity"
