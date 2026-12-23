@@ -6221,7 +6221,38 @@ def resized_rows():
             check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
 
 
+def others_text():
+    """What a server, an earlier prompt or a command's output says is shown as text: it neither drives the terminal nor
+    passes for what awl itself knows."""
+    bad = '{"error": {"message": "no \\u009b31m such \\u001b]0;T\\u0007 model"}}'
+    t = Asked([{"status": 400, "body": bad}], 24, 100)
+    t.until("FAILED")
+    check("a server's error in JSON does not drive the terminal", b"model error" in t.out and "\u009b".encode() not in t.out and b"\x1b]0;T" not in t.out, t.out[-600:])
+    t.close()
+
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "said"}], open(sp, "w"))
+    srv_o = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    e = dict(env, AWL_URL="http://127.0.0.1:" + srv_o.stdout.readline().decode().strip(), XDG_STATE_HOME=os.path.join(d, "state"))
+    subprocess.run([AWL, "-p", "/x \x1b]0;T\x07 \u009b31m end"], cwd=d, env=e, capture_output=True, timeout=20)
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL, "-c"], e)
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    raw, end = b"", time.time() + 3
+    while time.time() < end:
+        if select.select([f], [], [], 0.05)[0]:
+            raw += os.read(f, 65536)
+    check("a resumed prompt that starts with a slash is echoed as text", raw.count(b"/x ") >= 2 and b"\x1b]0;T" not in raw and "\u009b".encode() not in raw, raw[-900:])
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    srv_o.kill()
+
+
 resized_rows()
+others_text()
 questions()
 question_texts()
 asked_once()

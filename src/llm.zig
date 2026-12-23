@@ -161,6 +161,8 @@ pub var lasting = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
 pub const need_key = "the server wants a key: export AWL_KEY=YOUR_KEY";
 
+const fit = @import("fit.zig");
+
 pub fn said() []const u8 {
     const S = struct {
         var b = Buf.init(4096);
@@ -176,11 +178,8 @@ pub fn said() []const u8 {
     const text = std.mem.trim(u8, @import("agents.zig").unquote(d[i + 1 ..], &m), " \r\n");
     if (text.len == 0) return d;
     S.b.reset();
-    S.b.add(d[0..body]);
-    S.b.add(text);
-    for (S.b.items()[body..]) |*c| if (c.* < ' ') {
-        c.* = ' ';
-    };
+    _ = fit.addRow(&S.b, d[0..body], std.math.maxInt(usize));
+    _ = fit.addRow(&S.b, text, std.math.maxInt(usize));
     if (redact.on) S.b.truncate(redact.scan(S.b.items()).len);
     return S.b.items();
 }
@@ -195,6 +194,7 @@ test "said: the message out of the server's JSON; other text as it is; a key an 
         .{ "HTTP 401: {\"error\": {\"message\": \"Invalid \\\"API\\\" key\", \"code\": 1}}", "HTTP 401: Invalid \"API\" key" },
         .{ "HTTP 500: {\"message\":\"cut off he", "HTTP 500: cut off he" },
         .{ "HTTP 500: {\"message\":\"at line 9\\nbad role\"}", "HTTP 500: at line 9 bad role" },
+        .{ "HTTP 500: {\"message\":\"a\\u009b31m \\u001b]0;T\\u0007b\\u007f\"}", "HTTP 500: a 31m  ]0;T b " },
         .{ "HTTP 502: <html>Bad gateway", "HTTP 502: <html>Bad gateway" },
         .{ "HTTP 400: {\"message\": {\"a\": 1}}", "HTTP 400: {\"message\": {\"a\": 1}}" },
         .{ "HTTP 401: {\"message\": \"bad key ghp\\u005fabcdefghijklmnopqrstuvwxyz0123456789\"}", "HTTP 401: bad key " ++ redact.marker },

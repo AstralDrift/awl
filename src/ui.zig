@@ -3226,7 +3226,9 @@ pub fn userEcho(text0: []const u8) void {
     const text = std.mem.trimEnd(u8, text0, " \n");
     const cmd = text.len > 0 and (text[0] == '/' or text[0] == '!') and std.mem.indexOfScalar(u8, text, '\n') == null;
     if (cmd or !color) {
-        print(" {s}›{s} {s}\n", .{ sty(.live), reset(), text });
+        print(" {s}›{s} ", .{ sty(.live), reset() });
+        putSafe(text);
+        put("\n");
         return flush();
     }
     const w = @min(width() -| 4, 100);

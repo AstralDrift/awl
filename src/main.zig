@@ -398,7 +398,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         if (!ui.oneshot) {
             var tb: [160]u8 = undefined;
             var sb: [16384]u8 = undefined;
-            ui.note("resumed {d} message{s} · {s}", .{ n, if (n == 1) "" else "s", agents.titleOf(p, &tb, &sb) });
+            ui.note("resumed {d} message{s} · {s}", .{ n, if (n == 1) "" else "s", @import("fit.zig").row(agents.titleOf(p, &tb, &sb), tb.len) });
         }
         if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
     } else {
