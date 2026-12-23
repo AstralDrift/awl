@@ -850,10 +850,14 @@ test "thoughtRows: two rows a sentence at most, never wider than asked, under th
 }
 
 var live = false;
-var live_cells: [128]u16 = undefined;
 var live_cur: usize = 0;
+var live_col: usize = 0;
+var live_size = [2]usize{ 0, 0 };
+var live_over = Buf.init(1 << 20);
+var scrolled_off: usize = 0;
 var pending = Buf.init(4 << 20);
 pub var floor: usize = 0;
+var room_above = false;
 var live_t0: u64 = 0;
 pub var step_no: usize = 0;
 pub var draft: []const u8 = ""; // text typed while the agent works (owned by tui)
@@ -868,33 +872,97 @@ fn zoned() bool {
 }
 
 fn liveUp(cols: usize) usize {
-    var n: usize = 0;
-    for (live_cells[0..@min(live_cur, live_cells.len)]) |c| n += rowsNow(c, cols);
-    return @min(if (rewraps == null or rewraps.?) n else live_cur, sys.termRows() -| 1);
+    const h: usize = sys.termRows();
+    const from = if (std.meta.eql(live_size, .{ h, cols })) scrolled_off else 0;
+    return @min(rowsOver(live_over.items()[from..], cols), h -| 1);
+}
+
+fn rowsOver(text: []const u8, cols: usize) usize {
+    var n: usize = if (terminalRewraps()) live_col / @max(cols, 1) else 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| if (it.peek() != null) {
+        n += rowsOf(l, cols);
+    };
+    return n;
+}
+
+fn cursorRow(h: usize) usize {
+    return if (std.meta.eql(window, .{ sys.termRows(), sys.termCols() })) look.cursor_row orelse h -| 1 else h -| 1;
+}
+
+fn cutOff() bool {
+    const cols: usize = sys.termCols();
+    return live and live_size[1] != cols and rowsOver(live_over.items(), cols) > cursorRow(sys.termRows());
+}
+
+fn keepScrolledOff(h: usize, cols: usize) void {
+    if (!std.meta.eql(live_size, .{ h, cols })) {
+        const text = live_over.items();
+        var lost = rowsOver(text, cols) -| cursorRow(h);
+        scrolled_off = 0;
+        while (lost > 0 and scrolled_off < text.len) : (lost -= 1) scrolled_off += rowBytes(text[scrolled_off..], cols);
+        if (scrolled_off > 0 and text[scrolled_off - 1] != '\n') {
+            live_over.truncate(scrolled_off);
+            live_over.byte('\n');
+            scrolled_off += 1;
+        }
+    }
+    live_over.truncate(scrolled_off);
+}
+
+fn rowBytes(s: []const u8, cols: usize) usize {
+    const l = s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
+    const k = if (terminalRewraps()) @max(clipCells(l, cols), @min(l.len, 1)) else l.len;
+    return if (k == l.len and k < s.len) k + 1 else k;
+}
+
+fn terminalRewraps() bool {
+    if (rewraps == null) rewraps = sys.getenv("TMUX") != null or (sys.getenv("XTERM_VERSION") == null and !std.mem.eql(u8, sys.getenv("TERM") orelse "", "linux"));
+    return rewraps.?;
 }
 
 pub fn rowsNow(c: usize, cols: usize) usize {
-    if (rewraps == null) rewraps = sys.getenv("TMUX") != null or (sys.getenv("XTERM_VERSION") == null and !std.mem.eql(u8, sys.getenv("TERM") orelse "", "linux"));
-    if (!rewraps.?) return 1;
+    if (!terminalRewraps()) return 1;
     return @max(std.math.divCeil(usize, c, @max(cols, 1)) catch 1, 1);
+}
+
+fn rowsOf(l: []const u8, cols: usize) usize {
+    var n: usize = 1;
+    var at = rowBytes(l, cols);
+    while (at < l.len) : (n += 1) at += rowBytes(l[at..], cols);
+    return n;
 }
 
 var rewraps: ?bool = null;
 
-test "liveUp: a row wider than the window now takes several" {
+test "liveUp: a row wider than the window now takes several; what the terminal scrolled off comes back with a larger window" {
     defer {
-        live_cur = 0;
+        live_col = 0;
+        live_size = .{ 0, 0 };
+        scrolled_off = 0;
+        live_over.truncate(0);
         rewraps = null;
     }
     rewraps = true;
-    live_cur = 2;
-    live_cells[0..3].* = .{ 99, 0, 10 };
+    live_over.truncate(0);
+    live_over.add("x" ** 99 ++ "\n\n");
     try tt.expectEqual(@as(usize, 2), liveUp(100));
     try tt.expectEqual(@as(usize, 3), liveUp(60));
     try tt.expectEqual(@as(usize, 4), liveUp(40));
-    try tt.expectEqual(@as(usize, 23), liveUp(1)); // not above the top of the window
+    try tt.expectEqual(@as(usize, 23), liveUp(1));
+    live_col = 50;
+    try tt.expectEqual(@as(usize, 5), liveUp(40));
+    live_col = 0;
+    try tt.expectEqual(@as(usize, 3), rowsOf("漢" ** 49, 49));
+    try tt.expectEqual(@as(usize, 2), rowsOf("\x1b[1m" ++ "漢" ** 49 ++ "\x1b[0m", 50));
+    keepScrolledOff(3, 40);
+    try tt.expectEqualStrings("x" ** 80 ++ "\n", live_over.items());
+    live_size = .{ 24, 40 };
+    live_over.add("new\n");
+    try tt.expectEqual(@as(usize, 1), liveUp(40));
+    try tt.expectEqual(@as(usize, 2), liveUp(100));
     rewraps = false;
-    try tt.expectEqual(@as(usize, 2), liveUp(40));
+    try tt.expectEqual(@as(usize, 2), liveUp(39));
 }
 
 pub fn clearUp(b: *Buf, up: usize) void {
@@ -962,17 +1030,38 @@ fn later() void {
 const resize_ns = 300 * std.time.ns_per_ms;
 var window = [2]usize{ 0, 0 };
 var window_at: u64 = 0;
+const answer_ns = 150 * std.time.ns_per_ms;
+var cursor_at: ?u64 = null;
+
+pub fn askCursor() void {
+    window = .{ sys.termRows(), sys.termCols() };
+    cursor_at = sys.nowNs();
+    sys.show(sys.stdout, look.cursorQuestion());
+}
+
+pub fn cursorDue() bool {
+    const at = cursor_at orelse return false;
+    return look.cursor_row == null and sys.nowNs() < at + answer_ns;
+}
 
 fn frame() void {
     const now = sys.nowNs();
     const size = [2]usize{ sys.termRows(), sys.termCols() };
-    if (window[1] > 0 and !std.meta.eql(size, window)) window_at = now;
+    if (window[1] > 0 and !std.meta.eql(size, window)) {
+        window_at = now;
+        cursor_at = null;
+    }
     window = size;
-    if (!live or !busy or now >= window_at + resize_ns or pending.len > pending.cap / 2) return frameNow();
+    if (!live or !busy or pending.len > pending.cap / 2) return frameNow();
+    const moving = now < window_at + resize_ns;
+    if (!moving) {
+        if (std.meta.eql(live_size, size)) return frameNow();
+        if (cursor_at == null) askCursor() else if (!cursorDue()) return frameNow();
+    }
     stash(sys.stdout);
     if (!zoned()) return;
     sys.settle = &frame;
-    sys.settle_at = window_at + resize_ns;
+    sys.settle_at = if (moving) window_at + resize_ns else cursor_at.? + answer_ns;
 }
 
 fn frameNow() void {
@@ -988,8 +1077,13 @@ fn frameNow() void {
     const done = if (std.mem.lastIndexOfScalar(u8, p, '\n')) |i| i + 1 else 0;
     sceneEnd();
     var it = std.mem.splitScalar(u8, p[0..done], '\n');
+    if (live and live_size[1] != w + 1) {
+        const cut_off = cutOff();
+        room_above = room_above or cut_off;
+        floor = if (cut_off) h else if (room_above) liveUp(w + 1) + 2 else 0;
+    }
     var printed: usize = 0;
-    while (it.next()) |l| printed += rowsNow(cellsOf(l), w + 1);
+    while (it.next()) |l| printed += rowsOf(l, w + 1);
     floor -|= printed - 1;
 
     zone.truncate(0);
@@ -1019,13 +1113,18 @@ fn frameNow() void {
         if (up > 0) o.print("\x1b[{d}A", .{up});
         o.byte('\r');
     }
+    if (live and done == 0) keepScrolledOff(h, w + 1) else {
+        scrolled_off = 0;
+        live_over.truncate(0);
+    }
     live = busy;
     if (busy) {
         o.add("\x1b[0m\x1b[?7l");
         var rows: usize = 0;
         it = std.mem.splitScalar(u8, zone.items(), '\n');
         const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| (h -| 1);
-        var was = std.mem.splitScalar(u8, if (done == 0 and up > 0 and skip == 0 and std.meta.eql(zone_size, .{ h, w })) zone_was.items() else "", '\n');
+        const same = done == 0 and up > 0 and skip == 0 and std.meta.eql(zone_size, .{ h, w });
+        var was = std.mem.splitScalar(u8, zone_was.items(), '\n');
         zone_size = if (skip == 0) .{ h, w } else .{ 0, 0 };
         var closed = true;
         var i: usize = 0;
@@ -1034,16 +1133,26 @@ fn frameNow() void {
             o.add(if (rows > 0) "\r\n" else "");
             const ends = std.mem.endsWith(u8, r, "0m");
             const own = ends or std.mem.indexOfScalar(u8, r, 0x1b) == null;
-            const old = was.next();
+            const old = if (same) was.next() else null;
             if (!closed or !own or old == null or it.peek() == null or !std.mem.eql(u8, r, old.?)) {
                 o.add("\x1b[K");
                 o.add(r);
             }
             closed = ends or closed and own;
-            if (rows < live_cells.len) live_cells[rows] = @intCast(@min(cellsOf(r), std.math.maxInt(u16)));
             rows += 1;
         }
         live_cur = @min(cur[0] -| skip, rows - 1);
+        live_col = @min(cur[1], w);
+        live_size = .{ h, w + 1 };
+        cursor_at = null;
+        look.cursor_row = null;
+        it = std.mem.splitScalar(u8, zone.items(), '\n');
+        for (0..skip) |_| _ = it.next();
+        for (0..live_cur) |_| {
+            const l = it.next() orelse break;
+            live_over.add(l[0..clipCells(l, w + 1)]);
+            live_over.byte('\n');
+        }
         o.add("\x1b[J\x1b[?7h");
         if (rows - 1 > live_cur) o.print("\x1b[{d}A", .{rows - 1 - live_cur});
         o.byte('\r');
@@ -1080,7 +1189,17 @@ pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
     }
     const n = std.mem.count(u8, foot.items(), "\n") + 1;
     const gap_ = @intFromBool(h > 11 and have + n < h and (above != .blank or b.len > 0));
-    for (0..@max(gap_, @min(rows, h) -| (have + n))) |_| b.byte('\n');
+    const spare = @min(rows, h) -| (have + n + gap_);
+    room_above = room_above and spare > 0;
+    if (room_above) {
+        var x = Buf.init(b.len + 16);
+        defer x.free();
+        x.add(b.items());
+        b.truncate(0);
+        for (0..spare) |_| b.byte('\n');
+        b.add(x.items());
+    }
+    for (0..gap_ + if (room_above) 0 else spare) |_| b.byte('\n');
     const first = std.mem.count(u8, b.items(), "\n");
     b.add(foot.items());
     return .{ first + @intFromBool(prompted), col };
@@ -2323,7 +2442,7 @@ const Change = struct {
             .rows = rows,
             .cols = cols,
             .whole = whole,
-            .fill = screen.on or capture != null or c.asked,
+            .fill = spacesFill(),
             .first = c.first,
             .color = color,
             .masked_file = if (redact.on) c.masked.items() else null,
@@ -3085,10 +3204,18 @@ pub fn answered() void {
     flush();
 }
 
+fn spacesFill() bool {
+    return screen.on or capture != null;
+}
+fn tintRest(b: *Buf, n: usize) void {
+    if (n == 0) return;
+    if (spacesFill()) for (0..n) |_| b.byte(' ') else b.print("\x1b[{d}X", .{n});
+}
+
 fn askRow(b: *Buf, s: []const u8, role: look.Role, tint: look.Tint, w: usize) void {
     b.print("{s}▌{s}", .{ look.on(.you, tint, .{}), look.on(role, tint, .{ .bold = tint == .ask_head }) });
     b.add(s);
-    if (look.tinted(tint)) for (0..ledger.measure(w + 1) -| (cellsOf(s) + 1)) |_| b.byte(' ');
+    if (look.tinted(tint)) tintRest(b, ledger.measure(w + 1) -| (cellsOf(s) + 1));
     b.print("{s}\n", .{reset()});
 }
 
@@ -3150,7 +3277,8 @@ fn askMake(q: *Question, w: usize) bool {
     q.form = .none;
     q.tall = false;
     if (w < 11 or b.len == b.cap) return false;
-    if (!q.printed) for ([_]Form{ .roomy, .tight }) |f| if (q.above + keyRowCount(q, w, f) + 5 <= h) {
+    const room = if (question != null and cutOff()) h - h / 4 else h;
+    if (!q.printed) for ([_]Form{ .roomy, .tight }) |f| if (q.above + keyRowCount(q, w, f) + 5 <= room) {
         q.form = f;
         return false;
     };
@@ -3255,7 +3383,7 @@ pub fn userEcho(text0: []const u8) void {
                     put("  ");
                     put(fit.row(p, w));
                     const pad = widest + 2 - n;
-                    if (look.tinted(.user)) if (screen.on or capture != null) {
+                    if (look.tinted(.user)) if (spacesFill()) {
                         for (0..pad) |_| put(" ");
                     } else print("\x1b[{d}X", .{pad});
                     put(reset());

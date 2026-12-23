@@ -183,6 +183,8 @@ pub fn tinted(t: Tint) bool {
 
 const ask = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c";
 pub var waiting = false;
+pub var cursor_row: ?usize = null;
+var cursor_asks: usize = 0;
 var asked = false;
 var part: [96]u8 = undefined;
 var part_n: usize = 0;
@@ -200,8 +202,33 @@ pub fn question() []const u8 {
     return ask;
 }
 
+pub fn cursorQuestion() []const u8 {
+    cursor_row = null;
+    cursor_asks += 1;
+    return "\x1b[6n";
+}
+
+fn cursorAnswer(s: []const u8) ?usize {
+    var n = [2]usize{ 0, 0 };
+    var k: usize = 0;
+    for (s[2..], 2..) |c, i| switch (c) {
+        '0'...'9' => n[k] = @min(n[k] * 10 + (c - '0'), 9999),
+        ';' => if (k == 0) {
+            k = 1;
+        } else return 0,
+        'R' => {
+            if (k == 0 or n[0] == 0) return 0;
+            cursor_asks -= 1;
+            if (cursor_asks == 0) cursor_row = n[0] - 1;
+            return i + 1;
+        },
+        else => return 0,
+    };
+    return if (s.len > 2) null else 0;
+}
+
 pub fn take(b: []u8, n0: usize) usize {
-    if (!asked) return n0;
+    if (!asked and cursor_asks == 0) return n0;
     var n = n0;
     if (part_n > 0) {
         const k = @min(b.len - n, part_n);
@@ -233,6 +260,7 @@ pub fn take(b: []u8, n0: usize) usize {
 fn answer(s: []const u8) ?usize {
     if (s.len < 2) return 0;
     if (s[1] == '[') {
+        if (cursor_asks > 0 and s.len > 2 and s[2] != '?') return cursorAnswer(s);
         if (!waiting) return 0;
         if (s.len > 2 and s[2] != '?') return 0;
         if (s.len == 2) return 0;
@@ -279,6 +307,26 @@ pub fn pretend(b: ?Rgb, f: Rgb) void {
     truecolor = b != null;
     bg = b;
     fg = f;
+}
+
+test "the cursor's row: only the answer to the last question counts, and none is left in the keys" {
+    const t = std.testing;
+    defer cursor_row = null;
+    var b: [256]u8 = undefined;
+    const S = struct {
+        fn keys(o: []u8, s: []const u8) []const u8 {
+            @memcpy(o[0..s.len], s);
+            return o[0..take(o, s.len)];
+        }
+    };
+    try t.expectEqualStrings("\x1b[3;1R", S.keys(&b, "\x1b[3;1R"));
+    _ = cursorQuestion();
+    _ = cursorQuestion();
+    try t.expectEqualStrings("a\x1b[Ab", S.keys(&b, "a\x1b[A\x1b[3;1Rb"));
+    try t.expectEqual(@as(?usize, null), cursor_row);
+    try t.expectEqualStrings("", S.keys(&b, "\x1b[12"));
+    try t.expectEqualStrings("y", S.keys(&b, ";40Ry"));
+    try t.expectEqual(@as(?usize, 11), cursor_row);
 }
 
 test "answers are taken out of the keys, also in pieces; the last one ends the wait" {

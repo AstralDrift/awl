@@ -860,6 +860,8 @@ fn askUser() tools.Answer {
             if (size != null and !screen.on) {
                 var w = [1]linux.pollfd{.{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 }};
                 while (sys.check(linux.poll(&w, 1, 300)) catch 0 > 0) sys.drainResize();
+                ui.askCursor();
+                while (ui.cursorDue()) if (keyWaits(20) and !dropKeys()) break;
                 _ = dropKeys();
                 now = .{ sys.termRows(), sys.termCols() };
             }
@@ -955,11 +957,17 @@ fn askUser() tools.Answer {
 
 const quiet_ns = std.time.ns_per_s;
 
+fn keyWaits(ms: i32) bool {
+    var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
+    const n = sys.check(linux.poll(&p, 1, ms)) catch return false;
+    return n > 0;
+}
+
 /// Read and drop what is waiting on stdin; true when there was something.
 fn dropKeys() bool {
     var got = false;
     var b: [1024]u8 = undefined;
-    while (http.wait(sys.stdin, 0) catch false) {
+    while (keyWaits(0)) {
         const n = readKeys(&b) catch 0;
         if (n == 0) break;
         keylog(b[0..n]);
