@@ -28,7 +28,9 @@ os.environ["XDG_RUNTIME_DIR"] = W  # awl writes nothing to the real /run/user/UI
 
 
 def check(name, cond, detail=""):
+    """One line, whatever the detail holds: e2e.sh shows the lines with FAIL in them, and a screen's text was cut at its first newline."""
     global fails
+    detail = repr(detail) if isinstance(detail, str) else detail
     print(("ok   " if cond else "FAIL ") + name + ("" if cond else f": {detail}"))
     fails += 0 if cond else 1
 
@@ -2344,14 +2346,14 @@ def think_levels():
     """The thinking view: `full` prints every thought into the scrollback and keeps it after the reply, with the
     timer and the typed draft under the line being written; `off` prints none, Ctrl-O while it thinks switches
     peek to full, /think last shows the turn's thoughts, and a long one stays inside the full screen."""
-    d = tempfile.mkdtemp()
+    d = tempfile.mkdtemp(prefix="ta1_")  # looks like a word of the thoughts: awl writes the folder's name in the terminal title
     first = " ".join("ta%d" % i for i in range(60))
     second = " ".join("tb%d" % i for i in range(60))
     sp = os.path.join(d, "s.json")
     json.dump([{"reasoning": first, "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}], "pace": 0.01},
                {"reasoning": second, "content": "levels done", "pace": 0.01}], open(sp, "w"))
     words = set(first.split()) | set(second.split())
-    strip = lambda b: re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace"))
+    strip = lambda b: re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace"))  # titles too
     for view in ("full", "off", "ctrl-o"):
         srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
         port_t = srv_t.stdout.readline().decode().strip()
