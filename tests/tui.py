@@ -4024,6 +4024,177 @@ def skill_anywhere():
 skill_anywhere()
 
 
+def typed_while_busy():
+    """What a person types during a turn is sent or run, in the order it was typed, whatever kind it is; a byte 0xFF
+    stays itself (U+FFFD in a request) and the mark of a pasted slash leaves awl nowhere; edited pasted text loads no skill."""
+    csi = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+    d = tempfile.mkdtemp()
+    home = os.path.join(d, "home")
+    block = {}
+    for name in ("tdd", "tidy"):
+        p = os.path.join(home, ".agents", "skills", name)
+        os.makedirs(p)
+        open(os.path.join(p, "SKILL.md"), "w").write(f"---\nname: {name}\ndescription: about {name}\n---\n{name} body\n")
+        block[name] = f'<skill name="{name}" location="{p}/SKILL.md">\nReferences are relative to {p}.\n\n{name} body\n</skill>\n\n'
+    open(os.path.join(d, "raw.txt"), "wb").write(b"r\xffw /tdd\n")
+    ed = os.path.join(d, "ed")
+    open(ed, "w").write(f'#!/bin/sh\ncat "$1" >>{d}/edited; sed -i "s/src//" "$1"\n')
+    os.chmod(ed, 0o755)
+    bindir = os.path.join(d, "bin")
+    os.makedirs(bindir)
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
+    open(os.path.join(d, "clip"), "wb").write(png)
+    open(os.path.join(bindir, "wl-paste"), "w").write(f'#!/bin/sh\nif [ "$1" = --list-types ]; then echo image/png; else cat {d}/clip; fi\n')
+    os.chmod(os.path.join(bindir, "wl-paste"), 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))
+    busy = {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 2"}}]}
+    everything = [b""]
+    n_run = [0]
+
+    class Run:
+        def __init__(s, turns, **more):
+            n_run[0] += 1
+            s.state = os.path.join(d, "state%d" % n_run[0])
+            sp, s.log = s.state + ".json", s.state + ".jsonl"
+            json.dump(turns + [{"content": "ANSWER"}] * 20, open(sp, "w"))
+            s.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", s.log], stdout=subprocess.PIPE)
+            e = dict(env, XDG_STATE_HOME=s.state, XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_SANDBOX="off", HOME=home, AWL_WELCOME="off", VISUAL=ed, WAYLAND_DISPLAY="wayland-test", AWL_TOOL_DIR=bindir,
+                     AWL_URL="http://127.0.0.1:" + s.srv.stdout.readline().decode().strip(), **more)
+            s.pid, s.f = pty.fork()
+            if s.pid == 0:
+                os.chdir(d)
+                os.execve(AWL, [AWL], e)
+            fcntl.ioctl(s.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 160, 0, 0))
+            s.out = b""
+            s.until("\u203a ")
+
+        def until(s, pat, t=8.0):
+            end = time.time() + t
+            while pat.encode() not in s.out and time.time() < end:
+                if select.select([s.f], [], [], 0.05)[0]:
+                    try:
+                        got = os.read(s.f, 1 << 20)
+                    except OSError:
+                        break
+                    s.out += got
+                    everything[0] += got
+            return pat.encode() in s.out
+
+        def type(s, *keys):
+            for k in keys:
+                os.write(s.f, k if isinstance(k, bytes) else k.encode())
+                s.until("\0never", 0.08)
+
+        def go(s):
+            """Start a turn that runs a command for a second."""
+            s.out = b""
+            s.type("go", "\r")
+            s.until("sleep 2")
+
+        def requests(s, n, t=10.0):
+            end = time.time() + t
+            while time.time() < end and (not os.path.exists(s.log) or len(open(s.log).readlines()) < n):
+                s.until("\0never", 0.05)
+            s.until("\0never", 0.4)
+            return [json.loads(l)["messages"] for l in open(s.log)] if os.path.exists(s.log) else []
+
+        def users(s, n):
+            r = s.requests(n)
+            return [m["content"] for m in r[-1] if m["role"] == "user"] if len(r) == n else ["%d requests" % len(r)]
+
+        def shown(s):
+            return csi.sub(b"", s.out).decode("utf-8", "replace").replace("\r", "")
+
+        def history(s):
+            p = glob.glob(os.path.join(s.state, "**", "*history*"), recursive=True)
+            return open(p[0], "rb").read() if p else b""
+
+        def close(s):
+            try:
+                os.kill(s.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(s.pid, 0)
+            os.close(s.f)
+            s.srv.kill()
+
+    def paste(b):
+        return b"\x1b[200~" + b + b"\x1b[201~"
+
+    s = Run([])
+    n = [0]
+
+    def ask(*keys):
+        s.type(*keys)
+        s.type("\r")
+        n[0] += 1
+        return s.users(n[0])[-1]
+    u = ask("@raw.txt with /tidy")
+    check("a byte 0xFF in an attached file is U+FFFD in the request, as without a skill", u == block["tidy"] + '@raw.txt with /tidy\n\n<file path="raw.txt">\nr\ufffdw /tdd\n</file>', ascii(u))
+    u = ask("@raw.txt alone")
+    check("... and without one", u == '@raw.txt alone\n\n<file path="raw.txt">\nr\ufffdw /tdd\n</file>', ascii(u))
+    u = ask(b"t\xffd /tidy ", paste(b"p\xffd /x"))
+    check("a byte 0xFF typed or pasted is U+FFFD, a pasted slash a slash", u == block["tidy"] + "t\ufffdd /tidy p\ufffdd /x", ascii(u))
+    left = b"\x1b[H" + b"\x1b[3~" * 3
+    u = ask(paste(b"src/tdd"), left)
+    check("a pasted path cut down to a skill's name stays text", u == "/tdd" and "pasted, so left as text: /tdd\n" in s.shown(), u)
+    u = ask(paste(b"see src/tdd now"), b"\x07")
+    check("... cut in the editor (Ctrl-G) too", u == "see /tdd now", u)
+    check("... whose file held a slash, no mark", b"see src/tdd now" in open(os.path.join(d, "edited"), "rb").read() and b"\xff" not in open(os.path.join(d, "edited"), "rb").read())
+    ask(paste(b"src/tdd"))
+    u = ask(b"\x1b[A", left)
+    check("... recalled with the up arrow and cut", u == "/tdd", u)
+    s.out = b""
+    s.type(paste(b"/tddx"), "\r")
+    s.until("unknown command /tddx")
+    u = ask(b"\x1b[A", "\x7f")
+    check("... or an unknown command, recalled and cut", u == "/tdd", u)
+    u = ask(paste(b"see src/tdd"), "\x01", "/tidy ")
+    check("... and a typed name before it still loads its skill", u == block["tidy"] + "see src/tdd", u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type(paste(b"src/tdd"), "\x03")
+    s.until("interrupted")
+    s.type(left, "\r")
+    u = s.users(2)
+    check("text pasted during a turn, given back by Ctrl-C and cut: stays text", u[-1].endswith("/tdd") and "tdd body" not in u[-1], u)
+    s.close()
+
+    # a background agent: the prompt and a message to it, with pasted names
+    s = Run([{"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 4"}}]}])
+    s.type("/bg wait /tidy ", paste(b"src/x /tdd"), "\r")
+    u = s.users(1)
+    check("/bg: the typed skill goes, the pasted name stays text", u == [block["tidy"] + "wait /tidy src/x /tdd"], u)
+    args = b""
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            a = open(p, "rb").read()
+        except OSError:
+            continue
+        args += a if a.startswith(b"awl\0--bg") else b""
+    check("... with neither the prompt nor a mark in its command line", b"--typed" in args and b"tidy" not in args and b"\xff" not in args, args)
+    s.type(b"\x1b[D")
+    s.until("agents & sessions", 2)
+    s.type("k", "m", "more /tdd and ", paste(b"/tidy a/b"), "\r")
+    s.until("sent \u00b7")
+    box = [open(p, "rb").read() for p in glob.glob(os.path.join(s.state, "**", "*.inbox"), recursive=True)]
+    check("a message to a background agent: its file holds what the model gets, no mark", len(box) == 1 and (block["tdd"] + "more /tdd and /tidy a/b").encode() in box[0] and b"\xff" not in box[0], (box, s.shown()[-1500:]))
+    u = s.users(2)
+    check("... and the model gets that", u[-1] == block["tdd"] + "more /tdd and /tidy a/b", u[-1])
+    s.close()
+
+    files = [x for x in glob.glob(os.path.join(d, "state*", "**"), recursive=True) + glob.glob(os.path.join(d, "state*.jsonl")) if os.path.isfile(x)]
+    marks = [x for x in files if b"\xff" in open(x, "rb").read().replace(b"r\xffw /tdd", b"")]  # (raw.txt's own byte: the session view holds the file as it is)
+    at = everything[0].find(b"\xff")
+    check("no mark of a pasted slash on the screen, in a request or in a file awl wrote", at < 0 and len(everything[0]) > 10000 and len(files) > 10 and not marks,
+          (everything[0][max(at - 80, 0):at + 40], len(files), marks))
+
+
+typed_while_busy()
+
+
 def context_prompt():
     """/context names the system prompt in use: built-in, or each file with its size."""
     d = tempfile.mkdtemp()

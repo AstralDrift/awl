@@ -164,6 +164,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var cont = false;
     var idle = false;
     var bg = false;
+    var typed = false;
     var want_model: ?[]const u8 = null;
     var json = false;
     var skip_perms = false;
@@ -212,6 +213,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             tui.start_full = true;
         } else if (eq(u8, a, "--bg")) {
             bg = true;
+        } else if (eq(u8, a, "--typed")) {
+            typed = true;
         } else if (eq(u8, a, "--trust")) {
             trust = true;
         } else if (eq(u8, a, "--sub")) {
@@ -232,7 +235,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
 
     var stdin_b = Buf.init(1 << 30);
-    if (tools.subagent and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
+    if ((tools.subagent or typed) and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
         while (true) {
             const dst = stdin_b.extend(1 << 16);
             const n = sys.read(0, dst) catch 0;
@@ -240,6 +243,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             if (n == 0) break;
         }
         if (stdin_b.len > 0) prompt = stdin_b.items();
+        if (typed) _ = linux.ftruncate(0, 0);
     }
     if ((bg or json or tools.subagent) and prompt == null) {
         sys.writeAll(sys.stderr, usage) catch {};
@@ -398,13 +402,17 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var desc = bufm.Buf.init(4096);
     const p = prompt orelse "";
     const prompts = @import("prompts.zig");
+    prompts.marked = prompt == null or typed;
     if (prompt != null) prompts.writer = if (tools.subagent) .model else .argument;
     const kind = if (p.len > 1 and p[0] == '/') (prompts.expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch die("{s}", .{prompts.skill_refusal.items()})) else null;
     const sent = if (kind != null) ex.items() else prompts.withSkills(p, &ex) catch die("{s}", .{prompts.skill_refusal.items()});
     if (!bg and !json) agent.noteSkills();
     if (prompt != null and !bg and !tools.subagent) sandboxGate(json);
     agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
-    if (bg) return background(sent);
+    if (bg) {
+        prompts.writer = .sent;
+        return background(sent);
+    }
     if (prompt != null) {
         defer agents.end(); // a subagent's status file goes when it does
         const t0 = sys.nowNs();

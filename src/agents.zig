@@ -205,19 +205,21 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
 /// Start a detached background agent in this folder on `prompt`; it continues the session
 /// at `resume_path` when given. It uses the current model and mode.
 pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mode: []const u8) bool {
-    var pb = Buf.init(prompt.len + 1);
-    defer pb.free();
-    pb.add(prompt);
-    pb.byte(0);
+    const memfd = linux.memfd_create("prompt", linux.MFD.CLOEXEC);
+    if (linux.errno(memfd) != .SUCCESS) return false;
+    const pf: sys.fd_t = @intCast(memfd);
+    defer sys.close(pf);
+    sys.writeAll(pf, prompt) catch return false;
+    _ = linux.lseek(pf, 0, linux.SEEK.SET);
     var rb: [600]u8 = undefined;
     var ce: ChildEnv = .{};
     const env = childEnv(&ce, model, mode, false) orelse return false;
-    var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "-p", @ptrCast(pb.items().ptr), null, null, null, null };
-    var an: usize = 4;
+    var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "--typed", null, null, null, null, null };
+    var an: usize = 3;
     if (resume_path) |r| {
-        argv[4] = "-r";
-        argv[5] = (std.fmt.bufPrintZ(&rb, "{s}", .{r}) catch return false).ptr;
-        an = 6;
+        argv[3] = "-r";
+        argv[4] = (std.fmt.bufPrintZ(&rb, "{s}", .{r}) catch return false).ptr;
+        an = 5;
     }
     if (@import("skills.zig").project_trusted) argv[an] = "--trust"; // the agent sees the skills this awl does
     const pid = linux.fork();
@@ -230,7 +232,7 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
     _ = linux.setsid(); // no terminal: closing this one leaves the agent running
     if (linux.fork() != 0) linux.exit(0);
     const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-    _ = linux.dup2(@intCast(devnull), 0);
+    _ = linux.dup2(pf, 0);
     _ = linux.dup2(@intCast(devnull), 1);
     _ = linux.dup2(@intCast(devnull), 2);
     sys.unblockAll();
@@ -323,7 +325,7 @@ pub fn bgAsk() tools.Answer {
     }
 }
 
-var inbox_mem = Buf.init(4 << 20);
+var inbox_mem = Buf.init(64 << 20);
 
 /// --bg: messages sent from the dashboard, taken before the next step.
 pub fn bgSteer() ?[]const u8 {

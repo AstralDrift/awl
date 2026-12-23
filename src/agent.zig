@@ -919,11 +919,7 @@ pub fn rewind(i: usize) void {
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
-fn addUser(marked: []const u8, by: []const u8) void {
-    var unmarked = Buf.init(marked.len);
-    defer unmarked.free();
-    prompts.addShown(&unmarked, marked);
-    const text = unmarked.items();
+fn addUser(text: []const u8, by: []const u8) void {
     withhold(&pending_note); // notices of what ended, from more than one place
     var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64 + image.partsLen());
     defer m.free();
@@ -941,7 +937,7 @@ fn addUser(marked: []const u8, by: []const u8) void {
         pending_note.add(keep.items());
         mode_note = "";
     }
-    var shown: []const u8 = text;
+    var shown = text;
     if (pending_note.len > 0) {
         pending_note.add("\n\n");
         pending_note.add(text);
@@ -3690,13 +3686,13 @@ test "the record of files read goes with the messages: a rewind and /new, not a 
     }
 }
 
-test "a request never carries the marker of a pasted slash" {
+test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not UTF-8" {
     const n = n_msgs;
     const len = msgs.len;
-    addUser("see \xfftmp \xff", "awl");
+    addUser("see \xfftmp \xfe", "awl");
     defer {
         n_msgs = n;
         msgs.truncate(len);
     }
-    try std.testing.expect(std.mem.endsWith(u8, message(n), "see /tmp /\"}"));
+    try std.testing.expect(std.mem.endsWith(u8, message(n), "see \u{FFFD}tmp \u{FFFD}\"}"));
 }

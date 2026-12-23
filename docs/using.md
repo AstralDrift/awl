@@ -229,7 +229,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   stay text. At the very start a command or saved prompt of that name wins; `/skill:NAME` is always
   the skill. An unknown `/skill:NAME` is not sent: awl says so and gives you the text back.
 - **Pasted text never loads a skill.** A name in a paste stays text and is not highlighted, also when
-  you recall the prompt with ↑ before you leave awl (the history file does not keep what was pasted), and a line says so after you send; type the name to use the skill. An
+  you edit it (a pasted path cut down to `/tdd`) or recall the prompt with ↑ before you leave awl (the history
+  file and `/rewind` do not know what was pasted), and a line says so after you send; type the name to use the skill. An
   attached `@file` never loads one either. This needs a terminal that marks its pastes
   ([docs/paste.md](paste.md)); without the marks a paste counts as typed.
 - What is sent: the skill's text as written, `$1` and `$ARGUMENTS` included, without front matter, in a

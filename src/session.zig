@@ -939,6 +939,7 @@ pub fn loadHistory(out: *Buf) void {
         got += n;
     }
     out.truncate(out.len - (dst.len - got));
+    _ = @import("prompts.zig").foreign(out.items());
     if (from > 0) { // drop the partial first entry
         const items = out.items();
         const z = std.mem.indexOfScalar(u8, items, 0) orelse return out.truncate(0);

@@ -181,7 +181,9 @@ fn fullDraw() void {
             var st = d.len -| (w -| 4);
             while (st < d.len and (d[st] & 0xC0) == 0x80) st += 1;
             ui.draftRow(&b, st, "");
-            cursor = .{ n, 2 + (std.unicode.utf8CountCodepoints(d[st..]) catch d.len - st) };
+            var col: usize = 2;
+            for (d[st..]) |c| col += @intFromBool((c & 0xC0) != 0x80);
+            cursor = .{ n, col };
         }
         S.cut(&b, &ends, &n);
     }
@@ -642,7 +644,6 @@ fn runAgent(ed: *Editor) void {
     ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
     ed.in_i = 0;
     if (!ed.pasting) paste = .{};
-    if (!ed.pasting) prompts.settlePaste(ed.text[0..n]);
     replay_n = 0;
     q_n = 0;
     q_count = 0;
@@ -987,11 +988,9 @@ fn key(c: u8) void {
         if (paste.feed(c)) |t| {
             const from = draft_n;
             addDraft(t);
+            _ = prompts.foreign(draft_mem[from..draft_n]);
             std.mem.replaceScalar(u8, draft_mem[from..draft_n], '/', prompts.pasted_slash);
-        } else {
-            ta_paste = false;
-            prompts.settlePaste(draft_mem[0..draft_n]);
-        }
+        } else ta_paste = false;
         return;
     }
     switch (esc) {
@@ -1061,7 +1060,7 @@ fn key(c: u8) void {
                 addDraft(" ");
             }
         },
-        else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{c}),
+        else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{if (c == prompts.pasted_slash) 0xFE else c}),
     }
 }
 
@@ -1243,16 +1242,19 @@ fn noteRefused() void {
 
 fn allowCommand(text: []u8) void {
     const at = std.mem.indexOfNone(u8, text, " \t\r\n") orelse return;
-    if (text[at] != prompts.pasted_slash) return;
-    text[at] = '/';
-    if (!commandWins(text[at..])) text[at] = prompts.pasted_slash;
+    if (text[at] == prompts.pasted_slash and startsCommand(text[at..])) text[at] = '/';
+}
+
+fn startsCommand(text: []const u8) bool {
+    if (text[0] != '/' and text[0] != prompts.pasted_slash) return false;
+    return prompts.mentionAt(text, 0) == null or commandWins(text);
 }
 
 fn commandWins(text: []const u8) bool {
     const word = text[0 .. std.mem.indexOfAny(u8, text, " \t\n") orelse text.len];
-    if (word.len < 2 or word[0] != '/') return false;
-    for (commands) |c| if (std.mem.eql(u8, c.name, word)) return true;
-    for ([_][]const u8{ "/clear", "/exit", "/online", "/offline" }) |c| if (std.mem.eql(u8, c, word)) return true;
+    if (word.len < 2 or (word[0] != '/' and word[0] != prompts.pasted_slash) or std.mem.startsWith(u8, word[1..], "skill:")) return false;
+    for (commands) |c| if (std.mem.eql(u8, c.name[1..], word[1..])) return true;
+    for ([_][]const u8{ "clear", "exit", "online", "offline" }) |c| if (std.mem.eql(u8, c, word[1..])) return true;
     var saved = Buf.init(1 << 20);
     defer saved.free();
     return prompts.load(agent.projectRoot(session.start_cwd), word[1..], &saved);
@@ -2327,6 +2329,7 @@ fn plain() u8 {
     var chunk: [65536]u8 = undefined;
     while (true) {
         const n = sys.read(sys.stdin, &chunk) catch 0;
+        _ = prompts.foreign(chunk[0..n]);
         if (n > 0) buf.add(chunk[0..n]);
         while (std.mem.indexOfScalar(u8, buf.items(), '\n') orelse (if (n == 0 and buf.len > 0) buf.len else null)) |i| {
             const text = std.mem.trim(u8, buf.items()[0..i], " \t\r");
@@ -2527,11 +2530,11 @@ const Editor = struct {
                         self.showAll();
                     } else self.leave();
                     const t = self.text[0..self.len];
-                    allowCommand(t);
                     if (std.mem.trim(u8, t, " \n").len > 0) {
                         histPush(&self.hist, t);
                         session.appendHistory(t);
                     }
+                    allowCommand(t);
                     return t;
                 },
                 '\n' => if (!after_cr) self.insert("\n"),
@@ -2783,6 +2786,7 @@ const Editor = struct {
                 n += r;
             }
             while (n > 0 and (self.text[n - 1] == '\n' or self.text[n - 1] == ' ')) n -= 1;
+            _ = prompts.foreign(self.text[0..n]);
             self.len = n;
             self.cur = n;
         }
@@ -2826,7 +2830,6 @@ const Editor = struct {
     fn pasteEnd(self: *Editor) void {
         self.pasting = false;
         self.offering = false;
-        prompts.settlePaste(self.text[0..self.len]);
         if (self.dropped > 0) {
             ui.note("input limit reached: {d} KB of the paste were not added (limit {d} MB)", .{ (self.dropped + 1023) / 1024, input_cap >> 20 });
             self.dropped = 0;
@@ -2840,6 +2843,7 @@ const Editor = struct {
         }
         std.mem.copyBackwards(u8, self.text[self.cur + s.len .. self.len + s.len], self.text[self.cur..self.len]);
         @memcpy(self.text[self.cur .. self.cur + s.len], s);
+        _ = prompts.foreign(self.text[self.cur .. self.cur + s.len]);
         self.len += s.len;
         self.cur += s.len;
     }
@@ -2876,7 +2880,10 @@ const Editor = struct {
     fn complete(self: *Editor) void {
         var s = self.cur;
         while (s > 0 and self.text[s - 1] != ' ' and self.text[s - 1] != '\n') s -= 1;
-        const word = self.text[s..self.cur];
+        var shown = Buf.init(self.cur - s);
+        defer shown.free();
+        prompts.addShown(&shown, self.text[s..self.cur]);
+        const word = shown.items();
         if (s == 0 and word.len > 0 and word[0] == '/') return self.completeCommand(word);
         if (word.len > 0 and word[0] == '/') {
             const was_open = self.offering;
@@ -2885,6 +2892,9 @@ const Editor = struct {
                 self.offer_moved = false;
             }
             self.offering = true;
+            const was = self.text[s];
+            self.text[s] = '/';
+            if (self.offers() == 0) self.text[s] = was;
             if (self.offers() > 0) {
                 if (was_open or self.offers() == 1) _ = self.takeOffer();
                 return;
@@ -3275,7 +3285,7 @@ const Editor = struct {
         var painter = prompts.Painter{ .names = .{ .text = text }, .accent = ui.accent(), .after = "" };
         if (hi == 0 or (std.mem.startsWith(u8, text, "!") and std.mem.indexOfScalar(u8, text, '\n') == null)) {
             painter.names.at = text.len;
-        } else if (!std.mem.startsWith(u8, text, "/skill:") and commandWins(text)) painter.names.at = 1;
+        } else if (commandWins(text)) painter.names.at = 1;
         var i: usize = 0;
         while (i <= self.len) {
             if (b) |o| if (show(row, lo, hi)) painter.at(i, o);

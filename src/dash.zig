@@ -398,7 +398,6 @@ fn spinFrame() []const u8 {
 fn key(k: Key) ?Action {
     if (k == .paste_start or k == .paste_end) {
         pasting = k == .paste_start;
-        if (!pasting) prompts.settlePaste(line_b[0..line_n]);
         return null;
     }
     // pasted text fills an input line; in the list its letters are not keys (y would answer an agent, x stop one)
@@ -575,7 +574,7 @@ fn inputKey(k: Key) ?Action {
                 mode = .list;
                 return null;
             }
-            addInput(if (c == '/' and pasting and (mode == .message or mode == .new_agent)) prompts.pasted_slash else c);
+            addInput(if (c == prompts.pasted_slash) 0xFE else if (c == '/' and pasting and (mode == .message or mode == .new_agent)) prompts.pasted_slash else c);
         },
         .tab => addInput(' '),
         else => {},
@@ -592,7 +591,12 @@ fn addInput(c: u8) void {
     if (line_n < line_b.len) {
         line_b[line_n] = c;
         line_n += 1;
-    }
+    } else flash(true, "the line is full: the rest was not added", .{});
+}
+
+fn notSent(m: Mode, why: []const u8) void {
+    mode = m;
+    flash(true, "{s}; not sent", .{why});
 }
 
 fn submit() ?Action {
@@ -602,11 +606,13 @@ fn submit() ?Action {
     var pb: [600]u8 = undefined;
     const r = selected();
     const agent = @import("agent.zig");
-    if ((m == .message or m == .new_agent) and prompts.refuses(text)) {
-        mode = m;
-        flash(true, "{s}; not sent", .{prompts.skill_refusal.items()});
+    var full = Buf.init(16 << 20);
+    defer full.free();
+    var sent = text;
+    if (m == .message or m == .new_agent) sent = prompts.withSkills(text, &full) catch {
+        notSent(m, prompts.plain(prompts.skill_refusal.items()));
         return null;
-    }
+    };
     switch (m) {
         .list, .search => {},
         .confirm_stop => stopSelected(),
@@ -620,16 +626,16 @@ fn submit() ?Action {
                     c.* = ' ';
                 };
                 pending_until = sys.nowNs() + 6 * std.time.ns_per_s;
-            } else flash(true, "could not start an agent", .{});
+            } else notSent(m, "could not start an agent");
         },
-        .message => if (r) |x| if (text.len > 0) {
+        .message => if (text.len > 0) if (r) |x| {
             const p = x.path(&pb);
             if (x.has_live and x.live.alive and x.live.kind == .bg) {
-                if (agents.sendInbox(p, text)) flash(false, "sent · it reads it before its next step", .{}) else flash(true, "could not send", .{});
+                if (agents.sendInbox(p, sent)) flash(false, "sent · it reads it before its next step", .{}) else notSent(m, "could not reach the agent");
             } else if (agents.spawn(text, p, agent.cfg.model, @tagName(tools.mode))) {
                 flash(false, "◆ continuing “{s}” in the background", .{short(x.title(), 40)});
-            } else flash(true, "could not start an agent", .{});
-        },
+            } else notSent(m, "could not start an agent");
+        } else notSent(m, "no session is selected"),
         .rename => if (r) |x| {
             _ = agents.putSidecar(x.path(&pb), ".title", text);
             rescan();

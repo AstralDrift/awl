@@ -779,6 +779,19 @@ n=$(wc -l <"$LOG")
 err=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /skill:nope, please" 2>&1 >/dev/null | grep -c "no such skill"; echo "rc=${PIPESTATUS[0]}")
 [ "$err" = $'0\nrc=0' ] && [ "$(tail -1 "$LOG" | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["messages"][-1]["content"])')" = "fix it /skill:nope, please" ] && ok "-p with an unknown /skill:NAME in the middle: text, as before" || bad "unknown skill in the middle" "$err"
 n=$((n + 1))
+# a byte 0xFF in -p is itself, U+FFFD in the request: it is no mark of a pasted slash there, with a skill, a saved prompt or neither
+n=$(wc -l <"$LOG")
+for p in $'a\xfftmp \xff/x' $'fix \xffnoname /noname' $'/skill:noname b\xffc' $'/review b\xffc'; do (cd "$W/skp/sub" && "$AWL" --trust -p "$p" >/dev/null 2>&1); done
+(cd "$W/skp/sub" && "$AWL" --trust --bg -p $'bg \xffnoname' >/dev/null 2>&1 </dev/null)
+for _ in $(seq 100); do [ "$(wc -l <"$LOG")" -ge $((n + 5)) ] && break; sleep 0.05; done
+python3 - "$LOG" "$n" <<'PY' && ok "a byte 0xFF in -p and --bg -p is U+FFFD in the request, never a slash" || bad "0xFF in -p" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]):]
+u = [[m for m in x["messages"] if m["role"] == "user"][0]["content"] for x in r]
+want = ["a\ufffdtmp \ufffd/x", "fix \ufffdnoname /noname", "b\ufffdc", "b\ufffdc", "bg \ufffdnoname"]
+assert len(u) == 5 and all(g.endswith(w) for g, w in zip(u, want)) and u[0] == want[0] and u[4] == want[4], [ascii(x[-80:]) for x in u]
+PY
+n=$((n + 5))
 # the repository's /review: not in an untrusted folder (-p, --bg), the built-in runs; with --trust, the file
 (cd "$W/skp/sub" && "$AWL" -p "/review the last commit" >/dev/null 2>&1)
 (cd "$W/skp/sub" && "$AWL" --bg -p "/review in the background" >/dev/null 2>&1 </dev/null)
