@@ -3669,6 +3669,32 @@ got=$(XDG_STATE_HOME=$W/lg/state "$AWL" log -g "$(head -c 257 /dev/zero | tr '\0
 [ "$got" = "awl log: -g takes at most 256 bytes" ] || { u=1; echo "  awl log -g (257 bytes) -> $got"; }
 [ $u = 0 ] && ok "awl log, used wrongly: one line that says what is wrong, exit 2" || bad "awl log usage errors" "see above"
 
+# 8e5c2. what the model was given is recorded, over a run
+# in a folder whose second AGENTS.md is past the 24 KB limit. The user is told
+# of that file, and the request holds what it held before: the first file, and the line that names the second.
+mkdir -p "$W/rv/proj/api" "$W/rv/cfg/awl"
+(cd "$W/rv/proj" && git init -q . && { echo ROOT-RULE; head -c 7000 /dev/zero | tr '\0' a; } >AGENTS.md && head -c 19400 /dev/zero | tr '\0' b >api/AGENTS.md)
+cat >"$W/rv.json" <<'EOF'
+[{"content":"","tool_calls":[{"name":"write","arguments":{"path":"a.sh","content":"exit 3\n"}},{"name":"bash","arguments":{"command":"bash a.sh"}},{"name":"bash","arguments":{"command":"bash a.sh"}}]},
+ {"content":"","tool_calls":[{"name":"edit","arguments":{"path":"a.sh","old_string":"exit 3","new_string":"echo hi"}},{"name":"bash","arguments":{"command":"bash a.sh | cat"}},{"name":"bash","arguments":{"command":"echo x >made.txt; nosuchtool-e2e"}},{"name":"bash","arguments":{"command":"bash a.sh"}},{"name":"write","arguments":{"path":"last.txt","content":"x"}}]},
+ {"content":"done"}]
+EOF
+rvrun() { (cd "$W/rv/proj/api" && AWL_SANDBOX=off XDG_CONFIG_HOME=$W/rv/cfg XDG_STATE_HOME=$W/rv/$1 "$AWL" --trust -p go >/dev/null 2>"$W/rv/err"); }
+serve "$W/rv.json"
+rvrun state
+err=$(cat "$W/rv/err")
+python3 - "$LOG" "$W/rv/state/awl/sessions" "$err" "$W/rv/proj" <<'EOF' && ok "instructions: the start record says what was sent and what was left out; the user is told; the request is as it was" || bad "instructions record" "$err"
+import glob, json, sys
+sysmsg = json.loads(open(sys.argv[1]).readline())["messages"][0]["content"]
+root = sys.argv[4]
+assert f"\n\n# AGENTS.md from {root}\nROOT-RULE\n" in sysmsg and f"\n\n# {root}/api/AGENTS.md skipped (over the 24 KB AGENTS.md budget)\n" in sysmsg and "bbbb" not in sysmsg, sysmsg[-300:]
+assert f"api/AGENTS.md is not sent to the model: over the 24 KB limit for all of them" in sys.argv[3], sys.argv[3]
+recs = [json.loads(l) for l in open(glob.glob(sys.argv[2] + "/*.jsonl")[0])]
+got = [(i["as"], i["file"], i["bytes"], i["state"], i.get("why")) for i in [r for r in recs if r.get("awl") == "start"][0]["instructions"]]
+assert got[0][0] == "system" and got[0][3] == "sent" and got[1:] == [("agents", root + "/AGENTS.md", 7010, "sent", None), ("agents", root + "/api/AGENTS.md", 19400, "out", "over the 24 KB limit for all of them")], got
+EOF
+stop
+
 # 8e5d. a session file from before records still lists, shows (times unknown) and resumes
 mkdir -p "$W/old/state/awl/sessions" "$W/old/proj"
 OLD=$W/old/state/awl/sessions/20261101-120000-4242.jsonl
@@ -3887,7 +3913,7 @@ call = lambda n, a: {"id": "c", "type": "function", "function": {"name": n, "arg
 lines = [
     {"awl": "0.1.0", "model": "m" + E, "cwd": "/p" + E},
     {"awl": "start", "t": "2026-12-12T10:00:00.000Z", "how": "new" + E, "version": E, "commit": E, "pid": 1, "ui": "tui" + E, "endpoint": "http://h" + E,
-     "model": "m" + E, "mode": E, "sandbox": E, "network": E, "git_branch": E, "git_commit": E},
+     "model": "m" + E, "mode": E, "sandbox": E, "network": E, "git_branch": E, "git_commit": E, "instructions": [{"as": "agents", "file": "/A" + E, "bytes": 1, "state": "out", "why": "w" + E}, {"as": "skills", "file": "/s" + E, "bytes": 1, "state": "sent", "found": 1, "listed": 1, "names": "n" + E}]},
     {"awl": "prompt", "t": "2026-12-12T10:00:01.000Z", "by": "user"},
     {"role": "user", "content": "go" + E},
     {"awl": "request", "t": "2026-12-12T10:00:01.000Z", "ms": 5, "model": "m" + E, "in": 1, "out": 1, "cached": 0},
@@ -3895,7 +3921,7 @@ lines = [
      "tool_calls": [call("bash", {"command": "echo" + E}), call("write" + E, {"path": "a" + E}), call("x" + E, {})]},
     {"awl": "approval", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "for": "command" + E, "answer": "prefix" + E, "by": "user", "prefix": "echo" + E},
     {"awl": "tool", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "tool": "bash", "status": "ok", "exit": 0, "by": "user" + E},
-    {"role": "tool", "tool_call_id": "c", "content": "out" + E},
+    {"role": "tool", "tool_call_id": "c", "content": "out" + E + "\nbash: line 1: " + E.replace(" ", "") + ": command not found"},
     {"awl": "tool", "t": "2026-12-12T10:00:03.000Z", "ms": 5, "tool": "write" + E, "status": "refused", "by": "sandbox" + E},
     {"role": "tool", "tool_call_id": "c", "content": "not written" + E},
     {"awl": "tool", "t": "2026-12-12T10:00:03.000Z", "ms": 5, "tool": "x" + E, "status": "odd" + E},

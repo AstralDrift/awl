@@ -58,7 +58,7 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 
 | Record | Written | Fields |
 |---|---|---|
-| `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (scheme and host; no path, query or key), `model`, `profile`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `elide`, `reset_at`, `git_branch`, `git_commit` (the project's, in a repository) |
+| `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (scheme and host; no path, query or key), `model`, `profile`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `elide`, `reset_at`, `git_branch`, `git_commit` (the project's, in a repository), `instructions` (last; what the process gave the model or left out, up to 24 KB of it: objects with `as` (system, append, agents, skills), `file` (empty: built in), `bytes`, `state` (sent, out), then `why` for one left out, `hash` of the text of a file that was sent, and for a skills folder `found`, `listed` and `names`, the first 40) |
 | `prompt` | before a user message | `by`: user, steer (typed while the agent worked) or awl (a note awl wrote: a cut-off reply, the step limit, a summary) |
 | `request` | per model request, each retry included; before the assistant message it produced | `ms`, `ttft_ms` (until the first thinking, text or call arrived: connecting, the server's queue and reading the prompt; `null` when none did), `last_ms` (until the last one), `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `reasoning_tokens` (of `out`, when the server counts it; `reasoning_hidden: true` when less than a byte a token was streamed), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
 | `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `status`, `exit` (bash), `job`, `net: true` (ran with the network), `early` (an agent call started with the agent calls before it: ms from its start to its turn, so it ran `early` + `ms` if it had not ended by then, at most `early` otherwise), `then` (an `AWL_PLAN` step of the bash call before it: its number from 1; it made no request of its own, and its record follows its call's result, which holds its output: `awl log` shows it inside that result, and counts it in its totals as a call of its own; in `--json` it is a `tool` event with empty `arguments` and `output`), `by` |
@@ -102,9 +102,9 @@ such shape and is shown.
 **Not recorded.** The model's thinking when `AWL_KEEP_REASONING=0` or when the reply was cut at
 the token limit (awl does not keep it in the message then, and there is no record for it); moving
 a refused file to `.awl-refused` and withholding a credential from a command (each is a sentence
-in the tool result, not a field); the system prompt (only its size; AGENTS.md and skills change it); a reply
+in the tool result, not a field); the system prompt's text (only its size, and which files went into it); a reply
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
-not); what a command changed on disk (only `write` and `edit` are known); the end of a background
+not); which files a command changed (only `write` and `edit` name theirs); the end of a background
 job (it is a line in the next tool result, not a record); your own `!` command (its output is in your
 next prompt); the fresh-context note awl sends after a reset (it is derived from the file); keys
 you pressed, `/commands` other than `/mode`, `/network` and `/model`, and anything shown only on screen.

@@ -236,7 +236,7 @@ fn fromList(meta: []const u8) []const u8 {
 }
 
 pub fn size(p: []const u8) u64 {
-    var zb: [512]u8 = undefined;
+    var zb: [4200]u8 = undefined;
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), 0, .{ .SIZE = true }, &st)) != .SUCCESS) return 0;
     return st.size;
