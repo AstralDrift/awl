@@ -945,6 +945,8 @@ var last_frame: u64 = 0;
 var zone = Buf.init(1 << 20);
 var zone_size = [2]usize{ 0, 0 };
 var cursor_hidden = false;
+var under: usize = 0;
+const tasks = @import("tasks.zig");
 var zone_was = Buf.init(1 << 20);
 var frame_buf = Buf.init(8 << 20);
 
@@ -1027,7 +1029,7 @@ fn frame() void {
         if (rows - 1 > live_cur) o.print("\x1b[{d}A", .{rows - 1 - live_cur});
         o.byte('\r');
         if (cur[1] > 0) o.print("\x1b[{d}C", .{@min(cur[1], w)});
-        floor = rows;
+        floor = rows -| under;
     } else o.add(zone.items());
     if (cursor_hidden != (question != null)) {
         cursor_hidden = question != null;
@@ -1059,6 +1061,7 @@ pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
     for (0..@max(gap_, rows -| (have + n))) |_| b.byte('\n');
     const first = std.mem.count(u8, b.items(), "\n");
     b.add(foot.items());
+    under = if (question != null and question.?.tight) 0 else tasks.rows(b, w, true);
     return .{ first + @intFromBool(prompt_rows != null), col };
 }
 
@@ -1094,8 +1097,6 @@ fn stage(b: *Buf, w: usize) void {
         ledger.row(b, .{ .mark = "►", .role = .live, .verb = if (std.mem.eql(u8, name, "bash")) "run" else name, .text = "…", .text_role = .quiet, .result = if (kb > 0) &.{.{ .s = std.fmt.bufPrint(&rb, "{d} KB", .{kb}) catch "" }} else &.{} }, w + 1);
         b.byte('\n');
     }
-    const h: usize = sys.termRows();
-    _ = @import("dash.zig").kidRows(b, w, @min(@max(h / 4, 2), 12, h -| (std.mem.count(u8, b.items(), "\n") + 6)), "\n");
     panel(b, w);
 }
 
@@ -1131,7 +1132,7 @@ fn stateLine(b: *Buf, w: usize) void {
         if (c[0] < c[1]) l.print(" · ☰ {d}/{d}", .{ c[0], c[1] });
     }
     var rb: [96]u8 = undefined;
-    if (question == null) l.add(runLabel(&rb, " · ◆ ", subs, bgs));
+    if (question == null and tasks.room() == 0) l.add(runLabel(&rb, " · ◆ ", subs, bgs));
     if (queued > 0) l.print(" · {d} queued", .{queued});
     if (held.len > 0) l.print(" · then {s}", .{held[0..@min(held.len, 40)]});
     const s = l.items();
@@ -3057,9 +3058,9 @@ fn askMake(q: *Question, w: usize) void {
     };
     const h: usize = sys.termRows();
     const n = std.mem.count(u8, b.items(), "\n");
-    const under = 5;
-    q.tight = n + keyRowCount(q, w, false) + under > h - 1;
-    ask_tall = q.tight and n + keyRowCount(q, w, true) + under > h - 1;
+    const live_rows = 5;
+    q.tight = n + keyRowCount(q, w, false) + live_rows + tasks.room() > h - 1;
+    ask_tall = q.tight and n + keyRowCount(q, w, true) + live_rows > h - 1;
     if (ask_tall) b.print(" {s}↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ sty(.you), n - 1, if (screen.on) " (PgUp)" else "", reset() });
 }
 

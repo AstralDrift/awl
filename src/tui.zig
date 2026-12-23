@@ -58,6 +58,7 @@ pub fn restore() void {
 }
 
 const look = @import("look.zig");
+const tasks = @import("tasks.zig");
 
 fn readKeys(b: []u8) !usize {
     const n = try sys.read(sys.stdin, b);
@@ -187,6 +188,15 @@ fn fullDraw() void {
     if (statusOn() and !ui.busy) {
         footer(&b, w -| 1);
         S.cut(&b, &ends, &n);
+        var under = Buf.init(256 << 10);
+        defer under.free();
+        if (tasks.rows(&under, w -| 1, false) > 0) {
+            var it = std.mem.splitScalar(u8, under.items()[1..], '\n');
+            while (it.next()) |r| {
+                b.add(r);
+                S.cut(&b, &ends, &n);
+            }
+        }
     }
     var start: usize = 0;
     for (ends[0..n], 0..) |e, k| {
@@ -587,6 +597,7 @@ fn footer(b: *Buf, w: usize) void {
             else if (eq(u8, name, "session")) std.fs.path.basename(session.path) //
             else if (eq(u8, name, "tokens")) agent.usageShort(agent.token_use, &item_b) //
             else if (eq(u8, name, "agents")) blk: {
+                if (tasks.hint()) |hint| break :blk hint;
                 if (agent_sum.waiting > 0) {
                     color = ui.sty(.you);
                     var rb: [32]u8 = undefined;
@@ -674,7 +685,6 @@ fn runAgent(ed: *Editor) void {
         ui.draft = "";
         ui.queued = 0;
         ui.held = "";
-        dash.clearKids();
     }
     var o: agent.Outcome = .done;
     var secs: f64 = 0;
@@ -991,6 +1001,7 @@ fn pump() void {
     // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
     if (!got_any and esc == .esc) {
         esc = .none;
+        if (tasks.key(.esc)) return ui.tick();
         // the first one within 350 ms of the view closing was a second Esc meant for it (esc_at is read a tick late)
         if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
         dash_closed_at = 0;
@@ -1099,6 +1110,8 @@ fn key(c: u8) void {
                     // scrolled (or a mouse click): not for the editor
                 } else if (std.mem.eql(u8, s, "D") and draft_n == 0 and !asking and editor != null) {
                     want_dash = true; // ← as at an empty prompt
+                } else if (draft_n == 0 and !asking and (std.mem.eql(u8, s, "A") and tasks.key(.up) or std.mem.eql(u8, s, "B") and tasks.key(.down))) {
+                    ui.draft_changed = true;
                 } else {
                     replayAdd("\x1b[");
                     replayAdd(s);
@@ -1108,6 +1121,7 @@ fn key(c: u8) void {
         },
         .none => {},
     }
+    if (c != 27 and c != '\r') tasks.leave();
     const after_cr = paste.cr; // "\r\n" in a burst is one newline
     paste.cr = false;
     switch (c) {
@@ -1118,6 +1132,9 @@ fn key(c: u8) void {
         '\r' => if (inBurst(ta_rest, burst_ms)) {
             addDraft("\n");
             paste.cr = true;
+        } else if (!asking and tasks.key(.enter)) {
+            ui.draft_changed = true;
+            want_dash = tasks.step == .inside;
         } else queueDraft(),
         '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replayAdd("\t"), // completion runs in the editor
         '\n' => if (!after_cr) addDraft("\n"),
@@ -1170,6 +1187,7 @@ fn heldCommand() []const u8 {
 fn queueDraft() void {
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
     if (t.len == 0) return;
+    tasks.seen();
     if ((t[0] == '/' or t[0] == '!') and t.len <= cmd_mem.len and std.mem.indexOfScalar(u8, t, '\n') == null) {
         @memcpy(cmd_mem[0..t.len], t);
         cmd_n = t.len;
@@ -1812,6 +1830,7 @@ fn pollAgentsAs(quiet: bool) bool {
     agent_sum = r.sum;
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse return changed;
+    if (!ui.busy) tasks.poll(watching());
     if (quiet) return changed;
     for (r.events) |*e| {
         var pb: [600]u8 = undefined;
@@ -1839,7 +1858,7 @@ var kids_at: u64 = 0;
 fn pollKids() void {
     if (sys.nowNs() -| kids_at < std.time.ns_per_s) return;
     kids_at = sys.nowNs();
-    dash.pollKids(agent_sum.running + agent_sum.waiting > 0 or sys.nowNs() < watch_until);
+    tasks.poll(agent_sum.running + agent_sum.waiting > 0 or sys.nowNs() < watch_until);
 }
 
 /// Wait for a dashboard key, or for a session-directory event. False: timeout or inotify
@@ -2601,6 +2620,12 @@ const Editor = struct {
             if (c != 3) self.ctrl_c = false;
             if (c != 18) self.search_n = null;
             if (c != 27) esc_armed = 0;
+            if (c == '\r' and tasks.key(.enter)) {
+                if (tasks.step == .inside) self.dashboard();
+                self.render();
+                continue;
+            }
+            if (c != 27) tasks.leave();
             const after_cr = self.last_cr; // "\r\n" in an unbracketed paste is one newline
             self.last_cr = false;
             switch (c) {
@@ -2614,6 +2639,7 @@ const Editor = struct {
                     self.leave();
                     const t = self.text[0..self.len];
                     if (std.mem.trim(u8, t, " \n").len > 0) {
+                        tasks.seen();
                         histPush(&self.hist, t);
                         session.appendHistory(t);
                     }
@@ -2727,13 +2753,13 @@ const Editor = struct {
             self.aside();
             cycleMode();
         } //
-        else if (eq(u8, s, "A")) self.history(-1) //
-        else if (eq(u8, s, "B")) self.history(1);
+        else if (eq(u8, s, "A")) (if (!tasks.key(.up)) self.history(-1)) //
+        else if (eq(u8, s, "B")) (if (self.len > 0 or self.hpos != null or !tasks.key(.down)) self.history(1));
     }
 
     /// Esc at an empty prompt arms rewind (the status line says so); a second Esc opens it.
     fn loneEsc(self: *Editor) void {
-        if (self.len > 0) return;
+        if (self.len > 0 or tasks.key(.esc)) return;
         const now = sys.nowNs();
         if (esc_armed != 0 and now -| esc_armed < 2 * std.time.ns_per_s) {
             esc_armed = 0;
@@ -3237,12 +3263,14 @@ const Editor = struct {
             footer(&b, w -| 1);
             last += 1;
         }
+        const task_rows = if (foot) tasks.rows(&b, w -| 1, false) else 0;
+        last += task_rows;
         if (last > cur) b.print("\x1b[{d}A", .{last - cur});
         b.add("\r");
         if (r.cur_col > 0) b.print("\x1b[{d}C", .{r.cur_col});
         self.row = cur;
         self.up = true;
-        ui.floor = last + 1;
+        ui.floor = last + 1 - task_rows;
         sys.show(sys.stdout, b.items());
     }
 

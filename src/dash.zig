@@ -10,6 +10,7 @@ const ui = @import("ui.zig");
 const agents = @import("agents.zig");
 const session = @import("session.zig");
 const tools = @import("tools.zig");
+const tasks = @import("tasks.zig");
 const screen = @import("screen.zig");
 const fit = @import("fit.zig");
 const redact = @import("redact.zig");
@@ -187,7 +188,22 @@ pub fn open() void {
     }
     last_scan = sys.nowNs();
     last_live = last_scan;
+    if (tasks.step == .inside) tasks.goInside();
     startWatch();
+}
+
+var direct = false;
+
+pub fn goTo(job: usize, session_name: []const u8) void {
+    sel_job = job;
+    if (job == 0) {
+        sel_name_n = @min(session_name.len, sel_name_b.len);
+        @memcpy(sel_name_b[0..sel_name_n], session_name[0..sel_name_n]);
+    }
+    filter_n = 0;
+    rebuild();
+    zoom = true;
+    direct = true;
 }
 
 /// Give the screen back.
@@ -200,7 +216,10 @@ pub fn close() void {
     frame.free();
     last_frame.free();
     pv.free();
+    pv_name_n = 0;
     tail.free();
+    tail_key = .{ 0, 0, 0, 0 };
+    direct = false;
     q_mem.free();
 }
 
@@ -422,10 +441,11 @@ fn key(k: Key) ?Action {
         .home => move(-max_rows),
         .end => move(max_rows),
         .left => {
-            if (!zoom) return .close;
+            if (!zoom or direct) return .close;
             zoom = false;
         },
         .esc => {
+            if (direct) return .close;
             if (zoom) {
                 zoom = false;
             } else if (filter_n > 0) {
@@ -699,13 +719,13 @@ fn ago(secs: i64, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d}d", .{@divFloor(s, 86400)}) catch "";
 }
 
-fn dur(secs: u32, buf: []u8) []const u8 {
+pub fn dur(secs: u32, buf: []u8) []const u8 {
     if (secs < 60) return std.fmt.bufPrint(buf, "{d}s", .{secs}) catch "";
     if (secs < 3600) return std.fmt.bufPrint(buf, "{d}m {d}s", .{ secs / 60, secs % 60 }) catch "";
     return std.fmt.bufPrint(buf, "{d}h {d}m", .{ secs / 3600, secs / 60 % 60 }) catch "";
 }
 
-const Look = struct { icon: []const u8, color: []const u8, word: []const u8, detail: []const u8 = "" };
+pub const Look = struct { icon: []const u8, color: []const u8, word: []const u8, detail: []const u8 = "" };
 
 /// How a session shows: icon, color, a state word and a detail line.
 fn look(r: *const Row, buf: []u8) Look {
@@ -724,7 +744,7 @@ fn look(r: *const Row, buf: []u8) Look {
 }
 
 /// A subagent or background agent that no longer runs: how its last run ended, and why (Row.final).
-fn ended(r: *const Row, buf: []u8) Look {
+pub fn ended(r: *const Row, buf: []u8) Look {
     const f = &r.final;
     const changed = if (r.has_live) r.live.changed else 0;
     var db: [32]u8 = undefined;
@@ -1091,15 +1111,13 @@ fn logStat(j: *const JobView) [2]u64 {
     return .{ @intCast(@max(st.mtime.sec, 0)), st.size };
 }
 
-fn jobLook(j: *const JobView, buf: []u8) Look {
+pub fn jobLook(j: *const JobView, buf: []u8) Look {
     var db: [32]u8 = undefined;
     var qb: [32]u8 = undefined;
     const took = dur(std.math.lossyCast(u32, ((if (j.end != 0) j.end else sys.nowNs()) -| j.t0) / std.time.ns_per_s), &db);
     if (j.end == 0) {
-        const at = logStat(j)[0];
-        const q = std.math.lossyCast(u32, sys.wallSec() - @as(i64, @intCast(at)));
-        const quiet = at > 0 and q >= agents.quiet_min;
-        return .{ .icon = spinFrame(), .color = ui.accent(), .word = "running", .detail = std.fmt.bufPrint(buf, "running {s}{s}{s}", .{ took, if (quiet) " · no output for " else "", if (quiet) dur(q, &qb) else "" }) catch "" };
+        const quiet = jobQuiet(j, &qb);
+        return .{ .icon = spinFrame(), .color = ui.accent(), .word = "running", .detail = std.fmt.bufPrint(buf, "running {s}{s}{s}", .{ took, if (quiet.len > 0) " · " else "", quiet }) catch "" };
     }
     if (j.stopped) return .{ .icon = "■", .color = ui.yellow(), .word = "stopped", .detail = std.fmt.bufPrint(buf, "you stopped it after {s}", .{took}) catch "" };
     if (j.held) return .{ .icon = "✓", .color = ui.muted(), .word = "ended", .detail = std.fmt.bufPrint(buf, "ended after {s}", .{took}) catch "" };
@@ -1128,6 +1146,18 @@ fn loadTail(j: *const JobView) void {
     const text = tools.liveText(dst[0..got], if (from > 0) lost else 0, j.end == 0);
     std.mem.copyForwards(u8, dst[0..text.len], text);
     tail.truncate(text.len);
+}
+
+pub fn jobQuiet(j: *const JobView, buf: []u8) []const u8 {
+    const at = logStat(j)[0];
+    const secs = std.math.lossyCast(u32, sys.wallSec() - @as(i64, @intCast(at)));
+    var db: [32]u8 = undefined;
+    return if (at == 0 or secs < agents.quiet_min) "" else std.fmt.bufPrint(buf, "no output for {s}", .{dur(secs, &db)}) catch "";
+}
+
+pub fn jobOutput(j: *const JobView) []const u8 {
+    loadTail(j);
+    return tail.items();
 }
 
 fn previewJob(j: *const JobView, x: usize, y: usize, w: usize, h: usize) void {
@@ -1201,179 +1231,23 @@ fn stopSelected() void {
     rebuild();
 }
 
-// ---- the rows above the timer line while a turn runs: one per subagent and background agent ----
-
-/// A subagent of this session, or a background agent of this folder, that runs or ended in this turn.
-const Kid = struct {
-    path_b: [512]u8 = undefined,
-    path_n: usize = 0,
-    title_b: [160]u8 = undefined,
-    title_n: usize = 0,
-    here: bool = false, // started in this folder
-    seen: bool = false, // in this poll
-    up: bool = false, // its process has written its status (a follow-up's file may still have the last run's)
-    info: agents.Info = .{},
-    final: agents.Final = .{},
-    fn path(k: *const Kid) []const u8 {
-        return k.path_b[0..k.path_n];
-    }
-    fn state(k: *const Kid) agents.State {
-        return if (k.final.state != .idle) k.final.state else agents.shownState(&k.info);
-    }
-    fn runs(k: *const Kid) bool {
-        return k.final.state == .idle;
-    }
-};
-var kids: [32]Kid = undefined;
-var kids_n: usize = 0;
-
-/// Read the status files again: this awl's subagents, and with `bg` the background agents too.
-pub fn pollKids(bg: bool) void {
-    for (kids[0..kids_n]) |*k| k.seen = false;
-    var cb: [24]tools.Child = undefined;
-    for (tools.children(&cb)) |c| {
-        const k = kidAt(c.path) orelse break;
-        k.seen = true;
-        const had = agents.readLive(c.path, &k.info);
-        k.up = had and k.info.pid == c.pid;
-        k.final = if (k.up and k.info.alive or !k.up and !ran(c.pid)) .{} else agents.finalOf(c.path, true);
-    }
-    if (bg) _ = agents.poll(null, &bgKid);
-    var n: usize = 0;
-    for (kids[0..kids_n]) |*k| if (k.seen) {
-        if (&kids[n] != k) kids[n] = k.*;
-        n += 1;
-    };
-    kids_n = n;
-    ui.subs = 0;
-    ui.bgs = 0;
-    for (kids[0..kids_n]) |*k| if (k.runs() and k.here) {
-        if (k.info.kind == .bg) ui.bgs += 1 else ui.subs += 1;
-    };
-}
-
-/// The turn ended.
-pub fn clearKids() void {
-    kids_n = 0;
-    ui.subs = 0;
-    ui.bgs = 0;
-}
-
-/// Has the child `pid` of ours ended (still to be waited for)?
-fn ran(pid: linux.pid_t) bool {
-    var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
-    const rc = linux.waitid(.PID, pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
-    return linux.errno(rc) == .SUCCESS and si.fields.common.first.piduid.pid == pid;
-}
-
-fn bgKid(jsonl: []const u8, info: *const agents.Info) void {
-    const st = agents.shownState(info);
-    const running = st == .running or st == .waiting;
-    if (!running and @max(info.since, info.at) < agents.runStart()) return; // it ended before this turn
-    const k = kidAt(jsonl) orelse return;
-    k.seen = true;
-    k.up = true;
-    k.info = info.*;
-    k.final = if (running) .{} else agents.finalOf(jsonl, true);
-}
-
-/// The kid at `path`, a new one with its title read when it was not known. Null: no room.
-fn kidAt(path: []const u8) ?*Kid {
-    const k = for (kids[0..kids_n]) |*k| {
-        if (std.mem.eql(u8, k.path(), path)) break k;
-    } else blk: {
-        if (kids_n == kids.len or path.len > kids[0].path_b.len) return null;
-        const k = &kids[kids_n];
-        k.* = .{};
-        @memcpy(k.path_b[0..path.len], path);
-        k.path_n = path.len;
-        kids_n += 1;
-        break :blk k;
-    };
-    if (k.title_n == 0) { // its prompt is in the file a moment after it starts
-        var sb: [16384]u8 = undefined;
-        k.title_n = agents.titleOf(path, &k.title_b, &sb).len;
-        const head = sys.readFile(path, &sb) catch "";
-        var db: [4096]u8 = undefined;
-        k.here = std.mem.eql(u8, agents.field(head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], "cwd", &db), session.start_cwd);
-    }
-    return k;
-}
-
-/// The rows into `b`, each ended by `nl`, at most `max`: a last one says how many more there are. Returns their number.
-pub fn kidRows(b: *Buf, w: usize, max: usize, nl: []const u8) usize {
-    var total: usize = 0;
-    var title_w: usize = 0;
-    for (kids[0..kids_n]) |*k| if (k.here) {
-        total += 1;
-        title_w = @max(title_w, cols(k.title_b[0..k.title_n]));
-    };
-    if (total == 0 or max < @min(total, 2) or w < 24) return 0;
-    title_w = @min(title_w, (w - 4) * 45 / 100);
-    const show = if (total > max) max - 1 else total;
-    var n: usize = 0;
-    // what runs or waits first: what is left out ended, if anything did
-    for ([_]bool{ true, false }) |running| for (kids[0..kids_n]) |*k| {
-        if (n == show) break;
-        if (!k.here or k.runs() != running) continue;
-        var o = Out{ .b = b };
-        kidRow(&o, k, w, title_w);
-        b.add(ui.plain());
-        b.add(nl);
-        n += 1;
-    };
-    if (show < total) {
-        b.print("{s}   … {d} more · ←{s}{s}", .{ ui.sty(.quiet), total - show, ui.plain(), nl });
-        n += 1;
-    }
-    return n;
-}
-
-fn kidRow(o: *Out, k: *const Kid, w: usize, title_w: usize) void {
-    var ib: [600]u8 = undefined;
-    const l = &k.info;
-    const st: agents.State = if (k.runs() and !k.up) .running else k.state();
-    const icon: [2][]const u8 = switch (st) {
-        .waiting => .{ ui.sty(.you), "?" },
-        .done => .{ ui.sty(.ok), "✓" },
-        .failed, .timed_out => .{ ui.sty(.bad), "✗" },
-        .stopped => .{ ui.sty(.you), "■" },
-        else => .{ ui.sty(.live), "◆" },
-    };
-    o.text(" ", 1);
-    o.sgr(icon[0]);
-    o.text(icon[1], 1);
-    o.text(" ", 1);
-    o.sgr(ui.plain());
-    o.sgr(ui.sty(.text));
-    o.text(if (k.title_n > 0) k.title_b[0..k.title_n] else "…", title_w);
-    o.pad(3 + title_w + 2);
-    o.sgr(ui.plain());
-    o.sgr(ui.sty(.quiet));
-    if (!k.runs()) {
-        var row: Row = .{ .parent_n = @intFromBool(l.kind != .bg), .final = k.final };
-        return o.text(ended(&row, &ib).detail, w -| o.col);
-    }
-    if (!k.up) return o.text("starting", w -| o.col);
-    var tb: [64]u8 = undefined;
-    var qb: [48]u8 = undefined;
-    var db: [32]u8 = undefined;
-    const time = std.fmt.bufPrint(&tb, " · {s}", .{dur(l.elapsed(), &db)}) catch "";
-    const quiet = if (l.quiet() > 0) std.fmt.bufPrint(&qb, " · quiet {s}", .{dur(l.quiet(), &db)}) catch "" else "";
-    const doing = if (st == .waiting) std.fmt.bufPrint(&ib, "needs you · ← · wants to {s}", .{l.question()}) catch "needs you · ←" else std.fmt.bufPrint(&ib, "step {d} · {s}", .{ l.step, l.doing() }) catch "";
-    if (st == .waiting) o.sgr(ui.sty(.you));
-    o.text(doing, w -| (o.col + cols(time) + cols(quiet)));
-    o.text(time, w -| o.col);
-    if (l.quiet() >= 60) o.sgr(ui.sty(.you));
-    o.text(quiet, w -| o.col);
-}
-
 // ---- the preview: state, the pending question, the conversation's end ----
 
 var pv = Buf.init(8 << 20); // entries: a style byte ('u' you, 'a' the model, 't' a tool), text, 0
 var pv_name_b: [72]u8 = undefined;
 var pv_name_n: usize = 0;
 var pv_size: u64 = 0;
+
+pub fn sessionEnd(path: []const u8) []const u8 {
+    var r: Row = .{};
+    const name = std.fs.path.basename(path);
+    r.name_n = @min(name.len, r.name_b.len);
+    @memcpy(r.name_b[0..r.name_n], name[0..r.name_n]);
+    r.cwd_n = @min(session.start_cwd.len, r.cwd_b.len);
+    @memcpy(r.cwd_b[0..r.cwd_n], session.start_cwd[0..r.cwd_n]);
+    loadPreview(&r);
+    return pv.items();
+}
 
 /// Parse the end of the session (the last 512 KB) into preview entries, when it changed.
 fn loadPreview(r: *Row) void {
@@ -1477,7 +1351,7 @@ fn entry(style: u8, text: []const u8) void {
 }
 
 /// Word-wrap `text` to `w` columns; each row goes to `rows_out` as style byte, text, '\n'.
-fn wrap(rows_out: *Buf, style: u8, text: []const u8, w: usize, first_prefix: []const u8, prefix: []const u8) void {
+pub fn wrap(rows_out: *Buf, style: u8, text: []const u8, w: usize, first_prefix: []const u8, prefix: []const u8) void {
     if (w < 8) return;
     var lit = std.mem.splitScalar(u8, text, '\n');
     var first = true;
@@ -1695,38 +1569,6 @@ fn cutLines(s: []const u8, n: usize) []const u8 {
         if (k == n) return s[0..i];
     };
     return s;
-}
-
-test "kidRows: slow, stuck and failed look different; what does not fit is counted" {
-    const t = std.testing;
-    const names = [_][]const u8{ "read the scheduler", "list the tests", "check the docs", "one more" };
-    for (names, 0..) |name, i| {
-        const k = &kids[i];
-        k.* = .{ .here = true, .up = true, .title_n = name.len };
-        @memcpy(k.title_b[0..name.len], name);
-        k.info = .{ .alive = true, .kind = .sub, .state = .running, .step = 3, .at = sys.wallSec(), .secs = 41, .doing_n = 14 };
-        @memcpy(k.info.doing_b[0..14], "bash make test");
-    }
-    kids[1].info.at -= 75;
-    kids[2].final = .{ .state = .failed, .why_n = 4 };
-    @memcpy(kids[2].final.why_b[0..4], "boom");
-    kids_n = 4;
-    defer kids_n = 0;
-    var b = Buf.init(1 << 16);
-    defer b.free();
-    try t.expectEqual(@as(usize, 4), kidRows(&b, 80, 4, "\n"));
-    try t.expectEqualStrings(" ◆ read the scheduler  step 3 · bash make test · 41s\n" ++
-        " ◆ list the tests      step 3 · bash make test · 1m 56s · quiet 1m 15s\n" ++
-        " ◆ one more            step 3 · bash make test · 41s\n" ++
-        " ✗ check the docs      failed: boom\n", b.items());
-    b.reset(); // narrow: the action is cut, the times stay
-    _ = kidRows(&b, 55, 4, "\n");
-    try t.expect(std.mem.indexOf(u8, b.items(), " ◆ list the tests      step 3 … · 1m 56s · quiet 1m 15s\n") != null);
-    b.reset();
-    try t.expectEqual(@as(usize, 2), kidRows(&b, 80, 2, "\n"));
-    try t.expect(std.mem.endsWith(u8, b.items(), "\n   … 3 more · ←\n"));
-    b.reset(); // a window too short for a row and the count of the rest: the timer line has the number
-    try t.expectEqual(@as(usize, 0), kidRows(&b, 80, 1, "\n"));
 }
 
 test "a job's output: no key, whole or cut, and a long progress bar keeps its last frame" {

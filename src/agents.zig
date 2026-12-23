@@ -732,7 +732,7 @@ pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
 }
 
 /// `s`, which lies in `b`, with its credentials replaced.
-fn withheld(b: []u8, s: []const u8) []const u8 {
+pub fn withheld(b: []u8, s: []const u8) []const u8 {
     const at = @intFromPtr(s.ptr) - @intFromPtr(b.ptr);
     return if (redact.on) b[at..][0..redact.scan(b[at..][0..s.len]).len] else s;
 }
