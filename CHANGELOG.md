@@ -6,10 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- Ubuntu: awl's sandbox is tested on 24.04 and 26.04 with Ubuntu's protection left on. 26.04 needs no set-up, and
-  24.04 one step, in the new [docs/ubuntu.md](docs/ubuntu.md). The docs no longer say to turn the protection
-  off for the whole machine. If you did, that page's profile lets you turn it on again
-  (remove `/etc/sysctl.d/60-awl-userns.conf`). Where Ubuntu blocks the sandbox, awl's message names the page.
+- Ubuntu 24.04: awl's sandbox is tested with Ubuntu's protection left on. It needs one set-up step, in the new
+  [docs/ubuntu.md](docs/ubuntu.md). The docs no longer say to turn the protection off for the whole machine. If
+  you did, that page's profile lets you turn it on again (remove `/etc/sysctl.d/60-awl-userns.conf`). Where
+  Ubuntu blocks the sandbox, awl's message names the page.
 - Every context reset keeps the user's newest message and the checklist. From the second reset
   on both were lost, so a resumed or interactive session went on with only its first prompt.
   A message that starts with `[Context reset:` is kept too, notes awl writes itself no longer
