@@ -429,8 +429,7 @@ gone when awl exits.
   yours) and the note at start names both files; the same file reached through two links is one
   skill. awl loads 512 skills; past that, which ones are left depends on directory order, and the
   note at start names the first of them by path (as many as fit in 4 KB) and counts the rest. The
-  system prompt lists 32 and says how many more there are. Control bytes in a name or description show as `?` wherever they are printed. This repo's `skills/` holds three single-agent playbooks (bug fix, feature, refactor)
-  and a few principles adapted from pstack (MIT).
+  system prompt lists 32 and says how many more there are. Control bytes in a name or description show as `?` wherever they are printed.
 
 ### Your own system prompt
 

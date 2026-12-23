@@ -28,7 +28,7 @@ CAP = 400
 # Text that tells an agent or a maintainer what to do. History (CHANGELOG.md, arena/LOG.md,
 # arena/notes/) names things that are gone on purpose and is not checked.
 FILES = ["AGENTS.md", "PLAN.md", "README.md", "arena/adapters/README.md"] + sorted(glob.glob("docs/*.md"))
-ROOTS = ("src/", "tests/", "scripts/", "arena/", "skills/", "docs/", ".github/")
+ROOTS = ("src/", "tests/", "scripts/", "arena/", "docs/", ".github/")
 OUTPUT = ("arena/results", "arena/recordings")  # written by runs, named in .gitignore
 # Named in a design that is not built: the file says so itself.
 PROPOSED = {"AWL_EXEC"}  # docs/nested-sandbox.md, option C
