@@ -32,6 +32,45 @@ if "$ZIG" fmt --check src build.zig build.zig.zon; then ok "zig fmt"; else fail 
 # means quit (it made /resume quit awl). Write the call, then `return false`.
 if grep -n '== {}' src/*.zig; then fail "'== {}' in src (see tests/lint.sh)"; else ok "no '== {}'"; fi
 
+# A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
+t=0
+for f in src/*.zig; do
+  n=$(basename "$f")
+  if grep -q '^test "' "$f" && ! grep -q "_ = @import(\"$n\");" src/main.zig; then
+    fail "$n has tests but main.zig's test block does not import it"
+    t=1
+  fi
+done
+[ $t = 1 ] || ok "every file with tests is in the test build"
+
+# The Zig version is written in four places; Dependabot updates none of them.
+want=$(sed -n 's/^zig = "\(.*\)"$/\1/p' mise.toml)
+v=0
+for got in \
+  "$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' build.zig.zon)" \
+  "$(sed -n 's/^version=\(.*\)$/\1/p' scripts/release.sh)" \
+  "$(sed -n 's/.*zig-\$arch-linux-\([0-9.]*\)\/zig.*/\1/p' .github/workflows/release.yml)"; do
+  [ "$got" = "$want" ] || { fail "Zig version: mise.toml says $want, found '$got' (build.zig.zon, scripts/release.sh, release.yml)"; v=1; }
+done
+[ $v = 1 ] || ok "Zig $want everywhere"
+
+# One way to start the fake model server: serve in tests/lib.sh. Each script had its own copy,
+# and a log named by $RANDOM (two servers sharing one log) was fixed in one copy at a time.
+if grep -n 'fake_sse\.py"\|\$RANDOM' tests/*.sh | grep -v '^tests/lib\.sh:\|^tests/lint\.sh:'; then
+  fail "start the fake server with \`serve\` from tests/lib.sh, and name scratch files with mktemp, not \$RANDOM"
+else ok "the fake server starts only through tests/lib.sh; no \$RANDOM names"; fi
+
+# One place strips the budget line from a tool result: tests/budget.py. Three scripts each grew
+# their own regex for it, one failing CI run at a time, when the line became the default.
+if grep -n 're\.sub(.*\\\[time ' tests/*.sh tests/*.py | grep -v '^tests/budget\.py:'; then
+  fail "strip the budget line with budget.strip (PYTHONPATH=\$HERE, tests/budget.py), not a local regex"
+else ok "the budget line is stripped only by tests/budget.py"; fi
+
+# Std lib only, no libc: no package dependency and nothing linked in.
+if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|linkLibC|linkSystemLibrary|linkFramework|linkLibrary|addCSourceFile|addObjectFile' build.zig; then
+  fail "a dependency or libc (awl is std lib only, static, no libc)"
+else ok "std lib only, no libc"; fi
+
 # Only the files named here connect, start programs or write (create, rename and delete too): a new one is a decision
 # for review. Limits: a call through a helper in another file is not seen (http.connect is), nor a name built or renamed
 # in another file. Tests and /dev/null do not count.
@@ -77,9 +116,9 @@ for f in sorted(glob.glob("src/**/*.zig", recursive=True)):
             if not hits:
                 print("src/%s.zig no longer %s: take it off the `%s` list in tests/lint.sh" % (name, WHAT[kind], kind))
             continue
-        for m in hits:
+        for line, m in {t.count("\n", 0, m.end()) + 1: m for m in hits}.items():
             print("%s:%d %s (%s): do it in a file on the `%s` list in tests/lint.sh, or add this file there and say why in the pull request"
-                  % (f, t.count("\n", 0, m.end()) + 1, WHAT[kind], " ".join(m[0].split())[:60], kind))
+                  % (f, line, WHAT[kind], " ".join(m[0].split())[:60], kind))
 for kind, files in LISTS.items():
     for name in files.split():
         if not glob.glob("src/%s.zig" % name):
@@ -92,45 +131,6 @@ else
 $effects
 EOF
 fi
-
-# A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
-t=0
-for f in src/*.zig; do
-  n=$(basename "$f")
-  if grep -q '^test "' "$f" && ! grep -q "_ = @import(\"$n\");" src/main.zig; then
-    fail "$n has tests but main.zig's test block does not import it"
-    t=1
-  fi
-done
-[ $t = 1 ] || ok "every file with tests is in the test build"
-
-# The Zig version is written in four places; Dependabot updates none of them.
-want=$(sed -n 's/^zig = "\(.*\)"$/\1/p' mise.toml)
-v=0
-for got in \
-  "$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' build.zig.zon)" \
-  "$(sed -n 's/^version=\(.*\)$/\1/p' scripts/release.sh)" \
-  "$(sed -n 's/.*zig-\$arch-linux-\([0-9.]*\)\/zig.*/\1/p' .github/workflows/release.yml)"; do
-  [ "$got" = "$want" ] || { fail "Zig version: mise.toml says $want, found '$got' (build.zig.zon, scripts/release.sh, release.yml)"; v=1; }
-done
-[ $v = 1 ] || ok "Zig $want everywhere"
-
-# One way to start the fake model server: serve in tests/lib.sh. Each script had its own copy,
-# and a log named by $RANDOM (two servers sharing one log) was fixed in one copy at a time.
-if grep -n 'fake_sse\.py"\|\$RANDOM' tests/*.sh | grep -v '^tests/lib\.sh:\|^tests/lint\.sh:'; then
-  fail "start the fake server with \`serve\` from tests/lib.sh, and name scratch files with mktemp, not \$RANDOM"
-else ok "the fake server starts only through tests/lib.sh; no \$RANDOM names"; fi
-
-# One place strips the budget line from a tool result: tests/budget.py. Three scripts each grew
-# their own regex for it, one failing CI run at a time, when the line became the default.
-if grep -n 're\.sub(.*\\\[time ' tests/*.sh tests/*.py | grep -v '^tests/budget\.py:'; then
-  fail "strip the budget line with budget.strip (PYTHONPATH=\$HERE, tests/budget.py), not a local regex"
-else ok "the budget line is stripped only by tests/budget.py"; fi
-
-# Std lib only, no libc: no package dependency and nothing linked in.
-if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|linkLibC|linkSystemLibrary|linkFramework|linkLibrary|addCSourceFile|addObjectFile' build.zig; then
-  fail "a dependency or libc (awl is std lib only, static, no libc)"
-else ok "std lib only, no libc"; fi
 
 # Never in the repository: gateway keys, sessions, raw arena transcripts (.gitignore names them
 # and keeps them out of `git add .`; this catches `git add -f`), or anything shaped like a live

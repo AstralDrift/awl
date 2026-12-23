@@ -70,37 +70,6 @@ fires "unformatted Zig" "zig fmt"
 echo '// return f() == {};' >>src/jint.zig
 fires "'== {}'" "'== {}' in src"
 
-fires_effect() { # NAME CODE WHAT
-  printf 'fn planted(p: [*:0]const u8) void {\n    _ = %s;\n}\n' "$2" >>src/ui.zig
-  fires "$1" "effects: src/ui.zig:$(($(wc -l <src/ui.zig) - 1)) $3"
-}
-fires_effect "a connection from a new file" 'linux.connect(0, @ptrCast(p), 0)' "opens a network connection"
-fires_effect "a program started from a new file" 'linux.execve(p, @ptrCast(p), @ptrCast(p))' "starts a program"
-fires_effect "a file deleted from a new file" 'linux.unlink(p)' "writes, creates, renames or deletes a file"
-fires_effect "a file written through sys.open" 'sys.open("x", .{ .ACCMODE = .WRONLY }, 0) catch 0' "writes, creates, renames or deletes a file"
-fires_effect "flags that lint cannot read" 'sys.open("x", @bitCast(p.*), 0) catch 0' "writes, creates, renames or deletes a file"
-fires_effect "a call by its number" 'linux.syscall1(.creat, 0)' "writes, creates, renames or deletes a file"
-
-sed -i 's/^    "run": "/&jint /' tests/lint.sh
-fires "a list entry that matches nothing" "effects: src/jint.zig no longer starts a program"
-
-sed -i 's/^    "write": "/&planted /' tests/lint.sh
-fires "a list entry whose file is gone" "effects: src/planted.zig is gone"
-
-cat >>src/ui.zig <<'ZIG'
-fn planted() void {
-    const how: linux.O = .{ .CLOEXEC = true };
-    _ = sys.open("linux.unlink(x)", how, 0) catch 0;
-    _ = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-}
-
-test "planted" {
-    try std.testing.expect(linux.unlink("x") != 0);
-}
-ZIG
-if out=$(lint); then echo "ok  reading a file, /dev/null and a test pass"; else echo "FAIL reading a file, /dev/null or a test does not pass: $out"; rc=1; fi
-git reset -q --hard "$base"
-
 sed -i '/_ = @import("jint.zig");/d' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 
@@ -143,6 +112,37 @@ fires "a local regex for the budget line" "strip the budget line with budget.str
 
 echo '// link_libc = true' >>build.zig
 fires "libc" "a dependency or libc"
+
+fires_effect() { # NAME CODE WHAT
+  printf 'fn planted(p: [*:0]const u8) void {\n    _ = %s;\n}\n' "$2" >>src/ui.zig
+  fires "$1" "effects: src/ui.zig:$(($(wc -l <src/ui.zig) - 1)) $3"
+}
+fires_effect "a connection from a new file" 'linux.connect(0, @ptrCast(p), 0)' "opens a network connection"
+fires_effect "a program started from a new file" 'linux.execve(p, @ptrCast(p), @ptrCast(p))' "starts a program"
+fires_effect "a file deleted from a new file" 'linux.unlink(p)' "writes, creates, renames or deletes a file"
+fires_effect "a file written through sys.open" 'sys.open("x", .{ .ACCMODE = .WRONLY }, 0) catch 0' "writes, creates, renames or deletes a file"
+fires_effect "flags that lint cannot read" 'sys.open("x", @bitCast(p.*), 0) catch 0' "writes, creates, renames or deletes a file"
+fires_effect "a call by its number" 'linux.syscall1(.creat, 0)' "writes, creates, renames or deletes a file"
+
+sed -i 's/^    "run": "/&jint /' tests/lint.sh
+fires "a list entry that matches nothing" "effects: src/jint.zig no longer starts a program"
+
+sed -i 's/^    "write": "/&planted /' tests/lint.sh
+fires "a list entry whose file is gone" "effects: src/planted.zig is gone"
+
+cat >>src/ui.zig <<'ZIG'
+fn planted() void {
+    const how: linux.O = .{ .CLOEXEC = true };
+    _ = sys.open("linux.unlink(x)", how, 0) catch 0;
+    _ = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+}
+
+test "planted" {
+    try std.testing.expect(linux.unlink("x") != 0);
+}
+ZIG
+if out=$(lint); then echo "ok  reading a file, /dev/null and a test pass"; else echo "FAIL reading a file, /dev/null or a test does not pass: $out"; rc=1; fi
+git reset -q --hard "$base"
 
 echo "token = gh""p_$(printf 'aB3dE5fG7h%.0s' 1 2 3 4)" >notes.txt
 git add notes.txt
