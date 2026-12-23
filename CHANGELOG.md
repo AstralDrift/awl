@@ -20,7 +20,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   in changes too, and a change of line endings shows as one.
 - A change that swaps one key for another is counted and said, the key still masked; so is one of only spaces and tabs or line ends.
 - What awl says of a call and of a background job comes from what awl knows, never from text in an output.
-- A window that changes size while awl works loses nothing that was printed, and the live rows are not left there twice.
+- A window that changes size while awl works loses nothing that was printed; in tmux at most one old copy of a question or of the live rows can stay above the new one.
 - A question's title says "this command line" or "this script of N lines", and counts no commands. A result shows the output's
   last line as it is (`-5`, not `5`), and awl's own notes are not counted as output. `&` marks a command that ran into its time limit and goes on.
 - A background command leaves a row when it starts and one when it ends, a subagent one row with its answer
@@ -28,6 +28,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
+- awl's license is now the No Anthropic License v1.0 (NAL) in place of MIT. Versions up to 0.5.1 stay under MIT.
 
 ## v0.5.1 (2026-12-23)
 
