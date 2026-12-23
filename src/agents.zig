@@ -827,7 +827,10 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
         return out;
     }
     out.ms = @intCast(@max(num(line, "ms"), 0));
-    out.why_n = field(line, "error", &out.why_b).len;
+    var eb: [1200]u8 = undefined;
+    const err = cutUtf8(withheld(&eb, field(line, "error", &eb)), out.why_b.len);
+    @memcpy(out.why_b[0..err.len], err);
+    out.why_n = err.len;
     var ob: [16]u8 = undefined;
     const o = field(line, "outcome", &ob);
     const eq = std.mem.eql;
@@ -841,6 +844,26 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
         out.why_n = m.len;
     }
     return out;
+}
+
+test "finalOf: a key in a run's error is withheld, also where the shown part ends" {
+    const t = std.testing;
+    const was = redact.on;
+    redact.on = true;
+    defer redact.on = was;
+    var pb: [64]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "/tmp/awl-finalkey-{d}.jsonl", .{linux.getpid()});
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    const key = "sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2;
+    inline for (.{ "", "x " ** 140 }) |pad| {
+        const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+        try sys.writeAll(f, "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5,\"error\":\"HTTP 400: " ++ pad ++ key ++ "\"}\n");
+        sys.close(f);
+        const got = finalOf(p, true);
+        try t.expect(std.mem.startsWith(u8, got.why(), "HTTP 400: "));
+        try t.expect(std.mem.indexOf(u8, got.why(), "sk-") == null);
+    }
 }
 
 test "finalOf: a run's end record is its state; none is a killed one" {
