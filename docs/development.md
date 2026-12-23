@@ -3,7 +3,7 @@
 ## Setup
 
     mise install                  # Zig 0.16.0, hyperfine, shellcheck, ruff, actionlint (mise.toml)
-    tests/attribution.sh --install   # once per clone: the commit-msg and pre-push hooks
+    tests/push_check.sh --install    # once per clone: the commit-msg and pre-push hooks
     zig build                     # zig-out/bin/awl, ReleaseSmall
 
 The tests also need `python3`, `bubblewrap` (`/usr/bin/bwrap`), `git`, `openssl` and `file`.
@@ -12,12 +12,33 @@ OpenAI-compatible server on a local port.
 
 ## Running the tests
 
-    zig build lint && zig build test    # before every push: about 5 s
+    zig build lint && zig build test    # what the pre-push hook runs
     tests/verify.sh                     # the suites for what your branch changed over main
     tests/verify.sh --all               # everything below and the lint self-test: about 4 minutes
 
 `tests/verify.sh` prints one line per suite and every check that was skipped. Run the suites one at
 a time, as it does: several check how fast Ctrl-C and startup are, and fail on a loaded machine.
+
+The pre-push hook (`tests/push_check.sh`) runs lint and the unit tests on the tip of each branch a
+push changes, and stops the push when one fails, with its output and the command to run. That takes
+1 to 1.5 minutes on a machine with 4 cores, also with a warm cache. It checks only the tip: the
+commits under it are CI's, and so are the lint rules' own tests. A deletion, a tag or a commit the remote already has runs nothing.
+`git push --no-verify` goes around it, and proves nothing: CI runs everything again and is what a
+merge needs.
+
+The tip may be someone else's code, so its checks run in bubblewrap, in a throwaway clone and not in
+your working tree: no network, your home folder hidden, nothing to write but that clone and a cache
+in `.git/awl-push/cache`, 140 to 300 MB, emptied when it passes 2 GB; you can delete that folder at
+any time. The tools are the ones the install found: after a change to `mise.toml`, run
+`mise install` and the install line above again. Where bubblewrap is missing or cannot start, the
+hook says so, checks the format alone and leaves the rest to CI.
+
+The install never replaces a hook it did not write; it stops and names it.
+`tests/push_check.sh --uninstall` takes the hooks and the cache out again.
+`tests/attribution.sh --install` is the same installer. The hooks serve every worktree of the
+clone and check older branches too. On a branch from before this installer, `zig build lint` passes in
+a clone that had the older hooks, and in a new clone says they are missing: merge main into the
+branch. Do not run its own `tests/attribution.sh --install`, which would put the older hooks back.
 
 | Command | What it covers | Time here | Needs |
 |---|---|---|---|
@@ -37,10 +58,23 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 
 One suite alone, against any binary:
 
-    bash tests/e2e.sh zig-out/bin/awl
+    bash tests/e2e.sh zig-out/bin/awl            # everything; with core, tui1 or tui2 after it, that part
     python3 tests/tui.py zig-out/bin/awl
     bash tests/sandbox.sh zig-out/bin/awl
     python3 tests/context.py zig-out/bin/awl 128K   # only the checks with 128K in their name
+
+### The parts CI runs
+
+On CI the end-to-end suite runs as three jobs at the same time, `suite (OS, PART)`: `core` is every
+check in `tests/e2e.sh` but the TUI's, `tui1` and `tui2` are the halves of `tests/tui.py`
+(`tests/tui_part.py` cuts it), with `tests/typing_lag.py` and `tests/embed.sh` beside the second. `test (OS)`, the check a merge requires, passes only when every part did. Here, run the
+suite whole: two parts at once disturb each other's timing.
+
+A check added to `tests/e2e.sh` goes before the line `fi # core`; a section added to `tests/tui.py`,
+a function and the line that calls it, falls into a half by its place. `tests/parts_test.sh`, in
+lint, fails when a check is in no part, a part or a test file in no job, or a function of
+`tests/tui.py` is never called. When the halves drift apart, `python3 tests/tui_part.py zig-out/bin/awl all`
+prints the seconds each section takes, and `SECOND` in that file moves the cut.
 
 ### The one check that skips
 
