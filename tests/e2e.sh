@@ -3621,6 +3621,32 @@ serve "$W/sec.json"
 out=$(cd "$W/sec" && XDG_STATE_HOME=$W/sec-b AWL_REDACT=off "$AWL" -p "show creds" 2>"$W/sec-err")
 check_secrets "$LOG" "$W/sec-b/awl/sessions" sent && ok "AWL_REDACT=off sends tool output as is" || bad "AWL_REDACT=off" "$out $(tail -3 "$W/sec-err")"
 stop
+# a private key with something before each line (numbers, a path), and read from its middle: no line of it goes out
+python3 - "$W/sec" <<'EOF'
+import json, sys
+d = sys.argv[1]
+body = [f"{n:02}" + "MIIEowIBAAKCAQEAq7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC" for n in range(1, 27)]
+key = ["-----BEGIN RSA " + "PRIVATE KEY-----", *body, "-----END RSA " + "PRIVATE KEY-----"]
+open(d + "/key.pem", "w").write("\n".join(key) + "\n")
+open(d + "/tls.yml", "w").write("tls:\n  key: |\n" + "".join(f"    {l}\n" for l in key) + "  port: 8443\n")
+calls = [("read", {"path": p, **a}) for p in ("key.pem", "tls.yml") for a in ({}, {"offset": 12, "limit": 5}, {"offset": 20}, {"limit": 11})]
+calls += [("bash", {"command": c}) for c in ("cat -n key.pem", "nl key.pem", "grep -n '' key.pem", "grep -rn '' key.pem tls.yml", "cat tls.yml", "diff -u /dev/null key.pem; true", "tail -n 6 key.pem", "head -n 9 key.pem | cat -n")]
+json.dump([{"tool_calls": [{"name": n, "arguments": a} for n, a in calls]}, {"content": "done"}], open(d + "/key.script", "w"))
+EOF
+serve "$W/sec/key.script"
+out=$(cd "$W/sec" && XDG_STATE_HOME=$W/sec-k "$AWL" -p "show the key" 2>"$W/sec-err")
+python3 - "$LOG" "$W/sec-k/awl/sessions" <<'EOF' && ok "a private key with a prefix on each line, or read from its middle: no line of it in the request or the session" || bad "private key lines with a prefix" "$out $(tail -3 "$W/sec-err")"
+import glob, json, sys
+sent = open(sys.argv[1]).read()
+stored = "".join(open(f).read() for f in glob.glob(sys.argv[2] + "/*.jsonl"))
+tools = [m["content"] for m in json.loads(sent.splitlines()[-1])["messages"] if m["role"] == "tool"]
+assert len(tools) == 16, len(tools)
+for i, c in enumerate(tools):
+    assert "[REDACTED]" in c and "MIIEow" not in c, (i, c[:300])
+assert "MIIEow" not in sent and "MIIEow" not in stored and "[REDACTED]" in stored
+assert "[REDACTED]\n31→  port: 8443\n" in tools[4], tools[4]
+EOF
+stop
 echo '[{"content":"resumed"}]' >"$W/sec-r.json"
 serve "$W/sec-r.json"
 out=$(cd "$W/sec" && XDG_STATE_HOME=$W/sec-c "$AWL" -r "$W/sec/old.jsonl" -p again 2>"$W/sec-err")

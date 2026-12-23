@@ -84,6 +84,11 @@
   tells the model and you how many it withheld; files keep the real values. Where a command's output, a
   line read shows, an agy answer or an MCP result is cut short, a key cut in two goes with the cut; the
   files the model attaches for the advisor are redacted too.
+  A private key is known by its BEGIN line, also when each line has a number, a path, a diff mark or
+  indentation before it, or by its END line after full lines of base64. `read` looks in the whole file, so a
+  part of a key shows nothing either. Not known: lines from a key's middle that a command prints with neither
+  BEGIN nor END, a key with something after each line (`cat -A`, quotes in source code), one whose lines have
+  unlike text before them (`git blame` over several commits), and one joined with spaces on a single line.
   This holds for every `AWL_URL` (a localhost URL can be a proxy to a cloud model) and for a resumed
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
