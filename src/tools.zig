@@ -7,6 +7,7 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 const ui = @import("ui.zig");
 const undo = @import("undo.zig");
+const reads = @import("reads.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
 const agy = @import("agy.zig");
@@ -168,19 +169,54 @@ var prefixes: [16][64]u8 = undefined;
 var prefix_len: [16]usize = undefined;
 var n_prefixes: usize = 0;
 
-/// What "always allow" would cover for `cmd`: its first word, plus the second for tools whose
+/// The words that name what `cmd` runs: its first word, plus the second for tools whose
 /// second word is a subcommand ("zig build test" → "zig build"; "echo hi" → "echo").
 pub fn commandPrefix(cmd: []const u8) []const u8 {
     const c0 = std.mem.trim(u8, cmd, " \t");
     var it = std.mem.tokenizeScalar(u8, c0, ' ');
     const first = it.next() orelse return "";
     const second = it.next() orelse return first;
-    const sub = [_][]const u8{ "git", "cargo", "npm", "pnpm", "yarn", "bun", "go", "zig", "docker", "podman", "kubectl", "uv", "pip", "mise", "gh", "dotnet", "mvn", "gradle", "deno", "swift", "systemctl", "just" };
+    const sub = [_][]const u8{ "git", "cargo", "npm", "pnpm", "yarn", "bun", "go", "zig", "docker", "podman", "kubectl", "uv", "pip", "mise", "mix", "gh", "dotnet", "mvn", "gradle", "deno", "swift", "systemctl", "just" };
     for (sub) |x| if (std.mem.eql(u8, first, x)) {
         for (second) |c| if (!(std.ascii.isLower(c) or c == '-' or c == '_')) return first;
         return c0[0 .. @intFromPtr(second.ptr) - @intFromPtr(c0.ptr) + second.len];
     };
     return first;
+}
+
+/// The commands whose prefix `p` can allow: ones whose arguments name files or things, and the build and test
+/// tools, which run the project's code whatever stands behind them. By name: a list of what must not be here
+/// (sh, env, taskset, find, test, printf -v, …: their arguments are commands or are evaluated; sort, tree and
+/// uniq: they can name a file to overwrite) never ends.
+const offered = "cat,basename,black,bun test,cargo bench,cargo build,cargo check,cargo clippy,cargo doc,cargo fmt,cargo run,cargo test,cmp,ctest,cut,deno check,deno lint,deno test,df,diff,dirname,dotnet build,dotnet run,dotnet test,du,echo,eslint,file,git add,git blame,git commit,git diff,git log,git ls-files,git rev-parse,git show,git status,go build,go run,go test,go vet,gradle build,gradle check,gradle test,./gradlew,grep,head,jest,jq,ls,make,md5sum,mix test,mkdir,mvn compile,mvn package,mvn test,mvn verify,./mvnw,mypy,ninja,nl,npm run,npm test,pnpm run,pnpm test,prettier,pwd,pytest,readlink,realpath,rg,ruff,sha256sum,stat,swift build,swift run,swift test,tac,tail,touch,tsc,vitest,wc,yarn run,yarn test,zig build,zig fmt,zig run,zig test";
+
+/// Is the option `o` in `cmd` once the shell has taken the quotes out?
+fn hasOption(cmd: []const u8, o: []const u8) bool {
+    var n: usize = 0; // how much of o stands before c
+    for (cmd) |c| switch (c) {
+        '"', '\'', '\\' => {},
+        else => {
+            while (n > 0 and c != o[n]) n = if (n == 2 and c == '-') 1 else 0;
+            if (c == o[n]) n += 1;
+            if (n == o.len) return true;
+        },
+    };
+    return false;
+}
+
+/// The prefix `p` allows for the session, or "": not for a command that chains, substitutes, redirects or has
+/// a second line. `${x@P}` and `$[a[…]]` run what a quoted string holds, so no `${` or `$[` either.
+pub fn sessionPrefix(cmd: []const u8) []const u8 {
+    if (std.mem.indexOfAny(u8, cmd, ";&|`<>\n\r") != null) return "";
+    for ([_][]const u8{ "$(", "${", "$[" }) |s| if (std.mem.indexOf(u8, cmd, s) != null) return "";
+    const p = commandPrefix(cmd);
+    // Options that start a program or name a file to overwrite, also with quotes in them. Not a guard against every
+    // way to write one (a file name behind a `*`): rg may start a program as `go test -exec` does.
+    if (std.mem.eql(u8, p, "rg") and (hasOption(cmd, "--pre") or hasOption(cmd, "--hostname-bin"))) return "";
+    if (std.mem.startsWith(u8, p, "git ") and hasOption(cmd, "--ou")) return "";
+    var it = std.mem.splitScalar(u8, offered, ',');
+    while (it.next()) |x| if (std.mem.eql(u8, x, p)) return p;
+    return "";
 }
 
 pub fn allowPrefix(p: []const u8) void {
@@ -190,14 +226,14 @@ pub fn allowPrefix(p: []const u8) void {
     n_prefixes += 1;
 }
 
-/// An allowed prefix covers `cmd` unless it chains, substitutes or redirects (then it asks).
-fn prefixAllowed(cmd0: []const u8) bool {
-    const cmd = std.mem.trim(u8, cmd0, " \t");
-    if (std.mem.indexOfAny(u8, cmd, ";&|`<>\n") != null or std.mem.indexOf(u8, cmd, "$(") != null) return false;
-    for (0..n_prefixes) |i| {
-        const p = prefixes[i][0..prefix_len[i]];
-        if (std.mem.startsWith(u8, cmd, p) and (cmd.len == p.len or cmd[p.len] == ' ')) return true;
-    }
+/// Another conversation (/new, /resume): what was allowed for the last one asks again.
+pub fn endPrefixes() void {
+    n_prefixes = 0;
+}
+
+fn prefixAllowed(cmd: []const u8) bool {
+    const p = sessionPrefix(cmd);
+    if (p.len > 0) for (0..n_prefixes) |i| if (std.mem.eql(u8, prefixes[i][0..prefix_len[i]], p)) return true;
     return false;
 }
 
@@ -208,12 +244,46 @@ test "command prefixes" {
     try std.testing.expectEqualStrings("make", commandPrefix("make"));
     try std.testing.expectEqualStrings("echo", commandPrefix("echo one"));
     try std.testing.expectEqualStrings("git", commandPrefix("git -C x status"));
-    allowPrefix("zig build");
-    defer n_prefixes = 0;
-    try std.testing.expect(prefixAllowed("zig build test"));
-    try std.testing.expect(!prefixAllowed("zig build && rm -rf ~"));
-    try std.testing.expect(!prefixAllowed("zig buildx"));
-    try std.testing.expect(!prefixAllowed("zig fmt ."));
+}
+
+test "p is offered for the commands of a list, by name, and covers only plain calls of them" {
+    for ([_][2][]const u8{
+        .{ "zig build test", "zig build" },         .{ " make -j8", "make" },           .{ "cargo test --all", "cargo test" },
+        .{ "cargo run", "cargo run" },              .{ "./gradlew test", "./gradlew" }, .{ "./mvnw -q test", "./mvnw" },
+        .{ "git log --oneline", "git log" },        .{ "npm run build", "npm run" },    .{ "echo $HOME 'a b'", "echo" },
+        .{ "rg -n 'a.*b' src", "rg" },              .{ "jq .a x.json", "jq" },          .{ "mix test", "mix test" },
+        .{ "git log --pretty=oneline", "git log" },
+    }) |c| {
+        try std.testing.expectEqualStrings(c[1], sessionPrefix(c[0]));
+        defer endPrefixes();
+        allowPrefix(c[1]);
+        try std.testing.expect(prefixAllowed(c[0]));
+    }
+    // a prefix allowed by name still covers none of these: their arguments are commands or are evaluated,
+    // or the command chains, substitutes, redirects or is another one
+    for ([_][2][]const u8{
+        .{ "find", "find . -name x" },         .{ "find", "find . -d*" },                    .{ "/usr/bin/find", "/usr/bin/find . -delete" },
+        .{ "test", "test -v 'a[$''(rm x)]'" }, .{ "[", "[ -v 'a[$''(rm x)]' ]" },            .{ "printf", "printf -v 'a[$''(rm x)]' x" },
+        .{ "let", "let 'a[$''(rm x)]'" },      .{ "read", "read 'a[$''(rm x)]'" },           .{ "trap", "trap 'rm x' EXIT" },
+        .{ "taskset", "taskset 1 rm x" },      .{ "env", "env rm x" },                       .{ "sudo", "sudo rm x" },
+        .{ "timeout", "timeout 5 rm x" },      .{ "xargs", "xargs rm" },                     .{ "sh", "sh -c 'rm x'" },
+        .{ "X=1", "X=1 rm x" },                .{ "git", "git -c alias.x=!sh x" },           .{ "bun run", "bun run rm x" },
+        .{ "/tmp/ls", "/tmp/ls" },             .{ "echo", "echo ${x:='$''(rm x)'} ${x@P}" }, .{ "echo", "echo $[a[1]]" },
+        .{ "echo", "echo a && rm x" },         .{ "echo", "echo a\nrm x" },                  .{ "echo", "echo a >f" },
+        .{ "echo", "echo $(rm x)" },           .{ "echo", "X=1 echo a" },                    .{ "zig build", "zig buildx" },
+        .{ "rg", "rg --pre sh x" },            .{ "rg", "rg --pre=sh x" },                   .{ "git diff", "git diff --output=f" },
+        .{ "rg", "rg \"--pre\" sh x" },        .{ "rg", "rg a\t--pre=sh x" },                .{ "git diff", "git diff \"--output=f\"" },
+        .{ "rg", "rg --p're' sh x" },          .{ "rg", "rg --hostname-bin=sh x" },          .{ "git log", "git log \\--output=f" },
+        .{ "tree", "tree -o f" },              .{ "uniq", "uniq a b" },                      .{ "sort", "sort -o f f" },
+        .{ "zig build", "zig fmt ." },         .{ "", "" },
+    }) |c| {
+        defer endPrefixes();
+        allowPrefix(c[0]);
+        if (sessionPrefix(c[1]).len > 0 and !std.mem.eql(u8, sessionPrefix(c[1]), "zig fmt") or prefixAllowed(c[1])) {
+            std.debug.print("p for {s} covers {s}\n", .{ c[0], c[1] });
+            return error.Covered;
+        }
+    }
 }
 
 /// May this file change or command run? false: refused, and `out` says why.
@@ -286,6 +356,8 @@ pub fn listFiles(out: *Buf) bool {
 pub fn undoLast(out: *Buf) usize {
     guard_ok = true; // the user's own /undo may put a guarded file back
     defer guard_ok = false;
+    reads.begin(); // what changed before it is still news; what it puts back the model is told anyway
+    defer reads.check(null);
     return undo.undo(&write, out);
 }
 
@@ -335,7 +407,7 @@ const schema_core =
     \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
     \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file; you are told when it exits"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
+    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
     \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
 ++ (if (with_todo) schema_todo else "");
 const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
@@ -346,7 +418,7 @@ const schema_agent =
     \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
 ;
 const schema_agy =
-    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a model name the user gave (an unknown name fails); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
+    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
 const schema_quota =
     \\,{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
@@ -457,14 +529,36 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
     ui.tool(name, r.summary[0..r.summary_n]);
 }
 
-/// Run tool `name` with JSON `args`. Output text goes to `out` (bounded).
-pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Result {
+/// Run tool `name` with JSON `args`. Output text goes to `out` (bounded), then the files the model read
+/// that something else changed (reads.zig).
+pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
+    const eq = std.mem.eql;
+    reads.begin();
+    changes_at = null;
+    const r = runTool(name, args, out) catch |e| {
+        reads.check(&.{reads.words(argAlloc(), args)});
+        argFree();
+        return e;
+    };
+    // What a command did to a file it names is no news to the model, nor what the AWL_CHANGES note lists. A
+    // command now in the background goes on: what it changes is told.
+    if (!(eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "todo"))) {
+        defer argFree();
+        reads.check(&.{ if (summary.ran == .background) "" else reads.words(argAlloc(), args), if (changes_at) |at| out.items()[at..] else "" });
+    }
+    if (!eq(u8, name, "todo")) reads.note(out, name, r.ok); // a checklist is carried over a reset as it is
+    return r;
+}
+var changes_at: ?usize = null; // where the AWL_CHANGES note starts in this call's output
+
+fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Result {
     defer argFree();
     defer _ = sweepGuarded(out, false);
     verdict = .{};
     guard_ok = false;
     summary.ran = .not_run;
     reapJobs(out, true);
+    _ = sweepGuarded(out, false); // what the user made since the last call is theirs
     own_at = out.len;
     const a = argAlloc();
     const eq = std.mem.eql;
@@ -613,6 +707,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         } else if (have_before) undo.noteSnap();
         if (have_before) {
             var after: [40]u8 = undefined;
+            changes_at = out.len;
             if (undo.copyLast(&after)) undo.appendChanges(out, &before, &after, &hadRead);
         }
     } else if (eq(u8, name, "agent") and !subagent) {
@@ -633,7 +728,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         // One startAgents started passes here without a question (it starts only those); gate sets `by`.
         if (!try gate(name, false, prompt, out)) return r;
         // Started already with the others of this reply (startAgents), else now.
-        var s = takeSub(args) orelse startSub(args, prompt, sp, out, false) orelse return r;
+        var s = takeSub(args) orelse startSub(args, prompt, sp, out, false, 1) orelse return r;
         if (p.background) {
             r.ok = keepBg(&s, prompt, out);
             return r;
@@ -671,7 +766,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         defer q.free();
         try advisorPrompt(p.question.v, p.files orelse &.{}, &q);
         advisor.used += 1;
-        var s = startSub(args, q.items(), sp, out, true) orelse return r;
+        var s = startSub(args, q.items(), sp, out, true, 1) orelse return r;
         defer if (s.err >= 0) sys.close(s.err);
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
@@ -709,6 +804,14 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (own) |m| if (!agy.validModel(m)) {
             out.add("not run: model must be an agy model name (letters, digits, - _ . : /, not starting with -); `agy models` lists them. Leave it out for the session's default.");
             verdict.status = .invalid;
+            return r;
+        };
+        // The user's choice of model holds here, not only in the tool's description: the seat pays for it.
+        if (own) |m| if (!agy.mayRun(m)) {
+            out.print("not run: the user did not set {s} for agy. A call may run on: ", .{m});
+            agy.addAllowed(out);
+            out.add(". Leave model out for the first; only the user can change this (/agy model, AWL_AGY_MODEL, AWL_AGY_MODELS).");
+            refuse(.env);
             return r;
         };
         // The approval shows the model the call runs on: it is what the seat is billed for.
@@ -750,6 +853,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     } else if (mcp.tool(name)) |i| {
         sum(&r, name, "{s}", .{args});
         if (!try mcpApproved(name, args, out)) return r;
+        sandbox.acting();
         r.ok = try mcp.call(i, args, out);
     } else {
         out.print("unknown tool: {s}", .{name});
@@ -835,7 +939,29 @@ pub fn agyInfo(out: *Buf) void {
 
 fn agyModelLine(out: *Buf) void {
     const d = agy.defaultModel();
-    if (d.name.len > 0) out.print("model: {s} ({s}; a call can name another)\n", .{ d.name, d.from }) else out.print("model: {s} (a call can name one; /agy model NAME sets one)\n", .{d.from});
+    if (!agy.modelsSet()) return out.print("model: {s} (a call can name one; /agy model NAME sets one)\n", .{d.from});
+    out.print("model: {s}{s}{s}; a call may run on: ", .{ d.name, if (d.name.len > 0) ", by " else "", d.from });
+    agy.addAllowed(out);
+    out.byte('\n');
+}
+
+test "agyModelLine: says which models a call may run on" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    defer _ = agy.setModel(null);
+    var o = Buf.init(1024);
+    defer o.free();
+    sys.envp = &.{};
+    agyModelLine(&o);
+    try std.testing.expectEqualStrings("model: agy's own default (a call can name one; /agy model NAME sets one)\n", o.items());
+    sys.envp = &.{ "AWL_AGY_MODEL=m-1", "AWL_AGY_MODELS=m-2,m-1 m-3" };
+    o.reset();
+    agyModelLine(&o);
+    try std.testing.expectEqualStrings("model: m-1, by AWL_AGY_MODEL; a call may run on: m-1, m-2, m-3\n", o.items());
+    sys.envp = &.{};
+    o.reset();
+    agyModel("none", &o);
+    try std.testing.expectEqualStrings("model: agy's own default, by /agy model none; a call may run on: agy's own default (no model)\n", o.items());
 }
 
 /// /agy model [NAME]: the model agy runs a call on when the call names none, for this session.
@@ -879,7 +1005,7 @@ pub fn agyModel(arg: []const u8, out: *Buf) void {
 // lock on its file that every awl holds on the session it writes (session.load).
 
 const sub_ms = 30 * 60 * 1000;
-const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0, err: i32 = -1 };
+const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0, err: i32 = -1, share: u64 = 0 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
 var sub_waiting = false; // spawn is waiting on a subagent
@@ -959,7 +1085,9 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
 /// refused while another run of it is under way; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
 /// /proc/PID/cmdline). Null when it cannot start; why is in `out`.
 /// `adv`: the advisor, a child awl on AWL_ADVISOR at its own server, or AWL_ADVISOR_CMD (no session).
-fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, adv: bool) ?Sub {
+/// `k`: how many start together, this one included; they share the token budget (AWL_BUDGET_TOKENS).
+fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, adv: bool, k: usize) ?Sub {
+    sandbox.acting();
     var s = Sub{ .args = args, .pid = 0, .fd = -1, .from = 0, .t0 = sys.nowNs() };
     const cmd: ?[]const u8 = if (adv) advisor.cmd else null;
     if (cmd != null) {} else if (sess) |x| {
@@ -1010,6 +1138,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     }
     sys.writeAll(m, prompt) catch {};
     _ = linux.lseek(m, 0, linux.SEEK.SET);
+    if (cmd == null) s.share = @import("agent.zig").subShare(k); // a command's tokens are not known
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
@@ -1041,6 +1170,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z, if (@import("skills.zig").project_trusted) "--trust" else null };
         var ce: agents.ChildEnv = .{};
         const me = @import("agent.zig").cfg.model;
+        @import("agent.zig").budget_tokens = s.share; // this process is the child: childEnv passes it on
         const env = if (adv) agents.childEnvAt(&ce, advisor.model orelse me, "plan", true, advisor.server) else agents.childEnv(&ce, me, "plan", true);
         if (env) |e| _ = linux.execve(av[0].?, &av, e);
         sys.writeAll(1, "the subagent could not start (its environment or the model name is too large)") catch {};
@@ -1049,16 +1179,19 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     sys.close(p[1]);
     s.pid = @intCast(pid_rc);
     s.fd = p[0];
+    @import("agent.zig").granted += s.share;
     return s;
 }
 
 /// A started subagent's run is over: count its tokens as this run's
 /// (--output-format json), also when it was stopped. With `out`, the result names the session.
 fn endSub(s: *Sub, out: ?*Buf) void {
+    @import("agent.zig").granted -= s.share; // what it used is counted instead
+    s.share = 0;
     if (s.file_n == 0) return; // AWL_ADVISOR_CMD: no session, no count
     const file = s.file_b[0..s.file_n];
     const u = session.usageSince(file, s.from);
-    @import("agent.zig").countSub(u.in, u.out, u.requests);
+    @import("agent.zig").countSub(u.in, u.out, u.cached, u.requests);
     const o = out orelse return;
     if (u.requests == 0) return; // it never reached the model: nothing to follow up
     o.print("\n[subagent: {d} requests, {d} tokens in, {d} out; session (pass it as session for a follow-up): {s}]", .{ u.requests, u.in, u.out, file });
@@ -1104,7 +1237,7 @@ pub fn startAgents(rest: anytype) void {
     if (calls.len < 2 or (modeAsks(false) and !(mode == .plan and ask == null))) return;
     var scratch = Buf.init(64 << 10);
     defer scratch.free();
-    for (calls) |*c| {
+    for (calls, 0..) |*c, i| {
         if (subs_n == subs.len) break;
         defer argFree();
         const args = c.args.items();
@@ -1112,7 +1245,7 @@ pub fn startAgents(rest: anytype) void {
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
         scratch.reset();
         if (agentInvalid(p.prompt.v, sp, &scratch)) continue;
-        subs[subs_n] = startSub(args, p.prompt.v, sp, &scratch, false) orelse continue;
+        subs[subs_n] = startSub(args, p.prompt.v, sp, &scratch, false, calls.len - i) orelse continue;
         subs_n += 1;
     }
 }
@@ -1177,6 +1310,15 @@ fn stopBg(id: usize, out: *Buf) bool {
     return false;
 }
 
+/// Stop every background agent and count its tokens.
+pub fn stopBgAll() void {
+    for (&bg) |*b| if (b.id != 0) {
+        halt(&b.sub);
+        endSub(&b.sub, null);
+        b.id = 0;
+    };
+}
+
 /// A background agent whose answer is ready (its pipe readable or closed): read it into `out`.
 fn finishBg(b: *Bg, out: *Buf) void {
     var s = b.sub;
@@ -1228,10 +1370,27 @@ fn outside(path: []const u8, out: *Buf) bool {
 pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
     var moved: [sandbox.guarded.len][]const u8 = undefined;
     var stuck: [sandbox.guarded.len][]const u8 = undefined;
+    var back: [sandbox.guarded.len][]const u8 = undefined;
     var n_stuck: usize = 0;
-    const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck);
+    var n_back: usize = 0;
+    if (sandbox.watchUnsaid()) hideStopped(null); // a process an earlier command left could still write then
+    if (sandbox.blindBy()) |k| ui.note("no more file watches for awl: other programs use up {s} (sudo sysctl {s}=N raises it). Commands run, and awl looks 20 times a second whether a file it keeps read-only was replaced", .{ k, k });
+    var busy = agentsRunning() > 0;
+    for (jobs) |j| busy = busy or j.pid != 0;
+    const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck, &back, &n_back, busy);
+    for (back[0..n_back]) |g| {
+        for (sandbox.guarded, sandbox.changed) |x, c| {
+            if (c and std.mem.eql(u8, x, g)) break;
+        } else {
+            ui.note("{s} is there again, and a command or background job was running: awl cannot tell whether you or it made it, so it stays, and is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
+            if (out) |o| o.print("\n[awl: {s} is there again and read-only to commands from now on; the sandbox was restarted, so background jobs ended.]", .{g[1..]});
+            continue;
+        }
+        ui.note("{s} was a link and was replaced or removed while a command or background job was running: awl cannot tell whether you or it did that, so it stays as it is; what is there is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
+        if (out) |o| o.print("\n[awl: the link {s} was replaced or removed; what is there is read-only to commands from now on. The sandbox was restarted, so background jobs ended.]", .{g[1..]});
+    }
     for (moved[0..n_moved]) |g| {
-        ui.note("a command created {s}; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions)", .{ g[1..], g[1..] });
+        ui.note("{s} was not there and appeared while a command could run; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions). If you made it, move it back", .{ g[1..], g[1..] });
         if (out) |o| o.print("\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it.{s}]", .{ g[1..], g[1..], if (git) "" else " write or edit it instead, in a terminal session, where the user approves it." });
     }
     for (stuck[0..n_stuck]) |g| {
@@ -1251,6 +1410,7 @@ fn blockedGuarded(text: []const u8) bool {
             if (std.mem.eql(u8, g, "/.git") or std.mem.eql(u8, g, "/HEAD")) continue; // too broad: .git/index, .git/HEAD are writable
             if (std.mem.indexOf(u8, line, g[1..]) != null) return true;
         }
+        if (sandbox.namesLock(line)) return true;
     }
     return false;
 }
@@ -1267,7 +1427,7 @@ fn simpleGit(cmd: []const u8) bool {
 /// A git command stopped by the guard: the one step that ends it is the user's own run, outside the sandbox.
 /// The command is quoted only when it is one plain git invocation (output alone can trigger this).
 fn guardedHint(out: *Buf, cmd: []const u8) void {
-    const head = "\n[git could not change a guarded path (AGENTS.md, skills, git config or hooks): the sandbox keeps them read-only. Do not recreate those files with write or edit; git has their exact bytes. Ask the user to run ";
+    const head = "\n[git could not change a guarded path (AGENTS.md, skills, git config or hooks, awl's settings): the sandbox keeps them read-only. Do not recreate those files with write or edit; git has their exact bytes. Ask the user to run ";
     const tail = " git may have stopped halfway: run git status afterwards.]";
     if (simpleGit(cmd)) {
         ui.note("a git command stopped on a guarded path. To finish it, run it yourself outside the sandbox: !{s} at this prompt, or {s} in a terminal", .{ cmd, cmd });
@@ -1561,16 +1721,50 @@ test "htmlText keeps the words, drops the markup" {
     try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
 }
 
-/// A command or job killed: say so when it was AWL_SANDBOX_HIDE's watcher (a hidden path changed),
-/// to the model and, once, to the user.
-fn hideStopped(out: *Buf) void {
+/// A command or job killed: say so when it was the sandbox's watcher (a hidden path or a guarded file
+/// changed), to the model and, once, to the user.
+fn hideStopped(out: ?*Buf) void {
     var note = false;
-    if (!sandbox.hideStopped(&note)) return;
-    out.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
+    const why = sandbox.watchStopped(&note);
+    if (why == 0) return;
+    if (why == 5) {
+        if (out) |o| o.add("\n[sandbox stopped: Herdr or tmux made a new control socket outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox, which hides that socket]\n");
+        if (note) terminalNote();
+        return;
+    }
+    if (why != 3) {
+        if (out) |o| o.add("\n[sandbox stopped: a file that is read-only to commands (AGENTS.md, skills, git config or hooks, mise configs, awl's settings) was saved, moved or removed outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox]\n");
+        if (note and why == 4) replacedNote(); // (6: sweepGuarded says it)
+        return;
+    }
+    if (out) |o| o.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
     if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
 }
 
+fn terminalNote() void {
+    ui.note("Herdr or tmux made a new control socket where commands could reach it: awl stopped the sandbox (the running command and background jobs), and the next one hides it", .{});
+}
+
+/// For the user: what one write can have done meanwhile is theirs to see.
+fn replacedNote() void {
+    var b: [4096]u8 = undefined;
+    const f = ui.shorten(sandbox.lostAt(), &b);
+    ui.note("{s} was saved, moved or removed while a command or background job was running. awl ended them, and the next command has it read-only again; until then one could write to it. Look at {s} before you use git here again", .{ f, f });
+}
+
 var told_not_started = false;
+var told_lock: u64 = 0; // the last sandbox.unlockable() the screen showed
+
+/// awl's settings cannot be kept from commands (nor would AWL_SANDBOX=off help). The screen says what to
+/// type; the model only what is in the way, and that it is not for it to solve.
+fn notLocked(out: *Buf, what: []const u8, why: []const u8) bool {
+    out.print("not {s}: {s} awl cannot keep its own settings from commands here. Only the user can solve this: tell them awl shows how on their screen, and do not work around it.", .{ what, std.mem.sliceTo(why, '\n') });
+    const h = std.hash.Wyhash.hash(0, why);
+    if (h != told_lock) ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{why});
+    told_lock = h;
+    refuse(.sandbox);
+    return false;
+}
 
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
 fn sandboxReady(out: *Buf) bool {
@@ -1579,6 +1773,7 @@ fn sandboxReady(out: *Buf) bool {
         refuse(.sandbox);
         return false;
     }
+    if (sandbox.unlockable()) |why| return notLocked(out, "run", why);
     if (!sandbox.on) return true;
     if (sandbox.hideProblem()) |why| { // the user's to fix: AWL_SANDBOX=off would not help
         out.print("not run: {s}. Tell the user; do not try to work around it.", .{why});
@@ -1588,11 +1783,21 @@ fn sandboxReady(out: *Buf) bool {
         return false;
     }
     if (sandbox.ready()) |why| {
+        if (sandbox.unlockable()) |w| return notLocked(out, "run", w);
         out.print("not run: {s}. Tell the user; AWL_SANDBOX=off runs commands unsandboxed.", .{why});
         if (!told_not_started) ui.note("{s}: the model's commands are refused (AWL_SANDBOX=off runs them unsandboxed; docs/safety.md)", .{why}); // the TUI cannot know before it tries
         told_not_started = true;
         refuse(.sandbox);
         return false;
+    }
+    if (sandbox.ended != .no) {
+        var n: usize = 0;
+        for (jobs) |j| n += @intFromBool(j.pid != 0);
+        const term = sandbox.ended == .terminal;
+        if (n > 0) out.print("[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else "a file that is read-only to commands changed outside it"});
+        if (term) terminalNote();
+        if (sandbox.ended == .replaced) replacedNote();
+        sandbox.ended = .no;
     }
     return true;
 }
@@ -1947,9 +2152,11 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
         refuse(.sandbox);
         return false;
     }
+    const sig = if (see) reads.sign(path) else null;
     const m = mapFile(path) catch |e| return errMsg(out, "read", path, e);
     defer m.deinit();
     const b = m.bytes;
+    if (see) reads.saw(path, sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb), sig, b);
     if (b.len == 0) {
         out.add("(empty file)");
         return true;
@@ -2220,6 +2427,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     const leaf = real[slash + 1 ..];
     if (leaf.len == 0 or leaf.len > 255) return errMsg(out, "write", path, error.Sys);
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
+    if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     mkdirs(real);
     const dir = if (slash == 0) "/" else real[0..slash];
@@ -2259,6 +2467,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
         return errMsg(out, "write", path, error.Sys);
     }
+    reads.wrote(freal, parts);
     return true;
 }
 
@@ -2691,6 +2900,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         break;
     }
     if (lfd < 0) return errMsg(out, "background", path, error.Exists);
+    sandbox.begin();
     var pp: [2]i32 = .{ -1, -1 };
     if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
     const pid_rc = linux.fork();
@@ -2727,7 +2937,9 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     slot.* = .{ .pid = pid, .id = job_seq, .log = slot.log, .log_n = path.len, .cmd_n = @min(c.len, 60) };
     @memcpy(slot.cmd[0..slot.cmd_n], c[0..slot.cmd_n]);
     summary.ran = .{ .background = job_seq };
-    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. Stop it with: kill -- -{d}", .{ job_seq, shown, path, shown });
+    // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
+    const life = if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
+    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: kill -- -{d}", .{ job_seq, shown, path, life, shown });
     return true;
 }
 
@@ -2896,11 +3108,7 @@ pub fn killJobs() void {
         _ = sweepGuarded(null, false);
         sandbox.sweepOps(opMoved);
     }
-    for (&bg) |*b| if (b.id != 0) {
-        halt(&b.sub);
-        endSub(&b.sub, null);
-        b.id = 0;
-    };
+    stopBgAll();
     var any = false;
     for (jobs) |j| if (j.pid != 0) { // held output: what writes to the drainer's pipe; the drainer ends after it
         if (j.grp == 0) _ = linux.kill(-j.pid, .TERM) else if (ownGroup(j.grp)) _ = linux.kill(-j.grp, .TERM);
@@ -2949,6 +3157,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var pp: [2]i32 = .{ -1, -1 };
     sub_waiting = sub != null;
     defer sub_waiting = false;
+    if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
+    sandbox.foreground(model);
+    defer sandbox.foreground(false);
     // A subagent was forked by startSub; here awl only reads its answer and waits.
     const pid: linux.pid_t = if (sub) |x| x.pid else blk: {
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
@@ -3195,7 +3406,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
     if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
     if (code != 0) out.print("\n[exit {d}]", .{code});
-    if (code > 128) hideStopped(out);
+    if (code > 128 or code == 126) hideStopped(out); // (126: the sandbox ended before the command was in it)
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kept) {
         out.print("\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command]", .{ log_path, job_seq });
@@ -3767,6 +3978,7 @@ test "background jobs: start, log, exit notice, kill on exit" {
     var r = try run("bash", "{\"command\":\"echo hi; sleep 0.2; echo bye\",\"background\":true}", &out);
     try t.expect(r.ok);
     try t.expect(std.mem.startsWith(u8, out.items(), "started background job "));
+    try t.expect(std.mem.indexOf(u8, out.items(), ". awl stops it on exit") != null);
     const ps = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
     const pe = std.mem.indexOfPos(u8, out.items(), ps, ". You").?;
     var lp: [96]u8 = undefined;

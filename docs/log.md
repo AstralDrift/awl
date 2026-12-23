@@ -68,7 +68,7 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 | `model` | when `/model` or Ctrl-P switches models | `from`, `to`, `step` (model replies so far, so a run can be split at the switch) |
 | `retry` | when a reply had no text and no tool call and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps), `ms`, `error` |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error` |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says

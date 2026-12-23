@@ -132,7 +132,15 @@ tests/sandbox.sh | a linked worktree as the project | a linked worktree as the p
 tests/sandbox.sh | plan mode in a linked worktree | plan mode in a linked worktree: the main repository is read-only too
 tests/sandbox.sh | names someone else's repository | a .git file opens the main repository only if that repository lists this worktree
 tests/sandbox.sh | .git that are links: the sandbox starts | guarded paths that are symbolic links: what they name is read-only to commands and asks for write/edit
-tests/sandbox.sh | a guarded link that a command replaced | a guarded symbolic link a command replaced is put back
+tests/lib.sh | a guarded file saved during a session stays read-only: $name | a guarded file replaced, moved or removed during a session (git config, git push -u, an editor's save, a folder made anew) ends the sandbox and is read-only from the next command on
+tests/sandbox.sh | end no sandbox | a socket, another worktree or zig's cache removed, other files changed and commits you make while awl runs end no sandbox
+tests/lib.sh | the user's own guarded file is never moved: $name | a guarded file of yours that was away (another branch, a stash, a rebase, a bisect, an editor's save), or that you make while no command runs, is never moved, and the next command cannot write to it
+tests/sandbox.sh | keeps no core busy in awl | a command that renames files all the time keeps no core busy in awl
+tests/sandbox.sh | left: the user is told once | with no inotify instance or watch left commands run, replaced files are read-only again, and awl says so once
+tests/tui.py | a new guarded file the user approved is read-only to the next command | a guarded file you approve mid-session is read-only to commands from the next one on
+tests/sandbox.sh | a guarded link that a command cannot replace | a guarded symbolic link cannot be replaced or removed by a command
+tests/lib.sh | stays as they leave it: $name | a guarded link you replace, repoint or remove while a background job runs stays as you leave it, and a note names it
+tests/docker.sh | a guarded link a command replaced: kept | in Docker a guarded link that was replaced or removed stays as it is, read-only to the next command, and you are told
 tests/sandbox.sh | a folder that is no repository | in an ordinary folder awl leaves nothing behind
 tests/sandbox.sh | ESCAPED-plangit | plan mode: .git is read-only with the rest of the project
 tests/sandbox.sh | ESCAPED-dns | a command with no network cannot resolve names through systemd-resolved
@@ -189,6 +197,10 @@ tests/sandbox.sh | ESCAPED-viewforge | tool output cannot forge a message header
 tests/sandbox.sh | tool output cannot add a message to a resumed | tool output cannot add a message to a resumed session
 tests/sandbox.sh | ESCAPED-homeskills | skills, prompts, AGENTS.md and the trust file in the home folder are read-only to commands
 tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
+tests/tui.py | p: what it allowed ends with /new | what `p` allowed asks again after /new
+tests/tui.py | p: what it allowed ends with /resume | what `p` allowed asks again after /resume
+tests/tui.py | which runs what a string holds, still asks | an allowed prefix does not cover a command with `${...}`, which can run what a string holds
+src/tools.zig | p is offered for the commands of a list, by name | `p` is there only for listed commands; ones that run or evaluate their arguments ask each time
 tests/e2e.sh | a reset copies only a todo call's checklist | tool output cannot put a checklist into the note after a context reset
 tests/e2e.sh | reset note: a heredoc's file, the last progress text (capped, defused) | the note after a context reset quotes the model's last words (400 bytes) with the note's own markers defused, and lists no file outside the project or in awl's sessions folder
 src/agent.zig | test "reset note: the note's markers in the model's words are defused" | the model's words cannot close the note's tags, open a file list, or pose as the checklist or the user's message
@@ -197,6 +209,8 @@ tests/tui.py | the question is asked again at the window's new size | --full: a 
 tests/tui.py | a key pressed while the command is still being written | a key pressed before the question stands is not its answer
 tests/tui.py | opens it instead, pressed twice too | agents view: a y within half a second of opening a question is no answer
 src/agy.zig | test "find: an agy the model's commands can write (under /tmp, the project) is skipped" | the agy tool never runs an agy the model's commands could write or plant (the project, /tmp, AWL_SANDBOX_WRITE), and never searches PATH
+tests/e2e.sh | agy tool: a model the user did not set is refused, agy not run | once the user set agy's model (/agy model, AWL_AGY_MODEL, AWL_AGY_MODELS), a call naming any other is refused before agy starts, in every mode
+src/agy.zig | test "setModel: /agy model is the session's default until reset | /agy model replaces AWL_AGY_MODEL in that rule too, and /agy model none holds agy's own default
 tests/sandbox.sh | ESCAPED-undorepo | commands can neither read nor change /undo's shadow repository
 tests/tui.py | shell undo: edited, deleted and created file are as before the turn | /undo puts back what the turn's commands changed in the working directory
 tests/tui.py | the project's .git (index, HEAD, every file) is untouched | /undo of commands' changes leaves the project's .git as it is
@@ -225,6 +239,17 @@ tests/e2e.sh | a call round-trips in Full access | Full access runs MCP calls un
 tests/e2e.sh | starts no server and offers no tool | AWL_NETWORK=off and AWL_MCP=off start no MCP server and offer no MCP tool
 tests/e2e.sh | a config the model's commands can write is not read | an MCP config the model's commands can write is refused
 tests/e2e.sh | a server program the model's commands can write does not start | an MCP server program the model's commands can write does not start
+tests/e2e.sh | read-only to commands and write where the project holds them, and all else in it is writable | mcp.json, accounts.json and trusted are read-only to commands, write and edit where the project is or holds awl's config folder, or AWL_MCP or AWL_ACCOUNTS names a file in it; the rest stays writable
+tests/e2e.sh | dotfiles whose links lead into the project: commands run | the same where links lead to them in the project; no file or link of the user's is moved
+tests/e2e.sh | behind a link commands could replace, not there yet, or with a second name in the project, nothing runs | commands, write and edit do not run where a link, a missing file or a hard link leaves awl's settings open to them; awl -p exits 2
+tests/e2e.sh | nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), two sessions at once, or the home mounted twice | awl's settings hold when awl is killed and with two sessions; a relative XDG_CONFIG_HOME is ignored
+tests/e2e.sh | ordinary projects, a read-only or missing home, and the user's own settings work as ever | no ordinary project, read-only home or hard-link backup is refused
+tests/e2e.sh | a checkout that would change them says the user can run it | a git checkout that would change awl's settings stops with the hint
+tests/e2e.sh | in a cache or /tmp locked as elsewhere; behind a link there refused, or not used when a variable names them; awl quota decides the same | awl's settings in /tmp or a cache are locked, or refused behind a link there; named there by XDG_CONFIG_HOME and not lockable, trusted and accounts.json are not used; awl quota reads the accounts file only where a session would
+tests/e2e.sh | a read-only home as the project, without .config: commands run | a home on a read-only file system is not refused
+tests/e2e.sh | replaced by the user while a command runs, the command is stopped and the next one has them read-only again | the sandbox is stopped when the user replaces a locked settings file, or a folder on the way to it, while a command runs
+tests/tui.py | the TUI says at the start that none runs, and why | the TUI says at the start when awl's settings cannot be kept from commands
+src/sandbox.zig | test "sandbox: the walk to a settings file | the way to each settings file is followed part by part, links that lead nowhere and second names included
 src/mcp.zig | test "program: a command on PATH the model's commands can write is skipped | a command found on PATH skips the folders commands can write
 tests/e2e.sh | a project's .agents/mcp.json is not read, even with --trust | a project's .agents/mcp.json is not read, even with --trust
 tests/e2e.sh | nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS | an MCP server runs in its config's folder, with a PATH without folders commands can write, without code-loading variables or variables naming writable places, and with its own caches and TMPDIR in awl's session folder
@@ -309,6 +334,8 @@ tests/docker.sh | the docker config's proxies do not reach commands | AWL_SANDBO
 tests/docker.sh | AWL_SANDBOX_HIDE=.git: an empty folder, its pinned files included | AWL_SANDBOX=docker: a hidden folder is empty, as with bubblewrap, even where awl pinned files in it
 src/docker.zig | test "docker: a folder hidden after its files were pinned is empty | AWL_SANDBOX=docker: a mount hides what was mounted under its path before it, as bubblewrap's does
 tests/docker.sh | containers run awl's copy of itself in its state folder | AWL_SANDBOX=docker: containers run a copy of awl made when it starts, so rebuilding awl's file does not stop the sandbox
+src/docker.zig | test "docker: an image of another architecture is refused | AWL_SANDBOX=docker: an image of another architecture than the host's is refused, naming both, unless AWL_DOCKER_PLATFORM_OK=1; one that records none is not
+src/docker.zig | .{ .image = "386", .host = "x86_64", .ok = true } | AWL_SANDBOX=docker: a 386 image runs on x86_64, and an architecture awl does not know is compared by name
 src/docker.zig | tmux's socket folder must be | AWL_SANDBOX=docker: a folder awl empties is the user's and runs programs, as bubblewrap's
 tests/sandbox.sh | ESCAPED-listedsock | every other socket the kernel lists with a path that the user could connect to (lxd's and incus's under /var, one in a cache) is hidden, at any depth
 src/sandbox.zig | test "sandbox: a socket the kernel lists outside /tmp and /run | AWL_SANDBOX_SOCKETS keeps a named socket outside /tmp and /run reachable
@@ -322,3 +349,17 @@ tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AG
 tests/e2e.sh | its command line shows no prompt, so pkill -f with a word of the task leaves it running | awl blanks the prompt on its own command line, so a pkill -f with a word of the task does not match awl
 .github/workflows/ci.yml | awl's sandbox suites, the protection still on | awl's sandbox works on Ubuntu 24.04 with its AppArmor protection on and Ubuntu's own bubblewrap profile
 tests/nosandbox.sh | blocked by Ubuntu's AppArmor: awl names the set-up page | where Ubuntu blocks bubblewrap, the refusal names docs/ubuntu.md
+tests/e2e.sh | no command changes the prompt files or your AGENTS.md for a later run | ~/.config/awl/SYSTEM.md and APPEND_SYSTEM.md cannot be planted or changed by a command for a later run: with the project the home or ~/.config, by moving folders aside, or through a link on the way
+tests/e2e.sh | no command changes ~/.config/awl's prompt files or AGENTS.md from a session | ~/.config/awl's prompt files and AGENTS.md are guarded the same in a session with another XDG_CONFIG_HOME
+tests/e2e.sh | a link on the way to the prompt files that a command replaced is seen | a link on the way to the prompt files that a command replaced is seen after a session with AWL_MCP or another XDG_CONFIG_HOME too
+tests/e2e.sh | prompt files where commands can write are not used | the user's prompt files are not used, with a note, where commands can write them
+tests/e2e.sh | a missing file, a folder and one over 16 KB | AWL_SYSTEM naming a file that cannot be read or is over 16 KB is exit 2 before any request
+src/sandbox.zig | guardedPath("/home/u/proj/APPEND_SYSTEM.md") and !guardedPath("/home/u/proj/notes.md") | where the project is awl's config folder, write and edit ask before changing SYSTEM.md and APPEND_SYSTEM.md; a project's own files of that name are not guarded
+tests/e2e.sh | prompt files that are links into the project are read-only to commands and write there | SYSTEM.md, APPEND_SYSTEM.md, AGENTS.md and GEMINI.md in awl's config folder are locked as mcp.json is, file by file behind a link too; AGENTS.md refuses nothing
+tests/e2e.sh | a prompt file a command makes is moved aside, one there is read-only | the same where the project is awl's config folder: no prompt file is made or changed by a command
+tests/sandbox.sh | tmux started while awl runs, and again after its folder was removed | tmux's control socket is out of reach of commands, of a server started after awl too
+tests/sandbox.sh | Herdr's socket, the project being the home folder | Herdr's control sockets are hidden where commands see its folder; one made since ends the sandbox and is hidden from the next command on; git sees no change
+tests/sandbox.sh | a Herdr session made while awl runs in the home folder | a new Herdr session's sockets are hidden from the next command on
+tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX, HERDR_SOCKET_PATH and HERDR_CLIENT_SOCKET_PATH name are hidden wherever they are
+tests/sandbox.sh | no inotify instance left: commands run | without inotify commands run, and a new terminal socket is still hidden from the next command on
+tests/sandbox.sh | every socket there is hidden but one AWL_SANDBOX_SOCKETS names | a project that is the home folder: other programs' sockets there are hidden

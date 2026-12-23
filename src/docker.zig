@@ -98,6 +98,9 @@ var endpoint: []const u8 = "";
 var image_b: [80]u8 = undefined;
 /// The image's ID (sha256:…): every container of this awl runs exactly that image.
 pub var image_id: []const u8 = "";
+var arch_b: [24]u8 = undefined;
+/// The image's architecture as Docker names it (amd64); "": not recorded, or not ready.
+pub var image_arch: []const u8 = "";
 var no_recursive = false; // Docker 25+: --mount bind-recursive=disabled
 
 /// awl's own folder for Docker (`state`/.awl-docker, which no command sees): the docker CLI's
@@ -118,7 +121,7 @@ var self_copy: []const u8 = "";
 pub fn prepare(state: []const u8) ?[]const u8 {
     if (prepared) return null;
     const S = struct {
-        var err: [600]u8 = undefined;
+        var err: [1024]u8 = undefined;
     };
     if (cli.len == 0) return "the docker CLI is not at /usr/bin/docker or /usr/local/bin/docker";
     if (sandbox.writable(cli)) return "the sandbox did not start: the docker CLI is in a folder the model's commands can write";
@@ -176,13 +179,20 @@ pub fn prepare(state: []const u8) ?[]const u8 {
     }
     {
         var zb: [320]u8 = undefined;
-        const av = [_:null]?[*:0]const u8{ cli, "image", "inspect", "--format", "{{.Os}} {{.Id}}", "--", sys.z(&zb, config.image).ptr };
+        const av = [_:null]?[*:0]const u8{ cli, "image", "inspect", "--format", "{{.Os}} {{.Id}} {{.Architecture}}", "--", sys.z(&zb, config.image).ptr };
         const out = run(&av, false, &ob) orelse return std.fmt.bufPrint(&S.err, "the sandbox did not start: the image {s} is not installed (awl never pulls one: `docker pull {s}`, or set AWL_SANDBOX_IMAGE)", .{ config.image, config.image }) catch "the sandbox did not start: the image is not installed";
         var it = std.mem.tokenizeAny(u8, out, " \r\n");
         const os = it.next() orelse "";
         const id = it.next() orelse "";
+        const arch = it.next() orelse ""; // last: an image may have none
         if (!std.mem.eql(u8, os, "linux")) return "the sandbox did not start: AWL_SANDBOX_IMAGE is not a Linux image";
         if (!validId(id)) return "the sandbox did not start: `docker image inspect` gave no sha256 image ID";
+        var un: linux.utsname = undefined;
+        const machine = if (linux.errno(linux.uname(&un)) == .SUCCESS) std.mem.sliceTo(&un.machine, 0) else "";
+        const n = @min(arch.len, arch_b.len);
+        if (archRefusal(&S.err, config.image, arch[0..n], machine, std.mem.eql(u8, sys.getenv("AWL_DOCKER_PLATFORM_OK") orelse "", "1"))) |why| return why;
+        @memcpy(arch_b[0..n], arch[0..n]);
+        image_arch = arch_b[0..n];
         @memcpy(image_b[0..id.len], id);
         image_id = image_b[0..id.len];
     }
@@ -194,6 +204,24 @@ fn validId(id: []const u8) bool {
     if (id.len != 71 or !std.mem.startsWith(u8, id, "sha256:")) return false;
     for (id[7..]) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
     return true;
+}
+
+/// Docker's name for a machine as `uname -m` has it; any other name as it is.
+fn dockerArch(machine: []const u8) []const u8 {
+    if (std.mem.eql(u8, machine, "x86_64")) return "amd64";
+    if (std.mem.eql(u8, machine, "aarch64")) return "arm64";
+    return machine;
+}
+
+/// Why an image for `arch` does not run on `machine` (`uname -m`), or null. With qemu's binfmt
+/// handlers installed it would run, every program 10 to 40 times slower, and nothing would say so.
+/// `emulate`: the user wants that (AWL_DOCKER_PLATFORM_OK=1). An architecture that is not recorded
+/// ("" or "unknown") is let through: this guards speed, not safety, and nothing says it is wrong.
+fn archRefusal(buf: []u8, image: []const u8, arch: []const u8, machine: []const u8, emulate: bool) ?[]const u8 {
+    const host = dockerArch(machine);
+    if (emulate or host.len == 0 or arch.len == 0 or std.mem.eql(u8, arch, "unknown") or std.mem.eql(u8, arch, host)) return null;
+    if (std.mem.eql(u8, host, "amd64") and std.mem.eql(u8, arch, "386")) return null; // runs natively
+    return std.fmt.bufPrint(buf, "the sandbox did not start: the image {s} is for {s} and this machine is {s}, so its programs would run under slow emulation or not at all (`docker pull --platform linux/{s} {s}`, or set AWL_SANDBOX_IMAGE; AWL_DOCKER_PLATFORM_OK=1 runs it anyway)", .{ image, arch, host, host, image }) catch "the sandbox did not start: the image is for another architecture than this machine's (AWL_DOCKER_PLATFORM_OK=1 runs it anyway)";
 }
 
 /// Make `state`/.awl-docker (0700, awl's own): an empty docker config, and awl's copy, with the
@@ -1117,4 +1145,63 @@ test "docker: settings" {
     try t.expectEqual(@as(u32, 64), config.tmp_mb);
     try t.expectEqualStrings("debian@sha256:0123", config.image);
     try t.expect(validId("sha256:" ++ "a" ** 64) and !validId("sha256:" ++ "A" ** 64) and !validId("abc"));
+}
+
+test "docker: an image of another architecture is refused, naming both" {
+    const t = std.testing;
+    var b: [1024]u8 = undefined;
+    const cases = [_]struct { image: []const u8, host: []const u8, emulate: bool = false, ok: bool }{
+        .{ .image = "amd64", .host = "x86_64", .ok = true },
+        .{ .image = "arm64", .host = "aarch64", .ok = true },
+        .{ .image = "arm64", .host = "x86_64", .ok = false },
+        .{ .image = "amd64", .host = "aarch64", .ok = false },
+        .{ .image = "386", .host = "x86_64", .ok = true }, // the processor runs it itself
+        .{ .image = "386", .host = "aarch64", .ok = false },
+        .{ .image = "arm64", .host = "x86_64", .emulate = true, .ok = true },
+        // a name awl does not know is compared as it is
+        .{ .image = "riscv64", .host = "x86_64", .ok = false },
+        .{ .image = "riscv64", .host = "riscv64", .ok = true },
+        // no architecture recorded: nothing says it is the wrong one
+        .{ .image = "", .host = "x86_64", .ok = true },
+        .{ .image = "unknown", .host = "x86_64", .ok = true },
+        .{ .image = "arm64", .host = "", .ok = true },
+    };
+    for (cases) |c| try t.expectEqual(c.ok, archRefusal(&b, "img:1", c.image, c.host, c.emulate) == null);
+    try t.expectEqualStrings("the sandbox did not start: the image img:1 is for arm64 and this machine is amd64, so its programs would run under slow emulation or not at all (`docker pull --platform linux/amd64 img:1`, or set AWL_SANDBOX_IMAGE; AWL_DOCKER_PLATFORM_OK=1 runs it anyway)", archRefusal(&b, "img:1", "arm64", "x86_64", false).?);
+    // the longest image name AWL_SANDBOX_IMAGE takes still gets the whole message
+    try t.expect(std.mem.endsWith(u8, archRefusal(&b, "a" ** 300, "arm64", "x86_64", false).?, "runs it anyway)"));
+}
+
+test "docker: prepare refuses the other architecture's image that `docker image inspect` names" {
+    const t = std.testing;
+    // a docker that answers as an engine with one riscv64 image; in memory, where no command could write it
+    const rc = linux.memfd_create("awl-test-docker", 0);
+    try t.expect(linux.errno(rc) == .SUCCESS);
+    const fd: i32 = @intCast(rc);
+    defer sys.close(fd);
+    try sys.writeAll(fd, "#!/bin/sh\ncase $1 in\ninfo) echo 'linux true true true 28.0.0 name=seccomp,profile=builtin' ;;\nimage) echo 'linux sha256:" ++ "a" ** 64 ++ " riscv64' ;;\n*) exit 1 ;;\nesac\n");
+    var cb: [32]u8 = undefined;
+    var sb: [64]u8 = undefined;
+    const saved = .{ cli, sys.envp, sandbox.enforce, config, prepared };
+    defer {
+        cli = saved[0];
+        sys.envp = saved[1];
+        sandbox.enforce = saved[2];
+        config = saved[3];
+        prepared = saved[4];
+    }
+    cli = try std.fmt.bufPrintZ(&cb, "/proc/self/fd/{d}", .{fd});
+    sandbox.enforce = true;
+    config = .{ .image = "img:1" };
+    prepared = false;
+    const state = try std.fmt.bufPrint(&sb, "/tmp/awl-test-docker-{d}", .{linux.getpid()});
+    defer std.Io.Dir.cwd().deleteTree(t.io, state) catch {}; // it holds a copy of this program
+    sys.envp = &.{"DOCKER_HOST=unix:///nowhere.sock"};
+    const why = prepare(state) orelse return error.NotRefused;
+    if (std.mem.indexOf(u8, why, "the image img:1 is for riscv64 and this machine is ") == null) try t.expectEqualStrings("the image img:1 is for riscv64", why);
+    try t.expect(!prepared);
+    sys.envp = &.{ "DOCKER_HOST=unix:///nowhere.sock", "AWL_DOCKER_PLATFORM_OK=1" };
+    try t.expectEqual(@as(?[]const u8, null), prepare(state));
+    try t.expect(prepared);
+    try t.expectEqualStrings("riscv64", image_arch);
 }

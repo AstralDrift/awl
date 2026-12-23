@@ -194,23 +194,31 @@ pub noinline fn load(root: []const u8) void {
 }
 
 fn userPath(b: []u8) []const u8 {
-    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
-    return if (x.len > 0) std.fmt.bufPrint(b, "{s}/awl/mcp.json", .{x}) catch "" else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(b, "{s}/.config/awl/mcp.json", .{h}) catch "" else "";
+    return sys.configPath(b, "awl/mcp.json");
+}
+
+/// Why the user's own file `p` in awl's config folder (a system prompt) may be a command's and not
+/// theirs, or null: commands can write it (not where it is locked: sandbox.lockedHere), or a link on the way
+/// is one a command could replace, or did. Without the sandbox's rules nothing is checked.
+pub noinline fn replaceable(p: []const u8) ?[]const u8 {
+    if (!sandbox.enforce) return null;
+    if (sandbox.exposed(p) and !sandbox.lockedHere(p)) return "the model's commands can write it";
+    return linksChanged(&.{p}) orelse links(p, false, "awl's config folder and its prompt files");
 }
 
 var user_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
-/// AWL_NETWORK=off, a subagent), and the user's folder pinned. Before the sandbox's first command.
+/// AWL_NETWORK=off, a subagent), and awl's settings locked. Before the sandbox's first command.
 pub fn hide() void {
     if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/' and sandbox.plainFile(v)) {
         sandbox.hideSecret(0, v);
-        var rb: [4096]u8 = undefined;
-        sandbox.configDir(1, std.fs.path.dirname(sandbox.resolve(v, &rb)) orelse "");
     };
     const user = userPath(&user_b);
-    if (user.len == 0) return;
-    sandbox.hideSecret(1, user);
-    sandbox.configDir(0, std.fs.path.dirname(user) orelse "");
+    if (user.len > 0) {
+        sandbox.hideSecret(1, user);
+        sandbox.showConfig(std.fs.path.dirname(user) orelse "");
+    }
+    _ = sandbox.lockSettings();
 }
 
 noinline fn readFile(path: []const u8) void {
@@ -400,12 +408,17 @@ fn usable(p: []const u8, skipped: *bool) !bool {
 pub fn start() void {
     var db: [4096]u8 = undefined;
     var cb: [4200]u8 = undefined;
+    var ub: [4200]u8 = undefined;
     const paths = [_][]const u8{ @import("session.zig").dirPath(&db) orelse "", if (sys.getenv("AWL_MCP")) |v| (if (v.len > 0 and v[0] == '/') v else "") else userPath(&cb) };
     if (sandbox.enforce) for (paths) |p| {
-        _ = links(p, true); // in every session: its commands may replace them
+        _ = links(p, true, ""); // in every session: its commands may replace them
     };
+    if (sandbox.enforce) { // for the prompt files beside it: this run's, and those of one without XDG_CONFIG_HOME
+        _ = links(userPath(&ub), true, "");
+        _ = links(sys.homeConfig(&ub, "awl/mcp.json"), true, "");
+    }
     if (n_servers == 0) return;
-    if (linksChanged(&paths) orelse for (paths) |p| (if (links(p, false)) |l| break l) else null orelse stateUnsafe()) |why| {
+    if (linksChanged(&paths) orelse for (paths) |p| (if (links(p, false, "the MCP config and awl's state")) |l| break l) else null orelse stateUnsafe()) |why| {
         for (servers[0..n_servers]) |*s| if (s.state == .off) {
             s.state = .failed;
             s.why = why;
@@ -428,8 +441,8 @@ var why_b: [4400]u8 = undefined;
 /// where it leads, in the watch files, so that a later session sees it replaced by a real folder
 /// with a config of a command's. Else why one in a folder not root's (dotfiles, stow) is refused:
 /// a command that can write that folder in some session moves the link aside and puts a real one
-/// in its place, which no mount stops.
-fn links(p: []const u8, record: bool) ?[]const u8 {
+/// in its place, which no mount stops. `what` is to be a real file.
+fn links(p: []const u8, record: bool, what: []const u8) ?[]const u8 {
     var i: usize = 1;
     while (i <= p.len) : (i += 1) if (i == p.len or p[i] == '/') {
         const q = p[0..i];
@@ -467,7 +480,7 @@ fn links(p: []const u8, record: bool) ?[]const u8 {
         }
         var st: linux.Statx = undefined;
         if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, parent), 0, .{ .UID = true }, &st)) == .SUCCESS and st.uid == 0) continue; // /home -> /var/home
-        return std.fmt.bufPrint(&why_b, "{s} is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links", .{q}) catch "a link on the way";
+        return std.fmt.bufPrint(&why_b, "{s} is a link in a folder of yours, which a command could replace; give {s} real files and folders, no links", .{ q, what }) catch "a link on the way";
     };
     return null;
 }
@@ -868,7 +881,11 @@ fn startFailed2(s: *Server, what: []const u8, msg: ?[]const u8) void {
     var w = Buf.init(4096);
     defer w.free();
     w.add(what);
-    if (msg) |x| w.print(": {s}", .{x[0..@min(x.len, 200)]});
+    if (msg) |x| {
+        w.add(": ");
+        _ = capped(&w, x, 200);
+        if (redact.on) w.truncate(redact.scan(w.items()).len); // it may quote the key it refuses
+    }
     if (st) |code| w.print(" (exit {d})", .{code});
     if (s.log.len > 0) w.print("; its stderr: {s}", .{s.log});
     clean(w.items());
@@ -1384,6 +1401,18 @@ test "send: a message cut off (its pipe full past the deadline) stops the server
     defer t.rb.free();
     try tst.expectError(error.Timeout, send(&t, "{}\n", sys.nowNs() + 20 * std.time.ns_per_ms));
     try tst.expect(t.state == .ready);
+}
+
+test "a server that quotes a key as it refuses to start: the key is withheld, also one the cut goes through" {
+    const was = redact.on;
+    defer redact.on = was;
+    redact.on = true;
+    const key = "sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2; // in pieces: no credential shape in the repository
+    for ([_][]const u8{ "bad key " ++ key ++ " (401)", "x" ** 180 ++ " " ++ key }) |said| {
+        var s = Server{ .name = "k", .state = .starting };
+        startFailed2(&s, "refused initialize", said);
+        try tst.expect(std.mem.startsWith(u8, s.why, "refused initialize: ") and std.mem.indexOf(u8, s.why, key[0..12]) == null);
+    }
 }
 
 test "setup: PATH without folders commands can write, own caches, the config's folder as cwd" {
