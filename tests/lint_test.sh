@@ -1,12 +1,13 @@
 #!/bin/bash
 # tests/lint.sh fires on what it says it does: each case plants one mistake in a scratch copy of
 # this tree and the lint must fail with that rule's message. A rule without a case here fails too.
-# Usage: tests/lint_test.sh [path/to/zig]   (about a minute)
+# Usage: tests/lint_test.sh [path/to/zig]   (under a minute)
 set -u
 # Under a git hook or `git --git-dir`, GIT_DIR and GIT_INDEX_FILE point at the repository lint was
 # started from: with them set, the commits and resets below landed there, not in the scratch copy.
 # shellcheck disable=SC2046 # one name per word
 unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null # nor a global hooks path or commit signing
 HERE=$(cd "$(dirname "$0")" && pwd)
 ZIG=${1:-zig}
 # Zig itself, not a version manager's shim: that one goes online for the version a case plants in mise.toml.
@@ -14,7 +15,20 @@ ZIG=$("$ZIG" env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')
 [ -x "$ZIG" ] || { echo "FAIL zig env names no zig_exe"; exit 2; }
 T=$(mktemp -d)
 F=$(mktemp) # every LINT FAIL line the cases produce
-trap 'rm -rf "$T" "$F"' EXIT
+B=$(mktemp -d)
+trap 'rm -rf "$T" "$F" "$B"' EXIT
+# Two thirds of a lint is shellcheck, on files no case touches: the lint of a case finds this shellcheck
+# first on PATH, and it gives the real one every file but those that passed before, unchanged.
+if real=$(command -v shellcheck); then
+  cat >"$B/shellcheck" <<SHIM
+#!/bin/bash
+[ "\$1 \$2" = "-S warning" ] || exec "$real" "\$@"
+mapfile -t new < <(sha256sum -- "\${@:3}" | grep -vxFf "$B/passed")
+[ \${#new[@]} -gt 0 ] || exit 0
+"$real" -S warning -- "\${new[@]#*  }" && printf '%s\n' "\${new[@]}" >>"$B/passed"
+SHIM
+  chmod +x "$B/shellcheck" && : >"$B/passed"
+fi
 rc=0
 cd "$HERE/.." || exit 2
 # The scratch copy is this working tree as one commit, and that commit is its origin/main: the
@@ -26,7 +40,8 @@ git config user.email "$(sed -n "s/^OWN='AstralDrift <\(.*\)>'$/\1/p" tests/attr
 git add -A && git -c core.hooksPath=/dev/null commit -qm "tree" && tests/attribution.sh --install >/dev/null || exit 2
 git update-ref refs/remotes/origin/main HEAD
 base=$(git rev-parse HEAD)
-lint() { AWL_LINT_TEST=1 sh tests/lint.sh "$ZIG" 2>&1; }
+# AWL_LINT_TEST=rules: every rule, and not the lint's other self-tests, which the first run below makes
+lint() { PATH=$B:$PATH AWL_LINT_TEST=${1:-rules} sh tests/lint.sh "$ZIG" 2>&1; }
 # fires NAME TEXT: after a mistake was planted, lint fails and one LINT FAIL line says TEXT (TEXT
 # anywhere in the output passed "shellcheck" on the `ok  shellcheck` line of a lint that failed
 # for another reason); then the tree is put back.
@@ -45,7 +60,7 @@ fires() {
 }
 commit() { git add -A && git -c core.hooksPath=/dev/null commit -q "$@"; }
 
-out=$(lint) || { echo "FAIL the scratch copy does not pass lint before any mistake is planted:"; echo "$out" | grep 'LINT FAIL'; exit 1; }
+out=$(lint 1) || { echo "FAIL the scratch copy does not pass lint before any mistake is planted:"; echo "$out" | grep 'LINT FAIL'; exit 1; }
 echo "ok  the unchanged copy passes"
 
 echo 'const  x = 1;' >>src/jint.zig

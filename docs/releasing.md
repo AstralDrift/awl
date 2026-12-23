@@ -73,7 +73,7 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the slow and netwo
        git push origin v0.1.0
 
 4. The Release workflow checks the tag against `build.zig.zon`, checks the commit is on
-   `main` and that `lint` and both `test` jobs passed on it, builds both binaries on two
+   `main` and that `lint`, both `test` and `sandbox` jobs and each part of the suite passed on it, builds both binaries on two
    runners, runs the unit tests (a Debug build of the same source) and, against the native
    release binary on each, the end-to-end, embedder-contract and sandbox suites
    (`tests/e2e.sh`, `embed.sh`, `sandbox.sh`, `nosandbox.sh`), and publishes only if all four builds are byte-identical
@@ -102,7 +102,7 @@ path in `release.yml`. `zig build lint` fails until they agree.
 
 These live on GitHub, not in the repo:
 
-- Ruleset for `main`: require a pull request, require the `lint`, `test (ubuntu-24.04)`,
-  `test (ubuntu-24.04-arm)`, `sandbox (ubuntu-24.04)` and `sandbox (ubuntu-24.04-arm)` checks,
-  block force-pushes and deletion.
+- Ruleset for `main`: require a pull request, require the `lint`, `test (ubuntu-24.04)` and
+  `test (ubuntu-24.04-arm)` checks, block force-pushes and deletion. The two `sandbox` jobs are not
+  required for a merge, so look at them before one; the Release workflow's gate does require them.
 - Ruleset for tags `v*`: block deletion and updates, so a published tag cannot move.

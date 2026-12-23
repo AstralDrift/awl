@@ -34,14 +34,16 @@ jobs:
       - name: zig fmt, project rules, Zig pins, shellcheck, ruff, actionlint
         run: zig build lint
 
-  # Host-CPU build: unit tests, startup/RSS, end-to-end. The sandbox suite is the sandbox job,
-  # so the two long suites run at the same time (e2e is about 11 min, sandbox about 4).
-  test:
+  # Host-CPU build: unit tests, startup/RSS, end-to-end. The end-to-end suite runs as three parts
+  # at the same time (tests/e2e.sh says what each holds; tests/parts_test.sh, in lint, fails when a
+  # check is in none), and beside the sandbox suite. The release job runs it whole.
+  suite:
     strategy:
       fail-fast: false
       matrix:
         # x86_64 and aarch64; nightly also 22.04, for its older bubblewrap (0.6) and kernel
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-22.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+        part: [core, tui1, tui2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -64,8 +66,10 @@ jobs:
       - name: Build
         run: zig build -Doptimize=ReleaseSmall
       - name: Unit tests (Debug, runtime safety checks on)
+        if: matrix.part == 'core'
         run: zig build test
       - name: Budgets (peak RSS, startup; size and idle RSS reported)
+        if: matrix.part == 'core'
         run: |
           zig build check 2>&1 | tee "$RUNNER_TEMP/check.txt"
           {
@@ -74,37 +78,67 @@ jobs:
             grep -E '^(ok|    )' "$RUNNER_TEMP/check.txt"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
-      - name: End-to-end and TUI tests
-        run: zig build e2e
+      - name: End-to-end and TUI tests, this job's part
+        run: bash tests/e2e.sh zig-out/bin/awl ${{ matrix.part }}
+      - name: The contract with programs that run awl (docs/embedding.md)
+        if: matrix.part == 'tui2' # the shortest part
+        run: bash tests/embed.sh zig-out/bin/awl
+      - name: The pre-push hook, against hostile commits too (needs bubblewrap, so not in the lint job)
+        if: matrix.part == 'core'
+        run: bash tests/push_check_test.sh
       # Harbor 0.30 needs Python 3.12. Ubuntu 22.04's python3 is 3.10, so pip finds no harbor.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.os == 'ubuntu-22.04'
+        if: matrix.part == 'core' && matrix.os == 'ubuntu-22.04'
         with:
           python-version: "3.12"
       - name: Offline ATIF conversion and Harbor's ATIF validator
+        if: matrix.part == 'core'
         run: |
           python3 -m pip install -q 'harbor==0.30.0'
           python3 arena/test_atif.py .zig-cache/atif-e2e-session.jsonl
           python3 arena/atif.py .zig-cache/atif-e2e-session.jsonl -o /tmp/atif-e2e.json
           python3 -m harbor.utils.trajectory_validator /tmp/atif-e2e.json
       - name: Offline arena proxy test
+        if: matrix.part == 'core'
         run: python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
       - name: Offline arena statistics test
+        if: matrix.part == 'core'
         run: python3 arena/test_stats.py
       - name: Offline arena frontier score test
+        if: matrix.part == 'core'
         run: python3 arena/test_frontier.py
       - name: Offline arena Harbor report test (every attempt, the leaderboard's scoring)
+        if: matrix.part == 'core'
         run: python3 arena/test_tb_report.py
       - name: Offline arena evolve test (the tokens objective, settings per state, --k)
+        if: matrix.part == 'core'
         run: python3 arena/test_evolve.py
       - name: Offline arena mine test (failure detectors on fixture sessions)
+        if: matrix.part == 'core'
         run: python3 arena/test_mine.py
       - name: Offline arena desire-path report test
+        if: matrix.part == 'core'
         run: python3 arena/test_paths.py
       - name: Offline arena guard test (evolve evidence scan, canary, isolation, trial egress overlay)
+        if: matrix.part == 'core'
         run: python3 arena/test_guard.py
       - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
+        if: matrix.part == 'core'
         run: bash arena/test_night.sh
+
+  # The name the ruleset for main requires, for all parts together. It runs whatever happened to
+  # them (a skipped job would count as passed) and fails unless every one passed.
+  test:
+    needs: suite
+    if: always()
+    strategy:
+      matrix:
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-22.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part of the suite passed
+        run: '[ "${{ needs.suite.result }}" = success ]'
 
   sandbox:
     strategy:
