@@ -24,6 +24,7 @@ A=$W/arena B=$W/bin H=$W/home
 JOBS=$A/results/tb/jobs PROXY=$A/results/tb/proxy DEPLOY=$H/.local/state/omarchy/local-ai/deploy
 mkdir -p "$A" "$B" "$JOBS" "$PROXY" "$DEPLOY" "$H/.config/omarchy/plugins/sero.local-ai/bin" "$W/sc"
 cp "$HERE/overnight.sh" "$HERE/sweep.sh" "$HERE/tb_report.py" "$HERE/stats.py" "$A/"
+sed -i 's/read -rt 60 /read -rt 0.05 /' "$A/overnight.sh" # the watchdog's pause, a builtin no stub can shorten
 for t in t1 t2; do mkdir -p "$A/results/tb/tb2/terminal-bench/$t"; done
 echo k >"$H/.local/state/omarchy/local-ai/gateway.key"
 echo '{"hardware": {"rtx-4090-24gb": {"recipes": [{"id": "foo"}, {"id": "foo-bar"}, {"id": "m.x.128k"}]}}}' \

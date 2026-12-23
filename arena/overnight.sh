@@ -99,13 +99,14 @@ jobs_of() { # the job dirs of exactly HARNESS-RECIPE $1, one per line: never tho
 harbor_of() { printf '%s' "[b]in/harbor run .*--job-name $1-[0-9]{4}-[0-9]{6}( |\$)"; }
 
 watchdog() { # $1 = HARNESS-RECIPE: stop its harbor when neither the proxy log nor the job dir has changed for STALL_MIN
-  local r=$1 start j last s=""
-  trap '[ -z "$s" ] || kill "$s" 2>/dev/null; exit 0' TERM
+  # No TERM trap: bash 5.2 can run one while it parses a $(...); the trap then fails to parse, its exit is lost and
+  # the main script waits for this loop for ever. The pause is a read of a pipe nobody writes to, so that there is
+  # no sleep to leave behind.
+  local r=$1 start j last tick
+  exec {tick}<> <(:)
   start=$(date +%s)
   while :; do
-    sleep 60 &
-    s=$!
-    wait "$s"
+    read -rt 60 -u "$tick"
     # no harbor yet (model load, warm-up, awl build) or any more: the clock starts when harbor does
     pgrep -f "$(harbor_of "$r")" >/dev/null || { start=$(date +%s); continue; }
     j=$(jobs_of "$r" | xargs -r -d '\n' ls -td | head -1)

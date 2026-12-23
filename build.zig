@@ -81,7 +81,7 @@ pub fn build(b: *std.Build) void {
     b.step("test", "Unit tests (Debug: runtime safety checks on)").dependOn(&b.addRunArtifact(tests).step);
 
     const lint = b.addSystemCommand(&.{ "sh", "tests/lint.sh", b.graph.zig_exe });
-    b.step("lint", "zig fmt, project rules, LOG promises, commit figures, shellcheck, ruff, actionlint (tests/lint.sh)").dependOn(&lint.step);
+    b.step("lint", "zig fmt, project rules, LOG promises, shellcheck, ruff, actionlint (tests/lint.sh)").dependOn(&lint.step);
 
     const check = b.addSystemCommand(&.{ "sh", "tests/check.sh" });
     check.addArtifactArg(exe);

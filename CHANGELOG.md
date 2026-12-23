@@ -17,6 +17,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   why. An `AGENTS.md` that is left out because all of them together pass 24 KB, or that cannot be read, is now said at
   start; only the model was told. What the model is sent is unchanged (#237).
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
+- The sandbox starts however many descriptors awl inherits. Started with about 90 open, awl gave bubblewrap two
+  things under the same number, and every command was refused with `Bad file descriptor`. It also starts with a
+  `ulimit -n` of 100 or less (#248).
+- A hidden file (`AWL_SANDBOX_HIDE`) that is replaced while a command runs ends the sandbox under any `ulimit -n`.
+  With 201 or fewer descriptors allowed, the process that watches those files could not end it, and the command could
+  read the new file.
 
 ## v0.5.0 (2026-12-23)
 
