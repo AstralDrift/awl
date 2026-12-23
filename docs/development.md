@@ -24,7 +24,7 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 | `zig build lint` | `zig fmt`; project rules (`tests/lint.sh`): every `AWL_*` setting is in [settings.md](settings.md) and `awl -h`, [safety.md](safety.md) and `tests/claims.txt` change together, commit messages, no credentials tracked; shellcheck, ruff, actionlint | 2 s | the mise tools (a missing one is skipped, and fails under `CI=true`) |
 | `zig build test` | the unit tests in `src/*.zig`, built in Debug so overflow and bounds checks are on | 3 s | |
 | `zig build check` | the binary is static, starts in under 3 ms and peaks under 8 MB over a scripted 50-turn session; a release (stripped) binary has no unwind tables and panics with one `awl: panic:` line and exit 134, and `zig build release`'s has its `.debug` file (the same link, for gdb) beside it and a build-id hashed from its bytes; reports size and idle memory (size is not a gate) | 1 s | `hyperfine` (startup is skipped without it), `readelf` |
-| `zig build e2e` | `tests/e2e.sh`: `awl -p` against the fake server (streaming, https, the tool loop, retries, Ctrl-C, sessions, context trimming, redaction), then `tests/tui.py`: the TUI driven through a pseudo-terminal (57 s of it); then `tests/embed.sh`: the contract in [embedding.md](embedding.md) (68 s) | 141 s | `openssl`; one check needs the `/etc/hosts` line below |
+| `zig build e2e` | `tests/e2e.sh`: `awl -p` against the fake server (streaming, https, the tool loop, retries, Ctrl-C, sessions, context trimming, redaction), then `tests/context.py`: bursts of tool results at 80% of a 32K, 128K and 512K window, against a server that counts each request and refuses one over its window (12 s), then `tests/tui.py`: the TUI driven through a pseudo-terminal (57 s of it); then `tests/embed.sh`: the contract in [embedding.md](embedding.md) (68 s) | 141 s | `openssl`; one check needs the `/etc/hosts` line below |
 | `zig build sandbox` | `tests/sandbox.sh`: a fake model tries each way out of the sandbox through awl's real tools; `tests/nosandbox.sh`: `AWL_SANDBOX=off`, and a sandbox that cannot start | 6 s | bubblewrap that can start (not stock Ubuntu 24.04, see [safety.md](safety.md)) |
 | `python3 arena/test_proxy.py zig-out/bin/awl` | the benchmark proxy, offline | 3 s | |
 | `python3 arena/test_stats.py` | the arena reports' statistics: Wilson intervals, the noise line, the sign test, failure classes | under 1 s | |
@@ -40,6 +40,7 @@ One suite alone, against any binary:
     bash tests/e2e.sh zig-out/bin/awl
     python3 tests/tui.py zig-out/bin/awl
     bash tests/sandbox.sh zig-out/bin/awl
+    python3 tests/context.py zig-out/bin/awl 128K   # only the checks with 128K in their name
 
 ### The one check that skips
 
@@ -65,6 +66,15 @@ machine.
   not a check.
 - A sandbox promise in [safety.md](safety.md) gets a line in `tests/claims.txt` naming the
   check that proves it.
+
+## Token estimates
+
+awl counts new tool results before the server does. The estimate weighs a digit or a capital as four bytes and
+any other byte of the request as one, at the rate of the server's last count (kept between 0.23 and 0.33 tokens
+per weighed byte) and a fifth more. The weights come from 15 kinds of tool output (code, diffs, logs, listings,
+numbers, hex, base64, Chinese, Russian) under four tokenizers (o200k, Llama 3, Mistral's Tekken and its 32K
+SentencePiece), with the rate taken from code and docs: the estimate was 0.94 (Chinese) to 1.5 times the tokens,
+for plain columns of numbers up to 1.9 and for Russian up to 2.1. Bytes / 3 was down to 0.36 of them for numbers and hex.
 
 ## Commits
 

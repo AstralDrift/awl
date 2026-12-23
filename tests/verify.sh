@@ -49,7 +49,7 @@ if touched '^(src/|build\.zig|mise\.toml)'; then
 elif touched '^tests/(check|peak)\.sh'; then
   run check zig build check -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh|skills/)'; then
+if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|context|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh|skills/)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
 fi
 # any src file: the suite takes seconds, and the session view, the skills and the background agents

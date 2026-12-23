@@ -6,6 +6,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A burst of large tool results no longer overfills the context
+  ([#246](https://github.com/AstralDrift/awl/issues/246)). awl counted new results only when the server answered
+  the next request, so one reply with many reads could send a request far over the window; the server refused it, and
+  the fresh context came without those results, or the run failed when awl did not know the refusal's words. Now
+  awl estimates results as they arrive and makes room before it sends. The fresh context keeps the newest
+  results; what does not fit is cut in the middle, and the result says where the rest is.
+- The `context X of Y` after a tool result includes that result. It showed the count from before the step's calls.
+- One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
+- A window that the server names only when it refuses a request is kept to from then on.
+- The final report (`AWL_MAX_STEPS`, `AWL_DEADLINE`) makes room for its request too.
+
 ## v0.5.0 (2026-12-23)
 
 A calmer interface, budgets and your own system prompt, and Ubuntu 24.04 without turning its protection off.

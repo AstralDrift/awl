@@ -23,6 +23,10 @@ HTTP 500 llama.cpp sends when the Qwen4 chat template raises on that pair; it us
 the pair, as vLLM and OpenAI-shaped servers do. --raw FILE appends each request body as it came, a NUL after each.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
 "sig" becomes extra_content.google.thought_signature).
+--window N counts each request's tokens itself (`count`: one per digit and capital, one per 3.5 other bytes: near the
+densest tokenizer in docs/development.md), reports that count as its usage, and refuses a
+request over N with HTTP 400 and the words of --refuse. --ctx is what the model list says, so the two can differ.
+With --log each request then has "_tokens" and "_refused".
 """
 import json
 import re
@@ -34,7 +38,8 @@ import time
 args = sys.argv[1:]
 script = json.load(open(args[0]))
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
-       "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": ""}  # --cert/--key: serve HTTPS with this certificate
+       "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
+       "--window": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -82,9 +87,18 @@ def events(turn, model, parts=False):
     return body + b"data: [DONE]\n\n"
 
 
+def count(body):
+    """The tokens this server counts in a request body (its prompt: tools and messages)."""
+    r = json.loads(body)
+    b = json.dumps([r.get("tools"), r.get("messages")], ensure_ascii=False).encode()
+    dense = len(re.findall(rb"[0-9A-Z]", b))
+    return dense + (len(b) - dense) * 2 // 7
+
+
 def fill(turn, body):
     """Placeholders in a turn, taken from the request's tool results and user messages: "$VIEW" (the
-    session view's path, the newest mention) and "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output)."""
+    session view's path, the newest mention), "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output) and
+    "$CUT_OFFSET" / "$CUT_LIMIT" (from the first result with a part left out)."""
     t = json.dumps(turn)
     def text(c):  # content is a string, or a list of parts (text and images)
         return c if isinstance(c, str) else "\n".join(p.get("text") or "" for p in c or [])
@@ -95,6 +109,9 @@ def fill(turn, body):
     if "$ELIDED_" in t:
         m = re.search(r"\(offset=(\d+), limit=(\d+)\)", outs)
         t = t.replace('"$ELIDED_OFFSET"', m.group(1) if m else "0").replace('"$ELIDED_LIMIT"', m.group(2) if m else "0")
+    if "$CUT_" in t:
+        m = re.search(r"left out here.*?\(offset=(\d+), limit=(\d+)\)", outs)
+        t = t.replace('"$CUT_OFFSET"', m.group(1) if m else "0").replace('"$CUT_LIMIT"', m.group(2) if m else "0")
     return json.loads(t)
 
 
@@ -158,12 +175,21 @@ def handle(conn, cid=0):
                 if not script[k].get("hold") or time.time() - first < script[k]["hold"] or k == len(script) - 1:
                     break
                 served += 1  # the window is over: this request gets the next turn
-            turn = fill(script[k], rest.decode("utf-8", "replace"))
-            if not script[k].get("hold"):
-                served += 1
+            extra, window = {}, int(opt["--window"])
+            n = count(rest) if window else 0
+            if window:
+                extra = {"_tokens": n, "_refused": n > window}
+            if n > window:  # refused: no turn used
+                turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n)}
+            else:
+                turn = fill(script[k], rest.decode("utf-8", "replace"))
+                if window:
+                    turn["usage"] = {"prompt_tokens": n, "completion_tokens": 10}
+                if not script[k].get("hold"):
+                    served += 1
             if opt["--log"]:
                 with open(opt["--log"], "a") as f:
-                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **({"_conn": cid} if keepalive else {}))) + "\n")
+                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **extra, **({"_conn": cid} if keepalive else {}))) + "\n")
         if turn.get("delay"):
             time.sleep(turn["delay"])
         if turn.get("drop"):

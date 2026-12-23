@@ -514,7 +514,7 @@ test "git head: branch and commit from a git directory, loose or packed, worktre
 }
 
 pub fn compactNow() bool {
-    return compact(true);
+    return compact(resetPoint());
 }
 
 pub fn systemBytes() usize {
@@ -624,7 +624,7 @@ pub fn resume_(path: []const u8) !usize {
     resumed = true;
     dropOldReasoning();
     if (switch_drop) dropReasoningBeforeLastSwitch(path);
-    ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
+    recount(weighed()); // an estimate until the next reply says: a session over the window resets before its first request
     return n;
 }
 
@@ -650,6 +650,56 @@ fn recountImages() void {
     img_bytes = 0;
     img_n = 0;
     for (0..@min(n_msgs, max_index)) |i| countImages(message(i));
+}
+
+fn dense(c: u8) usize {
+    return if (std.ascii.isDigit(c) or std.ascii.isUpper(c)) 3 else 0;
+}
+
+fn weight(json: []const u8) usize {
+    if (image.urlBytes(json).n > 0) return msgEst(json);
+    var w = json.len;
+    for (json) |c| w += dense(c);
+    return w;
+}
+
+fn textWeight(text: []const u8) usize {
+    var w: usize = 0;
+    for (text) |c| w += escaped(c) + dense(c);
+    return w;
+}
+
+var new_rate: u64 = 400;
+
+fn learnRate(counted: u64) void {
+    new_rate = std.math.clamp(counted * 1200 / @max(sentWeight(), 1), 280, 400);
+}
+
+fn newTokens(w: usize) u64 {
+    return w * new_rate / 1000;
+}
+
+fn sentWeight() usize {
+    var w = weight(head.items());
+    for (0..@min(n_msgs, max_index)) |i| w += weight(message(i));
+    return w;
+}
+
+fn weighed() u64 {
+    return sentWeight() * new_rate / 1200;
+}
+
+var ctx_new: u64 = 0;
+
+fn grow(m: []const u8) void {
+    const n = newTokens(weight(m));
+    ctx_tokens += n;
+    ctx_new += n;
+}
+
+fn recount(n: u64) void {
+    ctx_tokens = n;
+    ctx_new = 0;
 }
 
 /// Prompt bytes for the estimates: each image as image.est_bytes, not its base64.
@@ -693,7 +743,8 @@ pub fn clear() void {
     n_msgs = 0;
     recountImages();
     image.dropSeen();
-    ctx_tokens = 0;
+    recount(0);
+    tight_said = false;
     note_said.clear();
     note_todo.reset();
     reads.clear();
@@ -703,6 +754,7 @@ pub fn clear() void {
 /// the session file and its view.
 fn push(m: *Buf, v: session.Msg) void {
     add(m.items(), session.record(m.items(), v));
+    if (!std.mem.eql(u8, v.role, "assistant")) grow(m.items());
 }
 
 const tool_prefix = "{\"role\":\"tool\",\"tool_call_id\":";
@@ -890,7 +942,8 @@ pub fn rewind(i: usize) void {
     var k: usize = 0;
     while (k < n_starts and starts[k].msg < i) k += 1;
     n_starts = k;
-    ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says
+    tight_said = false;
+    recount(weighed()); // an estimate until the next reply says
 }
 
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
@@ -931,6 +984,7 @@ fn addUser(text: []const u8, by: []const u8) void {
     var r = session.record(m.items(), .{ .role = "user", .text = shown });
     r.awl = std.mem.eql(u8, by, "awl");
     add(m.items(), r);
+    grow(m.items());
     pending_note.reset();
 }
 
@@ -1084,6 +1138,14 @@ pub fn subShare(k: usize) u64 {
     return @max((budgetLeft() -| reserve()) / (k + 1), 1);
 }
 
+fn escaped(c: u8) usize {
+    return switch (c) {
+        '"', '\\', '\n', '\r', '\t' => 2,
+        0...8, 11, 12, 14...0x1f, 0x7f => 6,
+        else => if (c < 0x80) 1 else 3, // a byte that is not UTF-8 becomes three
+    };
+}
+
 /// Cut a tool result that would leave no room for the final report (`calls`: results still to come, this one
 /// included). Only the last step before it has one to cut: budgetRoom keeps step_results for each.
 fn cutResult(o: *Buf, calls: usize) void {
@@ -1094,11 +1156,7 @@ fn cutResult(o: *Buf, calls: usize) void {
     var used: u64 = 0;
     var i: usize = 0;
     for (o.items()) |c| {
-        used += switch (c) {
-            '"', '\\', '\n', '\r', '\t' => 2,
-            0...8, 11, 12, 14...0x1f, 0x7f => 6,
-            else => if (c < 0x80) 1 else 3, // a byte that is not UTF-8 becomes three
-        };
+        used += escaped(c);
         if (used > room) break;
         i += 1;
     } else return;
@@ -1199,7 +1257,7 @@ fn runSteps() Outcome {
             ui.userEcho(text);
             addUser(text, "steer");
         };
-        if (step > 0 or ctx_mode != .compact) _ = compact(false); // fresh: also at step 0 (a resumed session may already be over the window)
+        if (step > 0 or ctx_mode != .compact) _ = makeRoom(false); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
         @import("agents.zig").progress(step + 1);
         const t0 = sys.nowNs();
@@ -1212,8 +1270,7 @@ fn runSteps() Outcome {
                 break :steps;
             }
             if (forced < 3 and !printed and tooLong(e)) {
-                const was = msgs.len;
-                if (compact(true) and msgs.len < was) {
+                if (makeRoom(true)) {
                     forced += 1;
                     step -%= 1;
                     continue;
@@ -1246,7 +1303,8 @@ fn runSteps() Outcome {
         const secs = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e9;
         // The server's count when it sends usage; else bytes / 4 (older llama.cpp, some proxies send
         // none, and 0 would turn elision and compaction off for the whole run).
-        ctx_tokens = if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else estBytes(head.len + msgs.len + turn.content.len + turn.reasoning.len) / 4;
+        if (turn.prompt_tokens > 0) learnRate(turn.prompt_tokens);
+        recount(if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else weighed() + (turn.content.len + turn.reasoning.len) / 3);
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
         // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
@@ -1471,7 +1529,9 @@ fn runSteps() Outcome {
                 ui.note("the deadline is near (AWL_DEADLINE); the model was told to wrap up", .{});
             }
             wrapBudget(res);
-            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0)); // after the loop detector: the time differs every call
+            const noted = ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo");
+            if (noted and i + 1 == turn.n) tightNote(res);
+            if (noted) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0), ctx_tokens + newTokens(textWeight(res.items()))); // after the loop detector: the time differs every call
             pushResult(c, step, i, res.items(), ev);
             th.write(res.items());
         }
@@ -1653,7 +1713,7 @@ const Thens = struct {
 /// the window filling before it resets: "[time 3m12s, context 48k of 180k]" (about 15 tokens).
 /// With AWL_DEADLINE the time has its limit: "[time 3m12s of 15m, …]". With AWL_BUDGET_TOKENS or AWL_METER=full
 /// the run's tokens follow: "…, tokens 1.2M of 3M]", "…, tokens 1.2M (in 1.2M, cached 1.1M, out 22k), cost $0.84]".
-fn budget(o: *Buf, ns: u64) void {
+fn budget(o: *Buf, ns: u64, used: u64) void {
     var tb: [24]u8 = undefined;
     var db: [24]u8 = undefined;
     const t = dur(&tb, ns / std.time.ns_per_s, false);
@@ -1667,7 +1727,7 @@ fn budget(o: *Buf, ns: u64) void {
         o.add(" of ");
         o.add(lim);
     }
-    if (ctx_limit > 0) o.print(", context {s} of {s}", .{ tokens(ctx_tokens, &cb), tokens(ctx_limit, &lb) });
+    if (ctx_limit > 0) o.print(", context {s} of {s}", .{ tokens(used, &cb), tokens(ctx_limit, &lb) });
     if (run_budget != 0 or meter_full) meterTokens(o, token_use.since(run_use0));
     o.byte(']');
 }
@@ -1716,20 +1776,20 @@ test "budget line: time and context, short" {
     }
     ctx_tokens = 48_210;
     ctx_limit = 180_224;
-    budget(&o, 192 * std.time.ns_per_s);
+    budget(&o, 192 * std.time.ns_per_s, ctx_tokens);
     try std.testing.expectEqualStrings("\n[time 3m12s, context 48k of 180k]", o.items());
     o.reset();
     ctx_tokens = 1_100;
     ctx_limit = 1_500;
-    budget(&o, 7 * std.time.ns_per_s + 5);
+    budget(&o, 7 * std.time.ns_per_s + 5, ctx_tokens);
     try std.testing.expectEqualStrings("\n[time 7s, context 1100 of 1500]", o.items());
     o.reset();
     ctx_limit = 0;
-    budget(&o, 3725 * std.time.ns_per_s);
+    budget(&o, 3725 * std.time.ns_per_s, ctx_tokens);
     try std.testing.expectEqualStrings("\n[time 1h02m]", o.items());
     o.reset();
     o.add("1→hello\n");
-    budget(&o, 0);
+    budget(&o, 0, ctx_tokens);
     try std.testing.expectEqualStrings("1→hello\n[time 0s]", o.items());
     // AWL_DEADLINE: the limit beside the time, whole minutes or hours shown short
     defer end_at = 0;
@@ -1738,7 +1798,7 @@ test "budget line: time and context, short" {
     for ([_]u64{ 900, 7200, 90, 45, 3700 }, [_][]const u8{ "15m", "2h", "1m30s", "45s", "1h01m" }) |total, want| {
         o.reset();
         dl_total = total;
-        budget(&o, 192 * std.time.ns_per_s);
+        budget(&o, 192 * std.time.ns_per_s, ctx_tokens);
         var wb: [64]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s of {s}, context 1100 of 180k]", .{want}), o.items());
     }
@@ -1773,7 +1833,7 @@ test "budget line: the run's tokens with AWL_BUDGET_TOKENS or AWL_METER=full, it
         run_budget = c.budget;
         meter_full = c.full;
         price = c.price;
-        budget(&o, 192 * std.time.ns_per_s);
+        budget(&o, 192 * std.time.ns_per_s, ctx_tokens);
         var wb: [160]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s, context 48k of 180k{s}]", .{c.want}), o.items());
     }
@@ -1906,6 +1966,7 @@ fn finalReport(why: Outcome) void {
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
+    if (ctx_mode != .compact) _ = makeRoom(false);
     addUser(t.items(), "awl");
     ui.liveStart();
     req_purpose = "report";
@@ -2813,7 +2874,217 @@ pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50
 
 /// The prompt is at or past the reset point.
 fn overReset() bool {
-    return ctx_limit > 0 and ctx_tokens * 100 >= ctx_limit * reset_at;
+    return ctx_limit > 0 and ((ctx_tokens - ctx_new) * 100 >= ctx_limit * reset_at or ctx_tokens * 100 >= ctx_limit * full_at);
+}
+
+const tight_note = "\n[awl: the context is nearly full. At {s} of {s} awl starts a fresh one: it has the task, the checklist, the names of the changed files and the newest messages, and the rest only in the session log. Note now what you would need there: progress in the checklist, findings in your next reply.]";
+var tight_said = false;
+
+fn tightNote(o: *Buf) void {
+    const used = ctx_tokens + newTokens(textWeight(o.items()));
+    if (tight_said or ctx_limit == 0 or used * 100 < ctx_limit * (reset_at - 10) or used * 100 >= ctx_limit * full_at) return;
+    tight_said = true;
+    var ab: [24]u8 = undefined;
+    var lb: [24]u8 = undefined;
+    o.print(tight_note, .{ tokens(resetPoint(), &ab), tokens(ctx_limit, &lb) });
+}
+
+fn makeRoom(force: bool) bool {
+    if (!force) {
+        if (!overReset()) return false;
+        elide();
+        if (!overReset()) return false;
+    }
+    const was = msgs.len;
+    const refused = ctx_tokens;
+    if (force) learnWindow();
+    const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
+    if (!compact(most)) refit(most);
+    return msgs.len < was;
+}
+
+fn resetPoint() u64 {
+    return if (ctx_limit > 0) ctx_limit * reset_at / 100 else std.math.maxInt(u64);
+}
+
+fn learnWindow() void {
+    const n = saidWindow(llm.detail[0..llm.detail_len]) orelse return;
+    if (n < 1024 or (ctx_limit > 0 and n >= ctx_limit)) return;
+    ctx_limit = n;
+    ui.note("the server says its context window is {d} tokens; awl keeps to that now", .{n});
+}
+
+fn saidWindow(d: []const u8) ?u64 {
+    for ([_][]const u8{ "context length is ", "context length of ", "context size (" }) |key| {
+        const at = (std.ascii.indexOfIgnoreCase(d, key) orelse continue) + key.len;
+        var e = at;
+        while (e < d.len and std.ascii.isDigit(d[e])) e += 1;
+        return std.fmt.parseInt(u64, d[at..e], 10) catch continue;
+    }
+    return null;
+}
+
+fn lastStep() usize {
+    var i = @min(n_msgs, max_index);
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\"")) return i;
+    }
+    return 0;
+}
+
+const least_result = 240;
+const full_at = 95;
+
+fn refit(most: u64) void {
+    const from = lastStep() + 1;
+    if (from == 1 or n_msgs > max_index) return;
+    const n = n_msgs - from;
+    if (n == 0) return;
+    var old = Buf.init(msgs.len);
+    defer old.free();
+    old.add(msgs.items()[offs[from]..]);
+    for (0..n) |i| new_offs[i] = offs[from + i] - offs[from];
+    msgs.truncate(offs[from]);
+    n_msgs = from;
+    recountImages();
+    recount(weighed());
+    const each = struct {
+        fn f(o: *const Buf, i: usize, count: usize) []const u8 {
+            return o.items()[new_offs[i] + 1 .. if (i + 1 < count) new_offs[i + 1] else o.len];
+        }
+    }.f;
+    var used = ctx_tokens;
+    for (0..n) |i| {
+        const need = newTokens(weight(each(&old, i, n)));
+        used += if (cuttable(from + i, each(&old, i, n))) @min(need, least_result) else need;
+    }
+    var room = @max(most -| used, @min(1024, ctx_limit -| (used + 1280)));
+    var region = Buf.init(256 << 20);
+    defer region.free();
+    _ = region.extend(0);
+    var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+    var m = Buf.init(1 << 24);
+    defer m.free();
+    var cuts: usize = 0;
+    for (0..n) |i| {
+        const j = each(&old, i, n);
+        const r = recs[from + i];
+        const p = (if (cuttable(from + i, j)) std.json.parseFromSliceLeaky(session.Json, fba.allocator(), j, .{ .ignore_unknown_fields = true }) catch null else null) orelse {
+            add(j, r);
+            grow(j);
+            continue;
+        };
+        const need = newTokens(weight(j));
+        const least = @min(need, least_result);
+        const t = if (p.content) |c| c.v else "";
+        const foot = footAt(t);
+        var b = Buf.init(t.len + 2048);
+        defer b.free();
+        if (need > least + room) {
+            cutMiddle(&b, t[0..foot], (least + room) * 1000 / new_rate -| (textWeight(t[foot..]) + 128), r);
+            cuts += 1;
+        } else b.add(t[0..foot]);
+        if (std.mem.endsWith(u8, b.items(), "\n") and foot < t.len) b.truncate(b.len - 1);
+        refigure(&b, t[foot..]);
+        m.reset();
+        if (p.tool_call_id) |id| {
+            m.add(tool_prefix);
+            bufm.str(&m, id.v);
+        } else m.add("{\"role\":\"user\"");
+        m.add(",\"content\":");
+        bufm.str(&m, b.items());
+        m.byte('}');
+        room -|= newTokens(weight(m.items())) -| least;
+        add(m.items(), r);
+        grow(m.items());
+    }
+    if (cuts > 0) ui.note("{d} result(s) did not fit in the context whole; the model was told where the rest is", .{cuts});
+}
+
+fn cuttable(i: usize, m: []const u8) bool {
+    return (std.mem.startsWith(u8, m, tool_prefix) and !recs[i].todo) or (recs[i].awl and image.urlBytes(m).n == 0);
+}
+
+fn footAt(t: []const u8) usize {
+    const from = t.len -| 1500;
+    const awl = std.mem.indexOfPos(u8, t, from, "\n[awl: ") orelse t.len;
+    const time = std.mem.lastIndexOf(u8, t[from..], "\n[time ") orelse t.len - from;
+    return @min(awl, from + time);
+}
+
+fn refigure(b: *Buf, foot: []const u8) void {
+    const key = ", context ";
+    const time = std.mem.lastIndexOf(u8, foot, "\n[time ") orelse return b.add(foot);
+    const at = (std.mem.indexOfPos(u8, foot, time, key) orelse return b.add(foot)) + key.len;
+    const end = std.mem.indexOfPos(u8, foot, at, " of ") orelse return b.add(foot);
+    var nb: [24]u8 = undefined;
+    b.add(foot[0..at]);
+    b.add(tokens(ctx_tokens + newTokens(textWeight(b.items()) + 128), &nb));
+    b.add(foot[end..]);
+}
+
+fn cutMiddle(o: *Buf, t: []const u8, max: usize, r: session.Rec) void {
+    var note = Buf.init(1024);
+    defer note.free();
+    const room = max -| 420;
+    var a: usize = 0;
+    var w: usize = 0;
+    while (a < t.len) : (a += 1) {
+        w += escaped(t[a]) + dense(t[a]);
+        if (w > room / 4 * 3) break;
+    }
+    const nl_a = if (std.mem.lastIndexOfScalar(u8, t[0..a], '\n')) |nl| nl + 1 else 0;
+    while (a > 0 and a < t.len and t[a] & 0xC0 == 0x80) a -= 1;
+    if (nl_a * 2 > a) a = nl_a;
+    var b = t.len;
+    w = 0;
+    while (b > a) : (b -= 1) {
+        w += escaped(t[b - 1]) + dense(t[b - 1]);
+        if (w > room / 4) break;
+    }
+    const nl_b = if (std.mem.indexOfScalarPos(u8, t, b, '\n')) |nl| nl + 1 else t.len;
+    while (b < t.len and t[b] & 0xC0 == 0x80) b += 1;
+    if ((nl_b - b) * 2 < t.len - b) b = nl_b;
+    note.print("[awl: {d} bytes of this result are left out here: the context has no room for them.", .{b - a});
+    if (r.at > 0 and session.view_path.len > 0) {
+        const line = r.at + std.mem.count(u8, t[0..a], "\n");
+        note.print(" The whole result is in {s} lines {d}-{d}: read on there (offset={d}, limit={d}).]\n", .{ session.view_path, r.at, r.at + r.len - 1, line, r.at + r.len - line });
+    } else note.add(" Run it again for a smaller part.]\n");
+    o.add(t[0..a]);
+    if (a > 0 and t[a - 1] != '\n') o.byte('\n');
+    o.add(note.items());
+    o.add(t[b..]);
+}
+
+test "cutMiddle: whole lines from both ends, and where the rest is" {
+    const saved = session.view_path;
+    defer session.view_path = saved;
+    session.view_path = "/s/view-1.txt";
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    cutMiddle(&o, "one line\n" ** 200, 420 + 80, .{ .at = 11, .len = 200 });
+    try std.testing.expectEqualStrings("one line\n" ** 6 ++ "[awl: 1728 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=17, limit=194).]\n" ++ "one line\n" ** 2, o.items());
+    o.reset();
+    cutMiddle(&o, "short\n" ++ "é" ** 4000, 420 + 800, .{});
+    try std.testing.expect(std.unicode.utf8ValidateSlice(o.items()));
+    try std.testing.expect(std.mem.startsWith(u8, o.items(), "short\n" ++ "é" ** 90) and std.mem.endsWith(u8, o.items(), " Run it again for a smaller part.]\n" ++ "é" ** 33));
+}
+
+test "saidWindow: the window a refusal names" {
+    try std.testing.expectEqual(@as(?u64, 8192), saidWindow("This model's maximum context length is 8192 tokens. However, you requested 9000 tokens"));
+    try std.testing.expectEqual(@as(?u64, 49152), saidWindow("exceeds the model's maximum context length of 49152 tokens."));
+    try std.testing.expectEqual(@as(?u64, 4096), saidWindow("request (5000 tokens) exceeds the available context size (4096 tokens), try increasing it"));
+    try std.testing.expectEqual(@as(?u64, null), saidWindow("prompt is too long"));
+}
+
+test "the estimate for new text: digits and capitals weigh four bytes, at the server's own rate and a fifth more" {
+    const saved = new_rate;
+    defer new_rate = saved;
+    new_rate = 400;
+    try std.testing.expectEqual(@as(usize, 12), textWeight("ab\n1Z"));
+    try std.testing.expectEqual(@as(u64, 400), newTokens(weight("a" ** 1000)));
+    try std.testing.expectEqual(@as(u64, 1600), newTokens(weight("7" ** 1000)));
 }
 
 const reset_note =
@@ -2965,14 +3236,8 @@ test "reset note: the note's markers in the model's words are defused" {
 /// from an assistant message on (so every tool result keeps its call). No model request: the
 /// model greps the view for what it needs. In compact mode (or with no view) the note is a
 /// summary the model writes from the conversation serialized to text instead.
-fn compact(force: bool) bool {
+fn compact(most: u64) bool {
     if (n_msgs < 4 or n_msgs > max_index) return false;
-    if (!force and !overReset()) return false;
-    const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
-    if (retrieve)
-        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ ctx_tokens / 1000, ctx_limit / 1000, session.view_path })
-    else
-        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ ctx_tokens / 1000, ctx_limit / 1000 });
     const items = msgs.items();
     const msgAt = struct {
         fn f(it: []const u8, i: usize) []const u8 {
@@ -2980,6 +3245,25 @@ fn compact(force: bool) bool {
             return it[offs[i] + 1 .. end];
         }
     }.f;
+    // Keep the newest ~25% of the window (or of the current history when the window is unknown).
+    const keep = @min((if (ctx_limit > 0) ctx_limit else ctx_tokens) / 4, most / 2);
+    const all = sentWeight();
+    var k = n_msgs;
+    var kept: u64 = 0;
+    while (k > 1) {
+        kept += weight(msgAt(items, k - 1)) * ctx_tokens / all;
+        if (kept > keep) break;
+        k -= 1;
+    }
+    while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
+    const step_at = lastStep();
+    if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(message(step_at)) * ctx_tokens / all <= keep) k = @min(k, step_at);
+    if (k <= 1 or (k == 2 and recs[1].awl)) return false;
+    const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
+    if (retrieve)
+        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ ctx_tokens / 1000, ctx_limit / 1000, session.view_path })
+    else
+        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ ctx_tokens / 1000, ctx_limit / 1000 });
     var region = Buf.init(256 << 20);
     defer region.free();
     _ = region.extend(0);
@@ -3049,17 +3333,6 @@ fn compact(force: bool) bool {
         if (std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true })) |t| hold(&note_todo, if (t.content) |c| c.v else "") else |_| {}
         break;
     }
-    // Keep the newest ~25% of the window (or of the current history when the window is unknown).
-    const keep_bytes: usize = if (ctx_limit > 0) @intCast(ctx_limit) else msgs.len / 4;
-    var k = n_msgs;
-    var kept: usize = 0;
-    while (k > 1) {
-        const m = msgAt(items, k - 1);
-        if (kept + msgEst(m) > keep_bytes) break;
-        kept += msgEst(m) + 1;
-        k -= 1;
-    }
-    while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
     // The user's messages among the dropped ones, then those the last note held: the model must still know what
     // it is doing, and the newest alone may be a "yes". A summary gets them too: it is written from the newest
     // half of the window, which may start after them.
@@ -3150,14 +3423,15 @@ fn compact(force: bool) bool {
         nb.add(copy.items()[oo[j]..e]);
     }
     const dropped = k - 1;
-    const before = estBytes(msgs.len); // images counted as their estimate, here and after
     msgs.free();
     msgs = nb;
     n_msgs = noffs;
     recountImages();
     reads.clear();
     n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
-    ctx_tokens = if (before > 0) ctx_tokens * estBytes(msgs.len) / before else 0;
+    tight_said = false;
+    recount(weighed());
+    refit(most);
     if (session.event("context", sys.wallMs())) |w| {
         w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctx_tokens });
         session.eventEnd();

@@ -467,12 +467,24 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
   also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
-  limit=…)`), every tool result ends with the run's time and the context used, and at 85% (`AWL_RESET_AT`; or when
+  limit=…)`), every tool result ends with the run's time and the context used (the server's last count and an estimate, on the high side, of what came since, this result included), and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
   again on the next such answer, while each reset shrank the context, up to 3 a run) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the user's messages since the task that would be dropped (the newest of them whole; the earlier ones in 16 KB together, less
   in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session that is
   already over the window does this before its first request.
+- A burst of large results does not overfill the window. awl estimates each result as it arrives, and when the
+  next request would pass 95% of the window it starts the fresh context before it sends, with the newest reply and
+  all its results in it. Results that do not fit even there are cut in the middle, in the order of the calls (a
+  small one stays whole): the result says how much is left out and the lines of the view that hold it
+  (`[awl: 41200 bytes of this result are left out here: … read on there (offset=…, limit=…).]`). With no view
+  (`AWL_CTX_MODE=compact`, or a session that is not saved) it says to run the call again for a smaller part. The session file always has the whole
+  result. A line of over 2000 bytes in the view needs a command to read whole (`cut`, `python3`).
+- From 10 points below the reset point (75%) one tool result tells the model, once per context, that room is
+  tight and to note its progress. A burst that goes past 95% in one step resets without it.
+- A server that does not report its window has to refuse one request before awl knows. When the refusal names the
+  window, awl keeps to it from then on and says so, also when it is under `AWL_CTX`. When the refusal says neither the window nor
+  that the request is too long, the run fails: set `AWL_CTX`.
 - The note carries progress. The changed files are those written or edited, and the files read in the project
   (not in awl's own sessions folder; both compared as real paths, links followed) whose time stamp is after awl started, so a file a command changed (a
   heredoc, `sed -i`, a script) is listed. Not listed: a file a command created that the model never read, and
