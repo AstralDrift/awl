@@ -44,7 +44,7 @@ def text(m):
 class Run:
     """One awl -p run in a folder of its own, against a server of its own."""
 
-    def __init__(self, turns, window, reported=True, refuse=None, env=None, args=(), prompt=TASK, d=None, server=(), awl=None):
+    def __init__(self, turns, window, reported=True, refuse=None, env=None, args=(), prompt=TASK, d=None, server=(), awl=None, times=1):
         self.d = d or tempfile.mkdtemp(dir=W)
         p = os.path.join(self.d, "p")
         if not d:
@@ -64,10 +64,13 @@ class Run:
         a = [sys.executable, f"{HERE}/fake_sse.py", script, "--window", str(window), "--log", log, "--ctx", str(window if reported else 0), *server]
         srv = subprocess.Popen(a + (["--refuse", refuse] if refuse else []), stdout=subprocess.PIPE, text=True)
         e = {k: v for k, v in os.environ.items() if not k.startswith("AWL_")}
-        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
+        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent", HOME=self.d,
                  AWL_AGY="off", AWL_MODE="full", AWL_SANDBOX="off", **(env or {}))
         try:
-            r = subprocess.run([awl or AWL, *args, "-p", prompt], cwd=p, env=e, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            for _ in range(times):  # the same server, each time a new session; the first to fail is the last
+                r = subprocess.run([awl or AWL, *args, "-p", prompt], cwd=p, env=e, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                if r.returncode:
+                    break
         finally:
             srv.kill()
         self.rc, self.out, self.err = r.returncode, r.stdout.strip(), r.stderr
@@ -740,6 +743,17 @@ def resumed_cached_out():
         yield r
         held(r)
         assert bool(r.fresh) >= fresh and (fresh or r.reqs[0]["_tokens"] > w / 2), (share, r.fresh)
+
+
+@check("a new run on a server that leaves cached tokens out and counts max_tokens: no request is refused")
+def warm_strict():
+    for w in 16384, 32768, 65536:
+        steps = [{"tool_calls": [call("bash", command=f"echo step {i}")]} for i in range(5)] + [{"content": "all done"}]
+        r = Run(steps * 3, w, server=("--usage", "new", "--strict", "1"), times=3)
+        yield r
+        assert (r.rc, r.out) == (0, "all done"), "outcome"
+        r.answered()
+        assert not r.refused and len(r.reqs) == 18 and not r.fresh, "a request refused, or messages dropped"
 
 
 @check("a template that drops old thinking: the count falls with the next prompt, and it is the one that holds")

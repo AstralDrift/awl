@@ -2263,7 +2263,14 @@ fn fitCap(prompt_bytes: usize, with_msgs: bool, tail: []const u8) void {
     const w = window();
     if (w == 0) return setCap(cap_max);
     const prompt = if (seen_rate == null) prompt_bytes / @as(usize, if (never_counts) 3 else 2) else if (!with_msgs) likely(plus(sizeOf(head.items()), sizeOf(tail))) *| 5 / 4 else ctxTokens() +| newTokens(minus(history, tally.base)) / 4 +| tally.guessed / 5;
-    setCap(@min(cap_max, @max(w -| (prompt +| margin(w)), leastReply(w))));
+    const real = if (with_msgs) leastPrompt() else 0;
+    setCap(@min(cap_max, @max(w -| (@max(prompt, real) +| margin(w)), leastReply(w))));
+}
+
+fn leastPrompt() u64 {
+    const r = seen_rate orelse return 0;
+    if (r.tokens *| 5 >= r.weight) return 0;
+    return weight(plus(sizeOf(head.items()), history)) * 5 / 4;
 }
 
 /// The server said exactly how many input tokens it counted ("…a total of N tokens: M tokens from the input
@@ -3100,7 +3107,8 @@ fn makeRoom(force: bool, drop: bool) bool {
     const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
     if (!drop or !compact(most)) refit(most);
     if (msgs.len < was) return true;
-    if (!force or stripImages(.all, image_no_room, 0) == 0) return false;
+    if (!force) return false;
+    if (stripImages(.all, image_no_room, 0) == 0) return cap_now > leastReply(window());
     estimate();
     return true;
 }
