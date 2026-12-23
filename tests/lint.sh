@@ -86,41 +86,6 @@ if grep -nIE 'sk-or-v1-[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9-]{20,}|gh[pousr]_[A-Za
 fi
 [ $s = 1 ] || ok "no keys, sessions, raw transcripts or credentials tracked"
 
-# skills/: the folder is the skill's name, the description fits awl's index (skills.zig max_desc
-# cuts at 160 for skills the model may load), and every relative link leads somewhere (three
-# pointed at pstack skills that were never copied).
-if python3 - <<'PY'
-import glob, os, re, sys
-bad = []
-for f in sorted(glob.glob("skills/*/SKILL.md")):
-    t = open(f, encoding="utf-8").read()
-    m = re.match(r"---\n(.*?)\n---\n", t, re.S)
-    if not m:
-        bad.append("  %s: no frontmatter" % f)
-        continue
-    fm = dict(re.findall(r'^([\w-]+):\s*"?(.*?)"?\s*$', m.group(1), re.M))
-    if fm.get("description") in (">", ">-", "|", "|-"):  # folded: the indented lines, joined as skills.zig joins them
-        blk = re.search(r"^description:.*\n((?:[ \t]+.*\n?)+)", m.group(1) + "\n", re.M)
-        fm["description"] = " ".join(x.strip() for x in blk.group(1).splitlines()) if blk else ""
-    d = os.path.basename(os.path.dirname(f))
-    if fm.get("name") != d:
-        bad.append("  %s: name '%s' is not the folder name" % (f, fm.get("name")))
-    if not fm.get("description"):
-        bad.append("  %s: no description" % f)
-    elif fm.get("disable-model-invocation") != "true" and len(fm["description"].encode()) > 160:
-        bad.append("  %s: description is %d bytes; the index cuts at 160" % (f, len(fm["description"].encode())))
-    for link in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", t):
-        if "://" not in link and not os.path.exists(os.path.join(os.path.dirname(f), link)):
-            bad.append("  %s: link to %s, which does not exist" % (f, link))
-    for name in re.findall(r"\*\*([a-z][a-z-]+)\*\* (?:principle )?skill", t):
-        if not glob.glob("skills/*%s/SKILL.md" % name):
-            bad.append("  %s: names the %s skill, which is not in skills/" % (f, name))
-if bad:
-    print("skills/:\n" + "\n".join(bad))
-sys.exit(1 if bad else 0)
-PY
-then ok "skills: names, descriptions and links"; else fail "skills/ (see above)"; fi
-
 # The text that tells agents and maintainers what to do still matches the tree, and AGENTS.md
 # stays under its byte cap (tests/textlint.py; its own test feeds it each thing it must reject).
 if python3 tests/textlint.py; then ok "text: AGENTS.md under its cap; paths, settings and build steps in the docs exist"; else fail "stale or oversized text (tests/textlint.py)"; fi

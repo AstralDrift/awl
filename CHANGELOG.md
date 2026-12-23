@@ -6,12 +6,29 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.6.0 (2026-12-23)
+
+A new license. The program itself works as v0.5.1.
+
+- awl is now under the [AstralDrift License v1.0](LICENSE) in place of MIT. Everyone may use, change and share
+  awl for free, companies too, and credits AstralDrift. AI labs that keep models closed, Anthropic among them,
+  may not use it or train on it without explicit written permission; labs whose models are all open may. You can
+  still use awl with any lab's models. Copies of versions up to 0.5.1 stay under MIT; commits on `main` between
+  v0.5.1 and v0.6.0 were under the No Anthropic License v1.0.
+- The `skills/` folder is gone: the three playbooks, and the principles adapted from pstack. awl never loaded it by
+  itself. Skills of your own in `~/.agents/skills/` work as before; links from there into awl's `skills/` do not.
+
+## v0.5.1 (2026-12-23)
+
+Two faults of the sandbox under a low `ulimit -n` or with many open files. Update if you use `AWL_SANDBOX_HIDE`.
+
 - The sandbox starts however many descriptors awl inherits. Started with about 90 open, awl gave bubblewrap two
   things under the same number, and every command was refused with `Bad file descriptor`. It also starts with a
   `ulimit -n` of 100 or less (#248).
 - A hidden file (`AWL_SANDBOX_HIDE`) that is replaced while a command runs ends the sandbox under any `ulimit -n`.
   With 201 or fewer descriptors allowed, the process that watches those files could not end it, and the command could
   read the new file.
+- A subagent that is running is no longer shown as ended when its status file is read in the middle of a write.
 
 ## v0.5.0 (2026-12-23)
 
