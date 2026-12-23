@@ -78,10 +78,10 @@ const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.co
 /// (and two more: the MCP configs at AWL_MCP and in awl's config folder, wherever they are: hideSecret)
 var secrets_at: [secrets.len + 2][]const u8 = @splat("");
 var extra_secret_b: [2][4096]u8 = undefined;
-/// awl's settings that start programs outside the sandbox or trust folders (mcp.json, accounts.json,
-/// trusted: a later awl in any project uses them), where commands could change them: read-only to
+/// awl's settings that start programs outside the sandbox, trust folders or instruct every run (mcp.json,
+/// accounts.json, trusted, the user's prompt files: a later awl in any project uses them), where commands could change them: read-only to
 /// commands, write and edit, and pinned (options). Folders and single files, resolved.
-var locks: [16][]const u8 = undefined;
+var locks: [24][]const u8 = undefined;
 var n_locks: usize = 0;
 var locks_b: [16384]u8 = undefined;
 var locks_used: usize = 0;
@@ -192,7 +192,44 @@ fn lockAll() ?[]const u8 {
         if (e.kind != linux.S.IFREG and e.kind != linux.S.IFDIR) return cannot(e.path, "is no file");
         if (!addLock(e.path)) return lock_why;
     }
+    return lockPrompts();
+}
+
+/// The user's prompt files: in a config folder locked whole, or each alone where a link leads. In a project
+/// that is awl's config folder they are `guarded` (in_config): none is made there, an empty one is a prompt.
+/// AGENTS.md and GEMINI.md refuse nothing: one behind a link that commands could replace stays as it is.
+fn lockPrompts() ?[]const u8 {
+    var pb: [4200]u8 = undefined;
+    var at: [4400]u8 = undefined;
+    for (0..8) |i| {
+        const must = i % 4 < 2;
+        lock_route = i / 4;
+        if (loose[lock_route]) continue;
+        const sub = ([_][]const u8{ "awl/SYSTEM.md", "awl/APPEND_SYSTEM.md", "awl/AGENTS.md", "awl/GEMINI.md" })[i % 4];
+        const p = if (i < 4) sys.configPath(&pb, sub) else sys.homeConfig(&pb, sub);
+        lock_of = p;
+        lock_var = "";
+        lock_new = if (i % 4 == 0) "" else "touch "; // (an empty SYSTEM.md is a prompt too: no base prompt)
+        if (must and in_config[lock_route]) {
+            if (kindOf(p) == linux.S.IFREG and secondName(p)) return cannot(p, two_names);
+            continue;
+        }
+        const ok = lockPrompt(p, &at, must);
+        if (must and !ok) return lock_why;
+        lock_why = "";
+    }
     return null;
+}
+
+fn lockPrompt(p: []const u8, at: *[4400]u8, must: bool) bool {
+    const e = walkSettings(p, at, false) orelse return false;
+    if (e.kind == 0) return !e.open or cannot(e.path, not_there) == null;
+    if (must and e.kind == linux.S.IFREG and secondName(e.path)) return cannot(e.path, two_names) == null;
+    if (!e.open) return true;
+    // the project's own AGENTS.md: guarded, so that write and edit can ask
+    if (!must and std.mem.eql(u8, std.fs.path.dirname(e.path) orelse "", root) and guardedPath(e.path)) return true;
+    if (e.kind != linux.S.IFREG and e.kind != linux.S.IFDIR) return cannot(e.path, "is no file") == null;
+    return addLock(e.path);
 }
 
 /// lockSettings()'s last answer: what is in the way, why it matters, what to do, a line each.
@@ -207,7 +244,8 @@ fn absEnv(name: []const u8) []const u8 {
 
 fn cannot(p: []const u8, what: []const u8) ?[]const u8 {
     var w = std.Io.Writer.fixed(&lock_why_b);
-    w.print("{s} {s}.\nA command could use it to change awl's own settings, which start programs outside the sandbox.\n", .{ p, what }) catch {};
+    const does = if (std.mem.endsWith(u8, lock_of, "SYSTEM.md")) "instruct every later run" else "start programs outside the sandbox";
+    w.print("{s} {s}.\nA command could use it to change awl's own settings, which {s}.\n", .{ p, what, does }) catch {};
     wayOut(&w, p, what) catch {
         lock_why = "A path to awl's own settings is too long to keep them from commands here.\nStart awl in another folder.";
         return lock_why;
@@ -220,7 +258,10 @@ fn cannot(p: []const u8, what: []const u8) ?[]const u8 {
 /// made that link, and awl would hand its target to the user as advice.
 fn wayOut(w: *std.Io.Writer, p: []const u8, what: []const u8) !void {
     var cb: [4096]u8 = undefined;
-    if (std.mem.eql(u8, what, not_there) and lock_of.len > 0) {
+    if (std.mem.eql(u8, what, not_there) and lock_of.len > 0 and lock_new.len == 0) {
+        try w.writeAll("Write your prompt to that file");
+        if (kindOf(lock_of) == linux.S.IFLNK) try w.print(", or put the link to it aside: mv -n {f} {f}.off", .{ Typed{ .s = lock_of }, Typed{ .s = lock_of } });
+    } else if (std.mem.eql(u8, what, not_there) and lock_of.len > 0) {
         const dir = std.fs.path.dirname(p) orelse "/";
         if (lock_var.len > 0) try w.print("Create the file {s} names: ", .{lock_var}) else try w.print("Create the file {s} leads to: ", .{lock_of});
         if (kindOf(dir) == 0) try w.print("mkdir -p {f} && ", .{Typed{ .s = dir }});
@@ -444,6 +485,14 @@ fn ownedBy(dir: i32, name: []const u8) bool {
     var zb: [4200]u8 = undefined;
     var st: linux.Statx = undefined;
     return linux.errno(linux.statx(dir, sys.z(&zb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true }, &st)) == .SUCCESS and st.uid == linux.getuid();
+}
+
+/// `p`, in a place commands write, is locked, and no other session's either: not in a project (but the
+/// home), /tmp or a cache.
+pub fn lockedHere(p: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    const r = resolve(p, &rb);
+    return lock_why.len == 0 and locked(r) and !common(r) and (!under(r, root) or std.mem.eql(u8, root, home));
 }
 
 /// AWL_MCP's `p` is a file, or nothing yet: not a folder, a device or a file of /proc or /sys,
@@ -1078,7 +1127,11 @@ pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
 /// /HEAD: with .git/HEAD removed, git takes a project folder that has one for a bare repository
 /// and reads the config next to it. That one is only moved aside (made), never read-only.
 /// mise's configs: their hooks and [env] run in the user's shell at every prompt once the path is trusted.
-pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml" };
+/// SYSTEM.md and APPEND_SYSTEM.md only where the project is awl's config folder (in_config): elsewhere they are
+/// a project's own files, and the user's are locked (lockPrompts).
+pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
+/// The project is awl's config folder: this run's, that of a run without XDG_CONFIG_HOME.
+var in_config: [2]bool = .{ false, false };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
 /// is not there (a placeholder would leave empty files in the project), so a command can
 /// create one: sweepGuarded moves it aside after every tool call.
@@ -1234,6 +1287,7 @@ pub fn setup(project_root: []const u8) void {
         if (writable(d) and kindOf(d) == linux.S.IFDIR) gitdir = d;
     }
     if (hide_n > 0) hideNotes(kind != 0);
+    ownConfig();
     // A project with no .git yet: a repository the model creates (git init) is its own work,
     // so git's files are only watched where a repository already exists.
     var used: usize = 0;
@@ -1284,8 +1338,19 @@ pub fn scratch(buf: []u8, name: []const u8) ?[:0]const u8 {
     return std.fmt.bufPrintZ(buf, "{s}/.awl-{d}-{s}", .{ d, linux.getpid(), name }) catch null;
 }
 
-/// Where a guarded path is: "/.git/config" in the git folder, the others in the project.
+noinline fn ownConfig() void { // (out of line, as hideStart)
+    var pb: [4200]u8 = undefined;
+    var rb: [4096]u8 = undefined;
+    for (&in_config, 0..) |*o, i| {
+        const d = if (i == 0) sys.configPath(&pb, "awl") else sys.homeConfig(&pb, "awl");
+        o.* = d.len > 0 and std.mem.eql(u8, resolve(d, &rb), root);
+    }
+}
+
+/// Where a guarded path is: "/.git/config" in the git folder, the others in the project (the prompt
+/// files only when that is awl's config folder).
 fn guardedAt(buf: []u8, g: []const u8) ?[]const u8 {
+    if (std.mem.endsWith(u8, g, "SYSTEM.md") and !in_config[0] and !in_config[1]) return null;
     if (!std.mem.startsWith(u8, g, "/.git/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ root, g }) catch null;
     if (gitdir.len == 0) return null;
     return std.fmt.bufPrint(buf, "{s}{s}", .{ gitdir, g["/.git".len..] }) catch null;
@@ -1666,8 +1731,8 @@ pub fn sweepOps(report: *const fn ([]const u8, bool) void) void {
 pub fn describe(buf: []u8) []const u8 {
     if (missing) return missingWhy();
     if (!on) return "sandbox off";
-    var db: [400]u8 = undefined;
-    const in_docker = if (backend == .docker) std.fmt.bufPrint(&db, " commands run in a Docker container of the image {s} (its programs, not the host's; the project and the folders awl shows are at their host paths);", .{docker.config.image}) catch "" else "";
+    var db: [480]u8 = undefined;
+    const in_docker = if (backend == .docker) std.fmt.bufPrint(&db, " commands run in a Docker container of the image {s}{s}{s} (its programs, not the host's; the project and the folders awl shows are at their host paths);", .{ docker.config.image, if (docker.image_arch.len > 0) ", " else "", docker.image_arch }) catch "" else "";
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
@@ -2117,7 +2182,7 @@ fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
 }
 
 /// What `p` itself is, no link followed: S.IFDIR, S.IFREG, S.IFLNK, ...; 0 when it is not there.
-fn kindOf(p: []const u8) u32 {
+pub fn kindOf(p: []const u8) u32 {
     var zb: [4200]u8 = undefined;
     if (p.len == 0 or p.len >= zb.len) return 0;
     var st: linux.Statx = undefined;
@@ -3681,6 +3746,11 @@ test "sandbox: write rule and path normalization" {
         try t.expect(guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
     try t.expect(!guardedPath("/home/u/proj/mise.lock"));
+    // a project's own SYSTEM.md is none of the user's prompt files, but where the project is awl's config folder
+    try t.expect(!guardedPath("/home/u/proj/SYSTEM.md") and !guardedPath("/home/u/proj/APPEND_SYSTEM.md"));
+    in_config[1] = true;
+    try t.expect(guardedPath("/home/u/proj/SYSTEM.md") and guardedPath("/home/u/proj/APPEND_SYSTEM.md") and !guardedPath("/home/u/proj/notes.md"));
+    in_config[1] = false;
     try t.expect(hidden("/home/u/.config/gcloud/application_default_credentials.json"));
     try t.expect(hidden("/home/u/.gemini/oauth_creds.json"));
     try t.expect(hidden("/home/u/.ssh/id_ed25519"));

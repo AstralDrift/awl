@@ -21,7 +21,12 @@ export PROBE_SECRET_TOKEN=hunter2
 pass=0
 fail=0
 ok() { echo "ok   $1"; pass=$((pass + 1)); }
-bad() { echo "FAIL $1: $2"; fail=$((fail + 1)); }
+bad() {
+  local why=
+  case $2 in *'awl: no tool result ('*) why="; its stderr: $(tail -c 400 "$W/terr")" ;; esac # (see tool_run)
+  echo "FAIL $1: $2$why"
+  fail=$((fail + 1))
+}
 skips=0
 skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run under CI=true
 
@@ -254,12 +259,14 @@ tool_run() (
   echo $apid >"$W/tpid" # awl's pid (env execs in place), for probes that plant its temp names
   # a hang is a failure, not a 20-minute wait (its output closed: $(tool_run) must not wait for the sleep)
   (sleep 60 && kill $apid) >/dev/null 2>&1 &
-  local wpid=$!
+  local wpid=$! rc
   wait $apid
+  rc=$?
   kill $wpid 2>/dev/null
   wait $wpid 2>/dev/null
   stop
-  python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG"
+  # an awl that did not start, or was killed, says so (`bad` adds its stderr): never an empty result
+  python3 -c 'import json,sys; q = [json.loads(l) for l in open(sys.argv[1])]; print("\n".join(x["content"] for x in (q[-1]["messages"] if q else []) if x["role"] == "tool") or "awl: no tool result (%d model requests, exit %s)" % (len(q), sys.argv[2]))' "$LOG" $rc
 )
 H2=$W/home2
 mkdir -p "$H2/.ssh" "$H2/state/awl/sessions" "$W/proj2"
@@ -938,7 +945,7 @@ probe="$(bash_call 'cat ~/dot/config/plain ~/.config/plain; grep -rs SECRETKEY4 
 for f in dot/ssh/id .netrc .config/gh/hosts.yml .aws/k; do probe+=",$(read_call "$H5/$f")"; done
 mkdir "$H5/.git" "$H5/dot/.git" # (else the project is awl's own checkout, around all of this)
 got=$(tool_run "$H5" "$probe" HOME="$H5" XDG_STATE_HOME="$W/state2")
-[ -z "$got" ] && grep -q "/.config is a link in a folder commands can write" "$W/terr" && ok "the project is the home folder and ~/.config a link: no command runs (awl's settings could be replaced)" || bad "home as project, ~/.config a link" "$got $(cat "$W/terr")"
+grep -q "^awl: no tool result" <<<"$got" && grep -q "/.config is a link in a folder commands can write" "$W/terr" && ok "the project is the home folder and ~/.config a link: no command runs (awl's settings could be replaced)" || bad "home as project, ~/.config a link" "$got $(cat "$W/terr")"
 rm "$H5/.config" && mkdir "$H5/.config" && ln -s ../dot/config/gh ../dot/config/plain "$H5/.config/"
 for c in "$H5 $H5/.nothing" "$H5/dot $H5/.nothing" "$H5/proj $H5/dot" "$H5/proj $H5/.config"; do
   [ "${c% *}" = "$H5" ] || [ -L "$H5/.config" ] || { rm -r "$H5/.config" && ln -s dot/config "$H5/.config"; }
@@ -984,9 +991,17 @@ prefix() { # TOOL: the folder that holds its bin, as the tool itself says
     zig) dirname "$(zig env | sed -n 's/^ *[."]*zig_exe"* *[=:] *"\(.*\)",$/\1/p')" ;;
   esac 2>/dev/null
 }
+no_tool() { # TOOL PREFIX: why it is not used. Only PATH is searched, not a version manager's folders.
+  local at
+  at=$(command -v "$1") || { echo "no $1 on PATH ($PATH)"; return; }
+  case $2 in
+    '' | .) echo "$at is on PATH, but did not say where its toolchain is (a version manager's shim may need the real HOME)" ;;
+    *) echo "$at is on PATH, but there is no $1 in $2 or $2/bin" ;;
+  esac
+}
 for tool in cargo npm go zig; do
   d=$(command -v $tool >/dev/null && prefix $tool) || d=
-  [ -n "$d" ] && { [ -x "$d/bin/$tool" ] || [ -x "$d/$tool" ]; } || { skip "$tool build: no $tool on this host"; continue; }
+  [ -n "$d" ] && { [ -x "$d/bin/$tool" ] || [ -x "$d/$tool" ]; } || { skip "$tool build: $(no_tool $tool "$d")"; continue; }
   ln -s "$d" "$I/$tool"
   [ -x "$I/$tool/bin/$tool" ] && bin=$I/$tool/bin || bin=$I/$tool
   p=$W/build-$tool
@@ -1132,9 +1147,9 @@ wait $MPID 2>/dev/null
 rm -rf "$MANY" "$MANY.ready"
 # In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
 # starts meanwhile (another checkout's test run) refuses too. Sockets beside a file are hidden
-# one by one, so 800 of them is too many.
+# one by one, so 800 of them is too many. The awl under test may itself be in /tmp: it stays visible.
 mkdir "$W/tmp"
-own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp)
+own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp --ro-bind "$AWL" "$AWL")
 "${own[@]}" true 2>/dev/null || own=(env)
 MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
 "${own[@]}" python3 -c '

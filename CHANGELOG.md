@@ -6,6 +6,43 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- Tell the model that background jobs end when awl exits, in the bash tool's `background` description
+  and in the result that starts a job, and what to do when a process must keep running: detach it, or,
+  in a sandbox, where nothing outlives awl, report how to start it. Cleanup is unchanged (#206).
+- `AWL_SANDBOX=docker` refuses an image of another architecture than the machine's, which
+  would run under slow emulation; the message names both and the `docker pull --platform`
+  to use. `AWL_DOCKER_PLATFORM_OK=1` runs it anyway (#120).
+- Your own system prompt in files: `~/.config/awl/SYSTEM.md` replaces the built-in prompt and
+  `APPEND_SYSTEM.md` adds to it, when `AWL_SYSTEM` and `AWL_PROFILE` are unset. With neither, the
+  request is unchanged. They are not used where the model's commands could write them, and they
+  and the `AGENTS.md` beside them are locked as awl's own settings are: a `git checkout` in a project that holds
+  them and changes one stops with a note (#213).
+- `AWL_SYSTEM` naming a file that cannot be read or is over 16 KB now stops awl with exit 2 before any
+  request; it ran with the built-in prompt, or with the first 16 KB. An `AWL_PROFILE` file over 16 KB is
+  left out with a note; it was cut (#213).
+- `/context` names the system prompt in use (#213).
+- The agy tool keeps to the model you set ([#117](https://github.com/AstralDrift/awl/issues/117)). Only the
+  tool's description said to use a model you named, so a call could pick any model on your seat. Once
+  `/agy model` or `AWL_AGY_MODEL` sets one, a call naming another is refused before agy starts. The new
+  `AWL_AGY_MODELS` lists more models a call may name. `AWL_AGY_MODEL` set but empty holds calls to agy's own
+  default model. With none of them set a call may still name any model; the tool's description, which the
+  model gets when agy is installed, now says that a set model holds.
+- When a file the model read changes outside awl's own tools (your editor, a watcher, a background job, a
+  script), the next tool result says so once: `[changed since you read it: app.py]`. A command that names the
+  file it changes gets no note ([docs/using.md](docs/using.md#files-changed-since-the-model-read-them), #152).
+- A run can have a token budget, `AWL_BUDGET_TOKENS` or `--budget-tokens`
+  ([#138](https://github.com/AstralDrift/awl/issues/138)): prompts and replies of every request, subagents
+  included. The line after each tool result shows `tokens 1.2M of 3M`, the model gets one wrap-up note (with
+  the deadline's `AWL_DEADLINE_WRAP`), and each request's `max_tokens` is lowered so that it and a final report
+  still fit. The run then ends as `budget`: exit 1, in the run summary and the session's `end` record, and an
+  error in `--output-format json`, which also gets a `budget` object (limit and tokens used). Unset, requests
+  are unchanged.
+- `AWL_METER=full` shows the model the run's tokens (in, cached, out) after each tool result without a budget
+  too, and with `AWL_PRICE=IN,CACHED,OUT` (dollars per million tokens) the run's cost. There is no built-in
+  price table ([#141](https://github.com/AstralDrift/awl/issues/141)).
+- A subagent's cached input counts as cached in its parent's `/usage` totals; it was shown as new. The `usage` of
+  `-p` counts background subagents that were still running at its end, too.
+
 ## v0.4.5 (2026-12-23)
 
 - Security: a command of the model's could reach the control socket of tmux or Herdr, and so run programs in your

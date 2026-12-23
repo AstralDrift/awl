@@ -120,6 +120,39 @@ pub fn setModel(m: ?[]const u8) bool {
     return true;
 }
 
+/// Whether the user set which models agy runs on: /agy model (none too), AWL_AGY_MODEL (set but empty is
+/// agy's own default, what childEnv hands on for none) or AWL_AGY_MODELS. Unset: a call may name any.
+pub fn modelsSet() bool {
+    if (session_set or sys.getenv("AWL_AGY_MODEL") != null) return true;
+    var it = listed();
+    return it.next() != null;
+}
+
+/// AWL_AGY_MODELS: more models a call may name, separated by commas or spaces (a name can hold a colon).
+fn listed() std.mem.TokenIterator(u8, .any) {
+    return std.mem.tokenizeAny(u8, sys.getenv("AWL_AGY_MODELS") orelse "", ", \t\r\n");
+}
+
+/// A call may name `m`: the user set no model, or `m` is the one they set or in AWL_AGY_MODELS. An
+/// AWL_AGY_MODEL that /agy model replaced no longer counts.
+pub fn mayRun(m: []const u8) bool {
+    if (!modelsSet() or std.mem.eql(u8, m, defaultModel().name)) return true;
+    var it = listed();
+    while (it.next()) |x| if (std.mem.eql(u8, m, x)) return true;
+    return false;
+}
+
+/// The models a call may name under modelsSet, for the refusal and /agy.
+pub fn addAllowed(out: *Buf) void {
+    const d = defaultModel().name;
+    out.add(if (d.len > 0) d else "agy's own default (no model)");
+    var it = listed();
+    while (it.next()) |x| if (!std.mem.eql(u8, x, d)) {
+        out.add(", ");
+        out.add(x);
+    };
+}
+
 /// The model a call that names none runs on ("" for agy's own default), and where it came from.
 pub fn defaultModel() struct { name: []const u8, from: []const u8 } {
     if (session_set) return .{ .name = session_model, .from = if (session_model.len > 0) "/agy model" else "agy's own default, by /agy model none" };
@@ -138,10 +171,10 @@ pub fn childEnv(b: []u8) ?[:0]const u8 {
 /// sandbox on. awl's plan mode is agy's (it only reads); otherwise agy may edit files and asks
 /// nobody about commands (headless agy declines what its settings do not allow). agy's auto mode
 /// is not offered to business and enterprise accounts, so it is never asked for. `model` is the
-/// call's own (null or "": defaultModel's); one validModel refuses is error.BadModel.
+/// call's own (null or "": defaultModel's); one validModel or mayRun refuses is error.BadModel.
 pub fn argv(a: std.mem.Allocator, prompt: []const u8, conversation: ?[]const u8, model: ?[]const u8, plan: bool) ![*:null]const ?[*:0]const u8 {
     const own: []const u8 = model orelse "";
-    if (own.len > 0 and !validModel(own)) return error.BadModel;
+    if (own.len > 0 and (!validModel(own) or !mayRun(own))) return error.BadModel;
     var l: [12]?[*:0]const u8 = undefined;
     var n: usize = 0;
     // A prompt that starts with "-" could read as one of agy's flags: a space in front keeps it text.
@@ -323,7 +356,7 @@ fn joined(av: [*:null]const ?[*:0]const u8, b: *Buf) []const u8 {
     return b.items();
 }
 
-test "argv: a call's model overrides AWL_AGY_MODEL; null or empty falls back to it" {
+test "argv: a call's model runs only if the user set it or set none" {
     const saved = sys.envp;
     defer sys.envp = saved;
     const e = [_][*:0]const u8{"AWL_AGY_MODEL=gemini-4-neon-medium"};
@@ -335,13 +368,29 @@ test "argv: a call's model overrides AWL_AGY_MODEL; null or empty falls back to 
     var got = Buf.init(4096);
     defer got.free();
     const base = "/opt/agy -p review it --output-format json --sandbox --mode accept-edits ";
-    try t.expectEqualStrings(base ++ "--model gemini-4-carbon-high ", joined(try argv(fba.allocator(), "review it", null, "gemini-4-carbon-high", false), &got));
+    try t.expectError(error.BadModel, argv(fba.allocator(), "review it", null, "gemini-4-carbon-high", false));
+    try t.expectError(error.BadModel, argv(fba.allocator(), "review it", "c-9", "gemini-4-neon", false)); // part of the name is not the name
+    try t.expectEqualStrings(base ++ "--model gemini-4-neon-medium ", joined(try argv(fba.allocator(), "review it", null, "gemini-4-neon-medium", false), &got));
     try t.expectEqualStrings(base ++ "--model gemini-4-neon-medium ", joined(try argv(fba.allocator(), "review it", null, null, false), &got));
     try t.expectEqualStrings(base ++ "--model gemini-4-neon-medium ", joined(try argv(fba.allocator(), "review it", null, "", false), &got));
     // No AWL_AGY_MODEL: no --model at all (agy's own default), unless the call names one.
     sys.envp = &.{};
     try t.expectEqualStrings(base, joined(try argv(fba.allocator(), "review it", null, null, false), &got));
     try t.expectEqualStrings(base ++ "--model gemini-4-flash ", joined(try argv(fba.allocator(), "review it", null, "gemini-4-flash", false), &got));
+    // AWL_AGY_MODELS: a call may name any in the list; one that names none still runs on the default.
+    const l = [_][*:0]const u8{ "AWL_AGY_MODELS=gemini-4-flash, models/pro:latest", "AWL_AGY_MODEL=gemini-4-neon-medium" };
+    for ([_][]const [*:0]const u8{ &l, l[0..1] }) |env| {
+        sys.envp = env;
+        for ([_][]const u8{ "gemini-4-flash", "models/pro:latest" }) |m| try t.expect(mayRun(m));
+        for ([_][]const u8{ "gemini-4-carbon-high", "models/pro", "latest" }) |m| try t.expect(!mayRun(m));
+        try t.expectEqual(env.len == 2, mayRun("gemini-4-neon-medium"));
+    }
+    try t.expectEqualStrings(base, joined(try argv(fba.allocator(), "review it", null, null, false), &got));
+    // An empty list is no list; AWL_AGY_MODEL set but empty is agy's own default, and holds.
+    sys.envp = &.{"AWL_AGY_MODELS= ,"};
+    try t.expect(!modelsSet() and mayRun("gemini-4-flash"));
+    sys.envp = &.{"AWL_AGY_MODEL="};
+    try t.expect(modelsSet() and !mayRun("gemini-4-flash"));
 }
 
 test "argv: a flag-like or two-word model is refused, never passed to agy" {
@@ -374,7 +423,8 @@ test "setModel: /agy model is the session's default until reset; a bad name chan
     var got = Buf.init(4096);
     defer got.free();
     try t.expect(std.mem.endsWith(u8, joined(try argv(fba.allocator(), "x", null, null, false), &got), "--model gemini-4-flash "));
-    try t.expect(std.mem.endsWith(u8, joined(try argv(fba.allocator(), "x", null, "gemini-4-carbon-high", false), &got), "--model gemini-4-carbon-high "));
+    // The session's model is the rule: neither another model nor the AWL_AGY_MODEL it replaced runs.
+    for ([_][]const u8{ "gemini-4-carbon-high", "gemini-4-neon-medium" }) |m| try t.expectError(error.BadModel, argv(fba.allocator(), "x", null, m, false));
     try t.expect(!setModel("--dangerously-skip-permissions"));
     try t.expectEqualStrings("gemini-4-flash", defaultModel().name);
     var cb: [230]u8 = undefined;
@@ -382,6 +432,7 @@ test "setModel: /agy model is the session's default until reset; a bad name chan
     try t.expect(setModel("")); // /agy model none: agy's own default, over AWL_AGY_MODEL
     try t.expectEqualStrings("", defaultModel().name);
     try t.expect(std.mem.endsWith(u8, joined(try argv(fba.allocator(), "x", null, null, false), &got), "--mode accept-edits "));
+    try t.expect(!mayRun("gemini-4-neon-medium"));
     try t.expectEqualStrings("AWL_AGY_MODEL=", childEnv(&cb).?);
     try t.expect(setModel(null));
     try t.expect(childEnv(&cb) == null);

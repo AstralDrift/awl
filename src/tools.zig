@@ -7,6 +7,7 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 const ui = @import("ui.zig");
 const undo = @import("undo.zig");
+const reads = @import("reads.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
 const agy = @import("agy.zig");
@@ -355,6 +356,8 @@ pub fn listFiles(out: *Buf) bool {
 pub fn undoLast(out: *Buf) usize {
     guard_ok = true; // the user's own /undo may put a guarded file back
     defer guard_ok = false;
+    reads.begin(); // what changed before it is still news; what it puts back the model is told anyway
+    defer reads.check(null);
     return undo.undo(&write, out);
 }
 
@@ -404,7 +407,7 @@ const schema_core =
     \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
     \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
     \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (servers, watchers, long test runs); output goes to a log file; you are told when it exits"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
+    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the internet (install, download, clone, fetch a page)"}},"required":["command"]}}},
     \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
 ++ (if (with_todo) schema_todo else "");
 const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
@@ -415,7 +418,7 @@ const schema_agent =
     \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
 ;
 const schema_agy =
-    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a model name the user gave (an unknown name fails); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
+    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
 const schema_quota =
     \\,{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
@@ -526,8 +529,29 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
     ui.tool(name, r.summary[0..r.summary_n]);
 }
 
-/// Run tool `name` with JSON `args`. Output text goes to `out` (bounded).
-pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Result {
+/// Run tool `name` with JSON `args`. Output text goes to `out` (bounded), then the files the model read
+/// that something else changed (reads.zig).
+pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
+    const eq = std.mem.eql;
+    reads.begin();
+    changes_at = null;
+    const r = runTool(name, args, out) catch |e| {
+        reads.check(&.{reads.words(argAlloc(), args)});
+        argFree();
+        return e;
+    };
+    // What a command did to a file it names is no news to the model, nor what the AWL_CHANGES note lists. A
+    // command now in the background goes on: what it changes is told.
+    if (!(eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "todo"))) {
+        defer argFree();
+        reads.check(&.{ if (summary.ran == .background) "" else reads.words(argAlloc(), args), if (changes_at) |at| out.items()[at..] else "" });
+    }
+    if (!eq(u8, name, "todo")) reads.note(out, name, r.ok); // a checklist is carried over a reset as it is
+    return r;
+}
+var changes_at: ?usize = null; // where the AWL_CHANGES note starts in this call's output
+
+fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Result {
     defer argFree();
     defer _ = sweepGuarded(out, false);
     verdict = .{};
@@ -683,6 +707,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         } else if (have_before) undo.noteSnap();
         if (have_before) {
             var after: [40]u8 = undefined;
+            changes_at = out.len;
             if (undo.copyLast(&after)) undo.appendChanges(out, &before, &after, &hadRead);
         }
     } else if (eq(u8, name, "agent") and !subagent) {
@@ -703,7 +728,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         // One startAgents started passes here without a question (it starts only those); gate sets `by`.
         if (!try gate(name, false, prompt, out)) return r;
         // Started already with the others of this reply (startAgents), else now.
-        var s = takeSub(args) orelse startSub(args, prompt, sp, out, false) orelse return r;
+        var s = takeSub(args) orelse startSub(args, prompt, sp, out, false, 1) orelse return r;
         if (p.background) {
             r.ok = keepBg(&s, prompt, out);
             return r;
@@ -741,7 +766,7 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         defer q.free();
         try advisorPrompt(p.question.v, p.files orelse &.{}, &q);
         advisor.used += 1;
-        var s = startSub(args, q.items(), sp, out, true) orelse return r;
+        var s = startSub(args, q.items(), sp, out, true, 1) orelse return r;
         defer if (s.err >= 0) sys.close(s.err);
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
@@ -779,6 +804,14 @@ pub fn run(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (own) |m| if (!agy.validModel(m)) {
             out.add("not run: model must be an agy model name (letters, digits, - _ . : /, not starting with -); `agy models` lists them. Leave it out for the session's default.");
             verdict.status = .invalid;
+            return r;
+        };
+        // The user's choice of model holds here, not only in the tool's description: the seat pays for it.
+        if (own) |m| if (!agy.mayRun(m)) {
+            out.print("not run: the user did not set {s} for agy. A call may run on: ", .{m});
+            agy.addAllowed(out);
+            out.add(". Leave model out for the first; only the user can change this (/agy model, AWL_AGY_MODEL, AWL_AGY_MODELS).");
+            refuse(.env);
             return r;
         };
         // The approval shows the model the call runs on: it is what the seat is billed for.
@@ -906,7 +939,29 @@ pub fn agyInfo(out: *Buf) void {
 
 fn agyModelLine(out: *Buf) void {
     const d = agy.defaultModel();
-    if (d.name.len > 0) out.print("model: {s} ({s}; a call can name another)\n", .{ d.name, d.from }) else out.print("model: {s} (a call can name one; /agy model NAME sets one)\n", .{d.from});
+    if (!agy.modelsSet()) return out.print("model: {s} (a call can name one; /agy model NAME sets one)\n", .{d.from});
+    out.print("model: {s}{s}{s}; a call may run on: ", .{ d.name, if (d.name.len > 0) ", by " else "", d.from });
+    agy.addAllowed(out);
+    out.byte('\n');
+}
+
+test "agyModelLine: says which models a call may run on" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    defer _ = agy.setModel(null);
+    var o = Buf.init(1024);
+    defer o.free();
+    sys.envp = &.{};
+    agyModelLine(&o);
+    try std.testing.expectEqualStrings("model: agy's own default (a call can name one; /agy model NAME sets one)\n", o.items());
+    sys.envp = &.{ "AWL_AGY_MODEL=m-1", "AWL_AGY_MODELS=m-2,m-1 m-3" };
+    o.reset();
+    agyModelLine(&o);
+    try std.testing.expectEqualStrings("model: m-1, by AWL_AGY_MODEL; a call may run on: m-1, m-2, m-3\n", o.items());
+    sys.envp = &.{};
+    o.reset();
+    agyModel("none", &o);
+    try std.testing.expectEqualStrings("model: agy's own default, by /agy model none; a call may run on: agy's own default (no model)\n", o.items());
 }
 
 /// /agy model [NAME]: the model agy runs a call on when the call names none, for this session.
@@ -950,7 +1005,7 @@ pub fn agyModel(arg: []const u8, out: *Buf) void {
 // lock on its file that every awl holds on the session it writes (session.load).
 
 const sub_ms = 30 * 60 * 1000;
-const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0, err: i32 = -1 };
+const Sub = struct { args: []const u8, pid: linux.pid_t, fd: i32, from: u64, t0: u64, file_b: [512]u8 = undefined, file_n: usize = 0, err: i32 = -1, share: u64 = 0 };
 var subs: [16]Sub = undefined; // started by startAgents, not yet waited for
 var subs_n: usize = 0;
 var sub_waiting = false; // spawn is waiting on a subagent
@@ -1030,7 +1085,8 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
 /// refused while another run of it is under way; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
 /// /proc/PID/cmdline). Null when it cannot start; why is in `out`.
 /// `adv`: the advisor, a child awl on AWL_ADVISOR at its own server, or AWL_ADVISOR_CMD (no session).
-fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, adv: bool) ?Sub {
+/// `k`: how many start together, this one included; they share the token budget (AWL_BUDGET_TOKENS).
+fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, adv: bool, k: usize) ?Sub {
     sandbox.acting();
     var s = Sub{ .args = args, .pid = 0, .fd = -1, .from = 0, .t0 = sys.nowNs() };
     const cmd: ?[]const u8 = if (adv) advisor.cmd else null;
@@ -1082,6 +1138,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     }
     sys.writeAll(m, prompt) catch {};
     _ = linux.lseek(m, 0, linux.SEEK.SET);
+    if (cmd == null) s.share = @import("agent.zig").subShare(k); // a command's tokens are not known
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
@@ -1113,6 +1170,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z, if (@import("skills.zig").project_trusted) "--trust" else null };
         var ce: agents.ChildEnv = .{};
         const me = @import("agent.zig").cfg.model;
+        @import("agent.zig").budget_tokens = s.share; // this process is the child: childEnv passes it on
         const env = if (adv) agents.childEnvAt(&ce, advisor.model orelse me, "plan", true, advisor.server) else agents.childEnv(&ce, me, "plan", true);
         if (env) |e| _ = linux.execve(av[0].?, &av, e);
         sys.writeAll(1, "the subagent could not start (its environment or the model name is too large)") catch {};
@@ -1121,16 +1179,19 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     sys.close(p[1]);
     s.pid = @intCast(pid_rc);
     s.fd = p[0];
+    @import("agent.zig").granted += s.share;
     return s;
 }
 
 /// A started subagent's run is over: count its tokens as this run's
 /// (--output-format json), also when it was stopped. With `out`, the result names the session.
 fn endSub(s: *Sub, out: ?*Buf) void {
+    @import("agent.zig").granted -= s.share; // what it used is counted instead
+    s.share = 0;
     if (s.file_n == 0) return; // AWL_ADVISOR_CMD: no session, no count
     const file = s.file_b[0..s.file_n];
     const u = session.usageSince(file, s.from);
-    @import("agent.zig").countSub(u.in, u.out, u.requests);
+    @import("agent.zig").countSub(u.in, u.out, u.cached, u.requests);
     const o = out orelse return;
     if (u.requests == 0) return; // it never reached the model: nothing to follow up
     o.print("\n[subagent: {d} requests, {d} tokens in, {d} out; session (pass it as session for a follow-up): {s}]", .{ u.requests, u.in, u.out, file });
@@ -1176,7 +1237,7 @@ pub fn startAgents(rest: anytype) void {
     if (calls.len < 2 or (modeAsks(false) and !(mode == .plan and ask == null))) return;
     var scratch = Buf.init(64 << 10);
     defer scratch.free();
-    for (calls) |*c| {
+    for (calls, 0..) |*c, i| {
         if (subs_n == subs.len) break;
         defer argFree();
         const args = c.args.items();
@@ -1184,7 +1245,7 @@ pub fn startAgents(rest: anytype) void {
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
         scratch.reset();
         if (agentInvalid(p.prompt.v, sp, &scratch)) continue;
-        subs[subs_n] = startSub(args, p.prompt.v, sp, &scratch, false) orelse continue;
+        subs[subs_n] = startSub(args, p.prompt.v, sp, &scratch, false, calls.len - i) orelse continue;
         subs_n += 1;
     }
 }
@@ -1247,6 +1308,15 @@ fn stopBg(id: usize, out: *Buf) bool {
     };
     out.print("no background agent {d} is running (a finished one's answer has already come)", .{id});
     return false;
+}
+
+/// Stop every background agent and count its tokens.
+pub fn stopBgAll() void {
+    for (&bg) |*b| if (b.id != 0) {
+        halt(&b.sub);
+        endSub(&b.sub, null);
+        b.id = 0;
+    };
 }
 
 /// A background agent whose answer is ready (its pipe readable or closed): read it into `out`.
@@ -2082,9 +2152,11 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
         refuse(.sandbox);
         return false;
     }
+    const sig = if (see) reads.sign(path) else null;
     const m = mapFile(path) catch |e| return errMsg(out, "read", path, e);
     defer m.deinit();
     const b = m.bytes;
+    if (see) reads.saw(path, sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb), sig, b);
     if (b.len == 0) {
         out.add("(empty file)");
         return true;
@@ -2395,6 +2467,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
         return errMsg(out, "write", path, error.Sys);
     }
+    reads.wrote(freal, parts);
     return true;
 }
 
@@ -2864,7 +2937,9 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     slot.* = .{ .pid = pid, .id = job_seq, .log = slot.log, .log_n = path.len, .cmd_n = @min(c.len, 60) };
     @memcpy(slot.cmd[0..slot.cmd_n], c[0..slot.cmd_n]);
     summary.ran = .{ .background = job_seq };
-    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. Stop it with: kill -- -{d}", .{ job_seq, shown, path, shown });
+    // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
+    const life = if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
+    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: kill -- -{d}", .{ job_seq, shown, path, life, shown });
     return true;
 }
 
@@ -3033,11 +3108,7 @@ pub fn killJobs() void {
         _ = sweepGuarded(null, false);
         sandbox.sweepOps(opMoved);
     }
-    for (&bg) |*b| if (b.id != 0) {
-        halt(&b.sub);
-        endSub(&b.sub, null);
-        b.id = 0;
-    };
+    stopBgAll();
     var any = false;
     for (jobs) |j| if (j.pid != 0) { // held output: what writes to the drainer's pipe; the drainer ends after it
         if (j.grp == 0) _ = linux.kill(-j.pid, .TERM) else if (ownGroup(j.grp)) _ = linux.kill(-j.grp, .TERM);
@@ -3907,6 +3978,7 @@ test "background jobs: start, log, exit notice, kill on exit" {
     var r = try run("bash", "{\"command\":\"echo hi; sleep 0.2; echo bye\",\"background\":true}", &out);
     try t.expect(r.ok);
     try t.expect(std.mem.startsWith(u8, out.items(), "started background job "));
+    try t.expect(std.mem.indexOf(u8, out.items(), ". awl stops it on exit") != null);
     const ps = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
     const pe = std.mem.indexOfPos(u8, out.items(), ps, ". You").?;
     var lp: [96]u8 = undefined;

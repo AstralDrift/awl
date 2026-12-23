@@ -228,7 +228,8 @@
   and sandbox ([docs/agy.md](agy.md)). It is gated like a command, and awl finds agy only in fixed places
   (`AWL_AGY`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`), never on `PATH`, and skips one the model's
   commands could write (the project, `/tmp`, `AWL_SANDBOX_WRITE`), so a command cannot plant a program
-  that then runs unsandboxed. agy's file changes are not covered by `/undo`, and awl's guarded files are not
+  that then runs unsandboxed. Once you set agy's model (`/agy model`, `AWL_AGY_MODEL`, `AWL_AGY_MODELS`), a
+  call naming any other is refused in every mode. agy's file changes are not covered by `/undo`, and awl's guarded files are not
   guarded from it.
 - **MCP servers** ([settings.md](settings.md#mcp-servers)) run outside the sandbox, as you: with your
   environment (less the `AWL_` variables) and their config's `env`, your files and the host network.
@@ -344,7 +345,7 @@
       session there, and then runs here as you.
     A server's stderr goes to a log in awl's session folder, which commands cannot read.
 - **awl's own settings.** `mcp.json`, `accounts.json` (its `token_cmd`) and `trusted` say what a later awl, in
-  any project, starts outside the sandbox and which folders it trusts. In most projects commands cannot reach
+  any project, starts outside the sandbox and which folders it trusts; your system prompt files (below) instruct it. In most projects commands cannot reach
   them. They could when the project is or holds `~/.config` or awl's folder in it, or when links lead from
   there into the project (dotfiles). awl follows each path to them, folder by folder and link by link: in this
   run's config folder, in `~/.config/awl`, and what `AWL_MCP` and `AWL_ACCOUNTS` name.
@@ -352,8 +353,8 @@
   - *What they could change is real folders and files*: awl's config folder (made if it is not there), or the
     single file a link leads to, is read-only to commands, `write` and `edit` from before the first command,
     and nothing above it can be renamed. The rest of the project is writable. A git command that would change
-    them stops, and you can run it yourself. If the project is awl's config folder itself, only the three files
-    are read-only; a missing one is made, empty.
+    them stops, and you can run it yourself. If the project is awl's config folder itself, only these files
+    are read-only; a missing one of the first three is made, empty.
   - *Otherwise nothing of the model's runs there*: a link in a folder commands can write, a file that is not
     there yet, a file with a second name (a hard link) where commands can write, the project mounted a second
     time around them. So it is with awl started in your home folder when `~/.config` is a link. When it
@@ -376,7 +377,7 @@
       then, and the next command has the new one locked, but one writing in a tight loop gets some writes in;
     - what the settings name: a script in an MCP server's `args`, the program in `token_cmd`, and, where only the
       files are read-only, modules beside `mcp.json`;
-    - `AGENTS.md`, `prompts/` and skills that are links into the project;
+    - `prompts/` and skills that are links into the project;
     - a home or config folder mounted a second time somewhere inside the project.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset (that note does quote the model's
@@ -388,7 +389,24 @@
   `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project, a
   skill that is a link into the project, `AWL_SANDBOX=off`). `~/.config/awl` is the exception: where
   commands could write it, it is read-only to them and to `write` and `edit` (its `trusted`,
+  `AGENTS.md` and prompts too), unless it is the project or holds it.
   `AGENTS.md` and prompts too), unless it is the project (above).
+- **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) instructs every later run, so it is
+  locked with awl's own settings (above), in this run's config folder and in `~/.config/awl`: read-only to
+  commands, `write` and `edit`, and where that cannot be made certain nothing of the model's runs. If the project
+  is awl's config folder itself, the two files are guarded as a project's `AGENTS.md` is: read-only to commands,
+  moved aside if a command makes one, and `write` and `edit` ask you.
+  They are held to more when they are read, too: a file is not used, and a note says why, in `/tmp`, a cache or the
+  project (but with the project the home it is), behind a link in a folder of yours, or where such a link was
+  replaced. Your `AGENTS.md` and `GEMINI.md` beside them are locked in the same way, but refuse nothing: one behind
+  a link that commands could replace stays open to them. Not covered, besides what is listed above:
+    - `AWL_SANDBOX=off`;
+    - a run with `HOME` unset or empty in a project that is the home: awl does not know the folder to lock;
+    - the project awl's config folder itself, and awl killed (SIGKILL) while a command runs: a prompt file that the
+      command made is not moved aside, and the next run uses it;
+    - `AGENTS.md` that a command wrote or replaced through such a link: only the two prompt files are checked for
+      that when they are read;
+    - the files `AWL_SYSTEM` and `AWL_PROFILE` name, which are read wherever they are.
 
 ## Your home folder
 
@@ -518,6 +536,7 @@ of your own distribution (the default, `ubuntu:24.04`, for Ubuntu 24.04).
 | Setting | Default | What it sets |
 |---|---|---|
 | `AWL_SANDBOX_IMAGE` | `ubuntu:24.04` | The image. It must already be installed (`docker pull ubuntu:24.04`): awl never pulls one, and runs the exact image it found at start, by its ID (`--pull=never`) |
+| `AWL_DOCKER_PLATFORM_OK` | unset | `1`: run an image of another architecture than this machine's (see below) |
 | `AWL_SANDBOX_MEMORY` | 4096 | MiB of memory; the same with swap, so no swap (`--memory`, `--memory-swap`) |
 | `AWL_SANDBOX_CPUS` | unset | CPUs, `0.5` for half of one (`--cpus`); unset: no limit |
 | `AWL_SANDBOX_PIDS` | 1024 | Processes and threads at once (`--pids-limit`) |
@@ -543,6 +562,13 @@ process limits (or a CPU quota when one is set), one that runs containers withou
 rootless or `userns-remap` engine (your user id would not be yours there), an image that is not a Linux
 image, and a path to show or hide with a line break in its name. The docker CLI must be at
 `/usr/bin/docker` or `/usr/local/bin/docker` (never found through `PATH`). Docker 23 or later.
+An image of another architecture than this machine's (`docker image inspect` against `uname -m`) is
+refused too: with qemu's handlers installed it would run without a word, its programs 10 to 40 times
+slower. The refusal names both architectures and the `docker pull --platform` that gets the right image;
+`AWL_DOCKER_PLATFORM_OK=1` runs it anyway. An image that records no architecture (none, or `unknown`) is
+not refused, nor is a `386` image on x86_64, which runs it natively; one awl does not know is compared by
+name. The sandbox line in the system prompt names the
+image's architecture.
 Unlike bubblewrap's sandbox, `/proc/key-users` (how many kernel keys each user id holds) is readable:
 Docker lets no mount be put there.
 

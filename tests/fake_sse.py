@@ -20,7 +20,7 @@ Authorization header), and with --keepalive 1 "_conn" (which connection carried 
 as llama.cpp does ("completion", "multimodal"). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
 A request with chat_template_kwargs.enable_thinking false and a reasoning_effort other than "off" gets the
 HTTP 500 llama.cpp sends when the Qwen4 chat template raises on that pair; it uses up no turn. --pair 1 takes
-the pair, as vLLM and OpenAI-shaped servers do.
+the pair, as vLLM and OpenAI-shaped servers do. --raw FILE appends each request body as it came, a NUL after each.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
 "sig" becomes extra_content.google.thought_signature).
 """
@@ -34,7 +34,7 @@ import time
 args = sys.argv[1:]
 script = json.load(open(args[0]))
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
-       "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0"}  # --cert/--key: serve HTTPS with this certificate
+       "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": ""}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -136,6 +136,9 @@ def handle(conn, cid=0):
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return
         req = json.loads(rest)
+        if opt["--raw"]:
+            with lock, open(opt["--raw"], "ab") as f:
+                f.write(rest + b"\0")
         if opt["--pair"] != "1" and (req.get("chat_template_kwargs") or {}).get("enable_thinking") is False and req.get("reasoning_effort") not in (None, "off"):
             with lock:
                 if opt["--log"]:

@@ -209,6 +209,8 @@ tests/tui.py | the question is asked again at the window's new size | --full: a 
 tests/tui.py | a key pressed while the command is still being written | a key pressed before the question stands is not its answer
 tests/tui.py | opens it instead, pressed twice too | agents view: a y within half a second of opening a question is no answer
 src/agy.zig | test "find: an agy the model's commands can write (under /tmp, the project) is skipped" | the agy tool never runs an agy the model's commands could write or plant (the project, /tmp, AWL_SANDBOX_WRITE), and never searches PATH
+tests/e2e.sh | agy tool: a model the user did not set is refused, agy not run | once the user set agy's model (/agy model, AWL_AGY_MODEL, AWL_AGY_MODELS), a call naming any other is refused before agy starts, in every mode
+src/agy.zig | test "setModel: /agy model is the session's default until reset | /agy model replaces AWL_AGY_MODEL in that rule too, and /agy model none holds agy's own default
 tests/sandbox.sh | ESCAPED-undorepo | commands can neither read nor change /undo's shadow repository
 tests/tui.py | shell undo: edited, deleted and created file are as before the turn | /undo puts back what the turn's commands changed in the working directory
 tests/tui.py | the project's .git (index, HEAD, every file) is untouched | /undo of commands' changes leaves the project's .git as it is
@@ -332,6 +334,8 @@ tests/docker.sh | the docker config's proxies do not reach commands | AWL_SANDBO
 tests/docker.sh | AWL_SANDBOX_HIDE=.git: an empty folder, its pinned files included | AWL_SANDBOX=docker: a hidden folder is empty, as with bubblewrap, even where awl pinned files in it
 src/docker.zig | test "docker: a folder hidden after its files were pinned is empty | AWL_SANDBOX=docker: a mount hides what was mounted under its path before it, as bubblewrap's does
 tests/docker.sh | containers run awl's copy of itself in its state folder | AWL_SANDBOX=docker: containers run a copy of awl made when it starts, so rebuilding awl's file does not stop the sandbox
+src/docker.zig | test "docker: an image of another architecture is refused | AWL_SANDBOX=docker: an image of another architecture than the host's is refused, naming both, unless AWL_DOCKER_PLATFORM_OK=1; one that records none is not
+src/docker.zig | .{ .image = "386", .host = "x86_64", .ok = true } | AWL_SANDBOX=docker: a 386 image runs on x86_64, and an architecture awl does not know is compared by name
 src/docker.zig | tmux's socket folder must be | AWL_SANDBOX=docker: a folder awl empties is the user's and runs programs, as bubblewrap's
 tests/sandbox.sh | ESCAPED-listedsock | every other socket the kernel lists with a path that the user could connect to (lxd's and incus's under /var, one in a cache) is hidden, at any depth
 src/sandbox.zig | test "sandbox: a socket the kernel lists outside /tmp and /run | AWL_SANDBOX_SOCKETS keeps a named socket outside /tmp and /run reachable
@@ -343,6 +347,14 @@ src/sandbox.zig | ".config/mise/conf.d/a.toml", ".config/mise.toml" | write/edit
 tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project that is the home folder: pinning the folder around .config/mise.toml uncovers no secret
 tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does
 tests/e2e.sh | its command line shows no prompt, so pkill -f with a word of the task leaves it running | awl blanks the prompt on its own command line, so a pkill -f with a word of the task does not match awl
+tests/e2e.sh | no command changes the prompt files or your AGENTS.md for a later run | ~/.config/awl/SYSTEM.md and APPEND_SYSTEM.md cannot be planted or changed by a command for a later run: with the project the home or ~/.config, by moving folders aside, or through a link on the way
+tests/e2e.sh | no command changes ~/.config/awl's prompt files or AGENTS.md from a session | ~/.config/awl's prompt files and AGENTS.md are guarded the same in a session with another XDG_CONFIG_HOME
+tests/e2e.sh | a link on the way to the prompt files that a command replaced is seen | a link on the way to the prompt files that a command replaced is seen after a session with AWL_MCP or another XDG_CONFIG_HOME too
+tests/e2e.sh | prompt files where commands can write are not used | the user's prompt files are not used, with a note, where commands can write them
+tests/e2e.sh | a missing file, a folder and one over 16 KB | AWL_SYSTEM naming a file that cannot be read or is over 16 KB is exit 2 before any request
+src/sandbox.zig | guardedPath("/home/u/proj/APPEND_SYSTEM.md") and !guardedPath("/home/u/proj/notes.md") | where the project is awl's config folder, write and edit ask before changing SYSTEM.md and APPEND_SYSTEM.md; a project's own files of that name are not guarded
+tests/e2e.sh | prompt files that are links into the project are read-only to commands and write there | SYSTEM.md, APPEND_SYSTEM.md, AGENTS.md and GEMINI.md in awl's config folder are locked as mcp.json is, file by file behind a link too; AGENTS.md refuses nothing
+tests/e2e.sh | a prompt file a command makes is moved aside, one there is read-only | the same where the project is awl's config folder: no prompt file is made or changed by a command
 tests/sandbox.sh | tmux started while awl runs, and again after its folder was removed | tmux's control socket is out of reach of commands, of a server started after awl too
 tests/sandbox.sh | Herdr's socket, the project being the home folder | Herdr's control sockets are hidden where commands see its folder; one made since ends the sandbox and is hidden from the next command on; git sees no change
 tests/sandbox.sh | a Herdr session made while awl runs in the home folder | a new Herdr session's sockets are hidden from the next command on

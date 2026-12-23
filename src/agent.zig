@@ -13,6 +13,7 @@ const session = @import("session.zig");
 const image = @import("image.zig");
 const skills = @import("skills.zig");
 const undo = @import("undo.zig");
+const reads = @import("reads.zig");
 const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const plan = @import("plan.zig");
@@ -73,10 +74,10 @@ pub var token_use: Usage = .{};
 
 /// A subagent's run (its session file's requests): its tokens are this run's too, on the status
 /// line, in /usage and the token report, the agents view and --output-format json.
-pub fn countSub(input: u64, output: u64, requests: u64) void {
+pub fn countSub(input: u64, output: u64, cached: u64, requests: u64) void {
     tokens_in += input;
     tokens_out += output;
-    const r = Usage{ .input = input, .output = output, .requests = requests };
+    const r = Usage{ .input = input, .output = output, .cached = @min(cached, input), .requests = requests };
     token_use.add(r);
     if (n_turns > 0) hist_turn[(n_turns - 1) % max_turns].use.add(r);
     @import("agents.zig").tokens(token_use.input, token_use.output);
@@ -119,6 +120,64 @@ const base_prompt =
     \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
 ;
 
+/// A prompt file in use: its path ("" for none) and its text.
+pub const PromptFile = struct { path: []const u8 = "", text: []const u8 = "" };
+const prompt_max = 16384;
+/// What replaces the built-in prompt (AWL_SYSTEM's file, else the user's SYSTEM.md) and what is added
+/// to it (AWL_PROFILE's file, else the user's APPEND_SYSTEM.md). loadPrompt sets them, init sends them.
+var prompt_base: PromptFile = .{ .text = base_prompt };
+var prompt_more: PromptFile = .{};
+var base_b: [prompt_max + 1]u8 = undefined; // one more, to see a file that is over
+var more_b: [prompt_max + 1]u8 = undefined;
+var prompt_paths: [2][4200]u8 = undefined;
+var prompt_why: [4300]u8 = undefined;
+
+/// Read the prompt files. The result is why awl must stop (null: go on): a SYSTEM file that is
+/// named, or there, but cannot be used must not become a run on another prompt. An empty one is a
+/// prompt: no base prompt is sent. A file to add is left out with a note instead.
+pub noinline fn loadPrompt() ?[]const u8 {
+    var why: []const u8 = undefined;
+    const sv = sys.getenv("AWL_SYSTEM");
+    const sp = sv orelse userPrompt("SYSTEM.md", 0); // set but empty: the built-in prompt, whatever files there are
+    if (sp.len > 0) prompt_base = readPrompt(if (sv != null) "AWL_SYSTEM: " else "", sp, &base_b, &why) orelse return why;
+    const pv = sys.getenv("AWL_PROFILE");
+    if (pv) |v| if (v.len == 0 or std.mem.eql(u8, v, "auto") or std.mem.eql(u8, v, "off")) return null;
+    const pp = pv orelse userPrompt("APPEND_SYSTEM.md", 1);
+    if (pp.len > 0) if (readPrompt(if (pv != null) "AWL_PROFILE: " else "", pp, &more_b, &why)) |f| {
+        prompt_more = f;
+    } else ui.note("{s}; {s}", .{ why, if (pv != null) "no profile" else "not added" });
+    return null;
+}
+
+/// The file at `path`, whole; null, and `why` (after `label`), when it cannot be read or is over prompt_max.
+fn readPrompt(label: []const u8, path: []const u8, b: *[prompt_max + 1]u8, why: *[]const u8) ?PromptFile {
+    const t = sys.readFile(path, b) catch {
+        why.* = std.fmt.bufPrint(&prompt_why, "{s}cannot read {s}", .{ label, path }) catch "cannot read the prompt file";
+        return null;
+    };
+    if (t.len <= prompt_max) return .{ .path = path, .text = t };
+    why.* = std.fmt.bufPrint(&prompt_why, "{s}{s} is over {d} bytes, the limit for a prompt file", .{ label, path, prompt_max }) catch "the prompt file is too large";
+    return null;
+}
+
+/// The user's own prompt file `name` in awl's config folder, "" when there is none or it is not used:
+/// one the model's commands could have written is not the user's word (docs/safety.md).
+fn userPrompt(name: []const u8, i: usize) []const u8 {
+    var nb: [32]u8 = undefined;
+    const p = sys.configPath(&prompt_paths[i], std.fmt.bufPrint(&nb, "awl/{s}", .{name}) catch unreachable);
+    if (sandbox.kindOf(p) == 0) return ""; // (a link that leads nowhere is there: it is said, not skipped)
+    const why = if (sandbox.userHidden(p)) "AWL_SANDBOX_HIDE hides it" else @import("mcp.zig").replaceable(p) orelse return p;
+    ui.note("{s} not used: {s}", .{ p, why });
+    return "";
+}
+
+/// /context: the prompt in use, by name.
+pub fn promptReport(o: *Buf) void {
+    o.add("\nsystem prompt: ");
+    if (prompt_base.path.len == 0) o.add("built-in") else o.print("{s} ({d} bytes)", .{ prompt_base.path, prompt_base.text.len });
+    if (prompt_more.path.len > 0) o.print(" + {s} ({d} bytes)", .{ prompt_more.path, prompt_more.text.len });
+}
+
 pub fn init(cwd: []const u8) void {
     head.add("{\"model\":");
     bufm.str(&head, cfg.model);
@@ -150,16 +209,16 @@ pub fn init(cwd: []const u8) void {
     // model card suggests up to 65536 for agent loops. The cap is only a backstop against a
     // runaway reasoning loop (a Qwen reply once ran 69K tokens and ate a task's time limit).
     cap_max = std.fmt.parseInt(u32, sys.getenv("AWL_MAX_TOKENS") orelse "65536", 10) catch 65536;
+    if (cap_max == 0 and budget_tokens > 0) cap_max = 65536; // a token budget holds only when each reply has a cap
     if (cap_max > 0) head.print(",\"max_tokens\":{d: >10}", .{cap_max}); // fixed width: setCap() rewrites it in place
     // AWL_THINK_BUDGET=N: SGLang's per-request thinking cap (server started with --enable-strict-thinking forces
     // </think> after N reasoning tokens). Off by default: other servers may not accept custom_params.
     if (sys.getenv("AWL_THINK_BUDGET")) |v| if (std.fmt.parseInt(u32, v, 10) catch null) |n| head.print(",\"custom_params\":{{\"thinking_budget\":{d}}}", .{n});
     // AWL_PROFILE: auto (the built-in table in prompts.zig, by model id), off, or a file whose text is
-    // the system-prompt suffix (for evolve.py and A/Bs without a rebuild).
+    // the system-prompt suffix (for evolve.py and A/Bs without a rebuild; loadPrompt read it).
     const pv = sys.getenv("AWL_PROFILE") orelse "auto";
     var suffix: []const u8 = "";
     var over: []const prompts.ToolDesc = &.{};
-    var fb_: [16384]u8 = undefined;
     if (std.mem.eql(u8, pv, "off")) {
         profile = "off";
     } else if (std.mem.eql(u8, pv, "auto") or pv.len == 0) {
@@ -168,20 +227,16 @@ pub fn init(cwd: []const u8) void {
             over = p.tools;
             profile = p.match;
         }
-    } else if (sys.readFile(pv, &fb_)) |t| {
-        suffix = t;
-        profile = "file";
-    } else |_| ui.note("AWL_PROFILE: cannot read {s}; no profile", .{pv});
+    } else if (prompt_more.path.len > 0) profile = "file";
     head.add(",\"tools\":[");
     const tools_at = head.len;
     tools.schema(&head);
     for (over) |o| _ = prompts.overrideTool(&head, tools_at, o.name, o.description);
     head.add("],\"messages\":[{\"role\":\"system\",\"content\":\"");
-    var pb: [16384]u8 = undefined;
-    const base = if (sys.getenv("AWL_SYSTEM")) |p| (sys.readFile(p, &pb) catch base_prompt) else base_prompt;
-    bufm.escape(&head, base);
-    const sfx = std.mem.trim(u8, suffix, " \n\r\t");
-    if (sfx.len > 0) {
+    bufm.escape(&head, prompt_base.text);
+    for ([_][]const u8{ suffix, prompt_more.text }) |s| {
+        const sfx = std.mem.trim(u8, s, " \n\r\t");
+        if (sfx.len == 0) continue;
         bufm.escape(&head, "\n");
         bufm.escape(&head, sfx);
     }
@@ -641,6 +696,7 @@ pub fn clear() void {
     ctx_tokens = 0;
     note_said.clear();
     note_todo.reset();
+    reads.clear();
 }
 
 /// Append one message (JSON object text in `m`; `v`: the same as plain text) to the conversation,
@@ -723,6 +779,7 @@ fn elide() void {
     msgs = nb;
     @memcpy(offs[0..n_msgs], new_offs[0..n_msgs]);
     recountImages();
+    reads.clear();
     ui.note("elided {d} old tool outputs (~{d}k tokens) to stay inside the context window", .{ count, freed / 1000 });
     ctx_tokens -|= freed;
     if (session.event("context", sys.wallMs())) |w| {
@@ -822,6 +879,7 @@ pub fn rewind(i: usize) void {
     image.unmerge(message(i), &seen);
     msgs.truncate(offs[i]);
     n_msgs = i;
+    reads.clear();
     if (i <= 1) { // a reset's note is message 1: it goes, and what it held with it
         note_said.clear();
         note_todo.reset();
@@ -882,7 +940,7 @@ fn promptRecord(by: []const u8) void {
     session.eventEnd();
 }
 
-pub const Outcome = enum { done, cancelled, failed, max_steps, deadline };
+pub const Outcome = enum { done, cancelled, failed, max_steps, deadline, budget };
 
 /// AWL_DEADLINE (--deadline): the time each run may take, in seconds (0: none), or `deadline_at`, an end in
 /// Unix seconds (`@N`: a subagent's, its parent's stop point). `deadline_from`: when -p's run started
@@ -939,6 +997,130 @@ fn startDeadline(t0: u64) void {
     if (deadline_wrap > 0) wrap_at = @min(from + len / 100 * deadline_wrap, stop_at -| std.time.ns_per_s);
 }
 
+/// AWL_BUDGET_TOKENS (--budget-tokens): the tokens each run may use, prompt and completion of every request,
+/// subagents included (0: no limit). `run_budget`: the run under way's; `run_use0`: token_use at its start;
+/// `granted`: held for subagents still running, each until its own count replaces it (tools.endSub).
+pub var budget_tokens: u64 = 0;
+var run_budget: u64 = 0;
+var run_use0: Usage = .{};
+pub var granted: u64 = 0;
+/// The wrap-up note was given (at AWL_DEADLINE_WRAP percent of the budget, or when few requests still fit).
+var budget_wrapped = false;
+/// AWL_METER=full: the run's tokens in every budget line; AWL_PRICE: its cost too, in dollars per million
+/// input, cached input and output tokens.
+pub var meter_full = false;
+pub var price: ?[3]f64 = null;
+/// Tokens per byte of the last request the server counted, for promptEst: digits, or a script with few bytes
+/// a token, pass the usual bytes / 3.
+var seen_tokens: u64 = 0;
+var seen_bytes: u64 = 1;
+
+/// AWL_PRICE: "in,cached,out", each a decimal number of dollars; null when it is not that.
+pub fn parsePrice(s: []const u8) ?[3]f64 {
+    var p: [3]f64 = undefined;
+    var it = std.mem.splitScalar(u8, s, ',');
+    for (&p) |*x| {
+        const t = std.mem.trim(u8, it.next() orelse return null, " ");
+        for (t) |c| if (!std.ascii.isDigit(c) and c != '.') return null; // no nan, inf or sign
+        x.* = std.fmt.parseFloat(f64, t) catch return null;
+        if (std.math.isInf(x.*)) return null; // 400 digits are
+    }
+    return if (it.next() == null) p else null;
+}
+
+test "AWL_PRICE: three plain decimals, nothing else" {
+    try std.testing.expectEqual([3]f64{ 0.5, 0, 2 }, parsePrice("0.5, 0,2").?);
+    for ([_][]const u8{ "", "1", "1,2", "1,2,3,4", "1,-2,3", "nan,1,1", "1,,3", "$1,2,3", "9" ** 400 ++ ",1,1" }) |s| try std.testing.expect(parsePrice(s) == null);
+}
+
+const report_out = 1024; // tokens kept for the final report's text
+const step_results = 4096; // tokens kept for a step's results (cutResult holds them to what is left)
+const min_reply = 1024; // a step is not asked for with a smaller cap
+
+/// Tokens this run has used: every request's, its report's, retries' and subagents' too.
+pub fn budgetUsed() u64 {
+    const u = token_use.since(run_use0);
+    return u.input + u.output;
+}
+
+fn budgetLeft() u64 {
+    return run_budget -| budgetUsed() -| granted;
+}
+
+/// The most tokens a prompt of `bytes` is taken to have: bytes / 3, or the rate the server last counted when higher.
+fn promptEst(bytes: usize) u64 {
+    return @max(bytes / 3, bytes * seen_tokens / seen_bytes) + 1;
+}
+
+/// Bytes the final report's request would have now, with the note that asks for it.
+fn reportBytes() usize {
+    var n: usize = estBytes(head.len + msgs.len) + image.seenCount() * image.est_bytes + 800;
+    for (tools.files_changed.len[0..tools.files_changed.n]) |l| n += l + 2;
+    return n;
+}
+
+/// What the run keeps back while it still works: the final report's request after one more step's results.
+fn reserve() u64 {
+    return promptEst(reportBytes()) + step_results + report_out;
+}
+
+/// The largest max_tokens a request of `sent` bytes may have so that it, and the final report after it, fit in
+/// the budget; null when it may not be sent. A step's reply is counted three times: as output, then in the
+/// report's prompt, whose estimate from its bytes can be twice its tokens.
+fn budgetRoom(sent: usize) ?u64 {
+    if (std.mem.eql(u8, req_purpose, "report")) {
+        const n = budgetLeft() -| promptEst(sent);
+        return if (n < report_out / 4) null else n;
+    }
+    const room = budgetLeft() -| (promptEst(sent) + reserve());
+    const n = if (req_purpose.len > 0) room else room / 3;
+    return if (n < min_reply) null else n;
+}
+
+/// A subagent's share, as its own AWL_BUDGET_TOKENS: what this run can spend is split evenly between itself and
+/// the `k` agent calls about to start. 0 with no budget.
+pub fn subShare(k: usize) u64 {
+    if (run_budget == 0) return 0;
+    return @max((budgetLeft() -| reserve()) / (k + 1), 1);
+}
+
+/// Cut a tool result that would leave no room for the final report (`calls`: results still to come, this one
+/// included). Only the last step before it has one to cut: budgetRoom keeps step_results for each.
+fn cutResult(o: *Buf, calls: usize) void {
+    const t = budgetLeft() -| report_out;
+    const fit = @min(t * 3, if (seen_tokens > 0) t * seen_bytes / seen_tokens else std.math.maxInt(u64)); // promptEst's inverse
+    const room = fit -| (reportBytes() + calls * 400);
+    if (room / 6 >= o.len) return; // escaped, a byte is at most 6
+    var used: u64 = 0;
+    var i: usize = 0;
+    for (o.items()) |c| {
+        used += switch (c) {
+            '"', '\\', '\n', '\r', '\t' => 2,
+            0...8, 11, 12, 14...0x1f, 0x7f => 6,
+            else => if (c < 0x80) 1 else 3, // a byte that is not UTF-8 becomes three
+        };
+        if (used > room) break;
+        i += 1;
+    } else return;
+    while (i > 0 and o.items()[i] & 0xC0 == 0x80) i -= 1;
+    if (i > 0 and o.items()[i - 1] == '\n') i -= 1; // the note brings its own line end
+    o.truncate(i);
+    o.add("\n[awl: the rest of this result is left out: the run's token budget (AWL_BUDGET_TOKENS) has room only for the final report.]");
+}
+
+/// Once, on a tool result: the budget's wrap-up note, as the deadline's.
+fn wrapBudget(o: *Buf) void {
+    if (run_budget == 0 or budget_wrapped or deadline_wrap == 0) return;
+    const p = promptEst(estBytes(head.len + msgs.len) + o.len);
+    const steps = (budgetLeft() -| (reserve() + promptEst(o.len))) / (p + 3 * min_reply);
+    if (steps == 0 or (steps > 2 and budgetUsed() < run_budget / 100 * deadline_wrap)) return; // 0: the report is next
+    budget_wrapped = true;
+    var b: [24]u8 = undefined;
+    o.print("\n[awl: {s} tokens, room for about {d} more {s} at this context size,", .{ short(budgetLeft(), &b), steps, if (steps == 1) "reply" else "replies" });
+    o.add(" are left before this run's token budget" ++ wrap_tail);
+    ui.note("the token budget is near (AWL_BUDGET_TOKENS); the model was told to wrap up", .{});
+}
+
 /// Messages the user typed while the agent worked; taken before each later step.
 pub var steer: ?*const fn () ?[]const u8 = null;
 
@@ -989,8 +1171,12 @@ fn runSteps() Outcome {
     defer { // nothing after the run (the TUI's next prompt, a /compact between prompts) has its deadline
         stop_at = 0;
         end_at = 0;
+        run_budget = 0;
     }
     const use0 = token_use;
+    run_use0 = use0;
+    run_budget = budget_tokens;
+    budget_wrapped = false;
     const changed0 = tools.files_changed.n;
     tools.advisor.used = 0; // AWL_ADVISOR_MAX counts per prompt
     defer run_secs = @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9;
@@ -1003,10 +1189,10 @@ fn runSteps() Outcome {
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
     ui.newTurn();
-    var timed = false; // AWL_DEADLINE: the steps stopped at its stop point
+    var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (pastStop()) {
-            timed = true;
+            why = .deadline;
             break;
         }
         if (step > 0) if (steer) |f| if (f()) |text| {
@@ -1021,6 +1207,10 @@ fn runSteps() Outcome {
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
+            if (e == error.Budget) { // AWL_BUDGET_TOKENS: no room for another step, only for the report
+                why = .budget;
+                break :steps;
+            }
             if (forced < 3 and !printed and tooLong(e)) {
                 const was = msgs.len;
                 if (compact(true) and msgs.len < was) {
@@ -1031,7 +1221,7 @@ fn runSteps() Outcome {
             }
             if (retry_past_deadline) { // AWL_DEADLINE: no time for the next retry; the reserve is for the report
                 retry_past_deadline = false;
-                timed = true;
+                why = .deadline;
                 break :steps;
             }
             switch (e) {
@@ -1216,7 +1406,7 @@ fn runSteps() Outcome {
             const together = i > 0 and std.mem.eql(u8, c.name.get(), "agent") and std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent");
             if (pastStop() and !together) { // AWL_DEADLINE: no new tool step (an agent started with the one before it runs on its parent's deadline); the final report comes next
                 for (turn.calls[i..turn.n], i..) |*rest, j| pushResult(rest, step, j, deadline_skip, .{ .t = sys.wallMs(), .status = .skipped, .by = .awl });
-                timed = true;
+                why = .deadline;
                 break :steps;
             }
             // Agent calls next to each other start together, once every call before them is done:
@@ -1264,6 +1454,7 @@ fn runSteps() Outcome {
                 };
             }
             repeats.note(c.name.get(), c.args.items(), res);
+            if (run_budget != 0) cutResult(res, turn.n - i);
             if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
                 var nb: [200]u8 = undefined;
@@ -1278,6 +1469,7 @@ fn runSteps() Outcome {
                 res.add(deadline_wrap_note);
                 ui.note("the deadline is near (AWL_DEADLINE); the model was told to wrap up", .{});
             }
+            wrapBudget(res);
             if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0)); // after the loop detector: the time differs every call
             pushResult(c, step, i, res.items(), ev);
             th.write(res.items());
@@ -1286,14 +1478,13 @@ fn runSteps() Outcome {
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
     }
     if (image.seenCount() > 0) pushSeen(); // calls skipped at the deadline: an image read before them
-    if (timed) {
-        ui.err("the run's deadline is near (AWL_DEADLINE); asking the model for a final report", .{});
-        finalReport(true);
-        return .deadline;
+    switch (why) {
+        .deadline => ui.err("the run's deadline is near (AWL_DEADLINE); asking the model for a final report", .{}),
+        .budget => ui.err("the run's token budget is nearly used up (AWL_BUDGET_TOKENS: {d} of {d}); asking the model for a final report", .{ budgetUsed(), run_budget }),
+        else => ui.err("stopped after {d} steps (AWL_MAX_STEPS); asking the model for a final report", .{max_steps}),
     }
-    ui.err("stopped after {d} steps (AWL_MAX_STEPS); asking the model for a final report", .{max_steps});
-    finalReport(false);
-    return .max_steps;
+    finalReport(why);
+    return why;
 }
 
 /// AWL_PLAN (plan.zig): the steps of a bash call's `then`, run after it while their guards hold, each
@@ -1450,7 +1641,7 @@ const Thens = struct {
         for (0..th.n) |k| {
             Summary.ran = th.ran[k];
             Summary.then_step = k + 1;
-            Summary.call("bash", th.args[k], text[th.at[k][0]..@min(th.at[k][1], text.len)]);
+            Summary.call("bash", th.args[k], text[@min(th.at[k][0], text.len)..@min(th.at[k][1], text.len)]);
             th.evs[k].write("bash");
         }
     }
@@ -1458,7 +1649,8 @@ const Thens = struct {
 
 /// Every tool result ends with the time this run has taken and the context used, so the model sees
 /// the window filling before it resets: "[time 3m12s, context 48k of 180k]" (about 15 tokens).
-/// With AWL_DEADLINE the time has its limit: "[time 3m12s of 15m, …]".
+/// With AWL_DEADLINE the time has its limit: "[time 3m12s of 15m, …]". With AWL_BUDGET_TOKENS or AWL_METER=full
+/// the run's tokens follow: "…, tokens 1.2M of 3M]", "…, tokens 1.2M (in 1.2M, cached 1.1M, out 22k), cost $0.84]".
 fn budget(o: *Buf, ns: u64) void {
     var tb: [24]u8 = undefined;
     var db: [24]u8 = undefined;
@@ -1473,7 +1665,33 @@ fn budget(o: *Buf, ns: u64) void {
         o.add(" of ");
         o.add(lim);
     }
-    if (ctx_limit > 0) o.print(", context {s} of {s}]", .{ tokens(ctx_tokens, &cb), tokens(ctx_limit, &lb) }) else o.byte(']');
+    if (ctx_limit > 0) o.print(", context {s} of {s}", .{ tokens(ctx_tokens, &cb), tokens(ctx_limit, &lb) });
+    if (run_budget != 0 or meter_full) meterTokens(o, token_use.since(run_use0));
+    o.byte(']');
+}
+
+fn meterTokens(o: *Buf, u: Usage) void {
+    var b: [3][24]u8 = undefined;
+    o.print(", tokens {s}{s}", .{ if (u.rough()) "~" else "", short(u.input + u.output, &b[0]) });
+    if (run_budget != 0) o.print(" of {s}", .{short(run_budget, &b[0])});
+    if (!meter_full) return;
+    o.print(" (in {s}, cached {s}, out {s})", .{ short(u.input, &b[0]), short(u.cached, &b[1]), short(u.output, &b[2]) });
+    const p = price orelse return;
+    const f = struct {
+        fn usd(n: u64, per_m: f64) f64 {
+            return @as(f64, @floatFromInt(n)) * per_m / 1e6;
+        }
+    }.usd;
+    const c = f(u.input - u.cached, p[0]) + f(u.cached, p[1]) + f(u.output, p[2]);
+    o.add(", cost $");
+    if (c < 0.1) o.print("{d:.4}", .{c}) else o.print("{d:.2}", .{c});
+}
+
+/// `tokens`, with millions as "1.2M" (rounded down) and "3M".
+fn short(n: u64, b: []u8) []const u8 {
+    if (n < 1_000_000) return tokens(n, b);
+    const t = n / 100_000;
+    return (if (t % 10 == 0) std.fmt.bufPrint(b, "{d}M", .{t / 10}) else std.fmt.bufPrint(b, "{d}.{d}M", .{ t / 10, t % 10 })) catch "";
 }
 
 /// "7s", "3m12s", "1h02m"; `whole`: a limit, "15m" and "2h" without the zero part.
@@ -1524,6 +1742,115 @@ test "budget line: time and context, short" {
     }
 }
 
+test "budget line: the run's tokens with AWL_BUDGET_TOKENS or AWL_METER=full, its cost with AWL_PRICE" {
+    var o = Buf.init(4096);
+    defer o.free();
+    const saved = .{ ctx_tokens, ctx_limit, token_use, run_use0 };
+    defer {
+        ctx_tokens = saved[0];
+        ctx_limit = saved[1];
+        token_use = saved[2];
+        run_use0 = saved[3];
+        run_budget = 0;
+        meter_full = false;
+        price = null;
+    }
+    ctx_tokens = 48_210;
+    ctx_limit = 180_224;
+    run_use0 = .{ .input = 500, .requests = 1 }; // an earlier run's: not in this one's meter
+    token_use = .{ .input = 1_200_500, .output = 22_410, .cached = 1_102_300, .requests = 31 };
+    const cases = [_]struct { budget: u64, full: bool, price: ?[3]f64 = null, want: []const u8 }{
+        .{ .budget = 0, .full = false, .price = .{ 1, 1, 1 }, .want = "" },
+        .{ .budget = 3_000_000, .full = false, .want = ", tokens 1.2M of 3M" },
+        .{ .budget = 0, .full = true, .want = ", tokens 1.2M (in 1.2M, cached 1.1M, out 22k)" },
+        .{ .budget = 3_500_000, .full = true, .price = .{ 0.5, 0.05, 2 }, .want = ", tokens 1.2M of 3.5M (in 1.2M, cached 1.1M, out 22k), cost $0.15" },
+        .{ .budget = 0, .full = true, .price = .{ 0.01, 0.001, 0.04 }, .want = ", tokens 1.2M (in 1.2M, cached 1.1M, out 22k), cost $0.0030" },
+    };
+    for (cases) |c| {
+        o.reset();
+        run_budget = c.budget;
+        meter_full = c.full;
+        price = c.price;
+        budget(&o, 192 * std.time.ns_per_s);
+        var wb: [160]u8 = undefined;
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s, context 48k of 180k{s}]", .{c.want}), o.items());
+    }
+}
+
+test "token budget: caps leave the final report's request, a result is cut to fit, one wrap-up note" {
+    const saved = .{ token_use, run_use0, seen_tokens, seen_bytes, req_purpose, deadline_wrap };
+    defer {
+        token_use = saved[0];
+        run_use0 = saved[1];
+        seen_tokens = saved[2];
+        seen_bytes = saved[3];
+        req_purpose = saved[4];
+        deadline_wrap = saved[5];
+        run_budget = 0;
+        granted = 0;
+        budget_wrapped = false;
+    }
+    deadline_wrap = 80;
+    token_use = .{};
+    run_use0 = .{};
+    seen_tokens = 0;
+    req_purpose = "";
+    run_budget = 100_000;
+    const rep = promptEst(reportBytes());
+    // a step: prompt + 3 caps + the report's request fit in what is left
+    try std.testing.expectEqual(@as(?u64, (100_000 - 10_001 - rep - 4096 - 1024) / 3), budgetRoom(30_000));
+    granted = 50_000; // held for a subagent still running
+    try std.testing.expectEqual(@as(?u64, (50_000 - 10_001 - rep - 4096 - 1024) / 3), budgetRoom(30_000));
+    granted = 0;
+    req_purpose = "summary"; // its text replaces messages: counted once
+    try std.testing.expectEqual(@as(?u64, 100_000 - 10_001 - rep - 4096 - 1024), budgetRoom(30_000));
+    req_purpose = "";
+    token_use = .{ .input = 80_000, .output = 4_000 };
+    try std.testing.expectEqual(@as(?u64, null), budgetRoom(30_000)); // no room for a step
+    req_purpose = "report";
+    try std.testing.expectEqual(@as(?u64, 5_999), budgetRoom(30_000)); // the report has all that is left
+    try std.testing.expectEqual(@as(?u64, null), budgetRoom(47_700)); // under 256 tokens of text: not sent
+    req_purpose = "";
+    // the server counted more than a token in three bytes: its rate holds
+    seen_tokens = 1_000;
+    seen_bytes = 2_000;
+    try std.testing.expectEqual(@as(u64, 15_001), promptEst(30_000));
+
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    o.add("\"" ** 40_000);
+    cutResult(&o, 1);
+    try std.testing.expect(std.mem.endsWith(u8, o.items(), "\"\n[awl: the rest of this result is left out: the run's token budget (AWL_BUDGET_TOKENS) has room only for the final report.]"));
+    // what is left of it (escaped: two bytes each) and the report's note fit beside 1024 tokens of report
+    const kept = std.mem.count(u8, o.items(), "\"");
+    try std.testing.expect(promptEst(reportBytes() + kept * 2 + 400) + report_out <= budgetLeft() + 2 and kept > 10_000);
+    // wherever the cut lands, also just after a line: no blank line before the note
+    for (0..4) |n| {
+        o.reset();
+        for (0..n) |_| o.byte('x');
+        for (0..60000) |_| o.add("ab\n");
+        cutResult(&o, 1);
+        const at = std.mem.indexOf(u8, o.items(), "\n[awl: the rest").?;
+        try std.testing.expect(o.items()[at - 1] != '\n');
+    }
+    seen_tokens = 0;
+
+    token_use = .{ .input = 10_000 };
+    o.reset();
+    o.add("ok");
+    cutResult(&o, 1);
+    wrapBudget(&o); // plenty left
+    try std.testing.expectEqualStrings("ok", o.items());
+    run_budget = 1_000_000;
+    token_use = .{ .input = 810_000 };
+    wrapBudget(&o);
+    try std.testing.expect(std.mem.startsWith(u8, o.items(), "ok\n[awl: 190k tokens, room for about "));
+    try std.testing.expect(std.mem.endsWith(u8, o.items(), " more replies at this context size, are left before this run's token budget stops its tools. Stop checking and polishing: finish the essential work, leave the deliverable in place, then end with your final report.]"));
+    const n = o.len;
+    wrapBudget(&o); // once
+    try std.testing.expectEqual(n, o.len);
+}
+
 test "deadline: the stop point leaves a tenth for the report, at most 60 s; the note at the wrap percent" {
     const saved = .{ deadline_s, deadline_at, deadline_wrap };
     defer {
@@ -1566,12 +1893,14 @@ fn wrapAt() usize {
     return if (w == 0) 0 else max_steps - w;
 }
 
-/// At the step limit or the deadline: one more reply with tools off, so the run ends with a report of what was
-/// done and what was not. At the deadline it is asked for without thinking, to fit the reserve left for it.
-fn finalReport(timed: bool) void {
+/// At the step limit, the deadline or the end of the token budget: one more reply with tools off, so the run ends
+/// with a report of what was done and what was not. At the last two it is asked for without thinking, to fit the
+/// reserve left for it.
+fn finalReport(why: Outcome) void {
+    const timed = why == .deadline;
     var t = Buf.init(4096);
     defer t.free();
-    t.add(if (timed) "[awl: the run's deadline is near" else "[awl: the step limit is reached");
+    t.add(if (timed) "[awl: the run's deadline is near" else if (why == .budget) "[awl: the run's token budget is nearly used up" else "[awl: the step limit is reached");
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
@@ -1586,8 +1915,11 @@ fn finalReport(timed: bool) void {
         const cap: u64 = if (was_idle < 0) std.math.maxInt(u64) else @intCast(was_idle); // AWL_TIMEOUT=0: none
         http.idle_ms = @intCast(@max(@min(left_ms, cap), 1000));
     }
-    streamRetrying(true, if (timed) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch {
+    // images the last step read may be all that does not fit
+    if (run_budget != 0 and budgetRoom(estBytes(head.len + msgs.len) + 80) == null) _ = stripImages(.all, "[image left out: the run's token budget is nearly used up]", 0);
+    streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
         ui.endMessage();
+        if (e == error.Budget) ui.err("no final report: the token budget (AWL_BUDGET_TOKENS) has no room for its request", .{});
         return;
     };
     ui.endMessage();
@@ -1635,7 +1967,8 @@ const repeats = struct {
 const overflow_note = "\n[awl stopped your reply here: at most 16 tool calls run per reply, so the calls after this one were not run. Make fewer calls, and check each result before repeating a similar command.]";
 
 const wrap_note = "\n[awl: {d} steps are left in this run. Stop checking and polishing: finish the essential work, then end with your final report.]";
-const deadline_wrap_note = " are left before this run's deadline stops its tools. Stop checking and polishing: finish the essential work, leave the deliverable in place, then end with your final report.]";
+const deadline_wrap_note = " are left before this run's deadline" ++ wrap_tail;
+const wrap_tail = " stops its tools. Stop checking and polishing: finish the essential work, leave the deliverable in place, then end with your final report.]";
 const deadline_skip = "[not run: the run's deadline is near (AWL_DEADLINE), so no more tools run. Write your final report next.]";
 const final_note = " and no more tools will run. Files changed with write/edit in this session:\n";
 const final_note_end = "Write a short final report based only on the tool results above: what is done, what was verified and how, what is unfinished. Do not write code or file contents: nothing you write now is applied.]";
@@ -1667,11 +2000,13 @@ pub var max_retries: u32 = 5;
 /// The longest Retry-After awl waits out; a longer one (a daily quota) fails the request at once.
 const max_wait_ms: u64 = 600_000;
 var cap_max: u32 = 0;
+var cap_now: u64 = 0; // the max_tokens in the request now (setCap)
 /// Ctrl-C during a request made outside the step loop (the summary before a step): run() ends on it.
 var cancel_pending = false;
 
 /// Rewrite the request's max_tokens in place (the field is 10 characters wide, space padded).
 fn setCap(n: u64) void {
+    cap_now = n;
     const key = ",\"max_tokens\":";
     const h = head.items();
     const i = std.mem.indexOf(u8, h, key) orelse return;
@@ -1947,6 +2282,10 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     fitCap(sent);
     retry_past_deadline = false;
     while (true) : (attempt += 1) {
+        if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
+            const room = budgetRoom(sent) orelse return error.Budget;
+            if (room < cap_now) setCap(room);
+        }
         turn.reset();
         // A token about to expire (AWL_KEY_CMD's) is fetched again first.
         if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
@@ -2085,11 +2424,16 @@ fn countUsage(sent: usize) Usage {
         r.input = turn.prompt_tokens;
         r.output = turn.completion_tokens;
         r.cached = @min(turn.cached_tokens, turn.prompt_tokens);
+        if (sent > 0) {
+            seen_tokens = r.input;
+            seen_bytes = sent;
+        }
     } else {
         var out_bytes = turn.content.len + turn.reasoning.len + turn.repeat_cut;
         for (turn.calls[0..turn.n]) |*c| out_bytes += c.name.n + c.args.len;
-        r.input = sent / 4;
-        r.output = out_bytes / 4;
+        // with a token budget the estimate is a high one (promptEst), so that the budget holds
+        r.input = if (run_budget != 0) promptEst(sent) else sent / 4;
+        r.output = if (run_budget != 0) promptEst(out_bytes) else out_bytes / 4;
         r.estimated = r.input + r.output;
     }
     token_use.add(r);
@@ -2281,13 +2625,13 @@ test "a subagent's tokens count where the parent's do: status line, /usage, json
     tokens_out = 3;
     n_turns = 0;
     startTurnUse("delegate");
-    countSub(50_000, 5_000, 1);
+    countSub(50_000, 5_000, 40_000, 1);
     var b: [64]u8 = undefined;
     try std.testing.expectEqualStrings("↑50.3k ↓5.0k", usageShort(token_use, &b));
     try std.testing.expectEqual(@as(u64, 3), token_use.requests);
     try std.testing.expectEqual(@as(u64, 50_300), tokens_in);
     try std.testing.expectEqual(@as(u64, 5_003), tokens_out);
-    try std.testing.expectEqual(Usage{ .input = 50_000, .output = 5_000, .requests = 1 }, hist_turn[0].use);
+    try std.testing.expectEqual(Usage{ .input = 50_000, .output = 5_000, .cached = 40_000, .requests = 1 }, hist_turn[0].use);
 }
 
 test "token usage: counted from the server, else estimated; shown short and as bars" {
@@ -2795,6 +3139,7 @@ fn compact(force: bool) bool {
     msgs = nb;
     n_msgs = noffs;
     recountImages();
+    reads.clear();
     n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
     ctx_tokens = if (before > 0) ctx_tokens * estBytes(msgs.len) / before else 0;
     if (session.event("context", sys.wallMs())) |w| {
@@ -3284,4 +3629,20 @@ test "a prompt after read's images joins them; a rewind to it keeps the images f
     try std.testing.expectEqual(@as(usize, 2), n_msgs);
     try std.testing.expectEqualStrings(seen_msg, message(1));
     try std.testing.expectEqual(@as(usize, 1), img_n);
+}
+
+test "the record of files read goes with the messages: a rewind and /new, not a prompt" {
+    defer clear();
+    for ([_]u8{ 'n', 'r', 'c' }) |how| {
+        clear();
+        for (0..3) |_| add("{\"role\":\"user\",\"content\":\"x\"}", .{});
+        reads.saw("/nonexistent/a", "/nonexistent/a", null, "a");
+        if (how == 'r') rewind(2);
+        if (how == 'c') clear();
+        reads.begin(); // the file is gone
+        var o = Buf.init(4096);
+        defer o.free();
+        reads.note(&o, "bash", true);
+        try std.testing.expectEqualStrings(if (how == 'n') "\n[changed since you read it: /nonexistent/a (gone)]" else "", o.items());
+    }
 }
