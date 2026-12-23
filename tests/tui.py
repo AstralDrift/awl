@@ -2552,6 +2552,7 @@ def agents_view():
 
 
 def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_state, b1, b2):
+    wait_state(b2, "waiting", 10)  # answered just now: its command ends, then it asks again
     pid, f = pty.fork()
     if pid == 0:
         os.chdir(proj)
@@ -2579,7 +2580,7 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     def plain():
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
 
-    check("status line counts agents that need you", until("? 1 needs you"), plain()[-300:])
+    check("status line counts agents that need you", until("? 1 needs you", 10), repr(plain()[-1500:]))
     out[0] = b""
     os.write(f, b"\x1b[D")  # ← at an empty prompt
     check("← opens the agents view on the alternate screen", until("agents & sessions") and b"\x1b[?1049h" in out[0], plain()[-300:])
