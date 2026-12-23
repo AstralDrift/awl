@@ -6,6 +6,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- awl's license is now the No Anthropic License v1.0 (NAL) in place of MIT. Versions up to 0.5.1 stay under MIT.
+
 ## v0.5.1 (2026-12-23)
 
 Two faults of the sandbox under a low `ulimit -n` or with many open files. Update if you use `AWL_SANDBOX_HIDE`.
