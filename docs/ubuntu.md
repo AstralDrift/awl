@@ -17,15 +17,24 @@ First look for a profile that something else added for bubblewrap. Two of them f
 
     sudo grep -Rln '/usr/bin/bwrap' /etc/apparmor.d/
 
-If that prints nothing, load the profile Ubuntu ships for bubblewrap but leaves off:
+If it prints a file, bubblewrap has a profile already: try awl before you change anything.
 
-    sudo apt install bubblewrap apparmor-profiles
-    sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+If it prints nothing, load the profile Ubuntu ships for bubblewrap but leaves off. It is one file of the package
+`apparmor-profiles`. Take it out of the package and do not install that: it would also turn on 19 profiles for other
+programs, file sharing (`smbd`) and `ping` among them.
+
+    sudo apt install bubblewrap
+    cd "$(mktemp -d)" && apt download apparmor-profiles && dpkg-deb -x apparmor-profiles_*.deb .
+    sudo install -m 644 usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
     sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 
 It is loaded again at each start of the machine. It lets bubblewrap make a sandbox and takes the
-capabilities from what runs inside. Other programs use bubblewrap too, and it applies to them: some Flatpak
-apps [had trouble with it](https://bugs.launchpad.net/ubuntu/noble/+source/apparmor/+bug/2072811). To undo it:
+capabilities from what runs inside.
+
+**If you use Flatpak apps, read this first.** Flatpak uses bubblewrap too, so the profile applies to its apps. Ubuntu
+once turned it on for everyone in 24.04 and
+[took it back](https://bugs.launchpad.net/ubuntu/noble/+source/apparmor/+bug/2072811), because some of them, KeePassXC
+for one, could no longer save files, and Steam failed. If one of yours stops working, undo it:
 
     sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
     sudo rm /etc/apparmor.d/bwrap-userns-restrict
@@ -37,8 +46,10 @@ A command in awl's sandbox cannot make a sandbox of its own (a browser's, for ex
 Ubuntu 26.04 has the same profile, in a file of the same name. A profile of another name for `/usr/bin/bwrap`,
 such as many guides have you write, conflicts with it, and people have been
 [left without a login screen](https://www.lowlevelmanager.com/2026/11/blank-gdm-after-ubuntu-2604-lts-upgrade.html).
-Remove such a one before you upgrade; the `grep` above finds it. The upgrade itself, with the profile
-from this page in place, has not been tested.
+The `grep` above finds most of them. Unload such a one with `sudo apparmor_parser -R FILE`, then delete the file.
+
+Undo the profile from this page too, with the two commands above: 26.04 brings its own, newer one. The upgrade has
+not been tested, with or without it.
 
 ## Without sudo
 
@@ -48,7 +59,7 @@ from this page in place, has not been tested.
   [gives root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/) to everything you
   run. The default image, `ubuntu:24.04`, is bare: it has no git and no Python. Name one that has what your
   project needs in `AWL_SANDBOX_IMAGE`.
-- Otherwise awl still reads, writes and edits files with the model, and refuses its commands.
+- Otherwise awl still reads, writes and edits files with the model, and refuses its commands. `awl -p` does not start.
 
 ## Desktop
 

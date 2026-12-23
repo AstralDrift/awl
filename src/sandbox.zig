@@ -1259,7 +1259,7 @@ fn ubuntu(msg: []const u8) []const u8 {
 fn ubuntuHint(restricted: []const u8, msg: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, restricted, "1")) return "";
     if (std.mem.indexOf(u8, msg, "ermission denied") == null and std.mem.indexOf(u8, msg, "not permitted") == null) return "";
-    return ". Ubuntu blocks bubblewrap until its own AppArmor profile for it is loaded, once, with sudo: https://github.com/AstralDrift/awl/blob/main/docs/ubuntu.md";
+    return ". Ubuntu may be blocking bubblewrap, until its own AppArmor profile for it is loaded once with sudo: https://github.com/AstralDrift/awl/blob/main/docs/ubuntu.md";
 }
 
 test "a sandbox Ubuntu's AppArmor blocks names the set-up page, another failure does not" {
