@@ -1,7 +1,57 @@
+# awl beside other harnesses
+
+Two comparisons on one RTX 4090, and one of two awl prompts. awl solved no more tasks than the best
+of the others in either comparison. The README has the summary.
+
+## Muse Glimmer 1.5 on one RTX 4090
+
+We ran [10 Terminal-Bench 2.1 tasks](https://github.com/AstralDrift/harness-lab/blob/main/tasks/wide10.txt)
+one at a time with Muse Glimmer 1.5 30B INT4 (Q4_K), DFlash-2 and xhigh reasoning.
+We ran each reference harness once per task, then reran awl after tuning on this set.
+
+| Harness | Solved | Model calls | Output tokens | Model time |
+|---|---:|---:|---:|---:|
+| awl [fbc08cb](https://github.com/AstralDrift/awl/commit/fbc08cb) | 8/10 | 237 | 132,943 | 16m 56s |
+| Pi | 8/10 | 251 | 149,312 | 18m 09s |
+| Oppi | 10/10 | 274 | 200,298 | 25m 00s |
+| goose | 10/10 | 297 | 200,517 | 25m 28s |
+
+awl used the fewest calls and generated the fewest tokens. Oppi and goose solved every task.
+Totals include failed attempts. Model time sums the time the proxy spent on model requests.
+It excludes time spent running tools between calls.
+
+The first awl build (`b0041d3`) also solved eight tasks. The newer build generated 52% fewer
+tokens and spent 31% less time on model requests, though calls rose from 140 to 237 and
+prompt tokens rose from 2.3 million to 7.8 million. The two builds missed different tasks.
+
+These are development runs. A single attempt can hide a flaky result. In
+[11 runs of the same earlier build](https://github.com/AstralDrift/harness-lab/blob/main/scorecard/awl-reliability-w1.md),
+awl passed 103 of 110 attempts, but only six tasks passed every time. We’re working on
+[checking completed work](https://github.com/AstralDrift/awl/issues/204) and
+[handling background commands](https://github.com/AstralDrift/awl/issues/206)
+so more tasks pass consistently without adding unnecessary model calls.
+
+## Checking what should stay the same
+
+In v0.4.0, awl asks the model to test a boundary case and compare preserved output
+directly with the original in the same command. For example, when optimizing a query,
+check that the faster version returns the same rows even when values tie.
+
+We compared this instruction with the original prompt on build `fbc08cb` using the
+same local Muse Glimmer 1.5 setup described above. Each row counts attempts per build.
+
+| Development tasks | Original solved | New solved | Original calls | New calls |
+|---|---:|---:|---:|---:|
+| HTML filtering and SQL optimization, twice each | 3/4 | 3/4 | 130 | 102 |
+| [Four additional tasks](https://github.com/AstralDrift/harness-lab/blob/main/tasks/focus4.txt), once each | 3/4 | 4/4 | 111 | 93 |
+
+The new prompt used fewer calls in both samples. The only difference in passes was
+a gRPC server task. Both builds passed when we repeated it. These small samples
+leave the effect on reliability uncertain.
+
 # awl, pi and opencode on Terminal-Bench 2.0
 
-One night, 2026-12-12 to 2026-12-13. The README has the summary. This page has the setup, every
-task, and what the traces showed.
+One night, 2026-12-12 to 2026-12-13: the setup, every task, and what the traces showed.
 
 ## Setup
 
