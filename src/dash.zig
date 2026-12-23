@@ -1325,34 +1325,34 @@ pub fn kidRows(b: *Buf, w: usize, max: usize, nl: []const u8) usize {
         n += 1;
     };
     if (show < total) {
-        b.print("{s}    … {d} more · ←{s}{s}", .{ ui.muted(), total - show, ui.plain(), nl });
+        b.print("{s}   … {d} more · ←{s}{s}", .{ ui.sty(.quiet), total - show, ui.plain(), nl });
         n += 1;
     }
     return n;
 }
 
-/// "  ◆ TITLE  step 3 · bash make test · 41s · quiet 12s": the times at the end are never cut away.
+/// " ◆ TITLE  step 3 · bash make test · 41s · quiet 12s": the times at the end are never cut away.
 fn kidRow(o: *Out, k: *const Kid, w: usize, title_w: usize) void {
     var ib: [600]u8 = undefined;
     const l = &k.info;
     const st: agents.State = if (k.runs() and !k.up) .running else k.state();
     const icon: [2][]const u8 = switch (st) {
-        .waiting => .{ ui.yellow(), "?" },
-        .done => .{ ui.green(), "✓" },
-        .failed, .timed_out => .{ ui.red(), "✗" },
-        .stopped => .{ ui.yellow(), "■" },
-        else => .{ ui.accent(), "◆" },
+        .waiting => .{ ui.sty(.you), "?" },
+        .done => .{ ui.sty(.ok), "✓" },
+        .failed, .timed_out => .{ ui.sty(.bad), "✗" },
+        .stopped => .{ ui.sty(.you), "■" },
+        else => .{ ui.sty(.live), "◆" },
     };
-    o.text("  ", 2);
+    o.text(" ", 1);
     o.sgr(icon[0]);
     o.text(icon[1], 1);
     o.text(" ", 1);
     o.sgr(ui.plain());
-    o.sgr(ui.fg());
+    o.sgr(ui.sty(.text));
     o.text(if (k.title_n > 0) k.title_b[0..k.title_n] else "…", title_w);
-    o.pad(4 + title_w + 2);
+    o.pad(3 + title_w + 2);
     o.sgr(ui.plain());
-    o.sgr(ui.muted());
+    o.sgr(ui.sty(.quiet));
     if (!k.runs()) {
         var row: Row = .{ .parent_n = @intFromBool(l.kind != .bg), .final = k.final };
         return o.text(ended(&row, &ib).detail, w -| o.col);
@@ -1364,10 +1364,10 @@ fn kidRow(o: *Out, k: *const Kid, w: usize, title_w: usize) void {
     const time = std.fmt.bufPrint(&tb, " · {s}", .{dur(l.elapsed(), &db)}) catch "";
     const quiet = if (l.quiet() > 0) std.fmt.bufPrint(&qb, " · quiet {s}", .{dur(l.quiet(), &db)}) catch "" else "";
     const doing = if (st == .waiting) std.fmt.bufPrint(&ib, "needs you · ← · wants to {s}", .{l.question()}) catch "needs you · ←" else std.fmt.bufPrint(&ib, "step {d} · {s}", .{ l.step, l.doing() }) catch "";
-    if (st == .waiting) o.sgr(ui.yellow());
+    if (st == .waiting) o.sgr(ui.sty(.you));
     o.text(doing, w -| (o.col + cols(time) + cols(quiet)));
     o.text(time, w -| o.col);
-    if (l.quiet() >= 60) o.sgr(ui.yellow());
+    if (l.quiet() >= 60) o.sgr(ui.sty(.you));
     o.text(quiet, w -| o.col);
 }
 
@@ -1718,16 +1718,16 @@ test "kidRows: slow, stuck and failed look different; what does not fit is count
     var b = Buf.init(1 << 16);
     defer b.free();
     try t.expectEqual(@as(usize, 4), kidRows(&b, 80, 4, "\n"));
-    try t.expectEqualStrings("  ◆ read the scheduler  step 3 · bash make test · 41s\n" ++
-        "  ◆ list the tests      step 3 · bash make test · 1m 56s · quiet 1m 15s\n" ++
-        "  ◆ one more            step 3 · bash make test · 41s\n" ++
-        "  ✗ check the docs      failed: boom\n", b.items());
+    try t.expectEqualStrings(" ◆ read the scheduler  step 3 · bash make test · 41s\n" ++
+        " ◆ list the tests      step 3 · bash make test · 1m 56s · quiet 1m 15s\n" ++
+        " ◆ one more            step 3 · bash make test · 41s\n" ++
+        " ✗ check the docs      failed: boom\n", b.items());
     b.reset(); // narrow: the action is cut, the times stay
-    _ = kidRows(&b, 56, 4, "\n");
-    try t.expect(std.mem.indexOf(u8, b.items(), "  ◆ list the tests      step 3 … · 1m 56s · quiet 1m 15s\n") != null);
+    _ = kidRows(&b, 55, 4, "\n");
+    try t.expect(std.mem.indexOf(u8, b.items(), " ◆ list the tests      step 3 … · 1m 56s · quiet 1m 15s\n") != null);
     b.reset();
     try t.expectEqual(@as(usize, 2), kidRows(&b, 80, 2, "\n"));
-    try t.expect(std.mem.endsWith(u8, b.items(), "\n    … 3 more · ←\n"));
+    try t.expect(std.mem.endsWith(u8, b.items(), "\n   … 3 more · ←\n"));
     b.reset(); // a window too short for a row and the count of the rest: the timer line has the number
     try t.expectEqual(@as(usize, 0), kidRows(&b, 80, 1, "\n"));
 }

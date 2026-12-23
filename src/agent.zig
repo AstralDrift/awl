@@ -1245,6 +1245,7 @@ fn runSteps() Outcome {
         };
         if (step > 0 or ctx_mode != .compact) _ = compact(false); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
+        ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
         const t0 = sys.nowNs();
         // chat templates (Nanbeige4.3, Qwen3.x) read enable_thinking; other servers ignore unknown kwargs
@@ -1433,7 +1434,7 @@ fn runSteps() Outcome {
             }
             if (out.len > 0) {
                 const note = std.mem.trimEnd(u8, out.items(), "\n");
-                ui.note("{s}", .{note});
+                ui.background(note);
                 addUser(note, "awl");
                 continue;
             }
@@ -2397,7 +2398,6 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             }
             const asked = if (e == error.Status or e == error.Server) llm.retry_ms else null;
             if (ui.started) ui.reply.reset(); // this reply's text, dropped: not for /copy or -p's JSON "response"
-            ui.endMessage();
             const ms = retryWait(attempt, asked) orelse {
                 ui.warn("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ (asked.? + 999) / 1000, max_wait_ms / 1000 });
                 return e;
@@ -2413,10 +2413,14 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // A reply cut off mid-stream was never added to the conversation, and none of its calls ran:
             // it is asked for again whole, and the screen says the text above it is dropped.
             const partial = turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
-            ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
+            if (ui.oneshot) {
+                ui.endMessage();
+                ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
+            } else ui.retrying(failure(e), attempt + 2, max_retries + 1, ms);
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };
+        ui.retryOver(true);
         requestRecord(t_wall, t0, countUsage(sent), null);
         if (with_msgs and img_n > 0) images_ok = true;
         return;

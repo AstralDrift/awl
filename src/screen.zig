@@ -41,7 +41,7 @@ fn setColor(m: []const u8) void { // the parameters and the "m"
     color_n += 2 + m.len;
 }
 
-fn lineCount() usize {
+pub fn lineCount() usize {
     return starts.len / 4;
 }
 
@@ -174,6 +174,21 @@ pub fn feed(s: []const u8) void {
             esc = .esc;
         },
     };
+}
+
+/// Drop the lines from `n` on: a message that is written again.
+pub fn cutTo(n: usize) void {
+    if (n >= lineCount()) return;
+    if (anchor) |p| if (p.l >= n or head.l >= n) {
+        anchor = null;
+    };
+    text.truncate(lineStart(n));
+    starts.truncate(n * 4);
+    cr = false;
+    if (n > 0) {
+        text.truncate(text.len -| 1); // the line end that began line n
+        newLine();
+    }
 }
 
 fn lineCols(l: []const u8) usize {

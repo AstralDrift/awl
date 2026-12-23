@@ -348,8 +348,9 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
             continue;
         }
         if (gap > 0 and rows > 0) {
+            b.byte(' ');
             if (o.color) b.add(look.on(.quiet, .none, .{}));
-            for (0..margin + nw - 1) |_| b.byte(' ');
+            for (0..margin + nw - 2) |_| b.byte(' ');
             b.print("⋯   {d} unchanged line{s}{s}\n", .{ gap, if (gap == 1) "" else "s", if (o.color) "\x1b[0m" else "" });
         }
         gap = 0;

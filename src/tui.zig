@@ -146,10 +146,11 @@ fn fullDraw() void {
             }
         }
     };
+    var region: [2]usize = undefined;
     if (ui.busy) {
-        var lb = Buf.init(16 << 10);
+        var lb = Buf.init(1 << 20);
         defer lb.free();
-        ui.liveRows(&lb, w -| 1);
+        region = ui.region(&lb, w -| 1, false, 0);
         var it = std.mem.splitScalar(u8, lb.items(), '\n');
         while (it.next()) |r| {
             b.add(r);
@@ -179,20 +180,13 @@ fn fullDraw() void {
             S.cut(&b, &ends, &n);
         }
         cursor = .{ first + r.cur_row - lo, r.cur_col };
+    } else if (ui.busy) {
+        cursor = region;
     } else {
-        b.add(ui.accent());
-        b.add(prompt);
-        b.add(ui.plain());
-        if (ui.busy) { // type-ahead: the end of the draft, on one row
-            const d = ui.draft;
-            var st = d.len -| (w * 4);
-            while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
-            for (d[st..]) |c| b.byte(if (c == '\n') ' ' else c);
-            cursor = .{ n, indent.len + colsOf(d[st..]) };
-        }
+        b.print("{s}{s}{s}", .{ ui.accent(), prompt, ui.plain() });
         S.cut(&b, &ends, &n);
     }
-    if (statusOn()) {
+    if (statusOn() and !ui.busy) {
         footer(&b, w -| 1);
         S.cut(&b, &ends, &n);
     }
@@ -202,6 +196,20 @@ fn fullDraw() void {
         start = e;
     }
     screen.draw(rows[0..n], cursor);
+}
+
+/// While a turn runs: the prompt with the end of what is typed, on one row, and the status line. The cursor's column.
+fn busyRows(b: *Buf, w: usize) usize {
+    b.print("{s}{s}{s}", .{ ui.accent(), prompt, ui.plain() });
+    const d = ui.draft;
+    var st = d.len -| (w * 4); // never more bytes than 4 a column
+    while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
+    for (d[st..]) |c| b.byte(if (c == '\n' or c == '\t') ' ' else c);
+    if (statusOn()) {
+        b.byte('\n');
+        footer(b, w);
+    }
+    return indent.len + colsOf(d[st..]);
 }
 
 /// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
@@ -302,6 +310,8 @@ pub fn repl() u8 {
     sys.watchResize(&resized);
     var ed = Editor{ .text = text_mem };
     editor = &ed;
+    ui.prompt_rows = &busyRows;
+    ui.step_aside = &stepAside;
     session.loadHistory(&ed.hist);
     while (true) {
         setMode(false);
@@ -310,7 +320,7 @@ pub fn repl() u8 {
         setMode(true);
         if (wake_note.len > 0) { // background work finished at an empty prompt: the model hears it now
             const note = std.mem.trimEnd(u8, wake_note.items(), "\n");
-            ui.note("{s}", .{note});
+            ui.background(note);
             agent.wake(note);
             wake_note.reset();
             runAgent(&ed);
@@ -510,6 +520,10 @@ fn owlTick() void {
     owlPaint(t);
 }
 
+fn stepAside() void {
+    if (editor) |e| if (e.up and !modal) e.aside();
+}
+
 /// The window changed size at the prompt: its rows are drawn again for the new width. During a turn the live
 /// area does that itself, and a picker or the agents view places its own rows.
 fn resized() void {
@@ -520,10 +534,10 @@ fn resized() void {
 
 fn modeColor() []const u8 {
     return switch (tools.mode) {
-        .ask, .edits => ui.yellow(),
-        .auto => ui.muted(),
-        .full => ui.red(),
-        .plan => ui.accent(),
+        .ask, .edits => ui.sty(.you),
+        .auto => ui.sty(.quiet),
+        .full => ui.sty(.bad),
+        .plan => ui.sty(.live),
     };
 }
 
@@ -532,10 +546,10 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
     return if (w == 0) "" else s[0..fit.prefix(s, w)];
 }
 
-/// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, view, think, net, tokens, branch, dir, session, agents (default "model,ctx,mode,view,net,tokens,branch,agents"); "off" hides it.
-/// An item that does not fit is left out and the ones after it still get their turn.
-var status_items: []const u8 = "model,ctx,mode,view,net,tokens,branch,agents";
+/// The status line under the prompt, in the text's column. AWL_STATUS picks the items, in order, from
+/// model, ctx, mode, view, think, net, tokens, branch, dir, session, agents (default "model,mode,branch,net,agents,ctx"); "off" hides it.
+/// `ctx` as the last one stands at the right end. An item that does not fit is left out and the ones after it still get their turn.
+var status_items: []const u8 = "model,mode,branch,net,agents,ctx";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -544,19 +558,22 @@ fn statusOn() bool {
 }
 
 fn footer(b: *Buf, w: usize) void {
-    const m = ui.muted();
+    const m = ui.sty(.quiet);
+    const right = @min(w, @as(usize, if (sys.termRows() > 8) 103 else 40)); // as far as a row of the conversation; short rows survive a narrower small window
+    b.add(indent);
     const start = b.len;
-    var cols: usize = 0;
+    var cols: usize = indent.len;
     if (esc_armed != 0) {
-        b.print("{s}esc again to rewind{s}", .{ ui.accent(), ui.plain() });
-        return;
-    }
-    if (sys.nowNs() < ui.sel_until) {
-        b.print("{s}{s}{s}", .{ ui.accent(), ui.sel_hint, ui.plain() });
+        b.print("{s}esc again to rewind{s}", .{ ui.sty(.live), ui.plain() });
         return;
     }
     var it = std.mem.tokenizeScalar(u8, status_items, ',');
     var first = true;
+    if (sys.nowNs() < ui.sel_until) {
+        b.print("{s}{s}", .{ ui.sty(.live), ui.sel_hint });
+        cols += colsOf(ui.sel_hint);
+        first = false;
+    }
     var item_b: [512]u8 = undefined;
     while (it.next()) |name0| {
         const name = std.mem.trim(u8, name0, " ");
@@ -573,7 +590,7 @@ fn footer(b: *Buf, w: usize) void {
             } //
             else if (eq(u8, name, "net")) blk: {
                 const sx = @import("sandbox.zig");
-                color = ui.yellow();
+                color = ui.sty(.you);
                 break :blk if (sx.on and sx.net) "network on" else "";
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
@@ -581,27 +598,32 @@ fn footer(b: *Buf, w: usize) void {
             else if (eq(u8, name, "tokens")) agent.usageShort(agent.token_use, &item_b) //
             else if (eq(u8, name, "agents")) blk: {
                 if (agent_sum.waiting > 0) {
-                    color = ui.yellow();
+                    color = ui.sty(.you);
                     var rb: [32]u8 = undefined;
                     const running = if (agent_sum.running > 0) (std.fmt.bufPrint(&rb, " · ◆ {d} running", .{agent_sum.running}) catch "") else "";
                     break :blk std.fmt.bufPrint(&item_b, "? {d} need{s} you{s} · ←", .{ agent_sum.waiting, if (agent_sum.waiting == 1) "s" else "", running }) catch "";
                 }
-                if (agent_sum.running + tools.shellJobs() == 0) break :blk "";
-                color = ui.accent();
+                if (ui.busy or agent_sum.running + tools.shellJobs() == 0) break :blk "";
+                color = ui.sty(.live);
                 break :blk ui.runLabel(&item_b, "◆ ", 0, agent_sum.running);
             } //
             else if (eq(u8, name, "ctx")) blk: {
                 const k = @as(f64, @floatFromInt(agent.ctx_tokens)) / 1000;
-                if (agent.ctx_limit == 0) break :blk if (agent.ctx_tokens == 0) "" else std.fmt.bufPrint(&item_b, "ctx {d:.1}k", .{k}) catch "";
+                if (agent.ctx_limit == 0) break :blk if (agent.ctx_tokens == 0) "" else std.fmt.bufPrint(&item_b, "context {d:.1}k", .{k}) catch "";
                 const pct = agent.ctx_tokens * 100 / agent.ctx_limit;
                 // amber once old tool output starts being trimmed (60%), red near compaction (80%)
-                color = if (pct >= 80) ui.red() else if (pct >= 60) ui.yellow() else m;
-                break :blk std.fmt.bufPrint(&item_b, "ctx {d}% of {d}k", .{ pct, agent.ctx_limit / 1000 }) catch "";
+                color = if (pct >= 80) ui.sty(.bad) else if (pct >= 60) ui.sty(.you) else m;
+                break :blk std.fmt.bufPrint(&item_b, "context {d}% of {d}k", .{ pct, agent.ctx_limit / 1000 }) catch "";
             } else "";
         if (text.len == 0) continue;
         const sep: usize = if (first) 0 else 3;
         const tw = std.unicode.utf8CountCodepoints(text) catch text.len;
         if (cols + sep + tw > w) continue;
+        if (eq(u8, name, "ctx") and it.peek() == null and cols + 3 + tw <= right) {
+            for (0..right - tw - cols) |_| b.byte(' ');
+            b.print("{s}{s}", .{ color, text });
+            break;
+        }
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
         b.add(text);
@@ -644,8 +666,7 @@ fn bgUsage(o: *Buf) void {
 /// unsent draft in the editor.
 fn runAgent(ed: *Editor) void {
     hist = &ed.hist;
-    ui.busy = true;
-    defer ui.busy = false;
+    defer ui.endTurn();
     agents.set(.running);
     defer agents.set(.idle);
     setTitle("⋯");
@@ -654,6 +675,7 @@ fn runAgent(ed: *Editor) void {
     sys.tick = &pump;
     sys.key_fd = sys.stdin;
     agent.steer = &takeQueued;
+    ui.startTurn();
     defer {
         sys.tick = null;
         sys.key_fd = -1;
@@ -824,8 +846,22 @@ fn askUser() tools.Answer {
     }
     const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
-    var qb: [200]u8 = undefined;
-    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (Auto mode) ", .{pre}) catch "  allow? y/n ") else if ((tools.mode == .ask or tools.mode == .edits) and !tools.asking_once) "  allow? y/n · a = all from now on (Auto mode) " else "  allow? y/n ";
+    var kb: [5][2][]const u8 = undefined;
+    var kn: usize = 1;
+    kb[0] = .{ "y", "yes" };
+    var pb: [100]u8 = undefined;
+    if (pre.len > 0) {
+        kb[kn] = .{ "p", std.fmt.bufPrint(&pb, "always `{s}` here", .{pre}) catch "always here" };
+        kn += 1;
+    }
+    if (!tools.asking_once and (pre.len > 0 or tools.mode == .ask or tools.mode == .edits)) {
+        kb[kn] = .{ "a", "all from now on (Auto mode)" };
+        kn += 1;
+    }
+    kb[kn] = .{ "n", "no" };
+    kb[kn + 1] = .{ "Esc", "stop" };
+    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .keys = kb[0 .. kn + 2] };
+    defer ui.answered();
     setTitle("?");
     defer setTitle("⋯");
     // One notification per question: at once when the terminal said it lost the focus, else after
@@ -836,15 +872,13 @@ fn askUser() tools.Answer {
     while (true) {
         const now = [2]u16{ sys.termRows(), sys.termCols() };
         if (size == null or screen.on and !std.mem.eql(u16, &now, &size.?)) { // --full cuts rows made for another size: asked again
-            if (size != null) ui.answered("the window changed");
             size = now;
             screen.toEnd(); // a view scrolled up would hide it
-            ui.request(tools.ask_text, tools.asking_once);
+            ui.ask(question); // all of it, when it is taller than the window
             if (sys.nowNs() < quiet_until) {
                 if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
-            } else pump(); // keys typed before the question belong to the draft, not the answer
-            ui.ask(question);
-            ui.drawNow();
+            } else pump(); // keys typed before the question stands belong to the draft, not the answer
+            ui.askKeys();
         }
         if (!told and (agents.focus == .out or agents.focus == .unknown and sys.nowNs() - asked_at >= 30 * std.time.ns_per_s)) {
             told = true;
@@ -856,10 +890,12 @@ fn askUser() tools.Answer {
             .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else if (told) -1 else 1000)) catch 0 == 0) continue;
+        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else 1000)) catch 0 == 0) {
+            ui.tick();
+            continue;
+        }
         if (p[1].revents != 0) {
             sys.drainSignals();
-            ui.answered("stopped");
             return .cancel;
         }
         var b: [256]u8 = undefined;
@@ -871,7 +907,6 @@ fn askUser() tools.Answer {
             continue;
         }
         if (b[0] == 27 and n == 1 and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
-            ui.answered("stopped");
             return .cancel;
         }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
@@ -889,30 +924,27 @@ fn askUser() tools.Answer {
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 ui.draft = draft_mem[0..draft_n];
-                ui.answered("text kept for the prompt · answer with one key");
-                ui.ask(question);
-                ui.drawNow();
+                ui.askHint("  text kept for the prompt · answer with one key");
             }
             continue;
         }
         if (took_over and b[0] == '\r') continue; // an Enter that finished a search or a rename in the view
         switch (b[0]) {
             'y', 'Y', '\r' => {
-                ui.answered("allowed");
                 return .yes;
             },
             'n', 'N' => {
-                ui.answered("declined");
                 return .no;
             },
             'p', 'P' => if (pre.len > 0) {
                 tools.allowPrefix(pre);
-                var ab: [120]u8 = undefined;
-                ui.answered(std.fmt.bufPrint(&ab, "allowed · `{s}` runs without asking from now on", .{pre}) catch "allowed");
+                ui.answered();
+                ui.note("`{s}` runs without asking from now on", .{pre});
                 return .yes;
             },
             'a', 'A' => if (!tools.asking_once) {
-                ui.answered(if (tools.mode == .ask or tools.mode == .edits) "allowed · mode is now Auto" else "allowed");
+                ui.answered();
+                if (tools.mode == .ask or tools.mode == .edits) ui.note("mode is now Auto: nothing in the project asks from here on", .{});
                 return .always;
             },
             else => {},
@@ -1362,6 +1394,12 @@ fn shell(cmd: []const u8) void {
     var o = Buf.init(64 << 10);
     defer o.free();
     const t0 = sys.nowNs();
+    ui.startTurn();
+    sys.tick = &ui.tick;
+    defer {
+        sys.tick = null;
+        ui.endTurn();
+    }
     ui.tool("!", c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
     agent.withhold(&o);
@@ -1935,6 +1973,7 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
     if (items.len == 0) return null;
     setMode(false);
     defer setMode(true);
+    if (!screen.on) ui.gap();
     modal = true;
     defer modal = false;
     var q: [128]u8 = undefined;
@@ -2455,6 +2494,7 @@ const Editor = struct {
     search_pos: usize = 0, // search continues in hist before this offset
     foot: bool = true, // draw the status line under the input
     up: bool = false, // the prompt is on the screen, waiting for a key
+    pad: usize = 0, // blank rows above it: at least one, and as many as keep it where it was
     drawn_w: usize = 80, // the window's width then
     above: [256]u16 = undefined, // the columns of its rows over the cursor's
     at_col: usize = 0, // the cursor's column
@@ -2647,7 +2687,9 @@ const Editor = struct {
                 15 => ui.cycleView(), // Ctrl-O: how much of the work shows, now and in later turns (the status line names it)
                 12 => { // Ctrl-L
                     out("\x1b[H\x1b[2J");
-                    self.row = 0;
+                    self.up = false;
+                    ui.floor = 0;
+                    ui.above = .blank;
                 },
                 127, 8 => if (self.cur > 0) {
                     const s = self.prev(self.cur);
@@ -2829,6 +2871,7 @@ const Editor = struct {
     /// ← at an empty prompt (or /agents): the agents & sessions view.
     fn dashboard(self: *Editor) void {
         self.aside();
+        if (!screen.on) ui.gap();
         modal = true;
         const a = dash.run(&dashKey);
         modal = false;
@@ -3137,11 +3180,13 @@ const Editor = struct {
     /// render draws it again below.
     fn aside(self: *Editor) void {
         if (screen.on) return; // the picker places itself; notes go to the conversation
-        var b: [16]u8 = undefined;
+        var b = Buf.init(256);
+        defer b.free();
         ui.sceneEnd();
-        const up = self.upNow();
-        if (up > 0) out(std.fmt.bufPrint(&b, "\x1b[{d}A", .{up}) catch "");
-        out("\r\x1b[J");
+        if (self.up) {
+            ui.clearUp(&b, self.upNow());
+            out(b.items());
+        } else ui.takeDown();
         self.row = 0;
         self.up = false;
     }
@@ -3159,8 +3204,11 @@ const Editor = struct {
     }
 
     fn render(self: *Editor) void {
-        if (!self.up) ui.gap();
-        if (screen.on) return fullDraw();
+        if (screen.on) {
+            if (!self.up) ui.gap();
+            self.up = true;
+            return fullDraw();
+        }
         const w: usize = sys.termCols();
         const foot = self.foot and statusOn();
         const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + @as(usize, @intFromBool(foot))), 3);
@@ -3177,15 +3225,22 @@ const Editor = struct {
         if (play) |*p| {
             if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn); // it would scroll the owl off
         }
-        const up = self.upNow();
-        if (up > 0) b.print("\x1b[{d}A", .{up});
-        b.add("\r\x1b[J");
+        const room = @as(usize, sys.termRows()) -| (drawn + 1);
+        if (self.up) {
+            ui.clearUp(&b, self.upNow());
+        } else {
+            self.pad = @max(@intFromBool(ui.above != .blank), ui.floor -| drawn);
+            ui.takeDownIn(&b);
+        }
+        const blanks = @min(self.pad, room);
         const text_at = b.len;
+        for (0..blanks) |_| b.add("\r\n");
         if (lo > 0) b.print("{s}  ↑ {d} more lines · Ctrl-G shows all{s}\r\n", .{ ui.muted(), lo, ui.plain() });
         const r = self.layout(w, lo, hi, &b);
         const top: usize = @intFromBool(lo > 0); // the header row
         var last = hi - 1 - lo + top; // screen row (from the prompt top) where output ended
-        const cur = r.cur_row - lo + top;
+        const cur = r.cur_row - lo + top + blanks;
+        last += blanks;
         var rows = std.mem.splitSequence(u8, b.items()[text_at..], "\r\n");
         for (self.above[0..@min(cur, self.above.len)]) |*c| c.* = @intCast(@min(ui.cellsOf(rows.next() orelse ""), 9999));
         self.drawn_w = w;
@@ -3200,6 +3255,7 @@ const Editor = struct {
         if (r.cur_col > 0) b.print("\x1b[{d}C", .{r.cur_col});
         self.row = cur;
         self.up = true;
+        ui.floor = last + 1;
         sys.writeAll(sys.stdout, b.items()) catch {}; // not out(): the owl above it goes on
     }
 

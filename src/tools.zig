@@ -159,6 +159,7 @@ pub fn setNetwork(on: bool) usize {
 
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
+pub var ask_why: []const u8 = ""; // said under the question
 /// The tool that asks, and all of what it asks for: the command, or the file's path.
 pub var ask_tool: []const u8 = "";
 pub var ask_text: []const u8 = "";
@@ -1389,10 +1390,13 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
         refuse(.no_terminal);
         return true;
     };
-    ui.note("{s} changes a guarded file: it runs outside the sandbox or instructs later sessions", .{name});
+    ask_why = "a guarded file: it runs outside the sandbox or instructs later sessions";
     ask_reason = "change a guarded file (git config, hooks, AGENTS.md or skills)";
     asking_once = true;
-    defer asking_once = false;
+    defer {
+        asking_once = false;
+        ask_why = "";
+    }
     switch (askFor(f, "guarded", name, abs)) {
         .yes, .always => {
             sandbox.allowGuarded(abs);
@@ -1431,10 +1435,13 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         refuse(.no_terminal);
         return false;
     };
-    ui.note("this {s} call wants the network (this call only)", .{name});
+    ask_why = "with the network, for this call only";
     ask_reason = "use the network";
     asking_once = true;
-    defer asking_once = false;
+    defer {
+        asking_once = false;
+        ask_why = "";
+    }
     return switch (askFor(f, "network", name, cmd)) {
         .yes, .always => true,
         .no => blk: {
@@ -1463,10 +1470,13 @@ fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool
         refuse(.no_terminal);
         return false;
     };
-    ui.note("this calls an MCP server's tool, which runs outside the sandbox (this call only)", .{});
+    ask_why = "an MCP server's tool: it runs outside the sandbox (this call only)";
     ask_reason = "run an MCP tool";
     asking_once = true;
-    defer asking_once = false;
+    defer {
+        asking_once = false;
+        ask_why = "";
+    }
     const text = std.mem.concat(arg_fba.allocator(), u8, &.{ name, " ", args }) catch name;
     return switch (askFor(f, "mcp", name, text)) {
         .yes, .always => true,
@@ -3050,6 +3060,12 @@ fn ownGroup(grp: linux.pid_t) bool {
 // ---- the user's view of the shell jobs (dash.zig) ----
 
 var past: [8]Job = [_]Job{.{}} ** 8; // the last ones the model was told about, newest first
+
+/// A job the model was told about: its command (with no half of a key) and how long it ran; null when it is too old.
+pub fn pastJob(id: usize) ?struct { []const u8, ?u64 } {
+    for (&past) |*j| if (j.id == id and id > 0) return .{ j.line[0..j.line_n], if (j.end > j.t0 and j.t0 > 0) (j.end - j.t0) / std.time.ns_per_ms else null };
+    return null;
+}
 
 /// Note which jobs ended, without reaping them: that is for reapJobs, which tells the model.
 fn seeEnds() void {

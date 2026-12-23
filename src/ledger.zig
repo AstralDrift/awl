@@ -26,6 +26,7 @@ pub const Row = struct {
     more: []const u8 = "", // after the text, quiet
     result: []const Part = &.{},
     ms: ?u64 = null,
+    clock: bool = false, // it still runs: whole seconds
     color: bool = true,
 };
 
@@ -37,7 +38,7 @@ fn sgr(b: *Buf, r: Row, role: look.Role, st: look.Style) void {
 pub fn row(b: *Buf, r: Row, w: usize) void {
     const m = measure(w);
     var tb: [16]u8 = undefined;
-    const time = if (r.ms) |ms| secs(&tb, ms) else "";
+    const time = if (r.ms) |ms| (if (r.clock) clock(&tb, ms / 1000) else secs(&tb, ms)) else "";
     var res: usize = 0;
     for (r.result) |p| res += fit.cols(p.s);
     const left = object + @as(usize, if (r.verb.len > 8) r.verb.len - 8 else 0);
@@ -80,6 +81,12 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
         b.add(time);
     }
     if (r.color) b.add("\x1b[0m");
+}
+
+/// "9s", "2m05s"; nothing in the first second.
+pub fn clock(b: []u8, s: u64) []const u8 {
+    if (s == 0) return "";
+    return if (s < 60) std.fmt.bufPrint(b, "{d}s", .{s}) catch "" else secs(b, s * 1000);
 }
 
 /// "0.6s", "14.2s", "2m05s", "1h02m"; nothing under a tenth of a second.

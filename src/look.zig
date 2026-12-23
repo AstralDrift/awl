@@ -178,6 +178,17 @@ fn write(w: *std.Io.Writer, r: Role, t: Tint, st: Style) !void {
     try w.writeByte('m');
 }
 
+/// A word on role `r`'s own colour: the state of a turn.
+pub fn chip(r: Role) []const u8 {
+    const S = struct {
+        var b: [72]u8 = undefined;
+    };
+    if (depth() != .full) return std.fmt.bufPrint(&S.b, "{s}\x1b[1;7m", .{on(r, .none, .{})}) catch "";
+    const back = roleRgb(r, bg.?);
+    const c = toward(bg.?, back, 4.5);
+    return std.fmt.bufPrint(&S.b, "\x1b[0;1;38;2;{d};{d};{d};48;2;{d};{d};{d}m", .{ c[0], c[1], c[2], back[0], back[1], back[2] }) catch "";
+}
+
 /// Whether a tint shows as one: a row is then filled to its block's width.
 pub fn tinted(t: Tint) bool {
     return t != .none and depth() == .full;
