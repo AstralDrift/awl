@@ -59,6 +59,8 @@ branch. Do not run its own `tests/attribution.sh --install`, which would put the
 Which source files may open a network connection, start a program, or write, create, rename or delete a file is a list
 per kind in `tests/lint.sh`. The rule reads text, one file at a time: it does not see a call through a helper or an alias
 that another file defines (`http.connect` it does), `@field`, a system call number held in a variable, or inline assembly.
+It does not look for `chmod`, `mount` or `ftruncate`. An `open` counts as writing when its flags come from a parameter or a
+function, since the text does not say what they are.
 
 One suite alone, against any binary:
 

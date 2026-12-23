@@ -122,6 +122,9 @@ fires_effect "a program started from a new file" 'linux.execve(p, @ptrCast(p), @
 fires_effect "a file deleted from a new file" 'linux.unlink(p)' "writes, creates, renames or deletes a file"
 fires_effect "a file written through sys.open" 'sys.open("x", .{ .ACCMODE = .WRONLY }, 0) catch 0' "writes, creates, renames or deletes a file"
 fires_effect "flags that lint cannot read" 'sys.open("x", @bitCast(p.*), 0) catch 0' "writes, creates, renames or deletes a file"
+fires_effect "flags from a function" 'sys.open("x", flags(p), @intCast(p[0])) catch 0' "writes, creates, renames or deletes a file"
+fires_effect "the standard library's web client" 'std.http.Client{ .allocator = undefined }' "opens a network connection"
+fires_effect "the standard library's program start" 'std.process.spawnPath(p)' "starts a program"
 fires_effect "a call by its number" 'linux.syscall1(.creat, 0)' "writes, creates, renames or deletes a file"
 
 sed -i 's/^    "run": "/&jint /' tests/lint.sh
@@ -135,13 +138,17 @@ fn planted() void {
     const how: linux.O = .{ .CLOEXEC = true };
     _ = sys.open("linux.unlink(x)", how, 0) catch 0;
     _ = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+    var more: linux.O = .{ .CLOEXEC = true };
+    more.NONBLOCK = more.ACCMODE == .WRONLY;
+    _ = sys.open("x", more, 0) catch 0;
+    _ = .{ Role.link, keys.bind, times.connect, parser.accept(.comma), session.fork(0), list.truncate(0) };
 }
 
 test "planted" {
     try std.testing.expect(linux.unlink("x") != 0);
 }
 ZIG
-if out=$(lint); then echo "ok  reading a file, /dev/null and a test pass"; else echo "FAIL reading a file, /dev/null or a test does not pass: $out"; rc=1; fi
+if out=$(lint); then echo "ok  reading a file, names that only sound like a call, /dev/null and a test pass"; else echo "FAIL reading a file, /dev/null or a test does not pass: $out"; rc=1; fi
 git reset -q --hard "$base"
 
 echo "token = gh""p_$(printf 'aB3dE5fG7h%.0s' 1 2 3 4)" >notes.txt

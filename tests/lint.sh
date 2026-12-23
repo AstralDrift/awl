@@ -72,8 +72,8 @@ if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|l
 else ok "std lib only, no libc"; fi
 
 # Only the files named here connect, start programs or write (create, rename and delete too): a new one is a decision
-# for review. Limits: a call through a helper in another file is not seen (http.connect is), nor a name built or renamed
-# in another file. Tests and /dev/null do not count.
+# for review. Tests and /dev/null do not count. Its limits are in docs/development.md. On `write`, `reads` is there only
+# for a helper of its tests and `sys` for its open(): a real write added to them needs a reader's eye.
 effects=$(python3 - <<'PY'
 import glob, re
 LISTS = {
@@ -85,15 +85,15 @@ WHAT = {"connect": "opens a network connection", "run": "starts a program", "wri
 NAMES = {
     "connect": "socket connect bind listen accept accept4 sendto sendmsg sendmmsg io_uring_setup",
     "run": "fork vfork clone clone2 clone3 clone5 execve execveat posix_spawn posix_spawnp",
-    "write": "creat openat2 rename renameat renameat2 unlink unlinkat rmdir mkdir mkdirat link linkat symlink symlinkat mknod mknodat"
-    r" renameAbsolute renamePreserve createFile\w* createDir\w* deleteFile\w* deleteDir\w* deleteTree\w* writeFile copyFile\w* symLink\w* hardLink",
+    "write": "creat openat2 rename renameat renameat2 unlink unlinkat rmdir mkdir mkdirat link linkat symlink symlinkat mknod mknodat",
+}
+ANY = {  # after any name: nothing else is called this
+    "connect": r"\bhttp\.Client\b",
+    "run": r"\bprocess\.(?:spawn\w*|replace\w*|run)\b",
+    "write": r"\.\s*(?:%s)\b" % (r"renameAbsolute renamePreserve createFile\w* createDir\w* deleteFile\w* deleteDir\w* deleteTree\w* writeFile copyFile\w* symLink\w* hardLink".replace(" ", "|"))
+    + r"|\.ACCMODE\s*=(?!=)\s*(?!\s|\.RDONLY\b)|\.(?:CREAT|TRUNC|APPEND|TMPFILE)\s*=(?!=)|\.(?:write_only|read_write)\b",
 }
 RAW = {"connect": "", "run": "", "write": "|open|openat|truncate"}  # by number, the flags are not readable
-ALSO = {
-    "connect": r"(?!)",
-    "run": r"\bprocess\.(?:spawn|replace|run)\b",
-    "write": r"\.ACCMODE\s*=\s*(?!\s|\.RDONLY\b)|\.(?:CREAT|TRUNC|APPEND|TMPFILE)\s*=|\.(?:write_only|read_write)\b",
-}
 nested = r"[^()]*"
 for _ in range(5):
     nested = r"(?:[^()]|\(%s\))*" % nested
@@ -106,11 +106,11 @@ for f in sorted(glob.glob("src/**/*.zig", recursive=True)):
     t = re.sub(r'^( *)test(?: ""| \w+)? \{\n.*?^\1\}', lambda m: "\n" * m[0].count("\n"), t, flags=re.S | re.M)
     for kind, files in LISTS.items():
         names = NAMES[kind].replace(" ", "|")
-        hits = list(re.finditer(r"(?:(?<!@intFromEnum\()\b\w+|[)\]?])(?:\n *)?\.\s*(?:%s)\b|\bsyscall\d\(\s*\.(?:%s%s)\b|%s" % (names, names, RAW[kind], ALSO[kind]), t))
+        hits = list(re.finditer(r"\b(?:%s|http|tls|posix|net|fs)(?:\n *)?\.\s*(?:%s)\b|\bsyscall\d\(\s*\.(?:%s%s)\b|%s" % (low, names, names, RAW[kind], ANY[kind]), t))
         if kind == "write":
             hits += re.finditer(r"\b(?:%s)\.(?:create\(|open(?:at)?\b(?!\())" % low, t)
-            for m in re.finditer(r"\b(?:%s)\.open(?:at)?\(%s,\s*(@\w+\(%s\)|[\w.]+),\s*\w+,?\s*\)" % (low, nested, nested), t):
-                if not re.search(r"\bconst %s\b[^;]*\{[^;]*;" % re.escape(m[1]), t):
+            for m in re.finditer(r"\b(?:%s)\.open(?:at)?\(%s,\s*(?!\.\{)(@?[\w.]+(?:\(%s\))?),\s*(?:\w+|@\w+\(%s\)),?\s*\)" % (low, nested, nested, nested), t):
+                if not re.search(r"\b(?:const|var) %s\b[^;]*\{[^;]*;" % re.escape(m[1]), t):
                     hits.append(m)
         if name in files.split():
             if not hits:
