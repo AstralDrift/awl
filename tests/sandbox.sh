@@ -29,6 +29,11 @@ bad() {
 }
 skips=0
 skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run under CI=true
+# A check that puts awl inside a bubblewrap of its own: Ubuntu's AppArmor profile forbids nesting, so
+# there it is left to the CI jobs without that profile. Anywhere else it is a skip.
+nest=1
+bwrap --dev-bind / / bwrap --unshare-user --unshare-net --dev-bind / / true 2>/dev/null || nest=0
+unnested() { if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then echo "n/a  $1: Ubuntu's profile forbids nesting"; else skip "$1"; fi; }
 
 # A fake home with a secret, and a git project with instruction files.
 REAL_HOME=$HOME # where rustup finds its toolchains when RUSTUP_HOME is unset (the toolchain checks)
@@ -434,7 +439,7 @@ grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hardlink <<<"$got" && [ "$(cat
 # /run/NAME, three and four folders deep, in a folder that can be entered but not listed, one
 # kept elsewhere behind a link (as /run/docker.sock can be), one whose path is as long as a
 # path three folders deep can be (1028 bytes), and one AWL_SANDBOX_SOCKETS names.
-if bwrap --dev-bind / / --tmpfs /run true 2>/dev/null; then
+if [ $nest = 1 ] && bwrap --dev-bind / / --tmpfs /run true 2>/dev/null; then
   fake_run='mkdir -p /run/a/b/c/d /run/x
 python3 -c "
 import os, socket, sys, time
@@ -461,7 +466,7 @@ hidden /run/a/long.sock
 open /run/keep.sock"
   [ "$(grep -v '^\[time' <<<"$got")" = "$want" ] && ok "sockets in a /run of our own: hidden three folders deep, in an unlistable folder, behind a link and at the longest path; a named one kept" || bad "sockets in a /run of our own" "$got"
 else
-  skip "sockets in a /run of our own: bubblewrap cannot start inside bubblewrap here"
+  unnested "sockets in a /run of our own: bubblewrap cannot start inside bubblewrap here"
 fi
 
 # Sockets elsewhere come from the kernel's own list (/proc/net/unix): lxd's and incus's under /var
@@ -974,7 +979,7 @@ if unshare -Urm true 2>/dev/null; then
     python3 -c "import json,sys; print([json.loads(l) for l in open(sys.argv[1])][-1][\"messages\"][-1][\"content\"])" "$LOG"')
   grep -q INSIDE-ran <<<"$got" && ! grep -q PLAINFILE <<<"$got" && ok "WSL: awl does not look up PATH folders on a Windows drive" || bad "WSL: PATH folders on a drive" "$got"
 else
-  skip "WSL: PATH folders on a drive (no unshare -Urm)"
+  unnested "WSL: PATH folders on a drive (no unshare -Urm)"
 fi
 
 # Each toolchain builds offline from a home folder it lives in, with its cache there. The
@@ -1150,7 +1155,7 @@ rm -rf "$MANY" "$MANY.ready"
 # one by one, so 800 of them is too many. The awl under test may itself be in /tmp: it stays visible.
 mkdir "$W/tmp"
 own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp --ro-bind "$AWL" "$AWL")
-"${own[@]}" true 2>/dev/null || own=(env)
+if [ $nest = 0 ] || ! "${own[@]}" true 2>/dev/null; then own=(env); fi
 MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
 "${own[@]}" python3 -c '
 import socket, sys
@@ -1480,7 +1485,7 @@ grep -q 'AWL_SANDBOX_HIDE: git tracks .*secret.txt' "$W/ag.err" && grep -q 'neve
 mkdir -p "$W/termproj" "$W/termhome" "$W/termtmp"
 P=$W/termproj
 git -C "$P" init -q
-if command -v tmux >/dev/null && bwrap --dev-bind / / --bind "$W/termtmp" /tmp true 2>/dev/null; then
+if [ $nest = 1 ] && command -v tmux >/dev/null && bwrap --dev-bind / / --bind "$W/termtmp" /tmp true 2>/dev/null; then
   cat >"$W/tmuxhost" <<'EOF'
 #!/bin/bash
 # tmuxhost PROJECT COMMAND...: runs awl, and tmux as the user would: started when PROJECT/started is
@@ -1508,8 +1513,10 @@ EOF
   tmux_probe "tmux started while awl runs, and again after its folder was removed: out of reach" /tmp
   mkdir -p "$W/termtmp2"
   tmux_probe "tmux with TMUX_TMPDIR in a folder commands see: out of reach" "$W/termtmp2" TMUX_TMPDIR="$W/termtmp2" AWL_SANDBOX_WRITE="$W/termtmp2"
+elif [ $nest = 0 ]; then
+  unnested "tmux started while awl runs"
 else
-  skip "tmux started while awl runs: no tmux, or bubblewrap cannot start inside bubblewrap here"
+  skip "tmux started while awl runs: no tmux, or no /tmp of this check's own"
 fi
 
 # Herdr's sockets are in ~/.config/herdr, among the user's files: a stand-in for its server.

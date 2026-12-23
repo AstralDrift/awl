@@ -6,6 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- Ubuntu 24.04: awl's sandbox is tested with Ubuntu's protection left on. It needs one set-up step, in the new
+  [docs/ubuntu.md](docs/ubuntu.md). The docs no longer say to turn the protection off for the whole machine. If
+  you did, load that page's profile, then turn the protection on again: remove `/etc/sysctl.d/60-awl-userns.conf`
+  and restart. Where
+  Ubuntu blocks the sandbox, awl's message names the page.
 - Tell the model that background jobs end when awl exits, in the bash tool's `background` description
   and in the result that starts a job, and what to do when a process must keep running: detach it, or,
   in a sandbox, where nothing outlives awl, report how to start it. Cleanup is unchanged (#206).

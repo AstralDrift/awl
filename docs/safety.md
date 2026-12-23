@@ -659,25 +659,23 @@ mirror or registry outage does not block a merge.
 | Where | What is checked |
 |---|---|
 | Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; on `main` and nightly, the same suites on the release binary |
+| Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
 | Ubuntu 22.04 (bubblewrap 0.6) | every suite |
 | Fedora, Debian 12, Arch Linux | the sandbox suite |
 | root in a container | the sandbox suite: no capability survives into a command |
-| Stock Ubuntu 24.04 | commands are refused with the reason; see below |
+| Stock Ubuntu 24.04 | commands are refused with the reason and the page that says what to do; see below |
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
 | WSL2 | not maintained: CI does not run it. The masks in the code remain; see [docs/wsl.md](wsl.md) |
 | WSL1 | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2. Not maintained with WSL2. |
 
-Ubuntu 24.04 and later block unprivileged user namespaces through AppArmor, which stops bubblewrap.
-awl then refuses the model's commands rather than run them unsandboxed (and `awl -p` stops before it
-starts, as above). To let bubblewrap work:
+Ubuntu 24.04 blocks bubblewrap through AppArmor until its own profile for it is loaded, once, with sudo;
+Ubuntu 26.04 comes with that profile loaded (tried by hand, not in CI). [ubuntu.md](ubuntu.md) has the commands and the choices
+without sudo. Until then awl refuses the model's commands rather than run them unsandboxed (and `awl -p`
+stops before it starts, as above), and the message names that page.
 
-    echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-awl-userns.conf
-    sudo sysctl --system
-
-That setting applies to every program on the machine, not only awl. Without sudo, and with Docker,
-`AWL_SANDBOX=docker` runs the commands in a container instead ([The Docker sandbox](#the-docker-sandbox)). WSL is not
+WSL is not
 maintained. The code still masks the Windows drives (`/mnt/c`), `/run/WSL` and `/mnt/wslg` on
 WSL, and CI does not check that. WSL1 is not supported (convert the distro:
 `wsl.exe --set-version <distro> 2`). awl is maintained on native Linux only.

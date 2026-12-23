@@ -1752,7 +1752,28 @@ pub fn unusable() ?[]const u8 {
     };
     const pre = "the sandbox did not start: ";
     const w = if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
-    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s})", .{w}) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s}{s})", .{ w, ubuntu(w) }) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+}
+
+/// What to do where Ubuntu's AppArmor is why bubblewrap said `msg` (it took its capabilities), else "".
+fn ubuntu(msg: []const u8) []const u8 {
+    var b: [8]u8 = undefined;
+    const v = sys.readFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", &b) catch return "";
+    return ubuntuHint(v, msg);
+}
+
+fn ubuntuHint(restricted: []const u8, msg: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, restricted, "1")) return "";
+    if (std.mem.indexOf(u8, msg, "ermission denied") == null and std.mem.indexOf(u8, msg, "not permitted") == null) return "";
+    return ". Ubuntu may be blocking bubblewrap, until its own AppArmor profile for it is loaded once with sudo: https://github.com/AstralDrift/awl/blob/main/docs/ubuntu.md";
+}
+
+test "a sandbox Ubuntu's AppArmor blocks names the set-up page, another failure does not" {
+    const said = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted";
+    try std.testing.expect(std.mem.endsWith(u8, ubuntuHint("1\n", said), "docs/ubuntu.md"));
+    try std.testing.expect(std.mem.endsWith(u8, ubuntuHint("1\n", "bwrap: setting up uid map: Permission denied"), "docs/ubuntu.md"));
+    try std.testing.expectEqualStrings("", ubuntuHint("0\n", said));
+    try std.testing.expectEqualStrings("", ubuntuHint("1\n", "bwrap: Can't find source path /x: No such file or directory"));
 }
 
 /// bubblewrap with the session sandbox's namespaces, /proc and /dev and nothing else (no project, no
@@ -2656,7 +2677,7 @@ fn build() ?[]const u8 {
         if (wsl1()) |m| return m;
         unstarted = waited_ms < 20_000;
         const msg = std.mem.trim(u8, b[0..n], " \r\n");
-        return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}", .{if (msg.len > 0) msg[0..@min(msg.len, 300)] else "bwrap exited"}) catch "the sandbox did not start";
+        return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}{s}", .{ if (msg.len > 0) msg[0..@min(msg.len, 300)] else "bwrap exited", ubuntu(msg) }) catch "the sandbox did not start";
     }
     const key = "\"child-pid\":";
     const at = std.mem.indexOf(u8, b[0..n], key) orelse {

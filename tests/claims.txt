@@ -347,6 +347,8 @@ src/sandbox.zig | ".config/mise/conf.d/a.toml", ".config/mise.toml" | write/edit
 tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project that is the home folder: pinning the folder around .config/mise.toml uncovers no secret
 tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does
 tests/e2e.sh | its command line shows no prompt, so pkill -f with a word of the task leaves it running | awl blanks the prompt on its own command line, so a pkill -f with a word of the task does not match awl
+.github/workflows/ci.yml | awl's sandbox suites, the protection still on | awl's sandbox works on Ubuntu 24.04 with its AppArmor protection on and Ubuntu's own bubblewrap profile
+tests/nosandbox.sh | blocked by Ubuntu's AppArmor: awl names the set-up page | where Ubuntu blocks bubblewrap, the refusal names docs/ubuntu.md
 tests/e2e.sh | no command changes the prompt files or your AGENTS.md for a later run | ~/.config/awl/SYSTEM.md and APPEND_SYSTEM.md cannot be planted or changed by a command for a later run: with the project the home or ~/.config, by moving folders aside, or through a link on the way
 tests/e2e.sh | no command changes ~/.config/awl's prompt files or AGENTS.md from a session | ~/.config/awl's prompt files and AGENTS.md are guarded the same in a session with another XDG_CONFIG_HOME
 tests/e2e.sh | a link on the way to the prompt files that a command replaced is seen | a link on the way to the prompt files that a command replaced is seen after a session with AWL_MCP or another XDG_CONFIG_HOME too
