@@ -5225,7 +5225,7 @@ def approvals():
         asked = t.ask()
         if not t.full:
             check(tag + "a command of 103 lines is shown whole", asked and t.shown() == script, t.shown()[-200:])
-        check(tag + "one taller than the screen says so, and how to see the rest", asked and any(re.search("104 rows: scroll up", l) for l in t.screen()), t.screen()[-6:])
+        check(tag + "one taller than the screen says so, and how to see the rest", asked and any(re.search("103 rows: scroll up", l) for l in t.screen()), t.screen()[-6:])
         if t.full:
             for _ in range(12):
                 t.send(b"\x1b[5~", 0.1)
@@ -5294,7 +5294,7 @@ def approvals():
 
     todo = {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "item %d" % i, "status": "pending" if i else "done"} for i in range(9)]}}]}
     t = Term([todo, bash("\n".join("echo %d" % i for i in range(16)))], ("--full",), (24, 80))
-    check("approve --full: a checklist that takes the command's room: how many rows it has is said", t.ask() and any("17 rows: scroll up" in l for l in t.screen()), t.screen()[-12:])
+    check("approve --full: a checklist that takes the command's room: how many rows it has is said", t.ask() and any("16 rows: scroll up" in l for l in t.screen()), t.screen()[-12:])
     t.close()
 
     t = Term([bash(long)], ("--full",), (24, 100))

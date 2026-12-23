@@ -3033,7 +3033,7 @@ fn askMake(q: *Question, w: usize) void {
     const under = 5;
     q.tight = n + keyRowCount(q, w, false) + under > h - 1;
     ask_tall = q.tight and n + keyRowCount(q, w, true) + under > h - 1;
-    if (ask_tall) b.print(" {s}↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ sty(.you), n, if (screen.on) " (PgUp)" else "", reset() });
+    if (ask_tall) b.print(" {s}↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ sty(.you), n - 1, if (screen.on) " (PgUp)" else "", reset() });
 }
 
 fn askWords(b: *Buf, first: []const u8, hang: []const u8, s: []const u8, tint: look.Tint, w: usize) void {
