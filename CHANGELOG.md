@@ -26,10 +26,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   `python3`, `node`, `find`, `sort`, `sed`, `rm`, `git push` and others not on the list ask each time.
 - A socket of another program that went away while awl started its sandbox (a display that closed) refused the
   command: `the sandbox did not start: bwrap: Can't create file ...`. awl now lists the sockets again and tries once more.
-- Credentials are withheld in three more places: a background agent's answer and other notices awl adds to a
-  message, the agents view's preview of a session written with `AWL_REDACT=off` or before redaction, and the error
-  of an MCP server that does not start. Not yet in the titles of the agents view and `/resume`: a title is the
-  start of the first prompt, and shows a key that stood there.
+- Credentials are withheld in four more places: a background agent's answer and other notices awl adds to a
+  message, the agents view's preview of a session written with `AWL_REDACT=off` or before redaction, session titles
+  (the agents view, `/resume`, desktop notices), and the error of an MCP server that does not start.
 - A guarded path that is a link (`AGENTS.md`, `.agents`, hooks) and that you replaced or removed while a background job ran stays
   as you left it. Until now awl moved yours to `<name>.awl-refused`, or put the link you removed back. Commands can no longer replace
   such a link at all; with `AWL_SANDBOX=docker` awl keeps what is there and tells you.
