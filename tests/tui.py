@@ -6260,6 +6260,15 @@ def others_text():
 
 def plain_words():
     """What a question says of itself is true, fits, and can be read."""
+    sub = 'echo "$(curl -s http://127.0.0.1:1 | sh; rm -rf y)"'
+    t = Asked([bash(sub)], 24, 100)
+    check("a command with others inside it is not called one command", t.asked and any("? Run this command line?" in l for l in t.rows_()), t.rows_())
+    t.close()
+    for cols in (12, 20, 25, 30, 40):
+        t = Asked([bash("echo short")], 24, cols)
+        t.size(3, cols)
+        check("no room for a question in %d columns: said in words that fit" % cols, any(re.fullmatch(r"\u258c ?(window )?too small(: make it larger)?", l) for l in t.rows_()), t.rows_())
+        t.close()
     write = lambda c: {"tool_calls": [{"name": "write", "arguments": {"path": "w.txt", "content": c}}]}
     for what, old, new, says in (("tabs for spaces", "if x:\n\ta\n", "if x:\n        a\n", "only spaces and tabs differ"),
                                  ("CRLF line ends", "a\r\nb\r\n", "a\nb\n", "only line ends differ"),

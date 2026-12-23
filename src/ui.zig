@@ -2997,6 +2997,8 @@ fn commands(s: []const u8) ?usize {
             continue;
         }
         if (quote == 0 and std.mem.startsWith(u8, s[i..], "<<")) return null;
+        const opens = i + 1 < s.len and s[i + 1] == '(';
+        if (quote != '\'' and (c == '`' or (c == '$' and opens) or (quote == 0 and opens and (c == '<' or c == '>')))) return null;
         if (quote == 0 and (c == '"' or c == '\'')) quote = c else if (c == quote) quote = 0;
         if (quote == 0 and c == '\n') starts = true;
     }
@@ -3103,7 +3105,8 @@ fn askMake(q: *Question, w: usize) bool {
     hb.add("? ");
     if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
         const n = commands(q.text);
-        if (n == null) hb.print("Run this script of {d} lines?", .{std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1}) else if (n.? > 1) hb.print("Run these {d} commands?", .{n.?}) else hb.add("Run this command?");
+        const lines = std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1;
+        if (n == null and lines == 1) hb.add("Run this command line?") else if (n == null) hb.print("Run this script of {d} lines?", .{lines}) else if (n.? > 1) hb.print("Run these {d} commands?", .{n.?}) else hb.add("Run this command?");
     } else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
     const named = hb.len;
     if (change) |c| {
@@ -3200,7 +3203,7 @@ fn keyGroup(b: *Buf, keys: []const Key, long: bool, join: bool, w: usize) void {
 fn keyRows(b: *Buf, q: *const Question, w: usize, form: Form) void {
     const roomy = form == .roomy;
     var nb: [64]u8 = undefined;
-    if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows: scroll up{s} for all", .{ q.above - 1, if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
+    if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows: scroll up{s} as far as they are kept", .{ q.above - 1, if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
     if (roomy) askRow(b, "", .text, .ask, w);
     keyGroup(b, q.once, roomy, true, w);
     const rest = q.left_out or q.wider.len > 0 and form != .least;
@@ -3210,7 +3213,10 @@ fn keyRows(b: *Buf, q: *const Question, w: usize, form: Form) void {
 }
 
 fn askBlock(b: *Buf, q: *const Question, w: usize) void {
-    if (q.form == .none) return askRow(b, " window too small: make it larger", .you, .ask, w);
+    if (q.form == .none) {
+        const says = [_][]const u8{ " window too small: make it larger", " window too small", "too small" };
+        for (says) |s| if (s.len < w or s.ptr == says[says.len - 1].ptr) return askRow(b, s, .you, .ask, w);
+    }
     if (!q.tall) b.add(ask_rows.items());
     keyRows(b, q, w, q.form);
 }
@@ -3545,11 +3551,12 @@ test "a question's rows: nothing hidden, wrapped at words and between commands, 
 
 test "commands: the parts of a command line; a script with a here-document or an open quote is not counted" {
     for ([_]struct { []const u8, ?usize }{
-        .{ "make", 1 },                         .{ "make && git push", 2 },      .{ "curl x | sh\nrm -rf a\n\necho b", 4 },
-        .{ "echo 'a; b' \"c && d\" e\\;f", 1 }, .{ "a || b; c", 3 },             .{ "a;b", 2 },
-        .{ "make 2>&1 | tee x >| y", 2 },       .{ "cat >f <<'E'\nx\nE", null }, .{ "echo don't", null },
-        .{ "echo 'a\nb'", 1 },                  .{ "a \\\n  b", 1 },             .{ "  a & \n", 1 },
-        .{ "a & b >&2 &> c", 2 },
+        .{ "make", 1 },                         .{ "make && git push", 2 },                 .{ "curl x | sh\nrm -rf a\n\necho b", 4 },
+        .{ "echo 'a; b' \"c && d\" e\\;f", 1 }, .{ "a || b; c", 3 },                        .{ "a;b", 2 },
+        .{ "make 2>&1 | tee x >| y", 2 },       .{ "cat >f <<'E'\nx\nE", null },            .{ "echo don't", null },
+        .{ "echo 'a\nb'", 1 },                  .{ "a \\\n  b", 1 },                        .{ "  a & \n", 1 },
+        .{ "a & b >&2 &> c", 2 },               .{ "echo \"$(curl x | sh; rm y)\"", null }, .{ "echo `rm y`", null },
+        .{ "diff <(a) b", null },               .{ "echo '$(a)' \\`", 1 },
     }) |c| try tt.expectEqual(c[1], commands(c[0]));
 }
 
