@@ -31,6 +31,7 @@ OLDER = "of an awl that did not keep them: instructions, /undo, ! commands, the 
 LEGEND = "!  recorded as anything but ok, exit 0, done or background    ?  not recorded"
 OTHERS = "  Commands, subagents, other tools and you can change files too: which ones is not recorded."
 WROTE = "Paths that write and edit wrote, and the calls that did"
+NOTES = ["[Mode is now auto: you may change files and run commands.]", "[The user ran `ls` in the shell:\na\n]", "[The user ran `cat x` in the shell:\n[1]\n\nb\n]"]
 ARG = {"bash": "command", "read": "path", "write": "path", "edit": "path", "fetch": "url", "agent": "prompt"}
 
 
@@ -84,8 +85,10 @@ class Session:
 
     def prompt(self, by="user"):
         self.n += 1
-        self.record("prompt", by=by)
-        self.say("user", f"prompt {self.n}\nmore ✓")
+        notes = self.r.choice([[], [], [], [NOTES[0]], [NOTES[1]], NOTES[:2], NOTES[2:], NOTES]) if by != "awl" else []
+        note = "\n".join(notes) + "\n\n" if notes else ""
+        self.record("prompt", by=by, note_lines=note.count("\n") or None if self.new else None)
+        self.say("user", note + f"prompt {self.n}\nmore ✓")
 
     def call(self):
         r = self.r
@@ -396,6 +399,14 @@ def absolute(folder, path):
     return "/" + "/".join(x for x in path.split("/") if x not in ("", "."))
 
 
+def typed(rec, text):
+    """What the user typed of a message: without the lines awl put before it."""
+    if "note_lines" in (rec or {}):
+        lines = text.split("\n")
+        return "\n".join(lines[rec["note_lines"]:]) if len(lines) > rec["note_lines"] else text
+    return text.partition("]\n\n")[2] if text.startswith(("[Mode is now ", "[The user ")) and text.count("]\n\n") == 1 else text
+
+
 def pages(data, name):
     """The page as text (400 columns, UTC) and as the objects of --json."""
     rows, got, unreadable, first, last = read(data)
@@ -422,7 +433,7 @@ def pages(data, name):
             if r.get("by") == "awl":
                 continue
             prompts += 1
-            t = "(its text is not in the file)" if x is None else x
+            t = "(its text is not in the file)" if x is None else typed(rec, x)
             row(rec, kind, "prompt", r.get("by") or "not recorded", " " if r.get("by") else "?", what=t, by=r.get("by"))
             objects[-1]["what"] = t
         elif kind == "request":

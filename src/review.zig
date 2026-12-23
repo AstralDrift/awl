@@ -111,7 +111,7 @@ const Page = struct {
                 if (eq(u8, by, "awl")) return;
                 p.prompts += 1;
                 const known = by.len > 0;
-                try p.row(e, .{ .kind = "prompt", .name = "prompt", .result = if (known) by else "not recorded", .mark = if (known) ' ' else '?', .what = if (e.stray == .no) e.text else "(its text is not in the file)" });
+                try p.row(e, .{ .kind = "prompt", .name = "prompt", .result = if (known) by else "not recorded", .mark = if (known) ' ' else '?', .what = if (e.stray == .no) log.afterNotes(e) else "(its text is not in the file)" });
             },
             .reply, .request => {
                 if (e.reasoning.len > 0) try p.thought(e);
@@ -653,6 +653,32 @@ test "a session of an older awl: a status is only what a record says, a path is 
         \\  10:00:08  start resume: not recorded
         \\
     );
+}
+
+test "a prompt is the user's words: awl's notes before it are left out, typed text never" {
+    const sh = "{\"awl\":\"prompt\",\"t\":\"2026-12-12T10:00:00.000Z\",\"by\":\"user\"";
+    for ([_][3][]const u8{
+        .{ ",\"note_lines\":2", "[Mode is now auto: x]\\n\\ngo", "go" },
+        .{ ",\"note_lines\":7", "[The user ran `a` in the shell:\\n]\\n\\nb\\n]\\n[Mode is x]\\n\\ngo]\\n\\non", "go]\\n\\non" },
+        .{ ",\"note_lines\":9", "[a]\\n\\ngo", "[a]\\n\\ngo" },
+        .{ "", "[The user ran /undo. x]\\n[The user ran `a` in the shell:\\nb\\n]\\n\\ngo", "go" },
+        .{ "", "[Plan mode is on: x]\\n\\ngo", "go" },
+        .{ "", "[background job 1 (a) exited with code 0; output in x]\\n\\n\\ngo", "\\ngo" },
+        .{ "", "[The user ran `a` in the shell:\\n]\\n\\nb\\n]\\n\\ngo", "[The user ran `a` in the shell:\\n]\\n\\nb\\n]\\n\\ngo" },
+        .{ "", "[background agent 1 (a) is done; its answer:]\\n[b]\\n\\nc\\n\\n\\ngo", "[background agent 1 (a) is done; its answer:]\\n[b]\\n\\nc\\n\\n\\ngo" },
+        .{ "", "[a list]\\n\\ngo", "[a list]\\n\\ngo" },
+        .{ "", "[The user is right", "[The user is right" },
+    }) |c| {
+        var b = Buf.init(1 << 12);
+        defer b.free();
+        put(&b, &.{ sh, c[0], "}\n{\"role\":\"user\",\"content\":\"", c[1], "\"}\n" });
+        var z = log.Zone{};
+        var o = Buf.init(1 << 16);
+        defer o.free();
+        try render(&o, b.items(), .review, .{ .zone = &z }, true);
+        const from = std.mem.indexOf(u8, o.items(), "\"what\":\"").? + 8;
+        try tst.expectEqualStrings(c[2], o.items()[from..std.mem.indexOfPos(u8, o.items(), from, "\"}").?]);
+    }
 }
 
 test "absolute: only what is certain is closed up" {

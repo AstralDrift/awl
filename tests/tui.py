@@ -3934,6 +3934,29 @@ def review_rows():
 review_rows()
 
 
+def review_own_words():
+    """After /mode, ! and /undo awl puts notes before the next prompt: the review shows what the user typed, not the notes."""
+    s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "a.txt", "content": "x"}}]}, {"content": "written"}, {"content": "second"}, {"content": "third"}, {"content": "fourth"}])
+    for text, pat in (("first words", "written"), ("/undo", "removed a.txt"), ("!printf '[1]\\n\\nnot mine\\n]\\n\\nnor this'", "\r\n"), ("!printf 'bad \\377 byte'", "\r\n"),
+                      ("/mode auto", "\r\n"), ("second words", "second"), ("/mode edits", "\r\n"), ("third words", "third")):
+        s.say(text, pat)
+        s.until("\0", 0.5)
+    s.say("\x1b[200~[a list]\n\nfourth words\x1b[201~", "fourth words")
+    os.write(s.fd, b"\r")
+    s.until("fourth\r")
+    s.end()
+    sent = [m["content"] for m in json.loads(log_lines(s.log)[-1])["messages"] if m["role"] == "user"]
+    page = s.page()
+    said = [json.loads(line)["what"] for line in s.page("--review", "--json").splitlines() if '"type":"prompt"' in line]
+    want = ["first words", "second words", "third words", "[a list]\n\nfourth words"]
+    check("review: after /undo, ! and /mode the row is the user's words, not awl's notes; typed text that starts with [ is whole",
+          said == want and re.findall(r"\n[\d:]{8} +prompt +user +(.*)", page) == [" ".join(w.split("\n")) for w in want]
+          and all(t in sent[1] for t in ("[Mode is now auto", "[The user ran /undo", "nor this\n]\n[The user ran `", "]\n\nsecond words")) and sent[2].startswith("[Mode is now auto-accept"), (said, sent, page))
+
+
+review_own_words()
+
+
 def shell_undo():
     """/undo puts back what a turn's commands did (a shadow git repository), and the project's own .git is untouched."""
     import hashlib

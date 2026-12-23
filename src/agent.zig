@@ -1009,8 +1009,10 @@ fn addUser(text: []const u8, by: []const u8) void {
         mode_note = "";
     }
     var shown = text;
+    var note_lines: usize = 0;
     if (pending_note.len > 0) {
         pending_note.add("\n\n");
+        note_lines = std.mem.count(u8, pending_note.items(), "\n");
         pending_note.add(text);
         bufm.str(&m, pending_note.items());
         shown = pending_note.items();
@@ -1021,16 +1023,17 @@ fn addUser(text: []const u8, by: []const u8) void {
         m.byte(']');
     }
     m.byte('}');
-    promptRecord(by);
+    promptRecord(by, note_lines);
     var r = session.record(m.items(), .{ .role = "user", .text = shown });
     r.awl = std.mem.eql(u8, by, "awl");
     add(m.items(), r);
     pending_note.reset();
 }
 
-fn promptRecord(by: []const u8) void {
+fn promptRecord(by: []const u8, note_lines: usize) void {
     const w = session.event("prompt", sys.wallMs()) orelse return;
     w.print(",\"by\":\"{s}\"", .{by});
+    if (note_lines > 0) w.print(",\"note_lines\":{d}", .{note_lines});
     session.eventEnd();
 }
 
@@ -3240,7 +3243,7 @@ fn compact(force: bool) bool {
     _ = image.strip(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len], image_gone, &nb); // the first message's images: markers
     offs[noffs] = nb.len;
     // the reset note is derived from the session file, so it is not added to it; a summary is
-    if (!retrieve) promptRecord("awl");
+    if (!retrieve) promptRecord("awl", 0);
     recs[noffs] = if (retrieve) .{} else session.recordJson(sm.items());
     recs[noffs].awl = true;
     noffs += 1;
@@ -3639,7 +3642,7 @@ fn pushSeen() void {
     defer v.free();
     image.seenText(&v);
     image.takeSeen(&m);
-    promptRecord("awl");
+    promptRecord("awl", 0);
     push(&m, .{ .role = "user", .text = v.items() });
 }
 

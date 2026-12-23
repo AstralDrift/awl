@@ -431,7 +431,7 @@ pub const Stats = struct {
                 if (note) return;
                 if (e.rec.raw.len > 0 and !st.run_open) st.openRun();
                 st.prompts += 1;
-                if (st.first_prompt.len == 0) st.first_prompt = afterNotes(e.text);
+                if (st.first_prompt.len == 0) st.first_prompt = afterNotes(e);
             },
             .reply, .request => {
                 if (e.rec.raw.len == 0) return;
@@ -545,8 +545,18 @@ fn awlNote(t: []const u8) bool {
 }
 
 /// A prompt without the [note] awl put before it (/undo, /mode, !cmd).
-fn afterNotes(t: []const u8) []const u8 {
-    if (std.mem.startsWith(u8, t, "[")) if (std.mem.indexOf(u8, t, "]\n\n")) |k| return t[k + 3 ..];
+pub fn afterNotes(e: *const Event) []const u8 {
+    const t = e.text;
+    if (e.rec.num("note_lines")) |n| {
+        var at: usize = 0;
+        for (0..@min(n, t.len)) |_| at = (std.mem.indexOfScalarPos(u8, t, at, '\n') orelse return t) + 1;
+        return t[at..];
+    }
+    if (std.mem.indexOf(u8, t, "[background agent ") != null) return t;
+    for ([_][]const u8{ "[The user ", "[Mode is now ", "[Plan mode is on: ", "[background job " }) |p| if (std.mem.startsWith(u8, t, p)) {
+        const k = std.mem.indexOf(u8, t, "]\n\n") orelse return t;
+        return if (std.mem.indexOfPos(u8, t, k + 1, "]\n\n") == null) t[k + 3 ..] else t;
+    };
     return t;
 }
 

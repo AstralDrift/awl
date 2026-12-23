@@ -38,7 +38,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   start; only the model was told. What the model is sent is unchanged (#237).
 - The session file records the end of each background job and agent, files put back by `/undo` or `/rewind`, and that you
   ran a `!` command (never its text), when they happen, and `awl log` counts a background job that failed. Each `start`
-  record names its folder (`cwd`), each `tool` record its call (`id`) (#237).
+  record names its folder (`cwd`), each `tool` record its call (`id`), a `prompt`
+  record how many lines of the message are awl's own note (`note_lines`) (#237).
 - `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 
