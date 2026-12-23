@@ -110,10 +110,6 @@ fires "a Safety promise with no claim" "docs/safety.md changed but tests/claims.
 echo '| 2020-01-01 | x | y | Kept. next: measure it |' >>arena/LOG.md
 fires "an arena/LOG.md promise past 14 days" "stale promise in arena/LOG.md"
 
-echo '// a change' >>src/jint.zig
-commit -m "A src change that says nothing of what it cost"
-fires "a src commit without a figure" "names no size, RSS or startup figure"
-
 commit --allow-empty -m "feat" --author "Someone Else <someone@example.com>"
 fires "another author" "attribution (tests/attribution.sh)"
 

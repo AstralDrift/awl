@@ -80,11 +80,15 @@ numbers, hex, base64, Chinese, Russian) under four tokenizers (o200k, Llama 3, M
 SentencePiece), with the rate taken from code and docs: the estimate was 0.94 (Chinese) to 1.5 times the tokens,
 for plain columns of numbers up to 1.9 and for Russian up to 2.1. Bytes / 3 was down to 0.36 of them for numbers and hex.
 
+## Small and light
+
+Small and light is a guide, not a limit. Performance, features, experience, polish, maintainability,
+clean code and reliability come before file size. `zig build check` prints the size and never fails for
+it. Spend bytes on what earns them; do not waste them.
+
 ## Commits
 
 - One identity: commits carry the repository's configured author and no co-author,
   generated-by or session line (`tests/attribution.sh`, in lint and two hooks).
-- A commit that touches `src/` or `build.zig` names a size, RSS or startup figure in its
-  message (`zig build check` prints them).
 
 Measuring a change on real tasks: [benchmarks.md](benchmarks.md). Releases: [releasing.md](releasing.md).

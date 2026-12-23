@@ -5,13 +5,15 @@ Usage: fake_sse.py SCRIPT.json [--port N] [--log FILE] [--split N] [--mode chunk
 SCRIPT is a list of turns, served in order (the last one repeats):
   {"reasoning": "...", "content": "...", "tool_calls": [{"name": "read", "arguments": {...}}],
    "status": 200, "delay": 0.0, "hang": false, "pace": 0.0, "headers": {}, "hold": 0.0, "body": "", "error": {}, "drop": false,
-   "cut": N}
+   "cut": N, "for": "..."}
 "headers" are added to a non-200 reply (Retry-After); "body" replaces its {"error": {"message": content}}.
 "error": a 200 stream whose only event is {"error": that object}, as gateways report a failure mid-stream.
 "drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
 index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply.
 "hold": the turn is served again to every request that arrives within that many seconds of its first
 serving, like a rate limit window that has not reset.
+"for": the turn is out of the order above: it answers the request whose first user message is that text (a
+subagent's prompt), once. Two awls that run side by side ask in any order.
 "pace" (chunked mode) sends one event per chunk with that many seconds between them, like a live model.
 Prints the bound port on stdout, then serves until killed.
 Each request body is appended to --log as one JSON line, plus "_path" and "_auth" (the
@@ -39,6 +41,8 @@ import time
 
 args = sys.argv[1:]
 script = json.load(open(args[0]))
+named = [t for t in script if "for" in t]
+script = [t for t in script if "for" not in t]
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
        "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
        "--window": "0", "--bpt": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
@@ -177,7 +181,11 @@ def handle(conn, cid=0):
             conn.sendall(b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return True
         with lock:
-            while True:
+            asked = next((m.get("content") for m in req.get("messages", []) if m.get("role") == "user"), None)
+            mine = next((t for t in named if t["for"] == asked), None)
+            if mine:
+                named.remove(mine)
+            while not mine:
                 k = min(served, len(script) - 1)
                 first = held.setdefault(k, time.time())
                 if not script[k].get("hold") or time.time() - first < script[k]["hold"] or k == len(script) - 1:
@@ -190,11 +198,13 @@ def handle(conn, cid=0):
                 extra = {"_tokens": n, "_refused": over}
             if window and over:  # refused: no turn used
                 turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n)}
+                if mine:
+                    named.append(mine)
             else:
-                turn = fill(script[k], rest.decode("utf-8", "replace"))
+                turn = fill(mine or script[k], rest.decode("utf-8", "replace"))
                 if window:
                     turn.setdefault("usage", {"prompt_tokens": n, "completion_tokens": 10})
-                if not script[k].get("hold"):
+                if not mine and not script[k].get("hold"):
                     served += 1
             if opt["--log"]:
                 with open(opt["--log"], "a") as f:
