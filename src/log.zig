@@ -126,7 +126,7 @@ pub const Event = struct {
     status: []const u8 = "", // tool: recorded, else read off the result where that is certain, else ""
     exit: ?u32 = null,
 };
-pub const Call = struct { name: []const u8, args: []const u8 };
+pub const Call = struct { name: []const u8, args: []const u8, id: []const u8 = "" };
 
 /// Session text to events. Slices live as long as the text and the reader.
 pub const Reader = struct {
@@ -138,6 +138,7 @@ pub const Reader = struct {
     calls: []Call = &.{},
     next_call: usize = 0,
     first: bool = true,
+    torn: usize = 0,
     clean: bool = false, // the caller prints text, not JSON: names come back on one line (see Rec.clean)
 
     /// The reader must stay where it is afterwards: records point back at its allocator.
@@ -157,12 +158,16 @@ pub const Reader = struct {
             r.redo = null;
             const was_first = r.first;
             r.first = false;
-            if (line.len < 2 or line[0] != '{' or line[line.len - 1] != '}') continue; // torn by a crash
+            if (line.len < 2 or line[0] != '{' or line[line.len - 1] != '}') { // torn by a crash
+                r.torn += @intFromBool(line.len > 0);
+                continue;
+            }
             if (std.mem.startsWith(u8, line, "{\"awl\":")) {
                 const l = Rec{ .raw = line, .mem = &r.fba, .clean = r.clean };
                 const k = l.str("awl");
                 if (!l.has("t")) { // the meta line
                     if (was_first or l.has("cwd")) return .{ .kind = .session, .rec = l };
+                    r.torn += 1;
                     continue;
                 }
                 const is_request = eq(u8, k, "request");
@@ -174,7 +179,8 @@ pub const Reader = struct {
                     return e;
                 }
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
-                if (is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
+                const lone = eq(u8, k, "tool") and eq(u8, r.pending.str("awl"), "tool");
+                if (lone or is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
                     r.redo = line;
                     return e;
                 };
@@ -191,10 +197,22 @@ pub const Reader = struct {
                 if (ek == .session or ek == .reply or ek == .prompt or ek == .tool) continue;
                 return .{ .kind = ek, .t = parseStamp(l.str("t")), .rec = l };
             }
-            const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch continue;
+            const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch {
+                r.torn += 1;
+                continue;
+            };
             const role = l.role.v;
             const want: []const u8 = if (eq(u8, role, "user")) "prompt" else if (eq(u8, role, "assistant")) "request" else if (eq(u8, role, "tool")) "tool" else continue;
             if (want[0] != 't') if (r.unanswered()) |e| {
+                r.redo = line;
+                return e;
+            };
+            const at = if (want[0] == 't') r.answers(sv(l.tool_call_id)) else null;
+            if (at) |i| if (i > r.next_call) {
+                const own = r.pending;
+                r.pending = .{};
+                const e = r.unanswered();
+                r.pending = own;
                 r.redo = line;
                 return e;
             };
@@ -212,12 +230,12 @@ pub const Reader = struct {
                 e.reasoning = sv(l.reasoning_content);
                 const tc = l.tool_calls orelse &.{};
                 r.calls = r.fba.allocator().alloc(Call, tc.len) catch &.{};
-                for (r.calls, 0..) |*c, i| c.* = .{ .name = r.oneLine(tc[i].function.name.v), .args = tc[i].function.arguments.v };
+                for (r.calls, 0..) |*c, i| c.* = .{ .name = r.oneLine(tc[i].function.name.v), .args = tc[i].function.arguments.v, .id = tc[i].id.v };
                 r.next_call = 0;
                 e.calls = r.calls;
             } else if (want[0] == 't') {
                 e.kind = .tool;
-                if (r.next_call < r.calls.len) {
+                if (at != null) {
                     e.name = r.calls[r.next_call].name;
                     e.args = r.calls[r.next_call].args;
                     r.next_call += 1;
@@ -230,6 +248,12 @@ pub const Reader = struct {
             }
             return e;
         }
+    }
+
+    fn answers(r: *const Reader, id: []const u8) ?usize {
+        if (r.next_call >= r.calls.len) return null;
+        for (r.calls[r.next_call..], r.next_call..) |c, i| if (std.mem.eql(u8, c.id, id)) return i;
+        return if (id.len == 0 or r.calls[r.next_call].id.len == 0) r.next_call else null;
     }
 
     /// A tool's name as the model wrote it, on one line when the caller prints text.
@@ -1603,7 +1627,7 @@ fn across(o: *Buf, folder: []const u8, f: Filter, opts: Opts, repeats: bool) u8 
 
 fn screenWidth() usize {
     const named = if (sys.getenv("COLUMNS")) |v| std.fmt.parseInt(usize, v, 10) catch 0 else 0;
-    return std.math.clamp(if (named > 0) named else sys.termCols(), 60, 400);
+    return std.math.clamp(if (named > 0) named else sys.termCols(), 30, 400);
 }
 
 pub fn main(argv: []const [*:0]const u8) u8 {
@@ -1708,7 +1732,11 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         }
         if (!file.read(p)) return fail("cannot read {s}", .{p});
         if (view) |v| {
-            if (v == .review and !f.json) o.print("review of {s}\n\n", .{nm});
+            if (v == .review and !f.json) {
+                o.print("review of {s}\n", .{nm});
+                review.fold(&o, 0, opts.width);
+                o.byte('\n');
+            }
             review.render(&o, file.text.items(), v, opts, f.json);
             flush(&o, true);
             return 0;

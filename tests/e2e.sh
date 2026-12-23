@@ -3717,13 +3717,13 @@ HH:MM:SS     5 TOOK bash   ok*       bash a.sh | cat
 HH:MM:SS     6 TOOK bash   exit 127* echo x >made.txt; nosuchtool-e2e
 HH:MM:SS     7 TOOK bash   ok        bash a.sh
 HH:MM:SS     8 TOOK write  ok        last.txt
-* a pipe or several commands: only the last one'\''s exit code is known'
+* the exit code may be only a part'\''s (a pipe, several commands, a nested one)'
 [ "$got" = "$want" ] && ok "awl log SESSION --calls: a row a call; a pipe's exit code is marked" || bad "awl log --calls" "$(diff <(echo "$want") <(echo "$got"))"
 got=$(rv 1 --review | sed -E 's/after [0-9.]+m?s of/after TOOK of/' | sed -n '3,/^Instructions/p')
 want="Ended           with the model's answer, after TOOK of work
-Files changed   2 with write or edit: last.txt, a.sh
+Files changed   2 with write or edit: last.txt, a.sh; more by 1 command
 Ran after that  no command
-Failed          3 of 5 commands
+Failed          3 of 5 commands; 1 ok only by the last part
 Work            1 prompt, 8 tool calls, 3 model requests
 Tokens
 Files changed
@@ -3736,7 +3736,7 @@ Files changed
 
 Instructions"
 got=$(sed '/^Tokens/{s/ .*//;n;d;}' <<<"$got")
-[ "$got" = "$want" ] && rv 1 --review | grep -q '^  1x failed again the same way, .* most: bash a.sh$' && ok "awl log SESSION --review: how it ended, what ran after the last change to each file, and what failed again" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
+[ "$got" = "$want" ] && rv 1 --review | grep -q '^  1x failed again with the same output, .* most: bash a.sh$' && ok "awl log SESSION --review: how it ended, what ran after the last change to each file, and what failed again" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
 wide=$(XDG_STATE_HOME=$W/rv/state COLUMNS=200 "$AWL" log 1 --instructions)
 narrow=$(rv 1 --instructions)
 [ "${#wide}" -gt "${#narrow}" ] || grep -q "${W}/rv/proj/AGENTS.md" <<<"$narrow" && ! grep -q $'\e' <<<"$wide" && ok "awl log lists use the width there is; no escapes in a pipe" || bad "awl log width" "$wide"
@@ -3765,8 +3765,8 @@ serve "$W/rv.json"
 rm -f "$W"/rv/proj/api/*.txt "$W/rv/proj/api/a.sh"
 rvrun off state2
 stop
-grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | tail -1)
-[ "$got" = "not recorded: files changed by commands" ] && ok "awl -p takes no trees by itself; the review says what it does not know" || bad "review without trees" "$got"
+grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | grep '^Files changed  ')
+[ "$got" = "Files changed   2 with write or edit: last.txt, a.sh; by 5 commands: not known" ] && ok "awl -p takes no trees by itself; the review says what it does not know" || bad "review without trees" "$got"
 got=$(for a in "--review" "1 --calls --files" "1 --calls --repeats" "--approvals --repeats" "--repeats /nonexistent"; do
   # shellcheck disable=SC2086
   rv $a
@@ -3783,6 +3783,44 @@ awl log: one at a time: --approvals or --repeats
 awl log: /nonexistent is not a folder of session files (awl log --repeats DIR)
 2'
 [ "$got" = "$want" ] && ok "awl log: the new options, used wrongly: one line that says what is wrong, exit 2" || bad "awl log new options" "$(diff <(echo "$want") <(echo "$got"))"
+# The review never says less went wrong than the file shows: awl killed while a command runs, a job that fails
+# in the background, exit codes that are only a part's; a session's paths are never waited for.
+mkdir -p "$W/rk/proj"
+echo '[{"content":"","tool_calls":[{"name":"bash","arguments":{"command":"echo ran >side.txt; sleep 3'$$'.5"}}]},{"content":"never"}]' >"$W/rk.json"
+serve "$W/rk.json"
+(cd "$W/rk/proj" && XDG_STATE_HOME=$W/rk/state AWL_SANDBOX=off exec "$AWL" -p go >/dev/null 2>&1 </dev/null) &
+rkpid=$!
+for _ in $(seq 100); do [ -s "$W/rk/proj/side.txt" ] && break; sleep 0.05; done
+kill -9 "$rkpid"
+wait "$rkpid" 2>/dev/null
+pkill -f "^sleep 3$$.5\$"
+stop
+rk() { XDG_STATE_HOME=$W/rk/$1 COLUMNS=${3:-200} TZ=UTC NO_COLOR=1 timeout 5 "$AWL" log 1 "$2" 2>&1; }
+got=$(rk state --review)
+[ "$(cat "$W/rk/proj/side.txt")" = ran ] && grep -qx 'Failed          none known of 1 command; 1 started, no result recorded, may have had effects' <<<"$got" && ! grep -q 'no command ran' <<<"$got" && grep -q '^Ended           no end recorded: awl was stopped, or is still running$' <<<"$got" && ok "awl log --review: a command running when awl was killed is started, with no result recorded" || bad "review after kill -9" "$got"
+echo '[{"content":"","tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; exit 3","background":true}},{"name":"bash","arguments":{"command":"set -e; false | cat"}},{"name":"bash","arguments":{"command":"(cd / && false | cat)"}}]},{"content":"wait"},{"content":"done"}]' >"$W/rk.json"
+serve "$W/rk.json"
+(cd "$W/rk/proj" && XDG_STATE_HOME=$W/rk/job AWL_SANDBOX=off "$AWL" -p go >/dev/null 2>&1)
+stop
+got=$(rk job --review)
+grep -qx 'Failed          1 of 3 commands; 2 ok only by the last part' <<<"$got" && grep -qx '  1 command failed, #1, last part job exit 3: sleep 0.3; exit 3' <<<"$got" && ok "awl log --review: a background job that ended with code 3 is a failed command, and a pipe under set -e or in ( ) is ok only by its last part" || bad "review: background job, partial exit codes" "$got"
+got=$(for w in 30 44 60; do for v in --review --calls --files --instructions; do rk job $v $w | awk -v w=$w -v v=$v '{ gsub(/…/, "."); if (length($0) > w) print w, v, $0 }'; done; done)
+[ -z "$got" ] && [ "$(rk job --review 30 | wc -l)" -gt 30 ] && ok "awl log: the review and the lists fit 30, 44 and 60 columns" || bad "review width" "$got"
+mkdir -p "$W/rk/fifo/awl/sessions"
+mkfifo "$W/rk/pipe"
+python3 - "$W/rk" <<'EOF'
+import json, sys
+d = sys.argv[1]
+item = lambda f: {"as": "agents", "file": f, "bytes": 5, "state": "sent", "hash": "00"}
+rec = {"awl": "start", "t": "2026-12-12T10:00:00.000Z", "how": "new", "instructions": [item(d + "/pipe"), item("/dev/zero"), item(d), item(d + "/gone")]}
+bad = '{"awl":"start","t":"2026-12-12T10:00:01.000Z","how":"resume","instructions":[{},{"as":"x","bytes":no},{"file":"/y}]}'
+c = lambda r: json.dumps(r, separators=(",", ":"))
+open(d + "/fifo/awl/sessions/20261212-100000-1.jsonl", "w").write(c({"awl": "0.5.0", "model": "m", "cwd": "/p"}) + "\n" + c(rec) + "\n" + bad + "\n")
+EOF
+got=$(rk fifo --instructions; echo "$?")
+[ "$(grep -c '(cannot be read now)$' <<<"$got")" = 3 ] && grep -q '/gone (not there now)$' <<<"$got" && [ "${got##*$'\n'}" = 0 ] && ok "awl log --instructions: a FIFO, a device or a folder named by a session is not opened to wait on" || bad "instructions: a FIFO" "$got"
+XDG_STATE_HOME=$W/rk/fifo timeout 5 "$AWL" log 1 --instructions --json >"$W/rk/i.json"
+python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert [x["state"] for x in r if x["type"] == "instruction"] == ["sent"] * 4 + [None] * 3, r' "$W/rk/i.json" && ok "awl log --instructions --json: a damaged record is an object with state null" || bad "instructions --json: a damaged record" "$(cat "$W/rk/i.json")"
 
 # 8e5d. a session file from before records still lists, shows (times unknown) and resumes
 mkdir -p "$W/old/state/awl/sessions" "$W/old/proj"
