@@ -161,14 +161,50 @@ for w, label in (32768, "32K"), (131072, "128K"), (524288, "512K"):
     burst(f"{label}: a refusal in other words", w, reads(16), refuse=UNKNOWN)
 
 
+def deep(i, depth=8):
+    """An object in an object, `depth` times."""
+    return {f"{PROSE[i % 40:][:9].strip()}": deep(i + 1, depth - 1), "size": i} if depth else {"name": f"leaf {i}", "ok": True}
+
+
+PADDED = {
+    "JSON indented 8 levels deep": lambda i: json.dumps(deep(i), indent=4) + ",\n",
+    "a log padded to columns": lambda i: f"{'2026-12-23 11:%02d:%02d' % (i // 60 % 60, i % 60):<24}{'INFO' if i % 5 else 'WARNING':<12}{'[worker]':<20}{PROSE[i % 40:][:i % 23 + 9]:<48}{i * 31 % 9973:>10}\n",
+    "a table sqlite3 prints": lambda i: f"| {i:<8} | {PROSE[i % 40:][:i % 17 + 5]:<40} | {'open' if i % 3 else 'closed':<10} |\n+{'-' * 10}+{'-' * 42}+{'-' * 12}+\n",
+}
+
+
+@check("text that is mostly blanks or lines: 16 reads in one reply that take 128K from 15% to 80% are no reason for a fresh context")
+def padded():
+    w, probe = 131072, ("--words", "1")
+    for kind, row in PADDED.items():
+        d = tempfile.mkdtemp(dir=W)
+        os.mkdir(f"{d}/p")
+        k, n = 0, 0
+        for size in 20000, None:  # a probe of 20,000 bytes a result says how many bytes take it to 80%
+            for i in range(16):
+                with open(f"{d}/p/t{i}.txt", "w") as f:
+                    while f.tell() < (size or n):
+                        k += 1
+                        f.write(row(k))
+            open(f"{d}/p/code.txt", "w").write("".join(f"    if (item.{PROSE[i % 40:][:5].strip()} > limit) return error.TooLong; // see {i}\n" for i in range(900)))
+            turns = [{"tool_calls": [call("read", path="code.txt", limit=2000)]}, {"tool_calls": [call("read", path=f"t{i}.txt", limit=2000) for i in range(16)]}] + END
+            r = Run(turns, 1 << 20 if size else w, d=d, server=probe)
+            yield r
+            a, b = (q["_tokens"] for q in r.reqs[1:3])
+            n = min(62000, int((w * 0.8 - a) * 20000 / (b - a))) if size else 0
+        held(r)
+        assert 0.1 < a / w < 0.2 and b / w > 0.76, (kind, a / w, b / w)
+        assert not r.fresh and "left out here" not in json.dumps(r.reqs[-1]["messages"]), (kind, a / w, b / w)
+
+
 @check("the first reply of a run is a burst: what fits goes in, whole results first, and a call after it stays whole")
 def first():
     r = Run([{"tool_calls": reads(4)["tool_calls"] + [call("bash", command="echo SMALL-ONE")]}] + END, 32768)
     yield r
     held(r)
     t = r.tools(1)
-    assert t[0].startswith("1→r0 00000 the quick brown fox") and "left out here" in t[0] and len(t[0]) > 20000, (len(t[0]), t[0][:60])
-    assert all("left out here" in x and len(x) < 1200 for x in t[1:4]), [len(x) for x in t]
+    assert t[0].startswith("1→r0 00000 the quick brown fox") and "left out here" not in t[0] and len(t[0]) > 63000, (len(t[0]), t[0][:60])
+    assert all("left out here" in x for x in t[1:4]) and len(t[1]) < 20000 and max(len(t[2]), len(t[3])) < 1200, [len(x) for x in t]
     assert t[4].startswith("SMALL-ONE\n[time "), t[4]
 
 
@@ -215,8 +251,8 @@ def figure():
     held(r)
     f = [int(re.search(r"context (\d+)(k?) of 131k\]$", x).group(1)) for x in r.tools(2)]
     sent = [q["_tokens"] // 1000 for q in r.reqs]
-    assert sent[1] <= f[0] <= sent[1] * 3 // 2, (f, sent)
-    assert f[1] < f[2] and sent[2] <= f[2] <= sent[2] * 3 // 2, (f, sent)
+    assert abs(f[0] - sent[1]) <= sent[1] / 10, (f, sent)
+    assert f[1] < f[2] and abs(f[2] - sent[2]) <= sent[2] / 10, (f, sent)
 
 
 @check("after a fresh context the figures are the fresh context's")

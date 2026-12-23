@@ -12,6 +12,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   the fresh context came without those results, or the run failed when awl did not know the refusal's words. Now
   awl estimates results as they arrive and makes room before it sends. The fresh context keeps the newest
   results; what does not fit is cut in the middle, and the result says where the rest is.
+  The estimate counts words, digits and signs, not bytes, so deeply indented JSON, padded logs and tables do not
+  start a fresh context early (docs/development.md, Token estimates).
 - The `context X of Y` after a tool result includes that result. It showed the count from before the step's calls.
 - One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
 - A resumed session starts from the server's last count, which its file has; it started from bytes / 4. A count that

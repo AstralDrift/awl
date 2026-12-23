@@ -659,38 +659,78 @@ fn recountImages() void {
     last_count = 0;
 }
 
-const Size = struct { bytes: usize = 0, images: usize = 0, dense: usize = 0, reasoning: usize = 0 };
+const Size = struct { bytes: usize = 0, words: usize = 0, images: usize = 0, reasoning: usize = 0 };
 var history = Size{};
 
 fn plus(a: Size, b: Size) Size {
-    return .{ .bytes = a.bytes + b.bytes, .images = a.images + b.images, .dense = a.dense + b.dense, .reasoning = a.reasoning + b.reasoning };
+    return .{ .bytes = a.bytes + b.bytes, .words = a.words + b.words, .images = a.images + b.images, .reasoning = a.reasoning + b.reasoning };
 }
 
 fn minus(a: Size, b: Size) Size {
-    return .{ .bytes = a.bytes -| b.bytes, .images = a.images -| b.images, .dense = a.dense -| b.dense, .reasoning = a.reasoning -| b.reasoning };
+    return .{ .bytes = a.bytes -| b.bytes, .words = a.words -| b.words, .images = a.images -| b.images, .reasoning = a.reasoning -| b.reasoning };
 }
 
-fn isDense(c: u8) bool {
-    return std.ascii.isDigit(c) or std.ascii.isUpper(c);
+const Words = struct {
+    kind: enum { none, lower, upper, digit, wide, blank, sign } = .none,
+    len: usize = 0,
+    last: u8 = 0,
+    same: usize = 0,
+
+    fn next(w: *Words, c: u8, sign: bool) usize {
+        const was = w.kind;
+        w.kind = if (sign) .sign else switch (c) {
+            'a'...'z' => .lower,
+            'A'...'Z' => .upper,
+            '0'...'9' => .digit,
+            ' ' => .blank,
+            0x80...0xff => .wide,
+            else => .sign,
+        };
+        const on = w.kind == was or (w.kind == .lower and was == .upper);
+        w.same = if (on and c == w.last) w.same + 1 else 1;
+        w.last = c;
+        if (w.kind == .blank) return @intFromBool(w.same == 2 or w.same % 32 == 0);
+        if (w.kind == .sign and w.same > 1) return @intFromBool(w.same % 32 == 0);
+        w.len = if (on) w.len + 1 else 1;
+        const most: usize = switch (w.kind) {
+            .lower, .upper => 8,
+            .wide => 3,
+            .sign => 2,
+            else => 1,
+        };
+        return @intFromBool((w.len - 1) % most == 0);
+    }
+};
+
+fn wordsIn(text: []const u8, json: bool) usize {
+    var w = Words{};
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const escape = json and text[i] == '\\' and i + 1 < text.len;
+        if (escape) i += 1;
+        n += w.next(text[i], escape);
+    }
+    return n;
 }
 
 const reasoning_key = ",\"reasoning_content\":\"";
 
 fn sizeOf(json: []const u8) Size {
     const r = image.urlBytes(json);
-    var s = Size{ .bytes = json.len - r.bytes, .images = r.n };
-    if (r.n > 0) return s;
-    for (json) |c| s.dense += @intFromBool(isDense(c));
+    const bytes = json.len - r.bytes;
+    if (r.n > 0) return .{ .bytes = bytes, .words = bytes / 4, .images = r.n };
+    var s = Size{ .bytes = bytes, .words = wordsIn(json, true) };
     if (!std.mem.startsWith(u8, json, "{\"role\":\"assistant\"")) return s;
     const from = (std.mem.indexOf(u8, json, reasoning_key) orelse return s) + reasoning_key.len;
     var i = from;
     while (i < json.len and json[i] != '"') i += if (json[i] == '\\') 2 else 1;
-    s.reasoning = @min(i, json.len) - from;
+    s.reasoning = wordsIn(json[from..@min(i, json.len)], true);
     return s;
 }
 
 fn weight(s: Size) usize {
-    return s.bytes + s.images * image.est_bytes + 3 * s.dense;
+    return s.words + s.images * image.est_bytes / 4;
 }
 
 fn shrunkBy(cut: Size) void {
@@ -705,7 +745,7 @@ var never_counts = false;
 var last_count: u64 = 0;
 
 fn takeCount(prompt: u64, s: Size) bool {
-    if (prompt == 0 or prompt +| newTokens(.{ .bytes = s.reasoning }) < last_count / 2) return false;
+    if (prompt == 0 or prompt +| newTokens(.{ .words = s.reasoning }) < last_count / 2) return false;
     seen_rate = .{ .tokens = prompt, .weight = weight(s) };
     last_count = prompt;
     return true;
@@ -717,28 +757,16 @@ fn likely(s: Size) u64 {
 }
 
 fn newRate() u64 {
-    const r = seen_rate orelse return 250;
-    return std.math.lossyCast(u64, std.math.clamp(@as(u128, r.tokens) * 1200 / r.weight, 280, 600));
-}
-
-fn cost(c: u8, rate: u64) u64 {
-    return if (seen_rate != null and isDense(c)) @min(rate * 4, 1200) else rate;
-}
-
-fn textCost(text: []const u8) u64 {
-    const rate = newRate();
-    var n: u64 = 0;
-    for (text) |c| n += escaped(c) * cost(c, rate);
-    return n;
+    const r = seen_rate orelse return 1000;
+    return std.math.lossyCast(u64, std.math.clamp(@as(u128, r.tokens) * 1000 / r.weight, 800, 3000));
 }
 
 fn textTokens(text: []const u8) u64 {
-    return textCost(text) / 1000;
+    return wordsIn(text, false) * newRate() / 1000;
 }
 
 fn newTokens(s: Size) u64 {
-    const rate = newRate();
-    return ((s.bytes -| s.dense) * rate + s.dense * cost('0', rate)) / 1000 + s.images * image.est_bytes / 4;
+    return s.words * newRate() / 1000 + s.images * image.est_bytes / 4;
 }
 
 fn msgTokens(m: []const u8) u64 {
@@ -1242,14 +1270,6 @@ pub fn subShare(k: usize) u64 {
     return @max((budgetLeft() -| reserve()) / (k + 1), 1);
 }
 
-fn escaped(c: u8) usize {
-    return switch (c) {
-        '"', '\\', '\n', '\r', '\t' => 2,
-        0...8, 11, 12, 14...0x1f, 0x7f => 6,
-        else => if (c < 0x80) 1 else 3, // a byte that is not UTF-8 becomes three
-    };
-}
-
 /// Cut a tool result that would leave no room for the final report (`calls`: results still to come, this one
 /// included). Only the last step before it has one to cut: budgetRoom keeps step_results for each.
 fn cutResult(o: *Buf, calls: usize) usize {
@@ -1260,7 +1280,11 @@ fn cutResult(o: *Buf, calls: usize) usize {
     var used: u64 = 0;
     var i: usize = 0;
     for (o.items()) |c| {
-        used += escaped(c);
+        used += switch (c) {
+            '"', '\\', '\n', '\r', '\t' => 2,
+            0...8, 11, 12, 14...0x1f, 0x7f => 6,
+            else => if (c < 0x80) 1 else 3, // a byte that is not UTF-8 becomes three
+        };
         if (used > room) break;
         i += 1;
     } else return o.len;
@@ -2199,7 +2223,7 @@ fn fitCap(prompt_bytes: usize, with_msgs: bool, tail: []const u8) void {
     if (cap_max == 0) return;
     const w = window();
     if (w == 0) return setCap(cap_max);
-    const prompt = if (seen_rate == null) prompt_bytes / @as(usize, if (never_counts) 3 else 2) else if (!with_msgs) likely(plus(sizeOf(head.items()), sizeOf(tail))) *| 6 / 5 else ctxTokens() +| tally.guessed / 5;
+    const prompt = if (seen_rate == null) prompt_bytes / @as(usize, if (never_counts) 3 else 2) else if (!with_msgs) likely(plus(sizeOf(head.items()), sizeOf(tail))) *| 5 / 4 else ctxTokens() +| newTokens(minus(history, tally.base)) / 4 +| tally.guessed / 5;
     setCap(@min(cap_max, @max(w -| (prompt +| margin(w)), leastReply(w))));
 }
 
@@ -3156,7 +3180,7 @@ fn refit(most: u64) void {
         var b = Buf.init(t.len + 2048);
         defer b.free();
         if (need > least + room) {
-            r.cut = cutMiddle(&b, t[0..foot], (least + room) * 1000 -| (textCost(t[foot..]) + 128 * newRate()), r);
+            r.cut = cutMiddle(&b, t[0..foot], (least + room) -| (textTokens(t[foot..]) + 40 * newRate() / 1000), r);
             cuts += 1;
         } else b.add(t[0..foot]);
         refigure(&b, t[foot..]);
@@ -3192,22 +3216,23 @@ fn refigure(b: *Buf, foot: []const u8) void {
 fn cutMiddle(o: *Buf, t: []const u8, max: u64, r: session.Rec) session.Cut {
     var note = Buf.init(1024);
     defer note.free();
-    const rate = newRate();
-    const room = max -| 420 * rate;
+    const room = max * 1000 / newRate() -| 120;
     var a: usize = 0;
-    var w: u64 = 0;
+    var n: usize = 0;
+    var w = Words{};
     while (a < t.len) : (a += 1) {
-        w += escaped(t[a]) * cost(t[a], rate);
-        if (w > room / 4 * 3) break;
+        n += w.next(t[a], false);
+        if (n > room / 4 * 3) break;
     }
     const nl_a = if (std.mem.lastIndexOfScalar(u8, t[0..a], '\n')) |nl| nl + 1 else 0;
     while (a > 0 and a < t.len and t[a] & 0xC0 == 0x80) a -= 1;
     if (nl_a * 2 > a) a = nl_a;
     var b = t.len;
-    w = 0;
+    n = 0;
+    w = .{};
     while (b > a) : (b -= 1) {
-        w += escaped(t[b - 1]) * cost(t[b - 1], rate);
-        if (w > room / 4) break;
+        n += w.next(t[b - 1], false);
+        if (n > room / 4) break;
     }
     const nl_b = if (std.mem.indexOfScalarPos(u8, t, b, '\n')) |nl| nl + 1 else t.len;
     while (b < t.len and t[b] & 0xC0 == 0x80) b += 1;
@@ -3239,17 +3264,17 @@ test "cutMiddle: whole lines from both ends, and where the rest is" {
     seen_rate = null;
     var o = Buf.init(1 << 20);
     defer o.free();
-    var cut = cutMiddle(&o, "one line\n" ** 200, (420 + 80) * 250, .{ .at = 11, .len = 200 });
-    try std.testing.expectEqualStrings("one line\n" ** 6 ++ "[awl: 1728 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=17, limit=194).]\n" ++ "one line\n" ** 2, o.items());
+    var cut = cutMiddle(&o, "one line\n" ** 200, 120 + 28, .{ .at = 11, .len = 200 });
+    try std.testing.expectEqualStrings("one line\n" ** 7 ++ "[awl: 1719 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=18, limit=193).]\n" ++ "one line\n" ** 2, o.items());
     var again = Buf.init(1 << 20);
     defer again.free();
-    cut = cutMiddle(&again, o.items(), (420 + 40) * 250, .{ .at = 11, .len = 200, .cut = cut });
+    cut = cutMiddle(&again, o.items(), 120 + 14, .{ .at = 11, .len = 200, .cut = cut });
     try std.testing.expectEqualStrings("one line\n" ** 3 ++ "[awl: 1764 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=14, limit=197).]\n" ++ "one line\n" ** 1, again.items());
     try std.testing.expectEqual(@as(usize, 1764), cut.gone);
     o.reset();
-    cut = cutMiddle(&o, "short\n" ++ "é" ** 4000, (420 + 800) * 250, .{});
+    cut = cutMiddle(&o, "short\n" ++ "é" ** 4000, 120 + 80, .{});
     try std.testing.expect(std.unicode.utf8ValidateSlice(o.items()));
-    try std.testing.expect(std.mem.startsWith(u8, o.items(), "short\n" ++ "é" ** 90) and std.mem.endsWith(u8, o.items(), " Run it again for a smaller part.]\n" ++ "é" ** 33));
+    try std.testing.expectEqualStrings("short\n" ++ "é" ** 87 ++ "\n[awl: 7766 bytes of this result are left out here: the context has no room for them. Run it again for a smaller part.]\n" ++ "é" ** 30, o.items());
 }
 
 test "saidWindow: the window a refusal names" {
@@ -3267,14 +3292,14 @@ test "takeCount: a sparse count, one that dropped thinking, one that collapsed, 
     }
     last_count = 0;
     seen_rate = null;
-    try std.testing.expect(!takeCount(0, .{ .bytes = 40_000 }));
-    try std.testing.expect(takeCount(1_400, .{ .bytes = 40_000 }) and takeCount(1_500, .{ .bytes = 80_000 }));
-    try std.testing.expectEqual(@as(u64, 3_000), likely(.{ .bytes = 160_000 }));
-    try std.testing.expect(takeCount(30_000, .{ .bytes = 122_000, .reasoning = 80_000 }));
-    try std.testing.expect(takeCount(10_600, .{ .bytes = 122_400, .reasoning = 80_000 }));
-    try std.testing.expect(takeCount(30_000, .{ .bytes = 122_400 }) and !takeCount(14_999, .{ .bytes = 130_000 }));
-    try std.testing.expectEqual(@as(u64, 30_000), likely(.{ .bytes = 122_400 }));
-    try std.testing.expect(takeCount(15_000, .{ .bytes = 140_000 }));
+    try std.testing.expect(!takeCount(0, .{ .words = 40_000 }));
+    try std.testing.expect(takeCount(1_400, .{ .words = 40_000 }) and takeCount(1_500, .{ .words = 80_000 }));
+    try std.testing.expectEqual(@as(u64, 3_000), likely(.{ .words = 160_000 }));
+    try std.testing.expect(takeCount(30_000, .{ .words = 122_000, .reasoning = 80_000 }));
+    try std.testing.expect(takeCount(10_600, .{ .words = 122_400, .reasoning = 80_000 }));
+    try std.testing.expect(takeCount(30_000, .{ .words = 122_400 }) and !takeCount(14_999, .{ .words = 130_000 }));
+    try std.testing.expectEqual(@as(u64, 30_000), likely(.{ .words = 122_400 }));
+    try std.testing.expect(takeCount(15_000, .{ .words = 140_000 }));
 }
 
 test "a count that falls after a rewind, a change of model or a resume (recall), or a fresh context is taken" {
@@ -3283,7 +3308,7 @@ test "a count that falls after a rewind, a change of model or a resume (recall),
     for ([_]*const fn () void{ recall, recountImages }) |f| {
         last_count = 100_000;
         f();
-        try std.testing.expect(takeCount(5_000, .{ .bytes = 20_000 }));
+        try std.testing.expect(takeCount(5_000, .{ .words = 20_000 }));
     }
     last_count = 0;
 }
@@ -3300,19 +3325,38 @@ test "message: the last one the index holds, and the count of those past it" {
     }
 }
 
-test "the estimates: bytes / 4 until a server counts, then its rate; new text: a fifth more, a digit or a capital up to a token" {
+test "the words of a text: 8 letters, a digit, two signs, a run of blanks or of one sign; JSON's escapes are one sign" {
+    for ([_]struct { []const u8, usize }{
+        .{ "the quick brown fox", 4 },
+        .{ "readFileSync(path);", 6 },
+        .{ "HTTPServer INSERT INTO", 4 },
+        .{ "internationalization", 3 },
+        .{ "2026-12-23", 10 },
+        .{ "中文字", 3 },
+        .{ "a" ++ " " ** 40 ++ "b", 4 },
+        .{ "=" ** 100, 4 },
+        .{ "+-----+-----+", 3 },
+        .{ "a\n\n\n  \"b\"", 6 },
+    }) |c| {
+        try std.testing.expectEqual(c[1], wordsIn(c[0], false));
+        var j = Buf.init(1024);
+        defer j.free();
+        bufm.str(&j, c[0]);
+        try std.testing.expectEqual(c[1], wordsIn(j.items()[1 .. j.len - 1], true));
+    }
+}
+
+test "the estimates: all of it: bytes / 4 until a server counts, then its rate; new text: a token a word, then the rate, 0.8 to 3" {
     const saved = seen_rate;
     defer seen_rate = saved;
     seen_rate = null;
-    try std.testing.expectEqual(@as(u64, 250), textTokens("7" ** 1000));
-    try std.testing.expectEqual(@as(u64, 250), likely(.{ .bytes = 1000 }));
-    seen_rate = .{ .tokens = 300, .weight = 1000 };
-    try std.testing.expectEqual(@as(u64, 300), likely(.{ .bytes = 1000 }));
-    for ([_]Rate{ .{ .tokens = 100, .weight = 1000 }, .{ .tokens = 300, .weight = 1000 }, .{ .tokens = 9000, .weight = 1000 } }, [_][2]u64{ .{ 280, 1120 }, .{ 360, 1200 }, .{ 600, 1200 } }) |r, want| {
-        seen_rate = r;
-        try std.testing.expectEqual(want[0], textTokens("a" ** 1000));
-        try std.testing.expectEqual(want[1], textTokens("7Z" ** 500));
-        try std.testing.expectEqual(want[1], msgTokens("7" ** 1000));
+    try std.testing.expectEqual(@as(u64, 1000), textTokens("7" ** 1000));
+    try std.testing.expectEqual(@as(u64, 250), likely(.{ .bytes = 1000, .words = 1000 }));
+    for ([_]u64{ 100, 1300, 9000 }, [_]u64{ 800, 1300, 3000 }) |n, want| {
+        seen_rate = .{ .tokens = n, .weight = 1000 };
+        try std.testing.expectEqual(n, likely(.{ .bytes = 1, .words = 1000 }));
+        try std.testing.expectEqual(want, textTokens("7" ** 1000));
+        try std.testing.expectEqual(want, msgTokens("7" ** 1000));
     }
 }
 

@@ -28,6 +28,8 @@ A turn with "gemini": true sends its tool calls as Gemini does (whole, no index,
 --window N counts each request's tokens itself (`count`: one per digit and capital, one per 3.5 other bytes: near the
 densest tokenizer in docs/development.md), reports that count as its usage, and refuses a
 request over N with HTTP 400 and the words of --refuse. --ctx is what the model list says, so the two can differ.
+--words 1 counts as a real tokenizer cuts: a word of 8 letters, three digits, a run of blanks or line ends, 16 signs in a row (within a
+tenth of o200k_base for code, prose, JSON at any indent, logs and tables padded with blanks; not for base64, hex or Chinese).
 --digit N counts N per digit and capital, --bpt N one token per N bytes instead; an image counts --image tokens either way. --usage 0 reports no usage,
 --usage some only in every third reply, --usage new only the tokens after what the request shares with the one before (some servers leave cached
 tokens out), and --strict 1 also refuses a request whose tokens and max_tokens together pass N.
@@ -46,7 +48,7 @@ named = [t for t in script if "for" in t]
 script = [t for t in script if "for" not in t]
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
        "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
-       "--window": "0", "--bpt": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
+       "--window": "0", "--bpt": "0", "--words": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -114,6 +116,10 @@ def count(body):
     b, images = re.subn(rb"data:image/[^\"]*", b"", b)
     if float(opt["--bpt"]):
         return int(len(b) / float(opt["--bpt"])) + images * int(opt["--image"])
+    if int(opt["--words"]):
+        t = "\n".join([json.dumps(r.get("tools"))] + [(m.get("content") or "") + json.dumps(m.get("tool_calls") or "") for m in r["messages"]])
+        return (sum((len(x) + 6) // 8 for x in re.findall(r" ?[A-Za-z]+", t)) + len(re.findall(r"[0-9]{1,3}| {2,}|\n+", t))
+                + sum((len(x) + 15) // 16 for x in re.findall(r"[^A-Za-z0-9 \n]+", t)))
     dense = len(re.findall(rb"[0-9A-Z]", b))
     return int(dense * float(opt["--digit"])) + (len(b) - dense) * 2 // 7 + images * int(opt["--image"])
 

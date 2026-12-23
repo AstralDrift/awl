@@ -76,15 +76,23 @@ it is, unless it falls under half of the last one taken although the conversatio
 that decides, live and for a resumed session). Thinking does not count as a fall, since a chat template may drop it, and
 after a fresh context, `/rewind`, `/model` or a resume the comparison starts over. A server that leaves cached tokens out
 can still look nearly empty: it refuses a request, awl takes that prompt for a window full, makes room and goes on.
-A count holds for the model that made it: after a change of model, with `/model` or `-c`, awl estimates until the new one
-has counted. After a fresh context, what is kept counts at the rate of the last
-count. The estimate for new text weighs a digit or a capital as four bytes, up to one token, and any other byte of
-the request as one, at the rate of the server's last count (0.23 to 0.5 tokens per weighed byte) and a fifth more. The
-weights come from 15 kinds of tool output (code, diffs, logs, listings,
-numbers, hex, base64, Chinese, Russian) under four tokenizers (o200k, Llama 3, Mistral's Tekken and its 32K
-SentencePiece), with the rate taken from code and docs: the estimate was 0.94 (Chinese) to 1.5 times the tokens,
-for plain columns of numbers up to 1.9 and for Russian up to 2.1. For words in capitals it is 4
-times the tokens and for `sqlite3 -box` tables of mostly blank columns 3 to 8, so a burst of those starts a fresh context early. Bytes / 3 was down to 0.36 of them for numbers and hex.
+A count holds for the model that made it: with `-c` and another model awl estimates until the new one has counted, and
+after `/model` the rate of the old model's last count stands until then, so that a smaller window is not overfilled. After
+a fresh context, what is kept counts at the rate of the last count.
+
+The estimate for new text counts words, not bytes (`Words`), since that is how a tokenizer cuts: up to 8 letters, a digit,
+3 bytes past ASCII, two signs, or a run of blanks or of one sign (one for every 32) is a word, and one blank is none. A
+word takes what the words of the last request took, 0.8 to 3 tokens. Before, every byte had a weight, and each kind of
+text that was too sparse for it brought a new weight. No weight fits: o200k takes 1.3 bytes a token in base64 and 11 in
+deeply indented JSON, 3 for `ABC` in a table and 1 in a key, and what separates them is where the words end.
+
+Measured with o200k and Tekken (Mistral) on 15 kinds of text, the rate taken from code: 0.8 to 1.3 times the tokens for
+code, prose, JSON (compact, indented, deep), logs, padded logs, `sqlite3` tables, Chinese and words in capitals; 0.65 to
+0.9 for hexdumps and base64, where a burst can pass the window: the server refuses that one request and awl
+makes room, as it does for any refusal. For columns of numbers it is 0.95 with Tekken, which gives each digit a token,
+and 1.6 with o200k, which gives three digits one: there a burst of them starts a fresh context early, from about two
+thirds of the window. A digit counts as one all the same, since many open models (Mistral, Qwen) take it so. `max_tokens` leaves
+room for a quarter more than the estimate of what is new.
 
 ## Small and light
 
