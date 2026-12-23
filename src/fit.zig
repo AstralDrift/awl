@@ -6,9 +6,9 @@ const screen = @import("screen.zig");
 const Buf = @import("buf.zig").Buf;
 
 /// One piece of `s` at `i`: how many bytes, how many columns, and what to show for it (null: as it is).
-const Piece = struct { len: usize, cols: usize, show: ?[]const u8 = null };
+pub const Piece = struct { len: usize, cols: usize, show: ?[]const u8 = null };
 
-fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
+pub fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
     const c = s[i];
     const n = if (drop) escape(s, i) else 0;
     if (n > 0) return .{ .len = n, .cols = 0, .show = "" };
@@ -29,6 +29,14 @@ fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
         // C1 controls some terminals obey, and what shows nothing or turns the text around it
         else => if (@import("ui.zig").invisible(cp)) (if (drop) .{ .len = len, .cols = 0, .show = "" } else .{ .len = len, .cols = 1, .show = " " }) else .{ .len = len, .cols = screen.cells(s[i .. i + len]) },
     };
+}
+
+pub fn spelled(s: []const u8, i: usize, b: *[16]u8) ?Piece {
+    const n = std.unicode.utf8ByteSequenceLength(s[i]) catch s.len + 1;
+    const cp: ?u21 = if (i + n > s.len) null else std.unicode.utf8Decode(s[i .. i + n]) catch null;
+    if (cp) |c| if (!@import("ui.zig").invisible(c)) return null;
+    const t_ = (if (cp) |c| std.fmt.bufPrint(b, "\\u{{{x}}}", .{c}) else std.fmt.bufPrint(b, "\\x{{{x}}}", .{s[i]})) catch unreachable;
+    return .{ .len = if (cp == null) 1 else n, .cols = t_.len, .show = t_ };
 }
 
 /// Bytes of the escape sequence at s[i] (CSI to its final byte; OSC and its like to BEL or ST; else ESC

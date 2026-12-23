@@ -44,7 +44,10 @@ jobs:
           runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" \
             --jq '.check_runs[] | "\(.name)=\(.conclusion)"')
           echo "$runs"
-          for job in "lint" "test (ubuntu-24.04)" "test (ubuntu-24.04-arm)" "sandbox (ubuntu-24.04)" "sandbox (ubuntu-24.04-arm)"; do
+          # each part of the suite by name too: tests/parts_test.sh runs this step with one job missing at a time
+          for job in "lint" "test (ubuntu-24.04)" "test (ubuntu-24.04-arm)" "sandbox (ubuntu-24.04)" "sandbox (ubuntu-24.04-arm)" \
+            "suite (ubuntu-24.04, core)" "suite (ubuntu-24.04, tui1)" "suite (ubuntu-24.04, tui2)" \
+            "suite (ubuntu-24.04-arm, core)" "suite (ubuntu-24.04-arm, tui1)" "suite (ubuntu-24.04-arm, tui2)"; do
             echo "$runs" | grep -qxF "$job=success" ||
               { echo "CI job '$job' has not passed on $SHA. Still running: wait. Never ran or was cancelled: gh workflow run ci.yml --ref $GITHUB_REF_NAME. Then re-run this workflow."; exit 1; }
           done

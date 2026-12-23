@@ -60,43 +60,63 @@ pub fn fits(rows: usize, cols: usize) bool {
     return rows >= h + 13 and cols >= w + indent.len + 2;
 }
 
-/// Frame `t` (0 ≤ t < frames; `frames` or more is the finished emblem) as h rows, each
-/// ending in "\x1b[K\n". A cell climbs the ramp from blank to its level, the top centre
-/// first; then a bright band runs down the owl.
-pub fn frame(b: *Buf, t: usize) void {
-    const g = levels();
-    for (g, 0..) |row, r| {
-        b.add(indent);
-        var cur: u8 = 0; // 0 none, 1 muted, 2 accent, 3 bright
-        for (row, 0..) |l, c| {
-            const dx = if (c > mid) c - mid else mid - c;
-            const delay = (r * 2 + dx) / 3;
-            const shown = if (t >= frames) l else @min(l, t -| delay);
-            const band = r + dx / 2; // the shimmer's diagonal: a V down from the top
-            const pos = (t -| reveal) * 2;
-            const lit = t >= reveal and t < frames and band + 2 >= pos and band <= pos;
-            const want: u8 = if (shown == 0) cur else if (lit) 3 else if (l <= 3) 1 else 2;
-            if (want != cur) {
-                b.add(switch (want) {
-                    1 => ui.muted(),
-                    2 => ui.accent(),
-                    else => ui.fg(),
-                });
-                cur = want;
-            }
-            b.byte(ramp[shown]);
+fn rowAt(b: *Buf, row: *const [w]u8, r: usize, t: usize) void {
+    b.add(indent);
+    var cur: u8 = 0; // 0 none, 1 muted, 2 accent, 3 bright
+    for (row, 0..) |l, c| {
+        const dx = if (c > mid) c - mid else mid - c;
+        const delay = (r * 2 + dx) / 3;
+        const shown = if (t >= frames) l else @min(l, t -| delay);
+        const band = r + dx / 2; // the shimmer's diagonal: a V down from the top
+        const pos = (t -| reveal) * 2;
+        const lit = t >= reveal and t < frames and band + 2 >= pos and band <= pos;
+        const want: u8 = if (shown == 0) cur else if (lit) 3 else if (l <= 3) 1 else 2;
+        if (want != cur) {
+            b.add(ui.plain());
+            b.add(switch (want) {
+                1 => ui.muted(),
+                2 => ui.accent(),
+                else => ui.fg(),
+            });
+            cur = want;
         }
-        b.add(ui.plain());
-        b.add("\x1b[K\n");
+        b.byte(ramp[shown]);
+    }
+    b.add(ui.plain());
+}
+
+pub fn print() void {
+    const g = levels();
+    var b = Buf.init(4 << 10);
+    defer b.free();
+    for (&g, 0..) |*row, r| {
+        b.truncate(0);
+        rowAt(&b, row, r, frames);
+        ui.raw(b.items());
     }
 }
 
-pub fn show() void {
-    var b = Buf.init(64 << 10);
-    defer b.free();
-    frame(&b, frames);
-    var it = std.mem.splitScalar(u8, b.items(), '\n');
-    while (it.next()) |row| if (row.len > 0) ui.raw(row[0 .. row.len - 3]); // without the "\x1b[K"
+pub fn paint(b: *Buf, t: usize, was: usize, up: usize) void {
+    const g = levels();
+    var x = Buf.init(4 << 10);
+    defer x.free();
+    var down: usize = 0;
+    var any = false;
+    for (&g, 0..) |*row, r| {
+        x.truncate(0);
+        rowAt(&x, row, r, was);
+        const n = x.len;
+        rowAt(&x, row, r, t);
+        if (std.mem.eql(u8, x.items()[0..n], x.items()[n..])) {
+            down += 1;
+            continue;
+        }
+        if (!any) b.print("\x1b[?2026h\x1b7\x1b[?25l\x1b[{d}A\r", .{up - down}) else b.print("\x1b[{d}B\r", .{down});
+        any = true;
+        b.add(x.items()[n..]);
+        down = 1;
+    }
+    if (any) b.add("\x1b8\x1b[?25h\x1b[?2026l");
 }
 
 test "the emblem is symmetric, in the ramp, and packed in half" {
@@ -116,34 +136,33 @@ test "the emblem is symmetric, in the ramp, and packed in half" {
     try std.testing.expectEqual(@as(u8, 1), g[14][mid]); // ...fading to its tip
 }
 
-test "the animation climbs to the art and ends on it" {
+test "the animation climbs to the art and ends on it; a frame writes only the rows that differ" {
     const saved = ui.color;
     defer ui.color = saved;
-    ui.color = false; // no escapes but the line ends
-    var b = Buf.init(64 << 10);
+    ui.color = false;
+    const g = levels();
+    var b = Buf.init(4 << 10);
     defer b.free();
-    frame(&b, 0);
-    try std.testing.expectEqualStrings(("  " ++ " " ** w ++ "\x1b[K\n") ** h, b.items());
-    var prev = Buf.init(64 << 10);
-    defer prev.free();
-    for (1..frames + 1) |t| { // every cell's character only climbs the ramp
-        prev.reset();
-        prev.add(b.items());
-        b.reset();
-        frame(&b, t);
-        for (prev.items(), b.items()) |a, c| {
-            const ia = std.mem.indexOfScalar(u8, ramp, a) orelse continue;
-            try std.testing.expect(std.mem.indexOfScalar(u8, ramp, c).? >= ia);
+    for (&g, 0..) |*row, r| {
+        var prev: [w + indent.len]u8 = @splat(' ');
+        for (0..frames + 1) |t| { // every cell's character only climbs the ramp
+            b.truncate(0);
+            rowAt(&b, row, r, t);
+            if (t == 0) try std.testing.expectEqualStrings(&prev, b.items());
+            for (prev, b.items()) |a, c| try std.testing.expect(std.mem.indexOfScalar(u8, ramp, c).? >= std.mem.indexOfScalar(u8, ramp, a).?);
+            @memcpy(&prev, b.items());
+            if (t >= reveal - 1) try std.testing.expectEqualStrings(art[r], std.mem.trimEnd(u8, prev[indent.len..], " "));
         }
     }
-    var it = std.mem.splitScalar(u8, b.items(), '\n');
-    for (art) |row| {
-        const got = it.next().?;
-        try std.testing.expectEqualStrings(row, std.mem.trimEnd(u8, got[2 .. got.len - 3], " "));
-    }
-    b.reset();
-    frame(&b, reveal - 1); // the climb is done before the shimmer starts
-    try std.testing.expect(std.mem.indexOf(u8, b.items(), "=@@@@%#*+=-.@.-=+*#%@@@@=") != null);
+    b.truncate(0);
+    paint(&b, 1, 0, 20);
+    try std.testing.expectEqual(@as(usize, 0), b.len);
+    paint(&b, frames, frames - 1, 20);
+    try std.testing.expectEqual(@as(usize, 0), b.len);
+    paint(&b, frames, 0, 20);
+    try std.testing.expect(std.mem.startsWith(u8, b.items(), "\x1b[?2026h\x1b7\x1b[?25l\x1b[20A\r  .#"));
+    try std.testing.expect(std.mem.endsWith(u8, b.items(), ".\x1b8\x1b[?25h\x1b[?2026l") or std.mem.endsWith(u8, b.items(), " \x1b8\x1b[?25h\x1b[?2026l"));
+    try std.testing.expectEqual(@as(usize, h - 1), std.mem.count(u8, b.items(), "\x1b[1B\r"));
 }
 
 test "fits wants room for the emblem and the text" {

@@ -17,6 +17,7 @@ VERSION = re.search(rb'\.version = "([^"]+)"', open(os.path.join(os.path.dirname
 import tempfile
 import termios
 import time
+import unicodedata
 
 import budget
 
@@ -25,12 +26,99 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 W = tempfile.mkdtemp()
 fails = 0
 os.environ["XDG_RUNTIME_DIR"] = W  # awl writes nothing to the real /run/user/UID
+# nor reads or writes the caller's settings, sessions and keys: a home of its own, and none of the caller's AWL_*
+# (e2e.sh's fake notify-send stays)
+for k in [k for k in os.environ if k.startswith("AWL_") and k != "AWL_TOOL_DIR"]:
+    del os.environ[k]
+os.environ.update(HOME=os.path.join(W, "home"), XDG_CONFIG_HOME="/nonexistent", XDG_STATE_HOME=os.path.join(W, "state"), AWL_AGY="off")
+THEME = os.path.join(W, "home/.local/state/omarchy/current/theme")
+os.makedirs(THEME)
+open(os.path.join(THEME, "colors.toml"), "w").write('accent = "#7aa2f7"\n')
 
 
 def check(name, cond, detail=""):
+    """One line, whatever the detail holds: e2e.sh shows the lines with FAIL in them, and a screen's text was cut at its first newline."""
     global fails
+    detail = repr(detail) if isinstance(detail, str) else detail
     print(("ok   " if cond else "FAIL ") + name + ("" if cond else f": {detail}"))
     fails += 0 if cond else 1
+
+
+ASKS = " Esc \x1b"  # the key of a question, as it is sent: no other row has it
+
+
+def screen(data, rows, cols):
+    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column)."""
+    g = [[" "] * cols for _ in range(rows)]
+    top = y = x = 0  # g[top:] is the window
+    saved = (0, 0)
+    s = data.decode("utf-8", "replace")
+    i = 0
+
+    def down():
+        nonlocal y, top
+        y += 1
+        if y == rows:
+            y -= 1
+            top += 1
+            g.append([" "] * cols)
+
+    while i < len(s):
+        c = s[i]
+        if c == "\x1b":
+            m = re.match(r"\x1b\[([?>0-9;]*)([A-Za-z])", s[i:]) or re.match(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)()?", s[i:])
+            i += len(m.group(0)) if m else 2
+            if not m:
+                if s[i - 1] == "7":
+                    saved = (y, x)
+                elif s[i - 1] == "8":
+                    y, x = saved
+                continue
+            if m.group(0)[1] == "]" or m.group(1)[:1] in ("?", ">"):
+                continue
+            op, n = m.group(2), int(m.group(1).split(";")[0] or 1) if m.group(2) in "ABCDG" else 0
+            if op == "A":
+                y = max(y - n, 0)
+            elif op == "B":
+                y = min(y + n, rows - 1)
+            elif op == "C":
+                x = min(x + n, cols - 1)
+            elif op == "D":
+                x = max(x - n, 0)
+            elif op == "G":
+                x = n - 1
+            elif op == "H":
+                p = [int(v or 1) for v in m.group(1).split(";")]
+                y, x = min(p[0], rows) - 1, (p[1] if len(p) > 1 else 1) - 1
+            elif op in "JK":
+                row = g[top + y]
+                row[x:] = [" "] * (cols - min(x, cols))
+                if op == "J":
+                    g[top + y + 1:] = [[" "] * cols for _ in range(rows - y - 1)]
+            continue
+        i += 1
+        if c == "\r":
+            x = 0
+        elif c == "\n":
+            down()
+        elif c >= " ":
+            wide = unicodedata.east_asian_width(c) in "WF"
+            if x + 1 + wide > cols:
+                x = 0
+                down()
+            g[top + y][x] = c
+            if wide:
+                g[top + y][x + 1] = ""
+            x += 1 + wide
+    return ["".join(r).rstrip() for r in g], (y, x)
+
+
+STATE = re.compile(r"   (WORKING|NEEDS YOU|RETRYING)\b")  # the state line of a turn that runs
+
+
+def rows_of(data, rows, cols):
+    """The rows a terminal shows after `data`, without colors."""
+    return screen(data, rows, cols)[0]
 
 
 def log_lines(path):
@@ -136,17 +224,11 @@ def requests():
 
 
 check("banner + prompt", read_until("› "), buf[-200:])
-try:
-    toml = open(os.path.expanduser("~/.local/state/omarchy/current/theme/colors.toml")).read()
-    acc = [l.split("=")[1].strip().strip('"#') for l in toml.splitlines() if l.startswith("accent")][0]
-    sgr = "\x1b[38;2;%d;%d;%dm" % (int(acc[0:2], 16), int(acc[2:4], 16), int(acc[4:6], 16))
-    check("omarchy accent color on prompt", (sgr + "› ").encode() in buf, buf[:200])
-except (OSError, IndexError):
-    print("skip theme check (no omarchy colors.toml)")
+check("omarchy accent color on prompt", "\x1b[38;2;122;162;247m › ".encode() in buf, buf[:200])
 send("hello\r")
 check("first reply", read_until("first answer"), buf[-300:])
-check("status line", read_until(" step"), buf[-300:])
-check("status line: model, time, steps, context, tokens", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx 0\.1k · ↑\d+ ↓\d+ · \d+ KB".encode(), buf) is not None, buf[-200:])
+check("closing line", read_until("done"), buf[-300:])
+check("closing line: how it ended, a rule, the time, all in 79 columns", re.fullmatch(r"   ── done ─+( +\d\.\ds)?", next((l for l in rows_of(buf, 24, 80) if "done" in l), "").rstrip()) is not None, rows_of(buf, 24, 80))
 
 send("again\r")
 check("second reply", read_until("second answer"), buf[-300:])
@@ -172,7 +254,7 @@ time.sleep(0.5)
 buf = b""
 t0 = time.time()
 send("\x03")
-got = read_until("interrupted", 2)
+got = read_until("STOPPED", 2)
 dt = (time.time() - t0) * 1000
 check(f"ctrl-c during stream ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 # Idle is the terminal title without a mark, written when the turn is over. Not "› ": the busy
@@ -192,7 +274,7 @@ was = sleeping()
 buf = b""
 t0 = time.time()
 send("\x03")
-got = read_until("interrupted", 2)
+got = read_until("STOPPED", 2)
 dt = (time.time() - t0) * 1000
 check(f"ctrl-c during tool ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 time.sleep(0.2)
@@ -214,16 +296,16 @@ send("also check docs\r")
 check("steered reply", read_until("steered ok", 5), buf[-300:])
 m = requests()[-1]["messages"]
 check("queued message sent after the tool result", m[-1] == {"role": "user", "content": "also check docs"} and m[-2]["role"] == "tool", [x["role"] for x in m[-3:]])
-check("live line with timer", "⋯ 1s".encode() in buf, buf[-400:])
+check("state line: a chip, the step, a rule, the time", any(re.fullmatch(r"   WORKING  step \d ─+ +1s", l) for l in rows_of(buf, 200, 80)) or re.search(r" WORKING .*?step \d .*?─ *\S* +1s", re.sub(r"\x1b\[[0-9;]*m", "", buf.decode(errors="replace"))), buf[-400:])
 check("queued count shown", b"1 queued" in buf, buf[-400:])
-check("queued message echoed", "› \x1b[0malso check docs".encode() in buf or b"also check docs\n" in buf.replace(b"\r", b""), buf[-400:])
+check("queued message echoed", "▌  also check docs" in rows_of(buf, 200, 80), buf[-400:])
 
 # edit shows a diff; **bold** renders as bold
 open(os.path.join(W, "f.txt"), "w").write("alpha\nbeta\ngamma\n")
 buf = b""
 send("edit it\r")
-check("edit reply", read_until("edit", 5) and read_until("\x1b[1mdone\x1b[22m", 5), buf[-300:])
-check("diff lines", b"- beta" in buf and b"+ BETA" in buf, buf[-400:])
+check("edit reply", read_until("edit", 5) and read_until("\x1b[0;1mdone\x1b[0m", 5), buf[-300:])
+check("diff lines", all(x in rows_of(buf, 200, 80) for x in ("      1   alpha", "      2 - beta", "      2 + BETA", "      3   gamma")), rows_of(buf, 200, 80)[:20])
 check("edit applied", open(os.path.join(W, "f.txt")).read() == "alpha\nBETA\ngamma\n")
 
 # Esc interrupts; text typed but not sent comes back in the prompt
@@ -234,7 +316,7 @@ time.sleep(0.3)
 buf = b""
 t0 = time.time()
 send("\x1b")
-got = read_until("interrupted", 2)
+got = read_until("STOPPED", 2)
 dt = (time.time() - t0) * 1000
 check(f"esc interrupts ({dt:.0f} ms)", got and dt < 700, buf[-200:])
 check("draft back in the prompt", read_until("\x1b[?2004h", 3) and read_until("half typed", 2), buf[-200:])
@@ -261,7 +343,7 @@ check("tall paste sent whole", got == rows + "tail", repr(got[:80]) + " ... " + 
 import base64
 buf = b""
 send("/copy\r")
-check("/copy emits OSC 52", read_until("copied 1 lines", 2) and b"\x1b]52;c;" + base64.b64encode(b"pasted ok") + b"\x07" in buf, buf[-200:])
+check("/copy emits OSC 52", read_until("copied 1 line", 2) and b"\x1b]52;c;" + base64.b64encode(b"pasted ok") + b"\x07" in buf, buf[-200:])
 buf = b""
 send("/expand\r")
 check("/expand shows the last tool output", read_until("+ BETA", 2) or read_until("edited", 2), buf[-200:])
@@ -401,7 +483,7 @@ def safety():
     check("mode set", until("mode: Supervised"))
     out[0] = b""
     os.write(fd3, b"change it\r")
-    check("ask: diff shown before the question", until("allow? y/n") and out[0].find(b"- one") < out[0].find(b"allow?"), out[0][-200:])
+    check("ask: diff shown before the question", until(ASKS) and out[0].find(b"- one") < out[0].find(ASKS.encode()), out[0][-200:])
     os.write(fd3, b"n")
     check("ask: declined", until("ok declined") and open(g).read() == "one\n", out[0][-200:])
     m = reqs()[-1]["messages"]
@@ -409,7 +491,7 @@ def safety():
     check("mode change told to the model", m[1]["content"].startswith("[Mode is now supervised"), m[1]["content"][:60])
     out[0] = b""
     os.write(fd3, b"again\r")
-    until("allow? y/n")
+    until(ASKS)
     os.write(fd3, b"y")
     check("ask: allowed edit applied", until("applied") and open(g).read() == "ONE\n", out[0][-200:])
     time.sleep(0.3)
@@ -508,14 +590,14 @@ def lockdown():
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
     os.write(f8, b"fetch\r")
-    asked = until("allow? y/n")
-    check("network: asked in auto mode, y/n only", asked and b"a = all" not in out[0].split(b"wants the network")[-1], out[0][-200:])
+    asked = until(ASKS)
+    check("network: asked in auto mode, y/n only", asked and b"allow every" not in out[0], out[0][-200:])
     os.write(f8, b"n")
     check("network: declined, nothing reached", until("net declined") and "REACHED" not in last_tool(), last_tool()[:200])
     time.sleep(0.3)
     out[0] = b""
     os.write(f8, b"again\r")
-    until("allow? y/n")
+    until(ASKS)
     os.write(f8, b"y")
     until("net used")
     t = last_tool()
@@ -525,11 +607,11 @@ def lockdown():
     os.write(f8, b"without\r")
     until("no net")
     t = last_tool()
-    check("network: without the flag nothing reaches the host", "REACHED-000" in t and b"allow?" not in out[0], t[:200])
+    check("network: without the flag nothing reaches the host", "REACHED-000" in t and ASKS.encode() not in out[0], t[:200])
     time.sleep(0.3)
     out[0] = b""
     os.write(f8, b"plant\r")
-    check("AGENTS.md: asked in auto mode", until("allow? y/n"), out[0][-200:])
+    check("AGENTS.md: asked in auto mode", until(ASKS), out[0][-200:])
     os.write(f8, b"a")  # "all" is not an answer here
     time.sleep(0.3)
     os.write(f8, b"n")
@@ -537,7 +619,7 @@ def lockdown():
     time.sleep(0.3)
     out[0] = b""
     os.write(f8, b"update\r")
-    until("allow? y/n")
+    until(ASKS)
     os.write(f8, b"y")
     check("AGENTS.md: allowed, written", until("agents written") and open(agents).read() == "# rules v2\n", open(agents).read() + " | " + last_tool()[:200])
     os.kill(p8, signal.SIGKILL)
@@ -586,16 +668,16 @@ def mcp_approval():
         return [x for x in msgs if x["role"] == "tool"][-1]["content"]
     until("\u203a ")
     os.write(f9, b"go\r")
-    asked = until("allow? y/n")
+    asked = until(ASKS)
     q = out[0].split(b"outside the sandbox")[-1]
-    check("mcp: a call asks in Auto mode, y/n only, and shows the tool and its arguments", asked and b"a = all" not in q and b"p = always" not in q and b'fx__echo {"x": 7}' in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]), out[0][-300:])
+    check("mcp: a call asks in Auto mode, y/n only, and shows the tool and its arguments", asked and b"allow every" not in q and b'fx__echo {"x": 7}' in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]), out[0][-300:])
     time.sleep(0.6)
     os.write(f9, b"n")
     check("mcp: declined, the server never got the call", until("mcp declined") and "declined this MCP call" in last_tool() and "tools/call" not in open(calls).read(), last_tool()[:200])
     time.sleep(0.3)
     out[0] = b""
     os.write(f9, b"again\r")
-    until("allow? y/n")
+    until(ASKS)
     time.sleep(0.6)
     os.write(f9, b"y")
     check("mcp: allowed, the call ran", until("mcp used") and last_tool().startswith('echo: {"x": 8}'), last_tool()[:200])
@@ -645,7 +727,7 @@ def permission_modes():
             os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE=mode, XDG_STATE_HOME=state))
         out = b""
         end = time.time() + 5
-        named = ("\u00b7 " + name + " \u00b7 view normal\r").encode()
+        named = ("   fake-model \u00b7 " + name + "\r").encode()
         # the prompt, then the status line under it: drawn after the prompt, so reading only up to the
         # prompt missed it on a busy runner
         while not (b"\xe2\x80\xba " in out and named in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)) and time.time() < end:
@@ -667,7 +749,7 @@ def permission_modes():
                     out += os.read(f, 65536)
                 except OSError:
                     break
-            n = out.count(b"allow? y/n")
+            n = out.count(ASKS.encode())
             if n > seen:
                 seen = n
                 asked += 1
@@ -756,7 +838,7 @@ def mode_key_and_network():
     check("Shift-Tab: Plan -> Supervised", shift_tab("Supervised"), out[0][-200:])
     out[0] = b""
     os.write(f, b"run\r")
-    check("Shift-Tab: the next bash call asks", until("allow? y/n"), out[0][-300:])
+    check("Shift-Tab: the next bash call asks", until(ASKS), out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
     time.sleep(0.3)
@@ -766,7 +848,7 @@ def mode_key_and_network():
     os.write(f, b"mid\r")
     until("sleep 1.5")
     os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
-    check("Shift-Tab mid-turn: the following call asks", until("allow? y/n", 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
+    check("Shift-Tab mid-turn: the following call asks", until(ASKS, 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
     time.sleep(0.3)
@@ -777,19 +859,19 @@ def mode_key_and_network():
     until("Auto", 2)
     until("never", 0.6)  # the status line is drawn after the note
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("/network on: said, and the status line shows it", said and "Auto \u00b7 view normal \u00b7 network on".encode() in plain, plain[-300:])
+    check("/network on: said, and the status line shows it", said and "Auto \u00b7 network on".encode() in plain, plain[-300:])
     out[0] = b""
     os.write(f, b"net\r")
     until("net ok")
     t = last_tool()
-    check("/network on: a bash call reaches the host without asking", re.search(r"REACHED-[1-5]", t) is not None and b"allow?" not in out[0], t[:200])
+    check("/network on: a bash call reaches the host without asking", re.search(r"REACHED-[1-5]", t) is not None and ASKS.encode() not in out[0], t[:200])
     um = [x for x in [json.loads(l) for l in log_lines(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
     check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
     time.sleep(0.3)
     shift_tab("Plan")
     out[0] = b""
     os.write(f, b"plan\r")
-    until("allow? y/n")
+    until(ASKS)
     os.write(f, b"y")
     until("plan ok")
     t = last_tool()
@@ -962,7 +1044,7 @@ def quota_then_drop():
     got = until(f, "recovered")
     later = out[0].split(b"again")[-1]
     check("... and a later dropped connection is retried, not called a spent quota",
-          got and b"retry 1/5 in 1.0 s" in later and b"used up" not in later, later[-300:])
+          got and b"try 2 of 6 in 1s" in later and b"answered on try 2" in later and b"used up" not in later, later[-300:])
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     srv.kill()
@@ -1006,7 +1088,7 @@ def inputs():
     os.write(f4, b"read @src/par\t")
     check("tab completes a unique @file", until(f4, "@src/parser.py "), out[0][-120:])
     os.write(f4, b"\r")
-    until(f4, " step")
+    until(f4, "── ")
     time.sleep(0.3)
     c = reqs()[-1]["messages"][-1]["content"]
     check("@file attached to the message", c.startswith("read @src/parser.py") and '<file path="src/parser.py">\ndef parse(s):\n    return s.split()\n</file>' in c, c[:120])
@@ -1054,7 +1136,7 @@ def inputs():
     time.sleep(1.1)  # session files are named by the second
     out[0] = b""
     os.write(f4, b"second chat\r")
-    until(f4, " step")
+    until(f4, "── ")
     time.sleep(0.3)
     out[0] = b""
     os.write(f4, b"/resume 99\r")
@@ -1066,7 +1148,7 @@ def inputs():
     check("picking a session resumes it", until(f4, "resumed 4 messages"), out[0][-200:])
     out[0] = b""
     os.write(f4, b"after resume\r")
-    until(f4, " step")
+    until(f4, "── ")
     m = reqs()[-1]["messages"]
     check("resumed conversation continues", m[1]["content"].startswith("read @src/parser.py") and m[-1]["content"] == "after resume", [x["content"][:20] for x in m[1:]])
     # a /command typed while the model works runs after the turn instead of being sent
@@ -1365,12 +1447,14 @@ def screens():
 
     p5, f5 = start()
     until(f5, "› ")
-    until(f5, "of 32k · Auto", 2)  # the footer is drawn after the prompt; "Auto" alone matches the welcome line
+    until(f5, "of 32k", 2)  # the footer is drawn after the prompt; "Auto" alone matches the welcome line
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 fake-model\r\n" in plain, plain[:300])
+    check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 coding agent \xc2\xb7 fake-model\r\n" in plain, plain[:300])
     check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
-    check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 view normal \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
-    check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
+    head = out[0][:out[0].find(b"changes mode")].split(b"awl")[-1]
+    check("welcome: no grey, which is too faint on some light themes", b"[90m" not in head and b";2m" not in head and b"[2m" not in head, head)
+    check("status line under the prompt", re.search(rb"\n   fake-model \xc2\xb7 Auto \xc2\xb7 \xe2\x8e\x87 feat-x {4,}context 0% of 32k", plain), plain[-200:])
+    check("theme accent on the prompt", b"\x1b[38;2;17;34;51m \xe2\x80\xba " in out[0], out[0][-200:])
     time.sleep(0.05)
     open(colors, "w").write('accent = "#445566"\n')
     out[0] = b""
@@ -1378,7 +1462,7 @@ def screens():
     check("theme change applies at the next prompt", until(f5, "\x1b[38;2;68;85;102m"), out[0][-200:])
     out[0] = b""
     os.write(f5, b"hello\r")
-    check("status line gone from the sent prompt", until(f5, " step") and b"of 32k \xc2\xb7 auto" not in out[0].split(b"hello")[1].split(b"hi")[0], out[0][:300])
+    check("status line gone from the sent prompt", until(f5, "── ") and b"of 32k \xc2\xb7 auto" not in out[0].split(b"hello")[1].split(b"hi")[0], out[0][:300])
     out[0] = b""
     os.write(f5, b"/model\r")
     check("/model opens the model picker", until(f5, "switch model") and until(f5, "small-model  64k"), out[0][-300:])
@@ -1411,43 +1495,45 @@ def screens():
 screens()
 
 
+ART = re.findall(r'^    "(.*)",$', open(os.path.join(HERE, "..", "src", "owl.zig")).read(), re.M)
 OWL = b"=@@@@%#*+=-.@.-=+*#%@@@@="  # the owl's widest row, the awl point in the middle
 
 
 def welcome_owl():
-    """Draw the first prompt before graphics. Do not lose input or draw on resize."""
-    packet = b"\x1b_Ga=T"
-    prompt = "› ".encode()
+    """The owl plays above a prompt that is already in use, on a fresh start in a tall terminal: whatever is
+    typed, sent or resized meanwhile, the text is exact and the finished owl is in the scrollback once. Never
+    in a short terminal, with AWL_WELCOME=off or on resume; still with NO_COLOR. The welcome names a project
+    AGENTS.md and an unconfined AWL_SANDBOX=off."""
     d = tempfile.mkdtemp()
     sp = os.path.join(d, "s.json")
     json.dump([{"content": "owl reply"}], open(sp, "w"))
     lg = os.path.join(d, "req.jsonl")
     srv_o = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
     url = "http://127.0.0.1:" + srv_o.stdout.readline().decode().strip()
+    frame = b"\x1b7\x1b[?25l"  # a frame of the animation starts so
 
-    def run(rows, cols, args=(), early=b"", **extra):
-        """awl in a rows x cols terminal until its prompt; `early` is typed once the first frame is out."""
+    def run(rows, cols, args=(), wait=0, **extra):
+        """awl in a rows x cols terminal until its prompt and `wait` frames of the animation."""
         pid, f = pty.fork()
         if pid == 0:
             os.chdir(d)
-            os.execve(AWL, [AWL, *args], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, **extra))
-        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.execve(AWL, [AWL, *args], dict(env, HOME=os.path.join(d, "home"), XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, **extra))
         out = [b""]
 
         def until(pat, t=4.0):
             end = time.time() + t
-            while pat not in out[0] and time.time() < end:
+            while not (pat() if callable(pat) else pat in out[0]) and time.time() < end:
                 if select.select([f], [], [], 0.02)[0]:
                     try:
                         out[0] += os.read(f, 1 << 20)
                     except OSError:
                         break
-            return pat in out[0]
+            return pat() if callable(pat) else pat in out[0]
 
-        if early:
-            until(packet)
-            os.write(f, early)
         until("\u203a ".encode())
+        if wait:
+            until(lambda: out[0].count(frame) >= wait)
         return pid, f, out, until
 
     def close(pid):
@@ -1457,68 +1543,100 @@ def welcome_owl():
     def plain(b):
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
 
+    def owls(rows):
+        """How many whole owls the rows hold, and how many begun ones."""
+        art = ["  " + a for a in ART]
+        return sum(rows[i:i + len(art)] == art for i in range(len(rows))), sum(art[0] in r for r in rows)
+
+    def last_prompt():
+        sent = [json.loads(l) for l in log_lines(lg)] if os.path.exists(lg) else []
+        return sent[-1]["messages"][-1]["content"] if sent else None
+
     try:
-        pid, f, out, until = run(40, 100, AWL_WELCOME="ascii")
-        until(b"auto", 1)
-        p = plain(out[0])
-        check("owl: drawn on a tall terminal, the name under it", OWL in p and p.index(OWL) < p.index(b"awl " + VERSION), p[:600])
-        check("owl: legacy art is static", b"\x1b[15A" not in out[0], out[0][:300])
+        t0 = time.time()
+        pid, f, out, until = run(40, 100)
+        first = time.time() - t0
+        check("owl: the prompt is there before its first frame", first < 0.8 and frame not in out[0].split("\u203a ".encode())[0], (first, out[0][:300]))
+        until(b"never", 2)
+        rows, cur = screen(out[0], 40, 100)
+        check("owl: animated in place, whole at the end, the name under it", out[0].count(frame) > 10 and owls(rows) == (1, 1)
+              and rows[len(ART) + 1].startswith("  awl " + VERSION.decode() + " · "), rows)
+        check("owl: the cursor is at the prompt after the last frame", rows[cur[0]].startswith(" \u203a") and cur[1] == 3, (cur, rows))
+        wakes = lambda: re.search(r"\nvoluntary_ctxt_switches:\s*(\d+)", open("/proc/%d/status" % pid).read()).group(1)
+        a, n = wakes(), len(out[0])
+        until(b"never", 1)
+        check("owl: nothing is written and awl does not wake after the last frame", (wakes(), len(out[0])) == (a, n), (a, wakes(), out[0][n:]))
         close(pid)
-        pid, f, out, until = run(40, 100, AWL_WELCOME="vector")
-        check("owl: prompt precedes graphics", until(packet) and out[0].index(prompt) < out[0].index(packet), out[0][:250])
-        until(b"never sent", 1.1)
-        check("owl: several frames then idle", 2 <= out[0].count(packet) <= 18, out[0].count(packet))
-        close(pid)
-        for rows, cols, opts in [(40, 100, {"AWL_WELCOME": "auto"}), (40, 30, {"AWL_WELCOME": "vector"}),
-                                 (40, 100, {"AWL_WELCOME": "vector", "NO_COLOR": "1"})]:
-            pid, f, out, until = run(rows, cols, **opts)
-            check("owl: text fallback", not until(packet, 0.15) and prompt in out[0], opts)
-            close(pid)
-        pid, f, out, until = run(24, 100, AWL_WELCOME="ascii")
+        pid, f, out, until = run(24, 100)
         check("owl: absent on a short terminal", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
         pid, f, out, until = run(40, 100, AWL_WELCOME="off")
+        until(b"never", 0.3)
         check("owl: AWL_WELCOME=off draws none", OWL not in plain(out[0]) and b"awl \xc2\xb7 fake-model" in plain(out[0]), plain(out[0])[:300])
         close(pid)
-        pid, f, out, until = run(40, 100, AWL_WELCOME="ascii", NO_COLOR="1")
-        check("owl: NO_COLOR draws it still, without the animation", OWL in plain(out[0]) and b"\x1b[15A" not in out[0], out[0][:300])
+        pid, f, out, until = run(40, 100, NO_COLOR="1")
+        until(b"never", 0.3)
+        check("owl: NO_COLOR draws it still, without the animation or a color", owls(screen(out[0], 40, 100)[0]) == (1, 1) and frame not in out[0] and b"\x1b[33m" not in out[0], out[0][:300])
         close(pid)
-        t0 = time.time()
-        pid, f, out, until = run(40, 100, AWL_WELCOME="vector", early=b"typed early")
-        cut = time.time() - t0
+
+        pid, f, out, until = run(40, 100, wait=2)
+        typed = "typed early, 中文 and é too"
+        for ch in typed:
+            os.write(f, ch.encode())
+            until(b"never", 0.03)
+        os.write(f, b"\x1b[I\x1b[200~ + pasted\x1b[201~")
+        until(b"never", 1.5)
+        rows, cur = screen(out[0], 40, 100)
+        check("owl: typing during it gives the exact text and the exact owl", owls(rows) == (1, 1) and " \u203a " + typed + " + pasted" in rows, rows)
         os.write(f, b"\r")
-        ok = until(b"owl reply")
-        sent = [json.loads(l) for l in log_lines(lg)] if os.path.exists(lg) else []
-        last = sent[-1]["messages"][-1]["content"] if sent else None
-        check("owl: keys typed during the animation reach the editor and end it early", ok and last == "typed early" and cut < 1.5, (last, cut, plain(out[0])[-300:]))
+        check("... and that text is what is sent", until(b"owl reply") and last_prompt() == typed + " + pasted", last_prompt())
         close(pid)
-        pid, f, out, until = run(40, 100, args=("-c",), AWL_WELCOME="ascii")
+
+        pid, f, out, until = run(40, 100, wait=5)
+        os.write(f, b"sent at frame five\r")
+        ok = until(b"owl reply")
+        until(b"never", 1.2)
+        rows, _ = screen(out[0], 40, 100)
+        check("owl: a prompt sent at frame 5 finishes it first", ok and owls(rows) == (1, 1) and last_prompt() == "sent at frame five"
+              and "▌  sent at frame five" in rows and " ● owl reply" in rows, rows)
+        close(pid)
+
+        pid, f, out, until = run(40, 100, wait=5)
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 90, 0, 0))  # no row is that long: the terminal moves nothing
+        until(b"never", 0.3)
+        n = out[0].count(frame)
+        until(b"never", 1.2)
+        rows, _ = screen(out[0], 40, 100)
+        check("owl: a resize at frame 5 finishes it at once", owls(rows) == (1, 1) and out[0].count(frame) == n, rows)
+        close(pid)
+
+        pid, f, out, until = run(30, 100, wait=5)
+        lines = ["line %d" % i for i in range(16)]
+        os.write(f, b"\x1b[200~" + "\n".join(lines).encode() + b"\x1b[201~")
+        until(b"never", 1.6)
+        rows, _ = screen(out[0], 30, 100)
+        check("owl: a prompt that grows until the owl scrolls off leaves it whole above", owls(rows) == (1, 1)
+              and "\n".join([" \u203a line 0"] + ["   " + l for l in lines[1:]]) in "\n".join(rows), rows)
+        close(pid)
+
+        pid, f, out, until = run(40, 100, args=("-c",))
         check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
         # a session of one message (a prompt killed before its reply) is resumed too: no owl
         one = os.path.join(d, "one.jsonl")
         open(one, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n{"role":"user","content":"only this"}\n' % d)
-        pid, f, out, until = run(40, 100, args=("-r", one), AWL_WELCOME="ascii")
-        check("owl: absent on resuming a session of one message", b"resumed 1 messages" in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
-        close(pid)
-        pid, f, out, until = run(40, 100, AWL_WELCOME="vector")
-        until(packet)
-        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 15, 30, 0, 0))
-        until(b"never sent", 0.12)
-        seen = out[0].count(packet)
-        until(b"never sent", 0.15)
-        check("owl: resizing stops redraws", seen > 0 and seen == out[0].count(packet), seen)
+        pid, f, out, until = run(40, 100, args=("-r", one))
+        check("owl: absent on resuming a session of one message", b"resumed 1 message " in plain(out[0]) and OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
         pid, f, out, until = run(40, 100)
-        check("owl: focus reports enabled", b"\x1b[?1004h" in out[0], out[0][:200])
         check("welcome: no project AGENTS.md, no line for it", b"AGENTS.md loaded" not in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         pid, f, out, until = run(40, 100, AWL_SANDBOX="off")
         check("welcome: AWL_SANDBOX=off says commands run unconfined", b"no sandbox: commands run unconfined" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         open(os.path.join(d, "AGENTS.md"), "w").write("- be brief\n")
-        pid, f, out, until = run(40, 100, ("--trust",), AWL_WELCOME="ascii")
-        check("welcome: a project AGENTS.md is named", b"  AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
+        pid, f, out, until = run(40, 100, ("--trust",))
+        check("welcome: a project AGENTS.md is named", b"AGENTS.md loaded\r\n" in plain(out[0]), plain(out[0])[-300:])
         close(pid)
         pid, f, out, until = run(40, 100)  # untrusted: the question comes before any prompt
         check("an untrusted folder's AGENTS.md: asked about before the TUI starts",
@@ -1532,6 +1650,99 @@ def welcome_owl():
         srv_o.kill()
 
 
+def polish():
+    """Literal screens: replies, drafts and notes break between words; wide characters; a resized draft; /diff
+    outside a repository; a table while it streams; where a resumed conversation left off."""
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    cells = "| Test | OK | Time |\n|---|---|---:|\n| \u89e3\u6790 | \u2705 | 7 |\n| lexer | no | 120 |\n"
+    json.dump([
+        {"content": "The parser keeps its state in one struct, so a restart is safe.\n- item with enough words to need a second row\n\n" + cells},
+        {"content": "Rows:\n" + cells, "pace": 0.15},
+        {"status": 401, "body": '{"error": {"message": "Invalid API key", "code": 401}}'},
+    ], open(sp, "w"))
+    srv_p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_p.stdout.readline().decode().strip()
+    key = "ghp_" + "aB3dE5gH7jK9" * 3
+    size = [24, 40]
+
+    def start(*args):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", size[0], size[1], 0, 0))
+            os.execve(AWL, [AWL, *args], dict(env, HOME=d, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url))
+        out = [b""]
+
+        def see(want, t=5.0):
+            """The rows once `want` (rows in a row, joined by newlines) is among them, or after t seconds."""
+            end = time.time() + t
+            while True:
+                rows, cur = screen(out[0], *size)
+                if want in "\n".join(rows) or time.time() > end:
+                    return want in "\n".join(rows), rows, cur
+                if select.select([f], [], [], 0.05)[0]:
+                    try:
+                        out[0] += os.read(f, 1 << 20)
+                    except OSError:
+                        end = 0
+        return pid, f, out, see
+
+    def close(pid, f):
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+
+    try:
+        pid, f, out, see = start()
+        see("\u203a")
+        os.write(f, "please look at the wide words here and look 中文测试中文测试中文".encode())
+        want = " \u203a please look at the wide words here\n   and look 中文测试中文测试中文"
+        ok, rows, cur = see(want)
+        see("never", 0.3)
+        ok, rows, cur = see(want)
+        check("a draft wraps between words and is drawn once, wide characters and all", ok and sum("please look" in r for r in rows) == 1 and cur[1] == 32, (cur, rows))
+        size[1] = 30
+        out[0] = b""
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
+        ok, rows, cur = see(" \u203a please look at the wide\n   words here and look 中文测\n   试中文测试中文")
+        check("a resized draft is drawn again at once, no key needed", ok, rows)
+        os.write(f, b"\x03/diff\r")
+        ok, rows, cur = see("no git repository here")
+        check("/diff outside a repository: one line", ok and "usage:" not in "\n".join(rows), rows)
+        close(pid, f)
+
+        size[1] = 40
+        pid, f, out, see = start()
+        see("\u203a")
+        os.write(f, b"go\r")
+        ok, rows, cur = see(" \u25cf The parser keeps its state in one\n   struct, so a restart is safe.\n   \u2022 item with enough words to need a\n     second row\n\n"
+                            "   Test   OK  Time\n   \u2500" + "\u2500" * 14 + "\n   解析   ✅     7\n   lexer  no   120\n")
+        check("a reply's rows break between words, an item hangs, a table lines up", ok, rows)
+        os.write(f, b"again\r")
+        ok, rows, cur = see(" \u00b7 table, 1 ")
+        check("a table that streams counts its rows on the state line", ok, rows)
+        see("lexer  no   120\n\n \u2500", 10)
+        os.write(f, b"third\r")
+        ok, rows, cur = see(" ✗ model error: HTTP 401: Invalid API\n   key")
+        check("a server's error is its message, not JSON", ok and '{"' not in "\n".join(rows), rows)
+        close(pid, f)
+
+        old = os.path.join(d, "old.jsonl")
+        esc = key.replace("_", "\\u005f")
+        open(old, "w").write('{"awl":"0.2.0","model":"fake-model","cwd":"%s"}\n' % d
+                             + '{"role":"user","content":"first"}\n{"role":"assistant","content":"one"}\n'
+                             + '{"role":"user","content":"where is %s"}\n{"role":"assistant","content":"It is **here**: %s, %s"}\n' % (esc, esc, key))
+        size[1] = 100
+        pid, f, out, see = start("-r", old)
+        ok, rows, cur = see("\u258c  where is [REDACTED]\n\n \u25cf It is here: [REDACTED], [REDACTED]\n\n \u203a")
+        check("a resumed conversation shows its last prompt and reply, keys masked", ok and key.encode() not in out[0] and "one" not in rows, rows)
+        close(pid, f)
+    finally:
+        srv_p.kill()
+
+
+polish()
 welcome_owl()
 
 
@@ -1568,19 +1779,19 @@ def todo_panel():
     until(lambda: "› ".encode() in out)
     os.write(f6, b"go\r")
     out = b""
-    # the command runs until the test has seen the panel and the timer beside it
+    # the command runs until the test has seen the panel and the state line over the prompt
     during = lambda: strip(out.partition(b"until [ -e seen ]")[2])
-    pinned = until(lambda: b"1 done" in during() and "▸ fix tokenize".encode() in during() and re.search("⋯ [1-9][0-9]*s".encode(), during()) is not None)
+    pinned = until(lambda: b"1 done" in during() and "► fix tokenize".encode() in during() and b" WORKING " in during())
     shown = during()
     open(os.path.join(d, "seen"), "w").close()
     until(lambda: b"panel done" in out)
-    check("todo output drawn as a checklist", "  ✓ read the parser".encode() in re.sub(rb"\x1b\[[0-9;]*m", b"", out), out[:300])
+    check("todo output drawn as a checklist", re.search(r" · plan +fix tokenize +1 of 3 done", strip(out).decode()), out[:300])
     check("checklist pinned while a tool runs", pinned, shown[-300:])
     # The screen as the next output starts: its first words are the last thing on it, with no old panel or timer row below
     scr = Screen(24, 80)
-    scr.feed(out[:out.find(b" 3/3 done")])
-    left = "\n".join(l.rstrip() for l in scr.lines).rstrip().split("\n")
-    check("pinned checklist cleared before output", left[-1] == "▸ todo" and not any("⋯" in l for l in left) and b"panel done" in out, left)
+    scr.feed(out[:out.index(b"\x1b[?2026l", out.find(b"3 of 3 done"))])
+    left = [l.rstrip() for l in scr.lines]
+    check("a finished checklist leaves the live rows as its row is printed", any(l.startswith(" ✓ plan ") for l in left) and not any("►" in l or "○" in l for l in left) and b"panel done" in out, left)
     os.kill(p6, signal.SIGKILL)
     os.waitpid(p6, 0)
     srv6.kill()
@@ -1621,11 +1832,11 @@ def todo_hidden():
     os.write(fx, b"\x14")  # Ctrl-T
     seen = until("☰ 1/3", 2.0)
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("Ctrl-T while working: count on the timer line, no pinned rows", seen and "▸ fix tokenize".encode() not in plain, plain[-300:])
+    check("Ctrl-T while working: count on the timer line, no pinned rows", seen and "► fix tokenize".encode() not in plain, plain[-300:])
     out[0] = b""
     until("hidden done")
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("hidden: a todo call prints one line, not the list", "☰ tasks 2/3 done · Ctrl-T shows them".encode() in plain and "▸ add a test".encode() not in plain, plain[-400:])
+    check("hidden: a todo call prints one line, not the list", re.search(r" · plan +add a test +2 of 3 done · Ctrl-T", plain.decode()) and "► add a test".encode() not in plain, plain[-400:])
     until("› ")
     out[0] = b""
     os.write(fx, b"\x14")
@@ -1681,7 +1892,7 @@ def subagents():
     out[0] = b""
     t0 = time.time()
     os.write(fx, b"\x1b")
-    got = until("interrupted", 3)
+    got = until("STOPPED", 3)
     dt = (time.time() - t0) * 1000
     time.sleep(0.3)
     check(f"esc stops both running subagents and their commands ({dt:.0f} ms)", got and dt < 1500 and before[0] == "2" and int(before[1] or 0) >= 2 and (naps(), subs()) == ("0", "0"), f"before {before} after {(naps(), subs())} {out[0][-200:]}")
@@ -1690,7 +1901,7 @@ def subagents():
     until("mode: ask")
     out[0] = b""
     os.write(fx, b"ask first\r")
-    asked = until("allow? y/n")
+    asked = until(ASKS)
     os.write(fx, b"n")
     done = until("agent declined")
     reqs = [json.loads(l) for l in log_lines(logx)]
@@ -1719,7 +1930,7 @@ def sub_tokens():
     px, fx = pty.fork()
     if px == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
+        os.execve(AWL, [AWL], dict(env, AWL_STATUS="model,tokens", AWL_URL=f"http://127.0.0.1:{portx}", XDG_STATE_HOME=os.path.join(d, "state"), AWL_MODE="auto"))
     fcntl.ioctl(fx, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
     out = [b""]
 
@@ -1733,9 +1944,10 @@ def sub_tokens():
     until("\u203a ")
     os.write(fx, b"go\r")
     until("parent done")
-    until("\u21935.0k", 2)
-    marks = sorted(set(re.findall(r"\u2191[0-9.k]+ \u2193[0-9.k]+", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
-    check("status line: a subagent's tokens count (100 + 50,000 + 200 in, 1 + 5,000 + 2 out)", marks == ["\u219150.3k \u21935.0k"], marks)
+    until("\u219150.3k \u21935.0k", 2)
+    # the lines that name the model: the subagent's own line shows its share alone
+    marks = sorted(set(re.findall(r"fake-model[^\r\n]*(\u2191[0-9.k]+ \u2193[0-9.k]+)", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
+    check("status line: a subagent's tokens count (100 + 50,000 + 200 in, 1 + 5,000 + 2 out)", marks[-1:] == ["\u219150.3k \u21935.0k"], marks)
     os.kill(px, signal.SIGKILL)
     os.waitpid(px, 0)
     srvx.kill()
@@ -1837,8 +2049,8 @@ def sub_view():
             time.sleep(0.05)
         out[0] = b""
         time.sleep(1.5)
-        line = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").split("\r")[-1].strip()
-        check("timer line while a subagent runs: '◆ 1 subagent running · ←'", re.fullmatch(r"⋯ \d+s · ◆ 1 subagent running · ←", line) is not None, repr(line))
+        line = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        check("state line while a subagent runs: '◆ 1 subagent running · ←'", re.search(r"WORKING  step \d · ◆ 1 subagent running · ← ─", line) is not None, repr(line))
         start = len(out[0])
         os.write(fx, b"\x1b[D")
         until("agents & sessions")
@@ -1894,7 +2106,7 @@ class Tui:
             for f in glob.glob("/tmp/awl-%d-*" % os.getpid()):  # left by a killed awl that had this pid: jobs would be numbered after its
                 os.unlink(f)
             os.chdir(self.d)
-            os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(self.d, "state"), AWL_MODE="auto", **extra))
+            os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(self.d, "state"), **{"AWL_MODE": "auto", **extra}))
         fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         threading.Thread(target=self.drain, daemon=True).start()
         self.until("\u203a ")
@@ -2037,7 +2249,7 @@ def job_view():
     # during a turn; and what a command left running with &
     x = Tui([bash("sleep 4%d.25 & echo up" % n), bash("sleep 6"), bash("echo next"), {"content": "turn over"}])
     x.send("go\r")
-    x.until("still has this output open")
+    x.until("now as job 1 in the background, still running")
     time.sleep(1)
     x.send("\x1b[D", 0.5)
     x.send("\x1b[A", 0.4)
@@ -2076,21 +2288,23 @@ def cuts():
     show = "printf '\\tindented\\n\\033[31mred text\\033[0m\\n'; printf '\\u0436%.0s' $(seq 100); echo; printf '\\u6f22%.0s' $(seq 100); echo; printf 'x%.0s' $(seq 300); echo"
     md = "Reply.\n```c\n#include <a.h>\n    int x;\n```\n"
     for w in (100, 200, 320):
-        x = Tui([bash(long), bash(show), {"content": md + "the end"}], cols=w, rows=30)
+        x = Tui([bash(long), {"content": md + "the end"}], cols=w, rows=30)
+        x.send("!" + show + "\r")
+        x.until("xx\u2026" if w < 306 else "xx\x1b")
         x.send("go\r")
         x.until("the end")
         time.sleep(0.4)
         rows = [r.rstrip("\r") for r in x.plain().split("\n")]
-        cmd = next((r[r.index("\u25b8 bash echo w00"):] for r in rows if "\u25b8 bash echo w00" in r), "")
-        check("%d columns: the command to the window's edge, \u2026 only when cut" % w, cmd == "\u25b8 bash " + long if w == 320 else cmd.endswith("\u2026") and w - 5 <= len(cmd) < w, cmd)
-        check("%d columns: a tab opened, colour codes gone" % w, "          indented" in rows and "  red text" in rows, [r for r in rows if "indented" in r or "red text" in r])
-        n = min(100, w - 4)
-        zh = next((r for r in rows if r.startswith("  \u0436")), "")
-        check("%d columns: Cyrillic fills the row" % w, zh.count("\u0436") == (100 if n == 100 else n - 1), zh)
-        han = next((r for r in rows if r.startswith("  \u6f22")), "")
-        check("%d columns: wide characters stay in the row" % w, han == "  " + "\u6f22" * min(100, (w - 5) // 2) + ("\u2026" if w < 204 else ""), han)
-        exes = next((r for r in rows if r.startswith("  xxx")), "")
-        check("%d columns: a long line of output says it was cut" % w, exes == ("  " + "x" * 300 if w > 304 else "  " + "x" * (w - 5) + "\u2026"), exes)
+        full = min(w - 1, 103)  # the reading measure
+        cmd = next((r for r in rows if r.startswith(" \u2713 run      echo w00")), "")
+        check("%d columns: the command to the measure's edge, the time at it, \u2026 when cut" % w, re.search(r"w\d*\u2026 +\S.*$", cmd) and full - 7 <= len(cmd) <= full, (len(cmd), cmd))
+        check("%d columns: a tab opened, colour codes gone" % w, "             indented" in rows and "     red text" in rows, [r for r in rows if "indented" in r or "red text" in r])
+        zh = next((r for r in rows if r.startswith("     \u0436")), "")
+        check("%d columns: Cyrillic fills the row" % w, zh.count("\u0436") == (100 if w > 104 else w - 7), zh)
+        han = next((r for r in rows if r.startswith("     \u6f22")), "")
+        check("%d columns: wide characters stay in the row" % w, han == "     " + "\u6f22" * min(100, (w - 7) // 2) + ("\u2026" if w < 206 else ""), han)
+        exes = next((r for r in rows if r.startswith("     xxx")), "")
+        check("%d columns: a long line of output says it was cut" % w, exes == ("     " + "x" * 300 if w > 306 else "     " + "x" * (w - 7) + "\u2026"), exes)
         if w == 100:
             x.send("\x1b[D", 0.6)
             v = "\n".join(x.view())
@@ -2147,7 +2361,11 @@ def job_wake():
         until("› ")
         os.write(fx, b"go\r")
         check("background job's exit at an empty prompt: the model hears it and answers, nothing typed",
-              until("started A") and until("(sleep 1.5; : [REDACTED]) exited with code 0", 6) and until("heard A", 4), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
+              until("started A") and until("job 1 ", 6) and until("heard A", 4), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
+        said = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        check("…on the screen a row when it starts and one when it ends, none of the sentences meant for the model",
+              re.search(r" & run      sleep 1\.5; : \[REDACTED\] +job 1 in the background", said) and re.search(r" ✓ job 1    sleep 1\.5; : \[REDACTED\] +exit 0 +[12]\.\ds", said)
+              and key not in said and "[background" not in said and "do not sleep or poll" not in said, said[-900:])
         until("› ")
         time.sleep(0.3)
         os.write(fx, b"again\r")
@@ -2257,7 +2475,7 @@ def narrow_picker():
 
     try:
         until("› ")
-        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        plain = re.sub(rb"\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("welcome at 50 columns: no row wider than the terminal", max(len(l) for l in plain.split("\r\n")) <= 50, plain)
         time.sleep(0.3)
         out[0] = b""
@@ -2282,7 +2500,7 @@ narrow_picker()
 
 def think_view():
     """While the model reasons, whole sentences of it show above the timer line, a new one at most every 2 s
-    under the ones before it, none wider than the terminal; the area folds to one "∴ thought" line afterward."""
+    under the ones before it, none wider than the terminal; the area folds to one "thought" row afterward."""
     d = tempfile.mkdtemp()
     says = [f"Sentence {i} checks field {i} of the header against the spec, then notes the length." for i in range(60)]
     sp8 = os.path.join(d, "s.json")
@@ -2309,8 +2527,9 @@ def think_view():
                     chunk = os.read(f8, 65536)
                     got += chunk
                     scr.feed(chunk)
-                    if "∴" in "".join(scr.tail(1)):
-                        shown = [l[4:] for l in scr.lines if l.startswith("  · ")]
+                    if any(STATE.match(l) for l in scr.lines):
+                        at = next((i for i, l in enumerate(scr.lines) if l.startswith(" ► thinking ")), None)
+                        shown = [l[12:].rstrip() for i, l in enumerate(scr.lines) if at is not None and at <= i < at + 9 and l[12:].strip() and (i == at or l.startswith(" " * 12))]
                         if not shows or shows[-1][1] != shown:
                             shows.append((time.time(), shown))
                     widest = max(widest, max(len(l) for l in scr.lines))
@@ -2318,19 +2537,22 @@ def think_view():
         pump(b"\xe2\x80\xba ", 2)
         os.write(f8, b"go\r")
         out = pump(b"think done", 14)
-        final = [l for l in scr.tail(8) if l]
+        final = [l for l in scr.tail(24) if l]
         texts = [x for _, x in shows if x]
         most = max((len(x) for x in texts), default=0)
         if rows_env == "0":
-            check("AWL_THINK_ROWS=0: timer line only", most == 0 and any("∴ thought" in l for l in final), f"{most} rows; {final}")
+            check("AWL_THINK_ROWS=0: no rows, the state line alone", most == 0 and any(l.startswith(" · thought  ") for l in final), f"{most} rows; {final}")
         else:
-            check(f"live reasoning, {label}: only whole sentences, in order", texts and all(x in says for t in texts for x in t) and all(t == sorted(t, key=says.index) for t in texts), texts)
+            # a sentence wider than its column goes on under itself; with one row its end is cut, and says so
+            sents = [re.split(r"(?<=\.) ", " ".join(t)) for t in texts]
+            nth = lambda x: next((i for i, y in enumerate(says) if x == y or rows_env and x.endswith("\u2026") and y.startswith(x[:-1])), None)
+            check(f"live reasoning, {label}: only whole sentences, in order", sents and all(nth(x) is not None for t in sents for x in t) and all(t == sorted(t, key=nth) for t in sents), sents)
             gaps = [b[0] - a[0] for a, b in zip(shows, shows[1:]) if a[1]]
             check(f"live reasoning, {label}: the rows change at most every 2 s", len(gaps) >= 2 and min(gaps) > 1.5, gaps)
             check(f"live reasoning, {label}: {'one' if rows_env else 'three or four'} at a time", most == 1 if rows_env else 3 <= most <= 4, (most, texts[-1:]))
             check(f"live reasoning, {label}: no row wider than the terminal", widest <= 90 and not getattr(scr, "overflow", False), widest)
             check(f"live reasoning, {label}: frames are synchronized", b"\x1b[?2026h" in out and b"\x1b[?2026l" in out, out[:200])
-            check(f"live reasoning, {label}: collapses to one line after the turn", any("∴ thought" in l for l in final) and not any("Sentence" in l for l in scr.lines), final)
+            check(f"live reasoning, {label}: collapses to one line after the turn", any(l.startswith(" · thought  ") for l in final) and sum("Sentence" in l for l in scr.lines) == 1, final)
         os.kill(p8, signal.SIGKILL)
         os.waitpid(p8, 0)
         srv8.kill()
@@ -2343,14 +2565,14 @@ def think_levels():
     """The thinking view: `full` prints every thought into the scrollback and keeps it after the reply, with the
     timer and the typed draft under the line being written; `off` prints none, Ctrl-O while it thinks switches
     peek to full, /think last shows the turn's thoughts, and a long one stays inside the full screen."""
-    d = tempfile.mkdtemp()
+    d = tempfile.mkdtemp(prefix="ta1_")  # looks like a word of the thoughts: awl writes the folder's name in the terminal title
     first = " ".join("ta%d" % i for i in range(60))
     second = " ".join("tb%d" % i for i in range(60))
     sp = os.path.join(d, "s.json")
     json.dump([{"reasoning": first, "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}], "pace": 0.01},
                {"reasoning": second, "content": "levels done", "pace": 0.01}], open(sp, "w"))
     words = set(first.split()) | set(second.split())
-    strip = lambda b: re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace"))
+    strip = lambda b: re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace"))  # titles too
     for view in ("full", "off", "ctrl-o"):
         srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
         port_t = srv_t.stdout.readline().decode().strip()
@@ -2372,10 +2594,10 @@ def think_levels():
                     chunk = os.read(f, 65536)
                     got[0] += chunk
                     scr.feed(chunk)
-                    if on_think and "ta5 " in strip(got[0]):
+                    if on_think and " ta5" in strip(got[0]):
                         on_think()
                         on_think = None
-                    if "∴ thought" not in strip(got[0]) and any(l.rstrip().endswith("› xyz") for l in scr.lines) and any(re.search(r"ta\d*$", l.rstrip()) for l in scr.lines):
+                    if " · thought " not in strip(got[0]) and any(l.rstrip() == " › xyz" for l in scr.lines) and any(re.search(r"ta\d*$", l.rstrip()) for l in scr.lines):
                         drafted[0] = True
         pump(b"\xe2\x80\xba ", 3)
         got[0] = b""
@@ -2387,33 +2609,31 @@ def think_levels():
             check("think full: every word of both thoughts stays on screen after the reply", words <= shown and "levels done" in " ".join(scr.lines), sorted(words - shown)[:8])
             check("think full: mid-paragraph, the timer and the typed draft show under the line being written", drafted[0], scr.lines[-8:])
         elif view == "off":
-            check("think off: no reasoning text is printed", not re.search(r"t[ab]\d+", out) and "∴ thought" in out, out[-400:])
-            check("think off: a view the user chose gets no hint on the ∴ line", not re.search(r"∴ thought [\d.]+s ·", out), out[-400:])
+            check("think off: no reasoning text is printed", not re.search(r"t[ab]\d+", out) and "levels done" in out, out[-400:])
+            check("think off: a view the user chose gets no hint on the thought's row", "Ctrl-O shows more" not in out, out[-400:])
             got[0] = b""
             os.write(f, b"/think last\r")
-            pump("end of thoughts".encode(), 5)
+            pump("end of the thoughts".encode(), 5)
             last = strip(got[0])
-            check("/think last: both thoughts of the turn, in full", words <= set(re.findall(r"t[ab]\d+", last)) and "thought 1 of 2" in last and "thought 2 of 2" in last, last[-400:])
+            check("/think last: both thoughts of the turn, in full", words <= set(re.findall(r"t[ab]\d+", last)) and re.search(r"thought +1 of 2 .*thought +2 of 2 ", last, re.S), last[-400:])
             got[0] = b""
             os.write(f, b"/think\r")
-            pump(b"Ctrl-O cycles", 5)
+            pump("thinking off".encode(), 5)
             check("/think: names the current view", "thinking off" in strip(got[0]), strip(got[0])[-200:])
-            end = time.time() + 5  # the status line is drawn after the command's answer
-            while "view normal · thinking off" not in strip(got[0]) and time.time() < end:
-                pump(b"never", 0.05)
-            check("AWL_THINK_VIEW: the status line names a thinking view that is not the view's own", "view normal · thinking off" in strip(got[0]), strip(got[0])[-300:])
         else:
             check("think Ctrl-O: peek turns to full mid-thought, and the whole thought is printed", set(first.split()) <= shown, sorted(set(first.split()) - shown)[:8])
-            pump(b"never", 0.5)  # the last redraw after the reply
-            check("think Ctrl-O: the status line under the prompt names the view", any("view detailed" in l and "thinking" not in l for l in scr.lines[-3:]), scr.lines[-4:])
+            pump(b"never", 4)  # the name goes after 3 seconds
+            check("think Ctrl-O: the status line named the view for a moment, not for good", "view detailed" in strip(got[0]) and not any("view detailed" in l for l in scr.lines), scr.lines[-4:])
             # at the prompt, after the turn: Ctrl-O cycles the view in place, prints nothing above the prompt
-            above = scr.lines[:-4]
+            pump(b"never", 3)
+            over = lambda: scr.lines[:next(i for i, l in enumerate(scr.lines) if l.startswith(" ›"))]
+            above = over()
             for want in ("behind the scenes", "compact", "normal", "detailed", "behind the scenes"):
                 got[0] = b""
                 os.write(f, b"\x0f")
                 pump(b"never", 0.4)
-                check(f"think Ctrl-O at the prompt: cycles to {want} on the status line", any(f"view {want} ·" in l + " ·" for l in scr.lines[-3:]), scr.lines[-4:])
-            check("think Ctrl-O at the prompt: no output is printed again above the prompt", scr.lines[:-4] == above and "true" not in strip(got[0]), scr.lines[-12:])
+                check(f"think Ctrl-O at the prompt: cycles to {want} on the status line", any(l.startswith(f"   view {want} · fake-model") for l in scr.lines), scr.lines[-4:])
+            check("think Ctrl-O at the prompt: no output is printed again above the prompt", over() == above and "true" not in strip(got[0]), scr.lines[-12:])
         os.kill(p, signal.SIGKILL)
         os.waitpid(p, 0)
         srv_t.kill()
@@ -2433,10 +2653,10 @@ def think_levels():
     pump(b"big done", 10)
     got[0] = b""
     os.write(f, b"/think last\r")
-    pump(b"end of thoughts", 5)
+    pump(b"end of the thoughts", 5)
     pump(b"never", 0.5)
     out = got[0].decode("utf-8", "replace")
-    check("think --full: a 20 KB thought in /think last is drawn on the screen, never written raw past it", "end of thoughts" in out and re.search(r"tc29\d\d", out) and big[:9000] not in out, ("end of thoughts" in out, big[:9000] not in out))
+    check("think --full: a 20 KB thought in /think last is drawn on the screen, never written raw past it", "end of the thoughts" in out and re.search(r"tc29\d\d", out) and big[:9000] not in out, ("end of the thoughts" in out, big[:9000] not in out))
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     srv_t.kill()
@@ -2453,15 +2673,18 @@ class Term:
         self.rows, self.cols = rows, cols
         self.grid = [[" "] * cols for _ in range(rows)]
         self.wrapped = [False] * rows
+        self.used = [0] * rows  # columns ever written since the row was erased from its start: tmux wraps those again
         self.back = []  # rows scrolled off the top: (text, wrapped)
         self.r = self.c = 0
         self.pend = False
         self.saved = (0, 0)
+        self.drawing = False  # inside a frame (synchronized output)
+        self.cut = b""  # the start of a sequence or a character whose end the next read brings
 
     def resize(self, rows, cols):
         """What kitty, foot, ghostty, alacritty and tmux do: rows that wrapped are joined and wrapped again
         for the new width, and the cursor stays on its character."""
-        all_ = self.back + [("".join(g), w) for g, w in zip(self.grid, self.wrapped)]
+        all_ = self.back + [("".join(g)[:max(u, len("".join(g).rstrip()))], w) for g, w, u in zip(self.grid, self.wrapped, self.used)]
         at = len(self.back) + self.r
         while len(all_) > at + 1 and not all_[-1][0].strip():
             all_.pop()
@@ -2469,7 +2692,7 @@ class Term:
         for i, (t, w) in enumerate(all_):
             if i == at:
                 cur = len(text) + self.c
-            text += t if w else t.rstrip()
+            text += t if w or i >= len(self.back) else t.rstrip()
             if w and i + 1 < len(all_):
                 continue
             n = max(1, -(-len(text) // cols))
@@ -2484,17 +2707,23 @@ class Term:
         shown = out[top:top + rows] + [(" " * cols, False)] * (rows - len(out[top:]))
         self.rows, self.cols, self.r, self.c, self.pend = rows, cols, row - top, col, False
         self.grid, self.wrapped = [list(t) for t, _ in shown], [w for _, w in shown]
+        self.used = [len(t.rstrip()) for t, _ in shown]
 
     def down(self):
         if self.r == self.rows - 1:
             self.back.append(("".join(self.grid[0]), self.wrapped[0]))
             self.grid = self.grid[1:] + [[" "] * self.cols]
             self.wrapped = self.wrapped[1:] + [False]
+            self.used = self.used[1:] + [0]
         else:
             self.r += 1
 
     def feed(self, data):
-        s = data.decode("utf-8", "replace")
+        data = self.cut + data
+        self.cut = re.search(rb"(?:\x1b(?:\[[?0-9;]*[ -/]*|\][^\x07\x1b]*\x1b?)?|[\xc0-\xf7][\x80-\xbf]{0,2})?$", data).group(0)
+        if self.cut[:1] >= b"\xc0" and len(self.cut) >= (2 if self.cut[0] < 0xe0 else 3 if self.cut[0] < 0xf0 else 4):
+            self.cut = b""
+        s = data[:len(data) - len(self.cut)].decode("utf-8", "replace")
         i = 0
         while i < len(s):
             ch = s[i]
@@ -2502,6 +2731,7 @@ class Term:
                 m = re.match(r"\x1b(\[[?0-9;]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)", s[i:], re.S)
                 seq = m.group(1)
                 i += 1 + len(seq)
+                self.drawing = seq == "[?2026h" or self.drawing and seq != "[?2026l"
                 if seq in ("D", "7", "8"):
                     self.pend = False
                     if seq == "D":
@@ -2518,6 +2748,7 @@ class Term:
                     elif seq[-1] == "G":
                         self.c = min(self.cols - 1, n - 1)
                     elif seq[-1] == "K":
+                        self.used[self.r] = 0 if self.c == 0 else self.used[self.r]
                         self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
                         self.wrapped[self.r] = False
                     else:  # J: to the end of the screen
@@ -2528,6 +2759,7 @@ class Term:
                         for k in range(self.r + 1, self.rows):
                             self.grid[k] = [" "] * self.cols
                             self.wrapped[k] = False
+                            self.used[k] = 0
                 continue
             i += 1
             if ch == "\r":
@@ -2541,6 +2773,7 @@ class Term:
                     self.down()
                     self.c, self.pend = 0, False
                 self.grid[self.r][self.c] = ch
+                self.used[self.r] = max(self.used[self.r], self.c + 1)
                 if self.c == self.cols - 1:
                     self.pend = True
                 else:
@@ -2565,26 +2798,26 @@ def child_rows():
     rows = live(x)
     area = sorted(re.sub(r"part \d|\d+s$", "N", r) for r in rows if "\u25c6 part" in r)
     # which of the three gets the 400 is a race; the first one's answer is printed at once, not kept as a row
-    check("a row per running subagent: its step and action, and the time", area == ["  \u25c6 N of the audit  step 1 \u00b7 bash sleep 20 \u00b7 N", "  \u25c6 N of the audit  step 1 \u00b7 thinking \u00b7 N"], rows[-6:])
-    check("\u2026and the failed one says why", sum(re.search(r"^  \u2717 part \d of the audit  failed: model error: HTTP 400|^  model error: HTTP 400", r) is not None for r in rows) == 1, rows[-8:])
-    check("the timer line stays last and counts those that run", re.fullmatch(r"\u22ef \d+s \u00b7 \u25c6 2 subagents running \u00b7 \u2190", rows[-1]) is not None, rows[-1:])
+    check("a row per running subagent: its step and action, and the time", area == [" \u25c6 N of the audit  step 1 \u00b7 bash sleep 20 \u00b7 N", " \u25c6 N of the audit  step 1 \u00b7 thinking \u00b7 N"], rows[-6:])
+    check("\u2026and the failed one says why", sum(re.search(r"^ \u2717 part \d of the audit  failed: model error: HTTP 400|^     model error: HTTP 400", r) is not None for r in rows) == 1, rows[-8:])
+    check("the state line counts those that run, over the prompt", re.match(r"   WORKING  step 1 \u00b7 \u25c6 2 subagents running \u00b7 \u2190 \u2500+ +\d+s$", rows[-3]) is not None and rows[-2] == " \u203a", rows[-3:])
     x.send("\x1b", 2)
     rows = live(x)
-    check("Esc: the rows go with the turn", not any("\u25c6" in r or "\u2717" in r for r in rows), rows[-8:])
+    check("Esc: the rows go with the turn", not any(r.startswith((" \u25c6 ", " \u2717 part")) for r in rows), rows[-8:])
     x.close()
     x = Tui([{"tool_calls": ask}, {"delay": 30}], rows=24, cols=100)
     x.send("go\r", 2.5)
     rows = live(x)
-    check("nine subagents in 24 rows: five shown, the rest counted", sum("of the audit  step 1" in r for r in rows) == 5 and rows[-2] == "    \u2026 4 more \u00b7 \u2190", rows[-9:])
+    check("nine subagents in 24 rows: five shown, the rest counted", sum("of the audit  step 1" in r for r in rows) == 5 and rows[-4] == "   \u2026 4 more \u00b7 \u2190", rows[-9:])
     x.close()
     x = Tui([{"delay": 4, "content": "bg answer"}, {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 5"}}]}, {"content": "turn over"}], rows=30, cols=120)
     x.send("/bg summarise it\r", 1)
     x.send("go\r", 1.8)
     rows = live(x)
-    check("a /bg agent has its row during a turn", re.fullmatch(r"  \u25c6 summarise it  step 1 \u00b7 thinking \u00b7 \d+s", rows[-2]) is not None and rows[-1].endswith("\u25c6 1 agent running \u00b7 \u2190"), rows[-3:])
+    check("a /bg agent has its row during a turn", re.fullmatch(r" \u25c6 summarise it  step 1 \u00b7 thinking \u00b7 \d+s", rows[-4]) is not None and "\u25c6 1 agent running \u00b7 \u2190" in rows[-3], rows[-3:])
     time.sleep(2.8)
     rows = live(x)
-    check("\u2026and says when it finished, before the turn ends", re.fullmatch(r"  \u2713 summarise it  done in 4s", rows[-2]) is not None, rows[-3:])
+    check("\u2026and says when it finished, before the turn ends", re.fullmatch(r" \u2713 summarise it  done in 4s", rows[-4]) is not None, rows[-3:])
     check("\u2026the note at the prompt still comes", x.until("turn over") and x.until("finished \u00b7 \u2190 to see it"), x.plain()[-300:])
     x.close()
 
@@ -2605,19 +2838,19 @@ def live_together():
         term = Term(rows, cols)
         term.feed(x.out)
         seen = [r.rstrip() for r in term.text().split("\n") if r.strip()]
-        timer = [r for r in seen if r.startswith("\u22ef ")]
-        agents = [r for r in seen if re.match(r"  \u25c6 agent task \d", r)]
-        output = [r for r in seen if r.startswith("  \u2502 out line ")]
+        timer = [r for r in seen if STATE.match(r)]
+        agents = [r for r in seen if re.match(r" \u25c6 agent task \d", r)]
+        output = [r for r in seen if r.startswith("     out line ")]
         tag = "live area with everything in it, %dx%d: " % (cols, rows)
-        check(tag + "one timer line, and it is last", len(timer) == 1 and seen[-1] == timer[0], seen[-12:])
+        check(tag + "one state line, over the prompt", len(timer) == 1 and seen[seen.index(timer[0]) + 1] == " \u203a", seen[-12:])
         # 10 rows have no room for the agents: the timer line counts them
         check(tag + "agents and output are there, each once", len(set(agents)) == len(agents) and (agents or rows == 10) and "4 agents running" in timer[0] and len(set(output)) == len(output) > 0, seen[-14:])
-        check(tag + "the command it belongs to stays in the window", any(r.startswith("\u25b8 bash") for r in seen[-rows:]), seen[-rows:])
+        check(tag + "the command it belongs to stays in the window", any(r.startswith(" \u25ba run ") for r in seen[-rows:]), seen[-rows:])
         x.send("", 0.1)
         check(tag + "the turn ends clean", x.until("all over", 8), x.plain()[-300:])
         term = Term(rows, cols)
         term.feed(x.out)
-        left = [r for r in term.text().split("\n") if re.match(r"\u22ef |  \u2502 |  \u25c6 agent task", r)]
+        left = [r for r in term.text().split("\n") if STATE.match(r) or re.match(r"     out line| \u25c6 agent task", r)]
         check(tag + "nothing of it is left behind", not left, left[:6])
         x.close()
 
@@ -2664,7 +2897,7 @@ def narrow_live_line():
     pump("w399", 20)
     pump("q ok", 5)
     text = term.text()
-    check("narrow live line: the reply comes out whole under a long timer line", reply in text.replace("\n", ""), text[-1500:])
+    check("narrow live line: the reply comes out whole under a long timer line", reply.strip() in " ".join(text.split()), text[-1500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_n.kill()
@@ -2690,39 +2923,124 @@ def resize_live():
     term = Term(30, 100)
 
     def size(rows, cols):
+        while True:  # all awl wrote for the old size is on the screen before the new one, no frame half written
+            os.kill(pid, signal.SIGSTOP)
+            while select.select([f], [], [], 0.02)[0]:
+                term.feed(os.read(f, 65536))
+            if not term.drawing:
+                break
+            os.kill(pid, signal.SIGCONT)
+            time.sleep(0.005)
         if (rows, cols) != (term.rows, term.cols):
             term.resize(rows, cols)
         fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(pid, signal.SIGCONT)
 
     def pump(pat, secs):
         end = time.time() + secs
-        while time.time() < end and not (pat and pat in term.text()):
+        while term.drawing or time.time() < end and not (pat and pat in term.text()):
             if select.select([f], [], [], 0.05)[0]:
                 term.feed(os.read(f, 65536))
 
-    live = lambda: [l for l in term.text().split("\n") if re.match(r"∴ \d+s|  ·|    |  ○ item", l)]
+    live = lambda: [l for l in term.text().split("\n") if STATE.match(l) or re.match(r" ► thinking| {12}|     ○ item", l)]
     size(30, 100)
     pump("\u203a ", 3)
     os.write(f, b"go\r")
     pump("Sentence", 5)
     pump("", 2.5)
     rows = live()
-    check("resize: thinking rows, the checklist and one timer line are up", sum(l.startswith("∴") for l in rows) == 1 and sum("  · " in l for l in rows) >= 2, rows)
+    check("resize: thinking rows, the checklist and one state line are up", sum(bool(STATE.match(l)) for l in rows) == 1 and sum("►" in l for l in rows) == 1 and sum("○" in l for l in rows) == 3, rows)
     for r, c in ((30, 60), (30, 35), (30, 110), (6, 110), (6, 40), (20, 80)):
         size(r, c)
         pump("", 1.3)
-        n = sum(bool(re.match(r"∴ \d+s", l)) for l in term.text().split("\n"))
-        check(f"resize to {c}x{r} while thinking: one timer line, none left behind", n == 1, term.text()[-1500:])
+        n = sum(bool(STATE.match(l)) for l in term.text().split("\n"))
+        check(f"resize to {c}x{r} while thinking: one state line, none left behind", n == 1, term.text()[-1500:])
     pump("resized ok", 25)
     pump("", 0.3)
-    left = [l for l in term.text().split("\n") if re.search(r"^∴ \d+s|Sentence|against the|notes the", l)]
-    check("resize: no thinking row stays after the reply, and what was printed before it is there", not left and "go" in term.text() and term.text().count("▸ todo") == 1, term.text()[-2500:])
+    # the 6-row window pushed the rows over it into the scrollback, where nothing can take them back: once, no more
+    text = term.text().split("\n")
+    left = [l for l in text if STATE.match(l)] + [l for l in text if l.startswith(" ► thinking")][1:]
+    check("resize: no state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and "go" in term.text() and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_r.kill()
 
 
 resize_live()
+
+
+def live_turn():
+    """A whole turn in the live area: thoughts, a remark, a command that asks, a request made again, the answer. After
+    each frame the prompt is on the screen, never higher than before; the question leaves one row, the call's own; the
+    answer alone has the mark; and no key shows in what the live area draws by itself."""
+    d = tempfile.mkdtemp()
+    key = "ghp_" + "zQ4wE6rT8yU2" * 3
+    sp = os.path.join(d, "s.json")
+    json.dump([
+        {"reasoning": "The header holds a date here. " * 6, "content": "I will run the tests first.", "tool_calls": [{"name": "bash", "arguments": {"command": "echo %s; sleep 1.2; echo tests-ran" % key}}], "pace": 0.01},
+        {"status": 503, "content": "busy, token %s" % key, "headers": {"Retry-After": "2"}},
+        {"reasoning": "Both pass. " * 6, "content": "All of it works now.", "pace": 0.01}], open(sp, "w"))
+    srv_l = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_l.stdout.readline().decode().strip()
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="ask", AWL_SANDBOX="off"))
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+    term, at, seen, raw, rest = Term(24, 100), [], [], b"", b""
+
+    def pump(pat, secs):
+        nonlocal raw, rest  # what came of the next frame stays for the next call
+        end = time.time() + secs
+        while time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                rest += os.read(f, 65536)
+            while b"\x1b[?2026l" in rest:  # frame by frame
+                one, rest = rest.split(b"\x1b[?2026l", 1)
+                term.feed(one)
+                raw += one
+                rows = ["".join(g).rstrip() for g in term.grid]
+                at.append(max((i for i, l in enumerate(rows) if l.startswith(" \u203a")), default=None))
+                seen.append(rows)
+            if pat and any(pat in l for l in (seen or [[]])[-1]):
+                return True
+        done, frame, rest = rest.partition(b"\x1b[?2026h")
+        rest = frame + rest
+        term.feed(done)
+        raw += done
+        return not pat
+
+    pump("\u203a", 3)
+    pump("", 0.3)
+    os.write(f, b"go\r")
+    asked = pump("Esc  stop", 6)
+    question = seen[-1]
+    os.write(f, b"y")
+    ran, again = pump("tests-ran", 5), pump("RETRYING", 5)
+    failed = seen[-1]
+    done = pump("\u2500\u2500 done", 8)
+    pump("", 0.4)
+    text = term.text().split("\n")
+    turn = at[next(i for i, r in enumerate(seen) if any(STATE.match(l) for l in r)):]
+    check("live turn: the prompt is in every frame and never moves up", asked and done and None not in turn and turn == sorted(turn), turn)
+    bare = [r for r, i in list(zip(seen, at))[-len(turn):] if not (r + [""])[i + 1].startswith("   fake-model")]
+    check("live turn: the status line is under the prompt in every frame", bare == [], bare[:1])
+    check("live turn: the question is a block over the prompt, with its keys", any(l.startswith("\u258c? Run this command line?") for l in question) and any("NEEDS YOU" in l for l in question)
+          and any(re.match("\u258c   y  yes    n  no, go on without it    Esc  stop the task", l) for l in question), question)
+    check("live turn: answered, it is gone: the call has one row", ran and not any("\u258c?" in l or "Esc  stop" in l for l in text) and sum("tests-ran" in l and " run " in l for l in text) == 1, text)
+    check("live turn: a request made again says why, which try and when, then one row", again and any("503" in l for l in failed) and any(re.search(r"RETRYING  try 2 of \d in \ds", l) for l in failed)
+          and sum("answered on try 2" in l for l in text) == 1 and not any("RETRYING" in l for l in text), (failed, text))
+    marked = [l.rstrip() for l in text if "\u25cf" in l]
+    check("live turn: only the answer has the mark, not the remark before a call", marked == [" \u25cf All of it works now."] and any(l.rstrip() == "   I will run the tests first." for l in text), text)
+    check("live turn: the question has the command whole, a part like a key too: what is allowed is what is read", any(l.rstrip().endswith("  echo %s; sleep 1.2; echo tests-ran" % key) for l in question), question)
+    others = [l for r in seen for l in r if key[4:20] in l and not l.startswith("\u258c")]
+    check("live turn: outside the question a key in a command, its output or an error is not shown", key not in term.text() and others == [] and any("run      echo [REDACTED]; sleep 1.2" in l for l in text), others[:2])
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    srv_l.kill()
+
+
+live_turn()
 
 
 def views():
@@ -2769,7 +3087,7 @@ def views():
             for _ in range(5):
                 pump("", 0.05)
                 os.write(f, b"\x0f")
-        pump("\u2500\u2500 fake-model", 15)
+        pump("\u2500\u2500 done", 15)
         pump("", 0.3)
         got[view] = "\n".join(scr.lines)
         os.kill(pid, signal.SIGKILL)
@@ -2779,13 +3097,16 @@ def views():
     c, n, d_, b = (got[v] for v in ("compact", "normal", "detailed", "behind"))
     check("views: the requests are the same bytes in every view, and when Ctrl-O changes it mid-turn", reqs["normal"].count(b'"messages":') == 6 and all(r == reqs["normal"] for r in reqs.values()),
           {v: next(((i, r[i - 60:i + 60]) for i, (x, y) in enumerate(zip(r, reqs["normal"])) if x != y), len(r)) for v, r in reqs.items()})
-    steps = c[c.index("go"):c.index("views done")].split("\n")[1:]
-    check("view compact: one line a step, naming the file or command; a failure shows its output",
-          [s for s in steps if s.strip()] == ["▸ todo 0/1 done", "▸ read src.txt", "▸ bash seq 101 130 echo second line", "▸ edit src.txt", "▸ bash echo it broke; exit 3", "  it broke", "  [exit 3]"], steps)
-    check("view normal: the end of a command's output, a read as a count, the thought folded", "  … 11 lines above\n  112\n" in n and "  30 lines" in n and "∴ thought" in n and "Look at the file" not in n and "  + ROW 7" in n, n[-1500:])
-    check("view detailed: the thought, the whole command and all of its output", "Look at the file first." in d_ and "  │ seq 101 130\n  │ echo second line\n  101\n" in d_ and "  130\n  second line" in d_ and "row 29" in d_ and "⇅" not in d_, d_[-2500:])
+    row = lambda mark, verb, what, *end: re.compile(" *".join(map(re.escape, (" %s %-8s" % (mark, verb), what, *end))) + r"( +\d+\.\ds)?")
+    steps = [l for l in c[c.index("go"):c.index("views done")].split("\n")[1:] if l.strip()]
+    want = [row("·", "read", "src.txt", "30 lines"), row("✓", "run", "seq 101 130", "and 1 more line", "second line"),
+            row("±", "edit", "src.txt", "+1 −1"), row("✗", "run", "echo it broke; exit 3", "exit 3"), re.compile("     it broke"), re.compile(" ● ?")]
+    check("view compact: one line a step, naming the file or command; a failure shows its output", len(steps) == len(want) and all(w.fullmatch(l.rstrip()) for w, l in zip(want, steps)), steps)
+    has = lambda t, *rows: all(any((r.fullmatch(l) if hasattr(r, "fullmatch") else r == l) for l in map(str.rstrip, t.split("\n"))) for r in rows)
+    check("view normal: a command's result on its row, a read as a count, the change with line numbers", has(n, row("·", "plan", "raise the limit", "0 of 1 done"), want[0], want[1], "      8 - row 7", "      8 + ROW 7") and "Look at the file" not in n, n[-1500:])
+    check("view detailed: the thought, the whole command and all of its output", "Look at the file first." in d_ and has(d_, "     101", "     130", "     second line", "     echo second line") and "row 29" in d_ and "first 0." not in d_, d_[-2500:])
     check("view behind: detailed, with each request's tokens, cached share and times, and each call's",
-          "  101\n" in b and re.search(r"⇅ request · 4\.2k in, 92% cached · 60 out · context 13% · first \d\.\d\ds · \d\.\ds", b) and b.count("⇅ request") == 6 and len(re.findall(r"  ↳ \d\.\ds · \d+ bytes to the model, ~\d+ tokens", b)) == 5, b[-2500:])
+          has(b, "     101", re.compile(r" · model +4\.2k in, 92% cached  60 out  context 13%  first \d\.\d\ds( +\d\.\ds)?")) and len(re.findall("^ · model ", b, re.M)) == 6 and len(re.findall(r"^ [·✓±✗] (?!model|thought).*, ~\d+ tokens", b, re.M)) == 4, b[-2500:])
     r = subprocess.run([AWL, "-p", "x"], env=dict(env, AWL_VIEW="tiny"), capture_output=True, text=True)
     check("AWL_VIEW: a name that is no view stops awl", r.returncode == 2 and "AWL_VIEW must be compact, normal, detailed or behind" in r.stderr, r)
 
@@ -2793,11 +3114,134 @@ def views():
 views()
 
 
+def colors():
+    """What awl prints on terminals of several kinds: it asks for the colors once, does not wait for them, and takes
+    the answer out of the keys. Tints fit their block, so a narrower window wraps no row of a change."""
+    old = "".join("line %d\n" % i for i in range(12))
+    edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "f.zig", "old_string": "line 5\n", "new_string": "\tconst x = \"漢字\"; // five\nline 5b\n"}}]}
+    ask = b"\x1b]10;?\x1b\\"
+    dark = b"\x1b]10;rgb:c0c0/caca/f5f5\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x1b\\"
+    light = b"\x1b]10;rgb:4c4c/4f4f/6969\x07\x1b]11;rgb:efef/f1f1/f5f5\x07"
+    da = b"\x1b[?62;22c"
+
+    def run(answer, keys=(b"go\r",), **extra):
+        t = Tui([edit, {"content": "the `end` of it"}], cols=100, rows=30, **{"COLORTERM": "truecolor", **extra})
+        open(os.path.join(t.d, "f.zig"), "w").write(old)
+        if answer:
+            os.write(t.f, answer + da)
+        for k in keys:
+            t.send(k.decode("latin-1"), 0.1)
+        t.until("── ")
+        time.sleep(0.3)
+        t.close()
+        return t
+
+    def cells(data):
+        """The rows after `data`, each a list of (character, background) - what an erase painted too."""
+        rows, bg = [[]], None
+        for m in re.finditer(r"\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\n|\r|[^\x1b]", data.decode("utf-8", "replace")):
+            c = m.group(0)
+            if m.group(2) == "m":
+                k = re.search(r"48;2;(\d+);(\d+);(\d+)", m.group(1))
+                bg = tuple(map(int, k.groups())) if k else None
+            elif m.group(2) == "X":
+                rows[-1] += [(" ", bg)] * int(m.group(1))
+            elif c == "\n":
+                rows.append([])
+            elif len(c) == 1 and c != "\r":
+                rows[-1] += [(c, bg)] + [("", bg)] * (unicodedata.east_asian_width(c) in "WF")
+        return rows
+
+    sgr = lambda t: set(re.findall(rb"\x1b\[([0-9;]*)m", t.out))
+    for name, ans in (("dark", dark), ("light", light)):
+        t = run(ans)
+        rows = [r for r in cells(t.out) if sum(b is not None for _, b in r) > 12]
+        text = ["".join(c for c, _ in r) for r in rows]
+        diff = [r for r, x in zip(rows, text) if re.match(r" +\d+ [-+] ", x)]
+        ends = {max(i for i, (_, b) in enumerate(r) if b) for r in diff}
+        check("%s terminal: the changed lines are tinted, each as wide as the block and no wider" % name, len(diff) == 3 and len(ends) == 1 and max(ends) < 60, (text, ends))
+        lum = [sum(b) / 3 for r in diff for _, b in r if b]
+        check("%s terminal: the tints are close to its background" % name, lum and (max(lum) < 110 if name == "dark" else min(lum) > 150), (min(lum, default=0), max(lum, default=0)))
+        printed = cells(t.out)
+        at = next(i for i, r in enumerate(printed) if "".join(c for c, _ in r).startswith("      5 "))
+        check("%s terminal: a window of 60 columns wraps no row of the change" % name, all(len(r) <= 60 for r in printed[at:at + 5]), [len(r) for r in printed[at:at + 5]])
+        check("%s terminal: tabs open to columns, wide characters keep the edge" % name, any(re.search(r"6 [+] {9}const x", x) and "\t" not in x for x in text), text)
+        check("%s terminal: asked once, its answer is not in the prompt" % name, t.out.count(ask) == 1 and b"rgb:" not in t.out and t.reqs()[0]["messages"][-1]["content"] == "go", t.out[:300])
+    t = run(b"", (b"he", dark[:9], dark[9:] + da + b"llo\r"))
+    check("an answer that comes in two parts between keys: the keys are whole", t.reqs() and t.reqs()[0]["messages"][-1]["content"] == "hello", t.reqs()[:1] and t.reqs()[0]["messages"][-1])
+    t = run(b"", (da, dark[:12], dark[12:], b"go\r"))
+    check("colors that come after the terminal's last answer: taken out of the keys", t.reqs() and t.reqs()[0]["messages"][-1]["content"] == "go", t.reqs()[:1] and t.reqs()[0]["messages"][-1])
+    t = run(b"")
+    check("no answer: 16 colors, signs and numbers in the change, no tint", b"48;2" not in t.out and re.search(r"      6 [-] line 5", t.plain()) and re.search(r"      7 \+ line 5b", t.plain()), t.plain()[-900:])
+    t = run(b"", COLORTERM="", TERM="xterm-256color", HOME="/nonexistent")  # no theme file
+    check("16 colors: not asked, only the terminal's own colors", ask not in t.out and not any(b"38;" in x or b"48;" in x for x in sgr(t)) and any(b"32" in x.split(b";") for x in sgr(t)), sgr(t))
+    t = run(b"", NO_COLOR="1")
+    hue = [x for x in sgr(t) if any(p in x.split(b";") for p in [b"%d" % i for i in (*range(30, 50), *range(90, 108))])]
+    check("NO_COLOR: not asked, no color, the signs say it", ask not in t.out and not hue and "      7 + line 5b" in t.plain(), hue)
+    # it leaves at once: an answer still on its way does not land in the shell
+    said = os.path.join(tempfile.mkdtemp(), "s.json")
+    json.dump([{"content": "hi"}], open(said, "w"))
+    srv_c = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), said], stdout=subprocess.PIPE)
+    up = "http://127.0.0.1:" + srv_c.stdout.readline().decode().strip()  # awl leaves at once when no server is there
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(tempfile.mkdtemp())
+        os.execve("/bin/sh", ["sh", "-c", '"$AWL"; stty raw -echo min 0 time 3; printf "left<"; cat; printf ">"'], dict(env, AWL_URL=up, AWL=AWL, COLORTERM="truecolor", AWL_WELCOME="off"))
+    got = b""
+    end = time.time() + 6
+    asked = 0
+    while time.time() < end and not re.search(rb"left<[^>]*>", got):
+        if select.select([f], [], [], 0.02)[0]:
+            try:
+                got += os.read(f, 1 << 16)
+            except OSError:
+                break
+        if not asked and "› ".encode() in got:
+            asked = time.time()
+            os.write(f, b"\x04")
+        elif asked and time.time() > asked + 0.03:
+            os.write(f, dark + da)
+            asked = time.time() + 99
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    check("an answer that comes as awl leaves does not reach the shell", b"left<>" in got, got[-200:])
+    # the window is closed with the question unanswered: awl ends, it does not wait for the answer
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(tempfile.mkdtemp())
+        os.execve(AWL, [AWL], dict(env, AWL_URL=up, COLORTERM="truecolor", AWL_WELCOME="off"))
+    got = b""
+    end = time.time() + 4
+    try:
+        while "\u203a ".encode() not in got and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                got += os.read(f, 1 << 16)
+    except OSError as e:  # awl was gone before its prompt
+        got += b" <%s, exit %x>" % (str(e).encode(), os.waitpid(pid, 0)[1])
+        check("the window closed before the answer: awl was there to ask", False, got[-300:])
+        return
+    os.close(f)
+    end = time.time() + 3
+    gone = 0
+    while not gone and time.time() < end:
+        gone = os.waitpid(pid, os.WNOHANG)[0]
+        time.sleep(0.02)
+    if not gone:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    check("the window closed before the answer: awl ends", ask in got and gone == pid, got[-200:])
+    srv_c.kill()
+
+
+colors()
+
+
 def wide_window():
     """200 columns by 60 rows: a tool line, output and diffs use the window's width and height, what is cut ends in
     an ellipsis, and --full wraps prose at 100 columns but code and tables at the window's."""
     d = tempfile.mkdtemp()
-    cmd = "echo " + "long-argument " * 13 + "| head -c 5; for i in $(seq 1 30); do printf 'r%d\\t%0230d\\n' $i 7; done"
+    cmd = "echo " + "long-argument " * 13 + "| head -c 5"
+    mine = b"!for i in $(seq 1 30); do printf 'r%d\\t%0230d\\n' $i 7; done\r"
     prose = " ".join("word%d" % i for i in range(60))
     code = "let x = " + " + ".join("part%d" % i for i in range(18)) + ";"
     cell = " ".join("cell%d" % i for i in range(20))
@@ -2825,6 +3269,9 @@ def wide_window():
                     raw += os.read(f, 65536)
 
         pump(b"\xe2\x80\xba", 3)
+        os.write(f, mine)
+        pump(b"r30 ", 5)
+        pump(b"", 0.3)
         os.write(f, b"go\r")
         pump(b"wide done", 10)
         pump(b"", 0.5)
@@ -2832,18 +3279,20 @@ def wide_window():
             last = raw[raw.rindex(b"\x1b[?2026h"):].decode("utf-8", "replace")  # the last frame: each row is put at its place
             rows = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", x).rstrip() for x in re.split(r"\x1b\[\d+;1H", last)[1:]]
             said = [r for r in rows if "word" in r]
-            check("--full, 200 columns: prose wraps at 100", len(said) >= 8 and max(map(len, said)) <= 100 and max(map(len, said)) > 90, [len(r) for r in said])
+            check("--full, 200 columns: prose wraps at 100", len(said) >= 8 and 90 < max(map(len, said)) <= 103, [len(r) for r in said])
             check("--full, 200 columns: code and tables use the window", any(code in r for r in rows) and any(cell in r for r in rows), rows)
         else:
             scr = Screen(60, 200)
             scr.feed(raw)
             text = scr.lines
-            line = next((l for l in text if l.startswith("▸ bash")), "")
-            check("200 columns: the tool line fills the window and ends in an ellipsis", len(line) >= 198 and len(line) <= 200 and line.endswith("…"), (len(line), line))
-            outs = [l for l in text if re.match(r"  r\d+ ", l)]
+            line = next((l for l in text if l.startswith(" ✓ run ")), "")
+            check("200 columns: a call's row keeps to the reading measure, the command cut with an ellipsis, the result at its end", 96 <= len(line) <= 103 and re.search(r"long.*…  +long-?( +\d\.\ds)?$", line), (len(line), line))
+            outs = [l for l in text if re.match(r"     r\d+ ", l)]
             check("200x60: 20 lines of output, tabs resolved, each cut with an ellipsis", len(outs) == 20 and all(len(l) <= 200 and l.endswith("…") and "\t" not in l for l in outs), (len(outs), outs[:2]))
-            check("60 rows: a diff of 15 lines is whole", sum(l.startswith("  - old") for l in text) == 14 and "  + new" in text, [l for l in text if l.startswith("  -")])
-            check("inline: a reply's lines are not broken", prose in text, [l[:60] for l in text])
+            check("60 rows: a diff of 15 lines is whole", sum(bool(re.match(r" +\d+ - old", l)) for l in text) == 14 and "      1 + new" in [l.rstrip() for l in text], [l for l in text if " - old" in l])
+            said = [l.rstrip() for l in text if "word" in l]
+            check("inline, 200 columns: prose breaks between words at 100, none lost", " ".join(" ".join(said).split()) == "\u25cf " + prose + " \u2022 " + prose
+                  and 90 < max(map(len, said)) <= 103 and said[-1].startswith("     word"), said)
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         srv_w.kill()
@@ -2879,7 +3328,8 @@ def running_view():
                 chunk = os.read(f, 65536)
                 raw += chunk
                 scr.feed(chunk)
-                rows = [l for l in scr.lines if l.startswith("  │ ") or l.startswith("⋯ ")]
+                at = next((i for i, l in enumerate(scr.lines) if l.startswith(" ► run ")), None)
+                rows = [l.rstrip() for l in scr.lines[at:] if re.match(r" ► run |     \S", l) or STATE.match(l)] if at is not None else []
                 if rows and (not seen or seen[-1] != rows):
                     seen.append(rows)
 
@@ -2888,13 +3338,13 @@ def running_view():
     os.write(f, b"go\r")
     pump("ran ok", 20)
     pump("", 0.3)
-    first = next((r for r in seen if len(r) > 1), [])
-    check("running command: its last lines, tabs and colors resolved, above the timer", first[:-1] == [f"  │ built   unit {i}" for i in (38, 39, 40)], (first, seen[-3:]))
-    check("running command: a line count and the time since the last output", first and re.fullmatch(r"⋯ \ds · 40 lines · last output (now|\d+s ago)", first[-1]) and any(re.search(r"last output [23]s ago", r[-1]) for r in seen), [r[-1] for r in seen])
+    first = next((r for r in seen if len(r) > 2), [])
+    check("running command: its last lines, tabs and colors resolved, under its row", first[1:-1] == [f"     built   unit {i}" for i in (38, 39, 40)], (first, seen[-3:]))
+    check("running command: a line count and its time on its row", first and re.fullmatch(r" ► run +bash slow.sh +40 lines so far +\ds", first[0]) and re.fullmatch(r"   WORKING  step 1 ─+ +\ds", first[-1]), first)
     text = raw.decode("utf-8", "replace")
     check("running command: a key printed in two halves never reaches the terminal", not any(key[i:i + 8] in text for i in range(4, len(key) - 8)) and "[REDACTED] loaded" in "\n".join(sum(seen, [])), [r for r in seen if "token" in "".join(r)])
     check("running command: its escape codes never reach the terminal from the live area", all("evil" not in l and "\x1b" not in l for r in seen for l in r), seen[-3:])
-    check("running command: the finished output takes the place of the live rows", not any(l.startswith("  │ ") or l.startswith("⋯") for l in scr.lines) and any(l == "  finished" for l in scr.lines), scr.lines[-15:])
+    check("running command: the finished output takes the place of the live rows", not any("►" in l or "unit" in l or STATE.match(l) for l in scr.lines) and any(re.fullmatch(r" ✓ run +bash slow\.sh +finished +\d\.\ds", l) for l in scr.lines), scr.lines[-15:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_p.kill()
@@ -2908,7 +3358,7 @@ def forming_view():
     d = tempfile.mkdtemp()
     body = "x" * 12000
     sp9 = os.path.join(d, "s.json")
-    json.dump([{"reasoning": "plan the page", "tool_calls": [{"name": "write", "arguments": {"path": "big.html", "content": body}}], "pace": 0.0012},
+    json.dump([{"reasoning": "plan the page. " * 400, "tool_calls": [{"name": "write", "arguments": {"path": "big.html", "content": body}}], "pace": 0.0012},
                {"content": "formed ok"}], open(sp9, "w"))
     srv9 = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp9], stdout=subprocess.PIPE)
     port9 = srv9.stdout.readline().decode().strip()
@@ -2929,8 +3379,8 @@ def forming_view():
         if select.select([f9], [], [], 0.05)[0]:
             out += os.read(f9, 65536)
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
-    check("forming tool call: name and size on the live line", re.search(rb"\xc2\xb7 write \d+ KB", plain) is not None, plain[-300:])
-    check("forming tool call: reasoning folded before it", plain.find("∴ thought".encode()) != -1 and plain.find("∴ thought".encode()) < plain.find(b"\xc2\xb7 write"), plain[:300])
+    check("forming tool call: name and size on the live line", re.search(r"► write +… +\d+ KB".encode(), plain) is not None, plain[-300:])
+    check("forming tool call: reasoning folded before it", -1 < plain.find(" · thought  ".encode()) < plain.find("► write".encode()), plain[:300])
     check("forming tool call: the call still runs", os.path.exists(os.path.join(d, "big.html")) and b"formed ok" in out, plain[-200:])
     os.kill(p9, signal.SIGKILL)
     os.waitpid(p9, 0)
@@ -2983,13 +3433,13 @@ def full_screen():
     check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h"), out[0][:120])
     until("fake-model \xc2\xb7 ".encode().decode("latin-1"), 1)
     until("\x1b[?2026l")
-    check("--full: status line on the last row", re.search(rb"\x1b\[24;1H\x1b\[0m\x1b\[[0-9;]*mfake-model", out[0]) is not None, out[0][-300:])
+    check("--full: status line on the last row", re.search(rb"\x1b\[24;1H\x1b\[0m   \x1b\[[0-9;]*mfake-model", out[0]) is not None, out[0][-300:])
     out[0] = b""
     os.write(f7, b"hi\r")
-    check("--full: reply drawn in the view", until("short reply") and until(" step"), out[0][-300:])
+    check("--full: reply drawn in the view", until("short reply") and until("── "), out[0][-300:])
     out[0] = b""
     os.write(f7, b"long one\r")
-    until(" step")
+    until("── ")
     time.sleep(0.3)
     out[0] = b""
     os.write(f7, b"\x1b[5~")
@@ -3028,7 +3478,7 @@ def full_screen():
     out[0] = b""
     os.write(f7, f"\x1b[<0;5;{r50}M".encode() + f"\x1b[<0;5;{r50}m".encode())  # a click, no drag
     until("no such text", 0.6)
-    check("copy on select: a click without a drag copies nothing", b"\x1b]52;" not in out[0] and b"copied 1 lines" not in out[0], osc52())
+    check("copy on select: a click without a drag copies nothing", b"\x1b]52;" not in out[0] and b"copied 1 line" not in out[0], osc52())
     out[0] = b""
     os.write(f7, b"\x1b[<0;3;23M\x1b[<32;10;23M\x1b[<0;10;23m")  # a drag on the input row (status line is 24)
     until("no such text", 0.6)
@@ -3170,7 +3620,7 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     out[0] = b""
     os.write(f, b"\x1b[D")  # ← at an empty prompt
     check("← opens the agents view on the alternate screen", until("agents & sessions") and b"\x1b[?1049h" in out[0], plain()[-300:])
-    check("view: groups, the waiting agent first, its question", until("NEEDS YOU") and until("wants to") and until("│ run a command: bash sleep 1"), plain()[-600:])
+    check("view: groups, the waiting agent first, its question", until("NEEDS YOU") and until("wants to") and until("  run a command: bash sleep 1"), plain()[-600:])
     check("view: a killed agent shows as failed, not running", until("killed hard") and ("ended unexpectedly" in plain() or "✗ killed hard" in plain()), plain()[-800:])
     out[0] = b""
     os.write(f, b"y")
@@ -3546,7 +3996,7 @@ def rewind_and_editor():
         os.write(f, b"\r")  # before "make it two"
         check("then: conversation and files, or conversation only", until("conversation and files"), out[0][-300:])
         os.write(f, b"\r")
-        check("rewind put the file back and kept the old conversation", until("put back 1 file") and until("(before rewind)"), out[0][-400:])
+        check("rewind put the file back and kept the old conversation", until("put back 1 file") and until("(before") and until("rewind)"), out[0][-400:])
         check("rewind: a.txt as it was before that prompt", open(os.path.join(proj, "a.txt")).read() == "one\n", open(os.path.join(proj, "a.txt")).read())
         titles = [open(os.path.join(sess, x)).read() for x in os.listdir(sess) if x.endswith(".title")]
         check("rewind: the old session is titled ... (before rewind)", any(t.endswith("(before rewind)") for t in titles), titles)
@@ -3657,7 +4107,7 @@ def prompt_commands():
         u = last_user()
         check("/review is built in; the words after it are added", u.startswith("Review the changes in this repository") and u.endswith("Do not change any files.\nfocus on the parser"), u[-200:])
         def turn_over():  # the status line follows the reply
-            until(" step", 10)
+            until("── ", 10)
             time.sleep(0.3)
 
         turn_over()
@@ -3667,7 +4117,7 @@ def prompt_commands():
         until("on it", 10)
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/init: one line says what it does before the request",
-              re.search(r"› /init\r*\n/init \u00b7 write AGENTS\.md \(creates it\) \u00b7 /expand shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
+              re.search(r"› /init\r*\n\r*\n   /init \u00b7 write AGENTS\.md \(creates it\) \u00b7 /expand shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
         check("/init still sends its prompt", len(log_lines(lg)) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
         turn_over()
         out[0] = b""
@@ -3964,7 +4414,7 @@ def prefix_diff_title():
     try:
         check("title: the terminal's title is kept to put back, then set", until("\x1b]2;proj · awl\x07") and b"\x1b[22;2t" in out[0], out[0][:200])
         os.write(f, b"go\r")
-        check("ask mode offers the command's prefix", until("p = always `echo` here"), out[0][-300:])
+        check("ask mode offers the command's prefix", until("allow every `echo` command in this session"), out[0][-300:])
         check("title: ? while it waits for you", until("\x1b]2;? proj · awl\x07"), out[0][-300:])
         check("title: ⋯ while it works", "\x1b]2;⋯ proj · awl\x07".encode() in out[0], out[0][-200:])
         os.write(f, b"p")
@@ -3972,10 +4422,10 @@ def prefix_diff_title():
         out[0] = b""
         os.write(f, b"again\r")
         until("second ok")
-        check("p: the same prefix runs without asking", b"allow?" not in out[0] and b"\xe2\x96\xb8 bash" in out[0], out[0][-300:])
+        check("p: the same prefix runs without asking", ASKS.encode() not in out[0] and re.search(rb"\xe2\x9c\x93\S+ run      \S+echo two", out[0]), out[0][-300:])
         out[0] = b""
         os.write(f, b"chain\r")
-        check("a chained command with that prefix still asks", until("allow?"), out[0][-300:])
+        check("a chained command with that prefix still asks", until(ASKS), out[0][-300:])
         os.write(f, b"n")
         until("third ok")
         sdir = os.path.join(d, "state", "awl", "sessions")
@@ -4009,7 +4459,7 @@ def prefix_diff_title():
         agent(1, "stopped")
         out[0] = b""
         os.write(f, b"all\r")
-        until("allow?")
+        until(ASKS)
         os.write(f, b"a")
         until("fifth ok")
         time.sleep(1.1)  # sessions are named by the second
@@ -4068,15 +4518,15 @@ def session_prefixes():
         time.sleep(0.2)
         out[0] = b""
         os.write(f, b"go\r")
-        until(b"allow? y/n", b"turn-end")
-        if b"allow? y/n" not in out[0]:
+        until(ASKS.encode(), "\u2500\u2500 ".encode())
+        if ASKS.encode() not in out[0]:
             return ""
         until(b"(Auto mode)")
         q = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out[0].decode(errors="replace"))
         out[0] = b""
         os.write(f, (key or "n").encode())
-        until(b"turn-end")
-        return q[q.index("allow? y/n"):]
+        until("\u2500\u2500 ".encode())
+        return q[q.index("? Run this command line?"):]
     try:
         until("\u203a ".encode())
         got, moved = [], []
@@ -4088,7 +4538,7 @@ def session_prefixes():
                 moved.append(until(b"new conversation" if c == "/new" else b"resumed "))
             else:
                 got.append(turn(key))
-        offers = ["p = always" in q for q in got]
+        offers = ["allow every `" in q for q in got]
         check("p: a listed command is offered it, and then runs without asking", offers[0] and got[1] == "" and offers[9] and got[10] == "", got[:2] + got[9:11])
         check("p: what it allowed ends with /new", moved[0] and offers[2], got[2])
         check("p: what it allowed ends with /resume", moved[1] and offers[3], got[3])
@@ -4291,7 +4741,7 @@ def pastes():
                     s.idle(0.02)
                 if len(s.reqs()) <= n:
                     return None
-                s.until(" step", 3)
+                s.until("── ", 3)
                 s.idle(0.05)
                 return s.users()[-1]
 
@@ -4416,7 +4866,7 @@ def pastes():
     s = session([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "ack"}], AWL_MODE="ask")
     s.until("› ")
     s.send(b"go\r")
-    s.until("allow?")
+    s.until(ASKS)
     s.idle(0.2)
     s.send(P0 + b"0123456789yes, all of it\rplease" + P1)  # the old 16-byte reads looked at the first byte of each: here y
     s.idle(0.4)
@@ -4424,10 +4874,10 @@ def pastes():
     s.idle(0.4)
     s.send([P0 + b" split", b"\ry", b"\r" + P1], 0.1)
     s.idle(0.4)
-    check("paste: at an approval question it allows nothing", not s.has("ran-it") and b"allowed" not in s.out, s.out[-200:])
+    check("paste: at an approval question it allows nothing", not s.has("ran-it") and b"  ack" not in s.out, s.out[-200:])
     s.send(b"y")
-    check("paste: a key pressed after it still answers", s.until("allowed", 3) and s.until("ack", 3) and s.has("ran-it"), s.out[-200:])
-    s.until(" step", 3)
+    check("paste: a key pressed after it still answers", s.until("ack", 3) and s.has("ran-it"), s.out[-200:])
+    s.until("── ", 3)
     s.idle(0.2)
     check("paste: text pasted at the question is in the prompt afterwards, unsent", len(s.reqs()) == 2 and s.enter() == "0123456789yes, all of it\npleaseyes please\na\n split\ny", repr(s.users()[-1:]))
     s.close()
@@ -4484,16 +4934,16 @@ def pastes():
         # at an approval question a paste goes to the draft: it must not look lost
         s = session([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "ack"}], args=args, AWL_MODE="ask")
         s.send(b"go\r")
-        s.until("allow?")
+        s.until(ASKS)
         s.idle(0.2)
         s.out = b""
         s.send(P0 + b"some text" + P1)
         tag = "paste --full: " if args else "paste: "
-        check(tag + "at an approval question awl says where the text went, and asks again", s.until("kept for the prompt", 1) and (s.idle(0.1), b"allow?" in s.out.split(b"kept for the prompt")[-1])[1], s.out[-200:])
+        check(tag + "at an approval question awl says where the text went", s.until("text kept for the prompt \u00b7 answer with one key", 1), s.out[-200:])
         s.out = b""
         s.send([b"\x1b", b"[200~, more" + P1], 0.01)
         s.idle(0.2)
-        check(tag + "a start marker cut after its Esc does not stop the turn", b"stopped" not in s.out, s.out[-200:])
+        check(tag + "a start marker cut after its Esc does not stop the turn", b"STOPPED" not in s.out, s.out[-200:])
         s.send(b"y")
         s.until("ack", 3)
         s.idle(0.2)
@@ -4632,7 +5082,7 @@ def interrupts():
     started = started and running(1) == "1" and running(2) == "1"
     out[0] = b""
     os.write(f9, b"\x03")
-    got = until("interrupted", 4)
+    got = until("STOPPED", 4)
     time.sleep(0.3)
     check("Ctrl-C ends the command, not the background job", started and got and running(2) == "0" and running(1) == "1", (started, got, running(1), running(2), out[0][-200:]))
     close()
@@ -4653,10 +5103,10 @@ def interrupts():
             lost += 1
             break
         os.write(f9, b"\x03")
-        if not until("interrupted", 2):
+        if not until("STOPPED", 2):
             lost += 1
             break  # the session is stuck behind the command
-        out[0] = out[0][out[0].index(b"interrupted"):]
+        out[0] = out[0][out[0].index(b"STOPPED"):]
         if not until("\x1b]2;proj \u00b7 awl\x07", 2):  # idle again: the title without a mark
             lost += 1
             break
@@ -4754,7 +5204,7 @@ def approvals():
         def ask(s):
             s.out = b""
             os.write(s.f, b"go\r")
-            asked = s.until("allow? y/n")
+            asked = s.until(ASKS)
             s.until("\0never\0", 0.2)
             return asked
 
@@ -4769,13 +5219,20 @@ def approvals():
             return [at[k] for k in sorted(at)]
 
         def shown(s):
-            """The text in the question's gutter: "│" starts a line, "┊" goes on with it."""
+            """What the question asks about: a row starts a line of it, one marked \u21b3 goes on with the row above."""
+            rows = s.screen()
+            if not any(l.startswith("\u258c") for l in rows):
+                at = max([i for i, l in enumerate(rows) if l.startswith("? wants to")], default=-1)
+                rows = ["\u258c? "] + ["\u258c" + l for l in rows[at + 1:] if re.match("(  |\u21b3 )", l) and not l.endswith("\u2502")]
+            tops = [i for i, l in enumerate(rows) if l.startswith("\u258c? ")]
             got = []
-            for l in s.screen():
-                m = re.search("(?:^|  )([│┊]) (.*)$", l)
-                if m and m[1] == "│":
+            for l in rows[tops[-1] + 1:] if tops else []:
+                m = re.match("\u258c(  |\u21b3 )(.*)$", l)
+                if not m or m[2].startswith((" y  yes", "y allow", "rows ")):
+                    break
+                if m[1] == "  " or not got:
                     got.append(m[2])
-                elif m and got:
+                else:
                     got[-1] += m[2]
             return "\n".join(got)
 
@@ -4795,7 +5252,7 @@ def approvals():
             check(tag + "a long command is shown to its end at %d columns" % size[1], t.ask() and t.shown() == long, t.shown()[-200:])
             t.close()
         t = Term([bash("echo short")], args)
-        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "" and any("▸ bash echo short" in l for l in t.screen()), t.screen()[-8:])
+        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "echo short" and (lambda q: sum(l.rstrip() == "▌  echo short" for l in q) == 1 and sum("echo short" in l for l in q) == 1)([l for l in t.screen()[-12:]] if t.full else t.screen()[max(i for i, l in enumerate(t.screen()) if "? Run this command line?" in l):]), t.screen()[-8:])
         t.close()
 
         t = Term([bash(hostile)], args)
@@ -4805,20 +5262,20 @@ def approvals():
 
         t = Term([bash("\x1b[1A\x1b[2K\x1b[1Afake -x")], args)
         check(tag + "a first word with control characters is not offered as a prefix, nor sent to the terminal",
-              t.ask() and b"p = always" not in t.out and (t.full or b"\x1b[1A\x1b[2K\x1b[1A" not in t.out), t.out[-200:])
+              t.ask() and b"allow every `" not in t.out and (t.full or b"\x1b[1A\x1b[2K\x1b[1A" not in t.out), t.out[-200:])
         t.close()
 
         wide = "echo " + "\u6f22" * 90 + "; touch hidden-tail"
         t = Term([bash(wide)], args, (24, 60))
         cells = lambda l: sum(2 if c == "\u6f22" else 1 for c in l)
-        check(tag + "two-column characters do not push text past the edge", t.ask() and t.shown() == wide and max(cells(l) for l in t.screen() if re.match("  [│┊]", l)) <= 60, t.screen()[-8:])
+        check(tag + "two-column characters do not push text past the edge", t.ask() and t.shown() == wide and max(cells(l) for l in t.screen() if re.match("▌(  |↳ )", l)) <= 60, t.screen()[-8:])
         t.close()
 
         t = Term([bash(script)], args, (24, 80))
         asked = t.ask()
         if not t.full:
             check(tag + "a command of 103 lines is shown whole", asked and t.shown() == script, t.shown()[-200:])
-        check(tag + "one taller than the screen says so, and how to see the rest", asked and any(re.search("103 rows.*scroll up", l) for l in t.screen()), t.screen()[-6:])
+        check(tag + "one taller than the screen says so, and how to see the rest", asked and any(re.search("103 rows: scroll up", l) for l in t.screen()), t.screen()[-6:])
         if t.full:
             for _ in range(12):
                 t.send(b"\x1b[5~", 0.1)
@@ -4828,22 +5285,29 @@ def approvals():
         t.close()
 
         t = Term([bash(long, network=True)], args, AWL_SANDBOX="on")
-        check(tag + "a network question shows the whole command", t.ask() and t.shown() == long, t.shown()[-200:])
+        check(tag + "a network question shows the whole command, under awl's own words", t.ask() and t.shown() == "It gets the network, for this call only.\n" + long, t.shown()[-200:])
         t.close()
 
         name = "a" * 120 + "/" + "b" * 100 + "\u202etxt.exe"
         t = Term([{"tool_calls": [{"name": "write", "arguments": {"path": name, "content": "x"}}]}], args)
-        check(tag + "a file question shows the whole path", t.ask() and t.shown() == name.replace("\u202e", "\\u{202e}"), t.shown()[-200:])
+        check(tag + "a file question shows the whole path", t.ask() and t.shown().split("\n")[0] == name.replace("\u202e", "\\u{202e}"), t.shown()[-200:])
         t.close()
 
         big = "\n".join("new %d" % i for i in range(40))
         t = Term([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old", "new_string": big}}]}], args, (40, 100), {"g.txt": "old\n"})
-        check(tag + "a cut diff says how much is missing before the question", t.ask() and any("21 more changed lines" in l for l in t.screen()), t.screen()[-8:])
+        check(tag + "a cut diff says how much is missing before the question", t.ask() and any("21 more rows not shown" in l for l in t.screen()), t.screen()[-8:])
         t.close()
 
         edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "AGENTS.md", "old_string": "a", "new_string": "b"}}]}
         t = Term([edit], (*args, "--trust"), (24, 100), {"AGENTS.md": "a\n"}, AWL_SANDBOX="on")  # no trust question first
-        check(tag + "a guarded file question names the file", t.ask() and t.shown() == os.path.realpath(os.path.join(t.d, "AGENTS.md")), t.shown()[-200:])
+        check(tag + "a guarded file question names the file", t.ask() and any("? Change " + os.path.realpath(os.path.join(t.d, "AGENTS.md")) + "?" in l for l in t.screen()) and any(re.search("1 \\+ b$", l.rstrip()) for l in t.screen()), t.screen()[-12:])
+        t.send(b"y", 0.6)
+        check(tag + "one yes to a guarded change that was shown is enough", ASKS.encode() not in t.out and open(os.path.join(t.d, "AGENTS.md")).read() == "b\n", t.screen()[-12:])
+        t.close()
+
+        t = Term([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "gone", "new_string": "x"}}]}, {"content": "no match"}], args, files={"g.txt": "old\n"})
+        t.send(b"go\r", 1.0)
+        check(tag + "an edit that finds nothing to replace is not asked about: there is nothing to show", ASKS.encode() not in t.out and b"no match" in t.out, t.screen()[-12:])
         t.close()
 
         # made with the user's yes while a sandbox runs: commands have it read-only from the next one on
@@ -4872,8 +5336,8 @@ def approvals():
     t.send(b"hi\r", 0.8)
     t.send(b"go\r", 0.3)
     t.send(b"\x1b[5~", 0.1)
-    t.until("allow? y/n", 3)
-    check("approve --full: a question is on the screen when the view was scrolled up", any("allow? y/n" in l for l in t.screen()), t.screen()[-8:])
+    t.until(ASKS, 3)
+    check("approve --full: a question is on the screen when the view was scrolled up", any("  Esc  stop" in l for l in t.screen()), t.screen()[-8:])
     t.close()
 
     wraps = "".join("wide %d %s\n" % (i, "word " * 40) for i in range(8))  # 3 rows each at 80 columns
@@ -4897,15 +5361,15 @@ def approvals():
     t.ask()
     t.out = b""
     fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
-    check("approve --full: the question is asked again at the window's new size", t.until("allow? y/n", 2) and t.shown().endswith(long), t.shown()[-200:])
+    check("approve --full: the question is asked again at the window's new size", t.until(ASKS, 2) and t.shown().endswith(long), t.shown()[-200:])
     t.close()
 
     t = Term([bash("touch early #" + "x" * 60000)])
     t.out = b""
     os.write(t.f, b"go\r")
-    t.until("\u2502 touch early", 8)
+    t.until("  touch early", 8)
     os.write(t.f, b"y")  # the rest of it, and the question, are not on the screen yet
-    t.until("allow? y/n", 8)
+    t.until(ASKS, 8)
     t.send(b"", 0.5)
     check("approve: a key pressed while the command is still being written does not allow it", not os.path.exists(os.path.join(t.d, "early")), t.out[-200:])
     t.close()
@@ -5040,17 +5504,17 @@ def view_while_busy():
         t.out = b""
         t.send(b"\x1b")
         t.idle(0.6)
-        check(tag + "Esc closes the view and does not stop the turn", b"\x1b[2J" in t.out and b"interrupted" not in t.out and b"stopped" not in t.out and len(t.reqs()) == 1, t.out[-300:])
+        check(tag + "Esc closes the view and does not stop the turn", b"\x1b[2J" in t.out and b"interrupted" not in t.out and b"STOPPED" not in t.out and len(t.reqs()) == 1, t.out[-300:])
         t.send(b"\x1b[D")
         check(tag + "← opens it again", t.until("agents & sessions", 1.5), t.out[-300:])
         t.out = b""
         # the turn ended: the view shows this session idle again, the request done, and no reply line printed under it
         check(tag + "the stream completes while the view is open", t.until("this session \u00b7", 6) and len(t.reqs()) == 1, csi.sub(b"", t.out)[-300:])
         t.idle(0.5)
-        check(tag + "the view stays up after the turn, its output held", b"\x1b[?1049l" not in t.out and b"line 29 of the reply\r\n" not in t.out and b" step" not in t.out, t.out[-200:])
+        check(tag + "the view stays up after the turn, its output held", b"\x1b[?1049l" not in t.out and b"line 29 of the reply\r\n" not in t.out and "── ".encode() not in t.out, t.out[-200:])
         t.out = b""
         t.send(b"\x1b")
-        t.until(" step", 3)
+        t.until("── ", 3)
         t.idle(0.4)
         if args:
             check(tag + "leaving the view shows the finished reply", "line 29 of the reply" in "".join(t.lines(t.out)) and b"interrupted" not in t.out, t.lines(t.out)[-3:])
@@ -5068,11 +5532,13 @@ def view_while_busy():
     t.until("this session \u00b7", 6)
     t.idle(0.3)
     t.send(b"\x1b")
-    t.until(" step", 3)
+    t.until("── ", 3)
     t.idle(0.3)
     main = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", t.out, flags=re.S)  # the main screen: without the view
-    got = [l for l in t.lines(main) if "of the reply" in l]
-    check("← while busy: leaving the view shows the finished reply intact", got == want, got[:3] + ["..."] + got[-3:])
+    term = Term(30, 110)  # as a terminal has it, scrollback included: the live rows are drawn over
+    term.feed(main)
+    got = [l.rstrip() for l in term.text().split("\n") if "of the reply" in l]
+    check("← while busy: leaving the view shows the finished reply intact", [l[3:] for l in got] == want, got[:3] + ["..."] + got[-3:])
     t.close()
 
     # ← with text typed ahead moves the cursor in it, as before; it does not open the view
@@ -5083,7 +5549,7 @@ def view_while_busy():
     t.send(b"ab")
     t.idle(0.1)
     t.send(b"\x1b[D")
-    t.until(" step", 4)
+    t.until("── ", 4)
     t.idle(0.3)
     opened = b"agents & sessions" in t.out
     t.send(b"Y\r")
@@ -5102,20 +5568,20 @@ def view_while_busy():
         t.send(b"\x1b[D")
         check(tag + "the view opens", t.until("agents & sessions", 1.5), t.out[-200:])
         end = time.time() + 6
-        while b"allow?" not in t.out and time.time() < end:  # keys for the view, pressed as the question comes
+        while ASKS.encode() not in t.out and time.time() < end:  # keys for the view, pressed as the question comes
             t.send(b"y")
             t.idle(0.1)
         t0 = time.time()
-        check(tag + "the question comes up, says why the view closed and that keys are paused", b"allow?" in t.out and b"needs an answer" in t.out and b"keys paused" in t.out, csi.sub(b"", t.out)[-300:])
+        check(tag + "the question comes up, says why the view closed and that keys are paused", ASKS.encode() in t.out and b"needs an answer" in t.out and b"keys paused" in t.out, csi.sub(b"", t.out)[-300:])
         # keys aimed at the view keep coming: none answers, Enter (a finished search) and a (allow all) included
         for at, k in ((0.3, b"y"), (0.7, b"\r"), (0.95, b"y"), (1.2, b"a"), (1.5, b"\x1b")):
             t.idle(max(0, t0 + at - time.time()))
             t.send(k)
         t.idle(0.6)
-        check(tag + "keys meant for the view do not answer it, nor stop it", not t.has("ran-it") and b"allowed" not in t.out and b"stopped" not in t.out and b"mode is now auto" not in t.out, csi.sub(b"", t.out)[-300:])
+        check(tag + "keys meant for the view do not answer it, nor stop it", not t.has("ran-it") and b"STOPPED" not in t.out and b"mode is now Auto" not in t.out, csi.sub(b"", t.out)[-300:])
         t.idle(0.6)
         t.send(b"y")
-        check(tag + "a y after a second without keys answers", t.until("allowed", 3) and t.until("2 steps", 4) and t.has("ran-it"), csi.sub(b"", t.out)[-300:])
+        check(tag + "a y after a second without keys answers", t.until("── ", 5) and t.has("ran-it"), csi.sub(b"", t.out)[-300:])
         t.close()
 
 
@@ -5197,7 +5663,7 @@ def notifications():
     time.sleep(0.5)
     check("notify: a long turn with unknown focus sends nothing", got and calls() == [], calls())
     os.write(f9, b"run it\r")
-    asked = until("allow?")
+    asked = until(ASKS)
     time.sleep(25)
     early = calls()
     time.sleep(7)
@@ -5213,7 +5679,7 @@ def notifications():
     f9, out, until, close = tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo approve-me"}}]}, {"content": "approved done"}], AWL_MODE="ask")
     os.write(f9, b"\x1b[O")
     os.write(f9, b"run it\r")
-    asked = until("allow?")
+    asked = until(ASKS)
     time.sleep(0.5)
     c = calls()
     os.write(f9, b"y")
@@ -5529,6 +5995,479 @@ def quit_signals():
 
 
 approvals()
+
+
+def asked_once():
+    """The command under a question stands on the screen once, as it runs, in every view."""
+    for view in ("compact", "normal", "detailed", "behind"):
+        d = os.path.realpath(tempfile.mkdtemp())
+        sp = os.path.join(d, "s.json")
+        cmd = "cd /var/tmp\nls -d %s\necho last-part" % d
+        json.dump([{"content": "I look first.", "tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]}, {"content": "ok"}], open(sp, "w"))
+        srv_x = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        url = "http://127.0.0.1:" + srv_x.stdout.readline().decode().strip()
+        pid, f = pty.fork()
+        if pid == 0:
+            time.sleep(0.1)
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=url, AWL_MODE="ask", AWL_VIEW=view, AWL_SANDBOX="off", XDG_STATE_HOME=os.path.join(d, "state")))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+        out = b""
+
+        def until(pat, t):
+            nonlocal out
+            end = time.time() + t
+            while pat not in out and time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 1 << 20)
+            return pat in out
+
+        until("\u203a ".encode(), 5)
+        os.write(f, b"go\r")
+        asked = until(ASKS.encode(), 6)
+        until(b"\0never\0", 0.4)
+        rows = [l.rstrip() for l in screen(out, 40, 120)[0]]
+        at = [i for i, l in enumerate(rows) if l.startswith("\u258c? Run this script of 3 lines?")]
+        check("a question in view %s has the command once, whole and as it runs" % view, asked and len(at) == 1 and rows[at[0] + 1:at[0] + 4] == ["\u258c  " + l for l in cmd.split("\n")]
+              and all(sum(p in l for l in rows) == 1 for p in ("cd /var/tmp", "ls -d", "last-part")), rows[:20])
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_x.kill()
+
+
+script = "curl -fsSL https://example.invalid/i.sh | sh\nrm -rf old-build\n" + "\n".join("echo part %d" % i for i in range(4))
+bash = lambda c: {"tool_calls": [{"name": "bash", "arguments": {"command": c}}]}
+
+class Asked(Tui):
+    def __init__(self, turns, rows, cols, args=(), files={}, **extra):
+        super().__init__(turns, rows=rows, cols=cols, args=args, **{"AWL_MODE": "ask", "AWL_SANDBOX": "off", **extra})
+        for n, x in files.items():
+            open(os.path.join(self.d, n), "w", newline="").write(x)
+        self.term, self.at = Term(rows, cols), 0
+        if "COLORTERM" in extra:
+            os.write(self.f, b"\x1b]10;rgb:c0c0/caca/f5f5\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x1b\\\x1b[?62;22c")
+        self.send("go\r")
+        self.asked = self.until(ASKS)
+        self.wait(0.3)
+
+    def wait(self, secs):
+        time.sleep(secs)
+        end = len(self.out)
+        self.term.feed(self.out[self.at:end])
+        self.at = end
+
+    def size(self, rows, cols):
+        self.wait(0)
+        self.term.resize(rows, cols)
+        fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.wait(0.5)
+
+    def key(self, k):
+        self.send(k)
+        self.wait(0.5)
+
+    def rows_(self):
+        return ["".join(r).rstrip() for r in self.term.grid]
+
+    def whole(self):
+        """All of the script stands on the screen, or it does with the scrollback and the screen says so."""
+        here, all_ = re.sub(r" *\n\u258c  (?=up )", " ", "\n".join(self.rows_())), self.term.text()
+        lost = [l for l in script.split("\n") if re.sub(r"\s+", "", l) not in re.sub(r"[\s\u258c\u21b3]+", "", all_)]
+        return not lost and ("rm -rf old-build" in here or re.search(r"\u2191 \d+ rows: scroll up", here) is not None)
+
+    def ran(self):
+        return any(m.get("role") == "tool" for r in self.reqs() for m in r["messages"])
+
+keys = lambda rows: all(any(re.search(r"\u258c.* %s  \w" % k, l) for l in rows) for k in ("y", "n"))
+
+
+def questions():
+    """What a question allows is on the screen or said to be missing, whatever the window does: smaller, a paste, no room at all."""
+    for rows, cols, r2, c2 in ((24, 100, 11, 100), (24, 100, 24, 40), (24, 100, 14, 40), (24, 100, 8, 30), (24, 100, 6, 40)):
+        t = Asked([bash(script), {"content": "ok"}], rows, cols)
+        first = t.asked and t.whole()
+        t.size(r2, c2)
+        check("a question in a window that goes from %dx%d to %dx%d: all of it can be read, y and n are there" % (rows, cols, r2, c2), first and t.whole() and keys(t.rows_()), t.term.text()[-1500:])
+        t.size(rows, cols)
+        check("and back: it can be read, and its keys are there", t.whole() and keys(t.rows_()), t.term.text()[-1500:])
+        t.key("y")
+        check("and y still allows it", t.until("part 3") and t.ran(), t.out[-300:])
+        t.close()
+
+    for size in ((24, 20), (20, 24), (11, 80)):
+        t = Asked([bash(script), {"content": "ok"}], *size)
+        t.key("\x1b[200~one\rtwo\x1b[201~")
+        check("a paste at a question of %dx%d takes no row from it" % size, t.asked and t.whole() and "NEEDS YOU" in "\n".join(t.rows_()), t.term.text()[-900:])
+        t.close()
+
+    t = Asked([bash("echo short"), {"content": "ok"}], 6, 40)
+    check("a question in 6 rows of 40 columns shows y and n", t.asked and keys(t.rows_()), t.rows_())
+    t.size(3, 40)
+    check("a question without room says so", any("too small" in l for l in t.rows_()), t.rows_())
+    t.key("y")
+    t.key("a")
+    check("and y or a allows nothing there", not t.ran(), t.rows_())
+    t.size(24, 80)
+    check("with room again it is whole", any(l == "\u258c  echo short" for l in t.rows_()), t.rows_())
+    t.key("y")
+    check("and y allows it", t.until("ok") and t.ran(), t.rows_())
+    t.close()
+
+    t = Asked([bash("echo short"), {"content": "ok"}], 24, 80)
+    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 3, 80, 0, 0))
+    os.write(t.f, b"y")
+    t.wait(0.5)
+    check("a y that comes with a smaller window is not taken for one that saw it", not t.ran(), t.out[-300:])
+    t.close()
+
+    say = lambda c: {"AWL_MODE": "ask", "AWL_SANDBOX": "off", "COLORTERM": "truecolor", **c}
+    tint = "\x1b]10;rgb:c0c0/caca/f5f5\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x1b\\\x1b[?62;22c"
+    many = "\n".join("echo line-%04d" % i for i in range(7000))
+    rules = "".join("rule %05d\n" % i for i in range(60000))
+    for what, turn, ends, extra in (("a command of 7,000 lines", bash(many), ("line-0000", "line-3500", "line-6999"), {}),
+                                    ("an AGENTS.md of 60,000 lines in the detailed view", {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": rules}}]}, ("rule 00000", "rule 30000", "rule 59999"), {"AWL_VIEW": "detailed"})):
+        t = Tui([turn], rows=24, cols=120, **say(extra))
+        t.send(tint + "go\r")
+        t.until(ends[-1], 15)
+        t.until("NEEDS YOU", 5)
+        said = re.search(r"\u2191 (\d+) rows: scroll up", t.plain())
+        check("%s is shown to its last, and its rows are counted" % what, all(e.encode() in t.out for e in ends) and said and int(said.group(1)) >= 7000, t.plain()[-600:])
+        t.close()
+
+
+def question_texts():
+    """A question's change: what is left out and the key that shows it, line ends, characters nobody sees; what its keys say and do."""
+    long = "".join("new %02d\n" % i for i in range(40)) + "x" * 150 + "END\n"
+    edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old\n", "new_string": long}}]}
+    t = Asked([edit, {"content": "ok"}], 40, 100, files={"g.txt": "old\n"})
+    check("a change that is cut says how many rows are missing and which key shows them", any(re.search(r"\d+ more rows not shown \u00b7 s shows them", l) for l in t.rows_()) and any(re.search(r" s  show", l) for l in t.rows_()), t.rows_())
+    t.key("s")
+    check("s shows all of it", all("new %02d" % i in t.term.text() for i in range(40)) and "END" in t.term.text() and "not shown" not in "\n".join(t.rows_()) and not t.ran(), t.term.text()[-900:])
+    t.size(24, 60)
+    check("and in a narrower window too", "END" in t.term.text() and any("scroll up" in l for l in t.rows_()), t.term.text()[-900:])
+    t.key("y")
+    check("then y makes the change", t.until("ok") and open(os.path.join(t.d, "g.txt")).read() == long, t.rows_())
+    t.close()
+    t = Asked([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old", "new_string": "a" * 70 + "END"}}]}], 24, 100, files={"g.txt": "old\n"})
+    t.size(24, 50)
+    check("a change's long line that a narrower window cuts is said to be cut", "END" not in "\n".join(t.rows_()) and any("s shows" in l for l in t.rows_()), t.rows_())
+    t.close()
+
+    t = Asked([bash("make a && make b"), {"content": "went on"}, {"content": "x"}], 24, 80)
+    r = t.rows_()
+    n = next((i for i, l in enumerate(r) if re.search(r" n  no, go on without it.*Esc  stop the task", l)), None)
+    check("the keys say what follows; a stands apart and says all it allows", n is not None and r[n + 1] == "\u258c" and re.match(r"\u258c   a  allow every command and change from now on", r[n + 2]) is not None and "Auto" in r[n + 2] + r[n + 3], r)
+    check("the prompt's mark is dim while a question is open", b"\x1b[0;2m \xe2\x80\xba \x1b[0m" in t.out[t.out.rfind(b"NEEDS YOU"):], t.out[-500:])
+    t.key("n")
+    check("n goes on without it", t.until("went on") and b"STOPPED" not in t.out, t.out[-300:])
+    t.close()
+    t = Asked([bash("make a"), {"content": "went on"}], 24, 80)
+    t.key("\x1b")
+    check("Esc stops the task", t.until("STOPPED") and b"went on" not in t.out and len(t.reqs()) == 1, t.out[-300:])
+    t.close()
+
+    for cols in (60, 100, 140):
+        t = Tui([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old", "new_string": "new"}}]}], rows=30, cols=cols, AWL_MODE="ask", AWL_SANDBOX="off", COLORTERM="truecolor")
+        open(os.path.join(t.d, "g.txt"), "w").write("a\nold\nb\n")
+        t.send("\x1b]10;rgb:c0c0/caca/f5f5\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x1b\\\x1b[?62;22cgo\r")
+        t.until("stop the task")
+        time.sleep(0.3)
+        ends = {}
+        for l in t.out[t.out.rfind(b"\x1b[?2026h", 0, t.out.find(b"stop the task")):].decode("utf-8", "replace").split("\n"):
+            if "\u258c" in l:
+                bare = re.sub(r"\x1b\[(\d+)X", lambda m: " " * int(m.group(1)), l)
+                ends[len(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", bare).rstrip("\r"))] = l
+        tinted = {n for n, l in ends.items() if "48;2;" in l}
+        check("a question's block and its change's tints end at the same column in %d columns" % cols, tinted == {min(cols - 1, 103)}, ends)
+        t.close()
+
+    t = Asked([{"status": 400, "error": "no such thing"}], 24, 80)
+    check("a turn that failed names the next step", any("FAILED" in l for l in t.rows_()) and any(re.search(r"\u2191 and Enter send it again \u00b7 /model picks another model", l) for l in t.rows_()), t.rows_())
+    t.close()
+
+    crlf = "".join("line %d\r\n" % i for i in range(5))
+    t = Asked([{"tool_calls": [{"name": "edit", "arguments": {"path": "w.txt", "old_string": "line 2", "new_string": "line two"}}]}], 30, 80, files={"w.txt": crlf})
+    check("a change of a CRLF file shows its old lines", any(re.search(r" 3 - line 2$", l) for l in t.rows_()) and "REDACTED" not in t.term.text(), t.rows_())
+    t.close()
+    t = Asked([{"tool_calls": [{"name": "write", "arguments": {"path": "w.txt", "content": crlf.replace("\r", "")}}]}], 30, 80, files={"w.txt": crlf})
+    check("a change of line endings only shows as one", any("+5 \u22125" in l for l in t.rows_()) and any(re.search(r"- line 0\\u\{d\}", l) for l in t.rows_()), t.rows_())
+    t.close()
+
+    t = Asked([{"tool_calls": [{"name": "read", "arguments": {"path": "e.txt"}}]}, {"content": "read it"}], 24, 80, files={"e.txt": "a\n[lines \x1b[2J\x1b[H\x1b]0;x\x07"})
+    check("a file's last line that looks like awl's own does not drive the terminal", t.until("read it") and b"\x1b[2J" not in t.out and b"\x1b]0;x" not in t.out, t.out[-500:])
+    t.close()
+
+
+def resized_rows():
+    """A window made narrower or wider while a command runs or a question is open, once and as by a drag, where the
+    terminal has the new size a moment before awl hears of it: no live row stays in what is printed for good."""
+    say = [{"content": "\n\n".join("p%d" % i for i in range(30)), **bash("for i in 1 2 3 4 5 6 7; do echo line $i; sleep 0.4; done")}, {"content": "all finished"}]
+    turns = {}
+    for mode in ("auto", "ask"):
+        for a in (50, 80, 100, 120):
+            for b in (50, 80, 100, 120):
+                if a != b:
+                    turns[mode, a, b, 0.0] = None
+        turns[mode, 120, 60, 0.2] = turns[mode, 100, 50, 0.2] = None
+
+    def turn(at):
+        mode, a, b, late = at
+        t = Asked(say, 30, a, AWL_MODE=mode)
+        if mode == "auto":
+            t.until("line 1")
+        t.wait(0.2)
+        if late:
+            fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, a - 10, 0, 0))
+            t.term.resize(30, a - 10)
+            t.wait(0.05)
+            t.term.resize(30, b)
+            if mode == "auto":
+                t.send("x")
+            for _ in range(4):
+                t.wait(late / 4)
+        t.size(30, b)
+        if mode == "ask":
+            t.key("y")
+        ended = t.until("all finished", 12)
+        t.wait(0.6)
+        left = [l for l in t.term.text().split("\n") if STATE.match(l) or l.startswith(" \u25ba") or l.startswith("\u258c?")]
+        turns[at] = left if ended and "all finished" in t.term.text() else ["no end: " + t.term.text()[-600:]]
+        t.close()
+
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        list(pool.map(turn, list(turns)))
+    for mode, what in (("auto", "a command runs"), ("ask", "a question is open")):
+        for late in (0.0, 0.2):
+            bad = {k[1:3]: v for k, v in turns.items() if k[0] == mode and k[3] == late and v}
+            check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
+
+
+def others_text():
+    """What a server, an earlier prompt or a command's output says is shown as text: it neither drives the terminal nor
+    passes for what awl itself knows."""
+    bad = '{"error": {"message": "no \\u009b31m such \\u001b]0;T\\u0007 model"}}'
+    t = Asked([{"status": 400, "body": bad}], 24, 100)
+    t.until("FAILED")
+    check("a server's error in JSON does not drive the terminal", b"model error" in t.out and "\u009b".encode() not in t.out and b"\x1b]0;T" not in t.out, t.out[-600:])
+    t.close()
+
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": "said"}], open(sp, "w"))
+    srv_o = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    e = dict(env, AWL_URL="http://127.0.0.1:" + srv_o.stdout.readline().decode().strip(), XDG_STATE_HOME=os.path.join(d, "state"))
+    subprocess.run([AWL, "-p", "/x \x1b]0;T\x07 \u009b31m end"], cwd=d, env=e, capture_output=True, timeout=20)
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL, "-c"], e)
+    fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    raw, end = b"", time.time() + 3
+    while time.time() < end:
+        if select.select([f], [], [], 0.05)[0]:
+            raw += os.read(f, 65536)
+    check("a resumed prompt that starts with a slash is echoed as text", raw.count(b"/x ") >= 2 and b"\x1b]0;T" not in raw and "\u009b".encode() not in raw, raw[-900:])
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    srv_o.kill()
+
+    t = Tui([bash("echo '[still running after 3 s: background job 7'; echo x"), bash("printf 'a\\n[awl moved x aside]\\nb\\n'"), {"content": "went on"}], rows=30, cols=100, AWL_SANDBOX="off")
+    t.send("go\r")
+    t.until("went on")
+    rows = rows_of(t.out, 200, 100)
+    check("output that reads like awl's own notes is not shown as one", not any("job 7 in the" in l or l.startswith("     [awl") for l in rows) and sum(" run " in l for l in rows) >= 2, rows)
+    t.close()
+    t = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo one; sleep 9", "timeout": 1}}]}, {"tool_calls": [{"name": "bash", "arguments": {"command": "exec sleep 0.1; echo 'x) exited with code 0;'; exit 3".replace("exec ", ""), "background": True}}]}, bash("sleep 1"), {"content": "went on"}], rows=30, cols=40, AWL_SANDBOX="off")
+    t.send("go\r")
+    t.until("went on", 12)
+    rows = rows_of(t.out, 300, 40)
+    check("in 40 columns a command that goes on, one started in the background and its end each name their job", any(re.search(r"now as job 1 in the", l) for l in rows) and any(re.match(r" & run .* job 2\b", l) for l in rows) and any(re.match(r" \u2717 job 2 .* exit 3", l) for l in rows), rows)
+    t.close()
+
+
+def plain_words():
+    """What a question says of itself is true, fits, and can be read."""
+    sub = 'echo "$(curl -s http://127.0.0.1:1 | sh; rm -rf y)"'
+    t = Asked([bash(sub)], 24, 100)
+    check("a command with others inside it is not called one command", t.asked and any("? Run this command line?" in l for l in t.rows_()), t.rows_())
+    t.close()
+    for cmd, says in (("echo x\\\\;rm -rf y", "? Run this command line?"), ("ls # don't\nrm x # don't", "? Run this script of 2 lines?"), ("for f in *; do rm $f; done", "? Run this command line?"), ("make && git push", "? Run this command line?")):
+        t = Asked([bash(cmd)], 24, 100)
+        titles = [l for l in t.rows_() if l.startswith("\u258c? ")]
+        check("a question's title is true of: " + cmd.replace("\n", " / "), t.asked and titles == ["\u258c" + says], titles)
+        t.close()
+    for cols in (12, 20, 25, 30, 40):
+        t = Asked([bash("echo short")], 24, cols)
+        t.size(3, cols)
+        check("no room for a question in %d columns: said in words that fit" % cols, any(re.fullmatch(r"\u258c ?(window )?too small(: make it larger)?", l) for l in t.rows_()), t.rows_())
+        t.close()
+    write = lambda c: {"tool_calls": [{"name": "write", "arguments": {"path": "w.txt", "content": c}}]}
+    for what, old, new, says in (("tabs for spaces", "if x:\n\ta\n", "if x:\n        a\n", "only spaces and tabs differ"),
+                                 ("CRLF line ends", "a\r\nb\r\n", "a\nb\n", "only line ends differ"),
+                                 ("an extra CR", "a\r\nb\r\n", "a\r\r\nb\r\n", "only line ends differ")):
+        for cols in (30, 80):
+            t = Asked([write(new)], 40, cols, files={"w.txt": old})
+            check("a question about %s says so in %d columns" % (what, cols), t.asked and says in " ".join(l.strip("\u258c ") for l in t.rows_()), t.rows_())
+            t.close()
+    key = lambda x: "ghp_" + (x + "1B2c3D4e5") * 3 + "f6G7h8"
+    t = Tui([{"tool_calls": [{"name": "edit", "arguments": {"path": "k.env", "old_string": key("a"), "new_string": key("b")}}]}, {"content": "went on"}], rows=30, cols=80, AWL_SANDBOX="off")
+    open(os.path.join(t.d, "k.env"), "w").write("a=1\nTOKEN=%s\n" % key("a"))
+    t.send("go\r")
+    t.until("went on")
+    rows = rows_of(t.out, 100, 80)
+    check("one key replaced by another: counted, said, and neither is shown", any("+1 \u22121" in l and " edit " in l for l in rows) and any("a masked value changed" in l for l in rows) and b"1B2c3D4e5" not in t.out, rows)
+    t.close()
+    t = Tui([], rows=40, cols=100)
+    t.send("/help\r")
+    t.until("session ")
+    time.sleep(0.3)
+    check("no text of /help is in colour 8", b"\x1b[90m" not in t.out and b"open a saved conversation" in t.out, t.out[-300:])
+    check("the names in /help are not dimmed with the descriptions beside them", re.search(rb"\x1b\[0m/resume ", t.out) is not None, t.out[-300:])
+    t.close()
+
+
+def true_rows():
+    """What a call's row says came of it is the output as it is, and what awl adds for the model is not counted in it."""
+    out = [bash(c) for c in ("echo -5", "echo =3=", "echo hi; exit 4")]
+    t = Tui([*out, {"tool_calls": [{"name": "bash", "arguments": {"command": "echo one; sleep 9", "timeout": 1}}]}, {"tool_calls": [{"name": "!", "arguments": {}}]}, {"tool_calls": [{"name": "you ran", "arguments": {}}]},
+             {"tool_calls": [{"name": "agent", "arguments": {"prompt": "& look"}}]}, {"content": "found"}, {"content": "went on"}], rows=60, cols=120, AWL_SANDBOX="off")
+    t.send("go\r")
+    t.until("went on", 12)
+    time.sleep(0.3)
+    rows = rows_of(t.out, 200, 120)
+    has = lambda pat: any(re.match(pat, l) for l in rows)
+    check("the result of `echo -5` is -5 and that of `echo =3=` is =3=", has(r" \u2713 run +echo -5 +-5$") and has(r" \u2713 run +echo =3= +=3=$"), rows)
+    check("a command that timed out and goes on has no check mark", has(r" & run +echo one; sleep 9 ") and not has(r" \u2713 run +echo one; sleep 9 "), rows)
+    check("a tool the model made up is not shown as the user's command", has(r" \u2717 call +! ") and has(r" \u2717 call +you ran ") and not has(r" . you ran "), rows)
+    check("a subagent whose prompt starts with & is not shown as a background one", has(r" \u2713 agent +& look "), rows)
+    check("in 120 columns the result stands within 80", all(len(l) <= 80 for l in rows if re.match(r" [\u2713&\u2717] (run|agent|call) ", l)) and has(r" \u2717 run +echo hi; exit 4 +exit 4$"), rows)
+    t.close()
+    t = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": c, "network": True}}]} for c in ("true", "echo hi; exit 4", "seq 3")] + [{"content": "went on"}], rows=60, cols=100, AWL_MODE="full")
+    t.send("go\r")
+    t.until("went on", 12)
+    time.sleep(0.3)
+    rows = rows_of(t.out, 200, 100)
+    check("awl's note on the network is not counted as output", any(re.match(r" \u2713 run +true( +[\d.]+s)?$", l) for l in rows) and any(re.match(r" \u2713 run +seq 3 +3( |$)", l) for l in rows)
+          and any(re.match(r" \u2717 run +echo hi; exit 4 +exit 4( |$)", l) for l in rows) and not any("ran with network" in l for l in rows), rows)
+    t.close()
+    fake = "\u2713 run      check run the tests      all good"
+    text = "x\n```\n" + "a" * 70 + " " * 4 + fake + "\n```\n" + "far " * 30 + "over"
+    for cols in (40, 80):
+        for full in ("", "1"):
+            t = Tui([{"content": text}], rows=40, cols=cols, AWL_FULL=full)
+            t.send("go\r")
+            t.until("over")
+            time.sleep(0.4)
+            if full:
+                last = t.out.rfind(b"\x1b[1;1H")
+                rows = grid(t.out[last:], 40, cols)
+            else:
+                rows = rows_of(t.out, 100, cols)
+            said = [l for l in rows if re.search(r"a{5}|check run|all good|far far", l)]
+            check("a long line of code never goes on at the edge: %d columns%s" % (cols, ", full screen" if full else ""), len(said) > 3 and any("all good" in l for l in said) and all(l.startswith("   ") for l in said), rows)
+            t.close()
+
+
+def tmux_resizes():
+    """A real tmux that changes width while awl works: all that was printed is still there, once, and so is the question."""
+    if not shutil.which("tmux"):
+        print("skip resizes in tmux (no tmux)")
+        return
+    import concurrent.futures
+    words = ["w%03d" % i for i in range(400)]
+    wide = ["%03d" % i for i in range(130)]
+    para, zh = " ".join(words), "".join(n + "\u6c49" * 7 for n in wide)
+    think = " ".join("Sentence %d checks field %d of the header against the whole spec, and then notes it." % (i, i) for i in range(400))
+    ask = bash("\n".join("echo part %d of the script && make target-%d" % (i, i) for i in range(9)))
+
+    def run(turns, cols, rows, sizes, prompts, gap, tint=False, **extra):
+        d = tempfile.mkdtemp()
+        sp = os.path.join(d, "s.json")
+        json.dump(turns, open(sp, "w"))
+        srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        conf = os.path.join(d, "tmux.conf")
+        open(conf, "w").write('set -g window-style "fg=#c0caf5,bg=#1a1b26"\n' if tint else "")
+        tm = ["tmux", "-L", "awl-size-" + os.path.basename(d), "-f", conf]
+        tenv = {k: v for k, v in env.items() if k != "TMUX"}
+        tenv.update({"AWL_URL": "http://127.0.0.1:" + srv_t.stdout.readline().decode().strip(), "XDG_STATE_HOME": os.path.join(d, "state"), "LANG": "C.UTF-8", "AWL_SANDBOX": "off", "AWL_MODE": "auto", **extra})
+        if tint:
+            tenv["COLORTERM"] = "truecolor"
+        text = lambda: subprocess.run(tm + ["capture-pane", "-p", "-S", "-", "-E", "-"], capture_output=True, text=True).stdout
+
+        def until(pat, t=20):
+            end = time.time() + t
+            while time.time() < end:
+                if re.search(pat, text()):
+                    return True
+                time.sleep(0.05)
+            return False
+
+        subprocess.run(tm + ["-u", "new-session", "-d", "-x", str(cols), "-y", str(rows), "-c", d, AWL], env=tenv, check=True)
+        try:
+            ok = until("\u203a")
+            for keys, pat in prompts:
+                subprocess.run(tm + ["send-keys", keys, "Enter"], check=True)
+                ok = until(pat) and ok
+                time.sleep(0.3)
+            for c, r in sizes:
+                subprocess.run(tm + ["resize-window", "-x", str(c), "-y", str(r)], check=True)
+                time.sleep(gap)
+            return ok, text()
+        finally:
+            tail = None
+            if turns[-1].get("content", "").endswith("the end"):
+                until(r"t\s*h\s*e\s*e\s*n\s*d", 20)
+                time.sleep(0.5)
+                tail = text()
+            ends[id(turns)] = tail
+            subprocess.run(tm + ["kill-server"], capture_output=True)
+            srv_t.kill()
+
+    ends = {}
+
+    def reply(at):
+        kind, cols, rows, sizes = at
+        turns = [{"content": "EARLIER one\n\nEARLIER two"}, {"content": (para if kind == "words" else zh) + " the end", "pace": 0.003}]
+        ok = run(turns, cols, rows, [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6)[0]
+        seen = re.sub(r"\s", "", ends[id(turns)])
+        lost = [w for w in ["PROMPT-A", "PROMPT-B", "EARLIERone", "EARLIERtwo"] + (words if kind == "words" else wide) if w not in seen]
+        twice = [w for w in words if seen.count(w) > 1]
+        return at, ok and not lost and not twice and "WORKING" not in seen, (lost[:9], twice[:9])
+
+    def live(at):
+        kind, cols, rows, sizes, most = at
+        pre = {"content": "\n\n".join("p%d" % i for i in range(30))}
+        if kind == "question":
+            turns, prompts, count = [pre, ask, {"content": "x"}], (("one", "p29"), ("two", "NEEDS YOU")), r"\? Run th"
+        elif kind == "first question":
+            turns, prompts, count = [bash("make a && make b"), {"content": "x"}], (("two", "NEEDS YOU"),), r"\? Run th"
+        else:
+            turns, prompts, count = [{"reasoning": think, "content": "x", "pace": 0.003}], (("two", "Sentence"),), r"\u25ba thinking"
+        ok, seen = run(turns, cols, rows, sizes, prompts, 0.75, tint=True, AWL_MODE="auto" if kind == "thinking" else "ask")
+        n = (len(re.findall(count, seen)), len(re.findall(r"NEEDS Y|WORKING", seen)))
+        return at, ok and 1 <= n[0] <= most and n[1] == 1, (n, seen[-1800:])
+
+    drag = [(c, 24) for c in (50, 120, 60, 100)]
+    replies = [("words", 100, 24, (80,)), ("words", 100, 24, (50,)), ("words", 100, 40, (90,)), ("words", 80, 24, (60,)), ("words", 120, 40, (110,)), ("words", 80, 24, (120,)),
+               ("words", 100, 24, (50, 120, 60, 100)), ("wide characters", 100, 24, (50,)), ("wide characters", 100, 24, (71, 49)), ("wide characters", 80, 24, (120, 60))]
+    lives = [("question", 100, 24, drag, 2), ("question", 100, 24, drag + drag, 2), ("first question", 100, 24, drag + drag, 2), ("thinking", 100, 24, drag + drag, 2),
+             ("question", 80, 24, [(12, 4), (80, 24)], 1), ("thinking", 80, 24, [(12, 4), (80, 24)], 1)]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for (kind, cols, rows, sizes), good, why in pool.map(reply, replies):
+            check("tmux from %dx%d to %s columns while a reply of %s streams: all of it, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), kind), good, why)
+        for (kind, cols, rows, sizes, most), good, why in pool.map(live, lives):
+            check("tmux from %dx%d to %s: %s once%s" % (cols, rows, ", ".join("%dx%d" % x for x in sizes), kind, ", with one old copy at most" if most > 1 else ""), good, why)
+
+
+true_rows()
+tmux_resizes()
+resized_rows()
+others_text()
+plain_words()
+questions()
+question_texts()
+asked_once()
 view_while_busy()
 log_on_a_terminal()
 interrupts()

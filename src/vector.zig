@@ -7,6 +7,7 @@ const frames = @embedFile("vector.frames");
 const count = 18;
 const step = 50 * std.time.ns_per_ms;
 pub const reserve = "\r\n" ** 7;
+pub var palette = Palette{};
 
 pub const Palette = struct {
     light: bool = false,
@@ -94,7 +95,7 @@ pub const Animation = struct {
         if (linux.poll(&p, 1, 0) != 1 or p[0].revents & linux.POLL.OUT == 0) return false;
         var pixels: [2800]u8 = undefined;
         const png = decode(n - 1, &pixels) catch return false;
-        ui.owl_palette.tint(png);
+        palette.tint(png);
         var packet: [4096]u8 = undefined;
         const header = std.fmt.bufPrint(&packet, "\x1b7\x1b[7A\r\x1b[2C\x1b_Ga=T,f=100,q=2,C=1,i={d},p=1,c=20,r=7;", .{self.id}) catch return false;
         const body = std.base64.standard.Encoder.encode(packet[header.len..], png);
