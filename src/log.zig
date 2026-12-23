@@ -23,7 +23,6 @@ const usage =
     \\       awl log SESSION [--full] [--json]
     \\       awl log SESSION --calls | --thoughts | --files | --instructions | --review [--full] [--json]
     \\       awl log --approvals [DIR]
-    \\       awl log --repeats [DIR] [--here] [--json]
     \\Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
     \\  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
     \\  --since DAY  sessions started that day or later
@@ -37,12 +36,11 @@ const usage =
     \\Of a SESSION, one row each:
     \\  --calls         tool calls: when, how long, how each ended
     \\  --thoughts      the model's thinking, its first words (--full: all of it)
-    \\  --files         files changed with write or edit
+    \\  --files         paths that write and edit wrote
     \\  --instructions  AGENTS.md, skills and prompt files: sent, or left out and why
-    \\  --review        a page: what it was given, what changed, what ran after, what was repeated, time
+    \\  --review        a page: what the session file records of it, in order
     \\Across sessions (--here, a DAY, --since and -n narrow them; DIR: a folder of .jsonl files):
     \\  --approvals  groups, candidate prefixes, and -p refusals
-    \\  --repeats    missing programs, commands that keep failing, files read most, slowest commands
     \\Times are local (TZ, else /etc/localtime). Colors only on a terminal, never with NO_COLOR.
     \\
 ;
@@ -57,7 +55,7 @@ pub const Rec = struct {
     clean: bool = false, // for text: a control character in a string (a line break in a model's name) reads as a space
 
     /// The value of `key` as written: a string's body (still escaped) or a bare number / true.
-    fn val(r: Rec, key: []const u8) ?[]const u8 {
+    pub fn val(r: Rec, key: []const u8) ?[]const u8 {
         const j = r.raw;
         var i: usize = 1;
         while (i < j.len and j[i] == '"') {
@@ -75,10 +73,28 @@ pub const Rec = struct {
                 }
                 if (i >= j.len) return null; // torn
                 i += 1;
+            } else if (i < j.len and j[i] == '[') {
+                i = listEnd(j, i) orelse return null;
             } else while (i < j.len and j[i] != ',' and j[i] != '}') i += 1;
             if (std.mem.eql(u8, k, key)) return if (quoted) j[v0 + 1 .. i - 1] else j[v0..i];
             if (i < j.len and j[i] == ',') i += 1 else return null;
         }
+        return null;
+    }
+    fn listEnd(j: []const u8, from: usize) ?usize {
+        var depth: usize = 0;
+        var quoted = false;
+        var i = from;
+        while (i < j.len) : (i += 1) switch (j[i]) {
+            '\\' => i += 1,
+            '"' => quoted = !quoted,
+            '[' => depth += @intFromBool(!quoted),
+            ']' => if (!quoted) {
+                depth -= 1;
+                if (depth == 0) return i + 1;
+            },
+            else => {},
+        };
         return null;
     }
     pub fn has(r: Rec, key: []const u8) bool {
@@ -125,6 +141,7 @@ pub const Event = struct {
     args: []const u8 = "",
     status: []const u8 = "", // tool: recorded, else read off the result where that is certain, else ""
     exit: ?u32 = null,
+    stray: enum { no, guessed, alone } = .no,
 };
 pub const Call = struct { name: []const u8, args: []const u8, id: []const u8 = "" };
 
@@ -139,6 +156,8 @@ pub const Reader = struct {
     next_call: usize = 0,
     first: bool = true,
     torn: usize = 0,
+    first_rec: Rec = .{},
+    last_rec: Rec = .{},
     clean: bool = false, // the caller prints text, not JSON: names come back on one line (see Rec.clean)
 
     /// The reader must stay where it is afterwards: records point back at its allocator.
@@ -154,7 +173,7 @@ pub const Reader = struct {
     pub fn next(r: *Reader) ?Event {
         const eq = std.mem.eql;
         while (true) {
-            const line = r.redo orelse r.it.next() orelse return r.unanswered() orelse r.takeRequest();
+            const line = r.redo orelse r.it.next() orelse return r.unanswered() orelse r.takeAlone();
             r.redo = null;
             const was_first = r.first;
             r.first = false;
@@ -163,6 +182,10 @@ pub const Reader = struct {
                 continue;
             }
             if (std.mem.startsWith(u8, line, "{\"awl\":")) {
+                if (!(std.json.validate(r.fba.allocator(), line) catch false)) {
+                    r.torn += 1;
+                    continue;
+                }
                 const l = Rec{ .raw = line, .mem = &r.fba, .clean = r.clean };
                 const k = l.str("awl");
                 if (!l.has("t")) { // the meta line
@@ -170,6 +193,8 @@ pub const Reader = struct {
                     r.torn += 1;
                     continue;
                 }
+                if (r.first_rec.raw.len == 0) r.first_rec = l;
+                r.last_rec = l;
                 const is_request = eq(u8, k, "request");
                 // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output,
                 // so it is an event of its own (counted in the totals; the timeline shows it in that result)
@@ -185,7 +210,7 @@ pub const Reader = struct {
                     return e;
                 };
                 // a request with no reply after it (it failed, or was a summary's) stands alone
-                if (!eq(u8, k, "approval")) if (r.takeRequest()) |e| {
+                if (!eq(u8, k, "approval")) if (r.takeAlone()) |e| {
                     r.redo = line;
                     return e;
                 };
@@ -208,6 +233,10 @@ pub const Reader = struct {
                 return e;
             };
             const at = if (want[0] == 't') r.answers(sv(l.tool_call_id)) else null;
+            if (want[0] == 't' and eq(u8, r.pending.str("awl"), "tool")) if (if (r.pending.opt("id")) |id| !eq(u8, id, sv(l.tool_call_id)) else if (at) |i| !isOf(r.pending, r.calls[i]) else false) {
+                r.redo = line;
+                return r.unanswered();
+            };
             if (at) |i| if (i > r.next_call) {
                 const own = r.pending;
                 r.pending = .{};
@@ -220,7 +249,7 @@ pub const Reader = struct {
             if (eq(u8, r.pending.str("awl"), want)) {
                 e.rec = r.pending;
                 e.t = parseStamp(e.rec.str("t"));
-            } else if (r.takeRequest()) |req| {
+            } else if (r.takeAlone()) |req| {
                 r.redo = line;
                 return req;
             }
@@ -271,26 +300,39 @@ pub const Reader = struct {
     /// record, when that much was written, says how it went; else its status is "unfinished".
     fn unanswered(r: *Reader) ?Event {
         const rec: Rec = if (std.mem.eql(u8, r.pending.str("awl"), "tool")) r.pending else .{};
-        if (r.next_call >= r.calls.len and rec.raw.len == 0) return null;
-        r.pending = .{};
-        var e = Event{ .kind = .tool, .rec = rec, .t = parseStamp(rec.str("t")), .status = rec.opt("status") orelse "unfinished" };
-        if (r.next_call < r.calls.len) {
+        const open = r.next_call < r.calls.len;
+        if (!open and rec.raw.len == 0) return null;
+        const id = rec.opt("id");
+        const near = if (!open) null else if (id) |x| r.answers(x) else r.next_call;
+        const at = if (near) |i| (if (id != null or isOf(rec, r.calls[i])) near else null) else null;
+        const mine = rec.raw.len > 0 and (at == null or at.? == r.next_call);
+        var e = Event{ .kind = .tool, .status = "unfinished" };
+        if (open and (at != null or !mine)) {
             e.name = r.calls[r.next_call].name;
             e.args = r.calls[r.next_call].args;
             r.next_call += 1;
         }
-        if (rec.opt("tool")) |n| e.name = n;
+        if (!mine) return e;
+        r.pending = .{};
+        e.rec = rec;
+        e.stray = if (at == null) .alone else if (id == null) .guessed else .no;
+        e.t = parseStamp(rec.str("t"));
+        if (rec.opt("status")) |z| e.status = z;
+        if (e.name.len == 0) e.name = rec.str("tool");
         if (rec.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
         return e;
     }
 
-    /// The waiting record, if it is a request: an event of its own. Any other is dropped (a prompt
-    /// record whose message never came).
-    fn takeRequest(r: *Reader) ?Event {
+    fn isOf(rec: Rec, c: Call) bool {
+        const tool = rec.opt("tool") orelse return true;
+        return std.mem.eql(u8, tool, c.name[0..@min(c.name.len, 64)]);
+    }
+
+    fn takeAlone(r: *Reader) ?Event {
         const p = r.pending;
         r.pending = .{};
-        if (!std.mem.eql(u8, p.str("awl"), "request")) return null;
-        return .{ .kind = .request, .t = parseStamp(p.str("t")), .rec = p };
+        const kind: Kind = if (std.mem.eql(u8, p.str("awl"), "request")) .request else if (std.mem.eql(u8, p.str("awl"), "prompt")) .prompt else return null;
+        return .{ .kind = kind, .t = parseStamp(p.str("t")), .rec = p, .stray = .alone };
     }
 };
 
@@ -467,7 +509,7 @@ pub const Stats = struct {
     }
 };
 
-pub fn didRun(status: []const u8) bool {
+fn didRun(status: []const u8) bool {
     for ([_][]const u8{ "refused", "declined", "invalid", "unknown", "skipped", "cut" }) |z| if (std.mem.eql(u8, z, status)) return false;
     return true;
 }
@@ -476,7 +518,7 @@ pub fn changes(tool: []const u8) bool {
     return std.mem.eql(u8, tool, "write") or std.mem.eql(u8, tool, "edit");
 }
 
-pub fn bySignal(exit: u64) bool {
+fn bySignal(exit: u64) bool {
     return switch (exit) {
         128 + 1, 128 + 2, 128 + 9, 128 + 15 => true,
         else => false,
@@ -484,7 +526,7 @@ pub fn bySignal(exit: u64) bool {
 }
 
 /// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
-pub fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
+fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
     const buf = a.alloc(u8, args.len) catch return null;
     const field = @import("agents.zig").field;
     const v = field(args, key, buf);
@@ -762,13 +804,13 @@ pub const Zone = struct {
     }
 
     /// "2026-12-12 18:03" (or with seconds) for `ms`, local.
-    fn fmt(z: *const Zone, ms: i64, secs: bool, out: []u8) []const u8 {
+    pub fn fmt(z: *const Zone, ms: i64, secs: bool, out: []u8) []const u8 {
         const c = civil(@divFloor(ms, 1000) + z.offset(@divFloor(ms, 1000)));
         return (if (secs) std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.y)), @as(u64, @intCast(c.mo)), @as(u64, @intCast(c.d)), @as(u64, @intCast(c.h)), @as(u64, @intCast(c.mi)), @as(u64, @intCast(c.sec)) }) else std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.y)), @as(u64, @intCast(c.mo)), @as(u64, @intCast(c.d)), @as(u64, @intCast(c.h)), @as(u64, @intCast(c.mi)) })) catch "";
     }
 
     /// "UTC" or "+01:00" at `ms`.
-    fn name(z: *const Zone, ms: i64, out: []u8) []const u8 {
+    pub fn name(z: *const Zone, ms: i64, out: []u8) []const u8 {
         const o = z.offset(@divFloor(ms, 1000));
         if (o == 0) return "UTC";
         const a: u64 = @intCast(if (o < 0) -o else o);
@@ -831,7 +873,7 @@ fn block(o: *Buf, opts: Opts, text0: []const u8, keep: usize, label: []const u8)
 /// reader's terminal, every control byte in `b` except a line break and a tab becomes "?", and so
 /// does a C1 control character (U+0080 to U+009F: some terminals obey U+009B like ESC [). With
 /// `color`, the four codes awl writes itself stay. `after_c2`: the bytes before `b` ended in 0xC2.
-pub fn scrub(b: []u8, color: bool, after_c2: bool) void {
+fn scrub(b: []u8, color: bool, after_c2: bool) void {
     if (after_c2 and b.len > 0 and b[0] >= 0x80 and b[0] < 0xA0) b[0] = '?';
     var i: usize = 0;
     while (i < b.len) : (i += 1) {
@@ -858,7 +900,7 @@ fn addLines(o: *Buf, t: []const u8) void {
 }
 
 /// At most `max` bytes of `t`, whole UTF-8 characters.
-pub fn cutAt(t: []const u8, max: usize) usize {
+fn cutAt(t: []const u8, max: usize) usize {
     if (t.len <= max) return t.len;
     var n = max;
     while (n > 0 and t[n] & 0xC0 == 0x80) n -= 1;
@@ -922,7 +964,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             const who = if (eq(u8, by, "steer")) "you (while it worked)" else if (eq(u8, by, "awl") or (by.len == 0 and awlNote(e.text))) "awl (a note to the model)" else "you";
             paint(o, opts, bold, who);
             o.byte('\n');
-            block(o, opts, e.text, if (who[0] == 'a') 3 else 40, "");
+            block(o, opts, if (e.stray == .no) e.text else "(its text is not in the file)", if (who[0] == 'a') 3 else 40, "");
         },
         .reply => {
             clock(o, opts, e.t, day);
@@ -1036,7 +1078,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .undo => {
             clock(o, opts, e.t, day);
             const n = r.num("files") orelse 0;
-            o.print("you ran /undo: {d} file{s} put back\n", .{ n, if (n == 1) "" else "s" });
+            o.print("you put {d} file{s} back (/undo or /rewind)\n", .{ n, if (n == 1) "" else "s" });
         },
         .shell => {
             clock(o, opts, e.t, day);
@@ -1140,7 +1182,7 @@ test "requestTail: no speed for an estimated count or one token; hidden reasonin
 
 /// The runs' time that was not a request, a call or a retry wait: awl itself, cutting context. null
 /// when it is not known: a run with no end record (killed) has requests and calls but no duration.
-pub fn otherMs(st: *const Stats) ?u64 {
+fn otherMs(st: *const Stats) ?u64 {
     if (st.no_end > 0) return null;
     return st.worked_ms -| st.model_ms -| st.tool_ms -| st.retry_ms;
 }
@@ -1174,7 +1216,7 @@ pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
     const more = st.n_files - named + st.more_files;
     if (more > 0) o.print(", {d} more", .{more});
     if (st.n_files > 0) o.byte(')');
-    if (st.undone > 0) o.print(" · you ran /undo {d}x", .{st.undone});
+    if (st.undone > 0) o.print(" · put back by you: {d}x", .{st.undone});
     o.print("\n  totals: {d} prompt{s}, {d} tool call{s}", .{ st.prompts, if (st.prompts == 1) "" else "s", st.tools, if (st.tools == 1) "" else "s" });
     if (st.start != null) {
         o.print(", {d} model request{s}, {s}↑{s} ↓{s} tokens", .{ st.requests, if (st.requests == 1) "" else "s", if (st.estimated) "~" else "", fmtTokens(st.in, &ib), fmtTokens(st.out, &ob) });
@@ -1250,11 +1292,11 @@ pub fn jsonEvent(o: *Buf, e: *const Event) void {
 
 // ---- sessions on disk ----
 
-pub const File = struct {
+const File = struct {
     text: Buf = Buf.init(1 << 31),
     mtime_ms: i64 = 0,
 
-    pub fn read(f: *File, p: []const u8) bool {
+    fn read(f: *File, p: []const u8) bool {
         f.text.reset();
         const fd = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
         defer sys.close(fd);
@@ -1620,14 +1662,12 @@ fn isDir(p: []const u8) bool {
     return true;
 }
 
-fn across(o: *Buf, folder: []const u8, f: Filter, opts: Opts, repeats: bool) u8 {
-    var region = Buf.init(1 << 28);
+fn showApprovals(o: *Buf, folder: []const u8, f: Filter) u8 {
+    var region = Buf.init(1 << 24);
     defer region.free();
     _ = region.extend(0);
     var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
     var rep = Approvals{ .a = fba.allocator() };
-    var back = review.Repeats{ .a = fba.allocator() };
-    var n: usize = 0;
     var all = Buf.init(64 << 20);
     defer all.free();
     _ = names(folder, &all);
@@ -1653,15 +1693,12 @@ fn across(o: *Buf, folder: []const u8, f: Filter, opts: Opts, repeats: bool) u8 
             cw.byte('}');
             if (!std.mem.endsWith(u8, head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], cw.items())) continue;
         }
-        if (f.limit) |lim| if (lim > 0 and n == lim) break;
+        if (f.limit) |lim| if (lim > 0 and rep.sessions == lim) break;
         if (!file.read(p)) continue;
         if (std.mem.indexOf(u8, file.text.items(), "\"role\":") == null and std.mem.indexOf(u8, file.text.items(), "\"awl\":") == null) continue;
-        n += 1;
-        if (repeats) back.add(file.text.items(), f.json) else rep.add(file.text.items());
+        rep.add(file.text.items());
     }
-    if (n == 0) {
-        if (!repeats or !f.json) o.print("no sessions{s} in {s}\n", .{ if (repeats and (f.here != null or f.from != null)) " match" else "", folder });
-    } else if (repeats) back.print(o, opts, f.json) else printApprovals(o, &rep);
+    if (rep.sessions == 0) o.print("no sessions in {s}\n", .{folder}) else printApprovals(o, &rep);
     flush(o, true);
     return 0;
 }
@@ -1679,7 +1716,6 @@ pub fn main(argv: []const [*:0]const u8) u8 {
     var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true), .width = screenWidth() };
     var which: ?[]const u8 = null;
     var approvals = false;
-    var repeats = false;
     var view: ?review.View = null;
     var cwd_b: [4096]u8 = undefined;
     const now = sys.wallSec();
@@ -1696,8 +1732,6 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             opts.full = true;
         } else if (eq(u8, a, "--approvals")) {
             approvals = true;
-        } else if (eq(u8, a, "--repeats")) {
-            repeats = true;
         } else if (if (std.mem.startsWith(u8, a, "--")) std.meta.stringToEnum(review.View, a[2..]) else null) |v| {
             if (view) |x| if (x != v) return fail("one list at a time: --{s}, then {s}", .{ @tagName(x), a });
             view = v;
@@ -1728,23 +1762,22 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             return fail("one session at a time: \"{s}\", then \"{s}\"", .{ w, a });
         } else which = a;
     }
-    if (approvals and repeats) return fail("one at a time: --approvals or --repeats", .{});
-    if (view) |v| if (which == null or approvals or repeats) return fail("--{s} needs one SESSION (`awl log` lists them, 1 is the newest)", .{@tagName(v)});
+    if (view) |v| if (which == null or approvals) return fail("--{s} needs one SESSION (`awl log` lists them, 1 is the newest)", .{@tagName(v)});
     redact.on = !eq(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     out_color = opts.color;
     out_scrub = !f.json or sys.isatty(sys.stdout);
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse "";
-    if (d.len == 0 and !((approvals or repeats) and which != null)) return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
+    if (d.len == 0 and !(approvals and which != null)) return fail("no HOME or XDG_STATE_HOME: cannot find the sessions folder", .{});
     var all = Buf.init(64 << 20);
     const count = if (d.len > 0) names(d, &all) else 0;
     var o = Buf.init(1 << 30);
     var file = File{};
 
-    if (approvals or repeats) {
+    if (approvals) {
         const folder = which orelse d;
-        if (which) |w| if (!isDir(w)) return fail("{s} is not a folder of session files (awl log {s} DIR)", .{ w, if (repeats) "--repeats" else "--approvals" });
-        return across(&o, folder, f, opts, repeats);
+        if (which) |w| if (!isDir(w)) return fail("{s} is not a folder of session files (awl log --approvals DIR)", .{w});
+        return showApprovals(&o, folder, f);
     }
 
     if (which) |w| {
@@ -1773,12 +1806,8 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         }
         if (!file.read(p)) return fail("cannot read {s}", .{p});
         if (view) |v| {
-            if (v == .review and !f.json) {
-                o.print("review of {s}\n", .{nm});
-                review.fold(&o, 0, opts.width);
-                o.byte('\n');
-            }
-            review.render(&o, file.text.items(), v, opts, f.json);
+            if (v == .review and !f.json) o.print("review of {s}: what its file records\n\n", .{nm});
+            review.render(&o, file.text.items(), v, opts, f.json) catch return fail("no memory for {s}", .{p});
             flush(&o, true);
             return 0;
         }

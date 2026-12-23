@@ -133,12 +133,13 @@ var prompt_paths: [2][4200]u8 = undefined;
 var prompt_why: [4300]u8 = undefined;
 
 var given = Buf.init(1 << 16);
-fn gave(as: []const u8, path: []const u8, bytes: u64, text: ?[]const u8, why: []const u8) void {
+fn gave(as: []const u8, path: []const u8, bytes: ?u64, text: ?[]const u8, why: []const u8) void {
     if (given.len > 24 << 10) return;
     if (given.len > 0) given.byte(',');
     given.print("{{\"as\":\"{s}\",\"file\":", .{as});
     bufm.str(&given, path);
-    given.print(",\"bytes\":{d},\"state\":\"{s}\"", .{ bytes, if (why.len > 0) "out" else "sent" });
+    if (bytes) |n| given.print(",\"bytes\":{d}", .{n});
+    given.print(",\"state\":\"{s}\"", .{if (why.len > 0) "out" else "sent"});
     if (why.len > 0) {
         given.add(",\"why\":");
         bufm.str(&given, why);
@@ -292,7 +293,7 @@ pub fn init(cwd: []const u8) void {
     const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
         skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir }, &gaveSkills);
-    if (skills.untrusted > 0) gave("skills", proj_dir, 0, null, "the folder is not trusted");
+    if (skills.untrusted > 0) gave("skills", proj_dir, null, null, "the folder is not trusted");
     head.add("\"}");
 }
 
@@ -408,6 +409,8 @@ pub fn sessionStart(how: []const u8) void {
     // Scheme and host only: a proxy URL's path or query can carry a token.
     var eb: [300]u8 = undefined;
     bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host }) catch cfg.url.host);
+    w.add(",\"cwd\":");
+    bufm.str(w, session.start_cwd);
     w.add(",\"model\":");
     bufm.str(w, cfg.model);
     w.add(",\"profile\":");
@@ -1705,7 +1708,7 @@ const Thens = struct {
             Summary.ran = th.ran[k];
             Summary.then_step = k + 1;
             Summary.call("bash", th.args[k], text[@min(th.at[k][0], text.len)..@min(th.at[k][1], text.len)]);
-            th.evs[k].write("bash");
+            th.evs[k].write("bash", "");
         }
     }
 };
@@ -3566,10 +3569,14 @@ const ToolEv = struct {
         }
     }
 
-    fn write(e: ToolEv, name: []const u8) void {
+    fn write(e: ToolEv, name: []const u8, id: []const u8) void {
         const w = session.event("tool", e.t) orelse return;
         w.print(",\"ms\":{d},\"tool\":", .{e.ms});
         bufm.str(w, name[0..@min(name.len, 64)]);
+        if (id.len > 0 and id.len <= 256) {
+            w.add(",\"id\":");
+            bufm.str(w, id);
+        }
         w.print(",\"status\":\"{s}\"", .{@tagName(e.status)});
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
@@ -3596,10 +3603,10 @@ fn pushSeen() void {
 
 fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
     @import("summary.zig").call(c.name.get(), c.args.items(), text);
-    ev.write(c.name.get());
+    var ib: [64]u8 = undefined;
+    ev.write(c.name.get(), callId(c, step, i, &ib));
     var m = Buf.init((text.len + c.id.n) * 6 + 256);
     defer m.free();
-    var ib: [64]u8 = undefined;
     m.add("{\"role\":\"tool\",\"tool_call_id\":");
     bufm.str(&m, callId(c, step, i, &ib));
     m.add(",\"content\":");

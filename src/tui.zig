@@ -1366,6 +1366,12 @@ fn isImagePath(w: []const u8) bool {
     return false;
 }
 
+fn putBack(files: usize) void {
+    const w = session.event("undo", sys.wallMs()) orelse return;
+    w.print(",\"files\":{d}", .{files});
+    session.eventEnd();
+}
+
 /// Returns null if `text` is not a known command, true to quit.
 fn command(text: []const u8) ?bool {
     const eq = std.mem.eql;
@@ -1426,10 +1432,7 @@ fn command(text: []const u8) ?bool {
             ui.note("nothing to undo{s}{s}", .{ if (list.len > 0) "\n" else "", list });
         } else {
             ui.note("{s}", .{list});
-            if (session.event("undo", sys.wallMs())) |w| {
-                w.print(",\"files\":{d}", .{n});
-                session.eventEnd();
-            }
+            putBack(n);
             agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nThe files are back to how they were before that turn.]", .{list});
         }
     } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
@@ -2644,6 +2647,7 @@ const Editor = struct {
             var o = Buf.init(64 << 10);
             defer o.free();
             const n = tools.undoFrom(turn, &o);
+            if (n > 0) putBack(n);
             ui.note("{s}put back {d} file{s}", .{ o.items(), n, if (n == 1) "" else "s" });
         } else if (turn > 0) {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
