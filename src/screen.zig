@@ -13,7 +13,7 @@ pub var on = false;
 var text = Buf.init(1 << 30); // the transcript: lines separated by '\n', SGR codes kept
 var starts = Buf.init(64 << 20); // u32 offset of each line's start
 var esc: enum { none, esc, csi, osc } = .none;
-var seq: [32]u8 = undefined;
+var seq: [96]u8 = undefined;
 var seq_n: usize = 0;
 var cr = false; // a bare '\r': what follows rewrites the line
 
@@ -29,7 +29,7 @@ var moved: isize = 0;
 
 /// The colors in force where the text goes on. A terminal keeps them over a line end; here each line stands alone,
 /// so a new line starts with them.
-var color: [64]u8 = undefined;
+var color: [128]u8 = undefined;
 var color_n: usize = 0;
 
 fn setColor(m: []const u8) void { // the parameters and the "m"
@@ -41,13 +41,13 @@ fn setColor(m: []const u8) void { // the parameters and the "m"
     color_n += 2 + m.len;
 }
 
-fn lineCount() usize {
+pub fn lineCount() usize {
     return starts.len / 4;
 }
 
 /// Prose is wrapped at 100 columns at most, however wide the window is; other lines at its width.
 /// ui writes the mark at the start of such a line, and the line's start has the top bit set.
-const prose_cols = 100;
+pub const prose_cols = 103;
 pub const prose_mark = "\x1b[=p";
 const prose_bit = 1 << 31;
 
@@ -77,8 +77,46 @@ fn markProse() void {
 
 /// The rows of line `i` in a window `w` wide.
 fn rowsOf(i: usize, w: usize, out: []Row) []Row {
-    const is_prose = std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little) & prose_bit != 0;
-    return wrap(line(i), if (is_prose) @min(w, prose_cols) else w, out);
+    return if (isProse(i)) wrap(line(i), @min(w, prose_cols), hangOf(line(i), w).cols, out) else wrap(line(i), w, indentOf(i, w), out);
+}
+
+fn isProse(i: usize) bool {
+    return std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little) & prose_bit != 0;
+}
+
+const Hang = struct { cols: usize = 0, bar: bool = false };
+fn hangOf(l: []const u8, w: usize) Hang {
+    var n: usize = 0;
+    var i: usize = 0;
+    var word: ?usize = null;
+    var indent: usize = 0;
+    while (i < l.len) {
+        if (l[i] == 27) {
+            i = escEnd(l, i);
+            continue;
+        }
+        if (l[i] == ' ' and word != null) break;
+        if (l[i] != ' ' and word == null) {
+            word = i;
+            indent = n;
+        }
+        if (word != null and i - word.? > 16) break;
+        n += @intFromBool((l[i] & 0xC0) != 0x80);
+        i += 1;
+    }
+    const m = if (word) |a| @import("wrap.zig").marker(l[a..i]) else .none;
+    const cols = if (m == .none) indent else n + 1;
+    return if (cols * 2 < @min(w, prose_cols)) .{ .cols = cols, .bar = m == .bar } else .{ .cols = if (w < 20) 0 else @min(cols, 5) };
+}
+
+fn before(s: Slot) Hang {
+    if (s.r.a == 0) return .{};
+    if (isProse(s.l)) return hangOf(line(s.l), sys.termCols());
+    return .{ .cols = indentOf(s.l, sys.termCols()) };
+}
+
+fn indentOf(i: usize, w: usize) usize {
+    return if (w < 20) 0 else @min(5, std.mem.indexOfNone(u8, line(i), " ") orelse 0);
 }
 
 /// Empty the current line (a "\r\x1b[K" rewrite).
@@ -106,7 +144,9 @@ pub fn feed(s: []const u8) void {
             else => {
                 if (cr) clearLine();
                 cr = false;
-                text.byte(if (c == '\t') ' ' else c);
+                if (c == '\t') {
+                    text.add("        "[lineCols(line(lineCount() - 1)) % 8 ..]);
+                } else text.byte(c);
             },
         },
         .esc => esc = switch (c) {
@@ -142,6 +182,35 @@ pub fn feed(s: []const u8) void {
             esc = .esc;
         },
     };
+}
+
+pub fn cutTo(n: usize) void {
+    if (n >= lineCount()) return;
+    if (anchor) |p| if (p.l >= n or head.l >= n) {
+        anchor = null;
+    };
+    text.truncate(lineStart(n));
+    starts.truncate(n * 4);
+    cr = false;
+    if (n > 0) {
+        text.truncate(text.len -| 1);
+        newLine();
+    }
+}
+
+fn lineCols(l: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < l.len) {
+        if (l[i] == 27) {
+            i = escEnd(l, i);
+            continue;
+        }
+        const k = @min(std.unicode.utf8ByteSequenceLength(l[i]) catch 1, l.len - i);
+        n += cells(l[i .. i + k]);
+        i += k;
+    }
+    return n;
 }
 
 /// Forget everything (leaving the mode).
@@ -180,25 +249,48 @@ pub fn toEnd() void {
     moved = 0;
 }
 
-/// Columns a character takes: 2 for East Asian wide and emoji, else 1. The main blocks
-/// only; a rarer wide character counts 1.
 pub fn cells(c: []const u8) usize {
     const cp = std.unicode.utf8Decode(c) catch return 1;
+    if (cp < 0x300) return 1;
+    const joins = [_][2]u21{
+        .{ 0x300, 0x36F },   .{ 0x1AB0, 0x1AFF }, .{ 0x200B, 0x200F },   .{ 0x2060, 0x2060 }, .{ 0x20D0, 0x20FF },
+        .{ 0xFE00, 0xFE0E }, .{ 0xFE20, 0xFE2F }, .{ 0x1F3FB, 0x1F3FF },
+    };
+    for (joins) |r| if (cp >= r[0] and cp <= r[1]) return 0;
     const wide = [_][2]u21{
-        .{ 0x1100, 0x115F },   .{ 0x2E80, 0x303E },   .{ 0x3041, 0xA4CF },   .{ 0xAC00, 0xD7A3 },
-        .{ 0xF900, 0xFAFF },   .{ 0xFE30, 0xFE4F },   .{ 0xFF00, 0xFF60 },   .{ 0xFFE0, 0xFFE6 },
-        .{ 0x1F300, 0x1F64F }, .{ 0x1F900, 0x1F9FF }, .{ 0x20000, 0x3FFFD },
+        .{ 0x1100, 0x115F },   .{ 0x231A, 0x231B },   .{ 0x23E9, 0x23EC },   .{ 0x23F0, 0x23F0 },   .{ 0x23F3, 0x23F3 },
+        .{ 0x25FD, 0x25FE },   .{ 0x2614, 0x2615 },   .{ 0x2648, 0x2653 },   .{ 0x267F, 0x267F },   .{ 0x2693, 0x2693 },
+        .{ 0x26A1, 0x26A1 },   .{ 0x26AA, 0x26AB },   .{ 0x26BD, 0x26BE },   .{ 0x26C4, 0x26C5 },   .{ 0x26CE, 0x26CE },
+        .{ 0x26D4, 0x26D4 },   .{ 0x26EA, 0x26EA },   .{ 0x26F2, 0x26F3 },   .{ 0x26F5, 0x26F5 },   .{ 0x26FA, 0x26FA },
+        .{ 0x26FD, 0x26FD },   .{ 0x2705, 0x2705 },   .{ 0x270A, 0x270B },   .{ 0x2728, 0x2728 },   .{ 0x274C, 0x274C },
+        .{ 0x274E, 0x274E },   .{ 0x2753, 0x2755 },   .{ 0x2757, 0x2757 },   .{ 0x2795, 0x2797 },   .{ 0x27B0, 0x27B0 },
+        .{ 0x27BF, 0x27BF },   .{ 0x2B1B, 0x2B1C },   .{ 0x2B50, 0x2B50 },   .{ 0x2B55, 0x2B55 },   .{ 0x2E80, 0x303E },
+        .{ 0x3041, 0xA4CF },   .{ 0xA960, 0xA97F },   .{ 0xAC00, 0xD7A3 },   .{ 0xF900, 0xFAFF },   .{ 0xFE30, 0xFE6F },
+        .{ 0xFF00, 0xFF60 },   .{ 0xFFE0, 0xFFE6 },   .{ 0x1F004, 0x1F004 }, .{ 0x1F0CF, 0x1F0CF }, .{ 0x1F18E, 0x1F18E },
+        .{ 0x1F191, 0x1F19A }, .{ 0x1F200, 0x1F320 }, .{ 0x1F32D, 0x1F335 }, .{ 0x1F337, 0x1F37C }, .{ 0x1F37E, 0x1F393 },
+        .{ 0x1F3A0, 0x1F3CA }, .{ 0x1F3CF, 0x1F3D3 }, .{ 0x1F3E0, 0x1F3F0 }, .{ 0x1F3F4, 0x1F3F4 }, .{ 0x1F3F8, 0x1F43E },
+        .{ 0x1F440, 0x1F440 }, .{ 0x1F442, 0x1F4FC }, .{ 0x1F4FF, 0x1F53D }, .{ 0x1F54B, 0x1F54E }, .{ 0x1F550, 0x1F567 },
+        .{ 0x1F57A, 0x1F57A }, .{ 0x1F595, 0x1F596 }, .{ 0x1F5A4, 0x1F5A4 }, .{ 0x1F5FB, 0x1F64F }, .{ 0x1F680, 0x1F6C5 },
+        .{ 0x1F6CC, 0x1F6CC }, .{ 0x1F6D0, 0x1F6D2 }, .{ 0x1F6D5, 0x1F6D7 }, .{ 0x1F6DC, 0x1F6DF }, .{ 0x1F6EB, 0x1F6EC },
+        .{ 0x1F6F4, 0x1F6FC }, .{ 0x1F7E0, 0x1F7EB }, .{ 0x1F7F0, 0x1F7F0 }, .{ 0x1F90C, 0x1F93A }, .{ 0x1F93C, 0x1F945 },
+        .{ 0x1F947, 0x1F9FF }, .{ 0x1FA70, 0x1FAFF }, .{ 0x20000, 0x3FFFD },
     };
     for (wide) |r| if (cp >= r[0] and cp <= r[1]) return 2;
     return 1;
+}
+
+test "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty draw them" {
+    for ([_][]const u8{ "✅", "❌", "🚀", "🟢", "⭐", "⏳", "中", "가", "🎉" }) |c| try std.testing.expectEqual(@as(usize, 2), cells(c));
+    for ([_][]const u8{ "a", "é", "ж", "✓", "•", "─", "…", "⚠", "→", "█" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
+    for ([_][]const u8{ "\u{301}", "\u{200d}", "\u{1f3fd}" }) |c| try std.testing.expectEqual(@as(usize, 0), cells(c));
+    try std.testing.expectEqual(@as(usize, 2), cells("⚠") + cells("\u{fe0f}"));
 }
 
 /// One screen row of a line: bytes [a, b) and the last color set before a.
 const Row = struct { a: usize, b: usize, sgr: []const u8 };
 
 /// Split `l` into rows of at most `w` columns, after a space where the row has one.
-/// Escape sequences take no room; a character takes `cells` columns.
-fn wrap(l: []const u8, w: usize, out: []Row) []Row {
+fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
     var n: usize = 0;
     var a: usize = 0;
     var cols: usize = 0;
@@ -219,7 +311,7 @@ fn wrap(l: []const u8, w: usize, out: []Row) []Row {
         }
         const k = @min(std.unicode.utf8ByteSequenceLength(l[i]) catch 1, l.len - i);
         const cw = cells(l[i .. i + k]);
-        if (cols + cw > w and cols > 0) {
+        if (cols + cw > (if (a > 0) w - hang else w) and cols > 0) {
             if (n == out.len) return out[0..n];
             if (sp > a) { // break after the row's last space, so words stay whole
                 out[n] = .{ .a = a, .b = sp, .sgr = row_sgr };
@@ -337,6 +429,9 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
         const from_top = view - 1 - r;
         if (from_top < fill) {
             const x = rows[from_top];
+            const hang = before(x);
+            for (0..if (hang.bar) hang.cols -| 2 else hang.cols) |_| b.byte(' ');
+            if (hang.bar) b.print("{s}│{s} ", .{ @import("ui.zig").sty(.quiet), "\x1b[0m" });
             b.add(x.r.sgr);
             drawRow(&b, x.l, x.r.a, x.r.b);
         }
@@ -370,7 +465,7 @@ fn at(x: usize, y: usize, clamp: bool) ?Point {
     const l = line(s.l);
     const end = @min(s.r.b, l.len); // the line may have been rewritten since the frame
     var i = @min(s.r.a, end);
-    var col: usize = 1;
+    var col: usize = 1 + before(s).cols;
     while (i < end) {
         if (l[i] == 27) {
             i = escEnd(l, i);
@@ -492,12 +587,12 @@ test "transcript: lines, colors kept, \\r\\x1b[K rewrites a line, cursor moves d
 test "wrap: escape sequences take no room, colors carry to the next row" {
     var wr: [8]Row = undefined;
     const l = "\x1b[32mabcdef\x1b[0mgh";
-    const rs = wrap(l, 4, &wr);
+    const rs = wrap(l, 4, 0, &wr);
     try tt.expectEqual(@as(usize, 2), rs.len);
     try tt.expectEqualStrings("\x1b[32mabcd", l[rs[0].a..rs[0].b]);
     try tt.expectEqualStrings("ef\x1b[0mgh", l[rs[1].a..rs[1].b]);
     try tt.expectEqualStrings("\x1b[32m", rs[1].sgr);
-    try tt.expectEqual(@as(usize, 1), wrap("", 4, &wr).len);
+    try tt.expectEqual(@as(usize, 1), wrap("", 4, 0, &wr).len);
 }
 
 test "scrolling past the top shows the first page, not a blank view" {
@@ -571,7 +666,7 @@ test "selection: wide characters take two columns; a press below the view select
     selection(&b);
     try tt.expectEqual(@as(usize, 0), b.len);
     var wr: [8]Row = undefined;
-    const rs = wrap("日本語", 4, &wr); // 6 columns: two rows of 4
+    const rs = wrap("日本語", 4, 0, &wr); // 6 columns: two rows of 4
     try tt.expectEqual(@as(usize, 2), rs.len);
     try tt.expectEqualStrings("日本", "日本語"[rs[0].a..rs[0].b]);
     reset();
@@ -580,7 +675,7 @@ test "selection: wide characters take two columns; a press below the view select
 test "wrap: breaks after a space when the row has one, carrying colors" {
     var wr: [8]Row = undefined;
     const l = "hello \x1b[31mworld foo";
-    const rs = wrap(l, 8, &wr);
+    const rs = wrap(l, 8, 0, &wr);
     try tt.expectEqual(@as(usize, 3), rs.len);
     try tt.expectEqualStrings("hello ", l[rs[0].a..rs[0].b]);
     try tt.expectEqualStrings("\x1b[31mworld ", l[rs[1].a..rs[1].b]);
@@ -604,6 +699,24 @@ test "prose wraps at a readable width in a wide window, other lines at the windo
     try tt.expectEqual(@as(usize, 100), rows[2].r.b);
     try tt.expectEqual(@as(usize, 7), collect(20, 60, &rows)); // narrower than the cap: 3 + 3 + 1
     try tt.expect(std.mem.indexOfScalar(u8, all(), '=') == null); // the mark is not text
+}
+
+test "a list item's and a quote's later rows start under their text; a tab goes to its stop" {
+    reset();
+    defer reset();
+    feed(prose_mark ++ "\x1b[90m\u{2022}\x1b[0m one two three four five six\n");
+    var wr: [8]Row = undefined;
+    const rs = rowsOf(0, 14, &wr);
+    try tt.expectEqual(@as(usize, 3), rs.len);
+    try tt.expectEqualStrings("three four ", line(0)[rs[1].a..rs[1].b]);
+    try tt.expectEqual(Hang{ .cols = 2 }, hangOf(line(0), 80));
+    try tt.expectEqual(Hang{ .cols = 2, .bar = true }, hangOf("\x1b[90m│\x1b[0m said", 80));
+    try tt.expectEqual(Hang{ .cols = 6 }, hangOf("  10. ten", 80));
+    try tt.expectEqual(Hang{}, hangOf("plain words", 80));
+    try tt.expectEqual(Hang{ .cols = 3 }, hangOf("\x1b[0m   after a reset", 80));
+    try tt.expectEqual(Hang{ .cols = 5 }, hangOf(" " ** 50 ++ "far in", 80));
+    feed("  \tx\n");
+    try tt.expectEqualStrings("        x", line(1));
 }
 
 test "scrolled up, the top row stays put: wrapped new lines, a growing line, a resize, a taller input" {

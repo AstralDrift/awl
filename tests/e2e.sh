@@ -1931,6 +1931,25 @@ out=$(cd "$W" && AWL_KEY=wrong AWL_MODEL=m AWL_URL="$U401" "$AWL" -p hi 2>&1)
 [[ $out == *"HTTP 401"* && $out != *"AWL_KEY"* ]] && ok "a key that is refused: no advice to set one" || bad "401 with a key" "$out"
 kill $K401 2>/dev/null; wait $K401 2>/dev/null
 
+# 3za. no server, and a server without a model, are told apart; Omarchy Local AI is named only on Omarchy
+mkdir -p "$W/hu" "$W/ho/.local/share/omarchy"
+out=$(cd "$W" && env -u AWL_MODEL HOME="$W/ho" AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1); rc=$?
+[ $rc -eq 2 ] && [[ $out == *"no model server at 127.0.0.1"*"Omarchy Local AI"*"export AWL_URL=http"* ]] && ok "no server, on Omarchy: names Local AI and AWL_URL" || bad "no server on Omarchy" "rc=$rc $out"
+if [ ! -d /usr/share/omarchy ]; then
+  out=$(cd "$W" && env -u AWL_MODEL HOME="$W/hu" AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1); rc=$?
+  [ $rc -eq 2 ] && [[ $out == *"export AWL_URL=http"* && $out != *Omarchy* ]] && ok "no server, elsewhere: no word of Omarchy" || bad "no server elsewhere" "rc=$rc $out"
+fi
+python3 -c 'import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): b = b"{\"data\": []}"; s.send_response(200); s.send_header("Content-Length", str(len(b))); s.end_headers(); s.wfile.write(b)
+    def log_message(s, *a): pass
+h = http.server.HTTPServer(("127.0.0.1", 0), H); print(h.server_port, flush=True); h.serve_forever()' >"$W/pnone" &
+KNONE=$!
+for _ in $(seq 250); do [ -s "$W/pnone" ] && break; sleep 0.02; done
+out=$(cd "$W" && env -u AWL_MODEL AWL_URL="http://127.0.0.1:$(cat "$W/pnone")" "$AWL" -p hi 2>&1); rc=$?
+[ $rc -eq 2 ] && [[ $out == *"lists no model."*"export AWL_MODEL=NAME"* ]] && ok "a server that lists no model: says so, and to name one" || bad "server without a model" "rc=$rc $out"
+kill $KNONE 2>/dev/null; wait $KNONE 2>/dev/null
+
 # 4. no server: clear message, exit 2
 AWL_URL=http://127.0.0.1:1 "$AWL" -p hi >"$W/o" 2>&1
 rc=$?
