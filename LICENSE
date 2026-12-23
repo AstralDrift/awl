@@ -52,15 +52,22 @@ open source license. In short:
       AI Lab for that work, and only for that work.
 
       "Open Lab" shall mean an organization that would be an AI Lab, but
-      whose general-purpose artificial intelligence models, with those of
-      every entity that controls it, is controlled by it or is under common
-      control with it, are all open: the weights of each model that any of
-      them offers to others, in any way, a hosted service included, can be
+      whose models are all open. Its models are the general-purpose
+      artificial intelligence models that it, or any entity that controls
+      it, is controlled by it or is under common control with it, has
+      trained or adapted, or has had others train or adapt for it. They are
+      open if the weights of each one that is offered to others, in any
+      way, by itself, through a hosted service or inside a product, can be
       downloaded by everyone for free, no later than the model is offered,
-      under terms that let everyone run and adapt it. An organization that
-      has not yet offered a model is an Open Lab only if it has publicly
-      committed to this for all its models. An Open Lab that offers a model
-      that is not open stops being an Open Lab at that moment.
+      under terms that let everyone run and adapt it. Hosting or serving
+      models of others does not count, and neither does an unpaid test with
+      a limited group in the 90 days before the weights are released. An
+      organization that has not yet offered a model is an Open Lab only if
+      it has publicly committed to this for all its models, and only while
+      it keeps to it. An Open Lab that offers one of its models that is not
+      open stops being an Open Lab at that moment. It becomes an Open Lab
+      again when all its models are open, and it then has the rights of one
+      again, despite Section 12.
 
       "Written Permission" shall mean explicit permission in writing from
       AstralDrift that names the AI Lab and the use that is allowed. It
@@ -273,9 +280,15 @@ open source license. In short:
 
       (a) Everyone who is not an AI Lab may use the Work under this License
           for any purpose, commercial or not, without asking. This includes
-          Open Labs. Hugging Face, Inc., with its subsidiaries, has Written
-          Permission for every use that this License allows to those who
-          are not AI Labs.
+          Open Labs. An Open Lab that uses the Work, a Derivative Work or
+          Outputs to train, fine-tune, distill into, evaluate or otherwise
+          improve a general-purpose artificial intelligence model must keep
+          that model, and every model made from it, open as Section 1
+          describes whenever it is offered to others. This duty continues
+          after it stops being an Open Lab, and it also binds whoever takes
+          over the model from it. Hugging Face, Inc., with its
+          subsidiaries, has Written Permission for every use that this
+          License allows to those who are not AI Labs.
 
       (b) No permission is granted to an AI Lab under this License without
           Written Permission. Without it, an AI Lab may not, for any
@@ -304,9 +317,10 @@ open source license. In short:
           open source project that an AI Lab runs. You may also offer Your
           own products and services to customers in general, AI Labs among
           them, if You do not knowingly give an AI Lab the Work or a
-          Derivative Work in this way, and if they are not data or services
-          for training or evaluating AI models. Only AstralDrift can give
-          Written Permission.
+          Derivative Work in this way, and if You do not supply AI Labs
+          with the Work, Derivative Works or Outputs as data for training
+          or evaluating AI models. Only AstralDrift can give Written
+          Permission.
 
       (d) You may use the Work together with any AI Lab's products and
           services, for example run it with a hosted model, work on it with
