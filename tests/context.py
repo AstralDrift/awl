@@ -756,6 +756,23 @@ def warm_strict():
         assert not r.refused and len(r.reqs) == 18 and not r.fresh, "a request refused, or messages dropped"
 
 
+@check("a server that calls every request too long and names no window: one request, not the same one again")
+def always_too_long():
+    r = Run([{"content": "never"}], 100, reported=False, refuse="prompt is too long")
+    yield r
+    assert r.rc == 1 and len(r.reqs) == 1, "asked again"
+
+
+@check("many small images: max_tokens stays near the room left")
+def small_images():
+    w = 32768
+    r = Run([{"tool_calls": [call("read", path=f"i{i % 4}.png") for i in range(8)]}] * 3 + END, w, server=("--image", "64"))
+    yield r
+    held(r)
+    q = r.reqs[-1]
+    assert q["max_tokens"] > (w - q["_tokens"]) * 0.7, (q["_tokens"], q["max_tokens"])
+
+
 @check("a template that drops old thinking: the count falls with the next prompt, and it is the one that holds")
 def dropped_thinking():
     w = 131072

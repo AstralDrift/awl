@@ -2334,9 +2334,10 @@ fn fitCap(prompt_bytes: usize, with_msgs: bool, tail: []const u8) void {
 }
 
 fn leastPrompt() u64 {
-    const r = seen_rate orelse return 0;
-    if (r.tokens *| 5 >= r.weight) return 0;
-    return weight(plus(sizeOf(head.items()), history)) * 5 / 4;
+    if (seen_rate == null) return 0;
+    const text = plus(sizeOf(head.items()), history).words;
+    if (ctxTokens() *| 5 >= text) return 0;
+    return text * 5 / 4;
 }
 
 /// The server said exactly how many input tokens it counted ("…a total of N tokens: M tokens from the input
@@ -3174,7 +3175,7 @@ fn makeRoom(force: bool, drop: bool) bool {
     if (!drop or !compact(most)) refit(most);
     if (msgs.len < was) return true;
     if (!force) return false;
-    if (stripImages(.all, image_no_room, 0) == 0) return cap_now > leastReply(window());
+    if (stripImages(.all, image_no_room, 0) == 0) return window() > 0 and cap_now > leastReply(window());
     estimate();
     return true;
 }
