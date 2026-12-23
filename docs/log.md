@@ -33,19 +33,23 @@ too, marked `[agent]`.
 
 ### One list, a row each
 
-`awl log SESSION` with one of these prints rows as wide as the terminal (`COLUMNS` sets it; 80 in a pipe; `--full`: whole; `--json`: an object a row).
+`awl log SESSION` with one of these prints rows as wide as the terminal, from 30 columns on (`COLUMNS` sets it; 80 in a pipe; under 60 a row takes two lines; `--full`: whole; `--json`: an object a row).
 The number under `#` is the call's place in the session, the same in every list.
 
 - `--calls`: when, how long (the wait for your approval left out), the tool, how it ended, the command or path. A `*`
-  marks an exit code that is only the last part's: `pytest | tail` ends as `tail` does. awl reads the command
-  roughly to say so.
+  marks an exit code that may be only a part's: `pytest | tail` ends as `tail` does, also under `set -e` without
+  `pipefail` or inside `( )`. awl reads the command roughly, and marks it when in doubt (`||`, `;`, `&`, `!`, `$(…)`,
+  `find -exec`, `bash -c '…'`). `job exit 3`: a background job's end, as awl told the model. `no end`: a background job
+  whose end is not in the file. `no result`: the call was started and nothing says how it ended.
 - `--thoughts`: the model's thinking, its first words; `--full` prints all of it. `~` is an estimate (4 bytes a token).
 - `--files`: the files `write` and `edit` changed, how often, first and last. A command's changes are not listed by
   name: with git trees recorded (below) awl says how many commands changed files, without them that it does not know.
+  `1?`: a write or edit with no result recorded, so the file may have changed.
 - `--instructions`: each system prompt file, `AGENTS.md`, `GEMINI.md` and skills folder awl looked at when it
   started: `sent`, or `left out` and why (the folder is not trusted; over the 24 KB limit for all of them, which leaves
   a file out whole; cannot be read; commands can write it; a setting). `(changed since)`: the file on disk is not
-  the text that was sent. Then the model's own reads and commands that name such a file. Sent is not followed: awl
+  the text that was sent (only an ordinary file is read for this, and awl waits for none). `unknown`: the record is
+  damaged. Then the model's own reads and commands that name such a file. Sent is not followed: awl
   does not judge that.
 
 ### A review of one session
@@ -54,17 +58,25 @@ The number under `#` is the call's place in the session, the same in every list.
 In a pipe it is plain text, ready to paste.
 
 The first lines answer the quick questions: how the last run ended, the files changed, what ran after the last
-change and how it ended, how many commands failed, tokens. Then, each only when there is something to show (instructions always):
+change and how it ended, how many commands failed, tokens. `Failed` says `none` only when every command is known to have
+ended with 0. Otherwise it counts, beside the failures (a background job that ended with another code is one): calls that
+were started with no result recorded, which may have had effects (a later one of the same reply may not have started);
+background commands with no end recorded; commands that timed out or were stopped; those that are ok only by their last part.
+`Not shown` names what this page cannot tell: damaged or cut-off lines of the file, what subagents ran (their own sessions
+have it), what `agy` or an MCP tool did, commands you ran with `!`, changes you took back with `/undo`, and what was done
+after the point you rewound to. Then, each only when there is something to show (instructions always):
 
 - **Files changed.** For each file, the commands after its last change, and the last one that names the file. awl
-  cannot know whether a command checks a file. `N last part`: the command was a pipe or several commands, so only the exit
-  code of its last part is known. Where git trees were recorded, `same files` means the folder was exactly as after the
+  cannot know whether a command checks a file. `N last part`: the exit code may be only a part's
+  (the `*` of `--calls`). Where git trees were recorded, `same files` means the folder was exactly as after the
   last command when this one started, `older files` that it was not; nothing is said when a file was written after the last
   command. Files git ignores, over 16 MB, or outside the folder are not in a tree. Without trees "after" is the order
-  of the calls, and the last line says that files changed by commands were not recorded.
+  of the calls, and the first lines say that what the commands changed is not known.
 - **Instructions**, as `--instructions`.
-- **Trouble**: commands that failed or timed out, the last of each named; reads that gave the same text again (while the
-  model still had the first); a call that failed again with the same arguments, exit code and output (numbers aside);
+- **Trouble**: commands that failed, timed out, were stopped or have no end recorded, the last of each named; the first
+  call with no result; earlier runs with no end; reads that gave the same text again (while the
+  model still had the first); a call that failed again with the same arguments, exit code and output (only times, as in `0.31s`, may
+  differ);
   failed requests, context cuts, calls that did not run. Repeated is not always wasted: a test run again after a fix is
   good work.
 - **Time and tokens**: where the time went, the slowest calls, and the tool outputs that cost most by being sent
