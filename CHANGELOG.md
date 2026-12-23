@@ -12,6 +12,18 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   message typed while awl works and a message to a background agent. Paths, URLs, code in backticks and pasted text
   stay text. An unknown `/skill:NAME` is not sent. Conversations that begin with a skill are now listed by what you
   wrote ([docs/using.md](docs/using.md)).
+- A long paste (over 10 lines or 1,000 bytes) is one item in the prompt, `[paste 1: log line 00 … · 84 lines · 1.0 KB]`,
+  and the model gets its whole text where the item stands. Tab shows the text, Backspace removes the item, Ctrl-F writes
+  it to a file the model reads in parts. A paste may be 8 MB (4 MB before); bytes that cannot be sent (control codes,
+  NUL) are counted in a line, where they went without a word ([docs/using.md](docs/using.md#long-pastes-and-dropped-files), #239).
+- A file dropped on the terminal, or a pasted path of one, is attached: a text file, the text of a PDF, an image. What
+  cannot be attached, an image for a text-only model too, says why at once and leaves the path in the prompt.
+- Ctrl-Z (or Ctrl-_, also while the model works) undoes edits in the prompt, Ctrl-C and Ctrl-U too.
+- `/rewind` puts the prompt back in the input line, as Esc Esc does; typed as a command it left the line empty.
+- Wide characters wrap in the prompt where the terminal wraps them, so the cursor stands where you type.
+- `/bg` with a task over 100 KB says so; it reported an agent that never started. The agents view says how much of a
+  paste did not fit in its 8 KB field, and takes a long paste at once.
+- After a restart ↑ has the last prompt whole, whatever its size; one over 256 KB was lost with all before it.
 
 ## v0.5.0 (2026-12-23)
 

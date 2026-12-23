@@ -10,6 +10,7 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
 const skills = @import("skills.zig");
+const chips = @import("chips.zig");
 
 const builtin = [_]struct { name: []const u8, body: []const u8 }{
     .{ .name = "review", .body =
@@ -109,7 +110,7 @@ pub const Mention = struct { start: usize, end: usize, skill: ?usize };
 
 fn isBlank(c: u8) bool {
     return switch (c) {
-        ' ', '\t', '\r', '\n' => true,
+        ' ', '\t', '\r', '\n', chips.chip_file...chips.chip_end => true,
         else => false,
     };
 }
@@ -140,7 +141,9 @@ fn codeEnd(text: []const u8, tick: usize) usize {
     const fenced = run >= 3;
     var at = open;
     while (at < text.len) : (at += 1) {
-        if (text[at] == '`') {
+        if (chips.isStart(text[at])) {
+            at = chips.endOf(text, at) - 1;
+        } else if (text[at] == '`') {
             const end = ticksEnd(text, at);
             if (end - at == run or (fenced and end - at > run)) return end;
             at = end - 1;
@@ -158,6 +161,10 @@ pub const Mentions = struct {
             const i = self.at;
             if (self.text[i] == '`') {
                 self.at = codeEnd(self.text, i);
+                continue;
+            }
+            if (chips.isStart(self.text[i])) {
+                self.at = chips.endOf(self.text, i);
                 continue;
             }
             self.at += 1;
@@ -188,15 +195,30 @@ pub fn holdAsPasted(text: []u8, before: []const u8) void {
     }
 }
 
+pub fn withoutChips(text: []u8) []u8 {
+    var n: usize = 0;
+    for (text) |c| {
+        if (c >= chips.chip_file and c <= chips.chip_end) continue;
+        text[n] = c;
+        n += 1;
+    }
+    return text[0..n];
+}
+
 pub fn plain(text: []u8) []u8 {
-    std.mem.replaceScalar(u8, text, pasted_slash, '/');
-    return text;
+    const kept = withoutChips(text);
+    std.mem.replaceScalar(u8, kept, pasted_slash, '/');
+    return kept;
+}
+
+pub fn addForeign(out: *Buf, text: []const u8, last_mark: u8) void {
+    for (text) |c| if (c >= chips.chip_file and c <= last_mark) out.add("\u{FFFD}") else out.byte(c);
 }
 
 pub fn addShown(out: *Buf, text: []const u8) void {
     const from = out.len;
     out.add(text);
-    _ = plain(out.items()[from..]);
+    out.truncate(from + plain(out.items()[from..]).len);
 }
 
 pub const Painter = struct {
@@ -229,7 +251,7 @@ pub fn paint(out: *Buf, text: []const u8, from: usize, accent: []const u8, after
     var painter = Painter{ .names = .{ .text = text }, .accent = accent, .after = after };
     for (text[from..], from..) |c, i| {
         painter.at(i, out);
-        out.byte(if (c == pasted_slash) '/' else c);
+        if (c < chips.chip_file) out.byte(c) else if (c == pasted_slash) out.byte('/');
     }
     painter.at(text.len, out);
 }
@@ -240,7 +262,7 @@ pub fn skillsStarting(text: []const u8, cursor: usize, found: *[skills.capacity]
     if (start == 0 or start == cursor or text[start] != '/' or text[0] == '!') return found[0..0];
     if (cursor < text.len and !isBlank(text[cursor])) return found[0..0];
     var in_code = false;
-    for (text[0..start]) |c| in_code = if (c == '`') !in_code else in_code and c != '\n';
+    for (text[0..start]) |c| in_code = if (c == '`') !in_code else in_code and c != '\n' and c != chips.chip_end;
     if (in_code) return found[0..0];
     const name = text[start + 1 .. cursor];
     var n: usize = 0;
@@ -299,7 +321,7 @@ fn addBlocks(text: []const u8, from: usize, out: *Buf) error{Refused}!void {
 
 pub fn withSkills(text: []const u8, out: *Buf) error{Refused}![]const u8 {
     try addBlocks(text, 0, out);
-    if (skills_used.len == 0 and std.mem.indexOfScalar(u8, text, pasted_slash) == null) return text;
+    if (skills_used.len == 0 and std.mem.indexOfAny(u8, text, &.{ chips.chip_end, pasted_slash }) == null) return text;
     var rest = text;
     var it = Mentions{ .text = text };
     if (it.next()) |m| if (m.start == 0 and (m.end == text.len or isBlank(text[m.end]))) {
@@ -364,7 +386,7 @@ pub fn expandLine(root: []const u8, text: []const u8, out: *Buf, desc: *Buf) err
         try addBlocks(text, end, out);
         const at = out.len;
         expand(s.body, std.mem.trim(u8, text[end..], " \t\n"), out);
-        _ = plain(out.items()[at..]);
+        out.truncate(at + plain(out.items()[at..]).len);
         desc.add(s.description);
         return if (builtIn(name, raw.items())) .builtin else .prompt;
     }
@@ -808,4 +830,25 @@ test "profiles: a tool's description is replaced and escaped; the rest is untouc
     try std.testing.expect(overrideTool(&j, 1, "read", "New \"two\"\nlines."));
     try std.testing.expectEqualStrings("x[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"New \\\"two\\\"\\nlines.\",\"parameters\":{}}},{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run.\",\"parameters\":{}}}]", j.items());
     try std.testing.expect(!overrideTool(&j, 1, "agent", "x"));
+}
+
+test "a chip is text: no skill, no code and no marker comes out of it" {
+    const t = std.testing;
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-test-chips-{d}", .{std.os.linux.getpid()});
+    const names = [_][]const u8{ "tdd", "b" };
+    try testSkills(dir, &names);
+    defer dropTestSkills(dir, &names);
+    var out = Buf.init(16 << 10);
+    defer out.free();
+    const sent = try withSkills("see \xfd\xfftdd ` x\xfe/b now \xfc/tmp/a b.txt\xfe", &out);
+    try t.expect(std.mem.startsWith(u8, sent, "<skill name=\"b\""));
+    try t.expect(std.mem.endsWith(u8, sent, "</skill>\n\nsee /tdd ` x/b now /tmp/a b.txt"));
+    try t.expectEqual(1, std.mem.count(u8, sent, "<skill name="));
+    out.reset();
+    addForeign(&out, "\xfb\xfc\xfd\xfe\xff", pasted_slash);
+    try t.expectEqualStrings("\xfb" ++ "\u{FFFD}" ** 4, out.items());
+    out.reset();
+    addForeign(&out, "a\xfeb\xff", chips.chip_end);
+    try t.expectEqualStrings("a\u{FFFD}b\xff", out.items());
 }

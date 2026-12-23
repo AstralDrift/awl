@@ -19,6 +19,7 @@ const fit = @import("fit.zig");
 const agents = @import("agents.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
+const chips = @import("chips.zig");
 const skills = @import("skills.zig");
 const selcopy = @import("selcopy.zig");
 
@@ -293,7 +294,7 @@ pub fn repl() u8 {
     while (true) {
         setMode(false);
         if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
-        const line = if (cmd_n > 0) heldCommand() else ed.read() orelse return 0;
+        const line = if (cmd_held.len > 0) heldCommand() else ed.read() orelse return 0;
         setMode(true);
         if (wake_note.len > 0) { // background work finished at an empty prompt: the model hears it now
             agent.withhold(&wake_note);
@@ -310,11 +311,15 @@ pub fn repl() u8 {
         var typed = Buf.init(text.len);
         defer typed.free();
         prompts.addShown(&typed, text);
-        if (text[0] == '/') if (command(if (std.mem.startsWith(u8, text, "/bg ")) text else typed.items())) |quit| {
+        var task = Buf.init(text.len);
+        defer task.free();
+        task.add(text);
+        if (text[0] == '/') if (command(if (std.mem.startsWith(u8, text, "/bg ")) prompts.withoutChips(task.items()) else typed.items())) |quit| {
             if (quit) return 0;
             continue;
         };
-        var expanded = Buf.init(8 << 20);
+        const asked = text;
+        var expanded = Buf.init(2 * input_cap);
         defer expanded.free();
         // A prompt command's body comes from a file, maybe the project's (.agents/prompts in a cloned
         // repo): it is text for the model, never a `!` command to run here or `@` files to attach.
@@ -342,10 +347,11 @@ pub fn repl() u8 {
             ed.keep(text);
             continue;
         };
-        var msg = Buf.init(sent.len + (1 << 20));
+        var msg = Buf.init(sent.len + (2 << 20));
         defer msg.free();
         msg.add(sent);
-        if (!from_file) attach(typed.items(), &msg);
+        if (!from_file) attach(asked, &msg);
+        attachDropped(asked, &msg);
         agent.user(msg.items());
         agent.noteSkills();
         runAgent(&ed);
@@ -588,11 +594,13 @@ fn runAgent(ed: *Editor) void {
     sys.tick = &pump;
     sys.key_fd = sys.stdin;
     agent.steer = &takeQueued;
+    agent.attach = &attachDropped;
     defer {
         sys.tick = null;
         sys.key_fd = -1;
         sys.settle_at = 0;
         agent.steer = null;
+        agent.attach = null;
         ui.draft = "";
         ui.queued = 0;
         ui.held = "";
@@ -641,8 +649,12 @@ fn runAgent(ed: *Editor) void {
     @memcpy(ed.in[0..replay_n], replay[0..replay_n]);
     ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
     ed.in_i = 0;
-    if (!ed.pasting) paste = .{};
-    if (!ed.pasting) prompts.settlePaste(ed.text[0..n]);
+    if (!ed.pasting) {
+        const line = chips.Line{ .text = ed.text, .len = &ed.preset, .cur = &n, .undo = &ed.undo };
+        prompts.settlePaste(line.all());
+        if (ta_paste) takePaste(line);
+        paste.reset();
+    }
     replay_n = 0;
     q_n = 0;
     q_count = 0;
@@ -655,6 +667,9 @@ fn runAgent(ed: *Editor) void {
 /// backspace or escape sequence must not edit, run or quit anything. Only the end marker is read.
 const Paste = struct {
     const end = "\x1b[201~";
+    text: Buf = Buf.init(input_cap),
+    over: usize = 0,
+    not_text: usize = 0,
     m: u8 = 0, // bytes of the end marker seen so far (it may arrive split across reads)
     cr: bool = false, // the last byte was '\r': "\r\n" is one newline
     b: [8]u8 = undefined,
@@ -664,10 +679,12 @@ const Paste = struct {
         if (c == end[p.m]) {
             p.m += 1;
             if (p.m < end.len) return "";
-            p.* = .{};
+            p.m = 0;
+            p.cr = false;
             return null;
         }
         // not the marker after all: what looked like it was text (without the ESC)
+        p.not_text += @intFromBool(p.m > 0);
         var n: usize = p.m -| 1;
         @memcpy(p.b[0..n], end[1..][0..n]);
         p.m = @intFromBool(c == 27);
@@ -676,15 +693,29 @@ const Paste = struct {
         if (c == '\r' or (c == '\n' and !after_cr)) {
             p.b[n] = '\n';
             n += 1;
-        } else if (c == '\t' or (c >= 32 and c != 127)) {
+        } else if (c == '\t' or (c >= 32 and c != 127 and c < chips.chip_file)) {
             p.b[n] = c;
             n += 1;
-        }
+        } else p.not_text += @intFromBool(c != '\n' and c != 27);
         return p.b[0..n];
+    }
+
+    fn ended(p: *Paste, c: u8) bool {
+        const t = p.feed(c) orelse return true;
+        const before = p.text.len;
+        p.text.add(t);
+        p.over += t.len - (p.text.len - before);
+        return false;
+    }
+
+    fn reset(p: *Paste) void {
+        p.text.reset();
+        p.* = .{ .text = p.text };
     }
 };
 test "pasted bytes are text: only the end marker, whole or in pieces, ends a paste" {
     var p = Paste{};
+    defer p.text.free();
     var got = Buf.init(4096);
     defer got.free();
     const in = "a\rb\r\nc\n\td\x03\x04\x7f\x1b[A\x1b\x1b[20x\x1b[201";
@@ -692,6 +723,11 @@ test "pasted bytes are text: only the end marker, whole or in pieces, ends a pas
     try std.testing.expectEqualStrings("a\nb\nc\n\td[A[20x", got.items());
     try std.testing.expectEqual(null, p.feed('~'));
     try std.testing.expectEqual(@as(u8, 0), p.m);
+    try std.testing.expectEqual(6, p.not_text);
+    for ("caf\u{e9} \x00\xfb\xfc\xfd\xfe\xff\x80\r\nz\x1b[201") |c| try std.testing.expect(!p.ended(c));
+    try std.testing.expect(p.ended('~'));
+    try std.testing.expectEqualStrings("caf\u{e9} \xfb\x80\nz", p.text.items());
+    try std.testing.expectEqual(11, p.not_text);
 }
 
 var paste = Paste{}; // one paste at a time: it carries over when a turn ends in the middle of one
@@ -716,11 +752,14 @@ fn notify(o: agent.Outcome, secs: f64) void {
 
 // Largest prompt (typed, pasted, or queued while the agent runs). These live in .bss: no binary size, no RSS until touched.
 // They used to be 64 KiB (editor), 8 KiB (draft) and 16 KiB (queue) and silently cut longer pastes.
-const input_cap = 4 << 20;
+const input_cap = 8 << 20;
 
 // Type-ahead while the agent runs: keys are read on each tick, never blocking.
 var draft_mem: *[input_cap]u8 = undefined; // these three: lazy mmaps, see bigBuffersLazy
 var draft_n: usize = 0;
+var draft_cur: usize = 0;
+var draft_undo: chips.Undo = .{};
+var draft_folded = Buf.init(2 * input_cap);
 var q_mem: *[input_cap]u8 = undefined;
 
 /// The three 4 MiB input buffers as lazy anonymous mappings outside .bss: with THP "always" a .bss this
@@ -823,7 +862,7 @@ fn askUser() tools.Answer {
                 keylog(b[0..n]);
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
-                ui.draft = draft_mem[0..draft_n];
+                showDraft();
                 ui.answered("text kept for the prompt · answer with one key");
                 ui.ask(question);
                 ui.drawNow();
@@ -908,7 +947,7 @@ fn pump() void {
         if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
         dash_closed_at = 0;
     }
-    ui.draft = draft_mem[0..draft_n];
+    showDraft();
     ui.queued = q_count;
     selcopy.expire(); // a selection still being read after 5 s is dropped
     sys.event_fd = selcopy.pollFd();
@@ -984,13 +1023,9 @@ const paste_hint = "Ctrl-V is not paste in a terminal: press Ctrl-Shift-V or Shi
 
 fn key(c: u8) void {
     if (ta_paste) {
-        if (paste.feed(c)) |t| {
-            const from = draft_n;
-            addDraft(t);
-            std.mem.replaceScalar(u8, draft_mem[from..draft_n], '/', prompts.pasted_slash);
-        } else {
+        if (paste.ended(c)) {
             ta_paste = false;
-            prompts.settlePaste(draft_mem[0..draft_n]);
+            takePaste(draftLine());
         }
         return;
     }
@@ -1011,6 +1046,7 @@ fn key(c: u8) void {
                     agents.setFocused(s[0] == 'I');
                 } else if (std.mem.eql(u8, s, "200~")) {
                     ta_paste = true;
+                    paste.reset();
                 } else if (std.mem.eql(u8, s, "201~")) {
                     ta_paste = false;
                 } else if (std.mem.eql(u8, s, "Z")) {
@@ -1028,6 +1064,7 @@ fn key(c: u8) void {
         },
         .none => {},
     }
+    draft_undo.key(c);
     const after_cr = paste.cr; // "\r\n" in a burst is one newline
     paste.cr = false;
     switch (c) {
@@ -1039,17 +1076,22 @@ fn key(c: u8) void {
             addDraft("\n");
             paste.cr = true;
         } else queueDraft(),
-        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replayAdd("\t"), // completion runs in the editor
+        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else if (draftLine().chip()) |c_| {
+            ui.last_tool.reset();
+            prompts.addShown(&ui.last_tool, c_.held(draft_mem[0..draft_n]));
+            ui.expand();
+        } else replayAdd("\t"), // completion runs in the editor
+        6 => keepAsFile(draftLine()),
+        31 => if (draftLine().takeBack()) {
+            ui.draft_changed = true;
+        },
         '\n' => if (!after_cr) addDraft("\n"),
         127, 8 => {
-            while (draft_n > 0) {
-                draft_n -= 1;
-                if ((draft_mem[draft_n] & 0xC0) != 0x80) break;
-            }
+            draftLine().back();
             ui.draft_changed = true;
         },
         21 => { // Ctrl-U
-            draft_n = 0;
+            _ = draftLine().splice(0, draft_n, "");
             ui.draft_changed = true;
         },
         20 => _ = ui.togglePlan(), // Ctrl-T
@@ -1061,53 +1103,69 @@ fn key(c: u8) void {
                 addDraft(" ");
             }
         },
-        else => if (c >= 32 or c == '\t' or c >= 0x80) addDraft(&[_]u8{c}),
+        else => if (c >= 32 and c < chips.chip_file) addDraft(&[_]u8{c}),
     }
 }
 
 fn addDraft(s: []const u8) void {
-    const k = @min(s.len, draft_mem.len - draft_n);
-    @memcpy(draft_mem[draft_n .. draft_n + k], s[0..k]);
-    draft_n += k;
+    if (!draftLine().insert(s)) out("\x07");
     ui.draft_changed = true;
 }
 
+fn draftLine() chips.Line {
+    draft_cur = draft_n;
+    return .{ .text = draft_mem, .len = &draft_n, .cur = &draft_cur, .undo = &draft_undo };
+}
+
+fn showDraft() void {
+    ui.draft = draft_mem[0..draft_n];
+    if (std.mem.indexOfScalar(u8, ui.draft, chips.chip_end) == null) return;
+    draft_folded.reset();
+    _ = chips.folded(ui.draft, 0, @as(usize, sys.termCols()) -| 3, &draft_folded);
+    ui.draft = prompts.withoutChips(draft_folded.items());
+}
+
 // A /command or !command typed during a run waits for the turn to end, then runs.
-var cmd_mem: [1024]u8 = undefined;
-var cmd_n: usize = 0;
-var cmd_out: [1024]u8 = undefined;
+var cmd_held = Buf.init(input_cap);
+var cmd_shown = Buf.init(2 * input_cap);
+var cmd_out = Buf.init(input_cap);
 
 fn heldCommand() []const u8 {
-    const n = cmd_n;
-    cmd_n = 0;
-    @memcpy(cmd_out[0..n], cmd_mem[0..n]);
-    ui.userEcho(cmd_out[0..n]);
-    if (hist) |h| histPush(h, cmd_out[0..n]);
-    session.appendHistory(cmd_out[0..n]);
-    return cmd_out[0..n];
+    cmd_out.reset();
+    cmd_out.add(cmd_held.items());
+    cmd_held.reset();
+    const t = cmd_out.items();
+    ui.userEcho(t);
+    if (hist) |h| histPush(h, t);
+    session.appendHistory(t);
+    return t;
 }
 
 fn queueDraft() void {
     allowCommand(draft_mem[0..draft_n]);
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
     if (t.len == 0) return;
-    if ((t[0] == '!' or (t[0] == '/' and !std.mem.startsWith(u8, t, "/skill:"))) and t.len <= cmd_mem.len and std.mem.indexOfScalar(u8, t, '\n') == null) {
-        @memcpy(cmd_mem[0..t.len], t);
-        cmd_n = t.len;
+    if ((t[0] == '!' and std.mem.indexOfScalar(u8, t, '\n') == null) or (t[0] == '/' and !std.mem.startsWith(u8, t, "/skill:") and chips.isOneLine(t))) {
+        cmd_held.reset();
+        cmd_held.add(t);
+        cmd_shown.reset();
+        _ = chips.folded(t, 0, @as(usize, sys.termCols()) -| 3, &cmd_shown);
         draft_n = 0;
         ui.draft_changed = true;
-        ui.held = cmd_mem[0..cmd_n];
+        draft_undo.forget();
+        ui.held = prompts.plain(cmd_shown.items());
         return;
     }
     if (prompts.refuses(t)) return noteRefused();
     const sep: []const u8 = if (q_n > 0) "\n\n" else "";
-    if (q_n + sep.len + t.len > q_mem.len) return;
+    if (q_n + sep.len + t.len > q_mem.len) return ui.note("not queued: {d} MB of messages wait already; the text stays here", .{input_cap >> 20});
     @memcpy(q_mem[q_n .. q_n + sep.len], sep);
     q_n += sep.len;
     @memcpy(q_mem[q_n .. q_n + t.len], t);
     q_n += t.len;
     q_count += 1;
     draft_n = 0;
+    draft_undo.forget();
     ui.draft_changed = true;
 }
 
@@ -1276,12 +1334,10 @@ test "looksLikeCommand: a bare word is one, a path is not" {
     try std.testing.expect(!looksLikeCommand("/"));
 }
 
-/// Append a prompt-history entry, 0-terminated; an entry that does not fit whole is left out
-/// (a truncated entry without its 0 would break the ↑ walk).
 fn histPush(h: *Buf, t: []const u8) void {
-    const before = h.len;
+    if (h.cap - h.len <= t.len) h.reset();
     h.add(t);
-    if (h.len - before < t.len or h.full()) h.truncate(before) else h.byte(0);
+    h.byte(0);
 }
 
 fn promptCommand(text: []const u8, dst: *Buf) bool {
@@ -1365,53 +1421,212 @@ fn holdImage(bytes: []const u8, what: []const u8, mb: *[16]u8) ?[]const u8 {
     return m;
 }
 
-/// `@path` words: append each small text file to the message, so the model has it now; an image
-/// file goes with it as an image.
+const attach_max = 32 << 10;
+const max_files = 16;
+
 fn attach(text: []const u8, msg: *Buf) void {
-    var it = std.mem.tokenizeAny(u8, text, " \t\n");
+    var typed = Buf.init(text.len + 4096);
+    defer typed.free();
+    var at: usize = 0;
+    var held = chips.Chips{ .text = text };
+    while (held.next()) |c| {
+        typed.add(text[at..c.start]);
+        typed.byte(' ');
+        at = c.end;
+    }
+    typed.add(text[at..]);
+    var it = std.mem.tokenizeAny(u8, typed.items(), " \t\n");
     var n: usize = 0;
     while (it.next()) |w0| {
         if (w0.len < 2 or w0[0] != '@') continue;
         const w = std.mem.trimEnd(u8, w0[1..], ".,;:!?)\"'");
-        if (sandbox.userHidden(w)) {
-            ui.note("@{s}: hidden by AWL_SANDBOX_HIDE; not attached", .{w});
-            continue;
-        }
-        if (isImagePath(w)) {
-            var ib = Buf.init(image.max_bytes + 1);
-            defer ib.free();
-            const bytes = sys.readFile(w, ib.extend(image.max_bytes + 1)) catch continue;
-            var mb: [16]u8 = undefined;
-            if (holdImage(bytes, w, &mb)) |m| {
-                msg.print("\n\n{s} is {s}", .{ m, w });
-                n += 1;
+        attachFile(w, msg) catch |e| {
+            switch (e) {
+                error.Hidden => ui.note("@{s}: hidden by AWL_SANDBOX_HIDE; not attached", .{w}),
+                error.TooLarge, error.Binary => ui.note("@{s}: too large or binary to attach; the model can read it", .{w}),
+                error.Unreadable, error.Refused => {},
             }
             continue;
-        }
-        var fb: [32 << 10]u8 = undefined;
-        const body = sys.readFile(w, &fb) catch continue; // not a file: leave the word as text
-        if (body.len == fb.len or std.mem.indexOfScalar(u8, body, 0) != null) {
-            ui.note("@{s}: too large or binary to attach; the model can read it", .{w});
-            continue;
-        }
-        var kept = Buf.init(body.len + 512);
-        defer kept.free();
-        kept.add(body);
-        agent.withhold(&kept);
-        const k = kept.items();
-        msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ w, k, if (k.len > 0 and k[k.len - 1] != '\n') "\n" else "" });
-        tools.files_read.note(w);
-        ui.note("attached {s} ({d} lines)", .{ w, std.mem.count(u8, body, "\n") });
+        };
         n += 1;
-        if (n == 16) break;
+        if (n == max_files) break;
     }
 }
 
-fn isImagePath(w: []const u8) bool {
-    for ([_][]const u8{ ".png", ".jpg", ".jpeg", ".webp", ".gif" }) |e| {
-        if (w.len > e.len and std.ascii.endsWithIgnoreCase(w, e)) return true;
+const NotAttached = error{ Hidden, Unreadable, TooLarge, Binary, Refused };
+
+fn attachFile(path: []const u8, msg: *Buf) NotAttached!void {
+    if (sandbox.userHidden(path)) return error.Hidden;
+    if (chips.isImagePath(path)) {
+        var ib = Buf.init(image.max_bytes + 1);
+        defer ib.free();
+        const bytes = sys.readFile(path, ib.extend(image.max_bytes + 1)) catch return error.Unreadable;
+        var mb: [16]u8 = undefined;
+        const m = holdImage(bytes, path, &mb) orelse return error.Refused;
+        return msg.print("\n\n{s} is {s}", .{ m, path });
     }
-    return false;
+    var fb: [attach_max]u8 = undefined;
+    const body = sys.readFile(path, &fb) catch return error.Unreadable;
+    if (body.len == fb.len) return error.TooLarge;
+    if (std.mem.indexOfScalar(u8, body, 0) != null) return error.Binary;
+    addFile(path, body, msg);
+    ui.note("attached {s} ({d} lines)", .{ path, std.mem.count(u8, body, "\n") });
+}
+
+fn addFile(path: []const u8, body: []const u8, msg: *Buf) void {
+    var kept = Buf.init(body.len * 3 + 512);
+    defer kept.free();
+    prompts.addForeign(&kept, body, prompts.pasted_slash);
+    agent.withhold(&kept);
+    const k = kept.items();
+    msg.print("\n\n<file path=\"{s}\">\n{s}{s}</file>", .{ path, k, if (k.len > 0 and k[k.len - 1] != '\n') "\n" else "" });
+    tools.files_read.note(path);
+}
+
+fn attachDropped(marked: []const u8, msg: *Buf) void {
+    if (chips.count(marked, true) == 0) return;
+    var kept = Buf.init(marked.len);
+    defer kept.free();
+    kept.add(marked);
+    const text = kept.items();
+    var n: usize = 0;
+    var it = chips.Chips{ .text = text };
+    while (it.next()) |c| {
+        if (!c.file) continue;
+        const path = c.held(text);
+        n += 1;
+        if (n > max_files) {
+            sayNotAttached(path, "at most 16 files go with a message");
+        } else if (isPdf(path)) {
+            var body = Buf.init(64 << 10);
+            defer body.free();
+            if (pdfProblem(path, &body)) |why| {
+                sayNotAttached(path, why);
+                continue;
+            }
+            addFile(path, body.items(), msg);
+            ui.note("attached the text of {s} ({d} KB)", .{ path, (body.len + 1023) / 1024 });
+        } else if (chips.isImagePath(path) and !image.vision) {
+            sayNotAttached(path, blind);
+        } else attachFile(path, msg) catch |e| if (e != error.Refused) sayNotAttached(path, whyNot(e));
+    }
+}
+
+const blind = "this model takes text only, it cannot see images";
+
+fn isPdf(path: []const u8) bool {
+    return std.ascii.endsWithIgnoreCase(path, ".pdf");
+}
+
+fn pdfProblem(path: []const u8, body: *Buf) ?[]const u8 {
+    if (sandbox.userHidden(path)) return whyNot(error.Hidden);
+    if (tools.pdfText(path, body)) return null;
+    if (std.mem.indexOf(u8, body.items(), "no text layer") == null) return "its text cannot be read (pdftotext is missing, or the PDF is damaged or encrypted)";
+    return if (image.vision) "a scan with no text in it; ask the model to read it, page by page" else "a scan with no text in it, and this model cannot see images";
+}
+
+fn whyNot(e: NotAttached) []const u8 {
+    return switch (e) {
+        error.Hidden => "hidden by AWL_SANDBOX_HIDE",
+        error.Unreadable => "cannot be read",
+        error.TooLarge => "too large to attach (a text file: 32 KB, an image: 10 MB); the model can read it in parts",
+        error.Binary => "not text, an image or a PDF",
+        error.Refused => "not an image a model takes (PNG, JPEG, WebP, GIF)",
+    };
+}
+
+fn sayNotAttached(path: []const u8, why: []const u8) void {
+    tell("{s}: {s}; not attached, its path stays in the prompt", .{ path, why });
+}
+
+fn tell(comptime f: []const u8, args: anytype) void {
+    if (!ui.busy) if (editor) |ed| ed.aside();
+    ui.note(f, args);
+}
+
+fn problem(line: chips.Line, path: []const u8) ?[]const u8 {
+    if (sandbox.userHidden(path)) return whyNot(error.Hidden);
+    var zb: [4200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, path), 0, .{ .SIZE = true, .TYPE = true }, &st)) != .SUCCESS) return whyNot(error.Unreadable);
+    if (linux.S.ISDIR(st.mode)) return "a folder";
+    if (!linux.S.ISREG(st.mode)) return "not a file";
+    if (chips.count(line.all(), true) >= max_files) return "at most 16 files go with a message";
+    if (isPdf(path)) {
+        if (ui.busy) return null;
+        var body = Buf.init(64 << 10);
+        defer body.free();
+        return pdfProblem(path, &body);
+    }
+    const is_image = chips.isImagePath(path);
+    if (is_image and !image.vision) return blind;
+    if (st.size >= @as(u64, if (is_image) image.max_bytes + 1 else attach_max)) return whyNot(error.TooLarge);
+    var fb: [attach_max]u8 = undefined;
+    const body = sys.readFile(path, &fb) catch return whyNot(error.Unreadable);
+    if (!is_image) return if (std.mem.indexOfScalar(u8, body, 0) != null) whyNot(error.Binary) else null;
+    if (image.mimeOf(body) == null) return whyNot(error.Refused);
+    var images = image.count();
+    var it = chips.Chips{ .text = line.all() };
+    while (it.next()) |c| images += @intFromBool(c.file and chips.isImagePath(c.held(line.all())));
+    return if (images >= image.max_images) "at most 8 images go with a message" else null;
+}
+
+fn takePaste(line: chips.Line) void {
+    defer paste.reset();
+    defer ui.draft_changed = true;
+    if (paste.over == 0 and takePaths(line, paste.text.items())) return;
+    const left = line.paste(paste.text.items()) + paste.over;
+    if (left > 0) tell("input limit reached: {d} KB of the paste were not added (limit {d} MB)", .{ (left + 1023) / 1024, input_cap >> 20 });
+    if (paste.not_text > 0) tell("left out of the paste: {d} byte{s} that are not text (control codes, NUL)", .{ paste.not_text, if (paste.not_text == 1) "" else "s" });
+}
+
+fn takePaths(line: chips.Line, pasted: []const u8) bool {
+    const at = line.cur.*;
+    if (pasted.len > 16 << 10 or (line.len.* > 0 and line.text[0] == '!')) return false;
+    if (at > 0 and std.mem.indexOfScalar(u8, &.{ ' ', '\n', chips.chip_end }, line.text[at - 1]) == null) return false;
+    var pb: [4096]u8 = undefined;
+    const whole = std.mem.trim(u8, pasted, " \r\n");
+    const one = isPath(whole);
+    if (!one) {
+        var words = chips.Paths{ .text = pasted, .buf = &pb };
+        var n: usize = 0;
+        while (words.next()) |path| : (n += 1) if (!isPath(path)) return false;
+        if (n == 0) return false;
+    }
+    var words = chips.Paths{ .text = pasted, .buf = &pb };
+    while (if (one) whole else words.next()) |path| {
+        const why = problem(line, path);
+        if (why) |w| sayNotAttached(path, w);
+        const fits = if (why == null) line.insert(&.{chips.chip_file}) and line.insert(path) and line.insert(&.{ chips.chip_end, ' ' }) else line.insert(path) and line.insert(" ");
+        if (!fits) out("\x07");
+        if (one) break;
+    }
+    return true;
+}
+
+fn isPath(word: []const u8) bool {
+    return word.len > 1 and word[0] == '/' and word.len < 4096 and std.mem.indexOfScalar(u8, word, '\n') == null and sys.exists(word);
+}
+
+fn keepAsFile(line: chips.Line) void {
+    const c = line.chip() orelse return;
+    if (c.file) return;
+    var whole = Buf.init(c.end - c.start);
+    defer whole.free();
+    prompts.addShown(&whole, c.held(line.all()));
+    var pb: [64]u8 = undefined;
+    const path = tools.keepPaste(whole.items(), &pb) orelse return tell("cannot write a file in /tmp; the text stays in the prompt", .{});
+    var with = Buf.init(4096);
+    defer with.free();
+    with.add("[pasted text · ");
+    chips.addMeasure(&with, whole.items());
+    with.print(" · saved in {s}; read it in parts]", .{path});
+    if (!line.splice(c.start, c.end, with.items())) out("\x07");
+    ui.draft_changed = true;
+}
+
+fn shareOfContext(c: chips.Chip) usize {
+    return if (agent.ctx_limit == 0 or c.file) 0 else (c.end - c.start) * 25 / agent.ctx_limit;
 }
 
 /// Returns null if `text` is not a known command, true to quit.
@@ -1529,7 +1744,12 @@ fn command(text: []const u8) ?bool {
     } else if (eq(u8, text, "/diff")) {
         showDiff();
     } else if (eq(u8, text, "/rewind")) {
-        if (editor) |e| e.rewind() else ui.note("/rewind needs a terminal", .{});
+        if (editor) |e| {
+            e.len = 0;
+            e.cur = 0;
+            e.rewind();
+            e.preset = e.len;
+        } else ui.note("/rewind needs a terminal", .{});
     } else if (eq(u8, text, "/agy") or std.mem.startsWith(u8, text, "/agy ") or std.mem.startsWith(u8, text, "/agy\t")) {
         const arg = std.mem.trim(u8, text[4..], " \t");
         var o = Buf.init(64 << 10);
@@ -1568,6 +1788,9 @@ fn command(text: []const u8) ?bool {
         }
         if (prompts.refuses(task)) {
             noteRefused();
+        } else if (task.len > agents.max_task) {
+            ui.note("a background agent's task is {d} KB at most; Ctrl-F writes a long paste to a file", .{agents.max_task >> 10});
+            if (editor) |ed| ed.keep(ed.text[0..ed.len]);
         } else if (agents.spawn(task, null, agent.cfg.model, @tagName(tools.mode))) {
             ui.note("◆ background agent started · ← to watch it", .{});
             agent.noteSkills();
@@ -2199,8 +2422,11 @@ const help_keys = [_][2][]const u8{
     .{ "Ctrl-O", "next view: compact, normal, detailed, behind the scenes" },
     .{ "Ctrl-T", "show or hide the task checklist" },
     .{ "Ctrl-G", "write or read the prompt in $EDITOR" },
+    .{ "long paste", "one item: Tab shows it, Backspace removes it" },
+    .{ "Ctrl-F", "write a long paste to a file the model reads in parts" },
+    .{ "Ctrl-Z, Ctrl-_", "undo in the prompt (Ctrl-_ while it works)" },
     .{ "Ctrl-L", "clear the screen" },
-    .{ "@file", "attach a file or an image (Ctrl-V: the clipboard's)" },
+    .{ "@file, drop a file", "attach a file or an image (Ctrl-V: the clipboard's)" },
     .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
 
@@ -2317,7 +2543,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 40) else 55);
+        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 43) else 58);
     }
 }
 
@@ -2333,7 +2559,10 @@ fn plain() u8 {
             if (text.len > 0) {
                 if (text[0] == '/' and command(text) == true) return 0;
                 if (text[0] != '/') {
-                    agent.user(text);
+                    var given = Buf.init(text.len * 3 + 1);
+                    defer given.free();
+                    prompts.addForeign(&given, text, prompts.pasted_slash);
+                    agent.user(given.items());
                     _ = agent.run();
                 }
             }
@@ -2388,11 +2617,12 @@ var in_mem: [4096]u8 = undefined;
 
 const Editor = struct {
     text: *[input_cap]u8 = undefined, // text_mem
-    dropped: usize = 0, // bytes of the current paste that did not fit
+    undo: chips.Undo = .{},
+    unfolded: usize = std.math.maxInt(usize),
     len: usize = 0,
     cur: usize = 0,
     row: usize = 0, // terminal row of the cursor, relative to the prompt's first row
-    hist: Buf = Buf.init(4 << 20), // entries separated by 0
+    hist: Buf = Buf.init(4 * input_cap), // entries separated by 0
     hpos: ?usize = null, // byte offset of the history entry being shown
     pasting: bool = false,
     last_cr: bool = false,
@@ -2480,6 +2710,7 @@ const Editor = struct {
         self.len = self.preset;
         self.cur = self.preset;
         self.preset = 0;
+        self.undo.forget();
         self.offering = false;
         self.row = 0;
         self.hpos = null;
@@ -2496,16 +2727,16 @@ const Editor = struct {
                 self.leave();
                 return "";
             };
-            if (self.pasting and !(c == 3 and self.in_n == 1)) { // (Ctrl-C on its own: a key, the way out of a paste whose end never came)
-                if (paste.feed(c)) |t| {
-                    const from = self.cur;
-                    self.insert(t);
-                    std.mem.replaceScalar(u8, self.text[from..self.cur], '/', prompts.pasted_slash);
-                } else self.pasteEnd();
+            if (self.pasting) {
+                if ((c == 3 and self.in_n == 1) or paste.ended(c)) {
+                    self.pasting = false;
+                    self.offering = false;
+                    takePaste(self.field());
+                }
                 if (self.in_i == self.in_n) self.render();
                 continue;
             }
-            self.pasting = false;
+            self.undo.key(c);
             if (c != 3) self.ctrl_c = false;
             if (c != 18) self.search_n = null;
             if (c != 27) esc_armed = 0;
@@ -2537,8 +2768,7 @@ const Editor = struct {
                 '\n' => if (!after_cr) self.insert("\n"),
                 3 => { // Ctrl-C
                     if (self.len > 0) {
-                        self.len = 0;
-                        self.cur = 0;
+                        self.cut(0, self.len);
                     } else if (self.ctrl_c) {
                         self.leave();
                         return null;
@@ -2564,10 +2794,14 @@ const Editor = struct {
                 23 => { // Ctrl-W: delete word back
                     var s = self.cur;
                     while (s > 0 and self.text[s - 1] == ' ') s -= 1;
-                    while (s > 0 and self.text[s - 1] != ' ' and self.text[s - 1] != '\n') s -= 1;
+                    if (s > 0 and self.text[s - 1] == chips.chip_end) {
+                        s = self.field().prev(s);
+                    } else while (s > 0 and std.mem.indexOfScalar(u8, &.{ ' ', '\n', chips.chip_end }, self.text[s - 1]) == null) s -= 1;
                     self.cut(s, self.cur);
                 },
                 18 => self.search(), // Ctrl-R
+                6 => keepAsFile(self.field()),
+                26, 31 => if (!self.field().takeBack()) out("\x07"),
                 7 => self.externalEditor(), // Ctrl-G
                 20 => { // Ctrl-T: show or hide the model's checklist
                     self.aside();
@@ -2592,12 +2826,9 @@ const Editor = struct {
                     out("\x1b[H\x1b[2J");
                     self.row = 0;
                 },
-                127, 8 => if (self.cur > 0) {
-                    const s = self.prev(self.cur);
-                    self.cut(s, self.cur);
-                },
+                127, 8 => self.field().back(),
                 27 => self.escape(),
-                else => if (c >= 32 or c == '\t') {
+                else => if (c >= 32 and c < chips.chip_file) {
                     if (c == '/') {
                         self.offering = self.in_n == 1;
                         self.offer_typed = true;
@@ -2631,12 +2862,12 @@ const Editor = struct {
         if (scrollKey(s)) return;
         if (eq(u8, s, "200~")) {
             self.pasting = true;
-            self.dropped = 0;
+            paste.reset();
         } //
         else if (eq(u8, s, "D")) (if (self.len == 0) self.dashboard() else {
-            self.cur = self.prev(self.cur);
+            self.cur = self.field().prev(self.cur);
         }) //
-        else if (eq(u8, s, "C")) self.cur = self.next(self.cur) //
+        else if (eq(u8, s, "C")) self.cur = self.field().next(self.cur) //
         else if (eq(u8, s, "H") or eq(u8, s, "1~")) self.cur = self.lineStart() //
         else if (eq(u8, s, "F") or eq(u8, s, "4~")) self.cur = self.lineEnd() //
         else if (eq(u8, s, "3~")) self.delete() //
@@ -2679,12 +2910,12 @@ const Editor = struct {
         defer text.free();
         var names: [512][]const u8 = undefined;
         var ends: [512]usize = undefined;
-        var body = Buf.init(4 << 20);
+        var body = Buf.init(2 * input_cap);
         defer body.free();
-        const bb = body.extend(4 << 20);
+        const bb = body.extend(2 * input_cap);
         for (0..um.len) |k| {
             const m = agent.message(um[um.len - 1 - k]);
-            var typed = Buf.init(4 << 20);
+            var typed = Buf.init(2 * input_cap);
             defer typed.free();
             const t = prompts.plain(prompts.asTyped(promptText(agents.userText(m, bb)), &typed));
             const line = std.mem.trim(u8, t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " ");
@@ -2705,7 +2936,7 @@ const Editor = struct {
             const opts = [_][]const u8{ "conversation and files: put back the files changed since", "conversation only: files stay as they are now" };
             put_back = (pick("rewind", &opts, "", .{}) orelse return) == 0;
         }
-        var typed = Buf.init(4 << 20);
+        var typed = Buf.init(2 * input_cap);
         defer typed.free();
         const prompt_text = prompts.asTyped(promptText(agents.userText(agent.message(i), bb)), &typed);
         // the conversation as it was stays, as its own session
@@ -2729,12 +2960,23 @@ const Editor = struct {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
         }
         ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)});
-        const n = @min(prompt_text.len, self.text.len);
-        @memcpy(self.text[0..n], prompt_text[0..n]);
-        self.len = n;
-        self.cur = n;
+        self.replace(self.asSent(prompts.plain(prompt_text)));
         self.row = 0;
         if (screen.on) fullDraw();
+    }
+
+    fn asSent(self: *Editor, sent: []const u8) []const u8 {
+        const want = std.mem.trim(u8, sent, " \t\n");
+        var it = std.mem.splitBackwardsScalar(u8, self.hist.items(), 0);
+        while (it.next()) |entry| {
+            if (std.mem.indexOfScalar(u8, entry, chips.chip_end) == null) continue;
+            var shown = Buf.init(entry.len);
+            defer shown.free();
+            prompts.addShown(&shown, entry);
+            const text = std.mem.trim(u8, shown.items(), " \t\n");
+            if (std.mem.eql(u8, text, want) or (chips.count(entry, true) > 0 and std.mem.startsWith(u8, want, text))) return entry;
+        }
+        return want;
     }
 
     /// Ctrl-G: write the prompt in $VISUAL / $EDITOR (vi if neither is set).
@@ -2748,10 +2990,13 @@ const Editor = struct {
         var before = Buf.init(self.len + 1);
         defer before.free();
         before.add(self.text[0..self.len]);
-        defer prompts.holdAsPasted(self.text[0..self.len], before.items());
-        sys.writeAll(f, prompts.plain(self.text[0..self.len])) catch {};
-        sys.close(f);
+        var shown = Buf.init(self.len + 1);
+        defer shown.free();
+        prompts.addShown(&shown, before.items());
         defer _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
+        const wrote = if (sys.writeAll(f, shown.items())) true else |_| false;
+        sys.close(f);
+        if (!wrote) return tell("cannot write {s}; the prompt is unchanged", .{path});
         self.aside();
         // the editor gets the terminal as we found it
         out("\x1b[?2004l\x1b[?1004l");
@@ -2776,18 +3021,41 @@ const Editor = struct {
         } else {
             const g = sys.open(path, .{ .CLOEXEC = true }, 0) catch return;
             defer sys.close(g);
+            var written = Buf.init(self.text.len);
+            defer written.free();
+            const room = written.extend(self.text.len);
             var n: usize = 0;
-            while (n < self.text.len) {
-                const r = sys.read(g, self.text[n..]) catch break;
+            while (n < room.len) {
+                const r = sys.read(g, room[n..]) catch break;
                 if (r == 0) break;
                 n += r;
             }
-            while (n > 0 and (self.text[n - 1] == '\n' or self.text[n - 1] == ' ')) n -= 1;
-            self.len = n;
-            self.cur = n;
+            var foreign = Buf.init(n * 3 + 1);
+            defer foreign.free();
+            prompts.addForeign(&foreign, std.mem.trimEnd(u8, room[0..n], "\n "), prompts.pasted_slash);
+            self.refold(foreign.items(), before.items());
         }
         self.row = 0;
         if (screen.on) fullDraw();
+    }
+
+    fn refold(self: *Editor, written: []const u8, before: []const u8) void {
+        var with = Buf.init(self.text.len);
+        defer with.free();
+        var rest = written;
+        var it = chips.Chips{ .text = before };
+        while (it.next()) |c| {
+            var held = Buf.init(c.end - c.start);
+            defer held.free();
+            prompts.addShown(&held, c.held(before));
+            const at = std.mem.indexOf(u8, rest, held.items()) orelse continue;
+            with.add(rest[0..at]);
+            with.add(before[c.start..c.end]);
+            rest = rest[at + held.len ..];
+        }
+        with.add(rest);
+        self.replace(with.items());
+        prompts.holdAsPasted(self.text[0..self.len], before);
     }
 
     /// ← at an empty prompt (or /agents): the agents & sessions view.
@@ -2823,59 +3091,41 @@ const Editor = struct {
         if (screen.on) fullDraw();
     }
 
-    fn pasteEnd(self: *Editor) void {
-        self.pasting = false;
-        self.offering = false;
-        prompts.settlePaste(self.text[0..self.len]);
-        if (self.dropped > 0) {
-            ui.note("input limit reached: {d} KB of the paste were not added (limit {d} MB)", .{ (self.dropped + 1023) / 1024, input_cap >> 20 });
-            self.dropped = 0;
-        }
+    fn field(self: *Editor) chips.Line {
+        return .{ .text = self.text, .len = &self.len, .cur = &self.cur, .undo = &self.undo };
+    }
+
+    fn replace(self: *Editor, text: []const u8) void {
+        if (!self.field().splice(0, self.len, text)) out("\x07");
     }
 
     fn insert(self: *Editor, s: []const u8) void {
-        if (self.len + s.len > self.text.len) {
-            self.dropped += s.len;
-            return;
-        }
-        std.mem.copyBackwards(u8, self.text[self.cur + s.len .. self.len + s.len], self.text[self.cur..self.len]);
-        @memcpy(self.text[self.cur .. self.cur + s.len], s);
-        self.len += s.len;
-        self.cur += s.len;
+        if (!self.field().insert(s)) out("\x07");
     }
 
     fn cut(self: *Editor, a: usize, b: usize) void {
-        std.mem.copyForwards(u8, self.text[a .. self.len - (b - a)], self.text[b..self.len]);
-        self.len -= b - a;
-        self.cur = a;
+        _ = self.field().splice(a, b, "");
     }
 
     fn delete(self: *Editor) void {
-        if (self.cur < self.len) self.cut(self.cur, self.next(self.cur));
+        self.cut(self.cur, self.field().next(self.cur));
     }
 
-    fn prev(self: *Editor, i: usize) usize {
-        var j = i -| 1;
-        while (j > 0 and (self.text[j] & 0xC0) == 0x80) j -= 1;
-        return j;
-    }
-    fn next(self: *Editor, i: usize) usize {
-        if (i >= self.len) return self.len;
-        var j = i + 1;
-        while (j < self.len and (self.text[j] & 0xC0) == 0x80) j += 1;
-        return j;
-    }
     fn lineStart(self: *Editor) usize {
-        return if (std.mem.lastIndexOfScalar(u8, self.text[0..self.cur], '\n')) |i| i + 1 else 0;
+        var s = self.cur;
+        while (s > 0 and self.text[s - 1] != '\n') s = self.field().prev(s);
+        return s;
     }
     fn lineEnd(self: *Editor) usize {
-        return if (std.mem.indexOfScalarPos(u8, self.text[0..self.len], self.cur, '\n')) |i| i else self.len;
+        var e = self.cur;
+        while (e < self.len and self.text[e] != '\n') e = self.field().next(e);
+        return e;
     }
 
     /// Tab after `@part`: complete a file or directory name; list the choices when several.
     fn complete(self: *Editor) void {
         var s = self.cur;
-        while (s > 0 and self.text[s - 1] != ' ' and self.text[s - 1] != '\n') s -= 1;
+        while (s > 0 and std.mem.indexOfScalar(u8, &.{ ' ', '\n', chips.chip_end }, self.text[s - 1]) == null) s -= 1;
         const word = self.text[s..self.cur];
         if (s == 0 and word.len > 0 and word[0] == '/') return self.completeCommand(word);
         if (word.len > 0 and word[0] == '/') {
@@ -2890,7 +3140,12 @@ const Editor = struct {
                 return;
             }
         }
-        if (word.len == 0 or word[0] != '@') return self.insert("\t");
+        if (word.len == 0 or word[0] != '@') {
+            const c = self.field().chip() orelse return self.insert("\t");
+            self.field().unfold(c);
+            self.unfolded = self.undo.step;
+            return;
+        }
         const p = word[1..];
         const slash = std.mem.lastIndexOfScalar(u8, p, '/');
         const dir = if (slash) |i| p[0 .. i + 1] else "";
@@ -3081,7 +3336,7 @@ const Editor = struct {
     fn offerRows(self: *Editor, b: *Buf, w: usize) void {
         var found: [skills.capacity]u16 = undefined;
         const list = self.offerList(&found);
-        if (list.len == 0) return;
+        if (list.len == 0) return self.hintRow(b, w);
         self.offer_at = @min(self.offer_at, list.len - 1);
         const room = @min(offer_rows, @as(usize, sys.termRows()) / 3);
         const first = (self.offer_at + 1) -| room;
@@ -3097,6 +3352,37 @@ const Editor = struct {
             offerRow(b, if (picked) ui.accent() else ui.muted(), line.items(), w);
         }
         offerRow(b, ui.muted(), if (self.enterFills()) "  skills · ↑↓ · Tab or Enter fills in · Esc closes" else "  skills · ↑↓ · Tab fills in · Esc closes", w);
+    }
+
+    fn hintRow(self: *Editor, b: *Buf, w: usize) void {
+        if (!self.foot) return;
+        var said = Buf.init(4096);
+        defer said.free();
+        if (self.pasting) {
+            if (paste.text.len < 100_000) return;
+            said.add("  receiving the paste · ");
+            chips.addSize(&said, paste.text.len);
+        } else if (self.unfolded == self.undo.step) {
+            hintPart(&said, "Ctrl-Z folds the text again", .{}, w);
+            hintPart(&said, "Ctrl-G opens all of it in the editor", .{}, w);
+        } else if (self.field().chip()) |c| {
+            const share = shareOfContext(c);
+            if (share >= 25) hintPart(&said, "about {d}% of the context", .{share}, w);
+            if (c.file) hintPart(&said, "attached", .{}, w);
+            if (share >= 25) hintPart(&said, "Ctrl-F writes it to a file", .{}, w);
+            if (!c.file) hintPart(&said, "Tab shows the text", .{}, w);
+            if (self.cur == c.end or (c.file and self.cur == c.end + 1)) hintPart(&said, "Backspace removes it", .{}, w);
+            if (c.file) hintPart(&said, "Tab leaves its path", .{}, w);
+            if (!c.file and share < 25) hintPart(&said, "Ctrl-F writes it to a file", .{}, w);
+        } else return;
+        offerRow(b, ui.muted(), said.items(), w);
+    }
+
+    fn hintPart(said: *Buf, comptime f: []const u8, args: anytype, w: usize) void {
+        const from = said.len;
+        said.add(if (from == 0) "  " else " · ");
+        said.print(f, args);
+        if (fit.cols(said.items()) >= w) said.truncate(from);
     }
 
     fn offerRow(b: *Buf, color: []const u8, text: []const u8, w: usize) void {
@@ -3124,7 +3410,7 @@ const Editor = struct {
             self.search_pos = h.len;
         }
         const q = prompts.plain(self.search_q[0..self.search_n.?]);
-        var shown = Buf.init(input_cap);
+        var shown = Buf.init(2 * input_cap);
         defer shown.free();
         var end = self.search_pos; // entries are "text\0"; walk back from `end`
         while (end > 0) {
@@ -3135,9 +3421,7 @@ const Editor = struct {
             shown.reset();
             prompts.addShown(&shown, e);
             if (std.mem.indexOf(u8, shown.items(), q) != null and !std.mem.eql(u8, e, self.text[0..self.len])) {
-                @memcpy(self.text[0..e.len], e);
-                self.len = e.len;
-                self.cur = e.len;
+                self.replace(e);
                 self.hpos = start;
                 self.search_pos = start;
                 return;
@@ -3161,17 +3445,14 @@ const Editor = struct {
             const end = std.mem.indexOfScalarPos(u8, h, pos, 0).? + 1;
             if (end >= h.len) {
                 self.hpos = null;
-                self.len = 0;
-                self.cur = 0;
+                self.replace("");
                 return;
             }
             pos = end;
         }
         self.hpos = pos;
         const e = h[pos..std.mem.indexOfScalarPos(u8, h, pos, 0).?];
-        @memcpy(self.text[0..e.len], e);
-        self.len = e.len;
-        self.cur = e.len;
+        self.replace(e);
     }
 
     /// Redraw the prompt in place and park the cursor. Input taller than the screen
@@ -3258,6 +3539,14 @@ const Editor = struct {
     /// Walk the text as the terminal will wrap it. Rows in [lo, hi) are written to `b`
     /// (hi == 0 writes nothing). Returns the row count and the cursor position.
     fn layout(self: *Editor, w: usize, lo: usize, hi: usize, b: ?*Buf) Layout {
+        var view = Buf.init(self.len * 2 + (64 << 10));
+        defer view.free();
+        var text: []const u8 = self.text[0..self.len];
+        var cur = self.cur;
+        if (std.mem.indexOfScalar(u8, text, chips.chip_end) != null) {
+            cur = chips.folded(text, cur, w -| 3, &view);
+            text = view.items();
+        }
         var row: usize = 0;
         var col: usize = 2;
         var res = Layout{ .rows = 1, .cur_row = 0, .cur_col = 2 };
@@ -3271,20 +3560,31 @@ const Editor = struct {
             o.add(prompt);
             o.add(ui.plain());
         };
-        const text = self.text[0..self.len];
         var painter = prompts.Painter{ .names = .{ .text = text }, .accent = ui.accent(), .after = "" };
         if (hi == 0 or (std.mem.startsWith(u8, text, "!") and std.mem.indexOfScalar(u8, text, '\n') == null)) {
             painter.names.at = text.len;
         } else if (!std.mem.startsWith(u8, text, "/skill:") and commandWins(text)) painter.names.at = 1;
         var i: usize = 0;
-        while (i <= self.len) {
+        while (i <= text.len) {
+            const n = if (i == text.len) 0 else @min(std.unicode.utf8ByteSequenceLength(text[i]) catch 1, text.len - i);
+            const cells = if (n == 0) 1 else if (chips.isStart(text[i])) @min(fit.cols(text[i + 1 .. chips.endOf(text, i) - 1]), w - 2) else if (n > 1) fit.cols(text[i .. i + n]) else 1;
+            if (col + cells > w and col > 2) {
+                row += 1;
+                col = 2;
+                if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
+            }
             if (b) |o| if (show(row, lo, hi)) painter.at(i, o);
-            if (i == self.cur) {
+            if (i == cur) {
                 res.cur_row = row;
                 res.cur_col = col;
             }
-            if (i == self.len) break;
-            const c = self.text[i];
+            if (i == text.len) break;
+            const c = text[i];
+            if (c >= chips.chip_file and c <= chips.chip_end) {
+                if (b) |o| if (show(row, lo, hi)) o.add(if (c == chips.chip_end) ui.plain() else ui.accent());
+                i += 1;
+                continue;
+            }
             if (c == '\n') {
                 row += 1;
                 col = 2;
@@ -3292,11 +3592,10 @@ const Editor = struct {
                 i += 1;
                 continue;
             }
-            const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, self.len - i);
-            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else if (c == prompts.pasted_slash) "/" else self.text[i .. i + n]);
+            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else if (c == prompts.pasted_slash) "/" else text[i .. i + n]);
             i += n;
-            col += 1;
-            if (col == w) { // force the wrap now so positions stay exact; line up under the text
+            col += cells;
+            if (col >= w) { // force the wrap now so positions stay exact; line up under the text
                 row += 1;
                 col = 2;
                 if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);

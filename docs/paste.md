@@ -11,15 +11,16 @@ answers with the keys that paste text. awl asks for
 
 - Everything between the markers is text. A pasted newline (CR, LF or CRLF) is a newline of the
   prompt and never sends; a tab is a tab; other control bytes (Ctrl-C, Ctrl-D, backspace, …) are
-  dropped; an escape sequence in the text loses its Esc and stays as characters. A line that starts
+  dropped, and a line says how many; an escape sequence in the text loses its Esc and stays as characters. A line that starts
   with `/` or `!` is not run. Only Enter, pressed after the paste, sends.
 - The same holds while the model works (the text goes to the draft under the output), at an
   `allow? y/n` question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
   text filters, nothing is picked) and in the agents view (no letter of it is a key).
 - The markers may arrive cut anywhere across reads, any time apart. A paste that is still arriving
   when a turn ends continues in the prompt.
-- Up to 4 MiB; more is dropped with a notice. A paste taller than the screen shows as a window
-  around the cursor; Ctrl-G opens it whole in `$EDITOR`.
+- A long one is a single item in the prompt, and a pasted file path attaches the file
+  ([using.md](using.md#long-pastes-and-dropped-files) has the keys and the limits). Input taller than the screen
+  shows as a window around the cursor; Ctrl-G opens it whole in `$EDITOR`.
 - Without markers (a terminal with no bracketed paste, tmux `paste-buffer` without `-p`): Enter or
   Tab with more input right behind it (same read, or within 8 ms) is taken as pasted, so the lines
   stay one text. The **last** newline of such a paste cannot be told from Enter and sends.
@@ -32,7 +33,7 @@ answers with the keys that paste text. awl asks for
   terminal hands the click to awl instead of pasting. Hold Shift while clicking (kitty:
   `paste_selection_grabbed shift+middle`), or paste with the keyboard. awl says so when it sees the click.
 - **Ctrl-C (byte 0x03) inside text pasted while the model works.** The kernel turns it into the
-  interrupt before awl reads it: the turn stops, the text before it is lost, and what follows
+  interrupt before awl reads it: the turn stops, the text before it stays in the prompt, and what follows
   arrives as if typed (its lines stay one text, its last newline sends). kitty asks before pasting
   text with control codes (`paste_actions confirm`, its default).
 - **Text without markers in a picker or the agents view** is keys there, as if typed (only its

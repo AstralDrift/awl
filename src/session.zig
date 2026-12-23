@@ -929,22 +929,33 @@ pub fn loadHistory(out: *Buf) void {
     defer sys.close(f);
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return;
-    const keep: u64 = 256 << 10;
-    const from = st.size -| keep;
-    const dst = out.extend(@intCast(st.size - from));
-    var got: usize = 0;
-    while (got < dst.len) {
-        const n = sys.check(linux.pread(f, dst[got..].ptr, dst.len - got, @intCast(from + got))) catch break;
-        if (n == 0) break;
-        got += n;
-    }
-    out.truncate(out.len - (dst.len - got));
-    if (from > 0) { // drop the partial first entry
+    var keep: u64 = 256 << 10;
+    while (true) : (keep *= 4) {
+        const from = st.size -| keep;
+        out.truncate(0);
+        const dst = out.extend(@intCast(st.size - from));
+        var got: usize = 0;
+        while (got < dst.len) {
+            const n = sys.check(linux.pread(f, dst[got..].ptr, dst.len - got, @intCast(from + got))) catch break;
+            if (n == 0) break;
+            got += n;
+        }
+        const read_all = got == st.size - from;
+        out.truncate(out.len - (dst.len - got));
+        if (from == 0) break;
         const items = out.items();
-        const z = std.mem.indexOfScalar(u8, items, 0) orelse return out.truncate(0);
+        const z = std.mem.indexOfScalar(u8, items, 0) orelse items.len;
+        if (z + 1 >= items.len) {
+            if (read_all) continue;
+            return out.truncate(0);
+        }
         std.mem.copyForwards(u8, items[0 .. items.len - z - 1], items[z + 1 ..]);
         out.truncate(items.len - z - 1);
+        break;
     }
+    for (out.items()) |*c| if (c.* >= @import("chips.zig").chip_file) {
+        c.* = '?';
+    };
     if (out.len > 0 and out.items()[out.len - 1] != 0) out.byte(0);
 }
 

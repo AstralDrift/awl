@@ -2501,6 +2501,23 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
 /// sandbox, so a command could plant `/tmp/awl-PID-N.log -> ~/.bashrc` for the next command's output.
 const log_flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true };
 const log_cap: usize = 64 << 20;
+
+pub fn keepPaste(text: []const u8, name: *[64]u8) ?[]const u8 {
+    log_seq += 1;
+    const path = std.fmt.bufPrint(name, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch return null;
+    const f = sys.open(path, log_flags, 0o600) catch return null;
+    defer sys.close(f);
+    sys.writeAll(f, text) catch {
+        var zb: [64]u8 = undefined;
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, path), 0);
+        return null;
+    };
+    return path;
+}
+
+pub fn pdfText(path: []const u8, out: *Buf) bool {
+    return read(path, 1, null, out, false) catch false;
+}
 const log_capped = "\n[awl: log capped at 64 MB; the command went on]\n";
 
 /// Results start with this; context elision keeps every message that carries it.

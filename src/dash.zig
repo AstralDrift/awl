@@ -39,6 +39,7 @@ var filter_n: usize = 0;
 const Mode = enum { list, search, new_agent, message, rename, confirm_delete, confirm_stop };
 var mode: Mode = .list;
 var line_b: [8192]u8 = undefined; // the input line
+var left_out: usize = 0;
 var line_n: usize = 0;
 var pasting = false;
 var flash_b: [300]u8 = undefined;
@@ -157,10 +158,12 @@ pub fn run(next: Next) Action {
 
 /// Keys from `next` until the view is done (it stays open: close() takes it down).
 pub fn loop(next: Next) Action {
+    var k: Key = .none;
     while (true) {
-        draw();
-        if (feed(next(waitMs()))) |a| return a;
-        refresh();
+        if (!pasting or k == .none) draw();
+        k = next(waitMs());
+        if (feed(k)) |a| return a;
+        if (!pasting or k == .none) refresh();
     }
 }
 
@@ -399,6 +402,8 @@ fn key(k: Key) ?Action {
     if (k == .paste_start or k == .paste_end) {
         pasting = k == .paste_start;
         if (!pasting) prompts.settlePaste(line_b[0..line_n]);
+        if (left_out > 0) flash(true, "{d} KB of the paste left out: {d} KB fit here", .{ (left_out + 1023) / 1024, line_b.len >> 10 });
+        left_out = 0;
         return null;
     }
     // pasted text fills an input line; in the list its letters are not keys (y would answer an agent, x stop one)
@@ -592,7 +597,7 @@ fn addInput(c: u8) void {
     if (line_n < line_b.len) {
         line_b[line_n] = c;
         line_n += 1;
-    }
+    } else left_out += 1;
 }
 
 fn submit() ?Action {

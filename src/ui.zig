@@ -328,8 +328,9 @@ pub fn liveRows(b: *@import("buf.zig").Buf, w: usize) void {
         cols += 11;
     }
     if (held.len > 0) {
-        b.print(" · then {s}", .{held[0..@min(held.len, 40)]});
-        cols += 8 + @min(held.len, 40);
+        const start = held[0..fit.prefix(held, 40)];
+        b.print(" · then {s}", .{start});
+        cols += 8 + cellsOf(start);
     }
     b.add(reset());
 }
@@ -2456,14 +2457,13 @@ pub fn userEcho(text: []const u8) void {
     put(accent());
     put("› ");
     put(reset());
-    var shown = @import("buf.zig").Buf.init(text.len);
+    var shown = @import("buf.zig").Buf.init(text.len * 2 + 4096);
     defer shown.free();
-    prompts.addShown(&shown, text);
-    var it = std.mem.splitScalar(u8, shown.items(), '\n');
-    var first = true;
+    _ = @import("chips.zig").folded(text, 0, @as(usize, sys.termCols()) -| 3, &shown);
+    var it = std.mem.splitScalar(u8, prompts.plain(shown.items()), '\n');
+    put(it.first());
     while (it.next()) |l| {
-        if (!first) put("\n  ");
-        first = false;
+        put("\n  ");
         put(l);
     }
     put("\n");

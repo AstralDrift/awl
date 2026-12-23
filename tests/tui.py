@@ -236,19 +236,19 @@ send("\x15")  # Ctrl-U
 send("x\r")
 check("continues after esc", read_until("final", 3), buf[-300:])
 
-# a paste taller than the screen (24 rows here): windowed while typing, sent and shown once
+# input taller than the screen (24 rows here): windowed while typing, sent and shown once
 rows = "".join(f"row-{i:03d}\n" for i in range(60))
-send("\x1b[200~" + rows.replace("\n", "\r") + "\x1b[201~tail")
+send(rows + "tail")  # typed: a paste this long is one item (paste_chips)
 check("tall input is windowed", read_until("more lines · Ctrl-G shows all", 2), buf[-300:])
 read_until("tail", 1)
 time.sleep(0.3)
 read_until("never", 0.3)  # drain the last redraw
 buf = b""
 send("\r")
-check("tall paste reply", read_until("pasted ok", 3), buf[-200:])
-check("tall paste printed once on send", buf.count(b"row-") == 60, buf.count(b"row-"))
+check("tall input reply", read_until("pasted ok", 3), buf[-200:])
+check("tall input printed once on send", buf.count(b"row-") == 60, buf.count(b"row-"))
 got = requests()[-1]["messages"][-1]["content"]
-check("tall paste sent whole", got == rows + "tail", repr(got[:80]) + " ... " + repr(got[-40:]))
+check("tall input sent whole", got == rows + "tail", repr(got[:80]) + " ... " + repr(got[-40:]))
 
 # /copy sends the last reply to the terminal clipboard (OSC 52); /expand prints the last
 # tool output in full
@@ -1865,11 +1865,13 @@ def sub_view():
 sub_view()
 class Tui:
     """awl's TUI on a pseudo-terminal against a fake server of its own, read all the time by a thread."""
-    def __init__(self, turns, rows=30, cols=160, args=(), **extra):
+    def __init__(self, turns, rows=30, cols=160, args=(), files=None, **extra):
         import threading
-        self.rows, self.cols, self.out = rows, cols, b""
+        self.rows, self.cols, self.args, self.out = rows, cols, args, b""
         self.d = tempfile.mkdtemp()
         self.log = os.path.join(self.d, "req.jsonl")
+        for name, text in (files or {}).items():
+            open(os.path.join(self.d, name), "w").write(text)
         spx = os.path.join(self.d, "s.json")
         json.dump(turns, open(spx, "w"))
         self.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx, "--log", self.log], stdout=subprocess.PIPE)
@@ -1879,7 +1881,7 @@ class Tui:
         if self.pid == 0:
             time.sleep(0.1)  # the size is set by then
             os.chdir(self.d)
-            os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(self.d, "state"), AWL_MODE="auto", **extra))
+            os.execve(AWL, [AWL, *args], {**env, "AWL_URL": url, "XDG_STATE_HOME": os.path.join(self.d, "state"), "AWL_MODE": "auto", **extra})
         fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         threading.Thread(target=self.drain, daemon=True).start()
         self.until("\u203a ")
@@ -3718,6 +3720,371 @@ def prompt_commands():
 
 
 prompt_commands()
+
+
+class Cells:
+    """What awl's inline prompt leaves on a terminal: rows of cells, a wide character taking two."""
+    def __init__(self, data, rows, cols):
+        import unicodedata
+        self.g, self.r, self.c = [[" "] * cols for _ in range(rows)], 0, 0
+        for m in re.finditer(r"\x1b\[([?0-9;]*)([A-Za-z])|\x1b\][^\x07]*\x07|\x1b[78]|(.)", data.decode("utf-8", "replace"), re.S):
+            n, cmd, ch = int(m[1]) if (m[1] or "").isdigit() else 1, m[2], m[3]
+            if cmd == "A":
+                self.r = max(0, self.r - n)
+            elif cmd == "C":
+                self.c = min(cols - 1, self.c + n)
+            elif cmd in ("J", "K"):
+                self.g[self.r][self.c:] = [" "] * (cols - self.c)
+                if cmd == "J":
+                    self.g[self.r + 1:] = [[" "] * cols for _ in range(rows - self.r - 1)]
+            elif ch == "\r":
+                self.c = 0
+            elif ch and ch >= " " or ch == "\n":
+                w = 2 if ch != "\n" and unicodedata.east_asian_width(ch) in "WF" else 1
+                if ch == "\n" or self.c + w > cols:
+                    self.c = self.c if ch == "\n" else 0
+                    self.r += 1
+                    if self.r == rows:
+                        self.g, self.r = self.g[1:] + [[" "] * cols], rows - 1
+                if ch != "\n":
+                    self.g[self.r][self.c:self.c + w] = [ch] + [""] * (w - 1)
+                    self.c += w
+        self.rows = ["".join(x).rstrip() for x in self.g]
+
+
+def paste_chips():
+    """A long paste is one item in the prompt and a dropped file is attached: what a person sees of both, and what
+    the model gets."""
+    import base64
+    import zlib
+    files = os.path.realpath(tempfile.mkdtemp())
+    chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xFFFFFFFF)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b"")
+    for name, body in (("plain.txt", b"alpha\n"), ("it's \"q\" $x.txt", b"beta \xfe\xff\n"), ("my shot.png", png), ("big.log", b"x" * 40000), ("bin.dat", b"a\0b"),
+                       ("spec.pdf", b"%PDF-1.4 text"), ("scan.pdf", b"%PDF-1.4 scan"), ("fake.png", b"no image")):
+        open(os.path.join(files, name), "wb").write(body)
+    os.mkdir(os.path.join(files, "dir"))
+    at = lambda name: os.path.join(files, name)
+    bindir = os.path.join(files, "bin")
+    os.mkdir(bindir)
+    open(os.path.join(bindir, "pdftotext"), "w").write("#!/bin/sh\nif grep -q scan; then printf '\\f'; else printf 'The spec says forty-two.\\n\\f'; fi\n")
+    open(os.path.join(bindir, "ed"), "w").write("#!/bin/sh\ncp \"$1\" '%s'\nsed -i 's/^before/BEFORE/' \"$1\"\n" % at("seen"))
+    for x in ("pdftotext", "ed"):
+        os.chmod(os.path.join(bindir, x), 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))
+    base = dict(AWL_SANDBOX="off", AWL_WELCOME="off", AWL_STATUS="off", HOME=files, XDG_CONFIG_HOME=at("cfg"), AWL_TOOL_DIR=bindir, VISUAL=os.path.join(bindir, "ed"))
+    all_out = []
+
+    def start(turns=None, rows=24, cols=80, args=(), **more):
+        t = Tui(turns or [{"content": "ANSWER"}], rows, cols, args, **{**base, **more})
+        time.sleep(0.2)
+        return t
+
+    def put(t, *parts, wait=0.25):
+        """Each part as the terminal sends it, all of it, then the time awl needs to draw."""
+        for x in parts:
+            x = x.encode() if isinstance(x, str) else x
+            while x:
+                x = x[os.write(t.f, x[:4096]):]
+            time.sleep(wait)
+
+    def screen(t):
+        s = Cells(t.out, t.rows, t.cols)
+        top = max((i for i, r in enumerate(s.rows) if r.startswith("\u203a")), default=0)
+        while s.rows and not s.rows[-1]:
+            s.rows.pop()
+        return s.rows[top:], (s.r - top, s.c)
+
+    def last(t):
+        return [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"][-1]
+
+    def send(t):
+        n = len(t.reqs())
+        put(t, "\r", wait=0)
+        end = time.time() + 8
+        while time.time() < end and (len(t.reqs()) == n or t.out[-60:].find("\u203a ".encode()) < 0):
+            time.sleep(0.03)
+        time.sleep(0.2)
+        return last(t) if len(t.reqs()) == n + 1 else "%d requests" % (len(t.reqs()) - n)
+
+    def stop(t):
+        all_out.append(t)
+        t.close()
+
+    def pasted(s):
+        return b"\x1b[200~" + (s.encode() if isinstance(s, str) else s).replace(b"\n", b"\r") + b"\x1b[201~"
+
+    log_ = "\n".join("log line %02d" % i for i in range(84))
+    chip = "[paste 1: log line 00 log line 01 log l\u2026 \u00b7 84 lines \u00b7 1.0 KB]"
+    t = start()
+    put(t, "before ", pasted(log_), " after")
+    s = screen(t)
+    check("a long paste is one item, the words around it stay", s == (["\u203a before " + chip + " after", "  Tab shows the text \u00b7 Ctrl-F writes it to a file"], (0, 76)), s)
+    put(t, "\t")
+    s = screen(t)[0]
+    check("... Tab shows its text from the start", s[:3] == ["\u203a before log line 00", "  log line 01", "  log line 02"] and s[-1] == "  Ctrl-Z folds the text again \u00b7 Ctrl-G opens all of it in the editor", s)
+    put(t, "\x1a")
+    check("... and Ctrl-Z folds it again", screen(t)[0][0] == "\u203a before " + chip + " after", screen(t))
+    put(t, "\x01", "X ", "\x05", " Y")
+    check("editing before and after it leaves it whole", screen(t)[0][0] == "\u203a X before " + chip + " after Y", screen(t))
+    u = send(t)
+    check("... and the request holds the text as pasted", u == "X before " + log_ + " after Y", u[:200])
+    second = "a\n" * 11
+    put(t, pasted(log_), " x ", pasted(second))
+    two = ["\u203a " + chip + " x", "  [paste 2: a a a a a a a a a a a \u00b7 11 lines \u00b7 22 B]"]
+    s = screen(t)
+    check("two pastes are numbered, and one that does not fit on the row starts the next", s[0][:2] == two, s)
+    check("... and the line under them says what the keys do", s[0][-1] == "  Tab shows the text \u00b7 Backspace removes it \u00b7 Ctrl-F writes it to a file", s)
+    put(t, "\x7f")
+    check("Backspace removes one whole", screen(t)[0][0] == "\u203a " + chip + " x", screen(t))
+    for name, k in (("Ctrl-Z", "\x1a"), ("Ctrl-_", "\x1f")):
+        put(t, k)
+        s = screen(t)
+        check(f"... {name} brings it back", s[0][:2] == two, s)
+        put(t, "\x7f")
+    u = send(t)
+    check("... and what was removed is not sent", u == log_ + " x", u[-60:])
+    put(t, "\x1b[A")
+    check("\u2191 brings the prompt back with its item", screen(t)[0][0] == "\u203a " + chip + " x", screen(t))
+    put(t, "\x03", "\x1a")
+    check("Ctrl-C clears the line and Ctrl-Z brings it back", screen(t)[0][0] == "\u203a " + chip + " x", screen(t))
+    put(t, "\x03", pasted("\n".join("abcdefghij")))
+    check("ten lines stay text", screen(t)[0][:10] == ["\u203a a"] + ["  " + x for x in "bcdefghij"], screen(t))
+    put(t, "\x03", "before ", pasted(log_), "\x07", wait=0.4)
+    check("Ctrl-G opens the whole text in the editor, and the item is there again", open(at("seen")).read() == "before " + log_ and screen(t)[0][0] == "\u203a BEFORE " + chip, screen(t))
+    u = send(t)
+    check("... with what the editor changed", u == "BEFORE " + log_, u[:80])
+    odd = b"caf\xc3\xa9 \x00\xff\xfe\xfd\xfc \xe4\xb8\x96\r\nl2\x1b[31m\n" + b"x\r\n" * 12 + b"end"
+    put(t, b"\x1b[200~" + odd + b"\x1b[201~")
+    check("bytes that are not text are counted", "left out of the paste: 6 bytes that are not text (control codes, NUL)" in t.plain(), screen(t))
+    u = send(t)
+    check("... and the rest is sent, each line end one newline", u == "caf\u00e9  \u4e16\nl2[31m\n" + "x\n" * 12 + "end", repr(u))
+    put(t, "/rewind", "\r", wait=0.5)
+    put(t, "\x1b[B", "\r", wait=0.5)
+    check("/rewind gives the item back", screen(t)[0][0] == "\u203a BEFORE " + chip, screen(t))
+    stop(t)
+
+    for cols, want, hint in ((80, ["\u203a fix " + chip + " now"], "  Tab shows the text \u00b7 Ctrl-F writes it to a file"),
+                             (44, ["\u203a fix", "  [paste 1: log line\u2026 \u00b7 84 lines \u00b7 1.0 KB] n", "  ow"], "  Tab shows the text"),
+                             (30, ["\u203a fix [paste 1 \u00b7 84 lines] now", ""], "  Tab shows the text")):
+        t = start(rows=12, cols=cols)
+        put(t, "fix ", pasted(log_), " now")
+        s = screen(t)
+        check(f"{cols} columns, 12 rows: the item and its hint", s == (want + [hint], (len(want) - 1, max(len(want[-1]), 2))), s)
+        put(t, "\t")
+        s = screen(t)[0]
+        check(f"{cols} columns, 12 rows: shown, it stays in the window", s[0] == "\u203a fix log line 00" and s[1] == "  log line 01" and len(s) <= 11, s)
+        put(t, "\x1a")
+        check(f"{cols} columns, 12 rows: folded again", screen(t)[0] == want + [hint], screen(t))
+        stop(t)
+    wide = "\u4e16\u754c " * 200
+    t = start(cols=44)
+    put(t, "\u6f22\u5b57", " ", pasted(wide), " \u00e9")
+    s = screen(t)
+    check("wide characters: the label is cut to its columns and the cursor stands after the text", s == (["\u203a \u6f22\u5b57", "  [paste 1: \u4e16\u754c \u4e16\u754c \u2026 \u00b7 1 line \u00b7 1.4 KB] \u00e9", "", "  Tab shows the text"], (2, 2)), s)
+    u = send(t)
+    check("... and the request holds them", u == "\u6f22\u5b57 " + wide + " \u00e9", u[:60])
+    put(t, "\u6f22" * 21 + "x")
+    s = screen(t)
+    check("typed wide characters wrap where the terminal does", s == (["\u203a " + "\u6f22" * 21, "  x"], (1, 3)), s)
+    stop(t)
+
+    t = start(AWL_CTX="20000", cols=120)
+    big = "\n".join("row %05d of a very large paste" % i for i in range(1200))
+    put(t, "sum up ", pasted(big))
+    check("a paste of a quarter of the context says so and offers a file first", screen(t)[0][-1] == "  about 48% of the context \u00b7 Ctrl-F writes it to a file \u00b7 Tab shows the text \u00b7 Backspace removes it", screen(t))
+    put(t, "\x06")
+    said = "".join(x[2:] for x in screen(t)[0])
+    m = re.fullmatch(r"sum up \[pasted text \u00b7 1200 lines \u00b7 38\.3 KB \u00b7 saved in (/tmp/awl-\d+-\d+\.txt); read it in parts\]", said)
+    check("Ctrl-F writes it to a file only the user reads, and the prompt names it", m is not None and open(m[1]).read() == big and os.stat(m[1]).st_mode & 0o777 == 0o600, said)
+    put(t, "\x1a")
+    check("... Ctrl-Z puts the paste back", screen(t)[0][0].startswith("\u203a sum up [paste 1: row 00000"), screen(t))
+    put(t, "\x06")
+    u = send(t)
+    check("... the request names the file, not the text", re.fullmatch(r"sum up \[pasted text \u00b7 1200 lines \u00b7 38\.3 KB \u00b7 saved in /tmp/awl-\d+-\d+\.txt; read it in parts\]", u) is not None, u[:200])
+    stop(t)
+    for x in (m[1], re.search(r"/tmp/awl-\d+-\d+\.txt", u)[0]) if m else ():
+        os.remove(x)
+
+    huge = "\n".join("%07d %s" % (i, "x" * 91) for i in range(50000))
+    t = start(AWL_CTX="100000000")
+    t0 = time.time()
+    put(t, b"\x1b[200~" + huge.replace("\n", "\r").encode() + b"\x1b[201~", wait=0)
+    got = t.until("50000 lines \u00b7 4.9 MB]", 5)
+    took = time.time() - t0
+    check("a 5 MB paste is one item in under 3 s", got and took < 3, f"{took:.1f} s {screen(t)}")
+    lag = []
+    for k in "QWERTY":
+        n = len(t.out)
+        t0 = time.time()
+        put(t, k, wait=0)
+        while k.encode() not in t.out[n:] and time.time() < t0 + 2:
+            time.sleep(0.001)
+        lag.append((time.time() - t0) * 1000)
+    check("... a key typed after it shows in under 100 ms", max(lag) < 100, lag)
+    put(t, "\x01", "see ")
+    u = send(t)
+    check("... and the request holds all of it", u == "see " + huge + "QWERTY", len(u))
+    put(t, "\x1b[A")
+    check("... \u2191 brings it back", "50000 lines \u00b7 4.9 MB]" in "".join(x[2:] for x in screen(t)[0]), screen(t))
+    stop(t)
+    t2 = Tui([{"content": "ANSWER"}], 24, 80, ("-r", glob.glob(os.path.join(t.sess, "*.jsonl"))[0]), **{**base, "AWL_CTX": "100000000", "XDG_STATE_HOME": os.path.join(t.d, "state")})
+    time.sleep(0.5)
+    put(t2, "and now?", wait=0.3)
+    send(t2)
+    m = [x["content"] for x in t2.reqs()[-1]["messages"] if x["role"] == "user"]
+    check("a restarted conversation still holds the 5 MB", m[0] == "see " + huge + "QWERTY" and m[-1] == "and now?", [len(x) for x in m])
+    os.truncate(os.path.join(t.d, "state", "awl", "history"), 4 + len(huge) + 7)
+    stop(t2)
+    t2 = Tui([{"content": "ANSWER"}], 24, 80, (), **{**base, "AWL_CTX": "100000000", "XDG_STATE_HOME": os.path.join(t.d, "state")})
+    put(t2, "\x1b[A", wait=0.8)
+    u = send(t2)
+    check("... and \u2191 has it whole after a restart", u == "see " + huge + "QWERTY", len(u))
+    stop(t2)
+    t = start(AWL_CTX="100000000")
+    put(t, b"\x1b[200~" + b"y" * (9 << 20) + b"\x1b[201~", wait=0)
+    check("a paste over the limit says how much was left out", t.until("input limit reached: 1025 KB of the paste were not added (limit 8 MB)", 6), screen(t))
+    stop(t)
+
+    t = start(rows=30, cols=160)
+    quote = lambda p: re.sub(r"([ '\"$])", r"\\\1", p)
+    put(t, "read ", pasted(quote(at("it's \"q\" $x.txt")) + "\n" + at("plain.txt") + "\n"), "now")
+    s = screen(t)
+    check("dropped files stand by name", s[0] == ["\u203a read [file it's \"q\" $x.txt] [file plain.txt] now", "  attached \u00b7 Tab leaves its path"], s)
+    u = send(t)
+    check("... and are attached", u == "read %s %s now\n\n<file path=\"%s\">\nbeta \ufffd\ufffd\n</file>\n\n<file path=\"%s\">\nalpha\n</file>" % ((at("it's \"q\" $x.txt"), at("plain.txt")) * 2), u)
+    put(t, "\x1b[A", "\x15", pasted(at("my shot.png")))
+    s = screen(t)
+    check("a dropped image stands as one, its path not quoted", s[0] == ["\u203a [image my shot.png]", "  attached \u00b7 Backspace removes it \u00b7 Tab leaves its path"], s)
+    put(t, "\x7f")
+    check("... Backspace removes it, one key", screen(t)[0] == ["\u203a"], screen(t))
+    put(t, "\x1a")
+    u = send(t)
+    check("... and it goes as an image", isinstance(u, list) and u[0]["text"] == "%s\n\n[image 1] is %s" % ((at("my shot.png"),) * 2) and u[1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode(), str(u)[:300])
+    put(t, pasted("file://" + at("spec.pdf") + "\n"))
+    u = send(t)
+    check("a dropped PDF goes as its text", u == '%s\n\n<file path="%s">\n1\u2192--- page 1 ---\nThe spec says forty-two.\n</file>' % ((at("spec.pdf"),) * 2), u)
+    put(t, pasted(at("plain.txt")), "\t")
+    s = screen(t)
+    check("Tab leaves only the path", s[0][0] == "\u203a " + at("plain.txt"), s)
+    u = send(t)
+    check("... and nothing is attached", u == at("plain.txt"), u)
+    for name, why in (("big.log", "too large to attach (a text file: 32 KB, an image: 10 MB); the model can read it in parts"), ("bin.dat", "not text, an image or a PDF"),
+                      ("dir", "a folder"), ("fake.png", "not an image a model takes (PNG, JPEG, WebP, GIF)"),
+                      ("scan.pdf", "a scan with no text in it; ask the model to read it, page by page")):
+        put(t, "\x03", pasted(at(name)))
+        said = " ".join(t.plain().replace("\r", "").split())
+        check(f"dropped {name}: a line says why not, its path stays", f"{at(name)}: {why}; not attached, its path stays in the prompt" in said and screen(t)[0][0] == "\u203a " + at(name), said[-300:])
+    for name, before, text in (("a path in a pasted sentence", "", f"see {at('plain.txt')} please"), ("a path of no file", "", at("none.txt")), ("a path in a ! line", "!cat ", at("plain.txt")), ("a path glued to a word", "a", at("plain.txt"))):
+        put(t, "\x03", before, pasted(text))
+        check(f"{name} stays text", screen(t)[0][0] == "\u203a " + before + text, screen(t))
+    put(t, "\x03", f"what is {at('plain.txt')} for")
+    u = send(t)
+    check("a path typed in a sentence is not attached", u == f"what is {at('plain.txt')} for", u)
+    put(t, *[pasted(at("my shot.png"))] * 9, wait=0.1)
+    check("a ninth image is refused when it is dropped", "at most 8 images go with a message" in " ".join(t.plain().replace("\r", "").split()), screen(t))
+    stop(t)
+    t = start(cols=160, AWL_VISION="0")
+    put(t, "see ", pasted(at("my shot.png")))
+    said = " ".join(t.plain().replace("\r", "").split())
+    check("a text-only model: the drop says so at once", at("my shot.png") + ": this model takes text only, it cannot see images; not attached, its path stays in the prompt" in said, said[-300:])
+    u = send(t)
+    check("... and the message goes as text", u == "see " + at("my shot.png"), u)
+    stop(t)
+
+    t = start(cols=160, files={"secret.env": "KEY=1\n"}, AWL_SANDBOX_HIDE="secret.env")
+    put(t, pasted(os.path.join(t.d, "secret.env")))
+    check("a dropped file that is hidden from the model is not attached", "secret.env: hidden by AWL_SANDBOX_HIDE; not attached, its path stays in the prompt" in " ".join(t.plain().replace("\r", "").split()), screen(t))
+    stop(t)
+
+    slow = {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 4"}}]}
+    for args in ((), ("--full",)):
+        tag = "while awl works --full: " if args else "while awl works: "
+        t = start([slow, {"content": "ANSWER-1"}, {"content": "ANSWER-2"}], cols=120, args=args)
+        put(t, "go\r", wait=0.8)
+        put(t, "look: ", pasted(log_), wait=0.4)
+        check(tag + "a paste is one item", "look: " + chip in t.plain(), t.plain()[-300:])
+        n = len(t.out)
+        put(t, "\t", wait=0.4)
+        check(tag + "Tab prints it", b"log line 00" in t.out[n:] and b"log line 01" in t.out[n:], t.out[n:][-300:])
+        put(t, pasted("b\n" * 12), "\x7f", "\x7f", "\x1f", " ", pasted(at("plain.txt")), wait=0.2)
+        put(t, "\r", wait=0)
+        t.until("ANSWER-1", 8)
+        time.sleep(0.5)
+        u = last(t)
+        check(tag + "Backspace, Ctrl-_ and a dropped file work, and the message holds it all", u == f'look: {log_} {at("plain.txt")}\n\n<file path="{at("plain.txt")}">\nalpha\n</file>', u[:20] + " ... " + u[-160:])
+        stop(t)
+    t = start([slow, {"content": "ANSWER-1"}], cols=120)
+    put(t, "go\r", wait=0.8)
+    put(t, "/bg count ", pasted(log_), "\r", wait=0.2)
+    t.until("ANSWER-1", 8)
+    end = time.time() + 8
+    while time.time() < end and len(t.reqs()) < 3:
+        time.sleep(0.1)
+    check("while awl works: a command with a long paste is held, then runs", last(t) == "count " + log_, last(t)[:80])
+    stop(t)
+    t = start([slow, {"content": "ANSWER-1"}], cols=120)
+    put(t, "go\r", wait=0.8)
+    put(t, "keep ", pasted(log_), wait=0.2)
+    t.until("ANSWER-1", 8)
+    time.sleep(0.5)
+    check("an item not sent when the turn ends is still one in the prompt", screen(t)[0][0] == "\u203a keep " + chip, screen(t))
+    u = send(t)
+    check("... and is sent whole", u == "keep " + log_, u[:80])
+    stop(t)
+    t = start([slow, {"content": "ANSWER-1"}], cols=120)
+    put(t, "go\r", wait=0.8)
+    put(t, "pre ", b"\x1b[200~" + b"abc\r" * 20 + b"zz", "\x03", wait=0.4)
+    t.until("interrupted", 3)
+    time.sleep(0.4)
+    u = send(t)
+    check("Ctrl-C in the middle of a paste keeps what had come", u == "pre " + "abc\n" * 20 + "zz", u)
+    stop(t)
+    t = start(args=("--full",))
+    put(t, "before ", pasted(log_), " after")
+    check("--full: the item and its hint", "before " + chip + " after" in t.plain() and "Tab shows the text" in t.plain(), t.plain()[-300:])
+    u = send(t)
+    check("--full: it is sent whole", u == "before " + log_ + " after", u[:80])
+    stop(t)
+
+    t = start(cols=120)
+    put(t, "/bg count ", pasted(log_), "\r", wait=0.5)
+    end = time.time() + 8
+    while time.time() < end and not t.reqs():
+        time.sleep(0.1)
+    check("/bg: the agent gets the whole text", bool(t.reqs()) and last(t) == "count " + log_, t.reqs()[-1:] and last(t)[:80])
+    put(t, "/bg count ", pasted("z" * 150000), "\r", wait=0.5)
+    check("/bg over its limit says so and keeps the text", "a background agent's task is 100 KB at most; Ctrl-F writes a long paste to a file" in t.plain() and screen(t)[0][0].startswith("\u203a /bg count [paste 1: zzzz"), screen(t))
+    put(t, "\x03", "\x1b[D", wait=0.6)
+    n = len(t.reqs())
+    put(t, "n", pasted(log_ + "\n" + "/tdd"), "\r", wait=0.5)
+    end = time.time() + 8
+    while time.time() < end and len(t.reqs()) == n:
+        time.sleep(0.1)
+    check("the agents view: a new agent gets a long paste whole", last(t) == log_ + "\n/tdd", last(t)[:80])
+    put(t, "n", pasted("w" * 10000), wait=0.5)
+    check("the agents view: a paste over its field says how much was left out", "2 KB of the paste left out: 8 KB fit here" in t.plain(), t.plain()[-300:])
+    stop(t)
+    t2 = Tui([{"content": "ANSWER"}], 24, 80, (), **{**base, "XDG_STATE_HOME": os.path.join(all_out[0].d, "state")})
+    time.sleep(0.3)
+    put(t2, *["\x1b[A"] * 3, wait=0.3)
+    u = send(t2)
+    check("after a restart \u2191 has the full text", u == "BEFORE " + log_, u[:80])
+    stop(t2)
+    left = [x for t in all_out for x in glob.glob(os.path.join(t.d, "**"), recursive=True) if os.path.isfile(x)]
+    check("no marker byte in a request, a file or on the screen", len(left) > 20 and not [x for x in left if re.search(rb"[\xf8-\xff]", open(x, "rb").read())] and not [t.args for t in all_out if re.search(rb"[\xf8-\xff]", t.out)], len(left))
+    d = tempfile.mkdtemp()
+    json.dump([{"content": "ok"}], open(os.path.join(d, "s.json"), "w"))
+    srv_p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), os.path.join(d, "s.json"), "--log", os.path.join(d, "req.jsonl")], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_p.stdout.readline().decode().strip()
+    raw = b"a\xfc\xfd\xfeb " + log_.encode() + b" " + at("plain.txt").encode()
+    subprocess.run([AWL, "-p", raw], env=dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), **base), cwd=d, capture_output=True, timeout=20)
+    u = json.loads(open(os.path.join(d, "req.jsonl")).readlines()[-1])["messages"][-1]["content"]
+    check("-p: a long prompt, a path and odd bytes go as before", u == "a\ufffd\ufffd\ufffdb " + log_ + " " + at("plain.txt"), u[:60])
+    srv_p.kill()
+
+
+paste_chips()
 
 
 def skill_anywhere():

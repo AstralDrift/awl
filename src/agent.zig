@@ -816,6 +816,8 @@ pub fn noteText(b: *Buf) void {
     if (b.len > 0) ui.note("{s}", .{prompts.plain(b.items())});
 }
 
+pub var attach: ?*const fn ([]const u8, *Buf) void = null;
+
 pub fn say(text: []const u8, by: []const u8) void {
     var full = Buf.init(16 << 20);
     defer full.free();
@@ -827,7 +829,11 @@ pub fn say(text: []const u8, by: []const u8) void {
         prompts.addShown(&full, text);
         break :blk full.items();
     };
-    if (std.mem.eql(u8, by, "steer")) addUser(sent, by) else user(sent);
+    var msg = Buf.init(sent.len + (2 << 20));
+    defer msg.free();
+    msg.add(sent);
+    if (attach) |f| f(text, &msg);
+    if (std.mem.eql(u8, by, "steer")) addUser(msg.items(), by) else user(msg.items());
     noteSkills();
 }
 

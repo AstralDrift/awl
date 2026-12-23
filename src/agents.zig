@@ -204,7 +204,10 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
 
 /// Start a detached background agent in this folder on `prompt`; it continues the session
 /// at `resume_path` when given. It uses the current model and mode.
+pub const max_task = 100 << 10;
+
 pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mode: []const u8) bool {
+    if (prompt.len > max_task) return false;
     var pb = Buf.init(prompt.len + 1);
     defer pb.free();
     pb.add(prompt);

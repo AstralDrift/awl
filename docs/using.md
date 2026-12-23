@@ -24,15 +24,17 @@ model calls and leave the answer and exit status unchanged.
 | Enter | send; while the model works, queue a message for its next step |
 | Alt-Enter, Ctrl-J | new line |
 | ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
-| Tab | complete; after `/` or `@`, pick a command or a file |
+| Tab | complete; after `/` or `@`, pick a command or a file; with a [long paste](#long-pastes-and-dropped-files) in the prompt, show its text |
 | Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Plan → Supervised (never Full access: `/mode full`; from it, Supervised); works while the model works too (in a picker: the item above) |
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
-| Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
+| Ctrl-C, Ctrl-D | Ctrl-C clears the line (Ctrl-Z brings it back), twice quits; Ctrl-D quits |
 | Esc Esc | at an empty prompt: rewind to an earlier prompt |
 | ← | at an empty prompt, or while a turn runs with nothing typed: agents and sessions |
 | Ctrl-P | switch model |
 | Ctrl-O | next [view](#views): compact, normal, detailed, behind the scenes; at the prompt or while the model works. The status line names it |
 | Ctrl-T | show or hide the task checklist |
+| Ctrl-F | write the [long paste](#long-pastes-and-dropped-files) to a file the model reads in parts |
+| Ctrl-Z, Ctrl-_ | undo in the prompt, a word or a key at a time; while the model works, Ctrl-_ only (Ctrl-Z suspends awl there) |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
 | Ctrl-V | attach the image on the clipboard (a screenshot) as `[image N]`; needs `wl-paste` (Wayland) or `xclip` (X11) |
@@ -40,6 +42,48 @@ model calls and leave the answer and exit status unchanged.
 | `!` + command, e.g. `!ls` | run that shell command yourself (one line; several lines are sent as text); the model sees its output with your next message |
 
 The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell does.
+
+## Long pastes and dropped files
+
+A long paste stands in the prompt as one item, with its first words, its lines and its size:
+
+    › why does this fail? [paste 1: error: linking with cc… · 84 lines · 5.1 KB]
+
+- The model gets the whole text, where the item stands. Line ends arrive as one newline each; control codes and NUL
+  cannot be sent, and a line says how many bytes were left out.
+- Tab shows the text in the prompt, to read or edit; Ctrl-Z folds it again. Ctrl-G opens all of it in your editor.
+- Backspace after it removes it whole, Delete before it too; Ctrl-Z brings it back.
+- Ctrl-F writes it to a file under `/tmp` that only you can read, and names the file in the prompt: the model then reads
+  the parts it needs. When a paste would take a quarter of the context or more, the line under the prompt says so.
+- With several, Tab and Ctrl-F take the one before the cursor.
+
+Drop a file on the terminal, or paste its full path, and it goes with your message, shown as `[file notes.txt]` or
+`[image shot.png]`. Tab leaves only its path. A file that cannot go says why at once and its path stays in the prompt.
+A path you type, or paste as part of a sentence, is text. In a `!` command a dropped file is its path; `/bg` gets the
+path, too, and its agent can read the file.
+
+| What | Limit |
+|---|---|
+| A paste that stays plain text | up to 10 lines and 1,000 bytes |
+| One prompt, pastes included | 8 MB; what does not fit is left out, and a line says how much |
+| Pastes in a prompt | any number |
+| Files with a message | 16, of them 8 images |
+| Text file | under 32 KB; a larger one stays a path |
+| Image: PNG, JPEG, WebP, GIF | 10 MB each; not for a text-only model |
+| PDF | its text, the first 16 KB, with a line on how to read on (needs `pdftotext`); a scan stays a path |
+| `/bg` task | 100 KB |
+| Agents view, new agent or message | 8 KB |
+| `@file` | text under 32 KB, or an image; 16 with a message |
+
+awl knows a model is text-only from the server's model list or `AWL_VISION=0`. When neither says so, the image is sent, and
+if the server refuses it awl sends the message again without it and says that.
+
+Items last as long as awl runs: ↑, Ctrl-R, Ctrl-G and `/rewind` bring them back as items. After a restart the
+conversation (`/resume`) and ↑ have the full text of a paste, and the path of a file, as plain text: a file from an earlier
+prompt has to be dropped again to be attached. ↑ goes back 256 KB of prompts then, and always has the last one whole. A
+file Ctrl-F wrote lasts until the system clears `/tmp`.
+
+A terminal that does not mark pastes counts as typing: a long paste there stays plain text.
 
 ## Commands
 

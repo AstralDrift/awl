@@ -396,8 +396,11 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
     var ex = bufm.Buf.init(8 << 20);
     var desc = bufm.Buf.init(4096);
-    const p = prompt orelse "";
     const prompts = @import("prompts.zig");
+    const argument: []const u8 = prompt orelse "";
+    var given = bufm.Buf.init(argument.len * 3 + 1);
+    prompts.addForeign(&given, argument, @import("chips.zig").chip_end);
+    const p = given.items();
     if (prompt != null) prompts.writer = if (tools.subagent) .model else .argument;
     const kind = if (p.len > 1 and p[0] == '/') (prompts.expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch die("{s}", .{prompts.skill_refusal.items()})) else null;
     const sent = if (kind != null) ex.items() else prompts.withSkills(p, &ex) catch die("{s}", .{prompts.skill_refusal.items()});
@@ -627,6 +630,7 @@ test {
     _ = @import("dash.zig");
     _ = @import("fit.zig");
     _ = @import("prompts.zig");
+    _ = @import("chips.zig");
     _ = @import("dns.zig");
     _ = @import("tls.zig");
     _ = @import("summary.zig");
