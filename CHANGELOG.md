@@ -16,7 +16,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
 - A resumed session starts from the server's last count, which its file has; it started from bytes / 4. A count that
   another model made is not used, nor after `/model`.
-- A server that leaves cached tokens out of its count no longer makes the context look nearly empty: awl estimates.
+- A count under half of the one before is not used while the conversation grew. A server that leaves cached tokens out of
+  its count may refuse one request in each context; awl makes room and goes on.
 - A window that the server names only when it refuses a request is kept to, for the model that named it, until a longer
   request goes through.
 - When images alone make a request too long for the server, they are left out with a note and the run goes on.

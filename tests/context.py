@@ -455,7 +455,7 @@ def resumed_uncounted():
         assert bool(r.fresh) == (kind == "numbers"), kind
 
 
-@check("a count that cannot be right (cached tokens left out) is not what a resumed session starts from")
+@check("-c of a session whose counts are all far too low (cached tokens left out): one refused request, a fresh context, done")
 def resumed_wrong_count():
     w = 32768
     a = Run([{"tool_calls": [call("read", path="fill.txt", offset=1, limit=250)], "usage": {"prompt_tokens": 90, "completion_tokens": 5}}] * 8
@@ -463,8 +463,8 @@ def resumed_wrong_count():
     yield a
     r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d)
     yield r
-    held(r)
-    assert r.fresh == [0], "sent as it was"
+    assert (r.rc, r.out, r.refused, r.fresh) == (0, "all done", 1, [1]), "outcome"
+    r.answered()
 
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f0005000201a5f645e10000000049454e44ae426082")
@@ -538,8 +538,8 @@ def cut_twice():
         assert len(was.encode()) == len(head.encode()) + n + len(tail.encode()), (len(was.encode()), len(head.encode()), n, len(tail.encode()))
 
 
-def nearly(window, share, bpt, srv=(), **k):
-    """A run whose last request is at `share` of the window by the server's count, in steps of 5% of it."""
+def nearly(window, share, bpt, srv=(), high=None, **k):
+    """A run whose last request is at `share` of the window by the server's count, in steps of 5% of it. The count of turn `high` is three times too high."""
     want, turns = window * share * bpt - size - 2 * each, []
     while want > each:
         step = min(window * 0.05 * bpt, want)
@@ -549,12 +549,14 @@ def nearly(window, share, bpt, srv=(), **k):
             n.append(min(640, int((step - each) / line)))
             step -= each + n[-1] * line
         turns.append({"tool_calls": [call("read", path="fill.txt", offset=1, limit=x) for x in n]} if n else {"tool_calls": [call("bash", command="true")]})
+    if high:
+        turns[high]["usage"] = {"prompt_tokens": 3 * int((size + 2 * each) / bpt + window * 0.05 * high), "completion_tokens": 10}
     return Run(turns + END, window, server=("--bpt", str(bpt), "--strict", "1", *srv), **k)
 
 
 def caps(w, bpt):
     def f():
-        for share in 0.75, 0.80, 0.835:
+        for share in (0.75, 0.80, 0.835) if bpt < 12 else (0.75, 0.80):  # a step of so sparse a text is estimated too high: a fresh context a step early
             r = nearly(w, share, bpt)
             yield r
             held(r)
@@ -566,8 +568,18 @@ def caps(w, bpt):
 
 
 for w, label in (32768, "32K"), (131072, "128K"), (524288, "512K"):
-    for bpt in 2, 3, 4, 5:
-        checks.append((f"max_tokens is the room left at 75, 80 and 84% of {label}, {bpt} bytes a token", caps(w, bpt)))
+    for bpt in 2, 3, 4, 5, 12:
+        checks.append((f"max_tokens is the room left at 75, 80 and 84% of {label}, {bpt} bytes a token" if bpt < 12 else f"a sparse count is a count: no fresh context at 75 and 80% of {label}, max_tokens is the room left", caps(w, bpt)))
+
+
+@check("one count three times too high early on does not lower a later reset: 32K, 128K, 512K")
+def one_too_high():
+    for w in 32768, 131072, 524288:
+        r = nearly(w, 2, 4, high=3)
+        yield r
+        held(r)
+        ends = [a["_tokens"] / w for a, b in zip(r.reqs, r.reqs[1:]) if b["_tokens"] < a["_tokens"]]
+        assert len(ends) >= 2 and min(ends) > 0.8 and min(q["max_tokens"] for q in r.reqs) >= w // 16, (w, ends)
 
 
 @check("max_tokens: never too small for a reply, a fresh context comes first; AWL_MAX_TOKENS and AWL_BUDGET_TOKENS limit it")
@@ -669,16 +681,16 @@ def cached_out(w, bpt, kind):
         steps[20:20] = [reads(4)]
         r = Run(steps + END, w, server=(*(("--bpt", str(bpt)) if bpt else ()), "--usage", "new"))
         yield r
-        held(r)
-        assert len(r.fresh) >= 2, "no fresh context"
-        for shown, real in footers(r):  # a step that is most of the prompt looks like a whole count: only early in a context
-            assert (0.9 if real > w * 0.4 else 0.5) * real < shown < 1.8 * real, (shown, real)
+        assert (r.rc, r.out) == (0, "all done") and len(r.fresh) >= 2, "outcome"
+        r.answered()
+        assert all(text(q["messages"][0]) == TASK for q in r.reqs), "the task is lost"
+        assert not any(a["_refused"] and b["_refused"] for a, b in zip(r.reqs, r.reqs[1:])), "refused twice in a row"
     return f
 
 
 for w, label in (32768, "32K"), (131072, "128K"):
     for kind, bpt in ("prose", 4.6), ("prose", 3), ("code", 2.1), ("numbers", 0):
-        checks.append((f"{label}, a server that leaves cached tokens out: no request over, the figure is near ({kind}, {f'{bpt} bytes a token' if bpt else 'a digit a token'})", cached_out(w, bpt, kind)))
+        checks.append((f"{label}, a server that leaves cached tokens out: the run finishes, one refused request at most before each recovery ({kind}, {f'{bpt} bytes a token' if bpt else 'a digit a token'})", cached_out(w, bpt, kind)))
 
 
 @check("-c of a session whose server leaves cached tokens out")

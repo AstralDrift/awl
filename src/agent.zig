@@ -321,8 +321,6 @@ pub fn setModel(name: []const u8) void {
         switchRecord(from_name, cfg.model);
         if (switch_drop) dropSwitchReasoning();
         seen_rate = null;
-        leaves_out = false;
-        top_rate = least_rate;
         if (n_msgs > 0) recall();
     }
     const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse {
@@ -658,8 +656,8 @@ fn recountImages() void {
     img_n = 0;
     history = .{};
     for (0..@min(n_msgs, max_index)) |i| countImages(message(i));
-    tally.base = minus(tally.base, minus(was, history));
-    taken = .{};
+    tally.base = plus(minus(tally.base, minus(was, history)), minus(history, was));
+    last_count = 0;
 }
 
 const Size = struct { bytes: usize = 0, images: usize = 0, dense: usize = 0, reasoning: usize = 0 };
@@ -699,44 +697,24 @@ fn weight(s: Size) usize {
 fn shrunkBy(cut: Size) void {
     history = minus(history, cut);
     tally.base = minus(tally.base, cut);
-    taken = .{};
+    last_count = 0;
 }
 
 const Rate = struct { tokens: u64, weight: u64 = 1 };
 var seen_rate: ?Rate = null;
 var never_counts = false;
-var leaves_out = false;
-const least_rate = Rate{ .tokens = 1, .weight = 4 };
-var top_rate = least_rate;
-var taken: struct { prompt: u64 = 0, size: Size = .{} } = .{};
-
-const most_bytes_per_token = 8;
-
-fn leastCount(s: Size) u64 {
-    const grown = taken.prompt * 3 / 4 +| newTokens(minus(s, taken.size)) / 3;
-    return @max((s.bytes - s.reasoning) / most_bytes_per_token, if (taken.prompt > 0) grown -| newTokens(.{ .bytes = s.reasoning }) else 0);
-}
+var last_count: u64 = 0;
 
 fn takeCount(prompt: u64, s: Size) bool {
-    if (prompt == 0) return false;
-    if (prompt < leastCount(s)) {
-        if (!leaves_out) tally = .{};
-        leaves_out = true;
-        seen_rate = top_rate;
-    }
-    if (leaves_out and prompt <= likely(s)) return false;
-    const r = Rate{ .tokens = prompt, .weight = weight(s) };
-    seen_rate = r;
-    taken = .{ .prompt = prompt, .size = s };
-    if (@as(u128, r.tokens) * top_rate.weight > @as(u128, top_rate.tokens) * r.weight) top_rate = r;
+    if (prompt == 0 or prompt +| newTokens(.{ .bytes = s.reasoning }) < last_count / 2) return false;
+    seen_rate = .{ .tokens = prompt, .weight = weight(s) };
+    last_count = prompt;
     return true;
 }
 
 fn likely(s: Size) u64 {
     const r = seen_rate orelse return (s.bytes + s.images * image.est_bytes) / 4;
-    const n = @as(u128, weight(s)) * r.tokens / r.weight;
-    const most = @as(u128, weight(s) - 4 * s.dense) * r.tokens / r.weight + s.dense;
-    return std.math.lossyCast(u64, if (leaves_out) @min(n, most) else n);
+    return std.math.lossyCast(u64, @as(u128, weight(s)) * r.tokens / r.weight);
 }
 
 fn newRate() u64 {
@@ -789,7 +767,7 @@ fn estimate() void {
 
 fn recall() void {
     tally = .{};
-    taken = .{};
+    last_count = 0;
     const start = sizeOf(head.items());
     var at = Size{};
     var reply = Tally{ .base = history, .upto = n_msgs };
@@ -1430,6 +1408,7 @@ fn runSteps() Outcome {
         }
         const secs = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e9;
         countReply();
+        forced = 0;
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
         // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
@@ -3046,10 +3025,12 @@ fn makeRoom(force: bool, drop: bool) bool {
         if (!mustReset(0)) return false;
     }
     const was = msgs.len;
-    const refused = ctxTokens();
+    var refused = ctxTokens();
     if (force) {
         learnWindow();
-        if (seen_rate != null) seen_rate = top_rate;
+        refused = @max(refused, window());
+        seen_rate = .{ .tokens = refused, .weight = weight(plus(sizeOf(head.items()), history)) };
+        estimate();
     }
     const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
     if (!drop or !compact(most)) refit(most);
@@ -3279,36 +3260,33 @@ test "saidWindow: the window a refusal names" {
     try std.testing.expectEqual(@as(?u64, null), saidWindow("prompt is too long"));
 }
 
-test "takeCount: a whole count, one that dropped thinking, and one that leaves cached tokens out" {
-    const saved = .{ seen_rate, top_rate, taken, leaves_out, tally };
+test "takeCount: a sparse count, one that dropped thinking, one that collapsed, and the ones after one too high" {
+    const saved = .{ seen_rate, last_count };
     defer {
         seen_rate = saved[0];
-        top_rate = saved[1];
-        taken = saved[2];
-        leaves_out = saved[3];
-        tally = saved[4];
+        last_count = saved[1];
     }
-    const fresh = struct {
-        fn f() void {
-            seen_rate = null;
-            top_rate = least_rate;
-            taken = .{};
-            leaves_out = false;
-        }
-    }.f;
-    fresh();
-    try std.testing.expect(takeCount(10_000, .{ .bytes = 40_000 }) and takeCount(10_500, .{ .bytes = 42_000 }) and !leaves_out);
+    last_count = 0;
+    seen_rate = null;
+    try std.testing.expect(!takeCount(0, .{ .bytes = 40_000 }));
+    try std.testing.expect(takeCount(1_400, .{ .bytes = 40_000 }) and takeCount(1_500, .{ .bytes = 80_000 }));
+    try std.testing.expectEqual(@as(u64, 3_000), likely(.{ .bytes = 160_000 }));
     try std.testing.expect(takeCount(30_000, .{ .bytes = 122_000, .reasoning = 80_000 }));
-    try std.testing.expect(takeCount(10_600, .{ .bytes = 122_400, .reasoning = 80_000 }) and !leaves_out);
-    fresh();
-    try std.testing.expect(!takeCount(0, .{ .bytes = 40_000 }) and !leaves_out);
-    try std.testing.expect(!takeCount(4_900, .{ .bytes = 40_000 }) and leaves_out);
-    try std.testing.expectEqual(@as(u64, 10_000), likely(.{ .bytes = 40_000 }));
-    fresh();
-    try std.testing.expect(takeCount(12_000, .{ .bytes = 40_000 }));
-    try std.testing.expect(!takeCount(12_000, .{ .bytes = 80_000 }) and leaves_out);
-    try std.testing.expectEqual(@as(u64, 24_000), likely(.{ .bytes = 80_000 }));
-    try std.testing.expect(!takeCount(20_000, .{ .bytes = 80_000 }) and takeCount(25_000, .{ .bytes = 80_000 }));
+    try std.testing.expect(takeCount(10_600, .{ .bytes = 122_400, .reasoning = 80_000 }));
+    try std.testing.expect(takeCount(30_000, .{ .bytes = 122_400 }) and !takeCount(14_999, .{ .bytes = 130_000 }));
+    try std.testing.expectEqual(@as(u64, 30_000), likely(.{ .bytes = 122_400 }));
+    try std.testing.expect(takeCount(15_000, .{ .bytes = 140_000 }));
+}
+
+test "a count that falls after a rewind, a change of model or a resume (recall), or a fresh context is taken" {
+    const saved = seen_rate;
+    defer seen_rate = saved;
+    for ([_]*const fn () void{ recall, recountImages }) |f| {
+        last_count = 100_000;
+        f();
+        try std.testing.expect(takeCount(5_000, .{ .bytes = 20_000 }));
+    }
+    last_count = 0;
 }
 
 test "message: the last one the index holds, and the count of those past it" {
@@ -4242,4 +4220,13 @@ test "the record of files read goes with the messages: a rewind and /new, not a 
         reads.note(&o, "bash", true);
         try std.testing.expectEqualStrings(if (how == 'n') "\n[changed since you read it: /nonexistent/a (gone)]" else "", o.items());
     }
+}
+
+test "the count after images are left out: the note in their place is no new text" {
+    defer clear();
+    clear();
+    add("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}", .{});
+    tally = .{ .tokens = 5000, .base = history, .upto = 1 };
+    try std.testing.expectEqual(@as(usize, 2), stripImages(.all, image_no_room, 0));
+    try std.testing.expectEqual(@as(u64, 5000), ctxTokens());
 }

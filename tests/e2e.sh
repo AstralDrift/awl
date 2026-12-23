@@ -3099,12 +3099,12 @@ json.dump(t, open(sys.argv[1], "w"))
 EOF
 mkdir -p "$W/rs"
 cp "$W/big.txt" "$W/rs/"
-serve "$W/rlong.json" --ctx 100000
+serve "$W/rlong.json" --ctx 100000 --window 100000 --bpt 4
 (cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -p "first task" >/dev/null 2>&1)
 stop
 echo '[{"content":"second ok"}]' >"$W/rsec.json"
 serve "$W/rsec.json" --ctx 3000
-big_prompt="second task: $(printf 'y%.0s' $(seq 4000))"
+big_prompt="second task: $(printf 'y%.0s' $(seq 8000))"
 out=$(cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -c -p "$big_prompt" 2>"$W/o")
 python3 - "$LOG" "$out" <<'EOF' && ok "resume over the window resets at step 0; newest prompt kept" || bad "resume reset" "$out $(tail -3 "$W/o")"
 import json, sys
@@ -3148,7 +3148,7 @@ EOF
 serve "$W/fg2.json" --ctx 20000
 (cd "$W/fg" && "$AWL" -p "go" >/dev/null 2>"$W/o")
 forged && ok "a reset copies only a todo call's checklist, and a file name stays one line" || bad "forged reset note" "$(tail -3 "$W/o")"
-serve "$W/fg1.json"
+serve "$W/fg1.json" --usage 0
 (cd "$W/fg" && "$AWL" -p "go" >/dev/null 2>&1)
 serve "$W/rsec.json" --ctx 3000
 (cd "$W/fg" && "$AWL" -c -p "go on" >/dev/null 2>"$W/o")
@@ -3267,14 +3267,14 @@ for mode in fresh compact; do
   again $mode "$second" && ok "$mode: four resets in a resumed session keep the second task and the newest checklist" || bad "$mode: second task across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 done
 # a resumed file with awl's own note after the second task, reset with the new prompt still among the kept messages
-serve "$W/again1.json"
+serve "$W/again1.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -p "first task" >/dev/null 2>&1)
 python3 - "$W/again2.json" <<'EOF'
 import json, sys
 seq = {"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 3000"}}]}
 json.dump([seq, {"reasoning": "hm", "finish": "length"}, seq, seq, seq, {"content": "second done"}], open(sys.argv[1], "w"))
 EOF
-serve "$W/again2.json"
+serve "$W/again2.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -c -p "$second" >/dev/null 2>&1)
 serve "$W/again1.json" --ctx 20000
 (cd "$W/again" && "$AWL" -c -p "third task" >/dev/null 2>"$W/o")
