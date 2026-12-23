@@ -79,11 +79,12 @@ pub fn wait(fd: sys.fd_t, timeout_ms: i32) Error!bool {
 }
 
 pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
-    var p = [4]linux.pollfd{
+    var p = [5]linux.pollfd{
         .{ .fd = fd, .events = events, .revents = 0 },
         .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
         .{ .fd = if (sys.tick != null and fd != sys.key_fd) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: the hook now
         sys.eventPoll(), // copy on select
+        .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
     };
     const deadline = sys.nowNs() + @as(u64, @intCast(@max(timeout_ms, 0))) * std.time.ns_per_ms;
     var ev_off = false; // copy on select waits for the keys: this wait returns for them first
@@ -96,7 +97,7 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
         const slice = sys.settleMs(slice0); // held-back output is due before then
         p[3] = sys.eventPoll();
         if (ev_off) p[3].fd = -1;
-        const n = sys.check(linux.poll(&p, 4, slice)) catch |e| {
+        const n = sys.check(linux.poll(&p, p.len, slice)) catch |e| {
             if (e == error.Interrupted) continue;
             return e;
         };
@@ -111,6 +112,7 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
             sys.drainSignals();
             return error.Cancel;
         }
+        if (p[4].revents != 0) sys.drainResize();
         if (p[0].revents != 0) return true;
         if (p[2].revents & (linux.POLL.HUP | linux.POLL.ERR | linux.POLL.NVAL) != 0) p[2].fd = -1; // a terminal gone: no busy loop
     }

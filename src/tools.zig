@@ -164,6 +164,7 @@ pub fn setNetwork(on: bool) usize {
 
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
+pub var ask_why: []const u8 = "";
 /// The tool that asks, and all of what it asks for: the command, or the file's path.
 pub var ask_tool: []const u8 = "";
 pub var ask_text: []const u8 = "";
@@ -300,7 +301,7 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         refuse(.mode);
         return false;
     }
-    if (!modeAsks(changes_files)) return true;
+    if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
     const f = ask orelse {
         // nobody to ask (awl -p): a mode refuses what it would have asked about (plan's commands run read-only)
         if (mode == .plan) return true;
@@ -519,6 +520,7 @@ pub const Result = struct { ok: bool, open_items: ?usize = null, summary: [160]u
 /// Where the last run's own output starts in its `out`: after the finished background jobs' notices,
 /// which come first (an AWL_PLAN guard reads only what the command printed).
 pub var own_at: usize = 0;
+pub var said_to: ?usize = null;
 
 /// Record a one-line summary of the call and show it before the tool runs.
 fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
@@ -548,6 +550,7 @@ pub fn run(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!Result {
         argFree();
         return e;
     };
+    if (said_to == null) said_to = out.len;
     // What a command did to a file it names is no news to the model, nor what the AWL_CHANGES note lists. A
     // command now in the background goes on: what it changes is told.
     if (!(eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "todo"))) {
@@ -568,6 +571,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     reapJobs(out, true);
     _ = sweepGuarded(out, false); // what the user made since the last call is theirs
     own_at = out.len;
+    notes.truncate(0);
+    said_to = null;
     const a = argAlloc();
     const eq = std.mem.eql;
     const awl_tool = eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "bash");
@@ -586,17 +591,21 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const content = p.content.v;
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
         if (outside(path, out)) return r;
+        const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
+        defer if (was) |m| m.deinit();
+        if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
         if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
         if (r.ok) files_changed.note(path);
+        if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
     } else if (eq(u8, name, "edit")) {
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
-        if (outside(path, out) or try guarded(name, path, out)) {
+        if (outside(path, out)) {
             sum(&r, name, "{s}", .{path});
             return r;
         }
@@ -618,23 +627,21 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (n == 0) return badArgs(out, name, args, &r);
         if (p.replace_all and n == 1) {
             sum(&r, name, "{s} (all)", .{path});
-            const preview = mode == .ask or mode == .plan;
-            if (preview) ui.diff(pairs[0].old, pairs[0].new);
+            if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
+            if (try guarded(name, path, out)) return r;
             if (!try gate(name, true, path, out)) return r;
             save(path);
             r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
             if (r.ok) files_changed.note(path);
-            if (r.ok and !preview) ui.diff(pairs[0].old, pairs[0].new);
             return r;
         }
         if (n == 1) sum(&r, name, "{s}", .{path}) else sum(&r, name, "{s} ({d} changes)", .{ path, n });
-        const preview = mode == .ask or mode == .plan; // show the change before asking (or refusing)
-        if (preview) for (pairs[0..n]) |pp| ui.diff(pp.old, pp.new);
+        if (showsBefore(path) and !preview(path, pairs[0..n], false, out)) return r;
+        if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = editFile(path, pairs[0..n], out);
         if (r.ok) files_changed.note(path);
-        if (r.ok and !preview) for (pairs[0..n]) |pp| ui.diff(pp.old, pp.new);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
         var done: usize = 0;
@@ -644,6 +651,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) r.open_items = p.items.len - done;
     } else if (eq(u8, name, "bash")) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
+        ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
         if (p.network and sandbox.no_net) {
             out.add("not run: AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it. Do without it: use what is installed and in the project.");
@@ -708,7 +716,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const asked = @as(u64, if (p.timeout) |x| x.v else 120) * 1000;
         const t_ms = if (@import("agent.zig").timeLeftMs()) |left| @min(asked, @max(left, 1000)) else asked;
         r.ok = try spawn(&av, t_ms, out, .bash, true, null);
-        if (t_ms < asked and (summary.ran == .background or summary.ran == .timed_out)) out.add("\n[awl: that timeout was the time this run has left (AWL_DEADLINE), less a reserve for its final report]");
+        if (t_ms < asked and (summary.ran == .background or summary.ran == .timed_out)) tell(out, "\n[awl: that timeout was the time this run has left (AWL_DEADLINE), less a reserve for its final report]", .{});
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
@@ -732,6 +740,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return r;
         }
         const prompt = if (p.prompt) |x| x.v else "";
+        ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{prompt}) else sum(&r, name, "{s}", .{prompt});
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
         if (agentInvalid(prompt, sp, out)) {
@@ -1363,6 +1372,8 @@ fn finishBg(b: *Bg, out: *Buf) void {
     out.add(done ++ "]\n");
     const ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch false;
     if (!ok and out.len >= at + failed.len) @memcpy(out.items()[at..][0..failed.len], failed);
+    const what = b.what[0 .. b.what_n - if (b.what_n < b.what.len) 0 else redact.edge(b.what[0..b.what_n])];
+    addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed }, if (redact.on) what[0..redact.scan(what).len] else what);
     endSub(&s, out);
     out.add("\n");
     jobEnded(b.id, b.session, true, @intFromBool(!ok));
@@ -1404,6 +1415,13 @@ fn outside(path: []const u8, out: *Buf) bool {
     return true;
 }
 
+pub var notes = Buf.init(16 << 10);
+pub fn tell(out: *Buf, comptime f: []const u8, a: anytype) void {
+    out.print(f, a);
+    notes.print(f, a);
+    notes.byte('\n');
+}
+
 /// After every tool call: a guarded path a command created is moved aside (sandbox.sweepGuarded).
 /// true: one was there. git: the guarded-git hint follows, which says what to do instead.
 pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
@@ -1422,19 +1440,19 @@ pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
             if (c and std.mem.eql(u8, x, g)) break;
         } else {
             ui.note("{s} is there again, and a command or background job was running: awl cannot tell whether you or it made it, so it stays, and is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
-            if (out) |o| o.print("\n[awl: {s} is there again and read-only to commands from now on; the sandbox was restarted, so background jobs ended.]", .{g[1..]});
+            if (out) |o| tell(o, "\n[awl: {s} is there again and read-only to commands from now on; the sandbox was restarted, so background jobs ended.]", .{g[1..]});
             continue;
         }
         ui.note("{s} was a link and was replaced or removed while a command or background job was running: awl cannot tell whether you or it did that, so it stays as it is; what is there is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
-        if (out) |o| o.print("\n[awl: the link {s} was replaced or removed; what is there is read-only to commands from now on. The sandbox was restarted, so background jobs ended.]", .{g[1..]});
+        if (out) |o| tell(o, "\n[awl: the link {s} was replaced or removed; what is there is read-only to commands from now on. The sandbox was restarted, so background jobs ended.]", .{g[1..]});
     }
     for (moved[0..n_moved]) |g| {
         ui.note("{s} was not there and appeared while a command could run; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions). If you made it, move it back", .{ g[1..], g[1..] });
-        if (out) |o| o.print("\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it.{s}]", .{ g[1..], g[1..], if (git) "" else " write or edit it instead, in a terminal session, where the user approves it." });
+        if (out) |o| tell(o, "\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it.{s}]", .{ g[1..], g[1..], if (git) "" else " write or edit it instead, in a terminal session, where the user approves it." });
     }
     for (stuck[0..n_stuck]) |g| {
         ui.note("WARNING: a command created {s} and awl could not move it aside. Check it before you use git here or start another session.", .{g[1..]});
-        if (out) |o| o.print("\n[awl could not move {s} aside: a command may not create it. Tell the user to check and remove it.]", .{g[1..]});
+        if (out) |o| tell(o, "\n[awl could not move {s} aside: a command may not create it. Tell the user to check and remove it.]", .{g[1..]});
     }
     return n_moved + n_stuck > 0;
 }
@@ -1492,10 +1510,13 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
         refuse(.no_terminal);
         return true;
     };
-    ui.note("{s} changes a guarded file: it runs outside the sandbox or instructs later sessions", .{name});
+    ask_why = "A guarded file: it runs outside the sandbox or instructs later sessions.";
     ask_reason = "change a guarded file (git config, hooks, AGENTS.md or skills)";
     asking_once = true;
-    defer asking_once = false;
+    defer {
+        asking_once = false;
+        ask_why = "";
+    }
     switch (askFor(f, "guarded", name, abs)) {
         .yes, .always => {
             sandbox.allowGuarded(abs);
@@ -1534,10 +1555,13 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         refuse(.no_terminal);
         return false;
     };
-    ui.note("this {s} call wants the network (this call only)", .{name});
+    ask_why = "It gets the network, for this call only.";
     ask_reason = "use the network";
     asking_once = true;
-    defer asking_once = false;
+    defer {
+        asking_once = false;
+        ask_why = "";
+    }
     return switch (askFor(f, "network", name, cmd)) {
         .yes, .always => true,
         .no => blk: {
@@ -1566,10 +1590,13 @@ fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool
         refuse(.no_terminal);
         return false;
     };
-    ui.note("this calls an MCP server's tool, which runs outside the sandbox (this call only)", .{});
+    ask_why = "An MCP server's tool: it runs outside the sandbox (this call only).";
     ask_reason = "run an MCP tool";
     asking_once = true;
-    defer asking_once = false;
+    defer {
+        asking_once = false;
+        ask_why = "";
+    }
     const text = std.mem.concat(arg_fba.allocator(), u8, &.{ name, " ", args }) catch name;
     return switch (askFor(f, "mcp", name, text)) {
         .yes, .always => true,
@@ -1767,16 +1794,16 @@ fn hideStopped(out: ?*Buf) void {
     const why = sandbox.watchStopped(&note);
     if (why == 0) return;
     if (why == 5) {
-        if (out) |o| o.add("\n[sandbox stopped: Herdr or tmux made a new control socket outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox, which hides that socket]\n");
+        if (out) |o| tell(o, "\n[sandbox stopped: Herdr or tmux made a new control socket outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox, which hides that socket]\n", .{});
         if (note) terminalNote();
         return;
     }
     if (why != 3) {
-        if (out) |o| o.add("\n[sandbox stopped: a file that is read-only to commands (AGENTS.md, skills, git config or hooks, mise configs, awl's settings) was saved, moved or removed outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox]\n");
+        if (out) |o| tell(o, "\n[sandbox stopped: a file that is read-only to commands (AGENTS.md, skills, git config or hooks, mise configs, awl's settings) was saved, moved or removed outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox]\n", .{});
         if (note and why == 4) replacedNote(); // (6: sweepGuarded says it)
         return;
     }
-    if (out) |o| o.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
+    if (out) |o| tell(o, "\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n", .{});
     if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
 }
 
@@ -1833,7 +1860,7 @@ fn sandboxReady(out: *Buf) bool {
         var n: usize = 0;
         for (jobs) |j| n += @intFromBool(j.pid != 0);
         const term = sandbox.ended == .terminal;
-        if (n > 0) out.print("[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else "a file that is read-only to commands changed outside it"});
+        if (n > 0) tell(out, "[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else "a file that is read-only to commands changed outside it"});
         if (term) terminalNote();
         if (sandbox.ended == .replaced) replacedNote();
         sandbox.ended = .no;
@@ -1843,6 +1870,7 @@ fn sandboxReady(out: *Buf) bool {
 
 fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     r.ok = false;
+    if (r.summary_n == 0) ui.tool(name, "");
     verdict.status = .invalid;
     const eql = std.mem.eql;
     if (!(std.json.validate(std.heap.page_allocator, args) catch false)) {
@@ -2270,8 +2298,8 @@ fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         return false;
     }
     if (last < ln and limit == null) {
-        out.print("[lines {d}-{d} of {d} ({d} bytes); grep for what you need, or read on with offset={d} limit=2000]", .{ start, last, ln, b.len, last + 1 });
-    } else if (last < ln) out.print("[lines {d}-{d} of {d}; use offset={d} to continue]", .{ start, last, ln, last + 1 });
+        tell(out, "[lines {d}-{d} of {d} ({d} bytes); grep for what you need, or read on with offset={d} limit=2000]", .{ start, last, ln, b.len, last + 1 });
+    } else if (last < ln) tell(out, "[lines {d}-{d} of {d}; use offset={d} to continue]", .{ start, last, ln, last + 1 });
     return true;
 }
 
@@ -2625,7 +2653,12 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
         pos = i + o.len;
     }
     body.add(m.bytes[pos..]);
+    if (dry) {
+        ui.diff(path, m.bytes, body.items(), true);
+        return true;
+    }
     if (!write(path, &.{body.items()}, out)) return false;
+    ui.diff(path, m.bytes, body.items(), false);
     out.print("replaced {d} occurrences in {s}", .{ count, path });
     if (count > ns) out.print(" (the first {d} shown)", .{ns});
     showChanged(body.items(), spans[0..ns], out);
@@ -2723,8 +2756,23 @@ fn editLabel(k: usize, n: usize, out: *Buf) void {
     if (n > 1) out.print("edit {d} of {d}: ", .{ k + 1, n });
 }
 
-/// Apply every pair to `bytes` (each matched in the original text) and write the file once.
-/// All or nothing: a missing, ambiguous or overlapping old_string writes nothing.
+fn preview(path: []const u8, pairs: []const Pair, all: bool, out: *Buf) bool {
+    dry = true;
+    defer dry = false;
+    return if (all) replaceAll(path, pairs[0].old, pairs[0].new, out) else editFile(path, pairs, out);
+}
+
+fn showsBefore(path: []const u8) bool {
+    return ask != null and (mode == .ask or mode == .plan or isGuarded(path));
+}
+
+pub fn isGuarded(path: []const u8) bool {
+    var ab: [4096]u8 = undefined;
+    var nb: [4096]u8 = undefined;
+    return sandbox.guardedPath(sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb));
+}
+var dry = false;
+
 fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool, out: *Buf) bool {
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
@@ -2773,7 +2821,12 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     var now = Buf.init(size); // the whole new text: Buf stops adding at its size
     defer now.free();
     for (segs[0 .. ns + 1]) |x| now.add(x);
+    if (dry) {
+        ui.diff(path, bytes, now.items(), true);
+        return true;
+    }
     if (!write(path, &.{now.items()}, out)) return false;
+    ui.diff(path, bytes, now.items(), false);
     var spans: [max_edits]Span = undefined;
     var shift: isize = 0; // where each change is in the new text
     for (ord[0..pairs.len], 0..) |k, j| {
@@ -3113,6 +3166,7 @@ pub fn reapJobs(out: *Buf, held: bool) void {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
         if (j.grp == 0) jobEnded(j.id, j.session, false, if (j.stopped) null else code);
+        addEnd(.{ .id = j.id, .how = if (j.stopped) .stopped else if (j.grp != 0) .ended else .exited, .code = code, .ms = if (j.t0 > 0) (j.end -| j.t0) / std.time.ns_per_ms else 0 }, j.line[0..j.line_n]);
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
         past[0] = j.*;
@@ -3190,6 +3244,35 @@ fn ownGroup(grp: linux.pid_t) bool {
 // ---- the user's view of the shell jobs (dash.zig) ----
 
 var past: [8]Job = [_]Job{.{}} ** 8; // the last ones the model was told about, newest first
+
+pub const End = struct {
+    id: usize = 0,
+    agent: bool = false,
+    how: enum { exited, stopped, ended, done, failed } = .exited,
+    code: u32 = 0,
+    ms: u64 = 0,
+    line: [300]u8 = undefined,
+    line_n: usize = 0,
+};
+var ends: [jobs.len + bg.len]End = [_]End{.{}} ** (jobs.len + bg.len);
+var ends_n: usize = 0;
+
+pub fn addEnd(e: End, what: []const u8) void {
+    const x = &ends[ends_n % ends.len];
+    ends_n += 1;
+    x.* = e;
+    x.line_n = @min(what.len, x.line.len);
+    @memcpy(x.line[0..x.line_n], what[0..x.line_n]);
+}
+
+pub fn endAt(text: []const u8) ?*End {
+    for (&ends) |*e| if (e.id != 0) {
+        var b: [48]u8 = undefined;
+        const head = std.fmt.bufPrint(&b, "[background {s} {d} (", .{ if (e.agent) "agent" else "job", e.id }) catch continue;
+        if (std.mem.startsWith(u8, text, head)) return e;
+    };
+    return null;
+}
 
 /// Note which jobs ended, without reaping them: that is for reapJobs, which tells the model.
 fn seeEnds() void {
@@ -3728,6 +3811,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
         out.add(tail);
     }
+    if (kind == .bash) said_to = out.len;
     if (adopted) {
         var shown: linux.pid_t = pid;
         if (pp[0] >= 0) {
@@ -3735,7 +3819,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             const n = sys.read(pp[0], &nb) catch 0;
             shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
         }
-        out.print("\n[still running after {d} s: it continues as background job {d} (pid {d}); its output goes on in {s}. Read or tail that file when you need the rest; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, log_path, if (sandbox.on) "" else "-- -", shown });
+        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); its output goes on in {s}. Read or tail that file when you need the rest; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, log_path, if (sandbox.on) "" else "-- -", shown });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
@@ -3764,12 +3848,15 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         return true;
     }
     if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
-    if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
+    if (code == 127 and out.len == base and kind != .agent) {
+        out.add("command not found");
+        if (kind == .bash) said_to = out.len;
+    }
     if (code != 0) out.print("\n[exit {d}]", .{code});
     if (code > 128 or code == 126) hideStopped(out); // (126: the sandbox ended before the command was in it)
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kept) {
-        out.print("\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command]", .{ log_path, job_seq });
+        tell(out, "\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command]", .{ log_path, job_seq });
     } else if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
 }

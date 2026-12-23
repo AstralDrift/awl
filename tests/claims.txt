@@ -208,6 +208,7 @@ src/agent.zig | test "reset note: the note's markers in the model's words are de
 tests/tui.py | a question is on the screen when the view was scrolled up | --full: a question asked while the view is scrolled up is on the screen
 tests/tui.py | the question is asked again at the window's new size | --full: a question is asked again when the window changes size
 tests/tui.py | a key pressed while the command is still being written | a key pressed before the question stands is not its answer
+tests/tui.py | a cut diff says how much is missing before the question | a question about a file change says how many rows of its diff are not shown
 tests/tui.py | opens it instead, pressed twice too | agents view: a y within half a second of opening a question is no answer
 src/agy.zig | test "find: an agy the model's commands can write (under /tmp, the project) is skipped" | the agy tool never runs an agy the model's commands could write or plant (the project, /tmp, AWL_SANDBOX_WRITE), and never searches PATH
 tests/e2e.sh | agy tool: a model the user did not set is refused, agy not run | once the user set agy's model (/agy model, AWL_AGY_MODEL, AWL_AGY_MODELS), a call naming any other is refused before agy starts, in every mode

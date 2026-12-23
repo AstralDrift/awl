@@ -167,7 +167,7 @@ cli() {
   ERR=$(cat "$W/err")
 }
 cli -- -h
-[[ $RC -eq 0 && $OUT == "usage: awl "* && $OUT == *AWL_URL* && -z $ERR ]] && ok "-h: usage on stdout, exit 0" || bad "-h" "rc=$RC out='${OUT:0:80}' err='${ERR:0:80}'"
+[[ $RC -eq 0 && $OUT == "awl is a coding agent"*"usage: awl "* && $OUT == *AWL_URL* && -z $ERR ]] && ok "-h: usage on stdout, exit 0" || bad "-h" "rc=$RC out='${OUT:0:80}' err='${ERR:0:80}'"
 cli -- --no-such-flag -p x
 [[ $RC -eq 2 && -z $OUT && $ERR == "usage: awl "* ]] && ok "unknown flag: usage on stderr, exit 2" || bad "unknown flag" "rc=$RC out='${OUT:0:80}' err='${ERR:0:80}'"
 cli -- -p ""

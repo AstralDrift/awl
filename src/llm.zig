@@ -159,7 +159,50 @@ pub var err_event = false;
 /// The last error.Server comes again on the same request (a tool call id or name over 1 MB): not retried.
 pub var lasting = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
-pub const need_key = "the server wants a key: set AWL_KEY (the Local AI key is sent only to localhost and 127.*)";
+pub const need_key = "the server wants a key: export AWL_KEY=YOUR_KEY";
+
+const fit = @import("fit.zig");
+
+pub fn said() []const u8 {
+    const S = struct {
+        var b = Buf.init(4096);
+    };
+    const d = detail[0..detail_len];
+    const at = std.mem.indexOf(u8, d, "\"message\"") orelse return d;
+    const body = std.mem.indexOfScalar(u8, d, '{') orelse return d;
+    if (body > at) return d;
+    var i = at + "\"message\"".len;
+    while (i < d.len and (d[i] == ' ' or d[i] == ':')) i += 1;
+    if (i >= d.len or d[i] != '"') return d;
+    var m: [detail.len]u8 = undefined;
+    const text = std.mem.trim(u8, @import("agents.zig").unquote(d[i + 1 ..], &m), " \r\n");
+    if (text.len == 0) return d;
+    S.b.reset();
+    _ = fit.addRow(&S.b, d[0..body], std.math.maxInt(usize));
+    _ = fit.addRow(&S.b, text, std.math.maxInt(usize));
+    if (redact.on) S.b.truncate(redact.scan(S.b.items()).len);
+    return S.b.items();
+}
+
+test "said: the message out of the server's JSON; other text as it is; a key an escape split stays masked" {
+    const t = std.testing;
+    const was = redact.on;
+    defer redact.on = was;
+    defer detail_len = 0;
+    redact.on = true;
+    for ([_][2][]const u8{
+        .{ "HTTP 401: {\"error\": {\"message\": \"Invalid \\\"API\\\" key\", \"code\": 1}}", "HTTP 401: Invalid \"API\" key" },
+        .{ "HTTP 500: {\"message\":\"cut off he", "HTTP 500: cut off he" },
+        .{ "HTTP 500: {\"message\":\"at line 9\\nbad role\"}", "HTTP 500: at line 9 bad role" },
+        .{ "HTTP 500: {\"message\":\"a\\u009b31m \\u001b]0;T\\u0007b\\u007f\"}", "HTTP 500: a 31m  ]0;T b " },
+        .{ "HTTP 502: <html>Bad gateway", "HTTP 502: <html>Bad gateway" },
+        .{ "HTTP 400: {\"message\": {\"a\": 1}}", "HTTP 400: {\"message\": {\"a\": 1}}" },
+        .{ "HTTP 401: {\"message\": \"bad key ghp\\u005fabcdefghijklmnopqrstuvwxyz0123456789\"}", "HTTP 401: bad key " ++ redact.marker },
+    }) |c| {
+        setDetail(c[0]);
+        try t.expectEqualStrings(c[1], said());
+    }
+}
 var key: []const u8 = ""; // the key of the request in progress
 
 /// Keep `s`, what the server said, for the screen and the session's records. Servers quote the key

@@ -49,10 +49,23 @@ pub fn restore() void {
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
+    var kb: [256]u8 = undefined;
+    while (look.waiting and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break;
     sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
-    out("\x1b[?2004l\x1b[?1004l\x1b[0m");
+    out("\x1b[?2004l\x1b[?1004l\x1b[?25h\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
+}
+
+const look = @import("look.zig");
+
+fn readKeys(b: []u8) !usize {
+    const n = try sys.read(sys.stdin, b);
+    if (n == 0) return 0;
+    const k = look.take(b, n);
+    if (k > 0) return k;
+    b[0] = 0;
+    return 1;
 }
 
 var title_on = false; // AWL_TITLE=off keeps the terminal's title
@@ -81,6 +94,7 @@ fn setTitle(mark: []const u8) void {
 }
 
 fn out(s: []const u8) void {
+    ui.sceneEnd();
     sys.writeAll(sys.stdout, s) catch {};
 }
 
@@ -130,10 +144,11 @@ fn fullDraw() void {
             }
         }
     };
+    var region: [2]usize = undefined;
     if (ui.busy) {
-        var lb = Buf.init(16 << 10);
+        var lb = Buf.init(1 << 20);
         defer lb.free();
-        ui.liveRows(&lb, w -| 1);
+        region = ui.region(&lb, w -| 1, false, 0);
         var it = std.mem.splitScalar(u8, lb.items(), '\n');
         while (it.next()) |r| {
             b.add(r);
@@ -163,20 +178,13 @@ fn fullDraw() void {
             S.cut(&b, &ends, &n);
         }
         cursor = .{ first + r.cur_row - lo, r.cur_col };
+    } else if (ui.busy) {
+        cursor = region;
     } else {
-        b.add(ui.accent());
-        b.add(prompt);
-        b.add(ui.plain());
-        if (ui.busy) { // type-ahead: the end of the draft, on one row
-            const d = ui.draft;
-            var st = d.len -| (w -| 4);
-            while (st < d.len and (d[st] & 0xC0) == 0x80) st += 1;
-            for (d[st..]) |c| b.byte(if (c == '\n') ' ' else c);
-            cursor = .{ n, 2 + (std.unicode.utf8CountCodepoints(d[st..]) catch d.len - st) };
-        }
+        b.print("{s}{s}{s}", .{ ui.accent(), prompt, ui.plain() });
         S.cut(&b, &ends, &n);
     }
-    if (statusOn()) {
+    if (statusOn() and !ui.busy) {
         footer(&b, w -| 1);
         S.cut(&b, &ends, &n);
     }
@@ -185,7 +193,20 @@ fn fullDraw() void {
         rows[k] = b.items()[start..e];
         start = e;
     }
-    screen.draw(rows[0..n], cursor);
+    screen.draw(rows[0..n], if (ui.asking()) null else cursor);
+}
+
+fn busyRows(b: *Buf, w: usize) usize {
+    b.print("{s}{s}{s}", .{ if (ui.asking()) ui.sty(.quiet) else ui.accent(), prompt, ui.plain() });
+    const d = ui.draft;
+    var st = d.len -| (w * 4);
+    while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
+    for (d[st..]) |c| b.byte(if (c == '\n' or c == '\t') ' ' else c);
+    if (statusOn()) {
+        b.byte('\n');
+        footer(b, w);
+    }
+    return indent.len + colsOf(d[st..]);
 }
 
 /// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
@@ -228,7 +249,8 @@ fn scrollKey(s: []const u8) bool {
 /// Put `t` on the clipboard (OSC 52) and say so: /copy and copy on select.
 fn copy(t: []const u8) void {
     ui.clipboard(t);
-    ui.note("copied {d} lines to the clipboard", .{std.mem.count(u8, std.mem.trimEnd(u8, t, "\n"), "\n") + 1});
+    const n = std.mem.count(u8, std.mem.trimEnd(u8, t, "\n"), "\n") + 1;
+    ui.note("copied {d} line{s} to the clipboard", .{ n, if (n == 1) "" else "s" });
 }
 
 /// Copy on select has output: a selection made in this terminal goes on the clipboard, and the
@@ -272,14 +294,21 @@ pub fn repl() u8 {
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
+    ui.askColors();
     if (start_full) enterFull();
     welcome();
     // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
     var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
     while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
-    out("\x1b[?1004h"); // focus in/out reports, after the welcome: one would end the owl's animation
+    ui.gap();
+    ui.row_log = null;
+    if (agent.resumed) recap();
+    out("\x1b[?1004h");
+    sys.watchResize(&resized);
     var ed = Editor{ .text = text_mem };
     editor = &ed;
+    ui.prompt_rows = &busyRows;
+    ui.step_aside = &stepAside;
     session.loadHistory(&ed.hist);
     while (true) {
         setMode(false);
@@ -289,11 +318,10 @@ pub fn repl() u8 {
         if (wake_note.len > 0) { // background work finished at an empty prompt: the model hears it now
             agent.withhold(&wake_note);
             const note = std.mem.trimEnd(u8, wake_note.items(), "\n");
-            ui.note("{s}", .{note});
+            ui.background(note);
             agent.wake(note);
             wake_note.reset();
             runAgent(&ed);
-            if (screen.on) ui.raw("") else ui.write("\n");
             continue;
         }
         var text = std.mem.trim(u8, line, " \t\r\n");
@@ -331,7 +359,6 @@ pub fn repl() u8 {
         if (!from_file) attach(text, &msg);
         agent.user(msg.items());
         runAgent(&ed);
-        if (screen.on) ui.raw("") else ui.write("\n");
     }
 }
 
@@ -372,19 +399,22 @@ fn gitBranch(ob: []u8) []const u8 {
 fn welcome() void {
     var b = Buf.init(16 << 10);
     defer b.free();
-    const m = ui.muted();
-    const f = ui.fg();
     if (sys.getenv("AWL_WELCOME")) |v| if (std.mem.eql(u8, v, "off")) {
-        b.print("{s}awl · {s} · /help", .{ m, agent.cfg.model });
+        b.print("awl · {s} · /help", .{agent.cfg.model});
         return ui.raw(b.items());
     };
     const fresh = !agent.resumed and agent.n_msgs <= 1;
     const owl = @import("owl.zig");
-    var ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
+    const ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
     if (ind.len > 0) {
-        if (owl.show(!screen.on and !ui.no_color)) ui.raw("") else ind = ""; // resized too small: no owl
+        if (screen.on or ui.no_color) owl.print() else {
+            for (0..owl.h) |_| ui.raw("");
+            play = .{};
+            ui.row_log = &play.?.under;
+        }
+        ui.raw("");
     }
-    b.print("{s}{s}\x1b[1mawl{s}{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), m, f, agent.cfg.model });
+    b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", agent.cfg.model });
     ui.raw(b.items());
     b.reset();
     var one: [1]session.Entry = undefined;
@@ -393,22 +423,22 @@ fn welcome() void {
         const pr = l[0].prompt();
         const pc = cutCols(pr, @as(usize, sys.termCols()) -| 40);
         var ab: [32]u8 = undefined;
-        b.print("{s}{s}/resume 1{s} continues “{s}{s}” ({s})", .{ ind, f, m, pc, if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
+        b.print("{s}/resume 1 continues “{s}{s}” ({s})", .{ ind, pc, if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
     } else {
-        b.print("{s}{s}/help{s} for commands", .{ ind, f, m });
-        if (sys.termCols() > 45) b.print(" · {s}Shift-Tab{s} changes mode", .{ f, m });
+        b.print("{s}/help for commands", .{ind});
+        if (sys.termCols() > 45) b.add(" · Shift-Tab changes mode");
     }
     ui.raw(b.items());
     if (agent.project_agents_md) {
         b.reset();
-        b.print("{s}{s}AGENTS.md loaded", .{ ind, m });
+        b.print("{s}AGENTS.md loaded", .{ind});
         ui.raw(b.items());
     }
     const sk = @import("skills.zig");
     if (sk.untrusted + sk.untrusted_prompts + sk.untrusted_agents > 0) { // the repository's own skills, prompts or AGENTS.md were not loaded
         var ob: [96]u8 = undefined;
         b.reset();
-        b.print("{s}{s}repo {s} off (untrusted)", .{ ind, m, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts, sk.untrusted_agents) });
+        b.print("{s}repo {s} off (untrusted)", .{ ind, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts, sk.untrusted_agents) });
         ui.raw(b.items());
     }
     if (sandbox.missing) {
@@ -434,12 +464,71 @@ fn welcome() void {
     if (sandbox.on) if (sandbox.hideProblem()) |why| ui.note("{s}", .{why});
 }
 
+const owl_ = @import("owl.zig");
+const Play = struct {
+    t0: u64 = 0,
+    was: usize = 0,
+    under: ui.RowLog = .{},
+    low: usize = 0,
+
+    fn up(p: *const Play, e: *const Editor, prompt_rows: usize) ?usize {
+        const w: usize = sys.termCols();
+        if (w < owl_.w + 2 or p.under.n > p.under.cols.len) return null;
+        var n: usize = owl_.h;
+        for (p.under.cols[0..p.under.n]) |c| n += ui.rowsNow(c, w);
+        if (n + prompt_rows * ui.rowsNow(e.drawn_w, w) > sys.termRows()) return null;
+        return n + e.upNow();
+    }
+};
+var play: ?Play = null;
+const owl_ns = 40 * std.time.ns_per_ms;
+
+fn owlPaint(t: usize) void {
+    const p = &(play orelse return);
+    const e = editor orelse return;
+    var b = Buf.init(16 << 10);
+    defer b.free();
+    if (p.up(e, p.low)) |up| owl_.paint(&b, t, p.was, up);
+    p.was = t;
+    if (b.len > 0) sys.show(sys.stdout, b.items());
+}
+
+fn owlEnd() void {
+    owlPaint(owl_.frames);
+    play = null;
+}
+
+fn owlDue() ?i32 {
+    const p = play orelse return null;
+    const gone = sys.nowNs() -| p.t0;
+    return @intCast((owl_ns - gone % owl_ns) / std.time.ns_per_ms + 1);
+}
+
+fn owlTick() void {
+    const p = play orelse return;
+    const t = (sys.nowNs() -| p.t0) / owl_ns;
+    if (t >= owl_.frames) return ui.sceneEnd();
+    var waiting: c_int = 0;
+    if (linux.errno(linux.ioctl(sys.stdout, linux.T.IOCOUTQ, @intFromPtr(&waiting))) == .SUCCESS and waiting > 0) return;
+    owlPaint(t);
+}
+
+fn stepAside() void {
+    if (editor) |e| if (e.up and !modal) e.aside();
+}
+
+fn resized() void {
+    if (screen.on or ui.busy or modal or dash.on) return;
+    ui.sceneEnd();
+    if (editor) |e| if (e.up) e.render();
+}
+
 fn modeColor() []const u8 {
     return switch (tools.mode) {
-        .ask, .edits => ui.yellow(),
-        .auto => ui.muted(),
-        .full => ui.red(),
-        .plan => ui.accent(),
+        .ask, .edits => ui.sty(.you),
+        .auto => ui.sty(.quiet),
+        .full => ui.sty(.bad),
+        .plan => ui.sty(.live),
     };
 }
 
@@ -448,10 +537,7 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
     return if (w == 0) "" else s[0..fit.prefix(s, w)];
 }
 
-/// The status line under the prompt. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, view, think, net, tokens, branch, dir, session, agents (default "model,ctx,mode,view,net,tokens,branch,agents"); "off" hides it.
-/// An item that does not fit is left out and the ones after it still get their turn.
-var status_items: []const u8 = "model,ctx,mode,view,net,tokens,branch,agents";
+var status_items: []const u8 = "model,mode,branch,net,agents,ctx";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
 
@@ -460,19 +546,22 @@ fn statusOn() bool {
 }
 
 fn footer(b: *Buf, w: usize) void {
-    const m = ui.muted();
+    const m = ui.sty(.quiet);
+    const right = @min(w, @as(usize, if (sys.termRows() > 8) 103 else 40));
+    b.add(indent);
     const start = b.len;
-    var cols: usize = 0;
+    var cols: usize = indent.len;
     if (esc_armed != 0) {
-        b.print("{s}esc again to rewind{s}", .{ ui.accent(), ui.plain() });
-        return;
-    }
-    if (sys.nowNs() < ui.sel_until) {
-        b.print("{s}{s}{s}", .{ ui.accent(), ui.sel_hint, ui.plain() });
+        b.print("{s}esc again to rewind{s}", .{ ui.sty(.live), ui.plain() });
         return;
     }
     var it = std.mem.tokenizeScalar(u8, status_items, ',');
     var first = true;
+    if (sys.nowNs() < ui.sel_until) {
+        b.print("{s}{s}", .{ ui.sty(.live), ui.sel_hint });
+        cols += colsOf(ui.sel_hint);
+        first = false;
+    }
     var item_b: [512]u8 = undefined;
     while (it.next()) |name0| {
         const name = std.mem.trim(u8, name0, " ");
@@ -489,7 +578,7 @@ fn footer(b: *Buf, w: usize) void {
             } //
             else if (eq(u8, name, "net")) blk: {
                 const sx = @import("sandbox.zig");
-                color = ui.yellow();
+                color = ui.sty(.you);
                 break :blk if (sx.on and sx.net) "network on" else "";
             } else if (eq(u8, name, "branch")) (if (branch.len > 0) std.fmt.bufPrint(&item_b, "⎇ {s}", .{branch}) catch "" else "") //
             else if (eq(u8, name, "dir")) homeDir(&item_b) //
@@ -497,27 +586,32 @@ fn footer(b: *Buf, w: usize) void {
             else if (eq(u8, name, "tokens")) agent.usageShort(agent.token_use, &item_b) //
             else if (eq(u8, name, "agents")) blk: {
                 if (agent_sum.waiting > 0) {
-                    color = ui.yellow();
+                    color = ui.sty(.you);
                     var rb: [32]u8 = undefined;
                     const running = if (agent_sum.running > 0) (std.fmt.bufPrint(&rb, " · ◆ {d} running", .{agent_sum.running}) catch "") else "";
                     break :blk std.fmt.bufPrint(&item_b, "? {d} need{s} you{s} · ←", .{ agent_sum.waiting, if (agent_sum.waiting == 1) "s" else "", running }) catch "";
                 }
-                if (agent_sum.running + tools.shellJobs() == 0) break :blk "";
-                color = ui.accent();
+                if (ui.busy or agent_sum.running + tools.shellJobs() == 0) break :blk "";
+                color = ui.sty(.live);
                 break :blk ui.runLabel(&item_b, "◆ ", 0, agent_sum.running);
             } //
             else if (eq(u8, name, "ctx")) blk: {
                 const k = @as(f64, @floatFromInt(agent.ctx_tokens)) / 1000;
-                if (agent.ctx_limit == 0) break :blk if (agent.ctx_tokens == 0) "" else std.fmt.bufPrint(&item_b, "ctx {d:.1}k", .{k}) catch "";
+                if (agent.ctx_limit == 0) break :blk if (agent.ctx_tokens == 0) "" else std.fmt.bufPrint(&item_b, "context {d:.1}k, limit unknown", .{k}) catch "";
                 const pct = agent.ctx_tokens * 100 / agent.ctx_limit;
                 // amber once old tool output starts being trimmed (60%), red near compaction (80%)
-                color = if (pct >= 80) ui.red() else if (pct >= 60) ui.yellow() else m;
-                break :blk std.fmt.bufPrint(&item_b, "ctx {d}% of {d}k", .{ pct, agent.ctx_limit / 1000 }) catch "";
+                color = if (pct >= 80) ui.sty(.bad) else if (pct >= 60) ui.sty(.you) else m;
+                break :blk std.fmt.bufPrint(&item_b, "context {d}% of {d}k", .{ pct, agent.ctx_limit / 1000 }) catch "";
             } else "";
         if (text.len == 0) continue;
         const sep: usize = if (first) 0 else 3;
         const tw = std.unicode.utf8CountCodepoints(text) catch text.len;
         if (cols + sep + tw > w) continue;
+        if (eq(u8, name, "ctx") and it.peek() == null and cols + 3 + tw <= right) {
+            for (0..right - tw - cols) |_| b.byte(' ');
+            b.print("{s}{s}", .{ color, text });
+            break;
+        }
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
         b.add(text);
@@ -560,8 +654,7 @@ fn bgUsage(o: *Buf) void {
 /// unsent draft in the editor.
 fn runAgent(ed: *Editor) void {
     hist = &ed.hist;
-    ui.busy = true;
-    defer ui.busy = false;
+    defer ui.endTurn();
     agents.set(.running);
     defer agents.set(.idle);
     setTitle("⋯");
@@ -570,6 +663,7 @@ fn runAgent(ed: *Editor) void {
     sys.tick = &pump;
     sys.key_fd = sys.stdin;
     agent.steer = &takeQueued;
+    ui.startTurn();
     defer {
         sys.tick = null;
         sys.key_fd = -1;
@@ -724,8 +818,6 @@ var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in t
 
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
-/// Approval for a command or file change (ask, edits and plan modes): y / Enter, n, and in
-/// ask and edits mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
     asking = true;
     defer asking = false;
@@ -739,9 +831,22 @@ fn askUser() tools.Answer {
         ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
     }
     const first = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
-    const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
-    var qb: [200]u8 = undefined;
-    const question = if (pre.len > 0) (std.fmt.bufPrint(&qb, "  allow? y/n · p = always `{s}` here · a = all (Auto mode) ", .{pre}) catch "  allow? y/n ") else if ((tools.mode == .ask or tools.mode == .edits) and !tools.asking_once) "  allow? y/n · a = all from now on (Auto mode) " else "  allow? y/n ";
+    const pre = if (first.len <= 40 and ui.plainAscii(first)) first else "";
+    var wider: [2]ui.Key = undefined;
+    var wider_n: usize = 0;
+    var pb: [100]u8 = undefined;
+    if (pre.len > 0) {
+        const every = std.fmt.bufPrint(&pb, "allow every `{s}` command in this session", .{pre}) catch "allow every command like it in this session";
+        wider[wider_n] = .{ .key = "p", .short = every, .long = every };
+        wider_n += 1;
+    }
+    const offers_all = !tools.asking_once and (pre.len > 0 or tools.mode == .ask or tools.mode == .edits);
+    if (offers_all) {
+        wider[wider_n] = .{ .key = "a", .short = "allow everything from now on (Auto mode)", .long = "allow every command and change from now on without asking (Auto mode)" };
+        wider_n += 1;
+    }
+    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .wider = wider[0..wider_n] };
+    defer ui.answered();
     setTitle("?");
     defer setTitle("⋯");
     // One notification per question: at once when the terminal said it lost the focus, else after
@@ -750,17 +855,24 @@ fn askUser() tools.Answer {
     const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
-        const now = [2]u16{ sys.termRows(), sys.termCols() };
-        if (size == null or screen.on and !std.mem.eql(u16, &now, &size.?)) { // --full cuts rows made for another size: asked again
-            if (size != null) ui.answered("the window changed");
+        var now = [2]u16{ sys.termRows(), sys.termCols() };
+        if (size == null or !std.mem.eql(u16, &now, &size.?)) {
+            if (size != null and !screen.on) {
+                var w = [1]linux.pollfd{.{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 }};
+                while (sys.check(linux.poll(&w, 1, 300)) catch 0 > 0) sys.drainResize();
+                ui.askCursor();
+                while (ui.cursorDue()) if (keyWaits(20) and !dropKeys()) break;
+                _ = dropKeys();
+                now = .{ sys.termRows(), sys.termCols() };
+            }
             size = now;
             screen.toEnd(); // a view scrolled up would hide it
-            ui.request(tools.ask_text, tools.asking_once);
-            if (sys.nowNs() < quiet_until) {
-                if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
-            } else pump(); // keys typed before the question belong to the draft, not the answer
+            const again = ui.asking();
             ui.ask(question);
-            ui.drawNow();
+            if (again) {} else if (sys.nowNs() < quiet_until) {
+                if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
+            } else pump();
+            ui.askKeys();
         }
         if (!told and (agents.focus == .out or agents.focus == .unknown and sys.nowNs() - asked_at >= 30 * std.time.ns_per_s)) {
             told = true;
@@ -768,18 +880,25 @@ fn askUser() tools.Answer {
             var nb: [320]u8 = undefined;
             agents.desktop("awl asks", std.fmt.bufPrint(&nb, "allow? {s}", .{agents.askLine(&lb)}) catch "allow?");
         }
-        var p = [2]linux.pollfd{
+        var p = [3]linux.pollfd{
             .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
         };
-        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else if (told) -1 else 1000)) catch 0 == 0) continue;
+        if (sys.check(linux.poll(&p, p.len, if (screen.on) 250 else 1000)) catch 0 == 0) {
+            ui.tick();
+            continue;
+        }
         if (p[1].revents != 0) {
             sys.drainSignals();
-            ui.answered("stopped");
             return .cancel;
         }
+        if (p[2].revents != 0) {
+            sys.drainResize();
+            continue;
+        }
         var b: [256]u8 = undefined;
-        var n = sys.read(sys.stdin, &b) catch 0;
+        var n = readKeys(&b) catch 0;
         if (n == 0) return .cancel;
         keylog(b[0..n]);
         if (sys.nowNs() < quiet_until) { // still keys aimed at the view
@@ -787,7 +906,6 @@ fn askUser() tools.Answer {
             continue;
         }
         if (b[0] == 27 and n == 1 and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
-            ui.answered("stopped");
             return .cancel;
         }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
@@ -800,35 +918,36 @@ fn askUser() tools.Answer {
                     key(c);
                 }
                 if (!inBurst("", 60)) break;
-                n = sys.read(sys.stdin, &b) catch 0;
+                n = readKeys(&b) catch 0;
                 keylog(b[0..n]);
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 ui.draft = draft_mem[0..draft_n];
-                ui.answered("text kept for the prompt · answer with one key");
-                ui.ask(question);
-                ui.drawNow();
+                ui.askHint("text kept for the prompt · answer with one key");
             }
             continue;
         }
-        if (took_over and b[0] == '\r') continue; // an Enter that finished a search or a rename in the view
+        if (!std.mem.eql(u16, &.{ sys.termRows(), sys.termCols() }, &size.?) or !ui.offers(std.ascii.toLower(b[0]))) continue;
         switch (b[0]) {
-            'y', 'Y', '\r' => {
-                ui.answered("allowed");
+            's', 'S' => {
+                ui.askWhole();
+                size = null;
+            },
+            'y', 'Y' => {
                 return .yes;
             },
             'n', 'N' => {
-                ui.answered("declined");
                 return .no;
             },
             'p', 'P' => if (pre.len > 0) {
                 tools.allowPrefix(pre);
-                var ab: [120]u8 = undefined;
-                ui.answered(std.fmt.bufPrint(&ab, "allowed · `{s}` runs without asking from now on", .{pre}) catch "allowed");
+                ui.answered();
+                ui.note("`{s}` runs without asking from now on", .{pre});
                 return .yes;
             },
-            'a', 'A' => if (!tools.asking_once) {
-                ui.answered(if (tools.mode == .ask or tools.mode == .edits) "allowed · mode is now Auto" else "allowed");
+            'a', 'A' => if (offers_all) {
+                ui.answered();
+                if (tools.mode == .ask or tools.mode == .edits) ui.note("mode is now Auto: nothing in the project asks from here on", .{});
                 return .always;
             },
             else => {},
@@ -838,12 +957,18 @@ fn askUser() tools.Answer {
 
 const quiet_ns = std.time.ns_per_s;
 
+fn keyWaits(ms: i32) bool {
+    var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
+    const n = sys.check(linux.poll(&p, 1, ms)) catch return false;
+    return n > 0;
+}
+
 /// Read and drop what is waiting on stdin; true when there was something.
 fn dropKeys() bool {
     var got = false;
     var b: [1024]u8 = undefined;
-    while (http.wait(sys.stdin, 0) catch false) {
-        const n = sys.read(sys.stdin, &b) catch 0;
+    while (keyWaits(0)) {
+        const n = readKeys(&b) catch 0;
         if (n == 0) break;
         keylog(b[0..n]);
         got = true;
@@ -872,7 +997,7 @@ fn pump() void {
     while (true) {
         var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
         if ((sys.check(linux.poll(&p, 1, 0)) catch 0) == 0) break;
-        const n = sys.read(sys.stdin, &b) catch 0;
+        const n = readKeys(&b) catch 0;
         if (n == 0) { // the terminal is gone: waits stop waking for it
             sys.key_fd = -1;
             break;
@@ -1094,8 +1219,8 @@ fn showDiff() void {
     const path = sandbox.scratch(&pb, "diff.txt") orelse return;
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const w = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, 0o600) catch return; // not CLOEXEC: the command writes to it
-    var cb: [400]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "{{ git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
+    var cb: [500]u8 = undefined;
+    const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
     var o = Buf.init(64 << 10);
     defer o.free();
     _ = tools.ownGit(cmd, &o) catch {};
@@ -1113,6 +1238,7 @@ fn showDiff() void {
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const text = std.mem.trimEnd(u8, d.items(), "\n");
     if (text.len == 0) return if (std.mem.startsWith(u8, o.items(), "awl: ")) ui.note("/diff: {s}", .{o.items()}) else ui.note("no changes", .{}); // "awl: the sandbox did not start: …"
+    if (std.mem.startsWith(u8, text, "fatal: not a git repository")) return ui.note("no git repository here: /diff has nothing to compare with", .{});
     if (std.mem.startsWith(u8, text, "fatal:")) return ui.note("{s}", .{text[0..@min(text.len, 200)]});
     // Reserved, not resident: short colored lines can grow many times over.
     var b = Buf.init(d.len * 16 + 4096);
@@ -1151,7 +1277,7 @@ fn showDiff() void {
     }
     b.truncate(b.len - 1);
     ui.raw(b.items());
-    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.green(), added, ui.muted(), ui.red(), removed, ui.muted() });
+    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.sty(.ok), added, ui.muted(), ui.sty(.bad), removed, ui.muted() });
 }
 
 const DiffKind = enum { file, meta, hunk, add, del, context };
@@ -1261,8 +1387,7 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     var lb: [32]u8 = undefined;
     const n = if (lines > 1) std.fmt.bufPrint(&lb, " · {d} lines", .{lines}) catch "" else "";
     ui.note("/{s} · {s}{s} · /expand shows the prompt", .{ name, desc.items(), n });
-    ui.last_tool.reset();
-    ui.last_tool.add(dst.items());
+    _ = ui.keepOutput(dst.items(), false, false);
     return true;
 }
 
@@ -1276,15 +1401,22 @@ fn shell(cmd: []const u8) void {
     zb.byte(0);
     var o = Buf.init(64 << 10);
     defer o.free();
-    ui.tool("!", c);
     const t = sys.wallMs();
+    const t0 = sys.nowNs();
+    ui.startTurn();
+    sys.tick = &ui.tick;
+    defer {
+        sys.tick = null;
+        ui.endTurn();
+    }
+    ui.userTool(c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
     if (session.event("shell", t)) |w| {
         w.print(",\"ms\":{d},\"ok\":{}", .{ @max(0, sys.wallMs() - t), ok });
         session.eventEnd();
     }
     agent.withhold(&o);
-    ui.toolOutput(o.items(), ok);
+    ui.toolOutput(o.items(), ok, (sys.nowNs() - t0) / std.time.ns_per_ms);
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.print("[The user ran `{s}` in the shell:\n{s}\n]", .{ c, std.mem.trimEnd(u8, o.items()[0..@min(o.len, 16 << 10)], "\n") });
 }
@@ -1534,8 +1666,8 @@ fn command(text: []const u8) ?bool {
             enterFull();
             ui.note("full screen · PgUp/PgDn or the wheel scroll · drag copies, Shift-drag selects · /full again to leave", .{});
         }
-    } else if (eq(u8, text, "/expand")) {
-        ui.expand();
+    } else if (eq(u8, text, "/expand") or std.mem.startsWith(u8, text, "/expand ")) {
+        ui.expand(std.fmt.parseInt(usize, std.mem.trim(u8, text[7..], " "), 10) catch 0);
     } else if (eq(u8, text, "/think") or std.mem.startsWith(u8, text, "/think ")) {
         const arg = std.mem.trim(u8, text[6..], " ");
         if (eq(u8, arg, "last")) {
@@ -1568,6 +1700,23 @@ fn command(text: []const u8) ?bool {
         ui.raw(o.items());
     } else return null;
     return false;
+}
+
+fn recap() void {
+    var prompt_ = Buf.init(1 << 20);
+    defer prompt_.free();
+    var reply = Buf.init(4 << 20);
+    defer reply.free();
+    agent.lastExchange(&prompt_, &reply);
+    const t = std.mem.trim(u8, promptText(prompt_.items()), " \n");
+    if (t.len > 0) {
+        var end: usize = 0;
+        for (0..10) |_| end = std.mem.indexOfScalarPos(u8, t, @min(end + 1, t.len), '\n') orelse t.len;
+        ui.userEcho(t[0..end]);
+        if (end < t.len) ui.note("  … {d} more lines", .{std.mem.count(u8, t[end + 1 ..], "\n") + 1});
+    }
+    if (reply.len > 0) ui.content(reply.items());
+    ui.endMessage();
 }
 
 /// The user picks the mode (/mode, Shift-Tab): the model hears of it with the next message.
@@ -1660,8 +1809,9 @@ fn openSession(p: []const u8) void {
     };
     var tb: [160]u8 = undefined;
     var sb: [16384]u8 = undefined;
-    ui.note("resumed {d} messages · {s}", .{ n, agents.titleOf(p, &tb, &sb) });
+    ui.note("resumed {d} message{s} · {s}", .{ n, if (n == 1) "" else "s", agents.titleOf(p, &tb, &sb) });
     if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
+    recap();
 }
 
 // ---- background agents, seen from the prompt ----
@@ -1843,6 +1993,7 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
     if (items.len == 0) return null;
     setMode(false);
     defer setMode(true);
+    if (!screen.on) ui.gap();
     modal = true;
     defer modal = false;
     var q: [128]u8 = undefined;
@@ -2078,25 +2229,25 @@ const commands = [_]Cmd{
     .{ .name = "/rewind", .desc = "go back to an earlier prompt" },
     .{ .name = "/diff", .desc = "show the uncommitted changes" },
     .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
-    .{ .name = "/bg", .arg = "TASK", .desc = "start a background agent on TASK" },
+    .{ .name = "/bg", .arg = "TASK", .desc = "background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
-    .{ .name = "/advisor", .arg = "[MODEL]", .desc = "model the advisor asks; on, off" },
+    .{ .name = "/advisor", .arg = "[NAME]", .desc = "model the advisor asks; on, off" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },
-    .{ .name = "/network", .desc = "on, off (also /online, /offline)" },
+    .{ .name = "/network", .desc = "on/off (also /online, /offline)" },
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
-    .{ .name = "/expand", .desc = "last output or prompt in full" },
+    .{ .name = "/expand", .arg = "[N]", .desc = "last output or prompt in full" },
     .{ .name = "/view", .arg = "[NAME]", .desc = "how much of the work shows" },
     .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
     .{ .name = "/usage", .desc = "tokens by request and by turn" },
-    .{ .name = "/agy", .arg = "[model NAME]", .desc = "agy: signed in, quota, model" },
-    .{ .name = "/quota", .arg = "[7d|doctor]", .desc = "accounts: used and left" },
+    .{ .name = "/agy", .arg = "[model]", .desc = "agy: signed in, quota, model" },
+    .{ .name = "/quota", .arg = "[doctor]", .desc = "accounts: used and left" },
     .{ .name = "/mcp", .desc = "MCP servers and their tools" },
     .{ .name = "/compact", .desc = "summarize to free up context" },
     .{ .name = "/full", .desc = "full-screen mode on or off" },
-    .{ .name = "/theme", .desc = "reload the theme colours" },
+    .{ .name = "/theme", .desc = "reload the theme colors" },
     .{ .name = "/quit", .desc = "leave awl (also /exit, Ctrl-D)" },
 };
 
@@ -2159,6 +2310,20 @@ const help_keys = [_][2][]const u8{
     .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
 
+const help_marks = [_][2][]const u8{
+    .{ "●", "the answer" },
+    .{ "✓", "a command that worked" },
+    .{ "·", "something read or looked up" },
+    .{ "±", "a file changed" },
+    .{ "+", "a file made" },
+    .{ "►", "running now" },
+    .{ "&", "runs in the background; its own row says how it ends" },
+    .{ "✗", "failed; the lines that say why follow" },
+    .{ "■", "not run, or stopped" },
+    .{ "?", "a question to you" },
+    .{ "!", "a warning, or a request to the model that failed" },
+};
+
 fn pad(b: *Buf, n: usize) void {
     for (0..n) |_| b.byte(' ');
 }
@@ -2191,7 +2356,7 @@ fn helpWrap(b: *Buf, text: []const u8, hang: usize, room: usize) void {
 
 /// One /help row: `left` (and `arg`) in the text color, padded to `lw` columns, then `desc`.
 fn helpCell(b: *Buf, left: []const u8, arg: []const u8, lw: usize, desc: []const u8, room: usize) void {
-    b.add(ui.fg());
+    b.add(ui.sty(.text));
     b.add(left);
     var used = colsOf(left);
     if (arg.len > 0) {
@@ -2204,7 +2369,7 @@ fn helpCell(b: *Buf, left: []const u8, arg: []const u8, lw: usize, desc: []const
 
 fn helpHead(b: *Buf, title: []const u8) void {
     if (b.len > 0) b.byte('\n');
-    b.print("{s}{s}{s}{s}\n", .{ ui.accent(), if (ui.color) "\x1b[1m" else "", title, ui.plain() });
+    b.print("{s}{s}{s}{s}{s}\n", .{ ui.plain(), ui.accent(), if (ui.color) "\x1b[1m" else "", title, ui.plain() });
 }
 
 /// /help: keys and commands, each on its own row with what it does, laid out for `w` columns.
@@ -2219,10 +2384,19 @@ fn helpText(b: *Buf, w: usize, prompt_list: []const u8, spath: []const u8) void 
         helpCell(b, k[0], "", kw, k[1], room);
         b.byte('\n');
     }
+    helpHead(b, "marks");
+    for (help_marks) |k| {
+        b.add("  ");
+        helpCell(b, k[0], "", kw, k[1], room);
+        b.byte('\n');
+    }
     helpHead(b, "commands");
-    const cw = 15;
+    var cw: usize = 0;
     var dw: usize = 0;
-    for (commands) |c| dw = @max(dw, colsOf(c.desc));
+    for (commands) |c| {
+        cw = @max(cw, colsOf(c.name) + @as(usize, if (c.arg.len > 0) 1 + colsOf(c.arg) else 0) + 1);
+        dw = @max(dw, colsOf(c.desc));
+    }
     if (w > 2 + 2 * (cw + dw) + 3) { // two columns, read downwards
         const half = (commands.len + 1) / 2;
         for (0..half) |i| {
@@ -2266,13 +2440,13 @@ test "/help: every command described, nothing wider than the terminal" {
         var rows: usize = 0;
         while (it.next()) |l| : (rows += 1) try std.testing.expect(colsOf(l) < w or std.mem.startsWith(u8, l, "session "));
         for (commands) |c| try std.testing.expect(std.mem.indexOf(u8, b.items(), c.desc) != null or w < 80); // under 80 a description may wrap
-        for (help_keys) |k| try std.testing.expect(std.mem.indexOf(u8, b.items(), k[0]) != null);
-        try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /init          write an AGENTS.md") != null);
+        for (help_keys ++ help_marks) |k| try std.testing.expect(std.mem.indexOf(u8, b.items(), k[0]) != null);
+        try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /init           write an AGENTS.md") != null);
         const help_row = b.items()[std.mem.indexOf(u8, b.items(), "  /help ").?..];
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
-        if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]    open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 39) else 54); // 80 columns: one row per command; 39 and 54 with /agy, /quota, /advisor, /mcp and /view
+        if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]     open a saved conversation\n") != null);
+        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 39) else 54); // 80 columns: one row per command; 39 and 54 with /agy, /quota, /advisor, /mcp and /view
     }
 }
 
@@ -2333,8 +2507,8 @@ fn keylog(bytes: []const u8) void {
     sys.writeAll(keylog_fd.?, keylog_buf.items()) catch {};
 }
 
-const prompt = "› ";
-const indent = "  ";
+const prompt = " › ";
+const indent = "   ";
 
 // Big buffers cost nothing in the binary or until touched (text_mem: see bigBuffersLazy).
 var text_mem: *[input_cap]u8 = undefined;
@@ -2359,6 +2533,19 @@ const Editor = struct {
     search_n: ?usize = null, // Ctrl-R query length while searching
     search_pos: usize = 0, // search continues in hist before this offset
     foot: bool = true, // draw the status line under the input
+    up: bool = false,
+    pad: usize = 0,
+    drawn_w: usize = 80,
+    above: [256]u16 = undefined,
+    at_col: usize = 0,
+
+    fn upNow(self: *const Editor) usize {
+        const w: usize = sys.termCols();
+        if (w >= self.drawn_w or self.row > self.above.len) return self.row;
+        var n: usize = if (ui.rowsNow(w + 1, w) > 1) self.at_col / @max(w, 1) else 0;
+        for (self.above[0..self.row]) |c| n += ui.rowsNow(c, w);
+        return @min(n, sys.termRows() -| 1);
+    }
 
     fn byte(self: *Editor) ?u8 {
         if (self.in_i == self.in_n) {
@@ -2375,7 +2562,11 @@ const Editor = struct {
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(sys.stdin, if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+            } else while (!(http.wait(sys.stdin, if (owlDue()) |ms| ms else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+                if (play != null) {
+                    owlTick();
+                    continue;
+                }
                 if (self.woken()) return null;
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
@@ -2385,7 +2576,8 @@ const Editor = struct {
                 _ = pollAgents();
                 self.render();
             }
-            const n = sys.read(sys.stdin, self.in) catch 0;
+            if (owlDue() != null and !modal and (sys.nowNs() -| play.?.t0) / owl_ns > play.?.was) owlTick();
+            const n = readKeys(self.in) catch 0;
             if (n == 0) return null;
             keylog(self.in[0..n]);
             self.in_n = n;
@@ -2439,6 +2631,12 @@ const Editor = struct {
         _ = pollAgents();
         setTitle(if (agent_sum.waiting > 0) "?" else "");
         self.render();
+        if (play) |*p| if (p.up(self, p.low) != null) {
+            p.t0 = sys.nowNs();
+            ui.scene = &owlEnd;
+        } else {
+            play = null;
+        };
         while (true) {
             const c = self.byte() orelse {
                 if (wake_note.len == 0) return null;
@@ -2464,9 +2662,7 @@ const Editor = struct {
                         continue;
                     }
                     self.cur = self.len;
-                    if (!screen.on and self.layout(sys.termCols(), 0, 0, null).rows > @max(@as(usize, sys.termRows()) -| 3, 3)) {
-                        self.showAll();
-                    } else self.leave();
+                    self.leave();
                     const t = self.text[0..self.len];
                     if (std.mem.trim(u8, t, " \n").len > 0) {
                         histPush(&self.hist, t);
@@ -2530,7 +2726,9 @@ const Editor = struct {
                 15 => ui.cycleView(), // Ctrl-O: how much of the work shows, now and in later turns (the status line names it)
                 12 => { // Ctrl-L
                     out("\x1b[H\x1b[2J");
-                    self.row = 0;
+                    self.up = false;
+                    ui.floor = 0;
+                    ui.above = .blank;
                 },
                 127, 8 => if (self.cur > 0) {
                     const s = self.prev(self.cur);
@@ -2713,6 +2911,7 @@ const Editor = struct {
     /// ← at an empty prompt (or /agents): the agents & sessions view.
     fn dashboard(self: *Editor) void {
         self.aside();
+        if (!screen.on) ui.gap();
         modal = true;
         const a = dash.run(&dashKey);
         modal = false;
@@ -3021,13 +3220,17 @@ const Editor = struct {
     /// render draws it again below.
     fn aside(self: *Editor) void {
         if (screen.on) return; // the picker places itself; notes go to the conversation
-        var b: [16]u8 = undefined;
-        if (self.row > 0) out(std.fmt.bufPrint(&b, "\x1b[{d}A", .{self.row}) catch "");
-        out("\r\x1b[J");
+        var b = Buf.init(256);
+        defer b.free();
+        ui.sceneEnd();
+        if (self.up) {
+            ui.clearUp(&b, self.upNow());
+            out(b.items());
+        } else ui.takeDown();
         self.row = 0;
+        self.up = false;
     }
 
-    /// Done with this prompt: redraw it without the status line, move below it.
     fn leave(self: *Editor) void {
         if (screen.on) { // the message joins the conversation; the input box empties
             self.foot = false;
@@ -3035,14 +3238,16 @@ const Editor = struct {
             ui.drawNow();
             return;
         }
-        self.foot = false;
-        self.render();
-        out("\r\n");
-        self.foot = true;
+        self.aside();
+        if (std.mem.trim(u8, self.text[0..self.len], " \n").len > 0) ui.userEcho(self.text[0..self.len]);
     }
 
     fn render(self: *Editor) void {
-        if (screen.on) return fullDraw();
+        if (screen.on) {
+            if (!self.up) ui.gap();
+            self.up = true;
+            return fullDraw();
+        }
         const w: usize = sys.termCols();
         const foot = self.foot and statusOn();
         const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + @as(usize, @intFromBool(foot))), 3);
@@ -3055,13 +3260,30 @@ const Editor = struct {
         }
         var b = Buf.init(self.len * 2 + 4096);
         defer b.free();
-        if (self.row > 0) b.print("\x1b[{d}A", .{self.row});
-        b.add("\r\x1b[J");
+        const drawn = hi - lo + @intFromBool(lo > 0) + @intFromBool(foot);
+        if (play) |*p| {
+            if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn);
+        }
+        const room = @as(usize, sys.termRows()) -| (drawn + 1);
+        if (self.up) {
+            ui.clearUp(&b, self.upNow());
+        } else {
+            self.pad = @max(@intFromBool(ui.above != .blank), ui.floor -| drawn);
+            ui.takeDownIn(&b);
+        }
+        const blanks = @min(self.pad, room);
+        const text_at = b.len;
+        for (0..blanks) |_| b.add("\r\n");
         if (lo > 0) b.print("{s}  ↑ {d} more lines · Ctrl-G shows all{s}\r\n", .{ ui.muted(), lo, ui.plain() });
         const r = self.layout(w, lo, hi, &b);
         const top: usize = @intFromBool(lo > 0); // the header row
         var last = hi - 1 - lo + top; // screen row (from the prompt top) where output ended
-        const cur = r.cur_row - lo + top;
+        const cur = r.cur_row - lo + top + blanks;
+        last += blanks;
+        var rows = std.mem.splitSequence(u8, b.items()[text_at..], "\r\n");
+        for (self.above[0..@min(cur, self.above.len)]) |*c| c.* = @intCast(@min(ui.cellsOf(rows.next() orelse ""), 9999));
+        self.drawn_w = w;
+        self.at_col = r.cur_col;
         if (foot) {
             b.add("\r\n\x1b[K");
             footer(&b, w -| 1);
@@ -3071,30 +3293,32 @@ const Editor = struct {
         b.add("\r");
         if (r.cur_col > 0) b.print("\x1b[{d}C", .{r.cur_col});
         self.row = cur;
-        out(b.items());
-    }
-
-    /// Print the whole input as a plain block (scrolls normally), as it is sent.
-    fn showAll(self: *Editor) void {
-        var b = Buf.init(self.len * 2 + 4096);
-        defer b.free();
-        if (self.row > 0) b.print("\x1b[{d}A", .{self.row});
-        b.add("\r\x1b[J");
-        const all = self.layout(sys.termCols(), 0, std.math.maxInt(usize), &b);
-        _ = all;
-        b.add("\r\n");
-        out(b.items());
-        self.row = 0;
+        self.up = true;
+        ui.floor = last + 1;
+        sys.show(sys.stdout, b.items());
     }
 
     const Layout = struct { rows: usize, cur_row: usize, cur_col: usize };
+
+    fn wordCols(s: []const u8, max: usize) usize {
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i < s.len and n < max and s[i] != ' ' and s[i] != '\n' and s[i] != '\t') {
+            const k = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
+            const cw = screen.cells(s[i .. i + k]);
+            if (cw == 2) return @max(n, cw);
+            n += cw;
+            i += k;
+        }
+        return n;
+    }
 
     /// Walk the text as the terminal will wrap it. Rows in [lo, hi) are written to `b`
     /// (hi == 0 writes nothing). Returns the row count and the cursor position.
     fn layout(self: *Editor, w: usize, lo: usize, hi: usize, b: ?*Buf) Layout {
         var row: usize = 0;
-        var col: usize = 2;
-        var res = Layout{ .rows = 1, .cur_row = 0, .cur_col = 2 };
+        var col: usize = indent.len;
+        var res = Layout{ .rows = 1, .cur_row = 0, .cur_col = indent.len };
         const show = struct {
             fn in(r: usize, l: usize, h: usize) bool {
                 return r >= l and r < h;
@@ -3115,20 +3339,30 @@ const Editor = struct {
             const c = self.text[i];
             if (c == '\n') {
                 row += 1;
-                col = 2;
+                col = indent.len;
                 if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
                 i += 1;
                 continue;
             }
             const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, self.len - i);
+            const cw = if (c == '\t') 1 else screen.cells(self.text[i .. i + n]);
+            const from = if (i > 0 and c != ' ' and self.text[i - 1] == ' ') wordCols(self.text[i..self.len], w) else cw;
+            if (c == ' ' and col + 1 >= w) {
+                i += 1;
+                continue;
+            }
+            if (col > indent.len and (col + cw >= w or (col + from >= w and from + indent.len < w))) {
+                row += 1;
+                col = indent.len;
+                if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
+                if (i == self.cur) {
+                    res.cur_row = row;
+                    res.cur_col = col;
+                }
+            }
             if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else self.text[i .. i + n]);
             i += n;
-            col += 1;
-            if (col == w) { // force the wrap now so positions stay exact; line up under the text
-                row += 1;
-                col = 2;
-                if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
-            }
+            col += cw;
         }
         res.rows = row + 1;
         return res;
