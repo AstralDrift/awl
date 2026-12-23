@@ -159,7 +159,7 @@ pub fn setNetwork(on: bool) usize {
 
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
-pub var ask_why: []const u8 = ""; // said under the question
+pub var ask_why: []const u8 = "";
 /// The tool that asks, and all of what it asks for: the command, or the file's path.
 pub var ask_tool: []const u8 = "";
 pub var ask_text: []const u8 = "";
@@ -515,7 +515,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (try guarded(name, path, out)) return r;
         const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
-        if (mode == .ask or mode == .plan) ui.diff(path, if (was) |m| m.bytes else null, content, true); // shown before asking (or refusing)
+        if (mode == .ask or mode == .plan) ui.diff(path, if (was) |m| m.bytes else null, content, true);
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
@@ -2592,7 +2592,6 @@ fn editLabel(k: usize, n: usize, out: *Buf) void {
 
 /// Apply every pair to `bytes` (each matched in the original text) and write the file once.
 /// All or nothing: a missing, ambiguous or overlapping old_string writes nothing.
-/// What an edit would do, for the question before it: worked out as the edit itself does it, nothing written.
 fn preview(path: []const u8, pairs: []const Pair, all: bool) void {
     var o = Buf.init(1 << 20);
     defer o.free();
@@ -3061,7 +3060,6 @@ fn ownGroup(grp: linux.pid_t) bool {
 
 var past: [8]Job = [_]Job{.{}} ** 8; // the last ones the model was told about, newest first
 
-/// A job the model was told about: its command (with no half of a key) and how long it ran; null when it is too old.
 pub fn pastJob(id: usize) ?struct { []const u8, ?u64 } {
     for (&past) |*j| if (j.id == id and id > 0) return .{ j.line[0..j.line_n], if (j.end > j.t0 and j.t0 > 0) (j.end - j.t0) / std.time.ns_per_ms else null };
     return null;

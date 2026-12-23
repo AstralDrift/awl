@@ -161,7 +161,6 @@ pub var lasting = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
 pub const need_key = "the server wants a key: export AWL_KEY=YOUR_KEY";
 
-/// `detail` for a person: "HTTP 401: Invalid API key", without the JSON around the message.
 pub fn said() []const u8 {
     const S = struct {
         var b = Buf.init(4096);
@@ -179,10 +178,10 @@ pub fn said() []const u8 {
     S.b.reset();
     S.b.add(d[0..body]);
     S.b.add(text);
-    for (S.b.items()[body..]) |*c| if (c.* < ' ') { // one line, as the JSON was
+    for (S.b.items()[body..]) |*c| if (c.* < ' ') {
         c.* = ' ';
     };
-    if (redact.on) S.b.truncate(redact.scan(S.b.items()).len); // an escape may have hidden a key from the first scan
+    if (redact.on) S.b.truncate(redact.scan(S.b.items()).len);
     return S.b.items();
 }
 

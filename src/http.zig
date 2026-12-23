@@ -84,7 +84,7 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
         .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
         .{ .fd = if (sys.tick != null and fd != sys.key_fd) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: the hook now
         sys.eventPoll(), // copy on select
-        .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 }, // the window's size
+        .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
     };
     const deadline = sys.nowNs() + @as(u64, @intCast(@max(timeout_ms, 0))) * std.time.ns_per_ms;
     var ev_off = false; // copy on select waits for the keys: this wait returns for them first

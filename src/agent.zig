@@ -620,7 +620,6 @@ fn addAgentsFile(dir: []const u8, used: *usize) void {
     bufm.escape(&head, t);
 }
 
-/// Why a request failed, in a few words.
 fn failure(e: anyerror) []const u8 {
     const S = struct {
         var b: [320]u8 = undefined;
@@ -634,14 +633,12 @@ fn failure(e: anyerror) []const u8 {
     };
 }
 
-/// A JSON string's text, scanned for credentials again: an escape can hide one from the scan of the file.
 fn decode(b: *Buf, json: []const u8) void {
     b.truncate(0);
     b.truncate(@import("agents.zig").unquote(json, b.extend(json.len)).len);
     if (redact.on) b.truncate(redact.scan(b.items()).len);
 }
 
-/// The newest prompt and the newest reply with text after it, decoded into `prompt` and `reply` (empty: none).
 pub fn lastExchange(prompt: *Buf, reply: *Buf) void {
     const said = "{\"role\":\"assistant\",\"content\":\"";
     var i = @min(n_msgs, max_index);

@@ -49,8 +49,8 @@ pub fn restore() void {
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
-    var kb: [256]u8 = undefined; // the terminal's answers do not go to the shell
-    while (look.waiting and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break; // 0: the terminal is gone
+    var kb: [256]u8 = undefined;
+    while (look.waiting and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break;
     sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
     out("\x1b[?2004l\x1b[?1004l\x1b[0m");
@@ -59,8 +59,6 @@ pub fn restore() void {
 
 const look = @import("look.zig");
 
-/// Keys, without the terminal's answers to what awl asked it at the start. An answer alone reads as one NUL byte,
-/// which is no key; 0: the terminal is gone.
 fn readKeys(b: []u8) !usize {
     const n = try sys.read(sys.stdin, b);
     if (n == 0) return 0;
@@ -198,11 +196,10 @@ fn fullDraw() void {
     screen.draw(rows[0..n], cursor);
 }
 
-/// While a turn runs: the prompt with the end of what is typed, on one row, and the status line. The cursor's column.
 fn busyRows(b: *Buf, w: usize) usize {
     b.print("{s}{s}{s}", .{ ui.accent(), prompt, ui.plain() });
     const d = ui.draft;
-    var st = d.len -| (w * 4); // never more bytes than 4 a column
+    var st = d.len -| (w * 4);
     while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
     for (d[st..]) |c| b.byte(if (c == '\n' or c == '\t') ' ' else c);
     if (statusOn()) {
@@ -303,10 +300,10 @@ pub fn repl() u8 {
     // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
     var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
     while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
-    ui.gap(); // above the prompt
+    ui.gap();
     ui.row_log = null;
     if (agent.resumed) recap();
-    out("\x1b[?1004h"); // focus in/out reports
+    out("\x1b[?1004h");
     sys.watchResize(&resized);
     var ed = Editor{ .text = text_mem };
     editor = &ed;
@@ -412,7 +409,7 @@ fn welcome() void {
     const ind: []const u8 = if (fresh and owl.fits(sys.termRows(), sys.termCols())) "  " else "";
     if (ind.len > 0) {
         if (screen.on or ui.no_color) owl.print() else {
-            for (0..owl.h) |_| ui.raw(""); // it is drawn here while the prompt is in use
+            for (0..owl.h) |_| ui.raw("");
             play = .{};
             ui.row_log = &play.?.under;
         }
@@ -467,16 +464,13 @@ fn welcome() void {
     if (sandbox.on) if (sandbox.hideProblem()) |why| ui.note("{s}", .{why});
 }
 
-/// The welcome's owl while it is drawn, above a prompt already in use: a frame when one is due and the prompt
-/// waits for a key. Whatever else is printed first finishes it (ui.scene).
 const owl_ = @import("owl.zig");
 const Play = struct {
-    t0: u64 = 0, // 0: the prompt is not up yet
-    was: usize = 0, // the frame on the screen
-    under: ui.RowLog = .{}, // the rows between the owl and the prompt
-    low: usize = 0, // the most rows the prompt has taken
+    t0: u64 = 0,
+    was: usize = 0,
+    under: ui.RowLog = .{},
+    low: usize = 0,
 
-    /// Rows from the cursor up to the owl's first one; null when that has left the screen or the rows have changed.
     fn up(p: *const Play, e: *const Editor, prompt_rows: usize) ?usize {
         const w: usize = sys.termCols();
         if (w < owl_.w + 2 or p.under.n > p.under.cols.len) return null;
@@ -496,7 +490,7 @@ fn owlPaint(t: usize) void {
     defer b.free();
     if (p.up(e, p.low)) |up| owl_.paint(&b, t, p.was, up);
     p.was = t;
-    if (b.len > 0) sys.writeAll(sys.stdout, b.items()) catch {};
+    if (b.len > 0) sys.show(sys.stdout, b.items());
 }
 
 fn owlEnd() void {
@@ -504,7 +498,6 @@ fn owlEnd() void {
     play = null;
 }
 
-/// ms until the next frame, null when there is none.
 fn owlDue() ?i32 {
     const p = play orelse return null;
     const gone = sys.nowNs() -| p.t0;
@@ -515,7 +508,7 @@ fn owlTick() void {
     const p = play orelse return;
     const t = (sys.nowNs() -| p.t0) / owl_ns;
     if (t >= owl_.frames) return ui.sceneEnd();
-    var waiting: c_int = 0; // a slow terminal has not read the last frame: leave this one out
+    var waiting: c_int = 0;
     if (linux.errno(linux.ioctl(sys.stdout, linux.T.IOCOUTQ, @intFromPtr(&waiting))) == .SUCCESS and waiting > 0) return;
     owlPaint(t);
 }
@@ -524,8 +517,6 @@ fn stepAside() void {
     if (editor) |e| if (e.up and !modal) e.aside();
 }
 
-/// The window changed size at the prompt: its rows are drawn again for the new width. During a turn the live
-/// area does that itself, and a picker or the agents view places its own rows.
 fn resized() void {
     if (screen.on or ui.busy or modal or dash.on) return;
     ui.sceneEnd();
@@ -546,9 +537,6 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
     return if (w == 0) "" else s[0..fit.prefix(s, w)];
 }
 
-/// The status line under the prompt, in the text's column. AWL_STATUS picks the items, in order, from
-/// model, ctx, mode, view, think, net, tokens, branch, dir, session, agents (default "model,mode,branch,net,agents,ctx"); "off" hides it.
-/// `ctx` as the last one stands at the right end. An item that does not fit is left out and the ones after it still get their turn.
 var status_items: []const u8 = "model,mode,branch,net,agents,ctx";
 var branch_b: [128]u8 = undefined;
 var branch: []const u8 = "";
@@ -559,7 +547,7 @@ fn statusOn() bool {
 
 fn footer(b: *Buf, w: usize) void {
     const m = ui.sty(.quiet);
-    const right = @min(w, @as(usize, if (sys.termRows() > 8) 103 else 40)); // as far as a row of the conversation; short rows survive a narrower small window
+    const right = @min(w, @as(usize, if (sys.termRows() > 8) 103 else 40));
     b.add(indent);
     const start = b.len;
     var cols: usize = indent.len;
@@ -874,10 +862,10 @@ fn askUser() tools.Answer {
         if (size == null or screen.on and !std.mem.eql(u16, &now, &size.?)) { // --full cuts rows made for another size: asked again
             size = now;
             screen.toEnd(); // a view scrolled up would hide it
-            ui.ask(question); // all of it, when it is taller than the window
+            ui.ask(question);
             if (sys.nowNs() < quiet_until) {
                 if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
-            } else pump(); // keys typed before the question stands belong to the draft, not the answer
+            } else pump();
             ui.askKeys();
         }
         if (!told and (agents.focus == .out or agents.focus == .unknown and sys.nowNs() - asked_at >= 30 * std.time.ns_per_s)) {
@@ -1211,7 +1199,6 @@ fn showDiff() void {
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const w = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, 0o600) catch return; // not CLOEXEC: the command writes to it
     var cb: [500]u8 = undefined;
-    // outside a repository git diff prints its manual
     const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
     var o = Buf.init(64 << 10);
     defer o.free();
@@ -1681,8 +1668,6 @@ fn command(text: []const u8) ?bool {
     return false;
 }
 
-/// A conversation was opened: its last prompt and the reply to it, where the user left off. The text is what
-/// session.load kept, which has been through the credential scan; the reply is drawn as when it streamed.
 fn recap() void {
     var prompt_ = Buf.init(1 << 20);
     defer prompt_.free();
@@ -2351,7 +2336,7 @@ fn helpText(b: *Buf, w: usize, prompt_list: []const u8, spath: []const u8) void 
         b.byte('\n');
     }
     helpHead(b, "commands");
-    var cw: usize = 0; // the longest name and what it takes, and a space
+    var cw: usize = 0;
     var dw: usize = 0;
     for (commands) |c| {
         cw = @max(cw, colsOf(c.name) + @as(usize, if (c.arg.len > 0) 1 + colsOf(c.arg) else 0) + 1);
@@ -2468,7 +2453,7 @@ fn keylog(bytes: []const u8) void {
 }
 
 const prompt = " › ";
-const indent = "   "; // its rows after the first; text starts in the column everything else does
+const indent = "   ";
 
 // Big buffers cost nothing in the binary or until touched (text_mem: see bigBuffersLazy).
 var text_mem: *[input_cap]u8 = undefined;
@@ -2493,13 +2478,12 @@ const Editor = struct {
     search_n: ?usize = null, // Ctrl-R query length while searching
     search_pos: usize = 0, // search continues in hist before this offset
     foot: bool = true, // draw the status line under the input
-    up: bool = false, // the prompt is on the screen, waiting for a key
-    pad: usize = 0, // blank rows above it: at least one, and as many as keep it where it was
-    drawn_w: usize = 80, // the window's width then
-    above: [256]u16 = undefined, // the columns of its rows over the cursor's
-    at_col: usize = 0, // the cursor's column
+    up: bool = false,
+    pad: usize = 0,
+    drawn_w: usize = 80,
+    above: [256]u16 = undefined,
+    at_col: usize = 0,
 
-    /// Rows from the cursor up to the prompt's first row, as a terminal made narrower has broken them.
     fn upNow(self: *const Editor) usize {
         const w: usize = sys.termCols();
         if (w >= self.drawn_w or self.row > self.above.len) return self.row;
@@ -2537,7 +2521,7 @@ const Editor = struct {
                 _ = pollAgents();
                 self.render();
             }
-            if (owlDue() != null and !modal and (sys.nowNs() -| play.?.t0) / owl_ns > play.?.was) owlTick(); // keys all the time
+            if (owlDue() != null and !modal and (sys.nowNs() -| play.?.t0) / owl_ns > play.?.was) owlTick();
             const n = readKeys(self.in) catch 0;
             if (n == 0) return null;
             keylog(self.in[0..n]);
@@ -2592,7 +2576,7 @@ const Editor = struct {
         _ = pollAgents();
         setTitle(if (agent_sum.waiting > 0) "?" else "");
         self.render();
-        if (play) |*p| if (p.up(self, p.low) != null) { // the prompt is up: the owl begins
+        if (play) |*p| if (p.up(self, p.low) != null) {
             p.t0 = sys.nowNs();
             ui.scene = &owlEnd;
         } else {
@@ -3191,7 +3175,6 @@ const Editor = struct {
         self.up = false;
     }
 
-    /// Done with this prompt: what was typed stands in its place, as a message.
     fn leave(self: *Editor) void {
         if (screen.on) { // the message joins the conversation; the input box empties
             self.foot = false;
@@ -3223,7 +3206,7 @@ const Editor = struct {
         defer b.free();
         const drawn = hi - lo + @intFromBool(lo > 0) + @intFromBool(foot);
         if (play) |*p| {
-            if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn); // it would scroll the owl off
+            if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn);
         }
         const room = @as(usize, sys.termRows()) -| (drawn + 1);
         if (self.up) {
@@ -3256,19 +3239,18 @@ const Editor = struct {
         self.row = cur;
         self.up = true;
         ui.floor = last + 1;
-        sys.writeAll(sys.stdout, b.items()) catch {}; // not out(): the owl above it goes on
+        sys.show(sys.stdout, b.items());
     }
 
     const Layout = struct { rows: usize, cur_row: usize, cur_col: usize };
 
-    /// The columns of the word at the start of `s`, counted no further than `max`.
     fn wordCols(s: []const u8, max: usize) usize {
         var n: usize = 0;
         var i: usize = 0;
         while (i < s.len and n < max and s[i] != ' ' and s[i] != '\n' and s[i] != '\t') {
             const k = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
             const cw = screen.cells(s[i .. i + k]);
-            if (cw == 2) return @max(n, cw); // a row may break before a wide character
+            if (cw == 2) return @max(n, cw);
             n += cw;
             i += k;
         }
@@ -3308,9 +3290,8 @@ const Editor = struct {
             }
             const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, self.len - i);
             const cw = if (c == '\t') 1 else screen.cells(self.text[i .. i + n]);
-            // The last column stays free: the cursor waits there, and a full row leaves no empty one under it.
-            const from = if (i > 0 and c != ' ' and self.text[i - 1] == ' ') wordCols(self.text[i..self.len], w) else cw; // a word moves down whole
-            if (c == ' ' and col + 1 >= w) { // a space at the edge is not drawn
+            const from = if (i > 0 and c != ' ' and self.text[i - 1] == ' ') wordCols(self.text[i..self.len], w) else cw;
+            if (c == ' ' and col + 1 >= w) {
                 i += 1;
                 continue;
             }

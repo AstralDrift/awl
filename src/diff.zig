@@ -1,7 +1,3 @@
-//! A change to a file as rows: line number, sign, code. The old and the new text are compared whole, so the
-//! numbers are the file's own and what lies between two places is counted. `-` and `+` rows have a tint as wide
-//! as the widest of them, and in a pair of them the words that differ a stronger one. The caller has put both
-//! texts through the credential scan.
 const std = @import("std");
 const Buf = @import("buf.zig").Buf;
 const fit = @import("fit.zig");
@@ -9,19 +5,19 @@ const lex = @import("lex.zig");
 const look = @import("look.zig");
 
 pub const Opts = struct {
-    path: []const u8 = "", // for its language
-    context: usize = 1, // unchanged rows around a change
-    rows: usize = std.math.maxInt(usize), // at most this many
-    cols: usize = 100, // the window's
-    whole: bool = false, // a long line goes on in the next row instead of ending in "…"
-    fill: bool = false, // spaces, not an erase, fill a tint (full screen draws its rows itself)
-    first: usize = 1, // the number of the texts' first line
+    path: []const u8 = "",
+    context: usize = 1,
+    rows: usize = std.math.maxInt(usize),
+    cols: usize = 100,
+    whole: bool = false,
+    fill: bool = false,
+    first: usize = 1,
     color: bool = true,
 };
 pub const Facts = struct { plus: usize = 0, minus: usize = 0, places: usize = 0, hidden: usize = 0 };
 
 const Kind = enum(u8) { same, del, add };
-const Op = struct { kind: Kind, a: u32, b: u32 }; // the line in the old and in the new text
+const Op = struct { kind: Kind, a: u32, b: u32 };
 const Lines = struct {
     s: []const u8,
     at: []align(1) const u32,
@@ -44,8 +40,8 @@ fn split(s: []const u8, b: *Buf) Lines {
     return .{ .s = s, .at = @as([*]align(1) const u32, @ptrCast(b.items().ptr))[0 .. b.len / 4] };
 }
 
-const most = 128; // lines of one place that are aligned; more: the old ones, then the new
-const reach = 400; // how far two texts are searched for the lines where they agree again
+const most = 128;
+const reach = 400;
 var table: [most + 1][most + 1]u8 = undefined;
 
 const Walk = struct {
@@ -76,7 +72,6 @@ const Walk = struct {
         }
     }
 
-    /// Where the two go on alike after a difference at i, j: the nearest three equal lines, or both ends.
     fn agree(w: *const Walk, i: usize, j: usize) [2]usize {
         const nx = w.x.n();
         const ny = w.y.n();
@@ -92,12 +87,11 @@ const Walk = struct {
                 if (m == 3 or (a + m == nx and b + m == ny)) return .{ a, b };
             }
         }
-        var suf: usize = 0; // too far apart: up to what both end with
+        var suf: usize = 0;
         while (suf < nx - i and suf < ny - j and w.eq(nx - 1 - suf, ny - 1 - suf)) suf += 1;
         return .{ nx - suf, ny - suf };
     }
 
-    /// One place: the longest common lines in it stay.
     fn place(w: *Walk, a0: usize, a1: usize, b0: usize, b1: usize) void {
         const n = a1 - a0;
         const m = b1 - b0;
@@ -133,9 +127,7 @@ const Walk = struct {
     }
 };
 
-// ---- the words that differ in two lines ----
-
-const Mask = std.StaticBitSet(1024); // bytes of a line; past them nothing is marked
+const Mask = std.StaticBitSet(1024);
 const Token = struct { a: u16, b: u16 };
 
 fn tokens(s: []const u8, out: *[96]Token) []Token {
@@ -154,7 +146,6 @@ fn part(c: u8) u8 {
     return if (std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80) 1 else if (c == ' ') 2 else 0;
 }
 
-/// Marks what differs. False: the two are too unlike for that to say anything.
 fn words(x: []const u8, y: []const u8, mx: *Mask, my: *Mask) bool {
     if (x.len > 1024 or y.len > 1024) return false;
     var tx: [96]Token = undefined;
@@ -196,11 +187,10 @@ fn words(x: []const u8, y: []const u8, mx: *Mask, my: *Mask) bool {
     }
     join(x, mx);
     join(y, my);
-    mx.setRangeValue(.{ .start = 0, .end = std.mem.indexOfNone(u8, x, " \t") orelse x.len }, false); // how far a line is indented shows
+    mx.setRangeValue(.{ .start = 0, .end = std.mem.indexOfNone(u8, x, " \t") orelse x.len }, false);
     my.setRangeValue(.{ .start = 0, .end = std.mem.indexOfNone(u8, y, " \t") orelse y.len }, false);
     return kept * 10 >= 4 * @min(solid(x), solid(y)) and kept > 0;
 }
-/// A space between two marked words is marked too.
 fn join(s: []const u8, m: *Mask) void {
     var i: usize = 1;
     while (i < s.len) : (i += 1) {
@@ -215,12 +205,8 @@ fn solid(s: []const u8) usize {
     return n;
 }
 
-// ---- drawing ----
+const margin = 3;
 
-const margin = 3; // columns before the numbers
-
-/// A line of code in `b`: at most `w` columns, "…" where it was cut. `kinds` false: no colours of its own.
-/// Returns the bytes shown and the columns they took.
 pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, base: look.Role, tint: look.Tint, mark: ?*const Mask, cut: bool, color: bool) [2]usize {
     var i: usize = 0;
     var col: usize = 0;
@@ -229,12 +215,12 @@ pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, ba
     var role = base;
     var t = tint;
     if (color) b.add(look.on(role, t, .{}));
-    var keep: [2]usize = .{ b.len, 0 }; // where "…" goes
-    var full: ?usize = null; // the bytes shown, once the row is full
+    var keep: [2]usize = .{ b.len, 0 };
+    var full: ?usize = null;
     while (i < s.len) {
         if (i == tok_end) {
             tok_end = i + lex.next(s[i..], lang, st, &kind);
-            if (full != null) { // only for the state it leaves
+            if (full != null) {
                 i = tok_end;
                 continue;
             }
@@ -273,7 +259,6 @@ fn number(b: *Buf, n: ?usize, w: usize) void {
     b.add(s);
 }
 
-/// The rows of `new` as a file of its own, or of what differs between `old` and `new`, in `b`.
 pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     var xb = Buf.init((std.mem.count(u8, old, "\n") + 2) * 4);
     defer xb.free();
@@ -287,12 +272,11 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     w.run();
     const ops = @as([*]align(1) const Op, @ptrCast(ob.items().ptr))[0 .. ob.len / @sizeOf(Op)];
     var f = Facts{};
-    // which rows show: a change, and what is near one (no blank line at the edge of it, in the short form)
     var vb = Buf.init(ops.len + 1);
     defer vb.free();
     const show = vb.extend(ops.len);
     @memset(show, 0);
-    var same: usize = 3; // unchanged rows since the last change
+    var same: usize = 3;
     var total: usize = 0;
     for (ops, 0..) |op, i| {
         f.plus += @intFromBool(op.kind == .add);
@@ -309,14 +293,13 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         }
     }
     for (show) |v| total += v;
-    const limit = if (total <= o.rows +| 4 and o.rows > 0) total else o.rows; // a cut that saves little is none
+    const limit = if (total <= o.rows +| 4 and o.rows > 0) total else o.rows;
     const fresh = old.len == 0;
     var nw: usize = 4;
     var top = o.first + @max(x.n(), y.n());
     while (top >= 10000) : (top /= 10) nw += 1;
-    const at = margin + nw + 3; // number, a space, the sign, a space
+    const at = margin + nw + 3;
     const room = @max(o.cols -| at, 10);
-    // the widest `-` or `+` row that will show gives the tint its width
     var widest: usize = 60;
     var rows: usize = 0;
     for (ops, 0..) |op, i| {
@@ -330,7 +313,7 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     const lang = lex.langOf(o.path);
     var sx = lex.State{};
     var sy = lex.State{};
-    var mx: [2]Mask = undefined; // the marks of a `-` row and of the `+` row that belongs to it
+    var mx: [2]Mask = undefined;
     const Pair = struct { del: usize, add: usize };
     var pairs: [most]Pair = undefined;
     var np: usize = 0;
@@ -355,7 +338,7 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         }
         gap = 0;
         rows += 1;
-        if (op.kind != .same and i >= pair_end) { // a run of changes begins: which rows of it belong together
+        if (op.kind != .same and i >= pair_end) {
             np = 0;
             pair_end = i;
             while (pair_end < ops.len and ops[pair_end].kind != .same) pair_end += 1;

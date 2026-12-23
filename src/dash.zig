@@ -661,8 +661,6 @@ fn fork(src: []const u8, title: []const u8) ?[]const u8 {
     return p;
 }
 
-// ---- drawing ----
-
 const spinner = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
 
 fn bold() []const u8 {
@@ -1331,7 +1329,6 @@ pub fn kidRows(b: *Buf, w: usize, max: usize, nl: []const u8) usize {
     return n;
 }
 
-/// " ◆ TITLE  step 3 · bash make test · 41s · quiet 12s": the times at the end are never cut away.
 fn kidRow(o: *Out, k: *const Kid, w: usize, title_w: usize) void {
     var ib: [600]u8 = undefined;
     const l = &k.info;

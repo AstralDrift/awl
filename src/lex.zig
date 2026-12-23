@@ -1,21 +1,15 @@
-//! One small lexer for the code awl shows (diffs, new files, code blocks): comments, strings, numbers, a
-//! shared list of keywords, calls and types. It only names pieces of a line for look.zig to colour; a
-//! piece it takes for the wrong thing costs a colour, never a character.
 const std = @import("std");
 
 pub const Kind = enum { plain, comment, string, number, keyword, call, type };
 
-/// What goes on from one line to the next.
 pub const State = struct { triple: u8 = 0, block: bool = false };
 
-/// How a language writes comments. 0: a text awl knows no language for, shown as it is.
 pub const Lang = packed struct(u8) { hash: bool = false, slash: bool = false, dash: bool = false, known: bool = false, _: u4 = 0 };
 
 const exts = " py1 pyi1 python1 sh1 bash1 zsh1 shell1 console1 fish1 rb1 ruby1 pl1 r1 toml1 yaml1 yml1 ini1 conf1 cfg1 cmake1 mk1 make1 dockerfile1 makefile1 " ++
     "zig2 zon2 c2 h2 cc2 cpp2 hpp2 c++2 cs2 rs2 rust2 go2 js2 jsx2 mjs2 javascript2 ts2 tsx2 typescript2 java2 kt2 kotlin2 swift2 scala2 dart2 proto2 css2 scss2 json2 jsonc2 php3 tf3 nix1 " ++
     "lua4 sql4 hs4 elm4 ada4 ";
 
-/// The language of a path or of a code fence's word.
 pub fn langOf(name: []const u8) Lang {
     const base = std.fs.path.basename(name);
     const dot = std.mem.lastIndexOfScalar(u8, base, '.');
@@ -27,7 +21,7 @@ pub fn langOf(name: []const u8) Lang {
     var i: usize = 0;
     const bits = while (std.mem.indexOfPos(u8, exts, i, b[0 .. l.len + 1])) |at| : (i = at + 1) {
         const d = exts[at + 1 + l.len];
-        if (std.ascii.isDigit(d)) break d - '0'; // (no name in the list goes on with a digit)
+        if (std.ascii.isDigit(d)) break d - '0';
     } else return .{};
     return .{ .hash = bits & 1 != 0, .slash = bits & 2 != 0, .dash = bits & 4 != 0, .known = true };
 }
@@ -49,7 +43,6 @@ fn word(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
 }
 
-/// The bytes of the piece `s` (not empty) starts with, and what it is. `s` goes to the end of its line.
 pub fn next(s: []const u8, lang: Lang, st: *State, kind: *Kind) usize {
     kind.* = .plain;
     if (!lang.known) return s.len;
@@ -90,7 +83,7 @@ pub fn next(s: []const u8, lang: Lang, st: *State, kind: *Kind) usize {
                 return i + 1;
             }
         }
-        return 1; // not closed on this line: an apostrophe, a lifetime
+        return 1;
     }
     if (std.ascii.isDigit(c)) {
         var i: usize = 1;
@@ -105,12 +98,11 @@ pub fn next(s: []const u8, lang: Lang, st: *State, kind: *Kind) usize {
         kind.* = if (among(words, w)) .keyword else if (among(types, w) or std.ascii.isUpper(c)) .type else if (i < s.len and s[i] == '(') .call else .plain;
         return i;
     }
-    var i: usize = 1; // signs and spaces go together
+    var i: usize = 1;
     while (i < s.len and !word(s[i]) and std.mem.indexOfScalar(u8, "\"'`#/-", s[i]) == null) i += 1;
     return i;
 }
 
-/// Runs over a line that is not shown, for what it leaves open.
 pub fn skip(s: []const u8, lang: Lang, st: *State) void {
     if (!lang.known) return;
     var i: usize = 0;

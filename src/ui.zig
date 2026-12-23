@@ -50,12 +50,11 @@ pub fn themeTick() void {
     const p = themePath(&pb) orelse return;
     if (themeStamp(p) == theme_stamp) return;
     loadTheme();
-    askColors(); // the terminal's have changed with it
+    askColors();
 }
 
-/// Ask the terminal for its colours; the answer comes among the keys (look.take).
 pub fn askColors() void {
-    if (color and !oneshot and !quiet and capture == null) sys.writeAll(sys.stdout, look.question()) catch {};
+    if (color and !oneshot and !quiet and capture == null) sys.show(sys.stdout, look.question());
 }
 
 /// Load the active Omarchy theme. Missing file → terminal default colors.
@@ -113,7 +112,6 @@ pub fn plain() []const u8 {
 var ob: [8192]u8 = undefined;
 var on: usize = 0;
 pub var capture: ?*Buf = null; // tests: collect output here instead
-/// The line of prose under way, broken between words (off in full screen, which does that when it draws).
 var prose_line = @import("wrap.zig").Wrap{ .out = &emit };
 fn put(s: []const u8) void {
     const k = if (prose_line.on) prose_line.feed(s) else 0;
@@ -132,7 +130,6 @@ fn emit(s: []const u8) void {
     on += rest.len;
 }
 
-// The display column the output stopped at (a wide character two).
 var out_col: usize = 0;
 var out_esc: enum { none, esc, csi, osc } = .none;
 var out_cp: [4]u8 = undefined;
@@ -174,7 +171,6 @@ fn trackCol(s: []const u8) void {
     };
 }
 
-/// The widths of the rows printed while `row_log` is set.
 pub const RowLog = struct {
     cols: [32]usize = undefined,
     n: usize = 0,
@@ -185,8 +181,6 @@ pub const RowLog = struct {
 };
 pub var row_log: ?*RowLog = null;
 
-/// Set while something above the prompt is still being drawn (the welcome's owl): called once, before
-/// any output that moves the cursor or scrolls, to finish it.
 pub var scene: ?*const fn () void = null;
 pub fn sceneEnd() void {
     const f = scene orelse return;
@@ -194,7 +188,6 @@ pub fn sceneEnd() void {
     f();
 }
 
-/// What is staged goes where output goes now.
 fn stash(fd: sys.fd_t) void {
     const n = on;
     on = 0;
@@ -223,7 +216,7 @@ fn route(fd: sys.fd_t, s: []const u8) void {
     sceneEnd();
     if (step_aside) |f| f();
     floor -|= std.mem.count(u8, s, "\n");
-    sys.writeAll(fd, s) catch {};
+    sys.show(fd, s);
 }
 
 /// The agents view is up while a turn runs: output waits here and is printed when the view
@@ -287,7 +280,7 @@ pub fn hold(on_: bool) void {
         stash(sys.stdout);
         takeDown();
         holding = true;
-        held_out.add(pending.items()); // a row not finished
+        held_out.add(pending.items());
         pending.truncate(0);
         return;
     }
@@ -315,7 +308,6 @@ const look = @import("look.zig");
 const ledger = @import("ledger.zig");
 const Buf = @import("buf.zig").Buf;
 
-/// The colour of a role; "" where the output has none.
 pub fn sty(r: look.Role) []const u8 {
     return if (color) look.on(r, .none, .{}) else "";
 }
@@ -323,8 +315,6 @@ fn styBold(r: look.Role) []const u8 {
     return if (color) look.on(r, .none, .{ .bold = true }) else "";
 }
 
-/// What stands above the place where the next entry goes: one blank row is around a message, an answer and an
-/// entry that shows more than its row, and never two.
 pub const Entry = enum { blank, row, open };
 pub var above: Entry = .blank;
 fn sep(next: Entry) void {
@@ -333,7 +323,6 @@ fn sep(next: Entry) void {
     above = next;
 }
 
-/// A blank row before something that places its own rows.
 pub fn gap() void {
     if (oneshot) return;
     begin();
@@ -387,7 +376,6 @@ fn flush() void {
     stash(if (oneshot) sys.stderr else sys.stdout);
     if (zoned()) frame();
 }
-/// As flush(), for text that streams: at most a frame every `frame_ms`.
 fn paint() void {
     stash(sys.stdout);
     if (screen.on) return requestDraw();
@@ -484,7 +472,6 @@ const Gist = struct {
         p.n -= k;
     }
 
-    /// The newest whole sentence.
     fn newest(g: *const Gist) []const u8 {
         const l = if (g.next.n > 0) &g.next else if (g.said_n > 0) &g.said[(g.said_n - 1) % g.said.len] else &g.part;
         return l.b[0..l.n];
@@ -585,7 +572,7 @@ pub fn newTurn() void {
     over = false;
 }
 var turn_t0: u64 = 0;
-var over = false; // its closing line is printed: no state line under that
+var over = false;
 
 pub fn reasoning(s0: []const u8) void {
     if (oneshot) return;
@@ -604,7 +591,7 @@ pub fn reasoning(s0: []const u8) void {
         thinking = true;
         think_start = thought_t0;
         gist.start();
-        if (started) { // text that is followed by more thinking is not the answer
+        if (started) {
             breakLine();
             settleSaid(.remark);
         }
@@ -739,7 +726,6 @@ fn thinkRoom() usize {
     return @min(think_rows orelse std.math.clamp(h / 6, 3, 8), h -| 8);
 }
 
-/// The sentences shown so far, the newest last, as many as fit: whole ones, two rows each at most.
 fn thoughtRows(b: *Buf, w: usize) void {
     const room = if (think_view == .peek) thinkRoom() else 0;
     if (!thinking or room == 0 or w < 24) return;
@@ -771,7 +757,6 @@ fn thoughtRows(b: *Buf, w: usize) void {
     if (top) b.print("{s}\n", .{reset()});
 }
 
-/// The running command's newest lines, once it has run for a second.
 fn previewRows(b: *Buf, w: usize) void {
     const p = &@import("tools.zig").running;
     const now = sys.nowNs();
@@ -840,7 +825,7 @@ test "thoughtRows: two rows a sentence at most, never wider than asked, under th
     var b = Buf.init(1 << 16);
     defer b.free();
     thoughtRows(&b, 60);
-    try tt.expectEqualStrings(" ► thinking \n", b.items()); // before the first sentence
+    try tt.expectEqualStrings(" ► thinking \n", b.items());
     for ([_][]const u8{ "one is short and fits. ", "two " ** 45 ++ ". ", "three is short and fits. " }, 0..) |x, i| {
         gist.feed(x);
         gist.at = 0;
@@ -857,44 +842,33 @@ test "thoughtRows: two rows a sentence at most, never wider than asked, under th
         b.truncate(0);
         thoughtRows(&b, 60);
     }
-    try tt.expect(std.mem.startsWith(u8, b.items(), " ► thinking three is")); // the older ones made room
+    try tt.expect(std.mem.startsWith(u8, b.items(), " ► thinking three is"));
 }
 
-// The region: while awl works, the rows at the bottom that are drawn again in place. From its top: a row of text not
-// finished yet or a message that may still turn out to be a remark; what runs now; blank rows; the state line; the
-// prompt with what is typed; the status line. What is finished goes above it, in the same write, and is not
-// touched again. The prompt never moves up: rows no longer needed stay blank until something printed takes them.
-var live = false; // it is on the screen
-var live_cells: [128]u16 = undefined; // the columns each row of it has text in
-var live_cur: usize = 0; // the row the cursor is in
-var pending = Buf.init(4 << 20); // printed, not on the screen yet
-pub var floor: usize = 0; // rows from where the next output goes to the last one, as the screen was drawn last
+var live = false;
+var live_cells: [128]u16 = undefined;
+var live_cur: usize = 0;
+var pending = Buf.init(4 << 20);
+pub var floor: usize = 0;
 var live_t0: u64 = 0;
-pub var step_no: usize = 0; // the turn's model request
+pub var step_no: usize = 0;
 pub var draft: []const u8 = ""; // text typed while the agent works (owned by tui)
 pub var queued: usize = 0; // messages waiting for the next step
 pub var draft_changed = false;
 pub var held: []const u8 = ""; // a /command waiting for the turn to end
-/// The prompt's row with the draft, then the status line, into the buffer; returns the cursor's column (set by tui).
 pub var prompt_rows: ?*const fn (*Buf, usize) usize = null;
-/// Called before output that goes straight to the terminal: a prompt waiting for a key steps aside.
 pub var step_aside: ?*const fn () void = null;
 
-/// Output goes out in frames, over the region.
 fn zoned() bool {
     return color and (busy or live) and !oneshot and !quiet and capture == null and !screen.on and !holding;
 }
 
-/// Rows from the region's top to the cursor as the window is now, `cols` wide: a terminal wraps
-/// the rows again when it gets narrower (xterm and the Linux console cut them), and one above its top
-/// edge is out of reach.
 fn liveUp(cols: usize) usize {
     var n: usize = 0;
     for (live_cells[0..@min(live_cur, live_cells.len)]) |c| n += rowsNow(c, cols);
     return @min(if (rewraps == null or rewraps.?) n else live_cur, sys.termRows() -| 1);
 }
 
-/// The rows a row printed with `c` columns takes in a window `cols` wide.
 pub fn rowsNow(c: usize, cols: usize) usize {
     if (rewraps == null) rewraps = sys.getenv("TMUX") != null or (sys.getenv("XTERM_VERSION") == null and !std.mem.eql(u8, sys.getenv("TERM") orelse "", "linux"));
     if (!rewraps.?) return 1;
@@ -919,13 +893,10 @@ test "liveUp: a row wider than the window now takes several" {
     try tt.expectEqual(@as(usize, 2), liveUp(40));
 }
 
-/// The bytes that take what is under the cursor's row less `up` rows off the screen, the cursor at its top.
-/// Never ESC[J from the top left corner: tmux saves such a clear in its history.
 pub fn clearUp(b: *Buf, up: usize) void {
     if (up > 0) b.print("\x1b[{d}A\r\x1b[K\r\n\x1b[J\x1b[A", .{up}) else b.add("\r\x1b[J");
 }
 
-/// The region goes off the screen; what is printed next goes where it was.
 pub fn takeDownIn(b: *Buf) void {
     if (!live) return;
     clearUp(b, liveUp(sys.termCols()));
@@ -936,10 +907,9 @@ pub fn takeDown() void {
     defer b.free();
     if (pending.len > 0 and std.mem.endsWith(u8, pending.items(), "\n")) frame();
     takeDownIn(&b);
-    if (b.len > 0) sys.writeAll(sys.stdout, b.items()) catch {};
+    if (b.len > 0) sys.show(sys.stdout, b.items());
 }
 
-/// The turn is over: all of it is printed. The region stays until the prompt takes its place, in one write.
 pub fn endTurn() void {
     begin();
     retryOver(null);
@@ -961,12 +931,10 @@ pub fn liveStart() void {
     live_t0 = sys.nowNs();
 }
 
-/// What copy on select did ("copied 3 lines"), or the view just chosen: the status line says it until `sel_until` (ns).
 pub var sel_b: [48]u8 = undefined;
 pub var sel_hint: []const u8 = "";
 pub var sel_until: u64 = 0;
 
-/// Called every ~200 ms while waiting, and at once for a key.
 pub fn tick() void {
     if (screen.on and color and !quiet and !holding) return drawNow(); // the timer, the draft, any output held back
     if (zoned()) frame();
@@ -974,8 +942,8 @@ pub fn tick() void {
 
 const frame_ms = 33;
 var last_frame: u64 = 0;
-var zone = Buf.init(1 << 20); // the region's rows
-var zone_size = [2]usize{ 0, 0 }; // the window it was drawn for
+var zone = Buf.init(1 << 20);
+var zone_size = [2]usize{ 0, 0 };
 var zone_was = Buf.init(1 << 20);
 var frame_buf = Buf.init(8 << 20);
 
@@ -985,8 +953,6 @@ fn later() void {
     sys.settle_at = @max(last_frame + frame_ms * std.time.ns_per_ms, sys.nowNs() + 1);
 }
 
-/// What was printed since the last frame and the region under it, in one synchronized write (DEC 2026, ignored where
-/// unsupported). Nothing is written when nothing changed.
 fn frame() void {
     stash(sys.stdout);
     if (sys.settle == &frame) sys.settle_at = 0;
@@ -995,7 +961,7 @@ fn frame() void {
     last_frame = sys.nowNs();
     const h: usize = sys.termRows();
     const w: usize = @as(usize, sys.termCols()) -| 1;
-    if (said_on and std.mem.count(u8, said.items(), "\n") > std.math.clamp(h / 3, 4, 14)) settleSaid(.answer); // long: an answer
+    if (said_on and std.mem.count(u8, said.items(), "\n") > std.math.clamp(h / 3, 4, 14)) settleSaid(.answer);
     const p = pending.items();
     const done = if (std.mem.lastIndexOfScalar(u8, p, '\n')) |i| i + 1 else 0;
     sceneEnd();
@@ -1036,11 +1002,10 @@ fn frame() void {
         o.add("\x1b[0m\x1b[?7l");
         var rows: usize = 0;
         it = std.mem.splitScalar(u8, zone.items(), '\n');
-        const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| (h -| 1); // more than the window holds: its end
-        // a row that is there already is not written again: most seconds change the clock alone
+        const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| (h -| 1);
         var was = std.mem.splitScalar(u8, if (done == 0 and up > 0 and skip == 0 and std.meta.eql(zone_size, .{ h, w })) zone_was.items() else "", '\n');
         zone_size = if (skip == 0) .{ h, w } else .{ 0, 0 };
-        var closed = true; // no colour open from the row above
+        var closed = true;
         var i: usize = 0;
         while (it.next()) |r| : (i += 1) {
             if (i < skip) continue;
@@ -1048,7 +1013,7 @@ fn frame() void {
             const ends = std.mem.endsWith(u8, r, "0m");
             const own = ends or std.mem.indexOfScalar(u8, r, 0x1b) == null;
             const old = was.next();
-            if (!closed or !own or old == null or it.peek() == null or !std.mem.eql(u8, r, old.?)) { // the last one always: what is under the cursor goes
+            if (!closed or !own or old == null or it.peek() == null or !std.mem.eql(u8, r, old.?)) {
                 o.add(r);
                 o.add("\x1b[K");
             }
@@ -1064,13 +1029,11 @@ fn frame() void {
         floor = rows;
     } else o.add(zone.items());
     o.add("\x1b[?2026l");
-    sys.writeAll(sys.stdout, o.items()) catch {};
+    sys.show(sys.stdout, o.items());
     std.mem.copyForwards(u8, p[0 .. p.len - done], p[done..]);
     pending.truncate(if (busy) p.len - done else 0);
 }
 
-/// What runs, the state line, the prompt and the status line, at least `rows` rows with what `b` has already
-/// (`open`: a blank row belongs under that). Returns the cursor's row and column.
 pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
     const at = b.len;
     if (open or above == .open or (question != null and above == .row)) b.byte('\n');
@@ -1096,7 +1059,6 @@ pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
     return .{ first + @intFromBool(prompt_rows != null), col };
 }
 
-/// What runs now, each row ended.
 fn stage(b: *Buf, w: usize) void {
     if (question) |*q| return askBlock(b, q, w);
     if (retry) |*r| {
@@ -1134,7 +1096,6 @@ fn stage(b: *Buf, w: usize) void {
     panel(b, w);
 }
 
-/// "WORKING  step 3 · …  ━━━  41s": what the turn does, in a word, what waits, and its time so far.
 fn stateLine(b: *Buf, w: usize) void {
     var l = Buf.init(4096);
     defer l.free();
@@ -1160,7 +1121,7 @@ fn stateLine(b: *Buf, w: usize) void {
         }
         const p = &@import("tools.zig").running;
         if (p.on and p.last > 0 and now -| p.last >= 10 * std.time.ns_per_s) l.print(" · last output {d}s ago", .{(now - p.last) / std.time.ns_per_s});
-        if (tbl.len > 0) l.print(" · table, {d} rows", .{std.mem.count(u8, tbl.items(), "\n") -| 2}); // printed when it is whole: its columns depend on every row
+        if (tbl.len > 0) l.print(" · table, {d} rows", .{std.mem.count(u8, tbl.items(), "\n") -| 2});
     }
     if (plan_hidden and plan_n > 0) {
         const c = planCounts();
@@ -1176,7 +1137,6 @@ fn stateLine(b: *Buf, w: usize) void {
     ruled(b, @min(ledger.measure(w + 1), @as(usize, if (sys.termRows() > 8) 103 else 40)), word, role, true, if (s.len > 0) s[" · ".len..] else "", role, "━", time);
 }
 
-/// A chip or a word, what belongs to it, a rule and a time.
 fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about: []const u8, rule: look.Role, dash: []const u8, time: []const u8) void {
     var l = Buf.init(4096);
     defer l.free();
@@ -1192,15 +1152,13 @@ fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about
     b.print("{s}{s}", .{ time, reset() });
 }
 
-// A model request that failed and is made again.
 const Retry = struct { why_b: [160]u8 = undefined, why_n: usize = 0, try_no: usize, of: usize, until: u64, t0: u64, dropped: bool };
 var retry: ?Retry = null;
 
-/// The request failed because of `why`; the next try (`no` of `of`) is in `ms`. What there was of the reply is dropped.
 pub fn retrying(why: []const u8, no: usize, of: usize, ms: u64) void {
     const some = started;
     closeMessage();
-    const seen = some and !said_on; // part of it is printed for good
+    const seen = some and !said_on;
     settleSaid(.dropped);
     var r = Retry{ .try_no = no, .of = of, .until = sys.nowNs() + ms * std.time.ns_per_ms, .t0 = if (retry) |x| x.t0 else sys.nowNs(), .dropped = seen or if (retry) |x| x.dropped else false };
     const t = cut(why, r.why_b.len);
@@ -1210,7 +1168,6 @@ pub fn retrying(why: []const u8, no: usize, of: usize, ms: u64) void {
     flush();
 }
 
-/// It has answered, or not in the end; null: nobody waits for it any more.
 pub fn retryOver(ok: ?bool) void {
     const r = retry orelse return;
     retry = null;
@@ -1221,12 +1178,10 @@ pub fn retryOver(ok: ?bool) void {
     printRow(.{ .mark = "!", .role = .you, .verb = "model", .text = r.why_b[0..r.why_n], .result = &.{.{ .s = res catch "" }}, .ms = (sys.nowNs() - r.t0) / std.time.ns_per_ms });
 }
 
-// A message as it streams: until it is known to be the answer it is kept in the region, and one that a call
-// follows is printed as a remark, without the answer's mark.
 var said = Buf.init(1 << 20);
 var said_on = false;
-var said_end = false; // its text is whole
-var said_mark: usize = 0; // full screen: the lines before it
+var said_end = false;
+var said_mark: usize = 0;
 var said_above: Entry = .blank;
 
 fn settleSaid(as: enum { answer, remark, dropped }) void {
@@ -1244,7 +1199,7 @@ fn settleSaid(as: enum { answer, remark, dropped }) void {
     plainMd(reply.items());
     if (whole) closeMessage();
 }
-var remark = false; // the message's text is one
+var remark = false;
 
 /// Display columns of a row: escape sequences take none, a wide character two.
 pub fn cellsOf(s: []const u8) usize {
@@ -1336,7 +1291,7 @@ pub fn showPlan() bool {
     return true;
 }
 
-var plan_asked = false; // the user asked for the list itself
+var plan_asked = false;
 
 /// Forget the checklist (a new conversation).
 pub fn clearPlan() void {
@@ -1420,7 +1375,7 @@ fn endThinking() void {
     bol = true;
     think_c2 = false;
     if (view == .compact and think_view == .off) return; // the timer line showed that it thinks
-    if (ms < 1000 and think_view != .full) return; // nothing to read in it
+    if (ms < 1000 and think_view != .full) return;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
     thought_hinted = thought_hinted or hint;
     if (think_view != .full) sep(.row);
@@ -1432,17 +1387,14 @@ pub var started = false; // has this message printed any text yet
 // The newest assistant text and tool output, kept for /copy and /expand.
 pub var reply = Buf.init(4 << 20);
 
-// What /expand prints: every call's output, and a diff that was cut, the newest ones of the session. One that did
-// not show whole has a number, which its row names.
-const Kept = struct { no: usize, end: usize, styled: bool, answer: bool = false }; // answer: a subagent's, Markdown
+const Kept = struct { no: usize, end: usize, styled: bool, answer: bool = false };
 var kept = Buf.init(4 << 20);
 var kept_at: [64]Kept = undefined;
 var kept_n: usize = 0;
-var kept_no: usize = 0; // the last number given
+var kept_no: usize = 0;
 
-/// Keep `text` for /expand; `styled`: it has awl's own colours. Returns its number when it is `cut`.
 pub fn keepOutput(text: []const u8, styled: bool, cut_: bool) usize {
-    while (kept_n > 0 and (kept_n == kept_at.len or kept.len + text.len > kept.cap)) { // the older half goes
+    while (kept_n > 0 and (kept_n == kept_at.len or kept.len + text.len > kept.cap)) {
         const h = (kept_n + 1) / 2;
         const from = kept_at[h - 1].end;
         const all = kept.items();
@@ -1701,7 +1653,7 @@ var star = false; // one '*' held back: maybe the start of "**"
 var bold = false;
 var code = false; // inside `inline code`
 var heading = false;
-var fence_bare = false; // this line is a ``` with no language after it
+var fence_bare = false;
 
 const Lead = enum { wait, heading, bullet, done, todo, fence, quote, table, text };
 
@@ -1735,7 +1687,7 @@ fn classify(p: []const u8, in_fence: bool) Lead {
 // two spaces between columns, inline markers dropped. Too wide for the terminal: printed as sent.
 var tbl = Buf.init(1 << 20);
 var tline = false; // this line is a table row being collected
-var answer = false; // the next line of text begins the message: it has the mark
+var answer = false;
 
 fn cellWidth(c: []const u8) usize {
     var n = cellsOf(c);
@@ -1753,7 +1705,7 @@ fn flushTable() void {
     defer tbl.reset();
     const text = tbl.items();
     var widths: [16]usize = .{0} ** 16;
-    var right: [16]bool = .{false} ** 16; // "---:" under its header
+    var right: [16]bool = .{false} ** 16;
     var ncols: usize = 0;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
@@ -1898,15 +1850,12 @@ fn rawTable(text: []const u8) void {
     put("\n");
 }
 
-/// The line that begins is prose, `indent` in: broken between words at a readable width, here or, in full screen,
-/// when it is drawn. Code, tables and tool output are not: they have the whole width and copy as they are.
 fn prose(indent: []const u8) void {
     if (!color) return;
     if (screen.on) put(screen.prose_mark) else startProse(ledger.measure(sys.termCols()), sys.termCols(), indent);
     put(indent);
 }
 
-/// The space before a line of a message; the first one has the answer's mark in it.
 fn lineStart() void {
     if (answer) {
         answer = false;
@@ -1921,7 +1870,6 @@ fn lineStart() void {
     put(restyled());
 }
 
-/// The style of a message's text where nothing marks it.
 fn restyled() []const u8 {
     return if (!color) "" else look.on(if (heading) .live else if (remark) .text else .strong, .none, .{ .bold = heading or bold });
 }
@@ -1933,7 +1881,6 @@ fn startProse(w: usize, term: usize, indent: []const u8) void {
     prose_line.start(w, term, std.fmt.bufPrint(&S.bar, "{s}{s}│{s} ", .{ indent, sty(.quiet), reset() }) catch "");
 }
 
-/// Lines of awl's own: in the text's column, broken between words at the window's width.
 fn putLines(s: []const u8, role: look.Role, mark: ?[]const u8) void {
     var it = std.mem.splitScalar(u8, s, '\n');
     var first = true;
@@ -1983,7 +1930,7 @@ fn md(c: u8) void {
             put(reset());
         } else if (lead) flushPend();
         endLine();
-        if (!fence_bare) put("\n") else if (fence) { // a fence line takes no row
+        if (!fence_bare) put("\n") else if (fence) {
             const w = std.mem.trim(u8, info[0..info_n], " {.}");
             code_lang = lex.langOf(w[0 .. std.mem.indexOfAny(u8, w, " ,:") orelse w.len]);
         }
@@ -1992,7 +1939,7 @@ fn md(c: u8) void {
         lead = true;
         return;
     }
-    if (fence_bare) { // the rest of a fence line: its language, up to a space
+    if (fence_bare) {
         if (c != '`' and info_n < info.len) {
             info[info_n] = c;
             info_n += 1;
@@ -2048,7 +1995,7 @@ fn md(c: u8) void {
             put(restyled());
             put(" ");
         },
-        .fence => { // no ``` on screen and no row for them: the language colours the code
+        .fence => {
             fence = !fence;
             fence_bare = true;
             code_lang = .{};
@@ -2078,7 +2025,6 @@ fn md(c: u8) void {
     pend_n = 0;
 }
 
-// A line of a code block, held until it is whole: its colours depend on all of it.
 const lex = @import("lex.zig");
 var cline = false;
 var cbuf = Buf.init(64 << 10);
@@ -2206,8 +2152,6 @@ fn endLine() void {
     code = false;
 }
 
-/// A tool call is streaming in: its name and the argument bytes so far, shown in the live rows so a long write
-/// is visibly progressing, not a frozen timer.
 pub fn forming(name: []const u8, bytes: usize) void {
     if (!color or oneshot) return;
     retryOver(true);
@@ -2233,7 +2177,6 @@ pub fn endMessage() void {
     closeMessage();
     if (zoned()) later();
 }
-/// Something else is printed next: a message before it was the answer, or part of one.
 fn begin() void {
     closeMessage();
     settleSaid(.answer);
@@ -2268,17 +2211,15 @@ fn closeMessage() void {
     stash(if (oneshot) sys.stderr else sys.stdout);
 }
 
-// The call under way: its row is printed when it has ended, with what came of it.
 var tool_name: [48]u8 = undefined;
 var tool_name_n: usize = 0;
-var tool_text = Buf.init(1 << 20); // what it is about: the command, the path
+var tool_text = Buf.init(1 << 20);
 var tool_on = false;
 var tool_t0: u64 = 0;
-var calls: usize = 0; // of this turn, and the lines it changed
+var calls: usize = 0;
 var turn_plus: usize = 0;
 var turn_minus: usize = 0;
 
-/// A call starts: what the live area shows of it until its row is printed (`text`: the command, the path).
 pub fn tool(name: []const u8, text: []const u8) void {
     var sb: [160]u8 = undefined;
     const summary = sb[0..cut(text, sb.len).len];
@@ -2308,19 +2249,17 @@ pub fn tool(name: []const u8, text: []const u8) void {
 }
 const redact = @import("redact.zig");
 
-/// The call is a command for the background (tools.zig marks it).
 fn inBack() bool {
     const name = tool_name[0..tool_name_n];
     return (std.mem.eql(u8, name, "bash") or std.mem.eql(u8, name, "agent")) and std.mem.startsWith(u8, tool_text.items(), "&");
 }
 
-/// The verb of the call's row, what it is about, and what the lines of a longer command are.
 fn callRow(b: []u8) ledger.Row {
     const name = tool_name[0..tool_name_n];
     const f = ledger.firstLine(tool_text.items());
     var r = ledger.Row{ .verb = name, .text = f[0] };
     if (f[1] > 0) r.more = std.fmt.bufPrint(b, "and {d} more line{s}", .{ f[1], if (f[1] == 1) "" else "s" }) catch "";
-    if ((std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit")) and std.mem.endsWith(u8, r.text, ")")) { // "(3 changes)": the result says it
+    if ((std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit")) and std.mem.endsWith(u8, r.text, ")")) {
         if (std.mem.lastIndexOf(u8, r.text, " (")) |i| r.text = r.text[0..i];
     } else if (std.mem.eql(u8, name, "bash")) {
         r.verb = if (ledger.isSearch(r.text) and f[1] == 0) "search" else "run";
@@ -2328,12 +2267,11 @@ fn callRow(b: []u8) ledger.Row {
         r.verb = "you ran";
     } else if (std.mem.eql(u8, name, "todo")) {
         r.verb = "plan";
-    } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i]; // an MCP server's tool
+    } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i];
     if (inBack()) r.text = r.text[1..];
     return r;
 }
 
-// What a call changed in a file, drawn when the change is known: the text it is drawn from does not stay.
 const Change = struct { facts: difft.Facts, new: bool, no: usize = 0 };
 const difft = @import("diff.zig");
 var change: ?Change = null;
@@ -2341,16 +2279,14 @@ var change_rows = Buf.init(8 << 20);
 
 fn maxDiff(new: bool, asked: bool) usize {
     if (inFull()) return wide;
-    if (asked) return std.math.clamp(sys.termRows() / 2, 14, 40); // the user decides on it
+    if (asked) return std.math.clamp(sys.termRows() / 2, 14, 40);
     return if (view == .compact) 0 else if (new) 8 else 14;
 }
 
-/// A file goes from `old` to `new` (`old` null: it is made). Both are copied and go through the credential scan:
-/// the lines around a change are not the call's own text. `asked`: a question about it follows.
 pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) void {
     if (oneshot) return;
     const was = old orelse "";
-    const full = 1 << 20; // a longer text: what surrounds the change in it
+    const full = 1 << 20;
     var from: usize = 0;
     var ends: usize = 0;
     if (was.len > full or new.len > full) {
@@ -2379,7 +2315,7 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
     };
     change_rows.truncate(0);
     var c = Change{ .facts = difft.draw(&change_rows, a.items(), b.items(), o), .new = old == null };
-    if (c.facts.hidden > 0 and view != .compact and !(asked and @import("tools.zig").mode == .ask)) { // all of it for /expand
+    if (c.facts.hidden > 0 and view != .compact and !(asked and @import("tools.zig").mode == .ask)) {
         o.rows = wide;
         var whole = Buf.init(16 << 20);
         defer whole.free();
@@ -2389,15 +2325,12 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
     change = c;
 }
 
-/// The change's rows, and how many more there are.
 fn printChange(c: *Change) void {
     if (change_rows.len == 0) return;
     put(change_rows.items());
     if (c.facts.hidden > 0) print("     {s}… {d} more row{s} · /expand {d}{s}\n", .{ sty(.quiet), c.facts.hidden, if (c.facts.hidden == 1) "" else "s", c.no, reset() });
 }
 
-/// A call has ended after `ms`: its row, and of what came of it as much as the view opens. A call that worked has its
-/// row; one that failed the lines that say why; a change its diff. In the detailed views all of it shows.
 pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     if (oneshot) return;
     begin();
@@ -2410,14 +2343,14 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         flush();
     }
     const tools = @import("tools.zig");
-    const head = if (std.mem.startsWith(u8, text, "[background ")) @min(tools.own_at, text.len) else 0; // what ended meanwhile
+    const head = if (std.mem.startsWith(u8, text, "[background ")) @min(tools.own_at, text.len) else 0;
     if (head > 0) background(text[0..head]);
     const name = tool_name[0..tool_name_n];
     const mine = std.mem.eql(u8, name, "!"); // the user's own command
     const bash = std.mem.eql(u8, name, "bash") or mine;
     var mb: [32]u8 = undefined;
     var r = callRow(&mb);
-    r.ms = if (tool_t0 > 0) @min(ms, (sys.nowNs() - tool_t0) / std.time.ns_per_ms) else ms; // without the time a question waited
+    r.ms = if (tool_t0 > 0) @min(ms, (sys.nowNs() - tool_t0) / std.time.ns_per_ms) else ms;
     if (r.verb.len == 0) r.verb = "call";
     if (ok and std.mem.startsWith(u8, text, tools.todo_marker)) {
         setPlan(text);
@@ -2427,9 +2360,9 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     }
     var body = std.mem.trimEnd(u8, text[head..], "\n");
     if (!ok and std.mem.eql(u8, name, "agent")) if (std.mem.lastIndexOf(u8, body, "\n[subagent: ")) |i| {
-        body = std.mem.trimEnd(u8, body[0..i], "\n"); // for the model
+        body = std.mem.trimEnd(u8, body[0..i], "\n");
     };
-    var verdict: []const u8 = ""; // "exit 1"
+    var verdict: []const u8 = "";
     if (bash) if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| {
         if (closing(body[i + 1 ..])) |v| {
             verdict = v;
@@ -2451,11 +2384,11 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         res[0] = .{ .s = if (refused.? == .declined) "you said no" else if (refused.? == .skipped) "stopped" else "not run", .role = .you };
         n = 1;
         r.result = res[0..n];
-        const silent = refused.? != .refused or body.len == 0; // awl's own refusals say why
+        const silent = refused.? != .refused or body.len == 0;
         sep(if (silent) .row else .open);
         printRow(r);
         _ = keepOutput(text, false, false);
-        if (refused.? == .refused) if (change) |*c| printChange(c); // plan mode: what it wanted to do
+        if (refused.? == .refused) if (change) |*c| printChange(c);
         if (!silent) outLine(body[0 .. std.mem.indexOfScalar(u8, body, '\n') orelse body.len], .text, false);
         return;
     }
@@ -2496,7 +2429,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         res[0] = .{ .s = resultOf(name, body, total, &rb) };
         n = @intFromBool(res[0].s.len > 0);
     }
-    if (view == .behind) { // what the model gets of it
+    if (view == .behind) {
         const S = struct {
             var b: [48]u8 = undefined;
         };
@@ -2505,7 +2438,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     }
     r.result = res[0..n];
 
-    const whole = r.more.len > 0 and inFull(); // a command of several lines
+    const whole = r.more.len > 0 and inFull();
     var open = whole or (inFull() and total > 0) or (!ok and !none) or (mine and total > 0);
     if (change != null) open = whole or change_rows.len > 0 else if (ok and notices(body) > 0) open = true;
     sep(if (open) .open else .row);
@@ -2530,7 +2463,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         while (it.next()) |l| if (total > 0) outLine(l, if (ok) .quiet else .text, false);
         return;
     }
-    if (ok and !mine) { // what awl says of background work
+    if (ok and !mine) {
         _ = keepOutput(text, false, false);
         var it = std.mem.splitScalar(u8, body, '\n');
         while (it.next()) |l| if (notice(l)) {
@@ -2546,7 +2479,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         return;
     }
     var shown: usize = 0;
-    if (mine) { // the end of what the user's command printed
+    if (mine) {
         const most = std.math.clamp(sys.termRows() / 3, 8, 20);
         shown = @min(total, most);
         if (total > shown) more(shown, total, keepOutput(text, false, true)) else _ = keepOutput(text, false, false);
@@ -2567,7 +2500,6 @@ fn more(shown: usize, total: usize, no: usize) void {
     print("     {s}{d} of {d} lines · /expand {d}{s}\n", .{ sty(.quiet), shown, total, no, reset() });
 }
 
-/// A line of output under its row; `command`: what it holds stays readable.
 fn outLine(l: []const u8, role: look.Role, command: bool) void {
     const w = if (inFull()) wide else width() -| ledger.quote;
     put("     ");
@@ -2577,7 +2509,6 @@ fn outLine(l: []const u8, role: look.Role, command: bool) void {
     put("\n");
 }
 
-/// What awl adds to an output about background work and the sandbox.
 fn notice(l: []const u8) bool {
     for ([_][]const u8{ "[background ", "[still running after", "[a process it started", "[sandbox stopped", "[awl " }) |x| if (std.mem.startsWith(u8, l, x)) return true;
     return false;
@@ -2589,7 +2520,6 @@ fn notices(body: []const u8) usize {
     return n;
 }
 
-/// "[exit 1]" and "[timed out after 9 s; ...]" as a row says them.
 fn closing(l: []const u8) ?[]const u8 {
     if (l.len < 3 or l[0] != '[' or l[l.len - 1] != ']') return null;
     if (std.mem.startsWith(u8, l, "[exit ")) return l[1 .. l.len - 1];
@@ -2597,7 +2527,6 @@ fn closing(l: []const u8) ?[]const u8 {
     return null;
 }
 
-/// What came of a call that worked, in a few words.
 fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u8 {
     if (total == 0) return "";
     const tail = body[if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| i + 1 else 0..];
@@ -2609,7 +2538,7 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
             return std.fmt.bufPrint(b, "{s} {s} in the background", .{ k, body[h.len..][0 .. std.mem.indexOfAny(u8, body[h.len..], " ;") orelse 0] }) catch "";
     }
     if (std.mem.eql(u8, name, "read")) if (std.mem.startsWith(u8, tail, "[lines ")) return tail[1 .. std.mem.indexOfAny(u8, tail, ";]") orelse tail.len];
-    if (std.mem.eql(u8, name, "bash") and !notice(tail) and tail.len > 0 and tail.len <= 64) { // short enough: the last line itself
+    if (std.mem.eql(u8, name, "bash") and !notice(tail) and tail.len > 0 and tail.len <= 64) {
         const n = plainText(b, tail);
         const s = std.mem.trim(u8, b[0..n], " =-");
         if (s.len > 0 and cellsOf(s) <= 32 and !ledger.isSearch(ledger.firstLine(tool_text.items())[0])) return s;
@@ -2617,7 +2546,6 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
     return std.fmt.bufPrint(b, "{d} line{s}", .{ total, if (total == 1) "" else "s" }) catch "";
 }
 
-/// The last line of a subagent's result is a note for the model; a person sees what it used.
 fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, l, "[subagent: ")) return null;
     var n: [3]u64 = undefined;
@@ -2625,15 +2553,13 @@ fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
     for ([_][]const u8{ "requests", "tokens", "out" }, 0..) |word, i| {
         n[i] = std.fmt.parseInt(u64, it.next() orelse return null, 10) catch return null;
         if (!std.mem.eql(u8, it.next() orelse return null, word)) return null;
-        if (i == 1) _ = it.next(); // "in"
+        if (i == 1) _ = it.next();
     }
     var tb: [2][16]u8 = undefined;
     const tokens = @import("agent.zig").fmtTokens;
     return std.fmt.bufPrint(b, "{d} request{s} · ↑{s} ↓{s}", .{ n[0], if (n[0] == 1) "" else "s", tokens(n[1], &tb[0]), tokens(n[2], &tb[1]) }) catch null;
 }
 
-/// What tools.reapJobs tells the model of background work that ended, for a person: a row each. An agent's answer is
-/// behind /expand.
 pub fn background(text: []const u8) void {
     if (oneshot) return note("{s}", .{text});
     begin();
@@ -2642,7 +2568,7 @@ pub fn background(text: []const u8) void {
     while (std.mem.trim(u8, rest, "\n").len > 0) {
         rest = std.mem.trimStart(u8, rest, "\n");
         const agent = std.mem.startsWith(u8, rest, "[background agent ");
-        const next = std.mem.indexOf(u8, rest[1..], "\n[background "); // the next one
+        const next = std.mem.indexOf(u8, rest[1..], "\n[background ");
         const one = rest[0..if (next) |i| i + 1 else rest.len];
         rest = rest[one.len..];
         const known = agent or std.mem.startsWith(u8, one, "[background job ");
@@ -2664,7 +2590,7 @@ pub fn background(text: []const u8) void {
         var rb: [32]u8 = undefined;
         var xb: [64]u8 = undefined;
         const what = one[open + 2 .. at];
-        const x = xb[0..@min(what.len - (if (what.len < 60) 0 else redact.edge(what)), xb.len)]; // it is cut at 60 bytes: no half of a key
+        const x = xb[0..@min(what.len - (if (what.len < 60) 0 else redact.edge(what)), xb.len)];
         @memcpy(x, what[0..x.len]);
         const job = if (agent) null else @import("tools.zig").pastJob(id);
         const bad = how == 4 or exit != 0;
@@ -2734,8 +2660,6 @@ fn cut(s: []const u8, w: usize) []const u8 {
 
 pub const End = enum { done, stopped, failed, steps, deadline, budget };
 
-/// The line that closes a turn: how it ended, its calls, what it changed (files), and its time. `extra` (the
-/// context, the tokens) shows in the last view.
 pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
     if (oneshot) return;
     begin();
@@ -2769,7 +2693,6 @@ pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
     flush();
 }
 
-/// Ctrl-C: the closing line says it; `awl -p` has none.
 pub fn interrupted() void {
     if (oneshot) note("interrupted", .{});
 }
@@ -2837,7 +2760,6 @@ pub fn lastCodeBlock(s: []const u8) ?[]const u8 {
     return found;
 }
 
-/// Print output number `no` in full; 0: the newest.
 pub fn expand(no: usize) void {
     if (kept_n == 0) return note("no tool output yet", .{});
     var i = kept_n - 1;
@@ -2847,7 +2769,7 @@ pub fn expand(no: usize) void {
     if (t.len == 0) return note("(no output)", .{});
     sep(.open);
     if (kept_at[i].answer and color) {
-        const note_at = std.mem.lastIndexOf(u8, t, "\n[subagent: ") orelse t.len; // for the model
+        const note_at = std.mem.lastIndexOf(u8, t, "\n[subagent: ") orelse t.len;
         remark = true;
         plainMd(t[0..note_at]);
         closeMessage();
@@ -2971,9 +2893,8 @@ pub fn askRows(out: *Buf, s: []const u8, w: usize) usize {
     return r.n;
 }
 
-/// askRows, printed under the call's row. Returns the number of rows.
 fn askText(text: []const u8) usize {
-    var b = Buf.init(text.len * 16 + 4096); // a byte takes at most a row or an escape
+    var b = Buf.init(text.len * 16 + 4096);
     defer b.free();
     const n = askRows(&b, text, width() -| 5);
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, b.items(), "\n"), '\n');
@@ -2985,22 +2906,19 @@ fn askText(text: []const u8) usize {
     return n;
 }
 
-/// An approval question: what is asked, why, and the keys that answer it. In the region, in place of what runs; it
-/// leaves no row of its own, the call's row says what came of it.
 pub const Question = struct {
-    text: []const u8, // the command, the path: all of it shows
+    text: []const u8,
     why: []const u8 = "",
     keys: []const [2][]const u8 = &.{},
     hint: []const u8 = "",
     t0: u64 = 0,
-    w: usize = 0, // the width its rows were made for
+    w: usize = 0,
 };
 var question: ?Question = null;
-var ask_rows = Buf.init(1 << 20); // the rows over its keys
-var ask_tall = false; // they do not fit in the window: printed, to scroll through
+var ask_rows = Buf.init(1 << 20);
+var ask_tall = false;
 var ask_col: usize = 0;
 
-/// Get it ready; one taller than the window is printed, to scroll through.
 pub fn ask(q: Question) void {
     begin();
     next_ask = q;
@@ -3012,7 +2930,6 @@ pub fn ask(q: Question) void {
     flush();
 }
 var next_ask: Question = undefined;
-/// Now it can be answered.
 pub fn askKeys() void {
     question = next_ask;
     if (screen.on) drawNow() else flush();
@@ -3023,12 +2940,11 @@ pub fn askHint(s: []const u8) void {
 }
 pub fn answered() void {
     question = null;
-    change = null; // drawn again when it is made
+    change = null;
     tool_t0 = sys.nowNs();
     flush();
 }
 
-/// The bar and `s` on the question's tint, as wide as its other rows.
 fn askRow(b: *Buf, s: []const u8, role: look.Role, tint: look.Tint, w: usize) void {
     b.print("{s}▌{s}", .{ look.on(.you, tint, .{}), look.on(role, tint, .{ .bold = tint == .ask_head }) });
     b.add(s);
@@ -3045,7 +2961,7 @@ fn askMake(q: *Question, w: usize) void {
     var kb = Buf.init(q.text.len + 1);
     defer kb.free();
     kb.add(q.text);
-    if (redact.on) kb.truncate(redact.scan(kb.items()).len); // a key is named as one, not shown
+    if (redact.on) kb.truncate(redact.scan(kb.items()).len);
     const text = kb.items();
     const plain_ = std.mem.indexOfScalar(u8, text, '\n') == null and plainAscii(text) and cellsOf(text) <= room;
     var tb: [512]u8 = undefined;
@@ -3071,7 +2987,7 @@ fn askMake(q: *Question, w: usize) void {
             var xb: [600]u8 = undefined;
             askRow(b, std.fmt.bufPrint(&xb, "  {s}", .{text}) catch text, .strong, .ask, w);
         } else {
-            var x = Buf.init(text.len * 16 + 4096); // a byte takes at most a row or an escape
+            var x = Buf.init(text.len * 16 + 4096);
             defer x.free();
             _ = askRows(&x, text, room);
             var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, x.items(), "\n"), '\n');
@@ -3125,8 +3041,6 @@ fn askBlock(b: *Buf, q: *Question, w: usize) void {
     askRow(b, l.items(), .text, .ask, w);
 }
 
-/// A message of the user's, where the model receives it: behind a bar, on a soft tint as wide as its text. A
-/// /command or !command keeps the prompt's own look.
 pub fn userEcho(text0: []const u8) void {
     begin();
     if (above != .blank) put("\n");
@@ -3196,7 +3110,6 @@ pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
     flush();
 }
 
-/// Something the user should see happened: a retry, a limit.
 pub fn warn(comptime f: []const u8, a: anytype) void {
     begin();
     if (oneshot) return note(f, a);
@@ -3220,7 +3133,7 @@ fn render(f: anytype, args: anytype) ![]const u8 {
     capture = &S.b;
     defer capture = null;
     @call(.auto, f, args);
-    if (prose_line.on) prose_line.flush(); // the word under way, which waits for its end
+    if (prose_line.on) prose_line.flush();
     prose_line.on = false;
     flush();
     return S.b.items();

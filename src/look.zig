@@ -1,34 +1,28 @@
-//! How awl looks: every colour by the role it has, and nothing else decides one. A role on a tint is one whole
-//! SGR sequence that starts with a reset, so a piece of text never depends on what was set before it.
-//! The shades come from the terminal: its background and foreground (OSC 10 and 11, asked once at the start and
-//! answered while the prompt is already in use) and the hues of the Omarchy theme or of its palette (OSC 4).
-//! Without an answer, or without truecolor, the 16 colours of the terminal; under NO_COLOR bold and dim alone.
 const std = @import("std");
 const sys = @import("sys.zig");
 
 pub const Role = enum {
-    text, // what awl did it to, remarks
-    strong, // the answer, the user's words
-    quiet, // verbs, results, times
-    faint, // rules, old line numbers
-    live, // awl, what runs
-    ok, // passed, added
-    bad, // failed, removed
-    you, // waits for the user
+    text,
+    strong,
+    quiet,
+    faint,
+    live,
+    ok,
+    bad,
+    you,
     keyword,
     call,
     type,
     string,
     number,
     comment,
-    code, // `code` in an answer
+    code,
 };
 pub const Tint = enum { none, user, add, add_word, del, del_word, ask, ask_head, cap };
 pub const Rgb = [3]u8;
 
-/// What the terminal can do. `sixteen` until it has said what its background is.
 pub const Depth = enum { mono, sixteen, full };
-pub var mono = false; // NO_COLOR
+pub var mono = false;
 pub fn depth() Depth {
     return if (mono) .mono else if (truecolor and bg != null) .full else .sixteen;
 }
@@ -38,16 +32,15 @@ var bg: ?Rgb = null;
 var fg: Rgb = .{ 200, 200, 200 };
 const Hue = enum { red, green, yellow, blue, magenta, cyan };
 var hues = [6]Rgb{ .{ 224, 90, 100 }, .{ 120, 180, 90 }, .{ 210, 160, 80 }, .{ 90, 140, 230 }, .{ 170, 130, 220 }, .{ 60, 160, 180 } };
-var themed = [_]bool{false} ** 6; // the theme file named it: the palette does not change it
+var themed = [_]bool{false} ** 6;
 
 pub fn dark() bool {
     return if (bg) |b| lum(b) < 0.18 else true;
 }
 
-/// A colour of the theme file ("accent", "red", ...).
 pub fn theme(name: []const u8, c: Rgb) void {
     const h: Hue = if (std.mem.eql(u8, name, "accent")) .blue else std.meta.stringToEnum(Hue, name) orelse return;
-    if (h == .blue and name[0] != 'a') return; // the accent stands for it
+    if (h == .blue and name[0] != 'a') return;
     hues[@intFromEnum(h)] = c;
     themed[@intFromEnum(h)] = true;
 }
@@ -56,7 +49,7 @@ fn lum(c: Rgb) f32 {
     var l: f32 = 0;
     for (c, [_]f32{ 0.2126, 0.7152, 0.0722 }) |x, w| {
         const v = @as(f32, @floatFromInt(x)) / 255;
-        l += w * v * (v * (v * 0.305306011 + 0.682171111) + 0.012522878); // sRGB to linear, near enough
+        l += w * v * (v * (v * 0.305306011 + 0.682171111) + 0.012522878);
     }
     return l;
 }
@@ -65,13 +58,11 @@ pub fn contrast(a: Rgb, b: Rgb) f32 {
     const y = lum(b) + 0.05;
     return @max(x, y) / @min(x, y);
 }
-/// `t` 256ths of the way from `a` to `b`.
 fn mix(a: Rgb, b: Rgb, t: u32) Rgb {
     var o: Rgb = undefined;
     for (&o, a, b) |*x, p, q| x.* = @intCast((@as(u32, p) * (256 - t) + @as(u32, q) * t) >> 8);
     return o;
 }
-/// `c` moved towards white or black until it stands out from `on` enough.
 fn toward(c: Rgb, back: Rgb, want: f32) Rgb {
     const end: Rgb = @splat(if (lum(back) < 0.18) 255 else 0);
     var t: u32 = 0;
@@ -81,7 +72,6 @@ fn toward(c: Rgb, back: Rgb, want: f32) Rgb {
     }
     return end;
 }
-/// `c` faded into `on` as far as `want` allows.
 fn faded(c: Rgb, back: Rgb, want: f32) Rgb {
     if (contrast(c, back) < want) return toward(c, back, want);
     var t: u32 = 8;
@@ -131,7 +121,6 @@ fn roleRgb(r: Role, back: Rgb) Rgb {
 
 pub const Style = struct { bold: bool = false, under: bool = false, italic: bool = false };
 
-/// Set role `r` on tint `t`. Good until the 16th call after this one.
 pub fn on(r: Role, t: Tint, st: Style) []const u8 {
     const S = struct {
         var b: [16][72]u8 = undefined;
@@ -139,7 +128,7 @@ pub fn on(r: Role, t: Tint, st: Style) []const u8 {
     };
     S.i = (S.i + 1) % S.b.len;
     var w = std.Io.Writer.fixed(&S.b[S.i]);
-    write(&w, r, t, st) catch {};
+    write(&w, r, t, st) catch return "";
     return w.buffered();
 }
 
@@ -157,7 +146,7 @@ fn write(w: *std.Io.Writer, r: Role, t: Tint, st: Style) !void {
         },
         .sixteen => try w.writeAll(switch (r) {
             .text, .strong, .call, .type => "",
-            .quiet, .comment, .faint => if (dark()) ";2" else "", // dim on white is not readable
+            .quiet, .comment, .faint => if (dark()) ";2" else "",
             .live => ";34",
             .ok => ";32",
             .bad => ";31",
@@ -178,7 +167,6 @@ fn write(w: *std.Io.Writer, r: Role, t: Tint, st: Style) !void {
     try w.writeByte('m');
 }
 
-/// A word on role `r`'s own colour: the state of a turn.
 pub fn chip(r: Role) []const u8 {
     const S = struct {
         var b: [72]u8 = undefined;
@@ -189,19 +177,15 @@ pub fn chip(r: Role) []const u8 {
     return std.fmt.bufPrint(&S.b, "\x1b[0;1;38;2;{d};{d};{d};48;2;{d};{d};{d}m", .{ c[0], c[1], c[2], back[0], back[1], back[2] }) catch "";
 }
 
-/// Whether a tint shows as one: a row is then filled to its block's width.
 pub fn tinted(t: Tint) bool {
     return t != .none and depth() == .full;
 }
 
-// ---- asking the terminal ----
-
-const ask = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c"; // every terminal answers the last
+const ask = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c";
 pub var waiting = false;
-var part: [96]u8 = undefined; // an answer cut in two by a read
+var part: [96]u8 = undefined;
 var part_n: usize = 0;
 
-/// What to write to the terminal at the start ("" when there is no use in asking).
 pub fn question() []const u8 {
     const ct = sys.getenv("COLORTERM") orelse "";
     const term = sys.getenv("TERM") orelse "";
@@ -214,12 +198,10 @@ pub fn question() []const u8 {
     return ask;
 }
 
-/// Takes the terminal's answers out of what was read from it into `b`; returns what is left: the user's keys.
-/// An answer that has only begun is kept for the next read.
 pub fn take(b: []u8, n0: usize) usize {
     if (!waiting) return n0;
     var n = n0;
-    if (part_n > 0) { // the rest of one that had begun
+    if (part_n > 0) {
         const k = @min(b.len - n, part_n);
         std.mem.copyBackwards(u8, b[k .. n + k], b[0..n]);
         @memcpy(b[0..k], part[0..k]);
@@ -230,7 +212,7 @@ pub fn take(b: []u8, n0: usize) usize {
     while (std.mem.indexOfScalarPos(u8, b[0..n], i, 0x1b)) |a| {
         const s = b[a..n];
         const end = answer(s) orelse {
-            if (s.len > part.len) return n; // not one after all
+            if (s.len > part.len) return n;
             @memcpy(part[0..s.len], s);
             part_n = s.len;
             return a;
@@ -247,9 +229,8 @@ pub fn take(b: []u8, n0: usize) usize {
     return n;
 }
 
-/// The length of the answer `s` starts with, learned from; 0: it is something else; null: it may go on.
 fn answer(s: []const u8) ?usize {
-    if (s.len < 2) return 0; // a lone Esc is the key
+    if (s.len < 2) return 0;
     if (s[1] == '[') {
         if (s.len > 2 and s[2] != '?') return 0;
         if (s.len == 2) return 0;
@@ -292,7 +273,6 @@ fn learn(s: []const u8) void {
     }
 }
 
-/// Tests: as if the terminal had answered, or not.
 pub fn pretend(b: ?Rgb, f: Rgb) void {
     truecolor = b != null;
     bg = b;

@@ -34,7 +34,6 @@ fn notSaved() void {
     ui.note("this conversation is not being saved: awl cannot write {s} (no permission, or the disk is full); awl log and -c will not have it", .{if (session.path.len > 0) session.path else "a session file (no HOME)"});
 }
 
-/// The first lines of `awl -h`.
 const about =
     \\awl is a coding agent for the Linux terminal. By default it runs commands in a sandbox.
     \\
@@ -358,7 +357,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         return 0;
     }
     var model_b: [256]u8 = undefined;
-    if (sys.isatty(sys.stderr)) { // a server that does not answer takes up to 15 s: say so after one
+    if (sys.isatty(sys.stderr)) {
         sys.settle = &slowServer;
         sys.settle_at = sys.nowNs() + std.time.ns_per_s;
     }
@@ -618,7 +617,6 @@ noinline fn sandboxGate(json: bool) void {
     sys.exit(2);
 }
 
-/// No model to use at start: whether a server is there decides what to do about it.
 fn noModel(no_server: bool) noreturn {
     const host = agent.cfg.url.host;
     var pb: [512]u8 = undefined;
@@ -629,9 +627,7 @@ fn noModel(no_server: bool) noreturn {
 
 fn slowServer() void {
     sys.settle_at = 0;
-    sys.writeAll(sys.stderr, "waiting for the model server at ") catch {};
-    sys.writeAll(sys.stderr, agent.cfg.url.host) catch {};
-    sys.writeAll(sys.stderr, " (Ctrl-C stops)\n") catch {};
+    for ([_][]const u8{ "waiting for the model server at ", agent.cfg.url.host, " (Ctrl-C stops)\n" }) |s| sys.show(sys.stderr, s);
 }
 
 /// Omarchy Local AI keeps its gateway key here.

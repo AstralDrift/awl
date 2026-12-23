@@ -1,16 +1,13 @@
-//! The rows a turn is printed as: mark, verb, object, result, time, always in the same columns, and which
-//! lines of an output are worth more than its row. Only text goes in and out here; ui.zig prints it.
 const std = @import("std");
 const Buf = @import("buf.zig").Buf;
 const fit = @import("fit.zig");
 const look = @import("look.zig");
 
-pub const margin = 3; // where text starts: the mark is in the second column
-pub const quote = 5; // where output starts
+pub const margin = 3;
+pub const quote = 5;
 const object = 12;
 const time_cols = 7;
 
-/// The columns a row, a rule and a line of prose take at most in a window `w` wide.
 pub fn measure(w: usize) usize {
     return @min(w -| 1, 103);
 }
@@ -18,15 +15,15 @@ pub fn measure(w: usize) usize {
 pub const Part = struct { s: []const u8, role: look.Role = .quiet, bold: bool = false };
 pub const Row = struct {
     mark: []const u8 = "·",
-    role: look.Role = .quiet, // of the mark
+    role: look.Role = .quiet,
     verb: []const u8 = "",
-    text: []const u8 = "", // what it is about: one row of it shows
+    text: []const u8 = "",
     text_role: look.Role = .text,
     italic: bool = false,
-    more: []const u8 = "", // after the text, quiet
+    more: []const u8 = "",
     result: []const Part = &.{},
     ms: ?u64 = null,
-    clock: bool = false, // it still runs: whole seconds
+    clock: bool = false,
     color: bool = true,
 };
 
@@ -34,7 +31,6 @@ fn sgr(b: *Buf, r: Row, role: look.Role, st: look.Style) void {
     if (r.color) b.add(look.on(role, .none, st));
 }
 
-/// One row, without its line end. The result and the time give way before the object loses its last 20 columns.
 pub fn row(b: *Buf, r: Row, w: usize) void {
     const m = measure(w);
     var tb: [16]u8 = undefined;
@@ -42,7 +38,7 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     var res: usize = 0;
     for (r.result) |p| res += fit.cols(p.s);
     const left = object + @as(usize, if (r.verb.len > 8) r.verb.len - 8 else 0);
-    const end = m -| time_cols; // where the result ends
+    const end = m -| time_cols;
     const show_time = m >= left + 20 + time_cols;
     const res_end = if (show_time) end else m;
     const show_res = res > 0 and (res_end >= left + res + 2 + 12 or res_end >= left + res + 2 + fit.cols(r.text));
@@ -83,13 +79,11 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     if (r.color) b.add("\x1b[0m");
 }
 
-/// "9s", "2m05s"; nothing in the first second.
 pub fn clock(b: []u8, s: u64) []const u8 {
     if (s == 0) return "";
     return if (s < 60) std.fmt.bufPrint(b, "{d}s", .{s}) catch "" else secs(b, s * 1000);
 }
 
-/// "0.6s", "14.2s", "2m05s", "1h02m"; nothing under a tenth of a second.
 pub fn secs(b: []u8, ms: u64) []const u8 {
     if (ms < 50) return "";
     if (ms < 59_950) return std.fmt.bufPrint(b, "{d}.{d}s", .{ (ms + 50) / 1000, (ms + 50) % 1000 / 100 }) catch "";
@@ -98,14 +92,12 @@ pub fn secs(b: []u8, ms: u64) []const u8 {
     return std.fmt.bufPrint(b, "{d}h{d:0>2}m", .{ s / 3600, s % 3600 / 60 }) catch "";
 }
 
-/// The first line of a command, and how many follow it.
 pub fn firstLine(s0: []const u8) struct { []const u8, usize } {
     const s = std.mem.trim(u8, s0, " \t\r\n");
     const e = std.mem.indexOfScalar(u8, s, '\n') orelse return .{ s, 0 };
     return .{ std.mem.trimEnd(u8, s[0..e], " \r"), std.mem.count(u8, s[e..], "\n") };
 }
 
-/// A command that only looks for something: a lone rg, grep, find, fd or ls.
 pub fn isSearch(cmd: []const u8) bool {
     if (std.mem.indexOfAny(u8, cmd, ";|&<>`\n") != null or std.mem.indexOf(u8, cmd, "$(") != null) return false;
     const w = cmd[0 .. std.mem.indexOfScalar(u8, cmd, ' ') orelse cmd.len];
@@ -113,17 +105,14 @@ pub fn isSearch(cmd: []const u8) bool {
     return false;
 }
 
-/// A line that says what went wrong.
 fn names(l: []const u8) bool {
-    if (std.mem.startsWith(u8, l, "E  ")) return true; // pytest
+    if (std.mem.startsWith(u8, l, "E  ")) return true;
     for ([_][]const u8{ "error", "fail", "panic", "exception", "fatal", "not found", "no such", "denied", "cannot", "undefined", "refused", "unexpected" }) |x| {
         if (std.ascii.indexOfIgnoreCase(l, x) != null) return true;
     }
     return false;
 }
 
-/// The lines of a failed call's output that show: up to five that name an error, and the last. Without one that
-/// does, the last six. `out` gets their indexes, in order.
 pub fn matter(body: []const u8, out: *[6]usize) []usize {
     var n: usize = 0;
     var i: usize = 0;

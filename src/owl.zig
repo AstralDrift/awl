@@ -1,7 +1,3 @@
-//! The welcome emblem: an owl whose beak is an awl point and whose eyes are two punched
-//! holes, shaded in the ramp " .:-=+*#%@". tui.welcome draws it once on a fresh start in a
-//! terminal with room for it. It climbs the ramp and a shimmer runs down it (~1.6 s) above a prompt
-//! that is already in use (tui.owlTick); then it is text like any other and scrolls away.
 const std = @import("std");
 const ui = @import("ui.zig");
 const Buf = @import("buf.zig").Buf;
@@ -64,8 +60,6 @@ pub fn fits(rows: usize, cols: usize) bool {
     return rows >= h + 13 and cols >= w + indent.len + 2;
 }
 
-/// Row `r` of frame `t` (0 ≤ t < frames; `frames` or more is the finished emblem). A cell climbs the ramp from
-/// blank to its level, the top centre first; then a bright band runs down the owl.
 fn rowAt(b: *Buf, row: *const [w]u8, r: usize, t: usize) void {
     b.add(indent);
     var cur: u8 = 0; // 0 none, 1 muted, 2 accent, 3 bright
@@ -90,7 +84,6 @@ fn rowAt(b: *Buf, row: *const [w]u8, r: usize, t: usize) void {
     b.add(ui.plain());
 }
 
-/// The finished emblem as lines of output.
 pub fn print() void {
     const g = levels();
     var b = Buf.init(4 << 10);
@@ -102,13 +95,11 @@ pub fn print() void {
     }
 }
 
-/// Frame `t` over frame `was`, `up` rows above the cursor, as one update that leaves the cursor where it is.
-/// Only rows that differ are written; nothing at all when none does.
 pub fn paint(b: *Buf, t: usize, was: usize, up: usize) void {
     const g = levels();
     var x = Buf.init(4 << 10);
     defer x.free();
-    var down: usize = 0; // rows passed since the last one written
+    var down: usize = 0;
     var any = false;
     for (&g, 0..) |*row, r| {
         x.truncate(0);
@@ -147,7 +138,7 @@ test "the emblem is symmetric, in the ramp, and packed in half" {
 test "the animation climbs to the art and ends on it; a frame writes only the rows that differ" {
     const saved = ui.color;
     defer ui.color = saved;
-    ui.color = false; // no escapes
+    ui.color = false;
     const g = levels();
     var b = Buf.init(4 << 10);
     defer b.free();
@@ -159,11 +150,11 @@ test "the animation climbs to the art and ends on it; a frame writes only the ro
             if (t == 0) try std.testing.expectEqualStrings(&prev, b.items());
             for (prev, b.items()) |a, c| try std.testing.expect(std.mem.indexOfScalar(u8, ramp, c).? >= std.mem.indexOfScalar(u8, ramp, a).?);
             @memcpy(&prev, b.items());
-            if (t >= reveal - 1) try std.testing.expectEqualStrings(art[r], std.mem.trimEnd(u8, prev[indent.len..], " ")); // done before the shimmer
+            if (t >= reveal - 1) try std.testing.expectEqualStrings(art[r], std.mem.trimEnd(u8, prev[indent.len..], " "));
         }
     }
     b.truncate(0);
-    paint(&b, 1, 0, 20); // only the top centre has begun
+    paint(&b, 1, 0, 20);
     try std.testing.expectEqual(@as(usize, 0), b.len);
     paint(&b, frames, frames - 1, 20);
     try std.testing.expectEqual(@as(usize, 0), b.len);

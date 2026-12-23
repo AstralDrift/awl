@@ -84,7 +84,6 @@ fn isProse(i: usize) bool {
     return std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little) & prose_bit != 0;
 }
 
-/// Where the rows of a line after its first begin: under a list item's text, or behind a quote's bar.
 const Hang = struct { cols: usize = 0, bar: bool = false };
 fn hangOf(l: []const u8, w: usize) Hang {
     var n: usize = 0;
@@ -97,7 +96,7 @@ fn hangOf(l: []const u8, w: usize) Hang {
         }
         if (l[i] == ' ' and word != null) break;
         if (l[i] != ' ' and word == null) word = i;
-        if (word != null and i - word.? > 16) break; // longer than any mark
+        if (word != null and i - word.? > 16) break;
         n += @intFromBool((l[i] & 0xC0) != 0x80);
         i += 1;
     }
@@ -106,7 +105,6 @@ fn hangOf(l: []const u8, w: usize) Hang {
     return if (cols * 2 < @min(w, prose_cols)) .{ .cols = cols, .bar = m == .bar } else .{};
 }
 
-/// The columns before the text of a row on the screen: `hangOf` its line after the first row.
 fn before(s: Slot) Hang {
     return if (s.r.a > 0 and isProse(s.l)) hangOf(line(s.l), sys.termCols()) else .{};
 }
@@ -176,7 +174,6 @@ pub fn feed(s: []const u8) void {
     };
 }
 
-/// Drop the lines from `n` on: a message that is written again.
 pub fn cutTo(n: usize) void {
     if (n >= lineCount()) return;
     if (anchor) |p| if (p.l >= n or head.l >= n) {
@@ -186,7 +183,7 @@ pub fn cutTo(n: usize) void {
     starts.truncate(n * 4);
     cr = false;
     if (n > 0) {
-        text.truncate(text.len -| 1); // the line end that began line n
+        text.truncate(text.len -| 1);
         newLine();
     }
 }
@@ -242,9 +239,6 @@ pub fn toEnd() void {
     moved = 0;
 }
 
-/// Columns a character takes, as today's terminals draw it: 2 for East Asian wide and emoji, 0 for what
-/// joins the character before it. A sign made an emoji by U+FE0F (⚠️) takes the second column there.
-/// An emoji joined from several (👩‍💻) counts as its parts.
 pub fn cells(c: []const u8) usize {
     const cp = std.unicode.utf8Decode(c) catch return 1;
     if (cp < 0x300) return 1;
@@ -286,7 +280,6 @@ test "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty dr
 const Row = struct { a: usize, b: usize, sgr: []const u8 };
 
 /// Split `l` into rows of at most `w` columns, after a space where the row has one.
-/// Escape sequences take no room; a character takes `cells` columns. Rows after the first are `hang` narrower.
 fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
     var n: usize = 0;
     var a: usize = 0;
@@ -703,7 +696,7 @@ test "a list item's and a quote's later rows start under their text; a tab goes 
     defer reset();
     feed(prose_mark ++ "\x1b[90m\u{2022}\x1b[0m one two three four five six\n");
     var wr: [8]Row = undefined;
-    const rs = rowsOf(0, 14, &wr); // 14 columns, then 12
+    const rs = rowsOf(0, 14, &wr);
     try tt.expectEqual(@as(usize, 3), rs.len);
     try tt.expectEqualStrings("three four ", line(0)[rs[1].a..rs[1].b]);
     try tt.expectEqual(Hang{ .cols = 2 }, hangOf(line(0), 80));
