@@ -1,40 +1,718 @@
-/// awl.ui: STUB. The port of src/ui.zig replaces this file (keep `State`, `new_state` and the
-/// signatures below: awl.hooks calls them; CONVENTIONS.md says how).
+/// awl.ui: port of src/ui.zig. Inline terminal output. No alternate screen: the terminal keeps
+/// scrollback. One-shot mode (-p) writes the answer to stdout and everything else to stderr.
+///
+/// SKELETON (sk-ui): the types, `State` and `new_state` in THIS file are final; function bodies
+/// marked `// STUB` are to be ported from the Zig lines their `// zig:` comment names. The module
+/// is cut into six files, all `namespace awl.ui` (the part files never touch `State`):
+///
+///   src/ui.blood       + ui_tests.blood        types, State; theme, colours, the output pipeline   (zig 1-395)
+///   src/ui_think.blood + ui_think_tests.blood  Gist, views, reasoning, thought rows                (zig 396-850, 1512-1532)
+///   src/ui_live.blood  + ui_live_tests.blood   the live region, frames, retry, said, the checklist (zig 852-1510)
+///   src/ui_md.blood    + ui_md_tests.blood     the reply: kept output, sanitizers, markdown-lite   (zig 1534-2380)
+///   src/ui_tool.blood  + ui_tool_tests.blood   tool calls, changes, background rows, status, copy  (zig 2382-2932, 2949-3052)
+///   src/ui_ask.blood   + ui_ask_tests.blood    questions, the user's echo, notes / warnings / errors (zig 2934-2947, 3054-3457)
+///
+/// Parameter style (CONVENTIONS 4.4): what prints takes `mut a: awl.app.App` and needs the OS
+/// (every path ends in `stash` -> `route` -> a hook, a frame or a write). Colour helpers and
+/// read-only row builders take `a: awl.app.App` and return OWNERS. Text functions are pure.
+/// A few helpers take the flags they read instead of the App, so that they can be called with a
+/// view of ui state as their text: `track_col(mut a.ui, ..)`, `rows_over` / `row_bytes` /
+/// `rows_of(rewraps, ..)`, `shorten(a.ui.cwd, ..)`, `call_row(name, text, ..)`.
+///
+/// Differences from Zig (decided here; the part files and other modules rely on them):
+/// - Pairs `x_b` / `x` + `x_n` are ONE field: `ob` (a Buf of cap 8192; Zig `on` is `ob.len()`),
+///   `plan` (Buf, cap 4096), `pend` (cap `pend_cap`), `info`, `link`, `form_name`, `tool_name`
+///   (`Vec<u8>`; the Zig array length is the `*_cap` constant the body tests), `sel_hint` (owner;
+///   `sel_b` is gone: writers say `a.ui.sel_hint = awl.buf.format(..)`).
+/// - `capture: ?*Buf` is `capture_on` + `capture` (an owned Buf); `row_log: ?*RowLog` is
+///   `row_log_on` + `row_log` (tui reads `a.ui.row_log` where Zig read its own `play.under`).
+/// - `retry`, `question`, `change` (`?T`) are `have_x` + a plain field (CONVENTIONS 4.3).
+/// - `draft`, `held`, `cwd` (slices of tui's / main's buffers) are OWNERS here: the writer copies
+///   (`a.ui.held = cmd.to_vec()`, `a.ui.held = Vec.new()` for `""`).
+/// - `scene`, `redraw`, `step_aside`, `prompt_rows` are awl.hooks tags; `later` / `frame` compare
+///   `a.sys.settle == .UiFrame`.
+/// - `prose_line` is a `awl.wrap.Wrap` with `out: .UiEmit`; `put` takes it OUT of `a.ui` around
+///   `feed` (CONVENTIONS 4.6) and `emit` never touches it.
+/// - Statics that only kept a returned slice alive are gone, the functions return owners:
+///   `muted.S.b`, `startProse.S.bar` (the Wrap owns its bar), `outRow.S.b`, `toolOutput.S.b`,
+///   `strip_b` (tests: `strip_sgr` returns a Vec).
+/// - `Gist.said: [64]Line` (16 KB) is a `Vec<GistLine>` written with `awl.zig.put_at`.
+/// - `ticks` (declared, never used in Zig) is kept as a field and never used.
+/// - `Question` / `Key` own their texts (they are stored in `State`): build them with
+///   `Question.init(text)` / `Key.of(key, short, long)`, then set fields / push keys.
+/// - `Change.draw(c, to, ..)` is `change_draw(a, mut to, ..)` on `a.ui.change`; `printChange(c)`
+///   is `print_change(mut a)`.
+/// - `requestFacts(.{..})` takes `awl.ui.RequestFacts` (`in` is `in_`).
+/// - `cellsOf`, `clipCells`, `step`, `rowEnd`, `plainText`, `escapeEnd`, `plainAscii`,
+///   `invisible` forward to awl.width (ported and pinned against Zig there).
 namespace awl.ui
 
+// ---------------------------------------------------------------------------------------------
+// Types (all of ui.zig's, public or not)
+// ---------------------------------------------------------------------------------------------
+
+/// Theme: one SGR sequence (zig 13). `b[0..n]`.
+@derive(Copy)
+pub struct Sgr {
+    pub b: [u8; 24] = [0; 24]
+    pub n: u64 = 0
+}
+
+/// Zig: the anonymous struct `th` (zig 14).
+@derive(Copy)
+pub struct Theme {
+    pub accent: Sgr = Sgr {}
+    pub fg: Sgr = Sgr {}
+    pub red: Sgr = Sgr {}
+    pub green: Sgr = Sgr {}
+    pub yellow: Sgr = Sgr {}
+}
+
+/// Zig: the anonymous enum of `out_esc` (zig 138).
+@derive(Copy, Eq)
+pub enum OutEsc { none, esc, csi, osc }
+
+/// The width of each printed row, for the owl animation (zig 178-185).
+@derive(Copy)
+pub struct RowLog {
+    pub cols: [u64; 32] = [0; 32]
+    pub n: u64 = 0
+}
+
+/// Zig: `Held.half`.
+pub const held_half: u64 = 524288
+
+/// What was printed while held: the first and the newest part of it, ~1 MB in all (zig 234-279).
+pub struct Held {
+    pub head: awl.buf.Buf
+    pub tail: awl.buf.Buf
+    pub total: u64 = 0
+    /// The tail lost its oldest bytes.
+    pub cut: bool = false
+}
+
+/// What the last printed block was: drives the blank lines between blocks (zig 322).
+@derive(Copy, Eq)
+pub enum Entry { blank, row, open }
+
+/// Zig: `Gist.step_ns` (2 s).
+pub const gist_step_ns: u64 = 2000000000
+/// Zig: `Gist.said.len`.
+pub const gist_said_cap: u64 = 64
+
+/// Zig: `Gist.Line`. `b[0..n]`.
+@derive(Copy)
+pub struct GistLine {
+    pub b: [u8; 240] = [0; 240]
+    pub n: u64 = 0
+}
+
+/// `peek`: whole sentences of the reasoning, one more at most every `gist_step_ns` (zig 407-493).
+pub struct Gist {
+    /// The sentence being written.
+    pub part: GistLine = GistLine {}
+    /// The newest whole one, not shown yet.
+    pub next: GistLine = GistLine {}
+    /// Those shown, in a ring of `gist_said_cap`: slot `i % gist_said_cap`, written with
+    /// `awl.zig.put_at(mut g.said, i % gist_said_cap, line, GistLine {})`; a reader treats a slot
+    /// past `said.len()` as an empty line.
+    pub said: Vec<GistLine>
+    pub said_n: u64 = 0
+    /// When the last one was shown.
+    pub at: u64 = 0
+}
+
+/// How much of the model's reasoning shows (AWL_THINK_VIEW, /think, Ctrl-O) (zig 510).
+@derive(Copy, Eq)
+pub enum ThinkView { off, peek, full }
+
+/// How much of the work shows (AWL_VIEW, /view, Ctrl-O) (zig 515).
+@derive(Copy, Eq)
+pub enum View { compact, normal, detailed, behind }
+
+/// Zig: the element of `thought_ends` (zig 557).
+@derive(Copy)
+pub struct ThoughtEnd {
+    pub end: u64 = 0
+    pub ms: u64 = 0
+}
+
+/// A model request being retried (zig 1304). `why_b[0..why_n]`.
+@derive(Copy)
+pub struct Retry {
+    pub why_b: [u8; 160] = [0; 160]
+    pub why_n: u64 = 0
+    pub try_no: u64 = 0
+    pub of: u64 = 0
+    pub until: u64 = 0
+    pub t0: u64 = 0
+    pub dropped: bool = false
+}
+
+/// Zig: the anonymous enum parameter of `settleSaid` (zig 1336).
+@derive(Copy, Eq)
+pub enum Said { answer, remark, dropped }
+
+/// One stored output of `/expand` (zig 1539).
+@derive(Copy)
+pub struct Kept {
+    pub no: u64 = 0
+    pub end: u64 = 0
+    pub styled: bool = false
+    pub answer: bool = false
+}
+
+/// What a line of the reply starts with (zig 1807).
+@derive(Copy, Eq)
+pub enum Lead { wait, heading, bullet, done, todo, fence, quote, table, text }
+
+/// The change a write / edit makes, drawn with its row (zig 2456-2485).
+pub struct Change {
+    pub path: Vec<u8>
+    pub old: awl.buf.Buf
+    pub new_text: awl.buf.Buf
+    pub masked: awl.buf.Buf
+    pub masked_new: awl.buf.Buf
+    pub first: u64 = 0
+    pub new: bool = false
+    pub asked: bool = false
+    pub for_approval: bool = false
+    pub facts: awl.diff.Facts = awl.diff.Facts {}
+    pub no: u64 = 0
+}
+
+/// How a turn ended (zig 2882).
+@derive(Copy, Eq)
+pub enum End { done, stopped, failed, steps, deadline, budget }
+
+/// One key of a question (zig 3150). Owns its texts.
+pub struct Key {
+    pub key: Vec<u8>
+    pub short: Vec<u8>
+    pub long: Vec<u8>
+}
+
+/// How much room a question's keys take (zig 3151).
+@derive(Copy, Eq)
+pub enum Form { roomy, tight, least, none }
+
+/// An approval question (zig 3152-3165). Owns its texts.
+pub struct Question {
+    pub text: Vec<u8>
+    pub why: Vec<u8>
+    pub once: Vec<Key>
+    pub wider: Vec<Key>
+    pub form: Form = .roomy
+    pub whole: bool = false
+    pub left_out: bool = false
+    pub tall: bool = false
+    pub printed: bool = false
+    pub above: u64 = 0
+    pub hint: Vec<u8>
+    pub t0: u64 = 0
+}
+
+/// Zig: the anonymous struct parameter of `requestFacts` (zig 2855). Views: it lives for the call.
+pub struct RequestFacts {
+    pub purpose: [u8] = ""
+    pub in_: u64 = 0
+    pub cached: u64 = 0
+    pub out: u64 = 0
+    pub estimated: bool = false
+    pub limit: u64 = 0
+    pub ms: u64 = 0
+    pub first_ms: Option<u64> = .None
+    pub last_ms: u64 = 0
+    pub failed: Option<[u8]> = .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------------------------
+
+/// Zig: `ob.len`.
+pub const ob_cap: u64 = 8192
+pub const frame_ms: u64 = 33
+/// 300 ms.
+pub const resize_ns: u64 = 300000000
+/// 150 ms.
+pub const answer_ns: u64 = 150000000
+/// No cut: the terminal wraps it (Zig: maxInt(usize)).
+pub const wide: u64 = 18446744073709551615
+pub const continued: str = "↳ "
+/// Zig: `thought_ends.len`, `kept_at.len`.
+pub const thought_ends_cap: u64 = 128
+pub const kept_at_cap: u64 = 64
+/// Zig: `pend.len`, `info.len`, `link.len`, `form_name.len`, `tool_name.len`, `plan_b.len`.
+pub const pend_cap: u64 = 12
+pub const info_cap: u64 = 24
+pub const link_cap: u64 = 400
+pub const form_name_cap: u64 = 32
+pub const tool_name_cap: u64 = 48
+pub const plan_cap: u64 = 4096
+
+// ---------------------------------------------------------------------------------------------
+// State: every file-level variable of ui.zig, in the Zig order
+// ---------------------------------------------------------------------------------------------
+
 pub struct State {
-    // ui.zig's first file-level variables, pinned because every module reads them (the owner of
-    // the port adds the other ~125).
+    /// Tests.
     pub quiet: bool = false
+    /// stdout is a terminal.
     pub color: bool = false
+    /// NO_COLOR is set: bold and dim stay, hues go.
     pub no_color: bool = false
     pub oneshot: bool = false
+    /// -p --output-format json: the reply goes into the result object, not out as text.
     pub json_out: bool = false
-    pub busy: bool = false
+
+    pub th: Theme = Theme {}
+    /// mtime (ns) of the colors.toml loaded last.
+    pub theme_stamp: i64 = 0
+
+    /// Output is staged here and flushed once per call (Zig: `ob` + `on`; cap `ob_cap`).
+    pub ob: awl.buf.Buf
+    /// Tests: collect output in `capture` instead (Zig: `capture: ?*Buf`).
+    pub capture_on: bool = false
+    pub capture: awl.buf.Buf
+    pub prose_line: awl.wrap.Wrap
+
+    pub out_col: u64 = 0
+    pub out_esc: OutEsc = .none
+    pub out_cp: [u8; 4] = [0; 4]
+    pub out_cp_n: u64 = 0
+    pub out_cp_len: u64 = 1
+    /// Zig: `row_log: ?*RowLog`.
+    pub row_log_on: bool = false
+    pub row_log: RowLog = RowLog {}
+
     pub scene: awl.hooks.UiHook = .None
+    /// The agents view is up while a turn runs: output waits in `held_out`.
+    pub holding: bool = false
+    pub held_out: Held
+
+    pub above: Entry = .blank
+    pub row_buf: awl.buf.Buf
+    /// Full-screen mode: draws the whole screen (set by tui).
     pub redraw: awl.hooks.UiHook = .None
-    pub step_aside: awl.hooks.UiHook = .None
+    /// A turn is running: full-screen mode shows the live area.
+    pub busy: bool = false
+    pub last_draw: u64 = 0
+    pub draw_pending: bool = false
+    pub print_buf: awl.buf.Buf
+
+    // Stream state for one assistant turn.
+    pub bol: bool = true
+    pub fence: bool = false
+    pub ticks: u8 = 0
+    pub thinking: bool = false
+    pub think_start: u64 = 0
+    /// AWL_THINK_ROWS: reasoning rows at most in `peek`; None: from the window's height.
+    pub think_rows: Option<u64> = .None
+    pub gist: Gist
+    pub think_view: ThinkView = .peek
+    pub view: View = .normal
+
+    /// This turn's reasoning, every thought in order, for /think last.
+    pub thoughts: awl.buf.Buf
+    pub thought_ends: [ThoughtEnd; 128] = [ThoughtEnd {}; 128]
+    pub thought_n: u64 = 0
+    pub thought_open: bool = false
+    /// Where the open thought starts in `thoughts`.
+    pub thought_at: u64 = 0
+    pub thought_t0: u64 = 0
+    /// The first folded thought says how to read it.
+    pub thought_hinted: bool = false
+    /// The view was set (AWL_THINK_VIEW, /think): no hint.
+    pub think_chosen: bool = false
+    /// `full` has printed `thoughts` up to here.
+    pub thought_shown: u64 = 0
+    /// `full`: a 0xC2 lead byte waiting to see whether it starts a C1 control.
+    pub think_c2: bool = false
+    pub turn_t0: u64 = 0
+    pub over: bool = false
+
+    // The live region.
+    pub live: bool = false
+    pub live_cur: u64 = 0
+    pub live_col: u64 = 0
+    pub live_size: [u64; 2] = [0; 2]
+    pub live_over: awl.buf.Buf
+    pub scrolled_off: u64 = 0
+    pub pending: awl.buf.Buf
+    pub floor: u64 = 0
+    pub room_above: bool = false
+    pub live_t0: u64 = 0
+    pub step_no: u64 = 0
+    /// Text typed while the agent works (an owned copy; tui writes it).
+    pub draft: Vec<u8>
+    /// Messages waiting for the next step.
+    pub queued: u64 = 0
+    pub draft_changed: bool = false
+    /// A /command waiting for the turn to end (an owned copy; tui writes it).
+    pub held: Vec<u8>
     pub prompt_rows: awl.hooks.PromptRows = .None
+    pub step_aside: awl.hooks.UiHook = .None
+    pub rewraps: Option<bool> = .None
+
+    /// The status-line hint (Zig: `sel_hint`, a slice of `sel_b`).
+    pub sel_hint: Vec<u8>
+    pub sel_until: u64 = 0
+
+    pub last_frame: u64 = 0
+    pub zone: awl.buf.Buf
+    pub zone_size: [u64; 2] = [0; 2]
+    pub cursor_hidden: bool = false
+    pub zone_was: awl.buf.Buf
+    pub frame_buf: awl.buf.Buf
+    pub window: [u64; 2] = [0; 2]
+    pub window_at: u64 = 0
+    pub cursor_at: Option<u64> = .None
+
+    /// Zig: `retry: ?Retry`.
+    pub have_retry: bool = false
+    pub retry: Retry = Retry {}
+
+    // The reply while it streams, held until it is known to be the answer or a remark.
+    pub said: awl.buf.Buf
+    pub said_on: bool = false
+    pub said_end: bool = false
+    pub said_mark: u64 = 0
+    pub said_above: Entry = .blank
+    pub remark: bool = false
+
+    /// The model's checklist, from its latest todo call: one line per item, "[x] text"
+    /// (Zig: `plan_b` + `plan_n`; cap `plan_cap`).
+    pub plan: awl.buf.Buf
+    /// Ctrl-T: the checklist folds into a count on the timer line.
+    pub plan_hidden: bool = false
+    /// The agent tool's subagents running now.
+    pub subs: u64 = 0
+    /// Background agents of this folder running or waiting now.
+    pub bgs: u64 = 0
+    pub plan_asked: bool = false
+
+    /// Has this message printed any text yet.
+    pub started: bool = false
+    /// The newest assistant text and tool output, kept for /copy and /expand.
+    pub reply: awl.buf.Buf
+    pub kept: awl.buf.Buf
+    pub kept_at: [Kept; 64] = [Kept {}; 64]
+    pub kept_n: u64 = 0
+    pub kept_no: u64 = 0
+
+    /// A 0xC2 lead byte waiting to see whether it starts a C1 control.
+    pub held_c2: bool = false
+    pub stdout_tty: Option<bool> = .None
+    /// write_safe: the last piece ended on a 0xC2 lead byte.
+    pub raw_c2: bool = false
+
+    // Markdown-lite.
+    /// Only indentation or a possible marker so far on this line.
+    pub lead: bool = true
+    /// Zig: `pend` + `pend_n` (cap `pend_cap`).
+    pub pend: Vec<u8>
+    /// One '*' held back: maybe the start of "**".
+    pub star: bool = false
+    pub bold: bool = false
+    /// Inside `inline code`.
+    pub code: bool = false
+    pub heading: bool = false
+    pub fence_bare: bool = false
+    pub tbl: awl.buf.Buf
+    /// This line is a table row being collected.
+    pub tline: bool = false
+    pub answer: bool = false
+    pub cline: bool = false
+    pub cbuf: awl.buf.Buf
+    pub code_lang: awl.lex.Lang = awl.lex.Lang {}
+    pub code_state: awl.lex.State = awl.lex.State {}
+    /// Zig: `info` + `info_n` (cap `info_cap`).
+    pub info: Vec<u8>
+    /// Zig: `link` + `link_n` (cap `link_cap`).
+    pub link: Vec<u8>
+    /// Index of "](" in link, 0 while still in the text part.
+    pub link_mid: u64 = 0
+
+    /// Zig: `form_name` + `form_n` (cap `form_name_cap`).
+    pub form_name: Vec<u8>
+    pub form_bytes: u64 = 0
+
+    // The tool call.
+    /// Zig: `tool_name` + `tool_name_n` (cap `tool_name_cap`).
+    pub tool_name: Vec<u8>
+    pub tool_text: awl.buf.Buf
+    pub tool_on: bool = false
+    pub backgrounded: bool = false
+    pub tool_back: bool = false
+    pub tool_mine: bool = false
+    pub tool_t0: u64 = 0
+    pub calls: u64 = 0
+    pub turn_plus: u64 = 0
+    pub turn_minus: u64 = 0
+    /// Zig: `change: ?Change`.
+    pub have_change: bool = false
+    pub change: Change
+    pub change_rows: awl.buf.Buf
+
+    /// Zig: `question: ?Question`.
+    pub have_question: bool = false
+    pub question: Question
+    pub ask_rows: awl.buf.Buf
+    pub next_ask: Question
+
+    /// The project directory: shown as relative paths in tool lines and notes (an owned copy).
+    pub cwd: Vec<u8>
 }
-pub fn new_state() -> State { State {} }
 
-// Hook targets (awl.hooks).
-pub fn tick(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn frame(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn emit(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+pub fn new_state() -> State {
+    State {
+        ob: awl.buf.Buf.init(ob_cap)
+        capture: awl.buf.Buf.init(1 << 16)
+        prose_line: awl.wrap.Wrap.init(.UiEmit)
+        held_out: Held.init()
+        row_buf: awl.buf.Buf.init(64 << 10)
+        print_buf: awl.buf.Buf.init(1 << 20)
+        gist: Gist.init()
+        thoughts: awl.buf.Buf.init(4 << 20)
+        live_over: awl.buf.Buf.init(1 << 20)
+        pending: awl.buf.Buf.init(4 << 20)
+        draft: Vec.new()
+        held: Vec.new()
+        sel_hint: Vec.new()
+        zone: awl.buf.Buf.init(1 << 20)
+        zone_was: awl.buf.Buf.init(1 << 20)
+        frame_buf: awl.buf.Buf.init(8 << 20)
+        said: awl.buf.Buf.init(1 << 20)
+        plan: awl.buf.Buf.init(plan_cap)
+        reply: awl.buf.Buf.init(4 << 20)
+        kept: awl.buf.Buf.init(4 << 20)
+        pend: Vec.new()
+        tbl: awl.buf.Buf.init(1 << 20)
+        cbuf: awl.buf.Buf.init(64 << 10)
+        info: Vec.new()
+        link: Vec.new()
+        form_name: Vec.new()
+        tool_name: Vec.new()
+        tool_text: awl.buf.Buf.init(1 << 20)
+        change: Change.none()
+        change_rows: awl.buf.Buf.init(1 << 30)
+        question: Question.init("")
+        ask_rows: awl.buf.Buf.init(1 << 30)
+        next_ask: Question.init("")
+        cwd: Vec.new()
+    }
+}
 
-// Pinned signatures of the most-called functions (CONVENTIONS.md section 5.5); bodies are STUBS.
+// ---------------------------------------------------------------------------------------------
+// Constructors and names of the types (real code: other modules build these)
+// ---------------------------------------------------------------------------------------------
+
+/// Zig: `Held{}`. Allocates nothing.
+pub fn Held.init() -> Held {
+    Held { head: awl.buf.Buf.init(held_half), tail: awl.buf.Buf.init(held_half) }
+}
+
+/// Zig: `Gist{}`. Allocates nothing.
+pub fn Gist.init() -> Gist { Gist { said: Vec.new() } }
+
+/// The value of `a.ui.change` while `have_change` is false. Allocates nothing.
+pub fn Change.none() -> Change {
+    Change {
+        path: Vec.new()
+        old: awl.buf.Buf.init(0)
+        new_text: awl.buf.Buf.init(0)
+        masked: awl.buf.Buf.init(0)
+        masked_new: awl.buf.Buf.init(0)
+    }
+}
+
+/// Zig: `Key{ .key = key, .short = short, .long = long }`.
+pub fn Key.of(key: [u8], short: [u8], long: [u8]) -> Key {
+    Key { key: key.to_vec(), short: short.to_vec(), long: long.to_vec() }
+}
+
+/// Zig: `Question{ .text = text }`; set the other fields after (`q.why = ..to_vec()`,
+/// `q.once.push(Key.of(..))`).
+pub fn Question.init(text: [u8]) -> Question {
+    Question { text: text.to_vec(), why: Vec.new(), once: Vec.new(), wider: Vec.new(), hint: Vec.new() }
+}
+
+/// Zig: `@tagName(v)`.
+pub fn View.tag_name(v: View) -> str {
+    match v {
+        .compact => "compact",
+        .normal => "normal",
+        .detailed => "detailed",
+        .behind => "behind",
+    }
+}
+
+/// Zig: `std.meta.stringToEnum(ui.View, s)`.
+pub fn View.from_name(s: [u8]) -> Option<View> {
+    if awl.zig.eql(s, "compact") { return .Some(.compact) }
+    if awl.zig.eql(s, "normal") { return .Some(.normal) }
+    if awl.zig.eql(s, "detailed") { return .Some(.detailed) }
+    if awl.zig.eql(s, "behind") { return .Some(.behind) }
+    return .None
+}
+
+/// Zig: `@tagName(v)`.
+pub fn ThinkView.tag_name(v: ThinkView) -> str {
+    match v {
+        .off => "off",
+        .peek => "peek",
+        .full => "full",
+    }
+}
+
+/// Zig: `std.meta.stringToEnum(ui.ThinkView, s)`.
+pub fn ThinkView.from_name(s: [u8]) -> Option<ThinkView> {
+    if awl.zig.eql(s, "off") { return .Some(.off) }
+    if awl.zig.eql(s, "peek") { return .Some(.peek) }
+    if awl.zig.eql(s, "full") { return .Some(.full) }
+    return .None
+}
+
+/// Zig: `@tagName(e)`.
+pub fn End.tag_name(e: End) -> str {
+    match e {
+        .done => "done",
+        .stopped => "stopped",
+        .failed => "failed",
+        .steps => "steps",
+        .deadline => "deadline",
+        .budget => "budget",
+    }
+}
+
+/// Zig: `@field(ui.End, name)` (agent.zig maps its own enum by tag name).
+pub fn End.from_name(s: [u8]) -> Option<End> {
+    if awl.zig.eql(s, "done") { return .Some(.done) }
+    if awl.zig.eql(s, "stopped") { return .Some(.stopped) }
+    if awl.zig.eql(s, "failed") { return .Some(.failed) }
+    if awl.zig.eql(s, "steps") { return .Some(.steps) }
+    if awl.zig.eql(s, "deadline") { return .Some(.deadline) }
+    if awl.zig.eql(s, "budget") { return .Some(.budget) }
+    return .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Unit 1: theme, colours, the output pipeline (zig 1-395)
+// ---------------------------------------------------------------------------------------------
+
+// zig: ui.zig:16-19   (`s` by value: `sgr(a, a.ui.th.accent)`)
+priv fn sgr(a: awl.app.App, s: Sgr) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:20-22
+priv fn reset(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:24-30
+priv fn set_color(mut s: Sgr, hex: [u8]) {} // STUB
+
+// zig: ui.zig:34-37   (fills `pb`, returns the length; reads HOME with awl.sys.getenv_in(a.sys.envp, ..))
+priv fn theme_path(a: awl.app.App, mut pb: [u8]) -> Option<u64> { .None } // STUB
+
+// zig: ui.zig:39-45
+priv fn theme_stamp(path: [u8]) -> i64 needs { awl.os.Os } { 0 } // STUB
+
+// zig: ui.zig:47-54
+/// Reload the colors if Omarchy switched themes since the last load (one statx).
+pub fn theme_tick(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:56-58
+pub fn ask_colors(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:60-85
+/// Load the active Omarchy theme. Missing file: terminal default colors.
+pub fn load_theme(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
 // The colour helpers return OWNERS: they are used as arguments of `mut a` calls
 // (`awl.ui.note(mut a, "{s}x{s}", [.S(awl.ui.yellow(a)), .S(awl.ui.plain(a))])`), where a view
-// into `a` would be refused.
-pub fn note(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn err(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn warn(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn accent(a: awl.app.App) -> Vec<u8> { [] }
-pub fn muted(a: awl.app.App) -> Vec<u8> { [] }
-pub fn yellow(a: awl.app.App) -> Vec<u8> { [] }
-pub fn red(a: awl.app.App) -> Vec<u8> { [] }
-pub fn green(a: awl.app.App) -> Vec<u8> { [] }
-pub fn fg(a: awl.app.App) -> Vec<u8> { [] }
-pub fn plain(a: awl.app.App) -> Vec<u8> { [] }
-pub fn sty(a: awl.app.App, r: awl.look.Role) -> Vec<u8> { [] }
+// into `a` would be refused (CONVENTIONS 5.5).
+// zig: ui.zig:87-89
+pub fn accent(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+// zig: ui.zig:90-98   (no static buffer: an owner)
+pub fn muted(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+// zig: ui.zig:99-101
+pub fn yellow(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+// zig: ui.zig:102-104
+pub fn red(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+// zig: ui.zig:105-107
+pub fn green(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+// zig: ui.zig:108-110
+pub fn fg(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+// zig: ui.zig:111-113
+pub fn plain(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:120-123   (take `a.ui.prose_line` out around `feed(mut a, s)`, put it back: CONVENTIONS 4.6)
+priv fn put(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:124-135   (pub: the target of awl.hooks.WrapOut.UiEmit)
+pub fn emit(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:142-176   (the ui state alone: `track_col(mut a.ui, chunk)`; `chunk` must not be a view of `a.ui`)
+priv fn track_col(mut u: State, s: [u8]) {} // STUB
+
+// zig: ui.zig:181-184
+pub fn RowLog.add(mut l: RowLog, c: u64) {
+    if l.n < 32 { l.cols[l.n] = c }
+    l.n += 1
+}
+
+// zig: ui.zig:189-193
+pub fn scene_end(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:195-201   (copy the staged bytes out of `a.ui.ob` before `route`: what runs below may stage more)
+priv fn stash(mut a: awl.app.App, fd: i32) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:202-224
+priv fn route(mut a: awl.app.App, fd: i32, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:241-259
+pub fn Held.add(mut h: Held, s0: [u8]) {} // STUB
+
+// zig: ui.zig:261-278   (`muted` and `reset_` are awl.ui.muted(a) and reset(a): the Zig method read the globals)
+/// Everything in order, or the head to its last line end, the note, the tail from its first.
+pub fn Held.out(mut h: Held, mut o: awl.buf.Buf, muted: [u8], reset_: [u8]) {} // STUB
+
+// zig: ui.zig:281-301
+pub fn hold(mut a: awl.app.App, on_: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:303-307
+/// Bytes for the terminal, held while the agents view is up.
+pub fn write(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:315-317
+pub fn sty(a: awl.app.App, r: awl.look.Role) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:318-320
+priv fn sty_bold(a: awl.app.App, r: awl.look.Role) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:324-328
+priv fn sep(mut a: awl.app.App, next: Entry) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:330-337
+pub fn gap(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:339-341
+priv fn width() -> u64 needs { awl.os.Os } { 0 } // STUB
+
+// zig: ui.zig:343-350   (`r` holds views: none of them may be a view of `a`)
+priv fn print_row(mut a: awl.app.App, r: awl.ledger.Row) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:358-366
+/// Redraw now, or at the next tick when the last frame was under 30 ms ago.
+priv fn request_draw(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:368-377
+pub fn draw_now(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:379-382
+priv fn flush(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:383-388
+priv fn paint(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:390-394   (format into `a.ui.print_buf`, take it out, `put`, put it back)
+priv fn print(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB

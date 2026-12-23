@@ -1,0 +1,44 @@
+/// awl.agent, unit "usage": SKELETON of agent.zig:47-106 and 2506-2730. The token counters'
+/// history and what /usage, /context and the status line show of them. `Usage`, `Req`, `TurnUse`
+/// and their State fields (`token_use`, `hist_req`, `n_reqs`, `hist_turn`, `n_turns`) are in
+/// src/agent.blood; `count_usage`, which fills them per request, is in src/agent_request.blood.
+/// Tests: src/agent_usage_tests.blood.
+namespace awl.agent
+
+/// A subagent's run (its session file's requests): its tokens are this run's too.
+// zig: agent.zig:77-84  (awl.agents.tokens)
+pub fn count_sub(mut a: awl.app.App, input: u64, output: u64, cached: u64, requests: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// A prompt you sent starts a turn in the /usage table, labelled with its first line.
+/// `s.hist_turn` is a Vec: `awl.zig.put_at(mut s.hist_turn, s.n_turns % max_turns, t, TurnUse.init())`.
+// zig: agent.zig:97-106
+priv fn start_turn_use(mut s: State, text: [u8]) {} // STUB
+
+/// A token count for people, in at most 6 columns below 100 billion: 950, 34.1k, 182k, 1.24M, 12.4M, 182M.
+/// Into `b`; the length (0 when it does not fit).
+// zig: agent.zig:2508-2512
+pub fn fmt_tokens(n: u64, mut b: [u8]) -> u64 { 0 } // STUB
+
+/// A status line's token item: "↑1.24M ↓34.1k", "~" in front when much of it is estimated, "" when
+/// no request was made. Into `b`; the length.
+// zig: agent.zig:2516-2521
+pub fn usage_short(u: Usage, mut b: [u8]) -> u64 { 0 } // STUB
+
+/// /context's token lines.
+// zig: agent.zig:2525-2544
+pub fn usage_report(s: State, mut o: awl.buf.Buf) {} // STUB
+
+/// The /usage panel, `cols` wide.
+// zig: agent.zig:2548-2603  (awl.utf8.count_or_len)
+pub fn usage_panel(s: State, mut o: awl.buf.Buf, cols: u64) {} // STUB
+
+/// `s` cut to at most `w` code points (each taken as one column).
+// zig: agent.zig:2606-2611
+priv fn cut_cols(s: [u8], w: u64) -> [u8] { s } // STUB
+
+// zig: agent.zig:2613-2616
+priv fn padded(mut o: awl.buf.Buf, s: [u8], w: u64) {} // STUB
+
+/// n of max as a bar `w` cells wide.
+// zig: agent.zig:2620-2627
+priv fn bar(mut o: awl.buf.Buf, n: u64, light: u64, max: u64, w: u64) {} // STUB

@@ -1,0 +1,68 @@
+/// awl.log, unit 2: log.zig:729-1173 and 1821-1900. An event as lines of a timeline, the summary
+/// under it, an event as JSON, a session as one row of the list (text and JSON).
+/// SKELETON (sk-log): bodies are STUBS (each names its Zig lines). `Opts`, the colour constants,
+/// every other type and the header notes are in src/log.blood.
+///
+/// All PURE: no App, no OS (awl.agent.fmt_tokens and awl.session.stamp fill a buffer and return
+/// the length; so do `fmt_dur`, `Zone.fmt`, `Zone.name`). `e`, `st`, `opts`, `r` are borrows.
+/// Format strings are ported verbatim (they hold `·`, `↑`, `↓`, `…`, `──`, `→`).
+namespace awl.log
+
+// zig: log.zig:738-742
+priv fn paint(mut o: awl.buf.Buf, opts: Opts, code: [u8], text: [u8]) { awl.zig.never() }
+
+// zig: log.zig:745-771. `text` as indented lines: all of it, or the first `keep` lines and a
+// count of the rest.
+priv fn block(mut o: awl.buf.Buf, opts: Opts, text0: [u8], keep: u64, label: [u8]) { awl.zig.never() }
+
+// zig: log.zig:777-796. `after_c2`: the bytes before `b` ended in 0xC2.
+priv fn scrub(mut b: [u8], color: bool, after_c2: bool) { awl.zig.never() }
+
+// zig: log.zig:799-801
+priv fn add_lines(mut o: awl.buf.Buf, t: [u8]) { awl.zig.never() }
+
+// zig: log.zig:804-809. At most `max` bytes of `t`, whole UTF-8 characters.
+priv fn cut_at(t: [u8], max: u64) -> u64 { awl.zig.never() }
+
+// zig: log.zig:811-815
+priv fn one_line(mut o: awl.buf.Buf, t: [u8], max: u64) { awl.zig.never() }
+
+// zig: log.zig:817-837. `day`: the local day of the event before (start with std.i64.MIN).
+priv fn clock(mut o: awl.buf.Buf, opts: Opts, t: Option<i64>, mut day: i64) { awl.zig.never() }
+
+// zig: log.zig:839-842. A literal, or `by` itself.
+priv fn by_word(by: [u8]) -> [u8] { awl.zig.never() }
+
+// zig: log.zig:846-1002. One event of a timeline as text. `st`: the totals with this event
+// already added.
+pub fn timeline(mut o: awl.buf.Buf, e: Event, st: Stats, opts: Opts, mut day: i64) { awl.zig.never() }
+
+// zig: log.zig:1005-1009
+priv fn no_end(mut o: awl.buf.Buf, opts: Opts) { awl.zig.never() }
+
+// zig: log.zig:1011-1030
+priv fn request_tail(mut o: awl.buf.Buf, r: Rec) { awl.zig.never() }
+
+// zig: log.zig:1037-1041
+priv fn tok_rate(ms: u64, ttft: u64, last: u64, out: u64, hidden: bool) -> Option<u64> { awl.zig.never() }
+
+// zig: log.zig:1082-1085
+priv fn other_ms(st: Stats) -> Option<u64> { awl.zig.never() }
+
+// zig: log.zig:1088-1123. The lines under a timeline.
+pub fn footer(mut o: awl.buf.Buf, st: Stats, opts: Opts) { awl.zig.never() }
+
+// zig: log.zig:1127-1173. One event as a JSON object on one line.
+pub fn json_event(mut o: awl.buf.Buf, e: Event) { awl.zig.never() }
+
+// zig: log.zig:1821-1834
+priv fn pad_to(mut o: awl.buf.Buf, text: [u8], w: u64) { awl.zig.never() }
+
+// zig: log.zig:1836-1840
+priv fn right(mut o: awl.buf.Buf, text: [u8], w: u64) { awl.zig.never() }
+
+// zig: log.zig:1843-1874. One session as a line of the list.
+pub fn row(mut o: awl.buf.Buf, opts: Opts, index: u64, st: Stats, t0: Option<i64>, t1: Option<i64>) { awl.zig.never() }
+
+// zig: log.zig:1876-1900
+priv fn json_row(mut o: awl.buf.Buf, nm: [u8], p: [u8], st: Stats, t0: Option<i64>, t1: Option<i64>) { awl.zig.never() }

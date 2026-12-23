@@ -1,0 +1,17 @@
+/// Tests of awl.screen, the whole module. To be written by the body porter of src/screen.blood.
+///
+/// Zig tests to port here, in this order, same titles (screen.zig; the helper topText 687 goes here too):
+///   282 "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty draw them"
+///   563 "a color that spans lines is kept on each of them, until it is reset"
+///   575 "transcript: lines, colors kept, \\r\\x1b[K rewrites a line, cursor moves dropped"
+///   587 "wrap: escape sequences take no room, colors carry to the next row"
+///   598 "scrolling past the top shows the first page, not a blank view"
+///   613 "new lines while scrolled up keep the view; OSC ended by ESC backslash"
+///   627 "selection: forward, backward, across lines, colors dropped; a click selects nothing"
+///   650 "selection: wide characters take two columns; a press below the view selects nothing"
+///   675 "wrap: breaks after a space when the row has one, carrying colors"
+///   693 "prose wraps at a readable width in a wide window, other lines at the window's"
+///   704 "a list item's and a quote's later rows start under their text; a tab goes to its stop"
+///   722 "scrolled up, the top row stays put: wrapped new lines, a growing line, a resize, a taller input"
+///   746 "the end of a reply line of 30,000 characters shows in a wide window"
+namespace awl.screen

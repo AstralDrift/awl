@@ -1,0 +1,132 @@
+/// awl.sandbox, unit 6: the seccomp filter, running a command in the sandbox (execIn, execOnce,
+/// /undo's git sandbox), the environment allowlist, and the path rules of read / write / edit
+/// (resolve, writable, hidden ...), which every other unit calls; and the two helpers of the
+/// Zig tests (testHome, testRun), kept here so that every unit's tests can call them.
+/// SKELETON: bodies are STUBS. Ports sandbox.zig:3266-3757 (+ 3842-3848, 4238-4248); tests in
+/// src/sandbox_exec_tests.blood.
+/// Types, State and the rules every unit follows: the header of src/sandbox.blood.
+namespace awl.sandbox
+
+// zig: sandbox.zig:3268-3273
+priv fn wsl1() -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:3289-3339 (keyFilter). `x86_64`: the table for x86_64 (with i386 as compat),
+// else aarch64 (with ARM). 28 or 25 instructions, from the literal syscall numbers.
+priv fn key_filter(x86_64: bool) -> Vec<awl.os.SockFilter> { Vec.new() }
+
+// zig: sandbox.zig:3343-3354. no_new_privs and the filter. False: it said why.
+pub fn restrict() -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3360-3403. In a forked child: run argv inside the session sandbox. Never
+// returns. `cwd` without NUL. Reads state only (the child's copy).
+pub fn exec_in(a: awl.app.App, argv: awl.sys.Args, env: awl.sys.Args, cwd: [u8], pid_fd: i32, own_group: bool) needs { awl.os.Os } {
+    awl.os.L.exit_now(126)
+}
+
+// zig: sandbox.zig:3410-3429. In a forked child: a sandbox of its own for one command. Never returns.
+pub fn exec_once(mut a: awl.app.App, argv: awl.sys.Args, env: awl.sys.Args, cwd: [u8], with_net: bool, read_only: bool) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.os.L.exit_now(126)
+}
+
+// zig: sandbox.zig:3446-3465. /undo's git sandbox. .None when it runs, else why not. The
+// session's fields are set aside meanwhile (`defer` puts them back).
+pub fn git_ready(mut a: awl.app.App, repo: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:3467-3474
+priv fn git_stop(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:3478-3483. In a forked child, after git_ready. Never returns.
+pub fn exec_git(mut a: awl.app.App, argv: awl.sys.Args, env: awl.sys.Args, cwd: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.os.L.exit_now(126)
+}
+
+// zig: sandbox.zig:3485-3490. The project, or "/" (no NUL: the caller terminates it).
+priv fn root_z(a: awl.app.App) -> Vec<u8> {
+    if a.sandbox.root.len() > 0 { a.sandbox.root.clone() } else { std.bytes.of_str("/") }
+}
+
+// zig: sandbox.zig:3499-3506
+pub fn env_ok(name: [u8]) -> bool { false }
+
+// zig: sandbox.zig:3508-3511
+priv fn secret_name(name: [u8]) -> bool { false }
+
+// zig: sandbox.zig:3514-3526. The model's commands get only allowlisted variables: at most
+// `max - 1` of `src` (Zig: `buf.len`; every caller's is 1024), PATH rewritten on WSL.
+pub fn envp(a: awl.app.App, src: [Vec<u8>], max: u64) -> awl.sys.Args { awl.sys.Args.new() }
+
+// zig: sandbox.zig:3530-3548. "PATH=" without the entries under a WSL mask (8192 bytes at most).
+priv fn linux_path(a: awl.app.App, path: [u8]) -> Vec<u8> { Vec.new() }
+
+// zig: sandbox.zig:3555-3565. The copy of `s`; past zstrings_cap: "/nonexistent" and overflow.
+pub fn ZStrings.z(mut zs: ZStrings, s: [u8]) -> Vec<u8> { Vec.new() }
+
+// ---- path rules for read/write/edit (in-process) ----
+
+// zig: sandbox.zig:3574-3601. `abs` as the kernel sees it, into `out`; its length.
+// "/nonexistent" (a dangling link, an unreadable real path) is copied into `out` too.
+pub fn resolve(abs: [u8], mut out: [u8]) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: sandbox.zig:3604-3611. The real path of an open descriptor, into `out`; its length.
+pub fn fd_path(fd: i32, mut out: [u8]) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:3614-3621. Into `out`; its length (0 when "{cwd}/{path}" does not fit).
+pub fn absolute(path: [u8], cwd: [u8], mut out: [u8]) -> u64 { 0 }
+
+// zig: sandbox.zig:3625-3639
+pub fn writable(a: awl.app.App, abs: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3641-3645
+priv fn raw_writable(a: awl.app.App, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:3649-3661
+pub fn exposed(a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3664-3678
+pub fn guarded_path(a: awl.app.App, abs: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3682-3687
+pub fn hidden(a: awl.app.App, abs: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3690-3696
+priv fn rule_hidden(a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3699-3702
+priv fn secret(a: awl.app.App, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:3704-3707
+priv fn in_secrets(a: awl.app.App, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:3710-3714
+priv fn in_sessions(a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3717-3719. $HOME + `sub` into `buf`; its length. .None when it does not fit.
+priv fn in_home(a: awl.app.App, mut buf: [u8], sub: [u8]) -> Option<u64> { .None }
+
+// zig: sandbox.zig:3721-3724. NOT awl.docker.under: the last clause is "dir ends with /".
+priv fn under(p: [u8], dir: [u8]) -> bool {
+    if dir.len() == 0 || !awl.zig.starts_with(p, dir) { return false }
+    p.len() == dir.len() || p[dir.len()] == '/' || awl.zig.ends_with(dir, "/")
+}
+
+// zig: sandbox.zig:3727-3757. Lexical "." / ".." folding into `out`; its length. 256 segments.
+pub fn normalize(path: [u8], cwd: [u8], mut out: [u8]) -> u64 { 0 }
+
+// ---- the Zig tests' helpers ----
+
+// zig: sandbox.zig:3842-3848 (testHome). The rules for a home, a project and an environment:
+// home, root, awl.sys.set_envp, find_mounts, then an empty environment.
+priv fn test_home(mut a: awl.app.App, h: [u8], project: [u8], env: [str]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: sandbox.zig:4238-4248 (testRun). Forks; the child runs argv (in the git sandbox: exec_git)
+// with PATH=/usr/bin:/bin; the parent waits.
+priv fn test_run(mut a: awl.app.App, argv: awl.sys.Args, git_sb: bool) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}

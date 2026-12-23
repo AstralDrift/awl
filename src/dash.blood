@@ -1,6 +1,442 @@
-/// awl.dash: STUB. The port of src/dash.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.dash: SKELETON of src/dash.zig (the "agents & sessions" view and the kid rows). Types, State
+/// and final signatures; the bodies marked STUB are ported next, in three units:
+///
+///   src/dash.blood          dash.zig:1-668      types, State, the watch, open/close, refresh, the list, keys, input
+///   src/dash_draw.blood     dash.zig:670-1211   Out, ago/dur, Look, draw, list_line, hints, the shell jobs
+///   src/dash_preview.blood  dash.zig:1213-1707  the kid rows (poll_kids, kid_rows) and the preview pane
+///
+/// The ← view: agents and sessions, full screen and live. Background agents report through
+/// their status files (awl.agents), so the list and the preview move as they work. From
+/// here: open a session at the prompt, start a background agent, message one, answer its
+/// questions, stop it, rename, fork or delete a session. A subagent's session (the agent tool's)
+/// is listed under its parent's, and while it runs it can be watched as a background agent can.
+///
+/// Parameter style: the App (`a` / `mut a`). A function that only reads takes `a`; pure helpers
+/// (cut_cols, ago, dur, wrap, strip_md, cut_lines, tail_path, watchable, job_look, log_stat, ran,
+/// Out.text, Out.pad) take no state.
+///
+/// Changed from Zig (decided here; the body ports follow it):
+/// - `rows_mem` + `rows` are one `rows: Vec<awl.agents.Row>` (at most `max_rows`); `jobs_b` + `jobs`
+///   are `jobs: Vec<awl.tools.JobView>`; `kids` + `kids_n` are `kids: Vec<Kid>` (at most `max_kids`).
+/// - `x_b` + `x_n` pairs are one `Vec<u8>`: `sel_name` (72), `filter` (128), `line` (8192), `flash`
+///   (300), `pending` (48), `pv_name` (72). The Zig capacities are observed (a longer text is cut,
+///   and a flash that does not fit 300 bytes is EMPTY): the constants below say them.
+/// - `open_b` is gone: `Action.open` owns its path.
+/// - `this_name` (a slice of session.path) is an owner.
+/// - `r: *const Row` / `*Row` is `r: awl.agents.Row` (a read borrow; pass `a.dash.rows[i]` beside a
+///   read-only `a`, or a `.clone()` beside `mut a`); `selected()` returns the INDEX into
+///   `a.dash.rows`, `selected_job()` / `job_at()` the index into `a.dash.jobs`. `j: *const JobView`
+///   is the index `ji` where the callee takes `mut a`, the borrowed view where it does not.
+/// - `Out` holds no `*Buf`: its methods take the buffer (`o.text(mut b, s, w)`). `Out.sgr` takes a
+///   `Tone` instead of the colour's bytes, because Zig compares the POINTER of the colour with
+///   `ui.muted().ptr` (dash.zig:691, 963, 977, 1597). Only `.muted` is that pointer: `.quiet`
+///   (`ui.sty(.quiet)`) is another buffer in Zig and does not set `Out.quiet`. `Look.color` is a Tone.
+/// - Everything that draws into `frame` takes `mut b: awl.buf.Buf` after the App; `draw` takes
+///   `a.dash.frame` out, draws, and puts it back (CONVENTIONS 4.6).
+/// - Texts returned as "a slice of `buf` or a literal" are owners (`Vec<u8>`) and the `buf`
+///   parameters are gone: ago, dur, look, ended, job_look (Look owns icon, word, detail),
+///   tail_path, shown_title, home_short, strip_md, fork.
+/// - The function-local statics `wrap.S.line` and `stripMd.S.b` are scratch (emptied at each use):
+///   locals, so `wrap` and `strip_md` are pure. strip_md still cuts at `strip_md_max` bytes.
+/// - `Next` (a function pointer) is the closure parameter `(mut awl.app.App, i32) -> Key`; awl.tui
+///   passes `awl.tui.dash_key`.
+/// - `cols` / `short` (aliases of fit.cols / fit.row) are not declared: call awl.fit.cols / row.
 namespace awl.dash
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+@derive(Copy, Eq)
+pub enum Key { none, eof, char(u8), ctrl(u8), up, down, left, right, enter, esc, back, del, tab, pgup, pgdn, home, end, paste_start, paste_end }
+
+/// `open`: the path of the session to continue at the prompt (owned; Zig: a slice of `open_b`).
+pub enum Action { close, open(Vec<u8>) }
+
+// Zig: `pub const Next = *const fn (ms: i32) Key;`. Reads the next key, or .none after `ms` with
+// no input. In Blood: the parameter type `(mut awl.app.App, i32) -> Key` of run / loop_.
+
+pub const max_rows: u64 = 400
+pub const max_jobs: u64 = 40
+pub const max_kids: u64 = 32
+pub const sel_name_max: u64 = 72
+pub const filter_max: u64 = 128
+pub const line_max: u64 = 8192
+pub const flash_max: u64 = 300
+pub const pending_max: u64 = 48
+pub const pv_name_max: u64 = 72
+pub const strip_md_max: u64 = 8192
+/// Zig: `lines: [max_rows + 4 + 40]Line`.
+pub const max_lines: u64 = 444
+
+/// header 0: a session; 1-4: a section title; child: a subagent's, under its parent; job: a shell
+/// job's place in `jobs`, from 1.
+@derive(Copy, Eq)
+pub struct Line {
+    pub row: u16 = 0
+    pub header: u8 = 0
+    pub child: bool = false
+    pub job: u8 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Mode { list, search, new_agent, message, rename, confirm_delete, confirm_stop }
+
+/// A colour of the view, named: what `Out.sgr` is given and what `Look.color` holds (Zig: the
+/// bytes of ui.accent() ..., compared by pointer with ui.muted()). `tone_sgr` gives the bytes.
+@derive(Copy, Eq)
+pub enum Tone {
+    accent, // ui.accent()
+    muted, // ui.muted(): the only one that sets Out.quiet
+    yellow, // ui.yellow()
+    red, // ui.red()
+    green, // ui.green()
+    fg, // ui.fg()
+    plain, // ui.plain()
+    bold, // bold()
+    you, // ui.sty(.you)
+    ok, // ui.sty(.ok)
+    bad, // ui.sty(.bad)
+    live, // ui.sty(.live)
+    text, // ui.sty(.text)
+    quiet, // ui.sty(.quiet)
+}
+
+/// One screen row being written: tracks columns so parts line up. (Zig: `b: *Buf` is a field;
+/// here every method takes the buffer.)
+@derive(Copy, Eq)
+pub struct Out {
+    pub col: u64 = 0
+    pub quiet: bool = false
+}
+
+/// How a session or a job shows: icon, color, a state word and a detail line (all owned).
+pub struct Look {
+    pub icon: Vec<u8>
+    pub color: Tone
+    pub word: Vec<u8>
+    pub detail: Vec<u8>
+}
+
+/// A subagent of this session, or a background agent of this folder, that runs or ended in this turn.
+pub struct Kid {
+    /// Zig: path_b[512] + path_n
+    pub path: Vec<u8>
+    /// Zig: title_b[160] + title_n
+    pub title: Vec<u8>
+    /// started in this folder
+    pub here: bool = false
+    /// in this poll
+    pub seen: bool = false
+    /// its process has written its status (a follow-up's file may still have the last run's)
+    pub up: bool = false
+    pub info: awl.agents.Info
+    pub final: awl.agents.Final
+}
+pub const kid_path_max: u64 = 512
+pub const kid_title_max: u64 = 160
+pub fn Kid.init() -> Kid { Kid { path: [], title: [], info: awl.agents.Info.init(), final: awl.agents.Final.init() } }
+
+pub const spinner: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+/// before a subagent's title
+pub const child_mark: str = "agent: "
+pub const tail_read: u64 = 65536
+/// the longest private key, with something before each line
+pub const lost: u64 = 16384
+
+pub struct State {
+    /// open: the terminal is put back through close on exit
+    pub on: bool = false
+    /// Zig: rows_mem + rows. At most max_rows.
+    pub rows: Vec<awl.agents.Row>
+    pub lines: [Line; 444] = [Line {}; 444]
+    pub n_lines: u64 = 0
+    /// index into lines; always a session line when there is one
+    pub sel: u64 = 0
+    /// the selected session's file name: survives rescans
+    pub sel_name: Vec<u8>
+    /// first list line shown
+    pub top: u64 = 0
+    pub all_folders: bool = false
+    pub filter: Vec<u8>
+    pub mode: Mode = .list
+    /// the input line
+    pub line: Vec<u8>
+    pub pasting: bool = false
+    pub flash: Vec<u8>
+    pub flash_bad: bool = false
+    /// the preview takes the whole screen
+    pub zoom: bool = false
+    /// preview lines scrolled up from the end (zoom)
+    pub scroll: u64 = 0
+    /// the selected agent's question, whole
+    pub q_mem: awl.buf.Buf
+    /// a hash of the question the preview shows: y answers no other (0: none, or cut)
+    pub q_drawn: u64 = 0
+    /// when y last opened a question instead of allowing it
+    pub q_opened: u64 = 0
+    /// it is taller than the zoomed preview: PgUp and PgDn move through it
+    pub q_over: bool = false
+    /// its first row shown then
+    pub q_top: u64 = 0
+    pub frame: awl.buf.Buf
+    pub last_frame: awl.buf.Buf
+    /// a just-started agent's prompt: select it when it shows up
+    pub pending: Vec<u8>
+    pub pending_until: u64 = 0
+    /// the basename of session.path when the view opened
+    pub this_name: Vec<u8>
+    /// This session's turn runs behind the view (← while it works): it shows as running, and
+    /// opening or forking another session waits until the turn ends.
+    pub busy: bool = false
+    pub last_scan: u64 = 0
+    pub last_live: u64 = 0
+    /// session directory (inotify); -1: poll on the old intervals
+    pub ino: i32 = -1
+    pub watch_live: bool = false
+    pub watch_list: bool = false
+
+    // ---- this awl's background shell jobs ----
+    /// Zig: jobs_b + jobs. At most max_jobs.
+    pub jobs: Vec<awl.tools.JobView>
+    /// the id of the selected job (0: a session is selected)
+    pub sel_job: u64 = 0
+    /// the job the question is about
+    pub stop_id: u64 = 0
+    /// the end of the selected job's output, ready to show
+    pub tail: awl.buf.Buf
+    /// job, size, time, whether it ended
+    pub tail_key: [u64; 4] = [0; 4]
+
+    // ---- the kid rows ----
+    /// Zig: kids[32] + kids_n. At most max_kids.
+    pub kids: Vec<Kid>
+
+    // ---- the preview ----
+    /// entries: a style byte ('u' you, 'a' the model, 't' a tool), text, 0
+    pub pv: awl.buf.Buf
+    pub pv_name: Vec<u8>
+    pub pv_size: u64 = 0
+    /// where the last tool entry starts in pv
+    pub last_tool_at: u64 = 0
+    /// how many times it repeated
+    pub last_tool_n: u64 = 0
+}
+pub fn new_state() -> State {
+    State {
+        rows: []
+        sel_name: []
+        filter: []
+        line: []
+        flash: []
+        q_mem: awl.buf.Buf.init(67108864)
+        frame: awl.buf.Buf.init(1048576)
+        last_frame: awl.buf.Buf.init(1048576)
+        pending: []
+        this_name: []
+        jobs: []
+        tail: awl.buf.Buf.init(81920)
+        kids: []
+        pv: awl.buf.Buf.init(8388608)
+        pv_name: []
+    }
+}
+
+// ---- unit 1: dash.zig:1-668 ----
+
+// zig: dash.zig:61-63
+priv fn out(s: [u8]) needs { awl.os.Os } {
+    let _ = try awl.sys.write_all(awl.sys.stdout, s)
+}
+
+/// Zig: `flash(bad, comptime f, args)`. A text over flash_max bytes leaves the flash EMPTY.
+// zig: dash.zig:65-68   STUB
+priv fn flash(mut a: awl.app.App, bad: bool, fmt: [u8], args: [awl.buf.Arg]) {
+    awl.app.clobber(mut a)
+}
+
+/// The inotify fd the view waits on with the keys (-1: none).
+// zig: dash.zig:80-82
+pub fn wait_fd(a: awl.app.App) -> i32 {
+    a.dash.ino
+}
+
+/// How long the key wait may sleep. Spinner frames stay at 100 ms. With inotify the idle
+/// wait is the scan fallback; without it, the old 400 ms poll.
+// zig: dash.zig:86-91   STUB
+pub fn wait_ms(a: awl.app.App) -> i32 needs { awl.os.Os } {
+    400
+}
+
+// zig: dash.zig:93-98   STUB
+priv fn stop_watch(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:100-108   STUB
+priv fn start_watch(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:110-114   STUB
+priv fn listed_without_live(a: awl.app.App, live_name: [u8]) -> bool {
+    false
+}
+
+// zig: dash.zig:116-155   STUB
+priv fn drain_watch(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:157-161   STUB. `open(); defer close(); return loop(next)`.
+pub fn run(mut a: awl.app.App, next: (mut awl.app.App, i32) -> Key) -> Action needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .close
+}
+
+/// Keys from `next` until the view is done (it stays open: close() takes it down).
+// zig: dash.zig:164-170   STUB
+pub fn loop_(mut a: awl.app.App, next: (mut awl.app.App, i32) -> Key) -> Action needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .close
+}
+
+/// Take the screen and show the view.
+// zig: dash.zig:173-197   STUB
+pub fn open(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Give the screen back.
+// zig: dash.zig:200-211   STUB
+pub fn close(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// One key; an action when the view is done.
+// zig: dash.zig:214-220   STUB
+pub fn feed(mut a: awl.app.App, k: Key) -> Option<Action> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// Without a key loop of its own (a turn runs): read the live state and redraw.
+// zig: dash.zig:223-226   STUB
+pub fn tick(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Re-read what moves: on a session-directory event, else on the old intervals as a fallback
+/// (a crash releases a lock without writing the status file).
+// zig: dash.zig:230-249   STUB
+priv fn refresh(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// ---- the list ----
+
+// zig: dash.zig:253-269   STUB
+priv fn rescan(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:271-273   STUB
+priv fn is_this(a: awl.app.App, r: awl.agents.Row) -> bool {
+    false
+}
+
+/// 0 needs you, 1 running, 2 the rest.
+// zig: dash.zig:276-281   STUB
+priv fn group(a: awl.app.App, r: awl.agents.Row) -> u8 {
+    2
+}
+
+/// A subagent's session whose parent is in the list: it is shown under that one.
+// zig: dash.zig:284-288   STUB
+priv fn under_parent(a: awl.app.App, r: awl.agents.Row) -> bool {
+    false
+}
+
+/// A subagent while it runs, or a background agent: its own process, watched here.
+// zig: dash.zig:291-293
+priv fn watchable(r: awl.agents.Row) -> bool {
+    r.has_live && r.live.alive && r.live.kind != .tui
+}
+
+// zig: dash.zig:295-299   STUB
+priv fn matches(a: awl.app.App, r: awl.agents.Row) -> bool {
+    true
+}
+
+/// Group, filter and order the rows into `lines`; keep the selection on the same session.
+// zig: dash.zig:302-354   STUB. The comparator is a total order (it ends in the index).
+priv fn rebuild(mut a: awl.app.App) {
+    awl.app.clobber(mut a)
+}
+
+/// The selected session: its index into `a.dash.rows` (Zig: `?*Row`).
+// zig: dash.zig:356-359   STUB
+priv fn selected(a: awl.app.App) -> Option<u64> {
+    .None
+}
+
+/// The selected job: its index into `a.dash.jobs` (Zig: `?*const JobView`).
+// zig: dash.zig:361-364   STUB
+priv fn selected_job(a: awl.app.App) -> Option<u64> {
+    .None
+}
+
+// zig: dash.zig:366-371   STUB
+priv fn remember(mut a: awl.app.App) {
+    awl.app.clobber(mut a)
+}
+
+/// Move the selection by `d` sessions (section titles are skipped).
+// zig: dash.zig:374-389   STUB
+priv fn move_(mut a: awl.app.App, d: i64) {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:391-396   STUB
+priv fn spinning(a: awl.app.App) -> bool {
+    false
+}
+
+/// The spinner's frame now (owned: it becomes a Look's icon).
+// zig: dash.zig:398-400   STUB
+priv fn spin_frame() -> Vec<u8> needs { awl.os.Os } {
+    []
+}
+
+// ---- keys ----
+
+// zig: dash.zig:404-540   STUB
+priv fn key(mut a: awl.app.App, k: Key) -> Option<Action> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+// zig: dash.zig:542-546   STUB
+priv fn start_input(mut a: awl.app.App, m: Mode, text: [u8]) {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:548-593   STUB
+priv fn input_key(mut a: awl.app.App, k: Key) -> Option<Action> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+// zig: dash.zig:595-600   STUB
+priv fn add_input(mut a: awl.app.App, c: u8) {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:602-647   STUB
+priv fn submit(mut a: awl.app.App) -> Option<Action> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// Copy a session to a new file (named for now) with the title "… (fork)". Returns its path.
+// zig: dash.zig:650-668   STUB
+priv fn fork(mut a: awl.app.App, src: [u8], title: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}

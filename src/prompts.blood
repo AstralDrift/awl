@@ -1,6 +1,103 @@
-/// awl.prompts: STUB. The port of src/prompts.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.prompts: prompt commands (Zig: src/prompts.zig). `/NAME args` sends a saved prompt: files
+/// `NAME.md` in `<project>/.agents/prompts/` (a trusted folder only) and `~/.config/awl/prompts/`
+/// (the project's win); `$$ARGUMENTS` takes everything after the name, `$1`..`$9` its words; with
+/// no placeholder the arguments are added at the end. /review and /init are built in.
+/// `/skill:NAME args` sends a skill (awl.skills) byte for byte without its front matter.
+/// Also the per-model profiles (AWL_PROFILE).
+/// SKELETON: types are final, function bodies are STUBS. The module has no state.
+/// One unit: prompts.zig:1-348; tests in src/prompts_tests.blood.
+///
+/// Parameter style: `a` where a function reads a.skills (project_trusted, the table), a.sys.envp
+/// (config_path) or a.sandbox (awl.sandbox.user_hidden); the text functions are pure.
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - the `builtin` table (a const struct with text fields: trap 30) is `builtin_n`,
+///   `builtin_name(i)`, `builtin_body(i)` over two raw-string constants.
+/// - `dirs(root, b1, b2) [2][]const u8` returns two owners (`Vec<Vec<u8>>`, project first); a
+///   path that does not fit Zig's 4200-byte buffers is "" there too.
+/// - `lf(mut text) -> u64`: in place; the new length.
+/// - `split` returns the named struct `Parts` (views of `text`).
+/// - `Profile` / `ToolDesc` OWN their texts; `Profile.match` is `match_` (a Blood keyword);
+///   `profiles()` is a function (the table is empty); `pick` returns the INDEX into `table`.
+/// - expand_line's errors are awl.err.E names: UnknownSkill, TooBig, Unreadable.
 namespace awl.prompts
 
 pub struct State {}
 pub fn new_state() -> State { State {} }
+
+priv const builtin_review: str = r#"---
+description: review the uncommitted changes (reads only)
+---
+Review the changes in this repository that are not committed yet: run git status and git diff (and git diff --cached), and read new files whole (read with limit 2000). Look for bugs, security problems, broken behavior for existing callers and missing tests. Report what you find ordered by severity, each with file:line and a one-line fix; say plainly if you find nothing. Do not change any files.
+$ARGUMENTS"#
+priv const builtin_init: str = r#"---
+description: write AGENTS.md, the project notes agents read at the start of every session
+---
+Write AGENTS.md at the project root for coding agents: how to build, test and run the project, the source layout, conventions you can see in the code, and anything surprising. Facts only, each checked against the files; a new file stays under 60 lines. If AGENTS.md exists, edit it, don't rewrite it: keep its rules and wording, add what is missing, fix only what the files contradict. End with a few lines on what you wrote or changed.
+$ARGUMENTS"#
+
+/// Zig: builtin.len
+pub const builtin_n: u64 = 2
+/// Zig: builtin[i].name
+pub fn builtin_name(i: u64) -> str { if i == 0 { "review" } else { "init" } }
+/// Zig: builtin[i].body
+pub fn builtin_body(i: u64) -> str { if i == 0 { builtin_review } else { builtin_init } }
+
+@derive(Copy, Eq)
+pub enum Kind { prompt, builtin, skill }
+
+/// What `split` gives: the body without its front matter, and the description from it ("" when none).
+pub struct Parts { pub body: [u8], pub description: [u8] }
+
+/// What one model gets on top of the shared prompt: a system-prompt suffix and tool descriptions
+/// that replace the built-in ones, for every model whose id contains `match_` (case ignored; the
+/// longest match wins). Each entry is its own A/B on that model, so the table starts empty.
+pub struct ToolDesc { pub name: Vec<u8>, pub description: Vec<u8> }
+pub struct Profile { pub match_: Vec<u8>, pub suffix: Vec<u8>, pub tools: Vec<ToolDesc> }
+/// Zig: `pub const profiles = [_]Profile{};`
+pub fn profiles() -> Vec<Profile> { [] }
+
+// zig: prompts.zig:32-38. Two paths, the project's first ("" when the folder is not trusted, or unknown).
+priv fn dirs(a: awl.app.App, root: [u8]) -> Vec<Vec<u8>> { [[], []] }
+
+// zig: prompts.zig:41-58
+pub fn count(dir: [u8]) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: prompts.zig:61-63
+priv fn usable(name: [u8]) -> bool { false }
+
+// zig: prompts.zig:66-76. Reads a.sandbox (awl.sandbox.user_hidden).
+priv fn read_all(a: awl.app.App, p: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { false }
+
+// zig: prompts.zig:79-93
+pub fn load(a: awl.app.App, root: [u8], name: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { false }
+
+// zig: prompts.zig:100-134. Fails with UnknownSkill, TooBig, Unreadable.
+pub fn expand_line(a: awl.app.App, root: [u8], text: [u8], mut out: awl.buf.Buf, mut desc: awl.buf.Buf) -> Option<Kind> needs { awl.os.Os } fails { awl.err.Err } { .None }
+
+// zig: prompts.zig:137-145
+priv fn xml(mut out: awl.buf.Buf, s: [u8]) {}
+
+// zig: prompts.zig:148-156. In place; the new length.
+priv fn lf(mut text: [u8]) -> u64 { text.len() }
+
+// zig: prompts.zig:159-162
+pub fn built_in(name: [u8], text: [u8]) -> bool { false }
+
+// zig: prompts.zig:165-177
+pub fn split(text: [u8]) -> Parts { Parts { body: text, description: text[0..0] } }
+
+// zig: prompts.zig:181-212
+pub fn expand(body: [u8], args: [u8], mut out: awl.buf.Buf) {}
+
+// zig: prompts.zig:215-239
+pub fn list(a: awl.app.App, root: [u8], mut out: awl.buf.Buf) needs { awl.os.Os } {}
+
+// zig: prompts.zig:241-253
+priv fn add(a: awl.app.App, mut out: awl.buf.Buf, root: [u8], name: [u8]) needs { awl.os.Os } {}
+
+// zig: prompts.zig:301-308. The index into `table`.
+pub fn pick(table: [Profile], model: [u8]) -> Option<u64> { .None }
+
+// zig: prompts.zig:312-327
+pub fn override_tool(mut j: awl.buf.Buf, from: u64, name: [u8], desc: [u8]) -> bool { false }

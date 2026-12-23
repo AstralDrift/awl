@@ -1,0 +1,42 @@
+/// awl.tools, tests of unit 8 (src/tools_live.blood). SKELETON: the unit's body porter replaces
+/// the smoke test below with the ported Zig tests, same titles, in this order (with the helpers
+/// `not_ahead` (zig 3984-3994) and `expect_views` (zig 4071-4084) in THIS file):
+///   "Preview: a credential never shows, wherever two reads or the kept text cut it" (zig 3939-3982)
+///   "Preview: shows nothing the finished output withholds, in color, with a prefix on each line, cut anywhere" (zig 3996-4069)
+///   "live output: base64 right after an END line does not undo the private key before it" (zig 4086-4092)
+///   "live output: a key joined to its neighbour text once the escape sequences are out" (zig 4094-4100)
+///   "live output: no byte of a key that is still being written" (zig 4102-4108)
+///   "Preview: text dropped up to a private key's END line; the next key, with other text before its lines, is still known" (zig 4110-4122)
+///   "Preview: an AWS secret whose key name, id or neighbour secret was dropped just before it does not show" (zig 4124-4143)
+///   "live output: the word being written shows as far as it can be no key" (zig 4145-4157)
+///   "Preview: output of digits alone goes on showing" (zig 4159-4169)
+///   "Preview: lines after a long progress bar show at once" (zig 4171-4182)
+///   "Preview: the finished output's redaction and more; no control or escape sequence" (zig 4184-4214)
+///   "collapseCr and utf8Floor" (zig 4906-4912)
+/// These tests use `a.tools.running` (Zig: `const p = &running`) or a local `Preview.init()`,
+/// with `a.redact.on` as Zig's tests set `redact.on`. The second test above also runs the
+/// finished-output path (spawn's shape): say in the report if it waits for unit 9.
+/// Shared helpers: src/tools_shared_tests.blood (`test_keys`, `leaks`).
+namespace awl.tools
+
+test "skeleton: unit 8 (tools_live.blood) compiles" {
+    let a = awl.app.App.new()
+    let s = b"a\rb\n".to_vec()
+    let sp = live_text(a.redact.on, mut s, 0, true)
+    assert sp.a <= sp.b
+    let _ = clear_of("abc", .Some(1))
+    a.tools.running.start()
+    a.tools.running.feed(a.redact.on, "x\n", 1)
+    a.tools.running.trim(a.redact.on, 0)
+    let n = a.tools.running.text(a.redact.on, 5)
+    assert n == 0
+    let _ = a.tools.running.make(a.redact.on)
+    let p = Preview.init()
+    p.feed(false, "y", 2)
+    p.b_n = p.make(false)
+    let t = b"ab".to_vec()
+    assert collapse_cr(mut t) == 2
+    let c = collapse(mut t, 0)
+    assert c.n == 2 && c.fresh is .None
+    let _ = utf8_floor("ab")
+}

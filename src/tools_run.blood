@@ -1,0 +1,25 @@
+/// awl.tools, unit 2: run_tool, the argument parsing and dispatch of every tool
+/// (zig: tools.zig:560-880). SKELETON: the body is to be ported. Types, State and what differs
+/// from Zig: the header of src/tools.blood.
+///
+/// For the porter:
+/// - Each `std.json.parseFromSliceLeaky(struct {..}, a, args, opts)` is a typed parse written out
+///   with awl.js (CONVENTIONS 10.6; `ignore_unknown_fields`); `Str` fields are
+///   `awl.jint.Str.json_parse`, `Int(usize)` / `Int(u32)` are `awl.jint.Int.json_parse` with the
+///   type's max. Give each tool's argument struct a private struct and a private parse function
+///   in THIS file (`priv fn parse_read(args: [u8]) -> ReadArgs fails { awl.err.Err }` ...); any
+///   failure is Zig's `catch return badArgs(out, name, args, &r)`.
+/// - `argAlloc` / `argFree` are gone; `aliased(args_in)` returns an owner.
+/// - The two `defer`s at the top (argFree; `_ = sweepGuarded(out, false)`) and the bash arm's
+///   defers (`ask_command = ""`, `undo.shellAfter()` unless tracked, `net_once` / `ro_once` =
+///   false) run on every exit, also on a `?` that propagates Cancel.
+/// - `out` is the caller's buffer, never a field of `a`: `f(mut a, .., mut out)` is fine.
+/// - `summary.ran` is `a.summary.ran`; `ui.backgrounded`, `ui.oneshot` are `a.ui.*`;
+///   `agent.timeLeftMs()` is awl.agent; `&hadRead` to undo.append_changes is a closure
+///   (`{ x, p => had_read(x, p) }`, as awl.undo's stub types it).
+/// - The agent and advisor arms hold a local `Sub`: `spawn(.., .Some(s.clone()))` (a `.Some(s)`
+///   moves `s` away), then `end_sub(mut a, mut s, mut out, have_out)`.
+namespace awl.tools
+
+// zig: tools.zig:560-880
+priv fn run_tool(mut a: awl.app.App, name: [u8], args_in: [u8], mut out: awl.buf.Buf) -> Result needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); Result.init(false) } // STUB

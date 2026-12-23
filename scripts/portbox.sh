@@ -22,11 +22,11 @@
 # copy changed since your box last saw it: merge the home copy's changes into yours by hand,
 # say so with --merged, land again.
 #
-# PORTBOX_ROOT moves the boxes (default: /tmp/claude-0/s/888852506525/scratchpad/work).
+# PORTBOX_ROOT moves the boxes (default: ${TMPDIR:-/tmp}/awl-portbox).
 set -eu
 HOME_TREE=$(cd "$(dirname "$0")/.." && pwd)
 if [ -f "$HOME_TREE/.portbox" ]; then HOME_TREE=$(cat "$HOME_TREE/.portbox"); fi
-ROOT=${PORTBOX_ROOT:-/tmp/claude-0/s/888852506525/scratchpad/work}
+ROOT=${PORTBOX_ROOT:-${TMPDIR:-/tmp}/awl-portbox}
 PATH="$HOME/.blood/bin:$PATH"; export PATH
 
 usage() { sed -n '2,14p' "$0" >&2; exit 2; }

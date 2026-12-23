@@ -1,0 +1,3 @@
+ok   sockets made and removed while 60 sandboxes start: no command refused
+sandbox: 264 passed, 1 failed, 1 skipped
+rc=1

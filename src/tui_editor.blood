@@ -1,0 +1,202 @@
+/// awl.tui, unit 5 of 5: SKELETON of tui.zig:2498-3357 (the Editor). The struct, `Layout` and State
+/// are in src/tui.blood (read its header). The editor is `a.tui.ed` (Zig: `self`); a method that
+/// needs the App is a free function `ed_xxx(mut a, ..)`, one that touches only the Editor stays
+/// a method (`a.tui.ed.insert(s)`: a `mut` method on a field persists). Tests:
+/// src/tui_editor_tests.blood (the Zig file has none for this part).
+namespace awl.tui
+
+/// Zig: `Editor.upNow`. awl.ui.rows_now caches (so `mut a`).
+// zig: tui.zig:2530-2536   STUB
+priv fn ed_up_now(mut a: awl.app.App) -> u64 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return 0
+}
+
+/// The next input byte; None: the terminal is gone, or background work woke the prompt.
+// zig: tui.zig:2538-2576   STUB
+priv fn ed_byte(mut a: awl.app.App) -> Option<u8> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// At an empty prompt with background jobs or agents running, the wait wakes to look for one that finished.
+// zig: tui.zig:2579-2581   STUB
+priv fn ed_wakeable(a: awl.app.App) -> bool {
+    false
+}
+
+/// One finished: its notice is in wake_note, and read() returns so the model hears it at once
+/// (a draft being typed keeps it for the next prompt instead, as agent.user does).
+// zig: tui.zig:2585-2589   STUB
+priv fn ed_woken(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// See in_burst: more input is right behind the byte just read.
+// zig: tui.zig:2592-2598   STUB
+priv fn ed_burst(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// Next byte if one is already buffered or arrives within 30 ms (to split ESC from Alt-x).
+// zig: tui.zig:2601-2607   STUB
+priv fn ed_peek_soon(mut a: awl.app.App) -> Option<u8> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// One prompt: the line typed (owned; Zig: a slice of `text`, or "" when background work woke
+/// the prompt). None: quit.
+// zig: tui.zig:2609-2736   STUB
+priv fn ed_read(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+// zig: tui.zig:2738-2771   STUB
+priv fn ed_escape(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Esc at an empty prompt arms rewind (the status line says so); a second Esc opens it.
+// zig: tui.zig:2774-2782   STUB
+priv fn ed_lone_esc(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Esc Esc or /rewind: go back to before an earlier prompt of this conversation. The
+/// conversation as it was is kept as its own session; files changed since can be put
+/// back; the prompt returns to the input line, to edit and send again.
+// zig: tui.zig:2787-2847   STUB
+priv fn ed_rewind(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Ctrl-G: write the prompt in $VISUAL / $EDITOR (vi if neither is set).
+// zig: tui.zig:2850-2896   STUB
+priv fn ed_external_editor(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// ← at an empty prompt (or /agents): the agents & sessions view.
+// zig: tui.zig:2899-2913   STUB
+priv fn ed_dashboard(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The view opened during a turn is still up after it: keys now come the usual way.
+// zig: tui.zig:2916-2930   STUB
+priv fn ed_resume_dash(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:2932-2938   STUB
+priv fn ed_paste_end(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Insert `s` at the cursor; what would pass input_cap is counted in `dropped` instead.
+// zig: tui.zig:2940-2949   STUB
+pub fn Editor.insert(mut ed: Editor, s: [u8]) {
+}
+
+// zig: tui.zig:2951-2955   STUB
+pub fn Editor.cut(mut ed: Editor, from: u64, to: u64) {
+}
+
+// zig: tui.zig:2957-2959   STUB
+pub fn Editor.delete(mut ed: Editor) {
+}
+
+// zig: tui.zig:2961-2965   STUB
+pub fn Editor.prev(ed: Editor, i: u64) -> u64 {
+    0
+}
+
+// zig: tui.zig:2966-2971   STUB
+pub fn Editor.next(ed: Editor, i: u64) -> u64 {
+    ed.len
+}
+
+// zig: tui.zig:2972-2974   STUB
+pub fn Editor.line_start(ed: Editor) -> u64 {
+    0
+}
+
+// zig: tui.zig:2975-2977   STUB
+pub fn Editor.line_end(ed: Editor) -> u64 {
+    ed.len
+}
+
+/// Tab after `@part`: complete a file or directory name; list the choices when several.
+// zig: tui.zig:2980-3051   STUB
+priv fn ed_complete(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The project's files (fd), filtered by what follows the @; the choice replaces
+/// the word at `s`. False when fd is missing (the caller lists the folder instead).
+// zig: tui.zig:3055-3085   STUB
+priv fn ed_file_picker(mut a: awl.app.App, s: u64, typed: [u8]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// Tab after "/x" at the start: complete a command, or pick one.
+// zig: tui.zig:3088-3139   STUB
+priv fn ed_complete_command(mut a: awl.app.App, word: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Zig: `Editor.commonLen`.
+// zig: tui.zig:3141-3145   STUB
+priv fn common_len(x: [u8], y: [u8]) -> u64 {
+    0
+}
+
+/// Ctrl-R: the newest history entry containing what was typed; again for older ones.
+// zig: tui.zig:3148-3174   STUB
+priv fn ed_search(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Walk history entries (newest last). dir -1 = older, +1 = newer. (Zig: i2.)
+// zig: tui.zig:3177-3201   STUB
+pub fn Editor.history(mut ed: Editor, dir: i8) {
+}
+
+/// Take the prompt off the screen so something can print in its place; the next
+/// render draws it again below.
+// zig: tui.zig:3208-3219   STUB
+priv fn ed_aside(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:3221-3230   STUB
+priv fn ed_leave(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Redraw the prompt in place and park the cursor. Input taller than the screen
+/// shows a window around the cursor (a cursor-up past the top would spill copies
+/// into the scrollback); Ctrl-G opens all of it in $EDITOR, and sending it prints it.
+// zig: tui.zig:3232-3286   STUB
+priv fn ed_render(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Zig: `Editor.wordCols`.
+// zig: tui.zig:3290-3301   STUB
+priv fn word_cols(s: [u8], max: u64) -> u64 {
+    0
+}
+
+/// Walk the text as the terminal will wrap it. Rows in [lo, hi) are written to `b`
+/// (hi == 0 writes nothing). Returns the row count and the cursor position. `draw` false: Zig's
+/// `b == null` (nothing is written). Reads a.tui.ed and the colours of awl.ui.
+// zig: tui.zig:3305-3356   STUB
+priv fn ed_layout(a: awl.app.App, w: u64, lo: u64, hi: u64, mut b: awl.buf.Buf, draw: bool) -> Layout {
+    Layout { rows: 1, cur_row: 0, cur_col: 3 }
+}

@@ -1,0 +1,267 @@
+/// Tests of src/agent.blood (unit 1 of awl.agent). The body porter of unit 1 adds the Zig tests
+/// "os name from /etc/os-release", "git head: branch and commit from a git directory, loose or
+/// packed, worktree or detached" and "a model switch rewrites the request's model and the system
+/// prompt's Model: fact" here. The two skeleton tests stay: the first pins the texts generated
+/// from agent.zig, the second makes the compiler lower every signature of the seven units (it
+/// runs none of them).
+namespace awl.agent
+
+test "skeleton: the texts of awl.agent are agent.zig's, byte for byte" {
+        assert base_prompt.len() == 305 && awl.zigref.fnv1a(base_prompt) == 9083881855582234075
+        assert tool_prefix.len() == 30 && awl.zigref.fnv1a(tool_prefix) == 104128176740026829
+        assert image_gone.len() == 61 && awl.zigref.fnv1a(image_gone) == 7097011664942010016
+        assert elided.len() == 71 && awl.zigref.fnv1a(elided) == 13954113526053754194
+        assert elided_at.len() == 137 && awl.zigref.fnv1a(elided_at) == 15692167706733765965
+        assert overflow_note.len() == 186 && awl.zigref.fnv1a(overflow_note) == 12269867570236613000
+        assert wrap_note.len() == 128 && awl.zigref.fnv1a(wrap_note) == 22726027860762133
+        assert wrap_tail.len() == 139 && awl.zigref.fnv1a(wrap_tail) == 2984688568379156011
+        assert deadline_wrap_note.len() == 175 && awl.zigref.fnv1a(deadline_wrap_note) == 10506371002518177734
+        assert deadline_skip.len() == 105 && awl.zigref.fnv1a(deadline_skip) == 17530446826521625236
+        assert final_note.len() == 76 && awl.zigref.fnv1a(final_note) == 2581792740429261544
+        assert final_note_end.len() == 196 && awl.zigref.fnv1a(final_note_end) == 13516270196933865518
+        assert think_note.len() == 175 && awl.zigref.fnv1a(think_note) == 7443078873050156026
+        assert repeat_think_note.len() == 215 && awl.zigref.fnv1a(repeat_think_note) == 15379435849675573443
+        assert repeat_think_gone_note.len() == 126 && awl.zigref.fnv1a(repeat_think_gone_note) == 1917708172655237184
+        assert repeat_note.len() == 163 && awl.zigref.fnv1a(repeat_note) == 9507812493732785162
+        assert repeat_args_note.len() == 240 && awl.zigref.fnv1a(repeat_args_note) == 7557763687012592558
+        assert cut_note.len() == 134 && awl.zigref.fnv1a(cut_note) == 10763002267336890472
+        assert text_call_note.len() == 313 && awl.zigref.fnv1a(text_call_note) == 17945698333757179561
+        assert cut_call_note.len() == 205 && awl.zigref.fnv1a(cut_call_note) == 7343294802954591878
+        assert image_refused.len() == 55 && awl.zigref.fnv1a(image_refused) == 16070710960407890349
+        assert said_open.len() == 15 && awl.zigref.fnv1a(said_open) == 15300487675796969678
+        assert said_close.len() == 17 && awl.zigref.fnv1a(said_close) == 11095378238588898873
+        assert compact_instructions.len() == 397 && awl.zigref.fnv1a(compact_instructions) == 13008047830148121765
+        assert reset_note.len() == 408 && awl.zigref.fnv1a(reset_note) == 15052978776471637359
+        assert default_max_steps == 10000 && max_reqs == 256 && max_turns == 64 && max_index == 16384 && prompt_max == 16384
+        assert agent_wait_ms == 600000 && job_wait_ms == 30000 && report_out == 1024 && step_results == 4096 && min_reply == 1024
+        assert max_wait_ms == 600000 && low_water == 12582912 && said_max == 16384 && repeats_n_slots == 64 && said_ends_max == 64
+        assert model_max == 256 && starts_max == 512
+}
+
+/// Never run (a.hooks.clobber is always false): every function of awl.agent, called once with its
+/// final signature, so that a change of one shows here and the lowering stage sees them all.
+priv fn skeleton_reach(mut a: awl.app.App) needs { awl.os.Os } fails { awl.err.Err } {
+    if !a.hooks.clobber { return }
+    let o = awl.buf.Buf.init(4096)
+    let o2 = awl.buf.Buf.init(4096)
+    let b: [u8; 64] = [0; 64]
+    let b2: [u8; 64] = [0; 64]
+    let idx: [u64; 8] = [0; 8]
+    let n: u64 = 0
+    // unit 1 (agent.blood)
+    n += last_text(a.agent).len() + profile_name(a.agent).len() + prompt_base_text(a.agent).len()
+    if load_prompt(mut a) is .Some(why) { n += why.len() }
+    let why: Vec<u8> = []
+    if read_prompt("AWL_SYSTEM: ", "/nonexistent", mut why) is .Some(f) { n += f.text.len() }
+    n += user_prompt(mut a, "SYSTEM.md").len()
+    prompt_report(a.agent, mut o)
+    init(mut a, "/tmp")
+    let fb: [u8; 4096] = [0; 4096]
+    let nb: [u8; 160] = [0; 160]
+    if os_name(mut fb, mut nb) is .Some(k) { n += k }
+    set_model(mut a, "m")
+    switch_record(mut a, "x", "y")
+    session_start(mut a, "new")
+    if git_head("/tmp", mut b, mut b2) is .Some(g) { n += g.branch + g.commit }
+    n += read_git("/nonexistent", mut b)?
+    if compact_now(mut a) { n += 1 }
+    n += system_bytes(a) + project_root("/tmp").len()
+    add_agents_md(mut a, "/tmp")
+    n += project_agents_files(a, "/tmp", "/tmp")
+    add_agents_file(mut a, "/tmp", mut n)
+    n += failure(a, .Closed).len()
+    decode(a.redact.on, mut o, "x\"")
+    last_exchange(a.agent, a.redact.on, mut o, mut o2)
+    n += resume_(mut a, "/nonexistent")?
+    // unit usage
+    count_sub(mut a, 1, 2, 3, 4)
+    start_turn_use(mut a.agent, "label")
+    n += fmt_tokens(950, mut b) + usage_short(a.agent.token_use, mut b)
+    usage_report(a.agent, mut o)
+    usage_panel(a.agent, mut o, 80)
+    n += cut_cols("abc", 2).len()
+    padded(mut o, "x", 6)
+    bar(mut o, 1, 0, 2, 24)
+    // unit conv
+    count_images(mut a.agent, "{}")
+    n += msg_est("{}")
+    recount_images(mut a.agent)
+    n += est_bytes(a.agent, 10)
+    add(mut a, "{}", awl.session.Rec {})
+    clear(mut a)
+    let calls: Vec<awl.session.Call> = []
+    push(mut a, "{}", awl.session.Msg { role: "user", text: "x", calls: move calls })
+    if is_checklist(a.agent, 0, "{}") { n += 1 }
+    elide(mut a)
+    user(mut a, "hi")
+    wake(mut a, "note")
+    begin(mut a, "hi", "user")
+    n += user_messages(a.agent, mut idx) + message(a.agent, 0).len() + turn_from(a, 0).to_u64()
+    restart_session_at(mut a, 0)
+    rewind(mut a, 0)
+    add_user(mut a, "hi", "steer")
+    prompt_record(mut a, "awl")
+    n += call_id(a.agent.turn.calls[0], 3, 0).len()
+    drop_old_reasoning(mut a.agent)
+    drop_switch_reasoning(mut a.agent)
+    drop_reasoning_on_first_assistants(mut a.agent, 1)
+    drop_reasoning_before_last_switch(mut a.agent, "/nonexistent")
+    push_assistant(mut a, 0)
+    withhold(mut a, mut o)
+    withhold_at(mut a, mut o, mut n, true)
+    if json_object("{}") { n += 1 }
+    let ev = ToolEv.init(0)
+    ev.finish(a, "bash", 0, true, false)
+    ev.write(mut a, "bash")
+    push_seen(mut a)
+    push_result(mut a, 0, 0, "ok", ev)
+    // unit budget
+    n += (time_left_ms(a) ?? 0) + (stop_wall(a) ?? 0)
+    if past_stop(a) { n += 1 }
+    start_deadline(mut a, 0)
+    if parse_price("1,2,3") is .Some(p) { n += p[0].to_u64() }
+    n += budget_used(a) + budget_left(a.agent) + prompt_est(a.agent, 3) + report_bytes(a) + reserve(a)
+    n += (budget_room(a, 10) ?? 0) + sub_share(a, 1)
+    cut_result(a, mut o, 1)
+    wrap_budget(mut a, mut o)
+    budget(a.agent, mut o, 0)
+    meter_tokens(a.agent, mut o, a.agent.token_use)
+    n += short(1, mut b) + dur(mut b, 1, false) + tokens(1, mut b)
+    // unit run
+    if run(mut a) == .done { n += 1 }
+    add_mcp_tools(mut a)
+    if run_steps(mut a) == .done { n += 1 }
+    let th = Thens.init()
+    th.run(mut a, "{}", mut o, 0)?
+    Thens.unsay(mut a.agent, 0, 0, "{}")
+    Thens.sep(mut o)
+    th.keep(a.summary.ran, ev, awl.zig.Span { a: 0, b: 0 }, [0, 0])
+    th.write(mut a, "text")
+    n += wrap_at(a.agent)
+    final_report(mut a, .deadline)
+    repeats_note(mut a.agent, "bash", "{}", mut o)
+    if text_call(a) is .Some(tc) { n += tc.name.len() }
+    // unit request
+    set_cap(mut a.agent, 1)
+    fit_cap(mut a.agent, 1)
+    if shrink_cap(mut a) { n += 1 }
+    listed_vision(mut a, .Some(true))
+    if image_status(400) { n += 1 }
+    n += image_limit("at most 2 images") ?? 0
+    if image_error(400, "d", "m", false) == .image { n += 1 }
+    n += strip_images(mut a.agent, .all, "note", 0)
+    let st = ImgTry {}
+    if drop_images(mut a, mut st) { n += 1 }
+    cap_images(mut a)
+    if about_thinking(a) { n += 1 }
+    if effort_at("h") is .Some(at) { n += at[0] }
+    if drop_reasoning(mut a) { n += 1 }
+    n += retry_wait(0, .None) ?? 0
+    stream_retrying(mut a, true, "]}")?
+    request_record(mut a, 0, 0, .Some(a.agent.token_use), .Some(.Closed))
+    n += count_usage(mut a, 0).input
+    if too_long(a, .Status) { n += 1 }
+    if over_length(413, "d") { n += 1 }
+    if has_any("abc", ["a", "b"]) { n += 1 }
+    // unit compact
+    serialize("{}", mut o)
+    add_text(mut o, "x")
+    if over_reset(a.agent) { n += 1 }
+    let w = Said.init(1024)
+    w.add("x")
+    n += w.at(0).len()
+    w.clear()
+    clip_middle(mut o, "x", 128)
+    hold(mut o, "x")
+    progress(mut a, mut o, 0)
+    defuse(mut o, "x")
+    if compact(mut a, false) { n += 1 }
+    a.hooks.count += n
+}
+
+test "skeleton: the types of awl.agent build, the one-line methods answer, every signature lowers" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let r = try skeleton_reach(mut a)
+        assert r.is_ok() && a.hooks.count == 0
+        // State as Zig starts it
+        assert a.agent.max_steps == default_max_steps && a.agent.deadline_wrap == 80 && a.agent.seen_bytes == 1 && a.agent.reset_at == 85
+        assert a.agent.max_retries == 5 && a.agent.vision_env && a.agent.thinking && a.agent.keep_reasoning == std.u64.MAX
+        assert a.agent.ctx_mode == .fresh && a.agent.steer == .None && a.agent.listed_vision == .None && a.agent.price == .None
+        assert a.agent.offs.len() == 0 && a.agent.recs.len() == 0 && a.agent.starts.len() == 0 && a.agent.hist_req.len() == 0 && a.agent.hist_turn.len() == 0
+        assert a.agent.head.cap == 1 << 20 && a.agent.msgs.cap == 1 << 30 && a.agent.out.cap == 69632 && a.agent.pending_note.cap == 131072
+        assert a.agent.res_plan.cap >= 657488 && a.agent.thens_args_buf.cap == 64 << 20 && a.agent.note_todo.cap == 1 << 20 && a.agent.note_said.b.cap == 1 << 28
+        assert a.agent.cfg.model.len() == 0 && a.agent.cfg.key == .None && a.agent.turn.n == 0 && a.agent.changed_now.count() == 0
+        assert awl.zig.eql(profile_name(a.agent), "none") && awl.zig.eql(prompt_base_text(a.agent), base_prompt) && !a.agent.have_prompt_base
+        a.agent.profile = b"file".to_vec()
+        assert awl.zig.eql(profile_name(a.agent), "file")
+        // Usage
+        let u = Usage { input: 100, output: 10, cached: 50, requests: 2, estimated: 6 }
+        let d = u.since(Usage { input: 40, output: 4, cached: 20, requests: 1 })
+        assert d == Usage { input: 60, output: 6, cached: 30, requests: 1, estimated: 6 } && u.rough() && !Usage { input: 100, output: 20, estimated: 6 }.rough()
+        let t = Usage {}
+        t.add(u)
+        t.add(d)
+        assert t == Usage { input: 160, output: 16, cached: 80, requests: 3, estimated: 12 }
+        // the State tables keep a write (CONVENTIONS 4.5)
+        awl.zig.put_at(mut a.agent.hist_turn, 3, TurnUse.init(), TurnUse.init())
+        a.agent.hist_turn[3].use_.add(u)
+        a.agent.hist_turn[3].label_b[0] = 'x'
+        a.agent.hist_turn[3].label_n = 1
+        assert a.agent.hist_turn.len() == 4 && a.agent.hist_turn[3].use_ == u && a.agent.hist_turn[3].label_b[0] == 'x' && a.agent.hist_turn[0].label_n == 0
+        awl.zig.put_at(mut a.agent.hist_req, 1, Req { input: 7, cached: 3 }, Req {})
+        awl.zig.put_at(mut a.agent.offs, 2, 9, 0)
+        awl.zig.put_at(mut a.agent.recs, 2, awl.session.Rec { n: 9 }, awl.session.Rec {})
+        a.agent.recs[2].awl = true
+        a.agent.starts.push(Start { msg: 4, turn: 2 })
+        a.agent.repeats_call_h[63] = 5
+        a.agent.repeats_count[1] = 2
+        assert a.agent.hist_req[1].input == 7 && a.agent.offs[2] == 9 && a.agent.offs[0] == 0 && a.agent.recs[2].n == 9 && a.agent.recs[2].awl && !a.agent.recs[1].awl
+        assert a.agent.starts[0] == Start { msg: 4, turn: 2 } && a.agent.repeats_call_h[63] == 5 && a.agent.repeats_count[1] == 2
+        // the enums and the small structs
+        assert Outcome.max_steps.tag_name() == "max_steps" && Outcome.budget.tag_name() == "budget" && CtxMode.fresh.tag_name() == "fresh" && CtxMode.compact.tag_name() == "compact"
+        let ev = ToolEv.init(5)
+        assert ev.t == 5 && ev.status == .ok && ev.by == .none && ev.exit == .None && ev.then == .None && !ev.network
+        let th = Thens.init()
+        th.evs.push(ev)
+        th.at.push([1, 2])
+        assert th.n == 0 && !th.whole && th.evs[0].t == 5 && th.at[0][1] == 2 && th.ran.len() == 0 && th.args.len() == 0
+        let it = ImgTry {}
+        assert !it.failed && !it.dropped && !it.no_vision && ImageError.none != ImageError.image && Strip.all != Strip.count
+        let g = GitHead { branch: 4, commit: 7 }
+        assert g.branch == 4 && g.commit == 7
+        let f = PromptFile.init()
+        assert f.path.len() == 0 && f.text.len() == 0
+        // the one-liners ported with the skeleton
+        let w = Said.init(1024)
+        w.b.add("abc")
+        w.n = 1
+        w.clear()
+        assert w.b.len() == 0 && w.n == 0 && w.left == 1024 && w.ends[63] == 0
+        let o = awl.buf.Buf.init(4096)
+        o.add("old")
+        hold(mut o, "new")
+        assert awl.zig.eql(o.items(), "new")
+        a.agent.turn.content.add("  answer\n")
+        assert awl.zig.eql(last_text(a.agent), "answer")
+        a.agent.head.add("{}")
+        assert system_bytes(a) == 2
+        a.agent.ctx_limit = 1000
+        a.agent.ctx_tokens = 849
+        assert !over_reset(a.agent)
+        a.agent.ctx_tokens = 850
+        assert over_reset(a.agent)
+        a.agent.token_use = Usage { input: 80000, output: 4000 }
+        a.agent.run_budget = 100000
+        a.agent.granted = 6000
+        assert budget_used(a) == 84000 && budget_left(a.agent) == 10000 && prompt_est(a.agent, 30000) == 10001
+        a.agent.seen_tokens = 1000
+        a.agent.seen_bytes = 2000
+        assert prompt_est(a.agent, 30000) == 15001
+        a.agent.max_steps = 220
+        assert wrap_at(a.agent) == 209
+        a.agent.max_steps = 9
+        assert wrap_at(a.agent) == 0
+        assert image_status(413) && image_status(500) && !image_status(429) && !image_status(503)
+    }
+}

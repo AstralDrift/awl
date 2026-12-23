@@ -1,0 +1,8 @@
+/// Tests of awl.ui, unit 5 (src/ui_tool.blood). To be written by the body porter of src/ui_tool.blood.
+///
+/// Zig tests to port here, in this order, same titles (ui.zig; the helpers called 3553 and calledIs 3560 go here too):
+///   3565 "a call is one row with what came of it; a failure has the lines that say why"
+///   3610 "a change is a row and its diff; a planted key shows in neither; compact has the row alone"
+///   3675 "copy: last code block and OSC 52"
+///   3681 "paths under the project are shown relative"
+namespace awl.ui

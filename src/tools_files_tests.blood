@@ -1,0 +1,48 @@
+/// awl.tools, tests of unit 5 (src/tools_files.blood). SKELETON: the unit's body porter
+/// replaces the smoke test below with the ported Zig tests, same titles, in this order:
+///   "missing paths get a did-you-mean: dropped folders, repeated folders, close names, bash output" (zig 4223-4251)
+///   "write, read, edit" (zig 4283-4306)
+///   "read without a limit stops at 16 KB of a large file; an explicit limit does not" (zig 4308-4328)
+///   "read without a limit: a line that does not fit ends what is shown, no gap" (zig 4330-4349)
+///   "read: a key cut in two at a long line's cut goes with the cut" (zig 4351-4363)
+///   "read: no line of a private key, wherever it starts or stops; the numbers stay right" (zig 4365-4432)
+///   "read marks the first line and every 10th line" (zig 4618-4628)
+///   "todo renders the checklist and rejects unknown statuses" (zig 4685-4696)
+///   "pdfPages: a page line where each page starts; the form feed after the last page adds none" (zig 5144-5152)
+///   "scanned: under 8 characters of text a page" (zig 5154-5158)
+///   "read: an image goes to the model's next message; the advisor's files never attach one" (zig 5160-5177)
+///   "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox" (zig 5179-5253)
+/// plus what CONVENTIONS section 12 asks (err_msg's every arm, map_file's errors, mkdirs).
+/// Shared helpers: src/tools_shared_tests.blood (`tmpdir`, `test_keys`).
+namespace awl.tools
+
+test "skeleton: unit 5 (tools_files.blood) compiles" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        let _ = err_msg(mut a, mut out, "read", "x", .NotFound)
+        let _ = path_hint(a, mut out, "/nope/x")
+        let pb: [u8; 2048] = [0; 2048]
+        let budget: u64 = 400
+        let _ = find_under(a, mut pb, 0, "x/y", 3, mut budget)
+        missing_hints(a, mut out, 0)
+        let m = try map_file(a, "/nope")
+        if m is .Ok(x) { x.deinit() }
+        let _ = try read(mut a, "x", 1, .None, mut out, true)
+        let _ = try read(mut a, "x", 1, .Some(5), mut out, false)
+        add_line(a.redact.on, mut out, "line")
+        let _ = show_lines(mut a, "a\nb\n", 1, .None, mut out)
+        let _ = read_image(mut a, "x.png", "image/png", "b", mut out, true)
+        let _ = try read_pdf(mut a, "x.pdf", "%PDF-", 1, .None, mut out, true)
+        let into = awl.buf.Buf.init(4096)
+        let _ = try pdf_run(mut a, awl.sys.Args.new(), -1, mut into, mut out)
+        let _ = pdf_fd("x")
+        let _ = pdf_pages("a", mut out)
+        let _ = scanned("a", 1)
+        mkdirs("/tmp/x")
+        let _ = write(mut a, "/nope/x", ["a", "b"], mut out)
+        let items: Vec<TodoItem> = []
+        items.push(TodoItem { text: b"t".to_vec(), status: b"pending".to_vec() })
+        let _ = todo(items, mut out)
+    }
+}

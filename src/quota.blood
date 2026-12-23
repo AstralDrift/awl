@@ -1,6 +1,285 @@
-/// awl.quota: STUB. The port of src/quota.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.quota: what the user's model accounts have used and how much is left (Zig: src/quota.zig;
+/// docs/quota.md). SKELETON: types and State are final, function bodies are STUBS.
+/// One unit: quota.zig:1-936; tests in src/quota_tests.blood.
+///
+/// Parameter style: `a` / `mut a` (the module calls awl.sandbox, awl.auth, awl.http, awl.agy).
+/// The formatters (`failure`, `usage_sql`, `render`, `json`, `pad`, `cols`, `pct`) are pure.
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - `gcp: ?Gcp` is `have_gcp` + `gcp`; a `Gcp` OWNS its texts (Zig: slices into `cfg_b`), so
+///   `cfg_b`, `parse_b` are gone. A function that takes `c: Gcp` beside `mut a` is called with a
+///   clone: `let c = a.quota.gcp.clone()`.
+/// - `path_b` + `path`, `why_b` + `why`, `tok_b` + `tok_n`, `tok_why_b` + `tok_why` are one owner
+///   each; `url_b` is gone (`vertex_url` returns an owner). Caps: `why_cap`, `tok_cap`, `tok_why_cap`.
+/// - `Window`'s tags `@"24h"`, `@"7d"`, `@"30d"` are `h24`, `d7`, `d30` (not identifiers in Blood);
+///   `window_name` gives Zig's @tagName, `window_from_name` is std.meta.stringToEnum.
+/// - `Report`: `days` + `n_days`, `models` + `n_models`, `quotas` + `n_quotas` are `Vec`s of at
+///   most `max_rows`; rows OWN their key, so `strs` is gone and `keep` only cuts at 120 bytes.
+/// - `Scratch` (an arena for the JSON reader) is gone: awl.js needs no allocator.
+/// - `time_series(.., ctx, each)`: `each` is a closure handed the Report back; what Zig kept in
+///   `ctx` are locals the closure captures.
+/// - `Gcp.region` is `region_` (a Blood keyword).
+/// - `doctor`'s local `step` is the function `doctor_step`.
 namespace awl.quota
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub struct Gcp {
+    pub project: Vec<u8>
+    pub region_: Vec<u8>
+    pub location: Vec<u8>
+    pub usage_table: Vec<u8>
+    pub user: Vec<u8>
+    pub token_cmd: Vec<u8>
+    pub endpoint: Vec<u8>
+}
+/// Zig's `Gcp{}`: the defaults.
+pub fn Gcp.init() -> Gcp {
+    Gcp {
+        project: []
+        region_: std.bytes.of_str("us-east4")
+        location: std.bytes.of_str("global")
+        usage_table: []
+        user: []
+        token_cmd: std.bytes.of_str("gcloud auth print-access-token")
+        endpoint: []
+    }
+}
+
+pub const why_cap: u64 = 700
+pub const tok_cap: u64 = 8192
+pub const tok_why_cap: u64 = 500
+pub const cfg_cap: u64 = 16384
+
+pub struct State {
+    /// Zig: `gcp: ?Gcp`.
+    pub have_gcp: bool = false
+    pub gcp: Gcp
+    /// The accounts file read (or that would be): for messages. Zig: path_b[4200] + path.
+    pub path: Vec<u8>
+    /// Zig: why_b[700] + why.
+    pub why: Vec<u8>
+    pub loaded: bool = false
+    /// Zig: tok_b[8192] + tok_n.
+    pub tok: Vec<u8>
+    pub tok_at: i64 = 0
+    /// Zig: tok_why_b[500] + tok_why.
+    pub tok_why: Vec<u8>
+}
+pub fn new_state() -> State { State { gcp: Gcp.init(), path: [], why: [], tok: [], tok_why: [] } }
+
+@derive(Copy, Eq)
+pub enum Svc { bigquery, monitoring, serviceusage }
+/// @tagName(svc)
+pub fn svc_name(s: Svc) -> str {
+    match s {
+        .bigquery => "bigquery",
+        .monitoring => "monitoring",
+        .serviceusage => "serviceusage",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Window { h24, d7, d30 }
+/// @tagName(w): "24h", "7d", "30d".
+pub fn window_name(w: Window) -> str {
+    match w {
+        .h24 => "24h",
+        .d7 => "7d",
+        .d30 => "30d",
+    }
+}
+/// std.meta.stringToEnum(Window, s)
+pub fn window_from_name(s: [u8]) -> Option<Window> {
+    if awl.zig.eql(s, "24h") { return .Some(.h24) }
+    if awl.zig.eql(s, "7d") { return .Some(.d7) }
+    if awl.zig.eql(s, "30d") { return .Some(.d30) }
+    .None
+}
+// zig: quota.zig:254-260
+pub fn Window.hours(w: Window) -> u32 {
+    match w {
+        .h24 => 24,
+        .d7 => 168,
+        .d30 => 720,
+    }
+}
+
+pub struct Row {
+    pub key: Vec<u8>
+    pub requests: u64 = 0
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub total: u64 = 0
+}
+/// Zig's `Row{}`.
+pub fn Row.init() -> Row { Row { key: [] } }
+
+pub struct Quota { pub kind: Vec<u8>, pub model: Vec<u8>, pub limit: u64, pub peak: Option<u64> = .None }
+
+pub const max_rows: u64 = 64
+
+pub struct Report {
+    pub window: Window = .d7
+    /// the BigQuery part was read
+    pub usage: bool = false
+    pub sum: Row
+    /// Zig: days[64] + n_days
+    pub days: Vec<Row>
+    /// Zig: models[64] + n_models
+    pub models: Vec<Row>
+    /// Zig: quotas[64] + n_quotas
+    pub quotas: Vec<Quota>
+    pub quota_read: bool = false
+    /// 429s in 24h, 7d
+    pub thr: [Option<u64>; 2] = [.None, .None]
+    /// one line per part that failed
+    pub errs: awl.buf.Buf
+    pub reply: awl.buf.Buf
+}
+/// Zig's `Report{}`.
+pub fn Report.init() -> Report {
+    Report { sum: Row.init(), days: [], models: [], quotas: [], errs: awl.buf.Buf.init(64 << 10), reply: awl.buf.Buf.init(64 << 20) }
+}
+
+priv const usage_text: str = r#"usage: awl quota [doctor] [--window 24h|7d|30d] [--user EMAIL] [--json]
+  what your model accounts have used and how much is left (docs/quota.md);
+  the accounts are in ~/.config/awl/accounts.json (AWL_ACCOUNTS=FILE)
+"#
+
+// zig: quota.zig:43-45. Sets `a.quota.why` (cut as bufPrint into why_b[700]: on overflow the text is
+// "the accounts file could not be read").
+priv fn note(mut a: awl.app.App, f: [u8], args: [awl.buf.Arg]) { awl.app.clobber(mut a) }
+
+// zig: quota.zig:49-66
+pub fn load(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: quota.zig:68-83
+priv fn read_file(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: quota.zig:85-113 (with the local `k.v`). Errors: BadJson, NoProject, BadName. No OS.
+priv fn parse(mut a: awl.app.App, text: [u8]) fails { awl.err.Err } { awl.app.clobber(mut a) }
+
+// zig: quota.zig:116-120
+priv fn name(s: [u8], dots: bool) -> bool { false }
+
+// zig: quota.zig:123-129
+pub fn setup_hint(a: awl.app.App, mut out: awl.buf.Buf) {}
+
+// zig: quota.zig:136-149. An owner (Zig: a slice of url_b[600]). Writes a.auth.default_cmd.
+pub fn vertex_url(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } { awl.app.clobber(mut a); .None }
+
+// zig: quota.zig:160-178. An owner (Zig: tok_b[0..tok_n]); `.None`: a.quota.tok_why says why.
+priv fn token(mut a: awl.app.App, c: Gcp) -> Option<Vec<u8>> needs { awl.os.Os } { awl.app.clobber(mut a); .None }
+
+// zig: quota.zig:184-235. Fails only with Cancel.
+priv fn api(mut a: awl.app.App, c: Gcp, svc: Svc, method: [u8], target: [u8], req: [u8], mut body: awl.buf.Buf) -> u16 needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    0
+}
+
+// zig: quota.zig:238-256
+priv fn failure(what: [u8], status: u16, body: [u8], mut out: awl.buf.Buf) {}
+
+// zig: quota.zig:269-271
+pub fn Row.thinking(r: Row) -> u64 { r.total.saturating_sub(r.input + r.output) }
+
+// zig: quota.zig:272-277
+pub fn Row.add(mut r: Row, o: Row) {
+    r.requests += o.requests
+    r.input += o.input
+    r.output += o.output
+    r.total += o.total
+}
+
+// zig: quota.zig:298-302
+pub fn Report.deinit(mut r: Report) {
+    r.errs.free()
+    r.reply.free()
+}
+
+// zig: quota.zig:303-307. Owned: `s` cut at 120 bytes (Zig: appended to r.strs).
+pub fn Report.keep(mut r: Report, s: [u8]) -> Vec<u8> { s[0..std.num.min(s.len(), 120)].to_vec() }
+
+// zig: quota.zig:308-311 (Zig: `fail`, a name Blood refuses)
+pub fn Report.fail_(mut r: Report, what: [u8], status: u16) {}
+
+// zig: quota.zig:315-320. Fails only with Cancel.
+pub fn read(mut a: awl.app.App, c: Gcp, w: Window, user: [u8], quotas_only: bool, mut r: Report) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+}
+
+// zig: quota.zig:332-354
+priv fn usage_sql(c: Gcp, mut out: awl.buf.Buf, hours: u32, dry: bool) {}
+
+// zig: quota.zig:356-397
+priv fn read_usage(mut a: awl.app.App, c: Gcp, w: Window, user: [u8], mut r: Report) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+}
+
+// zig: quota.zig:399-408. Zig: into(r, &r.days, &r.n_days, key, one); `r` was only `keep`.
+priv fn into(mut rows: Vec<Row>, key: [u8], one: Row) {}
+
+// zig: quota.zig:410-454
+priv fn read_quotas(mut a: awl.app.App, c: Gcp, mut r: Report) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+}
+
+// zig: quota.zig:456-465
+priv fn add_quota(mut r: Report, kind: [u8], model: [u8], lim: u64) {}
+
+// zig: quota.zig:467-481. Into `out`; the length. Needs the OS for the clock (sys.wallSec).
+priv fn ts_target(c: Gcp, filter: [u8], secs: i64, period: i64, by_model: bool, mut out: [u8]) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: quota.zig:483-485
+priv fn pct(mut out: awl.buf.Buf, s: [u8]) {}
+
+// zig: quota.zig:488-518. `each(mut r, model, peak, sum)` per series; Zig's `ctx` is what the closure captures.
+priv fn time_series(mut a: awl.app.App, c: Gcp, target: [u8], mut r: Report, each: (mut Report, [u8], u64, u64) -> ()) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: quota.zig:520-522
+priv fn num(s: [u8]) -> u64 { 0 }
+
+// zig: quota.zig:540-571
+priv fn read_peaks(mut a: awl.app.App, c: Gcp, mut r: Report) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+}
+
+// zig: quota.zig:573-586
+priv fn read_throttles(mut a: awl.app.App, c: Gcp, mut r: Report) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+}
+
+// zig: quota.zig:590-592. agent.fmtTokens(n, b): into `b`; the length.
+priv fn tk(n: u64, mut b: [u8]) -> u64 { 0 }
+
+// zig: quota.zig:595-651
+pub fn render(c: Gcp, r: Report, mut out: awl.buf.Buf) {}
+
+// zig: quota.zig:653-658
+priv fn pad(mut out: awl.buf.Buf, s: [u8], w: u64, right: bool) {}
+
+// zig: quota.zig:661-666
+priv fn cols(mut out: awl.buf.Buf, key: [u8], kw: u64, vals: [[u8]], days: bool) {}
+
+// zig: quota.zig:669-690. Fails only with Cancel.
+pub fn brief(mut a: awl.app.App, mut out: awl.buf.Buf) needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a) }
+
+// zig: quota.zig:692-737
+priv fn json(c: Gcp, r: Report, mut out: awl.buf.Buf) {}
+
+// zig: quota.zig:740-751. Fails only with Cancel.
+pub fn panel(mut a: awl.app.App, w: Window, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false }
+
+// zig: quota.zig:767-774, doctor's local `step.f`.
+priv fn doctor_step(mut o: awl.buf.Buf, mut ok: bool, pass: bool, what: [u8], fmt: [u8], args: [awl.buf.Arg]) {}
+
+// zig: quota.zig:756-829. Fails only with Cancel.
+pub fn doctor(mut a: awl.app.App, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false }
+
+// zig: quota.zig:841-892. `awl quota ...`: args are those after "quota".
+pub fn main(mut a: awl.app.App, args: [Vec<u8>]) -> u8 needs { awl.os.Os } { awl.app.clobber(mut a); 0 }
+
+// zig: quota.zig:894-897
+priv fn bad() -> u8 needs { awl.os.Os } { 2 }

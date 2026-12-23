@@ -1,0 +1,71 @@
+/// Tests of awl.diff. SKELETON (sk-log): one test that reaches every type and call shape, so that
+/// what `blood check` does not look at is known to compile. The body porter replaces it with the
+/// four Zig tests of diff.zig (and keeps a test of `Mask`, which has no Zig counterpart).
+namespace awl.diff
+
+test "skeleton: diff's types and call shapes compile where a test reaches them" {
+    let a = awl.app.App.new()
+    let b = awl.buf.Buf.init(4096)
+    let o = Opts {}
+    assert o.context == 1 && o.rows == std.u64.MAX && o.cols == 100 && o.first == 1 && o.color && !o.has_masked_file && o.path.len() == 0
+    let wide = Opts { path: "a.zig", cols: 70, color: false, has_masked_file: true, masked_file: "x\n" }
+    assert wide.cols == 70 && wide.masked_file.len() == 2
+    assert draw(a, mut b, "a\n", "b\n", o) == Facts {}
+    let st = awl.lex.State {}
+    let got = code(a, mut b, "abc", 10, awl.lex.lang_of("a.zig"), mut st, .text, .none, .None, true, false)
+    assert got[0] == 3 && got[1] == 0
+    assert most == 128 && reach == 400 && margin == 3
+
+    let m = Mask.init_empty()
+    m.set_range_value(3, 70, true)
+    assert !m.is_set(2) && m.is_set(3) && m.is_set(63) && m.is_set(64) && m.is_set(69) && !m.is_set(70)
+    m.set_range_value(60, 66, false)
+    assert m.is_set(59) && !m.is_set(60) && !m.is_set(65) && m.is_set(66) && !m.is_set(1023)
+
+    let at: Vec<u32> = Vec.new()
+    at.push(0)
+    at.push(2)
+    at.push(3)
+    let x = Lines { s: "a\nb", at }
+    assert x.n() == 2 && awl.zig.eql(x.get(0), "a") && awl.zig.eql(x.whole(0), "a\n") && awl.zig.eql(x.get(1), "b")
+    let at2: Vec<u32> = Vec.new()
+    at2.push(0)
+    at2.push(2)
+    let w = Walk { x, y: Lines { s: "a\n", at: at2 }, ops: Vec.new(), table: Vec.new() }
+    assert w.eq(0, 0) && !w.eq(1, 0)
+    w.op(.del, 1, 1)
+    assert w.ops.len() == 1 && w.ops[0] == Op { kind: .del, a: 1, b: 1 }
+    let k = Block {}
+    assert !k.have_n && k.values[127] == 0
+    let t = Token {}
+    assert t.a == 0 && t.b == 0
+
+    // the stubs that trap: never run, but lowered
+    if a.hooks.clobber {
+        let l = split("a\nb")
+        w.run()
+        let e = w.agree(0, 0)
+        w.place(0, e[0], 0, e[1])
+        let toks: [Token; 96] = [Token {}; 96]
+        let n = tokens("a b", mut toks) + part('a').to_u64() + solid("a b") + cols_of("a\tb")
+        let mx = Mask.init_empty()
+        let my = Mask.init_empty()
+        let _ = words(mut w.table, w.x.get(0), w.y.get(0), mut mx, mut my)
+        join("a b", mut mx)
+        let p = piece("a", 0, 0)
+        number(mut b, .Some(n + p.cols + l.n()), 4)
+        number(mut b, .None, 4)
+        let from: u64 = 0
+        let ml = masked_line("a", wide.has_masked_file, wide.masked_file, mut from)
+        let q = unseen("a\r", "a")
+        let _ = k.quiet(w.x, w.ops, "a", ml.text, ml.same, wide.has_masked_file, wide.masked_file)
+        let v: [u64; 8] = [0; 8]
+        let _ = hidden("a", "a", mut v)
+        let _ = hidden("a", "a", mut k.values[k.n..])
+        say(a, mut b, q, 1, 10, 60, true)
+        let _ = unended("a\r", "a\r\n", crlf("a\r\n"))
+        let r = try bare(a, mut b, "a\n", "b\n", o)
+        assert r.is_ok()
+        let _ = code(a, mut b, "abc", 10, awl.lex.lang_of("a.zig"), mut st, .text, .add, .Some(mx), true, true)
+    }
+}

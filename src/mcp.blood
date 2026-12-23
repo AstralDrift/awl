@@ -1,6 +1,376 @@
-/// awl.mcp: STUB. The port of src/mcp.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.mcp: port of src/mcp.zig. MCP: tools from Model Context Protocol servers the user
+/// configured, over stdio (JSON-RPC 2.0, one message per line). A server is a program the user
+/// installed; it runs as the user, outside awl's sandbox. The Zig file's header (mcp.zig:1-15)
+/// says why every call is asked about and where configs are read from.
+///
+/// SKELETON (sk-net): State, types and signatures are final, function bodies are STUBS (`// zig:`
+/// names the lines to port). Two units, both `namespace awl.mcp`:
+///   src/mcp.blood     + src/mcp_tests.blood      mcp.zig:1-670: types, State, notes, the config
+///                                                (load, parse, setup, program, interpreter), the
+///                                                link watch, start, spawn, the child's environment
+///   src/mcp_run.blood + src/mcp_run_tests.blood  mcp.zig:672-1220: framing (send, read_line,
+///                                                answer, request), ready / hello / list, the
+///                                                tools, call, render, stop, sweep, info
+/// The Zig tests (mcp.zig:1221-1643) are split between the two tests files (see each file's list).
+///
+/// Parameter style: `mut a: awl.app.App` for what writes state, waits (awl.http.wait_for runs the
+/// hooks) or prints (awl.ui.note); `a: awl.app.App` for what only reads state (the environment,
+/// awl.sandbox's rules, awl.session.dir_path); helpers that touch one thing take that thing
+/// (`mut notes: Buf`, `mut s: Server`, `on: bool`).
+///
+/// How Zig's file-level variables map (all in `State`):
+///   timeout_ms, schema_bytes, pending, project_ignored, notes, notes_shown, sent_n, wb,
+///   interrupted                                    the same fields
+///   servers + n_servers                            servers (a Vec: n_servers is servers.len();
+///                                                  Zig's `servers[n_servers] = ..; n_servers += 1` is a push)
+///   tools + n_tools                                tools (a Vec: n_tools is tools.len())
+///   off_why, config_path                           owners (Vec<u8>); main sets off_why
+///   tmp_b + tmp_sub                                tmp_sub (EMPTY means "/mcp-tmp": read it with tmp_sub_of)
+///   region, fba, fba_on, scratch, sfba             gone: there is no allocator. So are arena(),
+///                                                  scratch_alloc(), scratch_free() (Zig: `defer scratchFree()`)
+///   user_b                                         gone: awl.sandbox.hide_secret keeps its own copy
+///   why_b                                          gone: the "why" functions return owners
+///   watch_buf                                      gone: read_watch returns an owner, links builds
+///                                                  what it writes back in a local
+///
+/// Differences from Zig (decided by the skeleton, callers rely on them):
+/// - Zig's `pub const State = enum { off, starting, ready, failed }` is `ServerState`
+///   (`awl.mcp.State` is the module's state, as in every module).
+/// - `s: *Server` is the index `si: u64` into `a.mcp.servers` (CONVENTIONS 4.5, 5.5), except where
+///   the function touches nothing but the server: `setup(a, mut s, ..)` (parse builds a local
+///   Server, then pushes it), `failed(mut s, why)`, `stop_one(mut s)`, called with the place
+///   `mut a.mcp.servers[si]`. A Zig test that makes a local `Server` and passes `&s` pushes it
+///   into `a.mcp.servers` and passes its index.
+/// - `Server` owns its texts; `argv` is an `awl.sys.Args` (path first, no trailing null), `env` a
+///   list of "NAME=value" owners. Made with `Server.init()` (Zig: `Server{}`).
+/// - `J`, `get`, `str`: there is no `awl.mcp.J`; use `awl.js.J` (`J.open(text, array)`,
+///   `j.entry(text)`, `j.item(text)` give spans). `get(obj, key)` and `str_(v)` forward to
+///   awl.js; Zig's `?[]const u8` argument is a plain `[u8]` with EMPTY for null (an empty text is
+///   no object and no string, so both give `.None` for it, as Zig does for null).
+/// - Allocator parameters are dropped everywhere (`parse(mut a, path, text)`,
+///   `render(mut a, name, result, mut out)`, ...).
+/// - The functions that return "why not" as a literal return `Option<str>` (setup, interpreter);
+///   those that format one return `Option<Vec<u8>>` (replaceable, links, links_changed,
+///   state_unsafe).
+/// - `env_for(env, buf)` returns an `awl.sys.Args` and takes `max` (Zig: buf.len: 1024 in spawn,
+///   32 in the tests); `own` gives the whole "NAME=value" entry as a view of `env`.
+/// - `watch_file(i, b)` and `exposed(b, server, orig)` return the length written into `b`
+///   (0: Zig's ""); `user_path` too; `unbase64` returns `Option<u64>`, the length.
+/// - `read_line` returns a span of `a.mcp.servers[si].rb.items()` (CONVENTIONS 4.7).
+/// - `Msg` owns its texts; an optional part is `has_x` + a plain field (CONVENTIONS 4.2).
+/// - `capped` takes `on` (a.redact.on) first, as awl.redact.edge does.
+/// - `usable` is `!bool` in Zig with no error ever returned; it keeps `fails` (it is an error union).
+/// - Errors are `awl.err.Err`: .Cancel, .Timeout, .Closed, .TooBig (Zig: `Err`); program:
+///   .Relative, .Writable, .NotFound; read_watch: .Unreadable.
+/// - `forget` (Zig: a helper of the tests) is a real function here, because both tests files use
+///   it; `json_esc` (comptime, one test) belongs to src/mcp_run_tests.blood.
 namespace awl.mcp
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub const max_servers: u64 = 16
+pub const max_tools: u64 = 512
+/// The most bytes the servers' tool schemas add to every request (~8k tokens). Tools past it, in
+/// config order and then the server's own order, are left out; /mcp says how many.
+pub const schema_cap: u64 = 32768
+pub const desc_cap: u64 = 2048
+/// The most text a call's result gives the model.
+pub const result_cap: u64 = 49152
+// zig: mcp.zig:499
+pub const watch_cap: u64 = 1048576
+
+/// Zig: `pub const State = enum { off, starting, ready, failed }`.
+// zig: mcp.zig:37
+@derive(Copy, Eq)
+pub enum ServerState { off, starting, ready, failed }
+
+// zig: mcp.zig:39-57
+pub struct Server {
+    pub name: Vec<u8>
+    /// The program (Zig: a [:0] string; here without the NUL).
+    pub path: Vec<u8>
+    /// The config's folder (Zig default "/").
+    pub cwd: Vec<u8>
+    /// The program's argv, path first.
+    pub argv: awl.sys.Args
+    /// The config's env and what awl adds, "NAME=value" each.
+    pub env: Vec<Vec<u8>>
+    pub pid: i32 = 0
+    /// Its stdin.
+    pub to: i32 = -1
+    /// Its stdout.
+    pub from: i32 = -1
+    pub state: ServerState = .off
+    pub why: Vec<u8>
+    pub n_tools: u64 = 0
+    /// Tools past schema_cap.
+    pub left: u64 = 0
+    pub id: u32 = 0
+    /// Bytes of rb that read_line returned last.
+    pub used: u64 = 0
+    /// Past the deadline, one more read was allowed (answer resets it).
+    pub late: bool = false
+    pub rb: awl.buf.Buf
+    pub log: Vec<u8>
+}
+/// Zig: `Server{}`.
+pub fn Server.init() -> Server {
+    Server {
+        name: [], path: [], cwd: std.bytes.of_str("/"), argv: awl.sys.Args.new(), env: [], why: [],
+        rb: awl.buf.Buf.init(64 << 20), log: []
+    }
+}
+
+// zig: mcp.zig:61
+pub struct Tool {
+    pub server: u64
+    pub name: Vec<u8>
+    pub orig: Vec<u8>
+    pub desc: Vec<u8>
+    pub schema: Vec<u8>
+}
+
+/// A JSON-RPC message, its parts as text: `err` is an error's message (or the error). An optional
+/// part of Zig's (`?[]const u8`) is `has_x` + the text.
+// zig: mcp.zig:741
+pub struct Msg {
+    pub id: Vec<u8>
+    pub has_method: bool = false
+    pub method: Vec<u8>
+    pub has_result: bool = false
+    pub result: Vec<u8>
+    pub has_err: bool = false
+    pub err: Vec<u8>
+}
+/// Zig: `Msg{}`.
+pub fn Msg.init() -> Msg { Msg { id: [], method: [], result: [], err: [] } }
+
+pub struct State {
+    /// How long a server may take to start (initialize and tools/list) and to answer one call
+    /// (AWL_MCP_TIMEOUT, seconds).
+    pub timeout_ms: u64 = 60000
+    /// Zig: servers[0..n_servers] (at most max_servers).
+    pub servers: Vec<Server>
+    /// Zig: tools[0..n_tools] (at most max_tools).
+    pub tools: Vec<Tool>
+    pub schema_bytes: u64 = 0
+    /// Servers started and not yet asked for their tools (ready() does that).
+    pub pending: bool = false
+    /// Why there is no MCP at all (empty when servers may run): AWL_MCP=off, AWL_NETWORK=off.
+    pub off_why: Vec<u8>
+    /// The config read, for /mcp.
+    pub config_path: Vec<u8>
+    /// This run's folder for the servers' temporary files, in the session folder:
+    /// `/mcp-tmp-PID-TIME`. EMPTY until parse sets it: read it with tmp_sub_of (Zig's default "/mcp-tmp").
+    pub tmp_sub: Vec<u8>
+    /// The project has .agents/mcp.json, which awl does not read.
+    pub project_ignored: bool = false
+    /// What was wrong in a config or at a start, one line each: shown once (ready) and by /mcp.
+    pub notes: awl.buf.Buf
+    pub notes_shown: u64 = 0
+    /// Bytes of the message send0 wrote last.
+    pub sent_n: u64 = 0
+    /// The request being written (request, list).
+    pub wb: awl.buf.Buf
+    /// Ctrl-C while servers start: the rest are not waited for either.
+    pub interrupted: bool = false
+}
+pub fn new_state() -> State {
+    State {
+        servers: [], tools: [], off_why: [], config_path: [], tmp_sub: [],
+        notes: awl.buf.Buf.init(64 << 10), wb: awl.buf.Buf.init(64 << 20)
+    }
+}
+
+/// Zig's `tmp_sub`: "/mcp-tmp" until parse made this run's.
+pub fn tmp_sub_of(s: State) -> [u8] {
+    if s.tmp_sub.len() == 0 { return "/mcp-tmp" }
+    s.tmp_sub
+}
+
+/// Zig: a helper of the tests (both tests files use it).
+// zig: mcp.zig:1224-1231
+pub fn forget(mut a: awl.app.App) {
+    a.mcp.servers = []
+    a.mcp.tools = []
+    a.mcp.schema_bytes = 0
+    a.mcp.notes.reset()
+    a.mcp.notes_shown = 0
+    a.mcp.config_path = []
+}
+
+/// One line into the notes ("mcp: " + the text + "\n"), its control bytes cleaned (clean).
+/// Called `note(mut a.mcp.notes, "..", [..])`.
+// zig: mcp.zig:109-113
+priv fn note(mut notes: awl.buf.Buf, f: [u8], args: [awl.buf.Arg]) {
+}
+
+/// The value of `key` in object `obj`, as text (a view of `obj`). An empty `obj` is Zig's null.
+// zig: mcp.zig:148-153
+pub fn get(obj: [u8], key: [u8]) -> Option<[u8]> {
+    awl.js.get(obj, key)
+}
+
+/// A JSON string's text, escapes undone; `.None` for any other value (an empty `v` is Zig's null).
+// zig: mcp.zig:155-164
+pub fn str_(v: [u8]) -> Option<Vec<u8>> {
+    awl.js.str_(v)
+}
+
+/// A server name: what goes before `__` in its tools' names.
+// zig: mcp.zig:166-171
+priv fn valid_name(n: [u8]) -> bool {
+    false
+}
+
+/// Read the user's config: AWL_MCP's file, else ~/.config/awl/mcp.json. Nothing runs yet.
+// zig: mcp.zig:173-194  (a.sandbox.no_net, awl.sandbox.plain_file, awl.sys.exists)
+pub fn load(mut a: awl.app.App, root: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The user's config path into `b`; its length (0: none).
+// zig: mcp.zig:196-198
+priv fn user_path(a: awl.app.App, mut b: [u8]) -> u64 {
+    awl.sys.config_path(a, mut b, "awl/mcp.json")
+}
+
+/// Why the user's own file `p` in awl's config folder (a system prompt) may be a command's and
+/// not theirs, or null. Without the sandbox's rules nothing is checked.
+// zig: mcp.zig:200-207  (a.sandbox.enforce, awl.sandbox.exposed, locked_here)
+pub fn replaceable(a: awl.app.App, p: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    .None
+}
+
+/// The configs hold tokens: hidden from commands and read whether or not servers start, and
+/// awl's settings locked. Before the sandbox's first command.
+// zig: mcp.zig:209-222  (awl.sandbox.plain_file, hide_secret, show_config, lock_settings)
+pub fn hide(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: mcp.zig:224-252
+priv fn read_file(mut a: awl.app.App, path: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The servers in the config's text. Programs are found here; nothing starts. Builds each Server
+/// as a local (`setup(a, mut s, ..)`), then pushes it.
+// zig: mcp.zig:254-293  (awl.sandbox.resolve, awl.js.validate)
+priv fn parse(mut a: awl.app.App, path: [u8], text: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The program, argv and env of `s` (`c`: its config entry); why not, when it cannot run.
+// zig: mcp.zig:295-355  (awl.session.dir_path, awl.sandbox.writable / resolve, tmp_sub_of(a.mcp))
+priv fn setup(a: awl.app.App, mut s: Server, cmd: [u8], c: [u8]) -> Option<str> needs { awl.os.Os } {
+    .None
+}
+
+/// The program a command names: an absolute path, or the first on `path_env` that the model's
+/// commands cannot write, nor what it links to. .Relative, .Writable, .NotFound.
+// zig: mcp.zig:357-374
+priv fn program(a: awl.app.App, cmd: [u8], path_env: [u8]) -> Vec<u8> needs { awl.os.Os } fails { awl.err.Err } {
+    fail awl.err.Err { e: .NotFound }
+}
+
+/// A script's `#!` interpreter is held to the rule its program is. Why not, or null.
+// zig: mcp.zig:376-394
+priv fn interpreter(a: awl.app.App, path: [u8]) -> Option<str> needs { awl.os.Os } {
+    .None
+}
+
+// zig: mcp.zig:396-405  (faccessat X_OK)
+priv fn usable(a: awl.app.App, p: [u8], mut skipped: bool) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    false
+}
+
+/// Start every configured server and send each its initialize request; ready() reads the answers.
+// zig: mcp.zig:407-437  (awl.session.dir_path, awl.sys.home_config, awl.build_options.version; send is in mcp_run.blood)
+pub fn start(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Each link on the way along `p`: recorded in the watch files (`record`), or why it is refused.
+// zig: mcp.zig:439-486
+priv fn links(a: awl.app.App, p: [u8], record: bool, what: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    .None
+}
+
+/// Where links are written down (i: 0 the session folder's, 1 the runtime folder's) into `b`; its
+/// length, 0 for none.
+// zig: mcp.zig:488-497
+priv fn watch_file(a: awl.app.App, i: u64, mut b: [u8]) -> u64 needs { awl.os.Os } {
+    0
+}
+
+/// A watch file whole; empty when there is none (or `w` is empty). .Unreadable.
+// zig: mcp.zig:499-508
+priv fn read_watch(w: [u8]) -> Vec<u8> needs { awl.os.Os } fails { awl.err.Err } {
+    fail awl.err.Err { e: .Unreadable }
+}
+
+/// Why no server starts: a link written down, on the way to `paths`, is not the link it was.
+// zig: mcp.zig:510-529
+priv fn links_changed(a: awl.app.App, paths: [[u8]]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    .None
+}
+
+/// Why the session folder cannot hold the servers' caches and temporary files, or null.
+// zig: mcp.zig:531-554  (awl.sandbox.exposed, awl.session.mkdirs; sweep is in mcp_run.blood)
+priv fn state_unsafe(a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    .None
+}
+
+/// The server's stderr goes here; -1 for none. Sets `a.mcp.servers[si].log`.
+// zig: mcp.zig:556-569
+priv fn open_log(mut a: awl.app.App, si: u64) -> i32 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    -1
+}
+
+// zig: mcp.zig:571-608  (fork; the child: setsid, PDEATHSIG, dup2, chdir, execve with env_for(a, env, 1024))
+priv fn spawn(mut a: awl.app.App, si: u64) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+/// Called `failed(mut a.mcp.servers[si], "no pipe")`.
+// zig: mcp.zig:610-614
+priv fn failed(mut s: Server, why: [u8]) -> bool {
+    s.state = .failed
+    s.why = why.to_vec()
+    false
+}
+
+/// Where a server's temporary files and caches go, under awl's session folder (`NAME=/sub`).
+// zig: mcp.zig:617
+pub const own_dirs: [[u8]; 11] = [
+    "TMPDIR=/mcp-tmp", "TMP=/mcp-tmp", "TEMP=/mcp-tmp", "XDG_CACHE_HOME=/mcp-cache",
+    "npm_config_cache=/mcp-cache/npm", "UV_CACHE_DIR=/mcp-cache/uv", "GOMODCACHE=/mcp-cache/go-mod",
+    "PUPPETEER_CACHE_DIR=/mcp-cache/puppeteer", "CYPRESS_CACHE_FOLDER=/mcp-cache/cypress",
+    "SE_CACHE_PATH=/mcp-cache/selenium", "PLAYWRIGHT_BROWSERS_PATH=/mcp-cache/playwright",
+]
+
+/// The `NAME=value` entry of `env` for NAME `k`.
+// zig: mcp.zig:619-626
+priv fn own(env: [Vec<u8>], k: [u8]) -> Option<[u8]> {
+    .None
+}
+
+/// Variables that point a program's code loading at a folder. A server gets them only from its
+/// config's env. A name ending in _ or * is a prefix.
+// zig: mcp.zig:632
+pub const loaders: [[u8]; 36] = [
+    "AWL_", "PYTHON*", "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_PATH", "NODE_OPTIONS", "npm_config_",
+    "NPM_CONFIG_", "UV_", "PIP_", "LD_", "GCONV_PATH", "LOCPATH", "PERL5*", "PERLLIB", "RUBYLIB",
+    "RUBYOPT", "GEM_", "BUNDLE_", "BASH_ENV", "ENV", "BASH_FUNC_", "CLASSPATH", "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GOFLAGS", "GOPATH", "GOENV", "DENO_DIR", "GIT_",
+    "LUA_PATH*", "LUA_CPATH*", "R_LIBS*", "TCLLIBPATH", "JULIA_",
+]
+
+/// awl's environment (a.sys.envp) without `loaders` and without a variable that names a place
+/// the model's commands can write, with the server's own `env` over it; at most `max` - 1
+/// entries (Zig: buf.len). Runs in the child, before exec.
+// zig: mcp.zig:634-670
+priv fn env_for(a: awl.app.App, env: [Vec<u8>], max: u64) -> awl.sys.Args needs { awl.os.Os } {
+    awl.sys.Args.new()
+}

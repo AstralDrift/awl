@@ -1,0 +1,121 @@
+/// awl.tui, unit 2 of 5: SKELETON of tui.zig:653-1209 (the turn driver, the paste filter, the
+/// approval key loop, the pump and the type-ahead keys). Types and State are in src/tui.blood
+/// (read its header). Tests: src/tui_turn_tests.blood.
+namespace awl.tui
+
+/// Run the agent with type-ahead on; then send whatever was queued, and leave any
+/// unsent draft in the editor (`a.tui.ed`; Zig: `ed: *Editor`).
+// zig: tui.zig:655-727   STUB
+priv fn run_agent(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// One pasted byte in; the LENGTH of the text to add out (often 0): the text is `p.b[0..n]`.
+/// None when the paste ended. (Zig returns the slice.)
+// zig: tui.zig:738-759   STUB
+pub fn Paste.feed(mut p: Paste, c: u8) -> Option<u64> {
+    .Some(0)
+}
+
+// zig: tui.zig:776-780   STUB
+priv fn replay_add(mut a: awl.app.App, s: [u8]) {
+    awl.app.clobber(mut a)
+}
+
+/// A long turn finished while the terminal reported it was not focused: a desktop notification
+/// naming the task, and a bell for the terminal's urgency hint.
+// zig: tui.zig:784-790   STUB
+priv fn notify(mut a: awl.app.App, o: awl.agent.Outcome, secs: f64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Zig maps the three 4 MiB input buffers lazily, outside .bss (and panics "mmap" when it
+/// cannot). Here they are growing buffers capped at input_cap: there is nothing to map. Called
+/// first thing in main.
+// zig: tui.zig:803-810
+pub fn big_buffers_lazy(mut a: awl.app.App) needs { awl.os.Os } {
+}
+
+/// The approval question's key loop. Hook target (.TuiAskUser).
+// zig: tui.zig:821-956   STUB
+pub fn ask_user(mut a: awl.app.App) -> awl.tools.Answer needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .cancel
+}
+
+// zig: tui.zig:960-964   STUB
+priv fn key_waits(ms: i32) -> bool needs { awl.os.Os } {
+    false
+}
+
+/// Read and drop what is waiting on stdin; true when there was something.
+// zig: tui.zig:967-977   STUB
+priv fn drop_keys(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// The queued text, once (owned; Zig: a slice of q_mem). Hook target (.TuiTakeQueued).
+// zig: tui.zig:979-990   STUB
+pub fn take_queued(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// Keys while a turn runs. Hook target (.TuiPump).
+// zig: tui.zig:992-1022   STUB
+pub fn pump(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:1024-1030   STUB. Each byte goes to `key` with what follows it in `b` as `rest`.
+priv fn feed_keys(mut a: awl.app.App, b: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:1041-1053   STUB
+priv fn open_busy_dash(mut a: awl.app.App, rest: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:1055-1062   STUB
+priv fn busy_dash(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:1064-1076   STUB
+priv fn close_busy_dash(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Enter or Tab with more input right behind it was not pressed: it came in a paste the terminal did
+/// not bracket (or after an end marker that was itself in the pasted text). It is a newline or a tab
+/// of the text; only the last one of the burst is a key.
+// zig: tui.zig:1082-1086   STUB
+priv fn in_burst(rest: [u8], ms: i32) -> bool needs { awl.os.Os } {
+    false
+}
+
+/// One type-ahead byte. `rest`: what follows it in the same read (Zig: the global `ta_rest`;
+/// ask_user passes " " so that no Enter in a paste sends).
+// zig: tui.zig:1091-1165   STUB
+priv fn key(mut a: awl.app.App, c: u8, rest: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:1167-1172   STUB
+priv fn add_draft(mut a: awl.app.App, s: [u8]) {
+    awl.app.clobber(mut a)
+}
+
+/// The command held during the turn, echoed and put in the history (owned; Zig: `cmd_out`).
+// zig: tui.zig:1179-1187   STUB
+priv fn held_command(mut a: awl.app.App) -> Vec<u8> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return []
+}
+
+// zig: tui.zig:1189-1209   STUB
+priv fn queue_draft(mut a: awl.app.App) {
+    awl.app.clobber(mut a)
+}

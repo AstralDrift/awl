@@ -1,0 +1,46 @@
+/// awl.tools, unit 9: spawn (run a command, keep the head and tail of its output), the tail
+/// ring, shape (zig: tools.zig:3553-3887). SKELETON: every `// STUB` body is to be ported.
+/// Types, State and what differs from Zig: the header of src/tools.blood.
+///
+/// For the porter:
+/// - `a.tools.tail_ring` (out_cap / 2 bytes) and `a.tools.tail_line` (12 * 1024) are `Vec<u8>`:
+///   size them at the top of spawn with `awl.zig.bytes_at_least`.
+/// - `sub: ?*const Sub` is `Option<Sub>` (callers pass `.Some(s.clone())`); `sub_now = sub` is `a.tools.have_sub_now`
+///   + a clone in `a.tools.sub_now`, cleared on every exit (`defer`).
+/// - The wait loop is one of the program's poll loops: `awl.sys.maybe_tick(mut a)`,
+///   `awl.sys.key_tick(mut a)`, `awl.sys.run_event(mut a)`, `awl.agents.beat(mut a)` run hooks,
+///   so hold no view into `a` across them (`out` and `chunk` are locals; `a.tools.running` is
+///   fed with `a.tools.running.feed(a.redact.on, chunk[0..n], now)`).
+///   `sys.tick != null` is `a.sys.tick != .None`.
+/// - The child (pid 0): argv / envp (`awl.sandbox.envp`, `awl.sys.child_envp`) and `workdir()`
+///   are built BEFORE the fork; `sandbox.execOnce` / `execIn` are awl.sandbox's; it leaves with
+///   `awl.os.L.exit_now(127)`.
+/// - `status` is the `i32` wait4 writes; `code` as Zig computes it from the bits.
+/// - kept_tail rotates `a.tools.tail_ring` in place (`awl.zig.rotate`) and returns the length:
+///   the tail is `a.tools.tail_ring[0..n]`; copy it (or take the ring out with
+///   `std.mem.replace`) before `out.add` beside other uses of `a`. shape's `tail = tail[i..]`
+///   steps are a (from, to) pair over that copy.
+/// - `out.len = base + collapseCr(out.items()[base..])`: CONVENTIONS 10.3 (items_mut, set_len).
+/// - `summary.ran` is `a.summary.ran` (`.exited(code)`, `.timed_out`, `.interrupted`,
+///   `.background(job_seq)`); `agy.timed_out` is awl.agy's constant.
+namespace awl.tools
+
+/// One byte into `a.tools.tail_ring` (Zig: the global ring).
+// zig: tools.zig:3556-3560
+priv fn ring_put(mut a: awl.app.App, byte: u8, mut tn: u64, mut dropped: u64, cap: u64) { awl.app.clobber(mut a) } // STUB
+
+/// fork+execve `argv` in its own process group with stdout+stderr on one pipe; the first and
+/// last part of its output into `out`. Timeout or Ctrl-C kills the whole group (`.Cancel`).
+/// `model`: the model's command (sandboxed); else the user's own. `sub`: a subagent start_sub
+/// forked, whose answer is only read and waited for.
+// zig: tools.zig:3567-3838
+priv fn spawn(mut a: awl.app.App, argv: awl.sys.Args, timeout_ms: u64, mut out: awl.buf.Buf, kind: Kind, model: bool, sub: Option<Sub>) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// The last bytes of `tn` that went through ring_put, oldest first: `a.tools.tail_ring[0..n]`;
+/// returns `n`.
+// zig: tools.zig:3841-3845
+priv fn kept_tail(mut a: awl.app.App, tn: u64, cap: u64) -> u64 { awl.app.clobber(mut a); 0 } // STUB
+
+/// bash: put the tail after the head in `out`, as the model sees it.
+// zig: tools.zig:3850-3887
+priv fn shape(mut a: awl.app.App, mut out: awl.buf.Buf, base: u64, tn: u64, tail_cap: u64, dropped: u64, total: u64, nl: u64, log_path: [u8]) { awl.app.clobber(mut a) } // STUB

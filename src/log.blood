@@ -1,6 +1,433 @@
-/// awl.log: STUB. The port of src/log.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.log: `awl log`, what the agent did, read back from the session files. Port of src/log.zig.
+///   awl log                 the sessions of every project, newest first
+///   awl log SESSION         one session as a timeline
+///   awl log --approvals     approvals across sessions, candidates, -p refusals
+/// `Reader` turns a session file's lines into events, each with the record that says when and how
+/// it went; `Stats` adds them up; `row`, `timeline` and `json_event` print them.
+///
+/// SKELETON (sk-log): `State`, the types and the constants are final; function bodies are STUBS
+/// (each names its Zig lines). Three files, all `namespace awl.log`:
+/// - src/log.blood        (unit 1) log.zig:1-727     records, the reader, the totals, time
+/// - src/log_print.blood  (unit 2) log.zig:729-1173, 1821-1900   the timeline, footer, rows, JSON
+/// - src/log_cli.blood    (unit 3) log.zig:1175-1819 files, search, approvals, `main`, `show`
+/// The types of ALL three units are in this file.
+///
+/// Parameter style: everything here is PURE but for what opens a file or writes (`Zone.load`,
+/// `Zone.file`, `File.read`, `names`, `is_dir`, `flush`, `fail_`, `show_approvals`, `show`,
+/// `main`). Only `main`, `show` and `show_approvals` take the App; `flush` takes `mut s:
+/// awl.log.State` (`flush(mut a.log, mut o, force)`); `File.read` takes `redact_on`
+/// (`a.redact.on`); `Zone.load` takes the environment (`a.sys.envp`).
+///
+/// Changed from Zig (decided here; the three units rely on it):
+/// - NO ALLOCATOR and no views across functions: everything a `Rec`, an `Event`, a `Stats` or an
+///   `Approvals` holds is OWNED (`Vec<u8>`). Zig's 1 GiB bump region (`Reader.region`, `fba`),
+///   `Rec.mem`, every `a: std.mem.Allocator` / `scratch` parameter, `Reader.deinit` and
+///   `Approvals.dup` are gone. `Rec.raw` is a copy of its line.
+/// - `Reader.next(mut r, text)` takes the session text at every call, as the awl.zig iterators
+///   do (Zig: `init(text)`); `redo` is a span of that text. It must be the same text each time.
+/// - `Rec.opt` returns an owner (`Option<Vec<u8>>`), `Rec.str_` a `Vec<u8>`; `Rec.val` a view of
+///   `r.raw`. A string with escapes is always decoded (Zig: only when the Rec has `mem`; no Rec
+///   with a raw text lacks it but in tests of torn records, which hold no escapes).
+/// - `sv` (the text of an optional jint.Str) is gone: awl.session.Json holds plain owners.
+/// - State: `files_b` (storage of `Stats.files`) and `zone_file` (the bytes a Zone's slices
+///   pointed into) are NOT State fields: `Stats.files` and a `Zone`'s three tables are owners.
+///   `Stats.n_files` is `st.files.len()` (at most `files_max`).
+/// - `Zone.Rule` / `Zone.When` are the top-level `Rule` / `When`; the functions Zig keeps inside
+///   `Zone` without a receiver are statics of the same name (`Zone.parse_rule(t)`).
+/// - `Opts.zone` is the Zone itself (Zig: a pointer); tests write `Opts { zone: z.clone() }`.
+///   `Opts`, `Stats`, `Event`, `Rec` are passed by borrow.
+/// - Functions that fill a caller's buffer return the LENGTH (`fmt_dur`, `Zone.fmt`,
+///   `Zone.name`); `awl.agent.fmt_tokens` and `awl.session.stamp` do the same.
+/// - `?*const Event` (`Approvals.take`, `group_key`) is `has_tool` + the tool's name and
+///   arguments, all that is read; `group_key` returns owners (`GroupKey`), `path_pattern` and
+///   `call_line` too. `Approvals.group` returns the index.
+/// - `Filter.here: ?[]const u8` is `has_here` + `here`.
+/// - `main(mut a, argv)`: `argv` is what follows "log" (`awl.sys.os_args()[2..]`).
+/// - `fail` is `fail_` (a function named `fail` cannot be called), `Stats.in` is `in_`.
 namespace awl.log
 
-pub struct State {}
+pub const usage: str = r#"usage: awl log [DAY] [--since DAY] [--here] [-g TEXT] [-n N] [--json]
+       awl log SESSION [--full] [--json]
+       awl log --approvals [DIR]
+Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
+  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
+  --since DAY  sessions started that day or later
+  --here       sessions started in this folder
+  -g TEXT      sessions where a prompt, reply, thought, tool call or its output contains TEXT
+               (letter case ignored), with the lines that matched
+  -n N         at most N sessions (0: all)
+With SESSION (a number from the list, the start of a session's name, or a file): its timeline.
+  --full       whole thoughts, arguments and outputs (the default folds long ones)
+  --json       one JSON object per line instead of text: per session, or per event
+  --approvals  groups, candidate prefixes, and -p refusals (DIR: a folder of .jsonl files)
+Times are local (TZ, else /etc/localtime). Colors only on a terminal, never with NO_COLOR.
+"#
+
+/// The file-level variables of log.zig (see the header for the two that are not here).
+pub struct State {
+    /// How `flush` scrubs: always, except JSON into a pipe or a file.
+    pub out_scrub: bool = true
+    pub out_color: bool = false
+    /// The bytes flushed so far ended in 0xC2.
+    pub out_c2: bool = false
+}
 pub fn new_state() -> State { State {} }
+
+// ---- one line of a session file (log.zig:39-275) ----
+
+/// A record line: the flat JSON object awl wrote, {"awl":"kind","t":"…","key":value,…}.
+pub struct Rec {
+    /// The line (a copy). Empty: no record.
+    pub raw: Vec<u8>
+    /// For text: a control character in a string reads as a space.
+    pub clean: bool = false
+}
+/// Zig: `Rec{}`.
+pub fn Rec.empty() -> Rec { Rec { raw: Vec.new() } }
+/// Zig: `Rec{ .raw = raw }`.
+pub fn Rec.of(raw: [u8]) -> Rec { Rec { raw: raw.to_vec() } }
+
+// zig: log.zig:50-72. The value of `key` as written: a string's body (still escaped) or a bare
+// number / true. A view of `r.raw`.
+pub fn Rec.val(r: Rec, key: [u8]) -> Option<[u8]> { .None }
+// zig: log.zig:73-75
+pub fn Rec.has(r: Rec, key: [u8]) -> bool { false }
+// zig: log.zig:76-86 (awl.agents.unquote; `clean`)
+pub fn Rec.opt(r: Rec, key: [u8]) -> Option<Vec<u8>> { .None }
+// zig: log.zig:87-89
+pub fn Rec.str_(r: Rec, key: [u8]) -> Vec<u8> { Vec.new() }
+// zig: log.zig:90-92
+pub fn Rec.num(r: Rec, key: [u8]) -> Option<u64> { .None }
+// zig: log.zig:93-95
+pub fn Rec.flag(r: Rec, key: [u8]) -> bool { false }
+
+@derive(Copy, Eq)
+pub enum Kind { session, start, prompt, reply, tool, request, approval, mode, network, model, context, end }
+
+/// `@tagName(k)`.
+pub fn kind_name(k: Kind) -> str {
+    match k {
+        .session => "session",
+        .start => "start",
+        .prompt => "prompt",
+        .reply => "reply",
+        .tool => "tool",
+        .request => "request",
+        .approval => "approval",
+        .mode => "mode",
+        .network => "network",
+        .model => "model",
+        .context => "context",
+        .end => "end",
+    }
+}
+/// `std.meta.stringToEnum(Kind, s)`.
+pub fn kind_from_name(s: [u8]) -> Option<Kind> {
+    for k in KINDS { if awl.zig.eql(s, kind_name(k)) { return .Some(k) } }
+    .None
+}
+pub const KINDS: [Kind; 12] = [.session, .start, .prompt, .reply, .tool, .request, .approval, .mode, .network, .model, .context, .end]
+
+pub struct Call {
+    pub name: Vec<u8>
+    pub args: Vec<u8>
+}
+
+/// One thing that happened. `rec` is its record (empty when the file has none); `t` its time in
+/// ms (UTC).
+pub struct Event {
+    pub kind: Kind
+    pub t: Option<i64> = .None
+    pub rec: Rec
+    /// prompt: its text. reply: the model's text. tool: the result.
+    pub text: Vec<u8>
+    pub reasoning: Vec<u8>
+    /// reply: the calls it made.
+    pub calls: Vec<Call>
+    /// tool: its name and arguments (JSON, as the model wrote them).
+    pub name: Vec<u8>
+    pub args: Vec<u8>
+    /// tool: recorded, else read off the result where that is certain, else "".
+    pub status: Vec<u8>
+    pub exit: Option<u32> = .None
+}
+/// Zig: `Event{ .kind = kind }`.
+pub fn Event.of(kind: Kind) -> Event {
+    Event { kind, rec: Rec.empty(), text: Vec.new(), reasoning: Vec.new(), calls: Vec.new(), name: Vec.new(), args: Vec.new(), status: Vec.new() }
+}
+
+/// Session text to events.
+pub struct Reader {
+    pub it: awl.zig.Split
+    /// A prompt, request or tool record waiting for its message.
+    pub pending: Rec
+    /// Zig: `redo: ?[]const u8`, the line to deliver again: a span of the text.
+    pub has_redo: bool = false
+    pub redo: awl.zig.Span
+    pub calls: Vec<Call>
+    pub next_call: u64 = 0
+    pub first: bool = true
+    /// The caller prints text, not JSON: names come back on one line (see Rec.clean).
+    pub clean: bool = false
+}
+// zig: log.zig:141-148 (`init` without the text and the region; there is no `deinit`)
+pub fn Reader.init() -> Reader {
+    Reader { it: awl.zig.split_scalar('\n'), pending: Rec.empty(), redo: awl.zig.Span { a: 0, b: 0 }, calls: Vec.new() }
+}
+// zig: log.zig:150-225. `text`: the whole session text, the same at every call
+// (awl.session.Json.parse for a message line).
+pub fn Reader.next(mut r: Reader, text: [u8]) -> Option<Event> { .None }
+// zig: log.zig:228-235. A tool's name as the model wrote it, on one line when `r.clean`.
+pub fn Reader.one_line(r: Reader, name: [u8]) -> Vec<u8> { name.to_vec() }
+// zig: log.zig:240-253
+pub fn Reader.unanswered(mut r: Reader) -> Option<Event> { .None }
+// zig: log.zig:257-262
+pub fn Reader.take_request(mut r: Reader) -> Option<Event> { .None }
+
+// zig: log.zig:267-278
+priv fn status_from_text(mut e: Event) { awl.zig.never() }
+
+// ---- totals (log.zig:280-455) ----
+
+/// Paths `Stats.files` holds at most (Zig: `files_b: [512][]const u8`).
+pub const files_max: u64 = 512
+
+pub struct Stats {
+    /// First and last recorded time.
+    pub start: Option<i64> = .None
+    pub last: Option<i64> = .None
+    /// The runs' own durations.
+    pub worked_ms: u64 = 0
+    /// Where they went: model requests, the waits for their first tokens among it,
+    pub model_ms: u64 = 0
+    pub first_ms: u64 = 0
+    /// Replies with no ttft_ms: first_ms is not known.
+    pub first_missing: u64 = 0
+    /// A reply's reasoning was not streamed: first_ms is to the first visible token.
+    pub first_hidden: bool = false
+    /// Tool calls (one at a time), the waits for the user's approval among it.
+    pub tool_ms: u64 = 0
+    pub asked_ms: u64 = 0
+    /// From a failed request's end to the next request: awl's backoff.
+    pub retry_ms: u64 = 0
+    /// The end of a failed request when the next event is the retry.
+    pub retry_from: Option<i64> = .None
+    /// /compact's summary requests between runs, their retry waits among it.
+    pub compact_ms: u64 = 0
+    /// Tokens of the run in progress; at its end record, of the run that just ended.
+    pub run_in: u64 = 0
+    pub run_out: u64 = 0
+    pub run_open: bool = false
+    pub prompts: u64 = 0
+    pub requests: u64 = 0
+    pub in_: u64 = 0
+    pub out: u64 = 0
+    pub cached: u64 = 0
+    pub estimated: bool = false
+    pub tools: u64 = 0
+    /// bash calls that started.
+    pub commands: u64 = 0
+    pub failed: u64 = 0
+    pub timed_out: u64 = 0
+    pub interrupted: u64 = 0
+    pub refused: u64 = 0
+    pub declined: u64 = 0
+    /// Calls with no result.
+    pub unfinished: u64 = 0
+    /// Runs with no end record.
+    pub no_end: u64 = 0
+    /// This start record came while a run was open: the process before was stopped.
+    pub was_open: bool = false
+    pub yes: u64 = 0
+    pub no: u64 = 0
+    pub net_yes: u64 = 0
+    pub resets: u64 = 0
+    /// Paths write/edit changed, each once, at most `files_max` (Zig: `files` + `n_files`).
+    pub files: Vec<Vec<u8>>
+    pub more_files: u64 = 0
+    pub model: Vec<u8>
+    pub cwd: Vec<u8>
+    pub ui: Vec<u8>
+    pub first_prompt: Vec<u8>
+}
+/// Zig: `Stats{}`.
+pub fn Stats.new() -> Stats {
+    Stats { files: Vec.new(), model: Vec.new(), cwd: Vec.new(), ui: Vec.new(), first_prompt: Vec.new() }
+}
+// zig: log.zig:324-328
+pub fn Stats.open_run(mut st: Stats) {
+    st.run_open = true
+    st.run_in = 0
+    st.run_out = 0
+}
+// zig: log.zig:330-427
+pub fn Stats.add(mut st: Stats, e: Event) { awl.zig.never() }
+
+// zig: log.zig:431-441. String argument `key` of a tool call's arguments (awl.agents.field,
+// awl.tools.arg_aliases).
+priv fn arg(args: [u8], key: [u8]) -> Option<Vec<u8>> { awl.zig.never() }
+// zig: log.zig:444-447
+priv fn awl_note(t: [u8]) -> bool { awl.zig.never() }
+// zig: log.zig:450-453
+priv fn after_notes(t: [u8]) -> [u8] { awl.zig.never() }
+
+// ---- time (log.zig:457-727) ----
+
+// zig: log.zig:460-472
+pub fn parse_stamp(t: [u8]) -> Option<i64> { .None }
+// zig: log.zig:475-479
+priv fn name_time(f: [u8]) -> Option<i64> { awl.zig.never() }
+// zig: log.zig:482-488
+priv fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 { awl.zig.never() }
+
+@derive(Copy, Eq)
+pub struct Civil {
+    pub y: i64
+    pub mo: i64
+    pub d: i64
+    pub h: i64
+    pub mi: i64
+    pub sec: i64
+}
+// zig: log.zig:491-503
+priv fn civil(secs: i64) -> Civil { awl.zig.never() }
+
+/// Zig: `Zone.When`.
+@derive(Copy, Eq)
+pub struct When {
+    pub kind: u8 = 'M'
+    pub a: i64 = 0
+    pub b: i64 = 0
+    pub c: i64 = 0
+    pub time: i64 = 7200
+}
+/// Zig: `Zone.Rule`.
+@derive(Copy, Eq)
+pub struct Rule {
+    pub std: i64
+    pub dst: i64
+    pub start: When = When {}
+    pub end: When = When {}
+    pub has_dst: bool = false
+}
+
+/// The user's time zone: the offset from UTC at any moment. From TZ, else /etc/localtime, else UTC.
+pub struct Zone {
+    /// Big-endian i64 each.
+    pub trans: Vec<u8>
+    pub idx: Vec<u8>
+    /// 6 bytes each: i32 offset, isdst, abbreviation index.
+    pub types: Vec<u8>
+    pub rule: Option<Rule> = .None
+    pub fixed: i64 = 0
+}
+/// Zig: `Zone{}`.
+pub fn Zone.new() -> Zone { Zone { trans: Vec.new(), idx: Vec.new(), types: Vec.new() } }
+// zig: log.zig:521-533. `envp`: `a.sys.envp` (reads TZ).
+pub fn Zone.load(mut z: Zone, envp: [Vec<u8>]) needs { awl.os.Os } { awl.zig.never() }
+// zig: log.zig:535-561 (reads at most 16384 bytes, as Zig's `zone_file`)
+pub fn Zone.file(mut z: Zone, p: [u8]) -> bool needs { awl.os.Os } { awl.zig.never() }
+// zig: log.zig:563-566
+pub fn Zone.type_offset(z: Zone, i: u64) -> i64 { awl.zig.never() }
+// zig: log.zig:569-589. Seconds east of UTC at `secs` (UTC).
+pub fn Zone.offset(z: Zone, secs: i64) -> i64 { awl.zig.never() }
+// zig: log.zig:591-598
+pub fn Zone.rule_offset(r: Rule, secs: i64) -> i64 { awl.zig.never() }
+// zig: log.zig:601-617
+pub fn Zone.when_secs(w: When, y: i64) -> i64 { awl.zig.never() }
+// zig: log.zig:620-636
+pub fn Zone.parse_rule(t: [u8]) -> Option<Rule> { awl.zig.never() }
+// zig: log.zig:638-646
+pub fn Zone.skip_name(t: [u8], mut i: u64) -> bool { awl.zig.never() }
+// zig: log.zig:649-666
+pub fn Zone.hms(t: [u8], mut i: u64) -> Option<i64> { awl.zig.never() }
+// zig: log.zig:668-700
+pub fn Zone.when(t: [u8], mut i: u64) -> Option<When> { awl.zig.never() }
+// zig: log.zig:703-706. The UTC second at which local day y-m-d starts.
+pub fn Zone.day_start(z: Zone, y: i64, m: i64, d: i64) -> i64 { awl.zig.never() }
+// zig: log.zig:709-712. "2026-12-12 18:03" (or with seconds) into `out`; the length (0: no room).
+pub fn Zone.fmt(z: Zone, ms: i64, secs: bool, mut out: [u8]) -> u64 { awl.zig.never() }
+// zig: log.zig:715-720. "UTC" or "+01:00" into `out`; the length.
+pub fn Zone.name(z: Zone, ms: i64, mut out: [u8]) -> u64 { awl.zig.never() }
+
+// zig: log.zig:724-727. 850ms, 12.3s, 4m05s, 2h07m, 3d04h into `b`; the length (0: no room).
+pub fn fmt_dur(ms: u64, mut b: [u8]) -> u64 { 0 }
+
+// ---- types of unit 2 (src/log_print.blood) ----
+
+pub struct Opts {
+    pub full: bool = false
+    pub color: bool = false
+    pub zone: Zone
+}
+
+pub const dim: str = "\x1b[2m"
+pub const red: str = "\x1b[31m"
+pub const bold: str = "\x1b[1m"
+pub const plain: str = "\x1b[0m"
+
+// ---- types of unit 3 (src/log_cli.blood) ----
+
+/// A session file's text (redacted when redaction is on) and when it was last written.
+pub struct File {
+    pub text: awl.buf.Buf
+    pub mtime_ms: i64 = 0
+}
+/// Zig: `File{}`.
+pub fn File.new() -> File { File { text: awl.buf.Buf.init(2147483648) } }
+
+pub struct Filter {
+    /// Session start, UTC seconds.
+    pub from: Option<i64> = .None
+    pub to: Option<i64> = .None
+    /// Zig: `here: ?[]const u8`.
+    pub has_here: bool = false
+    pub here: Vec<u8>
+    pub grep: Vec<u8>
+    pub limit: Option<u64> = .None
+    pub json: bool = false
+}
+/// Zig: `Filter{}`.
+pub fn Filter.new() -> Filter { Filter { here: Vec.new(), grep: Vec.new() } }
+
+/// Prefixes approved this many times and never declined are candidates for a saved prefix.
+pub const candidate_n: u64 = 2
+
+pub struct Group {
+    pub kind: Vec<u8>
+    pub key: Vec<u8>
+    pub n: u64 = 0
+    pub yes: u64 = 0
+    pub no: u64 = 0
+    pub waits: Vec<u64>
+}
+
+pub struct Refuse {
+    pub by: Vec<u8>
+    pub call: Vec<u8>
+    pub next: Vec<u8>
+}
+
+pub struct Pending {
+    pub what: Vec<u8>
+    pub answer: Vec<u8>
+    pub prefix: Vec<u8>
+    pub ms: Option<u64>
+}
+
+/// What `group_key` returns: kind and key for one approval.
+pub struct GroupKey {
+    pub kind: Vec<u8>
+    pub key: Vec<u8>
+}
+
+/// Approvals and -p refusals, gathered from one or more session files.
+pub struct Approvals {
+    pub groups: Vec<Group>
+    pub refuses: Vec<Refuse>
+    pub sessions: u64 = 0
+    pub n: u64 = 0
+    pub wait_ms: u64 = 0
+}
+/// Zig: `Approvals{ .a = allocator }`.
+pub fn Approvals.new() -> Approvals { Approvals { groups: Vec.new(), refuses: Vec.new() } }

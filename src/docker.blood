@@ -1,6 +1,243 @@
-/// awl.docker: STUB. The port of src/docker.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.docker: the Docker backend of the sandbox (AWL_SANDBOX=docker). Port of src/docker.zig.
+/// SKELETON: types and State are real, function bodies are STUBS (one unit: docker.zig:1-1207;
+/// tests in src/docker_tests.blood).
+///
+/// Parameter style: `a: awl.app.App` where state is read (the settings, the pinned endpoint,
+/// awl.sys's environment), `mut a` where it is written; pure text functions take neither.
+///
+/// What changed from Zig, and why:
+/// - Texts are owners. `cli`, `config.image`, `config.cpus`, `endpoint`, `image_id`,
+///   `image_arch`, `priv_` (Zig: `priv`, a Blood keyword), `self_copy` are `Vec<u8>`; their `_b`
+///   buffers are gone. The LIMITS of those buffers are still checked where Zig checks them
+///   (endpoint < 512, `arch` cut to 24 bytes, `priv_` 512, `self_copy` 560, the 540 bytes of
+///   `config_env`): see the constants below.
+/// - `endpoint_b` held "DOCKER_HOST=<endpoint>\0" and `config_env` "DOCKER_CONFIG=<priv>\0" so
+///   that `clientEnv` could point at them. `client_env` builds those two entries from
+///   `a.docker.endpoint` and `a.docker.priv_`; neither buffer is state.
+/// - A refusal (`?[]const u8`: a literal, or text printed into a function static) is
+///   `Option<Vec<u8>>`, an owner; the statics `setup.S.err[256]` and `prepare.S.err[1024]` are
+///   locals of that size (`awl.buf.buf_print` into them, so a text that does not fit still falls
+///   back to the literal Zig falls back to).
+/// - argv / envp (`[*:null]const ?[*:0]const u8`) are `awl.sys.Args`; bubblewrap's argv that
+///   `translate` reads is `[Vec<u8>]` (awl.sandbox.Args.v).
+/// - `Mnt` owns its texts; `Mounts.v` is a `Vec<Mnt>` (`n` is `v.len()`), at most `mounts_max`.
+///   `Mounts.find` gives the index (`?*Mnt`).
+/// - `clientEnv(buf, user_ctx)`: every caller's `buf` holds 64 pointers; `client_env` keeps that
+///   cap (`client_env_max`).
+/// - `mountArg` reads the flag `no_recursive`: it takes it (`a.docker.no_recursive`).
+/// - noreturn functions (`execClient`, `fail`, `forward`) are typed `()` (CONVENTIONS section 8).
+/// - A wait status is `i32` (awl.os.L.wait4), so `code(st: i32)`.
 namespace awl.docker
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+/// Where awl is inside the container.
+pub const self_at: str = "/.awl/awl"
+
+/// The docker CLI is looked for here, in this order: fixed paths, never PATH.
+pub const cli_paths: [[u8]; 3] = ["/usr/bin/docker", "/usr/local/bin/docker", "/bin/docker"]
+
+/// Zig buffer sizes whose limit is observable.
+pub const endpoint_cap: u64 = 512
+pub const arch_cap: u64 = 24
+pub const priv_cap: u64 = 512
+pub const config_env_cap: u64 = 540
+pub const self_cap: u64 = 560
+pub const mounts_max: u64 = 1024
+pub const client_env_max: u64 = 64
+
+pub struct Config {
+    pub image: Vec<u8>
+    pub memory_mb: u32 = 4096
+    /// "": no CPU limit
+    pub cpus: Vec<u8>
+    pub pids: u32 = 1024
+    pub file_mb: u32 = 1024
+    /// 0: the host's /tmp, as the bubblewrap sandbox shares it
+    pub tmp_mb: u32 = 0
+}
+/// Zig: `.{}` (the defaults: image "ubuntu:24.04").
+pub fn Config.init() -> Config { Config { image: std.bytes.of_str("ubuntu:24.04"), cpus: [] } }
+
+pub struct State {
+    /// The docker CLI: a fixed path, never PATH. "": none found.
+    pub cli: Vec<u8>
+    pub config: Config
+    pub prepared: bool = false
+    /// Zig: endpoint_b[512] ("DOCKER_HOST=<endpoint>\0") + endpoint.
+    pub endpoint: Vec<u8>
+    /// The image's ID (sha256:...). Zig: image_b[80] + image_id.
+    pub image_id: Vec<u8>
+    /// The image's architecture as Docker names it (amd64); "": not recorded, or not ready.
+    /// Zig: arch_b[24] + image_arch.
+    pub image_arch: Vec<u8>
+    /// Docker 25+: --mount bind-recursive=disabled
+    pub no_recursive: bool = false
+    /// awl's own folder for Docker (`state`/.awl-docker). Zig: priv_b[512] + priv.
+    pub priv_: Vec<u8>
+    /// The copy of awl that containers run (`priv_`/awl-PID). Zig: self_b[560] + self_copy.
+    pub self_copy: Vec<u8>
+}
+/// The image name is set by `setup` (Config.init); here everything is empty (no allocation).
+pub fn new_state() -> State {
+    State { cli: [], config: Config { image: [], cpus: [] }, endpoint: [], image_id: [], image_arch: [], priv_: [], self_copy: [] }
+}
+
+pub struct Holder { pub pid: i32, pub in_: i32, pub out: i32 }
+
+/// A mount of the container, from bubblewrap's list.
+pub struct Mnt {
+    pub tmpfs: bool
+    /// a bind's
+    pub src: Vec<u8>
+    pub dst: Vec<u8>
+    pub ro: bool = false
+    /// a tmpfs's, octal
+    pub mode: Vec<u8>
+    /// a tmpfs's; 0: Docker's default (half the memory)
+    pub size_mb: u32 = 0
+    pub keep: bool = true
+}
+/// Zig: `.{ .tmpfs = true, .dst = d }` / `.{ .tmpfs = false, .src = s, .dst = d }` (the other
+/// fields at their defaults; set them on the result).
+pub fn Mnt.tmpfs_at(dst: [u8]) -> Mnt { Mnt { tmpfs: true, src: [], dst: dst.to_vec(), mode: [] } }
+pub fn Mnt.bind(src: [u8], dst: [u8]) -> Mnt { Mnt { tmpfs: false, src: src.to_vec(), dst: dst.to_vec(), mode: [] } }
+
+pub struct Mounts {
+    /// Zig: v[1024] + n.
+    pub v: Vec<Mnt>
+    pub overflow: bool = false
+}
+pub fn Mounts.init() -> Mounts { Mounts { v: [] } }
+
+// ---- the unit: docker.zig:1-1207 ----
+
+// zig: docker.zig:42-78. null: fine; else what is wrong with one setting (awl exits 2).
+pub fn setup(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: docker.zig:53-64 (the `inline for` over `nums`, one row). NEW helper: the value of one
+// numeric setting `v` (trimmed, decimal u32, unparsable = 0), or .None when it is outside
+// [min, 1048576]; the caller prints the refusal.
+priv fn setting_num(v: [u8], min: u32) -> Option<u32> { .None }
+
+// zig: docker.zig:81-91
+priv fn cpus_ok(t: [u8]) -> bool { false }
+
+// zig: docker.zig:121-201. `state`: awl's session folder. null: ready; else why not.
+pub fn prepare(mut a: awl.app.App, state: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: docker.zig:203-207
+priv fn valid_id(id: [u8]) -> bool { false }
+
+// zig: docker.zig:210-214. A view of a literal or of `machine`.
+priv fn docker_arch(machine: [u8]) -> [u8] { machine }
+
+// zig: docker.zig:220-225. The refusal into `buf` (also the fallback literal, when the text does
+// not fit); its length.
+priv fn arch_refusal(mut buf: [u8], image: [u8], arch: [u8], machine: [u8], emulate: bool) -> Option<u64> { .None }
+
+// zig: docker.zig:229-251. Calls awl.session.mkdirs. Writes a.docker.priv_ and self_copy.
+priv fn private_folder(mut a: awl.app.App, state: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: docker.zig:254-269
+priv fn write_new(dfd: i32, name: [u8], data: [u8], mode: u32) -> bool needs { awl.os.Os } { false }
+
+// zig: docker.zig:272-299
+priv fn copy_fd(dfd: i32, name: [u8], src: i32) -> bool needs { awl.os.Os } { false }
+
+// zig: docker.zig:302-320
+priv fn prune_copies(dfd: i32) needs { awl.os.Os } {}
+
+// zig: docker.zig:326-348. A pidfd of the container's first process, or -1.
+pub fn init_pidfd(a: awl.app.App, name: [u8]) -> i32 needs { awl.os.Os } { -1 }
+
+// zig: docker.zig:353-381. The docker CLI's own environment (at most client_env_max - 4 of the
+// user's entries, as Zig's `n + 4 >= buf.len`).
+priv fn client_env(a: awl.app.App, user_ctx: bool) -> awl.sys.Args { awl.sys.Args.new() }
+
+// zig: docker.zig:385-426. Runs the docker CLI (argv[0] is ignored: a.docker.cli is executed);
+// its stdout into `out`, the length; .None if it failed or took more than 30 s.
+priv fn run(a: awl.app.App, argv: awl.sys.Args, user_ctx: bool, mut out: [u8]) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: docker.zig:429-435
+pub fn remove(a: awl.app.App, name: [u8]) needs { awl.os.Os } {}
+
+// zig: docker.zig:441-469. `mut a`: the child drains awl's signals (awl.sys.drain_signals).
+pub fn start(mut a: awl.app.App, argv: awl.sys.Args) -> Option<Holder> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: docker.zig:472-476. "awl-PID-RANDOM" into `buf` (or "awl"); the length.
+pub fn new_name(mut buf: [u8]) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: docker.zig:496-499. The index in `m.v`.
+pub fn Mounts.find(m: Mounts, dst: [u8]) -> Option<u64> { .None }
+
+// zig: docker.zig:503-516
+pub fn Mounts.put(mut m: Mounts, move x: Mnt) {}
+
+// zig: docker.zig:519-522
+priv fn private(p: [u8]) -> bool { false }
+
+// zig: docker.zig:524-527. NOT awl.sandbox.under: the last clause is `dir == "/"`.
+priv fn under(p: [u8], dir: [u8]) -> bool { false }
+
+// zig: docker.zig:534-595. `src`: bubblewrap's argv ([0] is bwrap). `data`: where
+// --ro-bind-data's contents go.
+pub fn translate(a: awl.app.App, src: [Vec<u8>], mut out: Mounts, data: [u8]) needs { awl.os.Os } {}
+
+// zig: docker.zig:597-599
+priv fn docker_tmp_mb(a: awl.app.App) -> u32 { a.docker.config.tmp_mb }
+
+// zig: docker.zig:601-617
+priv fn copy_data(fd: i32, path: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: docker.zig:623-631. Into `buf`; the length. .None: the path cannot be written there.
+priv fn tmpfs_arg(mut buf: [u8], m: Mnt) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: docker.zig:636-651. Into `buf`; the length. `no_recursive`: a.docker.no_recursive.
+priv fn mount_arg(mut buf: [u8], m: Mnt, no_recursive: bool) -> Option<u64> { .None }
+
+// zig: docker.zig:653-667
+priv fn field(mut w: awl.buf.Fixed, key: [u8], value: [u8]) fails { awl.err.Err } {}
+
+// zig: docker.zig:672-703. `a_`: Zig's `a: *sandbox.Args`. null: done; else why it cannot start.
+pub fn run_argv(a: awl.app.App, mut a_: awl.sandbox.Args, mounts: Mounts, name: [u8], with_net: bool, workdir: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+
+// zig: docker.zig:708-722. A memfd with the environment as an env file, or -1.
+priv fn env_file(env: awl.sys.Args) -> i32 needs { awl.os.Os } { -1 }
+
+// zig: docker.zig:730-829. In a forked child; never returns (typed `()`).
+pub fn exec_client(a: awl.app.App, argv: awl.sys.Args, env: awl.sys.Args, cwd: [u8], pid_fd: i32, name: [u8], keep: i32) needs { awl.os.Os } {
+    awl.os.L.exit_now(126)
+}
+
+// zig: docker.zig:831-836. Never returns. (`fail` cannot be called in Blood: `fail_`.)
+priv fn fail_(msg: [u8]) needs { awl.os.Os } { awl.os.L.exit_now(126) }
+
+// zig: docker.zig:842-851. `awl sandbox-hold`.
+pub fn hold_main() -> u8 needs { awl.os.Os } { 126 }
+
+// zig: docker.zig:857-925. Never returns.
+priv fn forward(out_fd: i32) needs { awl.os.Os } { awl.os.L.exit_now(0) }
+
+// zig: docker.zig:932-1037. `awl sandbox-exec FLAGS -- argv...`: `args` is what follows
+// "sandbox-exec" (awl.sys.os_args()[2..]), `envp` the process's environment.
+pub fn exec_main(args: [Vec<u8>], envp: awl.sys.Args) -> u8 needs { awl.os.Os } { 126 }
+
+// zig: docker.zig:1039-1047 (unused in Zig too)
+priv fn read_full(fd: i32, mut buf: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: docker.zig:1049-1053
+priv fn block_pipe() needs { awl.os.Os } {}
+
+// zig: docker.zig:1055-1057
+priv fn code(st: i32) -> u8 { 0 }

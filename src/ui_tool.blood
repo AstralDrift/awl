@@ -1,0 +1,119 @@
+/// awl.ui, unit 5: tool calls. `tool`, the call's row, the change a write / edit makes (`diff`),
+/// `tool_output` and what follows the row, background notices, the request facts of "behind the
+/// scenes", the turn's closing rule (`status`) (zig 2382-2932), and the clipboard, `/expand`,
+/// `shorten`, `plain_ascii`, `invisible` (zig 2949-3052). Types and State are in src/ui.blood;
+/// tests go to src/ui_tool_tests.blood.
+///
+/// SKELETON (sk-ui): bodies marked `// STUB` are to be ported from the Zig lines named.
+namespace awl.ui
+
+// zig: ui.zig:2394-2397
+pub fn user_tool(mut a: awl.app.App, command: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2399-2428
+pub fn tool(mut a: awl.app.App, name: [u8], text: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2431-2433
+priv fn in_back(a: awl.app.App) -> bool { false } // STUB
+
+// zig: ui.zig:2437-2439   (the `more` text of callRow: "and N more line(s)", empty when the text is one line)
+priv fn call_more(text: [u8]) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:2435-2454   (pure, so that the Row's views are views of the CALLER's copies and survive
+// `print_row(mut a, r)`: `name` = a.ui.tool_name, `text` = a.ui.tool_text (both copied out by the
+// caller), `more` = call_more(text), `mine` = a.ui.tool_mine, `unknown` = a.tools.verdict.status
+// is `.unknown`, `back` = in_back(a). The Row's `result` is empty.)
+priv fn call_row(name: [u8], text: [u8], more: [u8], mine: bool, unknown: bool, back: bool) -> awl.ledger.Row {
+    awl.ledger.Row { verb: name, text: text, more: more, result: Vec.new() }
+} // STUB
+
+// zig: ui.zig:2469-2484   (Zig: `c.draw(to, ..)` with `c` = `a.ui.change`; `to` is never a buffer of
+// `a`: take `a.ui.change_rows` out, draw, put it back. Reads in_full, spaces_fill, color, a.redact.on)
+priv fn change_draw(a: awl.app.App, mut to: awl.buf.Buf, cols: u64, rows: u64, whole: bool) -> awl.diff.Facts {
+    awl.diff.Facts {}
+} // STUB
+
+// zig: ui.zig:2486-2489   (frees the four Bufs, `have_change = false`)
+priv fn drop_change(mut a: awl.app.App) { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2494-2498
+priv fn max_diff(a: awl.app.App, new: bool, asked: bool) -> u64 needs { awl.os.Os } { 0 } // STUB
+
+// zig: ui.zig:2500-2541
+pub fn diff(mut a: awl.app.App, path: [u8], old: Option<[u8]>, new: [u8], asked: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2543-2547   (Zig: `printChange(c)` with `c` = `&change.?`)
+priv fn print_change(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2549-2726   (the static `S.b` is a local; reads and writes awl.tools state:
+// own_at, have_said_to / said_to, notes, verdict.status, todo_marker)
+pub fn tool_output(mut a: awl.app.App, text: [u8], ok: bool, ms: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2728-2730
+priv fn more(mut a: awl.app.App, shown: u64, total: u64, no: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2732-2739   (`l` must not be a view of `a`)
+priv fn out_line(mut a: awl.app.App, l: [u8], role: awl.look.Role, command: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2741-2744
+priv fn notice(l: [u8]) -> bool { false } // STUB
+
+// zig: ui.zig:2745-2750
+priv fn notices(body: [u8]) -> u64 { 0 } // STUB
+
+// zig: ui.zig:2752-2757
+priv fn closing(l: [u8]) -> Option<[u8]> { .None } // STUB
+
+// zig: ui.zig:2759-2777   (an owner; Zig's `b` is gone. Reads a.tools.notes, a.ui.tool_text, in_back)
+priv fn result_of(a: awl.app.App, name: [u8], body: [u8], total: u64) -> Vec<u8> needs { awl.os.Os } { Vec.new() } // STUB
+
+// zig: ui.zig:2779-2791   (an owner; Zig's `b` is gone)
+priv fn sub_facts(l: [u8]) -> Option<Vec<u8>> { .None } // STUB
+
+// zig: ui.zig:2793-2839
+pub fn background(mut a: awl.app.App, text: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2843-2851   (an owner; the static Buf is a local `awl.buf.Buf.init(64 << 10)`, which keeps the 64 KB cut)
+/// One line of a command's output as a row.
+priv fn out_row(s: [u8], w: u64) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:2853-2873
+/// Behind the scenes, after a model request: its tokens, the cached share, the context, the times.
+pub fn request_facts(mut a: awl.app.App, r: RequestFacts) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2875-2880
+priv fn cut(s: [u8], w: u64) -> [u8] { s[0..0] } // STUB
+
+// zig: ui.zig:2884-2916
+pub fn status(mut a: awl.app.App, end: End, secs: f64, files: u64, extra: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2918-2920
+pub fn interrupted(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2949-2961   (`mut a`: clip_out appends to `a.ui.capture` in tests)
+/// Put `text` on the clipboard through the terminal (OSC 52).
+pub fn clipboard(mut a: awl.app.App, text: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2962-2964
+priv fn clip_out(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2966-2983
+/// The last ``` fenced block in `s` (without the fence lines), or None.
+pub fn last_code_block(s: [u8]) -> Option<[u8]> { .None } // STUB
+
+// zig: ui.zig:2985-3007
+pub fn expand(mut a: awl.app.App, no: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3012-3036   (`cwd` is `a.ui.cwd`: `awl.ui.shorten(a.ui.cwd, s, mut out)`. ALWAYS fills `out`
+// and returns the length, also when cwd is shorter than 2 bytes, where Zig returned `s` itself
+// cut to out.len)
+/// `s` with every "<cwd>/" removed (and a bare "<cwd>" shown as "."), into `out`.
+pub fn shorten(cwd: [u8], s: [u8], mut out: [u8]) -> u64 { 0 } // STUB
+
+// zig: ui.zig:3038-3042
+/// Text that `s` shows as it is, byte for byte, on one line.
+pub fn plain_ascii(s: [u8]) -> bool { awl.width.plain_ascii(s) }
+
+// zig: ui.zig:3044-3052
+/// Characters a terminal shows as nothing or as a plain space, or that reorder the text around them.
+pub fn invisible(c: u32) -> bool { awl.width.invisible(c) }

@@ -2,9 +2,9 @@
 
 Probed with `blood 0.0.19 (#5e13f0cd)` on Linux x86-64 (kernel 6.18, glibc; clang 18; musl-gcc present).
 Everything shown as code below was compiled with `blood build` and run by me unless marked **UNVERIFIED**.
-Probe projects (complete, buildable): `/tmp/claude-0/s/888852506525/scratchpad/probes/sys/p0..p7`.
+Probe projects (complete, buildable): `(first session scratch, gone)/probes/sys/p0..p7`.
 The full libc binding used in sections 4-9 is also saved as a ready-to-copy file:
-`/tmp/claude-0/s/888852506525/scratchpad/port/blood-sys-binding.blood` (namespace `p3`; rename).
+`port/blood-sys-binding.blood` (namespace `p3`; rename).
 
 ## 0. Bottom line
 
@@ -908,7 +908,7 @@ pub fn statx_path(path: str, nofollow: bool) -> Statx needs { L } fails { std.os
 }
 
 fn t_fs() needs { L } fails { std.os.Errno } {
-    let dir = "/tmp/claude-0/s/888852506525/scratchpad/probes/sys/tmpd3"
+    let dir = "(first session scratch, gone)/probes/sys/tmpd3"
     provide { std.mem.Arena } {
         let cdir = std.ffi.CStr.from_str(dir) ?? c"x"
         let _ = L.mkdirat(AT_FDCWD, cdir, 448) ?? 0
@@ -993,7 +993,7 @@ setsid in a child, ppoll, waitid):
 
 ```blood
 fn t_more() needs { L } fails { std.os.Errno } {
-    let dir = "/tmp/claude-0/s/888852506525/scratchpad/probes/sys/tmpd3"
+    let dir = "(first session scratch, gone)/probes/sys/tmpd3"
     let fd = open("$dir/m.txt", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 384)?
     let d = L.dup(fd)?
     let _ = L.pwrite(d, "0123456789", 0)?
@@ -1151,7 +1151,7 @@ fn t_sock() needs { L } fails { std.os.Errno } {
     // unix stream socket bind/connect by path
     let us = L.socket(1, 1 | 524288, 0)?
     let ua = SockAddrUn { family: 1, path: [0; 108] }
-    let p = "/tmp/claude-0/s/888852506525/scratchpad/probes/sys/tmpd3/s.sock"
+    let p = "(first session scratch, gone)/probes/sys/tmpd3/s.sock"
     let pb: [u8] = p
     for i in 0..pb.len() { ua.path[i] = pb[i] }
     provide { std.mem.Arena } {
@@ -1185,8 +1185,8 @@ fn t_misc() needs { L } fails { std.os.Errno } {
     say("memfd fd=$m pread=${L.pread(m, mut b, 0)?}")
     let _ = L.close(m)
     let ino = L.inotify_init1(524288 | 2048)?
-    let wd = L.inotify_add_watch(ino, c"/tmp/claude-0/s/888852506525/scratchpad/probes/sys/tmpd3", 256 | 512)?
-    let f = open("/tmp/claude-0/s/888852506525/scratchpad/probes/sys/tmpd3/new.txt", O_WRONLY | O_CREAT | O_CLOEXEC, 420)?
+    let wd = L.inotify_add_watch(ino, c"(first session scratch, gone)/probes/sys/tmpd3", 256 | 512)?
+    let f = open("(first session scratch, gone)/probes/sys/tmpd3/new.txt", O_WRONLY | O_CREAT | O_CLOEXEC, 420)?
     let _ = L.close(f)
     let ib: [u8; 512] = [0; 512]
     let got = L.read(ino, mut ib)?

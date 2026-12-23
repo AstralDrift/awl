@@ -1,0 +1,3 @@
+ok  peak RSS 2160 KB (50-turn scripted session)
+CHECK PASS
+rc=0

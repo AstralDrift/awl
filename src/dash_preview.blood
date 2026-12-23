@@ -1,0 +1,117 @@
+/// awl.dash, unit 3 of 3: SKELETON of dash.zig:1213-1707 (the rows above the timer line while a
+/// turn runs: one per subagent and background agent; and the preview: state, the pending
+/// question, the conversation's end). Types and State are in src/dash.blood (read its header).
+/// Tests: src/dash_preview_tests.blood.
+namespace awl.dash
+
+// ---- the rows above the timer line while a turn runs ----
+
+// zig: dash.zig:1226-1228
+pub fn Kid.path(k: Kid) -> [u8] { k.path }
+
+// zig: dash.zig:1229-1231
+pub fn Kid.state(k: Kid) -> awl.agents.RunState {
+    if k.final.state != .idle { k.final.state } else { awl.agents.shown_state(k.info) }
+}
+
+// zig: dash.zig:1232-1234
+pub fn Kid.runs(k: Kid) -> bool { k.final.state == .idle }
+
+/// Read the status files again: this awl's subagents, and with `bg` the background agents too.
+/// Sets a.ui.subs and a.ui.bgs.
+// zig: dash.zig:1240-1262   STUB
+pub fn poll_kids(mut a: awl.app.App, bg: bool) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The turn ended.
+// zig: dash.zig:1265-1269   STUB
+pub fn clear_kids(mut a: awl.app.App) {
+    awl.app.clobber(mut a)
+}
+
+/// Has the child `pid` of ours ended (still to be waited for)?
+// zig: dash.zig:1272-1276   STUB
+priv fn ran(pid: i32) -> bool needs { awl.os.Os } {
+    false
+}
+
+/// The `each` of awl.agents.poll.
+// zig: dash.zig:1278-1287   STUB
+priv fn bg_kid(mut a: awl.app.App, jsonl: [u8], info: awl.agents.Info) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The kid at `path`, a new one with its title read when it was not known: its index into
+/// `a.dash.kids` (Zig: `?*Kid`). None: no room.
+// zig: dash.zig:1290-1310   STUB
+priv fn kid_at(mut a: awl.app.App, path: [u8]) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// The rows into `b`, each ended by `nl`, at most `max`: a last one says how many more there are.
+/// Returns their number. Read-only: awl.ui calls it with a buffer of its own.
+// zig: dash.zig:1313-1339   STUB
+pub fn kid_rows(a: awl.app.App, mut b: awl.buf.Buf, w: u64, max: u64, nl: [u8]) -> u64 needs { awl.os.Os } {
+    0
+}
+
+// zig: dash.zig:1341-1378   STUB
+priv fn kid_row(a: awl.app.App, mut o: Out, mut b: awl.buf.Buf, k: Kid, w: u64, title_w: u64) needs { awl.os.Os } {
+}
+
+// ---- the preview: state, the pending question, the conversation's end ----
+
+/// Parse the end of the session (the last 512 KB) into preview entries, when it changed.
+// zig: dash.zig:1388-1454   STUB
+priv fn load_preview(mut a: awl.app.App, r: awl.agents.Row) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// A tool line; the same call again right after shows as "×N" on the first one.
+// zig: dash.zig:1460-1479   STUB
+priv fn tool_entry(mut a: awl.app.App, text: [u8]) {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:1481-1486   STUB
+priv fn entry(mut a: awl.app.App, style: u8, text: [u8]) {
+    awl.app.clobber(mut a)
+}
+
+/// Word-wrap `text` to `w` columns; each row goes to `rows_out` as style byte, text, '\n'. Pure
+/// (Zig's static `S.line` is a local).
+// zig: dash.zig:1489-1531   STUB
+priv fn wrap(mut rows_out: awl.buf.Buf, style: u8, text: [u8], w: u64, first_prefix: [u8], prefix: [u8]) {
+}
+
+/// Markdown markers that read as noise in a preview: **, `, leading #s. Owned (Zig: a static
+/// buffer of strip_md_max bytes; longer input is cut there).
+// zig: dash.zig:1534-1553   STUB
+priv fn strip_md(l: [u8]) -> Vec<u8> {
+    []
+}
+
+/// `r`: the selected row (a clone: the callee writes state); `b`: the frame.
+// zig: dash.zig:1555-1636   STUB
+priv fn preview(mut a: awl.app.App, mut b: awl.buf.Buf, r: awl.agents.Row, x: u64, y: u64, w: u64, h: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Show the rows of `head`, then as much of the end of `body` as fits (`scroll` rows further up).
+/// `b`: the frame. Writes a.dash.scroll.
+// zig: dash.zig:1639-1664   STUB
+priv fn paint(mut a: awl.app.App, mut b: awl.buf.Buf, head: [u8], body: [u8], x: u64, y: u64, w: u64, h: u64) {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:1666-1696   STUB
+priv fn pv_row(a: awl.app.App, mut b: awl.buf.Buf, x: u64, y: u64, w: u64, l: [u8]) {
+}
+
+/// The first `n` lines of `s`.
+// zig: dash.zig:1699-1707   STUB
+priv fn cut_lines(s: [u8], n: u64) -> [u8] {
+    s
+}

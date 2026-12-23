@@ -1,6 +1,352 @@
-/// awl.undo: STUB. The port of src/undo.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.undo: /undo. Before a turn first changes a file (write, edit) its bytes are saved once;
+/// shell commands are tracked as trees in a shadow git repository. Port of src/undo.zig.
+/// SKELETON: `State`, the types and the constants are final; function bodies are stubs (each
+/// names its Zig lines). Unit 1 (this file): undo.zig:1-743 and 810-840, the log of records, the
+/// shadow repository, git, snapshots, paths as git names them. Unit 2 (src/undo_plan.blood):
+/// undo.zig:744-809 and 841-1195, change notes, putting files back, the plan of a turn's
+/// commands. The tests' fixture (`Fix`, undo.zig:1198-1337) is declared in src/undo_tests.blood.
+///
+/// Parameter style: functions that write state, run git or run a hook take `mut a:
+/// awl.app.App`; the small readers of this module's own state take `s: awl.undo.State`
+/// (`in_shadow(a.undo, ..)`), so their callers may hold views of other things; parsers are pure.
+///
+/// Changed from Zig:
+/// - `git_b` + `git`, `work_b` + `work`, `dir_b` + `shadow` are one owner each (CONVENTIONS 4);
+///   `env_b` + `env` is one `awl.sys.Args`; `shell_why` is an owner.
+/// - `race_hook` is the tag `awl.hooks.UndoRace`, run through `awl.hooks.undo_race(mut a, h)`.
+///   Its one target, the tests' `swapForLink` (src/undo_plan.blood), and `shTest` which it calls
+///   (this file) are not in a tests file, because awl.hooks must reach them; the test variable
+///   `race_dir` is a State field.
+/// - `Rec` holds VIEWS of the log it was read from; `at(b, off)` takes the log's bytes
+///   (`at(a.undo.log.items(), off)`), so a record of a log taken out of state (CONVENTIONS 4.6)
+///   or of a test's own bytes reads the same way. Hold no `Rec` of `a.undo.log` across a `mut a` call.
+/// - A function-pointer parameter is a closure parameter that is handed the App
+///   (CONVENTIONS 5): `write` (`(mut a, mut why: Buf, path, parts) -> bool`, the shape of
+///   awl.tools.write by the out-buffer rule), `had_read`, `each_entry`'s `f`.
+/// - `out: *Buf` comes directly after the App. `run_git`'s `out: ?*Buf` is `mut out` +
+///   `has_out` (pass a `Buf.init(0)` and false for none); its `in: ?[*:0]const u8` is `Option<[u8]>`.
+/// - `[:0]const u8` results that Zig formats into a caller's buffer (`in_shadow`, `own`,
+///   `left_file`, `leaf_of`) return the LENGTH written into `buf` (0: it did not fit).
+/// - `rel_path` / `git_name` return an owner and take no buffer (Zig returns `p`, or a slice
+///   from the middle of `buf`). `rel_path` and `same_file` take `s: State` (they read `work`).
+/// - `Plan` has no allocator; its map is `paths` (keys) + `infos` in step, found through
+///   `Plan.find` (Zig: `paths.get`) and `Plan.at` (find or add), which return the index.
+///   Unit 2 may add an index beside the two lists if the linear search shows; the three
+///   functions are what crosses units. `Info.mode` / `sha` are inline arrays (Zig: slices of
+///   `Plan.d`), so an `Info` is Copy.
 namespace awl.undo
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub const max_file: u64 = 16777216            // 16 << 20: larger files are not saved (and say so)
+pub const next_ms: u64 = 2000
+pub const list_max: u64 = 100                 // paths listed per turn; the rest are counted
+pub const keep_days: i64 = 7                  // what an undo undid stays in the shadow repository (refs/undo/*)
+pub const stale_days: i64 = 30                // a shadow repository no session used for this long is deleted
+pub const day: i64 = 86400
+pub const LOCK_SH: i32 = 1
+pub const LOCK_EX: i32 = 2
+pub const LOCK_NB: i32 = 4
+pub const note_max: u64 = 20                  // paths listed in one change note; the rest are counted
+pub const restore_max: u64 = 268435456        // 256 << 20: bytes one undo puts back at once
+
+/// Zig: `var shell: enum { unknown, on, off }`.
+@derive(Copy, Eq)
+pub enum Shell { unknown, on, off }
+
+pub struct State {
+    /// Records, newest last: turn u32, kind u8, path_len u16, len u32, path, bytes (little
+    /// endian). kind 0: the file did not exist, 1: its bytes, 2: the turn's shell trees (no
+    /// path; bytes: first tree, last tree, u32 left_seq).
+    pub log: awl.buf.Buf
+    pub turn: u32 = 0
+    /// (a var: tests shorten it)
+    pub first_ms: u64 = 5000
+    pub shell: Shell = .unknown
+    pub shell_why: Vec<u8>
+    pub shell_said: bool = false
+    pub first_snap: bool = true
+    /// AWL_CHANGES=on: after a command, list the files it created, modified or deleted.
+    pub changes_on: bool = false
+    pub last_tree: [u8; 40] = [0; 40]
+    pub last_tree_ok: bool = false
+    /// git's path (Zig: `git_b` + `git`).
+    pub git: Vec<u8>
+    /// The working directory (Zig: `work_b` + `work`).
+    pub work: Vec<u8>
+    /// The shadow repository (Zig: `dir_b` + `shadow`).
+    pub shadow: Vec<u8>
+    /// git's environment (Zig: `env_b` + `env`).
+    pub env: awl.sys.Args
+    /// Shared while the session runs; a session that gets it alone prunes.
+    pub lock_fd: i32 = -1
+    /// Files left out of tracking this session (over 16 MB), NUL-separated; /undo names them once.
+    pub skipped: awl.buf.Buf
+    pub skipped_said: u64 = 0
+    /// Files left out because they could not be read (or their folder), NUL-separated.
+    pub unread: awl.buf.Buf
+    /// For tests: runs between opening a file's folder and acting in it.
+    pub race_hook: awl.hooks.UndoRace = .None
+    /// A git call ran past its deadline (and was killed).
+    pub timed_out: bool = false
+    pub left_seq: u32 = 0
+    /// The tests' `race_dir` (what `swap_for_link` works in).
+    pub race_dir: Vec<u8>
+}
+pub fn new_state() -> State {
+    State {
+        log: awl.buf.Buf.init(536870912),
+        shell_why: [],
+        git: [],
+        work: [],
+        shadow: [],
+        env: awl.sys.Args.new(),
+        skipped: awl.buf.Buf.init(1048576),
+        unread: awl.buf.Buf.init(1048576),
+        race_dir: [],
+    }
+}
+
+/// One record of the log. `path` and `bytes` are views of the bytes `at` was given.
+pub struct Rec {
+    pub turn: u32
+    pub existed: bool
+    pub shell: bool
+    pub path: [u8]
+    pub bytes: [u8]
+    pub end: u64
+}
+
+/// Zig: the anonymous result of `probe`.
+@derive(Copy, Eq)
+pub enum Probe { gone, small, big, unreadable }
+
+/// What `next_name` returns: one `git diff-tree -z --name-status` entry.
+pub struct Name {
+    pub st: u8
+    pub path: [u8]
+    pub path2: [u8]
+}
+
+/// What `next_raw` returns: one `git diff-tree -r -z --raw` entry.
+pub struct Raw {
+    pub mode: [u8]
+    pub sha: [u8]
+    pub path: [u8]
+}
+
+/// What happened to one path in a turn: the first command that changed it (its record, and the
+/// file's mode and object before: all zeros, it did not exist), the turn's first write or edit of
+/// it, and whether it changed between the turn's commands or since the turn.
+@derive(Copy, Eq)
+pub struct Info {
+    pub rec: Option<u64> = .None
+    pub ri: u64 = 0
+    /// 6 bytes of git mode (Zig: a slice of Plan.d, "" until `rec` is set).
+    pub mode: [u8; 6] = [0; 6]
+    /// 40 hex digits (Zig: a slice of Plan.d, "" until `rec` is set).
+    pub sha: [u8; 40] = [0; 40]
+    pub write: Option<u64> = .None
+    pub between: bool = false
+    pub since: bool = false
+}
+
+/// What a turn's commands changed, path by path.
+pub struct Plan {
+    /// Zig: `paths: std.StringHashMap(Info)`. `paths[i]` is the key of `infos[i]`; `Plan.at`
+    /// finds or adds. (Zig's iteration order is not kept: shell_undo sorts by path.)
+    pub paths: Vec<Vec<u8>>
+    pub infos: Vec<Info>
+    /// The trees' diffs.
+    pub d: awl.buf.Buf
+}
+// zig: undo.zig:921-923 (no allocator)
+pub fn Plan.init() -> Plan { Plan { paths: [], infos: [], d: awl.buf.Buf.init(268435456) } }
+// Zig: `p.paths.get(path)`. The index into `infos`.
+pub fn Plan.find(p: Plan, path: [u8]) -> Option<u64> {
+    for i in 0..p.paths.len() { if awl.zig.eql(p.paths[i], path) { return .Some(i) } }
+    .None
+}
+// zig: undo.zig:924-928. The index into `infos`, found or added (Zig: `?*Info`, null when out
+// of memory).
+pub fn Plan.at(mut p: Plan, path: [u8]) -> Option<u64> { awl.zig.never() }
+
+@derive(Copy, Eq)
+pub enum Action { restore, remove, changed, between, existed, big, unreadable, guarded, skip }
+
+/// One decided path of shell_undo. `path` is a view of the plan's key.
+pub struct Item {
+    pub path: [u8]
+    pub act: Action
+    pub mode: [u8; 6]
+    pub sha: [u8; 40]
+    pub ri: u64
+}
+
+// ---- the log of records (undo.zig:19-190) ----
+
+// zig: undo.zig:26-28
+pub fn new_turn(mut a: awl.app.App) { a.undo.turn += 1 }
+
+// zig: undo.zig:30-32
+pub fn current(a: awl.app.App) -> u32 { a.undo.turn }
+
+// zig: undo.zig:34-44. The newest turn with saved files (0: none).
+pub fn newest(a: awl.app.App) -> u32 { 0 }
+
+// zig: undo.zig:46-49
+priv fn live(r: Rec) -> bool { awl.zig.never() }
+
+// zig: undo.zig:51-58. `write(mut a, mut why, path, parts) -> bool` is tools.zig's `write`.
+pub fn undo_from(mut a: awl.app.App, mut out: awl.buf.Buf, from: u32, write: (mut awl.app.App, mut awl.buf.Buf, [u8], [[u8]]) -> bool) -> u64 needs { awl.os.Os } {
+    let n: u64 = 0
+    // a turn whose commands' part could not be undone is passed over on the next call (give_up)
+    let guard: u64 = 0
+    while from > 0 && a.undo.log.len() > 0 && newest(a) >= from && guard < 1048576 {
+        n += undo(mut a, mut out, write)
+        guard += 1
+    }
+    n
+}
+
+// zig: undo.zig:62-70. The record at `off` of the log bytes `b` (`a.undo.log.items()`).
+priv fn at(b: [u8], off: u64) -> Rec { awl.zig.never() }
+
+// zig: undo.zig:72-120
+pub fn snapshot(mut a: awl.app.App, path: [u8]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    true
+}
+
+// zig: undo.zig:122-190
+pub fn undo(mut a: awl.app.App, mut out: awl.buf.Buf, write: (mut awl.app.App, mut awl.buf.Buf, [u8], [[u8]]) -> bool) -> u64 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    0
+}
+
+// ---- shell commands: trees in a shadow git repository (undo.zig:192-743) ----
+
+// zig: undo.zig:231-235
+priv fn stop_shell(mut a: awl.app.App, why: [u8]) {
+    a.undo.shell = .off
+    a.undo.shell_why = why.to_vec()
+    a.undo.last_tree_ok = false
+}
+
+// zig: undo.zig:237-243. Why a working directory is not tracked (.None: it is).
+priv fn skip_dir(cwd: [u8], home: [u8], state: [u8]) -> Option<str> { awl.zig.never() }
+
+// zig: undo.zig:245-255
+priv fn shell_init(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:257-260. `<shadow>/name` into `buf`, NUL after it; the length (0: no room).
+priv fn in_shadow(s: State, mut buf: [u8], name: [u8]) -> u64 { awl.zig.never() }
+
+// zig: undo.zig:262-265. `<shadow>/s-<pid>-name` into `buf`, NUL after it; the length (0: no room).
+priv fn own(s: State, mut buf: [u8], name: [u8]) -> u64 needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:267-318
+priv fn setup(mut a: awl.app.App, state: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:324-329
+priv fn write_file(path: [u8], bytes: [u8], append: bool) -> bool needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:331-351
+priv fn prune(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:353-377
+priv fn prune_stale(mut a: awl.app.App, state: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:379-394. `f(mut a, dfd, name)` for every entry of `dir` but "." and "..".
+priv fn each_entry(mut a: awl.app.App, dir: [u8], f: (mut awl.app.App, i32, [u8]) -> ()) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:396-407 (the child gets an empty environment)
+priv fn spawn_wait(argv: awl.sys.Args) needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:409-477. args: git's arguments after argv[0]. `in_`: the file that is git's
+// stdin. `out` is filled only when `has_out`. The exit code, or .None.
+priv fn run_git(mut a: awl.app.App, mut out: awl.buf.Buf, has_out: bool, args: [[u8]], in_: Option<[u8]>, deadline: u64) -> Option<u8> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:479-519
+priv fn tree(mut a: awl.app.App, mut tb: [u8; 40]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:521-560
+priv fn leave_out(mut a: awl.app.App, deadline: u64) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:562-601
+priv fn probe(s: State, p: [u8]) -> Probe needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:603-614
+priv fn exclude_line(mut ex: awl.buf.Buf, p: [u8]) -> bool { awl.zig.never() }
+
+// zig: undo.zig:616-620
+priv fn in_list(list: [u8], p: [u8]) -> bool { awl.zig.never() }
+
+// zig: undo.zig:622-630
+priv fn covered(list: [u8], p: [u8]) -> bool { awl.zig.never() }
+
+// zig: undo.zig:632-646
+priv fn empty_dir(s: State, rel: [u8]) -> bool needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:648-658. The turn's newest shell record: its offset in the log.
+priv fn shell_rec(s: State, tn: u32) -> Option<u64> { awl.zig.never() }
+
+// zig: undo.zig:662-666. The file that holds what a shell record's first tree left out, into
+// `buf` (NUL after it); the length.
+priv fn left_file(s: State, mut buf: [u8], r: Rec) -> u64 needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:668-711
+pub fn shell_before(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: undo.zig:713-719
+pub fn shell_after(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: undo.zig:721-731
+pub fn note_snap(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: undo.zig:733-738. The last successful snapshot's tree hash.
+pub fn copy_last(a: awl.app.App, mut tb: [u8; 40]) -> bool { false }
+
+// zig: undo.zig:740-743. `p` as git names it in the shadow repository; an owner.
+pub fn git_name(a: awl.app.App, p: [u8]) -> Vec<u8> needs { awl.os.Os } { rel_path(a.undo, p) }
+
+// ---- paths as git names them (undo.zig:810-840) ----
+
+// zig: undo.zig:810-822. A path the write and edit tools saved, as git names it (awl.sandbox
+// resolve / absolute), relative to the working directory. An owner (Zig: `p` itself, or a slice
+// of `buf`).
+priv fn rel_path(s: State, p: [u8]) -> Vec<u8> needs { awl.os.Os } { p.to_vec() }
+
+// zig: undo.zig:824-833. `key` is rel_path of `path`.
+priv fn same_file(s: State, saved: [u8], path: [u8], key: [u8]) -> bool needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:835-840. A relative path with no ".git", "..", "." or empty part.
+priv fn plain_path(p: [u8]) -> bool { awl.zig.never() }
+
+// ---- test support that is not in a tests file (see the header) ----
+
+// zig: undo.zig:1900-1912. Run `cmd` with /bin/sh, stdin and stdout /dev/null, in the tests'
+// three-variable environment; waits.
+pub fn sh_test(cmd: [u8]) needs { awl.os.Os } { awl.zig.never() }

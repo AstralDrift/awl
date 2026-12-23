@@ -1,6 +1,97 @@
-/// awl.plan: STUB. The port of src/plan.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.plan: AWL_PLAN=on (Zig: src/plan.zig): a bash call may carry `then`, the commands the
+/// model already knows it will run next, each with a guard on the result of the command before it
+/// (an exit code, default 0, and optionally a text the output must contain). awl runs them in
+/// order after the call, through the same bash tool, and stops at the first step whose guard does
+/// not hold. After HarnessMinusMinus (arXiv 2610.32813): guarded decision reuse and callback
+/// substitution; terminal steps only, a linear chain, at most 8 steps.
+/// SKELETON: types and State are final, function bodies are STUBS.
+/// One unit: plan.zig:1-301; tests in src/plan_tests.blood.
+///
+/// Parameter style: the module touches only its own state and calls no hook, so the functions
+/// that need it take `mut s: awl.plan.State` (CONVENTIONS 4.4, rule 3) and are called
+/// `awl.plan.parse(mut a.plan, args)`; `a.plan.on` is read as a flag by the callers. The rest is pure.
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - `bad_b[200]` + `bad_n` is the owner `bad` (cap `bad_cap`).
+/// - `Step` and `Raw` OWN their texts; `contains: ?[]const u8` is `has_contains` + `contains`.
+/// - `Parsed.bad` owns its text, `Parsed.steps` owns the steps: `parse` has no `into` and no
+///   allocator.
+/// - `Raw.json_parse` / `List.json_parse` (std.json `jsonParse` hooks) take the plan State (the
+///   unknown-key refusal is written to `s.bad`), the scanner and the text. Error names are Zig's
+///   (UnexpectedToken, UnknownField ...). The typed parse inside `parse` (zig: 110-112) is written
+///   out with awl.js (CONVENTIONS 10.6).
+/// - `member` returns `Option<[u64; 2]>` as Zig does.
 namespace awl.plan
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub const bad_cap: u64 = 200
+
+pub struct State {
+    /// AWL_PLAN (awl.main).
+    pub on: bool = false
+    /// The refusal for an unknown step key. Zig: bad_b[200] + bad_n.
+    pub bad: Vec<u8>
+}
+pub fn new_state() -> State { State { bad: [] } }
+
+pub const max_steps: u64 = 8
+
+pub struct Step {
+    pub command: Vec<u8>
+    pub timeout: Option<u32> = .None
+    pub exit: u32 = 0
+    /// Zig: `contains: ?[]const u8`.
+    pub has_contains: bool = false
+    pub contains: Vec<u8>
+}
+
+pub enum Parsed { none, bad(Vec<u8>), steps(Vec<Step>) }
+
+/// The bash tool's `then` property, spliced into its schema when AWL_PLAN=on (awl.tools.schema).
+pub const schema_then: str = r#","then":{"type":"array","description":"commands to run after this one without another reply from you, in order: each runs only if the command before it exited with exit (default 0) and, with contains, printed that text; the first that does not stops the rest and you decide from its result. Only commands whose every word you know now; steps cannot ask for the network. At most 8; their results come back with this one's.","items":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"exit":{"type":"integer"},"contains":{"type":"string"}},"required":["command"]}}"#
+
+/// One step as the model wrote it: an object of command, timeout, exit and contains (any other
+/// key is refused, since a misnamed guard would let the step run unguarded), or a bare command string.
+pub struct Raw {
+    pub command: Vec<u8>
+    pub timeout: Option<u32> = .None
+    pub exit: Option<u32> = .None
+    /// Zig: `contains: ?[]const u8`.
+    pub has_contains: bool = false
+    pub contains: Vec<u8>
+}
+/// Zig's `Raw{}`.
+pub fn Raw.init() -> Raw { Raw { command: [], contains: [] } }
+
+/// `then` itself: a list, or the same list sent as a JSON string (local models do both).
+pub struct List { pub items: Vec<Raw> }
+
+/// A step's command as its result's header shows it: whole up to this many bytes. Longer, the
+/// header shows its start, and the call keeps its `then` in the history so the model can still read it.
+pub const header_max: u64 = 2000
+
+// zig: plan.zig:43-78. `text` is what `sc` scans. Zig's `o.max_value_len.?` is std.json's default.
+pub fn Raw.json_parse(mut s: State, mut sc: awl.js.Scanner, text: [u8]) -> Raw fails { awl.err.Err } { Raw.init() }
+
+// zig: plan.zig:85-91. A string value is parsed again as a list of Raw (its own scanner).
+pub fn List.json_parse(mut s: State, mut sc: awl.js.Scanner, text: [u8]) -> List fails { awl.err.Err } { List { items: [] } }
+
+// zig: plan.zig:98-106. Writes s.bad.
+priv fn unknown(mut s: State, key: [u8]) {}
+
+// zig: plan.zig:109-127
+pub fn parse(mut s: State, args: [u8]) -> Parsed { .none }
+
+// zig: plan.zig:135-149
+pub fn refused(s: Step, ran: awl.summary.Ran, text: [u8], mut why: awl.buf.Buf) -> bool { false }
+
+// zig: plan.zig:152-168
+pub fn strip(args: [u8], mut out: awl.buf.Buf) -> bool { false }
+
+// zig: plan.zig:170-172
+priv fn ws(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+// zig: plan.zig:175-198
+priv fn value_end(s: [u8], from: u64) -> Option<u64> { .None }
+
+// zig: plan.zig:202-227
+pub fn member(s: [u8], key: [u8]) -> Option<[u64; 2]> { .None }

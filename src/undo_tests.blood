@@ -1,0 +1,128 @@
+/// Tests of awl.undo, unit 1 (src/undo.blood), and the fixture ALL undo tests share.
+/// SKELETON (sk-log): the fixture's signatures are final, its bodies are STUBS for the porter of
+/// unit 1; the tests themselves are still to be ported (the list is in the skeleton report).
+/// src/undo_plan_tests.blood (unit 2) uses the same fixture: same namespace.
+///
+/// Changed from Zig: `Fix` owns its texts (`d`, `pre`; no `b`); `Fix.init` returns false where
+/// Zig returns error.SkipZigTest (git is not installed: `if !f.init(mut a, "x")? { return }`);
+/// `Fix.path` returns an owner; `Fix.read` fills `buf` and returns the length. The test doubles
+/// have the shapes of the closure parameters (`write`, `had_read`).
+namespace awl.undo
+
+// zig: undo.zig:1198-1203. The `write` of the tests: the parts, one after the other, into `path`.
+priv fn fake_write(mut a: awl.app.App, mut why: awl.buf.Buf, path: [u8], parts: [[u8]]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+/// A fresh working directory /tmp/awl-undo-<pid>-<name> (and its state next to it) with tracking
+/// set up.
+pub struct Fix {
+    pub d: Vec<u8>
+    /// Run in it first, then AWL_SANDBOX_HIDE read.
+    pub pre: Vec<u8>
+}
+/// Zig: `Fix{}`; set `f.pre` after it for `Fix{ .pre = .. }`.
+pub fn Fix.new() -> Fix { Fix { d: Vec.new(), pre: Vec.new() } }
+
+// zig: undo.zig:1283-1305. False: git is not installed (skip the test).
+pub fn Fix.init(mut f: Fix, mut a: awl.app.App, name: [u8]) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+// zig: undo.zig:1306-1309
+pub fn Fix.sh(f: Fix, cmd: [u8]) needs { awl.os.Os } { awl.zig.never() }
+// zig: undo.zig:1310-1313. Fills `buf`; the length.
+pub fn Fix.read(f: Fix, name: [u8], mut buf: [u8]) -> u64 needs { awl.os.Os } fails { awl.err.Err } { awl.zig.never() }
+// zig: undo.zig:1314-1317
+pub fn Fix.has(f: Fix, name: [u8]) -> bool needs { awl.os.Os } { awl.zig.never() }
+// zig: undo.zig:1318-1320. `<d>/<name>`, an owner.
+pub fn Fix.path(f: Fix, name: [u8]) -> Vec<u8> { awl.zig.never() }
+// zig: undo.zig:1321-1326
+pub fn Fix.deinit(f: Fix, mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+// zig: undo.zig:1328-1334. One turn: `cmd` as the turn's command, then /undo; its output.
+pub fn Fix.turn_undo(f: Fix, mut a: awl.app.App, mut out: awl.buf.Buf, cmd: [u8]) -> u64 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:1915-1917
+priv fn never_read(mut a: awl.app.App, p: [u8]) -> bool { false }
+// zig: undo.zig:1918-1920
+priv fn read_a(mut a: awl.app.App, p: [u8]) -> bool { awl.zig.eql(p, "a.txt") || awl.zig.eql(p, "src/a.py") }
+
+// zig: undo.zig:1922-1930
+priv fn note_after(f: Fix, mut a: awl.app.App, mut out: awl.buf.Buf, cmd: [u8], had: (mut awl.app.App, [u8]) -> bool) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+test "skeleton: undo's shapes compile where a test reaches them" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        new_turn(mut a)
+        assert current(a) == 1
+        assert newest(a) == 0
+        assert undo_from(mut a, mut out, 1, fake_write) == 0
+        assert undo_from(mut a, mut out, 1) { mut x, mut why, path, parts => x.undo.turn > 0 && why.len() == 0 && path.len() + parts.len() > 0 } == 0
+        let tb: [u8; 40] = [0; 40]
+        assert !copy_last(a, mut tb)
+        append_changes(mut a, mut out, tb, tb, never_read)
+        append_changes(mut a, mut out, tb, tb, read_a)
+        let h = a.undo.race_hook
+        awl.hooks.undo_race(mut a, h)
+        stop_shell(mut a, "x")
+        assert a.undo.shell == .off && awl.zig.eql(a.undo.shell_why, "x")
+        let p = Plan.init()
+        assert p.find("a") == .None
+        let i = Info {}
+        assert i.rec == .None && i.sha[0] == 0
+        let f = Fix.new()
+        assert f.d.len() == 0
+        assert awl.zig.eql(git_name(a, "a/b"), "a/b")
+        assert max_file == 16 << 20 && restore_max == 256 << 20
+        assert a.undo.first_ms == 5000 && a.undo.first_snap && a.undo.lock_fd == -1 && !a.undo.shell_said && a.undo.log.len() == 0 && a.undo.skipped.cap == 1048576
+        let rec = Rec { turn: 1, existed: false, shell: true, path: "", bytes: "", end: 0 }
+        assert rec.shell && Probe.gone != Probe.small
+
+        // the stubs that trap: never run, but lowered
+        if a.hooks.clobber {
+            let zb: [u8; 700] = [0; 700]
+            let _ = live(rec)
+            let r0 = at(a.undo.log.items(), 0)
+            let n = in_shadow(a.undo, mut zb, "HEAD") + own(a.undo, mut zb, "index") + left_file(a.undo, mut zb, r0) + r0.end
+            let _ = skip_dir("/", "/home/u", "/s")
+            shell_init(mut a)
+            setup(mut a, "/s")
+            let _ = write_file("/p", "x", false)
+            prune(mut a)
+            prune_stale(mut a, "/s")
+            let seen: u64 = n
+            each_entry(mut a, "/d") { mut x, dfd, name => seen += name.len() + x.undo.turn.to_u64() + dfd.to_u64() }
+            spawn_wait(awl.sys.Args.of(["/bin/true"]))
+            let got = run_git(mut a, mut out, true, ["write-tree"], .None, 0) ?? 9
+            let inp: [u8] = "/p"
+            let _ = run_git(mut a, mut out, false, ["update-index", "-z"], .Some(inp), seen + got.to_u64())
+            let _ = tree(mut a, mut tb) && leave_out(mut a, 0)
+            let _ = probe(a.undo, "d/x") == .small
+            let _ = exclude_line(mut out, "a b") && in_list("a\x00", "a") && covered("ign/\x00", "ign/a") && empty_dir(a.undo, "d")
+            let _ = shell_rec(a.undo, 1)
+            let _ = same_file(a.undo, "a", "b", "b") || plain_path("a/b")
+            sh_test("true")
+            shell_before(mut a)
+            shell_after(mut a)
+            note_snap(mut a)
+            let _ = snapshot(mut a, "/p")
+            let ok = f.init(mut a, "basic")?
+            f.sh("true")
+            let nr = f.read("a.txt", mut zb)?
+            let _ = f.has("a.txt") && ok && nr > 0 && f.path("a.txt").len() > 0
+            let _ = f.turn_undo(mut a, mut out, "true")
+            f.deinit(mut a)
+        }
+    }
+}

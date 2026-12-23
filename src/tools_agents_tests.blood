@@ -1,0 +1,47 @@
+/// awl.tools, tests of unit 3 (src/tools_agents.blood). SKELETON: the unit's body porter
+/// replaces the smoke test below with the ported Zig tests, same titles, in this order:
+///   "agyModelLine: says which models a call may run on" (zig 960-977)
+///   "agent stop: an id that is not running" (zig 4770-4776)
+/// plus what CONVENTIONS section 12 asks (children's order, take_sub, the bg table read back
+/// after keep_bg / stop_bg, xml_attr, agent_run, tool_list).
+/// Shared helpers: src/tools_shared_tests.blood.
+namespace awl.tools
+
+test "skeleton: unit 3 (tools_agents.blood) compiles" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        let _ = try run_agy(mut a, awl.sys.Args.new(), "", mut out)
+        agy_info(mut a, mut out)
+        agy_model_line(a, mut out)
+        agy_model(mut a, "none", mut out)
+        let c = children(a, 16)
+        assert c.len() == 0
+        let _ = is_tool(a, "read")
+        let _ = tool_list(a, false)
+        let files: Vec<Vec<u8>> = []
+        let _ = try advisor_prompt(mut a, "q", files, mut out)
+        xml_attr(mut out, "a<b")
+        let _ = agent_invalid(a, "p", .None, mut out)
+        let _ = agent_invalid(a, "p", .Some("s"), mut out)
+        let _ = start_sub(mut a, "{}", "p", .None, mut out, false, 1)
+        let s = Sub.init()
+        end_sub(mut a, mut s, mut out, false)
+        let _ = take_sub(mut a, "{}")
+        let st: i32 = 0
+        let _ = interrupt(0, mut st)
+        let calls: Vec<Call> = []
+        calls.push(Call { name: b"agent".to_vec(), args: b"{}".to_vec() })
+        let _ = agent_run(calls)
+        start_agents(mut a, calls)
+        stop_agents(mut a)
+        halt(s)
+        let _ = keep_bg(mut a, mut s, "p", mut out)
+        let _ = stop_bg(mut a, 1, mut out)
+        stop_bg_all(mut a)
+        a.tools.bg.push(Bg.init())
+        finish_bg(mut a, 0, mut out)
+        let _ = bg_ready(a.tools.bg[0])
+        halt(a.tools.bg[0].sub)
+    }
+}

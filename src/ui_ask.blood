@@ -1,0 +1,106 @@
+/// awl.ui, unit 6: questions (approval prompts): a command spelled out and wrapped (`ask_rows`),
+/// the question's lifecycle (`ask`, `ask_keys`, `answered` ...) and its rows (`ask_make`,
+/// `key_rows`, `ask_block`), the user's echo, and the one-line printers `raw`, `note`, `note_as`,
+/// `warn` (zig 3054-3457) and `err` (zig 2934-2947). Types and State are in src/ui.blood; tests go
+/// to src/ui_ask_tests.blood.
+///
+/// SKELETON (sk-ui): bodies marked `// STUB` are to be ported from the Zig lines named.
+///
+/// The row builders (`ask_row`, `ask_words`, `key_group`, `key_rows`, `key_row_count`,
+/// `ask_block`) only READ the App (colours, `spaces_fill`, `a.screen.on`, `a.ui.ask_rows`) and
+/// write the caller's buffer `b`, which is never a buffer of `a`: ask_make takes `a.ui.ask_rows`
+/// out, builds it, and puts it back.
+namespace awl.ui
+
+// zig: ui.zig:2934-2947   (awl.summary.note_error first; take `print_buf` out for put_lines)
+pub fn err(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3054-3062
+/// A command or question spelled out and wrapped into `out`; returns its rows.
+pub fn ask_rows(mut out: awl.buf.Buf, s: [u8], w: u64) -> u64 { 0 } // STUB
+
+// zig: ui.zig:3064-3091   (awl.fit.spelled(s, i) -> Option<Piece>; awl.fit.add_piece(mut b, p, s, i))
+priv fn spell(mut b: awl.buf.Buf, s: [u8]) {} // STUB
+
+// zig: ui.zig:3095-3127
+priv fn wrap_command(mut out: awl.buf.Buf, line: [u8], room: u64) -> u64 { 0 } // STUB
+
+// zig: ui.zig:3129-3138
+priv fn cells_at_most(s: [u8]) -> u64 { 0 } // STUB
+
+// zig: ui.zig:3140-3148
+priv fn starts_command(line: [u8], i: u64) -> bool { false } // STUB
+
+// zig: ui.zig:3169-3187   (`q` is moved into `a.ui.next_ask`; take next_ask out around ask_make(mut a, mut x, w))
+pub fn ask(mut a: awl.app.App, move q: Question) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3189-3194
+pub fn ask_keys(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3195-3198
+pub fn ask_hint(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3199-3203
+pub fn ask_whole(mut a: awl.app.App) {
+    if !a.ui.have_question { return }
+    a.ui.question.whole = true
+    a.ui.question.printed = false
+}
+
+// zig: ui.zig:3204-3206
+pub fn asking(a: awl.app.App) -> bool { a.ui.have_question }
+
+// zig: ui.zig:3207-3215
+pub fn offers(a: awl.app.App, key: u8) -> bool { false } // STUB
+
+// zig: ui.zig:3216-3223
+pub fn answered(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3225-3227
+priv fn spaces_fill(a: awl.app.App) -> bool { a.screen.on || a.ui.capture_on }
+
+// zig: ui.zig:3228-3232
+priv fn tint_rest(a: awl.app.App, mut b: awl.buf.Buf, n: u64) {} // STUB
+
+// zig: ui.zig:3234-3239
+priv fn ask_row(a: awl.app.App, mut b: awl.buf.Buf, s: [u8], role: awl.look.Role, tint: awl.look.Tint, w: u64) {} // STUB
+
+// zig: ui.zig:3241-3310   (`q` is the caller's Question, never `a.ui.question` / `a.ui.next_ask` in place;
+// writes a.ui.ask_rows, a.ui.change.facts, a.ui.change_rows; reads a.tools.ask_tool)
+priv fn ask_make(mut a: awl.app.App, mut q: Question, w: u64) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+} // STUB
+
+// zig: ui.zig:3312-3325   (`t.ptr == s.ptr` is "the first row": a bool)
+priv fn ask_words(a: awl.app.App, mut b: awl.buf.Buf, first: [u8], s: [u8], role: awl.look.Role, tint: awl.look.Tint, w: u64) {} // STUB
+
+// zig: ui.zig:3327-3332
+priv fn key_row_count(a: awl.app.App, q: Question, w: u64, form: Form) -> u64 { 0 } // STUB
+
+// zig: ui.zig:3334-3352   (the inner `S.cap` is a local helper of the port)
+priv fn key_group(a: awl.app.App, mut b: awl.buf.Buf, keys: [Key], long: bool, join: bool, w: u64) {} // STUB
+
+// zig: ui.zig:3354-3364
+priv fn key_rows(a: awl.app.App, mut b: awl.buf.Buf, q: Question, w: u64, form: Form) {} // STUB
+
+// zig: ui.zig:3366-3373   (`s.ptr == says[last].ptr` is "the last one": the index. Called as
+// `ask_block(a, mut b, a.ui.question, w)`)
+priv fn ask_block(a: awl.app.App, mut b: awl.buf.Buf, q: Question, w: u64) {} // STUB
+
+// zig: ui.zig:3375-3416
+pub fn user_echo(mut a: awl.app.App, text0: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3418-3426
+/// One line printed as given (it carries its own colors).
+pub fn raw(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3428-3430
+pub fn note(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3432-3444
+/// `short`: project paths read as relative (not for the banner, which names the project).
+pub fn note_as(mut a: awl.app.App, short: bool, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:3446-3457
+pub fn warn(mut a: awl.app.App, fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB

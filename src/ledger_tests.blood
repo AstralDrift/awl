@@ -1,0 +1,30 @@
+/// Tests of awl.ledger. SKELETON (sk-log): one test that reaches every type and call shape. The
+/// body porter replaces it with the two Zig tests of ledger.zig.
+namespace awl.ledger
+
+test "skeleton: ledger's types and call shapes compile where a test reaches them" {
+    let a = awl.app.App.new()
+    let b = awl.buf.Buf.init(4096)
+    assert measure(0) == 0 && measure(80) == 79 && measure(500) == 103
+    assert margin == 3 && quote == 5 && object == 12 && time_cols == 7 && near == 80
+    let r = Row { verb: "run", text: "ls" }
+    assert awl.zig.eql(r.mark, "·") && r.role == .quiet && r.text_role == .text && r.result.len() == 0 && r.ms == .None && r.color && !r.keep && !r.clock && !r.italic
+    let res: Vec<Part> = Vec.new()
+    res.push(Part { s: "3 lines" })
+    res.push(Part { s: "exit 1", role: .bad, bold: true })
+    let full = Row { mark: "!", role: .you, verb: "model", text: "x", more: "+2", result: res, ms: .Some(1500), clock: true, keep: true, color: false }
+    assert full.result.len() == 2 && full.result[0].role == .quiet && !full.result[0].bold
+    row(a, mut b, r, 80)
+    row(a, mut b, full, 40)
+    let tb: [u8; 16] = [0; 16]
+    assert clock(mut tb, 0) == 0 && secs(mut tb, 0) == 0
+    let f = first_line("a\nb")
+    assert f.more == 0 || f.more == 1
+    assert !is_search("rm x")
+    let out: [u64; 6] = [0; 6]
+    assert matter("", mut out) == 0
+    if a.hooks.clobber {
+        sgr(a, mut b, r, .quiet, awl.look.Style {})
+        assert names("E  x")
+    }
+}

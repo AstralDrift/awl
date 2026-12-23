@@ -1,0 +1,3 @@
+ok   AWL_SUMMARY in a missing directory: the run still exits 0
+embed: 36 passed, 0 failed
+rc=0

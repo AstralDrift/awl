@@ -1,0 +1,6 @@
+/// Tests of awl.fit, the whole module. To be written by the body porter of src/fit.blood.
+///
+/// Zig tests to port here, in this order, same titles (fit.zig; the helper expectFit 160 goes here too):
+///   168 "add: cut at a column with …, whatever the characters are"
+///   192 "plain: what a terminal would show of the output"
+namespace awl.fit

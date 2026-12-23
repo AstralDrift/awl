@@ -1,8 +1,9 @@
 /// awl.session: sessions, one JSON message per line in ~/.local/state/awl/sessions/<utc>.jsonl
 /// (Zig: src/session.zig). SKELETON: types and State are final, function bodies are STUBS.
 ///
-/// Unit 1 (this file, tests in src/session_tests.blood): session.zig:1-560, files, records, the
-/// view, the line parser. Unit 2 (src/session_load.blood): session.zig:561-1030.
+/// Unit 1 (this file, tests in src/session_tests.blood): session.zig:1-590, files, records, the
+/// view, the line parser. Unit 2 (src/session_load.blood, tests in src/session_load_tests.blood):
+/// session.zig:591-1030. The Zig tests (713, 842, 1032-1208) are split between the two by what they exercise.
 ///
 /// Parameter style: the module writes its own state, calls hooks (on_start, on_lost) and other
 /// modules (awl.agents.begin / end), so its functions take `a` / `mut a`.
@@ -134,7 +135,7 @@ pub struct Entry {
     pub first_n: u64 = 0
 }
 
-// ---- unit 1: session.zig:1-560 ----
+// ---- unit 1: session.zig:1-590 ----
 
 // zig: session.zig:14-16. The sessions folder into `buf`; its length.
 pub fn dir_path(a: awl.app.App, mut buf: [u8]) -> Option<u64> { dir(a, mut buf) }

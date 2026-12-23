@@ -1,0 +1,145 @@
+/// awl.agent, unit "conv": SKELETON of agent.zig:661-971, 3213-3322 and 3428-3586. The
+/// conversation buffer (`msgs`, `offs`, `recs`, `n_msgs`): adding messages, elision, a prompt, a
+/// rewind; the reasoning windows; a reply and its tool results as messages; withholding
+/// credentials; the `tool` record. Types and State are in src/agent.blood.
+/// Tests: src/agent_conv_tests.blood.
+///
+/// `offs` / `recs` are Vecs that start empty (CONVENTIONS section 4): write with
+/// `awl.zig.put_at(mut s.offs, i, x, 0)` / `put_at(mut s.recs, i, r, awl.session.Rec {})`, and let
+/// every reader answer empty when `i >= s.offs.len()` or `s.offs[i] >= s.msgs.len()` (the buffers
+/// are taken out of the App while a request streams).
+namespace awl.agent
+
+// zig: agent.zig:666-670  (awl.image.url_bytes)
+priv fn count_images(mut s: State, json: [u8]) {} // STUB
+
+/// The bytes message `m` stands for in the context: an image as awl.image.est_bytes, not its base64.
+// zig: agent.zig:673-676
+priv fn msg_est(m: [u8]) -> u64 { m.len() } // STUB
+
+/// After messages were dropped or rewritten.
+// zig: agent.zig:679-683
+priv fn recount_images(mut s: State) {} // STUB
+
+/// Prompt bytes for the estimates: each image as awl.image.est_bytes, not its base64.
+// zig: agent.zig:686-688
+priv fn est_bytes(s: State, raw: u64) -> u64 { raw } // STUB
+
+/// Append one message. Also awl.session.load's `on_msg` (resume_), hence exactly this shape.
+// zig: agent.zig:690-719  (awl.image.merge)
+priv fn add(mut a: awl.app.App, json: [u8], rec: awl.session.Rec) { awl.app.clobber(mut a) } // STUB
+
+// zig: agent.zig:721-730  (awl.image.drop_seen, awl.reads.clear)
+pub fn clear(mut a: awl.app.App) { awl.app.clobber(mut a) } // STUB
+
+/// Append one message (JSON object text `m`; `v`: the same as plain text) to the conversation, the
+/// session file and its view. `v` holds views: none of them may be a view into `a`.
+// zig: agent.zig:734-736  (awl.session.record)
+priv fn push(mut a: awl.app.App, m: [u8], v: awl.session.Msg) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Message `i` (its JSON `m`) is a checklist: a todo call's result, not an output that starts like one.
+// zig: agent.zig:741-743
+priv fn is_checklist(s: State, i: u64, m: [u8]) -> bool { false } // STUB
+
+/// When the prompt passes 60% of the window, replace the oldest large tool outputs with a
+/// placeholder until the estimate drops under 40% (only with AWL_ELIDE=on).
+// zig: agent.zig:758-819  (awl.image.strip, awl.reads.clear, awl.ui.note, awl.session.event)
+priv fn elide(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: agent.zig:832-839  (awl.tools.reap_jobs)
+pub fn user(mut a: awl.app.App, text: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// A background job or agent finished while the TUI sat at an empty prompt: its notice starts a turn of its own.
+// zig: agent.zig:843-845
+pub fn wake(mut a: awl.app.App, note: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: agent.zig:847-855  (start_turn_use, awl.undo.new_turn / current)
+priv fn begin(mut a: awl.app.App, text: [u8], by: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The user messages of the conversation, oldest first: their indices into `into`; how many.
+// zig: agent.zig:863-874  (awl.image.seen_json)
+pub fn user_messages(s: State, mut into: [u64]) -> u64 { 0 } // STUB
+
+/// The JSON text of message `i` ("" past the end, and while `msgs` is taken out).
+// zig: agent.zig:877-881
+pub fn message(s: State, i: u64) -> [u8] { awl.zig.b("") } // STUB
+
+/// The /undo group of the first turn that started at or after message `i` (0: none this run).
+// zig: agent.zig:884-887
+pub fn turn_from(a: awl.app.App, i: u64) -> u32 { 0 } // STUB
+
+/// Rewind: a new session file with the old one's lines before message `i`.
+// zig: agent.zig:891-901  (awl.session.restart_copy / restart / record_json)
+pub fn restart_session_at(mut a: awl.app.App, i: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Drop message `i` and everything after it.
+// zig: agent.zig:904-924  (awl.image.unmerge / drop_seen, awl.reads.clear)
+pub fn rewind(mut a: awl.app.App, i: u64) { awl.app.clobber(mut a) } // STUB
+
+/// A user message, with a `prompt` record before it saying when and from whom (`by`): "user",
+/// "steer" or "awl". Takes `a.agent.pending_note` out around withhold.
+// zig: agent.zig:929-965  (withhold, awl.image.count / parts_len / write_parts, awl.session.record)
+priv fn add_user(mut a: awl.app.App, text: [u8], by: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: agent.zig:967-971
+priv fn prompt_record(mut a: awl.app.App, by: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The call's id, or "call_<step>_<i>" for one that came without. An owner (Zig: `c.id.get()` or a
+/// slice of `b`).
+// zig: agent.zig:3213-3216
+priv fn call_id(c: awl.llm.Call, step: u64, i: u64) -> Vec<u8> { [] } // STUB
+
+/// Strip reasoning_content from assistant turns older than the newest `keep_reasoning` that carry it.
+// zig: agent.zig:3232-3256
+priv fn drop_old_reasoning(mut s: State) {} // STUB
+
+/// Strip `reasoning_content` from every assistant turn now in the conversation (AWL_SWITCH_REASONING=drop).
+// zig: agent.zig:3260-3262
+priv fn drop_switch_reasoning(mut s: State) { drop_reasoning_on_first_assistants(mut s, std.u64.MAX) }
+
+/// Strip reasoning from the first `n` assistant messages. `n` = std.u64.MAX strips every one.
+// zig: agent.zig:3265-3295
+priv fn drop_reasoning_on_first_assistants(mut s: State, n: u64) {} // STUB
+
+/// Resume: count assistant messages before the last `model` record in the file and strip those.
+// zig: agent.zig:3300-3322
+priv fn drop_reasoning_before_last_switch(mut s: State, path: [u8]) needs { awl.os.Os } {} // STUB
+
+/// The reply in `a.agent.turn` as an assistant message (step: for the ids of calls that came without one).
+// zig: agent.zig:3428-3473  (a.summary.steps, call_id, json_object, a.auth.google, push, drop_old_reasoning)
+priv fn push_assistant(mut a: awl.app.App, step: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Credentials in a tool result are replaced before the model, the screen, the session file and its
+/// view see them; the model and the user are told what was withheld. `o` is not a place of `a`.
+// zig: agent.zig:3478-3480
+pub fn withhold(mut a: awl.app.App, mut o: awl.buf.Buf) needs { awl.os.Os } {
+    let own: u64 = 0
+    withhold_at(mut a, mut o, mut own, false)
+}
+
+/// withhold, keeping `own` (a byte offset in `o`: where a command's own output starts) on that same
+/// boundary as the text before it shrinks. Zig: `own: ?*usize`; `has_own` false is its null.
+// zig: agent.zig:3484-3504  (a.redact.on, a.tools.have_said_to / said_to, awl.redact.scan / names, awl.tools.tell, awl.ui.note)
+priv fn withhold_at(mut a: awl.app.App, mut o: awl.buf.Buf, mut own: u64, has_own: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Arguments that are not a JSON object (a call cut off by the output cap) go back as {}.
+// zig: agent.zig:3508-3512  (awl.js.validate)
+priv fn json_object(s: [u8]) -> bool { false } // STUB
+
+/// After awl.tools.run: `ok` is its result, `cancelled` that it was interrupted. Reads a.summary.ran
+/// and a.tools.verdict.
+// zig: agent.zig:3528-3545
+pub fn ToolEv.finish(mut e: ToolEv, a: awl.app.App, name: [u8], t0: u64, ok: bool, cancelled: bool) needs { awl.os.Os } {} // STUB
+
+/// The `tool` record.
+// zig: agent.zig:3547-3559
+pub fn ToolEv.write(e: ToolEv, mut a: awl.app.App, name: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The images this step's `read` calls opened, in one user message after its tool results.
+// zig: agent.zig:3563-3572  (awl.image.seen_len / seen_text / take_seen)
+priv fn push_seen(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The result of call `i` of the reply in `a.agent.turn` (Zig's `c` is `&turn.calls[i]` at every
+/// call site). `text` is not a view into `a`.
+// zig: agent.zig:3574-3586  (awl.summary.call, ToolEv.write, call_id, push)
+priv fn push_result(mut a: awl.app.App, step: u64, i: u64, text: [u8], ev: ToolEv) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB

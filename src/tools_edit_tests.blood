@@ -1,0 +1,52 @@
+/// awl.tools, tests of unit 6 (src/tools_edit.blood). SKELETON: the unit's body porter
+/// replaces the smoke test below with the ported Zig tests, same titles, in this order:
+///   "edit and read on a CRLF file" (zig 4253-4281)
+///   "edit: several changes in one call, all or nothing" (zig 4434-4463)
+///   "edit: several changes on a CRLF file" (zig 4465-4476)
+///   "edit: quotes escaped as in JSON still match once; real escapes are left alone" (zig 4496-4518)
+///   "edit replace_all" (zig 4630-4651)
+///   "an edit's result shows the changed lines as the file now reads" (zig 4653-4683)
+///   "edit: not-found hint when only whitespace differs" (zig 4778-4782)
+///   "edit: not-found hint names the first line that differs" (zig 4784-4798)
+///   "edit: not-found hint on a near miss" (zig 4800-4804)
+///   "edit: not-found hint retries a fragment without its stray leading backtick" (zig 4806-4811)
+///   "edit: not-found hint when a stray leading backtick is the only difference" (zig 4813-4817)
+///   "edit: not-found hint keeps a late difference in a long line in view, and names empty lines" (zig 4819-4827)
+///   "edit: long file line in the hint is cut on a utf-8 boundary" (zig 4829-4834)
+///   "edit: no hint without a useful match" (zig 4836-4843)
+/// plus what CONVENTIONS section 12 asks (crlf_pair, to_crlf, drop_quote_escapes, around,
+/// matched_prefix, edit_in's every message).
+/// Shared helpers: src/tools_shared_tests.blood (`tmpdir`).
+namespace awl.tools
+
+test "skeleton: unit 6 (tools_edit.blood) compiles" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        let _ = edit(mut a, "x", "a", "b", mut out)
+        let pairs: Vec<Pair> = []
+        pairs.push(Pair { old: b"a".to_vec(), new: b"b".to_vec() })
+        let _ = edit_file(mut a, "x", pairs, mut out)
+        drop_quote_escapes("a", mut out)
+        let _ = replace_all(mut a, "x", "a", "b", mut out)
+        let p = crlf_pair("a\r\n", pairs[0])
+        assert awl.zig.eql(p.old, "a")
+        let spans: Vec<Span> = []
+        spans.push(Span { at: 0, len: 1 })
+        show_changed(a.redact.on, "b\n", spans, mut out)
+        to_crlf("a\n", mut out)
+        out.reset()
+        edit_label(0, 1, mut out)
+        assert out.len() == 0
+        edit_label(1, 3, mut out)
+        assert out.items().eq(b"edit 2 of 3: ")
+        let _ = preview(mut a, "x", pairs, false, mut out)
+        let _ = shows_before(a, "x")
+        let _ = is_guarded(a, "x")
+        let _ = edit_in(mut a, "x", "abc", pairs, false, mut out)
+        let _ = miss_hint(a.redact.on, "abc", "abd", mut out)
+        let _ = matched_prefix("abc", "abd")
+        let _ = around("abc", 1)
+        quoted(mut out, "x")
+    }
+}

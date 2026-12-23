@@ -1,0 +1,132 @@
+/// awl.sandbox, unit 5: the session sandbox (ready, build, dockerStart, stop), its table of
+/// mounts, and the watcher process.
+/// SKELETON: bodies are STUBS. Ports sandbox.zig:2562-3264; tests in src/sandbox_run_tests.blood.
+/// Types, State and the rules every unit follows: the header of src/sandbox.blood.
+namespace awl.sandbox
+
+// zig: sandbox.zig:2563-2568. Start the session sandbox unless it is running. .None: ready.
+pub fn ready(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:2573-2730. `S.a` is a local Args; `S.err` (512 bytes) limits the printed
+// refusals. The forked child sets a.sys.on_quit = .None and drains signals.
+priv fn build(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:2733-2804. `Mem` (d, m, err[512]) is locals; no mmap.
+priv fn docker_start(mut a: awl.app.App, mut a_: Args, sum: u64, files: u64) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:2816-2825. `read_table(a.sandbox.table, mut b)`: pread, awl and its watcher
+// share the file's offset.
+priv fn read_table(table: i32, mut b: awl.buf.Buf) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2831-2843. Zig's `buf` is 4200 bytes: a longer path is .None.
+priv fn mount_of(a: awl.app.App, l: [u8]) -> Option<Seen> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:2845-2853. A wrapping sum (`+%=`).
+priv fn table_sum(a: awl.app.App, b: awl.buf.Buf) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: sandbox.zig:2860-2887. `next: while` / `continue :next`.
+priv fn lost(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:2890-2897
+priv fn guarding(a: awl.app.App, at: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:2902-2906. Writes the shared memory (awl.os.L.mem_write), not State.
+priv fn name_lost(a: awl.app.App, p: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2909-2912. The file that made awl end the sandbox last (read from the shared memory).
+pub fn lost_at(a: awl.app.App) -> Vec<u8> needs { awl.os.Os } { Vec.new() }
+
+// zig: sandbox.zig:2915-2924. In place; the length.
+priv fn unescape(mut p: [u8]) -> u64 { 0 }
+
+// zig: sandbox.zig:2927-2935
+priv fn bound_sum(a_: Args) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: sandbox.zig:2939-2974. Calls build() again (at most 4 times: a.sandbox.settle_again).
+priv fn settle(mut a: awl.app.App, a_: Args, files: u64) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:2987-3073. Forks the watcher, which never returns (watch_kill).
+priv fn watch_hidden(mut a: awl.app.App, sum: u64) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:3075-3079. In the watcher.
+priv fn look_all(mut a: awl.app.App, ino: i32) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:3084-3096. Writes a.sandbox.no_watch / term_blind.
+priv fn watch_dir(mut a: awl.app.App, ino: i32, d: [u8], what: u32) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:3098-3103. Writes the shared memory.
+priv fn say_blind(a: awl.app.App, why: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:3106-3112. The kernel setting that keeps the watcher from being woken; once.
+pub fn blind_by(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:3116-3123
+priv fn watch_way(mut a: awl.app.App, ino: i32, p: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:3128-3141
+priv fn came_back(mut a: awl.app.App, ino: i32) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:3144-3146. Writes the shared memory.
+pub fn foreground(a: awl.app.App, yes: bool) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:3150-3154
+pub fn watch_unsaid(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:3156-3159. In the watcher (its fd 3 is the sandbox's pidfd). Never returns.
+priv fn watch_kill(code: u8) needs { awl.os.Os } {
+    let _ = awl.os.L.pidfd_send_signal(3, awl.os.SIGKILL)
+    awl.os.L.exit_now(code.to_i32())
+}
+/// watchKill where Zig uses it as a value (`catch watchKill(3)`).
+priv fn watch_kill_as<T>(code: u8) -> T needs { awl.os.Os } {
+    watch_kill(code)
+    awl.zig.never()
+}
+
+// zig: sandbox.zig:3161-3165
+priv fn watch_stop(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:3167-3173. `flags`: wait4's options (1: WNOHANG).
+priv fn watch_reap(mut a: awl.app.App, flags: i32) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:3177-3188. `note`: true once, for the user's note.
+pub fn watch_stopped(mut a: awl.app.App, mut note: bool) -> u8 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    0
+}
+
+// zig: sandbox.zig:3193-3218. Forks; the child changes no state.
+priv fn pin_links(a: awl.app.App, pid: i32) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:3222-3235. Forks; the child changes no state.
+priv fn no_nested_userns(a: awl.app.App) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:3238-3264. End the session sandbox (everything in it dies with it).
+pub fn stop(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }

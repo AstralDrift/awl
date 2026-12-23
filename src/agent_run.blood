@@ -1,0 +1,69 @@
+/// awl.agent, unit "run": SKELETON of agent.zig:1154-1688 and 1928-2034. One run: the step loop,
+/// AWL_PLAN's `then` steps, the final report, the loop detector, a tool call written as text.
+/// Types (Outcome, Thens, ToolEv), the note texts and State are in src/agent.blood.
+/// Tests: src/agent_run_tests.blood.
+///
+/// run_steps keeps `a.agent.out` / `a.agent.res_plan` in State as Zig does; around every call
+/// that takes `mut a` AND the buffer (awl.tools.run, withhold_at, Thens.run, wrap_budget ...) the
+/// buffer is taken out and put back (CONVENTIONS 4.6). Zig's `c` (`&turn.calls[i]`) is the index
+/// `i`: copy `c.name.get()` / `c.args.items()` to locals before a `mut a` call.
+namespace awl.agent
+
+/// One run: from a prompt until the model stops, is stopped or fails. Its `end` record says how.
+// zig: agent.zig:1161-1185  (add_mcp_tools, run_steps, awl.ui.status, usage_short, awl.summary.last_error)
+pub fn run(mut a: awl.app.App) -> Outcome needs { awl.os.Os } { awl.app.clobber(mut a); .failed } // STUB
+
+/// The MCP servers' tools join the request before its first send. Once.
+// zig: agent.zig:1191-1207  (awl.mcp.ready / count / schema)
+priv fn add_mcp_tools(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: agent.zig:1209-1528
+priv fn run_steps(mut a: awl.app.App) -> Outcome needs { awl.os.Os } { awl.app.clobber(mut a); .failed } // STUB
+
+/// AWL_PLAN: the steps of a bash call's `then`, run after it while their guards hold; their results
+/// follow the call's in `o`. Fails only with .Cancel. `raw` and `o` are not places of `a`.
+// zig: agent.zig:1546-1633  (awl.plan.parse / refused, awl.tools.aliased / run, a.summary.ran, past_stop,
+// ToolEv.finish, withhold_at, awl.ui.note / tool_output, Thens.sep / keep)
+pub fn Thens.run(mut th: Thens, mut a: awl.app.App, raw: [u8], mut o: awl.buf.Buf, own0: u64) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Cancel } // STUB
+}
+
+/// The `then` of call `ci` in the last assistant message (message `mi`) is cut out of the
+/// conversation in memory, before any request carries it.
+// zig: agent.zig:1638-1661  (awl.plan.strip, message)
+pub fn Thens.unsay(mut s: State, mi: u64, ci: u64, args: [u8]) {} // STUB
+
+/// One empty line between a result and the next step's header.
+// zig: agent.zig:1664-1667
+pub fn Thens.sep(mut o: awl.buf.Buf) {} // STUB
+
+/// `ran`: a.summary.ran. `args`: the step's arguments, a span of a.agent.thens_args_buf.
+// zig: agent.zig:1669-1675
+pub fn Thens.keep(mut th: Thens, ran: awl.summary.Ran, ev: ToolEv, args: awl.zig.Span, at: [u64; 2]) {} // STUB
+
+/// After the call's own push_result: the steps' records. `text`: the result the offsets are in
+/// (not a view into `a`).
+// zig: agent.zig:1678-1687  (a.summary.ran / then_step, awl.summary.call, ToolEv.write)
+pub fn Thens.write(th: Thens, mut a: awl.app.App, text: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The step before the last few: the model is told how many remain so it can stop checking and report.
+// zig: agent.zig:1931-1934
+priv fn wrap_at(s: State) -> u64 {
+    let w = std.num.max(std.num.min(10, s.max_steps / 10), s.max_steps / 20)
+    if w == 0 { 0 } else { s.max_steps - w }
+}
+
+/// At the step limit, the deadline or the end of the token budget: one more reply with tools off.
+// zig: agent.zig:1939-1968  (add_user, awl.ui.live_start / end_message / err, a.http.idle_ms, budget_room,
+// strip_images, stream_retrying, push_assistant, a.tools.files_changed)
+priv fn final_report(mut a: awl.app.App, why: Outcome) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Loop detector (Zig: `repeats.note`): the same call (tool + arguments) giving the same output
+/// again. `o` is not a place of `s`.
+// zig: agent.zig:1973-2005  (awl.zig.Wyhash, awl.zig.wyhash)
+priv fn repeats_note(mut s: State, name: [u8], args: [u8], mut o: awl.buf.Buf) {} // STUB
+
+/// A tool call the reply wrote as text (awl.llm.text_tool_call) naming a tool on offer.
+// zig: agent.zig:2026-2034  (awl.tools.is_tool, awl.zig.lower_string)
+priv fn text_call(a: awl.app.App) -> Option<awl.llm.TextCall> { .None } // STUB

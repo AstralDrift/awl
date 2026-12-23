@@ -1,18 +1,504 @@
-/// awl.tui: STUB. The port of src/tui.zig replaces this file (keep `State`, `new_state` and the
-/// signatures below: awl.hooks calls them; CONVENTIONS.md says how).
+/// awl.tui: SKELETON of src/tui.zig (the interactive prompt and the turn driver). Types, State and
+/// final signatures; the bodies marked STUB are ported next, in five units:
+///
+///   src/tui.blood         tui.zig:1-651      types, State; terminal modes, full screen, repl, welcome, owl, footer
+///   src/tui_turn.blood    tui.zig:653-1209   run_agent, Paste, ask_user, the pump and the type-ahead keys
+///   src/tui_cmd.blood     tui.zig:1211-1803  /diff, prompt commands, !shell, @attach, command(), modes, open_session
+///   src/tui_pick.blood    tui.zig:1805-2496  background agents at the prompt, dash keys, pickers, /help, plain, keylog
+///   src/tui_editor.blood  tui.zig:2498-3357  the Editor
+///
+/// Interactive prompt: a small raw-mode line editor, inline (no alternate screen).
+/// Raw mode is on only while typing. While the agent runs the terminal is
+/// cooked with echo off, so Ctrl-C arrives as SIGINT and cancels the turn.
+/// SIGTERM, SIGQUIT and SIGHUP put the terminal back before awl exits (awl.sys.catch_quit).
+///
+/// Parameter style: the App (`a` / `mut a`). Pure helpers take no state (cut_cols, diff_kind,
+/// shown_line, looks_like_command, hist_push, is_image_path, prompt_text, lower, score,
+/// near_command, pad, cols_of, key_waits, in_burst, Paste.feed, the Editor methods).
+///
+/// Changed from Zig (decided here; the body ports follow it):
+/// - The hooks tui installs are tags (awl.hooks): `a.sys.tick = .TuiPump`, `a.sys.event =
+///   .TuiSelected`, `awl.sys.catch_quit(mut a, .TuiRestore)`, `awl.sys.watch_resize(mut a,
+///   .TuiResized)`, `a.tools.ask = .TuiAskUser`, `a.agent.steer = .TuiTakeQueued`, `a.ui.redraw =
+///   .TuiFullDraw`, `a.ui.scene = .TuiOwlEnd`, `a.ui.step_aside = .TuiStepAside`, `a.ui.prompt_rows
+///   = .TuiBusyRows`; `sys.tick = &ui.tick` (shell) is `.UiTick`. Their targets are `pub` here.
+/// - `editor: ?*Editor` (a pointer to repl's stack) is `a.tui.have_editor` + `a.tui.ed` (CONVENTIONS
+///   4.3). Editor methods that need the App are free functions `ed_xxx(mut a, ..)`; the ones that
+///   touch only the Editor stay methods (`a.tui.ed.insert(s)`).
+/// - `text_mem` (4 MiB, mmap'd) is `ed.text: Vec<u8>`: a buffer that GROWS on demand
+///   (`awl.zig.bytes_at_least(mut ed.text, n)`) and never beyond `input_cap`; `ed.len` stays a field
+///   (bytes past `len` are stale, as in Zig: `preset` relies on it). `in_mem` is `ed.in_: Vec<u8>`
+///   (sized to `in_cap` by whoever fills it: ed_byte, open_busy_dash, run_agent).
+/// - `draft_mem` + `draft_n` and `q_mem` + `q_n` are `draft_mem` / `q_mem: awl.buf.Buf` of
+///   `input_cap` (Buf cuts at its capacity as addDraft does; queue_draft checks the room itself).
+///   `big_buffers_lazy` has nothing left to map.
+/// - `ui.draft`, `ui.held` (slices of tui's buffers kept in awl.ui) are owned copies there
+///   (`a.ui.draft`, `a.ui.held: Vec<u8>`): wherever Zig assigns them, write the copy again.
+/// - `cmd_mem` + `cmd_n` are `cmd: Vec<u8>` (at most `cmd_max`); `cmd_out` is gone (held_command
+///   returns an owner). `branch_b` + `branch` are `branch: Vec<u8>` (at most `branch_max`).
+/// - `status_items` (a slice of a literal or of the environment) is `has_status_items` +
+///   `status_items: Vec<u8>`; `status_text(a)` gives the default while it is not set.
+/// - `play: ?Play` is `have_play` + `play` (it is changed in place). Zig points `ui.row_log` at
+///   `play.under`; awl.ui owns its log here (`a.ui.row_log_on` + `a.ui.row_log`): welcome clears it
+///   and turns it on, and repl copies it into `a.tui.play.under` where Zig says `ui.row_log = null`.
+/// - `hist: ?*Buf` (the editor's history) is `hist_on`: the buffer is `a.tui.ed.hist`.
+/// - `ta_rest` (a slice of the caller's read buffer) is the parameter `rest` of `key`.
+/// - `keylog_path: ?[]const u8` is `has_keylog_path` + `keylog_path`; `keylog_fd: ?fd_t` is -1 for none.
+/// - `Paste.feed` returns the LENGTH of the text to add, which is `p.b[0..n]` (CONVENTIONS 4.7);
+///   None when the paste ended.
+/// - Texts returned as "a slice of a buffer or a literal" are owners: home_dir, git_branch,
+///   mode_color, held_command, paste_image, hold_image (the marker), ed_read, take_queued.
+/// - `pick` takes its rows as `[Vec<u8>]` (owners; Zig: slices into a local Buf); `PickOpts.match`
+///   is `match_: Vec<Vec<u8>>`, empty for Zig's null.
+/// - `Cmd` rows are `[name, arg, desc]` in `commands` (a const table cannot hold a struct with
+///   text fields: CONVENTIONS trap 30); `cmd_name`, `cmd_arg`, `cmd_desc` index it and give a `str`
+///   (a `[u8]` view of a const cannot be returned: BorrowedReturn). A `str` passes as a `[u8]`
+///   argument; `awl.zig.b(cmd_name(i))[0]` where a byte is wanted. `near_command` gives a `str` too.
+/// - `Editor.layout(.., b: ?*Buf)` is `ed_layout(a, .., mut b, draw)`: `draw` false for Zig's null.
 namespace awl.tui
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+/// Full-screen mouse reports: buttons, drags (copy on select), SGR encoding. One list for every
+/// place that turns them on or off.
+pub const mouse_on: str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+pub const mouse_off: str = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+pub const owl_ns: u64 = 40000000
+/// Largest prompt (typed, pasted, or queued while the agent runs).
+pub const input_cap: u64 = 4194304
+pub const in_cap: u64 = 4096
+pub const cmd_max: u64 = 1024
+pub const branch_max: u64 = 128
+pub const replay_max: u64 = 256
+pub const quiet_ns: u64 = 1000000000
+pub const burst_ms: i32 = 8
+/// Ctrl-V reaches awl as a key with no text: the terminal pastes on other keys (Omarchy's Super-V presses Ctrl-Shift-V).
+pub const paste_hint: str = "Ctrl-V is not paste in a terminal: press Ctrl-Shift-V or Shift-Insert"
+pub const prompt: str = " › "
+pub const indent: str = "   "
+pub const max_items: u64 = 4096
+/// Zig: `Paste.end`.
+pub const paste_end: str = "\x1b[201~"
+pub const status_default: str = "model,mode,branch,net,agents,ctx"
 
-// Hook targets (awl.hooks). Zig: file-private fns stored in sys.tick, tools.ask, ui.redraw ...
-pub fn pump(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn selected(mut a: awl.app.App) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); true }
-pub fn restore(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn resized(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn ask_user(mut a: awl.app.App) -> awl.tools.Answer needs { awl.os.Os } { awl.app.clobber(mut a); .cancel }
-pub fn take_queued(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } { awl.app.clobber(mut a); .None }
-pub fn owl_end(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn full_draw(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn step_aside(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
-pub fn busy_rows(mut a: awl.app.App, mut b: awl.buf.Buf, w: u64) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); 0 }
+/// The welcome's owl while it plays. `under`: the rows printed under the emblem (a copy of
+/// awl.ui's log, see the header).
+@derive(Copy)
+pub struct Play {
+    pub t0: u64 = 0
+    pub was: u64 = 0
+    pub under: awl.ui.RowLog = awl.ui.RowLog {}
+    pub low: u64 = 0
+}
+
+/// Text inside a bracketed paste (ESC[200~ … ESC[201~) is data, never keys: a pasted Ctrl-C, Ctrl-D,
+/// backspace or escape sequence must not edit, run or quit anything. Only the end marker is read.
+@derive(Copy, Eq)
+pub struct Paste {
+    /// bytes of the end marker seen so far (it may arrive split across reads)
+    pub m: u8 = 0
+    /// the last byte was '\r': "\r\n" is one newline
+    pub cr: bool = false
+    pub b: [u8; 8] = [0; 8]
+}
+
+/// Zig: the anonymous enum of `esc`.
+@derive(Copy, Eq)
+pub enum Esc { none, esc, seq }
+
+@derive(Copy, Eq)
+pub enum DiffKind { file, meta, hunk, add, del, context }
+
+/// `start`: the item selected first (with no query); `paths`: among equal matches, shorter paths
+/// first; `match_`: what typing filters on, when that is not the whole row (a command's name, not
+/// its description); empty: the rows themselves (Zig: null).
+pub struct PickOpts {
+    pub start: u64 = 0
+    pub paths: bool = false
+    pub match_: Vec<Vec<u8>>
+}
+pub fn PickOpts.init() -> PickOpts { PickOpts { match_: [] } }
+
+/// Zig: `Editor.Layout`.
+@derive(Copy, Eq)
+pub struct Layout {
+    pub rows: u64
+    pub cur_row: u64
+    pub cur_col: u64
+}
+
+pub struct Editor {
+    /// Zig: `text: *[input_cap]u8` (text_mem). Grown on demand, at most input_cap; the text is text[0..len].
+    pub text: Vec<u8>
+    /// bytes of the current paste that did not fit
+    pub dropped: u64 = 0
+    pub len: u64 = 0
+    pub cur: u64 = 0
+    /// terminal row of the cursor, relative to the prompt's first row
+    pub row: u64 = 0
+    /// entries separated by 0
+    pub hist: awl.buf.Buf
+    /// byte offset of the history entry being shown
+    pub hpos: Option<u64> = .None
+    pub pasting: bool = false
+    pub last_cr: bool = false
+    pub ctrl_c: bool = false
+    /// Zig: `in: *[4096]u8` (in_mem). Sized to in_cap by whoever fills it.
+    pub in_: Vec<u8>
+    pub in_n: u64 = 0
+    pub in_i: u64 = 0
+    /// text[0..preset] starts the next prompt (type-ahead left over)
+    pub preset: u64 = 0
+    pub search_q: [u8; 256] = [0; 256]
+    /// Ctrl-R query length while searching
+    pub search_n: Option<u64> = .None
+    /// search continues in hist before this offset
+    pub search_pos: u64 = 0
+    /// draw the status line under the input
+    pub foot: bool = true
+    pub up: bool = false
+    pub pad: u64 = 0
+    pub drawn_w: u64 = 80
+    pub above: [u16; 256] = [0; 256]
+    pub at_col: u64 = 0
+}
+pub fn Editor.init() -> Editor { Editor { text: [], hist: awl.buf.Buf.init(4194304), in_: [] } }
+
+/// The built-in commands, in the order /help and the Tab picker show them: name, arg ("" or in []
+/// when optional), description. Zig: `Cmd{ name, arg, desc }`.
+pub const commands: [[str; 3]; 26] = [
+    ["/help", "", "this list"],
+    ["/new", "", "new conversation (also /clear)"],
+    ["/resume", "[N]", "open a saved conversation"],
+    ["/rewind", "", "go back to an earlier prompt"],
+    ["/diff", "", "show the uncommitted changes"],
+    ["/agents", "", "agents & sessions (same as ←)"],
+    ["/bg", "TASK", "background agent on TASK"],
+    ["/model", "[NAME]", "switch model"],
+    ["/advisor", "[NAME]", "model the advisor asks; on, off"],
+    ["/mode", "[MODE]", "how much awl asks before acting"],
+    ["/network", "", "on/off (also /online, /offline)"],
+    ["/undo", "", "undo the last turn's file edits"],
+    ["/copy", "", "copy the last reply"],
+    ["/copy code", "", "copy its last code block"],
+    ["/expand", "[N]", "last output or prompt in full"],
+    ["/view", "[NAME]", "how much of the work shows"],
+    ["/think", "[VIEW]", "thinking: off, peek, full, last"],
+    ["/context", "", "context use and files touched"],
+    ["/usage", "", "tokens by request and by turn"],
+    ["/agy", "[model]", "agy: signed in, quota, model"],
+    ["/quota", "[doctor]", "accounts: used and left"],
+    ["/mcp", "", "MCP servers and their tools"],
+    ["/compact", "", "summarize to free up context"],
+    ["/full", "", "full-screen mode on or off"],
+    ["/theme", "", "reload the theme colors"],
+    ["/quit", "", "leave awl (also /exit, Ctrl-D)"],
+]
+pub const help_keys: [[str; 2]; 16] = [
+    ["Enter", "send; while it works, queue a message for its next step"],
+    ["Alt-Enter, Ctrl-J", "new line"],
+    ["↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed"],
+    ["Tab", "complete; after / or @, pick a command or a file"],
+    ["Shift-Tab", "next mode, as /mode lists them (also while it works)"],
+    ["Esc, Ctrl-C", "stop the turn; what you typed or queued comes back"],
+    ["Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits"],
+    ["Esc Esc", "at an empty prompt: rewind to an earlier prompt"],
+    ["←", "empty prompt, or while it works: agents & sessions"],
+    ["Ctrl-P", "switch model"],
+    ["Ctrl-O", "next view: compact, normal, detailed, behind the scenes"],
+    ["Ctrl-T", "show or hide the task checklist"],
+    ["Ctrl-G", "write or read the prompt in $$EDITOR"],
+    ["Ctrl-L", "clear the screen"],
+    ["@file", "attach a file or an image (Ctrl-V: the clipboard's)"],
+    ["!ls", "runs ls in the shell (any command after !); the model sees its output"],
+]
+pub const help_marks: [[str; 2]; 11] = [
+    ["●", "the answer"],
+    ["✓", "a command that worked"],
+    ["·", "something read or looked up"],
+    ["±", "a file changed"],
+    ["+", "a file made"],
+    ["►", "running now"],
+    ["&", "runs in the background; its own row says how it ends"],
+    ["✗", "failed; the lines that say why follow"],
+    ["■", "not run, or stopped"],
+    ["?", "a question to you"],
+    ["!", "a warning, or a request to the model that failed"],
+]
+pub fn cmd_name(i: u64) -> str { commands[i][0] }
+pub fn cmd_arg(i: u64) -> str { commands[i][1] }
+pub fn cmd_desc(i: u64) -> str { commands[i][2] }
+
+pub struct State {
+    pub orig: awl.os.Termios
+    pub have_orig: bool = false
+    /// AWL_TITLE=off keeps the terminal's title
+    pub title_on: bool = false
+    /// awl --full / AWL_FULL=1
+    pub start_full: bool = false
+    /// What background work finished while the prompt sat empty (ed_woken), for the turn it starts.
+    pub wake_note: awl.buf.Buf
+    pub have_play: bool = false
+    pub play: Play = Play {}
+    /// AWL_STATUS, read at each prompt; `status_text(a)` gives status_default until it is set
+    pub has_status_items: bool = false
+    pub status_items: Vec<u8>
+    pub branch: Vec<u8>
+    /// one paste at a time: it carries over when a turn ends in the middle of one
+    pub paste: Paste = Paste {}
+    pub replay: [u8; 256] = [0; 256]
+    pub replay_n: u64 = 0
+    // Type-ahead while the agent runs: keys are read on each tick, never blocking.
+    /// Zig: draft_mem + draft_n
+    pub draft_mem: awl.buf.Buf
+    /// Zig: q_mem + q_n
+    pub q_mem: awl.buf.Buf
+    pub q_count: u64 = 0
+    pub esc: Esc = .none
+    pub ta_seq: [u8; 16] = [0; 16]
+    pub seq_n: u64 = 0
+    pub ta_paste: bool = false
+    /// Zig: `hist: ?*Buf`, the editor's history: queued messages are added to `a.tui.ed.hist`
+    pub hist_on: bool = false
+    // ← with an empty draft while a turn runs: the agents view, over the running turn. Each tick
+    // reads its keys and redraws it; the turn's output is held until it closes. Opening another
+    // session waits for the turn to end (the view says so); the view stays up when it ends.
+    pub want_dash: bool = false
+    pub dash_busy: bool = false
+    /// ask_user is reading keys: ← is not the view's
+    pub asking: bool = false
+    pub dash_closed_at: u64 = 0
+    pub esc_at: u64 = 0
+    /// A /command or !command typed during a run waits for the turn to end, then runs. Zig: cmd_mem + cmd_n
+    pub cmd: Vec<u8>
+    /// when Esc was pressed at an empty prompt (a second one rewinds)
+    pub esc_armed: u64 = 0
+    // ---- background agents, seen from the prompt ----
+    pub agent_sum: awl.agents.Summary = awl.agents.Summary {}
+    /// shell jobs at the last poll
+    pub jobs_seen: u64 = 0
+    /// poll often for a while after starting an agent
+    pub watch_until: u64 = 0
+    pub last_poll: u64 = 0
+    /// a picker or the dashboard owns the screen: no notes now
+    pub modal: bool = false
+    /// While a turn runs: the rows for its subagents and the background agents, once a second.
+    pub kids_at: u64 = 0
+    /// set in the interactive prompt; pickers read keys through it. Zig: `editor: ?*Editor`
+    pub have_editor: bool = false
+    pub ed: Editor
+    /// AWL_DEBUG_KEYS=<file>: append every raw input chunk (escaped) so a keyboard or paste problem
+    /// shows exactly what the terminal sent.
+    pub has_keylog_path: bool = false
+    pub keylog_path: Vec<u8>
+    pub keylog_fd: i32 = -1
+    pub keylog_t0: u64 = 0
+    pub keylog_buf: awl.buf.Buf
+}
+pub fn new_state() -> State {
+    State {
+        orig: awl.os.Termios.zero()
+        wake_note: awl.buf.Buf.init(69632) // tools.out_cap + 4096
+        status_items: []
+        branch: []
+        draft_mem: awl.buf.Buf.init(4194304)
+        q_mem: awl.buf.Buf.init(4194304)
+        cmd: []
+        ed: Editor.init()
+        keylog_path: []
+        keylog_buf: awl.buf.Buf.init(65536)
+    }
+}
+
+// ---- unit 1: tui.zig:1-651 ----
+
+/// Raw input the whole session, so keys typed while the agent works reach the
+/// editor unmangled. `signals` turns ISIG on while the agent runs: Ctrl-C then
+/// arrives as SIGINT on the signalfd and cancels the turn. Ctrl-\ quits nothing.
+// zig: tui.zig:30-44   STUB
+priv fn set_mode(mut a: awl.app.App, signals: bool) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Put the terminal back the way we found it (also called on panic). Hook target (.TuiRestore).
+// zig: tui.zig:47-58   STUB
+pub fn restore(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// One read of the keyboard into `b`, the terminal's replies taken out (awl.look.take); the
+/// number of bytes (0: the terminal is gone; a read that was all replies gives one 0 byte).
+// zig: tui.zig:62-69   STUB
+priv fn read_keys(mut a: awl.app.App, mut b: [u8]) -> u64 needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    return 0
+}
+
+/// The terminal's title: a state mark (⋯ working, ? waiting for you) and the folder's name.
+// zig: tui.zig:74-94   STUB
+priv fn set_title(mut a: awl.app.App, mark: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:96-99   STUB. `ui.sceneEnd(); sys.writeAll(sys.stdout, s) catch {}`.
+priv fn out(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Full-screen mode on: the alternate screen, mouse reports with drags (SGR encoding), for the
+/// wheel and for copy on select.
+// zig: tui.zig:110-115   STUB
+priv fn enter_full(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Back to the normal screen, and print there what was shown, so it stays in the scrollback.
+// zig: tui.zig:118-127   STUB
+priv fn leave_full(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Zig: `S.cut` inside fullDraw: the row being composed ends here.
+// zig: tui.zig:140-145
+priv fn full_cut(b: awl.buf.Buf, mut ends: [u64; 128], mut n: u64) {
+    if n < 128 {
+        ends[n] = b.len()
+        n += 1
+    }
+}
+
+/// Full-screen mode: compose the rows under the conversation (live area while a turn
+/// runs, the input, the status line) and draw. Hook target (.TuiFullDraw).
+// zig: tui.zig:131-197   STUB
+pub fn full_draw(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The prompt's rows while a turn runs. Hook target (.TuiBusyRows).
+// zig: tui.zig:199-210   STUB
+pub fn busy_rows(mut a: awl.app.App, mut b: awl.buf.Buf, w: u64) -> u64 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return 0
+}
+
+/// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the
+/// newest output. `s` is a CSI sequence's body ("5~", "<64;10;3M"); true when it was one of these.
+// zig: tui.zig:214-247   STUB
+priv fn scroll_key(mut a: awl.app.App, s: [u8]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// Put `t` on the clipboard (OSC 52) and say so: /copy and copy on select.
+// zig: tui.zig:250-254   STUB
+priv fn copy(mut a: awl.app.App, t: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Copy on select has output: a selection made in this terminal goes on the clipboard, and the
+/// status line says so for 2 s. False while keys wait on the terminal: they are read first (a
+/// focus out among them drops the selection). Hook target (.TuiSelected).
+// zig: tui.zig:259-281   STUB
+pub fn selected(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return true
+}
+
+/// The interactive loop; the exit code. Piped stdin or stdout: `plain`.
+// zig: tui.zig:286-363   STUB
+pub fn repl(mut a: awl.app.App) -> u8 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return 0
+}
+
+/// The project folder with ~ for $HOME. (Zig: `ob`; the folder itself when it does not fit.)
+// zig: tui.zig:366-371   STUB
+priv fn home_dir(a: awl.app.App) -> Vec<u8> {
+    []
+}
+
+/// The checked-out branch (or short commit) of the git repo holding the project, read
+/// from .git/HEAD; "" outside a repo. At most branch_max bytes (Zig: `ob` is branch_b).
+// zig: tui.zig:375-395   STUB
+priv fn git_branch(a: awl.app.App) -> Vec<u8> needs { awl.os.Os } {
+    []
+}
+
+/// Shown once at startup: on a fresh start in a terminal with room for it, the owl emblem
+/// (awl.owl), then the name, version and model, and one hint. AWL_WELCOME=off: one line.
+// zig: tui.zig:399-465   STUB
+priv fn welcome(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Zig: `Play.up(p, e, prompt_rows)`: how many rows up the emblem's top is, None when it does
+/// not fit any more. Reads a.tui.play and a.tui.ed; awl.ui.rows_now caches (so `mut a`).
+// zig: tui.zig:474-481   STUB
+priv fn play_up(mut a: awl.app.App, prompt_rows: u64) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+// zig: tui.zig:486-494   STUB
+priv fn owl_paint(mut a: awl.app.App, t: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Hook target (.TuiOwlEnd).
+// zig: tui.zig:496-499   STUB
+pub fn owl_end(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:501-505   STUB
+priv fn owl_due(a: awl.app.App) -> Option<i32> needs { awl.os.Os } {
+    .None
+}
+
+// zig: tui.zig:507-514   STUB
+priv fn owl_tick(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Hook target (.TuiStepAside).
+// zig: tui.zig:516-518   STUB
+pub fn step_aside(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Hook target (.TuiResized).
+// zig: tui.zig:520-524   STUB
+pub fn resized(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:526-533   STUB
+priv fn mode_color(a: awl.app.App) -> Vec<u8> {
+    []
+}
+
+/// The start of `s` that fits `w` columns.
+// zig: tui.zig:536-538   STUB
+priv fn cut_cols(s: [u8], w: u64) -> [u8] {
+    s[0..0]
+}
+
+/// Zig's `status_items`: AWL_STATUS once a prompt read it, else the default list.
+priv fn status_text(a: awl.app.App) -> Vec<u8> {
+    if a.tui.has_status_items { a.tui.status_items.clone() } else { std.bytes.of_str(status_default) }
+}
+
+// zig: tui.zig:544-546   STUB
+priv fn status_on(a: awl.app.App) -> bool {
+    true
+}
+
+/// The status line into `b`. `mut a`: awl.tools.shell_jobs looks for jobs that ended.
+// zig: tui.zig:548-622   STUB
+priv fn footer(mut a: awl.app.App, mut b: awl.buf.Buf, w: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// /usage's last part: the background agents started in this folder, and the tokens each has used
+/// (from their status files; an agent started before this awl had token counts shows none).
+// zig: tui.zig:626-651   STUB
+priv fn bg_usage(a: awl.app.App, mut o: awl.buf.Buf) needs { awl.os.Os } {
+}

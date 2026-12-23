@@ -1,0 +1,38 @@
+/// Tests of awl.dash, unit 1 (src/dash.blood). SEED by the skeleton owner: what proves the types
+/// and the `Next` closure shape compile and run. The body porter adds the Zig test assigned to
+/// this unit ("a status file seen before its first line is read again once it has one") and
+/// tests of its own; keep or replace these.
+namespace awl.dash
+
+priv fn seed_next(mut a: awl.app.App, ms: i32) -> Key needs { awl.os.Os } {
+    a.dash.top = awl.sys.now_ns() % 1 + ms.to_u64()
+    return .char(113)
+}
+
+priv fn seed_loop(mut a: awl.app.App, next: (mut awl.app.App, i32) -> Key) -> Key needs { awl.os.Os } {
+    next(mut a, 7)
+}
+
+test "dash skeleton: the state, the tables and a Next that needs the OS" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        assert a.dash.ino == -1 && a.dash.mode == .list && a.dash.lines[443].header == 0
+        a.dash.lines[3] = Line { row: 7, child: true }
+        assert a.dash.lines[3].row == 7 && a.dash.lines[3].child
+        assert spinner.len() == 10 && awl.zig.eql(spinner[9], "⠏") && awl.zig.eql(child_mark, "agent: ")
+        let k = seed_loop(mut a, seed_next)
+        assert k == .char(113) && a.dash.top == 7
+        let got: u64 = match k { .char(c) => c.to_u64(), .ctrl(c) => 1000 + c.to_u64(), _ => 0 }
+        assert got == 113
+        let k2 = seed_loop(mut a) { mut x, ms => x.dash.sel = 2; .enter }
+        assert k2 == .enter && a.dash.sel == 2
+        let act: Action = .open(std.bytes.of_str("/s/x.jsonl"))
+        let p: Vec<u8> = match act { .open(p) => p, .close => [] }
+        assert awl.zig.eql(p, "/s/x.jsonl")
+        a.dash.kids.push(Kid.init())
+        a.dash.kids[0].seen = true
+        assert a.dash.kids[0].seen && a.dash.kids[0].runs() && a.dash.kids[0].state() == .idle
+        assert awl.zig.eql(tone_sgr(a, .bold), "") && watchable(awl.agents.Row.init()) == false
+        assert wait_fd(a) == -1
+    }
+}

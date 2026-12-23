@@ -1,4 +1,63 @@
+/// Tests of awl.ui, unit 1 (src/ui.blood), and the helpers ALL ui test files share.
+///
+/// Zig tests of this unit (ui.zig): "held output: whole when small; head, a note and tail when
+/// large, cut at line ends" (1770), "NO_COLOR drops hues but keeps resets" (2922), "trackCol:
+/// escapes and utf-8 continuation bytes take no column, a tab goes to the next stop" (3713).
+///
+/// The helpers below are ui.zig:3461-3551 (`render`, `stripSgr`). KEEP them when this file gets
+/// its tests: src/ui_*_tests.blood call them. Zig's `render(f, args)` (@call) is
+///
+///     let a = awl.app.App.new()
+///     render_begin(mut a)
+///     f(mut a, args..)
+///     let out = render_end(mut a)
+///
+/// `mdAll` / `expectMd` belong to src/ui_md_tests.blood, `called` / `calledIs` to
+/// src/ui_tool_tests.blood (each used by that file only).
 namespace awl.ui
+
+// zig: ui.zig:3461-3467   (`capture = &S.b`, a fresh 64 KB Buf)
+pub fn render_begin(mut a: awl.app.App) {
+    a.ui.capture.free()
+    a.ui.capture = awl.buf.Buf.init(1 << 16)
+    a.ui.capture_on = true
+}
+
+// zig: ui.zig:3468-3472   (what was captured; `capture = null`)
+pub fn render_end(mut a: awl.app.App) -> Vec<u8> needs { awl.os.Os } {
+    if a.ui.prose_line.on {
+        let w = std.mem.replace(mut a.ui.prose_line, awl.wrap.Wrap.init(.UiEmit))
+        w.flush(mut a)
+        a.ui.prose_line = move w
+    }
+    a.ui.prose_line.on = false
+    flush(mut a)
+    a.ui.capture_on = false
+    a.ui.capture.items().to_vec()
+}
+
+// zig: ui.zig:3531-3551   (an owner; fails NoSpaceLeft past 4096 bytes, as `strip_b` did)
+pub fn strip_sgr(s: [u8]) -> Vec<u8> fails { awl.err.Err } {
+    let out: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == 0x1b && i + 1 < s.len() && s[i + 1] == ']' { // OSC ... ESC \
+            i += 2
+            while i + 1 < s.len() && !(s[i] == 0x1b && s[i + 1] == '\\') { i += 1 }
+            i += 2
+            continue
+        }
+        if s[i] == 0x1b {
+            while i < s.len() && s[i] != 'm' { i += 1 }
+            i += 1
+            continue
+        }
+        if out.len() == 4096 { fail awl.err.Err { e: .NoSpaceLeft } }
+        out.push(s[i])
+        i += 1
+    }
+    out
+}
 
 test "pinned ui signatures: colour helpers as arguments of a mut a call" {
     provide { awl.os.Os } {
@@ -7,5 +66,62 @@ test "pinned ui signatures: colour helpers as arguments of a mut a call" {
         warn(mut a, "{s}{d}", [.S(sty(a, .type_)), .U(1)])
         err(mut a, "x", [])
         assert !a.ui.quiet && !a.screen.on
+    }
+}
+
+test "ui skeleton: a fresh State has the Zig initial values; the type helpers" {
+    let a = awl.app.App.new()
+    assert a.ui.bol && a.ui.lead && a.ui.out_cp_len == 1
+    assert a.ui.think_view == .peek && a.ui.view == .normal && a.ui.above == .blank
+    assert a.ui.think_rows == .None && !a.ui.have_question && !a.ui.have_retry && !a.ui.have_change
+    assert a.ui.ob.cap == ob_cap && a.ui.ob.len() == 0 && a.ui.plan.cap == plan_cap
+    assert a.ui.prose_line.out == .UiEmit && !a.ui.prose_line.on
+    assert a.ui.thought_ends[127].end == 0 && a.ui.kept_at[63].no == 0 && a.ui.gist.said.len() == 0
+    assert View.from_name("behind") == .Some(.behind) && View.from_name("x") == .None
+    assert awl.zig.eql(view_name(.behind), "behind the scenes") && awl.zig.eql(view_name(.compact), "compact")
+    assert ThinkView.from_name("peek") == .Some(.peek) && awl.zig.eql(ThinkView.tag_name(.full), "full")
+    assert End.from_name("budget") == .Some(.budget) && awl.zig.eql(End.tag_name(.steps), "steps")
+    let q = Question.init("rm -r x")
+    q.once.push(Key.of("y", "yes", "yes"))
+    a.ui.question = move q
+    a.ui.have_question = true
+    assert asking(a) && awl.zig.eql(a.ui.question.once[0].long, "yes") && a.ui.question.form == .roomy
+    ask_whole(mut a)
+    assert a.ui.question.whole
+    a.ui.row_log.add(7)
+    assert a.ui.row_log.n == 1 && a.ui.row_log.cols[0] == 7
+    assert in_full(a) == false && !spaces_fill(a)
+    assert awl.zig.eql(strip_sgr("a\x1b[1mb\x1b]8;;u\x1b\\c")?, "abc")
+}
+
+test "ui skeleton: the text helpers forward to awl.width" {
+    assert cells_of("\x1b[2mab\x1b[0m") == 2 && clip_cells("abcdef", 3) == 3 && row_end("ab cd", 4) == 2
+    let c: u64 = 0
+    assert step("ab", 0, mut c) == 1 && c == 1
+    let out: [u8; 16] = [0; 16]
+    assert plain_text(mut out, "a\tb") == 9 && escape_end("\x1b[1mx", 0) == 4
+    assert plain_ascii("abc") && invisible(0x200b) && !invisible('a')
+}
+
+test "ui skeleton: the signatures that carry other modules' types compile" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let name: Vec<u8> = b"read".to_vec()
+        let text: Vec<u8> = b"a.zig".to_vec()
+        let more_ = call_more(text)
+        let r = call_row(name, text, more_, false, false, false)
+        assert awl.zig.eql(r.verb, "read") && r.result.len() == 0
+        print_row(mut a, r)
+        let to = awl.buf.Buf.init(4096)
+        let f = change_draw(a, mut to, 80, 10, false)
+        assert f.plus == 0 && a.ui.change.facts.hidden == 0
+        request_facts(mut a, RequestFacts { purpose: "turn", in_: 1, failed: .Some("x") })
+        diff(mut a, "a.py", .None, "x\n", false)
+        ask(mut a, Question.init("ls"))
+        put_lines(mut a, "x", .quiet, .Some("!"))
+        status(mut a, .done, 1.5, 0, "")
+        retry_over(mut a, .Some(true))
+        assert rows_at(false, 500, 80) == 1 && rows_at(true, 161, 80) == 3 && rows_at(true, 0, 0) == 1
+        assert rows_now(mut a, 10, 80) == 1
     }
 }

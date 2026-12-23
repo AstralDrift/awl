@@ -1,0 +1,16 @@
+FAIL probe tools present: install them
+FAIL prompt files planted: |MINE-SYSTEM|MINE-SYSTEM|MINE-SYSTEM|You are awl|MINE-SYSTEM|MINE-SYSTEM||no tool ran
+FAIL linked prompt files: |MINE-SYSTEM|MINE-SYSTEM,MINE-AGENTS,free|MINE-SYSTEM|free2|no tool ran|no tool ran|no tool ran|MINE-SYSTEM
+FAIL ctrl-c in tool: rc=130 1762 ms
+FAIL read-only sessions folder: héllo ✓ there / 
+FAIL resume a read-only session: héllo ✓ there / 
+FAIL read on a PDF: ▸ read doc.pdf
+FAIL mcp links: ok / 1b: ▸ fx__echo {"x": 1, "file": "f.txt"}
+FAIL settings: read-only home: this conversation is not being saved: awl cannot write /home/user/awl/tests/../.zig-cache/e2e.l97Mod/cf19/.local/state/awl/sessio
+FAIL tui: FAIL tab opens the file picker on several choices: b'-model\x1b[0;2m \xc2\xb7 \x1b[0;2mAuto                                \x1b[0;2mcontext 0.1k, limi
+FAIL picked file replaces the word: b'C\x1b[?2026l\x1b[?2004h\x1b]2;tmpu03cr71_ \xc2\xb7 awl\x07\x1b[2A\r\x1b[K\r\r\n\x1b[J\x1b[A\r\r\n\r\r\n\x1b[34m \xe2\x80\x
+FAIL picking a session resumes it: b'\n\r\n \x1b[0;34m\xe2\x97\x8f\x1b[0m seen\x1b[0m\r\n\x1b[?2004h\x1b]2;tmpu03cr71_ \xc2\xb7 awl\x07\r\r\n\x1b[34m \xe2\x80\x
+FAIL held /command shown while waiting: b'0;2mread: src/parser.py\x1b[0m\r\n\x1b[?2004h\x1b]2;tmpu03cr71_ \xc2\xb7 awl\x07\r\r\n\x1b[34m \xe2\x80\xba \x1b[0m\r\
+FAIL held /command runs after the turn: b'0;2mread: src/parser.py\x1b[0m\r\n\x1b[?2004h\x1b]2;tmpu03cr71_ \xc2\xb7 awl\x07\r\r\n\x1b[34m \xe2\x80\xba \x1b[0m\r\
+FAIL live reasoning, default rows: the rows change at most every 2 s: [1.143505573272705]
+FAIL live reasoning, default rows: three or four at a time: (2, [['Sentence 0 checks field 0 of the header against the spec, then notes the', 'length.']])

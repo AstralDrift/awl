@@ -1,0 +1,176 @@
+/// awl.ui, unit 3: the live region at the bottom of the terminal: its rows and cursor arithmetic,
+/// frames (`frame`, `frame_now`, `region_`, `stage`, `state_line`, `ruled`), the turn's start and
+/// end, retries, the "said" buffer, the cell helpers (zig 852-1393), and the checklist
+/// (zig 1395-1510). Types and State are in src/ui.blood; tests go to src/ui_live_tests.blood.
+///
+/// SKELETON (sk-ui): bodies marked `// STUB` are to be ported from the Zig lines named.
+///
+/// `rows_over`, `row_bytes`, `rows_of` take what Zig read from globals (`terminalRewraps()`,
+/// `live_col`) as arguments, because their text is a view of `a.ui.live_over`: get
+/// `let rw = terminal_rewraps(mut a)` FIRST, then `rows_over(rw, a.ui.live_col, a.ui.live_over.items()[from..], cols)`.
+namespace awl.ui
+
+// zig: ui.zig:870-872
+priv fn zoned(a: awl.app.App) -> bool { false } // STUB
+
+// zig: ui.zig:874-878
+priv fn live_up(mut a: awl.app.App, cols: u64) -> u64 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    0
+} // STUB
+
+// zig: ui.zig:880-887   (`rewraps`: terminal_rewraps(mut a); `live_col`: a.ui.live_col)
+priv fn rows_over(rewraps: bool, live_col: u64, text: [u8], cols: u64) -> u64 { 0 } // STUB
+
+// zig: ui.zig:889-891
+priv fn cursor_row(a: awl.app.App, h: u64) -> u64 needs { awl.os.Os } { 0 } // STUB
+
+// zig: ui.zig:893-896
+priv fn cut_off(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+} // STUB
+
+// zig: ui.zig:898-911
+priv fn keep_scrolled_off(mut a: awl.app.App, h: u64, cols: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:913-917   (`rewraps`: terminal_rewraps(mut a))
+priv fn row_bytes(rewraps: bool, s: [u8], cols: u64) -> u64 { 0 } // STUB
+
+// zig: ui.zig:919-922   (writes the cache `a.ui.rewraps`; reads TMUX, XTERM_VERSION, TERM with
+// awl.sys.getenv_in. pub: tui asks once and then calls `rows_at` inside its loops over state)
+pub fn terminal_rewraps(mut a: awl.app.App) -> bool {
+    awl.app.clobber(mut a)
+    false
+} // STUB
+
+// zig: ui.zig:924-927
+/// Rows a line of `c` columns takes now.
+pub fn rows_now(mut a: awl.app.App, c: u64, cols: u64) -> u64 {
+    let rw = terminal_rewraps(mut a)
+    rows_at(rw, c, cols)
+}
+
+/// `rows_now` with `terminal_rewraps(mut a)` asked by the caller (pure: callable inside a loop
+/// over a table of `a`).
+pub fn rows_at(rewraps: bool, c: u64, cols: u64) -> u64 {
+    if !rewraps { return 1 }
+    std.num.max(awl.zig.div_ceil(c, std.num.max(cols, 1)), 1)
+}
+
+// zig: ui.zig:929-934   (`rewraps`: terminal_rewraps(mut a))
+priv fn rows_of(rewraps: bool, l: [u8], cols: u64) -> u64 { 1 } // STUB
+
+// zig: ui.zig:968-970
+pub fn clear_up(mut b: awl.buf.Buf, up: u64) {} // STUB
+
+// zig: ui.zig:972-976
+pub fn take_down_in(mut a: awl.app.App, mut b: awl.buf.Buf) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:977-983
+pub fn take_down(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:985-994
+pub fn end_turn(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:995-1000
+pub fn start_turn(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1002-1005
+/// A new wait starts (model request or tool): restart the timer.
+pub fn live_start(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1011-1014   (the target of awl.hooks.Tick.UiTick)
+pub fn tick(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1024-1028   (`sys.settle == &frame` is `a.sys.settle == .UiFrame`)
+priv fn later(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1036-1040
+pub fn ask_cursor(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1042-1045
+pub fn cursor_due(a: awl.app.App) -> bool needs { awl.os.Os } { false } // STUB
+
+// zig: ui.zig:1047-1065   (pub: the target of awl.hooks.Settle.UiFrame)
+pub fn frame(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1067-1170   (zone, zone_was, frame_buf, pending, said, live_over are all `a.ui` buffers:
+// take out / copy what is read across `region_`, `settle_said`, `scene_end`; CONVENTIONS 4.6)
+priv fn frame_now(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1172-1206   (`b` is the caller's buffer, never one of `a.ui`: frame_now takes `zone` out)
+/// Compose the live region into `b`; returns (row of the prompt line, cursor column).
+pub fn region_(mut a: awl.app.App, mut b: awl.buf.Buf, w: u64, open: bool, rows: u64) -> [u64; 2] needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    [0, 0]
+} // STUB
+
+// zig: ui.zig:1208-1243   (awl.tools `a.tools.running`, awl.dash.kid_rows, awl.ledger.row)
+priv fn stage(mut a: awl.app.App, mut b: awl.buf.Buf, w: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1245-1285
+priv fn state_line(mut a: awl.app.App, mut b: awl.buf.Buf, w: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1287-1302   (reads colours only; `about` and `clock` must not be views of `b`)
+priv fn ruled(a: awl.app.App, mut b: awl.buf.Buf, m: u64, word: [u8], role: awl.look.Role, chip: bool, about: [u8], clock: [u8]) {} // STUB
+
+// zig: ui.zig:1307-1318
+pub fn retrying(mut a: awl.app.App, why: [u8], no: u64, of: u64, ms: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1320-1328
+pub fn retry_over(mut a: awl.app.App, ok: Option<bool>) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1336-1350   (Zig's parameter is named `as`)
+priv fn settle_said(mut a: awl.app.App, how: Said) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1353-1359
+/// Display columns of a row: escape sequences take none, a wide character two.
+pub fn cells_of(s: [u8]) -> u64 { awl.width.cells_of(s) }
+
+// zig: ui.zig:1360-1372
+/// The bytes of `s` that fit in `max` columns, cut between characters and outside escape sequences.
+priv fn clip_cells(s: [u8], max: u64) -> u64 { awl.width.clip_cells(s, max) }
+
+// zig: ui.zig:1373-1386
+/// One escape sequence or character at s[i]: its length; `cols` grows by its columns.
+priv fn step(s: [u8], i: u64, mut cols: u64) -> u64 { awl.width.step(s, i, mut cols) }
+
+// zig: ui.zig:1400-1410
+/// Items finished (done or skipped) and in all.
+priv fn plan_counts(a: awl.app.App) -> [u64; 2] { [0, 0] } // STUB
+
+// zig: ui.zig:1417-1425   (fills `b`, returns the length; awl.tools.shell_jobs reaps: `mut a`, the OS)
+/// `start`, then what runs in the background, shell jobs counted here; nothing when nothing does.
+pub fn run_label(mut a: awl.app.App, mut b: [u8], start: [u8], n_subs: u64, n_agents: u64) -> u64 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    0
+} // STUB
+
+// zig: ui.zig:1427-1432
+/// Ctrl-T. Returns the new state (true: shown).
+pub fn toggle_plan(mut a: awl.app.App) -> bool {
+    awl.app.clobber(mut a)
+    false
+} // STUB
+
+// zig: ui.zig:1434-1441
+/// The whole checklist, on request (Ctrl-T at the prompt). False when there is none.
+pub fn show_plan(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+} // STUB
+
+// zig: ui.zig:1445-1448
+/// Forget the checklist (a new conversation).
+pub fn clear_plan(mut a: awl.app.App) { a.ui.plan.truncate(0) }
+
+// zig: ui.zig:1450-1455
+priv fn set_plan(mut a: awl.app.App, text: [u8]) { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1457-1485
+/// The whole checklist after a todo call.
+priv fn checklist(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1487-1510   (reads only; `b` is the caller's buffer)
+priv fn panel(a: awl.app.App, mut b: awl.buf.Buf, w: u64) needs { awl.os.Os } {} // STUB

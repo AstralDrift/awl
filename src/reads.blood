@@ -1,6 +1,129 @@
-/// awl.reads: STUB. The port of src/reads.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.reads: what the model read in this context with `read` (Zig: src/reads.zig): per file, a
+/// stat and a hash of what it held. The files are checked before and after a tool runs, and one
+/// changed by something other than awl's own write and edit is named once in the next tool
+/// result: "[changed since you read it: src/a.py]". Cleared whenever messages leave the context.
+/// SKELETON: types and State are final, function bodies are STUBS.
+/// One unit: reads.zig:1-392; tests in src/reads_tests.blood (the test helpers `tpath`, `put`,
+/// `call` and the test-only `tb`, reads.zig:240-260, go there).
+///
+/// Parameter style: `a` / `mut a` (reads a.session.view_path; writes a.reads).
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - `files: [64]File` (98 KB inline) is a `Vec<File>` that starts EMPTY and holds at most
+///   `files_max`: a place that is not there yet is a free place (Zig: seq == 0). `saw` pushes while
+///   there are fewer than 64, then replaces the oldest (the smallest seq), as Zig does.
+/// - `*File` is the index: `find` returns `Option<u64>`, `touch(mut a, fi)`, `cur: Option<u64>`.
+/// - `File.show_b` + `show_n`, `real_b` + `real_n` are owners `show`, `real` (the method `show`
+///   returns the view, as in Zig); `saw` refuses a path over 512 / a real over 1024 as Zig does.
+/// - `File.state`'s anonymous enum is `Told`.
+/// - `Sig.mtime` / `ctime` are i64 nanoseconds (Zig: i128; i64 holds until 2262).
+/// - hashFile's static `S.b` (64 KiB) is `a.reads.hash_file_b`, sized where it is filled
+///   (`awl.zig.bytes_at_least`), so `hash_file` takes `mut a`.
+/// - `words` returns an owner and takes no allocator.
 namespace awl.reads
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+/// A file as stat sees it. `settled`: it was not written in the last 20 ms. File times move in
+/// ticks (10 ms on some kernels), so a file written just now can be written again with the same
+/// size and times.
+@derive(Copy)
+pub struct Sig {
+    pub ino: u64
+    pub dev: u64
+    pub size: u64
+    pub mtime: i64
+    pub ctime: i64
+    pub settled: bool
+}
+
+/// told: nothing more to say until the model reads, writes or edits it.
+@derive(Copy, Eq)
+pub enum Told { same, changed, told }
+
+pub struct File {
+    /// the path as the model wrote it (Zig: show_b[512] + show_n)
+    pub show: Vec<u8>
+    /// the same with links followed: a file under two names is one record (Zig: real_b[1024] + real_n)
+    pub real: Vec<u8>
+    /// when it was last read, written or edited; 0: a free place
+    pub seq: u64 = 0
+    pub size: u64 = 0
+    /// .None: over hash_max, where a new stat alone counts as a change
+    pub hash: Option<u64> = .None
+    /// .None: not settled, so the next check reads the file
+    pub sig: Option<Sig> = .None
+    pub state: Told = .same
+}
+/// Zig's `File{}`.
+pub fn File.init() -> File { File { show: [], real: [] } }
+
+pub const files_max: u64 = 64
+priv const hash_max: u64 = 67108864
+/// paths in one note; the rest are counted
+priv const listed_max: u64 = 20
+
+pub struct State {
+    /// Zig: files[64]. Starts empty; at most `files_max`.
+    pub files: Vec<File>
+    pub clock: u64 = 0
+    /// the file this call read, wrote or edited (an index into `files`)
+    pub cur: Option<u64> = .None
+    /// hashFile's `S.b` (64 KiB), sized by hash_file.
+    pub hash_file_b: Vec<u8>
+}
+pub fn new_state() -> State { State { files: [], hash_file_b: [] } }
+
+// zig: reads.zig:21-23
+pub fn Sig.eql(a_: Sig, b: Sig) -> bool {
+    a_.ino == b.ino && a_.dev == b.dev && a_.size == b.size && a_.mtime == b.mtime && a_.ctime == b.ctime
+}
+
+// zig: reads.zig:37-39
+pub fn File.show(f: File) -> [u8] { f.show }
+
+// zig: reads.zig:41-45
+pub fn File.holds(mut f: File, size: u64, hash: Option<u64>, sig: Option<Sig>) {}
+
+// zig: reads.zig:53-56
+pub fn clear(mut a: awl.app.App) { awl.app.clobber(mut a) }
+
+// zig: reads.zig:58-71
+pub fn sign(path: [u8]) -> Option<Sig> needs { awl.os.Os } { .None }
+
+// zig: reads.zig:73-75
+priv fn hash_of(b: [u8]) -> Option<u64> { .None }
+
+// zig: reads.zig:79-96
+priv fn hash_file(mut a: awl.app.App, path: [u8]) -> Option<u64> needs { awl.os.Os } { awl.app.clobber(mut a); .None }
+
+// zig: reads.zig:98-101. The index into a.reads.files.
+priv fn find(a: awl.app.App, real: [u8]) -> Option<u64> { .None }
+
+// zig: reads.zig:104-109. getpid: needs the OS.
+priv fn awls_own(a: awl.app.App, real: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: reads.zig:113-129
+pub fn saw(mut a: awl.app.App, path: [u8], real: [u8], sig: Option<Sig>, b: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: reads.zig:133-143
+pub fn wrote(mut a: awl.app.App, real: [u8], parts: [[u8]]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: reads.zig:145-150
+priv fn touch(mut a: awl.app.App, fi: u64) { awl.app.clobber(mut a) }
+
+// zig: reads.zig:154-173. `.None`: Zig's null (every change is known); `.Some([])`: none is.
+pub fn check(mut a: awl.app.App, known: Option<[[u8]]>) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: reads.zig:177-189. An owner (Zig: `args` itself, or text in the allocator).
+pub fn words(args: [u8]) -> Vec<u8> { args.to_vec() }
+
+// zig: reads.zig:192-206
+priv fn names(text: [u8], path: [u8]) -> bool { false }
+
+// zig: reads.zig:208-210
+priv fn word(c: u8) -> bool { awl.zig.is_alphanumeric(c) || c == '_' || c == '-' || c >= 0x80 }
+
+// zig: reads.zig:213-216
+pub fn begin(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: reads.zig:220-237
+pub fn note(mut a: awl.app.App, mut out: awl.buf.Buf, tool: [u8], ok: bool) needs { awl.os.Os } { awl.app.clobber(mut a) }

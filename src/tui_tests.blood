@@ -1,0 +1,45 @@
+/// Tests of awl.tui, unit 1 (src/tui.blood). SEED by the skeleton owner: what proves the State,
+/// the types and the const tables compile and run (a const table is only known good when a test
+/// reaches it). The Zig file has no test for this unit; the body porter adds its own.
+namespace awl.tui
+
+test "tui skeleton: the state, the editor and the tables" {
+    let a = awl.app.App.new()
+    assert !a.tui.have_orig && !a.tui.have_editor && a.tui.keylog_fd == -1 && a.tui.esc == .none
+    assert a.tui.ed.foot && a.tui.ed.drawn_w == 80 && a.tui.ed.len == 0 && a.tui.ed.hpos == .None
+    assert a.tui.draft_mem.cap == input_cap && a.tui.q_mem.cap == input_cap && a.tui.wake_note.cap == awl.tools.out_cap + 4096
+    assert a.tui.agent_sum.running == 0 && a.tui.play.under.n == 0 && a.tui.paste.m == 0
+    a.tui.ed.above[255] = 9
+    a.tui.replay[255] = 1
+    a.tui.play.under.cols[31] = 4
+    a.tui.ed.search_n = .Some(3)
+    assert a.tui.ed.above[255] == 9 && a.tui.replay[255] == 1 && a.tui.play.under.cols[31] == 4 && a.tui.ed.search_n == .Some(3)
+    assert awl.zig.eql(status_text(a), "model,mode,branch,net,agents,ctx")
+    a.tui.status_items = std.bytes.of_str("off")
+    a.tui.has_status_items = true
+    assert awl.zig.eql(status_text(a), "off")
+    assert commands.len() == 26 && awl.zig.eql(cmd_name(0), "/help") && awl.zig.eql(cmd_arg(2), "[N]")
+    assert awl.zig.eql(cmd_desc(25), "leave awl (also /exit, Ctrl-D)") && awl.zig.eql(cmd_desc(5), "agents & sessions (same as ←)")
+    for i in 0..commands.len() { assert cmd_desc(i).len() > 0 && awl.zig.b(cmd_name(i))[0] == '/' }
+    assert help_keys.len() == 16 && awl.zig.eql(help_keys[12][1], "write or read the prompt in $$EDITOR")
+    assert awl.zig.eql(help_keys[8][0], "←") && help_marks.len() == 11 && awl.zig.eql(help_marks[0][0], "●")
+    assert awl.zig.eql(prompt, " › ") && indent.len() == 3 && mouse_on.len() == 24 && paste_end.len() == 6
+    let o = PickOpts.init()
+    assert o.start == 0 && !o.paths && o.match_.len() == 0
+    let ends: [u64; 128] = [0; 128]
+    let n: u64 = 0
+    let b = awl.buf.Buf.init(64)
+    b.add("ab")
+    full_cut(b, mut ends, mut n)
+    assert n == 1 && ends[0] == 2
+}
+
+priv fn seed_near(i: u64) -> Option<str> {
+    if i < commands.len() { return .Some(cmd_name(i)) }
+    .None
+}
+
+test "tui skeleton: a command's name through an Option" {
+    let n = seed_near(2) ?? ""
+    assert awl.zig.eql(n, "/resume") && awl.zig.b(n)[0] == '/' && seed_near(99) == .None
+}

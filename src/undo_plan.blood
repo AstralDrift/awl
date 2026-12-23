@@ -1,0 +1,82 @@
+/// awl.undo, unit 2: undo.zig:744-809 and 841-1195. Change notes (AWL_CHANGES), putting files
+/// back inside the working directory, and the plan of what a turn's commands changed
+/// (shell_undo). SKELETON: bodies are stubs (each names its Zig lines). `State`, the types
+/// (`Plan`, `Info`, `Item`, `Action`, `Name`, `Raw`) and the header notes are in src/undo.blood.
+///
+/// Also here, because awl.hooks must reach it outside the tests: `swap_for_link`, the one target
+/// of `race_hook` (undo.zig:1451-1456).
+namespace awl.undo
+
+// zig: undo.zig:746-786. `had_read(mut a, path)`: tools.zig's `hadRead`.
+pub fn append_changes(mut a: awl.app.App, mut out: awl.buf.Buf, before: [u8; 40], after: [u8; 40], had_read: (mut awl.app.App, [u8]) -> bool) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: undo.zig:788-790
+priv fn add_path(mut out: awl.buf.Buf, p: [u8]) { awl.zig.never() }
+
+// zig: undo.zig:792-808
+priv fn next_name(d: [u8], mut pos: u64) -> Option<Name> { awl.zig.never() }
+
+// zig: undo.zig:842-864. The fd of the folder that holds `path`. Runs `race_hook`.
+priv fn open_parent(mut a: awl.app.App, path: [u8], make: bool) -> Option<i32> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:866-868. The last part of `path` into `buf` (NUL after it); the length.
+priv fn leaf_of(path: [u8], mut buf: [u8]) -> u64 { awl.zig.never() }
+
+// zig: undo.zig:870-903
+priv fn put_back(mut a: awl.app.App, path: [u8], mode: [u8], bytes: [u8]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:905-911
+priv fn remove_at(mut a: awl.app.App, path: [u8], dir: bool) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:935-943
+priv fn next_raw(d: [u8], mut pos: u64) -> Option<Raw> { awl.zig.never() }
+
+// zig: undo.zig:945-950. Diff two trees into `into` (appended); false if git failed.
+priv fn diff_into(mut a: awl.app.App, mut into: awl.buf.Buf, a_: [u8], b: [u8], deadline: u64) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:952-954
+priv fn deadline_for(s: u64) -> u64 needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:956-1146
+priv fn shell_undo(mut a: awl.app.App, mut out: awl.buf.Buf, first: u64, tn: u32, mut plan: Plan) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:1150-1154
+priv fn guarded(a: awl.app.App, rel: [u8]) -> bool needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:1156-1170 (no allocator: an owner)
+priv fn read_all(path: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } { awl.zig.never() }
+
+// zig: undo.zig:1172-1183
+priv fn give_up(mut a: awl.app.App, mut out: awl.buf.Buf, first: u64, tn: u32) -> Option<u64> {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// zig: undo.zig:1185-1195. The next object of `cat-file --batch` output.
+priv fn next_blob(b: [u8], mut pos: u64) -> Option<[u8]> { awl.zig.never() }
+
+// ---- test support that awl.hooks reaches ----
+
+// zig: undo.zig:1451-1456. The target of `a.undo.race_hook = .SwapForLink`: a folder on the way
+// becomes a link to elsewhere (works in `a.undo.race_dir`, then clears the hook).
+pub fn swap_for_link(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}

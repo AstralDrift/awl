@@ -1,0 +1,135 @@
+/// awl.tools, unit 7: PathSet, background jobs, held output, the user's view of the shell jobs
+/// (zig: tools.zig:2910-3437). SKELETON: every `// STUB` body is to be ported. Types, State and
+/// what differs from Zig: the header of src/tools.blood.
+///
+/// For the porter:
+/// - `a.tools.jobs`, `past`, `ends` are Vecs that start EMPTY (see the header): a `*Job` is its
+///   index; write `a.tools.jobs[i].pid = 0`, never through a `let j = a.tools.jobs[i]` copy
+///   (CONVENTIONS 4.5); store a new element with `awl.zig.put_at(mut a.tools.jobs, i, j, Job {})`.
+///   free_slot returns `jobs.len()` (under `jobs_len`) when no present element is free. REQUIRED:
+///   a test per table that reads it back after a write (jobs, past, ends, bg).
+/// - `past[0] = j.*` after `copyBackwards(past[1..], past[0..7])`: build the new list in order
+///   (newest first, at most `past_max`).
+/// - start_job / adopt_job / hold_output fork: build argv, envp (`awl.sandbox.envp`) and the
+///   working directory BEFORE the fork; `sandbox.execIn` is awl.sandbox's; a child leaves with
+///   `awl.os.L.exit_now`. `drain` never returns (typed `()`): follow its call with
+///   `awl.os.L.exit_now(0)`.
+/// - wait4's status is an `i32` (`awl.os.WIFEXITED` ..., or the bit tests on `.to_u32()`).
+/// - see_ends: `awl.os.L.waitid` with `awl.os.SigInfo` (pid, code, status as awl.os names them).
+/// - wait_jobs polls pidfds, the background agents' pipes and `a.sys.sigfd`; it does NOT run the
+///   tick hook (as Zig). `error.Interrupted` from awl.sys.check is `.Interrupted`.
+/// - kill_jobs's `defer` block runs on every return; `sandbox.sweepOps(opMoved)` takes `op_moved`
+///   as awl.sandbox's closure parameter.
+/// - `gone_soon` and `proc_alive` (tests only) are in src/tools_shared_tests.blood.
+namespace awl.tools
+
+// zig: tools.zig:2916-2923
+pub fn PathSet.note(mut ps: PathSet, p: [u8]) {} // STUB
+
+/// One path per line: a newline in a name shows as a space.
+// zig: tools.zig:2925-2930
+pub fn PathSet.list(ps: PathSet, mut out: awl.buf.Buf) {} // STUB
+
+/// Did a `read` this session name this git path (as written, or resolved)?
+// zig: tools.zig:2936-2943
+priv fn had_read(a: awl.app.App, gitpath: [u8]) -> bool needs { awl.os.Os } { false } // STUB
+
+/// Set `cmd` / `line` from the command text. `on`: `a.redact.on`.
+// zig: tools.zig:2964-2971
+pub fn Job.command(mut j: Job, on: bool, cmd_: [u8]) {} // STUB
+
+/// One the end of a reply waits for, and whose end wakes the model.
+// zig: tools.zig:2974-2976
+pub fn Job.awaited(j: Job) -> bool { j.pid != 0 && j.grp == 0 && !j.stopped }
+
+/// A free slot for a job (held = output a command left behind): its index in `a.tools.jobs`
+/// (`jobs.len()` when the list must grow), or `.None` when 16 of that kind run.
+// zig: tools.zig:2982-2988
+priv fn free_slot(a: awl.app.App, held: bool) -> Option<u64> { .None } // STUB
+
+/// bash with background=true.
+// zig: tools.zig:2991-3052
+priv fn start_job(mut a: awl.app.App, cmd: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// Take over a command that is still running at its timeout as a background job.
+// zig: tools.zig:3057-3070
+priv fn adopt_job(mut a: awl.app.App, pid: i32, pipe_fd: i32, log_fd: i32, logged: u64, log_path: [u8], argv: awl.sys.Args) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// The command exited, but something it left running still holds its output: a drainer copies
+/// that output into the log.
+// zig: tools.zig:3076-3089
+priv fn hold_output(mut a: awl.app.App, grp: i32, pipe_fd: i32, log_fd: i32, logged: u64, log_path: [u8], argv: awl.sys.Args) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// A drainer (a forked child): copy the pipe into the log until every writer has closed it.
+/// Never returns (Zig: noreturn).
+// zig: tools.zig:3094-3117
+priv fn drain(pipe_fd_in: i32, log_fd_in: i32, logged: u64) needs { awl.os.Os } {} // STUB
+
+/// Fill `a.tools.jobs[slot]` (grown when `slot == jobs.len()`).
+// zig: tools.zig:3119-3125
+priv fn add_job(mut a: awl.app.App, slot: u64, pid: i32, grp: i32, log_path: [u8], argv: awl.sys.Args) { awl.app.clobber(mut a) } // STUB
+
+/// Note finished background jobs and agents in `out` (and reap them).
+// zig: tools.zig:3132-3152
+pub fn reap_jobs(mut a: awl.app.App, mut out: awl.buf.Buf, held: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Background agents still running.
+// zig: tools.zig:3156-3160
+pub fn agents_running(a: awl.app.App) -> u64 { 0 } // STUB
+
+/// Jobs and agents the end of a reply waits for.
+// zig: tools.zig:3163-3168
+pub fn jobs_running(a: awl.app.App) -> u64 { 0 } // STUB
+
+/// Wait up to `ms` for a job or agent to finish, and put its notice in `out`. Ctrl-C: `.Cancel`.
+// zig: tools.zig:3172-3205
+pub fn wait_jobs(mut a: awl.app.App, ms: u64, mut out: awl.buf.Buf) needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a) } // STUB
+
+/// As awl ends: an unfinished rebase or cherry-pick that a command left (awl.sandbox.sweep_ops).
+// zig: tools.zig:3208-3211
+priv fn op_moved(mut a: awl.app.App, p: [u8], moved: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// A held job's group is still the command's: no process has that pid now.
+// zig: tools.zig:3216-3218
+priv fn own_group(grp: i32) -> bool needs { awl.os.Os } { false } // STUB
+
+// ---- the user's view of the shell jobs (awl.dash) ----
+
+// zig: tools.zig:3236-3242
+pub fn add_end(mut a: awl.app.App, e: End, what: [u8]) { awl.app.clobber(mut a) } // STUB
+
+/// The end `text` (a notice) is about: its index in `a.tools.ends` (Zig: `?*End`).
+// zig: tools.zig:3244-3251
+pub fn end_at(a: awl.app.App, text: [u8]) -> Option<u64> { .None } // STUB
+
+/// Note which jobs ended, without reaping them.
+// zig: tools.zig:3254-3262
+priv fn see_ends(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The shell jobs, oldest first: those that run and the last ones that ended; at most `max`
+/// (Zig: `out: []JobView`).
+// zig: tools.zig:3267-3279
+pub fn job_views(mut a: awl.app.App, max: u64) -> Vec<JobView> needs { awl.os.Os } { awl.app.clobber(mut a); [] } // STUB
+
+/// Shell jobs that run, with what a command left running in the background.
+// zig: tools.zig:3282-3287
+pub fn shell_jobs(mut a: awl.app.App) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); 0 } // STUB
+
+/// The first process in /proc that is a child of `id`, or that is in the process group `id`
+/// and not a zombie.
+// zig: tools.zig:3290-3317
+priv fn find_proc(by: ProcBy, id: i32) -> Option<i32> needs { awl.os.Os } { .None } // STUB
+
+/// The user stops shell job `id`.
+// zig: tools.zig:3323-3347
+pub fn stop_job(mut a: awl.app.App, id: u64) -> Stop needs { awl.os.Os } { awl.app.clobber(mut a); .ended } // STUB
+
+// zig: tools.zig:3349-3351
+priv fn group_alive(g: i32) -> bool needs { awl.os.Os } {
+    if find_proc(.group, g) is .Some(_) { return true }
+    false
+}
+
+/// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
+// zig: tools.zig:3405-3437
+pub fn kill_jobs(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB

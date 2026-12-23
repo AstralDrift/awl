@@ -1,0 +1,149 @@
+/// awl.tui, unit 4 of 5: SKELETON of tui.zig:1805-2496 (background agents seen from the prompt,
+/// the dashboard's keys, the pickers, the model switch, /help, piped stdin, the key log). Types,
+/// State and the tables `commands`, `help_keys`, `help_marks` are in src/tui.blood (read its
+/// header). Tests: src/tui_pick_tests.blood.
+namespace awl.tui
+
+// ---- background agents, seen from the prompt ----
+
+/// `mut a`: awl.tools.shell_jobs looks for jobs that ended.
+// zig: tui.zig:1813-1815   STUB
+priv fn watching(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// Read the agents' status files; print a note for each one that finished or needs an
+/// answer. True when the status line changed (or a note was printed).
+// zig: tui.zig:1819-1821   STUB
+priv fn poll_agents(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// `quiet`: just catch up (the dashboard already showed what changed).
+// zig: tui.zig:1824-1854   STUB
+priv fn poll_agents_as(mut a: awl.app.App, quiet: bool) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+// zig: tui.zig:1858-1862   STUB
+priv fn poll_kids(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Wait for a dashboard key, or for a session-directory event. False: timeout or inotify
+/// (the view refreshes). Copy on select still runs through `a.sys.event`.
+// zig: tui.zig:1866-1890   STUB
+priv fn dash_wait(mut a: awl.app.App, ms: i32) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// The dashboard reads keys through the editor's input buffer. This is the `next` of
+/// awl.dash.run / loop_ (Zig: `&dashKey`).
+// zig: tui.zig:1893-1945   STUB
+priv fn dash_key(mut a: awl.app.App, ms: i32) -> awl.dash.Key needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .eof
+}
+
+// ---- pickers: a filtered list chosen with the arrow keys ----
+
+// zig: tui.zig:1953-1955
+priv fn lower(c: u8) -> u8 {
+    awl.zig.to_lower(c)
+}
+
+/// 4: the last path part of `s` starts with `q`; 3: contains it; 2: `s` contains it;
+/// 1: its letters appear in order; 0: no match. Case is ignored. (Zig: u3.)
+// zig: tui.zig:1959-1970   STUB
+priv fn score(s: [u8], q: [u8]) -> u8 {
+    0
+}
+
+/// Show `items` under `title`; typing filters, ↑↓ (or Tab, Ctrl-N/P) move, Enter picks,
+/// Esc or Ctrl-C cancels. Returns the index into `items`. Draws where the cursor is and
+/// erases itself before returning.
+// zig: tui.zig:1979-2116   STUB
+priv fn pick(mut a: awl.app.App, title: [u8], items: [Vec<u8>], query: [u8], opts: PickOpts) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// /resume without a number: choose from this folder's sessions.
+// zig: tui.zig:2119-2135   STUB
+priv fn resume_picker(mut a: awl.app.App, l: [awl.session.Entry]) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// /model without a name (and Ctrl-P without AWL_MODELS): choose from the server's list.
+// zig: tui.zig:2138-2165   STUB
+priv fn model_picker(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Switch model. `ctx` 0: ask the server for this model's window (kept as is when it
+/// does not say) and whether it takes images, so trimming, compaction and read follow the new model.
+// zig: tui.zig:2169-2185   STUB
+priv fn switch_model(mut a: awl.app.App, id: [u8], ctx: u64, vision: Option<bool>) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Ctrl-P: the next model in AWL_MODELS (comma-separated), or the model picker.
+// zig: tui.zig:2188-2200   STUB
+priv fn cycle_model(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The built-in command a mistyped `word` most likely meant: one it begins, or one a letter or
+/// two away ("/hlep", "/contxt"); None when nothing is close. A name of `commands`.
+// zig: tui.zig:2244-2269   STUB
+priv fn near_command(word: [u8]) -> Option<str> {
+    .None
+}
+
+// zig: tui.zig:2315-2317
+priv fn pad(mut b: awl.buf.Buf, n: u64) {
+    for _ in 0..n { b.byte(' ') }
+}
+
+// zig: tui.zig:2319-2321
+priv fn cols_of(s: [u8]) -> u64 {
+    awl.fit.cols(s)
+}
+
+/// `text` in muted, word-wrapped to `room` columns; later lines start after `hang` spaces.
+// zig: tui.zig:2324-2343   STUB
+priv fn help_wrap(a: awl.app.App, mut b: awl.buf.Buf, text: [u8], hang: u64, room: u64) {
+}
+
+/// One /help row: `left` (and `arg`) in the text color, padded to `lw` columns, then `desc`.
+// zig: tui.zig:2346-2356   STUB
+priv fn help_cell(a: awl.app.App, mut b: awl.buf.Buf, left: [u8], arg: [u8], lw: u64, desc: [u8], room: u64) {
+}
+
+// zig: tui.zig:2358-2361   STUB
+priv fn help_head(a: awl.app.App, mut b: awl.buf.Buf, title: [u8]) {
+}
+
+/// /help: keys and commands, each on its own row with what it does, laid out for `w` columns.
+/// `prompt_list`: "/name\tdescription" lines (awl.prompts.list); `spath`: the session file (a path
+/// to copy: it is left whole, on the last row).
+// zig: tui.zig:2366-2419   STUB
+priv fn help_text(a: awl.app.App, mut b: awl.buf.Buf, w: u64, prompt_list: [u8], spath: [u8]) {
+}
+
+/// Piped stdin: one prompt per line.
+// zig: tui.zig:2442-2463   STUB
+priv fn plain(mut a: awl.app.App) -> u8 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return 0
+}
+
+// zig: tui.zig:2470-2496   STUB
+priv fn keylog(mut a: awl.app.App, bytes: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}

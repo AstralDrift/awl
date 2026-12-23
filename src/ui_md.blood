@@ -1,0 +1,118 @@
+/// awl.ui, unit 4: the reply. Kept output for /expand, `content`, the sanitizers (`put_safe`,
+/// `plain_text`, `write_safe`), and markdown-lite one byte at a time: headings, bold, code,
+/// bullets, fences, tables, links; `forming`, `end_message`, `begin`, `close_message`
+/// (zig 1534-2380). Types and State are in src/ui.blood; tests go to src/ui_md_tests.blood.
+///
+/// SKELETON (sk-ui): bodies marked `// STUB` are to be ported from the Zig lines named.
+namespace awl.ui
+
+// zig: ui.zig:1545-1560   (`text` must not be a view of `a.ui`)
+pub fn keep_output(mut a: awl.app.App, text: [u8], styled: bool, cut_: bool) -> u64 {
+    awl.app.clobber(mut a)
+    0
+} // STUB
+
+// zig: ui.zig:1562-1596
+pub fn content(mut a: awl.app.App, s0: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1598-1619   (`s` must not be a view of `a`: settle_said / expand copy `reply` / `kept` out)
+priv fn plain_md(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1622-1637
+/// put() for text the model or a tool produced: control bytes (except newline and tab), DEL and
+/// C1 controls are left out.
+priv fn put_safe(mut a: awl.app.App, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1639-1681
+/// `s` as plain text into `out`. Returns the length.
+pub fn plain_text(mut out: [u8], s: [u8]) -> u64 { awl.width.plain_text(mut out, s) }
+
+// zig: ui.zig:1683-1706
+priv fn escape_end(s: [u8], i: u64) -> u64 { awl.width.escape_end(s, i) }
+
+// zig: ui.zig:1722-1725
+priv fn stdout_tty(mut a: awl.app.App) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+} // STUB
+
+// zig: ui.zig:1728-1755
+/// awl.sys.write_all for model text: what put_safe leaves out is left out here too.
+priv fn write_safe(mut a: awl.app.App, fd: i32, s: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1809-1833
+priv fn classify(p: [u8], in_fence: bool) -> Lead { .wait } // STUB
+
+// zig: ui.zig:1841-1845
+priv fn cell_width(c: [u8]) -> u64 { 0 } // STUB
+
+// zig: ui.zig:1847-1850
+priv fn is_rule(cell: [u8]) -> bool { false } // STUB
+
+// zig: ui.zig:1852-1939   (take `a.ui.tbl` out for the walk; `defer tbl.reset()` is the put-back of an empty Buf)
+priv fn flush_table(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1941-1947
+/// The longest start of `s` that fits `w` columns, broken after a space when there is one.
+priv fn wrap_piece(s: [u8], w: u64) -> [u8] { s[0..0] } // STUB
+
+// zig: ui.zig:1949-1991   (`text` must not be a view of `a`)
+priv fn table_records(mut a: awl.app.App, text: [u8], ncols: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1993-1995
+priv fn plain_cell(mut a: awl.app.App, c: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:1997-2004   (`text` must not be a view of `a`)
+priv fn raw_table(mut a: awl.app.App, text: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2006-2010
+priv fn prose(mut a: awl.app.App, indent: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2012-2024
+priv fn line_start(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2026-2028
+priv fn restyled(a: awl.app.App) -> Vec<u8> { Vec.new() } // STUB
+
+// zig: ui.zig:2030-2035   (no static `bar`: `a.ui.prose_line.start(w, term, bar)` copies it)
+priv fn start_prose(mut a: awl.app.App, w: u64, term: u64, indent: [u8]) { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2037-2058   (`s` must not be a view of `a`: note / warn / err take `print_buf` out)
+priv fn put_lines(mut a: awl.app.App, s: [u8], role: awl.look.Role, mark: Option<[u8]>) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2060-2184
+priv fn md(mut a: awl.app.App, c: u8) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2194-2215   (awl.diff.code(a, mut row, ..) with a local row Buf, then `put`)
+priv fn flush_code(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2217-2224
+priv fn flush_pend(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2232-2267
+priv fn link_char(mut a: awl.app.App, c: u8) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+} // STUB
+
+// zig: ui.zig:2269-2274
+priv fn flush_link(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2276-2311
+priv fn inline_(mut a: awl.app.App, c: u8) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2313-2321
+priv fn end_line(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2323-2338
+pub fn forming(mut a: awl.app.App, name: [u8], bytes: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2343-2347
+/// End of an assistant message: close any open line and color.
+pub fn end_message(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2348-2351
+priv fn begin(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: ui.zig:2352-2380
+priv fn close_message(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB

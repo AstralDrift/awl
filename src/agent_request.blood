@@ -1,0 +1,100 @@
+/// awl.agent, unit "request": SKELETON of agent.zig:2037-2504 and 2732-2765. One model request:
+/// its max_tokens cap, what a server's error says about images or reasoning_effort, the retry
+/// loop, the `request` record, the token count, "too long". Types and State are in
+/// src/agent.blood. Tests: src/agent_request_tests.blood.
+///
+/// stream_retrying calls `awl.llm.stream(mut a, cfg, [h0, h1, msgs, tail], mut turn)` with `head`,
+/// `msgs` and `turn` TAKEN OUT of `a.agent` and `cfg` cloned, and puts them back before it looks at
+/// the result (CONVENTIONS 4.6, 5.5); the critic's trial port of this loop is
+/// /tmp/claude-0/s/888852506525/scratchpad/work/crit-agent/src/agent.blood.
+namespace awl.agent
+
+/// Rewrite the request's max_tokens in place (the field is 10 characters wide, space padded).
+// zig: agent.zig:2048-2054
+priv fn set_cap(mut s: State, n: u64) {} // STUB
+
+/// Before each request: the cap, or less when the window is known and the prompt is big.
+// zig: agent.zig:2059-2064
+priv fn fit_cap(mut s: State, prompt_bytes: u64) {} // STUB
+
+/// The server said exactly how many input tokens it counted: ask for what is left, once.
+// zig: agent.zig:2068-2084  (a.llm.detail)
+priv fn shrink_cap(mut a: awl.app.App) -> bool { awl.app.clobber(mut a); false } // STUB
+
+/// The model list's word on images for the current model: false turns read's images off.
+// zig: agent.zig:2095-2099  (writes a.image.vision / listed)
+pub fn listed_vision(mut a: awl.app.App, v: Option<bool>) { awl.app.clobber(mut a) } // STUB
+
+/// The statuses an image can cause.
+// zig: agent.zig:2105-2110
+priv fn image_status(status: u16) -> bool {
+    match status { 400 | 404 | 413 | 415 | 422 | 500 => true, _ => false }
+}
+
+/// N in vLLM's "At most N image(s) may be provided in one request" (N > 0: 0 is no vision).
+// zig: agent.zig:2113-2120
+priv fn image_limit(d: [u8]) -> Option<u64> { .None } // STUB
+
+/// What the server's error says about the request's images.
+// zig: agent.zig:2135-2153
+priv fn image_error(status: u16, detail: [u8], model: [u8], again: bool) -> ImageError { .none } // STUB
+
+/// Rebuild the conversation with image parts as `note`. Returns how many.
+// zig: agent.zig:2180-2209  (awl.image.url_bytes / strip, message, recount_images)
+priv fn strip_images(mut s: State, how: Strip, note: [u8], limit: u64) -> u64 { 0 } // STUB
+
+/// The server refused the request because of its images.
+// zig: agent.zig:2220-2241  (a.llm.detail / last_status, image_error, strip_images, image_limit, awl.ui.note, a.image.vision)
+priv fn drop_images(mut a: awl.app.App, mut st: ImgTry) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// Over awl.image.max_request_bytes of images in the conversation: the oldest become markers.
+// zig: agent.zig:2247-2251
+priv fn cap_images(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The last error names the effort or thinking.
+// zig: agent.zig:2258-2261
+priv fn about_thinking(a: awl.app.App) -> bool { false } // STUB
+
+/// Where `,"reasoning_effort":"…"` is in the request head: its start and end.
+// zig: agent.zig:2264-2268
+priv fn effort_at(h: [u8]) -> Option<[u64; 2]> { .None } // STUB
+
+/// The server refused the request because of reasoning_effort: stop sending it.
+// zig: agent.zig:2271-2281
+priv fn drop_reasoning(mut a: awl.app.App) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// The wait before retry `attempt` (0-based): the backoff 1, 2, 4, 8, 16 s, or the server's
+/// Retry-After when that is longer. .None when the server asks for more than max_wait_ms.
+// zig: agent.zig:2287-2291
+priv fn retry_wait(attempt: u32, asked: Option<u64>) -> Option<u64> { .None } // STUB
+
+/// One model request, retried with backoff on failures that are usually transient.
+/// `with_msgs`: the conversation goes between head and tail. `tail` is not a view into `a`.
+/// Fails with awl.llm's errors, .Budget (no room in AWL_BUDGET_TOKENS) or .Cancel.
+// zig: agent.zig:2315-2425  (cap_images, fit_cap, budget_room, set_cap, awl.auth.fresh / refreshable, awl.llm.stream,
+// request_record, count_usage, drop_images, drop_reasoning, shrink_cap, retry_wait, failure, awl.http.wait, awl.ui.*)
+priv fn stream_retrying(mut a: awl.app.App, with_msgs: bool, tail: [u8]) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed } // STUB
+}
+
+/// The `request` record of one model request (each retry is one). Zig: `use: ?Usage`, `err: ?llm.Error`.
+// zig: agent.zig:2434-2474  (awl.ui.request_facts, awl.session.event)
+priv fn request_record(mut a: awl.app.App, t_wall: i64, t0: u64, use_: Option<Usage>, err: Option<awl.err.E>) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Add the reply in `a.agent.turn` to `token_use`. `sent`: the request's size in bytes, for the
+/// estimate. Returns what this request used.
+// zig: agent.zig:2478-2504  (prompt_est, start_turn_use, awl.agents.tokens)
+priv fn count_usage(mut a: awl.app.App, sent: u64) -> Usage needs { awl.os.Os } { awl.app.clobber(mut a); Usage {} } // STUB
+
+/// The server rejected the request for its length: the last error's status and message.
+// zig: agent.zig:2733-2735  (a.llm.err_event / last_status / detail)
+priv fn too_long(a: awl.app.App, e: awl.err.E) -> bool { false } // STUB
+
+/// A 413, or a 400, a 422 or an error event in a 200 stream (status 0) whose message says the
+/// request is too long.
+// zig: agent.zig:2741-2746
+priv fn over_length(status: u16, d: [u8]) -> bool { false } // STUB
+
+// zig: agent.zig:2748-2751  (awl.zig.index_of_ignore_case)
+priv fn has_any(h: [u8], list: [[u8]]) -> bool { false } // STUB

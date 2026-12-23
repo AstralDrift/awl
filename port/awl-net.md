@@ -6,7 +6,7 @@ included). Every file was read whole. Line numbers below are Zig source lines.
 Conventions in this document:
 - "byte-for-byte" marks text a shell/python suite greps, or that goes to the model/terminal.
 - Blood notes are marked VERIFIED (compiled and run by me under
-  `/tmp/claude-0/s/888852506525/scratchpad/probes/awl-net/`) or UNVERIFIED (read in Blood's source or docs
+  `(first session scratch, gone)/probes/awl-net/`) or UNVERIFIED (read in Blood's source or docs
   only). Almost all Blood notes are UNVERIFIED: this task was a reading task.
 
 Contents: 0. Shared facts, 1. dns, 2. tls, 3. http, 4. llm, 5. auth, 6. agy, 7. quota, 8. mcp,
@@ -1535,7 +1535,7 @@ Runner-up: quota's exact output and three API dialects (long, but not hard).
 ## 12. Blood notes and probes
 
 Toolchain: `blood` from `~/.blood/bin`, projects under
-`/tmp/claude-0/s/888852506525/scratchpad/probes/awl-net/` (`p/` and `g/`).
+`(first session scratch, gone)/probes/awl-net/` (`p/` and `g/`).
 
 ### 12.1 VERIFIED compiler facts hit while probing
 

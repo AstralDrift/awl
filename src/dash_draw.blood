@@ -1,0 +1,164 @@
+/// awl.dash, unit 2 of 3: SKELETON of dash.zig:670-1211 (drawing the view, and this awl's
+/// background shell jobs). Types and State are in src/dash.blood (read its header: Out, Tone,
+/// Look, indices for rows and jobs, `mut b` for the frame). Tests: src/dash_draw_tests.blood.
+namespace awl.dash
+
+// zig: dash.zig:672-674
+priv fn bold(a: awl.app.App) -> str {
+    if a.ui.color { "\x1b[1m" } else { "" }
+}
+
+/// The bytes of a Tone (new: Zig passed the bytes themselves; see `Tone`).
+pub fn tone_sgr(a: awl.app.App, t: Tone) -> Vec<u8> {
+    match t {
+        .accent => awl.ui.accent(a),
+        .muted => awl.ui.muted(a),
+        .yellow => awl.ui.yellow(a),
+        .red => awl.ui.red(a),
+        .green => awl.ui.green(a),
+        .fg => awl.ui.fg(a),
+        .plain => awl.ui.plain(a),
+        .bold => std.bytes.of_str(bold(a)),
+        .you => awl.ui.sty(a, .you),
+        .ok => awl.ui.sty(a, .ok),
+        .bad => awl.ui.sty(a, .bad),
+        .live => awl.ui.sty(a, .live),
+        .text => awl.ui.sty(a, .text),
+        .quiet => awl.ui.sty(a, .quiet),
+    }
+}
+
+/// The start of `s` that fits `w` columns.
+// zig: dash.zig:680-682   STUB
+priv fn cut_cols(s: [u8], w: u64) -> [u8] {
+    s[0..0]
+}
+
+/// Zig: `sgr(o, s)`: `if (o.quiet) b.add(ui.plain()); o.quiet = s.ptr == ui.muted().ptr; b.add(s)`.
+/// Here: `o.quiet = t == .muted`.
+// zig: dash.zig:689-693   STUB
+pub fn Out.sgr(mut o: Out, a: awl.app.App, mut b: awl.buf.Buf, t: Tone) {
+}
+
+/// `s` with control characters made harmless, in at most `w` columns (… when cut).
+// zig: dash.zig:695-697   STUB
+pub fn Out.text(mut o: Out, mut b: awl.buf.Buf, s: [u8], w: u64) {
+}
+
+// zig: dash.zig:698-700   STUB
+pub fn Out.pad(mut o: Out, mut b: awl.buf.Buf, to: u64) {
+}
+
+/// Zig: `ago(secs, buf)`; "now" under a minute.
+// zig: dash.zig:703-709   STUB
+priv fn ago(secs: i64) -> Vec<u8> {
+    []
+}
+
+/// Zig: `dur(secs, buf)`.
+// zig: dash.zig:711-715   STUB
+priv fn dur(secs: u32) -> Vec<u8> {
+    []
+}
+
+/// How a session shows: icon, color, a state word and a detail line.
+// zig: dash.zig:720-733   STUB
+priv fn look(a: awl.app.App, r: awl.agents.Row) -> Look needs { awl.os.Os } {
+    Look { icon: [], color: .muted, word: [], detail: [] }
+}
+
+/// A subagent or background agent that no longer runs: how its last run ended, and why (Row.final).
+/// Pure: the colours are Tones. A `detail` Zig could not print into its 600-byte `buf` is Zig's
+/// fallback text ("", "failed", "timed out", "stopped").
+// zig: dash.zig:736-750   STUB
+priv fn ended(r: awl.agents.Row) -> Look {
+    Look { icon: [], color: .muted, word: [], detail: [] }
+}
+
+/// Takes `a.dash.frame` out, draws into it, puts it back; writes the frame when it changed.
+// zig: dash.zig:752-891   STUB
+priv fn draw(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: dash.zig:893-986   STUB
+priv fn list_line(a: awl.app.App, mut o: Out, mut b: awl.buf.Buf, li: u64, w: u64, title_col: u64) needs { awl.os.Os } {
+}
+
+// zig: dash.zig:990-1035   STUB
+priv fn hints(a: awl.app.App, mut o: Out, mut b: awl.buf.Buf, w: u64) {
+}
+
+/// The end of a path in at most `w` columns, from a '/' when cut, behind "…". (Zig: `ob` of 4096.)
+// zig: dash.zig:1038-1047   STUB
+priv fn tail_path(p: [u8], w: u64) -> Vec<u8> {
+    []
+}
+
+// zig: dash.zig:1049-1052   STUB
+priv fn shown_title(a: awl.app.App, r: awl.agents.Row) -> Vec<u8> {
+    []
+}
+
+/// `dir` with ~ for $HOME. (Zig: `ob` of 4096; `dir` itself when it does not fit.)
+// zig: dash.zig:1054-1058   STUB
+priv fn home_short(a: awl.app.App, dir: [u8]) -> Vec<u8> {
+    []
+}
+
+// ---- this awl's background shell jobs ----
+
+/// The job with this id: its index into `a.dash.jobs` (Zig: `?*const JobView`).
+// zig: dash.zig:1072-1075   STUB
+priv fn job_at(a: awl.app.App, id: u64) -> Option<u64> {
+    .None
+}
+
+// zig: dash.zig:1077-1079   STUB
+priv fn job_matches(a: awl.app.App, j: awl.tools.JobView) -> bool {
+    true
+}
+
+/// Add the jobs that match the filter to the list, under a title of their own.
+// zig: dash.zig:1082-1093   STUB
+priv fn job_lines(mut a: awl.app.App) {
+    awl.app.clobber(mut a)
+}
+
+/// When the job's log last grew (wall clock seconds) and its size.
+// zig: dash.zig:1096-1101   STUB
+priv fn log_stat(j: awl.tools.JobView) -> [u64; 2] needs { awl.os.Os } {
+    [0, 0]
+}
+
+/// Zig: `jobLook(j, buf)`: `word` of an exited job is "exit N" (Zig: in buf[80..]), `detail` in
+/// buf[0..80] ("" when it does not fit 80 bytes).
+// zig: dash.zig:1103-1116   STUB
+priv fn job_look(j: awl.tools.JobView) -> Look needs { awl.os.Os } {
+    Look { icon: [], color: .muted, word: [], detail: [] }
+}
+
+/// Read the end of the job's log as it may be shown (tools.liveText). A command can write in
+/// /tmp, so a link or a pipe put in the log's place is not opened. `ji`: index into a.dash.jobs.
+// zig: dash.zig:1119-1140   STUB
+priv fn load_tail(mut a: awl.app.App, ji: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// `ji`: index into a.dash.jobs; `b`: the frame.
+// zig: dash.zig:1142-1181   STUB
+priv fn preview_job(mut a: awl.app.App, mut b: awl.buf.Buf, ji: u64, x: u64, y: u64, w: u64, h: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// A key while a job is selected. False: it is not the job's. `ji`: index into a.dash.jobs.
+// zig: dash.zig:1184-1201   STUB
+priv fn job_key(mut a: awl.app.App, k: Key, ji: u64) -> bool {
+    awl.app.clobber(mut a)
+    return false
+}
+
+// zig: dash.zig:1203-1211   STUB
+priv fn stop_selected(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}

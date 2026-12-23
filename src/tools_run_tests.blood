@@ -1,0 +1,17 @@
+/// awl.tools, tests of unit 2 (src/tools_run.blood). SKELETON: the unit's body porter replaces
+/// the smoke test below with the ported Zig tests, same titles, in this order:
+///   "edit tool call with an edits list" (zig 4478-4494)
+///   "a grep or find call (no longer tools) is pointed at bash" (zig 4578-4591)
+///   "number arguments: plain, quoted and 1.0" (zig 5118-5142)
+/// plus tests of each tool's argument parser (missing, duplicate and unknown fields, wrong types).
+/// Shared helpers: src/tools_shared_tests.blood.
+namespace awl.tools
+
+test "skeleton: unit 2 (tools_run.blood) compiles" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        let r = try run_tool(mut a, "read", "{}", mut out)
+        assert r.is_ok()
+    }
+}

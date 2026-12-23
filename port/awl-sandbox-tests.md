@@ -9,7 +9,7 @@ for it). Everything about Blood here is either quoted from `skills/blood/SKILL.m
 `ldd`, `readelf`, `strace` on binaries other agents had already built in the scratchpad, or marked
 **UNVERIFIED**. Sibling documents with compiled probes: `awl-core.md`, `awl-net.md` (section 12),
 `blood-sys-binding.blood` in the same folder, and the probe projects under
-`/tmp/claude-0/s/888852506525/scratchpad/probes/sys/` (p3: fork/exec/poll/statx/getdents64 through an
+`(first session scratch, gone)/probes/sys/` (p3: fork/exec/poll/statx/getdents64 through an
 `extern service`; p6: a seccomp filter through a C shim).
 
 Contents
@@ -1107,7 +1107,7 @@ feature would silently narrow. A static build (musl) is needed to keep the contr
 ## 3. The test harness
 
 Baseline of the reference binary in this container (root, no hyperfine, no `fd`, no `ip`), from
-`/tmp/claude-0/s/888852506525/scratchpad/base/`:
+`(first session scratch, gone)/base/`:
 
 - `unit.log`: `zig build test`: 374 of 375 passed; the failure is `undo.test.X4: a file a command made
   unreadable is left alone and named` (root reads unreadable files). About 1 minute including the build.

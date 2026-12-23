@@ -1,0 +1,7 @@
+/// Tests of awl.ui, unit 6 (src/ui_ask.blood). To be written by the body porter of src/ui_ask.blood.
+///
+/// Zig tests to port here, in this order, same titles (ui.zig):
+///   3648 "a question shows what the call writes as it is, and a key the file has only masked"
+///   3689 "a question's rows: nothing hidden, wrapped at words and between commands, with a mark"
+///   3708 "long notes are printed whole"
+namespace awl.ui

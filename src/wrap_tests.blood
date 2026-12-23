@@ -1,0 +1,5 @@
+/// Tests of awl.wrap, the whole module. To be written by the body porter of src/wrap.blood.
+///
+/// Zig tests to port here, in this order, same titles (wrap.zig; the Test struct 200-216 becomes a helper over the .Capture hook):
+///   218 "Wrap: rows end between words, in whatever pieces the line comes"
+namespace awl.wrap

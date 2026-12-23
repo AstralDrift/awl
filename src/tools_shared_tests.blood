@@ -1,0 +1,109 @@
+/// awl.tools: what the tests of more than one unit share (zig: tools.zig, the test section).
+/// PORTED by the skeleton, so that the nine `tools*_tests.blood` files can be written in
+/// parallel: `test_keys`, `tmpdir`, `proc_alive`, `gone_soon`, `leaks`. Test-only: nothing in a
+/// non-test file may call these.
+///
+/// Helpers that one unit alone uses stay with that unit's tests: `not_ahead`, `expect_views`
+/// (zig 3984-3994, 4071-4084: src/tools_live_tests.blood).
+///
+/// Most Zig tests of this module go through `run(..)`: they pass only once every unit's bodies
+/// are in. A unit's porter tests its own functions directly as well, and says in the report
+/// which ported Zig tests still wait for another unit.
+namespace awl.tools
+
+/// Credentials for the redaction tests. Put together from pieces, never written whole (secret
+/// scanners flag them).
+// zig: tools.zig:3929-3937
+priv fn test_keys() -> Vec<Vec<u8>> {
+    let v: Vec<Vec<u8>> = []
+    v.push(awl.zig.concat(["gh", "p_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"]))
+    v.push(awl.zig.concat(["sk", "-ant-api03-", "Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k-Xy_Z"]))
+    v.push(awl.zig.concat(["ey", "JhbGciOiJIUzI1NiJ9.ey", "JzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"]))
+    v.push(awl.zig.concat(["AK", "IA", "Z3QX7M2LPNW4RTY6"]))
+    v.push(awl.zig.concat(["-----BEGIN RSA ", "PRIVATE KEY-----\n", "MIIEowIBAAKCAQEA\nq7BzW1xY3z5AaB3d\nE5fG7hJ9kL1mN3pQ\n5rS7tU9v", "\n-----END RSA ", "PRIVATE KEY-----"]))
+    v.push(awl.zig.concat(["aws_secret_access_key = ", "wJalrXUtnFEMI", "/K7MDENG/", "bPxRfiCY", "EXAMPLEKEY"]))
+    v.push(awl.zig.concat(["AK", "IA", "Z3QX7M2LPNW4RTY6\n", "wJalrXUtnFEMI", "/K7MDENG/", "bPxRfiCY", "EXAMPLEKEY"]))
+    v
+}
+
+/// `/tmp/awl-test-PID`, made if missing (Zig: `tmpdir(buf: []u8) []const u8`).
+// zig: tools.zig:4216-4221
+priv fn tmpdir() -> Vec<u8> needs { awl.os.Os } {
+    let p = awl.buf.format("/tmp/awl-test-{d}", [.I(awl.os.L.getpid().to_i64())])
+    let z = awl.sys.zs(p)
+    let _ = awl.os.L.mkdirat(awl.os.AT_FDCWD, z, 493)
+    p
+}
+
+// zig: tools.zig:4936-4942
+priv fn proc_alive(pid: i32) -> bool needs { awl.os.Os } {
+    let sb: [u8; 256] = [0; 256]
+    let path = awl.buf.format("/proc/{d}/stat", [.I(pid.to_i64())])
+    let n = awl.sys.read_file(path, mut sb) ?? return false
+    let e = awl.zig.last_index_of_scalar(sb[0..n], ')') ?? return false
+    e + 2 < n && sb[e + 2] != 'Z'
+}
+
+/// Is `pid` (a process, or a process group: `alive`) gone within two seconds?
+/// Zig: `goneSoon(comptime alive: fn (linux.pid_t) bool, pid)`, with groupAlive or procAlive.
+// zig: tools.zig:3353-3360
+priv fn gone_soon(alive: Alive, pid: i32) -> bool needs { awl.os.Os } {
+    let limit = awl.sys.now_ns() + 2 * awl.sys.ns_per_s
+    while true {
+        let up = match alive {
+            .group => group_alive(pid),
+            .proc => proc_alive(pid),
+        }
+        if !up { return true }
+        if awl.sys.now_ns() > limit { return false }
+        awl.sys.sleep_ns(5 * awl.sys.ns_per_ms)
+    }
+    true
+}
+
+priv fn leaks_named(part: [u8]) -> bool {
+    let names: [Vec<u8>] = [
+        awl.zig.concat(["-----BEGIN RSA ", "PRIVATE KEY-----"]),
+        awl.zig.concat(["-----END RSA ", "PRIVATE KEY-----"]),
+        awl.zig.concat(["aws_secret_access_key = "]),
+    ]
+    for n in names {
+        if awl.zig.index_of(n, part) is .Some(_) { return true }
+    }
+    false
+}
+
+/// Fails `.Leak` when six bytes in a row of `key` (other than of the names around a key) show.
+// zig: tools.zig:5064-5075
+priv fn leaks(shown: [u8], key: [u8]) fails { awl.err.Err } {
+    let i: u64 = 0
+    while i + 6 <= key.len() {
+        let part = key[i..i + 6]
+        if !leaks_named(part) && awl.zig.index_of(shown, part) is .Some(_) {
+            fail awl.err.Err { e: .Leak }
+        }
+        i += 1
+    }
+}
+
+test "shared test helpers: keys, tmpdir, proc_alive, gone_soon, leaks" {
+    provide { awl.os.Os } {
+        let k = test_keys()
+        assert k.len() == 7
+        assert k[0].len() == 40
+        assert awl.zig.starts_with(k[4], "-----BEGIN RSA PRIV")
+        assert awl.zig.ends_with(k[6], "EXAMPLEKEY")
+        let d = tmpdir()
+        assert awl.zig.starts_with(d, "/tmp/awl-test-")
+        assert awl.sys.exists(d)
+        awl.testing.remove_tree(d)
+        assert proc_alive(awl.os.L.getpid())
+        assert !proc_alive(0)
+        assert gone_soon(.proc, 0)
+        let r = try leaks("all of ghp_aB3 shows", k[0])
+        assert r.is_err()
+        leaks("nothing of it", k[0])?
+        let word = "PRIVATE"
+        leaks("-----BEGIN RSA $word KEY-----", k[4])?
+    }
+}

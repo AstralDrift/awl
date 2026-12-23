@@ -1,0 +1,3 @@
+ok   typing lag (stream p99 0.8 ms,tool p99 0.8 ms)
+e2e: 377 passed, 9 failed, 1 skipped
+rc=1

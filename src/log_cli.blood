@@ -1,0 +1,98 @@
+/// awl.log, unit 3: log.zig:1175-1819. Session files on disk, search, the output buffer, days,
+/// the approvals report, and the command itself (`main`, `show`).
+/// SKELETON (sk-log): bodies are STUBS (each names its Zig lines). `File`, `Filter`, `Group`,
+/// `Refuse`, `Pending`, `GroupKey`, `Approvals`, every other type and the header notes are in
+/// src/log.blood.
+///
+/// Only `main`, `show` and `show_approvals` take the App (they read `a.sys.envp`, `a.redact.on`,
+/// the sessions folder, and write `a.log` through `flush(mut a.log, ..)`; `main` also sets
+/// `a.redact.on`, `a.log.out_color`, `a.log.out_scrub`). The approvals report is PURE.
+namespace awl.log
+
+// ---- sessions on disk (log.zig:1175-1233) ----
+
+// zig: log.zig:1181-1196. `redact_on`: `a.redact.on` (the text is scanned in place when set).
+pub fn File.read(mut f: File, p: [u8], redact_on: bool) -> bool needs { awl.os.Os } { awl.zig.never() }
+
+// zig: log.zig:1200-1233. Every session file's name (without .jsonl), newest first, each ending
+// in 0; how many. (Sorted descending bytewise; names of at most 72 bytes.)
+priv fn names(d: [u8], mut into: awl.buf.Buf) -> u64 needs { awl.os.Os } { awl.zig.never() }
+
+// ---- search (log.zig:1235-1279) ----
+
+// zig: log.zig:1235-1237
+priv fn lower(c: u8) -> u8 { awl.zig.to_lower(c) }
+
+// zig: log.zig:1240-1250. Where `needle` (lowercase) is in `hay`, letter case ignored.
+priv fn find(hay: [u8], needle: [u8]) -> Option<u64> { awl.zig.never() }
+
+// zig: log.zig:1253-1279 (`clock` is in src/log_print.blood)
+priv fn matches(mut o: awl.buf.Buf, opts: Opts, t: Option<i64>, what: [u8], text: [u8], needle: [u8], mut shown: u64, mut total: u64) { awl.zig.never() }
+
+// ---- the output (log.zig:1281-1327) ----
+
+// zig: log.zig:1295-1303. Writes `o` to stdout when it holds 64 KiB or `force`; scrubs it first
+// when `s.out_scrub`; exits 0 when the reader went away. Called `flush(mut a.log, mut o, force)`.
+priv fn flush(mut s: State, mut o: awl.buf.Buf, force: bool) needs { awl.os.Os } { awl.zig.never() }
+
+// zig: log.zig:1305-1309. "awl log: <message>\n" on stderr; returns 2.
+priv fn fail_(f: [u8], args: [awl.buf.Arg]) -> u8 needs { awl.os.Os } { awl.zig.never() }
+
+// zig: log.zig:1312-1327. "today", "yesterday" or YYYY-MM-DD: the UTC seconds at which that
+// local day starts and ends.
+priv fn day_range(z: Zone, w: [u8], now: i64) -> Option<[i64; 2]> { awl.zig.never() }
+
+// ---- approvals across sessions (log.zig:1329-1586) ----
+
+// zig: log.zig:1368-1372. The index in `r.groups` (found or added).
+pub fn Approvals.group(mut r: Approvals, kind: [u8], key: [u8]) -> Option<u64> { awl.zig.never() }
+
+// zig: log.zig:1375-1418. Walk one session file.
+pub fn Approvals.add(mut r: Approvals, text: [u8]) { awl.zig.never() }
+
+// zig: log.zig:1420-1432. `has_tool` + `tool_name` + `tool_args`: Zig's `tool: ?*const Event`.
+pub fn Approvals.take(mut r: Approvals, p: Pending, has_tool: bool, tool_name: [u8], tool_args: [u8]) { awl.zig.never() }
+
+// zig: log.zig:1436-1457 (awl.tools.command_prefix)
+priv fn group_key(p: Pending, has_tool: bool, tool_name: [u8], tool_args: [u8]) -> GroupKey { awl.zig.never() }
+
+// zig: log.zig:1460-1468. `src/a.zig` -> `src/*.zig`; an owner.
+priv fn path_pattern(path: [u8]) -> Vec<u8> { awl.zig.never() }
+
+// zig: log.zig:1470-1477
+priv fn url_host(s: [u8]) -> Option<[u8]> { awl.zig.never() }
+
+// zig: log.zig:1479-1484
+priv fn call_line(e: Event) -> Vec<u8> { awl.zig.never() }
+
+// zig: log.zig:1486-1492 (sorts `waits`)
+priv fn median_ms(mut waits: [u64]) -> Option<u64> { awl.zig.never() }
+
+// zig: log.zig:1494-1499. kind ascending, n descending, key ascending.
+priv fn less_group(x: Group, y: Group) -> bool { awl.zig.never() }
+
+// zig: log.zig:1502-1539. The three sections of `awl log --approvals` (sorts `r.groups`).
+pub fn print_approvals(mut o: awl.buf.Buf, mut r: Approvals) { awl.zig.never() }
+
+// zig: log.zig:1541-1545
+priv fn is_dir(p: [u8]) -> bool needs { awl.os.Os } { awl.zig.never() }
+
+// zig: log.zig:1547-1586
+priv fn show_approvals(mut a: awl.app.App, mut o: awl.buf.Buf, folder: [u8], f: Filter) -> u8 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}
+
+// ---- the command (log.zig:1588-1819) ----
+
+// zig: log.zig:1588-1768. `argv`: the arguments after "log". The exit code (0 or 2).
+pub fn main(mut a: awl.app.App, argv: [Vec<u8>]) -> u8 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    2
+}
+
+// zig: log.zig:1770-1819. One session as a timeline (or as JSON lines).
+priv fn show(mut a: awl.app.App, mut o: awl.buf.Buf, nm: [u8], p: [u8], file: File, opts: Opts, json: bool) -> u8 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.zig.never()
+}

@@ -1,0 +1,31 @@
+/// awl.tools, tests of unit 9 (src/tools_spawn.blood). SKELETON: the unit's body porter
+/// replaces the smoke test below with the ported Zig tests, same titles, in this order:
+///   "spawn returns when the command exits even if a background job holds the pipe" (zig 4845-4855)
+///   "spawn: a server started with & keeps its output: it goes on in the log, and the job ends with it" (zig 4857-4877)
+///   "spawn: bash output is cut on whole lines, with line numbers, and progress frames collapse" (zig 4879-4904)
+///   "spawn: progress frames collapse in the tail too, so they do not push real lines out of it" (zig 4914-4934)
+///   "spawn: held output has 16 places of its own; killJobs stops what holds it" (zig 4963-4985)
+///   "spawn: a drainer does not keep awl's own output open after awl dies" (zig 4987-5019)
+///   "spawn: output, exit code, truncation, timeout kills grandchild" (zig 5021-5047)
+///   "spawn: a key cut in two at the kept head or tail goes with the cut" (zig 5049-5062)
+///   "spawn: a color code cut in two by the omission, and a key in color cut, hide no key" (zig 5077-5098)
+///   "spawn: the rest of a private key whose start the omission cut goes too" (zig 5100-5116)
+/// plus what CONVENTIONS section 12 asks (ring_put / kept_tail over a wrap, shape's every marker).
+/// Shared helpers: src/tools_shared_tests.blood (`test_keys`, `leaks`, `proc_alive`, `gone_soon`).
+namespace awl.tools
+
+test "skeleton: unit 9 (tools_spawn.blood) compiles" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        let tn: u64 = 0
+        let dropped: u64 = 0
+        ring_put(mut a, 'x', mut tn, mut dropped, 16)
+        let _ = try spawn(mut a, awl.sys.Args.of(["/bin/true"]), 1000, mut out, .bash, false, .None)
+        let s = Sub.init()
+        let _ = try spawn(mut a, awl.sys.Args.new(), sub_ms, mut out, .agent, false, .Some(s.clone()))
+        assert s.fd == -1
+        let _ = kept_tail(mut a, 0, 16)
+        shape(mut a, mut out, 0, 0, 16, 0, 0, 0, "")
+    }
+}

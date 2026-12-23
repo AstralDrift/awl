@@ -1,0 +1,131 @@
+/// awl.tools, unit 4: the working directory, guarded paths, network and MCP approval, fetch,
+/// the sandbox's state, bad arguments and argument aliases (zig: tools.zig:1375-2018).
+/// SKELETON: every `// STUB` body is to be ported. Types, State and what differs from Zig: the
+/// header of src/tools.blood.
+///
+/// For the porter:
+/// - `out: ?*Buf` is `mut out, have_out: bool`; a caller with none passes a scratch buffer:
+///   `let o = awl.buf.Buf.init(0); sweep_guarded(mut a, mut o, false, git)`.
+/// - guarded / network_approved / mcp_approved: `const f = ask orelse {..}` is
+///   `let h = a.tools.ask; if h == .None { .. }`; the `defer { asking_once = false; ask_why = "" }`
+///   must also run when ask_for's hook returns `.cancel` (the function then fails `.Cancel`).
+/// - fetch: awl.http's signatures are pinned in CONVENTIONS 5.5 (`Response.init(fd)`,
+///   `r.read_head(mut a)`, `r.body(mut a)`); `http.idle_ms` is `a.http.idle_ms`, restored on every
+///   exit; `log_seq` is `a.tools.log_seq`. The two `ub` buffers become one owned `url: Vec<u8>`.
+/// - bad_args: `sc0.ptr == schema_advisor_a.ptr` is "this is the fifth entry of the list";
+///   `Keys.next(mut k, s)` returns the key's span in `s`. `std.json.validate` is `awl.js.validate`.
+/// - sweep_guarded: `sandbox.guarded` / `sandbox.changed` and awl.sandbox.sweep_guarded's
+///   out-lists are as awl.sandbox's skeleton types them.
+/// - not_locked: `std.hash.Wyhash.hash(0, why)` is `awl.zig.wyhash(0, why)`.
+namespace awl.tools
+
+/// getcwd, or "." (Zig: a static buffer).
+// zig: tools.zig:1380-1386
+priv fn workdir() -> Vec<u8> needs { awl.os.Os } { Vec.new() } // STUB
+
+/// write/edit outside what the sandbox allows: refuse, and say what is writable.
+// zig: tools.zig:1389-1403
+priv fn outside(mut a: awl.app.App, path: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// Print into `out` and, with a newline, into `a.tools.notes`.
+// zig: tools.zig:1406-1410
+pub fn tell(mut a: awl.app.App, mut out: awl.buf.Buf, fmt: [u8], args: [awl.buf.Arg]) {
+    out.print(fmt, args)
+    a.tools.notes.print(fmt, args)
+    a.tools.notes.byte('\n')
+}
+
+/// After every tool call: a guarded path a command created is moved aside. true: one was there.
+// zig: tools.zig:1414-1445
+pub fn sweep_guarded(mut a: awl.app.App, mut out: awl.buf.Buf, have_out: bool, git: bool) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// Did the command fail on a guarded path?
+// zig: tools.zig:1449-1460
+priv fn blocked_guarded(a: awl.app.App, text: [u8]) -> bool { false } // STUB
+
+/// One plain git invocation: safe to quote back as a command to run outside the sandbox.
+// zig: tools.zig:1464-1469
+priv fn simple_git(cmd: [u8]) -> bool { false } // STUB
+
+// zig: tools.zig:1473-1483
+priv fn guarded_hint(mut a: awl.app.App, mut out: awl.buf.Buf, cmd: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// write/edit to the project's .git, AGENTS.md or .agents: the user says yes every time.
+/// true: refused, and `out` says why.
+// zig: tools.zig:1490-1523
+priv fn guarded(mut a: awl.app.App, name: [u8], path: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// A command that wants the network: the user approves this one call, in every mode but full.
+// zig: tools.zig:1535-1564
+priv fn network_approved(mut a: awl.app.App, name: [u8], cmd: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// An MCP server's tool: each call is asked about, in every mode but Full access.
+// zig: tools.zig:1570-1600
+priv fn mcp_approved(mut a: awl.app.App, name: [u8], args: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// fetch: GET `url0`, following up to 5 redirects; the body is saved under /tmp and shown as
+/// read shows that file.
+// zig: tools.zig:1606-1676
+priv fn fetch(mut a: awl.app.App, url0: [u8], mut out: awl.buf.Buf, any_site: bool) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// "scheme://host[:port]" of an absolute URL (a sub-slice of `url`), or empty.
+// zig: tools.zig:1679-1682
+priv fn origin(url: [u8]) -> [u8] { url[0..0] } // STUB
+
+/// May fetch follow a redirect from what was asked for (`first`) to `next`?
+// zig: tools.zig:1686-1690
+priv fn redirect_ok(first: [u8], next: [u8], any_site: bool) -> bool { false } // STUB
+
+/// awl.tls's `detail` (an owner: it goes into a `mut a` call).
+// zig: tools.zig:1692-1694
+priv fn tls_detail(a: awl.app.App) -> Vec<u8> { a.tls.detail.clone() }
+
+// zig: tools.zig:1696-1699
+priv fn fetch_err(mut out: awl.buf.Buf, url: [u8], why: [u8]) -> bool {
+    out.print("not fetched: {s}: {s}", [.S(url), .S(why)])
+    false
+}
+
+/// HTML as plain text: tags dropped, script, style and comments dropped, whitespace collapsed
+/// outside <pre>, the common entities decoded.
+// zig: tools.zig:1703-1755
+priv fn html_text(s: [u8], mut out: awl.buf.Buf) {} // STUB
+
+/// The character an entity at the start of `s` stands for, and the entity's length.
+// zig: tools.zig:1758-1766
+priv fn entity(s: [u8]) -> Option<Entity> { .None } // STUB
+
+/// A command or job killed: say so when it was the sandbox's watcher.
+// zig: tools.zig:1779-1795
+priv fn hide_stopped(mut a: awl.app.App, mut out: awl.buf.Buf, have_out: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: tools.zig:1797-1799
+priv fn terminal_note(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: tools.zig:1802-1806
+priv fn replaced_note(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// awl's settings cannot be kept from commands. Always false.
+// zig: tools.zig:1813-1820
+priv fn not_locked(mut a: awl.app.App, mut out: awl.buf.Buf, what: [u8], why: [u8]) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
+// zig: tools.zig:1823-1856
+priv fn sandbox_ready(mut a: awl.app.App, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// Say what is wrong so the model can fix the call in one step. Returns a clone of `r`.
+// zig: tools.zig:1858-1925
+priv fn bad_args(mut a: awl.app.App, mut out: awl.buf.Buf, name: [u8], args: [u8], mut r: Result) -> Result needs { awl.os.Os } { awl.app.clobber(mut a); r.clone() } // STUB
+
+/// The next key of the JSON object that `s` starts with, as a span of `s`.
+// zig: tools.zig:1932-1952
+pub fn Keys.next(mut k: Keys, s: [u8]) -> Option<awl.zig.Span> { .None } // STUB
+
+/// awl's name for another harness's argument name (`arg_aliases`).
+// zig: tools.zig:1966-1969
+priv fn awl_name(key: [u8]) -> Option<[u8]> { .None } // STUB
+
+/// `args` with other harnesses' argument names replaced by awl's own (an owner; Zig returns
+/// `args` itself when nothing changes).
+// zig: tools.zig:1971-2018
+pub fn aliased(args: [u8]) -> Vec<u8> { args.to_vec() } // STUB

@@ -1,0 +1,12 @@
+/// Tests of awl.ui, unit 4 (src/ui_md.blood). To be written by the body porter of src/ui_md.blood.
+///
+/// Zig tests to port here, in this order, same titles (ui.zig; the helpers mdAll 3475 and expectMd 3482 go here too):
+///   1708 "plainText: escape sequences whole, controls and bad bytes out, tabs to their stops"
+///   1757 "awl -p on a terminal: the reply's control bytes and C1 controls are left out, also split across pieces"
+///   1791 "putSafe drops control and C1 bytes, keeps text, newline and tab"
+///   3490 "a reply: its mark, headings, bullets, code without its fences, tables, quotes"
+///   3497 "a table's columns line up under wide characters and signs; ---: aligns right"
+///   3503 "a reply's rows end between words, a list item's later rows under its text; a long line of code never starts at the edge"
+///   3507 "markdown-lite: links, rules, task items; brackets that are not links print as typed"
+///   3517 "a wide table wraps its cells to fit; too many columns become records"
+namespace awl.ui

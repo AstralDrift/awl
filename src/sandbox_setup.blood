@@ -1,0 +1,148 @@
+/// awl.sandbox, unit 3: setup, the guarded paths and their bookkeeping, unfinished git
+/// operations, describe, unusable / probe.
+/// SKELETON: bodies are STUBS. Ports sandbox.zig:1256-1845; tests in src/sandbox_setup_tests.blood.
+/// Types, State and the rules every unit follows: the header of src/sandbox.blood.
+namespace awl.sandbox
+
+// zig: sandbox.zig:1257-1314. Reads every AWL_SANDBOX* setting, fills all lists; the order matters.
+// May exit 2. eachOp(true, null) is `each_op(mut a, true) { mut x, p, ok => }`.
+pub fn setup(mut a: awl.app.App, project_root: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1318-1325. An invalid setting: awl exits 2.
+priv fn docker_setup(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1328-1330
+priv fn docker_prepare(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1336-1339. "<sessions or /tmp>/.awl-<pid>-<name>" into `buf` (a NUL after it,
+// as awl.buf.buf_print_z); its length.
+pub fn scratch(a: awl.app.App, mut buf: [u8], name: [u8]) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:1341-1348
+priv fn own_config(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1352-1357. Where the guarded path `g` is, into `buf`; its length.
+priv fn guarded_at(a: awl.app.App, mut buf: [u8], g: [u8]) -> Option<u64> { .None }
+
+// zig: sandbox.zig:1360-1365. What the link `p` says, into `out`; .None: no link, or it does not fit.
+priv fn read_link(p: [u8], mut out: [u8]) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:1369-1376. Into `out`; its length.
+priv fn git_pointer(file: [u8], prefix: [u8], base: [u8], mut out: [u8]) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:1383-1402. The main repository's git folder, or "" (Zig wrote it into gitdir_b:
+// the caller stores the result in a.sandbox.gitdir). Calls mount.
+priv fn linked_git(mut a: awl.app.App, dotgit: [u8]) -> Vec<u8> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    Vec.new()
+}
+
+// zig: sandbox.zig:1405-1417
+priv fn is_submodule(a: awl.app.App, own: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:1421-1425
+priv fn made(a: awl.app.App, g: [u8], p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:1427-1430
+priv fn in_root(a: awl.app.App, name: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:1433-1441
+pub fn allow_guarded(mut a: awl.app.App, p: [u8]) { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1444-1462
+priv fn adopt(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1465-1468
+pub fn acting(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1471-1475
+pub fn begin(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1478-1484
+priv fn idle(a: awl.app.App) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:1489-1494
+priv fn first_kids(a: awl.app.App) -> Option<u64> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:1497-1502
+priv fn link_mounted(a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:1516-1559. After each tool call. `defer quiet = still` and
+// `defer if (n_back > 0) stop()`: stop() runs first.
+pub fn sweep_guarded(mut a: awl.app.App, busy: bool) -> Sweep needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    Sweep { moved: [], stuck: [], back: [] }
+}
+
+// zig: sandbox.zig:1563-1576
+priv fn move_aside(p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:1594-1598
+priv fn listed(words: [u8], s: [u8]) -> bool { false }
+
+// zig: sandbox.zig:1602-1649. Fills a.sandbox.op_text (op_text_cap bytes).
+priv fn op_runs(mut a: awl.app.App, d: [u8], op: [u8], record: bool) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:1651-1653
+priv fn op_hash(file: [u8], line: [u8]) -> u64 { 0 }
+
+// zig: sandbox.zig:1655-1658
+priv fn op_seen(a: awl.app.App, h: u64) -> bool { false }
+
+// zig: sandbox.zig:1662-1671
+priv fn op_line(mut a: awl.app.App, dir: [u8], file: [u8], line: [u8], record: bool) -> bool {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:1682-1686
+pub fn Trees.open(trees: [u8]) -> Option<Trees> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:1688-1702. The next folder, "<trees>/<name>" (Zig: a slice of w.nb[4600]).
+pub fn Trees.next(mut w: Trees) -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:1706-1713. `report`: Zig's `?*const fn`; null is a closure that does nothing.
+priv fn each_op(mut a: awl.app.App, record: bool, report: (mut awl.app.App, [u8], bool) -> ()) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: sandbox.zig:1715-1721
+priv fn ops_in(mut a: awl.app.App, d: [u8], record: bool, report: (mut awl.app.App, [u8], bool) -> ()) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: sandbox.zig:1726-1728. As awl ends. `report` gets each path, and whether it moved.
+pub fn sweep_ops(mut a: awl.app.App, report: (mut awl.app.App, [u8], bool) -> ()) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: sandbox.zig:1731-1740. One line for the welcome screen and the system prompt. `cap`: the
+// length of Zig's `buf` (a line that does not fit is "sandbox: on").
+pub fn describe(a: awl.app.App, cap: u64) -> Vec<u8> { Vec.new() }
+
+// zig: sandbox.zig:1746-1756. The text is cut as Zig's 600-byte static.
+pub fn unusable(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:1759-1763
+priv fn ubuntu(msg: [u8]) -> str needs { awl.os.Os } { "" }
+
+// zig: sandbox.zig:1765-1769
+priv fn ubuntu_hint(restricted: [u8], msg: [u8]) -> str { "" }
+
+// zig: sandbox.zig:1782-1840. Forks bwrap; the child sets a.sys.on_quit = .None and drains signals.
+// The text is cut as Zig's 400-byte static.
+priv fn probe(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:1843-1845
+pub fn missing_why(a: awl.app.App) -> str {
+    if a.sandbox.backend == .docker { "no sandbox: AWL_SANDBOX=docker and the docker CLI is not at /usr/bin/docker or /usr/local/bin/docker (install Docker, or AWL_SANDBOX=off)" } else { "no sandbox: install bubblewrap to let the model run commands (or AWL_SANDBOX=off)" }
+}

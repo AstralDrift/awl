@@ -1,0 +1,63 @@
+/// awl.agent, unit "compact": SKELETON of agent.zig:2767-3211. What happens when the context
+/// fills up: the reset note (fresh mode) or a model-written summary (compact mode), the user's
+/// messages it keeps (Said), the progress it names. Types (CtxMode, Said), the texts
+/// (compact_instructions, reset_note, said_open, said_close) and State are in src/agent.blood.
+/// Tests: src/agent_compact_tests.blood.
+///
+/// Zig's FixedBufferAllocator (`region`, `fba`) is gone: `awl.session.Json.parse(line)` returns
+/// owners. compact rebuilds `msgs`, `offs` and `recs` from copies, as Zig does.
+namespace awl.agent
+
+/// One message as plain text for the summary request: "[User]: …", "[Assistant]: …",
+/// "[Assistant tool calls]: name(args)", "[Tool result]: …". Long parts are cut.
+// zig: agent.zig:2787-2814  (awl.session.Json.parse)
+priv fn serialize(json: [u8], mut w: awl.buf.Buf) {} // STUB
+
+/// Content for the summary transcript, with our turn labels defused.
+// zig: agent.zig:2819-2836
+priv fn add_text(mut w: awl.buf.Buf, s: [u8]) {} // STUB
+
+/// The prompt is at or past the reset point.
+// zig: agent.zig:2856-2858
+priv fn over_reset(s: State) -> bool { s.ctx_limit > 0 && s.ctx_tokens * 100 >= s.ctx_limit * s.reset_at }
+
+/// Message `i` of the kept user messages (0: the newest).
+// zig: agent.zig:2879-2881
+pub fn Said.at(w: Said, i: u64) -> [u8] { awl.zig.b("") } // STUB
+
+// zig: agent.zig:2883-2893
+pub fn Said.add(mut w: Said, s: [u8]) {} // STUB
+
+// zig: agent.zig:2895-2898
+pub fn Said.clear(mut w: Said) {
+    w.b.reset()
+    w.n = 0
+}
+
+/// `s`, or its start and its end around a note of what is left out: at most `max` bytes (128 or
+/// more), whole characters.
+// zig: agent.zig:2905-2915
+priv fn clip_middle(mut w: awl.buf.Buf, s: [u8], max: u64) {} // STUB
+
+// zig: agent.zig:2936-2939
+priv fn hold(mut b: awl.buf.Buf, s: [u8]) {
+    b.reset()
+    b.add(s)
+}
+
+/// The reset note's progress, from the session's own state (no model request): the files changed,
+/// and the model's newest words among the dropped messages. Writes a.agent.changed_now.
+/// `text` is not a place of `a`.
+// zig: agent.zig:2944-2972  (a.tools.files_read / files_changed, awl.tools.changed_here, PathSet.note / list,
+// message, awl.session.Json.parse, defuse)
+priv fn progress(mut a: awl.app.App, mut text: awl.buf.Buf, k: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The model's words go into a user-role note: the note's own markers in them lose their first character.
+// zig: agent.zig:2976-2993  (awl.tools.todo_marker)
+priv fn defuse(mut w: awl.buf.Buf, s: [u8]) {} // STUB
+
+/// When the prompt is still over the reset point after elision (or the server said it is too long:
+/// `force`), start a fresh context, or in compact mode replace the old messages by a summary.
+// zig: agent.zig:3009-3211  (over_reset, serialize, stream_retrying, is_checklist, hold, msg_est, Said, progress,
+// awl.image.strip, prompt_record, awl.session.record_json / event, recount_images, awl.reads.clear, awl.ui.note)
+priv fn compact(mut a: awl.app.App, force: bool) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB

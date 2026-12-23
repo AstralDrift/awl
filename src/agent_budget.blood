@@ -1,0 +1,87 @@
+/// awl.agent, unit "budget": SKELETON of agent.zig:973-1152 and 1690-1926. The run's deadline
+/// (AWL_DEADLINE), its token budget (AWL_BUDGET_TOKENS) and the budget line every tool result ends
+/// with. Types and State are in src/agent.blood. Tests: src/agent_budget_tests.blood.
+namespace awl.agent
+
+/// Time left before the run's steps stop (AWL_DEADLINE), in ms; .None with no deadline.
+// zig: agent.zig:994-997
+pub fn time_left_ms(a: awl.app.App) -> Option<u64> needs { awl.os.Os } { .None } // STUB
+
+/// The run's stop point in Unix seconds (rounded down), for a subagent's AWL_DEADLINE.
+// zig: agent.zig:1000-1003
+pub fn stop_wall(a: awl.app.App) -> Option<u64> needs { awl.os.Os } { .None } // STUB
+
+// zig: agent.zig:1005-1007
+priv fn past_stop(a: awl.app.App) -> bool needs { awl.os.Os } { false } // STUB
+
+/// Set the run's deadline from AWL_DEADLINE at its start (`t0`). The reserve: a tenth of it, at most 60 s.
+// zig: agent.zig:1010-1028
+priv fn start_deadline(mut a: awl.app.App, t0: u64) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// AWL_PRICE: "in,cached,out", each a decimal number of dollars; .None when it is not that.
+// zig: agent.zig:1049-1059  (awl.fmt.parse_float)
+pub fn parse_price(s: [u8]) -> Option<[f64; 3]> { .None } // STUB
+
+/// Tokens this run has used: every request's, its report's, retries' and subagents' too.
+// zig: agent.zig:1071-1074
+pub fn budget_used(a: awl.app.App) -> u64 {
+    let u = a.agent.token_use.since(a.agent.run_use0)
+    u.input + u.output
+}
+
+// zig: agent.zig:1076-1078
+priv fn budget_left(s: State) -> u64 {
+    let u = s.token_use.since(s.run_use0)
+    s.run_budget.saturating_sub(u.input + u.output).saturating_sub(s.granted)
+}
+
+/// The most tokens a prompt of `bytes` is taken to have: bytes / 3, or the rate the server last counted when higher.
+// zig: agent.zig:1081-1083
+priv fn prompt_est(s: State, bytes: u64) -> u64 { std.num.max(bytes / 3, bytes * s.seen_tokens / s.seen_bytes) + 1 }
+
+/// Bytes the final report's request would have now, with the note that asks for it.
+// zig: agent.zig:1086-1090  (est_bytes, awl.image.seen_count / est_bytes, a.tools.files_changed)
+priv fn report_bytes(a: awl.app.App) -> u64 { 0 } // STUB
+
+/// What the run keeps back while it still works: the final report's request after one more step's results.
+// zig: agent.zig:1093-1095
+priv fn reserve(a: awl.app.App) -> u64 { prompt_est(a.agent, report_bytes(a)) + step_results + report_out }
+
+/// The largest max_tokens a request of `sent` bytes may have so that it, and the final report after
+/// it, fit in the budget; .None when it may not be sent.
+// zig: agent.zig:1100-1108
+priv fn budget_room(a: awl.app.App, sent: u64) -> Option<u64> { .None } // STUB
+
+/// A subagent's share, as its own AWL_BUDGET_TOKENS. 0 with no budget.
+// zig: agent.zig:1112-1115
+pub fn sub_share(a: awl.app.App, k: u64) -> u64 { 0 } // STUB
+
+/// Cut a tool result that would leave no room for the final report (`calls`: results still to come,
+/// this one included). `o` is not a place of `a`.
+// zig: agent.zig:1119-1139
+priv fn cut_result(a: awl.app.App, mut o: awl.buf.Buf, calls: u64) {} // STUB
+
+/// Once, on a tool result: the budget's wrap-up note, as the deadline's.
+// zig: agent.zig:1142-1152  (short, awl.ui.note)
+priv fn wrap_budget(mut a: awl.app.App, mut o: awl.buf.Buf) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Every tool result ends with the time this run has taken and the context used:
+/// "[time 3m12s, context 48k of 180k]"; with AWL_DEADLINE, AWL_BUDGET_TOKENS or AWL_METER=full more.
+/// `o` is not a place of `s`.
+// zig: agent.zig:1694-1711
+priv fn budget(s: State, mut o: awl.buf.Buf, ns: u64) {} // STUB
+
+// zig: agent.zig:1713-1728
+priv fn meter_tokens(s: State, mut o: awl.buf.Buf, u: Usage) {} // STUB
+
+/// `tokens`, with millions as "1.2M" (rounded down) and "3M". Into `b`; the length.
+// zig: agent.zig:1731-1735
+priv fn short(n: u64, mut b: [u8]) -> u64 { 0 } // STUB
+
+/// "7s", "3m12s", "1h02m"; `whole`: a limit, "15m" and "2h" without the zero part. Into `b`; the length.
+// zig: agent.zig:1738-1741
+priv fn dur(mut b: [u8], s: u64, whole: bool) -> u64 { 0 } // STUB
+
+/// Into `b`; the length.
+// zig: agent.zig:1743-1745
+priv fn tokens(n: u64, mut b: [u8]) -> u64 { 0 } // STUB

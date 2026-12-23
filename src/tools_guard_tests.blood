@@ -1,0 +1,52 @@
+/// awl.tools, tests of unit 4 (src/tools_guard.blood). SKELETON: the unit's body porter
+/// replaces the smoke test below with the ported Zig tests, same titles, in this order:
+///   "htmlText keeps the words, drops the markup" (zig 1768-1775)
+///   "bad tool arguments say what is wrong" (zig 4520-4541)
+///   "other harnesses' argument names work as awl's own" (zig 4543-4576)
+///   "fetch: a redirect to another site is not followed unless the network runs without asking" (zig 5255-5266)
+/// plus what CONVENTIONS section 12 asks (Keys.next, entity, origin, simple_git, tell, every
+/// format string of the approval and sandbox messages).
+/// Shared helpers: src/tools_shared_tests.blood.
+namespace awl.tools
+
+test "skeleton: unit 4 (tools_guard.blood) compiles" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        let _ = workdir()
+        let _ = outside(mut a, "x", mut out)
+        tell(mut a, mut out, "[{s} {d}]", [.S("x"), .U(2)])
+        assert out.items().eq(b"[x 2]")
+        assert a.tools.notes.items().eq(b"[x 2]\n")
+        out.reset()
+        let _ = sweep_guarded(mut a, mut out, false, false)
+        let _ = blocked_guarded(a, "x")
+        let _ = simple_git("git status")
+        guarded_hint(mut a, mut out, "git status")
+        let _ = try guarded(mut a, "write", "x", mut out)
+        let _ = try network_approved(mut a, "bash", "curl x", mut out)
+        let _ = try mcp_approved(mut a, "s__t", "{}", mut out)
+        let _ = try fetch(mut a, "http://x/", mut out, false)
+        let _ = origin("http://x/y")
+        let _ = redirect_ok("http://x/", "http://x/y", false)
+        a.tls.detail = b"why".to_vec()
+        assert awl.zig.eql(tls_detail(a), "why")
+        assert !fetch_err(mut out, "u", "w")
+        assert out.items().eq(b"not fetched: u: w")
+        html_text("<p>x</p>", mut out)
+        let _ = entity("&amp;")
+        hide_stopped(mut a, mut out, true)
+        terminal_note(mut a)
+        replaced_note(mut a)
+        let _ = not_locked(mut a, mut out, "run", "why")
+        let _ = sandbox_ready(mut a, mut out)
+        let r = Result.init(true)
+        r.summary = b"s".to_vec()
+        let r2 = bad_args(mut a, mut out, "read", "{}", mut r)
+        assert awl.zig.eql(r2.summary, "s")
+        let k = Keys {}
+        let _ = k.next("{\"a\":1}")
+        let _ = awl_name("file_path")
+        assert awl.zig.eql(aliased("{}"), "{}")
+    }
+}

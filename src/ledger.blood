@@ -1,6 +1,78 @@
-/// awl.ledger: STUB. The port of src/ledger.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.ledger: one-row "ledger" lines for tool calls. Port of src/ledger.zig.
+/// SKELETON (sk-log): types and constants are final, function bodies are STUBS (each names its
+/// Zig lines; the `pub` ones return a typed default so that callers' tests run, the private ones trap).
+/// One unit: ledger.zig:1-180, tests in src/ledger_tests.blood.
+///
+/// Parameter style: the module has no state of its own. `row` and `sgr` read the look state
+/// through `awl.look.on(a, ..)`, so they take `a: awl.app.App` (read-only); the rest is pure.
+/// Changed from Zig:
+/// - `Row` and `Part` hold views; `Row.result` is a `Vec<Part>` (CONVENTIONS 4.2).
+/// - `clock` / `secs` fill `b` and return the LENGTH (Zig: the filled slice).
+/// - `first_line` returns the named struct `FirstLine` (Zig: an anonymous tuple).
+/// - `matter` fills `out` and returns how many (Zig: `out[0..n]`).
 namespace awl.ledger
+
+pub const margin: u64 = 3
+pub const quote: u64 = 5
+pub const object: u64 = 12
+pub const time_cols: u64 = 7
+pub const near: u64 = 80
+
+pub struct Part {
+    pub s: [u8]
+    pub role: awl.look.Role = .quiet
+    pub bold: bool = false
+}
+
+pub struct Row {
+    pub mark: [u8] = "·"
+    pub role: awl.look.Role = .quiet
+    pub verb: [u8] = ""
+    pub text: [u8] = ""
+    pub text_role: awl.look.Role = .text
+    pub italic: bool = false
+    pub more: [u8] = ""
+    pub result: Vec<Part> = []
+    pub ms: Option<u64> = .None
+    pub clock: bool = false
+    pub keep: bool = false
+    pub color: bool = true
+}
+
+/// What `first_line` returns: the first line, and how many more lines follow.
+pub struct FirstLine {
+    pub line: [u8]
+    pub more: u64
+}
 
 pub struct State {}
 pub fn new_state() -> State { State {} }
+
+// zig: ledger.zig:12-14
+pub fn measure(w: u64) -> u64 { std.num.min(w.saturating_sub(1), 103) }
+
+// zig: ledger.zig:32-34
+priv fn sgr(a: awl.app.App, mut b: awl.buf.Buf, r: Row, role: awl.look.Role, st: awl.look.Style) {
+    awl.zig.never()
+}
+
+// zig: ledger.zig:36-83
+pub fn row(a: awl.app.App, mut b: awl.buf.Buf, r: Row, w: u64) {}
+
+// zig: ledger.zig:85-88. Fills `b`, returns the length (0: nothing).
+pub fn clock(mut b: [u8], s: u64) -> u64 { 0 }
+
+// zig: ledger.zig:90-96. Fills `b`, returns the length (0: nothing).
+pub fn secs(mut b: [u8], ms: u64) -> u64 { 0 }
+
+// zig: ledger.zig:98-102
+pub fn first_line(s0: [u8]) -> FirstLine { FirstLine { line: s0, more: 0 } }
+
+// zig: ledger.zig:104-109
+pub fn is_search(cmd: [u8]) -> bool { false }
+
+// zig: ledger.zig:111-117
+priv fn names(l: [u8]) -> bool { awl.zig.never() }
+
+// zig: ledger.zig:119-145. Fills `out`, returns how many entries are set.
+pub fn matter(body: [u8], mut out: [u64; 6]) -> u64 { 0 }

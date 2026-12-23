@@ -1,8 +1,23 @@
-/// awl.main: the entry point (Zig: src/main.zig).
+/// awl.main: the entry point (Zig: src/main.zig). One unit: main.zig:1-686; tests in
+/// src/main_tests.blood (main.zig has no test of its own: its `test { _ = @import(..) }` block
+/// only pulls the other files in).
 ///
 /// PORT STATUS: the command line is read as Zig's main reads it, and `--version`, `-h`/`--help`
-/// and the usage errors behave as in Zig. Everything after the argument loop (`run`) is still to
-/// be ported, as are the subcommands (log, quota, sandbox-hold, sandbox-exec).
+/// and the usage errors behave as in Zig (`real_main`). Everything after the argument loop is
+/// `run` (main.zig:239-470), a STUB, as are the functions under "SKELETON" below and the
+/// subcommand dispatch (log, quota, sandbox-hold, sandbox-exec: main.zig:162-169).
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - Zig's `main` is `main` (the one `provide`) + `real_main` (arguments) + `run` (the rest); the
+///   argument loop's locals are the struct `Args`.
+/// - `shortPanic` (main.zig:25-31) has no port: traps and awl.sys.panic go through src/shim.c
+///   and awl.sys.term_guard (CONVENTIONS section 9).
+/// - `num(comptime name, comptime T, default)` is `num(mut a, name, max, default)` with `max` the
+///   largest value of T (`std.u32.MAX.to_u64()`, `std.u64.MAX`).
+/// - `die` and `noModel` are noreturn: `die(..)` typed `()`, plus `die_as<T>` / `no_model_as<T>`
+///   where Zig uses them as values (`catch die(..)`, `orelse noModel(..)`).
+/// - advisorSettings' local `getenv` is `advisor_getenv` (an owner: it is stored in a.tools.advisor).
+/// - `gateway_key(a, mut buf)` fills `buf` and returns the length.
 namespace awl.main
 
 pub const version: str = awl.build_options.version
@@ -204,19 +219,79 @@ pub fn real_main(mut a: awl.app.App) -> u8 needs { awl.os.Os } {
     run(mut a, move x)
 }
 
-/// TODO(port): the rest of Zig's `main` (from `var stdin_b = Buf.init(1 << 30)` on).
+// zig: main.zig:239-470, the rest of Zig's `main` (from `var stdin_b = Buf.init(1 << 30)` on). STUB.
 priv fn run(mut a: awl.app.App, move x: Args) -> u8 needs { awl.os.Os } {
+    awl.app.clobber(mut a)
     awl.sys.setup_signals(mut a)
     awl.sys.show(awl.sys.stderr, "awl: this build is the Blood port in progress: only --version and -h work yet\n")
     70
 }
 
+// ---- SKELETON: stubs with their final signatures ----
+
+// zig: main.zig:117-120. A numeric setting: unset gives `default`; anything but a whole number
+// (or one over `max`, the largest value of Zig's T) is exit 2 through `die`.
+priv fn num(mut a: awl.app.App, name: [u8], max: u64, default: u64) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); default }
+
+// zig: main.zig:124-129, advisorSettings' local `getenv`: a blank value is unset. An owner.
+priv fn advisor_getenv(a: awl.app.App, name: [u8]) -> Option<Vec<u8>> { .None }
+
+// zig: main.zig:123-139. Writes a.tools.advisor; awl.http.parse_url writes a.http.
+priv fn advisor_settings(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: main.zig:141-145. noreturn: ui.err, summary.write(.error_, 2, ..), exit 2.
+priv fn die(mut a: awl.app.App, f: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.sys.exit(2)
+}
+
+// `die` in expression position (Zig: `catch die(..)`, `orelse die(..)`).
+priv fn die_as<T>(mut a: awl.app.App, f: [u8], args: [awl.buf.Arg]) -> T needs { awl.os.Os } {
+    die(mut a, f, args)
+    awl.sys.exit_as(2)
+}
+
+// zig: main.zig:478-487
+priv fn trust_project(mut a: awl.app.App, root: [u8], cwd: [u8], flag: bool, ask: bool) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: main.zig:489-512
+priv fn trust_existing(mut a: awl.app.App, root: [u8], na: u64, ask: bool) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: main.zig:518-550. Before the TUI takes the terminal: a plain line read. No state.
+priv fn ask_trust(root: [u8], n: u64, np: u64, na: u64, trust_path: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: main.zig:554-578. Sets a.tools.ask = .AgentsBgAsk, a.agent.steer = .AgentsBgSteer.
+priv fn background(mut a: awl.app.App, prompt: [u8]) -> u8 needs { awl.os.Os } { awl.app.clobber(mut a); 1 }
+
+// zig: main.zig:581-605. Reads a.ui.reply, a.session.path, a.agent, a.summary.
+priv fn json_result(a: awl.app.App, o: awl.agent.Outcome, t0: u64) needs { awl.os.Os } {}
+
+// zig: main.zig:612-623. Returns only when the run may go on; else exit 2.
+priv fn sandbox_gate(mut a: awl.app.App, json: bool) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: main.zig:625-631. noreturn (it ends in `die`).
+priv fn no_model(mut a: awl.app.App, no_server: bool) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    awl.sys.exit(2)
+}
+
+// `no_model` in expression position (Zig: `orelse noModel(no_server)`).
+priv fn no_model_as<T>(mut a: awl.app.App, no_server: bool) -> T needs { awl.os.Os } {
+    no_model(mut a, no_server)
+    awl.sys.exit_as(2)
+}
+
+// zig: main.zig:639-645. Omarchy Local AI's gateway key into `buf`; the length.
+priv fn gateway_key(a: awl.app.App, mut buf: [u8]) -> Option<u64> needs { awl.os.Os } { .None }
+
 // Hook targets (awl.hooks).
 
-/// session.on_lost. TODO(port): ui.note(...) as in Zig's notSaved.
-pub fn not_saved(mut a: awl.app.App) needs { awl.os.Os } {}
+// zig: main.zig:33-35. session.on_lost (awl.hooks.SessionLost.MainNotSaved). STUB: ui.note(..).
+pub fn not_saved(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
 
-/// sys.settle while main waits for the model server. TODO(port): names agent.cfg.url.host.
+// zig: main.zig:633-636. sys.settle while main waits for the model server
+// (awl.hooks.Settle.MainSlowServer). STUB: names a.agent.cfg.url.host on stderr.
 pub fn slow_server(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
     a.sys.settle_at = 0
 }

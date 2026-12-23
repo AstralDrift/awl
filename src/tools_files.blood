@@ -1,0 +1,93 @@
+/// awl.tools, unit 5: error text, path hints, read (text, images, PDF), write, todo
+/// (zig: tools.zig:2020-2561). SKELETON: every `// STUB` body is to be ported. Types, State and
+/// what differs from Zig: the header of src/tools.blood.
+///
+/// For the porter:
+/// - `Map` owns the file's bytes: map_file opens (O_CLOEXEC | O_NONBLOCK), statx (IsDir,
+///   NotRegular), checks the sandbox rule on the opened file (`awl.sandbox.fd_path`, `hidden`,
+///   `a.sandbox.enforce`), then reads `st.size` bytes (pread loop) instead of mmap.
+/// - err_msg's `else => @tagName(sys.last_errno)` is `awl.os.errno_name(awl.sys.last_errno())`.
+/// - show_lines: `redact.Keys{ .s = b }` is awl.redact's `Keys` (`k.cut(on, lo, hi)`, `keys_mark`);
+///   `it.index == null` (the last piece of the split) is "the span ends at b.len()"; the line's
+///   offset `lo` is the span's start. It ends in `tell(mut a, mut out, ..)`: `b` must not be a
+///   view into `a`.
+/// - read_image / read_pdf: awl.image (`a.image.vision`, `no_vision`, `listed`, `unsure`,
+///   `max_bytes`, `max_images`, `attach`, `capture`, `seen_count`).
+/// - write is handed to awl.undo as its writer (tools.blood: undo_last / undo_from) and to
+///   nobody else outside this module; `parts` is a list of views.
+/// - path_hint / find_under read directories with `awl.os.L.getdents64` and the `dirent_*`
+///   helpers of awl.os; `pb` is a `[u8; 2048]` of the caller, find_under returns the length of
+///   the path it wrote there.
+/// - The const `pdf_pages` of Zig is `pdf_pages_max`.
+namespace awl.tools
+
+/// `what path: why` into `out`, with a did-you-mean for a missing path. Always false.
+// zig: tools.zig:2020-2035
+priv fn err_msg(mut a: awl.app.App, mut out: awl.buf.Buf, what: [u8], path: [u8], e: awl.err.E) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// A path that does not exist: say what was probably meant. False when there is nothing to say.
+// zig: tools.zig:2042-2112
+pub fn path_hint(a: awl.app.App, mut out: awl.buf.Buf, path: [u8]) -> bool needs { awl.os.Os } { false } // STUB
+
+/// Depth-first search below `pb[0..n]` (a folder) for a subfolder `f` with `f/miss` existing;
+/// leaves that path in `pb` and returns its length.
+// zig: tools.zig:2116-2137
+priv fn find_under(a: awl.app.App, mut pb: [u8], n: u64, miss: [u8], depth: u8, mut budget: u64) -> Option<u64> needs { awl.os.Os } { .None } // STUB
+
+/// Absolute paths a command reported missing, at most 2, each with a hint.
+// zig: tools.zig:2140-2167
+priv fn missing_hints(a: awl.app.App, mut out: awl.buf.Buf, base: u64) needs { awl.os.Os } {} // STUB
+
+/// The bytes of a regular file the sandbox rules allow (errors: NotFound, Access, IsDir,
+/// NotRegular, Hidden, Sys).
+// zig: tools.zig:2176-2192
+priv fn map_file(a: awl.app.App, path: [u8]) -> Map needs { awl.os.Os } fails { awl.err.Err } { Map { bytes: [] } } // STUB
+
+/// The read tool. `see`: an image (or a scanned PDF's pages) goes to the model.
+// zig: tools.zig:2200-2225
+priv fn read(mut a: awl.app.App, path: [u8], offset: u64, limit: Option<u64>, mut out: awl.buf.Buf, see: bool) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// A line as read shows it, at most 2000 bytes of it. `on`: `a.redact.on`.
+// zig: tools.zig:2228-2233
+priv fn add_line(on: bool, mut out: awl.buf.Buf, line: [u8]) {} // STUB
+
+/// Lines `offset`.. of text `b`, numbered, as `read` shows them (see read_budget).
+// zig: tools.zig:2236-2291
+priv fn show_lines(mut a: awl.app.App, b: [u8], offset: u64, limit: Option<u64>, mut out: awl.buf.Buf) -> bool { awl.app.clobber(mut a); false } // STUB
+
+/// An image file goes to the model in the user message after this step's results.
+// zig: tools.zig:2294-2315
+priv fn read_image(mut a: awl.app.App, path: [u8], mime: [u8], b: [u8], mut out: awl.buf.Buf, see: bool) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// A PDF: its text (pdftotext), or its pages as images (pdftoppm) when it has none.
+// zig: tools.zig:2326-2405
+priv fn read_pdf(mut a: awl.app.App, path: [u8], b: [u8], offset: u64, limit: Option<u64>, mut out: awl.buf.Buf, see: bool) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// A poppler tool on the PDF (`fd`), in the sandbox when it is on, 30 s at most.
+// zig: tools.zig:2408-2413
+priv fn pdf_run(mut a: awl.app.App, argv: awl.sys.Args, fd: i32, mut into: awl.buf.Buf, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// The PDF's bytes in a memfd for poppler's stdin.
+// zig: tools.zig:2417-2427
+priv fn pdf_fd(b: [u8]) -> Option<i32> needs { awl.os.Os } { .None } // STUB
+
+/// pdftotext's output with a `--- page N ---` line where each page starts, into `out`.
+/// Returns the page count.
+// zig: tools.zig:2431-2442
+priv fn pdf_pages(raw: [u8], mut out: awl.buf.Buf) -> u64 { 0 } // STUB
+
+/// Too little text for its pages: a scan.
+// zig: tools.zig:2445-2449
+priv fn scanned(raw: [u8], pages: u64) -> bool { false } // STUB
+
+/// The folders above `path` (resolved), made one inside the other and never through a link.
+// zig: tools.zig:2454-2469
+priv fn mkdirs(path: [u8]) needs { awl.os.Os } {} // STUB
+
+/// Atomic write: temp file in the same directory, then rename over the target.
+// zig: tools.zig:2476-2526
+priv fn write(mut a: awl.app.App, path: [u8], parts: [[u8]], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// The todo tool: the checklist into `out`.
+// zig: tools.zig:2537-2561
+priv fn todo(items: [TodoItem], mut out: awl.buf.Buf) -> bool { false } // STUB

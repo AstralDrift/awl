@@ -1,6 +1,535 @@
-/// awl.sandbox: STUB. The port of src/sandbox.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.sandbox: the sandbox for the commands the model runs, and the same rules in-process for
+/// read / write / edit. Port of src/sandbox.zig.
+/// SKELETON: types, constants and State are real; function bodies are STUBS, each with the Zig
+/// lines it ports. Six units, all `namespace awl.sandbox`:
+///   src/sandbox.blood        sandbox.zig:1-594      settings locks, the mount list       (+ types, State)
+///   src/sandbox_hide.blood   sandbox.zig:596-1254   AWL_SANDBOX_HIDE, findMounts, WSL
+///   src/sandbox_setup.blood  sandbox.zig:1256-1845  setup, guarded paths, git operations, describe, probe
+///   src/sandbox_argv.blood   sandbox.zig:1847-2560  Name, Args, bubblewrap's options, sockets, terminals
+///   src/sandbox_run.blood    sandbox.zig:2562-3264  ready / build / stop, the mount table, the watcher
+///   src/sandbox_exec.blood   sandbox.zig:3266-3757  seccomp, execIn / execOnce / git sandbox, environment,
+///                                                   the path rules; and the tests' helpers (3842, 4238)
+/// The part files never touch `State`'s definition: a field is added HERE.
+///
+/// Parameter style: `a: awl.app.App` where state is read (this module's, a.sys.envp,
+/// a.session.view_path, a.docker), `mut a` where it is written; pure text functions and the ones
+/// that only ask the kernel take neither. A function that takes the App and Zig's `a: *Args` has
+/// the Args as `a_` (`mut a_: Args`), directly after the App.
+///
+/// What changed from Zig, and why (binding for every unit):
+/// - Texts in State are owners (`Vec<u8>`); their `_b` buffers are gone. The LIMITS of those
+///   buffers that can be observed are constants below (`root_cap` ...) and are still checked where
+///   Zig checks them.
+/// - A list + its count is one `Vec`: `hide` (Zig: hide + hide_n; at most `hide_max` entries and
+///   `hide_bytes` bytes, counted by findHidden's `used`), `locks` (n_locks; `locks_max`,
+///   `locks_bytes` with `locks_used`), `mounts` (n_mounts; `mounts_max`, `mounts_bytes` with
+///   `mounts_used`, which `secrets_at` shares: keepPath), `wsl` (wsl_n; `wsl_max`, `wsl_bytes`),
+///   `ops_h` (ops_n; `ops_max`), `term_ids` (term_ids_n; `term_ids_max`). Zig's `x_n = 0` is
+///   `x.clear()`; `x[x_n] = v; x_n += 1` is `x.push(v)` after the cap test.
+///   `hide_ids` and `hide_links` stay fixed tables indexed like `hide` (an entry past
+///   `hide.len()` is stale, as in Zig).
+/// - `hide_mem` (mapped lazily for the 4 MB panic check) does not exist: `hide`, `hide_ids`,
+///   `hide_links` are State; its `problem` / `followed` / `git` buffers are locals of
+///   `problem_cap` / `followed_cap` / `git_cap` bytes (awl.buf.Fixed) whose text is returned owned.
+///   No `noinline`, no "mapped once" paths, no "could not map memory" refusals (hideBad's "has no
+///   room", dockerStart's "could not map memory for it") : those branches cannot happen.
+/// - A text that Zig returns as `?[]const u8` / `[]const u8` out of a static buffer or a literal
+///   (every "why" of this module) is `Option<Vec<u8>>` / `Vec<u8>`: an owner. Function statics
+///   that only stored such text are gone (`unusable.S.b`, `probe.S.err`, `build.S.err`,
+///   `root_z.S.b`, `linuxPath.S.b`); `build.S.a` and `dockerStart.S.mem` are locals;
+///   `settle.S.again` is `State.settle_again`.
+/// - A function that fills a caller's buffer and returns the filled slice takes `mut buf: [u8]`
+///   and returns the LENGTH (`resolve`, `normalize`, `absolute`, `fd_path`, `read_link`,
+///   `git_pointer`, `guarded_at`, `in_home`, `scratch`, `find_hidden`, `git_setting` ...). Where
+///   Zig returned a literal instead ("/nonexistent"), that text is copied into the buffer.
+///   Where Zig returned EITHER a literal OR the buffer's text and the literal can be longer than
+///   the buffer (`describe`, `why_hidden`), the buffer parameter is `cap: u64` (its length) and
+///   the result an owner.
+/// - `guardedMount`, `hostCache`, `termAt`, `mountOf` lose their scratch-buffer parameters and
+///   return owners; the Zig buffer sizes are named in each stub's comment and still limit the text.
+/// - `Settings.path`, `Seen.*`, `Mount.*` own their texts. `Walk.path` is `out[0..w.n]`.
+/// - `Typed` (a `{f}` formatter) is the function `typed(mut w, s)`: a print with `{f}` is split
+///   into its pieces.
+/// - `Args`: `v` is a `Vec<Vec<u8>>` (no NULs, no trailing null; `n` is `v.len()`); `ZStrings`
+///   keeps only its count of bytes and `overflow` (the 131072-byte limit is observable), and
+///   `z(s)` returns the copy. execve takes an `awl.sys.Args` built from `v` BEFORE the fork.
+/// - `terms` / `termIn` take `a: ?*Args`: here `mut a_: Args, masking: bool` (false = Zig's null;
+///   the caller passes an empty Args it throws away).
+/// - `shared: ?*Shared` (mmap MAP_SHARED, written by the forked watcher) is the address `shared`
+///   (0: none); its fields are read and written with awl.os.L.mem_read / mem_write at the
+///   `shared_*` offsets below (plain stores: no atomics; not verified across a fork).
+/// - `sweepGuarded`'s five out-parameters are the result `Sweep` (indices into `guarded`).
+/// - `eachOp` / `opsIn` / `sweepOps` take the report as a closure that is handed the App; Zig's
+///   `null` (setup, record = true: no line is ever reported then) is a closure that does nothing.
+/// - `keyFilter(comptime cpu)` is `key_filter(x86_64: bool)`, built at run time from the literal
+///   syscall numbers (the test walks both tables); callers pass `awl.os.is_x86_64()`.
+/// - noreturn functions (`execIn`, `execOnce`, `execGit`, `watchKill`) are typed `()`
+///   (CONVENTIONS section 8); `watch_kill_as<T>` where Zig uses watchKill as a value.
+/// - `hostCaches` (the function) is `host_caches_`: `host_caches` is the constant table.
+/// - `absEnv(name)` is `abs_env(a.sys.envp, name)`: its result is a view of the environment, which
+///   may be held across `mut a` calls (lockAll does).
+/// - `keep_sockets` is a copy of AWL_SANDBOX_SOCKETS (Zig: a slice of the environment).
+/// - `links[i]` after a change is a new owner (Zig: page_allocator.dupe, leaked by design).
 namespace awl.sandbox
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+// ---- constants ----
+
+/// A fixed path, never PATH.
+pub const bwrap: str = "/usr/bin/bwrap"
+
+/// Zig buffer sizes whose limit is observable.
+pub const root_cap: u64 = 4096
+pub const sessions_cap: u64 = 400
+pub const hide_max: u64 = 32
+pub const hide_bytes: u64 = 8192
+pub const problem_cap: u64 = 2048
+pub const followed_cap: u64 = 1024
+pub const git_cap: u64 = 1000
+pub const locks_max: u64 = 24
+pub const locks_bytes: u64 = 16384
+pub const lock_why_cap: u64 = 9000
+pub const mounts_max: u64 = 128
+pub const mounts_bytes: u64 = 131072
+pub const wsl_max: u64 = 16
+pub const wsl_bytes: u64 = 1024
+pub const links_bytes: u64 = 2048
+pub const ops_max: u64 = 4096
+pub const op_text_cap: u64 = 262144
+pub const term_ids_max: u64 = 512
+/// Args: `v.len - 8` usable entries of `[2048:null]`, and ZStrings' arena.
+pub const args_max: u64 = 2040
+pub const zstrings_cap: u64 = 131072
+pub const table_cap: u64 = 16777216
+pub const guards_cap: u64 = 1048576
+
+/// Known secrets in the home folder, for where a mount or an open home would show them. Not a
+/// list to grow: what is not in `mounts` is hidden without being named here.
+pub const secrets: [[u8]; 17] = ["/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens"]
+/// `secrets_at` has two more: the MCP configs at AWL_MCP and in awl's config folder (hideSecret).
+pub const secrets_n: u64 = 17
+pub const secrets_at_n: u64 = 19
+
+pub const not_there: str = "is not there, in a folder commands can write"
+pub const two_names: str = "has a second name (a hard link) where commands can write"
+pub const two_mounts: str = "is the project under another name (a mount)"
+
+pub const caches: [[u8]; 4] = ["/.cache", "/.npm", "/.cargo/registry", "/go/pkg"]
+/// In those, what the host runs later: read-only to commands (host_caches_), refused by write.
+pub const host_caches: [[u8]; 4] = ["/.cache/zig", "/.cache/pre-commit", "/.cargo/registry/src", "/go/pkg/mod"]
+/// Read-only: toolchains that neither PATH nor a variable below leads to, two package caches,
+/// the user's skills, and which configs mise trusts.
+pub const tools: [[u8]; 16] = ["/.local/lib", "/.local/go", "/.local/share/mise", "/.local/state/mise", "/.local/share/uv/python", "/.local/share/uv/tools", "/.local/share/pipx", "/.local/share/gem/ruby", "/.gem/ruby", "/.rustup", "/.cargo/git", "/.m2/repository", "/.nuget/packages", "/.config/git/ignore", "/.config/git/attributes", "/.agents/skills"]
+/// Mounted unless anything in it is named like a secret (plain).
+pub const configs: [[u8]; 2] = ["/.config/mise/config.toml", "/.cargo/config.toml"]
+/// Variables that say where a toolchain or its cache is (':'-separated); the part after '/' is
+/// what is mounted of it.
+pub const vars: [[u8]; 19] = ["RUSTUP_HOME", "CARGO_HOME/registry", "CARGO_HOME/git", "GOROOT", "GOPATH/pkg", "JAVA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX", "NVM_DIR", "BUN_INSTALL", "VOLTA_HOME", "PNPM_HOME", "MISE_DATA_DIR", "PYTHONPATH", "NODE_PATH", "LD_LIBRARY_PATH", "PKG_CONFIG_PATH", "XDG_CACHE_HOME", "DENO_DIR"]
+
+/// Project paths that shape what runs outside the sandbox or what the next session is told:
+/// read-only to commands; write/edit need the user's approval every time. "/.git/..." is in
+/// `gitdir`, wherever that is. (sandbox.zig:1124-1132 has the whole story.)
+pub const guarded: [[u8]; 19] = ["/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/SYSTEM.md", "/APPEND_SYSTEM.md"]
+pub const guarded_n: u64 = 19
+
+/// The steps of a rebase todo that run nothing of their own, and the merge strategies git ships.
+pub const plain_steps: str = "pick p reword r edit e squash s fixup f break b drop d label l reset t merge m update-ref u noop"
+pub const own_strategies: str = "ort recursive resolve octopus ours subtree"
+
+/// CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWPID: setns on the pidfd joins them at once.
+pub const all_ns: i32 = 0x70020000
+
+pub const term_n: u64 = 8
+
+pub const env_exact: [[u8]; 50] = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "NO_COLOR", "LANG", "LANGUAGE", "TZ", "TMPDIR", "EDITOR", "VISUAL", "PAGER", "HOSTNAME", "CI", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "GOPATH", "GOROOT", "GOBIN", "GOFLAGS", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "JAVA_HOME", "VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "NODE_PATH", "NVM_DIR", "PNPM_HOME", "BUN_INSTALL", "DENO_DIR", "CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "PKG_CONFIG_PATH", "LD_LIBRARY_PATH", "MAKEFLAGS", "ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR"]
+pub const env_prefix: [[u8]; 4] = ["LC_", "MISE_", "__MISE_", "ASDF_"]
+pub const env_deny: [[u8]; 8] = ["TOKEN", "KEY", "SECRET", "PASS", "AUTH", "CRED", "COOKIE", "SESSION"]
+
+/// `Shared` (sandbox.zig:2900), the memory awl and its watcher both map:
+/// `struct { fg: bool, n: usize, at: [4000]u8, blind_n: usize, blind: [48]u8 }`.
+pub const shared_fg: u64 = 0
+pub const shared_n: u64 = 8
+pub const shared_at: u64 = 16
+pub const shared_at_cap: u64 = 4000
+pub const shared_blind_n: u64 = 4016
+pub const shared_blind: u64 = 4024
+pub const shared_blind_cap: u64 = 48
+pub const shared_size: u64 = 4072
+
+// ---- types ----
+
+/// What runs the sandbox: bubblewrap (AWL_SANDBOX=on), or a Docker container (AWL_SANDBOX=docker).
+@derive(Copy, Eq)
+pub enum Backend { bwrap, docker }
+
+/// ready() ended a sandbox that did not have a guarded file read-only (else the watcher does).
+@derive(Copy, Eq)
+pub enum Ended { no, restarted, replaced, terminal }
+
+/// mount()'s `how` (Zig: an anonymous `enum { ro, rw, named }`; mountList's `@EnumLiteral()`).
+@derive(Copy, Eq)
+pub enum MountHow { ro, rw, named }
+
+/// What the model sees of the home folder besides the project, and the writable places anywhere.
+pub struct Mount {
+    /// where commands see it
+    pub at: Vec<u8>
+    /// what is mounted there, links resolved
+    pub real: Vec<u8>
+    pub rw: bool
+    /// by AWL_SANDBOX_HOME: shown even when it is one of `secrets`
+    pub named: bool
+}
+
+/// walkSettings' answer.
+pub struct Settings {
+    /// where it is, or would be
+    pub path: Vec<u8>
+    /// 0: not there
+    pub kind: u32
+    /// commands could change it
+    pub open: bool
+}
+
+/// walkLinks' answer: the path is `out[0..n]` of the caller's buffer.
+@derive(Copy)
+pub struct Walk { pub bad: bool, pub n: u64 }
+
+/// sweepGuarded's answer: indices into `guarded` (Zig: three arrays of names and their counts;
+/// the function's own result is `moved.len()`).
+pub struct Sweep {
+    pub moved: Vec<u64>
+    pub stuck: Vec<u64>
+    pub back: Vec<u64>
+}
+
+/// Each folder of `.git/worktrees`, as "<trees>/<name>" (an iterator over getdents64).
+pub struct Trees {
+    pub fd: i32
+    pub trees: Vec<u8>
+    pub b: [u8; 4096] = [0; 4096]
+    pub got: u64 = 0
+    pub off: u64 = 0
+}
+
+/// Docker: the container's name.
+@derive(Copy)
+pub struct Name {
+    pub b: [u8; 48] = [0; 48]
+    pub n: u8 = 0
+}
+
+/// Zig: a small arena for NUL-terminated strings. Here only its fill and its overflow flag.
+@derive(Copy)
+pub struct ZStrings {
+    pub n: u64 = 0
+    pub overflow: bool = false
+}
+
+/// A command line being built (bubblewrap's, docker's).
+pub struct Args {
+    /// Zig: v[2048:null] + n.
+    pub v: Vec<Vec<u8>>
+    /// more mounts than fit: the sandbox must not start thinner than asked
+    pub overflow: bool = false
+    pub zs: ZStrings = ZStrings {}
+    /// the ~/.gitconfig commands see (gitIdentity); 0: none
+    pub git_fd: i32 = 0
+}
+/// Zig: `.{}`.
+pub fn Args.init() -> Args { Args { v: [] } }
+
+/// hostCache's answer (Zig: `[2][]const u8`): one of `host_caches` resolved, and where commands see it.
+pub struct HostCache { pub real: Vec<u8>, pub at: Vec<u8> }
+
+/// A line of the sandbox's table of mounts: one of awl's mounts in a place commands write.
+pub struct Seen { pub id: Vec<u8>, pub raw: Vec<u8>, pub at: Vec<u8> }
+
+// ---- state ----
+
+pub struct State {
+    /// commands run in the sandbox
+    pub on: bool = false
+    /// wanted but no bwrap (or docker CLI): the model's commands are refused
+    pub missing: bool = false
+    pub backend: Backend = .bwrap
+    /// path rules apply (everything but AWL_SANDBOX=off)
+    pub enforce: bool = false
+    /// AWL_SANDBOX is set: awl -p runs even where the sandbox cannot (unusable)
+    pub chosen: bool = false
+    /// AWL_SANDBOX_NET=on: the session sandbox keeps the host network
+    pub net: bool = false
+    /// a one-command sandbox with the project read-only (execOnce)
+    pub ro_root: bool = false
+    /// gitReady: /undo's shadow repository, writable in that sandbox
+    pub extra_rw: Vec<u8>
+    /// AWL_NETWORK=off: commands never get the network, not even with approval
+    pub no_net: bool = false
+    /// Zig: root_b[4096] + root.
+    pub root: Vec<u8>
+    /// $HOME as the kernel sees it (see setup), or "". Zig: home_b[4096] + home.
+    pub home: Vec<u8>
+    /// The home folder is empty to the model but for `mounts` and the project.
+    pub closed: bool = false
+    /// awl's session files. Zig: sessions_b[400] + sessions.
+    pub sessions: Vec<u8>
+    /// AWL_SANDBOX_SOCKETS: ':'-separated socket paths that the scans leave reachable.
+    pub keep_sockets: Vec<u8>
+    /// AWL_SANDBOX_HIDE: files and folders the user hides from the model, resolved (findHidden).
+    /// Zig: hide (hide_mem.paths) + hide_n + hide_b.
+    pub hide: Vec<Vec<u8>>
+    /// hideSum() when the session sandbox was built
+    pub hide_sum: u64 = 0
+    /// Which file each is (fileId), when awl started or the sandbox last started with it there.
+    pub hide_ids: [[u64; 2]; 32] = [[0, 0]; 32]
+    /// linkSig of each when awl started.
+    pub hide_links: [u64; 32] = [0; 32]
+    /// A warning for the user when git tracks a hidden path, or would add it; "" when not.
+    pub hide_git: Vec<u8>
+    /// Where each of `secrets` really is (findMounts), and the two MCP configs (hideSecret).
+    /// Zig: secrets_at[secrets.len + 2] + extra_secret_b.
+    pub secrets_at: [Vec<u8>; 19]
+    /// awl's settings that commands could change: read-only to commands, write and edit, and
+    /// pinned (options). Folders and single files, resolved. Zig: locks[24] + n_locks + locks_b.
+    pub locks: Vec<Vec<u8>>
+    pub locks_used: u64 = 0
+    /// lockSum() when the session sandbox was built
+    pub lock_sum: u64 = 0
+    /// Why they cannot be locked here: commands, write and edit do not run. "" when they can.
+    /// Zig: lock_why_b[9000] + lock_why.
+    pub lock_why: Vec<u8>
+    /// the settings path lockAll is on,
+    pub lock_of: Vec<u8>
+    /// the variable that names it, if one does,
+    pub lock_var: Vec<u8>
+    /// and what makes it, before its name
+    pub lock_new: Vec<u8>
+    /// The config folder of this run, and that of one without XDG_CONFIG_HOME: not lockable.
+    pub loose: [bool; 2] = [false, false]
+    /// whose path lockAll was on
+    pub lock_route: u64 = 2
+    /// Zig: mounts[128] + n_mounts + mounts_b[131072] + mounts_used.
+    pub mounts: Vec<Mount>
+    pub mounts_used: u64 = 0
+    /// The project is awl's config folder: this run's, that of a run without XDG_CONFIG_HOME.
+    pub in_config: [bool; 2] = [false, false]
+    /// Guarded paths that did not exist when awl started.
+    pub absent: [bool; 19] = [false; 19]
+    /// Guarded paths that were there once in this session: the user's.
+    pub had: [bool; 19] = [false; 19]
+    pub away: [bool; 19] = [false; 19]
+    /// No guarded path was left by a command at the last look, and nothing of the model's has run since.
+    pub quiet: bool = true
+    /// A guarded path is there that the running sandbox does not have read-only: ready() starts another.
+    pub stale: bool = false
+    /// Guarded paths that are symbolic links: what each says ("" when it is not a link).
+    /// Zig: links[guarded.len] + links_b[2048] (later values heap copies).
+    pub links: [Vec<u8>; 19]
+    /// The git folder that commands may write and the host's git trusts; "" for none.
+    /// Zig: gitdir_b[4096] + gitdir.
+    pub gitdir: Vec<u8>
+    /// WSL only: the places that lead out to Windows. Zig: wsl[16] + wsl_n + wsl_b[1024].
+    pub wsl: Vec<Vec<u8>>
+    /// `awl quota`: what commands could write matters, and none runs
+    pub paths_only: bool = false
+    /// The sandbox's first process, and its children when it started (firstKids).
+    pub init_pid: u32 = 0
+    pub kids: u64 = 0
+    /// Of sweepGuarded's `back`: a link that was replaced or removed, and awl cannot tell by whom.
+    pub changed: [bool; 19] = [false; 19]
+    /// Unfinished git operations there when awl started. Zig: ops_h[4096] + ops_n.
+    pub ops_h: Vec<u64>
+    /// then a folder that was there keeps what it holds
+    pub ops_full: bool = false
+    /// Zig: op_text[262144]; sized by opRuns when there is an operation (awl.zig.bytes_at_least).
+    pub op_text: Vec<u8>
+    /// the bwrap process (our child); Docker: the `docker run` client
+    pub holder: i32 = 0
+    /// Docker: awl's end of the container's stdin (it ends when this closes)
+    pub holder_in: i32 = -1
+    pub cname: Name = Name {}
+    /// its info/stderr pipe, kept open while it runs
+    pub holder_out: i32 = -1
+    /// the sandbox's first process; setns on it joins its namespaces at once
+    pub pidfd: i32 = -1
+    /// maskSocket: the folders on the way (pinSockets), not the mask
+    pub pinning: bool = false
+    /// tmux's folders have an empty one over them.
+    pub term_cover: [bool; 8] = [false; 8]
+    /// The sockets there when the session sandbox was built. Zig: term_ids[512] + term_ids_n.
+    pub term_ids: Vec<u64>
+    /// A place that cannot be watched (a link that leads nowhere): looked at every 50 ms.
+    pub term_blind: bool = false
+    /// bubblewrap ended before the sandbox was there: no command ran.
+    pub unstarted: bool = false
+    /// The sandbox's table of mounts (/proc/PID/mountinfo), open while it runs; -1: none.
+    pub table: i32 = -1
+    pub table_sum: u64 = 0
+    /// what it said when the sandbox started
+    pub table_was: awl.buf.Buf
+    /// the guarded paths then, links followed too, each ended by a 0
+    pub guards: awl.buf.Buf
+    pub ended: Ended = .no
+    /// The address of `Shared` (mmap); 0: none.
+    pub shared: u64 = 0
+    pub watch_pid: i32 = 0
+    /// The watcher ended the sandbox: 3 hidden path, 4 lost mount, 5 terminal socket, 6 guarded path back.
+    pub watch_fired: u8 = 0
+    pub watch_noted: bool = false
+    /// The kernel gives this user no more watches: the watcher looks every 50 ms instead.
+    pub no_watch: bool = false
+    pub blind_said: bool = false
+    pub own_holder: i32 = -1
+    /// /undo's git sandbox.
+    pub git_holder: i32 = 0
+    pub git_out: i32 = -1
+    pub git_in: i32 = -1
+    pub git_name: Name = Name {}
+    pub git_pidfd: i32 = -1
+    pub git_gen: u32 = 0
+    /// hideSum() when it started
+    pub git_sum: u64 = 0
+    /// bumped by every start and stop of the session sandbox (wrapping)
+    pub gen: u32 = 0
+    /// settle's `S.again`.
+    pub settle_again: u8 = 0
+}
+pub fn new_state() -> State {
+    State {
+        extra_rw: [], root: [], home: [], sessions: [], keep_sockets: [], hide: [], hide_git: [],
+        secrets_at: [[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []],
+        locks: [], lock_why: [], lock_of: [], lock_var: [], lock_new: [], mounts: [],
+        links: [[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []],
+        gitdir: [], wsl: [], ops_h: [], op_text: [], term_ids: [],
+        table_was: awl.buf.Buf.init(table_cap), guards: awl.buf.Buf.init(guards_cap),
+    }
+}
+
+// ---- unit 1: sandbox.zig:1-594 (settings locks, the mount list) ----
+
+// zig: sandbox.zig:105-112. Calls awl.session.mkdirs.
+pub fn show_config(a: awl.app.App, d: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:117-126. null, or a three-line explanation (a.sandbox.lock_why, copied).
+pub fn lock_settings(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:129-131
+pub fn trust_open(a: awl.app.App) -> bool {
+    a.sandbox.enforce && (a.sandbox.loose[0] || a.sandbox.lock_why.len() > 0)
+}
+
+// zig: sandbox.zig:133-196. `defer lock_of = ""`.
+priv fn lock_all(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:201-222
+priv fn lock_prompts(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:224-233. `at`: walkSettings' 4400 bytes.
+priv fn lock_prompt(mut a: awl.app.App, p: [u8], mut at: [u8], must: bool) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:236-238
+pub fn unlockable(a: awl.app.App) -> Option<Vec<u8>> {
+    if a.sandbox.lock_why.len() > 0 { return .Some(a.sandbox.lock_why.clone()) }
+    .None
+}
+
+// zig: sandbox.zig:240-243. `abs_env(a.sys.envp, "HOME")`: a view of the environment (or "").
+priv fn abs_env(envp: [Vec<u8>], name: [u8]) -> [u8] {
+    let v = awl.sys.getenv_in(envp, name) ?? return awl.zig.b("")
+    if v.len() > 0 && v[0] == '/' { v } else { awl.zig.b("") }
+}
+
+// zig: sandbox.zig:245-255. Always .Some (a.sandbox.lock_why, copied): callers test `== null`.
+priv fn cannot(mut a: awl.app.App, p: [u8], what: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:259-283. `w`: cannot's Fixed of lock_why_cap bytes. `{f}` is typed().
+priv fn way_out(a: awl.app.App, mut w: awl.buf.Fixed, p: [u8], what: [u8]) needs { awl.os.Os } fails { awl.err.Err } {}
+
+// zig: sandbox.zig:286-296 (Typed.format). A path as a shell takes it.
+priv fn typed(mut w: awl.buf.Fixed, s: [u8]) fails { awl.err.Err } {}
+
+// zig: sandbox.zig:298-315
+priv fn add_lock(mut a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:317-320
+priv fn locked(a: awl.app.App, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:323-326
+pub fn names_lock(a: awl.app.App, line: [u8]) -> bool { false }
+
+// zig: sandbox.zig:329-333. `std.mem.asBytes(&[2]u64)`: 16 bytes, little-endian.
+priv fn lock_sum(a: awl.app.App) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: sandbox.zig:336-345
+priv fn common(a: awl.app.App, v: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:348-350
+priv fn open(a: awl.app.App, d: [u8]) -> bool { false }
+
+// zig: sandbox.zig:354-358
+priv fn changeable(d: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:369-432. `at`: 4400 bytes. Null (cannot) for what is not certain.
+priv fn walk_settings(mut a: awl.app.App, p: [u8], mut at: [u8], make: bool) -> Option<Settings> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:434-437. Always .None.
+priv fn unsure(mut a: awl.app.App, p: [u8], what: [u8]) -> Option<Settings> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:441-449
+priv fn second_name(a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:451-482
+priv fn named_in(dir: i32, name: [u8], id: [u64; 2], but: [u8], depth: u64) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:484-488
+priv fn owned_by(dir: i32, name: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:492-496
+pub fn locked_here(a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:500-505
+pub fn plain_file(p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:510-514
+priv fn whole_ok(a: awl.app.App, cd: [u8]) -> bool { false }
+
+// zig: sandbox.zig:517-520. awl's config folder when it is hidden whole; "" when not.
+priv fn whole_dir(a: awl.app.App) -> Vec<u8> needs { awl.os.Os } { Vec.new() }
+
+// zig: sandbox.zig:523-525. `i`: 0 or 1 (Zig: u1).
+pub fn hide_secret(mut a: awl.app.App, i: u64, p: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:554-559. The copy, counted against mounts_bytes; .None: no room.
+priv fn keep_path(mut a: awl.app.App, p: [u8]) -> Option<Vec<u8>> {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:562-587. Add `path` to `mounts`. What does not fit the list stays hidden.
+priv fn mount(mut a: awl.app.App, path: [u8], how: MountHow) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:590-594. (Zig says nothing under the test runner: builtin.is_test.)
+priv fn ignored(name: [u8], e: [u8], why: [u8]) needs { awl.os.Os } {}

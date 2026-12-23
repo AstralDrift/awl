@@ -1,4 +1,4 @@
-/// awl.session, unit 2 (Zig: src/session.zig:561-1030): rewind, locks, load, the session list,
+/// awl.session, unit 2 (Zig: src/session.zig:591-1030): rewind, locks, load, the session list,
 /// prompt history. SKELETON: bodies are STUBS. Types and State are in src/session.blood.
 /// Tests of this unit: src/session_load_tests.blood.
 namespace awl.session

@@ -1,0 +1,111 @@
+/// awl.tools, unit 3: agy, subagents (the agent and advisor tools), background agents
+/// (zig: tools.zig:883-1373). SKELETON: every `// STUB` body is to be ported. Types, State and
+/// what differs from Zig: the header of src/tools.blood.
+///
+/// For the porter:
+/// - `Sub` is not Copy and owns `args` and `file`. Where Zig passes `&subs[i]` / `&b.sub` to
+///   halt / end_sub: `halt(a.tools.bg[i].sub)` borrows the element (halt takes no App); for
+///   end_sub clone the Sub out, call `end_sub(mut a, mut s, ..)`, store it back (or drop the slot).
+/// - finish_bg: `spawn(.., .Some(s.clone()))` on a clone of `a.tools.bg[bi].sub` with `t0` reset.
+/// - `sub_now` (set by spawn) is `a.tools.have_sub_now` + `a.tools.sub_now`.
+/// - `agent.granted`, `agent.budget_tokens`, `agent.cfg.model`, `agent.subShare`,
+///   `agent.countSub` are awl.agent's; `skills.project_trusted` is `a.skills.project_trusted`.
+/// - start_sub forks: build argv / envp (`awl.agents.child_env*`, `awl.sys.child_envp`) BEFORE the
+///   fork; the child leaves with `awl.os.L.exit_now(127)`.
+/// - finish_bg: `done` and `failed` have the same length (assert it); the overwrite of `done` in
+///   `out` is `out.items_mut()`.
+namespace awl.tools
+
+// ---- agy (Antigravity's CLI as a subagent; awl.agy finds it and reads its result) ----
+
+/// Run agy (`av`) in this folder as the user, up to sub_ms; its result, or why none, into `out`.
+// zig: tools.zig:892-928
+priv fn run_agy(mut a: awl.app.App, av: awl.sys.Args, model: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// /agy: which agy, its model, whether it is signed in, and its quota.
+// zig: tools.zig:931-950
+pub fn agy_info(mut a: awl.app.App, mut out: awl.buf.Buf) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: tools.zig:952-958
+priv fn agy_model_line(a: awl.app.App, mut out: awl.buf.Buf) {} // STUB
+
+/// /agy model [NAME]: the model agy runs a call on when the call names none, for this session.
+// zig: tools.zig:982-1010
+pub fn agy_model(mut a: awl.app.App, arg: [u8], mut out: awl.buf.Buf) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// ---- subagents (the agent tool) ----
+
+/// The subagents under way, in the order they started; at most `max` (Zig: `out: []Child`).
+// zig: tools.zig:1029-1045
+pub fn children(a: awl.app.App, max: u64) -> Vec<Child> { [] } // STUB
+
+/// Whether `name` is a tool this awl offers (as run() takes it) or a connected MCP server's.
+// zig: tools.zig:1049-1057
+pub fn is_tool(a: awl.app.App, name: [u8]) -> bool { false } // STUB
+
+/// The tools this awl offers, as an unknown tool's result names them.
+// zig: tools.zig:1060-1064
+priv fn tool_list(a: awl.app.App, sub: bool) -> str { "" } // STUB
+
+/// The advisor's prompt: the preamble, the question, then each of `files` as read shows it.
+// zig: tools.zig:1072-1090
+priv fn advisor_prompt(mut a: awl.app.App, question: [u8], files: [Vec<u8>], mut out: awl.buf.Buf) needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a) } // STUB
+
+// zig: tools.zig:1092-1099
+priv fn xml_attr(mut out: awl.buf.Buf, s: [u8]) {} // STUB
+
+/// Why an agent call cannot run (into `out`), or false.
+// zig: tools.zig:1102-1111
+priv fn agent_invalid(a: awl.app.App, prompt: [u8], sess: Option<[u8]>, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { false } // STUB
+
+/// Fork the subagent for one agent call. `.None` when it cannot start; why is in `out`.
+// zig: tools.zig:1118-1213
+priv fn start_sub(mut a: awl.app.App, args: [u8], prompt: [u8], sess: Option<[u8]>, mut out: awl.buf.Buf, adv: bool, k: u64) -> Option<Sub> needs { awl.os.Os } { awl.app.clobber(mut a); .None } // STUB
+
+/// A started subagent's run is over: count its tokens as this run's. With `have_out`, the
+/// result names the session (Zig: `out: ?*Buf`).
+// zig: tools.zig:1217-1227
+priv fn end_sub(mut a: awl.app.App, mut s: Sub, mut out: awl.buf.Buf, have_out: bool) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// The subagent start_agents started for the call with these arguments (matched by content).
+// zig: tools.zig:1229-1237
+priv fn take_sub(mut a: awl.app.App, args: [u8]) -> Option<Sub> { awl.app.clobber(mut a); .None } // STUB
+
+/// SIGINT, then up to a second for the exit. True once it is reaped (`status`: wait4's).
+// zig: tools.zig:1241-1250
+priv fn interrupt(pid: i32, mut status: i32) -> bool needs { awl.os.Os } { false } // STUB
+
+/// Agent calls at the head of `calls` (the rest of a reply, from an agent call on).
+// zig: tools.zig:1253-1256
+pub fn agent_run(calls: [Call]) -> u64 { 0 } // STUB
+
+/// When a reply's calls reach an agent call: start it and the agent calls right after it.
+// zig: tools.zig:1262-1280
+pub fn start_agents(mut a: awl.app.App, rest: [Call]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Stop the subagents started for calls that never ran, and count their tokens.
+// zig: tools.zig:1284-1290
+pub fn stop_agents(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Stop a started subagent (SIGINT, then SIGKILL) and reap it. Reads `s.pid` and `s.fd` only.
+// zig: tools.zig:1293-1302
+priv fn halt(s: Sub) needs { awl.os.Os } {} // STUB
+
+// ---- background agents ----
+
+// zig: tools.zig:1309-1328
+priv fn keep_bg(mut a: awl.app.App, mut s: Sub, prompt: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+// zig: tools.zig:1330-1340
+priv fn stop_bg(mut a: awl.app.App, id: u64, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// Stop every background agent and count its tokens.
+// zig: tools.zig:1343-1349
+pub fn stop_bg_all(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// A background agent whose answer is ready: read it into `out`. `bi`: its index in `a.tools.bg`.
+// zig: tools.zig:1352-1368
+priv fn finish_bg(mut a: awl.app.App, bi: u64, mut out: awl.buf.Buf) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+// zig: tools.zig:1370-1373
+priv fn bg_ready(b: Bg) -> bool needs { awl.os.Os } { false } // STUB

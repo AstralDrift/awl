@@ -1,6 +1,128 @@
-/// awl.image: STUB. The port of src/image.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.image: images for the next user message (Zig: src/image.zig): pasted from the clipboard
+/// (wl-paste, or xclip under X11) or attached as @file, each held as a base64 data URL until the
+/// message is sent; and the images the model's `read` calls opened in a step.
+/// SKELETON: types and State are final, function bodies are STUBS.
+/// One unit: image.zig:1-441; tests in src/image_tests.blood.
+///
+/// Parameter style: `a` / `mut a`. The text functions (`mime_of`, `marker`, `merge`, `unmerge`,
+/// `strip`, `url_bytes`, `has_line`) are pure. Only `clipboard` and `capture` need the OS (awl.buf
+/// needs none in Blood).
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - `pending[8]` + `n_pending` is ONE `Vec<Pending>` (at most `max_images`).
+/// - `mime_of` returns the literal as `str`; `Pending.mime` is that `str`.
+/// - `marker(n, mut buf)` fills `buf` and returns the length (0 for Zig's "").
+/// - `url_bytes` returns the named struct `UrlBytes`.
+/// - `clipboard(.., mut why: Vec<u8>)`: Zig's `why: *[]const u8` (set to a literal when false).
+/// - `capture`'s argv is an `awl.sys.Args`; it takes `mut a` (awl.sys.drain_signals, awl.sandbox).
+/// - AddError and TooMuch are awl.err.E names: NotImage, TooLarge, TooMany, TooMuch.
 namespace awl.image
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+/// Larger images are refused: a 4K screenshot is ~3 MB as PNG; servers cap a request at 20 MB or so.
+pub const max_bytes: u64 = 10485760
+pub const max_images: u64 = 8
+
+/// A data URL's bytes count as this many prompt bytes in awl's estimates (4 bytes ~ 1 token): about
+/// 1500 tokens, what vision models charge for a screenshot. The base64 itself is never a token count.
+pub const est_bytes: u64 = 6000
+
+pub struct Pending { pub mime: str, pub url: awl.buf.Buf }
+
+priv const part_open: str = ",{\"type\":\"image_url\",\"image_url\":{\"url\":\""
+
+pub const unsure: str = " (if you see no image, the server dropped it: say so)"
+pub const no_vision: str = "this model cannot see images here (its server says so, or AWL_VISION=0)"
+pub const seen_prefix: str = "[Images from read: "
+/// How the message that carries only read's images starts.
+pub const seen_json: str = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Images from read: "
+
+/// The most image data (base64) one request carries: servers cap a request at about 20 MB.
+pub const max_request_bytes: u64 = 20971520
+
+pub struct State {
+    /// Zig: pending[max_images] + n_pending.
+    pub pending: Vec<Pending>
+    /// AWL_VISION=0, or the server refused an image: `read` then attaches none.
+    pub vision: bool = true
+    /// The server's model list says the model takes images. Else a server without vision may drop
+    /// them without an error, so read's result hedges: `unsure`.
+    pub listed: bool = false
+    /// Images the model's `read` calls opened in this step, as image_url parts.
+    pub seen: awl.buf.Buf
+    pub seen_names: awl.buf.Buf
+    pub n_seen: u64 = 0
+}
+pub fn new_state() -> State {
+    State { pending: [], seen: awl.buf.Buf.init(max_images * (max_bytes / 3 * 4 + 256)), seen_names: awl.buf.Buf.init(max_images * 4200) }
+}
+
+/// What `url_bytes` counts (Zig: an anonymous struct).
+@derive(Copy, Eq)
+pub struct UrlBytes { pub bytes: u64 = 0, pub n: u64 = 0 }
+
+// zig: image.zig:24-30
+pub fn mime_of(b: [u8]) -> Option<str> { .None }
+
+// zig: image.zig:32-34
+pub fn count(a: awl.app.App) -> u64 { a.image.pending.len() }
+
+// zig: image.zig:39-51. Fails with NotImage, TooLarge, TooMany.
+pub fn add(mut a: awl.app.App, bytes: [u8]) -> u64 fails { awl.err.Err } { awl.app.clobber(mut a); 0 }
+
+// zig: image.zig:54-57
+pub fn reset(mut a: awl.app.App) { awl.app.clobber(mut a) }
+
+// zig: image.zig:59-61. "[image N]" into `buf`; the length (0: Zig's "").
+pub fn marker(n: u64, mut buf: [u8]) -> u64 { 0 }
+
+// zig: image.zig:64-68
+pub fn parts_len(a: awl.app.App) -> u64 { 0 }
+
+// zig: image.zig:72-85
+pub fn write_parts(mut a: awl.app.App, text: [u8], mut out: awl.buf.Buf) -> u64 { awl.app.clobber(mut a); 0 }
+
+// zig: image.zig:111-125. Fails with NotImage, TooLarge, TooMany, TooMuch.
+pub fn attach(mut a: awl.app.App, bytes: [u8], name: [u8]) fails { awl.err.Err } { awl.app.clobber(mut a) }
+
+// zig: image.zig:127-129
+pub fn seen_count(a: awl.app.App) -> u64 { a.image.n_seen }
+
+// zig: image.zig:132-136
+pub fn take_seen(mut a: awl.app.App, mut out: awl.buf.Buf) { awl.app.clobber(mut a) }
+
+// zig: image.zig:139-148
+pub fn write_seen(mut a: awl.app.App, mut out: awl.buf.Buf) { awl.app.clobber(mut a) }
+
+// zig: image.zig:151-155
+pub fn seen_text(a: awl.app.App, mut out: awl.buf.Buf) {}
+
+// zig: image.zig:157-159
+pub fn seen_len(a: awl.app.App) -> u64 { a.image.seen.len() + a.image.seen_names.len() * 6 + 128 }
+
+// zig: image.zig:161-165
+pub fn drop_seen(mut a: awl.app.App) { awl.app.clobber(mut a) }
+
+// zig: image.zig:170-188
+pub fn merge(seen_msg: [u8], next: [u8], mut out: awl.buf.Buf) -> bool { false }
+
+// zig: image.zig:192-198
+pub fn unmerge(m: [u8], mut out: awl.buf.Buf) {}
+
+// zig: image.zig:202-216
+pub fn strip(m: [u8], note: [u8], mut out: awl.buf.Buf) -> u64 { 0 }
+
+// zig: image.zig:219-231
+pub fn url_bytes(json: [u8]) -> UrlBytes { UrlBytes {} }
+
+// zig: image.zig:235-265. False: `why` says which (a literal in Zig).
+pub fn clipboard(mut a: awl.app.App, mut out: awl.buf.Buf, mut why: Vec<u8>) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false }
+
+// zig: image.zig:267-271
+priv fn has_line(list: [u8], want: [u8]) -> bool { false }
+
+// zig: image.zig:277-338. Fails only with Cancel. argv[0] is the program's path. In the forked child:
+// awl.sandbox.exec_in when `jail`, else execve with awl.sys.child_envp; awl.os.L.exit_now(127).
+pub fn capture(mut a: awl.app.App, argv: awl.sys.Args, in_fd: i32, jail: bool, int: bool, mut out: awl.buf.Buf, cap: u64, ms: u64) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    false
+}

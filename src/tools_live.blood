@@ -1,0 +1,58 @@
+/// awl.tools, unit 8: live_text, Preview (the running command's newest output), collapse,
+/// utf8_floor (zig: tools.zig:3439-3551 and 3889-3923). SKELETON: every `// STUB` body is to be
+/// ported. Types, State and what differs from Zig: the header of src/tools.blood.
+///
+/// This unit is PURE: no App, no OS. Where Zig reads `redact.on` the function takes `on: bool`.
+///
+/// For the porter:
+/// - live_text works in place and returns the SPAN of `s` to show (Zig returns the sub-slice):
+///   collapse, then `awl.redact.scan_part` / `awl.fit.plain` on sub-ranges; a `mut` argument must
+///   be a place (CONVENTIONS 10.3): `let v = s[x..y]`-style locals, not call results.
+/// - Preview's buffers are `Vec<u8>`: `raw` and `a` are `preview_room` bytes, `b` is
+///   `8 * preview_room`; size them with `awl.zig.bytes_at_least` in `start`, and in `feed` / `make`
+///   when still empty (the Zig tests feed a `Preview {}` that never ran `start`).
+///   `Preview.cap` / `room` / `every` / `lost` are `preview_cap` / `preview_room` /
+///   `preview_every` / `preview_lost`.
+/// - `Preview.text(mut p, on, now)` returns the length; the text is `p.b[0..n]`.
+/// - `make`: `ui.plainText` is `awl.width.plain_text(mut p.b, ..)`; `redact.stub(on, s, at)`
+///   returns an owner `Stub { line, from }` (no `sb` buffer).
+namespace awl.tools
+
+/// Output that may still go on (`open`), as it can be shown: in place; the span of `s` to show.
+/// `on`: `a.redact.on`. `lost`: 0, or text before `s` was dropped (see the Zig comment).
+// zig: tools.zig:3445-3453
+pub fn live_text(on: bool, mut s: [u8], lost: u64, open: bool) -> awl.zig.Span { awl.zig.Span { a: 0, b: 0 } } // STUB
+
+/// Text was dropped before `s`: where what follows is no more the rest of a credential.
+// zig: tools.zig:3457-3463
+priv fn clear_of(s: [u8], fresh: Option<u64>) -> u64 { 0 } // STUB
+
+// zig: tools.zig:3484-3494
+pub fn Preview.start(mut p: Preview) {} // STUB
+
+// zig: tools.zig:3496-3514
+pub fn Preview.feed(mut p: Preview, on: bool, c0: [u8], now: u64) {} // STUB
+
+/// Drop what is before `at0`. A private key that `at0` is inside of keeps a BEGIN line.
+// zig: tools.zig:3521-3533
+pub fn Preview.trim(mut p: Preview, on: bool, at0: u64) {} // STUB
+
+/// The text to show at `now` is `p.b[0..n]`: whole lines, and what is certain of the one being
+/// written. Returns `n`.
+// zig: tools.zig:3536-3544
+pub fn Preview.text(mut p: Preview, on: bool, now: u64) -> u64 { 0 } // STUB
+
+// zig: tools.zig:3546-3549
+pub fn Preview.make(mut p: Preview, on: bool) -> u64 { 0 } // STUB
+
+/// Each line keeps what follows its last \r; \r\n becomes \n. In place; the new length.
+// zig: tools.zig:3890-3892
+priv fn collapse_cr(mut s: [u8]) -> u64 { collapse(mut s, 0).n }
+
+/// `fresh`: where the first line or frame that starts after byte `after` is in the result.
+// zig: tools.zig:3894-3914
+priv fn collapse(mut s: [u8], after: u64) -> Collapsed { Collapsed { n: s.len(), fresh: .None } } // STUB
+
+/// The longest start of `s` that does not end inside a UTF-8 character.
+// zig: tools.zig:3917-3923
+priv fn utf8_floor(s: [u8]) -> u64 { 0 } // STUB

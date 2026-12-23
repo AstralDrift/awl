@@ -1,0 +1,97 @@
+/// awl.tools, tests of unit 1 (src/tools.blood). SKELETON: the unit's body porter replaces the
+/// smoke test below with the ported Zig tests, same titles, in this order:
+///   "mode names" (zig 68-80)
+///   "command prefixes" (zig 242-249)
+///   "p is offered for the commands of a list, by name, and covers only plain calls of them" (zig 251-289)
+///   "the tools sent to the model are read, write, edit, bash, fetch, todo, agent; a subagent gets no agent" (zig 4593-4616)
+/// plus what CONVENTIONS section 12 asks (every pub fn, every format string, the tables).
+/// Shared helpers: src/tools_shared_tests.blood.
+namespace awl.tools
+
+test "skeleton: unit 1 (tools.blood) compiles: constants, types, state, signatures" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        // constants and tables
+        assert arg_aliases.len() == 20
+        assert awl.zig.eql(arg_aliases[19][1], "timeout")
+        assert MODES.len() == 5
+        assert MODES[4] == .plan
+        assert schema_core.len() == 3208
+        assert schema_todo.len() + schema_agent.len() + schema_agy.len() + schema_quota.len() == 2775
+        assert schema_advisor_a.len() + schema_advisor_b.len() + advisor_preamble.len() == 1298
+        assert offered.len() == 732
+        assert advisor_hint.len() + not_seen.len() + poppler_hint.len() + in_docker_pdf_text.len() == 544
+        assert awl.zig.eql(todo_marker, "Checklist (current):")
+        assert awl.zig.eql(fd_path, "/usr/bin/fd")
+        assert log_capped.len() == 49
+        assert log_flags == (awl.os.O_WRONLY | awl.os.O_CREAT | awl.os.O_EXCL | awl.os.O_NOFOLLOW | awl.os.O_CLOEXEC)
+        assert preview_room == preview_cap + awl.redact.stub_max
+        assert out_cap == 65536 && sub_ms == 1800000 && pdf_pages_max == 3 && max_edits == 64
+        assert with_todo == !awl.build_options.no_todo
+        // tags
+        assert awl.zig.eql(Mode.full.tag_name(), "full")
+        assert awl.zig.eql(Answer.always.tag_name(), "always")
+        assert awl.zig.eql(Status.interrupted.tag_name(), "interrupted")
+        assert awl.zig.eql(By.no_terminal.tag_name(), "no_terminal")
+        // state as tools.zig starts
+        assert a.tools.mode == .auto
+        assert a.tools.ask == .None
+        assert a.tools.verdict.by == .none
+        assert a.tools.advisor.max == 3
+        assert a.tools.agy_err_fd == -1
+        assert a.tools.jobs.len() == 0 && a.tools.bg.len() == 0 && a.tools.ends.len() == 0
+        assert a.tools.files_read.count() == 0
+        assert !a.tools.running.on
+        a.tools.jobs.push(Job {})
+        a.tools.jobs[0].pid = 7
+        a.tools.jobs[0].log[1] = 'y'
+        assert a.tools.jobs[0].pid == 7 && a.tools.jobs[0].log[1] == 'y'
+        assert a.tools.jobs[0].awaited()
+        a.tools.bg.push(Bg.init())
+        a.tools.bg[0].sub.pid = 3
+        assert a.tools.bg[0].sub.pid == 3
+        a.tools.ends.push(End {})
+        a.tools.subs.push(Sub.init())
+        // ported one-liners
+        assert awl.zig.eql(mode_name(.edits), "Auto-accept edits")
+        assert awl.zig.starts_with(mode_desc(.plan), "Files are read-only")
+        assert mode_asks(.ask, true) && !mode_asks(.edits, true) && mode_asks(.plan, false) && !mode_asks(.full, false)
+        refuse(mut a, .user)
+        assert a.tools.verdict.status == .Some(.declined) && a.tools.verdict.by == .user
+        refuse(mut a, .env)
+        assert a.tools.verdict.status == .Some(.refused)
+        a.tools.prefixes.push(b"make".to_vec())
+        end_prefixes(mut a)
+        assert a.tools.prefixes.len() == 0
+        let none: Option<awl.jint.Str> = .None
+        assert opt(none) is .None
+        // stubs: every signature of the unit is reached
+        let _ = parse_mode("ask")
+        let _ = ask_for(mut a, .Fixed(.yes), "file", "write", "x")
+        set_mode(mut a, .auto, "user")
+        let _ = set_network(mut a, false)
+        let _ = command_prefix("zig build test")
+        let _ = has_option("rg --pre x", "--pre")
+        let _ = session_prefix("make")
+        allow_prefix(mut a, "make")
+        let _ = prefix_allowed(a, "make")
+        let _ = try gate(mut a, "bash", false, "ls", mut out)
+        save(mut a, "x")
+        let _ = try user_shell(mut a, "true", mut out)
+        let _ = try own_git(mut a, "git status", mut out)
+        let _ = list_files(mut a, mut out)
+        let _ = undo_last(mut a, mut out)
+        let _ = undo_from(mut a, 0, mut out)
+        detect(mut a)
+        let _ = changed_here(a, "x")
+        let _ = quota_on(a)
+        let _ = then_at()
+        schema(a, mut out)
+        advisor_command(mut a, "", mut out)
+        let _ = advisor_on(a)
+        let r = Result.init(false)
+        sum(mut a, mut r, "read", "{s}", [.S("x")])
+        let _ = try run(mut a, "read", "{}", mut out)
+    }
+}

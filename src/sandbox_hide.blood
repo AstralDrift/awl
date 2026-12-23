@@ -1,0 +1,139 @@
+/// awl.sandbox, unit 2: AWL_SANDBOX_HIDE (findHidden ... pinHidden), findMounts, whyHidden, WSL.
+/// SKELETON: bodies are STUBS. Ports sandbox.zig:596-1254; tests in src/sandbox_hide_tests.blood.
+/// Types, State and the rules every unit follows: the header of src/sandbox.blood.
+namespace awl.sandbox
+
+// zig: sandbox.zig:602-627. AWL_SANDBOX_HIDE into a.sandbox.hide. .None: all in; else the refusal,
+// written into `why` (its length). No mmap: the "has no room" refusal cannot happen.
+pub fn find_hidden(mut a: awl.app.App, mut why: [u8]) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:631-653. One entry into the list; why it cannot be (in `why`, its length), or .None.
+// `used`: bytes of hide_bytes taken so far.
+priv fn hide_entry(mut a: awl.app.App, e: [u8], mut why: [u8], mut used: u64) -> Option<u64> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    .None
+}
+
+// zig: sandbox.zig:660-693. Where `p` leads; the path is `out[0..w.n]`.
+priv fn walk_links(p: [u8], mut out: [u8]) -> Walk needs { awl.os.Os } { Walk { bad: false, n: 0 } }
+
+// zig: sandbox.zig:696-712. false: no room (hide_max paths, hide_bytes bytes).
+priv fn add_hidden(mut a: awl.app.App, p: [u8], mut used: u64) -> bool {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:715-729. `final() | 1` when any link was met, 0 for none.
+priv fn link_sig(h: [u8]) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: sandbox.zig:731-738. Empties the list; the refusal into `why`, its length.
+priv fn hide_bad(mut a: awl.app.App, mut why: [u8], e: [u8], what: [[u8]]) -> u64 {
+    awl.app.clobber(mut a)
+    0
+}
+
+// zig: sandbox.zig:745-747. Why no command may run while the hidden paths are as they are, or .None.
+pub fn hide_problem(a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:749-776. The text is cut at problem_cap bytes.
+priv fn hide_problems(a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:779-782. One problem more in `w` (what fits). `w.end` is `w.len()`.
+priv fn say(mut w: awl.buf.Fixed, parts: [[u8]]) {}
+
+// zig: sandbox.zig:784-787. false: not all of it fit.
+priv fn put(mut w: awl.buf.Fixed, parts: [[u8]]) -> bool { false }
+
+// zig: sandbox.zig:789-792. Always false.
+priv fn walk_failed(mut w: awl.buf.Fixed, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:797-831. `pb`: 4096 bytes, the path is pb[0..n]. Recursive.
+priv fn walk_hidden(dfd: i32, name: [u8], mut pb: [u8], n: u64, depth: u64, mut count: u64, mut w: awl.buf.Fixed) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:835-842
+pub fn user_hidden(a: awl.app.App, abs: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:844-859
+priv fn in_hide(a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:862-867. Device and inode of `p`, no link followed.
+priv fn file_id(p: [u8]) -> Option<[u64; 2]> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:870-874. Writes a.sandbox.hide_ids.
+priv fn note_ids(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:878-880
+pub fn hide_links(a: awl.app.App) -> Vec<u8> needs { awl.os.Os } { Vec.new() }
+
+// zig: sandbox.zig:882-890. The text is cut at followed_cap bytes.
+priv fn links_followed(a: awl.app.App) -> Vec<u8> needs { awl.os.Os } { Vec.new() }
+
+// zig: sandbox.zig:892-894. `in_project(a.sandbox.root, p)`: a view of `p`.
+priv fn in_project(root: [u8], p: [u8]) -> [u8] {
+    if p.len() > root.len() + 1 && under(p, root) { p[root.len() + 1..] } else { p }
+}
+
+// zig: sandbox.zig:901-903
+pub fn hidden_in_git(a: awl.app.App) -> Vec<u8> { a.sandbox.hide_git.clone() }
+
+// zig: sandbox.zig:907-969. Forks git ls-files (awl.sys.child_envp(a.sys.envp, 1024)); the
+// warning, cut at git_cap bytes, or "". The child changes no state.
+priv fn git_knows(a: awl.app.App) -> Vec<u8> needs { awl.os.Os } { Vec.new() }
+
+// zig: sandbox.zig:972-974. `hidden_paths(a.sandbox)`: a view of the list.
+pub fn hidden_paths(s: State) -> [Vec<u8>] { s.hide[0..] }
+
+// zig: sandbox.zig:978-985
+priv fn hide_sum(a: awl.app.App) -> u64 needs { awl.os.Os } { 0 }
+
+// zig: sandbox.zig:990-1002
+priv fn mask_hidden(a: awl.app.App, mut a_: Args) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:1004-1007
+priv fn hide_at(mut a_: Args, p: [u8], at: [u8], kind: u32) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:1014-1024
+priv fn pin_hidden(a: awl.app.App, mut a_: Args, rw: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:1027-1029
+priv fn own_path(a: awl.app.App, s: [u8]) -> bool { false }
+
+// zig: sandbox.zig:1031-1035
+priv fn mount_list(mut a: awl.app.App, list: [u8], sub: [u8], how: MountHow) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1037-1089
+priv fn find_mounts(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1093-1095
+pub fn show_skill(mut a: awl.app.App, dir: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1099-1103
+priv fn plain(p: [u8]) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:1106-1110
+priv fn shown(a: awl.app.App, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:1115-1122. `cap`: the length of Zig's `buf` (a hint that does not fit gives
+// the short text).
+pub fn why_hidden(a: awl.app.App, abs: [u8], cap: u64) -> Vec<u8> needs { awl.os.Os } { Vec.new() }
+
+// zig: sandbox.zig:1180-1195. `used`: bytes of wsl_bytes taken so far.
+priv fn wsl_add(mut a: awl.app.App, mut used: u64, p: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1197-1205
+priv fn find_wsl(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1209-1223
+priv fn wsl_drives(mut a: awl.app.App, mut used: u64) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1225-1228
+priv fn wsl_masked(a: awl.app.App, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:1232-1240. An entry that cannot be used: awl exits 2 (awl.os.L.exit_now).
+priv fn hide_start(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:1243-1254
+priv fn hide_notes(mut a: awl.app.App, repo: bool) needs { awl.os.Os } { awl.app.clobber(mut a) }

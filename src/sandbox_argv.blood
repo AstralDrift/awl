@@ -1,0 +1,128 @@
+/// awl.sandbox, unit 4: the container name, Args, bubblewrap's options, the masks over sockets
+/// and terminals' control sockets.
+/// SKELETON: bodies are STUBS. Ports sandbox.zig:1847-2560; tests in src/sandbox_argv_tests.blood.
+/// Types, State and the rules every unit follows: the header of src/sandbox.blood.
+namespace awl.sandbox
+
+// zig: sandbox.zig:1855-1857
+pub fn Name.s(n: Name) -> [u8] { n.b[0..n.n.to_u64()] }
+
+// zig: sandbox.zig:1858-1861
+pub fn Name.set(mut n: Name, v: [u8]) {}
+
+// zig: sandbox.zig:1870-1872. setns' nstype: all_ns, without CLONE_NEWNET when a.sandbox.net.
+priv fn join_ns(a: awl.app.App) -> i32 { all_ns }
+
+// zig: sandbox.zig:1880-1885. `s` is copied; refused (overflow) past args_max or once zs overflowed.
+pub fn Args.add(mut x: Args, s: [u8]) {}
+
+// zig: sandbox.zig:1886-1888
+pub fn Args.add_all(mut x: Args, ss: [[u8]]) {}
+
+// zig: sandbox.zig:1889-1892
+pub fn Args.has(x: Args, s: [u8]) -> bool { false }
+
+// zig: sandbox.zig:1893-1895
+pub fn Args.bind_if(mut x: Args, how: [u8], p: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:1896-1898
+pub fn Args.bind_at(mut x: Args, how: [u8], p: [u8], at: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:1900-1903. Hide the file or folder `p`, which commands see at `at`.
+pub fn Args.mask(mut x: Args, p: [u8], at: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:1909-1998. bwrap's options for the sandbox (everything before "--"). The order
+// of the arguments is the semantics.
+priv fn options(mut a: awl.app.App, mut a_: Args, with_net: bool) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:2002-2008. Zig's `pb` is 4200 bytes (guardedAt), `lb` 4096 (resolve).
+priv fn guarded_mount(a: awl.app.App, g: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:2011-2015
+priv fn mask_at(mut a_: Args, f: [u8], at: [u8], whole: bool) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2019-2029. Zig's `rb` is 4096 bytes (resolve), `ab` 4200 (the bufPrint).
+priv fn host_cache(a: awl.app.App, c: [u8]) -> Option<HostCache> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:2034-2056 (hostCaches). Calls awl.session.mkdirs.
+priv fn host_caches_(a: awl.app.App, mut a_: Args) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2061-2074
+priv fn pin(a: awl.app.App, mut a_: Args, dir: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2077-2083
+priv fn pinned(a_: Args, d: [u8]) -> bool { false }
+
+// zig: sandbox.zig:2085-2091. `rc`: a raw result that is a descriptor; one above 2, or .None.
+priv fn above_stdio(rc: i32) -> Option<i32> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:2097-2142. Forks `git config` (the child changes no state); adds the ignore
+// files to `mounts` (mount).
+priv fn git_identity(mut a: awl.app.App, mut a_: Args) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:2145-2158. Into `out`; its length. .None: does not fit.
+priv fn git_setting(key: [u8], value: [u8], mut out: [u8]) -> Option<u64> { .None }
+
+// zig: sandbox.zig:2160-2168
+priv fn git_quote(mut w: awl.buf.Fixed, s: [u8]) fails { awl.err.Err } {}
+
+// zig: sandbox.zig:2171-2175
+priv fn pin_parents(a: awl.app.App, mut a_: Args, how: [u8], p: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2180-2209
+priv fn pin_worktrees(a: awl.app.App, mut a_: Args, how: [u8]) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2212-2218. What `p` itself is, no link followed: S_IFDIR ...; 0: not there.
+pub fn kind_of(p: [u8]) -> u32 needs { awl.os.Os } { 0 }
+
+// zig: sandbox.zig:2227-2235
+priv fn mask_tmp_sockets(a: awl.app.App, mut a_: Args) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2243-2307. Recursive.
+priv fn scan_sockets(a: awl.app.App, mut a_: Args, dir: [u8], depth: u8, mine: bool, whole: bool) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2311-2332
+priv fn only_sockets(dfd: i32) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:2335-2339
+priv fn kept_in(a: awl.app.App, dir: [u8]) -> bool { false }
+
+// zig: sandbox.zig:2341-2345
+priv fn kept(a: awl.app.App, p: [u8]) -> bool { false }
+
+// zig: sandbox.zig:2352-2378
+priv fn mask_listed(a: awl.app.App, mut a_: Args) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2382-2398. Reads a.sandbox.pinning.
+priv fn mask_socket(a: awl.app.App, mut a_: Args, p: [u8], term: bool) needs { awl.os.Os } {}
+
+// zig: sandbox.zig:2403-2418. Zig's `b` is 4200 bytes (a print that does not fit: .None); a
+// variable's own value is returned whatever its length.
+priv fn term_at(a: awl.app.App, i: u64) -> Option<Vec<u8>> needs { awl.os.Os } { .None }
+
+// zig: sandbox.zig:2430-2439
+priv fn term_covered(a: awl.app.App, at: [u8], above: bool) -> bool needs { awl.os.Os } { false }
+
+// zig: sandbox.zig:2442-2447
+priv fn term_seen(a: awl.app.App, r: [u8]) -> bool { false }
+
+// zig: sandbox.zig:2451-2459. `defer pinning = false`.
+priv fn pin_sockets(mut a: awl.app.App, mut a_: Args) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:2461-2483
+priv fn mask_terms(mut a: awl.app.App, mut a_: Args) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: sandbox.zig:2487-2506. `masking` false is Zig's `a == null` (`a_` is then not touched).
+priv fn terms(mut a: awl.app.App, mut a_: Args, masking: bool, ino: i32) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:2509-2551. Recursive.
+priv fn term_in(mut a: awl.app.App, mut a_: Args, masking: bool, ino: i32, p: [u8], depth: u8) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+// zig: sandbox.zig:2554-2560. Calls watch_dir (unit 5).
+priv fn term_watch(mut a: awl.app.App, ino: i32, d0: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) }

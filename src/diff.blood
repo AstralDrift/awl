@@ -1,6 +1,201 @@
-/// awl.diff: STUB. The port of src/diff.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.diff: a line diff drawn as rows, with word marks and syntax colours. Port of src/diff.zig.
+/// SKELETON (sk-log): types and constants are final, function bodies are STUBS (each names its
+/// Zig lines; `draw` and `code` return a typed default so that callers' tests run, the rest trap).
+/// One unit: diff.zig:1-642, tests in src/diff_tests.blood.
+///
+/// Parameter style: NO state. diff.zig's one file-level variable (`table`, the LCS scratch of
+/// `Walk.place` and `words`) and its one function-local static (`maskedLine`'s `S.b`) are scratch
+/// that is fully rewritten before it is read, so they are not in `State`:
+/// - `table` is the field `Walk.table` (a `Vec<u8>` of `(most + 1) * (most + 1)` bytes, row `i`
+///   column `j` at `i * (most + 1) + j`, sized by the function that fills it); `draw` hands the
+///   same Vec to `words` once the walk is done.
+/// - `masked_line` returns an owner (`Masked.text`) instead of a slice of a static buffer.
+/// Functions that colour take `a: awl.app.App` READ-ONLY (for `awl.look.on(a, ..)`); the rest is
+/// pure. Nothing here needs the OS.
+///
+/// Changed from Zig:
+/// - `Lines.at` is an owned `Vec<u32>` (Zig: a `[]align(1) const u32` cast over a Buf), so
+///   `split` takes no Buf; `Walk.ops` is an owned `Vec<Op>` (Zig: `*Buf` of raw Op bytes).
+/// - `Mask` (std.StaticBitSet(1024)) is 16 words with the three methods diff.zig uses.
+/// - `?[]const u8` options are `has_x` + `x` (CONVENTIONS 4.2).
+/// - Pointer comparisons (`shown.ptr != raw.ptr`, `m.ptr != l.ptr`) are explicit flags
+///   (CONVENTIONS 4.3): `Masked.same`, the `shown_is_raw` parameter of `Block.quiet`.
+/// - `Block.n: ?usize` is `have_n` + `n` (it is counted up in place).
+/// - `tokens` returns the count; `code` returns `[u64; 2]` as Zig's `[2]usize`.
 namespace awl.diff
 
 pub struct State {}
 pub fn new_state() -> State { State {} }
+
+pub struct Opts {
+    pub path: [u8] = ""
+    pub context: u64 = 1
+    pub rows: u64 = 18446744073709551615
+    pub cols: u64 = 100
+    pub whole: bool = false
+    pub fill: bool = false
+    pub first: u64 = 1
+    pub color: bool = true
+    pub has_masked_file: bool = false
+    pub masked_file: [u8] = ""
+    pub has_masked_new: bool = false
+    pub masked_new: [u8] = ""
+    pub edge: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct Facts {
+    pub plus: u64 = 0
+    pub minus: u64 = 0
+    pub places: u64 = 0
+    pub hidden: u64 = 0
+    pub cut: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Kind { same, del, add }
+
+@derive(Copy, Eq)
+pub struct Op {
+    pub kind: Kind
+    pub a: u32
+    pub b: u32
+}
+
+/// A text and where its lines start (`at[n]` is the text's length).
+pub struct Lines {
+    pub s: [u8]
+    pub at: Vec<u32>
+}
+// zig: diff.zig:28-30
+pub fn Lines.n(l: Lines) -> u64 { l.at.len() - 1 }
+// zig: diff.zig:31-33
+pub fn Lines.get(l: Lines, i: u64) -> [u8] { awl.zig.trim_right(l.whole(i), "\n") }
+// zig: diff.zig:34-36
+pub fn Lines.whole(l: Lines, i: u64) -> [u8] { l.s[l.at[i].to_u64()..l.at[i + 1].to_u64()] }
+
+// zig: diff.zig:39-47
+priv fn split(s: [u8]) -> Lines { awl.zig.never() }
+
+pub const most: u64 = 128
+pub const reach: u64 = 400
+
+pub struct Walk {
+    pub x: Lines
+    pub y: Lines
+    pub ops: Vec<Op>
+    /// Zig's file-level `table`: `(most + 1) * (most + 1)` bytes, sized by `place`.
+    pub table: Vec<u8>
+}
+// zig: diff.zig:58-60
+pub fn Walk.op(mut w: Walk, k: Kind, a: u64, b: u64) { w.ops.push(Op { kind: k, a: a.to_u32(), b: b.to_u32() }) }
+// zig: diff.zig:61-63
+pub fn Walk.eq(w: Walk, i: u64, j: u64) -> bool { awl.zig.eql(w.x.whole(i), w.y.whole(j)) }
+// zig: diff.zig:65-79
+pub fn Walk.run(mut w: Walk) { awl.zig.never() }
+// zig: diff.zig:81-99
+pub fn Walk.agree(w: Walk, i: u64, j: u64) -> [u64; 2] { awl.zig.never() }
+// zig: diff.zig:101-133
+pub fn Walk.place(mut w: Walk, a0: u64, a1: u64, b0: u64, b1: u64) { awl.zig.never() }
+
+/// std.StaticBitSet(1024).
+@derive(Copy, Eq)
+pub struct Mask {
+    pub bits: [u64; 16] = [0; 16]
+}
+pub fn Mask.init_empty() -> Mask { Mask {} }
+pub fn Mask.is_set(m: Mask, i: u64) -> bool { (m.bits[i >> 6] >> (i & 63)) & 1 != 0 }
+/// `setRangeValue(.{ .start, .end }, value)`.
+pub fn Mask.set_range_value(mut m: Mask, start: u64, end: u64, value: bool) {
+    for i in start..end {
+        if value {
+            m.bits[i >> 6] = m.bits[i >> 6] | (1u64 << (i & 63))
+        } else {
+            m.bits[i >> 6] = m.bits[i >> 6] & ~(1u64 << (i & 63))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Token {
+    pub a: u16 = 0
+    pub b: u16 = 0
+}
+
+// zig: diff.zig:139-150. Fills `out`, returns how many.
+priv fn tokens(s: [u8], mut out: [Token; 96]) -> u64 { awl.zig.never() }
+// zig: diff.zig:151-153
+priv fn part(c: u8) -> u8 { awl.zig.never() }
+// zig: diff.zig:155-199. `table` is Zig's file-level scratch (see the header): the caller's
+// `Walk.table`, sized here to at least 97 * (most + 1) bytes.
+priv fn words(mut table: Vec<u8>, x: [u8], y: [u8], mut mx: Mask, mut my: Mask) -> bool { awl.zig.never() }
+// zig: diff.zig:200-207
+priv fn join(s: [u8], mut m: Mask) { awl.zig.never() }
+// zig: diff.zig:208-212
+priv fn solid(s: [u8]) -> u64 { awl.zig.never() }
+
+pub const margin: u64 = 3
+
+// zig: diff.zig:216-219 (awl.fit.spelled takes no buffer: a Piece holds its spelling)
+priv fn piece(s: [u8], i: u64, col: u64) -> awl.fit.Piece { awl.zig.never() }
+// zig: diff.zig:221-231
+priv fn cols_of(s: [u8]) -> u64 { awl.zig.never() }
+
+// zig: diff.zig:233-277. Returns { bytes of `s` taken, columns used }.
+pub fn code(a: awl.app.App, mut b: awl.buf.Buf, s: [u8], w: u64, lang: awl.lex.Lang, mut st: awl.lex.State, base: awl.look.Role, tint: awl.look.Tint, mark: Option<Mask>, cut: bool, color: bool) -> [u64; 2] {
+    [s.len(), 0]
+}
+
+// zig: diff.zig:279-284
+priv fn number(mut b: awl.buf.Buf, n: Option<u64>, w: u64) { awl.zig.never() }
+
+/// What `masked_line` returns. `same`: the line itself is shown (Zig returned `l`, and callers
+/// compare pointers); else `text` is what to show.
+pub struct Masked {
+    pub same: bool
+    pub text: Vec<u8>
+}
+// zig: diff.zig:286-300
+priv fn masked_line(l: [u8], has_masked_file: bool, masked_file: [u8], mut from: u64) -> Masked { awl.zig.never() }
+
+@derive(Copy, Eq)
+pub enum Quiet { none, ends, blanks, both, secret }
+
+// zig: diff.zig:304-320
+priv fn unseen(x: [u8], y: [u8]) -> Quiet { awl.zig.never() }
+
+pub struct Block {
+    pub from: u64 = 0
+    pub to: u64 = 0
+    pub adds: u64 = 0
+    pub mask_from: u64 = 0
+    pub values: [u64; 128] = [0; 128]
+    /// Zig: `n: ?usize = null`.
+    pub have_n: bool = false
+    pub n: u64 = 0
+}
+// zig: diff.zig:330-353. `shown_is_raw` is Zig's `shown.ptr == raw.ptr`.
+pub fn Block.quiet(mut k: Block, x: Lines, ops: [Op], raw: [u8], shown: [u8], shown_is_raw: bool, has_masked: bool, masked: [u8]) -> Quiet {
+    awl.zig.never()
+}
+
+// zig: diff.zig:356-371. Fills `out`, returns how many.
+priv fn hidden(raw: [u8], shown: [u8], mut out: [u64]) -> u64 { awl.zig.never() }
+
+// zig: diff.zig:373-389 (ui.rowEnd is awl.width.row_end)
+priv fn say(a: awl.app.App, mut b: awl.buf.Buf, q: Quiet, n: u64, at: u64, room: u64, color: bool) { awl.zig.never() }
+
+// zig: diff.zig:391-393
+priv fn unended(l: [u8], line: [u8], drop: bool) -> [u8] { awl.zig.never() }
+// zig: diff.zig:395-397
+priv fn crlf(s: [u8]) -> bool { awl.zig.never() }
+
+// zig: diff.zig:399-561
+pub fn draw(a: awl.app.App, mut b: awl.buf.Buf, old: [u8], new: [u8], o: Opts) -> Facts {
+    Facts {}
+}
+
+// zig: diff.zig:564-567 (the tests' helper)
+priv fn bare(a: awl.app.App, mut b: awl.buf.Buf, old: [u8], new: [u8], o: Opts) -> Facts fails { awl.err.Err } {
+    awl.zig.never()
+}

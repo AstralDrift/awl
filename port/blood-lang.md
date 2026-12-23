@@ -2,7 +2,7 @@
 
 Everything here was compiled and run with `blood 0.0.19 (#5e13f0cd)` on Linux x86-64 unless a
 line says **UNVERIFIED** (then it is quoted from Blood's docs only). Probe projects with every
-snippet: `/tmp/claude-0/s/888852506525/scratchpad/probes/blood-lang/{p1,p3,p4,p5}`.
+snippet: `(first session scratch, gone)/probes/blood-lang/{p1,p3,p4,p5}`.
 
 Setup: `export PATH="$HOME/.blood/bin:$PATH"`. Read first:
 `/home/user/anomalyco/blood/skills/blood/SKILL.md`, `skills/blood/references/{language,traps,errors}.md`,

@@ -1,0 +1,51 @@
+/// awl.tools, tests of unit 7 (src/tools_jobs.blood). SKELETON: the unit's body porter
+/// replaces the smoke test below with the ported Zig tests, same titles, in this order:
+///   "stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it" (zig 3362-3402)
+///   "background jobs: start, log, exit notice, kill on exit" (zig 4698-4737)
+///   "background jobs: waitJobs returns the exit notice, or nothing at its limit" (zig 4739-4768)
+///   "killJobs: what holds a command's output and ignores SIGTERM gets SIGKILL" (zig 4943-4961)
+/// plus what CONVENTIONS section 12 asks: PathSet (64 paths, 200 bytes, the newline in `list`),
+/// Job.command, and each State table read back after a write (jobs, past, ends).
+/// Shared helpers: src/tools_shared_tests.blood (`proc_alive`, `gone_soon`).
+namespace awl.tools
+
+test "skeleton: unit 7 (tools_jobs.blood) compiles" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        a.tools.files_read.note("x")
+        a.tools.files_read.list(mut out)
+        let _ = had_read(a, "x")
+        a.tools.jobs.push(Job {})
+        a.tools.jobs[0].command(a.redact.on, "sleep 1")
+        assert !a.tools.jobs[0].awaited()
+        a.tools.jobs[0].pid = 5
+        assert a.tools.jobs[0].awaited()
+        a.tools.jobs[0].stopped = true
+        assert !a.tools.jobs[0].awaited()
+        a.tools.jobs[0].pid = 0
+        let _ = free_slot(a, false)
+        let _ = start_job(mut a, "true", mut out)
+        let _ = adopt_job(mut a, 0, -1, -1, 0, "", awl.sys.Args.new())
+        let _ = hold_output(mut a, 0, -1, -1, 0, "", awl.sys.Args.new())
+        drain(-1, -1, 0)
+        add_job(mut a, 0, 0, 0, "", awl.sys.Args.new())
+        reap_jobs(mut a, mut out, true)
+        let _ = agents_running(a)
+        let _ = jobs_running(a)
+        let _ = try wait_jobs(mut a, 0, mut out)
+        op_moved(mut a, "p", true)
+        let _ = own_group(0)
+        add_end(mut a, End { id: 990, code: 2 }, "make")
+        add_end(mut a, End { id: 2, agent: true, how: .done }, "look at it")
+        let _ = end_at(a, "[background job 990 (")
+        see_ends(mut a)
+        let v = job_views(mut a, 40)
+        assert v.len() == 0
+        let _ = shell_jobs(mut a)
+        let _ = find_proc(.parent, 0)
+        assert stop_job(mut a, 1) == .ended
+        assert !group_alive(0)
+        kill_jobs(mut a)
+    }
+}

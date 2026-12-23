@@ -1,0 +1,6 @@
+/// Tests of awl.ui, unit 3 (src/ui_live.blood). To be written by the body porter of src/ui_live.blood.
+///
+/// Zig tests to port here, in this order, same titles (ui.zig):
+///   938  "liveUp: a row wider than the window now takes several; what the terminal scrolled off comes back with a larger window"
+///   1388 "clipCells: a status row cut to the width, escapes kept whole, wide characters two columns"
+namespace awl.ui

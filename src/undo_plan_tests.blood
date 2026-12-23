@@ -1,0 +1,40 @@
+/// Tests of awl.undo, unit 2 (src/undo_plan.blood). SKELETON (sk-log): one test that reaches the
+/// call shapes of the unit, so that what `blood check` does not look at is known to compile. The
+/// porter of unit 2 replaces it with the Zig tests assigned to the unit (the list is in the
+/// skeleton report). The fixture `Fix` and the test doubles are in src/undo_tests.blood.
+namespace awl.undo
+
+test "skeleton: the plan's call shapes compile where a test reaches them" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        let out = awl.buf.Buf.init(4096)
+        let it = Item { path: "a.txt", act: .restore, mode: [0; 6], sha: [0; 40], ri: 0 }
+        assert it.act == .restore && it.act != .skip
+        let nm = Name { st: 'A', path: "a", path2: "" }
+        let rw = Raw { mode: "100644", sha: "x", path: "a.txt" }
+        assert nm.st == 'A' && rw.mode.len() == 6 && note_max == 20 && list_max == 100
+        // the stubs that trap: never run, but lowered
+        if a.hooks.clobber {
+            let pos: u64 = 0
+            let plan = Plan.init()
+            let f = Fix.new()
+            add_path(mut out, "a\nb")
+            let _ = next_name("A\x00a\x00", mut pos)
+            let _ = next_raw("x", mut pos)
+            let _ = next_blob("aa blob 0\n\n", mut pos)
+            let fd = open_parent(mut a, "a/b", true) ?? -1
+            let lb: [u8; 256] = [0; 256]
+            let n = leaf_of("a/b", mut lb)
+            let _ = put_back(mut a, "a/b", "100644", lb[0..n]) && remove_at(mut a, "a/b", false) && fd >= 0
+            let _ = diff_into(mut a, mut plan.d, "x", "y", deadline_for(60))
+            let _ = plan.at("a")
+            let _ = shell_undo(mut a, mut out, 0, 1, mut plan)
+            let _ = guarded(a, "AGENTS.md")
+            let _ = read_all("/p")
+            let _ = give_up(mut a, mut out, 0, 1)
+            swap_for_link(mut a)
+            note_after(f, mut a, mut out, "true", never_read)
+            note_after(f, mut a, mut out, "true", read_a)
+        }
+    }
+}

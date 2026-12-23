@@ -11,7 +11,11 @@
 ///   src/tools_jobs.blood    PathSet, background jobs, the user's view of them                 (zig 2910-3437)
 ///   src/tools_live.blood    live_text, Preview, collapse, utf8_floor                          (zig 3439-3551, 3889-3923)
 ///   src/tools_spawn.blood   spawn, the tail ring, shape                                       (zig 3553-3887)
-///   src/tools_shared_tests.blood   test helpers more than one unit's tests use (ported)
+///   src/tools_shared_tests.blood   test helpers more than one unit's tests use (PORTED: test_keys,
+///                                  tmpdir, proc_alive, gone_soon, leaks)
+///
+/// `priv fn` is private to the NAMESPACE, not the file: the nine files call each other's private
+/// functions directly (`spawn`, `gate`, `err_msg`, `write`, `tell` ...).
 ///
 /// Only THIS file holds types, constants and State. A signature that another file or module
 /// calls is fixed; a `priv fn` that only its own file calls may be reshaped by that file's porter.
@@ -81,7 +85,17 @@
 /// - `workdir()` returns an owner and takes no App (Zig: a static buffer).
 /// - `interrupt`'s and the wait loops' `status` is the `i32` awl.os.L.wait4 writes.
 /// - `findProc(comptime by: enum {parent, group})` takes `ProcBy`; `goneSoon(comptime alive: fn)`
-///   (tests only) takes `ProcBy`-like `Alive` instead of a function.
+///   (tests only) takes `Alive` instead of a function and lives in src/tools_shared_tests.blood,
+///   beside `proc_alive` which it calls.
+/// - `crlfPair(file, p, conv: *Buf)` has no `conv`: the Pair it returns owns its texts.
+/// - The const `pdf_pages` is `pdf_pages_max` (the function pdfPages has the name `pdf_pages`).
+/// - `ringPut`, `keptTail`, `shape` take `mut a` (the ring is `a.tools.tail_ring`); `kept_tail`
+///   returns the LENGTH, the tail is `a.tools.tail_ring[0..n]` (copy it out before a `mut a` call).
+/// - `Job.command(on, cmd)`, `add_line(on, ..)`, `show_changed(on, ..)`, `miss_hint(on, ..)` take
+///   `a.redact.on`; `mode_asks(mode, changes_files)` takes `a.tools.mode`.
+/// - `runAgy(a: Allocator, av, ..)`: no allocator; `av`, and every `argv`, is an `awl.sys.Args`.
+/// - `advisorPrompt(files: []const Str)` takes `[Vec<u8>]`; `todo(items: anytype)` takes `[TodoItem]`.
+/// - `findUnder` returns the LENGTH of the path it left in `pb`.
 /// - `schema_core` is the five tools WITHOUT the todo entry Zig appends at comptime when
 ///   `with_todo`: `schema` adds `schema_todo` after it, and `then_at()` computes Zig's comptime
 ///   index at run time. bad_args walks `schema_core, schema_todo, ..` as Zig does.
@@ -103,7 +117,8 @@ pub const job_max: u64 = 16
 pub const past_max: u64 = 8
 pub const ends_max: u64 = 40
 pub const read_budget: u64 = 16384
-pub const pdf_pages: u64 = 3
+/// Zig: `pdf_pages` (page images per call, for a PDF without text); renamed: `fn pdf_pages` (Zig: pdfPages) has the name.
+pub const pdf_pages_max: u64 = 3
 pub const log_cap: u64 = 67108864
 pub const log_capped: str = "\n[awl: log capped at 64 MB; the command went on]\n"
 pub const log_flags: i32 = awl.os.O_WRONLY | awl.os.O_CREAT | awl.os.O_EXCL | awl.os.O_NOFOLLOW | awl.os.O_CLOEXEC
@@ -317,7 +332,7 @@ pub struct PathSet {
     pub items: Vec<Vec<u8>>
 }
 pub fn PathSet.init() -> PathSet { PathSet { items: [] } }
-pub fn PathSet.count(self_: PathSet) -> u64 { self_.items.len() }
+pub fn PathSet.count(ps: PathSet) -> u64 { ps.items.len() }
 
 /// A background job (bash with background=true): own session, output in a log file.
 /// grp != 0: what a command left running in the background (`cmd &`) still writes to its output
@@ -490,3 +505,148 @@ pub fn new_state() -> State {
         tail_line: []
     }
 }
+
+// ---- unit 1: modes, approvals, prefixes, schema, run (zig: tools.zig:1-558) ----
+
+// zig: tools.zig:20-22
+priv fn opt(x: Option<awl.jint.Str>) -> Option<Vec<u8>> {
+    if x is .Some(v) { return .Some(v.v.clone()) }
+    .None
+}
+
+// zig: tools.zig:34-42
+pub fn mode_name(m: Mode) -> str {
+    match m {
+        .ask => "Supervised",
+        .edits => "Auto-accept edits",
+        .auto => "Auto",
+        .full => "Full access",
+        .plan => "Plan",
+    }
+}
+
+// zig: tools.zig:44-52
+pub fn mode_desc(m: Mode) -> str {
+    match m {
+        .ask => "Ask before commands and file changes.",
+        .edits => "Auto-approve edits, ask before other actions.",
+        .auto => "Commands and edits run in the sandbox without asking; the network and guarded files still ask.",
+        .full => "Commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask.",
+        .plan => "Files are read-only; commands ask and run with the project read-only.",
+    }
+}
+
+/// A mode by its tag (`ask`) or its name, in any case, with `-` or a space between words.
+// zig: tools.zig:56-66
+pub fn parse_mode(s: [u8]) -> Option<Mode> { .None } // STUB
+
+/// Does this mode ask before a file change (`changes_files`) or a command, with a terminal?
+/// Zig reads the global `mode`: pass `a.tools.mode`.
+// zig: tools.zig:84-90
+priv fn mode_asks(mode: Mode, changes_files: bool) -> bool {
+    match mode {
+        .ask => true,
+        .edits | .plan => !changes_files,
+        .auto | .full => false,
+    }
+}
+
+// zig: tools.zig:104-106
+priv fn refuse(mut a: awl.app.App, by: By) {
+    a.tools.verdict = Verdict { status: .Some(if by == .user { .declined } else { .refused }), by }
+}
+
+/// Ask the user (`f`: the hook tag, never `.None`) and write the `approval` record.
+// zig: tools.zig:111-129
+priv fn ask_for(mut a: awl.app.App, f: awl.hooks.Ask, what: [u8], name: [u8], text: [u8]) -> Answer needs { awl.os.Os } { awl.app.clobber(mut a); .cancel } // STUB
+
+/// Change the mode, with a `mode` record saying who did.
+// zig: tools.zig:133-139
+pub fn set_mode(mut a: awl.app.App, m: Mode, by: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// /network on|off. Returns how many jobs were running.
+// zig: tools.zig:147-158
+pub fn set_network(mut a: awl.app.App, on: bool) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); 0 } // STUB
+
+/// The words that name what `cmd` runs (a sub-slice of `cmd`, or empty).
+// zig: tools.zig:176-187
+pub fn command_prefix(cmd: [u8]) -> [u8] { cmd[0..0] } // STUB
+
+/// Is the option `o` in `cmd` once the shell has taken the quotes out?
+// zig: tools.zig:196-207
+priv fn has_option(cmd: [u8], o: [u8]) -> bool { false } // STUB
+
+/// The prefix `p` allows for the session (a sub-slice of `cmd`), or empty.
+// zig: tools.zig:211-222
+pub fn session_prefix(cmd: [u8]) -> [u8] { cmd[0..0] } // STUB
+
+// zig: tools.zig:224-229
+pub fn allow_prefix(mut a: awl.app.App, p: [u8]) { awl.app.clobber(mut a) } // STUB
+
+/// Another conversation (/new, /resume): what was allowed for the last one asks again.
+// zig: tools.zig:232-234
+pub fn end_prefixes(mut a: awl.app.App) { a.tools.prefixes.truncate(0) }
+
+// zig: tools.zig:236-240
+priv fn prefix_allowed(a: awl.app.App, cmd: [u8]) -> bool { false } // STUB
+
+/// May this file change or command run? false: refused, and `out` says why.
+// zig: tools.zig:292-328
+priv fn gate(mut a: awl.app.App, name: [u8], changes_files: bool, text: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// Snapshot `path` for /undo before it changes.
+// zig: tools.zig:331-333
+priv fn save(mut a: awl.app.App, path: [u8]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// A command the user typed with `!`: no approval, same output limits as bash.
+// zig: tools.zig:336-340
+pub fn user_shell(mut a: awl.app.App, cmd: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// A command of awl's own that runs git in the project, in a sandbox of its own.
+// zig: tools.zig:344-349
+pub fn own_git(mut a: awl.app.App, cmd: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); false } // STUB
+
+/// The project's files for the @file picker, one per line.
+// zig: tools.zig:352-356
+pub fn list_files(mut a: awl.app.App, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+// zig: tools.zig:358-364
+pub fn undo_last(mut a: awl.app.App, mut out: awl.buf.Buf) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); 0 } // STUB
+
+/// Rewind: put back every file change from undo turn `from` on.
+// zig: tools.zig:367-371
+pub fn undo_from(mut a: awl.app.App, from: u32, mut out: awl.buf.Buf) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); 0 } // STUB
+
+// zig: tools.zig:377-382
+pub fn detect(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// `path` is in the project, not in awl's sessions folder, and was modified since awl started.
+// zig: tools.zig:389-406
+pub fn changed_here(a: awl.app.App, path: [u8]) -> bool needs { awl.os.Os } { false } // STUB
+
+/// The quota tool: an account is set up, this is not a subagent, and the network is allowed.
+// zig: tools.zig:437-439
+priv fn quota_on(a: awl.app.App) -> bool { false } // STUB
+
+/// Where AWL_PLAN's `then` goes in the bash entry of `schema_core` (Zig: a comptime constant).
+// zig: tools.zig:443-447
+pub fn then_at() -> u64 { 0 } // STUB
+
+// zig: tools.zig:448-458
+pub fn schema(a: awl.app.App, mut out: awl.buf.Buf) {} // STUB
+
+/// /advisor: the advisor setting, or a change to it (`arg`: MODEL, on, off); the reply in `out`.
+// zig: tools.zig:472-492
+pub fn advisor_command(mut a: awl.app.App, arg: [u8], mut out: awl.buf.Buf) { awl.app.clobber(mut a) } // STUB
+
+// zig: tools.zig:497-499
+pub fn advisor_on(a: awl.app.App) -> bool { false } // STUB
+
+/// Record a one-line summary of the call and show it before the tool runs.
+// zig: tools.zig:521-535
+priv fn sum(mut a: awl.app.App, mut r: Result, name: [u8], fmt: [u8], args: [awl.buf.Arg]) needs { awl.os.Os } { awl.app.clobber(mut a) } // STUB
+
+/// Run tool `name` with JSON `args`. Output text goes to `out` (bounded), then the files the
+/// model read that something else changed (awl.reads).
+// zig: tools.zig:539-557
+pub fn run(mut a: awl.app.App, name: [u8], args: [u8], mut out: awl.buf.Buf) -> Result needs { awl.os.Os } fails { awl.err.Err } { awl.app.clobber(mut a); Result.init(false) } // STUB

@@ -1,7 +1,7 @@
 # Blood for awl: terminal I/O (A) and build & tooling (B)
 
 Toolchain probed: `blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)`, Linux x86_64, clang 18.1.3, ld.lld 18.
-All probe projects are under `/tmp/claude-0/s/888852506525/scratchpad/probes/tty-build/`
+All probe projects are under `(first session scratch, gone)/probes/tty-build/`
 (`ttyp`, `ttyp2`, `trapp`, `uni`, `rd`, `hello`, `hfetch`, `syn`, `syn2`, `ns`; drivers `drive.py`, `st.py`, `par.sh`, `spawn.c`, `rss.py`).
 Everything below was compiled and run unless marked **UNVERIFIED**.
 

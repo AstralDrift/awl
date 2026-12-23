@@ -189,3 +189,15 @@ pub fn wrap_out(mut a: awl.app.App, h: WrapOut, s: [u8]) needs { awl.os.Os } {
         .Capture => { for c in s { a.hooks.captured.push(c) } }
     }
 }
+
+/// undo.race_hook (for tests): runs between opening a file's folder and acting in it.
+@derive(Copy, Eq)
+pub enum UndoRace { None, SwapForLink, Count }
+pub fn undo_race(mut a: awl.app.App, h: UndoRace) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    match h {
+        .None => {}
+        .SwapForLink => awl.undo.swap_for_link(mut a)
+        .Count => { a.hooks.count += 1 }
+    }
+}

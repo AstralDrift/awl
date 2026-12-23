@@ -1,0 +1,128 @@
+/// awl.tui, unit 3 of 5: SKELETON of tui.zig:1211-1803 (/diff, prompt commands, `!cmd`, `@path`,
+/// the slash commands, modes, opening a session). Types and State are in src/tui.blood (read its
+/// header). Tests: src/tui_cmd_tests.blood.
+namespace awl.tui
+
+/// /diff: every change git sees, new files included, colored.
+// zig: tui.zig:1212-1281   STUB
+priv fn show_diff(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// One line of git diff output. Inside a hunk `--- x` is a removed line and
+/// `+++ x` an added one, not file headers.
+// zig: tui.zig:1287-1304   STUB
+priv fn diff_kind(mut in_hunk: bool, l: [u8]) -> DiffKind {
+    .meta
+}
+
+/// A diff line as text: control bytes from file contents (an escape sequence
+/// in a changed file, say) show as ^X instead of reaching the terminal.
+// zig: tui.zig:1308-1321   STUB
+priv fn shown_line(mut b: awl.buf.Buf, l: [u8]) {
+}
+
+/// "/word" or "/word args" with a plain word: a command that does not exist, not a path like
+/// /etc/hosts or /tmp/x.py that the user meant as text.
+// zig: tui.zig:1340-1345   STUB
+priv fn looks_like_command(text: [u8]) -> bool {
+    false
+}
+
+/// Append a prompt-history entry, 0-terminated; an entry that does not fit whole is left out
+/// (a truncated entry without its 0 would break the ↑ walk).
+// zig: tui.zig:1357-1361   STUB
+priv fn hist_push(mut h: awl.buf.Buf, t: [u8]) {
+}
+
+/// `/name args` for a prompt command (awl.prompts): its text, filled in, in `dst`. True: handled.
+// zig: tui.zig:1363-1392   STUB
+priv fn prompt_command(mut a: awl.app.App, text: [u8], mut dst: awl.buf.Buf) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return false
+}
+
+/// `!cmd`: run it, show the output, and pass both to the model with the next message.
+// zig: tui.zig:1395-1417   STUB
+priv fn shell(mut a: awl.app.App, cmd: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Ctrl-V: the clipboard's image, held for the next message; its `[image N]` marker (owned;
+/// Zig: in `mb`), or None with a note saying why (no image there: the terminal's paste keys, for text).
+// zig: tui.zig:1421-1430   STUB
+priv fn paste_image(mut a: awl.app.App) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// Hold image `bytes` for the next message: its marker (owned), or None with a note.
+// zig: tui.zig:1433-1445   STUB
+priv fn hold_image(mut a: awl.app.App, bytes: [u8], what: [u8]) -> Option<Vec<u8>> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+/// `@path` words: append each small text file to the message, so the model has it now; an image
+/// file goes with it as an image.
+// zig: tui.zig:1449-1487   STUB
+priv fn attach(mut a: awl.app.App, text: [u8], mut msg: awl.buf.Buf) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+// zig: tui.zig:1489-1494   STUB
+priv fn is_image_path(w: [u8]) -> bool {
+    false
+}
+
+/// Returns None if `text` is not a known command, true to quit.
+// zig: tui.zig:1497-1691   STUB
+priv fn command(mut a: awl.app.App, text: [u8]) -> Option<bool> needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    return .None
+}
+
+// zig: tui.zig:1693-1708   STUB
+priv fn recap(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// The user picks the mode (/mode, Shift-Tab): the model hears of it with the next message.
+// zig: tui.zig:1711-1721   STUB
+priv fn user_mode(mut a: awl.app.App, m: awl.tools.Mode) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// /mode's list: the name, the AWL_MODE value, and what each mode allows.
+// zig: tui.zig:1724-1730   STUB
+priv fn mode_list(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// /network [on|off] (and /online, /offline): the host network for the session's commands. The user
+/// types it, so it is their approval; nothing the model writes reaches here. AWL_NETWORK=off wins.
+// zig: tui.zig:1734-1749   STUB
+priv fn network_command(mut a: awl.app.App, arg: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters
+/// Full access (only /mode full or AWL_MODE=full do); from Full access it goes to Supervised.
+/// Each tool call reads the mode, so it works mid-turn too.
+// zig: tui.zig:1754-1761   STUB
+priv fn cycle_mode(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// A user message as typed: without a leading [note] and the attached files.
+// zig: tui.zig:1766-1773   STUB
+priv fn prompt_text(t0: [u8]) -> [u8] {
+    t0
+}
+
+/// Continue the session at `p` here (the current one stays saved). Refused while another
+/// awl (a background agent, or a TUI in another terminal) has it open.
+// zig: tui.zig:1777-1803   STUB
+priv fn open_session(mut a: awl.app.App, p: [u8]) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}

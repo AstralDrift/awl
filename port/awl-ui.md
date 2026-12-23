@@ -20,7 +20,7 @@ ui 141 vars, 186 fns (76 pub), 23 tests; tui 45 vars, 86 fns (3 pub: `restore`, 
 These four modules are the most global-state-heavy part of awl (257 file-level mutable variables, ~12 stored
 function-pointer hooks, and a 4-way import cycle `ui <-> screen`, `ui <-> dash`, `tui -> all`, `ui -> tools -> ui`).
 
-VERIFIED in Blood v0.0.19 (project at `/tmp/claude-0/s/888852506525/scratchpad/probes/awl-ui/p1`, `blood test` = 2 passed):
+VERIFIED in Blood v0.0.19 (project at `(first session scratch, gone)/probes/awl-ui/p1`, `blood test` = 2 passed):
 
 1. **No mutable top-level state.** `let x: u64 = 0`, `var x`, `static x` at file level are all rejected with exactly:
    `[load] rejected syntax_error: a top-level value is a `const`: `const NAME: u64 = 1``.

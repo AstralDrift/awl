@@ -1,6 +1,110 @@
-/// awl.skills: STUB. The port of src/skills.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.skills: Agent Skills (Zig: src/skills.zig): list each SKILL.md's name and description in
+/// the system prompt; the model reads the full file with the read tool only when a task matches.
+/// Folders: ~/.agents/skills/<name>/SKILL.md and <project>/.agents/skills/<name>/SKILL.md.
+/// SKELETON: types and State are final, function bodies are STUBS.
+/// One unit: skills.zig:1-359; tests in src/skills_tests.blood.
+///
+/// Parameter style: `a` / `mut a` (scan calls awl.sandbox.user_hidden / show_skill). The parsers
+/// (`parse`, `unquote`, `join`, `valid_name`, `clean`, `off_text`, `trusts`, `cut`) are pure.
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - `table[512]` + `known` is ONE `Vec<Skill>` (at most `table_cap`); a `Skill` OWNS its texts,
+///   so `store` is gone, but `stored` still counts their bytes against `store_cap` (1 MiB), and
+///   `keep` returns the owned copy (`.None` past the cap).
+/// - `Meta` owns `name` and `desc` (Zig: views of the text and of `out`); `parse` still joins the
+///   description into `out`, whose length cuts it.
+/// - `note_b[4096]` + `note_n` is the owner `note_b` (cap `note_cap`; notes stop at `note_room`).
+///   `notes` returns an owner (Zig wrote the "N more notes" tail into the buffer's free end).
+/// - `clean(mut dst, s)`, `off_text(mut buf, ..)`, `trust_path(a, mut buf)` fill the buffer and
+///   return the length.
+/// - `scan(head: ?*Buf, .., listed: ?*[2]usize)`: `quiet` is Zig's `head == null` (count() passes a
+///   scratch Buf and counter that are then ignored).
 namespace awl.skills
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+priv const max_skills: u64 = 32
+priv const max_desc: u64 = 160
+pub const table_cap: u64 = 512
+pub const store_cap: u64 = 1048576
+pub const note_cap: u64 = 4096
+priv const note_room: u64 = 4032
+
+pub struct Meta { pub name: Vec<u8>, pub desc: Vec<u8>, pub model: bool }
+
+/// Every skill found at startup, the project's first: a name the project has hides the home one.
+/// `/skill:NAME` (awl.prompts) and the command picker read this, not the disk.
+/// `id`: the SKILL.md's (device, inode), so one file reached by two links is one skill.
+pub struct Skill { pub name: Vec<u8>, pub desc: Vec<u8>, pub path: Vec<u8>, pub id: [u64; 2] }
+
+pub struct State {
+    /// Zig: table[512] + known.
+    pub table: Vec<Skill>
+    /// bytes of the table's strings (Zig: the fill of store[1 << 20])
+    pub stored: u64 = 0
+    /// Problems found while loading, one line each. Zig: note_b[4096] + note_n.
+    pub note_b: Vec<u8>
+    /// notes past the buffer: counted, and the count is the last line
+    pub note_lost: u64 = 0
+    /// Project skills, prompt files and AGENTS.md load only when the folder is trusted.
+    pub project_trusted: bool = false
+    /// Found but not loaded because the folder is not trusted.
+    pub untrusted: u64 = 0
+    pub untrusted_prompts: u64 = 0
+    pub untrusted_agents: u64 = 0
+    /// Skills found past the table's room: each is noted by path, none is runnable.
+    pub dropped: u64 = 0
+}
+pub fn new_state() -> State { State { table: [], note_b: [] } }
+
+// zig: skills.zig:24-26. A view of a.skills.table.
+pub fn all(a: awl.app.App) -> [Skill] { a.skills.table[0..] }
+
+// zig: skills.zig:28-31. A copy.
+pub fn find(a: awl.app.App, name: [u8]) -> Option<Skill> { .None }
+
+// zig: skills.zig:33-38. The owned copy; `.None` when a.skills.stored + s.len() passes store_cap.
+priv fn keep(mut a: awl.app.App, s: [u8]) -> Option<Vec<u8>> { awl.app.clobber(mut a); .None }
+
+// zig: skills.zig:44-76. The folded description is joined into `out` (cut at its length).
+pub fn parse(text: [u8], mut out: [u8]) -> Option<Meta> { .None }
+
+// zig: skills.zig:78-81
+priv fn unquote(v: [u8]) -> [u8] { v }
+
+// zig: skills.zig:83-92
+priv fn join(mut out: [u8], n0: u64, s: [u8]) -> u64 { n0 }
+
+// zig: skills.zig:95-103
+pub fn valid_name(name: [u8]) -> bool { false }
+
+// zig: skills.zig:107-119. Into `dst` (at least as long as `s`); the length.
+pub fn clean(mut dst: [u8], s: [u8]) -> u64 { 0 }
+
+// zig: skills.zig:127-131
+pub fn notes(a: awl.app.App) -> Vec<u8> { a.skills.note_b.clone() }
+
+// zig: skills.zig:133-142
+priv fn note(mut a: awl.app.App, f: [u8], args: [awl.buf.Arg]) { awl.app.clobber(mut a) }
+
+// zig: skills.zig:156-169. Into `buf`; the length.
+pub fn off_text(mut buf: [u8], n: u64, np: u64, na: u64) -> u64 { 0 }
+
+// zig: skills.zig:172-176
+pub fn trusts(trust_file: [u8], root: [u8]) -> bool { false }
+
+// zig: skills.zig:180-193
+pub fn trusted_in(mut a: awl.app.App, path: [u8], root: [u8]) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false }
+
+// zig: skills.zig:196-198. Into `buf`; the length (0 when neither folder is known).
+pub fn trust_path(a: awl.app.App, mut buf: [u8]) -> u64 { awl.sys.config_path(a, mut buf, "awl/trusted") }
+
+// zig: skills.zig:202-212
+pub fn count(mut a: awl.app.App, dir: [u8]) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); 0 }
+
+// zig: skills.zig:221-233
+pub fn add(mut a: awl.app.App, mut head: awl.buf.Buf, dirs: [[u8]]) -> u64 needs { awl.os.Os } { awl.app.clobber(mut a); 0 }
+
+// zig: skills.zig:236-306. `quiet`: Zig's `head == null` (nothing listed, noted or shown to the sandbox).
+priv fn scan(mut a: awl.app.App, mut head: awl.buf.Buf, quiet: bool, dir: [u8], mut listed: [u64; 2]) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: skills.zig:308-313
+pub fn cut(s: [u8], w: u64) -> [u8] { s }

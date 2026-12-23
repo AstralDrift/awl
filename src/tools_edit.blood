@@ -1,0 +1,74 @@
+/// awl.tools, unit 6: edit, replace_all, what an edit's result shows, the not-found hint
+/// (zig: tools.zig:2563-2908). SKELETON: every `// STUB` body is to be ported. Types, State and
+/// what differs from Zig: the header of src/tools.blood.
+///
+/// For the porter:
+/// - `Pair` owns `old` and `new`, so `crlf_pair` takes no `conv` buffer and edit_file's
+///   unescaping builds new owners (`drop_quote_escapes` into a scratch Buf, then `.to_vec()`).
+/// - `m = map_file(a, path)` is an owner local (`m.bytes`), so passing `m.bytes` beside `mut a`
+///   is fine. `dry` is `a.tools.dry`; preview's `defer dry = false`.
+/// - show_changed / miss_hint: `redact.Keys{ .s = text }` is awl.redact's `Keys`
+///   (`k.cut(on, lo, hi)`, `keys_mark`); miss_hint's `lo` (pointer arithmetic on `part`) is
+///   `fs + (start of around's result in fl)`: have a private helper return the span if needed.
+/// - edit_in's two `defer`s run in reverse order after the "edited .." text: first the unesc
+///   note, then show_changed.
+/// - `ui.diff(path, old, new, asked)` is awl.ui's.
+namespace awl.tools
+
+// zig: tools.zig:2566-2568
+priv fn edit(mut a: awl.app.App, path: [u8], old: [u8], new: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+// zig: tools.zig:2570-2599
+priv fn edit_file(mut a: awl.app.App, path: [u8], pairs: [Pair], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+// zig: tools.zig:2601-2607
+priv fn drop_quote_escapes(s: [u8], mut out: awl.buf.Buf) {} // STUB
+
+/// Replace every occurrence of `old` (exact text; CRLF files are matched like edit does).
+// zig: tools.zig:2610-2653
+priv fn replace_all(mut a: awl.app.App, path: [u8], old: [u8], new: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// CRLF files: the new text takes the ending of the line the old text is found on as sent; old
+/// text not found as sent is looked for with \r\n. (Zig: `conv: *Buf` holds the converted text.)
+// zig: tools.zig:2657-2668
+priv fn crlf_pair(file: [u8], p: Pair) -> Pair { p.clone() } // STUB
+
+/// After an edit: the changed lines as the file now reads. `on`: `a.redact.on`.
+// zig: tools.zig:2675-2733
+priv fn show_changed(on: bool, text: [u8], spans: [Span], mut out: awl.buf.Buf) {} // STUB
+
+// zig: tools.zig:2735-2740
+priv fn to_crlf(s: [u8], mut out: awl.buf.Buf) {} // STUB
+
+// zig: tools.zig:2742-2744
+priv fn edit_label(k: u64, n: u64, mut out: awl.buf.Buf) {
+    if n > 1 { out.print("edit {d} of {d}: ", [.U(k + 1), .U(n)]) }
+}
+
+/// The diff of an edit, shown before the user is asked (`a.tools.dry`).
+// zig: tools.zig:2746-2750
+priv fn preview(mut a: awl.app.App, path: [u8], pairs: [Pair], all: bool, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+// zig: tools.zig:2752-2754
+priv fn shows_before(a: awl.app.App, path: [u8]) -> bool needs { awl.os.Os } { false } // STUB
+
+// zig: tools.zig:2756-2760
+pub fn is_guarded(a: awl.app.App, path: [u8]) -> bool needs { awl.os.Os } { false } // STUB
+
+// zig: tools.zig:2763-2839
+priv fn edit_in(mut a: awl.app.App, path: [u8], bytes: [u8], pairs: [Pair], unesc: bool, mut out: awl.buf.Buf) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false } // STUB
+
+/// Where a missing old_string stops matching the file. False when not even 8 bytes match.
+/// `on`: `a.redact.on`.
+// zig: tools.zig:2845-2884
+priv fn miss_hint(on: bool, bytes: [u8], old: [u8], mut out: awl.buf.Buf) -> bool { false } // STUB
+
+// zig: tools.zig:2886-2894
+priv fn matched_prefix(bytes: [u8], o: [u8]) -> u64 { 0 } // STUB
+
+/// At most 160 bytes of a line around column `col` (a sub-slice of `s`), cut on UTF-8 boundaries.
+// zig: tools.zig:2898-2904
+priv fn around(s: [u8], col: u64) -> [u8] { s[0..0] } // STUB
+
+// zig: tools.zig:2906-2908
+priv fn quoted(mut out: awl.buf.Buf, s: [u8]) {} // STUB

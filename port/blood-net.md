@@ -4,8 +4,8 @@ Toolchain: `blood 0.0.19`. Packages fetched by `blood pkg` come from tag v0.0.19
 `~/.cache/blood/pkgs/<hash>/`; the clone at /home/user/anomalyco/blood is a later commit, so for `pkg/http`,
 `pkg/tls`, `pkg/tls/io` trust `blood map --sig` / `blood show` inside a project over the clone's sources.
 Every snippet below was compiled and run unless marked UNVERIFIED. Probe projects (kept):
-`/tmp/claude-0/s/888852506525/scratchpad/probes/blood-net/net1` (pkg/http HttpStream), `net2` (hand-rolled client, the recommended core), `net3` (json/enc/crypto tests),
-`net4` (own DNS resolver), `net5` (pkg/http timeouts, ClientFetch, tasks). Test certificates and helper servers: `/tmp/claude-0/s/888852506525/scratchpad/probes/blood-net/srv`.
+`(first session scratch, gone)/probes/blood-net/net1` (pkg/http HttpStream), `net2` (hand-rolled client, the recommended core), `net3` (json/enc/crypto tests),
+`net4` (own DNS resolver), `net5` (pkg/http timeouts, ClientFetch, tasks). Test certificates and helper servers: `(first session scratch, gone)/probes/blood-net/srv`.
 Servers used: awl's own `tests/fake_sse.py` (plain and `--cert/--key`, python ssl), `openssl s_server`.
 
 ## 0. Verdict
@@ -173,7 +173,7 @@ Stream.wants_write(), .borrow_fd(), .buffered_read() -> u64, .close(move s) (no 
 
 The socket handed to `tls.io` must be non-blocking (the one from `connect_start` is).
 
-## 4. The working core: a one-thread HTTP/1.1 client over TCP and TLS (`/tmp/claude-0/s/888852506525/scratchpad/probes/blood-net/net2/main.blood`)
+## 4. The working core: a one-thread HTTP/1.1 client over TCP and TLS (`(first session scratch, gone)/probes/blood-net/net2/main.blood`)
 
 Run as `net2bin HOST PORT TLS(0|1) CA(-|system|FILE) IDLE_MS CANCEL_AFTER_N_EVENTS TURNS`. This exact file was built with
 `blood build -o net2bin` and produced every result in section 5. `blood check` is clean; `blood lint` only gives
@@ -715,7 +715,7 @@ server signatures Ed25519, ECDSA P-256/P-384, RSA-PSS; no resumption, 0-RTT, cli
 unaudited, not for production" is stated in every README. All big hosted APIs speak TLS 1.3; an old self-hosted
 gateway that only speaks 1.2 cannot be reached.
 
-## 6. Own resolver, as dns.zig (`/tmp/claude-0/s/888852506525/scratchpad/probes/blood-net/net4/main.blood`, built and run; its test passes)
+## 6. Own resolver, as dns.zig (`(first session scratch, gone)/probes/blood-net/net4/main.blood`, built and run; its test passes)
 
 `net4bin NAME [RESOLV_CONF]`; for the probe a nameserver line may carry `ip:port`. Output:
 `localhost -> 127.0.0.1 (0 ms)`, `api.example.com -> 10.1.2.3 (0 ms)` (fake server: CNAME then A),
@@ -861,7 +861,7 @@ test "dns: query layout and hosts parsing" {
 Choice for the port: `std.sys.Dns.resolve` (2 lines, libc getaddrinfo, honours nsswitch, blocking and not cancellable)
 or the code above (same behaviour as awl today, no libc resolver, each query bounded by 2 s).
 
-## 7. std.json, base64, hex, sha256 (`/tmp/claude-0/s/888852506525/scratchpad/probes/blood-net/net3`, `blood test`: 9 passed)
+## 7. std.json, base64, hex, sha256 (`(first session scratch, gone)/probes/blood-net/net3`, `blood test`: 9 passed)
 
 Types for an SSE chunk; unknown keys are ignored by default, `default: true` fills a missing key, `rename` handles
 the keyword `function`:
@@ -1102,7 +1102,7 @@ What they show:
 
 ## 8. pkg/http: what works and where it stops
 
-`/tmp/claude-0/s/888852506525/scratchpad/probes/blood-net/net1/main.blood` (streaming POST with headers, custom CA layer), built and run:
+`(first session scratch, gone)/probes/blood-net/net1/main.blood` (streaming POST with headers, custom CA layer), built and run:
 
 ```blood
 namespace net1
@@ -1181,7 +1181,7 @@ priv fn go(url: str) -> u8 needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.
   (1-10 ms with the hand-rolled client).
 - One thread: `strace -f` of the HTTPS run shows no `clone`.
 
-`/tmp/claude-0/s/888852506525/scratchpad/probes/blood-net/net5/main.blood` (timeouts, ClientFetch, cancellation with tasks), built and run:
+`(first session scratch, gone)/probes/blood-net/net5/main.blood` (timeouts, ClientFetch, cancellation with tasks), built and run:
 
 ```blood
 namespace net5

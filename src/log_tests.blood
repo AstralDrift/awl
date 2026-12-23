@@ -1,0 +1,131 @@
+/// Tests of awl.log, unit 1 (src/log.blood). SKELETON (sk-log): one test that reaches every type
+/// and every call shape of the three units, so that what `blood check` does not look at (the
+/// lowering of consts, struct literals, closures) is known to compile. The porter of unit 1
+/// replaces it with the Zig tests assigned to the unit (the list is in the skeleton report).
+namespace awl.log
+
+test "skeleton: log's types and call shapes compile where a test reaches them" {
+    provide { awl.os.Os } {
+        let a = awl.app.App.new()
+        assert awl.zig.starts_with(usage, "usage: awl log [DAY] [--since DAY] [--here] [-g TEXT] [-n N] [--json]\n       awl log SESSION")
+        assert awl.zig.ends_with(usage, "Colors only on a terminal, never with NO_COLOR.\n")
+        assert awl.zig.count(usage, "\n") == 15 && awl.zig.b(usage).len() == 1079
+        assert a.log.out_scrub && !a.log.out_color && !a.log.out_c2
+        for k in KINDS { assert kind_from_name(kind_name(k)) == .Some(k) }
+        assert kind_from_name("nope") == .None
+        assert awl.zig.eql(dim, "\x1b[2m") && awl.zig.eql(red, "\x1b[31m") && awl.zig.eql(bold, "\x1b[1m") && awl.zig.eql(plain, "\x1b[0m")
+
+        let r = Rec.of("{\"awl\":\"tool\"}")
+        assert r.raw.len() == 14 && !r.clean && Rec.empty().raw.len() == 0
+        assert !r.has("x") && !r.flag("x") && r.num("x") == .None && r.str_("x").len() == 0
+        assert r.val("x") is .None
+        assert r.opt("x") is .None
+        let e = Event.of(.tool)
+        e.name = b"write".to_vec()
+        e.calls.push(Call { name: b"bash".to_vec(), args: b"{}".to_vec() })
+        assert e.kind == .tool && e.t == .None && e.exit == .None && e.calls.len() == 1
+        let text: [u8] = "{\"awl\":\"0.1.0\"}\n"
+        let rd = Reader.init()
+        rd.clean = true
+        assert rd.next(text) is .None
+        assert rd.unanswered() is .None
+        assert rd.take_request() is .None
+        assert awl.zig.eql(rd.one_line("x"), "x") && rd.first && !rd.has_redo && rd.redo.a == 0
+        let st = Stats.new()
+        st.open_run()
+        assert st.run_open && st.files.len() == 0 && st.in_ == 0 && files_max == 512
+        assert parse_stamp("yesterday") == .None
+        let c = Civil { y: 2026, mo: 10, d: 22, h: 15, mi: 26, sec: 14 }
+        assert c == Civil { y: 2026, mo: 10, d: 22, h: 15, mi: 26, sec: 14 }
+        let w = When {}
+        assert w.kind == 'M' && w.time == 7200
+        let ru = Rule { std: -21600, dst: -18000, has_dst: true }
+        assert ru.std + 3600 == ru.dst && ru.start == w && ru.end == w
+        let z = Zone.new()
+        z.rule = .Some(ru)
+        assert z.fixed == 0 && z.trans.len() == 0
+        let db: [u8; 24] = [0; 24]
+        assert fmt_dur(850, mut db) == 0
+        let opts = Opts { zone: z.clone() }
+        let full = Opts { zone: z.clone(), full: true }
+        assert !opts.full && !opts.color && full.full && opts.zone.rule == .Some(ru)
+        let f = File.new()
+        assert f.text.len() == 0 && f.mtime_ms == 0
+        let fl = Filter.new()
+        assert fl.from == .None && !fl.has_here && fl.limit == .None && !fl.json
+        let rep = Approvals.new()
+        rep.groups.push(Group { kind: b"command".to_vec(), key: b"make".to_vec(), waits: Vec.new() })
+        rep.refuses.push(Refuse { by: b"mode".to_vec(), call: b"bash ls".to_vec(), next: Vec.new() })
+        let p = Pending { what: b"command".to_vec(), answer: b"yes".to_vec(), prefix: Vec.new(), ms: .Some(5) }
+        let gk = GroupKey { kind: b"file".to_vec(), key: b"*".to_vec() }
+        assert rep.groups[0].n == 0 && rep.refuses.len() == 1 && p.ms == .Some(5) && gk.key.len() == 1 && candidate_n == 2
+        assert lower('A') == 'a'
+        let none: [Vec<u8>] = []
+        assert main(mut a, none) == 2
+
+        // the stubs that trap: never run, but lowered
+        if a.hooks.clobber {
+            let o = awl.buf.Buf.init(4096)
+            let day: i64 = std.i64.MIN
+            let i: u64 = 0
+            let n: u64 = 0
+            let tb: [u8; 32] = [0; 32]
+            st.add(e)
+            status_from_text(mut e)
+            let _ = arg("{}", "path")
+            let _ = awl_note("x")
+            let _ = after_notes("x")
+            let _ = name_time("20261022-152614-9")
+            let _ = civil(days_from_civil(2024, 2, 29) * 86400)
+            z.load(a.sys.envp)
+            let _ = z.file("/etc/localtime")
+            let _ = z.type_offset(0) + z.offset(0) + z.day_start(2026, 12, 12)
+            let _ = Zone.rule_offset(ru, 0) + Zone.when_secs(w, 2026)
+            z.rule = Zone.parse_rule("UTC0")
+            let _ = Zone.skip_name("UTC0", mut i)
+            let _ = Zone.hms("UTC0", mut i)
+            let _ = Zone.when("UTC0", mut i)
+            n = z.fmt(0, true, mut tb) + z.name(0, mut tb)
+            paint(mut o, opts, dim, "x")
+            block(mut o, opts, "x", 3, "")
+            let all = o.items_mut()
+            scrub(mut all, false, false)
+            add_lines(mut o, "x")
+            one_line(mut o, "x", cut_at("x", 1))
+            clock(mut o, opts, e.t, mut day)
+            let _ = by_word("user")
+            timeline(mut o, e, st, opts, mut day)
+            no_end(mut o, opts)
+            request_tail(mut o, r)
+            let _ = tok_rate(1, 1, 1, 1, false)
+            let _ = other_ms(st)
+            footer(mut o, st, opts)
+            json_event(mut o, e)
+            pad_to(mut o, "x", 4)
+            right(mut o, "x", 4)
+            row(mut o, opts, 7, st, st.start, st.last)
+            json_row(mut o, "s", "/p", st, st.start, st.last)
+            let _ = f.read("/p", a.redact.on)
+            n = names("/d", mut o)
+            let _ = find("abc", "d")
+            matches(mut o, opts, e.t, "output", "text", "t", mut i, mut n)
+            flush(mut a.log, mut o, true)
+            let _ = fail_("{s} takes a value (awl log -h)", [.S("-n")])
+            let _ = day_range(z, "today", 0)
+            let _ = rep.group("command", "make")
+            rep.add(text)
+            rep.take(p, true, e.name, e.args)
+            rep.take(p, false, "", "")
+            gk = group_key(p, true, e.name, e.args)
+            let _ = path_pattern("src/a.zig")
+            let _ = url_host("https://example.com/x")
+            let _ = call_line(e)
+            let _ = median_ms(mut rep.groups[0].waits)
+            let _ = less_group(rep.groups[0], rep.groups[0])
+            print_approvals(mut o, mut rep)
+            let _ = is_dir("/d")
+            let _ = show_approvals(mut a, mut o, "/d", fl)
+            let _ = show(mut a, mut o, "s", "/p", f, opts, false)
+        }
+    }
+}

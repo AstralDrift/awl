@@ -1,6 +1,120 @@
-/// awl.agy: STUB. The port of src/agy.zig replaces this file (keep `State` and `new_state`;
-/// CONVENTIONS.md says how).
+/// awl.agy: the agy tool, Antigravity's own CLI run unmodified as a subagent (Zig: src/agy.zig).
+/// SKELETON: types and State are final, function bodies are STUBS.
+/// One unit: agy.zig:1-509; tests in src/agy_tests.blood (the test helper `joined`, agy.zig:351-356,
+/// goes there).
+///
+/// Which agy: AWL_AGY (an absolute path, or off), else ~/.local/bin/agy, /usr/local/bin/agy,
+/// /usr/bin/agy. Never PATH. agy runs outside awl's sandbox, as the user, so a candidate the
+/// model's commands could write is skipped, and so is awl itself.
+///
+/// Parameter style: `a` / `mut a` (reads a.sys.envp and a.sandbox; `find` writes a.agy).
+/// `argv`, `may_run`, `models_set`, `default_model`, `child_env` only read the environment and
+/// a.agy: they take `a` and need no OS.
+///
+/// What differs from Zig, by CONVENTIONS.md:
+/// - `path_b` + `path`, `why_b` + `why_not`, `session_model_b` + `session_model` are ONE owner
+///   each. `path` holds no NUL (a C string is `[u8]` without it). Caps: `path_cap`, `why_cap`
+///   (bufPrint into why_b[700]: on overflow the text is "agy was skipped"), `model_cap`.
+/// - `listed()` returned a token iterator; here it returns the TEXT (AWL_AGY_MODELS or ""), and the
+///   caller walks it with `awl.zig.tokenize_any(", \t\r\n")`.
+/// - `default_model` returns an owner (`DefaultModel`): its name is an argument of `mut a` calls.
+/// - `child_env(a, mut b)` fills `b` and returns the length (the NUL is at `b[n]`, as bufPrintZ).
+/// - `argv` returns an `awl.sys.Args` (item 0 is `a.agy.path`); the allocator is gone, so the only
+///   error left is BadModel.
+/// - `parse` takes no allocator. `Usage`'s fields are `Option<awl.jint.Int>`, `Result`'s
+///   `Option<awl.jint.Str>` / `Option<awl.jint.Int>`, as in Zig.
 namespace awl.agy
 
-pub struct State {}
-pub fn new_state() -> State { State {} }
+pub const path_cap: u64 = 4096
+pub const why_cap: u64 = 700
+pub const model_cap: u64 = 200
+
+pub struct State {
+    /// The agy to run, or "" for none (the tool is then not offered). Zig: path_b[4096] + path.
+    pub path: Vec<u8>
+    /// Why no agy is used, for /agy ("" when none was found at all). Zig: why_b[700] + why_not.
+    pub why_not: Vec<u8>
+    /// The model set by /agy model for this session, when `session_set` ("" there: agy's own
+    /// default, /agy model none). Unset: AWL_AGY_MODEL, else agy's own.
+    pub session_set: bool = false
+    /// Zig: session_model_b[200] + session_model.
+    pub session_model: Vec<u8>
+}
+pub fn new_state() -> State { State { path: [], why_not: [], session_model: [] } }
+
+/// A prompt goes to agy as one argument: Linux caps one at 128 KiB.
+pub const max_prompt: u64 = 102400
+/// The exit status the tool reports for an agy that awl stopped at its time limit.
+pub const timed_out: u32 = 124
+
+/// What `default_model` answers (Zig: an anonymous struct of two slices). `from` is a literal.
+pub struct DefaultModel { pub name: Vec<u8>, pub from: str }
+
+pub struct Usage {
+    pub input_tokens: Option<awl.jint.Int> = .None
+    pub output_tokens: Option<awl.jint.Int> = .None
+    pub thinking_tokens: Option<awl.jint.Int> = .None
+}
+pub struct Result {
+    pub conversation_id: Option<awl.jint.Str> = .None
+    pub status: Option<awl.jint.Str> = .None
+    pub response: Option<awl.jint.Str> = .None
+    pub error: Option<awl.jint.Str> = .None
+    pub num_turns: Option<awl.jint.Int> = .None
+    pub usage: Option<Usage> = .None
+}
+
+// zig: agy.zig:35-56
+pub fn find(mut a: awl.app.App) needs { awl.os.Os } { awl.app.clobber(mut a) }
+
+// zig: agy.zig:58-60. Sets a.agy.why_not.
+priv fn skip(mut a: awl.app.App, f: [u8], args: [awl.buf.Arg]) { awl.app.clobber(mut a) }
+
+// zig: agy.zig:63-86. Calls awl.sandbox.resolve / writable, reads a.sandbox.enforce.
+priv fn take(mut a: awl.app.App, p: [u8]) -> bool needs { awl.os.Os } { awl.app.clobber(mut a); false }
+
+// zig: agy.zig:89-93
+pub fn valid_conversation(c: [u8]) -> bool { false }
+
+// zig: agy.zig:97-101
+pub fn valid_model(m: [u8]) -> bool { false }
+
+// zig: agy.zig:112-123. `.None` is Zig's null (back to AWL_AGY_MODEL).
+pub fn set_model(mut a: awl.app.App, m: Option<[u8]>) -> bool { awl.app.clobber(mut a); false }
+
+// zig: agy.zig:127-131
+pub fn models_set(a: awl.app.App) -> bool { false }
+
+// zig: agy.zig:134-136. The TEXT of AWL_AGY_MODELS ("" when unset): walk it with
+// `awl.zig.tokenize_any(", \t\r\n")`. A view of a.sys.envp.
+priv fn listed(a: awl.app.App) -> [u8] { awl.sys.getenv_in(a.sys.envp, "AWL_AGY_MODELS") ?? awl.zig.b("") }
+
+// zig: agy.zig:140-145
+pub fn may_run(a: awl.app.App, m: [u8]) -> bool { false }
+
+// zig: agy.zig:148-156
+pub fn add_allowed(a: awl.app.App, mut out: awl.buf.Buf) {}
+
+// zig: agy.zig:159-163
+pub fn default_model(a: awl.app.App) -> DefaultModel { DefaultModel { name: [], from: "agy's own default" } }
+
+// zig: agy.zig:167-170. "AWL_AGY_MODEL=<the /agy model one>" into `b`, a NUL after it; the length.
+pub fn child_env(a: awl.app.App, mut b: [u8]) -> Option<u64> { .None }
+
+// zig: agy.zig:177-203. Fails only with BadModel.
+pub fn argv(a: awl.app.App, prompt: [u8], conversation: Option<[u8]>, model: Option<[u8]>, plan: bool) -> awl.sys.Args fails { awl.err.Err } {
+    awl.sys.Args.new()
+}
+
+// zig: agy.zig:216-225. The typed parse of `Result` (ignore_unknown_fields) is written out with
+// awl.js (CONVENTIONS 10.6); `.None` for any error.
+pub fn parse(stdout: [u8]) -> Option<Result> { .None }
+
+// zig: agy.zig:227-229
+priv fn sv(x: Option<awl.jint.Str>) -> [u8] { if x is .Some(s) { s.v } else { awl.zig.b("") } }
+
+// zig: agy.zig:234-276
+pub fn report(r: Option<Result>, model: [u8], stdout: [u8], stderr: [u8], code: u32, mut out: awl.buf.Buf) -> bool { false }
+
+// zig: agy.zig:278-283
+priv fn signed_out(s: [u8]) -> bool { false }

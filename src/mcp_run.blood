@@ -1,0 +1,194 @@
+/// awl.mcp, second unit: talking to the servers. Port of mcp.zig:672-1220: one message a line
+/// (send, read_line, answer, request), the start's second half (ready, hello, list), the tools
+/// (add_tool, tool, schema), a call and its result (call, render, image), stopping (stop_one,
+/// stop, sweep, rm_tree) and /mcp (info). Tests in src/mcp_run_tests.blood. Types, State and the
+/// header notes are in src/mcp.blood.
+///
+/// SKELETON (sk-net): signatures are final, function bodies are STUBS.
+namespace awl.mcp
+
+// zig: mcp.zig:674-678
+priv fn left_ms(deadline: u64) -> i32 needs { awl.os.Os } {
+    0
+}
+
+/// Write one message (a line) to server `si`, waiting while its pipe is full. A message cut off
+/// stops the server (start_failed2).
+// zig: mcp.zig:680-687
+priv fn send(mut a: awl.app.App, si: u64, msg: [u8], deadline: u64) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Counts what it wrote in `a.mcp.sent_n`. Waits with awl.http.wait_for(POLLOUT).
+// zig: mcp.zig:688-709
+priv fn send0(mut a: awl.app.App, si: u64, msg: [u8], deadline: u64) needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// The next line server `si` writes (without its newline), as a span of
+/// `a.mcp.servers[si].rb.items()`. Valid until the next call.
+// zig: mcp.zig:710-738
+priv fn read_line(mut a: awl.app.App, si: u64, deadline: u64) -> awl.zig.Span needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Read until the answer to request `id`: a ping from the server is answered, any other request
+/// is refused, notifications, answers to earlier requests and lines that are not JSON-RPC are
+/// passed over.
+// zig: mcp.zig:743-770
+priv fn answer(mut a: awl.app.App, si: u64, id: u32, deadline: u64) -> Msg needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+/// Request `method` of server `si` with `params` (JSON) and wait for its answer.
+// zig: mcp.zig:772-784
+priv fn request(mut a: awl.app.App, si: u64, method: [u8], params: [u8], deadline: u64) -> Msg needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Closed }
+}
+
+// zig: mcp.zig:786-789
+priv fn cancelled(mut a: awl.app.App, si: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Wait for every server started to answer initialize, then ask each for its tools. Once; a
+/// server that fails is stopped, and why is noted (once, through awl.ui.note, and in /mcp).
+// zig: mcp.zig:791-815
+pub fn ready(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Has every server starting written something (its answer, or its end), within `ms`?
+// zig: mcp.zig:817-833
+priv fn answered(a: awl.app.App, ms: u64) -> bool needs { awl.os.Os } {
+    false
+}
+
+/// initialize's answer, then initialized and the first tools/list request.
+// zig: mcp.zig:838-845
+priv fn hello(mut a: awl.app.App, si: u64, deadline: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Zig: `list(s, si, deadline)`.
+// zig: mcp.zig:847-866
+priv fn list(mut a: awl.app.App, si: u64, deadline: u64) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// `e`: .Timeout, .Closed, .TooBig or .Cancel.
+// zig: mcp.zig:868-876
+priv fn start_failed(mut a: awl.app.App, si: u64, e: awl.err.E) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Stops the server, sets its `why` and `state`, and notes it.
+// zig: mcp.zig:878-895  (a.redact.on, awl.redact.scan_buf)
+priv fn start_failed2(mut a: awl.app.App, si: u64, what: [u8], msg: Option<[u8]>) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Control bytes a server sent are not written to the terminal.
+// zig: mcp.zig:897-907
+priv fn clean(mut t: [u8]) {
+}
+
+/// The name the model calls: `<server>__<tool>`, any byte but letters, digits, - and _ as _, at
+/// most 64 bytes, into `b`; its length.
+// zig: mcp.zig:909-918
+priv fn exposed(mut b: [u8], server: [u8], orig: [u8]) -> u64 {
+    0
+}
+
+// zig: mcp.zig:920-948
+priv fn add_tool(mut a: awl.app.App, si: u64, orig: [u8], desc0: [u8], schema0: [u8]) {
+    awl.app.clobber(mut a)
+}
+
+// zig: mcp.zig:950-953
+priv fn lookup(a: awl.app.App, name: [u8]) -> Option<u64> {
+    .None
+}
+
+/// The MCP tool the model calls `name`, if a server offers it.
+// zig: mcp.zig:955-959
+pub fn tool(a: awl.app.App, name: [u8]) -> Option<u64> {
+    .None
+}
+
+// zig: mcp.zig:961-963
+pub fn count(a: awl.app.App) -> u64 {
+    a.mcp.tools.len()
+}
+
+/// The offered tools as request entries, each starting with a comma.
+// zig: mcp.zig:965-974
+pub fn schema(a: awl.app.App, mut out: awl.buf.Buf) {
+}
+
+/// Run tool `i` with the model's `args0` (a JSON object); its result, or why none, into `out`.
+/// Fails with .Cancel only.
+// zig: mcp.zig:976-1020
+pub fn call(mut a: awl.app.App, i: u64, args0: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } fails { awl.err.Err } {
+    awl.app.clobber(mut a)
+    fail awl.err.Err { e: .Cancel }
+}
+
+/// A tools/call result as the model reads it: text parts as they are, an image attached as read
+/// attaches one (awl.image.attach), anything else named. False when the tool said isError.
+// zig: mcp.zig:1022-1063
+pub fn render(mut a: awl.app.App, name: [u8], result: [u8], mut out: awl.buf.Buf) -> bool needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+    false
+}
+
+/// As much of `s` as fits in `room`; a key cut in two goes with the cut (awl.redact.edge(on, ..)).
+/// Returns the bytes left out. `on`: a.redact.on.
+// zig: mcp.zig:1065-1070
+priv fn capped(on: bool, mut out: awl.buf.Buf, s: [u8], room: u64) -> u64 {
+    0
+}
+
+/// Standard base64 into `dst`; the length, or null at a bad byte (or when `dst` is full).
+// zig: mcp.zig:1072-1097
+priv fn unbase64(mut dst: [u8], src: [u8]) -> Option<u64> {
+    .None
+}
+
+// zig: mcp.zig:1099-1110  (a.image.vision, awl.image.no_vision, awl.image.attach)
+priv fn image(mut a: awl.app.App, name: [u8], data: [u8], mut out: awl.buf.Buf) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Stop `s`: its stdin and stdout closed, its process group sent SIGTERM, SIGKILL after a
+/// second. Its exit status. Called `stop_one(mut a.mcp.servers[si])`.
+// zig: mcp.zig:1112-1136
+priv fn stop_one(mut s: Server) -> Option<u32> needs { awl.os.Os } {
+    .None
+}
+
+/// awl is leaving: every server ends. All get EOF and SIGTERM first, so they stop together.
+// zig: mcp.zig:1138-1150
+pub fn stop(mut a: awl.app.App) needs { awl.os.Os } {
+    awl.app.clobber(mut a)
+}
+
+/// Remove the temporary folders of runs that are gone.
+// zig: mcp.zig:1152-1176
+priv fn sweep(dir: [u8]) needs { awl.os.Os } {
+}
+
+/// Remove `name` (in folder `at`) and all in it, not following links; 16 levels at most.
+// zig: mcp.zig:1178-1197
+priv fn rm_tree(at: i32, name: [u8], depth: u8) needs { awl.os.Os } {
+}
+
+/// /mcp: the servers, their state and tools.
+// zig: mcp.zig:1199-1219
+pub fn info(a: awl.app.App, mut out: awl.buf.Buf) {
+}
