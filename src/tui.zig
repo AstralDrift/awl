@@ -2695,7 +2695,7 @@ const Editor = struct {
                 self.leave();
                 return "";
             };
-            if (c == 0) {
+            if (c == 0 and !self.pasting) {
                 if (self.in_i == self.in_n) self.render();
                 continue;
             }

@@ -1510,9 +1510,9 @@ class Glass:
     COLORS = b"\x1b]10;rgb:a9a9/b1b1/d6d6\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x1b\\"
     PIC = b"\x1b_Ga=T"
 
-    def __init__(self, d, url, rows=40, cols=100, args=(), pictures=True, answers=True, pic=0, held=None, late=0.0, early=b"", **extra):
+    def __init__(self, d, url, rows=40, cols=100, args=(), pictures=True, answers=True, cut=0, pic=0, held=None, late=0.0, early=b"", **extra):
         self.out, self.pictures, self.answers, self.late = b"", pictures, answers, late
-        self.pic, self.held, self.seen, self.closed = pic, held, 0, False
+        self.pic, self.held, self.seen, self.closed, self.cut = pic, held, 0, False, cut
         self.size = (rows, cols)
         self.pid, self.f = pty.fork()
         if self.pid == 0:
@@ -1560,6 +1560,10 @@ class Glass:
             end = self.seen + m.end()
             if self.answers and a:
                 time.sleep(self.late)
+                if self.cut and a[1:2] == b"_":  # an answer cut in two on its way
+                    os.write(self.f, a[:self.cut])
+                    time.sleep(0.005)
+                    a = a[self.cut:]
                 os.write(self.f, a)
         self.seen = end
 
@@ -1589,6 +1593,15 @@ class Glass:
 
     def go(self):
         self.held = None
+
+    def as_found(self):
+        """The terminal's own modes are those of a new one again (line mode, echo, Enter is a newline)."""
+        a, b = pty.openpty()
+        try:
+            return termios.tcgetattr(self.f)[:4] == termios.tcgetattr(b)[:4]
+        finally:
+            os.close(a)
+            os.close(b)
 
     def rows(self):
         return screen(self.out, *self.size)
@@ -1640,7 +1653,7 @@ def welcome_vector():
         check("vector: still at the end: nothing is written and awl does not wake", (wakes(), len(g.out)) == a, a)
         g.keys(b"\x04")
         g.until(lambda: g.closed, 2)
-        check("vector: after exit the terminal has its modes back", g.closed and g.out.rstrip().endswith(b"\x1b[23;2t") and b"\x1b[?2004l" in g.out[-60:], g.out[-80:])
+        check("vector: after exit the terminal has its modes back", g.closed and g.as_found() and g.out.rstrip().endswith(b"\x1b[23;2t") and b"\x1b[?2004l" in g.out[-60:], g.out[-80:])
         os.waitpid(g.pid, 0)
 
         for name, kw in (("a terminal without pictures", dict(pictures=False)), ("a terminal that answers nothing", dict(answers=False)),
@@ -1702,8 +1715,19 @@ def welcome_vector():
             g.go()
             g.until(lambda: g.closed, 1)
             check("vector: %s while the terminal stands still inside a picture: awl ends, the terminal is clean" % sig.name,
-                  done[0] == g.pid and os.waitstatus_to_exitcode(done[1]) == 128 + sig and g.whole() and b"\x1b[?2004l" in g.out[-80:], (done, g.out[-120:]))
+                  done[0] == g.pid and os.waitstatus_to_exitcode(done[1]) == 128 + sig and g.as_found() and g.whole() and b"\x1b[?2004l" in g.out[-80:], (done, g.out[-120:]))
             os.close(g.f)
+
+        for cut in (2, 3, 9, 14):
+            g = Glass(d, url, cut=cut)
+            g.until(lambda: g.pics() >= 2)
+            for ch in "a\0 cut b":
+                g.keys(ch.encode())
+                g.wait(0.02)
+            g.wait(1.2)
+            rows, cur = g.rows()
+            check("vector: answers cut after %d bytes: none of it is typed, nor a NUL" % cut, rows[cur[0]] == P + " a cut b" and g.pics() >= 8, (g.pics(), rows))
+            g.close()
 
         g = Glass(d, url)
         g.until(lambda: g.pics() >= 5)
@@ -1722,6 +1746,34 @@ def welcome_vector():
         rows, _ = g.rows()
         check("vector: a prompt that needs the room stops the pictures", n < 8 and "   line 15" in rows and g.whole(), (n, rows))
         g.close()
+
+        def corner(g):
+            """Where the corner owl stands now, (row, column) from 1, or None."""
+            last = re.findall(rb"\x1b\[(\d+);(\d+)H\x1b_Ga=T|(\x1b_Ga=d)", g.out)
+            return None if not last or last[-1][2] else (int(last[-1][0]), int(last[-1][1]))
+
+        def clear(g):
+            """No text stands where the corner owl is, nor in the column before it."""
+            rows, _ = g.rows()
+            r, c = corner(g)
+            return all(row[c - 2:].strip() == "" for row in rows[r - 1:r + 2])
+
+        qp = os.path.join(d, "q.json")
+        json.dump([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo asked"}}]}, {"content": "after the question"}], open(qp, "w"))
+        for name, kw in (("inline, a picture still on its way", dict(late=0.2)), ("full screen", dict(cols=160, args=("--full",)))):
+            srv_q = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), qp], stdout=subprocess.PIPE)
+            g = Glass(d, "http://127.0.0.1:" + srv_q.stdout.readline().decode().strip(), AWL_MODE="ask", **kw)
+            g.until(lambda: g.pics() >= 1)
+            g.keys(b"ask me\r")
+            asked = g.until(b"NEEDS YOU")
+            g.wait(0.4)
+            free = corner(g) is None or clear(g)
+            g.keys(b"y")
+            done = g.until(b"after the question")
+            g.wait(0.4)
+            check("vector: a question, " + name + ": it is asked, in full, and the key answers it", asked and free and done and g.whole() and (corner(g) is None or clear(g)), (asked, free, done, corner(g), g.rows()))
+            g.close()
+            srv_q.kill()
 
         light = b"\x1b]10;rgb:4c4c/4f4f/6969\x1b\\\x1b]11;rgb:efef/f1f1/f5f5\x1b\\"
         Glass.COLORS, dark = light, Glass.COLORS
@@ -1811,11 +1863,20 @@ def typed_before():
         os.kill(g.pid, signal.SIGTERM)
         g.until(lambda: g.closed, 2)
         code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
-        check("before the prompt: SIGTERM ends awl and puts the terminal back", code == 128 + signal.SIGTERM and b"\x1b[?2004l" in g.out, (code, g.out))
+        check("before the prompt: SIGTERM ends awl and puts the terminal back", code == 128 + signal.SIGTERM and g.as_found() and b"\x1b[?2004l" in g.out, (code, g.out))
         g = Glass(d, url, early=b"\x03")
         g.until(lambda: g.closed, 2)
         code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
-        check("before the prompt: Ctrl-C ends awl and puts the terminal back", code != 0 and b"\x1b[?2004l" in g.out, (code, g.out))
+        check("before the prompt: Ctrl-C ends awl and puts the terminal back", code != 0 and g.as_found() and b"\x1b[?2004l" in g.out, (code, g.out))
+        g = Glass(d, "http://127.0.0.1:1")
+        g.until(lambda: g.closed, 5)
+        code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
+        check("before the prompt: no server: the message, and the terminal as it was", code == 2 and g.as_found() and b"no model server at" in g.out, (code, g.out))
+        g = Glass(d, url, args=("-c",), cols=101)
+        shutil.rmtree(os.path.join(d, "state"), ignore_errors=True)
+        g.until(lambda: g.closed, 5)
+        code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
+        check("before the prompt: nothing to continue: the message, and the terminal as it was", code == 2 and g.as_found() and b"no saved sessions" in g.out, (code, g.out))
     finally:
         srv.shutdown()
         shutil.rmtree(d, ignore_errors=True)

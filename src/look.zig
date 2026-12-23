@@ -237,8 +237,20 @@ fn cursorAnswer(s: []const u8) ?usize {
     return if (s.len > 2) null else 0;
 }
 
+var cut_after_esc = false;
+
 pub fn take(b: []u8, n0: usize) usize {
     if (!asked and cursor_asks == 0) return n0;
+    if (cut_after_esc and graphics_waits > 0 and part_n == 0 and std.mem.startsWith(u8, b[0..n0], "_G")) {
+        part[0] = 0x1b;
+        part_n = 1;
+    }
+    const n = strip(b, n0);
+    cut_after_esc = n > 0 and b[n - 1] == 0x1b;
+    return n;
+}
+
+fn strip(b: []u8, n0: usize) usize {
     var n = n0;
     if (part_n > 0) {
         const k = @min(b.len - n, part_n);
@@ -299,7 +311,9 @@ fn answer(s: []const u8) ?usize {
 }
 
 fn graphicsAnswer(s: []const u8) ?usize {
-    if (graphics_waits == 0 or s.len < 3 or s[2] != 'G') return 0;
+    if (graphics_waits == 0) return 0;
+    if (s.len == 2) return null;
+    if (s[2] != 'G') return 0;
     const end = std.mem.indexOf(u8, s, "\x1b\\") orelse return if (s.len < part.len) null else 0;
     graphics_waits -= 1;
     graphics = std.mem.endsWith(u8, s[0..end], ";OK");
@@ -352,6 +366,40 @@ test "the cursor's row: only the answer to the last question counts, and none is
     try t.expectEqualStrings("", S.keys(&b, "\x1b[12"));
     try t.expectEqualStrings("y", S.keys(&b, ";40Ry"));
     try t.expectEqual(@as(?usize, 11), cursor_row);
+}
+
+test "a picture's answer is taken out of the keys wherever it is cut, and only while one is awaited" {
+    const t = std.testing;
+    defer {
+        asked = false;
+        graphics = false;
+        graphics_said = false;
+        graphics_waits = 0;
+    }
+    const reply = "\x1b_Gi=6387564,p=1;OK\x1b\\";
+    var b: [256]u8 = undefined;
+    asked = true;
+    for (0..reply.len + 1) |cut| {
+        graphics_waits = 1;
+        graphics = false;
+        var got: [16]u8 = undefined;
+        var n: usize = 0;
+        for ([_][]const u8{ "a", reply[0..cut], reply[cut..], "b" }) |s| {
+            @memcpy(b[0..s.len], s);
+            const k = take(&b, s.len);
+            @memcpy(got[n .. n + k], b[0..k]);
+            n += k;
+        }
+        try t.expectEqualStrings(if (cut == 1) "a\x1bb" else "ab", got[0..n]);
+        try t.expect(graphics and graphics_waits == 0);
+    }
+    @memcpy(b[0..reply.len], reply);
+    try t.expectEqual(reply.len, take(&b, reply.len));
+    graphics_waits = 1;
+    const no = "x\x1b_Gi=6387564;ENOTSUPPORTED:no\x1b\\y";
+    @memcpy(b[0..no.len], no);
+    try t.expectEqualStrings("xy", b[0..take(&b, no.len)]);
+    try t.expect(!graphics and graphics_said);
 }
 
 test "answers are taken out of the keys, also in pieces; the last one ends the wait" {
