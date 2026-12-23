@@ -2203,7 +2203,6 @@ fn flushCode() void {
         var end = @min(line.len, at + room * 8);
         while (end < line.len and end > at and line[end] & 0xC0 == 0x80) end -= 1;
         row_buf.truncate(0);
-        if (screen.on) row_buf.add(screen.prose_mark);
         row_buf.add("     ");
         var st = code_state;
         at += @import("diff.zig").code(&row_buf, line[at..end], room, code_lang, &st, .text, .none, null, false, color)[0];
@@ -3228,7 +3227,8 @@ fn spacesFill() bool {
 }
 fn tintRest(b: *Buf, n: usize) void {
     if (n == 0) return;
-    if (spacesFill()) for (0..n) |_| b.byte(' ') else b.print("\x1b[{d}X", .{n});
+    if (!spacesFill()) return b.print("\x1b[{d}X", .{n});
+    for (0..n) |_| b.byte(' ');
 }
 
 fn askRow(b: *Buf, s: []const u8, role: look.Role, tint: look.Tint, w: usize) void {

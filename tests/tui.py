@@ -3023,7 +3023,7 @@ def live_turn():
     check("live turn: the prompt is in every frame and never moves up", asked and done and None not in turn and turn == sorted(turn), turn)
     bare = [r for r, i in list(zip(seen, at))[-len(turn):] if not (r + [""])[i + 1].startswith("   fake-model")]
     check("live turn: the status line is under the prompt in every frame", bare == [], bare[:1])
-    check("live turn: the question is a block over the prompt, with its keys", any(l.startswith("\u258c? Run this script of 3 lines?") for l in question) and any("NEEDS YOU" in l for l in question)
+    check("live turn: the question is a block over the prompt, with its keys", any(l.startswith("\u258c? Run this command line?") for l in question) and any("NEEDS YOU" in l for l in question)
           and any(re.match("\u258c   y  yes    n  no, go on without it    Esc  stop the task", l) for l in question), question)
     check("live turn: answered, it is gone: the call has one row", ran and not any("\u258c?" in l or "Esc  stop" in l for l in text) and sum("tests-ran" in l and " run " in l for l in text) == 1, text)
     check("live turn: a request made again says why, which try and when, then one row", again and any("503" in l for l in failed) and any(re.search(r"RETRYING  try 2 of \d in \ds", l) for l in failed)
@@ -3342,7 +3342,7 @@ def running_view():
     text = raw.decode("utf-8", "replace")
     check("running command: a key printed in two halves never reaches the terminal", not any(key[i:i + 8] in text for i in range(4, len(key) - 8)) and "[REDACTED] loaded" in "\n".join(sum(seen, [])), [r for r in seen if "token" in "".join(r)])
     check("running command: its escape codes never reach the terminal from the live area", all("evil" not in l and "\x1b" not in l for r in seen for l in r), seen[-3:])
-    check("running command: the finished output takes the place of the live rows", not any("►" in l or "unit" in l or STATE.match(l) for l in scr.lines) and any(re.fullmatch(r" ✓ run +bash slow\.sh +44 lines +\d\.\ds", l) for l in scr.lines), scr.lines[-15:])
+    check("running command: the finished output takes the place of the live rows", not any("►" in l or "unit" in l or STATE.match(l) for l in scr.lines) and any(re.fullmatch(r" ✓ run +bash slow\.sh +finished +\d\.\ds", l) for l in scr.lines), scr.lines[-15:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_p.kill()
@@ -6437,9 +6437,9 @@ def tmux_resizes():
         kind, cols, rows, sizes, most = at
         pre = {"content": "\n\n".join("p%d" % i for i in range(30))}
         if kind == "question":
-            turns, prompts, count = [pre, ask, {"content": "x"}], (("one", "p29"), ("two", "NEEDS YOU")), r"\? Run this"
+            turns, prompts, count = [pre, ask, {"content": "x"}], (("one", "p29"), ("two", "NEEDS YOU")), r"\? Run th"
         elif kind == "first question":
-            turns, prompts, count = [bash("make a && make b"), {"content": "x"}], (("two", "NEEDS YOU"),), r"\? Run this"
+            turns, prompts, count = [bash("make a && make b"), {"content": "x"}], (("two", "NEEDS YOU"),), r"\? Run th"
         else:
             turns, prompts, count = [{"reasoning": think, "content": "x", "pace": 0.003}], (("two", "Sentence"),), r"\u25ba thinking"
         ok, seen = run(turns, cols, rows, sizes, prompts, 0.75, tint=True, AWL_MODE="auto" if kind == "thinking" else "ask")

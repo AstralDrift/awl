@@ -77,7 +77,7 @@ fn markProse() void {
 
 /// The rows of line `i` in a window `w` wide.
 fn rowsOf(i: usize, w: usize, out: []Row) []Row {
-    return if (isProse(i)) wrap(line(i), @min(w, prose_cols), hangOf(line(i), w).cols, out) else wrap(line(i), w, 0, out);
+    return if (isProse(i)) wrap(line(i), @min(w, prose_cols), hangOf(line(i), w).cols, out) else wrap(line(i), w, indentOf(i, w), out);
 }
 
 fn isProse(i: usize) bool {
@@ -110,7 +110,13 @@ fn hangOf(l: []const u8, w: usize) Hang {
 }
 
 fn before(s: Slot) Hang {
-    return if (s.r.a > 0 and isProse(s.l)) hangOf(line(s.l), sys.termCols()) else .{};
+    if (s.r.a == 0) return .{};
+    if (isProse(s.l)) return hangOf(line(s.l), sys.termCols());
+    return .{ .cols = indentOf(s.l, sys.termCols()) };
+}
+
+fn indentOf(i: usize, w: usize) usize {
+    return if (w < 20) 0 else @min(5, std.mem.indexOfNone(u8, line(i), " ") orelse 0);
 }
 
 /// Empty the current line (a "\r\x1b[K" rewrite).
