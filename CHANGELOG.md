@@ -6,6 +6,28 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A new look for what awl prints. Every call is one row: a mark, what it did, to what, what came of it, its time.
+  A failure adds the lines that say why, a change its diff with the file's line numbers, the changed words marked and
+  tints that fit your terminal's background (asked once; without an answer, or with 16 colors, signs and the
+  terminal's own colors; with `NO_COLOR` signs only). Code in diffs and replies is colored. A command that worked no
+  longer shows the end of its output: `/expand` does, and `/expand N` an earlier one.
+- While the model works, the prompt stays where it is and never jumps. Over it a state line says WORKING, NEEDS YOU or
+  RETRYING, with the step and the time, and over that stands what runs now. A question is a block with a yellow edge: the whole
+  command, broken at words and between its parts, then `y` `n` `Esc` in one row, saying what follows, and each wider permission on its own; Enter no longer allows. Answered, it leaves the call's own row. A failed request says why,
+  which try comes and when. The mark `●` is for the answer alone, not for text before a call. The status line keeps the model, mode, branch and context (`AWL_STATUS` has the rest).
+- A question can be read whole whatever the window does: made smaller, its rows go above its keys, which say how many;
+  `s` shows a change that was cut; without room for the keys `y` does nothing. Characters nobody sees are spelled out
+  in changes too, and a change of line endings shows as one.
+- A change that swaps one key for another is counted and said, the key still masked; so is one of only spaces and tabs or line ends.
+- What awl says of a call and of a background job comes from what awl knows, never from text in an output.
+- A window that changes size while awl works loses nothing that was printed; in tmux at most one old copy of a question or of the live rows can stay above the new one.
+- A question's title says "this command line" or "this script of N lines", and counts no commands. A result shows the output's
+  last line as it is (`-5`, not `5`), and awl's own notes are not counted as output. `&` marks a command that ran into its time limit and goes on.
+- A background command leaves a row when it starts and one when it ends, a subagent one row with its answer
+  behind `/expand`; the sentences meant for the model no longer show.
+- A question about a new file or an overwrite shows the file's diff, not only its number of lines.
+  So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
+  whose text is not in the file goes back to the model without a question.
 - Muse Glimmer 1.5 gets a profile after Meta's documented advice: its own system prompt and effort `high`, `low`
   where awl asks for no thinking. `AWL_PROFILE=off` turns it off; other models get what they had
   ([using.md](docs/using.md#muse-glimmer-15), #259).
@@ -119,6 +141,21 @@ A calmer interface, budgets and your own system prompt, and Ubuntu 24.04 without
   from the window, not from fixed counts. A cut row ends in “…”, widths count columns and not bytes, tabs
   line up, and a color code no longer leaves `[31m` behind. In full screen, replies and thinking wrap at 100 columns;
   code, tables and tool output keep the full width.
+- Replies, drafts and awl's own notes break between words, at 100 columns in a wider window, and a list item's or a
+  quote's later rows keep its indent. They broke inside words at the window's edge. Prose copied with the mouse now has
+  these line breaks; `/copy` gives the reply as written.
+- The prompt is ready at once: the owl plays above it while you type, and stays in the scrollback. It held the first
+  prompt back 1.6 s, or until a key.
+- Chinese, Japanese, Korean and emoji: a draft that passes the end of a row is no longer printed again for every key,
+  and table columns line up under them. `---:` aligns a column right.
+- A resize redraws a draft of several rows at once; it stayed broken until the next key.
+- A long table that streams counts its rows on the timer line; nothing showed until it was whole.
+- `/resume`, `-c` and `-r` show the last prompt and the reply to it.
+- Messages say what happened and what to do: no server and a server without a model are told apart, with an `AWL_URL`
+  or `AWL_MODEL` example, and Omarchy Local AI is named only on Omarchy; a server's error is its message, not JSON; a
+  retry names the server; a server that is slow to answer at start is named after a second; `/diff` outside a git
+  repository is one line, not git's help. `awl -h` starts with what awl is.
+- Full screen: a tab is as wide as a tab. A subagent's result ends with what it used, not with a note to the model.
 
 ## v0.4.5 (2026-12-23)
 

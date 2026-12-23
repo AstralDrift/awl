@@ -34,6 +34,14 @@ fn notSaved() void {
     ui.note("this conversation is not being saved: awl cannot write {s} (no permission, or the disk is full); awl log and -c will not have it", .{if (session.path.len > 0) session.path else "a session file (no HOME)"});
 }
 
+const about =
+    \\awl is a coding agent for the Linux terminal. By default it runs commands in a sandbox.
+    \\
+    \\  awl                             work with it in this folder
+    \\  awl -p "explain this project"   one answer, then exit
+    \\
+    \\
+;
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--budget-tokens N] [--full]
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
@@ -219,7 +227,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         } else if (eq(u8, a, "--idle-rss")) {
             idle = true;
         } else if (eq(u8, a, "-h") or eq(u8, a, "--help")) {
-            sys.writeAll(sys.stdout, usage) catch {};
+            sys.writeAll(sys.stdout, about ++ usage) catch {};
             return 0;
         } else {
             sys.writeAll(sys.stderr, usage) catch {};
@@ -255,6 +263,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     ui.color = !ui.oneshot and sys.isatty(sys.stdout);
     // no-color.org: any non-empty NO_COLOR turns hues off.
     ui.no_color = if (sys.getenv("NO_COLOR")) |v| v.len > 0 else false;
+    @import("look.zig").mono = ui.no_color;
     ui.loadTheme();
 
     var cwd_b: [4096]u8 = undefined;
@@ -348,12 +357,22 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         return 0;
     }
     var model_b: [256]u8 = undefined;
+    if (sys.isatty(sys.stderr)) {
+        sys.settle = &slowServer;
+        sys.settle_at = sys.nowNs() + std.time.ns_per_s;
+    }
+    var no_server = false;
     const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
         error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),
+        error.Connect, error.Closed, error.Timeout => blk: {
+            no_server = true;
+            break :blk null;
+        },
         else => null,
     };
+    sys.settle_at = 0;
     if (want == null and info == null and llm.last_status == 401 and agent.cfg.key == null) die("{s}", .{llm.need_key});
-    agent.cfg.model = want orelse if (info) |m| m.id else die("no model at {s}. Start one with Omarchy Local AI, or set AWL_URL / AWL_MODEL.", .{agent.cfg.url.host});
+    agent.cfg.model = want orelse if (info) |m| m.id else noModel(no_server);
     if (info) |m| agent.ctx_limit = m.ctx;
     if (info) |m| agent.listed_vision = m.vision;
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
@@ -377,7 +396,11 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         if (agents.busyElsewhere(p)) |o| die("that session is in use by another awl (pid {d}{s}); open awl and press ← to see it", .{ o.pid, if (o.kind == .bg) ", a background agent" else "" });
         var bb: [4500]u8 = undefined; // locked by an awl that keeps no status file (awl -p)
         const n = agent.resume_(p) catch |e| if (e == error.Busy) die("{s}", .{session.busyNote(p, &bb)}) else die("cannot read session {s}", .{p});
-        if (!ui.oneshot) ui.note("resumed {d} messages from {s}", .{ n, p });
+        if (!ui.oneshot) {
+            var tb: [160]u8 = undefined;
+            var sb: [16384]u8 = undefined;
+            ui.note("resumed {d} message{s} · {s}", .{ n, if (n == 1) "" else "s", @import("fit.zig").row(agents.titleOf(p, &tb, &sb), tb.len) });
+        }
         if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
     } else {
         session.create(session.start_meta);
@@ -600,6 +623,19 @@ noinline fn sandboxGate(json: bool) void {
     sys.exit(2);
 }
 
+fn noModel(no_server: bool) noreturn {
+    const host = agent.cfg.url.host;
+    var pb: [512]u8 = undefined;
+    const local = sys.exists("/usr/share/omarchy") or sys.exists(std.fmt.bufPrint(&pb, "{s}/.local/share/omarchy", .{sys.getenv("HOME") orelse ""}) catch "");
+    if (no_server) die("no model server at {s}. {s}, or say where yours is:\n  export AWL_URL=http://127.0.0.1:8080", .{ host, if (local) "Start a model in Omarchy Local AI" else "Start one" });
+    die("the server at {s} answers but lists no model{s}. Load one there, or name it:\n  export AWL_MODEL=NAME", .{ host, if (llm.last_status == 200) "" else " (is it a model server?)" });
+}
+
+fn slowServer() void {
+    sys.settle_at = 0;
+    for ([_][]const u8{ "waiting for the model server at ", agent.cfg.url.host, " (Ctrl-C stops)\n" }) |s| sys.show(sys.stderr, s);
+}
+
 /// Omarchy Local AI keeps its gateway key here.
 fn gatewayKey(buf: []u8) ?[]const u8 {
     const home = sys.getenv("HOME") orelse return null;
@@ -611,6 +647,11 @@ fn gatewayKey(buf: []u8) ?[]const u8 {
 
 test {
     _ = @import("plan.zig");
+    _ = @import("wrap.zig");
+    _ = @import("lex.zig");
+    _ = @import("look.zig");
+    _ = @import("diff.zig");
+    _ = @import("ledger.zig");
     _ = @import("buf.zig");
     _ = @import("redact.zig");
     _ = @import("http.zig");

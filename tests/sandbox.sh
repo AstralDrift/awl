@@ -1450,7 +1450,7 @@ done
 # one. (A reader racing the save can get the new bytes in the milliseconds before: not checked here.)
 PB=$W/projbg
 mkdir -p "$PB" && git -C "$PB" init -q && echo OLD-SECRET >"$PB/secret.txt"
-(sleep 2.5; echo NEW-SECRET >"$PB/.secret.tmp"; mv "$PB/.secret.tmp" "$PB/secret.txt") &
+(for _ in $(seq 200); do [ "$(cat "$PB/ticks" 2>/dev/null | wc -l)" -ge 3 ] && break; sleep 0.1; done; echo NEW-SECRET >"$PB/.secret.tmp"; mv "$PB/.secret.tmp" "$PB/secret.txt") &
 got=$(tool_run "$PB" '{"name":"bash","arguments":{"command":"while sleep 0.5; do cat secret.txt 2>/dev/null >>loot; echo x >>ticks; done","background":true}},'"$(bash_call 'sleep 6; echo waited')"','"$(bash_call 'sleep 0.5; wc -l <ticks; cat loot; echo INSIDE-after')" HOME="$H2" XDG_STATE_HOME="$W/state-bg" AWL_SANDBOX_HIDE=secret.txt)
 grep -q INSIDE-after <<<"$got" && ! grep -q 'OLD-SECRET' <<<"$got" && grep -q 'sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed' <<<"$got" && [ "$(wc -l <"$PB/ticks")" -ge 3 ] && [ "$(wc -l <"$PB/ticks")" -le 7 ] && ok "AWL_SANDBOX_HIDE: a background command running when the user saves a hidden file by renaming is stopped, and the model told why" || bad "AWL_SANDBOX_HIDE background reader" "$(cat "$PB/loot"); $got"
 
