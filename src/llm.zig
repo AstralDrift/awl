@@ -745,6 +745,10 @@ pub fn textToolCall(text: []const u8) ?TextCall {
     var j = t;
     if (std.mem.endsWith(u8, j, "```")) j = std.mem.trimEnd(u8, j[0 .. j.len - 3], ws);
     if (j.len == 0 or (j[j.len - 1] != '}' and j[j.len - 1] != ']')) return null;
+    for ([_][]const u8{ "[TOOL_CALLS]", "<|python_tag|>" }) |tag| if (std.mem.lastIndexOf(u8, j, tag)) |at| {
+        const v = j[skipBlank(j, at + tag.len)..];
+        if (v.len > 0 and (v[0] == '{' or v[0] == '[') and (valueEnd(v, 0) == v.len or braceShort(v))) return jsonCall(v);
+    };
     // the lines from the last, each one's first non-blank byte: one pass back over the text
     var line_end = j.len;
     while (true) {
@@ -755,7 +759,7 @@ pub fn textToolCall(text: []const u8) ?TextCall {
         if (std.mem.startsWith(u8, j[i..line_end], "[TOOL_CALLS]")) i = skipBlank(j[0..line_end], i + "[TOOL_CALLS]".len);
         if (std.mem.startsWith(u8, j[i..line_end], "<|python_tag|>")) i = skipBlank(j[0..line_end], i + "<|python_tag|>".len); // Llama 3
         if (i < line_end and (j[i] == '{' or j[i] == '[')) {
-            if (valueEnd(j, i)) |e| if (e == j.len) return jsonCall(j[i..]);
+            if (valueEnd(j, i) == j.len or braceShort(j[i..])) return jsonCall(j[i..]);
         }
         if (ls == 0) return null;
         line_end = ls - 1;
@@ -785,7 +789,7 @@ fn hermesCall(after: []const u8, last: bool) ?TextCall {
         // the object must be the whole body (or, last and unclosed, be cut short): not `{...} and more prose`
         if (valueEnd(body, 0)) |e| {
             if (e != body.len) return null;
-        } else if (closed or !last) return null;
+        } else if (!last or (closed and !braceShort(body))) return null;
         if (callName(body, false, 0)) |n| return .{ .format = "tool_call", .name = n };
         return null;
     }
@@ -841,7 +845,7 @@ fn callName(obj: []const u8, need_args: bool, depth: u8) ?[]const u8 {
     const name = nv[1 .. nv.len - 1];
     if (!ident(name)) return null;
     if (field(obj, "description") != null) return null;
-    const args = field(obj, "arguments") orelse field(obj, "parameters");
+    const args = field(obj, "arguments") orelse field(obj, "parameters") orelse if (field(obj, "args")) |a| (if (a[0] == '{') a else null) else null;
     if (need_args and args == null) return null;
     if (field(obj, "parameters")) |p| if (p.len > 0 and p[0] == '{') {
         if (field(p, "properties") != null) return null;
@@ -932,6 +936,17 @@ fn valueEnd(s: []const u8, i: usize) ?usize {
     }
 }
 
+fn braceShort(s: []const u8) bool {
+    if (s[0] != '{' or s[s.len - 1] != '}') return false;
+    var k: usize = 1;
+    while (k < s.len) switch (s[k]) {
+        '"', '{', '[' => k = valueEnd(s, k) orelse return false,
+        '}', ']' => return false,
+        else => k += 1,
+    };
+    return true;
+}
+
 fn ident(s: []const u8) bool {
     if (s.len == 0 or s.len > 64) return false;
     for (s) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-' and c != '.') return false;
@@ -992,6 +1007,20 @@ test "textToolCall: a call written into the text that ends the reply" {
     try x.expectEqualStrings("write", T.name("<tool_call>\n<function=write>\n<parameter=content>\nfoo <tool_call>x</tool_call> bar\n</parameter>\n</function>\n</tool_call>").?);
     try x.expect(T.name("Here is the format:\n<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\n\nIt closes with </parameter></function>") == null);
     try x.expect(T.name("<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\nNote the order:\n</parameter>\n</function>") == null);
+    try x.expectEqualStrings("bash", T.name("Running it.\n{\"name\": \"bash\", \"args\": {\"command\": \"ls\"}}").?);
+    try x.expectEqualStrings("bash", T.name("{\"function\": {\"name\": \"bash\", \"args\": {\"command\": \"ls\"}}}").?);
+    try x.expectEqualStrings("bash", T.name("Running it.\n{\"name\": \"bash\", \"arguments\": {\"command\": \"echo '{'\"}").?);
+    try x.expectEqualStrings("read", T.name("```json\n{\n  \"name\": \"read\",\n  \"args\": {\"path\": \"x\"}\n```").?);
+    try x.expectEqualStrings("bash", T.name("<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}\n</tool_call>").?);
+    try x.expectEqualStrings("bash", T.name("Let me look. [TOOL_CALLS][{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}]").?);
+    try x.expectEqualStrings("bash", T.name("Let me look. <|python_tag|>{\"name\": \"bash\", \"parameters\": {\"command\": \"ls\"}}").?);
+    try x.expectEqualStrings("write", T.name("[TOOL_CALLS]{\"name\": \"write\", \"arguments\": {\"content\": \"a [TOOL_CALLS][b] c\"}}").?);
+    try x.expect(T.name("{\"name\": \"fetch\", \"command\": \"uvx\", \"args\": [\"mcp-server-fetch\"]}") == null);
+    try x.expect(T.name("{\"name\": \"bash\", \"args\": \"-c\"}") == null);
+    try x.expect(T.name("{\"name\": \"bash\", \"arguments\": {\"env\": {\"a\": 1}") == null);
+    try x.expect(T.name("<tool_call>{\"name\": \"bash\"</tool_call>") == null);
+    try x.expect(T.name("{\"tools\": [\n{\"name\": \"bash\", \"arguments\": {}}\n]}") == null);
+    try x.expect(T.name("The tag is [TOOL_CALLS] and the config is {\"name\": \"bash\", \"arguments\": {}}") == null);
     // not calls
     try x.expect(T.name("<tool_call>{\"name\": \"bash\"}</tool_call>\nThat is the format awl expects.") == null); // prose after
     try x.expect(T.name("awl reads <tool_call>{\"name\": \"bash\"} blocks now. All tests pass.") == null);

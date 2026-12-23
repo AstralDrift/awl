@@ -2629,6 +2629,28 @@ assert sys.argv[2] == "listed", sys.argv[2]
 assert len(r) == 2 and "as text" in r[1]["messages"][-1]["content"], len(r)
 EOF2
 stop
+# the forms weaker models write: "args" for the arguments, the last brace left out, a tagged call after prose on its
+# line. Each is asked for again; a server's configuration with a list of "args" is an answer
+for form in 'args|Running it.\n{"name": "bash", "args": {"command": "touch leaked"}}' \
+  'no last brace|Running it.\n{"name": "bash", "arguments": {"command": "touch leaked"}' \
+  'no last brace in a tag|<tool_call>\n{"name": "bash", "arguments": {"command": "touch leaked"}\n</tool_call>' \
+  'prose before the tag|Running it. [TOOL_CALLS][{"name": "bash", "arguments": {"command": "touch leaked"}}]' \
+  'args list|{"name": "fetch", "command": "uvx", "args": ["mcp-server-fetch"]}'; do
+  n=${form%%|*}
+  python3 -c "import json, sys; print(json.dumps([{'content': sys.argv[1].replace('\\\\n', '\n')}, {'content': 'done'}]))" "${form#*|}" >"$W/textform.json"
+  serve "$W/textform.json"
+  rm -rf "$W/tf" && mkdir "$W/tf"
+  out=$(cd "$W/tf" && "$AWL" -p go 2>"$W/o")
+  python3 - "$LOG" "$n" <<'EOF2' && [ ! -e "$W/tf/leaked" ] && ok "a tool call written as text, form: $n" || bad "text tool call form: $n" "$out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+if sys.argv[2] == "args list":
+    assert len(r) == 1, len(r)
+else:
+    assert len(r) == 2 and "as text" in r[1]["messages"][-1]["content"], len(r)
+EOF2
+  stop
+done
 # an answer that ends with a tool schema or a fenced example call is an answer: one request
 python3 -c "import json; print(json.dumps([{'content': 'The read tool is declared as:\n{\"name\": \"read\", \"description\": \"Read a file\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}}}}'}]))" > "$W/schema.json"
 serve "$W/schema.json"

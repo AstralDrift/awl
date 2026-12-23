@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A tool call a model wrote as text is now also noticed, and asked for again, when it names its arguments `args`, leaves
+  out the last `}`, or follows prose on the line of a `[TOOL_CALLS]` or `<|python_tag|>` tag. Until now such a reply
+  was taken as the answer (#229).
+
 ## v0.5.0 (2026-12-23)
 
 A calmer interface, budgets and your own system prompt, and Ubuntu 24.04 without turning its protection off.
