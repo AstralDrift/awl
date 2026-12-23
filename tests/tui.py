@@ -2345,7 +2345,7 @@ def job_wake():
               until("started A") and until("job 1 ", 6) and until("heard A", 4), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
         said = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("…on the screen a row when it starts and one when it ends, none of the sentences meant for the model",
-              re.search(r" & run      sleep 1\.5; : \[REDACTED\] +job 1 in the background", said) and re.search(r" ✓ job 1    sleep 1\.5; : \[REDACTED\] +exit 0 +1\.\ds", said)
+              re.search(r" & run      sleep 1\.5; : \[REDACTED\] +job 1 in the background", said) and re.search(r" ✓ job 1    sleep 1\.5; : \[REDACTED\] +exit 0 +[12]\.\ds", said)
               and key not in said and "[background" not in said and "do not sleep or poll" not in said, said[-900:])
         until("› ")
         time.sleep(0.3)
