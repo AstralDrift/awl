@@ -9,6 +9,9 @@ set -u
 unset $(git rev-parse --local-env-vars)
 HERE=$(cd "$(dirname "$0")" && pwd)
 ZIG=${1:-zig}
+# Zig itself, not a version manager's shim: that one goes online for the version a case plants in mise.toml.
+ZIG=$("$ZIG" env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')
+[ -x "$ZIG" ] || { echo "FAIL zig env names no zig_exe"; exit 2; }
 T=$(mktemp -d)
 F=$(mktemp) # every LINT FAIL line the cases produce
 trap 'rm -rf "$T" "$F"' EXIT
@@ -57,6 +60,30 @@ fires "a file whose tests are not in the test build" "jint.zig has tests but mai
 sed -i 's/^zig = ".*"$/zig = "0.0.1"/' mise.toml
 fires "a Zig version pin that differs" "Zig version: mise.toml says 0.0.1"
 
+fires_newcode() { fires "$1" "new comments or ignored errors in src"; }
+echo 'const planted = 1; // the test is flaky' >>src/jint.zig
+fires_newcode "a new comment"
+
+printf 'fn planted() void {\n    main() catch {};\n}\n' >>src/jint.zig
+fires_newcode "one more ignored error"
+
+printf 'fn planted() void {\n    if (main()) |_| {} else |_| {}\n}\n' >>src/jint.zig
+fires_newcode "one more ignored error, in an else"
+
+git update-ref refs/remotes/origin/main "$(git commit-tree -m other "HEAD^{tree}")"
+export CI=true
+fires "nothing to compare with, on CI" "no commit shared with main"
+unset CI
+git update-ref refs/remotes/origin/main "$base"
+
+printf 'const planted = "https://a.b"; // x\n' >>src/jint.zig
+fires_newcode "a comment after a string that holds two slashes"
+
+{ echo 'const planted = "https://a.b catch {}";'; echo "const planted2 = '\"';"; grep -m1 '^ *// ' src/sandbox.zig; } >>src/jint.zig
+sed -i "$(grep -n -m1 '^ *// ' src/sandbox.zig | cut -d: -f1)d" src/sandbox.zig
+if out=$(python3 tests/newcode.py "$base"); then echo "ok  a comment may move, and a string holds none"; else echo "FAIL a moved comment, or a string, count as new: $out"; rc=1; fi
+git reset -q --hard "$base"
+
 # shellcheck disable=SC2016 # the text, not its value
 echo 'x=$RAN''DOM' >>tests/embed.sh
 fires "a scratch file named by a random number" "start the fake server with"
@@ -82,10 +109,6 @@ fires "a Safety promise with no claim" "docs/safety.md changed but tests/claims.
 
 echo '| 2020-01-01 | x | y | Kept. next: measure it |' >>arena/LOG.md
 fires "an arena/LOG.md promise past 14 days" "stale promise in arena/LOG.md"
-
-echo '// a change' >>src/jint.zig
-commit -m "A src change that says nothing of what it cost"
-fires "a src commit without a figure" "names no size, RSS or startup figure"
 
 commit --allow-empty -m "feat" --author "Someone Else <someone@example.com>"
 fires "another author" "attribution (tests/attribution.sh)"

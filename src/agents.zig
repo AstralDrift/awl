@@ -18,6 +18,7 @@ const bufm = @import("buf.zig");
 const LOCK_SH = 1;
 const LOCK_EX = 2;
 const LOCK_NB = 4;
+const LOCK_UN = 8;
 
 pub const Kind = enum { tui, bg, sub };
 pub const State = enum { idle, running, waiting, done, failed, stopped, timed_out };
@@ -44,13 +45,25 @@ var now_ask: []const u8 = "";
 var since: i64 = 0; // wall clock when the state last changed
 var run_t0: i64 = 0;
 
+fn lockOwn(f: sys.fd_t) bool {
+    const t0 = sys.nowNs();
+    while (linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)) != .SUCCESS) {
+        const only_readers = linux.errno(linux.flock(f, LOCK_SH | LOCK_NB)) == .SUCCESS;
+        _ = linux.flock(f, LOCK_UN);
+        if (!only_readers or sys.nowNs() - t0 > std.time.ns_per_s) return false;
+        const ts: linux.timespec = .{ .sec = 0, .nsec = std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+    }
+    return true;
+}
+
 /// The session file was opened (created or resumed): take its status file.
 pub fn begin() void {
     if (!enabled or session.path.len == 0) return;
     end();
     live_path = sidecar(session.path, ".live", &live_path_b);
     const f = sys.open(live_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600) catch return;
-    if (linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)) != .SUCCESS) { // another awl has it
+    if (!lockOwn(f)) { // another awl has it
         sys.close(f);
         return;
     }
@@ -143,8 +156,8 @@ fn write() void {
     b.add(",\"ask\":");
     bufm.str(&b, now_ask);
     b.add("}\n");
-    _ = linux.ftruncate(live_fd, 0);
     _ = linux.pwrite(live_fd, b.items().ptr, b.len, 0);
+    _ = linux.ftruncate(live_fd, @intCast(b.len));
 }
 
 // ---- background agents ----
@@ -1277,6 +1290,92 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.byte('\n');
     }
     try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+}
+
+const StatusDir = struct {
+    root_b: [64]u8 = undefined,
+    env_b: [96]u8 = undefined,
+    env: [1][*:0]const u8 = undefined,
+    saved: @TypeOf(sys.envp) = undefined,
+    fn open(d: *StatusDir) !void {
+        const root = try std.fmt.bufPrint(&d.root_b, "/tmp/awl-test-status-{d}", .{linux.getpid()});
+        d.env = .{try std.fmt.bufPrintZ(&d.env_b, "XDG_STATE_HOME={s}", .{root})};
+        d.saved = sys.envp;
+        sys.envp = &d.env;
+        session.setMeta("m", "/w");
+        session.create(session.start_meta);
+        session.append("{\"role\":\"user\",\"content\":\"status\"}\n");
+    }
+    fn close(d: *StatusDir) void {
+        var zb: [600]u8 = undefined;
+        var lb: [600]u8 = undefined;
+        for ([_][]const u8{ session.path, sidecar(session.path, ".live", &lb) }) |p| _ = linux.unlink(sys.z(&zb, p));
+        session.close();
+        const root = std.mem.span(d.env[0])["XDG_STATE_HOME=".len..];
+        var db: [128]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&db, "{s}{s}", .{ root, sub }) catch unreachable));
+        sys.envp = d.saved;
+    }
+};
+
+test "a status file read while its owner writes it is whole" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    const was = enabled;
+    enabled = true;
+    defer enabled = was;
+    begin();
+    defer end();
+    try t.expect(live_fd >= 0);
+    const pid = linux.fork();
+    if (pid == 0) while (true) {
+        progress(1);
+        activity("bash", "a longer line than thinking");
+    };
+    defer {
+        _ = linux.kill(@intCast(pid), .KILL);
+        var status: u32 = 0;
+        _ = linux.wait4(@intCast(pid), &status, 0, null);
+    }
+    var info: Info = .{};
+    var missed: usize = 0;
+    for (0..20000) |_| {
+        if (!readLive(session.path, &info) or info.pid == 0) missed += 1;
+    }
+    try t.expectEqual(@as(usize, 0), missed);
+}
+
+test "a reader's look at a new status file does not keep its owner from it" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    const was = enabled;
+    enabled = true;
+    defer enabled = was;
+    var lb: [600]u8 = undefined;
+    const p = sidecar(session.path, ".live", &lb);
+    const f = try sys.open(p, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(f, LOCK_SH)));
+    const pid = linux.fork();
+    if (pid == 0) {
+        const ts: linux.timespec = .{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+        linux.exit_group(0);
+    }
+    sys.close(f);
+    begin();
+    var status: u32 = 0;
+    _ = linux.wait4(@intCast(pid), &status, 0, null);
+    try t.expect(live_fd >= 0);
+    end();
+    const other = try sys.open(p, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600);
+    defer sys.close(other);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(other, LOCK_EX)));
+    begin();
+    try t.expect(live_fd < 0);
 }
 
 test "a subagent's session: listed with its parent's name, live only while it runs" {

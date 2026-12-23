@@ -2082,6 +2082,14 @@ fn pinned(a: *const Args, d: []const u8) bool {
     return false;
 }
 
+fn aboveStdio(rc: usize) ?i32 {
+    if (linux.errno(rc) != .SUCCESS) return null;
+    if (rc > 2) return @intCast(rc);
+    defer sys.close(@intCast(rc));
+    const up = linux.fcntl(@intCast(rc), linux.F.DUPFD_CLOEXEC, 3);
+    return if (linux.errno(up) == .SUCCESS) @intCast(up) else null;
+}
+
 /// The user's git settings that a commit needs: who they are, what they ignore, line endings and
 /// filters (Git LFS). Nothing else of ~/.gitconfig is shown: it can hold credential helpers and
 /// tokens. git reads the file itself, so that an include for this folder counts, outside the
@@ -2116,9 +2124,7 @@ fn gitIdentity(a: *Args) void {
     }
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
-    const fd_rc = linux.memfd_create("gitconfig", 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return;
-    a.git_fd = @intCast(fd_rc);
+    a.git_fd = aboveStdio(linux.memfd_create("gitconfig", linux.MFD.CLOEXEC)) orelse return;
     var it = std.mem.splitScalar(u8, ob[0..n], 0); // scope, then "key\nvalue", of each setting
     while (it.next()) |scope| {
         const kv = it.next() orelse break;
@@ -2604,34 +2610,43 @@ fn build() ?[]const u8 {
     if (backend == .docker) return dockerStart(a, sum, files);
     // The holder gets the keyring filter too: where ptrace is open to the same user
     // (yama ptrace_scope 0), a command could otherwise make it call keyctl.
-    const sfd_rc = linux.memfd_create("seccomp", 0);
-    if (linux.errno(sfd_rc) != .SUCCESS) return wsl1() orelse "the sandbox did not start: memfd_create failed";
-    const sfd: i32 = @intCast(sfd_rc);
+    const sfd = aboveStdio(linux.memfd_create("seccomp", linux.MFD.CLOEXEC)) orelse return wsl1() orelse "the sandbox did not start: memfd_create failed";
     defer sys.close(sfd);
     sys.writeAll(sfd, std.mem.sliceAsBytes(key_filter)) catch return "the sandbox did not start: memfd write failed";
     _ = linux.lseek(sfd, 0, linux.SEEK.SET);
     var sb: [16]u8 = undefined;
     a.addAll(&.{ "--seccomp", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{sfd}) catch unreachable) });
-    // "ready" comes from inside, so every mount is in place before the first command joins.
-    a.addAll(&.{ "--info-fd", "100", "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
-    if (a.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
-    a.v[a.n] = null;
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return "pipe failed";
+    const info = aboveStdio(@intCast(p[1])) orelse {
+        sys.close(p[0]);
+        return "pipe failed";
+    };
+    // "ready" comes from inside, so every mount is in place before the first command joins.
+    a.addAll(&.{ "--info-fd", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{info}) catch unreachable), "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
+    if (a.overflow) {
+        sys.close(p[0]);
+        sys.close(info);
+        return "the sandbox did not start: too many paths to hide or pin (sockets, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
+    }
+    a.v[a.n] = null;
     const pid_rc = linux.fork();
-    if (linux.errno(pid_rc) != .SUCCESS) return "fork failed";
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        sys.close(p[0]);
+        sys.close(info);
+        return "fork failed";
+    }
     if (pid_rc == 0) {
         // Its own session: Ctrl-C in the terminal signals the whole foreground group, and a
         // SIGINT landing while bubblewrap sets up killed it and left awl waiting on its pipe.
         _ = linux.setsid();
         const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
         _ = linux.dup2(@intCast(devnull), 0);
-        _ = linux.dup2(p[1], 1);
-        _ = linux.dup2(p[1], 2);
-        _ = linux.dup2(p[1], 100);
-        // dup2 onto itself changes nothing: had the pipe landed on 100 (awl started with many
-        // descriptors open), it would still be close-on-exec and bubblewrap would lose it.
-        _ = linux.fcntl(100, linux.F.SETFD, 0);
+        _ = linux.dup2(info, 1);
+        _ = linux.dup2(info, 2);
+        for ([_]i32{ a.git_fd, sfd, info }) |fd| {
+            if (fd > 2) _ = linux.fcntl(fd, linux.F.SETFD, 0);
+        }
         // A Ctrl-C between the fork and setsid above is pending here too: taken off, or it
         // would end bubblewrap the moment signals are unblocked and the command would be told
         // the sandbox cannot start. awl has the same Ctrl-C and cancels the turn.
@@ -2643,7 +2658,7 @@ fn build() ?[]const u8 {
         linux.exit_group(127);
     }
     holder = @intCast(pid_rc);
-    sys.close(p[1]);
+    sys.close(info);
     holder_out = p[0];
     // bwrap writes {"child-pid": N, ...}, then the holder says "ready"; or bwrap prints an error and exits.
     var b: [1024]u8 = undefined;
@@ -2983,10 +2998,14 @@ fn watchHidden(sum: u64) bool {
     _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
     _ = linux.setsid(); // out of the terminal's foreground group: Ctrl-C is awl's
     const own = table;
-    table = if (own >= 0) @intCast(linux.fcntl(own, linux.F.DUPFD, 200)) else -1;
-    const pfd = linux.fcntl(pidfd, linux.F.DUPFD, 200);
+    const pfd = linux.fcntl(pidfd, linux.F.DUPFD, 5);
+    const tfd = if (own >= 0) linux.fcntl(own, linux.F.DUPFD, 5) else 0;
+    if (linux.errno(pfd) != .SUCCESS or linux.errno(tfd) != .SUCCESS) {
+        _ = linux.pidfd_send_signal(pidfd, .KILL, null, 0);
+        linux.exit_group(4);
+    }
     _ = linux.dup2(@intCast(pfd), 3);
-    if (table >= 0) table = @intCast(linux.dup2(table, 4));
+    table = if (own >= 0) @intCast(linux.dup2(@intCast(tfd), 4)) else -1;
     // none of awl's files: the session's lock would keep a resume refused
     if (linux.errno(linux.close_range(5, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS) for (5..1024) |fd| sys.close(@intCast(fd));
     const ino_rc = linux.inotify_init1(0);

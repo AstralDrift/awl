@@ -51,7 +51,7 @@ first bytes and that its build-id is that hash.
 
 | Command | What it checks | Where it runs |
 |---|---|---|
-| `zig build lint` | `zig fmt`, the `== {}` and test-import rules, the Zig version matches in its four places, no arena/LOG.md promise older than two weeks, every src commit over main names a size/RSS/startup figure, shellcheck, ruff (pyflakes), actionlint | CI `lint` job; locally, `mise install` gives the pinned tools |
+| `zig build lint` | `zig fmt`, the `== {}` and test-import rules, the Zig version matches in its four places, no arena/LOG.md promise older than two weeks, shellcheck, ruff (pyflakes), actionlint | CI `lint` job; locally, `mise install` gives the pinned tools |
 | `zig build test` | unit tests in Debug (overflow, bounds and `unreachable` checks on) | CI on x86_64 and aarch64 |
 | `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary with no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports size and idle RSS (size is not a gate) | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
 | `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64, aarch64) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 22.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |

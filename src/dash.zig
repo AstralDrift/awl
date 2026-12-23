@@ -108,6 +108,12 @@ fn startWatch() void {
     ino = agents.watchDir(d, mask);
 }
 
+fn listedWithoutLive(live_name: []const u8) bool {
+    const stem = live_name[0 .. live_name.len - ".live".len];
+    for (rows) |*r| if (std.mem.eql(u8, std.fs.path.stem(r.name()), stem)) return !r.has_live;
+    return false;
+}
+
 fn drainWatch() void {
     if (ino < 0) return;
     var rewatch = false;
@@ -136,7 +142,7 @@ fn drainWatch() void {
                     const created = ev.mask & (linux.IN.CREATE | linux.IN.DELETE | linux.IN.MOVED_FROM | linux.IN.MOVED_TO) != 0;
                     if (std.mem.endsWith(u8, name, ".live")) {
                         watch_live = true;
-                        if (created) watch_list = true;
+                        if (created or listedWithoutLive(name)) watch_list = true;
                     } else if (created or std.mem.endsWith(u8, name, ".jsonl") or std.mem.endsWith(u8, name, ".title")) {
                         watch_list = true;
                     }
@@ -1831,6 +1837,42 @@ test "the preview of a session written with a key in it withholds the key" {
     _ = agents.putSidecar(session.path, ".title", "a" ** 140 ++ " sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2);
     defer _ = agents.putSidecar(session.path, ".title", "");
     try t.expectEqualStrings("a" ** 140 ++ " [REDACTED]", agents.titleOf(session.path, &ob, &sb));
+}
+
+test "a status file seen before its first line is read again once it has one" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-first-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", session.start_cwd);
+    session.create(session.start_meta);
+    session.append("{\"role\":\"user\",\"content\":\"look around\"}\n");
+    var lb: [600]u8 = undefined;
+    const live = agents.sidecar(session.path, ".live", &lb);
+    defer {
+        var zb: [600]u8 = undefined;
+        for ([_][]const u8{ session.path, live }) |p| _ = linux.unlink(sys.z(&zb, p));
+        session.close();
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
+    }
+    startWatch();
+    defer stopWatch();
+    const f = try sys.open(live, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600);
+    defer sys.close(f);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(f, 2)));
+    last_scan = sys.nowNs();
+    last_live = last_scan;
+    refresh();
+    defer rows_mem.free();
+    try t.expectEqual(@as(usize, 1), rows.len);
+    try t.expect(!rows[0].has_live);
+    try sys.writeAll(f, "{\"pid\":1,\"kind\":\"sub\",\"state\":\"running\",\"step\":1,\"doing\":\"\"}\n");
+    refresh();
+    try t.expect(rows[0].has_live and watchable(&rows[0]));
 }
 
 test "wrap breaks at spaces and keeps prefixes" {
