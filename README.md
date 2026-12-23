@@ -2,243 +2,124 @@
 
 [![CI](https://github.com/AstralDrift/awl/actions/workflows/ci.yml/badge.svg)](https://github.com/AstralDrift/awl/actions/workflows/ci.yml)
 
-awl is a small coding agent for the Linux terminal. You describe a task. A language model reads
-your files, edits them and runs commands until the task is done. You can watch, steer or stop it
-at any time.
+**A small, sharp coding agent for the Linux terminal.**
 
-It is one static binary. Size stays small on purpose, and the build reports it; a larger binary
-does not fail CI. It works with any OpenAI-compatible server: a model on your own GPU, or a
-hosted API such as OpenRouter. The commands the model runs are sandboxed.
+Describe a task. A language model reads your files, edits them and runs commands until it is done. You can
+watch, steer or stop it at any time.
 
-On one RTX 4090, awl and Pi each solved 8 of 10 coding tasks with Muse Glimmer 1.5.
-awl used 11% fewer output tokens and 7% less model time in that run.
-[Compare all four harnesses](#local-benchmarks).
+*An awl is the small pointed tool that leather harnesses are stitched with. This one is a harness for a language
+model. Say it "owl".*
+
+- **Use the model you want.** awl works with any OpenAI-compatible server: a model on your own GPU, or a hosted API.
+- **Fewer questions.** Commands run in a sandbox, so awl doesn't ask before each one. It asks when a command
+  needs the network.
+- **Little to install.** One program of just over 1 MB, plus bubblewrap for the sandbox. No telemetry.
 
 ## Install
 
-You need Linux (x86_64 or aarch64) and
-[bubblewrap](https://github.com/containers/bubblewrap), which most distributions package as
-`bubblewrap`. On Ubuntu, see [docs/ubuntu.md](docs/ubuntu.md). WSL and macOS are not maintained.
+awl runs on Linux (x86_64 or aarch64) and needs [bubblewrap](https://github.com/containers/bubblewrap):
 
-Build it with [mise](https://mise.jdx.dev), or with Zig 0.16.0 on your PATH:
+- **Omarchy and Arch:** `sudo pacman -S --needed bubblewrap`
+- **Ubuntu 24.04:** follow [the one-time set-up](docs/ubuntu.md).
+- **Other distributions:** most have a package named `bubblewrap`.
+
+awl is not maintained for WSL or macOS.
+
+Then download the latest release, check it and put it in `~/.local/bin`:
+
+    base=https://github.com/AstralDrift/awl/releases/latest/download
+    file=awl-linux-$(uname -m)
+    curl -fsSLO "$base/$file" &&
+    curl -fsSL "$base/SHA256SUMS" | sha256sum -c --ignore-missing &&
+    install -D "$file" ~/.local/bin/awl && rm "$file"
+
+If your shell cannot find `awl` afterwards, add `~/.local/bin` to your PATH. Releases are signed too:
+[verify a download](docs/releasing.md#verifying-a-download).
+
+To build awl yourself, with [mise](https://mise.jdx.dev):
 
     git clone https://github.com/AstralDrift/awl && cd awl
-    mise install
-    mise exec -- zig build
-    cp zig-out/bin/awl ~/.local/bin/    # or any folder on your PATH
+    mise install && mise exec -- zig build
+    install -D zig-out/bin/awl ~/.local/bin/awl
 
-Or download a binary and `SHA256SUMS` from [Releases](https://github.com/AstralDrift/awl/releases)
-and verify them, with the version you downloaded:
+## First session
 
-    sha256sum -c SHA256SUMS --ignore-missing
-    gh attestation verify awl-linux-x86_64 --repo AstralDrift/awl \
-      --signer-workflow AstralDrift/awl/.github/workflows/release.yml \
-      --source-ref refs/tags/vX.Y.Z
+**1. Tell awl where your model is.** Skip this step if Omarchy Local AI is running: awl finds it by itself.
+For any other server, add these lines to your shell's startup file (`~/.bashrc`) and open a new terminal:
 
-The second command needs the [GitHub CLI](https://cli.github.com) and works on releases after
-v0.1.0 ([details](docs/releasing.md#verifying-a-download)). See the [changelog](CHANGELOG.md) for release details.
+    export AWL_URL=https://api.example.com  # or http://127.0.0.1:PORT for a local one
+    export AWL_KEY=your-api-key             # if the server wants one
+    export AWL_MODEL=your-model-name        # leave out for the server's first model
 
-## First run
-
-Start awl in the project you want to work on:
+**2. Start awl in your project:**
 
     cd my-project
     awl
 
-With no settings, awl looks for a model server on this machine at `http://127.0.0.1:12434`, where
-Omarchy Local AI serves one. If none answers, awl says so and exits. For any other server, say
-where it is first:
-
-    export AWL_URL=https://api.example.com
-    export AWL_KEY=your-api-key
-    export AWL_MODEL=your-model-name     # if not set: the first model the server lists
-    awl
-
-With Google's Antigravity CLI installed and signed in, the model can hand tasks to it, on your
-Antigravity or Gemini Enterprise seat: [docs/agy.md](docs/agy.md). `/quota` shows what your accounts have
-used and how much is left (a Google Cloud project's tokens, limits and throttling): [docs/quota.md](docs/quota.md).
-
-Then type what you want and press Enter:
+**3. Type what you want** and press Enter:
 
     › the tests in tests/test_api.py fail, find out why and fix it
 
-To run one task and exit, for a script or CI:
+| To | Do this |
+|---|---|
+| correct the model while it works | type and press Enter; it reads your message before its next step |
+| stop it | press Esc |
+| see every uncommitted change | `/diff` |
+| put back the files the last turn changed | `/undo` |
+| continue the conversation later | `awl -c` |
+| see all keys and commands | `/help` |
 
-    awl -p "fix the failing test"
+In a script or CI, `awl -p "fix the failing test"` runs one task and exits. For containers, see
+[running awl in a benchmark or CI container](docs/safety.md#running-awl-in-a-benchmark-or-ci-container).
 
-In a container without bubblewrap (a benchmark's task container, a CI job), read
-[Running awl in a benchmark or CI container](docs/safety.md#running-awl-in-a-benchmark-or-ci-container) first.
+## What the model may do
 
-## Every day
+| Without asking | After asking you | Never, from a command |
+|---|---|---|
+| run commands that write in the project, `/tmp` and build caches | use the network, one command at a time | see the rest of your home folder: keys, documents, other projects |
+| use git and your toolchains | edit `AGENTS.md` and other guarded files | write to other folders |
+| start a dev server and use it in later commands | | change `.git/hooks` or `.git/config` |
 
-- **Enter** sends. While the model works, Enter queues a message that it reads before its next
-  step, so you can correct it without stopping it.
-- **Esc** stops the turn. What you typed comes back in the prompt.
-- **`@path`** attaches a file to your message. **`!command`** runs a shell command yourself and
-  shows the model its output.
-- **`/undo`** puts back the files the last turn wrote, edited or changed with commands.
-  **`/diff`** shows every uncommitted change.
-- **`awl -c`** continues the last conversation in this folder. **`/resume`** picks an older one.
-- **`/mode`** picks how much awl asks: **Supervised** asks before each edit and command,
-  **Auto-accept edits** asks only before commands, **Auto** (the default) runs edits and commands in
-  the sandbox and asks before the network, **Full access** (only by `/mode full`) runs the network too,
-  `fetch` and localhost included, and asks only about guarded files
-  (the sandbox still confines files). **Plan** keeps files read-only, so the model only investigates and
-  proposes. Shift-Tab cycles all but Full access ([Safety](docs/safety.md)).
-- **`/model`** switches model.
-- **`AWL_ADVISOR=MODEL`** lets the model ask a stronger one (another server, Gemini, or any
-  headless CLI) before it finishes risky work ([docs/advisor.md](docs/advisor.md)).
-- **`/bg TASK`** starts a second agent in the background. **←** at an empty prompt shows all of
-  them, and your saved conversations.
-- **Ctrl-D** quits.
+- **To open another folder,** start awl with `AWL_SANDBOX_HOME=path` to let commands read it, or
+  `AWL_SANDBOX_WRITE=path` to let them write there too.
+- **To be asked more, or less,** press Shift-Tab. It changes the mode: one asks before each edit and command, and
+  Plan mode only reads. `/network on` stops the network questions for this session.
+- **Keys and tokens** that awl recognizes in a command's output become `[REDACTED]` before the model sees them.
+- **If the sandbox cannot start,** awl refuses the model's commands and says why.
 
-`/help` lists the keys and commands. The full guide is [docs/using.md](docs/using.md).
+The sandbox has limits:
 
-## What is sandboxed
+- Commands run on the same Linux kernel as everything else, so a kernel flaw could let one out.
+- Commands can read files outside your home folder, and `~/.cache`. If you start awl in your home folder, they can
+  read that as well.
+- After the model has changed a repository, a git command you run there yourself can start programs that the
+  repository's own configuration names.
+- What the model reads is sent to the server you chose.
 
-The commands the model runs go through bubblewrap. Inside it they:
+[docs/safety.md](docs/safety.md) has every rule, its limits and how it is tested.
 
-- can write only to the project, `/tmp` and build caches (and, when the project is a linked git
-  worktree, the main repository's `.git`);
-- see an empty home folder, with only the project, toolchains and build caches put back: no keys,
-  passwords, documents or other projects. To show the model another folder, start awl with
-  `AWL_SANDBOX_HOME=path`;
-- cannot use the network. When the model needs it, awl shows you the command and asks, for that
-  one command;
-- cannot change `.git/hooks`, `.git/config` or `AGENTS.md`, which would change what runs later;
-- see only a short list of environment variables, and none that look like a secret.
+## How it compares
 
-What the sandbox does not do:
+So far, awl has not solved more tasks than the best of the others. Tasks solved on one RTX 4090:
 
-- It does not hide files outside your home folder, what is in `~/.cache`, or the home folder itself
-  when you start awl in it. Anything the model reads is sent to the server you chose.
-- It does not make a repository or submodule inside the project safe for your own git. A command can
-  change its config, and git runs programs a config names, sometimes on a plain `git status` at the
-  top ([docs/safety.md](docs/safety.md)).
-- It does not cover commands you run yourself with `!command`.
-- It is not a virtual machine: commands share your kernel. It is built to contain a careless or
-  misled model.
+| Test | awl | Others |
+|---|---|---|
+| Terminal-Bench 2.1, 10 tasks once each, with Muse Glimmer 1.5 | 8 of 10 | Pi 8, Oppi 10, goose 10 |
+| Terminal-Bench 2.0, 20 tasks twice each, with Inkling 2 Mini | 26 of 40 | Pi 27, OpenCode 29 |
 
-Keys and tokens that show up in command output are replaced by `[REDACTED]` before the model or
-the session file sees them.
-
-If bubblewrap is missing or cannot start, awl refuses the model's commands instead of running
-them unprotected, and `awl -p` stops before it starts (exit 2) and says why. In a benchmark or CI
-container, see [Running awl in a benchmark or CI container](docs/safety.md#running-awl-in-a-benchmark-or-ci-container). Ubuntu 24.04 needs one set-up step, and 26.04 none: [docs/ubuntu.md](docs/ubuntu.md).
-Every rule and its limits, and where each one is tested are in [docs/safety.md](docs/safety.md).
-
-## What awl saves
-
-- Each conversation is a file in `~/.local/state/awl/sessions/`, readable only by you. Nothing
-  deletes them but you (← then Backspace).
-- Between the messages, that file records when each prompt, request and tool call happened, how
-  long it took, how it ended and who decided. `awl log` lists them; `awl log SESSION` prints one
-  as a timeline. Fields, and what is not recorded: [docs/log.md](docs/log.md).
-- The prompts you typed are in `~/.local/state/awl/history`.
-- Your conversation goes to the server in `AWL_URL` and to no one else. There is no telemetry.
-
-## Settings
-
-awl has no settings file. Every setting is an environment variable, and `awl -h` lists them. The
-ones you are most likely to want:
-
-    AWL_URL, AWL_KEY, AWL_MODEL    which server, which key, which model
-    AWL_MODE=ask                   start Supervised (or edits, full, plan)
-    AWL_FULL=1                     start full-screen
-
-All of them, with defaults: [docs/settings.md](docs/settings.md).
-
-awl also reads `AGENTS.md` files (your project's instructions for agents) and Agent Skills from
-`.agents/skills/`. A repository's own ones load only once you trust its folder: awl asks the first
-time, and `-p` needs `--trust`. See [docs/using.md](docs/using.md#what-it-loads).
-
-MCP servers (stdio) go in `~/.config/awl/mcp.json`, in the `mcpServers` shape Claude Desktop and
-Cursor use, so an existing config can be pasted. Their tools reach the model as `server__tool`; the
-servers run as you, outside the sandbox, so every call asks first unless you chose Full access
-([docs/settings.md](docs/settings.md#mcp-servers)).
-
-## Local benchmarks
-
-### Checking what should stay the same
-
-In v0.4.0, awl asks the model to test a boundary case and compare preserved output
-directly with the original in the same command. For example, when optimizing a query,
-check that the faster version returns the same rows even when values tie.
-
-We compared this instruction with the original prompt on build `fbc08cb` using the
-same local Muse Glimmer 1.5 setup described below. Each row counts attempts per build.
-
-| Development tasks | Original solved | New solved | Original calls | New calls |
-|---|---:|---:|---:|---:|
-| HTML filtering and SQL optimization, twice each | 3/4 | 3/4 | 130 | 102 |
-| [Four additional tasks](https://github.com/AstralDrift/harness-lab/blob/main/tasks/focus4.txt), once each | 3/4 | 4/4 | 111 | 93 |
-
-The new prompt used fewer calls in both samples. The only difference in passes was
-a gRPC server task. Both builds passed when we repeated it. These small samples
-leave the effect on reliability uncertain.
-
-### Muse Glimmer 1.5 on one RTX 4090
-
-We ran [10 Terminal-Bench 2.1 tasks](https://github.com/AstralDrift/harness-lab/blob/main/tasks/wide10.txt)
-one at a time with Muse Glimmer 1.5 30B INT4 (Q4_K), DFlash-2 and xhigh reasoning.
-We ran each reference harness once per task, then reran awl after tuning on this set.
-
-| Harness | Solved | Model calls | Output tokens | Model time |
-|---|---:|---:|---:|---:|
-| awl [fbc08cb](https://github.com/AstralDrift/awl/commit/fbc08cb) | 8/10 | 237 | 132,943 | 16m 56s |
-| Pi | 8/10 | 251 | 149,312 | 18m 09s |
-| Oppi | 10/10 | 274 | 200,298 | 25m 00s |
-| goose | 10/10 | 297 | 200,517 | 25m 28s |
-
-awl used the fewest calls and generated the fewest tokens. Oppi and goose solved every task.
-Totals include failed attempts. Model time sums the time the proxy spent on model requests.
-It excludes time spent running tools between calls.
-
-The first awl build (`b0041d3`) also solved eight tasks. The newer build generated 52% fewer
-tokens and spent 31% less time on model requests, though calls rose from 140 to 237 and
-prompt tokens rose from 2.3 million to 7.8 million. The two builds missed different tasks.
-
-These are development runs. A single attempt can hide a flaky result. In
-[11 runs of the same earlier build](https://github.com/AstralDrift/harness-lab/blob/main/scorecard/awl-reliability-w1.md),
-awl passed 103 of 110 attempts, but only six tasks passed every time. We’re working on
-[checking completed work](https://github.com/AstralDrift/awl/issues/204) and
-[handling background commands](https://github.com/AstralDrift/awl/issues/206)
-so more tasks pass consistently without adding unnecessary model calls.
-
-### Earlier comparison with pi and opencode on Inkling 2 Mini
-
-One night of Terminal-Bench 2.0: 20 of its 89 tasks, each run twice, so 40 trials per harness.
-The model was Inkling 2 Mini on one RTX 4090. Every harness got the same model settings:
-128K context, 65,536-token reply cap, medium reasoning, the model card's sampling. One task ran
-at a time, with each task's own time limit (900 s for 19 of them).
-
-| | Passed | Total time | Time outside the model | Prompt tokens |
-|---|---|---|---|---|
-| awl (5e09397) | 26/40 | 158 min | 20 min | 24.0M |
-| pi 1.10.0 | 27/40 | 178 min | 24 min | 32.5M |
-| opencode 1.19.6 | 29/40 | 172 min | 51 min | 23.9M |
-
-The facts-only system prompt now on main also passed 26/40, in 191 min with three more
-timeouts. The pass counts are within noise of each other. Most of opencode's lead is one task it solved
-by reading a file-format spec with its web tool. On tasks both solved, awl was faster than pi on
-9 and slower on 5. This is one model and one night, run by awl's author with the harness in
-`arena/`. The setup, every task, and how to rerun it: [docs/comparison.md](docs/comparison.md).
+These are small samples, run by awl's author, and awl had been tuned on the first set.
+[docs/comparison.md](docs/comparison.md) has the tokens, the times, every task and how to run them again.
 
 ## More
 
-- [docs/using.md](docs/using.md): every key and command, background agents, long sessions
-- [docs/log.md](docs/log.md): what a session records, and `awl log`
-- [docs/safety.md](docs/safety.md): the sandbox in full
-- [docs/settings.md](docs/settings.md): every setting
-- [docs/embedding.md](docs/embedding.md): running awl from a script or another program
-- [docs/agy.md](docs/agy.md): Antigravity's agy as a subagent
-- [docs/wsl.md](docs/wsl.md): WSL notes (not maintained)
-- [docs/advisor.md](docs/advisor.md): a small model that asks a stronger one
-- [docs/quota.md](docs/quota.md): `/quota` and `awl quota`, what your model accounts used and have left
-- [docs/development.md](docs/development.md): building, testing, contributing
-- [docs/benchmarks.md](docs/benchmarks.md), [docs/releasing.md](docs/releasing.md): measuring a change, cutting a release
-- [PLAN.md](PLAN.md), [CHANGELOG.md](CHANGELOG.md): what is next, what changed
+- **Use it:** [every key and command](docs/using.md), [settings and MCP servers](docs/settings.md),
+  [what a session records](docs/log.md)
+- **More than one model:** [ask a stronger one](docs/advisor.md), [hand tasks to Antigravity](docs/agy.md),
+  [see your quota](docs/quota.md)
+- **Build on it:** [run awl from a program](docs/embedding.md), [develop awl](docs/development.md),
+  [benchmark a change](docs/benchmarks.md), [cut a release](docs/releasing.md)
+- **Follow it:** [changelog](CHANGELOG.md), [plan](PLAN.md)
 
 ## License
 
-MIT (see [LICENSE](LICENSE)). The skills adapted from pstack keep pstack's MIT notice next to them.
+MIT, see [LICENSE](LICENSE). The skills adapted from pstack keep pstack's own MIT notice beside them.
