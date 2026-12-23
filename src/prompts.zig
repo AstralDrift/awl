@@ -333,7 +333,7 @@ const glimmer_prompt =
     \\Return short plain text: the answer, or what changed and how it was checked.
     \\
     \\## Completion
-    \\Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+    \\Before you call the task done, run what can be run to check it. Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
     \\
 ;
 
@@ -341,11 +341,25 @@ pub fn setsEffort(text: []const u8) bool {
     return std.ascii.indexOfIgnoreCase(text, "reasoning strength:") != null or std.ascii.indexOfIgnoreCase(text, "reasoning effort:") != null;
 }
 
+fn names(model: []const u8, match: []const u8) bool {
+    if (match.len == 0) return false;
+    var at: usize = 0;
+    while (at + match.len <= model.len) : (at += 1) {
+        const rest = model[at + match.len ..];
+        const longer = rest.len > 0 and std.ascii.isDigit(rest[0]) and std.ascii.isDigit(match[match.len - 1]);
+        if (longer) continue;
+        for (model[at..][0..match.len], match) |c, m| {
+            if (std.ascii.toLower(c) != std.ascii.toLower(m) and !(m == '-' and (c == '_' or c == ':'))) break;
+        } else return true;
+    }
+    return false;
+}
+
 /// The profile for `model` in `table`: the entry with the longest `match` found in the id.
 pub fn pick(table: []const Profile, model: []const u8) ?*const Profile {
     var best: ?*const Profile = null;
     for (table) |*p| {
-        if (p.match.len == 0 or std.ascii.indexOfIgnoreCase(model, p.match) == null) continue;
+        if (!names(model, p.match)) continue;
         if (best == null or p.match.len > best.?.match.len) best = p;
     }
     return best;
@@ -382,15 +396,22 @@ test "profiles: the longest match wins, case ignored; none for another model" {
     try std.testing.expect(pick(&profiles, "any-model") == null);
 }
 
+test "profiles: a match that ends in a digit is a whole number, also at a later place in the id" {
+    const t = [_]Profile{.{ .match = "m-1.5", .suffix = "a" }};
+    try std.testing.expect(pick(&t, "m-1.50") == null);
+    try std.testing.expectEqualStrings("a", pick(&t, "m-1.50/m-1.5").?.suffix);
+    try std.testing.expectEqualStrings("a", pick(&t, "M_1.5b").?.suffix);
+}
+
 test "profiles: Muse Glimmer 1.5 by the names servers give it, and no other model" {
-    for ([_][]const u8{ "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B", "meta/muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "/models/muse-glimmer-1.5-30b.safetensors" }) |id| {
+    for ([_][]const u8{ "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B", "meta/muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "/models/muse-glimmer-1.5-30b.safetensors", "muse-glimmer:1.5", "muse_glimmer_1.5", "Muse_Glimmer-1.5:30b" }) |id| {
         const p = pick(&profiles, id).?;
         try std.testing.expectEqualStrings("high", p.effort.?);
         try std.testing.expectEqualStrings("low", p.no_think_effort.?);
         for ([_][]const u8{ "low", "medium", "high", "xhigh" }) |e| try std.testing.expect(p.takes(e));
         for ([_][]const u8{ "minimal", "none", "max", "High", "" }) |e| try std.testing.expect(!p.takes(e));
     }
-    for ([_][]const u8{ "muse-glimmer-1.0", "Muse-Glimmer-1.0-30B", "muse-glimmer", "Muse-Glimmer-30B-1.5bpw", "qwen3.8-27b" }) |id| try std.testing.expect(pick(&profiles, id) == null);
+    for ([_][]const u8{ "muse-glimmer-1.0", "Muse-Glimmer-1.0-30B", "muse-glimmer", "Muse-Glimmer-30B-1.5bpw", "muse-glimmer-1.50", "muse-glimmer-1.55-30b", "muse-glimmer1.5", "muse-glimmer-1", "qwen3.8-27b" }) |id| try std.testing.expect(pick(&profiles, id) == null);
 }
 
 test "setsEffort: the words Glimmer's template looks for, in any case" {

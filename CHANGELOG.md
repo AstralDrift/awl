@@ -33,7 +33,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
 - Muse Glimmer 1.5 gets a profile after Meta's documented advice: its own system prompt and effort `high`, `low`
-  where awl asks for no thinking. `AWL_PROFILE=off` turns it off; other models get what they had
+  where awl asks for no thinking. An effort it does not know (`minimal`, `none`) becomes `high`, said in one line;
+  awl never stops for one. `AWL_PROFILE=off` turns the profile off; other models get what they had
   ([using.md](docs/using.md#muse-glimmer-15), #259).
 - `/model` and Ctrl-P change only the `Model:` line awl wrote. One in your `SYSTEM.md` or `AGENTS.md`, or in an MCP
   tool's description, was renamed instead when it named the same model.

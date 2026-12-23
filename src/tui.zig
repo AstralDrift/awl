@@ -2167,7 +2167,6 @@ fn modelPicker() void {
 /// Switch model. `ctx` 0: ask the server for this model's window (kept as is when it
 /// does not say) and whether it takes images, so trimming, compaction and read follow the new model.
 fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
-    if (agent.effortRefused(id)) |why| return ui.note("model not switched: {s}", .{why});
     agent.setModel(id);
     if (ctx > 0) {
         agent.ctx_limit = ctx;

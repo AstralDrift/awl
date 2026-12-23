@@ -486,19 +486,20 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
 
 ### Muse Glimmer 1.5
 
-A model whose id contains `muse-glimmer-1.5` (case ignored) gets a profile that follows Meta's advice in its
-[prompting guide](https://dev.meta.ai/docs/muse-glimmer/prompting) and
-[recommended settings](https://dev.meta.ai/docs/muse-glimmer/settings). Muse Glimmer 1.0 does not: it has another
-chat format and other effort names. How the profile does on real tasks has not been measured yet.
+A model whose id contains `muse-glimmer-1.5` (case ignored, `_` or `:` as good as `-`; not `1.50`) gets a profile that
+follows Meta's advice in its [prompting guide](https://dev.meta.ai/docs/muse-glimmer/prompting) and [recommended
+settings](https://dev.meta.ai/docs/muse-glimmer/settings). Muse Glimmer 1.0 does not: it has another chat format and
+other effort names. How the profile does on real tasks has not been measured yet.
 
 - **System prompt.** Meta advises a role, an objective, priority rules, the output format and when to stop, with the
-  rules that must always hold first. awl's prompt for Glimmer has that outline. It tells the model to stop when
-  each requirement has been checked once, to stay within the limits you set, and to name a requirement that cannot be
-  met or checked within them. It does not ask for short reasoning, as the shared prompt does, because the effort
-  decides that. A `SYSTEM.md` or `AWL_SYSTEM` of yours replaces it.
+  rules that must always hold first. awl's prompt for Glimmer has that outline. It tells the model to run what can be
+  run before it calls the task done, to stop when each requirement has been checked once, to stay within the limits
+  you set, and to name a requirement that cannot be met or checked within them. It does not ask for short reasoning,
+  as the shared prompt does, because the effort decides that. A `SYSTEM.md` or `AWL_SYSTEM` of yours replaces it.
 - **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
-  then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`, and awl refuses anything
-  else before a request.
+  then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
+  (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as
+  written.
 - **Effort `low` where awl asks for no thinking**, since Glimmer's thinking cannot be switched off: `AWL_THINKING=off`,
   the request after `AWL_THINK_MAX` or a reply cut off mid-thought, the report at a deadline or a spent token budget,
   and the summary of `AWL_CTX_MODE=compact`. This holds for an effort you set too; with the effort `off` they send none.
@@ -510,7 +511,7 @@ chat format and other effort names. How the profile does on real tasks has not b
 
 `AWL_PROFILE=off` sends what a model without a profile gets: the shared prompt, effort `medium`, any effort you name.
 Together with `AWL_REASONING`, which changes the effort alone, that is enough to compare the two. A file in
-`AWL_PROFILE` takes the profile's place, so the effort is `medium` again; the four values still hold.
+`AWL_PROFILE` takes the profile's place, so the effort is `medium` again, and one you name goes out as written.
 
 ## Long sessions
 

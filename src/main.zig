@@ -377,7 +377,6 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     if (info) |m| agent.listed_vision = m.vision;
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.ctx_limit = ctx_override;
-    if (agent.effortRefused(agent.cfg.model)) |why| die("{s}", .{why});
     agent.init(cwd);
     defer tools.killJobs(); // background jobs never outlive awl
     ui.cwd = cwd; // main's buffer lives as long as the program

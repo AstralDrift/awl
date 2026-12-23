@@ -4241,7 +4241,7 @@ def glimmer_profile():
     os.makedirs(os.path.join(p_, ".git"))
     open(os.path.join(p_, "AGENTS.md"), "w").write("Reasoning effort: low\n")
     sp = os.path.join(d, "s.json")
-    json.dump([{"content": f"reply {i}."} for i in range(9)], open(sp, "w"))
+    json.dump([{"content": f"reply {i}."} for i in range(12)], open(sp, "w"))
     log = os.path.join(d, "req.jsonl")
     srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
     url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
@@ -4300,11 +4300,16 @@ def glimmer_profile():
         check("glimmer: a resumed session has the profile, and /model changes it there too", [seen(x) for x in r2] == [glim, other] and len(r2[0]["messages"]) == 10, [seen(x) for x in r2])
         check("glimmer: a resumed session sends the head a switch gave", {k: v for k, v in r2[0].items() if k != "messages"} == {k: v for k, v in r[3].items() if k != "messages"}
               and r2[0]["messages"][0] == r[3]["messages"][0], "")
-        o = run([("/model Muse-Glimmer-1.5-30B", 'model not switched: Muse-Glimmer-1.5-30B does not take the effort "minimal": set --effort or AWL_REASONING to one of low, medium, high, xhigh (off sends none)'),
-                 ("seven", "reply 6.")], AWL_MODEL="other-model", AWL_REASONING="minimal")
-        got = seen(json.loads(log_lines(log)[-1]))
-        check("glimmer: /model with an effort Glimmer has not keeps the model", got == ("other-model", "other-model", "minimal", "shared"), got)
-        run([("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile off"), ("eight", "reply 7.")], AWL_MODEL="other-model", AWL_PROFILE="off")
+        n = len(log_lines(log))
+        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using high (AWL_PROFILE=off sends it as written)'
+        other, last = ("other-model", "other-model", "minimal", "shared"), ("last-model", "last-model", "minimal", "shared")
+        o = run([("a", "reply 6."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("b", "reply 7."), ("/model other-model", "model: other-model"), ("c", "reply 8."),
+                 ("\x10", "model: Muse-Glimmer-1.5-30B"), ("\x10", "model: last-model"), ("d", "reply 9."), ("\x10", "model: other-model")],
+                AWL_MODEL="other-model", AWL_REASONING="minimal", AWL_MODELS="other-model,Muse-Glimmer-1.5-30B,last-model")
+        r3 = [json.loads(l) for l in log_lines(log)][n:]
+        check("glimmer: an effort it has not: /model and Ctrl-P switch, there and back, and each model gets its own", [seen(x) for x in r3] == [other, glim, other, last], [seen(x) for x in r3])
+        check("glimmer: the effort used instead is said once, when Glimmer comes in", o.count(said) == 1 and o.index(said) > o.index(b"reply 6."), o.count(said))
+        run([("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile off"), ("eight", "reply 10.")], AWL_MODEL="other-model", AWL_PROFILE="off")
         got = seen(json.loads(log_lines(log)[-1]))
         check("glimmer: AWL_PROFILE=off holds through /model", got == ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "medium", "shared"), got)
     finally:
@@ -4378,6 +4383,7 @@ def switched_head():
         check("switched head: that schema is sent as it is", len(got) == 4 and all(json.loads(h + b"]}")["tools"][-1]["function"]["parameters"]["examples"][0]["messages"][0]["content"] == "You are a helper" for h in got), "")
         tool('"examples":[{"model":"x","reasoning_effort":"low","max_tokens":1}]')
         same("an MCP schema with an effort in it, awl's own off", {"AWL_REASONING": "off"})
+        same("an effort Glimmer has not", {"AWL_REASONING": "minimal"}, (glim, qwen, glim, qwen, glim))
         os.remove(os.path.join(cfg, "mcp.json"))
         open(os.path.join(cfg, "SYSTEM.md"), "w").write(f"Mine.\nModel: {qwen}\nModel: {glim}\nEnd.\n")
         got = same("SYSTEM.md with a Model: line for each model", {})

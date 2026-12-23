@@ -972,7 +972,7 @@ Use native tool calls. Read a file or run a command when the answer or the next 
 Return short plain text: the answer, or what changed and how it was checked.
 
 ## Completion
-Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+Before you call the task done, run what can be run to check it. Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
 EOF2
 gl() { (cd "$G/p" && env HOME="$G/home" "$@" >"$W/o1" 2>"$W/o"); }
 serve "$W/fl.json" --raw "$G/raw"
@@ -1024,18 +1024,45 @@ got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort',
 [ "$got" = "low xhigh - - - high low xhigh - - - medium low" ] && ok "the effort: --effort, AWL_REASONING, the profile, medium, in that order" || bad "effort order" "$got"
 stop
 
-# an effort Glimmer has not is refused before a request; another model and AWL_PROFILE=off send it as before
+# an effort Glimmer has not never stops awl: the profile's own goes out and one line says so; a name that only
+# resembles Glimmer's, another model, a profile file and AWL_PROFILE=off send it as written, and nothing is said
 serve "$W/fl.json"
-gl AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" -p hi --effort minimal
-r="$? $(cat "$W/o")"
-[ "$r" = '2 Muse-Glimmer-1.5-30B does not take the effort "minimal": set --effort or AWL_REASONING to one of low, medium, high, xhigh (off sends none)' ] && [ ! -s "$LOG" ] && ok "Glimmer: an effort it has not is refused by name, exit 2, no request" || bad "Glimmer effort refused" "$r $(head -c 200 "$LOG")"
-gl AWL_MODEL=muse-glimmer-1.5 AWL_REASONING=none AWL_PROFILE="$W/prof.txt" "$AWL" -p hi
-[ $? = 2 ] && grep -q 'does not take the effort "none"' "$W/o" && [ ! -s "$LOG" ] && ok "Glimmer with a profile file: AWL_REASONING is held to the four too" || bad "Glimmer AWL_REASONING refused" "$(cat "$W/o")"
-gl AWL_MODEL=fake-model "$AWL" -p hi --effort minimal
+instead() { echo "$1 does not take the effort \"$2\": using high (AWL_PROFILE=off sends it as written)"; }
+said=
+for e in minimal none High 'a"b'; do
+  gl AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" -p hi --effort "$e"
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 $FLAG $(instead Muse-Glimmer-1.5-30B "$e")" ] || said="$said$e: $(cat "$W/o") "
+done
+for m in muse-glimmer:1.5 meta/muse_glimmer_1.5; do
+  gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 $FLAG $(instead $m minimal)" ] || said="$said$m: $(cat "$W/o") "
+done
+for m in muse-glimmer-1.50 muse-glimmer-1.0 fake-model; do
+  gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 $FLAG " ] || said="$said$m: $(cat "$W/o") "
+done
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi --effort minimal
+[ "$? $(cat "$W/o")" = "0 " ] || said="${said}off: $(cat "$W/o") "
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi --effort minimal
+[ "$? $(cat "$W/o")" = "0 " ] || said="${said}file: $(cat "$W/o") "
 got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort', '-') for l in open(sys.argv[1])])" "$LOG")
-[ "$got" = "minimal minimal" ] && ok "another model and AWL_PROFILE=off take any effort" || bad "effort of other models" "$got"
+[ -z "$said" ] && [ "$got" = "high high high high high high minimal minimal minimal minimal minimal" ] && ok "Glimmer: an effort it has not is replaced by its own and said once; others get it as written" || bad "Glimmer: an effort it has not" "$got $said"
 stop
+
+# the advisor and a subagent on Glimmer answer with such an effort too
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"right?"}}]},{"content":"ADVICE."},{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},{"content":"FOUND."},{"content":"main done"}]' >"$G/adv.json"
+got=
+for m in qwen3.8-27b Muse-Glimmer-1.5-30B; do
+  serve "$G/adv.json"
+  gl AWL_MODEL=$m AWL_ADVISOR=Muse-Glimmer-1.5-30B AWL_REASONING=minimal "$AWL" -p go
+  got="$got$? $(cat "$W/o1") $(grep -c 'does not take the effort' "$W/o") $(python3 -c "
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+tools = [m['content'].split('\n')[0] for m in r[-1]['messages'] if m['role'] == 'tool']
+print(*[x['model'][0] + ':' + x['reasoning_effort'] for x in r], *tools)" "$LOG") / "
+  stop
+done
+[ "$got" = "0 main done 0 q:minimal M:high q:minimal q:minimal q:minimal ADVICE. FOUND. / 0 main done 1 M:high M:high M:high M:high M:high ADVICE. FOUND. / " ] && ok "Glimmer as the advisor and as a subagent answers whatever AWL_REASONING is" || bad "Glimmer: the advisor's and a subagent's effort" "$got $(cat "$W/o")"
 
 # requests that ask for no thinking, and the summary, use low; the ones after them high again
 python3 -c "import json; print(json.dumps([{'reasoning': 'plan step ' * 40, 'content': 'never shown'}, {'tool_calls': [{'name': 'bash', 'arguments': {'command': 'true'}}]}, {'content': 'acted'}]))" >"$G/tm.json"
@@ -1050,8 +1077,9 @@ serve "$W/fl.json" --pair 1
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off "$AWL" -p go
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=off "$AWL" -p go
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_PROFILE=off "$AWL" -p go
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=minimal "$AWL" -p go
 think_off=$(low)
-[ "$a / $b / $think_off" = "high low! high / medium medium! medium / low! -! medium!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $think_off"
+[ "$a / $b / $think_off" = "high low! high / medium medium! medium / low! -! medium! low!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $think_off"
 stop
 python3 - "$G/cmp.json" <<'EOF2'
 import json, sys

@@ -120,6 +120,7 @@ const Part = enum { open, model, options, effort, limits, tools, mcp, system, pr
 var part_end: [std.enums.values(Part).len]usize = @splat(0);
 var effort_refused = false;
 var effort_refused_by_profile = false;
+var effort_told: [2]bool = @splat(false);
 var effort_files = Buf.init(1 << 16);
 var effort_files_told = false;
 
@@ -203,27 +204,46 @@ fn userEffort() ?[]const u8 {
     return effort orelse sys.getenv("AWL_REASONING");
 }
 
-pub fn effortRefused(model: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, profileSetting(), "off")) return null;
-    const p = prompts.pick(&prompts.profiles, model) orelse return null;
-    const e = userEffort() orelse return null;
-    if (e.len == 0 or std.mem.eql(u8, e, "off") or p.takes(e)) return null;
-    var names = Buf.init(256);
-    defer names.free();
-    for (p.efforts, 0..) |x, i| names.print("{s}{s}", .{ if (i > 0) ", " else "", x });
-    const why = std.fmt.bufPrint(&prompt_why, "{s} does not take the effort \"{s}\": set --effort or AWL_REASONING to one of {s} (off sends none)", .{ model, e, names.items() }) catch return "this model does not take that effort";
-    return skills.clean(why, why);
-}
-
 const ProfileRef = ?*const prompts.Profile;
 
-fn sentEffort() ?[]const u8 {
+fn sendsNone(e: []const u8) bool {
+    return e.len == 0 or std.mem.eql(u8, e, "off");
+}
+
+fn sentEffort(low: bool) ?[]const u8 {
     if (if (prof == null) effort_refused else effort_refused_by_profile) return null;
     // Reasoning level. Default medium, as pi sends: Local AI's Qwen defaults to xhigh,
     // which wrote about twice the tokens per turn for the same work. AWL_REASONING=off
     // sends nothing; a server that rejects the field gets the request again without it.
-    const re = userEffort() orelse (if (prof) |p| p.effort else null) orelse "medium";
-    return if (re.len == 0 or std.mem.eql(u8, re, "off") or std.mem.indexOfAny(u8, re, "\"\\") != null) null else re;
+    const p = prof orelse {
+        const e = userEffort() orelse "medium";
+        return if (sendsNone(e) or std.mem.indexOfAny(u8, e, "\"\\") != null) null else e;
+    };
+    const own = p.effort orelse "medium";
+    const e = userEffort() orelse own;
+    if (sendsNone(e)) return null;
+    if (low) if (p.no_think_effort) |l| return l;
+    return if (p.takes(e)) e else own;
+}
+
+fn addEffort(o: *Buf, low: bool) void {
+    const e = sentEffort(low) orelse return;
+    o.add(",\"reasoning_effort\":");
+    bufm.str(o, e);
+}
+
+fn tellEffort() void {
+    const e = userEffort() orelse return;
+    const sent = sentEffort(false);
+    const told = &effort_told[@intFromBool(prof != null)];
+    if (told.* or sendsNone(e) or (sent != null and std.mem.eql(u8, sent.?, e))) return;
+    if (prof == null and std.mem.indexOfAny(u8, e, "\"\\") == null) return;
+    told.* = true;
+    const used = sent orelse return ui.note("effort {s} not sent: it has a quote or backslash", .{e});
+    var line = Buf.init(e.len + cfg.model.len + 256);
+    defer line.free();
+    line.print("{s} does not take the effort \"{s}\": using {s} (AWL_PROFILE=off sends it as written)", .{ cfg.model, e, used });
+    ui.note("{s}", .{skills.clean(line.items(), line.items())});
 }
 
 fn partAt(p: Part) [2]usize {
@@ -249,10 +269,7 @@ fn setPart(p: Part, text: []const u8) void {
 fn writePart(o: *Buf, p: Part) void {
     switch (p) {
         .model => bufm.str(o, cfg.model),
-        .effort => if (sentEffort()) |e| {
-            o.add(",\"reasoning_effort\":");
-            bufm.str(o, e);
-        },
+        .effort => addEffort(o, false),
         .tools => {
             const at = o.len;
             tools.schema(o);
@@ -329,7 +346,7 @@ pub fn init(cwd: []const u8) void {
     const vis = sys.getenv("AWL_VISION") orelse "";
     vision_env = !(std.mem.eql(u8, vis, "0") or std.mem.eql(u8, vis, "off"));
     listedVision(listed_vision);
-    if (userEffort()) |e| if (std.mem.indexOfAny(u8, e, "\"\\") != null) ui.note("effort {s} not sent: it has a quote or backslash", .{e});
+    tellEffort();
     addPart(.effort);
     // Output cap per reply (AWL_MAX_TOKENS, 0 = none). Generous on purpose: heavy
     // thinkers (Nanbeige4.3 ran past pi's 16384 on one reply) must not be cut off, and the
@@ -435,6 +452,7 @@ pub fn setModel(name: []const u8) void {
         if (switch_drop) dropSwitchReasoning();
     }
     session.setMeta(cfg.model, session.start_cwd);
+    tellEffort();
     tellEffortFiles();
 }
 
@@ -2356,7 +2374,7 @@ fn aboutThinking() bool {
 fn dropReasoning() bool {
     const d = llm.detail[0..llm.detail_len];
     if (std.ascii.indexOfIgnoreCase(d, "reasoning") == null) return false;
-    if (sentEffort() == null) return false;
+    if (sentEffort(false) == null) return false;
     effort_refused = true;
     if (prof != null) effort_refused_by_profile = true;
     setPart(.effort, "");
@@ -2419,11 +2437,11 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         const h = head.items();
         const no_think = std.mem.indexOf(u8, tail, "\"enable_thinking\":false") != null;
         const from, const to = partAt(.effort);
-        const with_effort = from < to and !(no_think and no_think_effort);
-        const low = if (with_effort and (no_think or std.mem.eql(u8, req_purpose, "summary"))) (if (prof) |p| p.no_think_effort else null) else null;
-        var low_b: [64]u8 = undefined;
-        const swap = if (low) |e| std.fmt.bufPrint(&low_b, ",\"reasoning_effort\":\"{s}\"", .{e}) catch unreachable else if (with_effort) h[from..to] else "";
-        llm.stream(cfg, &.{ h[0..from], swap, h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
+        var field = Buf.init(h.len);
+        defer field.free();
+        if (!(no_think and no_think_effort)) addEffort(&field, no_think or std.mem.eql(u8, req_purpose, "summary"));
+        const with_effort = field.len > 0;
+        llm.stream(cfg, &.{ h[0..from], field.items(), h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
@@ -3502,6 +3520,7 @@ const HeadTest = struct {
         part_end = @splat(0);
         effort_files.reset();
         effort_files_told = false;
+        effort_told = @splat(false);
         effort_refused = false;
         effort_refused_by_profile = false;
     }
@@ -3536,12 +3555,12 @@ test "a model switch: the head is a fresh start's, whatever markers and Model: l
     const t = std.testing;
     const h = HeadTest.start();
     defer h.end();
-    const models = [_][]const u8{ "qwen3.8-27b", "Muse-Glimmer-1.5-30B", "a", "Muse-Glimmer-1.0-30B", "x/muse-glimmer-1.5", "q\"uo\\te", "tools" };
+    const models = [_][]const u8{ "qwen3.8-27b", "Muse-Glimmer-1.5-30B", "a", "Muse-Glimmer-1.0-30B", "x/muse-glimmer-1.5", "muse_glimmer:1.5", "muse-glimmer-1.50", "q\"uo\\te", "tools" };
     const bits = [_][]const u8{
         "\nModel: qwen3.8-27b\n",                              "\nModel: Muse-Glimmer-1.5-30B\n", "\nModel: a\n",                  "Model: ",                                                      "\n",                         "\"",  "\\",                    "\\\"",                                      "\\n",       "\x1b]0;x\x07",               "\x00",   "\x7f", "\xff", "\xc3", "\u{e9}",
         "],\"messages\":[{\"role\":\"system\",\"content\":\"", ",\"tools\":[",                    ",\"reasoning_effort\":\"low\"", ",\"stream\":true,\"stream_options\":{\"include_usage\":true}", ",\"max_tokens\":     65536", "\"}", "Reasoning effort: low", "\nWorking directory: /\nModel: a\nDate: 1", base_prompt, prompts.profiles[0].prompt.?, "words ", "",
     };
-    const efforts = [_]?[]const u8{ null, null, "off", "", "low", "xhigh", "a\"b", "c\\" };
+    const efforts = [_]?[]const u8{ null, null, "off", "", "low", "xhigh", "minimal", "none", "High", "a\"b", "c\\" };
     var rng = std.Random.DefaultPrng.init(259);
     const r = rng.random();
     var texts: [5]Buf = @splat(Buf.init(1 << 16));
@@ -3636,6 +3655,26 @@ test "a model switch: the head to the letter, and an effort the server refused s
     try t.expect(dropReasoning());
     setModel("b");
     try t.expect(std.mem.startsWith(u8, head.items(), none));
+}
+
+test "an effort the profile does not take: its own goes out, said once; the next model gets the user's as written" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    HeadTest.shown.reset();
+    effort = "minimal";
+    h.fresh("a", "");
+    const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"minimal\",\"max_tokens\":";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
+    try t.expect(std.mem.startsWith(u8, head.items(), a));
+    try t.expectEqualStrings("", HeadTest.shown.items());
+    for (0..3) |_| {
+        setModel("muse-glimmer-1.5");
+        try t.expect(std.mem.startsWith(u8, head.items(), g));
+        setModel("a");
+        try t.expect(std.mem.startsWith(u8, head.items(), a));
+    }
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using high (AWL_PROFILE=off sends it as written)"));
 }
 
 test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {
