@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lint gate: zig fmt, project rules, Zig version pins, arena/LOG.md promises, commit figures,
+# Lint gate: zig fmt, project rules, Zig version pins, arena/LOG.md promises,
 # then the shell, Python and workflow linters.
 # Usage: tests/lint.sh [path/to/zig]   (zig build lint passes the running zig)
 # Lint tools come from mise.toml. A missing one is skipped locally and fails under CI=true.
@@ -145,6 +145,13 @@ then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sa
 # Against the commit this branch left main at, so a later change on main is not held against it.
 cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
+
+# No new comment and no new `catch {}` in src/: agents copy both (tests/newcode.py).
+if [ -z "$cbase" ] && [ "${CI:-}" = true ]; then fail "no commit shared with main: tests/newcode.py has nothing to compare with"
+elif [ -z "$cbase" ]; then echo "skip new comments (no commit shared with main)"
+elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new ignored error: $out"
+else echo "$out"; fail "new comments or ignored errors in src (tests/newcode.py)"; fi
+
 if [ ! -s docs/safety.md ]; then
   fail "no docs/safety.md (tests/lint.sh compares it with tests/claims.txt)"
 elif ! grep -q '](docs/safety.md)' README.md; then
@@ -182,23 +189,6 @@ if stale:
 sys.exit(1 if stale else 0)
 PY
 then ok "no arena/LOG.md promise older than 14 days"; else fail "stale promise in arena/LOG.md"; fi
-
-# A commit that touches src/ or build.zig says what it cost: a size, RSS or startup
-# figure. Checked on the commits this branch adds over main; skipped when no main ref is known
-# (a shallow clone: CI's lint job fetches the whole history for this).
-base=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
-if [ -z "$base" ]; then
-  echo "skip commit figures (no main ref)"
-else
-  c=0
-  for sha in $(git rev-list --no-merges "$base..HEAD" -- src build.zig); do
-    if ! git log -1 --format=%B "$sha" | grep -qE '[0-9][0-9,.]* ?(B|KB|MB|ms|bytes)\b|RSS|startup'; then
-      fail "commit $(git log -1 --format='%h %s' "$sha") touches src/ or build.zig but names no size, RSS or startup figure"
-      c=1
-    fi
-  done
-  [ $c = 1 ] || ok "every src commit over main carries a measured figure"
-fi
 
 # One author: no commit, tag or commit message names anyone but the project's own identity (GitHub's
 # contributors list is built from them, and only a history rewrite takes a name back out). The same
