@@ -818,8 +818,6 @@ var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in t
 
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
-/// Approval for a command or file change (ask, edits and plan modes): y / Enter, n, and in
-/// ask and edits mode a = allow this and everything after (switches to auto). What is asked stands whole above it.
 fn askUser() tools.Answer {
     asking = true;
     defer asking = false;

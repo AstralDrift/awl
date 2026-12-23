@@ -2738,8 +2738,6 @@ fn editLabel(k: usize, n: usize, out: *Buf) void {
     if (n > 1) out.print("edit {d} of {d}: ", .{ k + 1, n });
 }
 
-/// Apply every pair to `bytes` (each matched in the original text) and write the file once.
-/// All or nothing: a missing, ambiguous or overlapping old_string writes nothing.
 fn preview(path: []const u8, pairs: []const Pair, all: bool, out: *Buf) bool {
     dry = true;
     defer dry = false;

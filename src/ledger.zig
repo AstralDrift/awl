@@ -24,6 +24,7 @@ pub const Row = struct {
     result: []const Part = &.{},
     ms: ?u64 = null,
     clock: bool = false,
+    keep: bool = false,
     color: bool = true,
 };
 
@@ -41,7 +42,7 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     const end = m -| time_cols;
     const show_time = m >= left + 20 + time_cols;
     const res_end = if (show_time) end else m;
-    const show_res = res > 0 and (res_end >= left + res + 2 + 12 or res_end >= left + res + 2 + fit.cols(r.text));
+    const show_res = res > 0 and (res_end >= left + res + 2 + @as(usize, if (r.keep) 4 else 12) or res_end >= left + res + 2 + fit.cols(r.text));
     const room = @max((if (show_res) res_end - res - 2 else if (show_time and time.len > 0) end else m) -| left, 1);
 
     b.byte(' ');

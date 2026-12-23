@@ -2503,6 +2503,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         n += 1;
     }
     r.result = res[0..n];
+    r.keep = inBack();
 
     const whole = r.more.len > 0 and inFull();
     var open = whole or (inFull() and total > 0) or (!ok and !none) or (mine and total > 0);
@@ -2600,8 +2601,8 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
     for ([_][]const u8{ "job", "agent" }) |k| {
         var hb: [32]u8 = undefined;
         const h = std.fmt.bufPrint(&hb, "started background {s} ", .{k}) catch continue;
-        if ((inBack() or std.mem.eql(u8, name, "agent")) and std.mem.startsWith(u8, body, h))
-            return std.fmt.bufPrint(b, "{s} {s} in the background", .{ k, body[h.len..][0 .. std.mem.indexOfAny(u8, body[h.len..], " ;") orelse 0] }) catch "";
+        if (inBack() and std.mem.startsWith(u8, body, h))
+            return std.fmt.bufPrint(b, "{s} {s}{s}", .{ k, body[h.len..][0 .. std.mem.indexOfAny(u8, body[h.len..], " ;") orelse 0], if (sys.termCols() < 60) "" else " in the background" }) catch "";
     }
     const own = @import("tools.zig").notes.items();
     if (std.mem.eql(u8, name, "read") and std.mem.startsWith(u8, own, "[lines ")) return own[1 .. std.mem.indexOfAny(u8, own, ";]") orelse own.len];

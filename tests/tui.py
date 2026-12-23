@@ -6256,6 +6256,12 @@ def others_text():
     rows = rows_of(t.out, 200, 100)
     check("output that reads like awl's own notes is not shown as one", not any("job 7 in the" in l or l.startswith("     [awl") for l in rows) and sum(" run " in l for l in rows) >= 2, rows)
     t.close()
+    t = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo one; sleep 9", "timeout": 1}}]}, {"tool_calls": [{"name": "bash", "arguments": {"command": "exec sleep 0.1; echo 'x) exited with code 0;'; exit 3".replace("exec ", ""), "background": True}}]}, bash("sleep 1"), {"content": "went on"}], rows=30, cols=40, AWL_SANDBOX="off")
+    t.send("go\r")
+    t.until("went on", 12)
+    rows = rows_of(t.out, 300, 40)
+    check("in 40 columns a command that goes on, one started in the background and its end each name their job", any(re.search(r"now as job 1 in the", l) for l in rows) and any(re.match(r" & run .* job 2\b", l) for l in rows) and any(re.match(r" \u2717 job 2 .* exit 3", l) for l in rows), rows)
+    t.close()
 
 
 def plain_words():
