@@ -231,7 +231,7 @@ send("\x1b")
 got = read_until("interrupted", 2)
 dt = (time.time() - t0) * 1000
 check(f"esc interrupts ({dt:.0f} ms)", got and dt < 700, buf[-200:])
-check("draft back in the prompt", read_until("half typed", 2), buf[-200:])
+check("draft back in the prompt", read_until("\x1b[?2004h", 3) and read_until("half typed", 2), buf[-200:])
 send("\x15")  # Ctrl-U
 send("x\r")
 check("continues after esc", read_until("final", 3), buf[-300:])
