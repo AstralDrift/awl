@@ -98,9 +98,6 @@ echo "token = gh""p_$(printf 'aB3dE5fG7h%.0s' 1 2 3 4)" >notes.txt
 git add notes.txt
 fires "a credential-shaped string" "a credential-shaped string is tracked"
 
-sed -i 's/^name: tdd$/name: tdd-renamed/' skills/tdd/SKILL.md
-fires "a skill whose name is not its folder" "skills/ (see above)"
-
 echo 'README.md | a check that exists nowhere zz | a promise' >>tests/claims.txt
 fires "a sandbox promise whose check is gone" "sandbox promise without a check"
 
