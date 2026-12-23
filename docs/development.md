@@ -20,9 +20,9 @@ OpenAI-compatible server on a local port.
 a time, as it does: several check how fast Ctrl-C and startup are, and fail on a loaded machine.
 
 The pre-push hook (`tests/push_check.sh`) runs lint and the unit tests on the tip of each branch a
-push changes, about half a minute, and stops the push when one fails, with its output and the
-command to run. It checks only the tip: the commits under it are CI's, and so are the lint rules'
-own tests. A deletion, a tag or a commit the remote already has runs nothing.
+push changes, and stops the push when one fails, with its output and the command to run. That takes
+1 to 1.5 minutes on a machine with 4 cores, also with a warm cache. It checks only the tip: the
+commits under it are CI's, and so are the lint rules' own tests. A deletion, a tag or a commit the remote already has runs nothing.
 `git push --no-verify` goes around it, and proves nothing: CI runs everything again and is what a
 merge needs.
 
@@ -33,8 +33,8 @@ any time. The tools are the ones the install found: after a change to `mise.toml
 `mise install` and the install line above again. Where bubblewrap is missing or cannot start, the
 hook says so, checks the format alone and leaves the rest to CI.
 
-The install never replaces a hook it did not write; it stops and prints the line that adds awl's
-check to yours. `tests/push_check.sh --uninstall` takes the hooks and the cache out again.
+The install never replaces a hook it did not write; it stops and names it.
+`tests/push_check.sh --uninstall` takes the hooks and the cache out again.
 `tests/attribution.sh --install` is the same installer. The hooks serve every worktree of the
 clone and check older branches too. On a branch from before this installer, `zig build lint` passes in
 a clone that had the older hooks, and in a new clone says they are missing: merge main into the
@@ -71,9 +71,9 @@ suite whole: two parts at once disturb each other's timing.
 
 A check added to `tests/e2e.sh` goes before the line `fi # core`; a section added to `tests/tui.py`,
 a function and the line that calls it, falls into a half by its place. `tests/parts_test.sh`, in
-lint, fails when a check is in no part or a part in no job. When the halves drift apart,
-`python3 tests/tui_part.py zig-out/bin/awl all` prints the seconds each section takes, and `SECOND`
-in that file moves the cut.
+lint, fails when a check is in no part, a part or a test file in no job, or a function of
+`tests/tui.py` is never called. When the halves drift apart, `python3 tests/tui_part.py zig-out/bin/awl all`
+prints the seconds each section takes, and `SECOND` in that file moves the cut.
 
 ### The one check that skips
 

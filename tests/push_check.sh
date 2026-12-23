@@ -186,7 +186,7 @@ for sha in $commits; do
     if has build.zig && has src; then check "zig fmt" "zig fmt --check src build.zig" sh -c 'cd "$1" && "$2" fmt --check src build.zig' _ "$T/awl" "$zig"; fi
     continue
   fi
-  echo "pre-push: checking commit $at: lint and unit tests, about half a minute"
+  echo "pre-push: checking commit $at: lint and unit tests, 1 to 1.5 minutes"
   if has tests/lint.sh; then
     # its own hooks first, for its lint to compare with
     # shellcheck disable=SC2016
