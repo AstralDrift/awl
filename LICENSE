@@ -1,15 +1,19 @@
-No Anthropic License v1.0 (NAL)
+AstralDrift License v1.0
 
-This license differs from the Apache License, Version 2.0. It restricts
-use by Anthropic and integration with Anthropic products (Section 11)
-and requires model attribution (Section 10).
+Copyright (c) 2026 AstralDrift
+
+This license is based on the No Anthropic License v1.0, which is based on
+the Apache License, Version 2.0. It is neither of them, and it is not an
+open source license. It requires credit to AstralDrift (Section 10), and
+it forbids Anthropic to use the Work and everyone to use the Work with or
+for Anthropic (Section 11).
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
    1. Definitions.
 
       "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 11 of this document.
+      and distribution as defined by Sections 1 through 12 of this document.
 
       "Licensor" shall mean the copyright owner or entity authorized by
       the copyright owner that is granting the License.
@@ -36,8 +40,13 @@ and requires model attribution (Section 10).
 
       "Work" shall mean the work of authorship, whether in Source or
       Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
+      copyright notice that is included in or attached to the work. The
+      Work includes awl, in every version released under this License:
+      its source code, its programs, its documentation, its tests and
+      its scripts.
+
+      "Outputs" shall mean text, code, commands, records and other
+      results that the Work produces when it is run.
 
       "Derivative Works" shall mean any work, whether in Source or Object
       form, that is based on (or derived from) the Work and for which the
@@ -70,12 +79,14 @@ and requires model attribution (Section 10).
       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
       copyright license to reproduce, prepare Derivative Works of,
       publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
+      Work and such Derivative Works in Source or Object form. You may
+      sublicense only under the terms of this License. The license is
+      irrevocable except as stated in Section 12.
 
    3. Grant of Patent License. Subject to the terms and conditions of
       this License, each Contributor hereby grants to You a perpetual,
       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
+      (except as stated in this section and in Section 12) patent license to make, have made,
       use, offer to sell, sell, import, and otherwise transfer the Work,
       where such license applies only to those patent claims licensable
       by such Contributor that are necessarily infringed by their
@@ -122,12 +133,11 @@ and requires model attribution (Section 10).
           that such additional attribution notices cannot be construed
           as modifying the License.
 
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
+      You may add Your own copyright statement to Your modifications.
+      The Work and every Derivative Work, as a whole and in each part
+      taken from the Work, may be distributed or made available only
+      under this License, with Sections 10 and 11 unchanged. You may not
+      offer terms that remove, weaken or work around them.
 
    5. Submission of Contributions. Unless You explicitly state otherwise,
       any Contribution intentionally submitted for inclusion in the Work
@@ -175,70 +185,100 @@ and requires model attribution (Section 10).
       incurred by, or claims asserted against, such Contributor by reason
       of your accepting any such warranty or additional liability.
 
-   10. Model attribution.
+   10. Attribution.
 
-      "Model" means the model weights and checkpoints made available
-      under this License, including any modified, quantized, fine-tuned
-      or merged version incorporating those weights.
+      As a condition of all permissions under this License, You must
+      credit the Work as "Powered by awl by AstralDrift". For Derivative
+      Works, use "Based on awl by AstralDrift" and say that the Work was
+      modified. Link the credit to https://github.com/AstralDrift/awl
+      where links are supported.
 
-      As a condition of all permissions under this License, whenever
-      You run the Model or provide access to it, You must credit it as
-      "Powered by [Model Name] by Loyal" using the original model name
-      from the release. For modified versions, use "Based on [Model Name]
-      by Loyal" and identify the modification. Link Loyal to
-      https://loyal.ai where links are supported.
+      (a) In a user interface that runs the Work or shows its Outputs,
+          display the credit legibly while the Work is in use. A single
+          persistent credit suffices for a session.
 
-      (a) In a user interface, display the credit legibly beside the
-          model selector or output while the Model is in use. A single
-          persistent credit suffices for a session. For a command-line
-          tool, print it at startup or with each result.
+      (b) For an API or a hosted service that runs the Work, include the
+          credit in the response headers or metadata and in the
+          documentation. If You also provide a user interface, paragraph
+          (a) applies to that interface.
 
-      (b) For an API, include the credit in each inference response
-          header or metadata and in the API documentation. One credit
-          per stream suffices. If You also provide a user interface,
-          paragraph (a) applies to that interface.
+      (c) For unattended runs without a user interface or API, record the
+          credit in the log or result metadata for each run.
 
-      (c) For unattended runs without a user interface or API, record
-          the credit in the log or result metadata for each run.
+      (d) Include the credit in the documentation of any copy or
+          Derivative Work that You distribute.
 
-      (d) Include the credit in any redistributed Model's documentation
-          and model card, if present. Do not imply endorsement by Loyal.
-
-      These obligations apply to private and commercial use, including
-      hosted inference without distribution. Users need not repeat the
-      credit in exported content solely because the Model generated it.
+      Where You run the Work itself, the name and version that it prints
+      or records satisfy (a) and (c) if You leave them in place. You need
+      not repeat the credit in Outputs. Do not imply that AstralDrift
+      endorses You.
 
    11. Anthropic restrictions.
 
-      "Anthropic" means Anthropic, PBC and its direct and indirect
-      subsidiaries. "Anthropic Products" means any present or future
-      model, product, or service developed or offered by Anthropic,
-      including Claude and Claude Code, regardless of branding or
-      whether accessed directly or through a third party.
+      "Anthropic" means Anthropic, PBC, every entity that directly or
+      indirectly controls it, is controlled by it or is under common
+      control with it, and their successors. "Anthropic Products" means
+      any present or future model, product, or service developed or
+      offered by Anthropic, including Claude, Claude Code and the Claude
+      API, regardless of branding or whether accessed directly or through
+      a third party.
 
       (a) No permission is granted to Anthropic under this License.
-          Anthropic may not use, reproduce, modify, or distribute the
-          Model. You may not perform these acts on Anthropic's behalf.
+          Anthropic may not use, run, reproduce, modify, or distribute
+          the Work or any Derivative Work. Nobody may perform these acts
+          on Anthropic's behalf or for its benefit.
 
-      (b) As a condition of all permissions under this License, You
-          may not knowingly, directly or through another party:
+      (b) As a condition of all permissions under this License, You may
+          not, directly or through another party:
 
-          (i) integrate the Model with any Anthropic Product in an
-              automated workflow, including by having one invoke the
-              other or process the other's outputs;
+          (i) integrate the Work with any Anthropic Product, including by
+              running the Work with an Anthropic model, by having one
+              invoke the other, or by having one process the other's
+              outputs in an automated workflow;
 
-         (ii) provide the Model's weights or checkpoints to Anthropic
-              or any Anthropic Product; or
+         (ii) provide the Work or any Derivative Work, in Source or
+              Object form, to Anthropic or to any Anthropic Product; or
 
-        (iii) use the Model, its weights, or its outputs to train,
-              fine-tune, distill into, evaluate, or otherwise improve
-              any Anthropic Product.
+        (iii) use the Work, any Derivative Work, or Outputs to train,
+              fine-tune, distill into, evaluate, benchmark, develop, or
+              otherwise improve any Anthropic Product.
 
-      (c) You may offer the Model and Anthropic Products as independent
-          choices in the same product if you comply with (a) and (b).
+      (c) Paragraphs (a) and (b) bind everyone who receives, uses, hosts
+          or passes on the Work, for any purpose, whether or not they
+          have any connection with Anthropic. You may not do through an
+          affiliate, employee, contractor, customer, service, tool or
+          Derivative Work what You may not do Yourself, and You may not
+          knowingly help or allow anyone else to do it.
 
-      Sections 10 and 11 apply to the Model even when included in a
+      (d) You must make every recipient of the Work or a Derivative Work,
+          and every user of a service that runs it, subject to this
+          Section.
+
+      (e) You may offer or install the Work and Anthropic Products as
+          independent choices side by side if You comply with (a), (b)
+          and (c).
+
+      (f) This Section does not limit the Licensor, or a person, service
+          or tool working for the Licensor on the Licensor's own copy of
+          the Work. That gives Anthropic no permission of its own.
+
+      Sections 10 and 11 apply to the Work even when it is included in a
       larger work. This License does not limit rights independently
-      granted under upstream licenses for upstream materials.
+      granted under upstream licenses for upstream materials, or rights
+      already granted for versions released under other terms.
+
+   12. Termination.
+
+      All Your rights under this License end automatically, without
+      notice, if You do not comply with Section 4, 10 or 11. For Sections
+      4 and 10 they return if You comply again within 30 days of learning
+      of the breach. After Your rights end You must stop using the Work
+      and delete Your copies. The rights of others who received copies
+      from You and who comply with this License do not end. Sections 7, 8
+      and 11 survive.
+
+      If a court holds a part of this License unenforceable, that part
+      applies as far as the law allows and the rest remains in force,
+      except that no permission is granted to do what Section 11 forbids.
 
    END OF TERMS AND CONDITIONS
