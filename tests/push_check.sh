@@ -90,6 +90,11 @@ stop() {
 }
 
 refs=$(cat)
+# git's open connection to the remote and whatever else the caller left open: not for the commit's code
+for f in /proc/$$/fd/*; do
+  f=${f##*/}
+  case $f in [012] | 255) ;; *) eval "exec $f>&-" ;; esac # 255: bash reads this script there
+done
 all=$(printf '%s\n' "$refs" | awk '$2 !~ /^0*$/ {print $2}') # all zeros: the ref is deleted
 [ -n "$all" ] || exit 0
 # shellcheck disable=SC2086 # one argument per pushed commit

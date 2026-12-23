@@ -161,6 +161,11 @@ save_lint() { printf '%s\n' "$2" 'echo "INSIDE $n"; exit 1' >tests/lint.sh && sa
 save_lint environ 'n=0; l=; for p in /proc/[0-9]*; do cat $p/environ >/dev/null && n=$((n + 1)); ! grep -qa made-up-value $p/environ || l=LEAK; done; n=$l$n'
 PLANTED=made-up-value push "nothing of the caller's environment is in any process the commit can see" fail 0 "INSIDE 2" origin hostile
 
+# git runs the hook with its connection to the remote open, and a shell can leave files open too
+# shellcheck disable=SC2016
+save_lint descriptors 'n=none; for f in 3 4 5 6 7 8 9; do [ ! -e /proc/$$/fd/$f ] || n=OPEN; done'
+push "no open connection or file of the caller reaches the commit's code" fail 0 "INSIDE none" origin hostile 7>"$T/open"
+
 # the user's own git settings name programs: none may run on the commit's files, which are the pushed ones to the byte
 printf 'a filter=planted\nb filter=own\nc export-ignore\nd export-subst\n' >.gitattributes
 # shellcheck disable=SC2016
