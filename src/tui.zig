@@ -197,7 +197,7 @@ fn fullDraw() void {
 }
 
 fn busyRows(b: *Buf, w: usize) usize {
-    b.print("{s}{s}{s}", .{ ui.accent(), prompt, ui.plain() });
+    b.print("{s}{s}{s}", .{ if (ui.asking()) ui.sty(.quiet) else ui.accent(), prompt, ui.plain() });
     const d = ui.draft;
     var st = d.len -| (w * 4);
     while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
@@ -399,10 +399,8 @@ fn gitBranch(ob: []u8) []const u8 {
 fn welcome() void {
     var b = Buf.init(16 << 10);
     defer b.free();
-    const m = ui.muted();
-    const f = ui.fg();
     if (sys.getenv("AWL_WELCOME")) |v| if (std.mem.eql(u8, v, "off")) {
-        b.print("{s}awl · {s} · /help", .{ m, agent.cfg.model });
+        b.print("awl · {s} · /help", .{agent.cfg.model});
         return ui.raw(b.items());
     };
     const fresh = !agent.resumed and agent.n_msgs <= 1;
@@ -416,7 +414,7 @@ fn welcome() void {
         }
         ui.raw("");
     }
-    b.print("{s}{s}\x1b[1mawl{s}{s} " ++ @import("main.zig").version ++ " · {s}{s}{s}", .{ ind, ui.accent(), ui.plain(), m, if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", f, agent.cfg.model });
+    b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", agent.cfg.model });
     ui.raw(b.items());
     b.reset();
     var one: [1]session.Entry = undefined;
@@ -425,22 +423,22 @@ fn welcome() void {
         const pr = l[0].prompt();
         const pc = cutCols(pr, @as(usize, sys.termCols()) -| 40);
         var ab: [32]u8 = undefined;
-        b.print("{s}{s}/resume 1{s} continues “{s}{s}” ({s})", .{ ind, f, m, pc, if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
+        b.print("{s}/resume 1 continues “{s}{s}” ({s})", .{ ind, pc, if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
     } else {
-        b.print("{s}{s}/help{s} for commands", .{ ind, f, m });
-        if (sys.termCols() > 45) b.print(" · {s}Shift-Tab{s} changes mode", .{ f, m });
+        b.print("{s}/help for commands", .{ind});
+        if (sys.termCols() > 45) b.add(" · Shift-Tab changes mode");
     }
     ui.raw(b.items());
     if (agent.project_agents_md) {
         b.reset();
-        b.print("{s}{s}AGENTS.md loaded", .{ ind, m });
+        b.print("{s}AGENTS.md loaded", .{ind});
         ui.raw(b.items());
     }
     const sk = @import("skills.zig");
     if (sk.untrusted + sk.untrusted_prompts + sk.untrusted_agents > 0) { // the repository's own skills, prompts or AGENTS.md were not loaded
         var ob: [96]u8 = undefined;
         b.reset();
-        b.print("{s}{s}repo {s} off (untrusted)", .{ ind, m, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts, sk.untrusted_agents) });
+        b.print("{s}repo {s} off (untrusted)", .{ ind, sk.offText(&ob, sk.untrusted, sk.untrusted_prompts, sk.untrusted_agents) });
         ui.raw(b.items());
     }
     if (sandbox.missing) {
@@ -599,7 +597,7 @@ fn footer(b: *Buf, w: usize) void {
             } //
             else if (eq(u8, name, "ctx")) blk: {
                 const k = @as(f64, @floatFromInt(agent.ctx_tokens)) / 1000;
-                if (agent.ctx_limit == 0) break :blk if (agent.ctx_tokens == 0) "" else std.fmt.bufPrint(&item_b, "context {d:.1}k", .{k}) catch "";
+                if (agent.ctx_limit == 0) break :blk if (agent.ctx_tokens == 0) "" else std.fmt.bufPrint(&item_b, "context {d:.1}k, limit unknown", .{k}) catch "";
                 const pct = agent.ctx_tokens * 100 / agent.ctx_limit;
                 // amber once old tool output starts being trimmed (60%), red near compaction (80%)
                 color = if (pct >= 80) ui.sty(.bad) else if (pct >= 60) ui.sty(.you) else m;
@@ -836,19 +834,20 @@ fn askUser() tools.Answer {
     }
     const first = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else "";
-    var wider: [2][2][]const u8 = undefined;
+    var wider: [2]ui.Key = undefined;
     var wider_n: usize = 0;
     var pb: [100]u8 = undefined;
     if (pre.len > 0) {
-        wider[wider_n] = .{ "p", std.fmt.bufPrint(&pb, "allow every `{s}` command in this session", .{pre}) catch "allow every command like it in this session" };
+        const every = std.fmt.bufPrint(&pb, "allow every `{s}` command in this session", .{pre}) catch "allow every command like it in this session";
+        wider[wider_n] = .{ .key = "p", .short = every, .long = every };
         wider_n += 1;
     }
     const offers_all = !tools.asking_once and (pre.len > 0 or tools.mode == .ask or tools.mode == .edits);
     if (offers_all) {
-        wider[wider_n] = .{ "a", "allow everything from now on (Auto mode)" };
+        wider[wider_n] = .{ .key = "a", .short = "allow everything from now on (Auto mode)", .long = "allow every command and change from now on without asking (Auto mode)" };
         wider_n += 1;
     }
-    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ "y", "yes" }, .{ "n", "no" }, .{ "Esc", "stop" } }, .wider = wider[0..wider_n] };
+    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .wider = wider[0..wider_n] };
     defer ui.answered();
     setTitle("?");
     defer setTitle("⋯");
@@ -859,11 +858,12 @@ fn askUser() tools.Answer {
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
         const now = [2]u16{ sys.termRows(), sys.termCols() };
-        if (size == null or screen.on and !std.mem.eql(u16, &now, &size.?)) { // --full cuts rows made for another size: asked again
+        if (size == null or !std.mem.eql(u16, &now, &size.?)) {
             size = now;
             screen.toEnd(); // a view scrolled up would hide it
+            const again = ui.asking();
             ui.ask(question);
-            if (sys.nowNs() < quiet_until) {
+            if (again) {} else if (sys.nowNs() < quiet_until) {
                 if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
             } else pump();
             ui.askKeys();
@@ -874,17 +874,22 @@ fn askUser() tools.Answer {
             var nb: [320]u8 = undefined;
             agents.desktop("awl asks", std.fmt.bufPrint(&nb, "allow? {s}", .{agents.askLine(&lb)}) catch "allow?");
         }
-        var p = [2]linux.pollfd{
+        var p = [3]linux.pollfd{
             .{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
         };
-        if (sys.check(linux.poll(&p, 2, if (screen.on) 250 else 1000)) catch 0 == 0) {
+        if (sys.check(linux.poll(&p, p.len, if (screen.on) 250 else 1000)) catch 0 == 0) {
             ui.tick();
             continue;
         }
         if (p[1].revents != 0) {
             sys.drainSignals();
             return .cancel;
+        }
+        if (p[2].revents != 0) {
+            sys.drainResize();
+            continue;
         }
         var b: [256]u8 = undefined;
         var n = readKeys(&b) catch 0;
@@ -916,7 +921,12 @@ fn askUser() tools.Answer {
             }
             continue;
         }
+        if (!std.mem.eql(u16, &.{ sys.termRows(), sys.termCols() }, &size.?) or !ui.offers(std.ascii.toLower(b[0]))) continue;
         switch (b[0]) {
+            's', 'S' => {
+                ui.askWhole();
+                size = null;
+            },
             'y', 'Y' => {
                 return .yes;
             },
@@ -2276,6 +2286,20 @@ const help_keys = [_][2][]const u8{
     .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
 
+const help_marks = [_][2][]const u8{
+    .{ "●", "the answer" },
+    .{ "✓", "a command that worked" },
+    .{ "·", "something read or looked up" },
+    .{ "±", "a file changed" },
+    .{ "+", "a file made" },
+    .{ "►", "running now" },
+    .{ "&", "started in the background; its own row says how it ends" },
+    .{ "✗", "failed; the lines that say why follow" },
+    .{ "■", "not run, or stopped" },
+    .{ "?", "a question to you" },
+    .{ "!", "a warning, or a request to the model that failed" },
+};
+
 fn pad(b: *Buf, n: usize) void {
     for (0..n) |_| b.byte(' ');
 }
@@ -2336,6 +2360,12 @@ fn helpText(b: *Buf, w: usize, prompt_list: []const u8, spath: []const u8) void 
         helpCell(b, k[0], "", kw, k[1], room);
         b.byte('\n');
     }
+    helpHead(b, "marks");
+    for (help_marks) |k| {
+        b.add("  ");
+        helpCell(b, k[0], "", kw, k[1], room);
+        b.byte('\n');
+    }
     helpHead(b, "commands");
     var cw: usize = 0;
     var dw: usize = 0;
@@ -2386,13 +2416,13 @@ test "/help: every command described, nothing wider than the terminal" {
         var rows: usize = 0;
         while (it.next()) |l| : (rows += 1) try std.testing.expect(colsOf(l) < w or std.mem.startsWith(u8, l, "session "));
         for (commands) |c| try std.testing.expect(std.mem.indexOf(u8, b.items(), c.desc) != null or w < 80); // under 80 a description may wrap
-        for (help_keys) |k| try std.testing.expect(std.mem.indexOf(u8, b.items(), k[0]) != null);
+        for (help_keys ++ help_marks) |k| try std.testing.expect(std.mem.indexOf(u8, b.items(), k[0]) != null);
         try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /init           write an AGENTS.md") != null);
         const help_row = b.items()[std.mem.indexOf(u8, b.items(), "  /help ").?..];
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]     open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows <= if (w >= 100) @as(usize, 39) else 54); // 80 columns: one row per command; 39 and 54 with /agy, /quota, /advisor, /mcp and /view
+        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 39) else 54); // 80 columns: one row per command; 39 and 54 with /agy, /quota, /advisor, /mcp and /view
     }
 }
 

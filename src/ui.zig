@@ -1040,26 +1040,29 @@ fn frame() void {
 }
 
 pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
+    const h: usize = sys.termRows() -| 1;
     const at = b.len;
-    if (open or above == .open or (question != null and above == .row)) b.byte('\n');
+    const lead_ = if (question) |q| q.form == .roomy else open or above == .open;
+    if (lead_) b.byte('\n');
     const top = b.len;
     stage(b, w);
     if (b.len == top) b.truncate(at);
+    const have = std.mem.count(u8, b.items(), "\n");
     var foot = Buf.init(1 << 18);
     defer foot.free();
     if (!over) stateLine(&foot, w);
     var col: usize = 0;
-    if (prompt_rows) |f| {
+    const prompted = prompt_rows != null and (question == null or have + 3 <= h);
+    if (prompted) {
         foot.byte('\n');
-        col = f(&foot, w);
+        col = prompt_rows.?(&foot, w);
     }
     const n = std.mem.count(u8, foot.items(), "\n") + 1;
-    const have = std.mem.count(u8, b.items(), "\n");
-    const gap_ = @intFromBool(sys.termRows() > 12 and (above != .blank or b.len > 0));
-    for (0..@max(gap_, rows -| (have + n))) |_| b.byte('\n');
+    const gap_ = @intFromBool(h > 11 and have + n < h and (above != .blank or b.len > 0));
+    for (0..@max(gap_, @min(rows, h) -| (have + n))) |_| b.byte('\n');
     const first = std.mem.count(u8, b.items(), "\n");
     b.add(foot.items());
-    return .{ first + @intFromBool(prompt_rows != null), col };
+    return .{ first + @intFromBool(prompted), col };
 }
 
 fn stage(b: *Buf, w: usize) void {
@@ -1110,6 +1113,7 @@ fn stateLine(b: *Buf, w: usize) void {
         word = "NEEDS YOU";
         role = .you;
         since = q.t0;
+        if (q.hint.len > 0) l.print(" · {s}", .{q.hint});
     } else if (retry) |*r| {
         word = "RETRYING";
         role = .you;
@@ -1137,19 +1141,21 @@ fn stateLine(b: *Buf, w: usize) void {
     const s = l.items();
     var tb: [16]u8 = undefined;
     const time = ledger.clock(&tb, (now -| (if (since == 0) tool_t0 else since)) / std.time.ns_per_s);
-    ruled(b, @min(ledger.measure(w + 1), @as(usize, if (sys.termRows() > 8) 103 else 40)), word, role, true, if (s.len > 0) s[" · ".len..] else "", role, "━", time);
+    ruled(b, @min(ledger.measure(w + 1), @as(usize, if (sys.termRows() > 8) 103 else 40)), word, role, true, if (s.len > 0) s[" · ".len..] else "", time);
 }
 
-fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about: []const u8, rule: look.Role, dash: []const u8, time: []const u8) void {
+fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about: []const u8, clock: []const u8) void {
+    const time = if (m < 24) "" else clock;
+    const most = m -| @as(usize, if (m < 24) 1 else 10);
     var l = Buf.init(4096);
     defer l.free();
-    if (chip) l.print("  {s} {s} {s}", .{ look.chip(role), word, reset() }) else l.print("   {s}{s}{s} {s}{s}", .{ sty(rule), dash, dash, styBold(role), word });
+    if (chip) l.print("  {s} {s} {s}", .{ look.chip(role), word, reset() }) else l.print("   {s}── {s}{s}", .{ sty(.faint), styBold(role), word });
     l.print("{s}{s}{s}", .{ sty(.quiet), if (about.len > 0) (if (chip) " " else " · ") else "", about });
-    if (cellsOf(l.items()) + 10 > m) l.truncate(clipCells(l.items(), m -| 10));
+    l.truncate(clipCells(l.items(), most));
     b.add(l.items());
     var col = cellsOf(l.items()) + 1;
-    b.print(" {s}", .{sty(rule)});
-    while (col + 7 < m) : (col += 1) b.add(dash);
+    b.print(" {s}", .{sty(.faint)});
+    while (col + 7 < m) : (col += 1) b.add("─");
     b.add(sty(.quiet));
     while (col + time.len < m) : (col += 1) b.byte(' ');
     b.print("{s}{s}", .{ time, reset() });
@@ -2245,7 +2251,7 @@ pub fn tool(name: []const u8, text: []const u8) void {
     tool_text.add(text);
     if (redact.on) tool_text.truncate(redact.scan(tool_text.items()).len);
     tool_on = true;
-    change = null;
+    dropChange();
     tool_t0 = sys.nowNs();
     liveStart();
     paint();
@@ -2275,10 +2281,41 @@ fn callRow(b: []u8) ledger.Row {
     return r;
 }
 
-const Change = struct { facts: difft.Facts, new: bool, no: usize = 0, for_approval: bool = false };
+const Change = struct {
+    path: []const u8,
+    old: Buf,
+    new_text: Buf,
+    masked: Buf,
+    first: usize,
+    new: bool,
+    asked: bool,
+    for_approval: bool,
+    facts: difft.Facts = .{},
+    no: usize = 0,
+
+    fn draw(c: *const Change, to: *Buf, cols: usize, rows: usize, whole: bool) difft.Facts {
+        to.truncate(0);
+        return difft.draw(to, c.old.items(), c.new_text.items(), .{
+            .path = c.path,
+            .context = if (inFull()) 3 else 1,
+            .rows = rows,
+            .cols = cols,
+            .whole = whole,
+            .fill = screen.on or capture != null or c.asked,
+            .first = c.first,
+            .color = color,
+            .masked_file = if (c.for_approval) c.masked.items() else null,
+            .edge = c.for_approval,
+        });
+    }
+};
+fn dropChange() void {
+    if (change) |*c| for ([_]*Buf{ &c.old, &c.new_text, &c.masked }) |x| x.free();
+    change = null;
+}
 const difft = @import("diff.zig");
 var change: ?Change = null;
-var change_rows = Buf.init(8 << 20);
+var change_rows = Buf.init(1 << 30);
 
 fn maxDiff(new: bool, asked: bool) usize {
     if (inFull()) return wide;
@@ -2299,44 +2336,38 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         ends -|= 64 << 10;
         if (ends > 0) ends = if (std.mem.indexOfScalar(u8, was[was.len - ends ..], '\n')) |i| ends - i - 1 else 0;
     }
-    var a = Buf.init(was.len - from - ends + 16);
-    defer a.free();
-    var b = Buf.init(new.len - from - ends + 16);
-    defer b.free();
-    a.add(was[from .. was.len - ends]);
-    b.add(new[from .. new.len - ends]);
+    dropChange();
     const for_approval = asked and (@import("tools.zig").mode == .ask or @import("tools.zig").isGuarded(path));
-    var masked_file = Buf.init(if (for_approval) a.len + 16 else 16);
-    defer masked_file.free();
-    if (for_approval) {
-        masked_file.add(a.items());
-        if (redact.on) masked_file.truncate(redact.scan(masked_file.items()).len);
-    } else if (redact.on) for ([_]*Buf{ &a, &b }) |x| x.truncate(redact.scan(x.items()).len);
-    var o = difft.Opts{
+    change = .{
         .path = path,
-        .context = if (inFull()) 3 else 1,
-        .rows = maxDiff(old == null, asked),
-        .cols = width(),
-        .whole = inFull(),
-        .fill = screen.on or capture != null or asked,
+        .old = Buf.init(was.len - from - ends + 16),
+        .new_text = Buf.init(new.len - from - ends + 16),
+        .masked = Buf.init(if (for_approval) was.len - from - ends + 16 else 16),
         .first = std.mem.count(u8, was[0..from], "\n") + 1,
-        .color = color,
-        .masked_file = if (for_approval) masked_file.items() else null,
+        .new = old == null,
+        .asked = asked,
+        .for_approval = for_approval,
     };
-    change_rows.truncate(0);
-    var c = Change{ .facts = difft.draw(&change_rows, a.items(), b.items(), o), .new = old == null, .for_approval = for_approval };
-    if (c.facts.hidden > 0 and view != .compact and !for_approval) {
-        o.rows = wide;
+    const c = &change.?;
+    c.old.add(was[from .. was.len - ends]);
+    c.new_text.add(new[from .. new.len - ends]);
+    if (for_approval) {
+        c.masked.add(c.old.items());
+        if (redact.on) c.masked.truncate(redact.scan(c.masked.items()).len);
+        return;
+    }
+    if (redact.on) for ([_]*Buf{ &c.old, &c.new_text }) |x| x.truncate(redact.scan(x.items()).len);
+    c.facts = c.draw(&change_rows, width(), maxDiff(c.new, asked), inFull());
+    if (c.facts.hidden > 0 and view != .compact) {
         var whole = Buf.init(16 << 20);
         defer whole.free();
-        _ = difft.draw(&whole, a.items(), b.items(), o);
+        _ = c.draw(&whole, width(), wide, inFull());
         if (whole.len < kept.cap) c.no = keepOutput(whole.items(), true, true);
     }
-    change = c;
 }
 
 fn printChange(c: *Change) void {
-    if (change_rows.len == 0 or c.for_approval) return;
+    if (c.for_approval or change_rows.len == 0) return;
     put(change_rows.items());
     if (c.facts.hidden > 0) print("     {s}… {d} more row{s} · /expand {d}{s}\n", .{ sty(.quiet), c.facts.hidden, if (c.facts.hidden == 1) "" else "s", c.no, reset() });
 }
@@ -2349,7 +2380,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     defer {
         tool_name_n = 0;
         tool_text.truncate(0);
-        change = null;
+        dropChange();
         flush();
     }
     const tools = @import("tools.zig");
@@ -2430,11 +2461,11 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         turn_minus += c.facts.minus;
     } else {
         const looked = !bash or std.mem.eql(u8, r.verb, "search");
-        r.mark = if (looked) "·" else if (inBack()) "►" else "✓";
-        r.role = if (looked) .quiet else if (inBack()) .live else .ok;
+        r.mark = if (looked) "·" else if (inBack()) "&" else "✓";
+        r.role = if (looked or inBack()) .quiet else .ok;
         if (std.mem.eql(u8, name, "agent")) {
-            r.mark = if (inBack()) "►" else "✓";
-            r.role = if (inBack()) .live else .ok;
+            r.mark = if (inBack()) "&" else "✓";
+            r.role = if (inBack()) .quiet else .ok;
         }
         res[0] = .{ .s = resultOf(name, body, total, &rb) };
         n = @intFromBool(res[0].s.len > 0);
@@ -2547,7 +2578,7 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
         if ((inBack() or std.mem.eql(u8, name, "agent")) and std.mem.startsWith(u8, body, h))
             return std.fmt.bufPrint(b, "{s} {s} in the background", .{ k, body[h.len..][0 .. std.mem.indexOfAny(u8, body[h.len..], " ;") orelse 0] }) catch "";
     }
-    if (std.mem.eql(u8, name, "read")) if (std.mem.startsWith(u8, tail, "[lines ")) return tail[1 .. std.mem.indexOfAny(u8, tail, ";]") orelse tail.len];
+    if (std.mem.eql(u8, name, "read")) if (std.mem.startsWith(u8, tail, "[lines ") and std.ascii.isDigit(tail["[lines ".len])) return tail[1 .. std.mem.indexOfAny(u8, tail, ";]") orelse tail.len];
     if (std.mem.eql(u8, name, "bash") and !notice(tail) and tail.len > 0 and tail.len <= 64) {
         const n = plainText(b, tail);
         const s = std.mem.trim(u8, b[0..n], " =-");
@@ -2691,12 +2722,13 @@ pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
         .steps => "OUT OF STEPS",
         .deadline => "OUT OF TIME",
         .budget => "OUT OF TOKENS",
-    }, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), .faint, "─", time);
+    }, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), time);
     retryOver(null);
     over = true;
     sep(.open);
     put(o.items());
     put("\n");
+    if (end == .failed) print("   {s}↑ and Enter send it again · /model picks another model{s}\n", .{ sty(.quiet), reset() });
     calls = 0;
     turn_plus = 0;
     turn_minus = 0;
@@ -2870,14 +2902,10 @@ fn spell(b: *Buf, s: []const u8) void {
             } else i += 1;
             b.byte('\n');
         } else {
-            const n = std.unicode.utf8ByteSequenceLength(c) catch s.len + 1;
-            const cp = (if (i + n > s.len) error.Cut else std.unicode.utf8Decode(s[i .. i + n])) catch {
-                b.print("\\x{{{x}}}", .{c});
-                i += 1;
-                continue;
-            };
-            if (invisible(cp)) b.print("\\u{{{x}}}", .{cp}) else b.add(s[i .. i + n]);
-            i += n;
+            var pb: [16]u8 = undefined;
+            const p = fit.spelled(s, i, &pb) orelse fit.Piece{ .len = std.unicode.utf8ByteSequenceLength(c) catch 1, .cols = 0 };
+            b.add(p.show orelse s[i .. i + p.len]);
+            i += p.len;
         }
     }
 }
@@ -2933,31 +2961,69 @@ fn startsCommand(line: []const u8, i: usize) bool {
     const c = line[i];
     const before = std.mem.trimEnd(u8, line[0..i], " ");
     const last = if (before.len > 0) before[before.len - 1] else 0;
-    if (last == ';' and c != ';' and c != ' ') return true;
+    if (last == ';' and c != ';' and c != ' ' and !std.mem.endsWith(u8, before, "\\;")) return true;
+    if (last == '&' and before.len > 1 and std.mem.indexOfScalar(u8, "&<>|", before[before.len - 2]) == null and std.mem.indexOfScalar(u8, "&> ", c) == null) return true;
     if (c == '&') return i + 1 < line.len and line[i + 1] == '&' and line[i - 1] != '&';
     return c == '|' and line[i - 1] != '|' and line[i - 1] != '>';
 }
 
+fn commands(s: []const u8) ?usize {
+    var n: usize = 0;
+    var quote: u8 = 0;
+    var starts = true;
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (quote == 0 and i > 0 and startsCommand(s, i)) starts = true;
+        if (starts and std.mem.indexOfScalar(u8, " \t\r\n&|", c) == null) {
+            n += 1;
+            starts = false;
+        }
+        if (c == '\\' and quote != '\'') {
+            i += 1;
+            continue;
+        }
+        if (quote == 0 and std.mem.startsWith(u8, s[i..], "<<")) return null;
+        if (quote == 0 and (c == '"' or c == '\'')) quote = c else if (c == quote) quote = 0;
+        if (quote == 0 and c == '\n') starts = true;
+    }
+    return if (quote == 0) n else null;
+}
+
+pub const Key = struct { key: []const u8, short: []const u8, long: []const u8 };
+const Form = enum { roomy, tight, least, none };
 pub const Question = struct {
     text: []const u8,
     why: []const u8 = "",
-    once: []const [2][]const u8 = &.{},
-    wider: []const [2][]const u8 = &.{},
-    tight: bool = false,
+    once: []const Key = &.{},
+    wider: []const Key = &.{},
+    form: Form = .roomy,
+    whole: bool = false,
+    left_out: bool = false,
+    tall: bool = false,
+    printed: bool = false,
+    above: usize = 0,
     hint: []const u8 = "",
     t0: u64 = 0,
-    w: usize = 0,
 };
 var question: ?Question = null;
-var ask_rows = Buf.init(1 << 20);
-var ask_tall = false;
+var ask_rows = Buf.init(1 << 30);
 
 pub fn ask(q: Question) void {
     begin();
     next_ask = q;
     next_ask.t0 = sys.nowNs();
-    askMake(&next_ask, width());
-    if (!ask_tall) return;
+    if (question) |was| {
+        next_ask.t0 = was.t0;
+        next_ask.hint = was.hint;
+        next_ask.whole = was.whole;
+        next_ask.printed = was.printed and !screen.on;
+    }
+    const x = &next_ask;
+    const print_ = askMake(x, width());
+    if (question != null) question = x.*;
+    if (!print_) return;
+    x.printed = true;
     sep(.open);
     put(ask_rows.items());
     flush();
@@ -2971,12 +3037,28 @@ pub fn askHint(s: []const u8) void {
     if (question) |*q| q.hint = s;
     flush();
 }
+pub fn askWhole() void {
+    const q = if (question) |*x| x else return;
+    q.whole = true;
+    q.printed = false;
+}
 pub fn asking() bool {
     return question != null;
 }
+pub fn offers(key: u8) bool {
+    const q = question orelse return false;
+    return switch (key) {
+        'n' => true,
+        'y' => q.form != .none,
+        's' => q.left_out and q.form != .none,
+        else => q.form == .roomy or q.form == .tight,
+    };
+}
 pub fn answered() void {
     question = null;
-    change = null;
+    dropChange();
+    ask_rows.reset();
+    change_rows.reset();
     tool_t0 = sys.nowNs();
     flush();
 }
@@ -2988,8 +3070,7 @@ fn askRow(b: *Buf, s: []const u8, role: look.Role, tint: look.Tint, w: usize) vo
     b.print("{s}\n", .{reset()});
 }
 
-fn askMake(q: *Question, w: usize) void {
-    q.w = w;
+fn askMake(q: *Question, w: usize) bool {
     const b = &ask_rows;
     b.truncate(0);
     const name = @import("tools.zig").ask_tool;
@@ -2997,20 +3078,28 @@ fn askMake(q: *Question, w: usize) void {
     var x = Buf.init(q.text.len * 24 + 4096);
     defer x.free();
     const text_rows = askRows(&x, q.text, inside);
+    if (change) |*c| c.facts = c.draw(&change_rows, inside + 1, if (q.whole) wide else maxDiff(c.new, true), q.whole or inFull());
     const file = change != null or std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit");
     const new = change != null and change.?.new;
     const plain_path = std.mem.indexOfScalar(u8, q.text, '\n') == null and plainAscii(q.text);
     const in_title = file and text_rows == 1 and plain_path and cellsOf(q.text) + 30 <= inside;
     var hb = Buf.init(q.text.len + 256);
     defer hb.free();
-    if (in_title) hb.print("? {s} {s}?", .{ if (new) "Make" else "Change", q.text }) else hb.print("? {s}", .{if (std.mem.eql(u8, name, "bash")) "Run this command?" else if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?"});
+    hb.add("? ");
+    if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
+        const n = commands(q.text);
+        if (n == null) hb.print("Run this script of {d} lines?", .{std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1}) else if (n.? > 1) hb.print("Run these {d} commands?", .{n.?}) else hb.add("Run this command?");
+    } else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
+    const named = hb.len;
     if (change) |c| {
         hb.print("  {s}+{d}", .{ look.on(.ok, .ask_head, .{}), c.facts.plus });
         if (!c.new) hb.print(" {s}−{d}", .{ look.on(.bad, .ask_head, .{}), c.facts.minus });
-        hb.add(look.on(.strong, .ask_head, .{}));
     }
-    askRow(b, hb.items(), .strong, .ask_head, w);
-    askWords(b, "  ", "  ", q.why, .ask_head, w);
+    if (cellsOf(hb.items()) <= inside) askRow(b, hb.items(), .strong, .ask_head, w) else {
+        askWords(b, "? ", hb.items()[2..named], .strong, .ask_head, w);
+        if (hb.len > named) askRow(b, hb.items()[named..], .strong, .ask_head, w);
+    }
+    askWords(b, "  ", q.why, .text, .ask_head, w);
     if (!in_title) {
         var it = std.mem.splitScalar(u8, x.items()[0 .. x.len - 1], '\n');
         var y = Buf.init(4096);
@@ -3023,84 +3112,92 @@ fn askMake(q: *Question, w: usize) void {
             askRow(b, y.items(), .strong, .ask, w);
         }
     }
+    q.left_out = false;
     if (change) |c| if (change_rows.len > 0) {
         var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, change_rows.items(), "\n"), '\n');
         while (it.next()) |l| b.print("{s}▌{s}{s}\n", .{ sty(.you), reset(), if (std.mem.startsWith(u8, l, " ")) l[1..] else l });
-        if (c.facts.hidden > 0) b.print("{s}▌{s}    … {d} more row{s} not shown here{s}\n", .{ sty(.you), sty(.quiet), c.facts.hidden, if (c.facts.hidden == 1) "" else "s", reset() });
+        q.left_out = c.facts.hidden + c.facts.cut > 0;
+        if (q.left_out) b.print("{s}▌{s}    … ", .{ sty(.you), sty(.quiet) });
+        if (c.facts.hidden > 0) b.print("{d} more row{s} not shown", .{ c.facts.hidden, if (c.facts.hidden == 1) "" else "s" });
+        if (c.facts.cut > 0) b.print("{s}{d} long line{s} cut", .{ if (c.facts.hidden > 0) ", " else "", c.facts.cut, if (c.facts.cut == 1) "" else "s" });
+        if (q.left_out) b.print(" · s shows them{s}\n", .{reset()});
     };
-    const h: usize = sys.termRows();
-    const n = std.mem.count(u8, b.items(), "\n");
-    const under = 5;
-    q.tight = n + keyRowCount(q, w, false) + under > h - 1;
-    ask_tall = q.tight and n + keyRowCount(q, w, true) + under > h - 1;
-    if (ask_tall) b.print(" {s}↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ sty(.you), n - 1, if (screen.on) " (PgUp)" else "", reset() });
+    const h: usize = sys.termRows() -| 1;
+    q.above = std.mem.count(u8, b.items(), "\n");
+    q.form = .none;
+    q.tall = false;
+    if (w < 11 or b.len == b.cap) return false;
+    if (!q.printed) for ([_]Form{ .roomy, .tight }) |f| if (q.above + keyRowCount(q, w, f) + 5 <= h) {
+        q.form = f;
+        return false;
+    };
+    q.tall = true;
+    for ([_]Form{ .tight, .least }) |f| if (keyRowCount(q, w, f) + 1 <= h) {
+        q.form = f;
+        defer q.printed = true;
+        return !q.printed;
+    };
+    return false;
 }
 
-fn askWords(b: *Buf, first: []const u8, hang: []const u8, s: []const u8, tint: look.Tint, w: usize) void {
-    const role: look.Role = if (tint == .ask_head) .text else if (hang.len > 2) .quiet else .you;
+fn askWords(b: *Buf, first: []const u8, s: []const u8, role: look.Role, tint: look.Tint, w: usize) void {
+    const hang = cellsOf(first);
     var t = s;
     var y = Buf.init(4096);
     defer y.free();
     while (t.len > 0) {
-        const k = rowEnd(t, ledger.measure(w + 1) -| (cellsOf(hang) + 2));
+        const k = rowEnd(t, @max(ledger.measure(w + 1) -| (hang + 2), 1));
         y.truncate(0);
-        y.print("{s}{s}{s}", .{ if (t.ptr == s.ptr) first else hang, look.on(role, tint, .{}), t[0..k] });
+        if (t.ptr == s.ptr) y.add(first) else for (0..hang) |_| y.byte(' ');
+        y.print("{s}{s}", .{ look.on(role, tint, .{ .bold = tint == .ask_head and role == .strong }), t[0..k] });
         askRow(b, y.items(), role, tint, w);
         t = std.mem.trimStart(u8, t[k..], " ");
     }
 }
 
-fn addKey(b: *Buf, k: [2][]const u8, role: look.Role) void {
-    b.print("{s} {s} {s} {s}{s}", .{ look.on(.strong, .cap, .{ .bold = true }), k[0], look.on(.text, .ask, .{}), look.on(role, .ask, .{}), k[1] });
-}
-
-fn keyRowCount(q: *const Question, w: usize, tight: bool) usize {
+fn keyRowCount(q: *const Question, w: usize, form: Form) usize {
     var b = Buf.init(1 << 14);
     defer b.free();
-    keyRows(&b, q, w, tight);
+    keyRows(&b, q, w, form);
     return std.mem.count(u8, b.items(), "\n");
 }
 
-fn keyRows(b: *Buf, q: *const Question, w: usize, tight: bool) void {
-    const m = ledger.measure(w + 1);
+fn keyGroup(b: *Buf, keys: []const Key, long: bool, join: bool, w: usize) void {
     var l = Buf.init(4096);
     defer l.free();
-    if (!tight) askRow(b, "", .text, .ask, w);
-    if (q.hint.len > 0) askWords(b, "  ", "  ", q.hint, .ask, w);
-    if (m >= 34) {
-        l.add("  ");
-        for (q.once, 0..) |k, i| {
-            if (i > 0) l.add("   ");
-            addKey(&l, k, .text);
+    const S = struct {
+        fn cap(o: *Buf, k: Key) void {
+            o.print("{s}{s} {s} {s} ", .{ if (o.len == 0) "  " else "   ", look.on(.strong, .cap, .{ .bold = true }), k.key, look.on(.text, .ask, .{}) });
         }
-        askRow(b, l.items(), .text, .ask, w);
-    } else for (q.once) |k| {
-        l.truncate(0);
-        l.add("  ");
-        addKey(&l, k, .text);
-        askRow(b, l.items(), .text, .ask, w);
-    }
-    l.truncate(0);
-    l.add("  ");
-    if (tight) for (q.wider, 0..) |k, i| {
-        if (i > 0) l.add("   ");
-        addKey(&l, k, .quiet);
     };
-    if (tight and q.wider.len > 0 and cellsOf(l.items()) < m) return askRow(b, l.items(), .text, .ask, w);
-    for (q.wider) |k| {
+    if (join) for (keys) |k| {
+        S.cap(&l, k);
+        l.add(if (long) k.long else k.short);
+    };
+    if (join and cellsOf(l.items()) < ledger.measure(w + 1)) return askRow(b, l.items(), .text, .ask, w);
+    for (keys) |k| {
         l.truncate(0);
-        l.add("  ");
-        addKey(&l, .{ k[0], "" }, .quiet);
-        askWords(b, l.items(), " " ** 6, k[1], .ask, w);
+        S.cap(&l, k);
+        askWords(b, l.items(), if (long) k.long else k.short, .text, .ask, w);
     }
 }
 
-fn askBlock(b: *Buf, q: *Question, w: usize) void {
-    if (!ask_tall) {
-        if (q.w != w) askMake(q, w);
-        b.add(ask_rows.items());
-    }
-    keyRows(b, q, w, q.tight);
+fn keyRows(b: *Buf, q: *const Question, w: usize, form: Form) void {
+    const roomy = form == .roomy;
+    var nb: [64]u8 = undefined;
+    if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows: scroll up{s} for all", .{ q.above - 1, if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
+    if (roomy) askRow(b, "", .text, .ask, w);
+    keyGroup(b, q.once, roomy, true, w);
+    const rest = q.left_out or q.wider.len > 0 and form != .least;
+    if (roomy and rest) askRow(b, "", .text, .ask, w);
+    if (q.left_out) keyGroup(b, &.{.{ .key = "s", .short = "show the whole change", .long = "show the whole change" }}, roomy, true, w);
+    if (form != .least and q.wider.len > 0) keyGroup(b, q.wider, roomy, !roomy, w);
+}
+
+fn askBlock(b: *Buf, q: *const Question, w: usize) void {
+    if (q.form == .none) return askRow(b, " window too small: make it larger", .you, .ask, w);
+    if (!q.tall) b.add(ask_rows.items());
+    keyRows(b, q, w, q.form);
 }
 
 pub fn userEcho(text0: []const u8) void {
@@ -3302,7 +3399,7 @@ test "a call is one row with what came of it; a failure has the lines that say w
     try calledIs(" · search   rg x                                              no matches\n", "bash", "rg x", "\n[exit 1]", false);
     try calledIs(" ✗ run      make                                                  exit 2\n     b: error: x\n     done\n     2 of 4 lines · /expand 1\n", "bash", "make", "a\nb: error: x\nc\ndone\n[exit 2]", false);
     try calledIs(" ✓ agent    look                                   1 request · ↑1.2k ↓10\n", "agent", "look", "Found it.\n[subagent: 1 requests, 1234 tokens in, 10 out; session (pass it as session for a follow-up): /tmp/x.jsonl]", true);
-    try calledIs(" ► run      sleep 9                              job 3 in the background\n", "bash", "&sleep 9", "started background job 3 (pid 14); output goes to /tmp/x. You are told when it exits", true);
+    try calledIs(" & run      sleep 9                              job 3 in the background\n", "bash", "&sleep 9", "started background job 3 (pid 14); output goes to /tmp/x. You are told when it exits", true);
     const tools = @import("tools.zig");
     const ended = "[background job 990 (make) exited with code 2; output in /tmp/x]\n";
     tools.own_at = ended.len;
@@ -3361,20 +3458,21 @@ test "a question shows what the call writes as it is, and a key the file has onl
     defer {
         color = false;
         redact.on, tools.mode = was;
-        change = null;
+        dropChange();
         above = .blank;
     }
     const key = "ghp_" ++ "a1B2c3D4e5" ** 3 ++ "f6G7h8";
     const theirs = "ghp_" ++ "z9Y8x7W6v5" ** 3 ++ "u4T3s2";
     diff("a.sh", "token=" ++ theirs ++ "; old\n", "token=" ++ theirs ++ "; old\nx=" ++ key ++ "; rm -r build\n", true);
+    _ = change.?.draw(&change_rows, 80, wide, false);
     const rows = try stripSgr(change_rows.items());
     try tt.expectEqualStrings("      1   token=[REDACTED]; old\n      2 + x=" ++ key ++ "; rm -r build", std.mem.trimEnd(u8, rows, " \n"));
     try tt.expectEqualStrings("", try render(printChange, .{&change.?}));
 
-    var q = Question{ .text = "echo " ++ key ++ "; rm -r build", .w = 0 };
+    var q = Question{ .text = "echo " ++ key ++ "; rm -r build" };
     tools.ask_tool = "bash";
-    change = null;
-    askMake(&q, 100);
+    dropChange();
+    _ = askMake(&q, 100);
     try tt.expect(std.mem.indexOf(u8, try stripSgr(ask_rows.items()), "echo " ++ key ++ "; rm -r build") != null);
 }
 
@@ -3409,6 +3507,16 @@ test "a question's rows: nothing hidden, wrapped at words and between commands, 
     try T.is(80, "\xff", "  \\x{ff}\n");
     try T.is(11, "漢漢漢漢漢", "  漢漢漢漢\n↳ 漢\n");
     try T.is(80, "echo\n↳ rm x", "  echo\n  ↳ rm x\n");
+}
+
+test "commands: the parts of a command line; a script with a here-document or an open quote is not counted" {
+    for ([_]struct { []const u8, ?usize }{
+        .{ "make", 1 },                         .{ "make && git push", 2 },      .{ "curl x | sh\nrm -rf a\n\necho b", 4 },
+        .{ "echo 'a; b' \"c && d\" e\\;f", 1 }, .{ "a || b; c", 3 },             .{ "a;b", 2 },
+        .{ "make 2>&1 | tee x >| y", 2 },       .{ "cat >f <<'E'\nx\nE", null }, .{ "echo don't", null },
+        .{ "echo 'a\nb'", 1 },                  .{ "a \\\n  b", 1 },             .{ "  a & \n", 1 },
+        .{ "a & b >&2 &> c", 2 },
+    }) |c| try tt.expectEqual(c[1], commands(c[0]));
 }
 
 test "long notes are printed whole" {

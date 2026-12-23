@@ -13,9 +13,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   longer shows the end of its output: `/expand` does, and `/expand N` an earlier one.
 - While the model works, the prompt stays where it is and never jumps. Over it a state line says WORKING, NEEDS YOU or
   RETRYING, with the step and the time, and over that stands what runs now. A question is a block with a yellow edge: the whole
-  command, broken at words and between its parts, then `y` `n` `Esc` in one row and each wider permission on its own,
-  the same at every width; Enter no longer allows. Answered, it leaves the call's own row. A failed request says why,
+  command, broken at words and between its parts, then `y` `n` `Esc` in one row, saying what follows, and each wider permission on its own; Enter no longer allows. Answered, it leaves the call's own row. A failed request says why,
   which try comes and when. The mark `●` is for the answer alone, not for text before a call. The status line keeps the model, mode, branch and context (`AWL_STATUS` has the rest).
+- A question can be read whole whatever the window does: made smaller, its rows go above its keys, which say how many;
+  `s` shows a change that was cut; without room for the keys `y` does nothing. Characters nobody sees are spelled out
+  in changes too, and a change of line endings shows as one.
 - A background command leaves a row when it starts and one when it ends, a subagent one row with its answer
   behind `/expand`; the sentences meant for the model no longer show.
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.

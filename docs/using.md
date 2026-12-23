@@ -120,10 +120,12 @@ appears when it is whole; until then the state line counts its rows. Each call i
 | `✓` | a command that worked |
 | `·` | something read or looked up |
 | `±` `+` | a file changed, a file made |
-| `►` | running |
+| `►` | running now |
+| `&` | started in the background; its own row says how it ends |
 | `✗` | failed: the lines of its output that say why follow (`/expand` shows all) |
 | `■` | not run: you said no, the mode refused it, or it was stopped |
 | `?` | a question to you |
+| `!` | a warning, or a request to the model that failed |
 
 Under a change stands its diff with the file's line numbers, the changed words marked. On a terminal that says it has 24-bit color, awl
 asks it once for its background and colors and tints the changed lines to fit; otherwise it uses the
@@ -133,7 +135,9 @@ While the model works, the prompt stays where it is, with a state line over it: 
 and the time of the turn so far. Over that stands what runs now. A command that runs for a second or more shows its three newest lines,
 changed at most once a second, and how many came (`214 lines so far`); after 10 s with none the state line says `last output 12s ago`,
 so slow and stuck look different. A request that failed says why, which try comes and when, and leaves one row.
-A question is a block with a yellow edge and its keys; answered, it leaves the call's own row. The finished row takes the place of
+A question is a block with a yellow edge and its keys (`n` goes on without the call, `Esc` stops the task); answered, it leaves the call's own row.
+It says how many commands a command line holds. All of it can be read before you answer: what is taller than the window stands above its keys,
+which say how many rows to scroll up, and when a long change is cut, `s` shows the rest. A window too small for the keys says so, and `y` does nothing there. The finished row takes the place of
 the live ones, and what is printed is not touched again. A command in the background leaves one row when it starts and one when it
 ends, with its exit code and time; a subagent one row, its answer behind `/expand`. Text before a call has no mark: `●` is the answer.
 
