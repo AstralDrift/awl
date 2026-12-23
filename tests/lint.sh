@@ -32,6 +32,67 @@ if "$ZIG" fmt --check src build.zig build.zig.zon; then ok "zig fmt"; else fail 
 # means quit (it made /resume quit awl). Write the call, then `return false`.
 if grep -n '== {}' src/*.zig; then fail "'== {}' in src (see tests/lint.sh)"; else ok "no '== {}'"; fi
 
+# Only the files named here connect, start programs or write (create, rename and delete too): a new one is a decision
+# for review. Limits: a call through a helper in another file is not seen (http.connect is), nor a name built or renamed
+# in another file. Tests and /dev/null do not count.
+effects=$(python3 - <<'PY'
+import glob, re
+LISTS = {
+    "connect": "dns http llm quota tools",
+    "run": "agents auth docker image mcp sandbox selcopy tools tui undo",
+    "write": "agents docker main mcp reads sandbox session summary sys tools tui undo",
+}
+WHAT = {"connect": "opens a network connection", "run": "starts a program", "write": "writes, creates, renames or deletes a file"}
+NAMES = {
+    "connect": "socket connect bind listen accept accept4 sendto sendmsg sendmmsg io_uring_setup",
+    "run": "fork vfork clone clone2 clone3 clone5 execve execveat posix_spawn posix_spawnp",
+    "write": "creat openat2 rename renameat renameat2 unlink unlinkat rmdir mkdir mkdirat link linkat symlink symlinkat mknod mknodat"
+    r" renameAbsolute renamePreserve createFile\w* createDir\w* deleteFile\w* deleteDir\w* deleteTree\w* writeFile copyFile\w* symLink\w* hardLink",
+}
+RAW = {"connect": "", "run": "", "write": "|open|openat|truncate"}  # by number, the flags are not readable
+ALSO = {
+    "connect": r"(?!)",
+    "run": r"\bprocess\.(?:spawn|replace|run)\b",
+    "write": r"\.ACCMODE\s*=\s*(?!\s|\.RDONLY\b)|\.(?:CREAT|TRUNC|APPEND|TMPFILE)\s*=|\.(?:write_only|read_write)\b",
+}
+nested = r"[^()]*"
+for _ in range(5):
+    nested = r"(?:[^()]|\(%s\))*" % nested
+for f in sorted(glob.glob("src/**/*.zig", recursive=True)):
+    name = f[4:-4]
+    t = open(f, encoding="utf-8").read()
+    low = "|".join({"linux", "sys"} | set(re.findall(r'\bconst (\w+) = (?:@import\("(?:\w+/|\.\./)*sys\.zig"\)|std\.os\.linux|std\.posix);', t)))
+    t = re.sub(r'open\("/dev/null", [^\n]*?, 0\)', "null", t)
+    t = re.sub(r"""\\\\[^\n]*|//[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'""", '""', t)
+    t = re.sub(r'^( *)test(?: ""| \w+)? \{\n.*?^\1\}', lambda m: "\n" * m[0].count("\n"), t, flags=re.S | re.M)
+    for kind, files in LISTS.items():
+        names = NAMES[kind].replace(" ", "|")
+        hits = list(re.finditer(r"(?:(?<!@intFromEnum\()\b\w+|[)\]?])(?:\n *)?\.\s*(?:%s)\b|\bsyscall\d\(\s*\.(?:%s%s)\b|%s" % (names, names, RAW[kind], ALSO[kind]), t))
+        if kind == "write":
+            hits += re.finditer(r"\b(?:%s)\.(?:create\(|open(?:at)?\b(?!\())" % low, t)
+            for m in re.finditer(r"\b(?:%s)\.open(?:at)?\(%s,\s*(@\w+\(%s\)|[\w.]+),\s*\w+,?\s*\)" % (low, nested, nested), t):
+                if not re.search(r"\bconst %s\b[^;]*\{[^;]*;" % re.escape(m[1]), t):
+                    hits.append(m)
+        if name in files.split():
+            if not hits:
+                print("src/%s.zig no longer %s: take it off the `%s` list in tests/lint.sh" % (name, WHAT[kind], kind))
+            continue
+        for m in hits:
+            print("%s:%d %s (%s): do it in a file on the `%s` list in tests/lint.sh, or add this file there and say why in the pull request"
+                  % (f, t.count("\n", 0, m.end()) + 1, WHAT[kind], " ".join(m[0].split())[:60], kind))
+for kind, files in LISTS.items():
+    for name in files.split():
+        if not glob.glob("src/%s.zig" % name):
+            print("src/%s.zig is gone: take it off the `%s` list in tests/lint.sh" % (name, kind))
+PY
+)
+if [ -z "$effects" ]; then ok "only the listed files connect, start programs or write"
+else
+  while IFS= read -r line; do fail "effects: $line"; done <<EOF
+$effects
+EOF
+fi
+
 # A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
 t=0
 for f in src/*.zig; do
