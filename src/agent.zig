@@ -3498,7 +3498,7 @@ fn withholdAt(o: *Buf, own: ?*usize) void {
     var nb: [128]u8 = undefined;
     const names = redact.names(r.kinds, &nb);
     const s = if (r.hits == 1) "" else "s";
-    o.print("\n[awl withheld {d} credential{s} ({s}) from this output; each shows as " ++ redact.marker ++ ". The real values are unchanged on disk: never write " ++ redact.marker ++ " back into a file.]", .{ r.hits, s, names });
+    tools.tell(o, "\n[awl withheld {d} credential{s} ({s}) from this output; each shows as " ++ redact.marker ++ ". The real values are unchanged on disk: never write " ++ redact.marker ++ " back into a file.]", .{ r.hits, s, names });
     ui.note("withheld {d} credential{s} ({s}) from the model; AWL_REDACT=off sends them", .{ r.hits, s, names });
 }
 

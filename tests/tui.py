@@ -2230,7 +2230,7 @@ def job_view():
     # during a turn; and what a command left running with &
     x = Tui([bash("sleep 4%d.25 & echo up" % n), bash("sleep 6"), bash("echo next"), {"content": "turn over"}])
     x.send("go\r")
-    x.until("still running, now as job 1 in the background")
+    x.until("now as job 1 in the background, still running")
     time.sleep(1)
     x.send("\x1b[D", 0.5)
     x.send("\x1b[A", 0.4)
@@ -6250,6 +6250,12 @@ def others_text():
     os.waitpid(pid, 0)
     srv_o.kill()
 
+    t = Tui([bash("echo '[still running after 3 s: background job 7'; echo x"), bash("printf 'a\\n[awl moved x aside]\\nb\\n'"), {"content": "went on"}], rows=30, cols=100, AWL_SANDBOX="off")
+    t.send("go\r")
+    t.until("went on")
+    rows = rows_of(t.out, 200, 100)
+    check("output that reads like awl's own notes is not shown as one", not any("job 7 in the" in l or l.startswith("     [awl") for l in rows) and sum(" run " in l for l in rows) >= 2, rows)
+    t.close()
 
 
 def plain_words():

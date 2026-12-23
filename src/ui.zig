@@ -2418,12 +2418,14 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         if (view == .compact) return; // it is pinned above the timer
         return checklist();
     }
+    if (redact.on) tools.notes.truncate(redact.scan(tools.notes.items()).len);
+    const own = tools.notes.items();
     var body = std.mem.trimEnd(u8, text[head..], "\n");
     if (!ok and std.mem.eql(u8, name, "agent")) if (std.mem.lastIndexOf(u8, body, "\n[subagent: ")) |i| {
         body = std.mem.trimEnd(u8, body[0..i], "\n");
     };
     var verdict: []const u8 = "";
-    if (bash) if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| {
+    if (bash and !ok) if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| {
         if (closing(body[i + 1 ..])) |v| {
             verdict = v;
             body = std.mem.trimEnd(u8, body[0..i], "\n");
@@ -2500,7 +2502,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
 
     const whole = r.more.len > 0 and inFull();
     var open = whole or (inFull() and total > 0) or (!ok and !none) or (mine and total > 0);
-    if (change != null) open = whole or change_rows.len > 0 else if (ok and notices(body) > 0) open = true;
+    if (change != null) open = whole or change_rows.len > 0 else if (ok and !mine and notices(own) > 0) open = true;
     sep(if (open) .open else .row);
     printRow(r);
     if (whole) {
@@ -2525,7 +2527,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     }
     if (ok and !mine) {
         _ = keepOutput(text, false, false);
-        var it = std.mem.splitScalar(u8, body, '\n');
+        var it = std.mem.splitScalar(u8, own, '\n');
         while (it.next()) |l| if (notice(l)) {
             const job = " background job ";
             const goes_on = std.mem.startsWith(u8, l, "[still running after") or std.mem.startsWith(u8, l, "[a process it started");
@@ -2533,7 +2535,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
             var nb: [96]u8 = undefined;
             if (goes_on and at != null) {
                 const d = l[at.? + job.len ..];
-                outLine(std.fmt.bufPrint(&nb, "still running, now as job {s} in the background", .{d[0 .. std.mem.indexOfNone(u8, d, "0123456789") orelse d.len]}) catch l, .quiet, false);
+                outLine(std.fmt.bufPrint(&nb, "now as job {s} in the background, still running", .{d[0 .. std.mem.indexOfNone(u8, d, "0123456789") orelse d.len]}) catch l, .quiet, false);
             } else outLine(l, .quiet, false);
         };
         return;
@@ -2597,7 +2599,8 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
         if ((inBack() or std.mem.eql(u8, name, "agent")) and std.mem.startsWith(u8, body, h))
             return std.fmt.bufPrint(b, "{s} {s} in the background", .{ k, body[h.len..][0 .. std.mem.indexOfAny(u8, body[h.len..], " ;") orelse 0] }) catch "";
     }
-    if (std.mem.eql(u8, name, "read")) if (std.mem.startsWith(u8, tail, "[lines ") and std.ascii.isDigit(tail["[lines ".len])) return tail[1 .. std.mem.indexOfAny(u8, tail, ";]") orelse tail.len];
+    const own = @import("tools.zig").notes.items();
+    if (std.mem.eql(u8, name, "read") and std.mem.startsWith(u8, own, "[lines ")) return own[1 .. std.mem.indexOfAny(u8, own, ";]") orelse own.len];
     if (std.mem.eql(u8, name, "bash") and !notice(tail) and tail.len > 0 and tail.len <= 64) {
         const n = plainText(b, tail);
         const s = std.mem.trim(u8, b[0..n], " =-");
@@ -2623,54 +2626,45 @@ fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
 pub fn background(text: []const u8) void {
     if (oneshot) return note("{s}", .{text});
     begin();
-    const ends = [_][]const u8{ ") exited with code ", ") was stopped by the user;", ") ended: ", ") is done; its answer:]\n", ") has failed; it said:]\n" };
+    const tools = @import("tools.zig");
     var rest = text;
     while (std.mem.trim(u8, rest, "\n").len > 0) {
         rest = std.mem.trimStart(u8, rest, "\n");
-        const agent = std.mem.startsWith(u8, rest, "[background agent ");
-        const next = std.mem.indexOf(u8, rest[1..], "\n[background ");
-        const one = rest[0..if (next) |i| i + 1 else rest.len];
-        rest = rest[one.len..];
-        const known = agent or std.mem.startsWith(u8, one, "[background job ");
-        const open = std.mem.indexOf(u8, one, " (") orelse one.len;
-        var how: usize = 0;
-        var at: usize = one.len;
-        for (ends, 0..) |e, i| if (std.mem.indexOf(u8, one, e)) |k| if (k < at) {
-            at = k;
-            how = i;
-        };
-        const id = if (known and open < at and at < one.len) std.fmt.parseInt(usize, one[if (agent) "[background agent ".len else "[background job ".len..open], 10) catch 0 else 0;
-        if (id == 0) {
-            note("{s}", .{std.mem.trimEnd(u8, one, "\n")});
+        const e = tools.endAt(rest) orelse {
+            const next = std.mem.indexOf(u8, rest, "\n[background ") orelse rest.len;
+            note("{s}", .{std.mem.trimEnd(u8, rest[0..next], "\n")});
+            rest = rest[next..];
             continue;
-        }
-        const after = one[at + ends[how].len ..];
-        const exit = if (how == 0) std.fmt.parseInt(u32, after[0 .. std.mem.indexOfNone(u8, after, "0123456789") orelse after.len], 10) catch 1 else 0;
+        };
+        const id = e.id;
+        e.id = 0;
+        var next: usize = 1;
+        while (std.mem.indexOfPos(u8, rest, next, "\n[background ")) |i| {
+            next = i + 1;
+            if (tools.endAt(rest[next..]) != null) break;
+        } else next = rest.len;
+        const one = rest[0..next];
+        rest = rest[next..];
+        const bad = e.how == .failed or e.how == .exited and e.code != 0;
         var vb: [32]u8 = undefined;
         var rb: [32]u8 = undefined;
-        var xb: [64]u8 = undefined;
-        const what = one[open + 2 .. at];
-        const x = xb[0..@min(what.len - (if (what.len < 60) 0 else redact.edge(what)), xb.len)];
-        @memcpy(x, what[0..x.len]);
-        const job = if (agent) null else @import("tools.zig").pastJob(id);
-        const bad = how == 4 or exit != 0;
         sep(.row);
         printRow(.{
-            .mark = if (how == 1) "■" else if (bad) "✗" else "✓",
-            .role = if (how == 1) .you else if (bad) .bad else .ok,
-            .verb = std.fmt.bufPrint(&vb, "{s} {d}", .{ if (agent) "agent" else "job", id }) catch "job",
-            .text = ledger.firstLine(if (job) |j| j[0] else if (redact.on) x[0..redact.scan(x).len] else x)[0],
-            .result = &.{.{ .s = switch (how) {
-                0 => std.fmt.bufPrint(&rb, "exit {d}", .{exit}) catch "",
-                1 => "stopped by you",
-                2 => "ended",
-                3 => "done · /expand",
-                else => "failed · /expand",
+            .mark = if (e.how == .stopped) "■" else if (bad) "✗" else "✓",
+            .role = if (e.how == .stopped) .you else if (bad) .bad else .ok,
+            .verb = std.fmt.bufPrint(&vb, "{s} {d}", .{ if (e.agent) "agent" else "job", id }) catch "job",
+            .text = ledger.firstLine(e.line[0..e.line_n])[0],
+            .result = &.{.{ .s = switch (e.how) {
+                .exited => std.fmt.bufPrint(&rb, "exit {d}", .{e.code}) catch "",
+                .stopped => "stopped by you",
+                .ended => "ended",
+                .done => "done · /expand",
+                .failed => "failed · /expand",
             }, .role = if (bad) .bad else .quiet }},
-            .ms = if (job) |j| j[1] orelse 0 else 0,
+            .ms = e.ms,
         });
-        if (agent) {
-            _ = keepOutput(std.mem.trimEnd(u8, after, "\n"), false, false);
+        if (e.agent) {
+            _ = keepOutput(std.mem.trim(u8, one[if (std.mem.indexOf(u8, one, "]\n")) |i| i + 2 else 0..], "\n"), false, false);
             kept_at[kept_n - 1].answer = true;
         }
     }
@@ -3416,7 +3410,9 @@ test "a call is one row with what came of it; a failure has the lines that say w
     defer above = .blank;
     kept_no = 0;
     try calledIs(" · read     a.zig                                               10 lines\n", "read", "a.zig", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", true);
+    @import("tools.zig").notes.add("[lines 2-3 of 4; use offset=4 to continue]\n");
     try calledIs(" · read     a.zig                                         lines 2-3 of 4\n", "read", "a.zig", "2→b\nc\n[lines 2-3 of 4; use offset=4 to continue]", true);
+    @import("tools.zig").notes.truncate(0);
     try calledIs(" ✓ run      make                                                all good\n", "bash", "make", "a\nb\nall good\n", true);
     try calledIs(" ✓ run      make  and 1 more line                                2 lines\n", "bash", "make\nls", "a\n" ++ "long " ** 9 ++ "\n", true);
     try calledIs(" · search   rg x                                              no matches\n", "bash", "rg x", "\n[exit 1]", false);
@@ -3424,17 +3420,21 @@ test "a call is one row with what came of it; a failure has the lines that say w
     try calledIs(" ✓ agent    look                                   1 request · ↑1.2k ↓10\n", "agent", "look", "Found it.\n[subagent: 1 requests, 1234 tokens in, 10 out; session (pass it as session for a follow-up): /tmp/x.jsonl]", true);
     try calledIs(" & run      sleep 9                              job 3 in the background\n", "bash", "&sleep 9", "started background job 3 (pid 14); output goes to /tmp/x. You are told when it exits", true);
     const tools = @import("tools.zig");
+    try calledIs(" ✓ run      cat log                                              2 lines\n", "bash", "cat log", "a\n[still running after 3 s: background job 7 (pid 9)]", true);
+    try calledIs(" · read     log                                                  2 lines\n", "read", "log", "a\n[lines 1-2 of 9; use offset=3 to continue]", true);
     const ended = "[background job 990 (make) exited with code 2; output in /tmp/x]\n";
+    tools.addEnd(.{ .id = 990, .code = 2 }, "make");
     tools.own_at = ended.len;
     defer tools.own_at = 0;
     try calledIs(" ✗ job 990  make                                                  exit 2\n ✓ run      make                                                    fine\n", "bash", "make", ended ++ "fine\n", true);
+    tools.addEnd(.{ .id = 2, .agent = true, .how = .done }, "look at it");
     try tt.expectEqualStrings(" ✓ agent 2  look at it                                    done · /expand\n", try stripSgr(try render(struct {
         fn f() void {
             above = .blank;
-            background("[background agent 2 (look at it) is done; its answer:]\n## Summary\n- two files\n");
+            background("[background agent 2 (look at it) is done; its answer:]\n## Summary\n- two files\n[background job 990 (make) exited with code 0; output in /tmp/x]\n");
         }
     }.f, .{})));
-    try tt.expectEqualStrings("## Summary\n- two files", kept.items()[kept_at[kept_n - 2].end..]);
+    try tt.expectEqualStrings("## Summary\n- two files\n[background job 990 (make) exited with code 0; output in /tmp/x]", kept.items()[kept_at[kept_n - 2].end..]);
     kept_n -= 1;
     kept.truncate(kept_at[kept_n - 1].end);
     try tt.expectEqualStrings("     a\n     b: error: x\n     c\n     done\n     [exit 2]\n", try stripSgr(try render(struct {
