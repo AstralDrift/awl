@@ -1165,7 +1165,18 @@ pub var run_secs: f64 = 0;
 pub fn run() Outcome {
     const t0 = sys.nowNs();
     addMcpTools();
+    const files0 = tools.files_changed.n;
+    const used0 = token_use;
     const o = runSteps();
+    var ub: [48]u8 = undefined;
+    var lb: [128]u8 = undefined;
+    var cb: [32]u8 = undefined;
+    const of = if (ctx_limit > 0) std.fmt.bufPrint(&cb, " of {d}k", .{ctx_limit / 1000}) catch "" else "";
+    ui.status(switch (o) {
+        .cancelled => .stopped,
+        .max_steps => .steps,
+        inline else => |x| @field(ui.End, @tagName(x)),
+    }, run_secs, tools.files_changed.n - files0, std.fmt.bufPrint(&lb, "context {d}.{d}k{s} · {s}", .{ ctx_tokens / 1000, ctx_tokens % 1000 / 100, of, usageShort(token_use.since(used0), &ub) }) catch "");
     if (session.event("end", sys.wallMs())) |w| {
         w.print(",\"outcome\":\"{s}\",\"ms\":{d}", .{ @tagName(o), (sys.nowNs() - t0) / std.time.ns_per_ms });
         if (o == .failed) {
@@ -1211,7 +1222,6 @@ fn runSteps() Outcome {
     run_use0 = use0;
     run_budget = budget_tokens;
     budget_wrapped = false;
-    const changed0 = tools.files_changed.n;
     tools.advisor.used = 0; // AWL_ADVISOR_MAX counts per prompt
     defer run_secs = @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9;
     var step: usize = 0;
@@ -1260,7 +1270,7 @@ fn runSteps() Outcome {
             }
             switch (e) {
                 error.Cancel => {
-                    ui.note("interrupted", .{});
+                    ui.interrupted();
                     return .cancelled;
                 },
                 error.Connect => ui.err("cannot reach the model server at {s}. Is it running?", .{cfg.url.host}),
@@ -1275,7 +1285,7 @@ fn runSteps() Outcome {
         ui.endMessage();
         if (cancel_pending) { // Ctrl-C landed in the summary request compact() made before this step
             cancel_pending = false;
-            ui.note("interrupted", .{});
+            ui.interrupted();
             return .cancelled;
         }
         const secs = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e9;
@@ -1304,7 +1314,7 @@ fn runSteps() Outcome {
             ui.note("the model sent an empty reply (no text, no tool call); asking again ({d}/2)", .{empty});
             // Ctrl-C or Esc in the wait: http.wait drains the signal and returns error.Cancel
             _ = http.wait(sys.sigfd, 1000) catch {
-                ui.note("interrupted", .{});
+                ui.interrupted();
                 return .cancelled;
             };
             step -%= 1; // the same step asked again: no step spent (AWL_MAX_STEPS, the wrap-up note)
@@ -1411,7 +1421,7 @@ fn runSteps() Outcome {
                 const most: u64 = if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
                 const wait_ms = @min(most, timeLeftMs() orelse most); // AWL_DEADLINE: no wait past the stop point
                 tools.waitJobs(wait_ms, &out) catch {
-                    ui.note("interrupted", .{});
+                    ui.interrupted();
                     return .cancelled;
                 };
                 waited_out = out.len == 0;
@@ -1431,8 +1441,6 @@ fn runSteps() Outcome {
             if (wait_jobs and waited_out and tools.jobsRunning() != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
-            var ub: [48]u8 = undefined;
-            ui.status(cfg.model, @as(f64, @floatFromInt(sys.nowNs() - run_t0)) / 1e9, step + 1, tools.files_changed.n - changed0, ctx_tokens, ctx_limit, usageShort(token_use.since(use0), &ub));
             return .done;
         }
         defer tools.stopAgents(); // any not reached (an interrupt)
@@ -1459,19 +1467,18 @@ fn runSteps() Outcome {
                 // the model gets the "[interrupted by user]" marker; the screen says it once, below
                 const o = out.items();
                 const shown = std.mem.trimEnd(u8, if (std.mem.endsWith(u8, o, "[interrupted by user]")) o[0 .. o.len - 21] else o, "\n");
-                if (shown.len > 0) ui.toolOutput(shown, false);
+                if (shown.len > 0) ui.toolOutput(shown, false, ev.ms);
                 pushResult(c, step, i, out.items(), ev);
                 for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
                 if (image.seenCount() > 0) pushSeen(); // the results say "attached below": the next prompt joins this message
-                ui.note("interrupted", .{});
+                ui.interrupted();
                 return .cancelled;
             };
             if (r.open_items) |count| open_items = count;
             ev.finish(c.name.get(), tool_t0, r.ok, false);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
-            ui.toolOutput(out.items(), r.ok);
-            ui.callFacts(ev.ms, out.len);
+            ui.toolOutput(out.items(), r.ok, ev.ms);
             var th = Thens{};
             var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
             if (plan.on and std.mem.eql(u8, c.name.get(), "bash") and plan.member(c.args.items(), "then") != null) {
@@ -1484,7 +1491,7 @@ fn runSteps() Outcome {
                     th.write(res.items());
                     for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, "[skipped: interrupted by user]", .{ .t = sys.wallMs(), .status = .skipped, .by = .user });
                     if (image.seenCount() > 0) pushSeen();
-                    ui.note("interrupted", .{});
+                    ui.interrupted();
                     return .cancelled;
                 };
             }
@@ -1614,8 +1621,7 @@ const Thens = struct {
             if (was) sbuf.truncate(sbuf.len - mark.len);
             withholdAt(&sbuf, &own); // its note goes before the marker, which stays last
             const shown = if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items();
-            if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok);
-            ui.callFacts(ev.ms, shown.len);
+            if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok, ev.ms);
             if (was) sbuf.add(mark);
             o.add(sbuf.items());
             th.keep(ev, args, .{ at, o.len });
@@ -2386,20 +2392,20 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             if (ui.started and ui.oneshot and !ui.quiet and !ui.json_out) return e;
             if (llm.spent) {
                 ui.endMessage();
-                ui.note("the account's quota or credit is used up, which retrying does not change", .{});
+                ui.warn("the account's quota or credit is used up, which retrying does not change", .{});
                 return e;
             }
             const asked = if (e == error.Status or e == error.Server) llm.retry_ms else null;
             if (ui.started) ui.reply.reset(); // this reply's text, dropped: not for /copy or -p's JSON "response"
             ui.endMessage();
             const ms = retryWait(attempt, asked) orelse {
-                ui.note("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ (asked.? + 999) / 1000, max_wait_ms / 1000 });
+                ui.warn("the server asks to wait {d} s before the next request, longer than awl waits ({d} s)", .{ (asked.? + 999) / 1000, max_wait_ms / 1000 });
                 return e;
             };
             if (end_at != 0) { // AWL_DEADLINE: a step's retry waits not past the stop point, the final report's not past the deadline
                 const limit = if (std.mem.eql(u8, req_purpose, "report")) end_at else stop_at;
                 if (sys.nowNs() + @as(u64, ms) * std.time.ns_per_ms >= limit) {
-                    ui.note("model request failed ({s}); no time for a retry before the run's deadline (AWL_DEADLINE)", .{failure(e)});
+                    ui.warn("model request failed ({s}); no time for a retry before the run's deadline (AWL_DEADLINE)", .{failure(e)});
                     retry_past_deadline = req_purpose.len == 0;
                     return e;
                 }
@@ -2407,7 +2413,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // A reply cut off mid-stream was never added to the conversation, and none of its calls ran:
             // it is asked for again whole, and the screen says the text above it is dropped.
             const partial = turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
-            ui.note("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
+            ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             continue;
         };

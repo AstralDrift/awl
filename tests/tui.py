@@ -34,6 +34,77 @@ def check(name, cond, detail=""):
     fails += 0 if cond else 1
 
 
+def screen(data, rows, cols):
+    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column)."""
+    g = [[" "] * cols for _ in range(rows)]
+    top = y = x = 0  # g[top:] is the window
+    saved = (0, 0)
+    s = data.decode("utf-8", "replace")
+    i = 0
+
+    def down():
+        nonlocal y, top
+        y += 1
+        if y == rows:
+            y -= 1
+            top += 1
+            g.append([" "] * cols)
+
+    while i < len(s):
+        c = s[i]
+        if c == "\x1b":
+            m = re.match(r"\x1b\[([?>0-9;]*)([A-Za-z])", s[i:]) or re.match(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)()?", s[i:])
+            i += len(m.group(0)) if m else 2
+            if not m:
+                if s[i - 1] == "7":
+                    saved = (y, x)
+                elif s[i - 1] == "8":
+                    y, x = saved
+                continue
+            if m.group(0)[1] == "]" or m.group(1)[:1] in ("?", ">"):
+                continue
+            op, n = m.group(2), int(m.group(1).split(";")[0] or 1) if m.group(2) in "ABCDG" else 0
+            if op == "A":
+                y = max(y - n, 0)
+            elif op == "B":
+                y = min(y + n, rows - 1)
+            elif op == "C":
+                x = min(x + n, cols - 1)
+            elif op == "D":
+                x = max(x - n, 0)
+            elif op == "G":
+                x = n - 1
+            elif op == "H":
+                p = [int(v or 1) for v in m.group(1).split(";")]
+                y, x = min(p[0], rows) - 1, (p[1] if len(p) > 1 else 1) - 1
+            elif op in "JK":
+                row = g[top + y]
+                row[x:] = [" "] * (cols - min(x, cols))
+                if op == "J":
+                    g[top + y + 1:] = [[" "] * cols for _ in range(rows - y - 1)]
+            continue
+        i += 1
+        if c == "\r":
+            x = 0
+        elif c == "\n":
+            down()
+        elif c >= " ":
+            wide = unicodedata.east_asian_width(c) in "WF"
+            if x + 1 + wide > cols:
+                x = 0
+                down()
+            g[top + y][x] = c
+            if wide:
+                g[top + y][x + 1] = ""
+            x += 1 + wide
+    return ["".join(r).rstrip() for r in g], (y, x)
+
+
+def rows_of(data, rows, cols):
+    """The rows a terminal shows after `data`, without colors."""
+    return screen(data, rows, cols)[0]
+
+
 # The command Ctrl-C must end. Its length is this run's own: "sleep 100" matched (and a pkill here
 # ended) every such process on the machine, another checkout's test run included.
 SLEEP = "sleep 1%d.5" % os.getpid()
@@ -140,8 +211,8 @@ except (OSError, IndexError):
     print("skip theme check (no omarchy colors.toml)")
 send("hello\r")
 check("first reply", read_until("first answer"), buf[-300:])
-check("status line", read_until(" step"), buf[-300:])
-check("status line: model, time, steps, context, tokens", re.search(r"── fake-model · \d+\.\ds · 1 step · ctx 0\.1k · ↑\d+ ↓\d+ · \d+ KB".encode(), buf) is not None, buf[-200:])
+check("closing line", read_until("done"), buf[-300:])
+check("closing line: how it ended, a rule, the time, all in 79 columns", re.fullmatch(r" ── done ─+( +\d\.\ds)?", next((l for l in rows_of(buf, 24, 80) if "done" in l), "").rstrip()) is not None, rows_of(buf, 24, 80))
 
 send("again\r")
 check("second reply", read_until("second answer"), buf[-300:])
@@ -167,7 +238,7 @@ time.sleep(0.5)
 buf = b""
 t0 = time.time()
 send("\x03")
-got = read_until("interrupted", 2)
+got = read_until("stopped", 2)
 dt = (time.time() - t0) * 1000
 check(f"ctrl-c during stream ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 # Idle is the terminal title without a mark, written when the turn is over. Not "› ": the busy
@@ -187,7 +258,7 @@ was = sleeping()
 buf = b""
 t0 = time.time()
 send("\x03")
-got = read_until("interrupted", 2)
+got = read_until("stopped", 2)
 dt = (time.time() - t0) * 1000
 check(f"ctrl-c during tool ({dt:.0f} ms)", got and dt < 100, buf[-200:])
 time.sleep(0.2)
@@ -211,14 +282,14 @@ m = requests()[-1]["messages"]
 check("queued message sent after the tool result", m[-1] == {"role": "user", "content": "also check docs"} and m[-2]["role"] == "tool", [x["role"] for x in m[-3:]])
 check("live line with timer", "⋯ 1s".encode() in buf, buf[-400:])
 check("queued count shown", b"1 queued" in buf, buf[-400:])
-check("queued message echoed", "› \x1b[0malso check docs".encode() in buf or b"also check docs\n" in buf.replace(b"\r", b""), buf[-400:])
+check("queued message echoed", "▌  also check docs" in rows_of(buf, 200, 80), buf[-400:])
 
 # edit shows a diff; **bold** renders as bold
 open(os.path.join(W, "f.txt"), "w").write("alpha\nbeta\ngamma\n")
 buf = b""
 send("edit it\r")
-check("edit reply", read_until("edit", 5) and read_until("\x1b[1mdone\x1b[22m", 5), buf[-300:])
-check("diff lines", b"- beta" in buf and b"+ BETA" in buf, buf[-400:])
+check("edit reply", read_until("edit", 5) and read_until("\x1b[0;1mdone\x1b[0m", 5), buf[-300:])
+check("diff lines", all(x in rows_of(buf, 200, 80) for x in ("      1   alpha", "      2 - beta", "      2 + BETA", "      3   gamma")), rows_of(buf, 200, 80)[:20])
 check("edit applied", open(os.path.join(W, "f.txt")).read() == "alpha\nBETA\ngamma\n")
 
 # Esc interrupts; text typed but not sent comes back in the prompt
@@ -229,7 +300,7 @@ time.sleep(0.3)
 buf = b""
 t0 = time.time()
 send("\x1b")
-got = read_until("interrupted", 2)
+got = read_until("stopped", 2)
 dt = (time.time() - t0) * 1000
 check(f"esc interrupts ({dt:.0f} ms)", got and dt < 700, buf[-200:])
 check("draft back in the prompt", read_until("half typed", 2), buf[-200:])
@@ -1001,7 +1072,7 @@ def inputs():
     os.write(f4, b"read @src/par\t")
     check("tab completes a unique @file", until(f4, "@src/parser.py "), out[0][-120:])
     os.write(f4, b"\r")
-    until(f4, " step")
+    until(f4, "── ")
     time.sleep(0.3)
     c = reqs()[-1]["messages"][-1]["content"]
     check("@file attached to the message", c.startswith("read @src/parser.py") and '<file path="src/parser.py">\ndef parse(s):\n    return s.split()\n</file>' in c, c[:120])
@@ -1049,7 +1120,7 @@ def inputs():
     time.sleep(1.1)  # session files are named by the second
     out[0] = b""
     os.write(f4, b"second chat\r")
-    until(f4, " step")
+    until(f4, "── ")
     time.sleep(0.3)
     out[0] = b""
     os.write(f4, b"/resume 99\r")
@@ -1061,7 +1132,7 @@ def inputs():
     check("picking a session resumes it", until(f4, "resumed 4 messages"), out[0][-200:])
     out[0] = b""
     os.write(f4, b"after resume\r")
-    until(f4, " step")
+    until(f4, "── ")
     m = reqs()[-1]["messages"]
     check("resumed conversation continues", m[1]["content"].startswith("read @src/parser.py") and m[-1]["content"] == "after resume", [x["content"][:20] for x in m[1:]])
     # a /command typed while the model works runs after the turn instead of being sent
@@ -1365,7 +1436,7 @@ def screens():
     check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 coding agent \xc2\xb7 fake-model\r\n" in plain, plain[:300])
     check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
     check("status line under the prompt", b"fake-model \xc2\xb7 ctx 0% of 32k \xc2\xb7 Auto \xc2\xb7 view normal \xc2\xb7 \xe2\x8e\x87 feat-x" in plain, plain[-200:])
-    check("theme accent on the prompt", b"\x1b[38;2;17;34;51m\xe2\x80\xba " in out[0], out[0][-200:])
+    check("theme accent on the prompt", b"\x1b[38;2;17;34;51m \xe2\x80\xba " in out[0], out[0][-200:])
     time.sleep(0.05)
     open(colors, "w").write('accent = "#445566"\n')
     out[0] = b""
@@ -1373,7 +1444,7 @@ def screens():
     check("theme change applies at the next prompt", until(f5, "\x1b[38;2;68;85;102m"), out[0][-200:])
     out[0] = b""
     os.write(f5, b"hello\r")
-    check("status line gone from the sent prompt", until(f5, " step") and b"of 32k \xc2\xb7 auto" not in out[0].split(b"hello")[1].split(b"hi")[0], out[0][:300])
+    check("status line gone from the sent prompt", until(f5, "── ") and b"of 32k \xc2\xb7 auto" not in out[0].split(b"hello")[1].split(b"hi")[0], out[0][:300])
     out[0] = b""
     os.write(f5, b"/model\r")
     check("/model opens the model picker", until(f5, "switch model") and until(f5, "small-model  64k"), out[0][-300:])
@@ -1404,72 +1475,6 @@ def screens():
 
 
 screens()
-
-
-def screen(data, rows, cols):
-    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column)."""
-    g = [[" "] * cols for _ in range(rows)]
-    top = y = x = 0  # g[top:] is the window
-    saved = (0, 0)
-    s = data.decode("utf-8", "replace")
-    i = 0
-
-    def down():
-        nonlocal y, top
-        y += 1
-        if y == rows:
-            y -= 1
-            top += 1
-            g.append([" "] * cols)
-
-    while i < len(s):
-        c = s[i]
-        if c == "\x1b":
-            m = re.match(r"\x1b\[([?>0-9;]*)([A-Za-z])", s[i:]) or re.match(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)()?", s[i:])
-            i += len(m.group(0)) if m else 2
-            if not m:
-                if s[i - 1] == "7":
-                    saved = (y, x)
-                elif s[i - 1] == "8":
-                    y, x = saved
-                continue
-            if m.group(0)[1] == "]" or m.group(1)[:1] in ("?", ">"):
-                continue
-            op, n = m.group(2), int(m.group(1).split(";")[0] or 1) if m.group(2) in "ABCDG" else 0
-            if op == "A":
-                y = max(y - n, 0)
-            elif op == "B":
-                y = min(y + n, rows - 1)
-            elif op == "C":
-                x = min(x + n, cols - 1)
-            elif op == "D":
-                x = max(x - n, 0)
-            elif op == "G":
-                x = n - 1
-            elif op == "H":
-                p = [int(v or 1) for v in m.group(1).split(";")]
-                y, x = min(p[0], rows) - 1, (p[1] if len(p) > 1 else 1) - 1
-            elif op in "JK":
-                row = g[top + y]
-                row[x:] = [" "] * (cols - min(x, cols))
-                if op == "J":
-                    g[top + y + 1:] = [[" "] * cols for _ in range(rows - y - 1)]
-            continue
-        i += 1
-        if c == "\r":
-            x = 0
-        elif c == "\n":
-            down()
-        elif c >= " ":
-            wide = unicodedata.east_asian_width(c) in "WF"
-            if x + 1 + wide > cols:
-                x = 0
-                down()
-            g[top + y][x] = c
-            if wide:
-                g[top + y][x + 1] = ""
-            x += 1 + wide
-    return ["".join(r).rstrip() for r in g], (y, x)
 
 
 ART = re.findall(r'^    "(.*)",$', open(os.path.join(HERE, "..", "src", "owl.zig")).read(), re.M)
@@ -1538,7 +1543,7 @@ def welcome_owl():
         rows, cur = screen(out[0], 40, 100)
         check("owl: animated in place, whole at the end, the name under it", out[0].count(frame) > 10 and owls(rows) == (1, 1)
               and rows[len(ART) + 1].startswith("  awl " + VERSION.decode() + " · "), rows)
-        check("owl: the cursor is at the prompt after the last frame", rows[cur[0]].startswith("\u203a") and cur[1] == 2, (cur, rows))
+        check("owl: the cursor is at the prompt after the last frame", rows[cur[0]].startswith(" \u203a") and cur[1] == 3, (cur, rows))
         wakes = lambda: re.search(r"\nvoluntary_ctxt_switches:\s*(\d+)", open("/proc/%d/status" % pid).read()).group(1)
         a, n = wakes(), len(out[0])
         until(b"never", 1)
@@ -1564,7 +1569,7 @@ def welcome_owl():
         os.write(f, b"\x1b[I\x1b[200~ + pasted\x1b[201~")
         until(b"never", 1.5)
         rows, cur = screen(out[0], 40, 100)
-        check("owl: typing during it gives the exact text and the exact owl", owls(rows) == (1, 1) and "\u203a " + typed + " + pasted" in rows, rows)
+        check("owl: typing during it gives the exact text and the exact owl", owls(rows) == (1, 1) and " \u203a " + typed + " + pasted" in rows, rows)
         os.write(f, b"\r")
         check("... and that text is what is sent", until(b"owl reply") and last_prompt() == typed + " + pasted", last_prompt())
         close(pid)
@@ -1575,7 +1580,7 @@ def welcome_owl():
         until(b"never", 1.2)
         rows, _ = screen(out[0], 40, 100)
         check("owl: a prompt sent at frame 5 finishes it first", ok and owls(rows) == (1, 1) and last_prompt() == "sent at frame five"
-              and "\u203a sent at frame five" in rows and "owl reply" in rows, rows)
+              and "▌  sent at frame five" in rows and " ● owl reply" in rows, rows)
         close(pid)
 
         pid, f, out, until = run(40, 100, wait=5)
@@ -1593,7 +1598,7 @@ def welcome_owl():
         until(b"never", 1.6)
         rows, _ = screen(out[0], 30, 100)
         check("owl: a prompt that grows until the owl scrolls off leaves it whole above", owls(rows) == (1, 1)
-              and "\n".join(["\u203a line 0"] + ["  " + l for l in lines[1:]]) in "\n".join(rows), rows)
+              and "\n".join([" \u203a line 0"] + ["   " + l for l in lines[1:]]) in "\n".join(rows), rows)
         close(pid)
 
         pid, f, out, until = run(40, 100, args=("-c",))
@@ -1674,15 +1679,15 @@ def polish():
         pid, f, out, see = start()
         see("\u203a")
         os.write(f, "please look at the wide words here and look 中文测试中文测试中文".encode())
-        want = "\u203a please look at the wide words here\n  and look 中文测试中文测试中文"
+        want = " \u203a please look at the wide words here\n   and look 中文测试中文测试中文"
         ok, rows, cur = see(want)
         see("never", 0.3)
         ok, rows, cur = see(want)
-        check("a draft wraps between words and is drawn once, wide characters and all", ok and sum("please look" in r for r in rows) == 1 and cur[1] == 31, (cur, rows))
+        check("a draft wraps between words and is drawn once, wide characters and all", ok and sum("please look" in r for r in rows) == 1 and cur[1] == 32, (cur, rows))
         size[1] = 30
         out[0] = b""
         fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
-        ok, rows, cur = see("\u203a please look at the wide\n  words here and look 中文测\n  试中文测试中文")
+        ok, rows, cur = see(" \u203a please look at the wide\n   words here and look 中文测\n   试中文测试中文")
         check("a resized draft is drawn again at once, no key needed", ok, rows)
         os.write(f, b"\x03/diff\r")
         ok, rows, cur = see("no git repository here")
@@ -1693,15 +1698,15 @@ def polish():
         pid, f, out, see = start()
         see("\u203a")
         os.write(f, b"go\r")
-        ok, rows, cur = see("The parser keeps its state in one\nstruct, so a restart is safe.\n\u2022 item with enough words to need a\n  second row\n\n"
-                            "  Test   OK  Time\n  \u2500" + "\u2500" * 14 + "\n  解析   ✅     7\n  lexer  no   120\n")
+        ok, rows, cur = see(" \u25cf The parser keeps its state in one\n   struct, so a restart is safe.\n   \u2022 item with enough words to need a\n     second row\n\n"
+                            "   Test   OK  Time\n   \u2500" + "\u2500" * 14 + "\n   解析   ✅     7\n   lexer  no   120\n")
         check("a reply's rows break between words, an item hangs, a table lines up", ok, rows)
         os.write(f, b"again\r")
         ok, rows, cur = see(" \u00b7 table, 1 rows")
         check("a table that streams counts its rows by the timer", ok, rows)
-        see("lexer  no   120\n\u2500", 10)
+        see("lexer  no   120\n\n \u2500", 10)
         os.write(f, b"third\r")
-        ok, rows, cur = see("model error: HTTP 401: Invalid API key")
+        ok, rows, cur = see(" ✗ model error: HTTP 401: Invalid API\n   key")
         check("a server's error is its message, not JSON", ok and '{"' not in "\n".join(rows), rows)
         close(pid, f)
 
@@ -1712,7 +1717,7 @@ def polish():
                              + '{"role":"user","content":"where is %s"}\n{"role":"assistant","content":"It is **here**: %s, %s"}\n' % (esc, esc, key))
         size[1] = 100
         pid, f, out, see = start("-r", old)
-        ok, rows, cur = see("\u203a where is [REDACTED]\nIt is here: [REDACTED], [REDACTED]\n\u203a")
+        ok, rows, cur = see("\u258c  where is [REDACTED]\n\n \u25cf It is here: [REDACTED], [REDACTED]\n\n \u203a")
         check("a resumed conversation shows its last prompt and reply, keys masked", ok and key.encode() not in out[0] and "one" not in rows, rows)
         close(pid, f)
     finally:
@@ -1753,14 +1758,14 @@ def todo_panel():
     while b"panel done" not in out and time.time() < end:
         if select.select([f6], [], [], 0.05)[0]:
             out += os.read(f6, 65536)
-    during = out.split(b"sleep 2")[1].split(b"(no output)")[0] if b"(no output)" in out else out
-    check("todo output drawn as a checklist", "  ✓ read the parser".encode() in re.sub(rb"\x1b\[[0-9;]*m", b"", out), out[:300])
+    during = out[out.index(b"sleep 2"):].split("✓\x1b[0;2m run".encode())[0]
+    check("todo output drawn as a checklist", re.search(r" · plan +fix tokenize +1 of 3 done", re.sub(rb"\x1b\[[0-9;]*m", b"", out).decode()), out[:300])
     check("checklist pinned while a tool runs", b"1 done" in during and "▸ fix tokenize".encode() in re.sub(rb"\x1b\[[0-9;]*m", b"", during) and b"\xe2\x8b\xaf 1s" in during, during[-300:])
     # The screen as the next output starts: its first words are the last thing on it, with no old panel or timer row below
     scr = Screen(24, 80)
-    scr.feed(out[:out.find(b" 3/3 done")])
+    scr.feed(out[:out.find(b"3 of 3 done")])
     left = "\n".join(l.rstrip() for l in scr.lines).rstrip().split("\n")
-    check("pinned checklist cleared before output", left[-1] == "▸ todo" and not any("⋯" in l for l in left) and b"panel done" in out, left)
+    check("pinned checklist cleared before output", re.fullmatch(" ✓ plan +", left[-1] + " ") and not any("⋯" in l for l in left) and b"panel done" in out, left)
     os.kill(p6, signal.SIGKILL)
     os.waitpid(p6, 0)
     srv6.kill()
@@ -1805,7 +1810,7 @@ def todo_hidden():
     out[0] = b""
     until("hidden done")
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
-    check("hidden: a todo call prints one line, not the list", "☰ tasks 2/3 done · Ctrl-T shows them".encode() in plain and "▸ add a test".encode() not in plain, plain[-400:])
+    check("hidden: a todo call prints one line, not the list", re.search(r" · plan +add a test +2 of 3 done · Ctrl-T", plain.decode()) and "▸ add a test".encode() not in plain, plain[-400:])
     until("› ")
     out[0] = b""
     os.write(fx, b"\x14")
@@ -1861,7 +1866,7 @@ def subagents():
     out[0] = b""
     t0 = time.time()
     os.write(fx, b"\x1b")
-    got = until("interrupted", 3)
+    got = until("stopped", 3)
     dt = (time.time() - t0) * 1000
     time.sleep(0.3)
     check(f"esc stops both running subagents and their commands ({dt:.0f} ms)", got and dt < 1500 and before[0] == "2" and int(before[1] or 0) >= 2 and (naps(), subs()) == ("0", "0"), f"before {before} after {(naps(), subs())} {out[0][-200:]}")
@@ -2254,21 +2259,23 @@ def cuts():
     show = "printf '\\tindented\\n\\033[31mred text\\033[0m\\n'; printf '\\u0436%.0s' $(seq 100); echo; printf '\\u6f22%.0s' $(seq 100); echo; printf 'x%.0s' $(seq 300); echo"
     md = "Reply.\n```c\n#include <a.h>\n    int x;\n```\n"
     for w in (100, 200, 320):
-        x = Tui([bash(long), bash(show), {"content": md + "the end"}], cols=w, rows=30)
+        x = Tui([bash(long), {"content": md + "the end"}], cols=w, rows=30)
+        x.send("!" + show + "\r")
+        x.until("xx\u2026" if w < 306 else "xx\x1b")
         x.send("go\r")
         x.until("the end")
         time.sleep(0.4)
         rows = [r.rstrip("\r") for r in x.plain().split("\n")]
-        cmd = next((r[r.index("\u25b8 bash echo w00"):] for r in rows if "\u25b8 bash echo w00" in r), "")
-        check("%d columns: the command to the window's edge, \u2026 only when cut" % w, cmd == "\u25b8 bash " + long if w == 320 else cmd.endswith("\u2026") and w - 5 <= len(cmd) < w, cmd)
-        check("%d columns: a tab opened, colour codes gone" % w, "          indented" in rows and "  red text" in rows, [r for r in rows if "indented" in r or "red text" in r])
-        n = min(100, w - 4)
-        zh = next((r for r in rows if r.startswith("  \u0436")), "")
-        check("%d columns: Cyrillic fills the row" % w, zh.count("\u0436") == (100 if n == 100 else n - 1), zh)
-        han = next((r for r in rows if r.startswith("  \u6f22")), "")
-        check("%d columns: wide characters stay in the row" % w, han == "  " + "\u6f22" * min(100, (w - 5) // 2) + ("\u2026" if w < 204 else ""), han)
-        exes = next((r for r in rows if r.startswith("  xxx")), "")
-        check("%d columns: a long line of output says it was cut" % w, exes == ("  " + "x" * 300 if w > 304 else "  " + "x" * (w - 5) + "\u2026"), exes)
+        full = min(w - 1, 103)  # the reading measure
+        cmd = next((r for r in rows if r.startswith(" \u2713 run      echo w00")), "")
+        check("%d columns: the command to the measure's edge, the time at it, \u2026 when cut" % w, re.search(r"w\d*\u2026 +\S.*$", cmd) and full - 7 <= len(cmd) <= full, (len(cmd), cmd))
+        check("%d columns: a tab opened, colour codes gone" % w, "             indented" in rows and "     red text" in rows, [r for r in rows if "indented" in r or "red text" in r])
+        zh = next((r for r in rows if r.startswith("     \u0436")), "")
+        check("%d columns: Cyrillic fills the row" % w, zh.count("\u0436") == (100 if w > 104 else w - 7), zh)
+        han = next((r for r in rows if r.startswith("     \u6f22")), "")
+        check("%d columns: wide characters stay in the row" % w, han == "     " + "\u6f22" * min(100, (w - 7) // 2) + ("\u2026" if w < 206 else ""), han)
+        exes = next((r for r in rows if r.startswith("     xxx")), "")
+        check("%d columns: a long line of output says it was cut" % w, exes == ("     " + "x" * 300 if w > 306 else "     " + "x" * (w - 7) + "\u2026"), exes)
         if w == 100:
             x.send("\x1b[D", 0.6)
             v = "\n".join(x.view())
@@ -2431,7 +2438,7 @@ def narrow_picker():
 
     try:
         until("› ")
-        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        plain = re.sub(rb"\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("welcome at 50 columns: no row wider than the terminal", max(len(l) for l in plain.split("\r\n")) <= 50, plain)
         time.sleep(0.3)
         out[0] = b""
@@ -2456,7 +2463,7 @@ narrow_picker()
 
 def think_view():
     """While the model reasons, whole sentences of it show above the timer line, a new one at most every 2 s
-    under the ones before it, none wider than the terminal; the area folds to one "∴ thought" line afterward."""
+    under the ones before it, none wider than the terminal; the area folds to one "thought" row afterward."""
     d = tempfile.mkdtemp()
     says = [f"Sentence {i} checks field {i} of the header against the spec, then notes the length." for i in range(60)]
     sp8 = os.path.join(d, "s.json")
@@ -2496,7 +2503,7 @@ def think_view():
         texts = [x for _, x in shows if x]
         most = max((len(x) for x in texts), default=0)
         if rows_env == "0":
-            check("AWL_THINK_ROWS=0: timer line only", most == 0 and any("∴ thought" in l for l in final), f"{most} rows; {final}")
+            check("AWL_THINK_ROWS=0: timer line only", most == 0 and any(l.startswith(" · thought  ") for l in final), f"{most} rows; {final}")
         else:
             check(f"live reasoning, {label}: only whole sentences, in order", texts and all(x in says for t in texts for x in t) and all(t == sorted(t, key=says.index) for t in texts), texts)
             gaps = [b[0] - a[0] for a, b in zip(shows, shows[1:]) if a[1]]
@@ -2504,7 +2511,7 @@ def think_view():
             check(f"live reasoning, {label}: {'one' if rows_env else 'three or four'} at a time", most == 1 if rows_env else 3 <= most <= 4, (most, texts[-1:]))
             check(f"live reasoning, {label}: no row wider than the terminal", widest <= 90 and not getattr(scr, "overflow", False), widest)
             check(f"live reasoning, {label}: frames are synchronized", b"\x1b[?2026h" in out and b"\x1b[?2026l" in out, out[:200])
-            check(f"live reasoning, {label}: collapses to one line after the turn", any("∴ thought" in l for l in final) and not any("Sentence" in l for l in scr.lines), final)
+            check(f"live reasoning, {label}: collapses to one line after the turn", any(l.startswith(" · thought  ") for l in final) and sum("Sentence" in l for l in scr.lines) == 1, final)
         os.kill(p8, signal.SIGKILL)
         os.waitpid(p8, 0)
         srv8.kill()
@@ -2549,7 +2556,7 @@ def think_levels():
                     if on_think and " ta5" in strip(got[0]):
                         on_think()
                         on_think = None
-                    if "∴ thought" not in strip(got[0]) and any(l.rstrip().endswith("› xyz") for l in scr.lines) and any(re.search(r"ta\d*$", l.rstrip()) for l in scr.lines):
+                    if " · thought " not in strip(got[0]) and any(l.rstrip().endswith("› xyz") for l in scr.lines) and any(re.search(r"ta\d*$", l.rstrip()) for l in scr.lines):
                         drafted[0] = True
         pump(b"\xe2\x80\xba ", 3)
         got[0] = b""
@@ -2561,13 +2568,13 @@ def think_levels():
             check("think full: every word of both thoughts stays on screen after the reply", words <= shown and "levels done" in " ".join(scr.lines), sorted(words - shown)[:8])
             check("think full: mid-paragraph, the timer and the typed draft show under the line being written", drafted[0], scr.lines[-8:])
         elif view == "off":
-            check("think off: no reasoning text is printed", not re.search(r"t[ab]\d+", out) and "∴ thought" in out, out[-400:])
-            check("think off: a view the user chose gets no hint on the ∴ line", not re.search(r"∴ thought [\d.]+s ·", out), out[-400:])
+            check("think off: no reasoning text is printed", not re.search(r"t[ab]\d+", out) and "levels done" in out, out[-400:])
+            check("think off: a view the user chose gets no hint on the thought's row", "Ctrl-O shows more" not in out, out[-400:])
             got[0] = b""
             os.write(f, b"/think last\r")
-            pump("end of thoughts".encode(), 5)
+            pump("end of the thoughts".encode(), 5)
             last = strip(got[0])
-            check("/think last: both thoughts of the turn, in full", words <= set(re.findall(r"t[ab]\d+", last)) and "thought 1 of 2" in last and "thought 2 of 2" in last, last[-400:])
+            check("/think last: both thoughts of the turn, in full", words <= set(re.findall(r"t[ab]\d+", last)) and re.search(r"thought +1 of 2 .*thought +2 of 2 ", last, re.S), last[-400:])
             got[0] = b""
             os.write(f, b"/think\r")
             pump("view normal · thinking off".encode(), 5)
@@ -2604,10 +2611,10 @@ def think_levels():
     pump(b"big done", 10)
     got[0] = b""
     os.write(f, b"/think last\r")
-    pump(b"end of thoughts", 5)
+    pump(b"end of the thoughts", 5)
     pump(b"never", 0.5)
     out = got[0].decode("utf-8", "replace")
-    check("think --full: a 20 KB thought in /think last is drawn on the screen, never written raw past it", "end of thoughts" in out and re.search(r"tc29\d\d", out) and big[:9000] not in out, ("end of thoughts" in out, big[:9000] not in out))
+    check("think --full: a 20 KB thought in /think last is drawn on the screen, never written raw past it", "end of the thoughts" in out and re.search(r"tc29\d\d", out) and big[:9000] not in out, ("end of the thoughts" in out, big[:9000] not in out))
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     srv_t.kill()
@@ -2783,7 +2790,7 @@ def live_together():
         check(tag + "one timer line, and it is last", len(timer) == 1 and seen[-1] == timer[0], seen[-12:])
         # 10 rows have no room for the agents: the timer line counts them
         check(tag + "agents and output are there, each once", len(set(agents)) == len(agents) and (agents or rows == 10) and "4 agents running" in timer[0] and len(set(output)) == len(output) > 0, seen[-14:])
-        check(tag + "the command it belongs to stays in the window", any(r.startswith("\u25b8 bash") for r in seen[-rows:]), seen[-rows:])
+        check(tag + "the command it belongs to stays in the window", any(r.startswith(" \u25ba run ") for r in seen[-rows:]), seen[-rows:])
         x.send("", 0.1)
         check(tag + "the turn ends clean", x.until("all over", 8), x.plain()[-300:])
         term = Term(rows, cols)
@@ -2886,8 +2893,8 @@ def resize_live():
         check(f"resize to {c}x{r} while thinking: one timer line, none left behind", n == 1, term.text()[-1500:])
     pump("resized ok", 25)
     pump("", 0.3)
-    left = [l for l in term.text().split("\n") if re.search(r"^∴ \d+s|Sentence|against the|notes the", l)]
-    check("resize: no thinking row stays after the reply, and what was printed before it is there", not left and "go" in term.text() and term.text().count("▸ todo") == 1, term.text()[-2500:])
+    left = [l for l in term.text().split("\n") if not l.startswith(" · thought  ") and re.search(r"^∴ \d+s|Sentence|against the|notes the", l)]
+    check("resize: no thinking row stays after the reply, and what was printed before it is there", not left and "go" in term.text() and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_r.kill()
@@ -2940,7 +2947,7 @@ def views():
             for _ in range(5):
                 pump("", 0.05)
                 os.write(f, b"\x0f")
-        pump("\u2500\u2500 fake-model", 15)
+        pump("\u2500\u2500 ", 15)
         pump("", 0.3)
         got[view] = "\n".join(scr.lines)
         os.kill(pid, signal.SIGKILL)
@@ -2950,13 +2957,16 @@ def views():
     c, n, d_, b = (got[v] for v in ("compact", "normal", "detailed", "behind"))
     check("views: the requests are the same bytes in every view, and when Ctrl-O changes it mid-turn", reqs["normal"].count(b'"messages":') == 6 and all(r == reqs["normal"] for r in reqs.values()),
           {v: next(((i, r[i - 60:i + 60]) for i, (x, y) in enumerate(zip(r, reqs["normal"])) if x != y), len(r)) for v, r in reqs.items()})
-    steps = c[c.index("go"):c.index("views done")].split("\n")[1:]
-    check("view compact: one line a step, naming the file or command; a failure shows its output",
-          [s for s in steps if s.strip()] == ["▸ todo 0/1 done", "▸ read src.txt", "▸ bash seq 101 130 echo second line", "▸ edit src.txt", "▸ bash echo it broke; exit 3", "  it broke", "  [exit 3]"], steps)
-    check("view normal: the end of a command's output, a read as a count, the thought folded", "  … 11 lines above\n  112\n" in n and "  30 lines" in n and "∴ thought" in n and "Look at the file" not in n and "  + ROW 7" in n, n[-1500:])
-    check("view detailed: the thought, the whole command and all of its output", "Look at the file first." in d_ and "  │ seq 101 130\n  │ echo second line\n  101\n" in d_ and "  130\n  second line" in d_ and "row 29" in d_ and "⇅" not in d_, d_[-2500:])
+    row = lambda mark, verb, what, *end: re.compile(" *".join(map(re.escape, (" %s %-8s" % (mark, verb), what, *end))) + r"( +\d+\.\ds)?")
+    steps = [l for l in c[c.index("go"):c.index("views done")].split("\n")[1:] if l.strip()]
+    want = [row("·", "read", "src.txt", "30 lines"), row("✓", "run", "seq 101 130", "and 1 more line", "second line"),
+            row("±", "edit", "src.txt", "+1 −1"), row("✗", "run", "echo it broke; exit 3", "exit 3"), re.compile("     it broke"), re.compile(" ● ?")]
+    check("view compact: one line a step, naming the file or command; a failure shows its output", len(steps) == len(want) and all(w.fullmatch(l.rstrip()) for w, l in zip(want, steps)), steps)
+    has = lambda t, *rows: all(any((r.fullmatch(l) if hasattr(r, "fullmatch") else r == l) for l in map(str.rstrip, t.split("\n"))) for r in rows)
+    check("view normal: a command's result on its row, a read as a count, the change with line numbers", has(n, row("·", "plan", "raise the limit", "0 of 1 done"), want[0], want[1], "      8 - row 7", "      8 + ROW 7") and "Look at the file" not in n, n[-1500:])
+    check("view detailed: the thought, the whole command and all of its output", "Look at the file first." in d_ and has(d_, "     101", "     130", "     second line", "     echo second line") and "row 29" in d_ and "first 0." not in d_, d_[-2500:])
     check("view behind: detailed, with each request's tokens, cached share and times, and each call's",
-          "  101\n" in b and re.search(r"⇅ request · 4\.2k in, 92% cached · 60 out · context 13% · first \d\.\d\ds · \d\.\ds", b) and b.count("⇅ request") == 6 and len(re.findall(r"  ↳ \d\.\ds · \d+ bytes to the model, ~\d+ tokens", b)) == 5, b[-2500:])
+          has(b, "     101", re.compile(r" · model +4\.2k in, 92% cached  60 out  context 13%  first \d\.\d\ds( +\d\.\ds)?")) and len(re.findall("^ · model ", b, re.M)) == 6 and len(re.findall(r"^ [·✓±✗] (?!model|thought).*, ~\d+ tokens", b, re.M)) == 4, b[-2500:])
     r = subprocess.run([AWL, "-p", "x"], env=dict(env, AWL_VIEW="tiny"), capture_output=True, text=True)
     check("AWL_VIEW: a name that is no view stops awl", r.returncode == 2 and "AWL_VIEW must be compact, normal, detailed or behind" in r.stderr, r)
 
@@ -2964,11 +2974,122 @@ def views():
 views()
 
 
+def colors():
+    """What awl prints on terminals of several kinds: it asks for the colors once, does not wait for them, and takes
+    the answer out of the keys. Tints fit their block, so a narrower window wraps no row of a change."""
+    old = "".join("line %d\n" % i for i in range(12))
+    edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "f.zig", "old_string": "line 5\n", "new_string": "\tconst x = \"漢字\"; // five\nline 5b\n"}}]}
+    ask = b"\x1b]10;?\x1b\\"
+    dark = b"\x1b]10;rgb:c0c0/caca/f5f5\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x1b\\"
+    light = b"\x1b]10;rgb:4c4c/4f4f/6969\x07\x1b]11;rgb:efef/f1f1/f5f5\x07"
+    da = b"\x1b[?62;22c"
+
+    def run(answer, keys=(b"go\r",), **extra):
+        t = Tui([edit, {"content": "the `end` of it"}], cols=100, rows=30, **{"COLORTERM": "truecolor", **extra})
+        open(os.path.join(t.d, "f.zig"), "w").write(old)
+        if answer:
+            os.write(t.f, answer + da)
+        for k in keys:
+            t.send(k.decode("latin-1"), 0.1)
+        t.until("── ")
+        time.sleep(0.3)
+        t.close()
+        return t
+
+    def cells(data):
+        """The rows after `data`, each a list of (character, background) - what an erase painted too."""
+        rows, bg = [[]], None
+        for m in re.finditer(r"\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\n|\r|[^\x1b]", data.decode("utf-8", "replace")):
+            c = m.group(0)
+            if m.group(2) == "m":
+                k = re.search(r"48;2;(\d+);(\d+);(\d+)", m.group(1))
+                bg = tuple(map(int, k.groups())) if k else None
+            elif m.group(2) == "X":
+                rows[-1] += [(" ", bg)] * int(m.group(1))
+            elif c == "\n":
+                rows.append([])
+            elif len(c) == 1 and c != "\r":
+                rows[-1] += [(c, bg)] + [("", bg)] * (unicodedata.east_asian_width(c) in "WF")
+        return rows
+
+    sgr = lambda t: set(re.findall(rb"\x1b\[([0-9;]*)m", t.out))
+    for name, ans in (("dark", dark), ("light", light)):
+        t = run(ans)
+        rows = [r for r in cells(t.out) if sum(b is not None for _, b in r) > 12]
+        text = ["".join(c for c, _ in r) for r in rows]
+        diff = [r for r, x in zip(rows, text) if re.match(r" +\d+ [-+] ", x)]
+        ends = {max(i for i, (_, b) in enumerate(r) if b) for r in diff}
+        check("%s terminal: the changed lines are tinted, each as wide as the block and no wider" % name, len(diff) == 3 and len(ends) == 1 and max(ends) < 60, (text, ends))
+        lum = [sum(b) / 3 for r in diff for _, b in r if b]
+        check("%s terminal: the tints are close to its background" % name, lum and (max(lum) < 110 if name == "dark" else min(lum) > 150), (min(lum, default=0), max(lum, default=0)))
+        printed = cells(t.out)
+        at = next(i for i, r in enumerate(printed) if "".join(c for c, _ in r).startswith("      5 "))
+        check("%s terminal: a window of 60 columns wraps no row of the change" % name, all(len(r) <= 60 for r in printed[at:at + 5]), [len(r) for r in printed[at:at + 5]])
+        check("%s terminal: tabs open to columns, wide characters keep the edge" % name, any(re.search(r"6 [+] {9}const x", x) and "\t" not in x for x in text), text)
+        check("%s terminal: asked once, its answer is not in the prompt" % name, t.out.count(ask) == 1 and b"rgb:" not in t.out and t.reqs()[0]["messages"][-1]["content"] == "go", t.out[:300])
+    t = run(b"", (b"he", dark[:9], dark[9:] + da + b"llo\r"))
+    check("an answer that comes in two parts between keys: the keys are whole", t.reqs() and t.reqs()[0]["messages"][-1]["content"] == "hello", t.reqs()[:1] and t.reqs()[0]["messages"][-1])
+    t = run(b"")
+    check("no answer: 16 colors, signs and numbers in the change, no tint", b"48;2" not in t.out and re.search(r"      6 [-] line 5", t.plain()) and re.search(r"      7 \+ line 5b", t.plain()), t.plain()[-900:])
+    t = run(b"", COLORTERM="", TERM="xterm-256color")
+    check("16 colors: not asked, only the terminal's own colors", ask not in t.out and not any(b"38;" in x or b"48;" in x for x in sgr(t)) and any(b"32" in x.split(b";") for x in sgr(t)), sgr(t))
+    t = run(b"", NO_COLOR="1")
+    hue = [x for x in sgr(t) if any(p in x.split(b";") for p in [b"%d" % i for i in (*range(30, 50), *range(90, 108))])]
+    check("NO_COLOR: not asked, no color, the signs say it", ask not in t.out and not hue and "      7 + line 5b" in t.plain(), hue)
+    # it leaves at once: an answer still on its way does not land in the shell
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(tempfile.mkdtemp())
+        os.execve("/bin/sh", ["sh", "-c", '"$AWL"; stty raw -echo min 0 time 3; printf "left<"; cat; printf ">"'], dict(env, AWL=AWL, COLORTERM="truecolor", AWL_WELCOME="off"))
+    got = b""
+    end = time.time() + 6
+    asked = 0
+    while time.time() < end and not re.search(rb"left<[^>]*>", got):
+        if select.select([f], [], [], 0.02)[0]:
+            try:
+                got += os.read(f, 1 << 16)
+            except OSError:
+                break
+        if not asked and "› ".encode() in got:
+            asked = time.time()
+            os.write(f, b"\x04")
+        elif asked and time.time() > asked + 0.03:
+            os.write(f, dark + da)
+            asked = time.time() + 99
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    check("an answer that comes as awl leaves does not reach the shell", b"left<>" in got, got[-200:])
+    # the window is closed with the question unanswered: awl ends, it does not wait for the answer
+    pid, f = pty.fork()
+    if pid == 0:
+        os.chdir(tempfile.mkdtemp())
+        os.execve(AWL, [AWL], dict(env, COLORTERM="truecolor", AWL_WELCOME="off"))
+    got = b""
+    end = time.time() + 4
+    while "\u203a ".encode() not in got and time.time() < end:
+        if select.select([f], [], [], 0.05)[0]:
+            got += os.read(f, 1 << 16)
+    os.close(f)
+    end = time.time() + 3
+    gone = 0
+    while not gone and time.time() < end:
+        gone = os.waitpid(pid, os.WNOHANG)[0]
+        time.sleep(0.02)
+    if not gone:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    check("the window closed before the answer: awl ends", ask in got and gone == pid, got[-200:])
+
+
+colors()
+
+
 def wide_window():
     """200 columns by 60 rows: a tool line, output and diffs use the window's width and height, what is cut ends in
     an ellipsis, and --full wraps prose at 100 columns but code and tables at the window's."""
     d = tempfile.mkdtemp()
-    cmd = "echo " + "long-argument " * 13 + "| head -c 5; for i in $(seq 1 30); do printf 'r%d\\t%0230d\\n' $i 7; done"
+    cmd = "echo " + "long-argument " * 13 + "| head -c 5"
+    mine = b"!for i in $(seq 1 30); do printf 'r%d\\t%0230d\\n' $i 7; done\r"
     prose = " ".join("word%d" % i for i in range(60))
     code = "let x = " + " + ".join("part%d" % i for i in range(18)) + ";"
     cell = " ".join("cell%d" % i for i in range(20))
@@ -2996,6 +3117,9 @@ def wide_window():
                     raw += os.read(f, 65536)
 
         pump(b"\xe2\x80\xba", 3)
+        os.write(f, mine)
+        pump(b"r30 ", 5)
+        pump(b"", 0.3)
         os.write(f, b"go\r")
         pump(b"wide done", 10)
         pump(b"", 0.5)
@@ -3003,20 +3127,20 @@ def wide_window():
             last = raw[raw.rindex(b"\x1b[?2026h"):].decode("utf-8", "replace")  # the last frame: each row is put at its place
             rows = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", x).rstrip() for x in re.split(r"\x1b\[\d+;1H", last)[1:]]
             said = [r for r in rows if "word" in r]
-            check("--full, 200 columns: prose wraps at 100", len(said) >= 8 and max(map(len, said)) <= 100 and max(map(len, said)) > 90, [len(r) for r in said])
+            check("--full, 200 columns: prose wraps at 100", len(said) >= 8 and 90 < max(map(len, said)) <= 103, [len(r) for r in said])
             check("--full, 200 columns: code and tables use the window", any(code in r for r in rows) and any(cell in r for r in rows), rows)
         else:
             scr = Screen(60, 200)
             scr.feed(raw)
             text = scr.lines
-            line = next((l for l in text if l.startswith("▸ bash")), "")
-            check("200 columns: the tool line fills the window and ends in an ellipsis", len(line) >= 198 and len(line) <= 200 and line.endswith("…"), (len(line), line))
-            outs = [l for l in text if re.match(r"  r\d+ ", l)]
+            line = next((l for l in text if l.startswith(" ✓ run ")), "")
+            check("200 columns: a call's row keeps to the reading measure, the command cut with an ellipsis, the result at its end", 96 <= len(line) <= 103 and re.search(r"long.*…  +long-?( +\d\.\ds)?$", line), (len(line), line))
+            outs = [l for l in text if re.match(r"     r\d+ ", l)]
             check("200x60: 20 lines of output, tabs resolved, each cut with an ellipsis", len(outs) == 20 and all(len(l) <= 200 and l.endswith("…") and "\t" not in l for l in outs), (len(outs), outs[:2]))
-            check("60 rows: a diff of 15 lines is whole", sum(l.startswith("  - old") for l in text) == 14 and "  + new" in text, [l for l in text if l.startswith("  -")])
+            check("60 rows: a diff of 15 lines is whole", sum(bool(re.match(r" +\d+ - old", l)) for l in text) == 14 and "      1 + new" in [l.rstrip() for l in text], [l for l in text if " - old" in l])
             said = [l.rstrip() for l in text if "word" in l]
-            check("inline, 200 columns: prose breaks between words at 100, none lost", " ".join(" ".join(said).split()) == prose + " \u2022 " + prose
-                  and 90 < max(map(len, said)) <= 100 and said[-1].startswith("  word"), said)
+            check("inline, 200 columns: prose breaks between words at 100, none lost", " ".join(" ".join(said).split()) == "\u25cf " + prose + " \u2022 " + prose
+                  and 90 < max(map(len, said)) <= 103 and said[-1].startswith("     word"), said)
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         srv_w.kill()
@@ -3067,7 +3191,7 @@ def running_view():
     text = raw.decode("utf-8", "replace")
     check("running command: a key printed in two halves never reaches the terminal", not any(key[i:i + 8] in text for i in range(4, len(key) - 8)) and "[REDACTED] loaded" in "\n".join(sum(seen, [])), [r for r in seen if "token" in "".join(r)])
     check("running command: its escape codes never reach the terminal from the live area", all("evil" not in l and "\x1b" not in l for r in seen for l in r), seen[-3:])
-    check("running command: the finished output takes the place of the live rows", not any(l.startswith("  │ ") or l.startswith("⋯") for l in scr.lines) and any(l == "  finished" for l in scr.lines), scr.lines[-15:])
+    check("running command: the finished output takes the place of the live rows", not any(l.startswith("  │ ") or l.startswith("⋯") for l in scr.lines) and any(re.fullmatch(r" ✓ run +bash slow\.sh +44 lines +\d\.\ds", l) for l in scr.lines), scr.lines[-15:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_p.kill()
@@ -3081,7 +3205,7 @@ def forming_view():
     d = tempfile.mkdtemp()
     body = "x" * 12000
     sp9 = os.path.join(d, "s.json")
-    json.dump([{"reasoning": "plan the page", "tool_calls": [{"name": "write", "arguments": {"path": "big.html", "content": body}}], "pace": 0.0012},
+    json.dump([{"reasoning": "plan the page. " * 400, "tool_calls": [{"name": "write", "arguments": {"path": "big.html", "content": body}}], "pace": 0.0012},
                {"content": "formed ok"}], open(sp9, "w"))
     srv9 = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp9], stdout=subprocess.PIPE)
     port9 = srv9.stdout.readline().decode().strip()
@@ -3103,7 +3227,7 @@ def forming_view():
             out += os.read(f9, 65536)
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
     check("forming tool call: name and size on the live line", re.search(rb"\xc2\xb7 write \d+ KB", plain) is not None, plain[-300:])
-    check("forming tool call: reasoning folded before it", plain.find("∴ thought".encode()) != -1 and plain.find("∴ thought".encode()) < plain.find(b"\xc2\xb7 write"), plain[:300])
+    check("forming tool call: reasoning folded before it", -1 < plain.find(" · thought  ".encode()) < plain.find(b"\xc2\xb7 write"), plain[:300])
     check("forming tool call: the call still runs", os.path.exists(os.path.join(d, "big.html")) and b"formed ok" in out, plain[-200:])
     os.kill(p9, signal.SIGKILL)
     os.waitpid(p9, 0)
@@ -3159,10 +3283,10 @@ def full_screen():
     check("--full: status line on the last row", re.search(rb"\x1b\[24;1H\x1b\[0m\x1b\[[0-9;]*mfake-model", out[0]) is not None, out[0][-300:])
     out[0] = b""
     os.write(f7, b"hi\r")
-    check("--full: reply drawn in the view", until("short reply") and until(" step"), out[0][-300:])
+    check("--full: reply drawn in the view", until("short reply") and until("── "), out[0][-300:])
     out[0] = b""
     os.write(f7, b"long one\r")
-    until(" step")
+    until("── ")
     time.sleep(0.3)
     out[0] = b""
     os.write(f7, b"\x1b[5~")
@@ -3828,7 +3952,7 @@ def prompt_commands():
         u = last_user()
         check("/review is built in; the words after it are added", u.startswith("Review the changes in this repository") and u.endswith("Do not change any files.\nfocus on the parser"), u[-200:])
         def turn_over():  # the status line follows the reply
-            until(" step", 10)
+            until("── ", 10)
             time.sleep(0.3)
 
         turn_over()
@@ -3838,7 +3962,7 @@ def prompt_commands():
         until("on it", 10)
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/init: one line says what it does before the request",
-              re.search(r"› /init\r*\n/init \u00b7 write AGENTS\.md \(creates it\) \u00b7 /expand shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
+              re.search(r"› /init\r*\n\r*\n   /init \u00b7 write AGENTS\.md \(creates it\) \u00b7 /expand shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
         check("/init still sends its prompt", len(open(lg).readlines()) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
         turn_over()
         out[0] = b""
@@ -4106,7 +4230,7 @@ def prefix_diff_title():
         out[0] = b""
         os.write(f, b"again\r")
         until("second ok")
-        check("p: the same prefix runs without asking", b"allow?" not in out[0] and b"\xe2\x96\xb8 bash" in out[0], out[0][-300:])
+        check("p: the same prefix runs without asking", b"allow?" not in out[0] and re.search(rb"\xe2\x9c\x93\S+ run      \S+echo two", out[0]), out[0][-300:])
         out[0] = b""
         os.write(f, b"chain\r")
         check("a chained command with that prefix still asks", until("allow?"), out[0][-300:])
@@ -4350,7 +4474,7 @@ def pastes():
                     s.idle(0.02)
                 if len(s.reqs()) <= n:
                     return None
-                s.until(" step", 3)
+                s.until("── ", 3)
                 s.idle(0.05)
                 return s.users()[-1]
 
@@ -4486,7 +4610,7 @@ def pastes():
     check("paste: at an approval question it allows nothing", not s.has("ran-it") and b"allowed" not in s.out, s.out[-200:])
     s.send(b"y")
     check("paste: a key pressed after it still answers", s.until("allowed", 3) and s.until("ack", 3) and s.has("ran-it"), s.out[-200:])
-    s.until(" step", 3)
+    s.until("── ", 3)
     s.idle(0.2)
     check("paste: text pasted at the question is in the prompt afterwards, unsent", len(s.reqs()) == 2 and s.enter() == "0123456789yes, all of it\npleaseyes please\na\n split\ny", repr(s.users()[-1:]))
     s.close()
@@ -4691,7 +4815,7 @@ def interrupts():
     started = started and running(1) == "1" and running(2) == "1"
     out[0] = b""
     os.write(f9, b"\x03")
-    got = until("interrupted", 4)
+    got = until("stopped", 4)
     time.sleep(0.3)
     check("Ctrl-C ends the command, not the background job", started and got and running(2) == "0" and running(1) == "1", (started, got, running(1), running(2), out[0][-200:]))
     close()
@@ -4712,10 +4836,10 @@ def interrupts():
             lost += 1
             break
         os.write(f9, b"\x03")
-        if not until("interrupted", 2):
+        if not until("stopped", 2):
             lost += 1
             break  # the session is stuck behind the command
-        out[0] = out[0][out[0].index(b"interrupted"):]
+        out[0] = out[0][out[0].index(b"stopped"):]
         if not until("\x1b]2;proj \u00b7 awl\x07", 2):  # idle again: the title without a mark
             lost += 1
             break
@@ -4854,7 +4978,7 @@ def approvals():
             check(tag + "a long command is shown to its end at %d columns" % size[1], t.ask() and t.shown() == long, t.shown()[-200:])
             t.close()
         t = Term([bash("echo short")], args)
-        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "" and any("▸ bash echo short" in l for l in t.screen()), t.screen()[-8:])
+        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "" and sum("echo short" in l for l in t.screen() if "?" in l) == 1, t.screen()[-8:])
         t.close()
 
         t = Term([bash(hostile)], args)
@@ -4870,7 +4994,7 @@ def approvals():
         wide = "echo " + "\u6f22" * 90 + "; touch hidden-tail"
         t = Term([bash(wide)], args, (24, 60))
         cells = lambda l: sum(2 if c == "\u6f22" else 1 for c in l)
-        check(tag + "two-column characters do not push text past the edge", t.ask() and t.shown() == wide and max(cells(l) for l in t.screen() if re.match("  [│┊]", l)) <= 60, t.screen()[-8:])
+        check(tag + "two-column characters do not push text past the edge", t.ask() and t.shown() == wide and max(cells(l) for l in t.screen() if re.match(" +[│┊]", l)) <= 60, t.screen()[-8:])
         t.close()
 
         t = Term([bash(script)], args, (24, 80))
@@ -4897,7 +5021,7 @@ def approvals():
 
         big = "\n".join("new %d" % i for i in range(40))
         t = Term([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old", "new_string": big}}]}], args, (40, 100), {"g.txt": "old\n"})
-        check(tag + "a cut diff says how much is missing before the question", t.ask() and any("21 more changed lines" in l for l in t.screen()), t.screen()[-8:])
+        check(tag + "a cut diff says how much is missing before the question", t.ask() and any("21 more rows not shown" in l for l in t.screen()), t.screen()[-8:])
         t.close()
 
         edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "AGENTS.md", "old_string": "a", "new_string": "b"}}]}
@@ -5084,10 +5208,10 @@ def view_while_busy():
         # the turn ended: the view shows this session idle again, the request done, and no reply line printed under it
         check(tag + "the stream completes while the view is open", t.until("this session \u00b7", 6) and len(t.reqs()) == 1, csi.sub(b"", t.out)[-300:])
         t.idle(0.5)
-        check(tag + "the view stays up after the turn, its output held", b"\x1b[?1049l" not in t.out and b"line 29 of the reply\r\n" not in t.out and b" step" not in t.out, t.out[-200:])
+        check(tag + "the view stays up after the turn, its output held", b"\x1b[?1049l" not in t.out and b"line 29 of the reply\r\n" not in t.out and "── ".encode() not in t.out, t.out[-200:])
         t.out = b""
         t.send(b"\x1b")
-        t.until(" step", 3)
+        t.until("── ", 3)
         t.idle(0.4)
         if args:
             check(tag + "leaving the view shows the finished reply", "line 29 of the reply" in "".join(t.lines(t.out)) and b"interrupted" not in t.out, t.lines(t.out)[-3:])
@@ -5105,11 +5229,11 @@ def view_while_busy():
     t.until("this session \u00b7", 6)
     t.idle(0.3)
     t.send(b"\x1b")
-    t.until(" step", 3)
+    t.until("── ", 3)
     t.idle(0.3)
     main = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", t.out, flags=re.S)  # the main screen: without the view
     got = [l for l in t.lines(main) if "of the reply" in l]
-    check("← while busy: leaving the view shows the finished reply intact", got == want, got[:3] + ["..."] + got[-3:])
+    check("← while busy: leaving the view shows the finished reply intact", [l[3:] for l in got] == want, got[:3] + ["..."] + got[-3:])
     t.close()
 
     # ← with text typed ahead moves the cursor in it, as before; it does not open the view
@@ -5120,7 +5244,7 @@ def view_while_busy():
     t.send(b"ab")
     t.idle(0.1)
     t.send(b"\x1b[D")
-    t.until(" step", 4)
+    t.until("── ", 4)
     t.idle(0.3)
     opened = b"agents & sessions" in t.out
     t.send(b"Y\r")
@@ -5152,7 +5276,7 @@ def view_while_busy():
         check(tag + "keys meant for the view do not answer it, nor stop it", not t.has("ran-it") and b"allowed" not in t.out and b"stopped" not in t.out and b"mode is now auto" not in t.out, csi.sub(b"", t.out)[-300:])
         t.idle(0.6)
         t.send(b"y")
-        check(tag + "a y after a second without keys answers", t.until("allowed", 3) and t.until("2 steps", 4) and t.has("ran-it"), csi.sub(b"", t.out)[-300:])
+        check(tag + "a y after a second without keys answers", t.until("allowed", 3) and t.until("── ", 4) and t.has("ran-it"), csi.sub(b"", t.out)[-300:])
         t.close()
 
 

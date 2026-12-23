@@ -1,0 +1,471 @@
+//! A change to a file as rows: line number, sign, code. The old and the new text are compared whole, so the
+//! numbers are the file's own and what lies between two places is counted. `-` and `+` rows have a tint as wide
+//! as the widest of them, and in a pair of them the words that differ a stronger one. The caller has put both
+//! texts through the credential scan.
+const std = @import("std");
+const Buf = @import("buf.zig").Buf;
+const fit = @import("fit.zig");
+const lex = @import("lex.zig");
+const look = @import("look.zig");
+
+pub const Opts = struct {
+    path: []const u8 = "", // for its language
+    context: usize = 1, // unchanged rows around a change
+    rows: usize = std.math.maxInt(usize), // at most this many
+    cols: usize = 100, // the window's
+    whole: bool = false, // a long line goes on in the next row instead of ending in "…"
+    fill: bool = false, // spaces, not an erase, fill a tint (full screen draws its rows itself)
+    first: usize = 1, // the number of the texts' first line
+    color: bool = true,
+};
+pub const Facts = struct { plus: usize = 0, minus: usize = 0, places: usize = 0, hidden: usize = 0 };
+
+const Kind = enum(u8) { same, del, add };
+const Op = struct { kind: Kind, a: u32, b: u32 }; // the line in the old and in the new text
+const Lines = struct {
+    s: []const u8,
+    at: []align(1) const u32,
+    fn n(l: Lines) usize {
+        return l.at.len - 1;
+    }
+    fn get(l: Lines, i: usize) []const u8 {
+        const x = l.s[l.at[i]..l.at[i + 1]];
+        return std.mem.trimEnd(u8, x, "\r\n");
+    }
+};
+
+fn split(s: []const u8, b: *Buf) Lines {
+    var i: usize = 0;
+    b.add(std.mem.asBytes(&@as(u32, 0)));
+    while (i < s.len) {
+        i = if (std.mem.indexOfScalarPos(u8, s, i, '\n')) |e| e + 1 else s.len;
+        b.add(std.mem.asBytes(&@as(u32, @intCast(i))));
+    }
+    return .{ .s = s, .at = @as([*]align(1) const u32, @ptrCast(b.items().ptr))[0 .. b.len / 4] };
+}
+
+const most = 128; // lines of one place that are aligned; more: the old ones, then the new
+const reach = 400; // how far two texts are searched for the lines where they agree again
+var table: [most + 1][most + 1]u8 = undefined;
+
+const Walk = struct {
+    x: Lines,
+    y: Lines,
+    ops: *Buf,
+
+    fn op(w: *Walk, k: Kind, a: usize, b: usize) void {
+        w.ops.add(std.mem.asBytes(&Op{ .kind = k, .a = @intCast(a), .b = @intCast(b) }));
+    }
+    fn eq(w: *const Walk, i: usize, j: usize) bool {
+        return std.mem.eql(u8, w.x.get(i), w.y.get(j));
+    }
+
+    fn run(w: *Walk) void {
+        var i: usize = 0;
+        var j: usize = 0;
+        while (true) {
+            while (i < w.x.n() and j < w.y.n() and w.eq(i, j)) : ({
+                i += 1;
+                j += 1;
+            }) w.op(.same, i, j);
+            if (i == w.x.n() and j == w.y.n()) return;
+            const e = w.agree(i, j);
+            w.place(i, e[0], j, e[1]);
+            i = e[0];
+            j = e[1];
+        }
+    }
+
+    /// Where the two go on alike after a difference at i, j: the nearest three equal lines, or both ends.
+    fn agree(w: *const Walk, i: usize, j: usize) [2]usize {
+        const nx = w.x.n();
+        const ny = w.y.n();
+        var d: usize = 1;
+        while (d <= reach) : (d += 1) {
+            var k: usize = 0;
+            while (k <= d) : (k += 1) {
+                const a = i + k;
+                const b = j + d - k;
+                if (a > nx or b > ny) continue;
+                var m: usize = 0;
+                while (m < 3 and a + m < nx and b + m < ny and w.eq(a + m, b + m)) m += 1;
+                if (m == 3 or (a + m == nx and b + m == ny)) return .{ a, b };
+            }
+        }
+        var suf: usize = 0; // too far apart: up to what both end with
+        while (suf < nx - i and suf < ny - j and w.eq(nx - 1 - suf, ny - 1 - suf)) suf += 1;
+        return .{ nx - suf, ny - suf };
+    }
+
+    /// One place: the longest common lines in it stay.
+    fn place(w: *Walk, a0: usize, a1: usize, b0: usize, b1: usize) void {
+        const n = a1 - a0;
+        const m = b1 - b0;
+        if (n > most or m > most) {
+            for (a0..a1) |i| w.op(.del, i, b0);
+            for (b0..b1) |j| w.op(.add, a1, j);
+            return;
+        }
+        var i = n + 1;
+        while (i > 0) {
+            i -= 1;
+            var j = m + 1;
+            while (j > 0) {
+                j -= 1;
+                table[i][j] = if (i == n or j == m) 0 else if (w.eq(a0 + i, b0 + j)) table[i + 1][j + 1] + 1 else @max(table[i + 1][j], table[i][j + 1]);
+            }
+        }
+        i = 0;
+        var j: usize = 0;
+        while (i < n or j < m) {
+            if (i < n and j < m and w.eq(a0 + i, b0 + j)) {
+                w.op(.same, a0 + i, b0 + j);
+                i += 1;
+                j += 1;
+            } else if (j == m or (i < n and table[i + 1][j] >= table[i][j + 1])) {
+                w.op(.del, a0 + i, b0 + j);
+                i += 1;
+            } else {
+                w.op(.add, a0 + i, b0 + j);
+                j += 1;
+            }
+        }
+    }
+};
+
+// ---- the words that differ in two lines ----
+
+const Mask = std.StaticBitSet(1024); // bytes of a line; past them nothing is marked
+const Token = struct { a: u16, b: u16 };
+
+fn tokens(s: []const u8, out: *[96]Token) []Token {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len and n < out.len) : (n += 1) {
+        const a = i;
+        const w = part(s[i]);
+        i += 1;
+        while (w != 0 and i < s.len and part(s[i]) == w) i += 1;
+        out[n] = .{ .a = @intCast(a), .b = @intCast(i) };
+    }
+    return out[0..n];
+}
+fn part(c: u8) u8 {
+    return if (std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80) 1 else if (c == ' ') 2 else 0;
+}
+
+/// Marks what differs. False: the two are too unlike for that to say anything.
+fn words(x: []const u8, y: []const u8, mx: *Mask, my: *Mask) bool {
+    if (x.len > 1024 or y.len > 1024) return false;
+    var tx: [96]Token = undefined;
+    var ty: [96]Token = undefined;
+    const p = tokens(x, &tx);
+    const q = tokens(y, &ty);
+    if (p.len == tx.len or q.len == ty.len) return false;
+    const eq = struct {
+        fn f(s: []const u8, a: Token, t: []const u8, b: Token) bool {
+            return std.mem.eql(u8, s[a.a..a.b], t[b.a..b.b]);
+        }
+    }.f;
+    var i = p.len + 1;
+    while (i > 0) {
+        i -= 1;
+        var j = q.len + 1;
+        while (j > 0) {
+            j -= 1;
+            table[i][j] = if (i == p.len or j == q.len) 0 else if (eq(x, p[i], y, q[j])) table[i + 1][j + 1] + 1 else @max(table[i + 1][j], table[i][j + 1]);
+        }
+    }
+    mx.* = Mask.initEmpty();
+    my.* = Mask.initEmpty();
+    var kept: usize = 0;
+    i = 0;
+    var j: usize = 0;
+    while (i < p.len or j < q.len) {
+        if (i < p.len and j < q.len and eq(x, p[i], y, q[j])) {
+            if (x[p[i].a] != ' ') kept += p[i].b - p[i].a;
+            i += 1;
+            j += 1;
+        } else if (j == q.len or (i < p.len and table[i + 1][j] >= table[i][j + 1])) {
+            mx.setRangeValue(.{ .start = p[i].a, .end = p[i].b }, true);
+            i += 1;
+        } else {
+            my.setRangeValue(.{ .start = q[j].a, .end = q[j].b }, true);
+            j += 1;
+        }
+    }
+    join(x, mx);
+    join(y, my);
+    mx.setRangeValue(.{ .start = 0, .end = std.mem.indexOfNone(u8, x, " \t") orelse x.len }, false); // how far a line is indented shows
+    my.setRangeValue(.{ .start = 0, .end = std.mem.indexOfNone(u8, y, " \t") orelse y.len }, false);
+    return kept * 10 >= 4 * @min(solid(x), solid(y)) and kept > 0;
+}
+/// A space between two marked words is marked too.
+fn join(s: []const u8, m: *Mask) void {
+    var i: usize = 1;
+    while (i < s.len) : (i += 1) {
+        const a = i;
+        while (i < s.len and s[i] == ' ' and !m.isSet(i)) i += 1;
+        if (i > a and i < s.len and m.isSet(i) and m.isSet(a - 1)) m.setRangeValue(.{ .start = a, .end = i }, true);
+    }
+}
+fn solid(s: []const u8) usize {
+    var n: usize = 0;
+    for (s) |c| n += @intFromBool(c != ' ' and c != '\t');
+    return n;
+}
+
+// ---- drawing ----
+
+const margin = 3; // columns before the numbers
+
+/// A line of code in `b`: at most `w` columns, "…" where it was cut. `kinds` false: no colours of its own.
+/// Returns the bytes shown and the columns they took.
+pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, base: look.Role, tint: look.Tint, mark: ?*const Mask, cut: bool, color: bool) [2]usize {
+    var i: usize = 0;
+    var col: usize = 0;
+    var tok_end: usize = 0;
+    var kind: lex.Kind = .plain;
+    var role = base;
+    var t = tint;
+    if (color) b.add(look.on(role, t, .{}));
+    var keep: [2]usize = .{ b.len, 0 }; // where "…" goes
+    var full: ?usize = null; // the bytes shown, once the row is full
+    while (i < s.len) {
+        if (i == tok_end) {
+            tok_end = i + lex.next(s[i..], lang, st, &kind);
+            if (full != null) { // only for the state it leaves
+                i = tok_end;
+                continue;
+            }
+        }
+        const p = fit.piece(s, i, col, false);
+        if (col + p.cols > w and col > 0) {
+            if (cut) {
+                b.truncate(keep[0]);
+                b.add("…");
+                col = keep[1] + 1;
+            }
+            full = i;
+            i = tok_end;
+            continue;
+        }
+        const r2: look.Role = switch (kind) {
+            .plain => base,
+            inline else => |k| @field(look.Role, @tagName(k)),
+        };
+        const t2 = if (mark) |m| (if (i < 1024 and m.isSet(i)) @as(look.Tint, if (tint == .add) .add_word else .del_word) else tint) else tint;
+        if (color and (r2 != role or t2 != t)) b.add(look.on(r2, t2, .{}));
+        role = r2;
+        t = t2;
+        b.add(p.show orelse s[i .. i + p.len]);
+        col += p.cols;
+        i += p.len;
+        if (col < w) keep = .{ b.len, col };
+    }
+    return .{ full orelse s.len, col };
+}
+
+fn number(b: *Buf, n: ?usize, w: usize) void {
+    var nb: [24]u8 = undefined;
+    const s = if (n) |x| std.fmt.bufPrint(&nb, "{d}", .{x}) catch "" else "";
+    for (0..w -| s.len) |_| b.byte(' ');
+    b.add(s);
+}
+
+/// The rows of `new` as a file of its own, or of what differs between `old` and `new`, in `b`.
+pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
+    var xb = Buf.init((std.mem.count(u8, old, "\n") + 2) * 4);
+    defer xb.free();
+    var yb = Buf.init((std.mem.count(u8, new, "\n") + 2) * 4);
+    defer yb.free();
+    const x = split(old, &xb);
+    const y = split(new, &yb);
+    var ob = Buf.init((x.n() + y.n() + 1) * @sizeOf(Op));
+    defer ob.free();
+    var w = Walk{ .x = x, .y = y, .ops = &ob };
+    w.run();
+    const ops = @as([*]align(1) const Op, @ptrCast(ob.items().ptr))[0 .. ob.len / @sizeOf(Op)];
+    var f = Facts{};
+    // which rows show: a change, and what is near one (no blank line at the edge of it, in the short form)
+    var vb = Buf.init(ops.len + 1);
+    defer vb.free();
+    const show = vb.extend(ops.len);
+    @memset(show, 0);
+    var same: usize = 3; // unchanged rows since the last change
+    var total: usize = 0;
+    for (ops, 0..) |op, i| {
+        f.plus += @intFromBool(op.kind == .add);
+        f.minus += @intFromBool(op.kind == .del);
+        if (op.kind == .same) {
+            same += 1;
+            continue;
+        }
+        f.places += @intFromBool(same > 2);
+        if (same == 1 and i > 0) show[i - 1] = 1;
+        same = 0;
+        for (i -| o.context..@min(i + o.context + 1, ops.len)) |k| {
+            if (ops[k].kind != .same or o.context != 1 or std.mem.trim(u8, y.get(ops[k].b), " \t").len > 0) show[k] = 1;
+        }
+    }
+    for (show) |v| total += v;
+    const limit = if (total <= o.rows +| 4 and o.rows > 0) total else o.rows; // a cut that saves little is none
+    const fresh = old.len == 0;
+    var nw: usize = 4;
+    var top = o.first + @max(x.n(), y.n());
+    while (top >= 10000) : (top /= 10) nw += 1;
+    const at = margin + nw + 3; // number, a space, the sign, a space
+    const room = @max(o.cols -| at, 10);
+    // the widest `-` or `+` row that will show gives the tint its width
+    var widest: usize = 60;
+    var rows: usize = 0;
+    for (ops, 0..) |op, i| {
+        if (show[i] == 0) continue;
+        rows += 1;
+        if (rows > limit) break;
+        if (op.kind != .same) widest = @max(widest, at + fit.cols(if (op.kind == .del) x.get(op.a) else y.get(op.b)) + 1);
+    }
+    widest = @min(widest, @max(o.cols, 1));
+
+    const lang = lex.langOf(o.path);
+    var sx = lex.State{};
+    var sy = lex.State{};
+    var mx: [2]Mask = undefined; // the marks of a `-` row and of the `+` row that belongs to it
+    const Pair = struct { del: usize, add: usize };
+    var pairs: [most]Pair = undefined;
+    var np: usize = 0;
+    var pair_end: usize = 0;
+    var i: usize = 0;
+    rows = 0;
+    var gap: usize = 0;
+    while (i < ops.len) : (i += 1) {
+        const op = ops[i];
+        const l = if (op.kind == .del) x.get(op.a) else y.get(op.b);
+        if (show[i] == 0 or rows >= limit) {
+            if (show[i] != 0) f.hidden += 1 else gap += 1;
+            if (op.kind != .add) lex.skip(x.get(op.a), lang, &sx);
+            if (op.kind != .del) lex.skip(l, lang, &sy);
+            continue;
+        }
+        if (gap > 0 and rows > 0) {
+            if (o.color) b.add(look.on(.quiet, .none, .{}));
+            for (0..margin + nw - 1) |_| b.byte(' ');
+            b.print("⋯   {d} unchanged line{s}{s}\n", .{ gap, if (gap == 1) "" else "s", if (o.color) "\x1b[0m" else "" });
+        }
+        gap = 0;
+        rows += 1;
+        if (op.kind != .same and i >= pair_end) { // a run of changes begins: which rows of it belong together
+            np = 0;
+            pair_end = i;
+            while (pair_end < ops.len and ops[pair_end].kind != .same) pair_end += 1;
+            var a = i;
+            for (i..pair_end) |d| if (ops[d].kind == .del) {
+                var k = @max(a, d + 1);
+                while (k < @min(pair_end, d + 64) and np < pairs.len) : (k += 1) if (ops[k].kind == .add and words(x.get(ops[d].a), y.get(ops[k].b), &mx[0], &mx[1])) {
+                    pairs[np] = .{ .del = d, .add = k };
+                    np += 1;
+                    a = k + 1;
+                    break;
+                };
+            };
+        }
+        var mark: ?*const Mask = null;
+        for (pairs[0..np]) |p| if (op.kind != .same and (p.del == i or p.add == i)) {
+            _ = words(x.get(ops[p.del].a), y.get(ops[p.add].b), &mx[0], &mx[1]);
+            mark = &mx[@intFromBool(p.add == i)];
+        };
+        const tint: look.Tint = if (fresh) .none else switch (op.kind) {
+            .same => .none,
+            .del => .del,
+            .add => .add,
+        };
+        var rest = l;
+        var first = true;
+        var st = if (op.kind == .del) sx else sy;
+        while (first or rest.len > 0) {
+            for (0..margin) |_| b.byte(' ');
+            if (o.color) b.add(look.on(if (op.kind == .del) .bad else if (op.kind == .add and !fresh) .ok else .quiet, tint, .{}));
+            number(b, if (!first) null else o.first + @as(usize, if (op.kind == .del) op.a else op.b), nw);
+            b.add(if (!first or op.kind == .same or fresh) "   " else if (op.kind == .del) " - " else " + ");
+            const got = code(b, rest, room, lang, &st, .text, tint, if (first) mark else null, !o.whole, o.color);
+            if (look.tinted(tint) and o.color) {
+                const left = widest -| (at + got[1]);
+                if (left > 0) {
+                    b.add(look.on(.text, tint, .{}));
+                    if (o.fill) {
+                        for (0..left) |_| b.byte(' ');
+                    } else b.print("\x1b[{d}X", .{left});
+                }
+            }
+            b.add(if (o.color) "\x1b[0m\n" else "\n");
+            first = false;
+            rest = if (o.whole) rest[got[0]..] else "";
+        }
+        if (op.kind != .add) if (op.kind == .del) {
+            sx = st;
+        } else lex.skip(x.get(op.a), lang, &sx);
+        if (op.kind != .del) sy = st;
+    }
+    return f;
+}
+
+const tt = std.testing;
+fn bare(b: *Buf, old: []const u8, new: []const u8, o: Opts) !Facts {
+    b.truncate(0);
+    return draw(b, old, new, o);
+}
+
+test "numbers of both sides, what lies between, one row around a change" {
+    var b = Buf.init(1 << 16);
+    defer b.free();
+    const f = try bare(&b, "a\nb\nc\nd\ne\nf\ng\nh\ni\n", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\n", .{ .color = false });
+    try tt.expectEqualStrings(
+        \\      1   a
+        \\      2 - b
+        \\      2 + B
+        \\      3   c
+        \\      ⋯   5 unchanged lines
+        \\      9   i
+        \\     10 + j
+        \\
+    , b.items());
+    try tt.expectEqual(Facts{ .plus = 2, .minus = 1, .places = 2 }, f);
+}
+
+test "cut at its rows; a new file has no signs; long, wide and tabbed lines" {
+    var b = Buf.init(1 << 16);
+    defer b.free();
+    var f = try bare(&b, "", "one\ntwo\n" ++ "x\n" ** 6, .{ .rows = 2, .color = false });
+    try tt.expectEqualStrings("      1   one\n      2   two\n", b.items());
+    try tt.expectEqual(@as(usize, 6), f.hidden);
+    f = try bare(&b, "x\n", "\tab漢字漢字漢字\n", .{ .cols = 24, .color = false });
+    try tt.expectEqualStrings("      1 - x\n      1 +         ab漢…\n", b.items());
+    f = try bare(&b, "x\n", "y" ** 40 ++ "\n", .{ .cols = 30, .whole = true, .color = false });
+    try tt.expectEqualStrings("      1 - x\n      1 + " ++ "y" ** 20 ++ "\n          " ++ "y" ** 20 ++ "\n", b.items());
+    f = try bare(&b, "same\n" ** 3000 ++ "old\n" ++ "same\n" ** 3000, "same\n" ** 3000 ++ "new\n" ++ "same\n" ** 3000, .{ .context = 0, .color = false });
+    try tt.expectEqualStrings("   3001 - old\n   3001 + new\n", b.items());
+}
+
+test "tints: each row of a block as wide as its widest, none wider than the window; changed words stronger" {
+    var b = Buf.init(1 << 16);
+    defer b.free();
+    look.pretend(.{ 26, 27, 38 }, .{ 169, 177, 214 });
+    defer look.pretend(null, .{ 200, 200, 200 });
+    const old = "def slug(text):\n    text = fold(text).replace(' ', '-')\n    return text\n";
+    const new = "def slug(text):\n    text = '-'.join(fold(text).split())\n    return KEEP.sub('', text)[:limit].rstrip('-') + '漢字漢字' * 3\n";
+    for ([_]usize{ 50, 70, 200 }) |cols| {
+        _ = try bare(&b, old, new, .{ .path = "a.py", .cols = cols });
+        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, b.items(), "\n"), '\n');
+        var width: ?usize = null;
+        while (it.next()) |l| {
+            if (std.mem.indexOf(u8, l, ";48;2;") == null) continue;
+            var c = @import("ui.zig").cellsOf(l);
+            if (std.mem.lastIndexOfScalar(u8, l, 'X')) |e| c += try std.fmt.parseInt(usize, l[std.mem.lastIndexOfScalar(u8, l[0..e], '[').? + 1 .. e], 10);
+            if (width) |k| try tt.expectEqual(k, c);
+            width = c;
+            try tt.expect(c <= cols and c >= @min(cols, 60) - 1);
+        }
+    }
+    const strong = look.on(.string, .add_word, .{});
+    try tt.expect(std.mem.indexOf(u8, b.items(), strong) != null);
+}

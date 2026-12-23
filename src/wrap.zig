@@ -23,7 +23,7 @@ pub fn marker(word: []const u8) Mark {
     }
     const w = b[0..n];
     if (std.mem.eql(u8, w, "│")) return .bar;
-    for ([_][]const u8{ "•", "○", "✓", "·", "›", "-", "*", "+" }) |m| if (std.mem.eql(u8, w, m)) return .item;
+    for ([_][]const u8{ "•", "○", "✓", "·", "›", "●", "✗", "!", "-", "*", "+" }) |m| if (std.mem.eql(u8, w, m)) return .item;
     if (n < 2 or n > 4 or (w[n - 1] != '.' and w[n - 1] != ')')) return .none;
     for (w[0 .. n - 1]) |c| if (!std.ascii.isDigit(c)) return .none;
     return .item;
@@ -148,10 +148,10 @@ pub const Wrap = struct {
 
     fn space(x: *Wrap) void {
         if (x.first and x.cols > 0) {
-            x.first = false;
             const m = marker(x.word[0..x.n]);
-            const at = x.gap + (if (m == .none) 0 else x.cols + 1);
-            if (x.col == 0 and at * 2 < x.w) {
+            x.first = x.col == 0 and std.mem.indexOf(u8, x.word[0..x.n], "●") != null; // the reply's mark: a list item may follow it
+            const at = x.col + x.gap + (if (m == .none) 0 else x.cols + 1);
+            if ((x.col == 0 or m != .none) and at * 2 < x.w) {
                 x.hang = at;
                 x.quote = m == .bar;
             }

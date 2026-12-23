@@ -6,9 +6,9 @@ const screen = @import("screen.zig");
 const Buf = @import("buf.zig").Buf;
 
 /// One piece of `s` at `i`: how many bytes, how many columns, and what to show for it (null: as it is).
-const Piece = struct { len: usize, cols: usize, show: ?[]const u8 = null };
+pub const Piece = struct { len: usize, cols: usize, show: ?[]const u8 = null };
 
-fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
+pub fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
     const c = s[i];
     const n = if (drop) escape(s, i) else 0;
     if (n > 0) return .{ .len = n, .cols = 0, .show = "" };

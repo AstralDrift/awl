@@ -6,6 +6,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A new look for what awl prints. Every call is one row: a mark, what it did, to what, what came of it, its time.
+  A failure adds the lines that say why, a change its diff with the file's line numbers, the changed words marked and
+  tints that fit your terminal's background (asked once; without an answer, or with 16 colors, signs and the
+  terminal's own colors; with `NO_COLOR` signs only). Code in diffs and replies is colored. A command that worked no
+  longer shows the end of its output: `/expand` does, and `/expand N` an earlier one.
+- A question about a new file or an overwrite shows the file's diff, not only its number of lines.
 - Every context reset keeps the user's newest message and the checklist. From the second reset
   on both were lost, so a resumed or interactive session went on with only its first prompt.
   A message that starts with `[Context reset:` is kept too, notes awl writes itself no longer

@@ -512,10 +512,14 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
         if (outside(path, out)) return r;
         if (try guarded(name, path, out)) return r;
+        const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
+        defer if (was) |m| m.deinit();
+        if (mode == .ask or mode == .plan) ui.diff(path, if (was) |m| m.bytes else null, content, true); // shown before asking (or refusing)
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
         if (r.ok) files_changed.note(path);
+        if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
     } else if (eq(u8, name, "edit")) {
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
@@ -543,23 +547,19 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (n == 0) return badArgs(out, name, args, &r);
         if (p.replace_all and n == 1) {
             sum(&r, name, "{s} (all)", .{path});
-            const preview = mode == .ask or mode == .plan;
-            if (preview) ui.diff(pairs[0].old, pairs[0].new);
+            if (mode == .ask or mode == .plan) preview(path, pairs[0..1], true);
             if (!try gate(name, true, path, out)) return r;
             save(path);
             r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
             if (r.ok) files_changed.note(path);
-            if (r.ok and !preview) ui.diff(pairs[0].old, pairs[0].new);
             return r;
         }
         if (n == 1) sum(&r, name, "{s}", .{path}) else sum(&r, name, "{s} ({d} changes)", .{ path, n });
-        const preview = mode == .ask or mode == .plan; // show the change before asking (or refusing)
-        if (preview) for (pairs[0..n]) |pp| ui.diff(pp.old, pp.new);
+        if (mode == .ask or mode == .plan) preview(path, pairs[0..n], false); // show the change before asking (or refusing)
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = editFile(path, pairs[0..n], out);
         if (r.ok) files_changed.note(path);
-        if (r.ok and !preview) for (pairs[0..n]) |pp| ui.diff(pp.old, pp.new);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
         var done: usize = 0;
@@ -1695,6 +1695,7 @@ fn sandboxReady(out: *Buf) bool {
 
 fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     r.ok = false;
+    if (r.summary_n == 0) ui.tool(name, "");
     verdict.status = .invalid;
     const eql = std.mem.eql;
     if (!(std.json.validate(std.heap.page_allocator, args) catch false)) {
@@ -2476,7 +2477,12 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
         pos = i + o.len;
     }
     body.add(m.bytes[pos..]);
+    if (dry) {
+        ui.diff(path, m.bytes, body.items(), true);
+        return true;
+    }
     if (!write(path, &.{body.items()}, out)) return false;
+    ui.diff(path, m.bytes, body.items(), false);
     out.print("replaced {d} occurrences in {s}", .{ count, path });
     if (count > ns) out.print(" (the first {d} shown)", .{ns});
     showChanged(body.items(), spans[0..ns], out);
@@ -2576,6 +2582,16 @@ fn editLabel(k: usize, n: usize, out: *Buf) void {
 
 /// Apply every pair to `bytes` (each matched in the original text) and write the file once.
 /// All or nothing: a missing, ambiguous or overlapping old_string writes nothing.
+/// What an edit would do, for the question before it: worked out as the edit itself does it, nothing written.
+fn preview(path: []const u8, pairs: []const Pair, all: bool) void {
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    dry = true;
+    defer dry = false;
+    _ = if (all) replaceAll(path, pairs[0].old, pairs[0].new, &o) else editFile(path, pairs, &o);
+}
+var dry = false;
+
 fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool, out: *Buf) bool {
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
@@ -2624,7 +2640,12 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     var now = Buf.init(size); // the whole new text: Buf stops adding at its size
     defer now.free();
     for (segs[0 .. ns + 1]) |x| now.add(x);
+    if (dry) {
+        ui.diff(path, bytes, now.items(), true);
+        return true;
+    }
     if (!write(path, &.{now.items()}, out)) return false;
+    ui.diff(path, bytes, now.items(), false);
     var spans: [max_edits]Span = undefined;
     var shift: isize = 0; // where each change is in the new text
     for (ord[0..pairs.len], 0..) |k, j| {

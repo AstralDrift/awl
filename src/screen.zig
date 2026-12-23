@@ -13,7 +13,7 @@ pub var on = false;
 var text = Buf.init(1 << 30); // the transcript: lines separated by '\n', SGR codes kept
 var starts = Buf.init(64 << 20); // u32 offset of each line's start
 var esc: enum { none, esc, csi, osc } = .none;
-var seq: [32]u8 = undefined;
+var seq: [96]u8 = undefined;
 var seq_n: usize = 0;
 var cr = false; // a bare '\r': what follows rewrites the line
 
@@ -29,7 +29,7 @@ var moved: isize = 0;
 
 /// The colors in force where the text goes on. A terminal keeps them over a line end; here each line stands alone,
 /// so a new line starts with them.
-var color: [64]u8 = undefined;
+var color: [128]u8 = undefined;
 var color_n: usize = 0;
 
 fn setColor(m: []const u8) void { // the parameters and the "m"
@@ -47,7 +47,7 @@ fn lineCount() usize {
 
 /// Prose is wrapped at 100 columns at most, however wide the window is; other lines at its width.
 /// ui writes the mark at the start of such a line, and the line's start has the top bit set.
-pub const prose_cols = 100;
+pub const prose_cols = 103;
 pub const prose_mark = "\x1b[=p";
 const prose_bit = 1 << 31;
 
@@ -412,7 +412,8 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
         if (from_top < fill) {
             const x = rows[from_top];
             const hang = before(x);
-            if (hang.bar) b.print("{s}│{s} ", .{ @import("ui.zig").muted(), "\x1b[0m" }) else for (0..hang.cols) |_| b.byte(' ');
+            for (0..if (hang.bar) hang.cols -| 2 else hang.cols) |_| b.byte(' ');
+            if (hang.bar) b.print("{s}│{s} ", .{ @import("ui.zig").sty(.quiet), "\x1b[0m" });
             b.add(x.r.sgr);
             drawRow(&b, x.l, x.r.a, x.r.b);
         }

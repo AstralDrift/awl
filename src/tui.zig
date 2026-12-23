@@ -49,10 +49,25 @@ pub fn restore() void {
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
+    var kb: [256]u8 = undefined; // the terminal's answers do not go to the shell
+    while (look.waiting and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break; // 0: the terminal is gone
     sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
     out("\x1b[?2004l\x1b[?1004l\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
+}
+
+const look = @import("look.zig");
+
+/// Keys, without the terminal's answers to what awl asked it at the start. An answer alone reads as one NUL byte,
+/// which is no key; 0: the terminal is gone.
+fn readKeys(b: []u8) !usize {
+    const n = try sys.read(sys.stdin, b);
+    if (n == 0) return 0;
+    const k = look.take(b, n);
+    if (k > 0) return k;
+    b[0] = 0;
+    return 1;
 }
 
 var title_on = false; // AWL_TITLE=off keeps the terminal's title
@@ -173,7 +188,7 @@ fn fullDraw() void {
             var st = d.len -| (w * 4);
             while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
             for (d[st..]) |c| b.byte(if (c == '\n') ' ' else c);
-            cursor = .{ n, 2 + colsOf(d[st..]) };
+            cursor = .{ n, indent.len + colsOf(d[st..]) };
         }
         S.cut(&b, &ends, &n);
     }
@@ -274,11 +289,13 @@ pub fn repl() u8 {
     title_on = if (sys.getenv("AWL_TITLE")) |v| !std.mem.eql(u8, v, "off") else true;
     if (title_on) out("\x1b[22;2t"); // keep the terminal's title to put back
     setMode(false); // before anything is drawn: until then the kernel turns a typed Enter into LF
+    ui.askColors();
     if (start_full) enterFull();
     welcome();
     // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
     var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
     while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
+    ui.gap(); // above the prompt
     ui.row_log = null;
     if (agent.resumed) recap();
     out("\x1b[?1004h"); // focus in/out reports
@@ -297,7 +314,6 @@ pub fn repl() u8 {
             agent.wake(note);
             wake_note.reset();
             runAgent(&ed);
-            if (screen.on) ui.raw("") else ui.write("\n");
             continue;
         }
         var text = std.mem.trim(u8, line, " \t\r\n");
@@ -335,7 +351,6 @@ pub fn repl() u8 {
         if (!from_file) attach(text, &msg);
         agent.user(msg.items());
         runAgent(&ed);
-        if (screen.on) ui.raw("") else ui.write("\n");
     }
 }
 
@@ -848,7 +863,7 @@ fn askUser() tools.Answer {
             return .cancel;
         }
         var b: [256]u8 = undefined;
-        var n = sys.read(sys.stdin, &b) catch 0;
+        var n = readKeys(&b) catch 0;
         if (n == 0) return .cancel;
         keylog(b[0..n]);
         if (sys.nowNs() < quiet_until) { // still keys aimed at the view
@@ -869,7 +884,7 @@ fn askUser() tools.Answer {
                     key(c);
                 }
                 if (!inBurst("", 60)) break;
-                n = sys.read(sys.stdin, &b) catch 0;
+                n = readKeys(&b) catch 0;
                 keylog(b[0..n]);
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
@@ -912,7 +927,7 @@ fn dropKeys() bool {
     var got = false;
     var b: [1024]u8 = undefined;
     while (http.wait(sys.stdin, 0) catch false) {
-        const n = sys.read(sys.stdin, &b) catch 0;
+        const n = readKeys(&b) catch 0;
         if (n == 0) break;
         keylog(b[0..n]);
         got = true;
@@ -941,7 +956,7 @@ fn pump() void {
     while (true) {
         var p = [1]linux.pollfd{.{ .fd = sys.stdin, .events = linux.POLL.IN, .revents = 0 }};
         if ((sys.check(linux.poll(&p, 1, 0)) catch 0) == 0) break;
-        const n = sys.read(sys.stdin, &b) catch 0;
+        const n = readKeys(&b) catch 0;
         if (n == 0) { // the terminal is gone: waits stop waking for it
             sys.key_fd = -1;
             break;
@@ -1332,8 +1347,7 @@ fn promptCommand(text: []const u8, dst: *Buf) bool {
     var lb: [32]u8 = undefined;
     const n = if (lines > 1) std.fmt.bufPrint(&lb, " · {d} lines", .{lines}) catch "" else "";
     ui.note("/{s} · {s}{s} · /expand shows the prompt", .{ name, desc.items(), n });
-    ui.last_tool.reset();
-    ui.last_tool.add(dst.items());
+    _ = ui.keepOutput(dst.items(), false, false);
     return true;
 }
 
@@ -1347,10 +1361,11 @@ fn shell(cmd: []const u8) void {
     zb.byte(0);
     var o = Buf.init(64 << 10);
     defer o.free();
+    const t0 = sys.nowNs();
     ui.tool("!", c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
     agent.withhold(&o);
-    ui.toolOutput(o.items(), ok);
+    ui.toolOutput(o.items(), ok, (sys.nowNs() - t0) / std.time.ns_per_ms);
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.print("[The user ran `{s}` in the shell:\n{s}\n]", .{ c, std.mem.trimEnd(u8, o.items()[0..@min(o.len, 16 << 10)], "\n") });
 }
@@ -1592,8 +1607,8 @@ fn command(text: []const u8) ?bool {
             enterFull();
             ui.note("full screen · PgUp/PgDn or the wheel scroll · drag copies, Shift-drag selects · /full again to leave", .{});
         }
-    } else if (eq(u8, text, "/expand")) {
-        ui.expand();
+    } else if (eq(u8, text, "/expand") or std.mem.startsWith(u8, text, "/expand ")) {
+        ui.expand(std.fmt.parseInt(usize, std.mem.trim(u8, text[7..], " "), 10) catch 0);
     } else if (eq(u8, text, "/think") or std.mem.startsWith(u8, text, "/think ")) {
         const arg = std.mem.trim(u8, text[6..], " ");
         if (eq(u8, arg, "last")) {
@@ -2163,7 +2178,7 @@ const commands = [_]Cmd{
     .{ .name = "/undo", .desc = "undo the last turn's file edits" },
     .{ .name = "/copy", .desc = "copy the last reply" },
     .{ .name = "/copy code", .desc = "copy its last code block" },
-    .{ .name = "/expand", .desc = "last output or prompt in full" },
+    .{ .name = "/expand", .arg = "[N]", .desc = "last output or prompt in full" },
     .{ .name = "/view", .arg = "[NAME]", .desc = "how much of the work shows" },
     .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
     .{ .name = "/context", .desc = "context use and files touched" },
@@ -2413,8 +2428,8 @@ fn keylog(bytes: []const u8) void {
     sys.writeAll(keylog_fd.?, keylog_buf.items()) catch {};
 }
 
-const prompt = "› ";
-const indent = "  ";
+const prompt = " › ";
+const indent = "   "; // its rows after the first; text starts in the column everything else does
 
 // Big buffers cost nothing in the binary or until touched (text_mem: see bigBuffersLazy).
 var text_mem: *[input_cap]u8 = undefined;
@@ -2483,7 +2498,7 @@ const Editor = struct {
                 self.render();
             }
             if (owlDue() != null and !modal and (sys.nowNs() -| play.?.t0) / owl_ns > play.?.was) owlTick(); // keys all the time
-            const n = sys.read(sys.stdin, self.in) catch 0;
+            const n = readKeys(self.in) catch 0;
             if (n == 0) return null;
             keylog(self.in[0..n]);
             self.in_n = n;
@@ -2568,9 +2583,7 @@ const Editor = struct {
                         continue;
                     }
                     self.cur = self.len;
-                    if (!screen.on and self.layout(sys.termCols(), 0, 0, null).rows > @max(@as(usize, sys.termRows()) -| 3, 3)) {
-                        self.showAll();
-                    } else self.leave();
+                    self.leave();
                     const t = self.text[0..self.len];
                     if (std.mem.trim(u8, t, " \n").len > 0) {
                         histPush(&self.hist, t);
@@ -3133,7 +3146,7 @@ const Editor = struct {
         self.up = false;
     }
 
-    /// Done with this prompt: redraw it without the status line, move below it.
+    /// Done with this prompt: what was typed stands in its place, as a message.
     fn leave(self: *Editor) void {
         if (screen.on) { // the message joins the conversation; the input box empties
             self.foot = false;
@@ -3141,14 +3154,12 @@ const Editor = struct {
             ui.drawNow();
             return;
         }
-        self.foot = false;
-        self.render();
-        out("\r\n");
-        self.foot = true;
-        self.up = false;
+        self.aside();
+        if (std.mem.trim(u8, self.text[0..self.len], " \n").len > 0) ui.userEcho(self.text[0..self.len]);
     }
 
     fn render(self: *Editor) void {
+        if (!self.up) ui.gap();
         if (screen.on) return fullDraw();
         const w: usize = sys.termCols();
         const foot = self.foot and statusOn();
@@ -3192,22 +3203,6 @@ const Editor = struct {
         sys.writeAll(sys.stdout, b.items()) catch {}; // not out(): the owl above it goes on
     }
 
-    /// Print the whole input as a plain block (scrolls normally), as it is sent.
-    fn showAll(self: *Editor) void {
-        var b = Buf.init(self.len * 2 + 4096);
-        defer b.free();
-        ui.sceneEnd();
-        const up = self.upNow();
-        if (up > 0) b.print("\x1b[{d}A", .{up});
-        b.add("\r\x1b[J");
-        const all = self.layout(sys.termCols(), 0, std.math.maxInt(usize), &b);
-        _ = all;
-        b.add("\r\n");
-        out(b.items());
-        self.row = 0;
-        self.up = false;
-    }
-
     const Layout = struct { rows: usize, cur_row: usize, cur_col: usize };
 
     /// The columns of the word at the start of `s`, counted no further than `max`.
@@ -3228,8 +3223,8 @@ const Editor = struct {
     /// (hi == 0 writes nothing). Returns the row count and the cursor position.
     fn layout(self: *Editor, w: usize, lo: usize, hi: usize, b: ?*Buf) Layout {
         var row: usize = 0;
-        var col: usize = 2;
-        var res = Layout{ .rows = 1, .cur_row = 0, .cur_col = 2 };
+        var col: usize = indent.len;
+        var res = Layout{ .rows = 1, .cur_row = 0, .cur_col = indent.len };
         const show = struct {
             fn in(r: usize, l: usize, h: usize) bool {
                 return r >= l and r < h;
@@ -3250,7 +3245,7 @@ const Editor = struct {
             const c = self.text[i];
             if (c == '\n') {
                 row += 1;
-                col = 2;
+                col = indent.len;
                 if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
                 i += 1;
                 continue;
@@ -3263,9 +3258,9 @@ const Editor = struct {
                 i += 1;
                 continue;
             }
-            if (col > 2 and (col + cw >= w or (col + from >= w and from + 2 < w))) {
+            if (col > indent.len and (col + cw >= w or (col + from >= w and from + indent.len < w))) {
                 row += 1;
-                col = 2;
+                col = indent.len;
                 if (b) |o| if (show(row, lo, hi)) o.add(if (row > lo) "\r\n" ++ indent else indent);
                 if (i == self.cur) {
                     res.cur_row = row;

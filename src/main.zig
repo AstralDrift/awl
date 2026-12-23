@@ -264,6 +264,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     ui.color = !ui.oneshot and sys.isatty(sys.stdout);
     // no-color.org: any non-empty NO_COLOR turns hues off.
     ui.no_color = if (sys.getenv("NO_COLOR")) |v| v.len > 0 else false;
+    @import("look.zig").mono = ui.no_color;
     ui.loadTheme();
 
     var cwd_b: [4096]u8 = undefined;
@@ -645,6 +646,10 @@ fn gatewayKey(buf: []u8) ?[]const u8 {
 test {
     _ = @import("plan.zig");
     _ = @import("wrap.zig");
+    _ = @import("lex.zig");
+    _ = @import("look.zig");
+    _ = @import("diff.zig");
+    _ = @import("ledger.zig");
     _ = @import("buf.zig");
     _ = @import("redact.zig");
     _ = @import("http.zig");

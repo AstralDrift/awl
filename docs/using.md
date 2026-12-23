@@ -61,7 +61,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
-| `/expand` | the last tool output in full |
+| `/expand [N]` | a tool output or a diff in full: the last one, or number N (a row that was cut names it) |
 | `/view [NAME]` | how much of the work shows: `compact`, `normal`, `detailed` or `behind` ([Views](#views)) |
 | `/think [VIEW]` | how much of the model's reasoning shows: `off`, `peek` or `full`; `/think last` prints the last turn's thoughts in full |
 | `/context` | context use, the system prompt in use and files touched |
@@ -78,25 +78,25 @@ and `AWL_VIEW` sets the one awl starts with.
 
 | View | What it shows |
 |---|---|
-| `compact` | one line a step, with its file or command; no thinking, no diffs. What fails still shows its output, and an edit you are asked to approve its diff |
-| `normal` (the default) | thinking as a few sentences while it lasts, the newest lines of a running command, the end of its output, short diffs |
+| `compact` | one row a step, with its file or command and what came of it; no thinking, no diffs. What fails still shows why, and an edit you are asked to approve its diff |
+| `normal` (the default) | thinking as a few sentences while it lasts, then one row; the newest lines of a running command, then its row; the lines of a failure that say why; short diffs |
 | `detailed` | all of the thinking, the whole of every command, output, file read and diff |
 | `behind` (the scenes) | `detailed`, and a line after each model request (tokens in and out, the share the server had cached, how full the context is, time to the first token, total time, speed) and each call (its time, and how much of its output the model gets) |
 
 Context resets, retries and withheld credentials are noted in every view. awl draws inline, so a
 change applies to what is printed from then on: rows already printed belong to the terminal and stay as
 they are, and so does the conversation in full-screen mode. `/expand` prints the last tool output whole in
-any view. A view is a display choice only: the model is sent the same bytes in all of them. `awl -p` ignores it.
+any view, `/expand N` an earlier one by its number. A view is a display choice only: the model is sent the same bytes in all of them. `awl -p` ignores it.
 
 ## Thinking
 
 While the model reasons, awl shows one of three views. `peek` (the default) shows whole sentences
 of the reasoning above the timer, a new one every 2 seconds at most under the ones before it, then
-folds them into one `∴ thought 2.1s` line. Models think much faster than anyone reads, so it passes
+folds them into one `thought` row with the last of them and the time (none for a thought under a second). Models think much faster than anyone reads, so it passes
 over most sentences and gives you time to read the ones it shows; a taller window shows more of them
 (3 to 8 rows, or `AWL_THINK_ROWS`). The timer line counts the tokens thought so far. `full` prints the whole
 reasoning, dimmed, into the scrollback as it streams, and keeps it. `off` shows only the
-`∴ thought` line. Each view above has its own: `compact` has `off`, `normal` has `peek`, the other two
+`thought` row. Each view above has its own: `compact` has `off`, `normal` has `peek`, the other two
 `full`, so Ctrl-O reaches all three. `/think VIEW` or `AWL_THINK_VIEW` sets another one until the view
 changes, and the status line then names it (“view normal · thinking off”). `/think last` prints every thought of the last turn in full, numbered, so a
 thought that folded or scrolled past before a tool call can still be read. The view is a display
@@ -110,13 +110,24 @@ as the next prompt.
 
 awl draws inline, so the terminal keeps its scrollback and plain copy and paste. Replies stream
 with light markdown (headings, **bold**, `code`, bullets, task lists, quotes, rules, clickable
-links, code blocks without fence lines, tables with aligned columns that wrap to fit). Rows
+links, code blocks without fence lines and in color, tables with aligned columns that wrap to fit). Rows
 break between words, at 100 columns in a wider window; a list item's later rows start under its text. These are real
 line breaks, so prose copied with the mouse has them too: `/copy` copies the reply as the model wrote it. A long table
-appears when it is whole; until then the timer line counts its rows. Edits show
-the changed lines in red and green; a read is one line (how much), a command shows its last
-lines, a search its first (how many follows the window's height, and so do the lines of a diff; a row
-too long for the window ends in “…”); a dim `⋯ 12s` line shows that a slow model call or command is still
+appears when it is whole; until then the timer line counts its rows. Each call is one row: a mark, what it did, to what, what came of it and how long it took.
+
+| Mark | |
+|---|---|
+| `✓` | a command that worked |
+| `·` | something read or looked up |
+| `±` `+` | a file changed, a file made |
+| `►` | running |
+| `✗` | failed: the lines of its output that say why follow (`/expand` shows all) |
+| `■` | not run: you said no, the mode refused it, or it was stopped |
+| `?` | a question to you |
+
+Under a change stands its diff with the file's line numbers, the changed words marked. On a terminal that says it has 24-bit color, awl
+asks it once for its background and colors and tints the changed lines to fit; otherwise it uses the
+terminal's own 16 colors, and the `+` and `-` signs say the same without any. A dim `⋯ 12s` line shows that a slow model call or command is still
 working. A command that runs for a second or more shows its newest lines above that line, changed at
 most once a second, and on it how many lines came and when the last one did (`⋯ 12s · 214 lines ·
 last output 5s ago`), so slow and stuck look different. The finished output takes their place. The live
@@ -130,8 +141,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   conversation held in this folder.
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
   the context reset), the mode, the view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
-- Each turn ends with one line: model, time, steps, files changed, context use and awl's own
-  memory. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
+- Each turn ends with one row: done, stopped or failed, the number of calls, the files and lines
+  changed, and the time (in `behind` also the context and tokens). A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
   does an approval question asked then ("awl asks: allow? …"). A terminal that sends no focus
   reports (tmux without `focus-events on`) never counts as away; there an approval left 30 s

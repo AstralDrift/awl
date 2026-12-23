@@ -171,8 +171,8 @@
   changes size. The agents view shows a background agent's question the same way; when it does not fit, `y`
   opens it instead of allowing it (a `y` within half a second of that is no answer either), and PgUp/PgDn
   move through it. What a
-  file change writes is not shown whole: an edit shows 12 changed lines and says how many more there are,
-  a write only its number of lines, and a guarded edit or a background agent's question only the path
+  file change writes is not always shown whole: a change of a file, or a new one, shows up to half a screen of its diff and says how many rows
+  are not shown, and a guarded edit or a background agent's question only the path
   (`awl log 1 --full` in another terminal shows the newest session's calls). Right-to-left letters are shown as they are; a
   terminal that reorders them can show a command's words out of order.
 - **Background agents** each run in a sandbox of their own. One gets the settings and the current mode
