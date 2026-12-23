@@ -69,8 +69,8 @@ machine.
 ## Small and light
 
 Small and light is a guide, not a limit. Performance, features, experience, polish, maintainability,
-clean code and reliability come before file size. `zig build check` prints the size and fails only on a
-slow start or high memory use. Spend bytes on what earns them; do not waste them.
+clean code and reliability come before file size. `zig build check` prints the size and never fails for
+it. Spend bytes on what earns them; do not waste them.
 
 ## Commits
 
