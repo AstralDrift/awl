@@ -231,7 +231,7 @@ send("\x1b")
 got = read_until("interrupted", 2)
 dt = (time.time() - t0) * 1000
 check(f"esc interrupts ({dt:.0f} ms)", got and dt < 700, buf[-200:])
-check("draft back in the prompt", read_until("half typed", 2), buf[-200:])
+check("draft back in the prompt", read_until("\x1b[?2004h", 3) and read_until("half typed", 2), buf[-200:])
 send("\x15")  # Ctrl-U
 send("x\r")
 check("continues after esc", read_until("final", 3), buf[-300:])
@@ -2382,6 +2382,9 @@ def think_levels():
             os.write(f, b"/think\r")
             pump(b"Ctrl-O cycles", 5)
             check("/think: names the current view", "thinking off" in strip(got[0]), strip(got[0])[-200:])
+            end = time.time() + 5  # the status line is drawn after the command's answer
+            while "view normal · thinking off" not in strip(got[0]) and time.time() < end:
+                pump(b"never", 0.05)
             check("AWL_THINK_VIEW: the status line names a thinking view that is not the view's own", "view normal · thinking off" in strip(got[0]), strip(got[0])[-300:])
         else:
             check("think Ctrl-O: peek turns to full mid-thought, and the whole thought is printed", set(first.split()) <= shown, sorted(set(first.split()) - shown)[:8])
