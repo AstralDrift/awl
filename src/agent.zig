@@ -320,7 +320,6 @@ pub fn setModel(name: []const u8) void {
     if (changed) {
         switchRecord(from_name, cfg.model);
         if (switch_drop) dropSwitchReasoning();
-        seen_rate = null;
         if (n_msgs > 0) recall();
     }
     const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse {

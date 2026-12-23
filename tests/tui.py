@@ -1262,7 +1262,8 @@ def model_window():
         for name in "model-b", "fake-model":
             say("/model " + name, "model: " + name)
             figures.append(used())
-        check("the context after /model: not the other model's count, and its own again when it is back", figures[0] == figures[2] == 60.0 and figures[1] < 30, figures)
+        # model-b has counted nothing: what the text took with the other model is nearer than bytes / 4, and errs on the safe side
+        check("the context after /model: about what the other model counted, and its own count again when it is back", figures[0] == figures[2] == 60.0 and 59 < figures[1] <= 61, figures)
         for steps in ("/model model-b", "two", "b-one"), ("/model model-a", "three", "a-two"), ("/model model-b", "four", "b-two"):
             say(steps[0], "model: " + steps[0][7:])
             got += [window(), say(steps[1], steps[2]) and window()]
@@ -1276,8 +1277,50 @@ def model_window():
         srv.kill()
 
 
+def smaller_window():
+    """/model to a smaller window that the last count already fills: the fresh context comes before the first request."""
+    d = tempfile.mkdtemp()
+    sp, log = os.path.join(d, "s.json"), os.path.join(d, "log")
+    call = lambda n: {"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 3000"}}], "usage": {"prompt_tokens": n, "completion_tokens": 5}}
+    json.dump([call(5000), call(25000), call(45000), {"content": "a-one", "usage": {"prompt_tokens": 61000, "completion_tokens": 5}}, {"content": "b-one"}], open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--ctx", "131072", "--models", "small", "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    out = [b""]
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state"), HOME=d))
+
+    def say(text, pat):
+        out[0] = b""
+        os.write(f, text.encode() + b"\r")
+        end = time.time() + 10
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        time.sleep(0.2)  # back at the prompt
+        return pat.encode() in out[0]
+
+    try:
+        time.sleep(0.5)
+        ran = [say("one", "a-one"), say("/model small", "model: small"), say("two", "b-one")]
+        reqs = [json.loads(l) for l in log_lines(log)]
+        got = [(q["model"], any(str(m["content"]).startswith("[Context reset:") for m in q["messages"])) for q in reqs]
+        check("/model to a window the last count fills (61k of 64k): a fresh context before the first request",
+              all(ran) and got == [("fake-model", False)] * 4 + [("small", True)], (ran, got))
+    finally:
+        os.kill(p, signal.SIGKILL)
+        os.waitpid(p, 0)
+        os.close(f)
+        srv.kill()
+
+
 reset_carry()
 model_window()
+smaller_window()
 switch_reasoning()
 images()
 quota_then_drop()

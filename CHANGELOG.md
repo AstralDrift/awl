@@ -15,7 +15,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The `context X of Y` after a tool result includes that result. It showed the count from before the step's calls.
 - One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
 - A resumed session starts from the server's last count, which its file has; it started from bytes / 4. A count that
-  another model made is not used, nor after `/model`.
+  another model made is not used. After `/model` in a session the last count stands as an estimate until the new
+  model answers, so a smaller window that it fills gets its fresh context before the first request.
 - A count under half of the one before is not used while the conversation grew. A server that leaves cached tokens out of
   its count may refuse one request in each context; awl makes room and goes on.
 - A window that the server names only when it refuses a request is kept to, for the model that named it, until a longer
