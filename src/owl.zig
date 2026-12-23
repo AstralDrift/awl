@@ -72,6 +72,7 @@ fn rowAt(b: *Buf, row: *const [w]u8, r: usize, t: usize) void {
         const lit = t >= reveal and t < frames and band + 2 >= pos and band <= pos;
         const want: u8 = if (shown == 0) cur else if (lit) 3 else if (l <= 3) 1 else 2;
         if (want != cur) {
+            b.add(ui.plain());
             b.add(switch (want) {
                 1 => ui.muted(),
                 2 => ui.accent(),

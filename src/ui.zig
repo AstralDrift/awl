@@ -11,7 +11,7 @@ pub var json_out = false; // -p --output-format json: the reply goes into the re
 
 // Theme: SGR sequences built from Omarchy's colors.toml.
 const Sgr = struct { b: [24]u8 = undefined, n: usize = 0 };
-var th = struct { accent: Sgr = .{}, fg: Sgr = .{}, muted: Sgr = .{}, red: Sgr = .{}, green: Sgr = .{}, yellow: Sgr = .{} }{};
+var th = struct { accent: Sgr = .{}, fg: Sgr = .{}, red: Sgr = .{}, green: Sgr = .{}, yellow: Sgr = .{} }{};
 
 fn sgr(s: *const Sgr) []const u8 {
     if (!color or no_color) return "";
@@ -59,7 +59,7 @@ pub fn askColors() void {
 
 /// Load the active Omarchy theme. Missing file → terminal default colors.
 pub fn loadTheme() void {
-    const fallback = .{ .{ &th.accent, "\x1b[34m" }, .{ &th.fg, "\x1b[39m" }, .{ &th.muted, "\x1b[90m" }, .{ &th.red, "\x1b[31m" }, .{ &th.green, "\x1b[32m" }, .{ &th.yellow, "\x1b[33m" } };
+    const fallback = .{ .{ &th.accent, "\x1b[34m" }, .{ &th.fg, "\x1b[39m" }, .{ &th.red, "\x1b[31m" }, .{ &th.green, "\x1b[32m" }, .{ &th.yellow, "\x1b[33m" } };
     inline for (fallback) |f| {
         @memcpy(f[0].b[0..f[1].len], f[1]);
         f[0].n = f[1].len;
@@ -76,8 +76,6 @@ pub fn loadTheme() void {
         const v = std.mem.trim(u8, line[eq + 1 ..], " \t\"");
         if (std.mem.eql(u8, k, "accent")) setColor(&th.accent, v);
         if (std.mem.eql(u8, k, "foreground")) setColor(&th.fg, v);
-        if (std.mem.eql(u8, k, "muted")) setColor(&th.muted, v);
-        if (std.mem.eql(u8, k, "dark_foreground")) setColor(&th.muted, v);
         if (std.mem.eql(u8, k, "red")) setColor(&th.red, v);
         if (std.mem.eql(u8, k, "green")) setColor(&th.green, v);
         if (std.mem.eql(u8, k, "yellow")) setColor(&th.yellow, v);
@@ -90,7 +88,13 @@ pub fn accent() []const u8 {
     return sgr(&th.accent);
 }
 pub fn muted() []const u8 {
-    return sgr(&th.muted);
+    const S = struct {
+        var b: [72]u8 = undefined;
+    };
+    if (!color) return "";
+    const s = look.on(.quiet, .none, .{});
+    @memcpy(S.b[0..s.len], s);
+    return S.b[0..s.len];
 }
 pub fn yellow() []const u8 {
     return sgr(&th.yellow);

@@ -679,7 +679,10 @@ fn cutCols(s: []const u8, w: usize) []const u8 {
 const Out = struct {
     b: *Buf,
     col: usize = 0,
+    quiet: bool = false,
     fn sgr(o: *Out, s: []const u8) void {
+        if (o.quiet) o.b.add(ui.plain());
+        o.quiet = s.ptr == ui.muted().ptr;
         o.b.add(s);
     }
     /// `s` with control characters made harmless, in at most `w` columns (… when cut).

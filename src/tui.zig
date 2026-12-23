@@ -1271,7 +1271,7 @@ fn showDiff() void {
     }
     b.truncate(b.len - 1);
     ui.raw(b.items());
-    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.green(), added, ui.muted(), ui.red(), removed, ui.muted() });
+    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.sty(.ok), added, ui.muted(), ui.sty(.bad), removed, ui.muted() });
 }
 
 const DiffKind = enum { file, meta, hunk, add, del, context };
@@ -2338,7 +2338,7 @@ fn helpWrap(b: *Buf, text: []const u8, hang: usize, room: usize) void {
 
 /// One /help row: `left` (and `arg`) in the text color, padded to `lw` columns, then `desc`.
 fn helpCell(b: *Buf, left: []const u8, arg: []const u8, lw: usize, desc: []const u8, room: usize) void {
-    b.add(ui.fg());
+    b.add(ui.sty(.text));
     b.add(left);
     var used = colsOf(left);
     if (arg.len > 0) {
@@ -2351,7 +2351,7 @@ fn helpCell(b: *Buf, left: []const u8, arg: []const u8, lw: usize, desc: []const
 
 fn helpHead(b: *Buf, title: []const u8) void {
     if (b.len > 0) b.byte('\n');
-    b.print("{s}{s}{s}{s}\n", .{ ui.accent(), if (ui.color) "\x1b[1m" else "", title, ui.plain() });
+    b.print("{s}{s}{s}{s}{s}\n", .{ ui.plain(), ui.accent(), if (ui.color) "\x1b[1m" else "", title, ui.plain() });
 }
 
 /// /help: keys and commands, each on its own row with what it does, laid out for `w` columns.

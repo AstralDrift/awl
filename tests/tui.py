@@ -6285,6 +6285,13 @@ def plain_words():
     rows = rows_of(t.out, 100, 80)
     check("one key replaced by another: counted, said, and neither is shown", any("+1 \u22121" in l and " edit " in l for l in rows) and any("a masked value changed" in l for l in rows) and b"1B2c3D4e5" not in t.out, rows)
     t.close()
+    t = Tui([], rows=40, cols=100)
+    t.send("/help\r")
+    t.until("session ")
+    time.sleep(0.3)
+    check("no text of /help is in colour 8", b"\x1b[90m" not in t.out and b"open a saved conversation" in t.out, t.out[-300:])
+    check("the names in /help are not dimmed with the descriptions beside them", re.search(rb"\x1b\[0m/resume ", t.out) is not None, t.out[-300:])
+    t.close()
 
 
 resized_rows()
