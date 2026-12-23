@@ -15,11 +15,13 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 const Str = @import("jint.zig").Str;
 const redact = @import("redact.zig");
+const review = @import("review.zig");
 const fmtTokens = @import("agent.zig").fmtTokens;
 
 const usage =
     \\usage: awl log [DAY] [--since DAY] [--here] [-g TEXT] [-n N] [--json]
     \\       awl log SESSION [--full] [--json]
+    \\       awl log SESSION --calls | --thoughts | --files | --instructions | --review [--full] [--json]
     \\       awl log --approvals [DIR]
     \\Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
     \\  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
@@ -31,7 +33,14 @@ const usage =
     \\With SESSION (a number from the list, the start of a session's name, or a file): its timeline.
     \\  --full       whole thoughts, arguments and outputs (the default folds long ones)
     \\  --json       one JSON object per line instead of text: per session, or per event
-    \\  --approvals  groups, candidate prefixes, and -p refusals (DIR: a folder of .jsonl files)
+    \\Of a SESSION, one row each:
+    \\  --calls         tool calls: when, how long, how each ended
+    \\  --thoughts      the model's thinking, its first words (--full: all of it)
+    \\  --files         paths that write and edit wrote
+    \\  --instructions  AGENTS.md, skills and prompt files: sent, or left out and why
+    \\  --review        a page: what the session file records of it, in order
+    \\Across sessions (--here, a DAY, --since and -n narrow them; DIR: a folder of .jsonl files):
+    \\  --approvals  groups, candidate prefixes, and -p refusals
     \\Times are local (TZ, else /etc/localtime). Colors only on a terminal, never with NO_COLOR.
     \\
 ;
@@ -46,7 +55,7 @@ pub const Rec = struct {
     clean: bool = false, // for text: a control character in a string (a line break in a model's name) reads as a space
 
     /// The value of `key` as written: a string's body (still escaped) or a bare number / true.
-    fn val(r: Rec, key: []const u8) ?[]const u8 {
+    pub fn val(r: Rec, key: []const u8) ?[]const u8 {
         const j = r.raw;
         var i: usize = 1;
         while (i < j.len and j[i] == '"') {
@@ -64,10 +73,28 @@ pub const Rec = struct {
                 }
                 if (i >= j.len) return null; // torn
                 i += 1;
+            } else if (i < j.len and j[i] == '[') {
+                i = listEnd(j, i) orelse return null;
             } else while (i < j.len and j[i] != ',' and j[i] != '}') i += 1;
             if (std.mem.eql(u8, k, key)) return if (quoted) j[v0 + 1 .. i - 1] else j[v0..i];
             if (i < j.len and j[i] == ',') i += 1 else return null;
         }
+        return null;
+    }
+    fn listEnd(j: []const u8, from: usize) ?usize {
+        var depth: usize = 0;
+        var quoted = false;
+        var i = from;
+        while (i < j.len) : (i += 1) switch (j[i]) {
+            '\\' => i += 1,
+            '"' => quoted = !quoted,
+            '[' => depth += @intFromBool(!quoted),
+            ']' => if (!quoted) {
+                depth -= 1;
+                if (depth == 0) return i + 1;
+            },
+            else => {},
+        };
         return null;
     }
     pub fn has(r: Rec, key: []const u8) bool {
@@ -99,7 +126,7 @@ fn sv(o: ?Str) []const u8 {
     return if (o) |x| x.v else "";
 }
 
-pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, model, context, end };
+pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, model, context, job, undo, shell, end };
 
 /// One thing that happened. `rec` is its record (empty when the file has none: written before
 /// records, or the record was lost); `t` its time in ms (UTC).
@@ -114,8 +141,9 @@ pub const Event = struct {
     args: []const u8 = "",
     status: []const u8 = "", // tool: recorded, else read off the result where that is certain, else ""
     exit: ?u32 = null,
+    stray: enum { no, guessed, alone } = .no,
 };
-pub const Call = struct { name: []const u8, args: []const u8 };
+pub const Call = struct { name: []const u8, args: []const u8, id: []const u8 = "" };
 
 /// Session text to events. Slices live as long as the text and the reader.
 pub const Reader = struct {
@@ -127,6 +155,9 @@ pub const Reader = struct {
     calls: []Call = &.{},
     next_call: usize = 0,
     first: bool = true,
+    torn: usize = 0,
+    first_rec: Rec = .{},
+    last_rec: Rec = .{},
     clean: bool = false, // the caller prints text, not JSON: names come back on one line (see Rec.clean)
 
     /// The reader must stay where it is afterwards: records point back at its allocator.
@@ -142,18 +173,28 @@ pub const Reader = struct {
     pub fn next(r: *Reader) ?Event {
         const eq = std.mem.eql;
         while (true) {
-            const line = r.redo orelse r.it.next() orelse return r.unanswered() orelse r.takeRequest();
+            const line = r.redo orelse r.it.next() orelse return r.unanswered() orelse r.takeAlone();
             r.redo = null;
             const was_first = r.first;
             r.first = false;
-            if (line.len < 2 or line[0] != '{' or line[line.len - 1] != '}') continue; // torn by a crash
+            if (line.len < 2 or line[0] != '{' or line[line.len - 1] != '}') { // torn by a crash
+                r.torn += @intFromBool(line.len > 0);
+                continue;
+            }
             if (std.mem.startsWith(u8, line, "{\"awl\":")) {
+                if (!(std.json.validate(r.fba.allocator(), line) catch false)) {
+                    r.torn += 1;
+                    continue;
+                }
                 const l = Rec{ .raw = line, .mem = &r.fba, .clean = r.clean };
                 const k = l.str("awl");
                 if (!l.has("t")) { // the meta line
                     if (was_first or l.has("cwd")) return .{ .kind = .session, .rec = l };
+                    r.torn += 1;
                     continue;
                 }
+                if (r.first_rec.raw.len == 0) r.first_rec = l;
+                r.last_rec = l;
                 const is_request = eq(u8, k, "request");
                 // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output,
                 // so it is an event of its own (counted in the totals; the timeline shows it in that result)
@@ -163,12 +204,13 @@ pub const Reader = struct {
                     return e;
                 }
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
-                if (is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
+                const lone = eq(u8, k, "tool") and eq(u8, r.pending.str("awl"), "tool");
+                if (lone or is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
                     r.redo = line;
                     return e;
                 };
                 // a request with no reply after it (it failed, or was a summary's) stands alone
-                if (!eq(u8, k, "approval")) if (r.takeRequest()) |e| {
+                if (!eq(u8, k, "approval")) if (r.takeAlone()) |e| {
                     r.redo = line;
                     return e;
                 };
@@ -180,10 +222,26 @@ pub const Reader = struct {
                 if (ek == .session or ek == .reply or ek == .prompt or ek == .tool) continue;
                 return .{ .kind = ek, .t = parseStamp(l.str("t")), .rec = l };
             }
-            const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch continue;
+            const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch {
+                r.torn += 1;
+                continue;
+            };
             const role = l.role.v;
             const want: []const u8 = if (eq(u8, role, "user")) "prompt" else if (eq(u8, role, "assistant")) "request" else if (eq(u8, role, "tool")) "tool" else continue;
             if (want[0] != 't') if (r.unanswered()) |e| {
+                r.redo = line;
+                return e;
+            };
+            const at = if (want[0] == 't') r.answers(sv(l.tool_call_id)) else null;
+            if (want[0] == 't' and eq(u8, r.pending.str("awl"), "tool")) if (if (r.pending.opt("id")) |id| !eq(u8, id, sv(l.tool_call_id)) else if (at) |i| !isOf(r.pending, r.calls[i]) else false) {
+                r.redo = line;
+                return r.unanswered();
+            };
+            if (at) |i| if (i > r.next_call) {
+                const own = r.pending;
+                r.pending = .{};
+                const e = r.unanswered();
+                r.pending = own;
                 r.redo = line;
                 return e;
             };
@@ -191,7 +249,7 @@ pub const Reader = struct {
             if (eq(u8, r.pending.str("awl"), want)) {
                 e.rec = r.pending;
                 e.t = parseStamp(e.rec.str("t"));
-            } else if (r.takeRequest()) |req| {
+            } else if (r.takeAlone()) |req| {
                 r.redo = line;
                 return req;
             }
@@ -201,12 +259,12 @@ pub const Reader = struct {
                 e.reasoning = sv(l.reasoning_content);
                 const tc = l.tool_calls orelse &.{};
                 r.calls = r.fba.allocator().alloc(Call, tc.len) catch &.{};
-                for (r.calls, 0..) |*c, i| c.* = .{ .name = r.oneLine(tc[i].function.name.v), .args = tc[i].function.arguments.v };
+                for (r.calls, 0..) |*c, i| c.* = .{ .name = r.oneLine(tc[i].function.name.v), .args = tc[i].function.arguments.v, .id = tc[i].id.v };
                 r.next_call = 0;
                 e.calls = r.calls;
             } else if (want[0] == 't') {
                 e.kind = .tool;
-                if (r.next_call < r.calls.len) {
+                if (at != null) {
                     e.name = r.calls[r.next_call].name;
                     e.args = r.calls[r.next_call].args;
                     r.next_call += 1;
@@ -219,6 +277,12 @@ pub const Reader = struct {
             }
             return e;
         }
+    }
+
+    fn answers(r: *const Reader, id: []const u8) ?usize {
+        if (r.next_call >= r.calls.len) return null;
+        for (r.calls[r.next_call..], r.next_call..) |c, i| if (std.mem.eql(u8, c.id, id)) return i;
+        return if (id.len == 0 or r.calls[r.next_call].id.len == 0) r.next_call else null;
     }
 
     /// A tool's name as the model wrote it, on one line when the caller prints text.
@@ -236,26 +300,39 @@ pub const Reader = struct {
     /// record, when that much was written, says how it went; else its status is "unfinished".
     fn unanswered(r: *Reader) ?Event {
         const rec: Rec = if (std.mem.eql(u8, r.pending.str("awl"), "tool")) r.pending else .{};
-        if (r.next_call >= r.calls.len and rec.raw.len == 0) return null;
-        r.pending = .{};
-        var e = Event{ .kind = .tool, .rec = rec, .t = parseStamp(rec.str("t")), .status = rec.opt("status") orelse "unfinished" };
-        if (r.next_call < r.calls.len) {
+        const open = r.next_call < r.calls.len;
+        if (!open and rec.raw.len == 0) return null;
+        const id = rec.opt("id");
+        const near = if (!open) null else if (id) |x| r.answers(x) else r.next_call;
+        const at = if (near) |i| (if (id != null or isOf(rec, r.calls[i])) near else null) else null;
+        const mine = rec.raw.len > 0 and (at == null or at.? == r.next_call);
+        var e = Event{ .kind = .tool, .status = "unfinished" };
+        if (open and (at != null or !mine)) {
             e.name = r.calls[r.next_call].name;
             e.args = r.calls[r.next_call].args;
             r.next_call += 1;
         }
-        if (rec.opt("tool")) |n| e.name = n;
+        if (!mine) return e;
+        r.pending = .{};
+        e.rec = rec;
+        e.stray = if (at == null) .alone else if (id == null) .guessed else .no;
+        e.t = parseStamp(rec.str("t"));
+        if (rec.opt("status")) |z| e.status = z;
+        if (e.name.len == 0) e.name = rec.str("tool");
         if (rec.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
         return e;
     }
 
-    /// The waiting record, if it is a request: an event of its own. Any other is dropped (a prompt
-    /// record whose message never came).
-    fn takeRequest(r: *Reader) ?Event {
+    fn isOf(rec: Rec, c: Call) bool {
+        const tool = rec.opt("tool") orelse return true;
+        return std.mem.eql(u8, tool, c.name[0..@min(c.name.len, 64)]);
+    }
+
+    fn takeAlone(r: *Reader) ?Event {
         const p = r.pending;
         r.pending = .{};
-        if (!std.mem.eql(u8, p.str("awl"), "request")) return null;
-        return .{ .kind = .request, .t = parseStamp(p.str("t")), .rec = p };
+        const kind: Kind = if (std.mem.eql(u8, p.str("awl"), "request")) .request else if (std.mem.eql(u8, p.str("awl"), "prompt")) .prompt else return null;
+        return .{ .kind = kind, .t = parseStamp(p.str("t")), .rec = p, .stray = .alone };
     }
 };
 
@@ -314,6 +391,7 @@ pub const Stats = struct {
     no: usize = 0,
     net_yes: usize = 0,
     resets: usize = 0,
+    undone: usize = 0,
     files: *[512][]const u8 = &files_b, // paths write/edit changed, each once
     n_files: usize = 0,
     more_files: usize = 0,
@@ -353,7 +431,7 @@ pub const Stats = struct {
                 if (note) return;
                 if (e.rec.raw.len > 0 and !st.run_open) st.openRun();
                 st.prompts += 1;
-                if (st.first_prompt.len == 0) st.first_prompt = afterNotes(e.text);
+                if (st.first_prompt.len == 0) st.first_prompt = afterNotes(e);
             },
             .reply, .request => {
                 if (e.rec.raw.len == 0) return;
@@ -385,17 +463,16 @@ pub const Stats = struct {
                 st.tools += 1;
                 st.tool_ms += e.rec.num("ms") orelse 0;
                 const z = e.status;
-                const not_run = eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "invalid") or eq(u8, z, "cut") or eq(u8, z, "skipped") or eq(u8, z, "unknown") or eq(u8, z, "unfinished");
                 if (eq(u8, z, "unfinished")) st.unfinished += 1;
                 if (eq(u8, z, "refused")) st.refused += 1;
                 if (eq(u8, z, "declined")) st.declined += 1;
-                if (eq(u8, e.name, "bash") and !not_run) {
+                if (eq(u8, e.name, "bash") and didRun(z) and !eq(u8, z, "unfinished")) {
                     st.commands += 1;
                     if (eq(u8, z, "failed")) st.failed += 1;
                     if (eq(u8, z, "timeout")) st.timed_out += 1;
                     if (eq(u8, z, "interrupted")) st.interrupted += 1;
                 }
-                if ((eq(u8, e.name, "write") or eq(u8, e.name, "edit")) and eq(u8, z, "ok")) {
+                if (changes(e.name) and eq(u8, z, "ok")) {
                     const p = arg(e.args, "path", a) orelse return;
                     for (st.files[0..st.n_files]) |f| if (eq(u8, f, p)) return;
                     if (st.n_files < st.files.len) {
@@ -419,13 +496,34 @@ pub const Stats = struct {
                 st.worked_ms += e.rec.num("ms") orelse 0;
                 st.run_open = false;
             },
-            .mode, .network => {},
+            .job => if (!e.rec.flag("agent")) {
+                const code = e.rec.num("exit") orelse 0;
+                if (code != 0 and !bySignal(code)) st.failed += 1;
+            },
+            .undo => st.undone += 1,
+            .shell, .mode, .network => {},
             .model => {
                 if (e.rec.opt("to")) |m| st.model = m;
             },
         }
     }
 };
+
+fn didRun(status: []const u8) bool {
+    for ([_][]const u8{ "refused", "declined", "invalid", "unknown", "skipped", "cut" }) |z| if (std.mem.eql(u8, z, status)) return false;
+    return true;
+}
+
+pub fn changes(tool: []const u8) bool {
+    return std.mem.eql(u8, tool, "write") or std.mem.eql(u8, tool, "edit");
+}
+
+fn bySignal(exit: u64) bool {
+    return switch (exit) {
+        128 + 1, 128 + 2, 128 + 9, 128 + 15 => true,
+        else => false,
+    };
+}
 
 /// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
 fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
@@ -447,8 +545,18 @@ fn awlNote(t: []const u8) bool {
 }
 
 /// A prompt without the [note] awl put before it (/undo, /mode, !cmd).
-fn afterNotes(t: []const u8) []const u8 {
-    if (std.mem.startsWith(u8, t, "[")) if (std.mem.indexOf(u8, t, "]\n\n")) |k| return t[k + 3 ..];
+pub fn afterNotes(e: *const Event) []const u8 {
+    const t = e.text;
+    if (e.rec.num("note_lines")) |n| {
+        var at: usize = 0;
+        for (0..@min(n, t.len)) |_| at = (std.mem.indexOfScalarPos(u8, t, at, '\n') orelse return t) + 1;
+        return t[at..];
+    }
+    if (std.mem.indexOf(u8, t, "[background agent ") != null) return t;
+    for ([_][]const u8{ "[The user ", "[Mode is now ", "[Plan mode is on: ", "[background job " }) |p| if (std.mem.startsWith(u8, t, p)) {
+        const k = std.mem.indexOf(u8, t, "]\n\n") orelse return t;
+        return if (std.mem.indexOfPos(u8, t, k + 1, "]\n\n") == null) t[k + 3 ..] else t;
+    };
     return t;
 }
 
@@ -706,13 +814,13 @@ pub const Zone = struct {
     }
 
     /// "2026-12-12 18:03" (or with seconds) for `ms`, local.
-    fn fmt(z: *const Zone, ms: i64, secs: bool, out: []u8) []const u8 {
+    pub fn fmt(z: *const Zone, ms: i64, secs: bool, out: []u8) []const u8 {
         const c = civil(@divFloor(ms, 1000) + z.offset(@divFloor(ms, 1000)));
         return (if (secs) std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.y)), @as(u64, @intCast(c.mo)), @as(u64, @intCast(c.d)), @as(u64, @intCast(c.h)), @as(u64, @intCast(c.mi)), @as(u64, @intCast(c.sec)) }) else std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ @as(u64, @intCast(c.y)), @as(u64, @intCast(c.mo)), @as(u64, @intCast(c.d)), @as(u64, @intCast(c.h)), @as(u64, @intCast(c.mi)) })) catch "";
     }
 
     /// "UTC" or "+01:00" at `ms`.
-    fn name(z: *const Zone, ms: i64, out: []u8) []const u8 {
+    pub fn name(z: *const Zone, ms: i64, out: []u8) []const u8 {
         const o = z.offset(@divFloor(ms, 1000));
         if (o == 0) return "UTC";
         const a: u64 = @intCast(if (o < 0) -o else o);
@@ -728,14 +836,14 @@ pub fn fmtDur(ms: u64, b: []u8) []const u8 {
 
 // ---- printing ----
 
-pub const Opts = struct { full: bool = false, color: bool = false, zone: *const Zone };
+pub const Opts = struct { full: bool = false, color: bool = false, width: usize = 80, zone: *const Zone };
 
 const dim = "\x1b[2m";
-const red = "\x1b[31m";
-const bold = "\x1b[1m";
+pub const red = "\x1b[31m";
+pub const bold = "\x1b[1m";
 const plain = "\x1b[0m";
 
-fn paint(o: *Buf, opts: Opts, code: []const u8, text: []const u8) void {
+pub fn paint(o: *Buf, opts: Opts, code: []const u8, text: []const u8) void {
     if (opts.color and text.len > 0) o.add(code);
     o.add(text);
     if (opts.color and text.len > 0) o.add(plain);
@@ -815,7 +923,7 @@ fn oneLine(o: *Buf, t: []const u8, max: usize) void {
     if (cut < t.len) o.add("…");
 }
 
-fn clock(o: *Buf, opts: Opts, t: ?i64, day: *i64) void {
+pub fn clock(o: *Buf, opts: Opts, t: ?i64, day: *i64) void {
     const ms = t orelse {
         paint(o, opts, dim, "--:--:--");
         o.add("  ");
@@ -866,7 +974,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             const who = if (eq(u8, by, "steer")) "you (while it worked)" else if (eq(u8, by, "awl") or (by.len == 0 and awlNote(e.text))) "awl (a note to the model)" else "you";
             paint(o, opts, bold, who);
             o.byte('\n');
-            block(o, opts, e.text, if (who[0] == 'a') 3 else 40, "");
+            block(o, opts, if (e.stray == .no) e.text else "(its text is not in the file)", if (who[0] == 'a') 3 else 40, "");
         },
         .reply => {
             clock(o, opts, e.t, day);
@@ -966,6 +1074,25 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .model => {
             clock(o, opts, e.t, day);
             o.print("model {s} to {s} at step {d}\n", .{ r.str("from"), r.str("to"), r.num("step") orelse 0 });
+        },
+        .job => {
+            clock(o, opts, e.t, day);
+            const x = r.num("exit");
+            o.print("background {s} {d} ", .{ if (r.flag("agent")) "agent" else "job", r.num("job") orelse 0 });
+            if (x == null) o.add("was stopped") else if (x.? == 0) o.add("ended ok") else if (bySignal(x.?)) o.print("was stopped by signal {d}", .{x.? - 128}) else {
+                paint(o, opts, red, "FAILED");
+                if (!r.flag("agent")) o.print(" exit {d}", .{x.?});
+            }
+            o.byte('\n');
+        },
+        .undo => {
+            clock(o, opts, e.t, day);
+            const n = r.num("files") orelse 0;
+            o.print("you put {d} file{s} back (/undo or /rewind)\n", .{ n, if (n == 1) "" else "s" });
+        },
+        .shell => {
+            clock(o, opts, e.t, day);
+            o.print("you ran a command with ! · {s}\n", .{if (r.flag("ok")) "ok" else "failed"});
         },
         .context => {
             clock(o, opts, e.t, day);
@@ -1099,6 +1226,7 @@ pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
     const more = st.n_files - named + st.more_files;
     if (more > 0) o.print(", {d} more", .{more});
     if (st.n_files > 0) o.byte(')');
+    if (st.undone > 0) o.print(" · put back by you: {d}x", .{st.undone});
     o.print("\n  totals: {d} prompt{s}, {d} tool call{s}", .{ st.prompts, if (st.prompts == 1) "" else "s", st.tools, if (st.tools == 1) "" else "s" });
     if (st.start != null) {
         o.print(", {d} model request{s}, {s}↑{s} ↓{s} tokens", .{ st.requests, if (st.requests == 1) "" else "s", if (st.estimated) "~" else "", fmtTokens(st.in, &ib), fmtTokens(st.out, &ob) });
@@ -1585,14 +1713,20 @@ fn showApprovals(o: *Buf, folder: []const u8, f: Filter) u8 {
     return 0;
 }
 
+fn screenWidth() usize {
+    const named = if (sys.getenv("COLUMNS")) |v| std.fmt.parseInt(usize, v, 10) catch 0 else 0;
+    return std.math.clamp(if (named > 0) named else sys.termCols(), 30, 400);
+}
+
 pub fn main(argv: []const [*:0]const u8) u8 {
     var zone: Zone = undefined;
     zone.load();
     const eq = std.mem.eql;
     var f = Filter{};
-    var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true) };
+    var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true), .width = screenWidth() };
     var which: ?[]const u8 = null;
     var approvals = false;
+    var view: ?review.View = null;
     var cwd_b: [4096]u8 = undefined;
     const now = sys.wallSec();
     var i: usize = 0;
@@ -1608,6 +1742,9 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             opts.full = true;
         } else if (eq(u8, a, "--approvals")) {
             approvals = true;
+        } else if (if (std.mem.startsWith(u8, a, "--")) std.meta.stringToEnum(review.View, a[2..]) else null) |v| {
+            if (view) |x| if (x != v) return fail("one list at a time: --{s}, then {s}", .{ @tagName(x), a });
+            view = v;
         } else if (eq(u8, a, "--here")) {
             const rc = linux.getcwd(&cwd_b, cwd_b.len);
             f.here = if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
@@ -1635,6 +1772,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             return fail("one session at a time: \"{s}\", then \"{s}\"", .{ w, a });
         } else which = a;
     }
+    if (view) |v| if (which == null or approvals) return fail("--{s} needs one SESSION (`awl log` lists them, 1 is the newest)", .{@tagName(v)});
     redact.on = !eq(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     out_color = opts.color;
     out_scrub = !f.json or sys.isatty(sys.stdout);
@@ -1677,6 +1815,12 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, hit }) catch return 2;
         }
         if (!file.read(p)) return fail("cannot read {s}", .{p});
+        if (view) |v| {
+            if (v == .review and !f.json) o.print("review of {s}: what its file records\n\n", .{nm});
+            review.render(&o, file.text.items(), v, opts, f.json) catch return fail("no memory for {s}", .{p});
+            flush(&o, true);
+            return 0;
+        }
         return show(&o, nm, p, &file, opts, f.json);
     }
 
@@ -1833,7 +1977,7 @@ fn padTo(o: *Buf, text: []const u8, w: usize) void {
     for (cols..w) |_| o.byte(' ');
 }
 
-fn right(o: *Buf, text: []const u8, w: usize) void {
+pub fn right(o: *Buf, text: []const u8, w: usize) void {
     const cols = std.unicode.utf8CountCodepoints(text) catch text.len;
     for (cols..@max(w, cols)) |_| o.byte(' ');
     o.add(text);

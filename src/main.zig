@@ -681,6 +681,7 @@ test {
     _ = @import("agy.zig");
     _ = @import("mcp.zig");
     _ = @import("log.zig");
+    _ = @import("review.zig");
     _ = @import("image.zig");
     _ = @import("owl.zig");
     _ = @import("vector.zig");
