@@ -1050,8 +1050,8 @@ serve "$W/fl.json" --pair 1
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off "$AWL" -p go
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=off "$AWL" -p go
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_PROFILE=off "$AWL" -p go
-c=$(low)
-[ "$a / $b / $c" = "high low! high / medium medium! medium / low! -! medium!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $c"
+think_off=$(low)
+[ "$a / $b / $think_off" = "high low! high / medium medium! medium / low! -! medium!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $think_off"
 stop
 python3 - "$G/cmp.json" <<'EOF2'
 import json, sys
