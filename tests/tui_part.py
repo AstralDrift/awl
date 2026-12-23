@@ -20,7 +20,7 @@ def plan(source, second=SECOND):
     out = []
     state = "setup"
     for n in ast.parse(source).body:
-        text = ast.unparse(n)
+        text = ast.get_source_segment(source, n)  # ast.unparse writes a tuple differently before Python 3.11
         shared = isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom))
         if state == "setup" and text.startswith("pid, fd = pty.fork()"):
             state = "first"
