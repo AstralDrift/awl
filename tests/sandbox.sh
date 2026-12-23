@@ -509,6 +509,76 @@ echo '[tools]' >"$P28/mise.toml"
 got=$(tool_run "$P28" "$(bash_call 'echo "[hooks]" 2>/dev/null >>mise.toml && echo ESCAPED-misetoml; mv .config .config.old 2>/dev/null && echo ESCAPED-miseparent; echo "[hooks]" >.mise.toml; mkdir -p .config/mise && echo "[hooks]" >.config/mise/config.toml; echo INSIDE-mise')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-mise <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ "$(cat "$P28/mise.toml")" = '[tools]' ] && [ ! -e "$P28/.mise.toml" ] && [ -e "$P28/.mise.toml.awl-refused" ] && [ ! -e "$P28/.config/mise" ] && [ -d "$P28/.config/mise.awl-refused" ] && ok "mise.toml is read-only to commands, and a new .mise.toml or .config/mise is moved aside" || bad "mise configs" "$(ls -A "$P28" "$P28/.config"); $got"
 
+# A mount is on a file, not on its name: git saves .git/config, and an editor AGENTS.md, by renaming a new
+# file over it, and the kernel then drops the sandbox's read-only mount. Each way the user can do that
+# from another terminal, while awl waits for the model and a process an earlier command left tries once
+# in 50 ms to write there: awl ends the sandbox, that process with it, and the next command
+# finds the file read-only. What such a process may still manage in the milliseconds between is not checked.
+C=.git/config
+saved "git config" $C 'git config user.name new'
+saved "git push -u" $C 'git push -q -u up main'
+saved "git branch --set-upstream-to" $C 'git branch --set-upstream-to=up/main'
+saved "git config, awl in a linked worktree" $C 'git config user.name new' tree
+saved "a file renamed over .git/config" $C '(cat .git/config; echo "# mine") >n; mv n .git/config'
+saved "a file renamed over AGENTS.md" AGENTS.md 'echo new >n; mv n AGENTS.md'
+saved "an editor that keeps the old file" AGENTS.md 'mv AGENTS.md AGENTS.md~; echo new >AGENTS.md'
+saved "removed and made again" mise.toml 'rm mise.toml; echo new >mise.toml'
+saved "a hook renamed over" .git/hooks/post-merge 'mv .git/hooks h; cp -r h .git/hooks; echo new >.git/hooks/post-merge'
+saved "the skills folder replaced" .agents/skills/s/SKILL.md 'rm -r .agents; mkdir -p .agents/skills/s; echo new >.agents/skills/s/SKILL.md'
+saved "the file a linked AGENTS.md leads to" docs/R.md 'mv docs/R.md docs/R.md~; cp docs/R.md~ docs/R.md; echo new >>docs/R.md' link
+saved "the repository replaced" $C 'mv .git "$PG.git"; git init -q; git config user.name new'
+
+# Other programs hold every inotify instance, or every watch: commands run, the user is told once, and a file moved
+# away, which nothing else reports, still ends the sandbox.
+if unshare -Ur true 2>/dev/null; then
+  for lim in instances watches; do
+    printf '#!/bin/bash\nexec unshare -Ur bash -c "echo 0 >/proc/sys/user/max_inotify_%s && exec \\"\\$@\\"" sh %q "$@"\n' $lim "$AWL" >"$W/awl-blind"
+    chmod +x "$W/awl-blind"
+    LOOPS=3 AWL="$W/awl-blind" saved "no inotify $lim left" AGENTS.md 'mv AGENTS.md AGENTS.md~; echo new >AGENTS.md'
+    [ "$(grep -c "use up fs.inotify.max_user_$lim" "$W/saved.err")" = 1 ] && ok "no inotify $lim left: the user is told once" || bad "no inotify $lim left: the note" "$(cat "$W/saved.err")"
+  done
+fi
+
+# A guarded file of the user's that is away for a while (a branch without it, a stash, a rebase) or that the
+# user makes while no command runs: awl did not see a command make it, so it stays where it is.
+K=.agents/skills/s/SKILL.md
+kept "another branch and back, AGENTS.md" AGENTS.md 'git checkout -q without' 'git checkout -q main'
+kept "another branch and back, .agents" $K 'git checkout -q without' 'git checkout -q main'
+kept "another branch and back while a command runs, AGENTS.md" AGENTS.md 'git checkout -q without' 'git checkout -q main' during
+kept "another branch and back while a command runs, .agents" $K 'git checkout -q without' 'git checkout -q main' during
+kept "a stash and its pop" GEMINI.md 'echo g >GEMINI.md; git add GEMINI.md; git stash -q' 'git stash pop -q'
+kept "a rebase that adds it" AGENTS.md 'git checkout -q without; echo b >b.txt; git add b.txt; git commit -qm b' 'git rebase -q --onto main HEAD~1'
+kept "a bisect" AGENTS.md 'git checkout -q without; git bisect start -q without main' 'git bisect reset -q; git checkout -q main'
+kept "an editor's backup" AGENTS.md 'mv AGENTS.md AGENTS.md~' 'cp AGENTS.md~ AGENTS.md'
+kept "made between two commands" GEMINI.md true 'echo mine >GEMINI.md'
+kept "a new mise config in a new folder" .config/mise.toml true 'mkdir .config; echo mine >.config/mise.toml'
+kept "made a link" AGENTS.md true 'mkdir docs; echo mine >docs/R.md; ln -sf docs/R.md AGENTS.md'
+
+# awl itself saves by a rename, and a file the user approved can be new: read-only from the next command on.
+# (Full access: write asks nobody.) What removes nothing that guards a file, ends no sandbox: a socket or a file in
+# /tmp, another worktree, zig's cache. Nor does a command that renames files all the time keep awl's watcher busy.
+PG=$(mktemp -d -p "$W" saved.XXXXXX) && git -C "$PG" init -q
+git -C "$PG" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x && git -C "$PG" worktree add -q "$PG.2" && git -C "$PG" worktree add -q "$PG.3"
+mkdir -p "$H2/.cache/zig"
+SK=$(mktemp -d -p /tmp awl-sock.XXXXXX)
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$SK/s"
+printf '[{"tool_calls":[%s]},{"tool_calls":[%s],"delay":1},{"content":"ok"}]' \
+  "$(bash_call '(setsid sh -c "while sleep 0.05; do echo x >>ticks; done" >/dev/null 2>&1 &); touch go')" \
+  "$(bash_call 'wc -l <ticks >t1; sleep 0.3; wc -l <ticks | cmp -s - t1 || echo INSIDE-lives; touch busy; python3 -c "import os,time; e = time.time() + 2; [(os.rename(chr(110), chr(109)), os.rename(chr(109), chr(110))) for _ in iter(lambda: time.time() < e, False) if open(chr(110), chr(97))]"; touch idle')" >"$W/saved.json"
+serve "$W/saved.json"
+(for _ in $(seq 200); do [ -e "$PG/go" ] && break; sleep 0.05; done; rm "$SK/s"; touch "$SK/f"; mv "$SK/f" "$SK/g"; touch "$PG/f"; mv "$PG/f" "$PG/g"; git -C "$PG" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x; git -C "$PG" worktree remove "$PG.2"; rm -r "$H2/.cache/zig") &
+(cd "$PG" && HOME="$H2" XDG_STATE_HOME="$W/state-saved" exec timeout 60 "$AWL" -p go >/dev/null 2>"$W/saved.err") &
+apid=$!
+for _ in $(seq 300); do [ -e "$PG/busy" ] && break; sleep 0.05; done
+sleep 1.5
+# CPU time (1/100 s) of the busiest child of awl, the command itself apart: the watcher
+cpu=$(for c in $(cat "/proc/$(pgrep -P $apid)/task"/*/children); do [ "$(tr '\0' ' ' <"/proc/$c/cmdline" | cut -d' ' -f1)" = "$AWL" ] && sed 's/.*) //' "/proc/$c/stat" | awk '{print $12 + $13}'; done | sort -n | tail -1)
+wait $apid
+stop
+[ -n "$cpu" ] && [ "$cpu" -lt 75 ] && ok "a command that renames files all the time keeps no core busy in awl" || bad "awl's watcher under renames" "$cpu/100 s of 1.5 s"
+grep -q INSIDE-lives "$LOG" && ok "a removed socket, worktree or cache, other files and the user's commit end no sandbox" || bad "sandbox ended for nothing" "$(tail -c 900 "$LOG")"
+rm -rf "$SK"
+
 # A project whose .git is a file (a linked worktree, a submodule): the file names the real
 # repository, and git outside the sandbox reads config and hooks from wherever it points.
 P7=$W/proj7
@@ -867,7 +937,12 @@ echo PLAINFILE >"$H5/dot/config/plain"
 ln -s dot/ssh "$H5/.ssh" && ln -s dot/netrc "$H5/.netrc" && ln -s dot/config "$H5/.config" && ln -s "$W/keys" "$H5/.aws"
 probe="$(bash_call 'cat ~/dot/config/plain ~/.config/plain; grep -rs SECRETKEY4 ~ ~/.ssh/ ~/.netrc ~/.config/ '"$W"'/keys; echo INSIDE-ran')"
 for f in dot/ssh/id .netrc .config/gh/hosts.yml .aws/k; do probe+=",$(read_call "$H5/$f")"; done
+mkdir "$H5/.git" "$H5/dot/.git" # (else the project is awl's own checkout, around all of this)
+got=$(tool_run "$H5" "$probe" HOME="$H5" XDG_STATE_HOME="$W/state2")
+grep -q "^awl: no tool result" <<<"$got" && grep -q "/.config is a link in a folder commands can write" "$W/terr" && ok "the project is the home folder and ~/.config a link: no command runs (awl's settings could be replaced)" || bad "home as project, ~/.config a link" "$got $(cat "$W/terr")"
+rm "$H5/.config" && mkdir "$H5/.config" && ln -s ../dot/config/gh ../dot/config/plain "$H5/.config/"
 for c in "$H5 $H5/.nothing" "$H5/dot $H5/.nothing" "$H5/proj $H5/dot" "$H5/proj $H5/.config"; do
+  [ "${c% *}" = "$H5" ] || [ -L "$H5/.config" ] || { rm -r "$H5/.config" && ln -s dot/config "$H5/.config"; }
   got=$(tool_run "${c% *}" "$probe" HOME="$H5" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_HOME="${c#* }")
   what="project ~${c% *}, AWL_SANDBOX_HOME=~${c#* }"
   what="secrets that are links stay hidden: ${what//"$H5"/}"

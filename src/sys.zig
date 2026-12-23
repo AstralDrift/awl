@@ -126,6 +126,35 @@ pub fn getenv(name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// `sub` in the user's config folder: $XDG_CONFIG_HOME, else ~/.config ("" when there is neither). A
+/// relative XDG_CONFIG_HOME is ignored, as its specification says: it would name another folder in
+/// every project, one the model's commands write.
+pub fn configPath(buf: []u8, sub: []const u8) []const u8 {
+    if (getenv("XDG_CONFIG_HOME")) |x| if (x.len > 0 and x[0] == '/') return join(buf, x, "/", sub);
+    return homeConfig(buf, sub);
+}
+/// `sub` in ~/.config, whatever XDG_CONFIG_HOME says.
+pub fn homeConfig(buf: []u8, sub: []const u8) []const u8 {
+    const h = getenv("HOME") orelse return "";
+    return if (h.len > 0 and h[0] == '/') join(buf, h, "/.config/", sub) else "";
+}
+fn join(buf: []u8, a: []const u8, b: []const u8, c: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ a, b, c }) catch "";
+}
+
+test "configPath: a relative or empty XDG_CONFIG_HOME is ignored" {
+    const saved = envp;
+    defer envp = saved;
+    var b: [100]u8 = undefined;
+    for ([_][2][*:0]const u8{ .{ "XDG_CONFIG_HOME=/x", "/x/awl/a" }, .{ "XDG_CONFIG_HOME=x", "/h/.config/awl/a" }, .{ "XDG_CONFIG_HOME=./x", "/h/.config/awl/a" }, .{ "XDG_CONFIG_HOME=", "/h/.config/awl/a" }, .{ "A=b", "/h/.config/awl/a" } }) |c| {
+        const e = [_][*:0]const u8{ "HOME=/h", c[0] };
+        envp = &e;
+        try std.testing.expectEqualStrings(std.mem.span(c[1]), configPath(&b, "awl/a"));
+    }
+    envp = &.{"HOME=h"};
+    try std.testing.expectEqualStrings("", configPath(&b, "awl/a"));
+}
+
 /// Build a child environment in `buf` from `src`: every variable whose name
 /// starts with "AWL_" is dropped, the rest is passed through. Entries that do
 /// not fit `buf` are dropped. No allocation.

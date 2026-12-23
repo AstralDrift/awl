@@ -489,6 +489,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     guard_ok = false;
     summary.ran = .not_run;
     reapJobs(out, true);
+    _ = sweepGuarded(out, false); // what the user made since the last call is theirs
     own_at = out.len;
     const a = argAlloc();
     const eq = std.mem.eql;
@@ -783,6 +784,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     } else if (mcp.tool(name)) |i| {
         sum(&r, name, "{s}", .{args});
         if (!try mcpApproved(name, args, out)) return r;
+        sandbox.acting();
         r.ok = try mcp.call(i, args, out);
     } else {
         out.print("unknown tool: {s}", .{name});
@@ -1016,6 +1018,7 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
 /// `adv`: the advisor, a child awl on AWL_ADVISOR at its own server, or AWL_ADVISOR_CMD (no session).
 /// `k`: how many start together, this one included; they share the token budget (AWL_BUDGET_TOKENS).
 fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, adv: bool, k: usize) ?Sub {
+    sandbox.acting();
     var s = Sub{ .args = args, .pid = 0, .fd = -1, .from = 0, .t0 = sys.nowNs() };
     const cmd: ?[]const u8 = if (adv) advisor.cmd else null;
     if (cmd != null) {} else if (sess) |x| {
@@ -1298,10 +1301,20 @@ fn outside(path: []const u8, out: *Buf) bool {
 pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
     var moved: [sandbox.guarded.len][]const u8 = undefined;
     var stuck: [sandbox.guarded.len][]const u8 = undefined;
+    var back: [sandbox.guarded.len][]const u8 = undefined;
     var n_stuck: usize = 0;
-    const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck);
+    var n_back: usize = 0;
+    if (sandbox.watchUnsaid()) hideStopped(null); // a process an earlier command left could still write then
+    if (sandbox.blindBy()) |k| ui.note("no more file watches for awl: other programs use up {s} (sudo sysctl {s}=N raises it). Commands run, and awl looks 20 times a second whether a file it keeps read-only was replaced", .{ k, k });
+    var busy = agentsRunning() > 0;
+    for (jobs) |j| busy = busy or j.pid != 0;
+    const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck, &back, &n_back, busy);
+    for (back[0..n_back]) |g| {
+        ui.note("{s} is there again, and a command or background job was running: awl cannot tell whether you or it made it, so it stays, and is read-only to commands from now on. Look at it before you use git here again", .{g[1..]});
+        if (out) |o| o.print("\n[awl: {s} is there again and read-only to commands from now on; the sandbox was restarted, so background jobs ended.]", .{g[1..]});
+    }
     for (moved[0..n_moved]) |g| {
-        ui.note("a command created {s}; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions)", .{ g[1..], g[1..] });
+        ui.note("{s} was not there and appeared while a command could run; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions). If you made it, move it back", .{ g[1..], g[1..] });
         if (out) |o| o.print("\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it.{s}]", .{ g[1..], g[1..], if (git) "" else " write or edit it instead, in a terminal session, where the user approves it." });
     }
     for (stuck[0..n_stuck]) |g| {
@@ -1321,6 +1334,7 @@ fn blockedGuarded(text: []const u8) bool {
             if (std.mem.eql(u8, g, "/.git") or std.mem.eql(u8, g, "/HEAD")) continue; // too broad: .git/index, .git/HEAD are writable
             if (std.mem.indexOf(u8, line, g[1..]) != null) return true;
         }
+        if (sandbox.namesLock(line)) return true;
     }
     return false;
 }
@@ -1337,7 +1351,7 @@ fn simpleGit(cmd: []const u8) bool {
 /// A git command stopped by the guard: the one step that ends it is the user's own run, outside the sandbox.
 /// The command is quoted only when it is one plain git invocation (output alone can trigger this).
 fn guardedHint(out: *Buf, cmd: []const u8) void {
-    const head = "\n[git could not change a guarded path (AGENTS.md, skills, git config or hooks): the sandbox keeps them read-only. Do not recreate those files with write or edit; git has their exact bytes. Ask the user to run ";
+    const head = "\n[git could not change a guarded path (AGENTS.md, skills, git config or hooks, awl's settings): the sandbox keeps them read-only. Do not recreate those files with write or edit; git has their exact bytes. Ask the user to run ";
     const tail = " git may have stopped halfway: run git status afterwards.]";
     if (simpleGit(cmd)) {
         ui.note("a git command stopped on a guarded path. To finish it, run it yourself outside the sandbox: !{s} at this prompt, or {s} in a terminal", .{ cmd, cmd });
@@ -1631,16 +1645,41 @@ test "htmlText keeps the words, drops the markup" {
     try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
 }
 
-/// A command or job killed: say so when it was AWL_SANDBOX_HIDE's watcher (a hidden path changed),
-/// to the model and, once, to the user.
-fn hideStopped(out: *Buf) void {
+/// A command or job killed: say so when it was the sandbox's watcher (a hidden path or a guarded file
+/// changed), to the model and, once, to the user.
+fn hideStopped(out: ?*Buf) void {
     var note = false;
-    if (!sandbox.hideStopped(&note)) return;
-    out.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
+    const why = sandbox.watchStopped(&note);
+    if (why == 0) return;
+    if (why != 3) {
+        if (out) |o| o.add("\n[sandbox stopped: a file that is read-only to commands (AGENTS.md, skills, git config or hooks, mise configs, awl's settings) was saved, moved or removed outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox]\n");
+        if (note and why == 4) replacedNote(); // (6: sweepGuarded says it)
+        return;
+    }
+    if (out) |o| o.add("\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n");
     if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
 }
 
+/// For the user: what one write can have done meanwhile is theirs to see.
+fn replacedNote() void {
+    var b: [4096]u8 = undefined;
+    const f = ui.shorten(sandbox.lostAt(), &b);
+    ui.note("{s} was saved, moved or removed while a command or background job was running. awl ended them, and the next command has it read-only again; until then one could write to it. Look at {s} before you use git here again", .{ f, f });
+}
+
 var told_not_started = false;
+var told_lock: u64 = 0; // the last sandbox.unlockable() the screen showed
+
+/// awl's settings cannot be kept from commands (nor would AWL_SANDBOX=off help). The screen says what to
+/// type; the model only what is in the way, and that it is not for it to solve.
+fn notLocked(out: *Buf, what: []const u8, why: []const u8) bool {
+    out.print("not {s}: {s} awl cannot keep its own settings from commands here. Only the user can solve this: tell them awl shows how on their screen, and do not work around it.", .{ what, std.mem.sliceTo(why, '\n') });
+    const h = std.hash.Wyhash.hash(0, why);
+    if (h != told_lock) ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{why});
+    told_lock = h;
+    refuse(.sandbox);
+    return false;
+}
 
 /// The model's commands need the session sandbox (or AWL_SANDBOX=off). false: `out` says why.
 fn sandboxReady(out: *Buf) bool {
@@ -1649,6 +1688,7 @@ fn sandboxReady(out: *Buf) bool {
         refuse(.sandbox);
         return false;
     }
+    if (sandbox.unlockable()) |why| return notLocked(out, "run", why);
     if (!sandbox.on) return true;
     if (sandbox.hideProblem()) |why| { // the user's to fix: AWL_SANDBOX=off would not help
         out.print("not run: {s}. Tell the user; do not try to work around it.", .{why});
@@ -1658,11 +1698,19 @@ fn sandboxReady(out: *Buf) bool {
         return false;
     }
     if (sandbox.ready()) |why| {
+        if (sandbox.unlockable()) |w| return notLocked(out, "run", w);
         out.print("not run: {s}. Tell the user; AWL_SANDBOX=off runs commands unsandboxed.", .{why});
         if (!told_not_started) ui.note("{s}: the model's commands are refused (AWL_SANDBOX=off runs them unsandboxed; docs/safety.md)", .{why}); // the TUI cannot know before it tries
         told_not_started = true;
         refuse(.sandbox);
         return false;
+    }
+    if (sandbox.ended != .no) {
+        var n: usize = 0;
+        for (jobs) |j| n += @intFromBool(j.pid != 0);
+        if (n > 0) out.add("[awl restarted the sandbox: a file that is read-only to commands changed outside it; background jobs ended, start those you need again]\n");
+        if (sandbox.ended == .replaced) replacedNote();
+        sandbox.ended = .no;
     }
     return true;
 }
@@ -2292,6 +2340,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     const leaf = real[slash + 1 ..];
     if (leaf.len == 0 or leaf.len > 255) return errMsg(out, "write", path, error.Sys);
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
+    if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     mkdirs(real);
     const dir = if (slash == 0) "/" else real[0..slash];
@@ -2764,6 +2813,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         break;
     }
     if (lfd < 0) return errMsg(out, "background", path, error.Exists);
+    sandbox.begin();
     var pp: [2]i32 = .{ -1, -1 };
     if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
     const pid_rc = linux.fork();
@@ -3020,6 +3070,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var pp: [2]i32 = .{ -1, -1 };
     sub_waiting = sub != null;
     defer sub_waiting = false;
+    if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
+    sandbox.foreground(model);
+    defer sandbox.foreground(false);
     // A subagent was forked by startSub; here awl only reads its answer and waits.
     const pid: linux.pid_t = if (sub) |x| x.pid else blk: {
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
@@ -3266,7 +3319,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kind == .agent and out.len == base) out.add("the subagent ended without an answer");
     if (code == 127 and out.len == base and kind != .agent) out.add("command not found");
     if (code != 0) out.print("\n[exit {d}]", .{code});
-    if (code > 128) hideStopped(out);
+    if (code > 128 or code == 126) hideStopped(out); // (126: the sandbox ended before the command was in it)
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kept) {
         out.print("\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command]", .{ log_path, job_seq });

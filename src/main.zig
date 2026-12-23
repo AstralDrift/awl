@@ -260,6 +260,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     const cwd_rc = linux.getcwd(&cwd_b, cwd_b.len);
     const cwd = if (linux.errno(cwd_rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
+    const mcp = @import("mcp.zig");
+    mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read
     @import("agy.zig").find(); // after the sandbox: an agy the model's commands can write is skipped
 
     const quota = @import("quota.zig");
@@ -329,9 +331,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     // MCP servers: read the config now (nothing found costs a failed open), start them once the
     // model and the session are settled. A subagent has none. The config is hidden from commands
     // in every case.
-    const mcp = @import("mcp.zig");
     mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
-    mcp.hide();
     // Under -p nobody can approve a call, so in any mode but Full access no server starts.
     if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd));
 
@@ -473,7 +473,9 @@ noinline fn trustExisting(root: []const u8, na: usize, ask: bool) void {
     };
     var tb: [4200]u8 = undefined;
     const tp = skills.trustPath(&tb);
-    skills.project_trusted = skills.trustedIn(tp, root);
+    if (@import("sandbox.zig").trustOpen()) {
+        if (sys.exists(tp)) ui.note("{s} not used: the model's commands can write there, so what it trusts may not be your choice (docs/safety.md)", .{tp});
+    } else skills.project_trusted = skills.trustedIn(tp, root);
     if (skills.project_trusted) return;
     const n = skills.count(sk);
     const np = @import("prompts.zig").count(pr);
@@ -582,9 +584,12 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
 /// in a benchmark or CI container"), and AWL_SANDBOX=on keeps the run going with commands refused.
 /// After the model is picked: a run with no model at AWL_URL says that first.
 noinline fn sandboxGate(json: bool) void {
-    if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) return; // the others refuse every command under -p
-    const why = @import("sandbox.zig").unusable() orelse return;
-    ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{why});
+    const sandbox = @import("sandbox.zig");
+    if (sandbox.unlockable()) |why| {
+        ui.err("awl -p stopped before its first request: {s}", .{why});
+    } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) {
+        return; // the others refuse every command under -p
+    } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
     if (json) jsonResult(.failed, sys.nowNs());
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     session.dropView();

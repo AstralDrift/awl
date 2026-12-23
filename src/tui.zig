@@ -410,6 +410,7 @@ fn welcome() void {
     if (sandbox.missing) {
         ui.note("{s}", .{if (sandbox.backend == .docker) "no docker CLI: the model's commands are refused (install Docker, or AWL_SANDBOX=off)" else "no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)"});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
+    if (sandbox.unlockable()) |why| ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{why});
     const hp = sandbox.hiddenPaths();
     if (hp.len == 0) return;
     // each as resolved: started in a subfolder, `.env` is the project's (git root's) .env

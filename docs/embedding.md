@@ -58,7 +58,7 @@ awl reads only its environment; it has no config file. An embedder sets:
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
 | `HOME` | Where awl looks for the user's files (below). |
 | `XDG_STATE_HOME` | Session files go to `$XDG_STATE_HOME/awl/sessions/`, else `$HOME/.local/state/awl/sessions/`. |
-| `XDG_CONFIG_HOME` | User config, else `$HOME/.config`. |
+| `XDG_CONFIG_HOME` | User config, else `$HOME/.config`. Must be absolute: a relative one is ignored. In the project, awl makes its `awl` folder there, read-only to commands ([safety.md](safety.md)). |
 
 The model's commands get only the variables on a short allowlist (`envOk` in `src/sandbox.zig`:
 `PATH`, `HOME`, `LANG`, `TERM` and the like, `LC_*`, and the `MISE_*`/`ASDF_*` tool settings), and

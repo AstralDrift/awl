@@ -163,10 +163,8 @@ fn readPrompt(label: []const u8, path: []const u8, b: *[prompt_max + 1]u8, why: 
 /// The user's own prompt file `name` in awl's config folder, "" when there is none or it is not used:
 /// one the model's commands could have written is not the user's word (docs/safety.md).
 fn userPrompt(name: []const u8, i: usize) []const u8 {
-    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
-    const h = sys.getenv("HOME") orelse "";
-    if (x.len + h.len == 0) return "";
-    const p = std.fmt.bufPrint(&prompt_paths[i], "{s}{s}/awl/{s}", .{ if (x.len > 0) x else h, if (x.len > 0) "" else "/.config", name }) catch return "";
+    var nb: [32]u8 = undefined;
+    const p = sys.configPath(&prompt_paths[i], std.fmt.bufPrint(&nb, "awl/{s}", .{name}) catch unreachable);
     if (sandbox.kindOf(p) == 0) return ""; // (a link that leads nowhere is there: it is said, not skipped)
     const why = if (sandbox.userHidden(p)) "AWL_SANDBOX_HIDE hides it" else @import("mcp.zig").replaceable(p) orelse return p;
     ui.note("{s} not used: {s}", .{ p, why });
@@ -547,8 +545,8 @@ fn addAgentsMd(cwd: []const u8) void {
     if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return;
     var used: usize = 0;
     var cb: [4200]u8 = undefined;
-    const cfg_dir = if (sys.getenv("XDG_CONFIG_HOME")) |x| std.fmt.bufPrint(&cb, "{s}/awl", .{x}) catch null else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&cb, "{s}/.config/awl", .{h}) catch null else null;
-    if (cfg_dir) |d| addAgentsFile(d, &used);
+    const cfg_dir = sys.configPath(&cb, "awl");
+    if (cfg_dir.len > 0) addAgentsFile(cfg_dir, &used);
     const user_bytes = used;
     defer project_agents_md = used > user_bytes;
     // The project's files are text whoever wrote the repository put in front of the model: they

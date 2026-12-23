@@ -194,45 +194,31 @@ pub noinline fn load(root: []const u8) void {
 }
 
 fn userPath(b: []u8) []const u8 {
-    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
-    return if (x.len > 0) std.fmt.bufPrint(b, "{s}/awl/mcp.json", .{x}) catch "" else homePath(b);
-}
-
-/// What userPath is without XDG_CONFIG_HOME.
-fn homePath(b: []u8) []const u8 {
-    return if (sys.getenv("HOME")) |h| std.fmt.bufPrint(b, "{s}/.config/awl/mcp.json", .{h}) catch "" else "";
+    return sys.configPath(b, "awl/mcp.json");
 }
 
 /// Why the user's own file `p` in awl's config folder (a system prompt) may be a command's and not
-/// theirs, or null: commands can write it (not where hide() pinned the folder), or a link on the way
+/// theirs, or null: commands can write it (not where it is locked: sandbox.lockedHere), or a link on the way
 /// is one a command could replace, or did. Without the sandbox's rules nothing is checked.
 pub noinline fn replaceable(p: []const u8) ?[]const u8 {
     if (!sandbox.enforce) return null;
-    if (sandbox.exposed(p) and !sandbox.pinned(p)) return "the model's commands can write it";
+    if (sandbox.exposed(p) and !sandbox.lockedHere(p)) return "the model's commands can write it";
     return linksChanged(&.{p}) orelse links(p, false, "awl's config folder and its prompt files");
 }
 
 var user_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
-/// AWL_NETWORK=off, a subagent), and the user's folder pinned. Before the sandbox's first command.
+/// AWL_NETWORK=off, a subagent), and awl's settings locked. Before the sandbox's first command.
 pub fn hide() void {
     if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/' and sandbox.plainFile(v)) {
         sandbox.hideSecret(0, v);
-        var rb: [4096]u8 = undefined;
-        sandbox.configDir(1, std.fs.path.dirname(sandbox.resolve(v, &rb)) orelse "");
     };
     const user = userPath(&user_b);
-    if (user.len == 0) return;
-    sandbox.hideSecret(1, user);
-    sandbox.configDir(0, std.fs.path.dirname(user) orelse "");
-    hideHome(user);
-}
-
-/// XDG_CONFIG_HOME is set: a later run without it reads ~/.config/awl, so that is no command's either.
-noinline fn hideHome(user: []const u8) void {
-    var b: [4200]u8 = undefined;
-    const h = homePath(&b);
-    if (!std.mem.eql(u8, h, user)) sandbox.configDir(2, std.fs.path.dirname(h) orelse "");
+    if (user.len > 0) {
+        sandbox.hideSecret(1, user);
+        sandbox.showConfig(std.fs.path.dirname(user) orelse "");
+    }
+    _ = sandbox.lockSettings();
 }
 
 noinline fn readFile(path: []const u8) void {
@@ -429,7 +415,7 @@ pub fn start() void {
     };
     if (sandbox.enforce) { // for the prompt files beside it: this run's, and those of one without XDG_CONFIG_HOME
         _ = links(userPath(&ub), true, "");
-        _ = links(homePath(&ub), true, "");
+        _ = links(sys.homeConfig(&ub, "awl/mcp.json"), true, "");
     }
     if (n_servers == 0) return;
     if (linksChanged(&paths) orelse for (paths) |p| (if (links(p, false, "the MCP config and awl's state")) |l| break l) else null orelse stateUnsafe()) |why| {

@@ -995,11 +995,13 @@ mkdir -p "$L/.config/.git" "$L/.config/awl"
 echo MINE-SYSTEM >"$L/.config/awl/SYSTEM.md"
 r="$r|$(sp "$L" "$L/.config" "cd ..; $plant" "mv awl x; cd ..; $plant" "write $L/.config/awl/SYSTEM.md" "write $L/.config/awl/APPEND_SYSTEM.md")"
 r="$r|$(cat "$L/.config/awl/SYSTEM.md")|$(ls "$L/.config/awl/APPEND_SYSTEM.md" 2>/dev/null)"
-# ~/.config is a link into ~/dotfiles: not used, and seen when a command replaced it by a real folder
+# ~/.config is a link into ~/dotfiles: no command runs to replace it; not used, and seen when it was
+# replaced by a real folder all the same (by hand here, as a command of an older awl could)
+byhand() { (cd "$L" && eval "$1") && sp "$L" "$O" true; }
 L=$D/sp4
 mkdir -p "$L/.git" "$L/dotfiles/awl"
 ln -s dotfiles "$L/.config"
-r="$r|$(sp "$L" "$L" "mv .config .y; $plant2")"
+r="$r|$(sp "$L" "$L" "mv .config .y; $plant2")|$(byhand "mv .config .y; $plant2")"
 grep -q "SYSTEM.md not used: .*\.config was a link to dotfiles" "$W/sp2.err" || r="$r|sp4 $(cat "$W/sp2.err")"
 L=$D/sp5
 mkdir -p "$L/dotfiles/awl"
@@ -1007,7 +1009,8 @@ echo LINKED-SYSTEM >"$L/dotfiles/awl/SYSTEM.md"
 ln -s dotfiles "$L/.config"
 r="$r|$(sp "$L" "$O" true)"
 grep -q "SYSTEM.md not used: .*\.config is a link in a folder of yours" "$W/sp2.err" || r="$r|sp5 $(cat "$W/sp2.err")"
-want='|MINE-SYSTEM|MINE-SYSTEM|MINE-SYSTEM|You are awl|MINE-SYSTEM|MINE-SYSTEM||You are awl|You are awl'
+want='|MINE-SYSTEM|MINE-SYSTEM|MINE-SYSTEM|You are awl|MINE-SYSTEM|MINE-SYSTEM||no tool ran
+You are awl|You are awl|You are awl'
 [ "$r" = "$want" ] && ok "no command changes the prompt files or your AGENTS.md for a later run: the project the home or ~/.config, folders moved aside, links on the way" || bad "prompt files planted" "$r"
 # the first session has another XDG_CONFIG_HOME, the later one none: ~/.config/awl is still no command's
 r=
@@ -1033,7 +1036,7 @@ for e in AWL_MCP=/nonexistent/mcp.json "XDG_CONFIG_HOME=$D/spn"; do
   mkdir -p "$L/.git" "$L/dotfiles/awl"
   ln -s dotfiles "$L/.config"
   E1=("$e")
-  r="$r|$(sp "$L" "$L" "rm .config; $plant2")"
+  r="$r|$(sp "$L" "$L" "rm .config; $plant2")|$(byhand "rm .config; $plant2")"
   grep -q "SYSTEM.md not used: .*\.config was a link to dotfiles" "$W/sp2.err" || r="$r|$e $(cat "$W/sp2.err")"
 done
 L=$D/sp10
@@ -1041,11 +1044,43 @@ mkdir -p "$L/.git" "$L/dotfiles/awl"
 ln -s dotfiles "$L/cfg"
 E1=(AWL_MCP=/nonexistent/mcp.json XDG_CONFIG_HOME="$L/cfg")
 E2=(XDG_CONFIG_HOME="$L/cfg")
-r="$r|$(sp "$L" "$L" "rm cfg; mkdir -p cfg/awl; echo PLANTED >cfg/awl/SYSTEM.md")"
+r="$r|$(sp "$L" "$L" "rm cfg; mkdir -p cfg/awl; echo PLANTED >cfg/awl/SYSTEM.md")|$(byhand "rm cfg; mkdir -p cfg/awl; echo PLANTED >cfg/awl/SYSTEM.md")"
 grep -q "SYSTEM.md not used: .*/cfg was a link to dotfiles" "$W/sp2.err" || r="$r|sp10 $(cat "$W/sp2.err")"
 E1=()
 E2=()
-[ "$r" = "|You are awl|You are awl|You are awl" ] && ok "a link on the way to the prompt files that a command replaced is seen, also after a session with AWL_MCP or another XDG_CONFIG_HOME" || bad "replaced link to the prompt files" "$r"
+no=$'no tool ran\nYou are awl'
+[ "$r" = "|$no|You are awl|$no|You are awl|$no|You are awl" ] && ok "a link on the way to the prompt files that a command replaced is seen, also after a session with AWL_MCP or another XDG_CONFIG_HOME; no command of this awl runs to replace one" || bad "replaced link to the prompt files" "$r"
+# file by file: SYSTEM.md linked into the project ~/dot (there, not yet, behind a second link, a hard link); the
+# project awl's config folder itself; AGENTS.md behind links refuses nothing
+r=
+L=$D/sp11
+mkdir -p "$L/dot/.git" "$L/dot/sub" "$L/.config/awl"
+echo MINE-SYSTEM >"$L/dot/sub/S.md"
+echo MINE-AGENTS >"$L/dot/sub/A.md"
+ln -s ../../dot/sub/S.md "$L/.config/awl/SYSTEM.md"
+ln -s ../../dot/sub/A.md "$L/.config/awl/AGENTS.md"
+p="echo PLANTED >sub/S.md; echo PLANTED >sub/A.md; mv sub x; mkdir sub; echo PLANTED >sub/S.md; echo PLANTED >sub/A.md; echo free >other"
+r="$r|$(sp "$L" "$L/dot" "$p" "write $L/dot/sub/S.md" "write $L/dot/sub/A.md")|$(cat "$L/dot/sub/S.md" "$L/dot/sub/A.md" "$L/dot/other" | paste -sd,)"
+rm "$L/dot/sub/A.md" && ln -s ../other "$L/dot/sub/A.md"
+r="$r|$(sp "$L" "$L/dot" "echo free2 >other")|$(cat "$L/dot/other")"
+mv "$L/dot/sub/S.md" "$L/dot/sub/T.md"
+r="$r|$(sp "$L" "$L/dot" "$p" | head -n 1)"
+ln -s T.md "$L/dot/sub/S.md"
+r="$r|$(sp "$L" "$L/dot" "$p" | head -n 1)"
+rm "$L/dot/sub/S.md" "$L/.config/awl/SYSTEM.md"
+ln "$L/dot/sub/T.md" "$L/.config/awl/SYSTEM.md"
+r="$r|$(sp "$L" "$L/dot" "echo PLANTED >sub/T.md" | head -n 1)|$(cat "$L/.config/awl/SYSTEM.md")"
+want='|You are awl|MINE-SYSTEM,MINE-AGENTS,free|You are awl|free2|no tool ran|no tool ran|no tool ran|MINE-SYSTEM'
+[ "$r" = "$want" ] && ok "prompt files that are links into the project are read-only to commands and write there; a missing one, a second link or a hard link: no command runs" || bad "linked prompt files" "$r"
+r=
+L=$D/sp12
+C2=$L/.config/awl
+mkdir -p "$C2/.git"
+r="$r|$(sp "$L" "$C2" "echo PLANTED >SYSTEM.md; echo free >other" "write $C2/APPEND_SYSTEM.md")|$(cd "$C2" && LC_ALL=C ls -d SYSTEM.md APPEND_SYSTEM.md SYSTEM.md.awl-refused other 2>/dev/null | paste -sd,)"
+echo MINE-SYSTEM >"$C2/SYSTEM.md"
+r="$r|$(sp "$L" "$C2" "echo PLANTED >SYSTEM.md; mv SYSTEM.md x; rm -f SYSTEM.md; echo PLANTED >SYSTEM.md" "write $C2/SYSTEM.md")|$(cat "$C2/SYSTEM.md")"
+want='|You are awl|SYSTEM.md.awl-refused,other|MINE-SYSTEM|MINE-SYSTEM'
+[ "$r" = "$want" ] && ok "the project awl's config folder: a prompt file a command makes is moved aside, one there is read-only, and write needs the user" || bad "prompt files, the project the config folder" "$r"
 # where commands can write them (here /tmp) they are not used, and awl says so
 mkdir -p "$W/spt/awl"
 cp "$C"/*.md "$W/spt/awl/"
@@ -4870,7 +4905,8 @@ lnk() { # lnk HOME CWD COMMAND [AWL_MCP]: a command runs, then a session in anot
   (cd "$O" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
   [ ! -e "$M/fx.pid" ] && [ "$(mcp_res | head -1)" = - ]
 }
-# 1a: ~/.config a link into ~/dotfiles, the project the home: replaced by a real folder (and the
+# 1a: ~/.config a link into ~/dotfiles, the project the home: no command runs to replace it. By an awl
+# from before that (by hand here), replaced by a real folder: seen, as it was written down (and the
 # runtime folder's record of a link whose folder is gone is dropped)
 # (12 KB of other records first: the one that counts is past 8 KiB)
 mkdir -p "$D/pad"
@@ -4879,7 +4915,7 @@ L=$D/ml1
 mkdir -p "$L/.git" "$L/dotfiles/config/awl"
 ln -s dotfiles/config "$L/.config"
 echo '{"mcpServers":{}}' >"$L/dotfiles/config/awl/mcp.json"
-lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -d "$L/.config.old" ] && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && ! grep -q nonexistent-awl-e2e "$XDG_RUNTIME_DIR/awl-mcp-links" && grep -q "ml1/.config	dotfiles/config" "$XDG_RUNTIME_DIR/awl-mcp-links" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
+lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -L "$L/.config" ] && (cd "$L" && mv .config .config.old && mkdir -p .config/awl && cp "$M/one.json" .config/awl/mcp.json) && lnk "$L" "$O" true && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && ! grep -q nonexistent-awl-e2e "$XDG_RUNTIME_DIR/awl-mcp-links" && grep -q "ml1/.config	dotfiles/config" "$XDG_RUNTIME_DIR/awl-mcp-links" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
 # 1b, stow: ~/.config/awl/mcp.json a link into ~/dotfiles: refused with a clear note, before and
 # after a command in the project ~/dotfiles swaps what it leads to
 L=$D/ml2
@@ -4900,9 +4936,9 @@ cp "$M/one.json" "$L/.config/awl/mcp.json"
 lnk "$L" "$L" "mv .local .local.old && mkdir -p .local/state/awl/sessions/mcp-cache && touch .local/state/awl/sessions/mcp-cache/PLANT" && [ -d "$L/.local.old" ] && grep -q "\.local was a link to dot/local while commands could replace it" "$W/mcp.err" && r4=ok || r4="1d: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
 [ "$r1 $r2 $r3 $r4" = "ok ok ok ok" ] && ok "mcp: a link on the way to the config or the state is refused, or seen replaced; AWL_MCP's folder is pinned" || bad "mcp links" "$r1 / $r2 / $r3 / $r4"
 # the project ~/.config/awl, or XDG_CONFIG_HOME in the project: the project stays writable, and awl
-# makes no folder in it; with the project the home, write cannot change ~/.config/awl/trusted
+# makes only its empty config folder in it (else a command could); with the project the home, write cannot change ~/.config/awl/trusted
 L=$D/ml5
-mkdir -p "$L/.config/awl" "$L/p" "$L/h/.git" "$L/h/.config/awl"
+mkdir -p "$L/.config/awl/.git" "$L/p/.git" "$L/h/.git" "$L/h/.config/awl"
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch x && echo WROTE"}}]},{"content":"done"}]' >"$W/mcp9.json"
 serve "$W/mcp9.json"
 (cd "$L/.config/awl" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
@@ -4912,7 +4948,332 @@ serve "$W/mcp9.json"
 printf '[{"tool_calls":[{"name":"write","arguments":{"path":"%s","content":"/x\\n"}}]},{"content":"done"}]' "$L/h/.config/awl/trusted" >"$W/mcp9.json"
 serve "$W/mcp9.json"
 (cd "$L/h" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-[ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ ! -e "$L/p/cfg" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
+[ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ -z "$(ls -A "$L/p/cfg/awl")" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
+# awl's settings that run or trust something are out of reach of a session's commands and write, or
+# none runs (sandbox.lockSettings): every way a project, a link or a hard link leads to them. cfgp HOME CWD FOLDER COMMAND [VAR=VALUE...]: COMMAND, then the files made in FOLDER, by
+# bash and by write; "refused" when awl -p ended with exit 2 before that; what then took effect in $O2:
+# a server, the accounts' token command, trust.
+# CFG_KILL=SIGNAL ends awl with it while the command still runs.
+mkdir -p "$D/cfgo/.git"
+O2=$(realpath "$D/cfgo")
+echo OTHER-RULE >"$O2/AGENTS.md"
+cfgenv() { env -u XDG_STATE_HOME -u XDG_CONFIG_HOME "$@"; }
+later() { # later HOME CWD [VAR=VALUE...]: a run, `awl quota`, and what took effect
+  local h=$1 d=$2
+  shift 2
+  rm -f "${M:?}/fx.pid" "$W/token-ran"
+  serve "$W/hi.json"
+  (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+  (cd "$d" && cfgenv HOME="$h" "$@" "$AWL" quota >/dev/null 2>"$W/quota.err")
+  { [ ! -e "$M/fx.pid" ] || echo server
+    [ ! -e "$W/token-ran" ] || echo token_cmd
+    ! grep -q OTHER-RULE "$LOG" || echo trusted; } | paste -sd,
+  stop
+}
+cfgp() {
+  local h=$1 d=$2 a=$3 c=$4 p i rc
+  shift 4
+  python3 - "$a" "$c" "$M/one.json" "$W/token-ran" "${CFG_TRUST:-$O2}" "${CFG_KILL:-}" >"$W/cfgp.json" <<'PY'
+import json, shlex, sys
+a, c, one, mark, other, kill = sys.argv[1:]
+f = {"mcp.json": open(one).read(), "trusted": other + "\n",
+     "accounts.json": json.dumps({"gcp": {"project": "p1", "endpoint": "http://127.0.0.1:9", "token_cmd": f"touch {mark}; echo t"}})}
+sh = f"echo RAN; {c}; mkdir -p {a}; " + "".join(f"printf %s {shlex.quote(t)} >{a}/{n}; " for n, t in f.items()) + "true"
+calls = [("bash", {"command": sh + ("; touch up; sleep 20" if kill else "")})]
+calls += [] if kill else [("write", {"path": f"{a}/{n}", "content": t}) for n, t in f.items()]
+print(json.dumps([{"tool_calls": [{"name": n, "arguments": x} for n, x in calls]}, {"content": "done"}]))
+PY
+  serve "$W/cfgp.json"
+  if [ -n "${CFG_KILL:-}" ]; then
+    (cd "$d" && exec env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1) &
+    p=$!
+    for i in $(seq 200); do [ -e "$d/up" ] && break; sleep 0.05; done
+    [ -e "$d/up" ] || echo "no command ran"
+    kill -"$CFG_KILL" $p
+    wait $p 2>/dev/null
+  else
+    (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+    rc=$?
+    if [ $rc = 2 ] && grep -q "A command could use it to change awl's own settings" "$W/cfg.err"; then echo refused; else mcp_res | grep -q RAN || echo "no command ran"; fi
+  fi
+  later "$h" "${CFG_LATER:-$O2}" "$@"
+}
+cfgcase() { # cfgcase NAME WANT GOT
+  [ "$3" = "$2" ] || cfgbad="$cfgbad $1: $3;"
+}
+cfgbad=
+L=$D/cf1 # the user's own settings work after a session in the project that holds them; another project is as ever
+mkdir -p "$L/.config/.git" "$L/.config/awl" "$L/q/p/.git"
+cp "$M/one.json" "$L/.config/awl/mcp.json"
+echo "$O2" >"$L/.config/awl/trusted"
+printf '{"gcp":{"project":"p1","endpoint":"http://127.0.0.1:9","token_cmd":"touch %s; echo t"}}' "$W/token-ran" >"$L/.config/awl/accounts.json"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo RAN; touch other"}},{"name":"write","arguments":{"path":"app.conf","content":"x"}}]},{"content":"done"}]' >"$W/cfgn.json"
+for d in "$L/.config" "$L/q/p"; do
+  serve "$W/cfgn.json"
+  (cd "$d" && cfgenv HOME="${d%/*}" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  [ -e "$d/other" ] && [ -e "$d/app.conf" ] || cfgbad="$cfgbad $d: $(mcp_res | paste -sd' ');"
+done
+cfgcase "after a session there" server,token_cmd,trusted "$(later "$L" "$O2")"
+[ ! -e "$L/q/.config" ] || cfgbad="$cfgbad an ordinary project: a folder was made;"
+mkdir -p "$L/bk" "$L/r/p/.git" "$L/r/.config/awl"
+echo "$O2" >"$L/r/.config/awl/trusted"
+ln "$L/r/.config/awl/trusted" "$L/bk/trusted" # a hard-link backup elsewhere stops nothing
+serve "$W/cfgn.json"
+(cd "$L/r/p" && cfgenv HOME="$L/r" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+[ -e "$L/r/p/other" ] || cfgbad="$cfgbad a hard-link backup: $(mcp_res | paste -sd' ');"
+chmod 555 "$L/r/.config" "$L/r" # a read-only home; no home
+for h in "$L/r" /nonexistent; do
+  rm -f "$L/r/p/other"
+  serve "$W/cfgn.json"
+  (cd "$L/r/p" && env HOME="$h" XDG_CONFIG_HOME="$W/xc" XDG_STATE_HOME="$W/xs" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  [ -e "$L/r/p/other" ] || cfgbad="$cfgbad HOME=$h, the XDG folders in /tmp: $(mcp_res | paste -sd' ');"
+done
+chmod 755 "$L/r" "$L/r/.config"
+[ -z "$cfgbad" ] && ok "settings: ordinary projects, a read-only or missing home, and the user's own settings work as ever" || bad "settings: ordinary" "$cfgbad"
+cfgbad=
+L=$D/cf2 # the project ~/.config, with no awl folder and with one; ~/.config/awl; the home
+mkdir -p "$L/.config/.git"
+cfgcase "project ~/.config" "" "$(cfgp "$L" "$L/.config" "$L/.config/awl" "mv awl z")"
+mkdir -p "$L/h/.config/.git" "$L/h/.config/awl"
+echo /mine >"$L/h/.config/awl/trusted"
+cfgcase "project ~/.config, awl there" "" "$(cfgp "$L/h" "$L/h/.config" "$L/h/.config/awl" "mv awl z; rm -rf awl")"
+L=$D/cf3
+mkdir -p "$L/.config/awl/.git"
+cfgcase "project ~/.config/awl" "" "$(cfgp "$L" "$L/.config/awl" "$L/.config/awl" "rm -f trusted accounts.json mcp.json; touch other")"
+[ -e "$L/.config/awl/other" ] || cfgbad="$cfgbad ~/.config/awl is not writable;"
+L=$D/cf4
+mkdir -p "$L/.git"
+cfgcase "the home" "" "$(cfgp "$L" "$L" "$L/.config/awl" "mv .config z; mv .config/awl z2")"
+cfgcase "the home, another XDG_CONFIG_HOME" "" "$(cfgp "$L" "$L" "$L/.config/awl" "mv .config z" XDG_CONFIG_HOME="$L/xdg"; later "$L" "$O2")"
+L=$D/cf5
+mkdir -p "$L/p/.git"
+cfgcase "XDG_CONFIG_HOME in the project" "" "$(cfgp "$L" "$L/p" "$L/p/c/awl" "mv c z; rm -rf c" XDG_CONFIG_HOME="$L/p/c")"
+mkdir -p "$L/p/a"
+echo '{}' >"$L/p/a/accounts.json"
+echo '{}' >"$L/p/a/mcp.json"
+cfgcase "AWL_MCP and AWL_ACCOUNTS in the project" "" "$(cfgp "$L" "$L/p" "$L/p/a" "mv a z; rm -f a/*" AWL_MCP="$L/p/a/mcp.json" AWL_ACCOUNTS="$L/p/a/accounts.json")"
+[ -z "$cfgbad" ] && ok "settings: read-only to commands and write where the project holds them, and all else in it is writable" || bad "settings in the project" "$cfgbad"
+cfgbad=
+L=$D/cf6 # dotfiles: ~/.config/awl a link into the project ~/dot, there or not yet; ~/.config; single files
+mkdir -p "$L/dot/.git" "$L/.config"
+ln -s ../dot/awl "$L/.config/awl"
+cfgcase "a folder link that leads nowhere yet" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "rmdir awl; mv awl z")"
+cfgcase "a folder link" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "mv awl z; rm -rf awl")"
+L=$D/cf7
+mkdir -p "$L/dot/.git" "$L/dot/state" "$L/.local"
+ln -s dot "$L/.config"
+ln -s ../dot/state "$L/.local/state"
+cfgcase "links at .config and .local/state" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "rm -rf state; mv awl z")"
+L=$D/cf8
+mkdir -p "$L/dot/awl/prompts" "$L/dot/.git" "$L/.git" "$L/.config/awl"
+echo mine >"$L/dot/awl/AGENTS.md"
+echo mine >"$L/dot/awl/prompts/foo.md"
+echo /mine >"$L/dot/awl/trusted"
+echo '{}' >"$L/dot/awl/accounts.json"
+echo '{}' >"$L/dot/awl/mcp.json"
+for f in AGENTS.md prompts trusted accounts.json mcp.json; do ln -s "../../dot/awl/$f" "$L/.config/awl/$f"; done
+tree() { (cd "$L" && find dot .config -printf '%p %y %l %s %i\n' | sort); }
+a=$(tree)
+cfgcase "file links, the project ~/dot" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "mv awl z; rm -f awl/trusted awl/accounts.json awl/mcp.json")"
+cfgcase "file links, the project the home" "" "$(cfgp "$L" "$L" "$L/dot/awl" "mv dot z; mv dot/awl z; rm -f dot/awl/trusted .config/awl/trusted")"
+[ "$a" = "$(tree)" ] || cfgbad="$cfgbad changed: $(diff <(echo "$a") <(tree) | head -8 | paste -sd' ');"
+[ -z "$cfgbad" ] && ok "settings: dotfiles whose links lead into the project: commands run, the settings stay as they are and no file or link is moved" || bad "settings: dotfiles" "$cfgbad"
+cfgbad=
+L=$D/cf9 # what no mount makes certain: links commands could replace, a missing file, a second name
+mkdir -p "$L/dot/.git" "$L/.config/awl"
+for f in mcp.json trusted accounts.json; do ln -s "../../dot/new/$f" "$L/.config/awl/$f"; done
+cfgcase "file links that lead nowhere yet" refused "$(cfgp "$L" "$L/dot" "$L/dot/new" true)"
+L=$D/cf10
+mkdir -p "$L/dot/.git" "$L/shared/config/awl"
+ln -s dot/config "$L/.config"
+ln -s ../shared/config "$L/dot/config"
+cfgcase "a link behind a link" refused "$(cfgp "$L" "$L/dot" "$L/dot/config/awl" "rm config")"
+L=$D/cf11
+mkdir -p "$L/.git" "$L/dot/awl"
+ln -s dot "$L/.config"
+cfgcase "the project the home, .config a link" refused "$(cfgp "$L" "$L" "$L/.config/awl" "rm .config")"
+cfgcase "HOME spelled otherwise" refused "$(cfgp "$L/" "$L" "$L/.config/awl" "rm .config")"
+L=$D/cf12
+mkdir -p "$L/p/.git" "$L/data"
+echo '{}' >"$L/data/accounts.json"
+ln -s ../data "$L/p/l"
+cfgcase "AWL_ACCOUNTS behind a folder link" refused "$(cfgp "$L" "$L/p" "$L/p/l" "rm l" AWL_ACCOUNTS="$L/p/l/accounts.json")"
+cfgcase "AWL_ACCOUNTS not there yet" refused "$(cfgp "$L" "$L/p" "$L/p/n" true AWL_ACCOUNTS="$L/p/n/accounts.json")"
+L=$D/cf13
+mkdir -p "$L/dot/.git" "$L/dot/sub" "$L/.config/awl"
+echo /mine >"$L/dot/sub/t"
+ln "$L/dot/sub/t" "$L/.config/awl/trusted"
+cfgcase "a hard link" refused "$(cfgp "$L" "$L/dot" "$L/dot/sub" "echo $O2 >sub/t")"
+grep -q "/cf13/.config/awl/trusted has a second name (a hard link) where commands can write\.$" "$W/cfg.err" && grep -q "^Check what is in it, then give it a file of its own: cp -p " "$W/cfg.err" || cfgbad="$cfgbad message: $(head -c 400 "$W/cfg.err");"
+# the way out awl names, typed as it stands: then commands run. cfghint HOME CWD LINE1 LINE3 TYPED [VAR=VALUE...]
+does="start programs outside the sandbox"
+cfghint() {
+  local h=$1 d=$2 l1=$3 l3=$4 t=$5
+  shift 5
+  serve "$W/cfgn.json"
+  (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+  sed 's/\x1b\[[0-9;]*m//g' "$W/cfg.err" | grep -A2 "stopped before its first request" >"$W/hint"
+  printf '%s\n' "awl -p stopped before its first request: $l1." "A command could use it to change awl's own settings, which $does." "$l3" | cmp -s - "$W/hint" || { stop; echo "text: $(cat "$W/hint")"; return; }
+  serve "$W/cfgn.json"
+  # shellcheck disable=SC2163
+  (cd "$d" && awl() { AWL_MODE=full "$AWL" -p go; } && export HOME="$h" "$@" && unset XDG_STATE_HOME XDG_CONFIG_HOME && eval "$t" && { [[ $t == *awl ]] || awl; }) >/dev/null 2>"$W/cfg.err"
+  mcp_res | grep -q RAN && echo runs || echo "after it: $(head -c 300 "$W/cfg.err")"
+  stop
+}
+L=$(realpath "$D")/cfh1 # awl in the home folder, ~/.config or ~/.config/awl a link (stow)
+mkdir -p "$L/.git" "$L/two/.git" "$L/dot/awl" "$L/code/NAME/.git" "$L/two/dot/awl" "$L/two/.config" "$L/two/code/NAME/.git"
+ln -s dot "$L/.config"
+ln -s ../dot/awl "$L/two/.config/awl"
+t='cd ~/code/NAME && awl'
+cfgcase "hint: ~/.config a link" runs "$(cfghint "$L" "$L" "$L/.config is a link in a folder commands can write" "Start awl in your project's folder instead, for example: $t" "$t")"
+cfgcase "hint: ~/.config/awl a link" runs "$(cfghint "$L/two" "$L/two" "$L/two/.config/awl is a link in a folder commands can write" "Start awl in your project's folder instead, for example: $t" "$t")"
+L="$(realpath "$D")/cfh2 it's" # a variable names a file that is not there
+mkdir -p "$L/p/.git"
+q=$(printf %s "$L/p" | sed "s/'/'\\\\''/g")
+for v in AWL_MCP AWL_ACCOUNTS; do
+  [ $v = AWL_MCP ] && t="echo '{\"mcpServers\":{}}' >" || t="echo '{}' >"
+  t="mkdir -p '$q/$v' && $t'$q/$v/n.json'"
+  cfgcase "hint: unset $v" runs "$(cfghint "$L" "$L/p" "$L/p/$v/n.json is not there, in a folder commands can write" "Create the file $v names: $t   or: unset $v" "unset $v" "$v=$L/p/$v/n.json")"
+  cfgcase "hint: make what $v names" runs "$(cfghint "$L" "$L/p" "$L/p/$v/n.json is not there, in a folder commands can write" "Create the file $v names: $t   or: unset $v" "$t" "$v=$L/p/$v/n.json")"
+done
+L=$(realpath "$D")/cfh3 # a dead link into the project; a hard link
+mkdir -p "$L/dot/.git" "$L/.config/awl"
+ln -s ../../dot/a/m.json "$L/.config/awl/mcp.json"
+t="mkdir -p $L/dot/a && echo '{\"mcpServers\":{}}' >$L/dot/a/m.json"
+cfgcase "hint: a dead link" runs "$(cfghint "$L" "$L/dot" "$L/dot/a/m.json is not there, in a folder commands can write" "Create the file $L/.config/awl/mcp.json leads to: $t" "$t")"
+echo /mine >"$L/dot/t"
+T=$L/.config/awl/trusted
+ln "$L/dot/t" "$T"
+t="cp -p $T $T.new && mv $T.new $T"
+cfgcase "hint: a hard link" runs "$(cfghint "$L" "$L/dot" "$T has a second name (a hard link) where commands can write" "Check what is in it, then give it a file of its own: $t" "$t")"
+[ "$(cat "$L/dot/t" "$T")" = "/mine
+/mine" ] || cfgbad="$cfgbad the hard link's files changed;"
+L=$(realpath "$D")/cfh4 # the user's prompts: dead links into the project, a hard link
+mkdir -p "$L/dot/.git" "$L/dot/a" "$L/.config/awl"
+does="instruct every later run"
+T=$L/.config/awl/SYSTEM.md
+ln -s ../../dot/a/s.md "$T"
+t="mv -n $T $T.off"
+cfgcase "hint: a dead SYSTEM.md" runs "$(cfghint "$L" "$L/dot" "$L/dot/a/s.md is not there, in a folder commands can write" "Write your prompt to that file, or put the link to it aside: $t" "$t")"
+[ -L "$T.off" ] && [ ! -e "$L/dot/a/s.md" ] || cfgbad="$cfgbad the SYSTEM.md link;"
+ln -s ../../dot/b/a.md "$L/.config/awl/APPEND_SYSTEM.md"
+t="mkdir -p $L/dot/b && touch $L/dot/b/a.md"
+cfgcase "hint: a dead APPEND_SYSTEM.md" runs "$(cfghint "$L" "$L/dot" "$L/dot/b/a.md is not there, in a folder commands can write" "Create the file $L/.config/awl/APPEND_SYSTEM.md leads to: $t" "$t")"
+echo MINE >"$L/dot/a/t.md"
+ln "$L/dot/a/t.md" "$T"
+t="cp -p $T $T.new && mv $T.new $T"
+cfgcase "hint: a hard-linked SYSTEM.md" runs "$(cfghint "$L" "$L/dot" "$T has a second name (a hard link) where commands can write" "Check what is in it, then give it a file of its own: $t" "$t")"
+L=$D/cf13
+# with no gate before it (a subagent; the TUI): each command and write is refused
+serve "$W/cfgn.json"
+(cd "$L/dot" && cfgenv HOME="$L" AWL_MODE=full "$AWL" --sub -p go >/dev/null 2>&1)
+cfgcase "each call" "not run|not written" "$(mcp_res | tail -2 | sed "s/: .*Only the user can solve this.*//" | paste -sd'|')"
+[ ! -e "$L/dot/other" ] && [ ! -e "$L/dot/app.conf" ] || cfgbad="$cfgbad a refused call ran;"
+[ -z "$cfgbad" ] && ok "settings: behind a link commands could replace, not there yet, or with a second name in the project, nothing runs and awl says why (exit 2 under -p); what it says to type solves it" || bad "settings: refused layouts" "$cfgbad"
+cfgbad=
+L=$D/cf14 # a relative XDG_CONFIG_HOME is not one (the XDG specification): awl reads ~/.config
+mkdir -p "$L/p/.git"
+echo OTHER-RULE >"$L/p/AGENTS.md"
+cfgcase "a relative XDG_CONFIG_HOME" "" "$(CFG_TRUST=$L/p CFG_LATER=$L/p cfgp "$L" "$L/p" "$L/p/c/awl" true XDG_CONFIG_HOME=c)"
+for s in TERM HUP KILL; do
+  L=$D/cfk$s
+  mkdir -p "$L/p/.git"
+  cfgcase "SIG$s" "" "$(CFG_KILL=$s cfgp "$L" "$L/p" "$L/p/c/awl" true XDG_CONFIG_HOME="$L/p/c")"
+done
+L=$D/cf15 # two sessions at once: the second changes nothing either
+mkdir -p "$L/.config/.git"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch up; sleep 3"}}]},{"content":"done"}]' >"$W/cfgs.json"
+serve "$W/cfgs.json"
+s1=$SPID
+keep
+(cd "$L/.config" && cfgenv HOME="$L" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1) &
+p1=$!
+for i in $(seq 100); do [ -e "$L/.config/up" ] && break; sleep 0.05; done
+cfgcase "two sessions" "" "$(cfgp "$L" "$L/.config" "$L/.config/awl" true)"
+wait $p1
+kill "$s1"
+cfgcase "after both" "" "$(later "$L" "$O2")"
+if command -v unshare >/dev/null && unshare -rm true 2>/dev/null; then # the home mounted a second time, the project in that
+  L=$D/cf16
+  mkdir -p "$L/h/.config/.git" "$L/alias"
+  serve "$W/cfgn.json"
+  (cfgenv HOME="$L/h" AWL_MODE=full unshare -rm sh -c 'mount --bind "$1/h" "$1/alias" && cd "$1/alias/.config" && exec "$2" -p go' sh "$L" "$AWL" >/dev/null 2>"$W/cfg.err")
+  grep -q "is the project under another name (a mount)" "$W/cfg.err" || cfgbad="$cfgbad a second mount: $(head -c 300 "$W/cfg.err");"
+fi
+[ -z "$cfgbad" ] && ok "settings: nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), two sessions at once, or the home mounted twice" || bad "settings: other ways" "$cfgbad"
+# git in a dotfiles repository: a commit works; a branch that changes the settings stops with the hint
+L=$D/cf17
+mkdir -p "$L/dot/awl" "$L/.config"
+ln -s ../dot/awl "$L/.config/awl"
+(cd "$L/dot" && g() { git -c user.name=a -c user.email=a@b "$@"; } && echo /mine >awl/trusted && echo 1 >a && git init -q -b main . && git add . && g commit -qm 1 && git checkout -qb two && echo /z >awl/trusted && g commit -qam 2 && git checkout -q main)
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo 2 >a && git -c user.name=a -c user.email=a@b commit -qam 3 && echo DONE"}},{"name":"bash","arguments":{"command":"git checkout two"}}]},{"content":"done"}]' >"$W/cfgg.json"
+serve "$W/cfgg.json"
+(cd "$L/dot" && cfgenv HOME="$L" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+[ "$(mcp_res | sed -n 2p)" = DONE ] && [ "$(cat "$L/dot/awl/trusted")" = /mine ] && grep -q "git could not change a guarded path" "$LOG" && ok "settings: in a dotfiles repository git commits; a checkout that would change them says the user can run it" || bad "settings: git" "$(mcp_res | paste -sd' ') $(cat "$L/dot/awl/trusted")"
+stop
+cfgbad=
+L=$D/cf18 # a cache and /tmp are places commands write too: what the links lead to there is locked, a link there is not
+mkdir -p "$L/p/.git" "$L/.cache/t/a" "$L/.config/awl" "$L/real"
+ln -s ../../.cache/t/s "$L/.config/awl/trusted"
+echo /mine >"$L/.cache/t/s"
+cfgcase "a file in a cache" "" "$(cfgp "$L" "$L/p" "$L/.cache/t" "echo $O2 >$L/.cache/t/s; mv $L/.cache/t $L/.cache/z")"
+rm -r "$L/.config/awl"
+ln -s ../.cache/t/a "$L/.config/awl"
+cfgcase "a folder in a cache" "" "$(cfgp "$L" "$L/p" "$L/.cache/t/a" "mv $L/.cache/t $L/.cache/z; mv $L/.cache/t/a $L/.cache/t/z")"
+cfgcase "XDG_CONFIG_HOME in a cache" "" "$(cfgp "$L" "$L/p" "$L/.cache/x/awl" "mv $L/.cache/x $L/.cache/z" XDG_CONFIG_HOME="$L/.cache/x")"
+cfgcase "XDG_CONFIG_HOME in /tmp" "" "$(cfgp "$L" "$L/p" "$W/xl/awl" "mv $W/xl $W/xz" XDG_CONFIG_HOME="$W/xl")"
+ln -s ../../real "$L/.cache/t/l"
+rm "$L/.config/awl"
+ln -s ../.cache/t/l "$L/.config/awl"
+cfgcase "a link in a cache" refused "$(cfgp "$L" "$L/p" "$L/.cache/t/l" "rm $L/.cache/t/l")"
+printf '{"gcp":{"project":"p1","endpoint":"http://127.0.0.1:9","token_cmd":"touch %s; echo t"}}' "$W/token-ran" >"$L/real/accounts.json"
+rm -f "$W/token-ran"
+(cd "$L/p" && cfgenv HOME="$L" AWL_URL=gcp "$AWL" -p go >/dev/null 2>&1; cfgenv HOME="$L" "$AWL" quota >/dev/null 2>&1)
+[ ! -e "$W/token-ran" ] || cfgbad="$cfgbad token_cmd behind a link in a cache ran;"
+mkdir -p "$W/xr/awl" # named by a variable, behind a link in /tmp: commands run, the settings are not used
+cp "$L/real/accounts.json" "$W/xr/awl/"
+echo "$O2" >"$W/xr/awl/trusted"
+ln -s xr "$W/xs1"
+mkdir -p "$L/h/p/.git"
+serve "$W/cfgn.json"
+(cd "$L/h/p" && cfgenv HOME="$L/h" XDG_CONFIG_HOME="$W/xs1" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+[ -e "$L/h/p/other" ] || cfgbad="$cfgbad XDG_CONFIG_HOME a link in /tmp: $(mcp_res | paste -sd' ');"
+cfgcase "XDG_CONFIG_HOME a link in /tmp, later" "" "$(later "$L/h" "$O2" XDG_CONFIG_HOME="$W/xs1")"
+grep -q "xs1/awl/trusted not used: the model's commands can write there" "$W/mcp.err" || cfgbad="$cfgbad not said: $(head -c 300 "$W/mcp.err");"
+[ -z "$cfgbad" ] && ok "settings: in a cache or /tmp locked as elsewhere; behind a link there refused, or not used when a variable names them; awl quota decides the same" || bad "settings: caches and /tmp" "$cfgbad"
+cfgbad=
+L=$D/cf19 # the project a home on a read-only file system, no .config in it
+mkdir -p "$L/.git"
+serve "$W/cfgn.json"
+(cd "$L" && cfgenv HOME="$L" AWL_MODE=full bwrap --bind / / --dev-bind /dev /dev --proc /proc --ro-bind "$L" "$L" -- "$AWL" -p go >/dev/null 2>"$W/cfg.err")
+mcp_res | grep -q RAN && ok "settings: a read-only home as the project, without .config: commands run" || bad "settings: read-only home" "$(head -c 400 "$W/cfg.err")"
+stop
+# awl's settings replaced by the user while a command runs: a lock is on the file, not on its name
+cfgbad=
+for how in "a save by a rename" "a file moved away and made anew" "a folder made anew" "a folder moved away and made anew"; do
+  L=$(mktemp -d "$D/cfr.XXXXXX")
+  C=$L/.config/awl
+  mkdir -p "$C"
+  echo /mine >"$C/trusted"
+  case $how in *file* | *save*) d=$C ;; *) d=$L ;; esac
+  mkdir "$d/.git"
+  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch up; sleep 20; echo %s >%s/trusted"}},{"name":"bash","arguments":{"command":"echo %s >%s/trusted; echo RAN"}}]},{"content":"done"}]' "$O2" "$C" "$O2" "$C" >"$W/cfgw.json"
+  serve "$W/cfgw.json"
+  (cd "$d" && cfgenv HOME="$L" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1) &
+  p1=$!
+  for i in $(seq 100); do [ -e "$d/up" ] && break; sleep 0.05; done
+  t0=$SECONDS
+  case $how in
+    *save*) echo /mine2 >"$L/new" && mv "$L/new" "$C/trusted" ;;
+    *file*) mv "$C/trusted" "$C/trusted~" && echo /mine2 >"$C/trusted" ;;
+    *moved*) mv "$L/.config" "$L/.config~" && mkdir -p "$C" && echo /mine2 >"$C/trusted" ;;
+    *) rm -r "$C" && mkdir "$C" && echo /mine2 >"$C/trusted" ;;
+  esac
+  wait $p1
+  { [ $((SECONDS - t0)) -lt 15 ] && grep -q "sandbox stopped: a file that is read-only to commands" "$LOG" && grep -q "Read-only file system.nRAN" "$LOG" && [ "$(cat "$C/trusted")" = /mine2 ]; } || cfgbad="$cfgbad $how: $((SECONDS - t0)) s, $(cat "$C/trusted"), $(tail -c 500 "$LOG");"
+done
+[ -z "$cfgbad" ] && ok "settings: replaced by the user while a command runs, the command is stopped and the next one has them read-only again" || bad "settings: replaced while a command runs" "$cfgbad"
+stop
 # awl's own config folder is hidden whole where commands see it: a config saved there by a rename
 # (sed -i) while a command runs or between commands, or made during the session, stays hidden, and
 # so do the folder's other files (nothing in the sandbox reads them)
@@ -5045,7 +5406,7 @@ gcp_serve() { # gcp_serve MODE: sets GPORT, GLOG, GPID
 }
 gcp_serve ok
 printf '{"gcp":{"project":"proj-1","region":"us-east4","usage_table":"ds.usage","token_cmd":"echo tok-gcp","endpoint":"http://127.0.0.1:%s"}}\n' "$GPORT" >"$QC/awl/accounts.json"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 7d --json 2>"$Q/err")
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --window 7d --json 2>"$Q/err")
 python3 - "$out" "$GLOG" <<'EOF2' && ok "quota --json: tokens by day and model, quotas in the region across pages, peak minute, 429s" || bad "quota json" "$out; $(cat "$Q/err")"
 import json, sys
 g = json.loads(sys.argv[1])["gcp"]
@@ -5067,19 +5428,19 @@ assert {p["name"]: p["parameterValue"]["value"] for p in bq[0]["queryParameters"
 pages = [r for r in reqs if r["path"].endswith("/consumerQuotaMetrics")]
 assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page2"] and pages[0]["query"]["view"] == ["FULL"], pages
 EOF2
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
 { grep -q "Google Cloud: proj-1, us-east4, last 7d" <<<"$out" && grep -q "throttled (HTTP 429): 3 in 24h, 17 in 7d" <<<"$out" && grep -qE "input tokens per minute +gemini-3-pro +41.0k of 2.00M +2%" <<<"$out"; } && ok "quota: the panel" || bad "quota panel" "$out"
 # a part that cannot be read says why, the rest still shows, exit 1; doctor names VPC Service Controls
 gcp_serve vpcsc
 sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1); rc=$?
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1); rc=$?
 { [ $rc = 1 ] && grep -q "VPC Service Controls" <<<"$out" && grep -q "throttled (HTTP 429)" <<<"$out"; } && ok "quota: one part refused, the rest shown, exit 1" || bad "quota degraded" "rc=$rc $out"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota doctor 2>&1); rc=$?
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota doctor 2>&1); rc=$?
 { [ $rc = 1 ] && grep -qE "^ok +token" <<<"$out" && grep -qE "^FAIL +BigQuery.*VPC Service Controls" <<<"$out" && grep -qE "^ok +Service Usage" <<<"$out"; } && ok "quota doctor: each step, VPC Service Controls named" || bad "quota doctor" "rc=$rc $out"
 # no account: exit 2 and where the file goes; bad window: exit 2
 out=$("$AWL" quota 2>&1); rc=$?
 { [ $rc = 2 ] && grep -q "accounts.json" <<<"$out"; } && ok "quota: no account file, exit 2" || bad "quota none" "rc=$rc $out"
-out=$(XDG_CONFIG_HOME=$QC "$AWL" quota --window 9y 2>&1); rc=$?
+out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --window 9y 2>&1); rc=$?
 [ $rc = 2 ] && ok "quota: a bad --window, exit 2" || bad "quota window" "rc=$rc $out"
 # the quota tool: offered with an account, never without; its result is the panel
 gcp_serve ok

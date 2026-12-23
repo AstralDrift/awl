@@ -61,15 +61,14 @@ pub fn load() void {
         path = v;
         return readFile();
     };
-    const x = sys.getenv("XDG_CONFIG_HOME") orelse "";
-    path = if (x.len > 0) std.fmt.bufPrint(&path_b, "{s}/awl/accounts.json", .{x}) catch "" else if (sys.getenv("HOME")) |h| std.fmt.bufPrint(&path_b, "{s}/.config/awl/accounts.json", .{h}) catch "" else "";
+    path = sys.configPath(&path_b, "awl/accounts.json");
     readFile();
 }
 
 fn readFile() void {
     if (path.len == 0 or !sys.exists(path)) return;
     if (sandbox.exposed(path)) {
-        note("{s} not read: the model's commands can write it, and its token_cmd runs outside the sandbox", .{path});
+        note("{s} not read: the model's commands can write it, and its token_cmd runs outside the sandbox{s}", .{ path, if (sandbox.paths_only) ". Run awl quota in another folder, one that does not hold that file" else "" });
         return;
     }
     const text = sys.readFile(path, &cfg_b) catch {
@@ -864,6 +863,12 @@ pub fn main(args: []const [*:0]const u8) u8 {
             return 0;
         } else return bad();
     }
+    // the same answer as a session here gives to whether commands could write the accounts file
+    var cb: [4096]u8 = undefined;
+    const rc = std.os.linux.getcwd(&cb, cb.len);
+    sandbox.paths_only = true;
+    sandbox.setup(@import("agent.zig").projectRoot(if (std.os.linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cb, 0) else "."));
+    @import("mcp.zig").hide();
     load();
     var out = Buf.init(64 << 20);
     defer out.free();

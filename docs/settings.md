@@ -97,7 +97,8 @@ others use, so an existing one can be pasted as it is:
       }
     }
 
-- **Where.** `$XDG_CONFIG_HOME/awl/mcp.json`, else `~/.config/awl/mcp.json`. `AWL_MCP=FILE` reads
+- **Where.** `$XDG_CONFIG_HOME/awl/mcp.json`, else `~/.config/awl/mcp.json` (a relative
+  `XDG_CONFIG_HOME` is ignored, here and everywhere, as its specification says). `AWL_MCP=FILE` reads
   that file instead; `AWL_MCP=off` starts nothing. A project's `.agents/mcp.json` is not read, even
   with `--trust`: its servers would run the project's code as you, outside the sandbox, and the
   model's commands can change that code between sessions (`/mcp` says so when there is one).

@@ -132,6 +132,12 @@ tests/sandbox.sh | a linked worktree as the project | a linked worktree as the p
 tests/sandbox.sh | plan mode in a linked worktree | plan mode in a linked worktree: the main repository is read-only too
 tests/sandbox.sh | names someone else's repository | a .git file opens the main repository only if that repository lists this worktree
 tests/sandbox.sh | .git that are links: the sandbox starts | guarded paths that are symbolic links: what they name is read-only to commands and asks for write/edit
+tests/lib.sh | a guarded file saved during a session stays read-only: $name | a guarded file replaced, moved or removed during a session (git config, git push -u, an editor's save, a folder made anew) ends the sandbox and is read-only from the next command on
+tests/sandbox.sh | end no sandbox | a socket, another worktree or zig's cache removed, other files changed and commits you make while awl runs end no sandbox
+tests/lib.sh | the user's own guarded file is never moved: $name | a guarded file of yours that was away (another branch, a stash, a rebase, a bisect, an editor's save), or that you make while no command runs, is never moved, and the next command cannot write to it
+tests/sandbox.sh | keeps no core busy in awl | a command that renames files all the time keeps no core busy in awl
+tests/sandbox.sh | left: the user is told once | with no inotify instance or watch left commands run, replaced files are read-only again, and awl says so once
+tests/tui.py | a new guarded file the user approved is read-only to the next command | a guarded file you approve mid-session is read-only to commands from the next one on
 tests/sandbox.sh | a guarded link that a command replaced | a guarded symbolic link a command replaced is put back
 tests/sandbox.sh | a folder that is no repository | in an ordinary folder awl leaves nothing behind
 tests/sandbox.sh | ESCAPED-plangit | plan mode: .git is read-only with the rest of the project
@@ -227,6 +233,17 @@ tests/e2e.sh | a call round-trips in Full access | Full access runs MCP calls un
 tests/e2e.sh | starts no server and offers no tool | AWL_NETWORK=off and AWL_MCP=off start no MCP server and offer no MCP tool
 tests/e2e.sh | a config the model's commands can write is not read | an MCP config the model's commands can write is refused
 tests/e2e.sh | a server program the model's commands can write does not start | an MCP server program the model's commands can write does not start
+tests/e2e.sh | read-only to commands and write where the project holds them, and all else in it is writable | mcp.json, accounts.json and trusted are read-only to commands, write and edit where the project is or holds awl's config folder, or AWL_MCP or AWL_ACCOUNTS names a file in it; the rest stays writable
+tests/e2e.sh | dotfiles whose links lead into the project: commands run | the same where links lead to them in the project; no file or link of the user's is moved
+tests/e2e.sh | behind a link commands could replace, not there yet, or with a second name in the project, nothing runs | commands, write and edit do not run where a link, a missing file or a hard link leaves awl's settings open to them; awl -p exits 2
+tests/e2e.sh | nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), two sessions at once, or the home mounted twice | awl's settings hold when awl is killed and with two sessions; a relative XDG_CONFIG_HOME is ignored
+tests/e2e.sh | ordinary projects, a read-only or missing home, and the user's own settings work as ever | no ordinary project, read-only home or hard-link backup is refused
+tests/e2e.sh | a checkout that would change them says the user can run it | a git checkout that would change awl's settings stops with the hint
+tests/e2e.sh | in a cache or /tmp locked as elsewhere; behind a link there refused, or not used when a variable names them; awl quota decides the same | awl's settings in /tmp or a cache are locked, or refused behind a link there; named there by XDG_CONFIG_HOME and not lockable, trusted and accounts.json are not used; awl quota reads the accounts file only where a session would
+tests/e2e.sh | a read-only home as the project, without .config: commands run | a home on a read-only file system is not refused
+tests/e2e.sh | replaced by the user while a command runs, the command is stopped and the next one has them read-only again | the sandbox is stopped when the user replaces a locked settings file, or a folder on the way to it, while a command runs
+tests/tui.py | the TUI says at the start that none runs, and why | the TUI says at the start when awl's settings cannot be kept from commands
+src/sandbox.zig | test "sandbox: the walk to a settings file | the way to each settings file is followed part by part, links that lead nowhere and second names included
 src/mcp.zig | test "program: a command on PATH the model's commands can write is skipped | a command found on PATH skips the folders commands can write
 tests/e2e.sh | a project's .agents/mcp.json is not read, even with --trust | a project's .agents/mcp.json is not read, even with --trust
 tests/e2e.sh | nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS | an MCP server runs in its config's folder, with a PATH without folders commands can write, without code-loading variables or variables naming writable places, and with its own caches and TMPDIR in awl's session folder
@@ -329,4 +346,6 @@ tests/e2e.sh | no command changes ~/.config/awl's prompt files or AGENTS.md from
 tests/e2e.sh | a link on the way to the prompt files that a command replaced is seen | a link on the way to the prompt files that a command replaced is seen after a session with AWL_MCP or another XDG_CONFIG_HOME too
 tests/e2e.sh | prompt files where commands can write are not used | the user's prompt files are not used, with a note, where commands can write them
 tests/e2e.sh | a missing file, a folder and one over 16 KB | AWL_SYSTEM naming a file that cannot be read or is over 16 KB is exit 2 before any request
-src/sandbox.zig | guardedPath("/home/u/proj/cfg/awl/APPEND_SYSTEM.md") | in a project that is or holds ~/.config/awl, write and edit ask before changing SYSTEM.md and APPEND_SYSTEM.md
+src/sandbox.zig | guardedPath("/home/u/proj/APPEND_SYSTEM.md") and !guardedPath("/home/u/proj/notes.md") | where the project is awl's config folder, write and edit ask before changing SYSTEM.md and APPEND_SYSTEM.md; a project's own files of that name are not guarded
+tests/e2e.sh | prompt files that are links into the project are read-only to commands and write there | SYSTEM.md, APPEND_SYSTEM.md, AGENTS.md and GEMINI.md in awl's config folder are locked as mcp.json is, file by file behind a link too; AGENTS.md refuses nothing
+tests/e2e.sh | a prompt file a command makes is moved aside, one there is read-only | the same where the project is awl's config folder: no prompt file is made or changed by a command
