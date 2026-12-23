@@ -4,6 +4,8 @@
 set -u
 # shellcheck disable=SC2046 # under a hook GIT_DIR names the real repository: the cases would commit there
 unset $(git rev-parse --local-env-vars)
+# nor do the settings of whoever runs this: a global core.hooksPath or commit signing would decide the result
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 HERE=$(cd "$(dirname "$0")" && pwd)
 OWN_NAME=AstralDrift
 OWN_MAIL=$(sed -n "s/^OWN='AstralDrift <\(.*\)>'$/\1/p" "$HERE/attribution.sh")
@@ -13,7 +15,7 @@ rc=0
 repo() { # a fresh repository with one clean commit, the check installed, cwd inside it
   rm -rf "$T/r" && git init -q "$T/r" && cd "$T/r" || exit 2
   git config user.name "$OWN_NAME" && git config user.email "$OWN_MAIL"
-  mkdir tests && cp "$HERE/attribution.sh" tests/ && git add tests && git commit -qm "start" && tests/attribution.sh --install >/dev/null
+  mkdir tests && cp "$HERE"/{attribution,push_check}.sh tests/ && git add tests && git commit -qm "start" && tests/attribution.sh --install >/dev/null
 }
 expect() { # expect pass|fail NAME [TEXT the output must hold]: runs the whole-history check as CI does
   local out

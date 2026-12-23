@@ -111,7 +111,8 @@ for mode in "$@"; do
       [ "$(grep -c 'the model.s commands are refused' "$W/out")" = 1 ] && ok "sandbox cannot start, AWL_SANDBOX=on: the person is told once, on stderr" || bad "sandbox cannot start: note" "$(cat "$W/out")"
     elif [ -x /usr/bin/bwrap ] && ! /usr/bin/bwrap --ro-bind / / true 2>/dev/null; then
       stopped "sandbox cannot start (this host)" 'which cannot start here' # bubblewrap is already blocked on this host: the real thing
-      if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+      # in a container it is the container that forbids namespaces, and the page would not help
+      if [ ! -e /.dockerenv ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
         grep -q 'docs/ubuntu.md' "$W/err" && ok "blocked by Ubuntu's AppArmor: awl names the set-up page" || bad "Ubuntu hint" "$(cat "$W/err")"
       fi
       got=$(tool_run AWL_SANDBOX=on)
