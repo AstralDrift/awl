@@ -210,8 +210,12 @@ fn sendsNone(e: []const u8) bool {
     return e.len == 0 or std.mem.eql(u8, e, "off");
 }
 
+fn effortRefused() bool {
+    return if (prof == null) effort_refused else effort_refused_by_profile;
+}
+
 fn sentEffort(low: bool) ?[]const u8 {
-    if (if (prof == null) effort_refused else effort_refused_by_profile) return null;
+    if (effortRefused()) return null;
     // Reasoning level. Default medium, as pi sends: Local AI's Qwen defaults to xhigh,
     // which wrote about twice the tokens per turn for the same work. AWL_REASONING=off
     // sends nothing; a server that rejects the field gets the request again without it.
@@ -233,6 +237,7 @@ fn addEffort(o: *Buf, low: bool) void {
 }
 
 fn tellEffort() void {
+    if (effortRefused()) return;
     const e = userEffort() orelse return;
     const sent = sentEffort(false);
     const told = &effort_told[@intFromBool(prof != null)];
@@ -3550,6 +3555,27 @@ const HeadTest = struct {
         sys.envp = h.env;
     }
 };
+
+test "an effort that is not sent: only a quote in it is called one, not a server that takes no effort" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    for ([_][]const u8{ "a", "Muse-Glimmer-1.5-30B" }) |model| {
+        effort = "low";
+        h.fresh(model, "");
+        effort_refused = true;
+        effort_refused_by_profile = true;
+        HeadTest.shown.reset();
+        tellEffort();
+        try t.expectEqualStrings("", HeadTest.shown.items());
+        effort = "a\"b";
+        effort_refused = false;
+        effort_refused_by_profile = false;
+        tellEffort();
+        const want = if (model.len == 1) "effort a\"b not sent: it has a quote or backslash" else "Muse-Glimmer-1.5-30B does not take the effort \"a\"b\": using high (AWL_PROFILE=off sends it as written)";
+        try t.expectEqualStrings(want, std.mem.trim(u8, HeadTest.shown.items(), " \n"));
+    }
+}
 
 test "a model switch: the head is a fresh start's, whatever markers and Model: lines the texts hold (random chains)" {
     const t = std.testing;

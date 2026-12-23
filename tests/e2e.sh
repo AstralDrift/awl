@@ -972,7 +972,7 @@ Use native tool calls. Read a file or run a command when the answer or the next 
 Return short plain text: the answer, or what changed and how it was checked.
 
 ## Completion
-Before you call the task done, run what can be run to check it. Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+Before you call the task done, run what can be run within the user's limits to check it. Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
 EOF2
 gl() { (cd "$G/p" && env HOME="$G/home" "$@" >"$W/o1" 2>"$W/o"); }
 serve "$W/fl.json" --raw "$G/raw"
