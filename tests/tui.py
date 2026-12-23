@@ -6251,8 +6251,30 @@ def others_text():
     srv_o.kill()
 
 
+
+def plain_words():
+    """What a question says of itself is true, fits, and can be read."""
+    write = lambda c: {"tool_calls": [{"name": "write", "arguments": {"path": "w.txt", "content": c}}]}
+    for what, old, new, says in (("tabs for spaces", "if x:\n\ta\n", "if x:\n        a\n", "only spaces and tabs differ"),
+                                 ("CRLF line ends", "a\r\nb\r\n", "a\nb\n", "only line ends differ"),
+                                 ("an extra CR", "a\r\nb\r\n", "a\r\r\nb\r\n", "only line ends differ")):
+        for cols in (30, 80):
+            t = Asked([write(new)], 40, cols, files={"w.txt": old})
+            check("a question about %s says so in %d columns" % (what, cols), t.asked and says in " ".join(l.strip("\u258c ") for l in t.rows_()), t.rows_())
+            t.close()
+    key = lambda x: "ghp_" + (x + "1B2c3D4e5") * 3 + "f6G7h8"
+    t = Tui([{"tool_calls": [{"name": "edit", "arguments": {"path": "k.env", "old_string": key("a"), "new_string": key("b")}}]}, {"content": "went on"}], rows=30, cols=80, AWL_SANDBOX="off")
+    open(os.path.join(t.d, "k.env"), "w").write("a=1\nTOKEN=%s\n" % key("a"))
+    t.send("go\r")
+    t.until("went on")
+    rows = rows_of(t.out, 100, 80)
+    check("one key replaced by another: counted, said, and neither is shown", any("+1 \u22121" in l and " edit " in l for l in rows) and any("a masked value changed" in l for l in rows) and b"1B2c3D4e5" not in t.out, rows)
+    t.close()
+
+
 resized_rows()
 others_text()
+plain_words()
 questions()
 question_texts()
 asked_once()

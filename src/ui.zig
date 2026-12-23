@@ -776,7 +776,7 @@ fn previewRows(b: *Buf, w: usize) void {
 }
 
 /// The bytes of `s` for one row of `w` columns, broken after a word when it has one.
-fn rowEnd(s: []const u8, w: usize) usize {
+pub fn rowEnd(s: []const u8, w: usize) usize {
     const k = clipCells(s, w);
     if (k == s.len or s[k] == ' ') return k;
     return if (std.mem.lastIndexOfScalar(u8, s[0..k], ' ')) |i| (if (i > 0) i else k) else k;
@@ -2303,6 +2303,7 @@ const Change = struct {
     old: Buf,
     new_text: Buf,
     masked: Buf,
+    masked_new: Buf,
     first: usize,
     new: bool,
     asked: bool,
@@ -2321,13 +2322,14 @@ const Change = struct {
             .fill = screen.on or capture != null or c.asked,
             .first = c.first,
             .color = color,
-            .masked_file = if (c.for_approval) c.masked.items() else null,
+            .masked_file = if (redact.on) c.masked.items() else null,
+            .masked_new = if (redact.on and !c.for_approval) c.masked_new.items() else null,
             .edge = c.for_approval,
         });
     }
 };
 fn dropChange() void {
-    if (change) |*c| for ([_]*Buf{ &c.old, &c.new_text, &c.masked }) |x| x.free();
+    if (change) |*c| for ([_]*Buf{ &c.old, &c.new_text, &c.masked, &c.masked_new }) |x| x.free();
     change = null;
 }
 const difft = @import("diff.zig");
@@ -2359,7 +2361,8 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         .path = path,
         .old = Buf.init(was.len - from - ends + 16),
         .new_text = Buf.init(new.len - from - ends + 16),
-        .masked = Buf.init(if (for_approval) was.len - from - ends + 16 else 16),
+        .masked = Buf.init(if (redact.on) was.len - from - ends + 16 else 16),
+        .masked_new = Buf.init(if (redact.on and !for_approval) new.len - from - ends + 16 else 16),
         .first = std.mem.count(u8, was[0..from], "\n") + 1,
         .new = old == null,
         .asked = asked,
@@ -2368,12 +2371,11 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
     const c = &change.?;
     c.old.add(was[from .. was.len - ends]);
     c.new_text.add(new[from .. new.len - ends]);
-    if (for_approval) {
-        c.masked.add(c.old.items());
-        if (redact.on) c.masked.truncate(redact.scan(c.masked.items()).len);
-        return;
-    }
-    if (redact.on) for ([_]*Buf{ &c.old, &c.new_text }) |x| x.truncate(redact.scan(x.items()).len);
+    if (redact.on) for ([_]*Buf{ &c.old, &c.new_text }, [_]*Buf{ &c.masked, &c.masked_new }) |x, m| {
+        m.add(x.items());
+        m.truncate(redact.scan(m.items()).len);
+    };
+    if (for_approval) return;
     c.facts = c.draw(&change_rows, width(), maxDiff(c.new, asked), inFull());
     if (c.facts.hidden > 0 and view != .compact) {
         var whole = Buf.init(16 << 20);
@@ -3466,6 +3468,17 @@ test "a change is a row and its diff; a planted key shows in neither; compact ha
     try tt.expect(std.mem.indexOf(u8, got, "ghp_a1") == null and std.mem.indexOf(u8, got, "[REDACTED]") != null);
     try tt.expect(std.mem.startsWith(u8, got, " ± edit     a.py ") and std.mem.indexOf(u8, got, "+1 −1\n      1   token") != null);
     try tt.expect(std.mem.endsWith(u8, got, "      2 - x = 1\n      2 + x = 2\n"));
+    const T = struct {
+        fn f() void {
+            above = .blank;
+            tool("edit", ".env");
+            diff(".env", "a=1\nTOKEN=" ++ key ++ "\nb=2\n", "a=1\nTOKEN=" ++ "ghp_" ++ "z9Y8x7W6v5" ** 3 ++ "u4T3s2" ++ "\nb=2\n", false);
+            toolOutput("edited", true, 0);
+        }
+    };
+    const swapped = try stripSgr(try render(T.f, .{}));
+    try tt.expect(std.mem.indexOf(u8, swapped, "ghp_") == null and std.mem.indexOf(u8, swapped, "+1 −1\n") != null);
+    try tt.expect(std.mem.indexOf(u8, swapped, "      2 - TOKEN=[REDACTED]\n      2 + TOKEN=[REDACTED]\n          \\ the line above: a masked value changed\n") != null);
     view = .compact;
     try tt.expectEqual(@as(usize, 1), std.mem.count(u8, try render(S.f, .{false}), "\n"));
 }
