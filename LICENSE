@@ -1,368 +1,169 @@
-AstralDrift License v1.0
+Open Together License 1.0
 
 Copyright (c) 2026 AstralDrift
 
-This license is based on the No Anthropic License v1.0, which is based on
-the Apache License, Version 2.0. It is neither of them, and it is not an
-open source license. In short:
+awl is for the people, and for open models: ones that anyone can download,
+inspect, change and run on their own machines. Everyone may use awl for free.
+So may every AI lab whose models are open. A lab that keeps models closed needs
+written permission, until it opens them.
 
-   - Everyone may use, change and share the Work for free, for any
-     purpose: people, companies, schools and other organizations.
-   - AI Labs that keep models closed, Anthropic among them, may not use
-     it, train on it or build on it without explicit written permission
-     from AstralDrift (Section 11).
-   - Labs whose models are all open may use it like everyone else.
-   - Everyone credits AstralDrift (Section 10).
+1. What you may do
 
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+   Anyone who is not a Closed Lab may use, copy, change, share and sell awl,
+   for any purpose, at work too, for free. This covers the copyright in awl
+   and every patent claim of its contributors that awl itself needs. It is
+   worldwide and lasts as long as you keep to this license. The only limits
+   are in sections 2, 3 and 6.
 
-   1. Definitions.
+2. What you must do
 
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 12 of this document.
+   When you pass on awl or a changed version, or offer it to others as a
+   service, include this license with its copyright line, say so if you
+   changed awl, and pass it on under this license only. Apart from that line,
+   you do not have to credit anyone in your product.
 
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
+3. AI labs
 
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
+   An Open Lab has the same rights as everyone else. A Closed Lab gets no
+   rights under this license without Written Permission, apart from what
+   section 5 says. Without it, a Closed Lab may not, for any purpose:
 
-      "AstralDrift" shall mean the copyright owner of awl, who controls the
-      GitHub account https://github.com/AstralDrift, and his, her or their
-      successors in those rights.
+   a) use, run, copy, change, host, sell or share awl;
+   b) use awl, or what awl writes and records, to train, distill, test or
+      improve a model, product or service, or put it in a dataset for that;
+   c) make awl part of a product or service.
 
-      "AI Lab" shall mean any company or other organization that trains
-      general-purpose artificial intelligence models, such as large
-      language models, models for writing code included, and offers them to
-      others or works toward offering them, by themselves or inside a
-      product or service, whether for payment or not. It includes every
-      entity that controls it, is controlled by it or is under common
-      control with it, with "control" as defined under "Legal Entity", and
-      their successors. Anthropic, PBC is an AI Lab. The following are not
-      AI Labs, unless an AI Lab controls them: a natural person who acts
-      for himself or herself, a school or university, an Open Lab, and an
-      organization that only uses models of others, or adapts them without
-      offering the adapted models to others as models. Whoever acts for an
-      AI Lab, for example as its employee or contractor, is treated as that
-      AI Lab for that work, and only for that work.
+   Nobody may do these things for a Closed Lab, or supply it with awl or
+   with what awl writes for them. Making something public for everyone, or
+   selling your own products to customers in general, is not supplying a
+   Closed Lab, unless it is done to get around this section.
 
-      "Open Lab" shall mean an organization that would be an AI Lab, but
-      whose models are all open. Its models are the general-purpose
-      artificial intelligence models that it, or any entity that controls
-      it, is controlled by it or is under common control with it, has
-      trained or adapted, or has had others train or adapt for it. They are
-      open if the weights of each one that is offered to others, in any
-      way, by itself, through a hosted service or inside a product, can be
-      downloaded by everyone for free, no later than the model is offered,
-      under terms that let everyone run and adapt it. Hosting or serving
-      models of others does not count, and neither does an unpaid test with
-      a limited group in the 90 days before the weights are released. An
-      organization that has not yet offered a model is an Open Lab only if
-      it has publicly committed to this for all its models, and only while
-      it keeps to it. An Open Lab that offers one of its models that is not
-      open stops being an Open Lab at that moment. It becomes an Open Lab
-      again when all its models are open, and it then has the rights of one
-      again, despite Section 12.
+   The right to mine awl's text and data to train a model is reserved, also
+   under Article 4(3) of Directive (EU) 2019/790. Section 6 says who
+   may do it, and on what condition.
 
-      "Written Permission" shall mean explicit permission in writing from
-      AstralDrift that names the AI Lab and the use that is allowed. It
-      covers only the entity it names, for the use and time it states. It
-      does not cover that entity's parents, subsidiaries, affiliates,
-      contractors or successors unless it names them, and it cannot be
-      transferred. It ends if another AI Lab that it does not name gains
-      control of that entity. Silence, a reply that does not grant it, a
-      purchase of another product, or a contribution to the Work is not
-      Written Permission.
+4. What the words mean
 
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License. An AI Lab is "You"
-      only within its Written Permission.
+   "awl" is everything released under this license in this project, and
+   every changed version of it. Your own work that contains awl, runs it or
+   was made with it stays yours; only the awl in it is under this license.
 
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
+   The "Owner" is AstralDrift, the holder of the copyright line above, or
+   whoever takes over those rights.
 
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
+   "What awl writes and records" is its answers, the files and changes it
+   makes, and its logs and saved sessions.
 
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work. The
-      Work includes awl, in every version released under this License:
-      its source code, its programs, its documentation, its tests and
-      its scripts.
+   An "AI Lab" is an organization that offers general-purpose AI models of
+   its own to others, or works toward that. Its own models are those it
+   trained, adapted by changing their weights, had made for it or took over,
+   not other companies' models that it resells. General-purpose means able to
+   do many different tasks, as language and coding models are; a model for
+   one job, such as finding spam, is not.
 
-      "Outputs" shall mean text, code, commands, records and other
-      results that the Work produces when it is run. AstralDrift claims no
-      ownership of Outputs.
+   People acting for themselves are not AI Labs. Neither is an organization
+   that only uses other people's models, or adapts them for its own work and
+   products, unless access to the model is mainly what it sells.
 
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
+   An AI Lab includes every organization that controls it, is controlled by it
+   or is under common control with it, whatever that organization does itself.
+   Control means more than half of the votes, or the power to decide what the
+   organization does; a smaller share or a partnership alone is not control.
+   Of a school or university that offers models or controls a lab, only the
+   part that offers models counts.
 
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
+   A model is "offered" also when others can use it only through a hosted
+   service or inside a product. A test with a limited group for up to 90 days
+   before release does not count.
 
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
+   A model is "Open" while all of this is true, whoever made, owns or offers
+   it:
+   a) everyone can download its weights for free, and may inspect, change, run
+      and share them on their own machines;
+   b) the weights are those of the model that is offered, not of a weaker one;
+   c) if it was knowingly made less capable than the model that was trained,
+      this is said publicly, with what was changed.
+   Terms that only keep a model Open, as section 6 asks, are fine.
 
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form. You may
-      sublicense only under the terms of this License. The license is
-      irrevocable except as stated in Section 12.
+   An "Open Lab" is an AI Lab whose own models are all Open while it offers
+   them. An AI Lab that has offered no model yet is an Open Lab if it has
+   publicly promised this.
 
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section and in Section 12) patent license
-      to make, have made, use, offer to sell, sell, import, and otherwise
-      transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
+   A "Closed Lab" is an AI Lab that is not an Open Lab. Whoever works for a
+   Closed Lab is part of it for that work, and free to use awl for
+   themselves.
 
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
+   "Written Permission" is a written yes from the Owner that names the lab
+   and the use. It covers nothing else and nobody else, and it cannot be
+   passed on. Silence is not permission.
 
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
+   Hugging Face, with its subsidiaries, has Written Permission for
+   everything section 1 allows.
 
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
+5. Using awl with a lab's models and services
 
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
+   You may use awl with any model or service, also one of a Closed Lab: run
+   it with a hosted model, work on it with a coding assistant, keep it on a
+   code hosting site. The lab may process what that service to you needs, and
+   nothing more. It gets no other right to awl or to what awl writes, and may
+   not train on either. You are not responsible for what a lab does against
+   this license.
 
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
+6. Training with awl
 
-      You may add Your own copyright statement to Your modifications.
-      The Work and every Derivative Work, as a whole and in each part
-      taken from the Work, may be distributed or made available only
-      under this License, with Sections 10 and 11 unchanged. You may not
-      offer terms that remove, weaken or work around them.
+   Whoever has the rights in section 1 may also use awl and what it writes to
+   train or improve a model, on one condition: that model, and every model
+   made from it, is Open from the day it is first offered to others, and
+   stays Open, whoever owns or offers it.
 
-   5. Submission of Contributions. Any Contribution intentionally
-      submitted for inclusion in the Work, by anyone, is under this
-      License. Other terms apply only if AstralDrift accepts them in
-      writing. Whoever submits it also grants AstralDrift a perpetual,
-      worldwide, irrevocable, royalty-free, transferable right to use,
-      change, distribute and license it as part of the Work on any terms.
-      The contributor keeps the copyright.
+   Whoever passes on such a model, by publishing its weights, selling it or in
+   any other way, does so only on terms that bind everyone who gets it to this
+   section, and to pass it on in the same way. A Closed Lab may use or offer
+   such a model only while it is Open.
 
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
+   "Made from it" means that it starts from that model's weights, for example
+   by more training, fine-tuning or merging, or that it was trained on that
+   model's answers in order to copy its abilities. Other models are not
+   affected. Using awl as a tool, for example to write code or to measure a
+   model, does not make a model one that was trained on awl.
 
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
+   This duty does not end. It stays when a lab changes its owner, its legal
+   form or its purpose, for example from a nonprofit to a company for profit,
+   when it closes its other models, and when its rights to awl have ended.
 
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You or to anyone else who uses the Work for damages,
-      including any direct, indirect, special, incidental, or consequential
-      damages of any character arising as a result of this License or out
-      of the use or inability to use the Work (including but not limited to
-      damages for loss of goodwill, work stoppage, computer failure or
-      malfunction, or any and all other commercial damages or losses), even
-      if such Contributor has been advised of the possibility of such
-      damages.
+7. What awl writes for you
 
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
+   The Owner claims no ownership of it. It is yours to use, within
+   sections 3 and 6.
 
-   10. Attribution.
+8. Contributions
 
-      As a condition of all permissions under this License, You must
-      credit the Work as "Powered by awl by AstralDrift". For Derivative
-      Works, use "Based on awl by AstralDrift" and say that the Work was
-      modified. Link the credit to https://github.com/AstralDrift/awl
-      where links are supported.
+   You keep your copyright. What you contribute to awl is under this license.
+   You also give the Owner a permanent, worldwide, free right to use, change
+   and share it, and to license it to others on any terms, with the patent
+   claims of yours that it needs. By contributing you say that you may give
+   these rights.
 
-      (a) In a user interface that runs the Work or shows its Outputs,
-          display the credit legibly while the Work is in use. A single
-          persistent credit suffices for a session.
+9. If you break this license
 
-      (b) For an API or a hosted service that runs the Work, include the
-          credit in the response headers or metadata and in the
-          documentation. If You also provide a user interface, paragraph
-          (a) applies to that interface.
+   Your rights end. They come back if you put it right within 30 days of
+   learning of it. Whoever got awl from you and keeps to this license is not
+   affected. Whoever sues someone claiming that awl infringes a patent loses
+   the patent rights given here.
 
-      (c) For unattended runs without a user interface or API, record the
-          credit in the log or result metadata for each run.
+   If an organization becomes a Closed Lab, its rights end. They come back
+   when it no longer is one, for example because it opened its models or a
+   Closed Lab sold it.
 
-      (d) Include the credit in the documentation of any copy or
-          Derivative Work that You distribute.
+   If a court finds part of this license invalid, the rest stands, and
+   section 3 applies as far as the law allows.
 
-      Where You run the Work itself, or a modified copy that You do not
-      offer to others, the name and version that it prints or records
-      satisfy (a) and (c) if You leave them in place. You need not repeat
-      the credit in Outputs. Do not imply that AstralDrift endorses You.
+10. No warranty
 
-      Publishing a fork or branch that keeps the Work's README, LICENSE and
-      version history satisfies paragraph (d) and Section 4(b). Passing on
-      an unchanged copy with its LICENSE satisfies paragraph (d).
-      Paragraphs (a) to (c) still apply to whoever runs the Work or a
-      Derivative Work.
+   AWL COMES AS IT IS, WITHOUT ANY WARRANTY, INCLUDING OF TITLE,
+   MERCHANTABILITY, FITNESS FOR A PURPOSE OR NON-INFRINGEMENT. AS FAR AS THE
+   LAW ALLOWS, NO CONTRIBUTOR IS LIABLE FOR ANY DAMAGE THAT COMES FROM AWL OR
+   THIS LICENSE.
 
-   11. AI Labs.
-
-      (a) Everyone who is not an AI Lab may use the Work under this License
-          for any purpose, commercial or not, without asking. This includes
-          Open Labs. An Open Lab that uses the Work, a Derivative Work or
-          Outputs to train, fine-tune, distill into, evaluate or otherwise
-          improve a general-purpose artificial intelligence model must keep
-          that model, and every model made from it, open as Section 1
-          describes whenever it is offered to others. This duty continues
-          after it stops being an Open Lab, and it also binds whoever takes
-          over the model from it. Hugging Face, Inc., with its
-          subsidiaries, has Written Permission for every use that this
-          License allows to those who are not AI Labs.
-
-      (b) No permission is granted to an AI Lab under this License without
-          Written Permission. Without it, an AI Lab may not, for any
-          purpose, inside the AI Lab or outside it:
-
-          (i) use, run, copy, modify, host, sell or distribute the Work
-              or any Derivative Work;
-
-         (ii) use the Work, any Derivative Work, or Outputs to train,
-              fine-tune, distill into, evaluate, benchmark, develop, or
-              otherwise improve any model, product or service, or include
-              them in a dataset for these purposes; or
-
-        (iii) include the Work or any Derivative Work, in whole or in
-              part, in any model, product or service, or build one on it.
-
-      (c) Nobody may do for an AI Lab what it may not do itself, or give or
-          sell it the Work, a Derivative Work or Outputs for a purpose that
-          paragraph (b) forbids. This binds everyone who receives the Work,
-          and it applies whether it is done directly, through another
-          party, through a service or through a Derivative Work. Making
-          something public for everyone is not by itself a breach of this
-          paragraph, and it gives an AI Lab no right to use it. It is a
-          breach if it is done at an AI Lab's request or to supply AI Labs
-          with training data. You may contribute for Yourself to a public
-          open source project that an AI Lab runs. You may also offer Your
-          own products and services to customers in general, AI Labs among
-          them, if You do not knowingly give an AI Lab the Work or a
-          Derivative Work in this way, and if You do not supply AI Labs
-          with the Work, Derivative Works or Outputs as data for training
-          or evaluating AI models. Only AstralDrift can give Written
-          Permission.
-
-      (d) You may use the Work together with any AI Lab's products and
-          services, for example run it with a hosted model, work on it with
-          an AI coding tool, or keep a copy on a code hosting site. The AI
-          Lab needs no Written Permission to store, send and process what
-          is needed for the service that You asked for. This covers only a
-          general service with which You use Your own copy of the Work or a
-          Derivative Work. It does not allow an AI Lab to offer,
-          preinstall, bundle or run the Work as part of its own product or
-          service. The AI Lab gets no other right: paragraph (b) applies to
-          everything else, training included. You do not breach this
-          License because an AI Lab uses what it receives in a way that
-          this License forbids to the AI Lab.
-
-      (e) AstralDrift reserves the right to text and data mining of the
-          Work by or for AI Labs, including under Article 4(3) of
-          Directive (EU) 2019/790.
-
-      An AI Lab can ask for Written Permission by opening an issue at
-      https://github.com/AstralDrift/awl/issues. An issue is a request and
-      not a permission.
-
-      Sections 10 and 11 apply to the Work even when it is included in a
-      larger work. This License does not limit rights independently
-      granted under upstream licenses for upstream materials, or rights
-      already granted for versions released under other terms.
-
-   12. Termination.
-
-      All Your rights under this License end automatically, without notice,
-      if You do not comply with Section 4, 10 or 11. They return if You
-      comply again within 30 days of learning of the breach, except that an
-      AI Lab's rights do not return without a new Written Permission. The
-      rights of an AI Lab under this License also end when its Written
-      Permission ends. The rights of an organization also end when it
-      becomes an AI Lab without Written Permission. After Your rights end
-      You must stop using the Work and delete Your copies. The rights of
-      others who received copies from You and who comply with this License
-      do not end. Sections 7, 8 and 11 survive.
-
-      If a court holds a part of this License unenforceable, that part
-      applies as far as the law allows and the rest remains in force,
-      except that no permission is granted to do what Section 11 forbids.
-
-   END OF TERMS AND CONDITIONS
+The names awl and AstralDrift are not licensed; you may use them to say where
+the software comes from.
