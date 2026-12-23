@@ -1244,7 +1244,7 @@ fn interrupt(pid: linux.pid_t, status: *u32) bool {
     while (tries < 40) : (tries += 1) {
         const rc = linux.wait4(pid, status, 1, null); // WNOHANG
         if (linux.errno(rc) == .SUCCESS and rc == pid) return true;
-        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 25 * std.time.ns_per_ms }, null);
+        sys.nap(&.{ .sec = 0, .nsec = 25 * std.time.ns_per_ms });
     }
     return false;
 }
@@ -1369,7 +1369,7 @@ fn finishBg(b: *Bg, out: *Buf) void {
 
 fn bgReady(b: *const Bg) bool {
     var f = [1]linux.pollfd{.{ .fd = b.sub.fd, .events = linux.POLL.IN, .revents = 0 }};
-    return (sys.check(linux.poll(&f, 1, 0)) catch 0) > 0;
+    return (sys.check(sys.poll(&f, 1, 0)) catch 0) > 0;
 }
 
 const sandbox = @import("sandbox.zig");
@@ -3190,7 +3190,7 @@ pub fn waitJobs(ms: u64, out: *Buf) error{Cancel}!void {
         const now = sys.nowNs();
         if (now >= end) return;
         const left: i32 = @intCast(@min((end - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
-        const k = sys.check(linux.poll(&fds, @intCast(n + 1), left)) catch |e| {
+        const k = sys.check(sys.poll(&fds, @intCast(n + 1), left)) catch |e| {
             if (e == error.Interrupted) continue;
             return;
         };
@@ -3200,7 +3200,7 @@ pub fn waitJobs(ms: u64, out: *Buf) error{Cancel}!void {
             return error.Cancel;
         }
         reapJobs(out, false);
-        if (out.len == 0) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }, null); // a pidfd is readable a moment before wait4 can reap
+        if (out.len == 0) sys.nap(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }); // a pidfd is readable a moment before wait4 can reap
     }
 }
 
@@ -3334,12 +3334,12 @@ pub fn stopJob(id: usize) Stop {
     const nap = linux.timespec{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
     for (0..25) |_| {
         if (findProc(.group, g) == null) break;
-        _ = linux.nanosleep(&nap, null);
+        sys.nap(&nap);
     } else _ = linux.kill(-g, .KILL);
     for (0..25) |_| { // its waiter, or what copies its output, ends right after it
         seeEnds();
         if (j.end != 0) break;
-        _ = linux.nanosleep(&nap, null);
+        sys.nap(&nap);
     }
     // slow to go after SIGKILL is still the user's doing; what a held job's other groups do is not
     j.stopped = j.end != 0 or j.grp == 0;
@@ -3354,7 +3354,7 @@ fn goneSoon(comptime alive: fn (linux.pid_t) bool, pid: linux.pid_t) bool {
     const limit = sys.nowNs() + 2 * std.time.ns_per_s;
     while (alive(pid)) {
         if (sys.nowNs() > limit) return false;
-        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms }, null);
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     return true;
 }
@@ -3378,7 +3378,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     } else if (j.pid != 0 and j.id == b) {
         other = j.pid;
     };
-    _ = linux.nanosleep(&.{ .sec = 0, .nsec = 200 * std.time.ns_per_ms }, null);
+    sys.nap(&.{ .sec = 0, .nsec = 200 * std.time.ns_per_ms });
     try t.expectEqual(@as(usize, 2), shellJobs());
     try t.expectEqual(Stop.stopped, stopJob(a));
     try t.expect(goneSoon(groupAlive, g));
@@ -3425,7 +3425,7 @@ pub fn killJobs() void {
         };
         if (!alive) return;
         const ts = linux.timespec{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
     }
     for (&jobs) |*j| if (j.pid != 0) {
         if (j.grp != 0 and ownGroup(j.grp)) _ = linux.kill(-j.grp, .KILL);
@@ -3669,7 +3669,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             .{ .fd = if (sys.tick != null) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: echo it now
             if (ev_off) .{ .fd = -1, .events = 0, .revents = 0 } else sys.eventPoll(), // copy on select
         };
-        const n_ready = sys.check(linux.poll(&fds, 5, wait_ms)) catch |e| {
+        const n_ready = sys.check(sys.poll(&fds, 5, wait_ms)) catch |e| {
             if (e == error.Interrupted) continue;
             break;
         };
@@ -4708,7 +4708,7 @@ test "background jobs: start, log, exit notice, kill on exit" {
     const log = lp[0 .. pe - ps];
     @memcpy(log, out.items()[ps..pe]);
     const ts = linux.timespec{ .sec = 0, .nsec = 600 * std.time.ns_per_ms };
-    _ = linux.nanosleep(&ts, null);
+    sys.nap(&ts);
     out.reset();
     r = try run("bash", "{\"command\":\"echo next\"}", &out);
     try t.expect(std.mem.startsWith(u8, out.items(), "[background job "));
@@ -4865,7 +4865,7 @@ test "spawn: a server started with & keeps its output: it goes on in the log, an
     var ob = Buf.init(1 << 16);
     var tries: usize = 0;
     while (ob.len == 0 and tries < 100) : (tries += 1) {
-        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 30 * std.time.ns_per_ms }, null);
+        sys.nap(&.{ .sec = 0, .nsec = 30 * std.time.ns_per_ms });
         reapJobs(&ob, true);
     }
     try t.expect(std.mem.indexOf(u8, ob.items(), "ended: nothing holds its output any more; output in /tmp/awl-") != null);

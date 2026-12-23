@@ -53,7 +53,7 @@ fn lockOwn(f: sys.fd_t) bool {
         _ = linux.flock(f, LOCK_UN);
         if (!only_readers or sys.nowNs() - t0 > std.time.ns_per_s) return false;
         const ts: linux.timespec = .{ .sec = 0, .nsec = std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
     }
     return true;
 }
@@ -328,7 +328,7 @@ pub fn bgAsk() tools.Answer {
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 },
         };
-        _ = linux.poll(&p, 2, if (ino >= 0) -1 else 5000);
+        _ = sys.poll(&p, 2, if (ino >= 0) -1 else 5000);
         if (p[0].revents != 0) {
             sys.drainSignals();
             set(.running);
@@ -1138,7 +1138,7 @@ fn inboxLock(f: sys.fd_t) bool {
             else => return true,
         }
         const ts = linux.timespec{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
     }
     return false;
 }
@@ -1364,7 +1364,7 @@ test "a reader's look at a new status file does not keep its owner from it" {
     const pid = linux.fork();
     if (pid == 0) {
         const ts: linux.timespec = .{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
         linux.exit_group(0);
     }
     sys.close(f);

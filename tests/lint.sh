@@ -40,6 +40,14 @@ if grep -nE "$n\\[[^]]*\\] = |items\\(\\)\\[[^]]*\\] = |= '/';|replaceScalar\\(u
   fail "a byte written into the prompt's text past src/marked.zig (use insertFrom or marked.enter)"
 else ok "the prompt's text is written only with its marks"; fi
 
+# src/terminal.zig reads the keys in a signal handler, so that Ctrl-C works whatever awl waits for. A signal ends a
+# bare poll or sleep early, and a second reader of the terminal would take keys, Ctrl-C too, out of the handler's sight.
+if grep -nE 'linux\.(poll|ppoll|nanosleep|clock_nanosleep|epoll_wait|epoll_pwait)\(' src/*.zig | grep -v '^src/sys\.zig:'; then
+  fail "a wait that a key cuts short (use sys.poll or sys.nap)"
+elif grep -nE 'fd = sys\.stdin, \.events|(wait|waitFor)\(sys\.stdin|read\(sys\.stdin,' src/*.zig | grep -vE '^src/main\.zig:|^src/tui\.zig:[0-9]+: +const n = sys\.read\(sys\.stdin, &chunk\) catch 0;'; then
+  fail "the terminal is read past src/terminal.zig (use terminal.read and terminal.wait)"
+else ok "a key ends no wait early, and only src/terminal.zig reads the terminal"; fi
+
 # A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
 t=0
 for f in src/*.zig; do

@@ -79,6 +79,12 @@ fires "a mark overwritten by a replace" "a byte written into the prompt's text p
 echo "fn planted(text: []u8) void { for (text) |*c| c.* = 0; }" >>src/prompts.zig
 fires "a mark overwritten in a loop, in prompts.zig" "a byte written into the prompt's text past src/marked.zig"
 
+echo 'fn planted() void { _ = linux.nanosleep(&ts, null); }' >>src/jint.zig
+fires "a sleep that a key ends" "a wait that a key cuts short"
+
+echo 'fn planted(b: []u8) usize { return sys.read(sys.stdin, b) catch 0; }' >>src/tui.zig
+fires "a second reader of the terminal" "the terminal is read past src/terminal.zig"
+
 sed -i '/_ = @import("jint.zig");/d' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 

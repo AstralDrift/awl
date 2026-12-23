@@ -84,6 +84,50 @@ pub fn exit(code: u8) noreturn {
     linux.exit_group(code);
 }
 
+pub fn poll(fds: [*]linux.pollfd, n: linux.nfds_t, ms: i32) usize {
+    const until = nowNs() + @as(u64, @intCast(@max(ms, 0))) * std.time.ns_per_ms;
+    var left = ms;
+    while (true) {
+        const rc = linux.poll(fds, n, left);
+        if (linux.errno(rc) != .INTR) return rc;
+        if (ms > 0) left = @intCast((until -| nowNs() + std.time.ns_per_ms - 1) / std.time.ns_per_ms);
+    }
+}
+
+test "poll and nap take as long as asked, whatever signals arrive meanwhile" {
+    var before: linux.Sigaction = undefined;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.sigaction(.IO, &no_op, &before)));
+    defer _ = linux.sigaction(.IO, &before, null);
+    const parent = linux.getpid();
+    const pid = linux.fork();
+    if (pid == 0) while (true) {
+        _ = linux.kill(parent, .IO);
+        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 100 * std.time.ns_per_us }, null);
+        if (linux.getppid() != parent) linux.exit(0);
+    };
+    defer {
+        var status: u32 = 0;
+        _ = linux.kill(@intCast(pid), .KILL);
+        while (linux.errno(linux.wait4(@intCast(pid), &status, 0, null)) == .INTR) {}
+    }
+    var none = [1]linux.pollfd{.{ .fd = -1, .events = linux.POLL.IN, .revents = 0 }};
+    const t0 = nowNs();
+    try std.testing.expectEqual(@as(usize, 0), poll(&none, 1, 40));
+    const t1 = nowNs();
+    try std.testing.expect(t1 - t0 >= 40 * std.time.ns_per_ms);
+    nap(&.{ .sec = 0, .nsec = 40 * std.time.ns_per_ms });
+    try std.testing.expect(nowNs() - t1 >= 40 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(usize, 0), poll(&none, 1, 0));
+}
+
+pub const no_op = linux.Sigaction{ .handler = .{ .handler = &nothing }, .mask = linux.sigemptyset(), .flags = 0 };
+fn nothing(_: linux.SIG) callconv(.c) void {}
+
+pub fn nap(time: *const linux.timespec) void {
+    var left = time.*;
+    while (linux.errno(linux.nanosleep(&left, &left)) == .INTR) {}
+}
+
 pub fn nowNs() u64 {
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.MONOTONIC, &ts);
@@ -290,10 +334,6 @@ pub fn keyTick() void {
     in_tick = true;
     defer in_tick = false;
     f();
-}
-
-pub fn keyPoll() linux.pollfd {
-    return .{ .fd = if (tick != null and !in_tick) key_fd else -1, .events = linux.POLL.IN, .revents = 0 };
 }
 
 /// SIGINT and SIGPIPE are blocked; SIGINT is read from this fd instead. The TUI adds SIGTERM,

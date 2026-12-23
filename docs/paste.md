@@ -22,6 +22,10 @@ answers with the keys that paste text. awl asks for
   you type goes into it. Press Ctrl-C twice, with nothing else between: the first is taken as a byte of the
   paste, the second ends it and is the key Ctrl-C (it stops the turn, or clears the line). One alone does not,
   as a pasted Ctrl-C can arrive by itself too. A Ctrl-C after a finished paste works at once.
+- To tell a pressed Ctrl-C from a pasted one, awl reads the keys itself the moment they arrive
+  (`src/terminal.zig`), whatever it is waiting for. Where it cannot open the terminal a second time (a
+  terminal of another user, not the session's own), the kernel makes Ctrl-C a signal as it does for
+  other programs, and a pasted Ctrl-C byte then stops a turn.
 - Up to 4 MiB; more is dropped with a notice. A paste taller than the screen shows as a window
   around the cursor; Ctrl-G opens it whole in `$EDITOR`.
 - Without markers (a terminal with no bracketed paste, tmux `paste-buffer` without `-p`): Enter or

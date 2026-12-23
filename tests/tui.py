@@ -2107,7 +2107,7 @@ class Tui:
             for f in glob.glob("/tmp/awl-%d-*" % os.getpid()):  # left by a killed awl that had this pid: jobs would be numbered after its
                 os.unlink(f)
             os.chdir(self.d)
-            os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(self.d, "state"), **{"AWL_MODE": "auto", **extra}))
+            os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, **{"XDG_STATE_HOME": os.path.join(self.d, "state"), "AWL_MODE": "auto", **extra}))
         fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         threading.Thread(target=self.drain, daemon=True).start()
         self.until("\u203a ")
@@ -4396,7 +4396,7 @@ def skill_anywhere():
         quiet()
         os.write(f, b"\r")
         quiet(1)
-        check("a pasted /diff runs the command, also with a skill of that name", count() == n and ("/diff: " in shown() or "no changes" in shown() or "fatal" in shown() or "not a git" in shown().lower()), shown()[-300:])
+        check("a pasted /diff runs the command, also with a skill of that name", count() == n and ("/diff: " in shown() or "no git repository here" in shown()), shown()[-300:])
         u = ask(pasted("log /tdd"), " use /tdd", "\x07")
         check("Ctrl-G changed a prompt that holds a pasted /: no name in it loads", u == "LOG /tdd use /tdd", u)
         ask(pasted("needle /tdd here"))
@@ -4611,7 +4611,7 @@ def typed_while_busy():
     check("typed while busy: text, a shell command, text, a command, a skill: each goes, in the order typed",
           len(u) == 4 and u[1] == "text a" and "SHELL-RAN" in u[2] and u[2].endswith("\n\ntext b") and u[3] == block["tdd"] + "c", u)
     seen = s.shown()
-    order = [seen.rfind(x) for x in ("\u203a text a", "\u203a !echo SHELL-RAN", "\u203a text b", "\u203a /context", "\u203a /skill:tdd c")]
+    order = [seen.rfind(x) for x in ("\u258c  text a", "\u203a !echo SHELL-RAN", "\u258c  text b", "\u203a /context", "\u203a /skill:tdd c")]
     check("... and the screen shows them in that order", -1 not in order and order == sorted(order) and "context: " in seen[order[3]:order[4]], order)
     s.close()
 
@@ -4828,7 +4828,7 @@ def typed_while_busy():
     s = Run([busy])
     s.go()
     s.type(paste(b"src/tdd"), "\x03")
-    s.until("interrupted")
+    s.until("STOPPED")
     s.type(left, "\r")
     u = s.users(2)
     check("text pasted during a turn, given back by Ctrl-C and cut: stays text", u[-1].endswith("/tdd") and "tdd body" not in u[-1], u)
@@ -5799,7 +5799,7 @@ def paste_bytes():
         ended = s.until("SLOW", 4)
         s.idle(0.3)
         n, u = len(s.users()), s.enter()
-        check("paste bytes: during a turn, %s: the turn goes on, and it is one text" % name, ended and n == 1 and b"interrupted" not in s.out and u == ["go", text], (ended, n, u))
+        check("paste bytes: during a turn, %s: the turn goes on, and it is one text" % name, ended and n == 1 and b"STOPPED" not in s.out and u == ["go", text], (ended, n, u))
         s.close()
 
     def at_prompt(name, parts):
@@ -5811,11 +5811,11 @@ def paste_bytes():
 
     def at_question(name, parts):
         s = Run(asks, AWL_MODE="ask")
-        s.turn()
-        s.until("allow?")
+        s.type(b"go", b"\r", gap=0.1)
+        s.until(ASKS)
         s.type(*parts)
         s.type(P0 + b"\x03y", b"y", b"\r", P1)
-        still = not os.path.exists(os.path.join(s.dir, "ran-it")) and b"stopped" not in s.out and b"allowed" not in s.out
+        still = not os.path.exists(os.path.join(s.dir, "ran-it")) and b"STOPPED" not in s.out
         s.type(b"y")
         s.until("ACK")
         s.idle(0.2)
@@ -5859,14 +5859,14 @@ def paste_bytes():
         s.until("\x1b[?1049h")
         s.type(b"n", P0 + b"new\x03 agent", b"\x03", b" text", P1)
         seen = b"\x1b[?1049l" not in s.out and b"new agent text" in s.out
-        check("paste bytes: in the agents view over a turn: the view and the turn go on", seen and s.until("SLOW", 3) and b"interrupted" not in s.out, s.out[-300:])
+        check("paste bytes: in the agents view over a turn: the view and the turn go on", seen and s.until("SLOW", 3) and b"STOPPED" not in s.out, s.out[-300:])
         s.close()
 
     def key_behind_a_paste():
         s = Run({"delay": 20, "content": "late"})
         s.turn()
         s.type(P0 + b"some text" + P1 + b"\x03")
-        ended = s.until("interrupted", 2)
+        ended = s.until("STOPPED", 2)
         u = s.enter()
         check("a Ctrl-C right behind a paste, in one read, stops the turn; the text comes back", ended and u[-1].endswith("some text") and len(u) == 2, (ended, u))
         s.close()
@@ -5875,9 +5875,9 @@ def paste_bytes():
         s = Run({"delay": 20, "content": "late"})
         s.turn()
         s.type(P0 + b"no end", b"\x03")
-        first = b"interrupted" in s.out
+        first = b"STOPPED" in s.out
         s.type(b"\x03")
-        ended = s.until("interrupted", 2)
+        ended = s.until("STOPPED", 2)
         s.type(b" typed on")
         u = s.enter()
         check("a paste with no end during a turn: Ctrl-C twice ends it and stops the turn", not first and ended and u[-1].endswith("no end typed on"), (first, ended, u))
@@ -5892,10 +5892,10 @@ def paste_bytes():
 
     def key_at_question():
         s = Run(asks, AWL_MODE="ask")
-        s.turn()
-        s.until("allow?")
+        s.type(b"go", b"\r", gap=0.1)
+        s.until(ASKS)
         s.type(b"\x03")
-        check("Ctrl-C at a question stops the turn", s.until("stopped", 2) and not os.path.exists(os.path.join(s.dir, "ran-it")), s.out[-200:])
+        check("Ctrl-C at a question stops the turn", s.until("STOPPED", 2) and not os.path.exists(os.path.join(s.dir, "ran-it")), s.out[-200:])
         s.close()
 
     def key_in_command():
@@ -5974,6 +5974,103 @@ def paste_bytes():
 
 
 paste_bytes()
+
+
+def stop_at_once():
+    """Ctrl-C reacts within 100 ms wherever awl waits: while its own git, a clipboard tool or a PDF tool hangs, too.
+    What awl started for it ends, /undo that was stopped changes no file, and keys typed since then are the prompt's."""
+    d = tempfile.mkdtemp()
+    tag = "72%d" % os.getpid()
+    tools = os.path.join(d, "tools")
+    os.makedirs(tools)
+    slow = os.path.join(d, "slow")
+    for name in ("git", "wl-paste", "pdftotext", "pdftoppm", "pdfinfo"):
+        real = "exec %s \"$@\"" % shutil.which(name) if name == "git" else "exit 1"
+        with open(os.path.join(tools, name), "w") as f:
+            f.write(f"#!/bin/sh\n[ ! -e {slow} ] || exec {shutil.which("sleep")} {tag}\n{real}\n")
+        os.chmod(os.path.join(tools, name), 0o755)
+    os.symlink(os.path.join(os.environ.get("AWL_TOOL_DIR", "/nonexistent"), "notify-send"), os.path.join(tools, "notify-send"))
+    running = lambda: int(subprocess.run(["pgrep", "-fc", "/sleep %s$" % tag], capture_output=True, text=True).stdout)
+
+    def until(cond, t=6.0):
+        end = time.time() + t
+        while not cond() and time.time() < end:
+            time.sleep(0.002)
+        return cond()
+
+    def hang(on):
+        if on:
+            open(slow, "w").close()
+        elif os.path.exists(slow):
+            os.unlink(slow)
+
+    def stop(t, pat):
+        """From the key to what awl shows for it, in ms."""
+        t.out = b""
+        t0 = time.time()
+        os.write(t.f, b"\x03")
+        until(lambda: pat.encode() in t.out, 9)
+        return (time.time() - t0) * 1000
+
+    def start(turns):
+        hang(False)
+        return Tui(turns, AWL_TOOL_DIR=tools, AWL_SANDBOX="off", WAYLAND_DISPLAY="wayland-test", AWL_COPY_SELECT="off", XDG_STATE_HOME=tempfile.mkdtemp())  # not under the folder: /undo leaves such a folder alone
+
+    command = {"tool_calls": [{"name": "bash", "arguments": {"command": "echo two >a.txt"}}]}
+    t = start([command, {"content": "DONE"}, {"content": "NEXT"}])
+    open(os.path.join(t.d, "a.txt"), "w").write("one\n")
+    hang(True)
+    t.send("go\r")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while awl's own git runs: under 100 ms, and git ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    t = start([command, {"content": "DONE"}, {"content": "NEXT"}])
+    open(os.path.join(t.d, "a.txt"), "w").write("one\n")
+    t.send("go\r")
+    t.until("DONE")
+    t.until("\u203a ")
+    time.sleep(0.3)
+    changed = open(os.path.join(t.d, "a.txt")).read()
+    hang(True)
+    t.send("/undo\r")
+    began = until(running)
+    ms = stop(t, "\u203a ")
+    kept = open(os.path.join(t.d, "a.txt")).read()
+    ended = until(lambda: not running(), 1)
+    hang(False)
+    check("Ctrl-C while /undo runs git: under 100 ms, and no file changes", began and ms < 100 and ended and (changed, kept) == ("two\n", "two\n"), (began, ms, ended, changed, kept))
+    t.send("still here\r")
+    check("Ctrl-C while /undo runs git: what is typed next is a prompt", t.until("NEXT") and t.reqs()[-1]["messages"][-1]["content"].endswith("still here"), t.reqs()[-1]["messages"][-1])
+    t.close()
+
+    t = start([{"content": "NEXT"}])
+    t.out = b""
+    t0 = time.time()
+    t.send("\x1b[200~" + "a line of a long paste\n" * 45000 + "\x1b[201~\x0c")  # Ctrl-L clears the screen once the paste is read
+    read = t.until("\x1b[2J", 20)
+    check("a paste of 1 MB at the prompt is read within a second", read and time.time() - t0 < 1, time.time() - t0)
+    t.close()
+
+    t = start([{"delay": 20, "content": "late"}, {"content": "NEXT"}])
+    t.send("go\r", 0.4)
+    hang(True)
+    t.send("\x16")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while a clipboard tool hangs in a turn: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    t = start([{"tool_calls": [{"name": "read", "arguments": {"path": "a.pdf"}}]}, {"content": "NEXT"}])
+    open(os.path.join(t.d, "a.pdf"), "wb").write(b"%PDF-1.4\n%%EOF\n")
+    hang(True)
+    t.send("go\r")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while a PDF tool hangs: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+    hang(False)
 
 
 def interrupts():
@@ -7424,6 +7521,7 @@ asked_once()
 view_while_busy()
 log_on_a_terminal()
 interrupts()
+stop_at_once()
 quit_signals()
 notifications()
 copy_on_select()
