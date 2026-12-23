@@ -4471,14 +4471,14 @@ def session_prefixes():
         time.sleep(0.2)
         out[0] = b""
         os.write(f, b"go\r")
-        until(ASKS.encode(), b"turn-end")
+        until(ASKS.encode(), "\u2500\u2500 ".encode())
         if ASKS.encode() not in out[0]:
             return ""
         until(b"(Auto mode)")
         q = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out[0].decode(errors="replace"))
         out[0] = b""
         os.write(f, (key or "n").encode())
-        until(b"turn-end")
+        until("\u2500\u2500 ".encode())
         return q[q.index("? Run this command?"):]
     try:
         until("\u203a ".encode())
