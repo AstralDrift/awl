@@ -1612,6 +1612,47 @@ got=$(tool_run "$HH" "$three" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_SAND
 [ "$got" = "open-herdr.sock INSIDE-ran " ] && ok "the home folder as the project: every socket there is hidden but one AWL_SANDBOX_SOCKETS names" || bad "home sockets" "$got"
 kill $S1 $S2 $S3
 
+# awl started with many descriptors open, or few allowed (ulimit -n): what it hands bubblewrap keeps numbers of its
+# own (one of them once took descriptor 100 from the git settings or the seccomp filter), so every sandbox starts.
+# with_fds N: awl inherits descriptors 3 to N+2, and none above
+with_fds() { python3 -c 'import os, sys
+n = int(sys.argv[1]) + 3
+for f in range(3, n): os.dup2(0, f)
+os.closerange(n, 4096)
+os.execvp(sys.argv[2], sys.argv[2:])' "$@"; }
+FD_AWL=$AWL
+fd_run() ( # fd_run N|limit-N CALLS ENV...: tool_run of an awl started so
+  local n=$1
+  shift
+  AWL=$W/fd-awl
+  if [ "${n#limit-}" != "$n" ]; then echo "ulimit -n ${n#limit-}; exec '$FD_AWL' \"\$@\""; else
+    echo "$(declare -f with_fds)"
+    echo "with_fds $n '$FD_AWL' \"\$@\""
+  fi | sed '1i #!/bin/bash' >"$AWL"
+  chmod +x "$AWL"
+  tool_run "$P" "$@"
+)
+printf '[user]\n\tname = Probe\n' >"$HH/.gitconfig"
+refused=
+for n in $(seq 90 110) limit-32 limit-64 limit-100; do
+  got=$(fd_run "$n" "$(bash_call 'git config user.name; grep Seccomp: /proc/self/status; echo INSIDE-ran')" HOME="$HH" XDG_STATE_HOME="$W/state-term")
+  grep -q INSIDE-ran <<<"$got" && grep -q '^Probe$' <<<"$got" && grep -q '^Seccomp:.2$' <<<"$got" || { refused="$refused $n"; why=$got; }
+done
+[ -z "$refused" ] && ok "awl started with 90 to 110 descriptors, or 32 to 100 allowed: the sandbox starts, with the git settings and the seccomp filter" || bad "awl started with$refused descriptors" "$why"
+# and the process that watches the hidden files ends the sandbox under any limit (within milliseconds: a command may
+# read the new file once, never go on)
+missed=
+for n in 32 100 150 200 1024; do
+  echo hid1 >"$P/fdsec"
+  rm -f "$P/fdgo"
+  (for _ in $(seq 400); do [ -e "$P/fdgo" ] && break; sleep 0.05; done; echo HIDDEN-new >"$P/fdnew"; mv "$P/fdnew" "$P/fdsec") &
+  got=$(fd_run "limit-$n" "$(bash_call 'touch fdgo; echo INSIDE-ran; for _ in $(seq 40); do cat fdsec; sleep 0.05; done; echo LIVED')" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_SANDBOX_HIDE=fdsec)
+  wait $!
+  grep -q INSIDE-ran <<<"$got" && ! grep -q LIVED <<<"$got" && grep -q 'a hidden path (AWL_SANDBOX_HIDE) changed' <<<"$got" || { missed="$missed $n"; why=$got; }
+done
+rm -f "$P/fdsec" "$P/fdgo"
+[ -z "$missed" ] && ok "a hidden file replaced while a command runs ends the sandbox, with 32 to 1024 descriptors allowed" || bad "a hidden file replaced, ulimit -n$missed" "$why"
+
 # A socket that goes away while the sandbox starts (a display that closes) needs no mask: no command
 # is refused for it. One made and removed in a loop, in a folder commands see read-only.
 mkdir -p "$W/churn"

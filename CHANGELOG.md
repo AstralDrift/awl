@@ -26,6 +26,18 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
 
+## v0.5.1 (2026-12-23)
+
+Two faults of the sandbox under a low `ulimit -n` or with many open files. Update if you use `AWL_SANDBOX_HIDE`.
+
+- The sandbox starts however many descriptors awl inherits. Started with about 90 open, awl gave bubblewrap two
+  things under the same number, and every command was refused with `Bad file descriptor`. It also starts with a
+  `ulimit -n` of 100 or less (#248).
+- A hidden file (`AWL_SANDBOX_HIDE`) that is replaced while a command runs ends the sandbox under any `ulimit -n`.
+  With 201 or fewer descriptors allowed, the process that watches those files could not end it, and the command could
+  read the new file.
+- A subagent that is running is no longer shown as ended when its status file is read in the middle of a write.
+
 ## v0.5.0 (2026-12-23)
 
 A calmer interface, budgets and your own system prompt, and Ubuntu 24.04 without turning its protection off.
