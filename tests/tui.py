@@ -3068,7 +3068,7 @@ def views():
             for _ in range(5):
                 pump("", 0.05)
                 os.write(f, b"\x0f")
-        pump("\u2500\u2500 ", 15)
+        pump("\u2500\u2500 done", 15)
         pump("", 0.3)
         got[view] = "\n".join(scr.lines)
         os.kill(pid, signal.SIGKILL)
