@@ -15,11 +15,13 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 const Str = @import("jint.zig").Str;
 const redact = @import("redact.zig");
+const review = @import("review.zig");
 const fmtTokens = @import("agent.zig").fmtTokens;
 
 const usage =
     \\usage: awl log [DAY] [--since DAY] [--here] [-g TEXT] [-n N] [--json]
     \\       awl log SESSION [--full] [--json]
+    \\       awl log SESSION --calls | --thoughts | --files | --instructions | --review [--full] [--json]
     \\       awl log --approvals [DIR]
     \\Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
     \\  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
@@ -31,6 +33,13 @@ const usage =
     \\With SESSION (a number from the list, the start of a session's name, or a file): its timeline.
     \\  --full       whole thoughts, arguments and outputs (the default folds long ones)
     \\  --json       one JSON object per line instead of text: per session, or per event
+    \\Of a SESSION, one row each:
+    \\  --calls         tool calls: when, how long, how each ended
+    \\  --thoughts      the model's thinking, its first words (--full: all of it)
+    \\  --files         files changed with write or edit
+    \\  --instructions  AGENTS.md, skills and prompt files: sent, or left out and why
+    \\  --review        a page: what it was given, what changed, what ran after, what was repeated, time
+    \\Across sessions:
     \\  --approvals  groups, candidate prefixes, and -p refusals (DIR: a folder of .jsonl files)
     \\Times are local (TZ, else /etc/localtime). Colors only on a terminal, never with NO_COLOR.
     \\
@@ -428,7 +437,7 @@ pub const Stats = struct {
 };
 
 /// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
-fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
+pub fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
     const buf = a.alloc(u8, args.len) catch return null;
     const field = @import("agents.zig").field;
     const v = field(args, key, buf);
@@ -731,11 +740,11 @@ pub fn fmtDur(ms: u64, b: []u8) []const u8 {
 pub const Opts = struct { full: bool = false, color: bool = false, zone: *const Zone };
 
 const dim = "\x1b[2m";
-const red = "\x1b[31m";
-const bold = "\x1b[1m";
+pub const red = "\x1b[31m";
+pub const bold = "\x1b[1m";
 const plain = "\x1b[0m";
 
-fn paint(o: *Buf, opts: Opts, code: []const u8, text: []const u8) void {
+pub fn paint(o: *Buf, opts: Opts, code: []const u8, text: []const u8) void {
     if (opts.color and text.len > 0) o.add(code);
     o.add(text);
     if (opts.color and text.len > 0) o.add(plain);
@@ -775,7 +784,7 @@ fn block(o: *Buf, opts: Opts, text0: []const u8, keep: usize, label: []const u8)
 /// reader's terminal, every control byte in `b` except a line break and a tab becomes "?", and so
 /// does a C1 control character (U+0080 to U+009F: some terminals obey U+009B like ESC [). With
 /// `color`, the four codes awl writes itself stay. `after_c2`: the bytes before `b` ended in 0xC2.
-fn scrub(b: []u8, color: bool, after_c2: bool) void {
+pub fn scrub(b: []u8, color: bool, after_c2: bool) void {
     if (after_c2 and b.len > 0 and b[0] >= 0x80 and b[0] < 0xA0) b[0] = '?';
     var i: usize = 0;
     while (i < b.len) : (i += 1) {
@@ -802,7 +811,7 @@ fn addLines(o: *Buf, t: []const u8) void {
 }
 
 /// At most `max` bytes of `t`, whole UTF-8 characters.
-fn cutAt(t: []const u8, max: usize) usize {
+pub fn cutAt(t: []const u8, max: usize) usize {
     if (t.len <= max) return t.len;
     var n = max;
     while (n > 0 and t[n] & 0xC0 == 0x80) n -= 1;
@@ -815,7 +824,7 @@ fn oneLine(o: *Buf, t: []const u8, max: usize) void {
     if (cut < t.len) o.add("…");
 }
 
-fn clock(o: *Buf, opts: Opts, t: ?i64, day: *i64) void {
+pub fn clock(o: *Buf, opts: Opts, t: ?i64, day: *i64) void {
     const ms = t orelse {
         paint(o, opts, dim, "--:--:--");
         o.add("  ");
@@ -1065,7 +1074,7 @@ test "requestTail: no speed for an estimated count or one token; hidden reasonin
 
 /// The runs' time that was not a request, a call or a retry wait: awl itself, cutting context. null
 /// when it is not known: a run with no end record (killed) has requests and calls but no duration.
-fn otherMs(st: *const Stats) ?u64 {
+pub fn otherMs(st: *const Stats) ?u64 {
     if (st.no_end > 0) return null;
     return st.worked_ms -| st.model_ms -| st.tool_ms -| st.retry_ms;
 }
@@ -1174,11 +1183,11 @@ pub fn jsonEvent(o: *Buf, e: *const Event) void {
 
 // ---- sessions on disk ----
 
-const File = struct {
+pub const File = struct {
     text: Buf = Buf.init(1 << 31),
     mtime_ms: i64 = 0,
 
-    fn read(f: *File, p: []const u8) bool {
+    pub fn read(f: *File, p: []const u8) bool {
         f.text.reset();
         const fd = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
         defer sys.close(fd);
@@ -1593,6 +1602,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
     var opts = Opts{ .zone = &zone, .color = sys.isatty(sys.stdout) and (if (sys.getenv("NO_COLOR")) |v| v.len == 0 else true) };
     var which: ?[]const u8 = null;
     var approvals = false;
+    var view: ?review.View = null;
     var cwd_b: [4096]u8 = undefined;
     const now = sys.wallSec();
     var i: usize = 0;
@@ -1608,6 +1618,9 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             opts.full = true;
         } else if (eq(u8, a, "--approvals")) {
             approvals = true;
+        } else if (if (std.mem.startsWith(u8, a, "--")) std.meta.stringToEnum(review.View, a[2..]) else null) |v| {
+            if (view) |x| if (x != v) return fail("one list at a time: --{s}, then {s}", .{ @tagName(x), a });
+            view = v;
         } else if (eq(u8, a, "--here")) {
             const rc = linux.getcwd(&cwd_b, cwd_b.len);
             f.here = if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
@@ -1635,6 +1648,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             return fail("one session at a time: \"{s}\", then \"{s}\"", .{ w, a });
         } else which = a;
     }
+    if (view) |v| if (which == null or approvals) return fail("--{s} needs one SESSION (`awl log` lists them, 1 is the newest)", .{@tagName(v)});
     redact.on = !eq(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     out_color = opts.color;
     out_scrub = !f.json or sys.isatty(sys.stdout);
@@ -1677,6 +1691,12 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, hit }) catch return 2;
         }
         if (!file.read(p)) return fail("cannot read {s}", .{p});
+        if (view) |v| {
+            if (v == .review and !f.json) o.print("review of {s}\n", .{nm});
+            review.render(&o, file.text.items(), v, opts, f.json);
+            flush(&o, true);
+            return 0;
+        }
         return show(&o, nm, p, &file, opts, f.json);
     }
 
@@ -1818,7 +1838,7 @@ fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: b
     return 0;
 }
 
-fn padTo(o: *Buf, text: []const u8, w: usize) void {
+pub fn padTo(o: *Buf, text: []const u8, w: usize) void {
     var cols: usize = 0;
     var i: usize = 0;
     while (i < text.len and cols < w) : (cols += 1) i += std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
@@ -1833,7 +1853,7 @@ fn padTo(o: *Buf, text: []const u8, w: usize) void {
     for (cols..w) |_| o.byte(' ');
 }
 
-fn right(o: *Buf, text: []const u8, w: usize) void {
+pub fn right(o: *Buf, text: []const u8, w: usize) void {
     const cols = std.unicode.utf8CountCodepoints(text) catch text.len;
     for (cols..@max(w, cols)) |_| o.byte(' ');
     o.add(text);

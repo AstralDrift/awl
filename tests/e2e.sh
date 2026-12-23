@@ -3669,7 +3669,7 @@ got=$(XDG_STATE_HOME=$W/lg/state "$AWL" log -g "$(head -c 257 /dev/zero | tr '\0
 [ "$got" = "awl log: -g takes at most 256 bytes" ] || { u=1; echo "  awl log -g (257 bytes) -> $got"; }
 [ $u = 0 ] && ok "awl log, used wrongly: one line that says what is wrong, exit 2" || bad "awl log usage errors" "see above"
 
-# 8e5c2. what the model was given is recorded, over a run
+# 8e5c2. `awl log SESSION --instructions | --calls | --files | --review` over a run
 # in a folder whose second AGENTS.md is past the 24 KB limit. The user is told
 # of that file, and the request holds what it held before: the first file, and the line that names the second.
 mkdir -p "$W/rv/proj/api" "$W/rv/cfg/awl"
@@ -3694,6 +3694,62 @@ got = [(i["as"], i["file"], i["bytes"], i["state"], i.get("why")) for i in [r fo
 assert got[0][0] == "system" and got[0][3] == "sent" and got[1:] == [("agents", root + "/AGENTS.md", 7010, "sent", None), ("agents", root + "/api/AGENTS.md", 19400, "out", "over the 24 KB limit for all of them")], got
 EOF
 stop
+rv() { XDG_STATE_HOME=$W/rv/state TZ=UTC NO_COLOR=1 "$AWL" log "$@" 2>&1; }
+got=$(rv 1 --instructions --full | sed "s#$W#W#g")
+want="  given       bytes  to the model with every request
+  sent        BYTES  awl's built-in prompt
+  sent       7.0k  W/rv/proj/AGENTS.md
+  left out  19.4k  W/rv/proj/api/AGENTS.md (over the 24 KB limit for all of them)
+no read or command of the model names such a file"
+echo changed >>"$W/rv/proj/AGENTS.md"
+got=$(sed -E 's/^(  sent +)[0-9.k]+(  awl)/\1 BYTES\2/; s/ +BYTES/        BYTES/' <<<"$got")
+[ "$got" = "$want" ] && rv 1 --instructions --full | grep -q 'AGENTS.md (changed since)$' && ok "awl log SESSION --instructions: sent, left out and why; a file changed since is marked" || bad "awl log --instructions" "$(diff <(echo "$want") <(echo "$got"))"
+got=$(rv 1 --calls | sed -E 's/^[0-9:]{8}/HH:MM:SS/; s/ +[0-9.]+m?s / TOOK /')
+want='time         #   took tool   result    what
+HH:MM:SS     1 TOOK write  ok        a.sh
+HH:MM:SS     2 TOOK bash   exit 3    bash a.sh
+HH:MM:SS     3 TOOK bash   exit 3    bash a.sh
+HH:MM:SS     4 TOOK edit   ok        a.sh
+HH:MM:SS     5 TOOK bash   ok*       bash a.sh | cat
+HH:MM:SS     6 TOOK bash   exit 127* echo x >made.txt; nosuchtool-e2e
+HH:MM:SS     7 TOOK bash   ok        bash a.sh
+HH:MM:SS     8 TOOK write  ok        last.txt
+* the exit code of its last part: a pipe, or several commands'
+[ "$got" = "$want" ] && ok "awl log SESSION --calls: a row a call; a pipe's exit code is marked" || bad "awl log --calls" "$(diff <(echo "$want") <(echo "$got"))"
+got=$(rv 1 --review | sed -n '/^changed/,/^instructions/p')
+want='changed with write or edit, and what ran after that (not proof of a check)
+  by the order of events: the state of the files was not recorded
+  last.txt · 1 change · no command ran after the last one
+  a.sh · 2 changes · then 3 commands: 2 ok, 1 failed
+    last to name it: #7 ok: bash a.sh
+  5 commands ran: which files a command changed is not recorded
+instructions the model was given'
+[ "$got" = "$want" ] && rv 1 --review | grep -q '^  1x failed again the same way .* most: bash a.sh$' && ok "awl log SESSION --review: what ran after the last change to each file, and what failed again" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
+rv 1 --files --json >"$W/rv/files.json"
+rv 1 --review --json >"$W/rv/review.json"
+python3 - "$W/rv/files.json" "$W/rv/review.json" <<'EOF' && ok "awl log SESSION --files, --review --json: an object a row" || bad "awl log --review --json" "$(head -c 600 "$W/rv/review.json")"
+import json, sys
+f, r = ([json.loads(l) for l in open(p)] for p in sys.argv[1:])
+assert [(x["type"], x["path"], x["changes"], x["writes"], x["edits"], x["last_call"]) for x in f] == [("file", "a.sh", 2, 1, 1, 4), ("file", "last.txt", 1, 1, 0, 8)], f
+by = {}
+for x in r: by.setdefault(x["type"], []).append(x)
+c = by["changed"]
+assert [(x["path"], x["by"], x["commands_after"]) for x in c] == [("last.txt", "write_edit", 0), ("a.sh", "write_edit", 3)], c
+assert c[0]["last"] is None and c[1]["last_naming_it"]["what"] == "bash a.sh", c
+assert [x["kind"] for x in by["repeated"]] == ["same_failure"] and len(by["instruction"]) == 3 and len(by["tokens"]) == len(by["time"]) == 1, r
+EOF
+got=$(for a in "--review" "1 --calls --files" "1 --calls --approvals"; do
+  # shellcheck disable=SC2086
+  rv $a
+  echo "$?"
+done)
+want='awl log: --review needs one SESSION (`awl log` lists them, 1 is the newest)
+2
+awl log: one list at a time: --calls, then --files
+2
+awl log: --calls needs one SESSION (`awl log` lists them, 1 is the newest)
+2'
+[ "$got" = "$want" ] && ok "awl log: the new options, used wrongly: one line that says what is wrong, exit 2" || bad "awl log new options" "$(diff <(echo "$want") <(echo "$got"))"
 
 # 8e5d. a session file from before records still lists, shows (times unknown) and resumes
 mkdir -p "$W/old/state/awl/sessions" "$W/old/proj"
@@ -3934,7 +3990,7 @@ lines = [
 ]
 open(sys.argv[1], "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines) + "raw \x1b[2J \x9b line\n")
 EOF
-for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0"; do
+for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0" "1 --calls" "1 --calls --full" "1 --thoughts" "1 --thoughts --full" "1 --instructions" "1 --review" "1 --review --full"; do
   # shellcheck disable=SC2086
   XDG_STATE_HOME=$W/inj/state TZ=UTC "$AWL" log $a >"$W/inj/out" 2>&1
   python3 - "$W/inj/out" <<'EOF' && ok "awl log $a: no control bytes and no forged line from a session's text" || bad "awl log $a prints a session's control bytes" "$(head -c 300 "$W/inj/out" | od -c | head -5)"
@@ -4059,6 +4115,17 @@ with open(sys.argv[1], "w") as f:
         f.write(json.dumps(l, separators=(",", ":")) + "\n")
 EOF
 a=$("$AWL" log "$W/oldkey.jsonl"; "$AWL" log --json "$W/oldkey.jsonl")
+python3 - "$W/oldkey2.jsonl" <<'EOF'
+import json, sys
+k = "sk" + "-proj-Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k"
+call = lambda n, a: {"id": "c", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+with open(sys.argv[1], "w") as f:
+    for l in ({"awl": "0", "model": "m", "cwd": "/x"}, {"role": "assistant", "content": "", "reasoning_content": "try " + k, "tool_calls": [call("bash", {"command": "curl -H " + k}), call("write", {"path": k, "content": "x"})]},
+              {"role": "tool", "tool_call_id": "c", "content": "[exit 1]"}, {"role": "tool", "tool_call_id": "c", "content": "wrote 1"}):
+        f.write(json.dumps(l, separators=(",", ":")) + "\n")
+EOF
+c=$(for v in calls thoughts files review; do for j in "" --json; do "$AWL" log "$W/oldkey2.jsonl" --$v $j; done; done)
+! grep -q Q7d9 <<<"$c" && [ "$(grep -c 'REDACTED' <<<"$c")" -ge 8 ] && ok "awl log --calls, --thoughts, --files and --review withhold a key an old session holds" || bad "the lists and an old key" "$c"
 b=$(AWL_REDACT=off "$AWL" log "$W/oldkey.jsonl")
 ! grep -q Q7d9 <<<"$a" && [ "$(grep -c 'key=\[REDACTED\]' <<<"$a")" = 2 ] && grep -q Q7d9 <<<"$b" && ok "awl log withholds a key an old session holds" || bad "awl log and an old key" "$a"
 touch "$W/hid/proj/1"

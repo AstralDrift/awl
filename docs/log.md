@@ -13,6 +13,8 @@ awl log 3                # one session as a timeline: a number from the list,
 awl log 20261212-1614    #   the start of its name, or a file (a path with a /, or ending in .jsonl)
 awl log 3 --full         # whole thoughts, arguments and outputs (long ones are folded)
 awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
+awl log 3 --review       # a page: what changed, what ran after it, what the model was given, where it went
+awl log 3 --calls        # one list, a row each: also --thoughts, --files, --instructions
 awl log --approvals      # approvals across saved sessions, candidates, -p refusals
 awl log --approvals DIR  # the same, from that folder of .jsonl files
 ```
@@ -27,6 +29,36 @@ Whatever a session holds is printed as text: a control character in it (an escap
 command's output, in a tool or model name) shows as `?` or a space and never reaches your terminal.
 `--json` prints one object per session, or per event. A background agent's session is in the list
 too, marked `[agent]`.
+
+### One list, a row each
+
+`awl log SESSION` with one of these prints rows of at most 80 columns (`--full`: whole; `--json`: an object a row).
+The number under `#` is the call's place in the session, the same in every list.
+
+- `--calls`: when, how long (the wait for your approval left out), the tool, how it ended, the command or path. A `*`
+  marks an exit code that is only the last part's: `pytest | tail` ends as `tail` does. awl reads the command
+  roughly to say so.
+- `--thoughts`: the model's thinking, its first words; `--full` prints all of it. `~` is an estimate (4 bytes a token).
+- `--files`: the files `write` and `edit` changed, how often, first and last. A command's changes are not listed by
+  name: awl does not record them, and says so.
+- `--instructions`: each system prompt file, `AGENTS.md`, `GEMINI.md` and skills folder awl looked at when it
+  started: `sent`, or `left out` and why (the folder is not trusted; over the 24 KB limit for all of them, which leaves
+  a file out whole; cannot be read; commands can write it; a setting). `(changed since)`: the file on disk is not
+  the text that was sent. Then the model's own reads and commands that name such a file. Sent is not followed: awl
+  does not judge that.
+
+### A review of one session
+
+`awl log SESSION --review` is about 30 rows, from the records alone. It never says that the work is right.
+
+1. **What changed, and what ran after.** For each file, the commands after its last change, how they ended, and the last
+   one that names the file. awl cannot know whether a command checks a file. `no command ran after the last one` is
+   said plainly. The review goes by the order of events, and says so.
+2. **What the model was given**, as `--instructions`.
+3. **Repeated or lost**: reads that gave the same text again (while the model still had the first), a call that failed
+   again with the same arguments, exit code and output (numbers aside), timeouts, waits for you, failed
+   requests, context cuts, calls that did not run. Repeated is not always wasted: a test run again after a fix is good work.
+4. **Tokens and time**, and the slowest calls. Cached tokens, which cost less, are shown beside the total.
 
 `awl log --approvals [DIR]` reads every session in the usual folder, or in `DIR`.
 `--here`, a day, `--since` and `-n` still narrow which files it opens.
