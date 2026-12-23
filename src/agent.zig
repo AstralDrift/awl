@@ -377,7 +377,7 @@ pub fn init(cwd: []const u8) void {
     const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
         _ = skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir });
-    for (skills.all()) |sk| if (sk.listed) effortFile(sk.path, skills.cut(sk.desc, skills.max_desc));
+    for (skills.all(), 0..) |sk, i| if (skills.inPrompt(i)) effortFile(sk.path, skills.cut(sk.desc, skills.max_desc));
     head.add("\"}");
     endPart(.rest);
     tellEffortFiles();

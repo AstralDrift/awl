@@ -31,6 +31,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Muse Glimmer 1.5 gets a profile after Meta's documented advice: its own system prompt and effort `high`, `low`
   where awl asks for no thinking. `AWL_PROFILE=off` turns it off; other models get what they had
   ([using.md](docs/using.md#muse-glimmer-15), #259).
+- `/model` and Ctrl-P change only the `Model:` line awl wrote. One in your `SYSTEM.md` or `AGENTS.md`, or in an MCP
+  tool's description, was renamed instead when it named the same model.
 
 ## v0.6.0 (2026-12-23)
 
