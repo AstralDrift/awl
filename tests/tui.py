@@ -42,6 +42,9 @@ def check(name, cond, detail=""):
     fails += 0 if cond else 1
 
 
+ASKS = " Esc \x1b"  # the key of a question, as it is sent: no other row has it
+
+
 def screen(data, rows, cols):
     """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column)."""
     g = [[" "] * cols for _ in range(rows)]
@@ -472,7 +475,7 @@ def safety():
     check("mode set", until("mode: Supervised"))
     out[0] = b""
     os.write(fd3, b"change it\r")
-    check("ask: diff shown before the question", until("allow?") and out[0].find(b"- one") < out[0].find(b"allow?"), out[0][-200:])
+    check("ask: diff shown before the question", until(ASKS) and out[0].find(b"- one") < out[0].find(ASKS.encode()), out[0][-200:])
     os.write(fd3, b"n")
     check("ask: declined", until("ok declined") and open(g).read() == "one\n", out[0][-200:])
     m = reqs()[-1]["messages"]
@@ -480,7 +483,7 @@ def safety():
     check("mode change told to the model", m[1]["content"].startswith("[Mode is now supervised"), m[1]["content"][:60])
     out[0] = b""
     os.write(fd3, b"again\r")
-    until("allow?")
+    until(ASKS)
     os.write(fd3, b"y")
     check("ask: allowed edit applied", until("applied") and open(g).read() == "ONE\n", out[0][-200:])
     time.sleep(0.3)
@@ -579,14 +582,14 @@ def lockdown():
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
     os.write(f8, b"fetch\r")
-    asked = until("allow?")
-    check("network: asked in auto mode, y/n only", asked and b"a = all" not in out[0].split(b"wants the network")[-1], out[0][-200:])
+    asked = until(ASKS)
+    check("network: asked in auto mode, y/n only", asked and b"allow every" not in out[0], out[0][-200:])
     os.write(f8, b"n")
     check("network: declined, nothing reached", until("net declined") and "REACHED" not in last_tool(), last_tool()[:200])
     time.sleep(0.3)
     out[0] = b""
     os.write(f8, b"again\r")
-    until("allow?")
+    until(ASKS)
     os.write(f8, b"y")
     until("net used")
     t = last_tool()
@@ -596,11 +599,11 @@ def lockdown():
     os.write(f8, b"without\r")
     until("no net")
     t = last_tool()
-    check("network: without the flag nothing reaches the host", "REACHED-000" in t and b"allow?" not in out[0], t[:200])
+    check("network: without the flag nothing reaches the host", "REACHED-000" in t and ASKS.encode() not in out[0], t[:200])
     time.sleep(0.3)
     out[0] = b""
     os.write(f8, b"plant\r")
-    check("AGENTS.md: asked in auto mode", until("allow?"), out[0][-200:])
+    check("AGENTS.md: asked in auto mode", until(ASKS), out[0][-200:])
     os.write(f8, b"a")  # "all" is not an answer here
     time.sleep(0.3)
     os.write(f8, b"n")
@@ -608,7 +611,7 @@ def lockdown():
     time.sleep(0.3)
     out[0] = b""
     os.write(f8, b"update\r")
-    until("allow?")
+    until(ASKS)
     os.write(f8, b"y")
     check("AGENTS.md: allowed, written", until("agents written") and open(agents).read() == "# rules v2\n", open(agents).read() + " | " + last_tool()[:200])
     os.kill(p8, signal.SIGKILL)
@@ -657,16 +660,16 @@ def mcp_approval():
         return [x for x in msgs if x["role"] == "tool"][-1]["content"]
     until("\u203a ")
     os.write(f9, b"go\r")
-    asked = until("allow?")
+    asked = until(ASKS)
     q = out[0].split(b"outside the sandbox")[-1]
-    check("mcp: a call asks in Auto mode, y/n only, and shows the tool and its arguments", asked and b"a = all" not in q and b"p = always" not in q and b'fx__echo {"x": 7}' in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]), out[0][-300:])
+    check("mcp: a call asks in Auto mode, y/n only, and shows the tool and its arguments", asked and b"allow every" not in q and b'fx__echo {"x": 7}' in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]), out[0][-300:])
     time.sleep(0.6)
     os.write(f9, b"n")
     check("mcp: declined, the server never got the call", until("mcp declined") and "declined this MCP call" in last_tool() and "tools/call" not in open(calls).read(), last_tool()[:200])
     time.sleep(0.3)
     out[0] = b""
     os.write(f9, b"again\r")
-    until("allow?")
+    until(ASKS)
     time.sleep(0.6)
     os.write(f9, b"y")
     check("mcp: allowed, the call ran", until("mcp used") and last_tool().startswith('echo: {"x": 8}'), last_tool()[:200])
@@ -738,7 +741,7 @@ def permission_modes():
                     out += os.read(f, 65536)
                 except OSError:
                     break
-            n = out.count(b"allow?")
+            n = out.count(ASKS.encode())
             if n > seen:
                 seen = n
                 asked += 1
@@ -827,7 +830,7 @@ def mode_key_and_network():
     check("Shift-Tab: Plan -> Supervised", shift_tab("Supervised"), out[0][-200:])
     out[0] = b""
     os.write(f, b"run\r")
-    check("Shift-Tab: the next bash call asks", until("allow?"), out[0][-300:])
+    check("Shift-Tab: the next bash call asks", until(ASKS), out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
     time.sleep(0.3)
@@ -837,7 +840,7 @@ def mode_key_and_network():
     os.write(f, b"mid\r")
     until("sleep 1.5")
     os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
-    check("Shift-Tab mid-turn: the following call asks", until("allow?", 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
+    check("Shift-Tab mid-turn: the following call asks", until(ASKS, 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
     os.write(f, b"y")
     check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
     time.sleep(0.3)
@@ -853,14 +856,14 @@ def mode_key_and_network():
     os.write(f, b"net\r")
     until("net ok")
     t = last_tool()
-    check("/network on: a bash call reaches the host without asking", re.search(r"REACHED-[1-5]", t) is not None and b"allow?" not in out[0], t[:200])
+    check("/network on: a bash call reaches the host without asking", re.search(r"REACHED-[1-5]", t) is not None and ASKS.encode() not in out[0], t[:200])
     um = [x for x in [json.loads(l) for l in open(lg)][-2]["messages"] if x["role"] == "user"][-1]["content"]
     check("/network on: told to the model", "[The user turned the network on" in um, um[:200])
     time.sleep(0.3)
     shift_tab("Plan")
     out[0] = b""
     os.write(f, b"plan\r")
-    until("allow?")
+    until(ASKS)
     os.write(f, b"y")
     until("plan ok")
     t = last_tool()
@@ -1880,7 +1883,7 @@ def subagents():
     until("mode: ask")
     out[0] = b""
     os.write(fx, b"ask first\r")
-    asked = until("allow?")
+    asked = until(ASKS)
     os.write(fx, b"n")
     done = until("agent declined")
     reqs = [json.loads(l) for l in open(logx)]
@@ -2961,7 +2964,7 @@ def live_turn():
     pump("\u203a", 3)
     pump("", 0.3)
     os.write(f, b"go\r")
-    asked = pump("allow?", 6)
+    asked = pump("Esc  stop", 6)
     question = seen[-1]
     os.write(f, b"y")
     ran, again = pump("tests-ran", 5), pump("RETRYING", 5)
@@ -2974,8 +2977,8 @@ def live_turn():
     bare = [r for r, i in list(zip(seen, at))[-len(turn):] if not (r + [""])[i + 1].startswith("   fake-model")]
     check("live turn: the status line is under the prompt in every frame", bare == [], bare[:1])
     check("live turn: the question is a block over the prompt, with its keys", any(l.startswith("\u258c? Run this command?") for l in question) and any("NEEDS YOU" in l for l in question)
-          and any(re.match("\u258c  allow\\?   y  yes ", l) for l in question), question)
-    check("live turn: answered, it is gone: the call has one row", ran and not any("\u258c?" in l or "allow?" in l for l in text) and sum("tests-ran" in l and " run " in l for l in text) == 1, text)
+          and any(re.match("\u258c   y  yes    n  no    Esc  stop", l) for l in question), question)
+    check("live turn: answered, it is gone: the call has one row", ran and not any("\u258c?" in l or "Esc  stop" in l for l in text) and sum("tests-ran" in l and " run " in l for l in text) == 1, text)
     check("live turn: a request made again says why, which try and when, then one row", again and any("503" in l for l in failed) and any(re.search(r"RETRYING  try 2 of \d in \ds", l) for l in failed)
           and sum("answered on try 2" in l for l in text) == 1 and not any("RETRYING" in l for l in text), (failed, text))
     marked = [l.rstrip() for l in text if "\u25cf" in l]
@@ -3565,7 +3568,7 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     out[0] = b""
     os.write(f, b"\x1b[D")  # ← at an empty prompt
     check("← opens the agents view on the alternate screen", until("agents & sessions") and b"\x1b[?1049h" in out[0], plain()[-300:])
-    check("view: groups, the waiting agent first, its question", until("NEEDS YOU") and until("wants to") and until("│ run a command: bash sleep 1"), plain()[-600:])
+    check("view: groups, the waiting agent first, its question", until("NEEDS YOU") and until("wants to") and until("  run a command: bash sleep 1"), plain()[-600:])
     check("view: a killed agent shows as failed, not running", until("killed hard") and ("ended unexpectedly" in plain() or "✗ killed hard" in plain()), plain()[-800:])
     out[0] = b""
     os.write(f, b"y")
@@ -4321,7 +4324,7 @@ def prefix_diff_title():
     try:
         check("title: the terminal's title is kept to put back, then set", until("\x1b]2;proj · awl\x07") and b"\x1b[22;2t" in out[0], out[0][:200])
         os.write(f, b"go\r")
-        check("ask mode offers the command's prefix", until("always `echo` here"), out[0][-300:])
+        check("ask mode offers the command's prefix", until("allow every `echo` command in this session"), out[0][-300:])
         check("title: ? while it waits for you", until("\x1b]2;? proj · awl\x07"), out[0][-300:])
         check("title: ⋯ while it works", "\x1b]2;⋯ proj · awl\x07".encode() in out[0], out[0][-200:])
         os.write(f, b"p")
@@ -4329,10 +4332,10 @@ def prefix_diff_title():
         out[0] = b""
         os.write(f, b"again\r")
         until("second ok")
-        check("p: the same prefix runs without asking", b"allow?" not in out[0] and re.search(rb"\xe2\x9c\x93\S+ run      \S+echo two", out[0]), out[0][-300:])
+        check("p: the same prefix runs without asking", ASKS.encode() not in out[0] and re.search(rb"\xe2\x9c\x93\S+ run      \S+echo two", out[0]), out[0][-300:])
         out[0] = b""
         os.write(f, b"chain\r")
-        check("a chained command with that prefix still asks", until("allow?"), out[0][-300:])
+        check("a chained command with that prefix still asks", until(ASKS), out[0][-300:])
         os.write(f, b"n")
         until("third ok")
         sdir = os.path.join(d, "state", "awl", "sessions")
@@ -4366,7 +4369,7 @@ def prefix_diff_title():
         agent(1, "stopped")
         out[0] = b""
         os.write(f, b"all\r")
-        until("allow?")
+        until(ASKS)
         os.write(f, b"a")
         until("fifth ok")
         time.sleep(1.1)  # sessions are named by the second
@@ -4698,7 +4701,7 @@ def pastes():
     s = session([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "ack"}], AWL_MODE="ask")
     s.until("› ")
     s.send(b"go\r")
-    s.until("allow?")
+    s.until(ASKS)
     s.idle(0.2)
     s.send(P0 + b"0123456789yes, all of it\rplease" + P1)  # the old 16-byte reads looked at the first byte of each: here y
     s.idle(0.4)
@@ -4766,12 +4769,12 @@ def pastes():
         # at an approval question a paste goes to the draft: it must not look lost
         s = session([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "ack"}], args=args, AWL_MODE="ask")
         s.send(b"go\r")
-        s.until("allow?")
+        s.until(ASKS)
         s.idle(0.2)
         s.out = b""
         s.send(P0 + b"some text" + P1)
         tag = "paste --full: " if args else "paste: "
-        check(tag + "at an approval question awl says where the text went, and asks again", s.until("kept for the prompt", 1) and (s.idle(0.1), b"allow?" in s.out.split(b"kept for the prompt")[-1])[1], s.out[-200:])
+        check(tag + "at an approval question awl says where the text went, and asks again", s.until("kept for the prompt", 1) and (s.idle(0.1), ASKS.encode() in s.out.split(b"kept for the prompt")[-1])[1], s.out[-200:])
         s.out = b""
         s.send([b"\x1b", b"[200~, more" + P1], 0.01)
         s.idle(0.2)
@@ -5036,7 +5039,7 @@ def approvals():
         def ask(s):
             s.out = b""
             os.write(s.f, b"go\r")
-            asked = s.until("allow?")
+            asked = s.until(ASKS)
             s.until("\0never\0", 0.2)
             return asked
 
@@ -5051,13 +5054,20 @@ def approvals():
             return [at[k] for k in sorted(at)]
 
         def shown(s):
-            """The text in the question's gutter: "│" starts a line, "┊" goes on with it."""
+            """What the question asks about: a row starts a line of it, one marked \u21b3 goes on with the row above."""
+            rows = s.screen()
+            if not any(l.startswith("\u258c") for l in rows):
+                at = max([i for i, l in enumerate(rows) if l.startswith("? wants to")], default=-1)
+                rows = ["\u258c? "] + ["\u258c" + l for l in rows[at + 1:] if re.match("(  |\u21b3 )", l) and not l.endswith("\u2502")]
+            tops = [i for i, l in enumerate(rows) if l.startswith("\u258c? ")]
             got = []
-            for l in s.screen():
-                m = re.search("(?:^|  )([│┊]) (.*)$", l)
-                if m and m[1] == "│":
+            for l in rows[tops[-1] + 1:] if tops else []:
+                m = re.match("\u258c(  |\u21b3 )(.*)$", l)
+                if not m or m[2].startswith((" y  yes", "y allow", "rows ")):
+                    break
+                if m[1] == "  " or not got:
                     got.append(m[2])
-                elif m and got:
+                else:
                     got[-1] += m[2]
             return "\n".join(got)
 
@@ -5077,7 +5087,7 @@ def approvals():
             check(tag + "a long command is shown to its end at %d columns" % size[1], t.ask() and t.shown() == long, t.shown()[-200:])
             t.close()
         t = Term([bash("echo short")], args)
-        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "" and (lambda q: sum(l.rstrip() == "▌  echo short" for l in q) == 1 and sum("echo short" in l for l in q) == 1)([l for l in t.screen()[-12:]] if t.full else t.screen()[max(i for i, l in enumerate(t.screen()) if "? Run this command?" in l):]), t.screen()[-8:])
+        check(tag + "a short command is shown once, on its own line", t.ask() and t.shown() == "echo short" and (lambda q: sum(l.rstrip() == "▌  echo short" for l in q) == 1 and sum("echo short" in l for l in q) == 1)([l for l in t.screen()[-12:]] if t.full else t.screen()[max(i for i, l in enumerate(t.screen()) if "? Run this command?" in l):]), t.screen()[-8:])
         t.close()
 
         t = Term([bash(hostile)], args)
@@ -5087,13 +5097,13 @@ def approvals():
 
         t = Term([bash("\x1b[1A\x1b[2K\x1b[1Afake -x")], args)
         check(tag + "a first word with control characters is not offered as a prefix, nor sent to the terminal",
-              t.ask() and b"always" not in t.out and (t.full or b"\x1b[1A\x1b[2K\x1b[1A" not in t.out), t.out[-200:])
+              t.ask() and b"allow every `" not in t.out and (t.full or b"\x1b[1A\x1b[2K\x1b[1A" not in t.out), t.out[-200:])
         t.close()
 
         wide = "echo " + "\u6f22" * 90 + "; touch hidden-tail"
         t = Term([bash(wide)], args, (24, 60))
         cells = lambda l: sum(2 if c == "\u6f22" else 1 for c in l)
-        check(tag + "two-column characters do not push text past the edge", t.ask() and t.shown() == wide and max(cells(l) for l in t.screen() if re.match("▌ +[│┊]", l)) <= 60, t.screen()[-8:])
+        check(tag + "two-column characters do not push text past the edge", t.ask() and t.shown() == wide and max(cells(l) for l in t.screen() if re.match("▌(  |↳ )", l)) <= 60, t.screen()[-8:])
         t.close()
 
         t = Term([bash(script)], args, (24, 80))
@@ -5110,12 +5120,12 @@ def approvals():
         t.close()
 
         t = Term([bash(long, network=True)], args, AWL_SANDBOX="on")
-        check(tag + "a network question shows the whole command", t.ask() and t.shown() == long, t.shown()[-200:])
+        check(tag + "a network question shows the whole command, under awl's own words", t.ask() and t.shown() == "It gets the network, for this call only.\n" + long, t.shown()[-200:])
         t.close()
 
         name = "a" * 120 + "/" + "b" * 100 + "\u202etxt.exe"
         t = Term([{"tool_calls": [{"name": "write", "arguments": {"path": name, "content": "x"}}]}], args)
-        check(tag + "a file question shows the whole path", t.ask() and t.shown() == name.replace("\u202e", "\\u{202e}"), t.shown()[-200:])
+        check(tag + "a file question shows the whole path", t.ask() and t.shown().split("\n")[0] == name.replace("\u202e", "\\u{202e}"), t.shown()[-200:])
         t.close()
 
         big = "\n".join("new %d" % i for i in range(40))
@@ -5125,15 +5135,22 @@ def approvals():
 
         edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "AGENTS.md", "old_string": "a", "new_string": "b"}}]}
         t = Term([edit], (*args, "--trust"), (24, 100), {"AGENTS.md": "a\n"}, AWL_SANDBOX="on")  # no trust question first
-        check(tag + "a guarded file question names the file", t.ask() and any("? Change " + os.path.realpath(os.path.join(t.d, "AGENTS.md")) + "?" in l for l in t.screen()), t.screen()[-12:])
+        check(tag + "a guarded file question names the file", t.ask() and any("? Change " + os.path.realpath(os.path.join(t.d, "AGENTS.md")) + "?" in l for l in t.screen()) and any(re.search("1 \\+ b$", l.rstrip()) for l in t.screen()), t.screen()[-12:])
+        t.send(b"y", 0.6)
+        check(tag + "one yes to a guarded change that was shown is enough", ASKS.encode() not in t.out and open(os.path.join(t.d, "AGENTS.md")).read() == "b\n", t.screen()[-12:])
+        t.close()
+
+        t = Term([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "gone", "new_string": "x"}}]}, {"content": "no match"}], args, files={"g.txt": "old\n"})
+        t.send(b"go\r", 1.0)
+        check(tag + "an edit that finds nothing to replace is not asked about: there is nothing to show", ASKS.encode() not in t.out and b"no match" in t.out, t.screen()[-12:])
         t.close()
 
     t = Term([{"content": "\n".join("text %d" % i for i in range(60))}, dict(bash("touch unseen"), delay=1)], ("--full",), (24, 80))
     t.send(b"hi\r", 0.8)
     t.send(b"go\r", 0.3)
     t.send(b"\x1b[5~", 0.1)
-    t.until("allow?", 3)
-    check("approve --full: a question is on the screen when the view was scrolled up", any("allow?" in l for l in t.screen()), t.screen()[-8:])
+    t.until(ASKS, 3)
+    check("approve --full: a question is on the screen when the view was scrolled up", any("  Esc  stop" in l for l in t.screen()), t.screen()[-8:])
     t.close()
 
     wraps = "".join("wide %d %s\n" % (i, "word " * 40) for i in range(8))  # 3 rows each at 80 columns
@@ -5157,15 +5174,15 @@ def approvals():
     t.ask()
     t.out = b""
     fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
-    check("approve --full: the question is asked again at the window's new size", t.until("allow?", 2) and t.shown().endswith(long), t.shown()[-200:])
+    check("approve --full: the question is asked again at the window's new size", t.until(ASKS, 2) and t.shown().endswith(long), t.shown()[-200:])
     t.close()
 
     t = Term([bash("touch early #" + "x" * 60000)])
     t.out = b""
     os.write(t.f, b"go\r")
-    t.until("\u2502 touch early", 8)
+    t.until("  touch early", 8)
     os.write(t.f, b"y")  # the rest of it, and the question, are not on the screen yet
-    t.until("allow?", 8)
+    t.until(ASKS, 8)
     t.send(b"", 0.5)
     check("approve: a key pressed while the command is still being written does not allow it", not os.path.exists(os.path.join(t.d, "early")), t.out[-200:])
     t.close()
@@ -5364,11 +5381,11 @@ def view_while_busy():
         t.send(b"\x1b[D")
         check(tag + "the view opens", t.until("agents & sessions", 1.5), t.out[-200:])
         end = time.time() + 6
-        while b"allow?" not in t.out and time.time() < end:  # keys for the view, pressed as the question comes
+        while ASKS.encode() not in t.out and time.time() < end:  # keys for the view, pressed as the question comes
             t.send(b"y")
             t.idle(0.1)
         t0 = time.time()
-        check(tag + "the question comes up, says why the view closed and that keys are paused", b"allow?" in t.out and b"needs an answer" in t.out and b"keys paused" in t.out, csi.sub(b"", t.out)[-300:])
+        check(tag + "the question comes up, says why the view closed and that keys are paused", ASKS.encode() in t.out and b"needs an answer" in t.out and b"keys paused" in t.out, csi.sub(b"", t.out)[-300:])
         # keys aimed at the view keep coming: none answers, Enter (a finished search) and a (allow all) included
         for at, k in ((0.3, b"y"), (0.7, b"\r"), (0.95, b"y"), (1.2, b"a"), (1.5, b"\x1b")):
             t.idle(max(0, t0 + at - time.time()))
@@ -5459,7 +5476,7 @@ def notifications():
     time.sleep(0.5)
     check("notify: a long turn with unknown focus sends nothing", got and calls() == [], calls())
     os.write(f9, b"run it\r")
-    asked = until("allow?")
+    asked = until(ASKS)
     time.sleep(25)
     early = calls()
     time.sleep(7)
@@ -5475,7 +5492,7 @@ def notifications():
     f9, out, until, close = tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo approve-me"}}]}, {"content": "approved done"}], AWL_MODE="ask")
     os.write(f9, b"\x1b[O")
     os.write(f9, b"run it\r")
-    asked = until("allow?")
+    asked = until(ASKS)
     time.sleep(0.5)
     c = calls()
     os.write(f9, b"y")

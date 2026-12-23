@@ -53,7 +53,7 @@ pub fn restore() void {
     while (look.waiting and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break;
     sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
-    out("\x1b[?2004l\x1b[?1004l\x1b[0m");
+    out("\x1b[?2004l\x1b[?1004l\x1b[?25h\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
 }
 
@@ -193,7 +193,7 @@ fn fullDraw() void {
         rows[k] = b.items()[start..e];
         start = e;
     }
-    screen.draw(rows[0..n], cursor);
+    screen.draw(rows[0..n], if (ui.asking()) null else cursor);
 }
 
 fn busyRows(b: *Buf, w: usize) usize {
@@ -832,23 +832,21 @@ fn askUser() tools.Answer {
         quiet_until = sys.nowNs() + quiet_ns;
         ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
     }
-    const first = if (tools.asking_once) "" else tools.commandPrefix(tools.ask_command);
-    const pre = if (first.len <= 40 and ui.plainAscii(first)) first else ""; // only a prefix the question can show
-    var kb: [5][2][]const u8 = undefined;
-    var kn: usize = 1;
-    kb[0] = .{ "y", "yes" };
+    const first = if (tools.asking_once) "" else tools.prefixFor(tools.ask_command);
+    const pre = if (first.len <= 40 and ui.plainAscii(first)) first else "";
+    var wider: [2][2][]const u8 = undefined;
+    var wider_n: usize = 0;
     var pb: [100]u8 = undefined;
     if (pre.len > 0) {
-        kb[kn] = .{ "p", std.fmt.bufPrint(&pb, "always `{s}` here", .{pre}) catch "always here" };
-        kn += 1;
+        wider[wider_n] = .{ "p", std.fmt.bufPrint(&pb, "allow every `{s}` command in this session", .{pre}) catch "allow every command like it in this session" };
+        wider_n += 1;
     }
-    if (!tools.asking_once and (pre.len > 0 or tools.mode == .ask or tools.mode == .edits)) {
-        kb[kn] = .{ "a", "all from now on (Auto mode)" };
-        kn += 1;
+    const offers_all = !tools.asking_once and (pre.len > 0 or tools.mode == .ask or tools.mode == .edits);
+    if (offers_all) {
+        wider[wider_n] = .{ "a", "allow everything from now on (Auto mode)" };
+        wider_n += 1;
     }
-    kb[kn] = .{ "n", "no" };
-    kb[kn + 1] = .{ "Esc", "stop" };
-    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .keys = kb[0 .. kn + 2] };
+    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ "y", "yes" }, .{ "n", "no" }, .{ "Esc", "stop" } }, .wider = wider[0..wider_n] };
     defer ui.answered();
     setTitle("?");
     defer setTitle("⋯");
@@ -912,13 +910,12 @@ fn askUser() tools.Answer {
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 ui.draft = draft_mem[0..draft_n];
-                ui.askHint("  text kept for the prompt · answer with one key");
+                ui.askHint("text kept for the prompt · answer with one key");
             }
             continue;
         }
-        if (took_over and b[0] == '\r') continue; // an Enter that finished a search or a rename in the view
         switch (b[0]) {
-            'y', 'Y', '\r' => {
+            'y', 'Y' => {
                 return .yes;
             },
             'n', 'N' => {
@@ -930,7 +927,7 @@ fn askUser() tools.Answer {
                 ui.note("`{s}` runs without asking from now on", .{pre});
                 return .yes;
             },
-            'a', 'A' => if (!tools.asking_once) {
+            'a', 'A' => if (offers_all) {
                 ui.answered();
                 if (tools.mode == .ask or tools.mode == .edits) ui.note("mode is now Auto: nothing in the project asks from here on", .{});
                 return .always;

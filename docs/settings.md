@@ -130,7 +130,7 @@ others use, so an existing one can be pasted as it is:
   not count) stops the server, and the model is told; Esc or Ctrl-C stops a call
   (`notifications/cancelled`) and the server goes on. A server that is stopped or exits is not
   restarted in that session.
-- **Approval.** Every call asks `allow?` in every mode but Full access, plan included. With no
+- **Approval.** Every call asks in every mode but Full access, plan included. With no
   terminal (`awl -p`), no server starts unless the mode is Full access. See MCP servers in
   [safety.md](safety.md).
 - **Logs.** A server's stderr goes to `~/.local/state/awl/sessions/mcp-NAME.log` (appended to,

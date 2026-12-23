@@ -14,7 +14,7 @@ answers with the keys that paste text. awl asks for
   dropped; an escape sequence in the text loses its Esc and stays as characters. A line that starts
   with `/` or `!` is not run. Only Enter, pressed after the paste, sends.
 - The same holds while the model works (the text goes to the draft under the output), at an
-  `allow?` question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
+  approval question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
   text filters, nothing is picked) and in the agents view (no letter of it is a key).
 - The markers may arrive cut anywhere across reads, any time apart. A paste that is still arriving
   when a turn ends continues in the prompt.

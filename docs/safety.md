@@ -72,7 +72,7 @@
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
-  URL and asks `allow?` in every mode but Full access, for that call only. `fetch` runs in awl itself, outside the
+  URL and asks in every mode but Full access, for that call only. `fetch` runs in awl itself, outside the
   sandbox, so it gets the same question, and a yes covers that site only: a redirect to another scheme, host or
   port stops the fetch and tells the model where it leads, so fetching that URL asks again. With no terminal (`awl -p`) the answer is no. `AWL_SANDBOX_NET=on`, or
   `/network on` typed by you (the model cannot), gives every command the network without asking until
@@ -161,14 +161,15 @@
 - **Plan** (`plan`) stands outside the ladder: files are read-only, commands ask and run with the project
   mounted read-only, so the model investigates and proposes. With no terminal its commands run (read-only)
   without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Plan → Supervised.
-- **A question shows all of what it asks about.** Above `allow?` stands the whole command (or the
-  file's path). One of several lines, or too long for one row, has `│` where each of its lines starts and `┊` where
-  a long one goes on. What you could not see is written out: control and invisible characters and direction
+- **A question shows all of what it asks about.** Under its title stands the whole command (or the
+  file's path). One too long for its row breaks at words and before `&&`, `||`, `;` and `|`, and `↳` at the edge says
+  that a row goes on with the one above; a row without it starts a line of the command. What you could not see is written out: control and invisible characters and direction
   overrides as `\u{202e}`, more than 40 spaces in a row as `[3000 spaces]`, more than two blank lines as
   `[199 blank lines]`. Nothing in the command or in the lines a change adds is masked there, not even what looks like a
   credential: what you allow is what you read. The row that stays after the answer, the log and `/expand` are masked, and
   so are lines a file already has. A command taller than the screen says how many rows it has, and `p` is offered only
-  for a prefix the question can show in full. A key pressed before the question stands is not its answer. In
+  for a prefix the question can show in full and that covers all of this command: not for one of several parts, with a
+  redirect or `$(…)`, or behind `sudo`, `bash`, `env` and the like. Enter answers nothing. A key pressed before the question stands is not its answer. In
   `--full` a view scrolled up comes down to the question, and the question is asked again when the window
   changes size. The agents view shows a background agent's question the same way; when it does not fit, `y`
   opens it instead of allowing it (a `y` within half a second of that is no answer either), and PgUp/PgDn
@@ -194,7 +195,7 @@
   They are programs you installed, and most need what the sandbox takes away (GitHub, the web, a
   token in the environment): one held in the sandbox would be broken, and one given those would be
   as free as outside it. So awl guards the calls instead, as a command with the network:
-  - *Every call asks* `allow?`, for that call only, in every mode but Full access, Plan included;
+  - *Every call asks*, for that call only, in every mode but Full access, Plan included;
     the question shows the tool and all of its arguments, offers no prefix and no "all", and
     `/network on` does not answer it. With no terminal (`awl -p`, or a prompt given as an argument)
     no server starts at all, as no call could be approved; a background agent's calls wait in the

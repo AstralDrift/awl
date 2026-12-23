@@ -944,6 +944,7 @@ const frame_ms = 33;
 var last_frame: u64 = 0;
 var zone = Buf.init(1 << 20);
 var zone_size = [2]usize{ 0, 0 };
+var cursor_hidden = false;
 var zone_was = Buf.init(1 << 20);
 var frame_buf = Buf.init(8 << 20);
 
@@ -1028,6 +1029,10 @@ fn frame() void {
         if (cur[1] > 0) o.print("\x1b[{d}C", .{@min(cur[1], w)});
         floor = rows;
     } else o.add(zone.items());
+    if (cursor_hidden != (question != null)) {
+        cursor_hidden = question != null;
+        o.add(if (cursor_hidden) "\x1b[?25l" else "\x1b[?25h");
+    }
     o.add("\x1b[?2026l");
     sys.show(sys.stdout, o.items());
     std.mem.copyForwards(u8, p[0 .. p.len - done], p[done..]);
@@ -1040,7 +1045,6 @@ pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
     const top = b.len;
     stage(b, w);
     if (b.len == top) b.truncate(at);
-    const key_row = std.mem.count(u8, b.items(), "\n") -| 1;
     var foot = Buf.init(1 << 18);
     defer foot.free();
     if (!over) stateLine(&foot, w);
@@ -1055,7 +1059,6 @@ pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
     for (0..@max(gap_, rows -| (have + n))) |_| b.byte('\n');
     const first = std.mem.count(u8, b.items(), "\n");
     b.add(foot.items());
-    if (question != null) return .{ key_row, ask_col };
     return .{ first + @intFromBool(prompt_rows != null), col };
 }
 
@@ -2302,7 +2305,7 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
     defer b.free();
     a.add(was[from .. was.len - ends]);
     b.add(new[from .. new.len - ends]);
-    const for_approval = asked and @import("tools.zig").mode == .ask;
+    const for_approval = asked and (@import("tools.zig").mode == .ask or @import("tools.zig").isGuarded(path));
     var masked_file = Buf.init(if (for_approval) a.len + 16 else 16);
     defer masked_file.free();
     if (for_approval) {
@@ -2836,41 +2839,23 @@ pub fn invisible(c: u21) bool {
     };
 }
 
-/// `s` in rows of at most `w` columns with nothing left out or disguised, for an approval question.
-/// A row starts with "│" where a line of `s` starts and "┊" where a long one goes on. Characters
-/// that cannot be seen are written as \u{202e}; a run of spaces or of blank lines that would push
-/// the rest away as its length. Returns the number of rows.
 pub fn askRows(out: *Buf, s: []const u8, w: usize) usize {
-    const R = struct {
-        b: *Buf,
-        room: usize,
-        col: usize = 0,
-        n: usize = 1,
-        fn put1(r: *@This(), c: []const u8, cols: usize) void {
-            if (r.col + cols > r.room) r.next("\n┊ ");
-            r.b.add(c);
-            r.col += cols;
-        }
-        fn next(r: *@This(), start: []const u8) void {
-            r.b.add(start);
-            r.col = 0;
-            r.n += 1;
-        }
-        fn say(r: *@This(), comptime f: []const u8, a: anytype) void {
-            var tb: [48]u8 = undefined;
-            for (std.fmt.bufPrint(&tb, f, a) catch unreachable) |*c| r.put1(c[0..1], 1);
-        }
-    };
-    var r = R{ .b = out, .room = @max(w, 10) - 2 };
-    out.add("│ ");
+    var spelled = Buf.init(s.len * 16 + 64);
+    defer spelled.free();
+    spell(&spelled, s);
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, spelled.items(), '\n');
+    while (it.next()) |line| n += wrapCommand(out, line, @max(w, 10) - 3);
+    return n;
+}
+
+fn spell(b: *Buf, s: []const u8) void {
     var i: usize = 0;
     while (i < s.len) {
         const c = s[i];
         if (c == ' ' or c == '\t') {
             const end = std.mem.indexOfNonePos(u8, s, i, " \t") orelse s.len;
-            if (end - i > 40) r.say("[{d} spaces]", .{end - i}) else for (s[i..end]) |x| {
-                for (0..if (x == '\t') 4 else 1) |_| r.put1(" ", 1);
-            }
+            if (end - i > 40) b.print("[{d} spaces]", .{end - i}) else for (s[i..end]) |x| b.add(if (x == '\t') "    " else " ");
             i = end;
         } else if (c == '\n') {
             var end = i + 1;
@@ -2880,43 +2865,85 @@ pub fn askRows(out: *Buf, s: []const u8, w: usize) usize {
                 end = e + 1;
             }
             if (blank > 2) {
-                r.next("\n│ ");
-                r.say("[{d} blank lines]", .{blank});
+                b.print("\n[{d} blank lines]", .{blank});
                 i = end;
             } else i += 1;
-            r.next("\n│ ");
+            b.byte('\n');
         } else {
-            const n = std.unicode.utf8ByteSequenceLength(c) catch s.len + 1; // never fits
+            const n = std.unicode.utf8ByteSequenceLength(c) catch s.len + 1;
             const cp = (if (i + n > s.len) error.Cut else std.unicode.utf8Decode(s[i .. i + n])) catch {
-                r.say("\\x{{{x}}}", .{c}); // not UTF-8
+                b.print("\\x{{{x}}}", .{c});
                 i += 1;
                 continue;
             };
-            if (invisible(cp)) r.say("\\u{{{x}}}", .{cp}) else r.put1(s[i .. i + n], if (cp < 0x300) 1 else 2); // two columns at most
+            if (invisible(cp)) b.print("\\u{{{x}}}", .{cp}) else b.add(s[i .. i + n]);
             i += n;
         }
     }
-    out.byte('\n');
-    return r.n;
 }
 
-fn askText(text: []const u8) usize {
-    var b = Buf.init(text.len * 16 + 4096);
-    defer b.free();
-    const n = askRows(&b, text, width() -| 5);
-    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, b.items(), "\n"), '\n');
-    while (it.next()) |l| {
-        put("     ");
-        put(l);
-        put("\n");
+const continued = "↳ ";
+
+fn wrapCommand(out: *Buf, line: []const u8, room: usize) usize {
+    const long = cellsAtMost(line) > room;
+    var from: usize = 0;
+    var space: usize = 0;
+    var used: usize = 0;
+    var n: usize = 0;
+    var quote: u8 = 0;
+    var i: usize = 0;
+    while (i < line.len) {
+        const len = std.unicode.utf8ByteSequenceLength(line[i]) catch 1;
+        const cells: usize = if (len == 1 or (len == 2 and line[i] < 0xcc)) 1 else 2;
+        const between_commands = long and quote == 0 and i > from and startsCommand(line, i);
+        const full = used + cells > room + @intFromBool(line[i] == ' ');
+        if (between_commands or full) {
+            const to = if (between_commands or space <= from) i else space;
+            out.print("{s}{s}\n", .{ if (n == 0) "  " else continued, line[from..to] });
+            n += 1;
+            used = cellsAtMost(line[to..i]);
+            from = to;
+        }
+        if (line[i] == '\\' and quote != '\'' and i + 1 < line.len and line[i + 1] < 0x80 and used + 2 <= room) {
+            used += 2;
+            i += 2;
+            continue;
+        }
+        if (quote == 0 and (line[i] == '"' or line[i] == '\'')) quote = line[i] else if (line[i] == quote) quote = 0;
+        used += cells;
+        i += len;
+        if (line[i - 1] == ' ') space = i;
+    }
+    out.print("{s}{s}\n", .{ if (n == 0) "  " else continued, line[from..] });
+    return n + 1;
+}
+
+fn cellsAtMost(s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        n += if (len == 1 or (len == 2 and s[i] < 0xcc)) 1 else 2;
+        i += len;
     }
     return n;
+}
+
+fn startsCommand(line: []const u8, i: usize) bool {
+    const c = line[i];
+    const before = std.mem.trimEnd(u8, line[0..i], " ");
+    const last = if (before.len > 0) before[before.len - 1] else 0;
+    if (last == ';' and c != ';' and c != ' ') return true;
+    if (c == '&') return i + 1 < line.len and line[i + 1] == '&' and line[i - 1] != '&';
+    return c == '|' and line[i - 1] != '|' and line[i - 1] != '>';
 }
 
 pub const Question = struct {
     text: []const u8,
     why: []const u8 = "",
-    keys: []const [2][]const u8 = &.{},
+    once: []const [2][]const u8 = &.{},
+    wider: []const [2][]const u8 = &.{},
+    tight: bool = false,
     hint: []const u8 = "",
     t0: u64 = 0,
     w: usize = 0,
@@ -2924,7 +2951,6 @@ pub const Question = struct {
 var question: ?Question = null;
 var ask_rows = Buf.init(1 << 20);
 var ask_tall = false;
-var ask_col: usize = 0;
 
 pub fn ask(q: Question) void {
     begin();
@@ -2945,6 +2971,9 @@ pub fn askHint(s: []const u8) void {
     if (question) |*q| q.hint = s;
     flush();
 }
+pub fn asking() bool {
+    return question != null;
+}
 pub fn answered() void {
     question = null;
     change = null;
@@ -2964,43 +2993,34 @@ fn askMake(q: *Question, w: usize) void {
     const b = &ask_rows;
     b.truncate(0);
     const name = @import("tools.zig").ask_tool;
-    const room = ledger.measure(w + 1) -| 6;
-    const text = q.text;
-    const plain_ = std.mem.indexOfScalar(u8, text, '\n') == null and plainAscii(text) and cellsOf(text) <= room;
-    var tb: [512]u8 = undefined;
-    const bash = std.mem.eql(u8, name, "bash");
+    const inside = ledger.measure(w + 1) - 1;
+    var x = Buf.init(q.text.len * 24 + 4096);
+    defer x.free();
+    const text_rows = askRows(&x, q.text, inside);
     const file = change != null or std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit");
-    var head: []const u8 = if (bash) "Run this command?" else if (file) (if (change != null and change.?.new) "Make this file?" else "Change this file?") else "Use this tool?";
-    var said_path = false;
-    if (file and plain_ and text.len <= @min(room -| 30, 400)) {
-        head = std.fmt.bufPrint(&tb, "{s} {s}?", .{ if (change != null and change.?.new) "Make" else "Change", text }) catch head;
-        said_path = true;
-    }
-    var hb = Buf.init(4096);
+    const new = change != null and change.?.new;
+    const plain_path = std.mem.indexOfScalar(u8, q.text, '\n') == null and plainAscii(q.text);
+    const in_title = file and text_rows == 1 and plain_path and cellsOf(q.text) + 30 <= inside;
+    var hb = Buf.init(q.text.len + 256);
     defer hb.free();
-    hb.print("? {s}", .{head});
+    if (in_title) hb.print("? {s} {s}?", .{ if (new) "Make" else "Change", q.text }) else hb.print("? {s}", .{if (std.mem.eql(u8, name, "bash")) "Run this command?" else if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?"});
     if (change) |c| {
         hb.print("  {s}+{d}", .{ look.on(.ok, .ask_head, .{}), c.facts.plus });
         if (!c.new) hb.print(" {s}−{d}", .{ look.on(.bad, .ask_head, .{}), c.facts.minus });
         hb.add(look.on(.strong, .ask_head, .{}));
     }
     askRow(b, hb.items(), .strong, .ask_head, w);
-    if (!said_path) {
-        if (plain_) {
-            var xb: [600]u8 = undefined;
-            askRow(b, std.fmt.bufPrint(&xb, "  {s}", .{text}) catch text, .strong, .ask, w);
-        } else {
-            var x = Buf.init(text.len * 16 + 4096);
-            defer x.free();
-            _ = askRows(&x, text, room);
-            var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, x.items(), "\n"), '\n');
-            var y = Buf.init(4096);
-            defer y.free();
-            while (it.next()) |l| {
-                y.truncate(0);
-                y.print("  {s}", .{l});
-                askRow(b, y.items(), .strong, .ask, w);
-            }
+    askWords(b, "  ", "  ", q.why, .ask_head, w);
+    if (!in_title) {
+        var it = std.mem.splitScalar(u8, x.items()[0 .. x.len - 1], '\n');
+        var y = Buf.init(4096);
+        defer y.free();
+        while (it.next()) |l| {
+            y.truncate(0);
+            const more_ = std.mem.startsWith(u8, l, continued);
+            if (more_) y.print("{s}{s}{s}", .{ look.on(.you, .ask, .{}), continued, look.on(.strong, .ask, .{}) });
+            y.add(if (more_) l[continued.len..] else l);
+            askRow(b, y.items(), .strong, .ask, w);
         }
     }
     if (change) |c| if (change_rows.len > 0) {
@@ -3008,18 +3028,71 @@ fn askMake(q: *Question, w: usize) void {
         while (it.next()) |l| b.print("{s}▌{s}{s}\n", .{ sty(.you), reset(), if (std.mem.startsWith(u8, l, " ")) l[1..] else l });
         if (c.facts.hidden > 0) b.print("{s}▌{s}    … {d} more row{s} not shown here{s}\n", .{ sty(.you), sty(.quiet), c.facts.hidden, if (c.facts.hidden == 1) "" else "s", reset() });
     };
-    if (q.why.len > 0) {
-        var t = q.why;
-        while (t.len > 0) {
-            const k = rowEnd(t, room);
-            var xb: [600]u8 = undefined;
-            askRow(b, std.fmt.bufPrint(&xb, "  {s}", .{t[0..k]}) catch t[0..k], .text, .ask, w);
-            t = std.mem.trimStart(u8, t[k..], " ");
-        }
-    }
+    const h: usize = sys.termRows();
     const n = std.mem.count(u8, b.items(), "\n");
-    ask_tall = n + 9 > sys.termRows();
+    const under = 5;
+    q.tight = n + keyRowCount(q, w, false) + under > h - 1;
+    ask_tall = q.tight and n + keyRowCount(q, w, true) + under > h - 1;
     if (ask_tall) b.print(" {s}↑ {d} rows: scroll up to read it from its start{s}{s}\n", .{ sty(.you), n, if (screen.on) " (PgUp)" else "", reset() });
+}
+
+fn askWords(b: *Buf, first: []const u8, hang: []const u8, s: []const u8, tint: look.Tint, w: usize) void {
+    const role: look.Role = if (tint == .ask_head) .text else if (hang.len > 2) .quiet else .you;
+    var t = s;
+    var y = Buf.init(4096);
+    defer y.free();
+    while (t.len > 0) {
+        const k = rowEnd(t, ledger.measure(w + 1) -| (cellsOf(hang) + 2));
+        y.truncate(0);
+        y.print("{s}{s}{s}", .{ if (t.ptr == s.ptr) first else hang, look.on(role, tint, .{}), t[0..k] });
+        askRow(b, y.items(), role, tint, w);
+        t = std.mem.trimStart(u8, t[k..], " ");
+    }
+}
+
+fn addKey(b: *Buf, k: [2][]const u8, role: look.Role) void {
+    b.print("{s} {s} {s} {s}{s}", .{ look.on(.strong, .cap, .{ .bold = true }), k[0], look.on(.text, .ask, .{}), look.on(role, .ask, .{}), k[1] });
+}
+
+fn keyRowCount(q: *const Question, w: usize, tight: bool) usize {
+    var b = Buf.init(1 << 14);
+    defer b.free();
+    keyRows(&b, q, w, tight);
+    return std.mem.count(u8, b.items(), "\n");
+}
+
+fn keyRows(b: *Buf, q: *const Question, w: usize, tight: bool) void {
+    const m = ledger.measure(w + 1);
+    var l = Buf.init(4096);
+    defer l.free();
+    if (!tight) askRow(b, "", .text, .ask, w);
+    if (q.hint.len > 0) askWords(b, "  ", "  ", q.hint, .ask, w);
+    if (m >= 34) {
+        l.add("  ");
+        for (q.once, 0..) |k, i| {
+            if (i > 0) l.add("   ");
+            addKey(&l, k, .text);
+        }
+        askRow(b, l.items(), .text, .ask, w);
+    } else for (q.once) |k| {
+        l.truncate(0);
+        l.add("  ");
+        addKey(&l, k, .text);
+        askRow(b, l.items(), .text, .ask, w);
+    }
+    l.truncate(0);
+    l.add("  ");
+    if (tight) for (q.wider, 0..) |k, i| {
+        if (i > 0) l.add("   ");
+        addKey(&l, k, .quiet);
+    };
+    if (tight and q.wider.len > 0 and cellsOf(l.items()) < m) return askRow(b, l.items(), .text, .ask, w);
+    for (q.wider) |k| {
+        l.truncate(0);
+        l.add("  ");
+        addKey(&l, .{ k[0], "" }, .quiet);
+        askWords(b, l.items(), " " ** 6, k[1], .ask, w);
+    }
 }
 
 fn askBlock(b: *Buf, q: *Question, w: usize) void {
@@ -3027,21 +3100,7 @@ fn askBlock(b: *Buf, q: *Question, w: usize) void {
         if (q.w != w) askMake(q, w);
         b.add(ask_rows.items());
     }
-    if (sys.termRows() >= 20) askRow(b, "", .text, .ask, w);
-    if (q.hint.len > 0) askRow(b, q.hint, .you, .ask, w);
-    var l = Buf.init(4096);
-    defer l.free();
-    l.add("  allow? ");
-    ask_col = cellsOf(l.items());
-    for (q.keys) |k| {
-        if (cellsOf(l.items()) + k[0].len + k[1].len + 8 > ledger.measure(w + 1)) {
-            askRow(b, l.items(), .text, .ask, w);
-            l.truncate(0);
-            l.add("  ");
-        } else l.byte(' ');
-        l.print("{s} {s} {s} {s} ", .{ look.on(.strong, .cap, .{ .bold = true }), k[0], look.on(.text, .ask, .{}), k[1] });
-    }
-    askRow(b, l.items(), .text, .ask, w);
+    keyRows(b, q, w, q.tight);
 }
 
 pub fn userEcho(text0: []const u8) void {
@@ -3312,7 +3371,7 @@ test "a question shows what the call writes as it is, and a key the file has onl
     try tt.expectEqualStrings("      1   token=[REDACTED]; old\n      2 + x=" ++ key ++ "; rm -r build", std.mem.trimEnd(u8, rows, " \n"));
     try tt.expectEqualStrings("", try render(printChange, .{&change.?}));
 
-    var q = Question{ .text = "echo " ++ key ++ "; rm -r build", .why = "", .keys = &.{}, .t0 = 0, .w = 0 };
+    var q = Question{ .text = "echo " ++ key ++ "; rm -r build", .w = 0 };
     tools.ask_tool = "bash";
     change = null;
     askMake(&q, 100);
@@ -3333,20 +3392,23 @@ test "paths under the project are shown relative" {
     try tt.expectEqualStrings("/home/u/project/x", shorten("/home/u/project/x", &b)); // not a prefix match
 }
 
-test "a question's rows: nothing hidden, wrapped with a mark" {
-    var b = Buf.init(1 << 16);
-    defer b.free();
-    try tt.expectEqual(@as(usize, 3), askRows(&b, "echo abcdefgh\nls", 12));
-    try tt.expectEqualStrings("│ echo abcde\n┊ fgh\n│ ls\n", b.items());
-    b.reset();
-    _ = askRows(&b, "a\x1b\u{202e}\xffb\u{9b}" ++ " " ** 41 ++ "c\n\n \n\n\nd\te" ++ " " ** 40 ++ "f", 80);
-    try tt.expectEqualStrings("│ a\\u{1b}\\u{202e}\\x{ff}b\\u{9b}[41 spaces]c\n│ [4 blank lines]\n│ d    e" ++ " " ** 40 ++ "f\n", b.items());
-    b.reset();
-    _ = askRows(&b, "\xff", 80);
-    try tt.expectEqualStrings("│ \\x{ff}\n", b.items());
-    b.reset();
-    _ = askRows(&b, "漢漢漢漢漢", 10); // two columns each
-    try tt.expectEqualStrings("│ 漢漢漢漢\n┊ 漢\n", b.items());
+test "a question's rows: nothing hidden, wrapped at words and between commands, with a mark" {
+    const T = struct {
+        fn is(w: usize, s: []const u8, want: []const u8) !void {
+            var o = Buf.init(1 << 16);
+            defer o.free();
+            const n = askRows(&o, s, w);
+            try tt.expectEqualStrings(want, o.items());
+            try tt.expectEqual(n, std.mem.count(u8, want, "\n"));
+        }
+    };
+    try T.is(13, "echo abcdefghijklm", "  echo \n↳ abcdefghij\n↳ klm\n");
+    try T.is(80, "make && git push", "  make && git push\n");
+    try T.is(18, "make a && git push; echo 'a; b' | cat", "  make a \n↳ && git push; \n↳ echo 'a; b' \n↳ | cat\n");
+    try T.is(80, "a\x1b\u{202e}\xffb\u{9b}" ++ " " ** 41 ++ "c\n\n \n\n\nd\te" ++ " " ** 40 ++ "f", "  a\\u{1b}\\u{202e}\\x{ff}b\\u{9b}[41 spaces]c\n  [4 blank lines]\n  d    e" ++ " " ** 40 ++ "f\n");
+    try T.is(80, "\xff", "  \\x{ff}\n");
+    try T.is(11, "漢漢漢漢漢", "  漢漢漢漢\n↳ 漢\n");
+    try T.is(80, "echo\n↳ rm x", "  echo\n  ↳ rm x\n");
 }
 
 test "long notes are printed whole" {

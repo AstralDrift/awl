@@ -186,6 +186,13 @@ pub fn commandPrefix(cmd: []const u8) []const u8 {
     return first;
 }
 
+pub fn prefixFor(cmd: []const u8) []const u8 {
+    const p = commandPrefix(cmd);
+    const runs_another = [_][]const u8{ "sh", "bash", "zsh", "dash", "fish", "env", "sudo", "doas", "xargs", "timeout", "time", "nice", "nohup", "setsid", "exec", "eval", "command", "source", "." };
+    for (runs_another) |x| if (std.mem.eql(u8, p, x)) return "";
+    if (std.mem.indexOfScalar(u8, p, '=') != null) return "";
+    return if (coveredBy(p, cmd)) p else "";
+}
 pub fn allowPrefix(p: []const u8) void {
     if (n_prefixes == prefixes.len or p.len == 0 or p.len > 64) return;
     @memcpy(prefixes[n_prefixes][0..p.len], p);
@@ -195,13 +202,14 @@ pub fn allowPrefix(p: []const u8) void {
 
 /// An allowed prefix covers `cmd` unless it chains, substitutes or redirects (then it asks).
 fn prefixAllowed(cmd0: []const u8) bool {
+    for (0..n_prefixes) |i| if (coveredBy(prefixes[i][0..prefix_len[i]], cmd0)) return true;
+    return false;
+}
+
+fn coveredBy(p: []const u8, cmd0: []const u8) bool {
     const cmd = std.mem.trim(u8, cmd0, " \t");
     if (std.mem.indexOfAny(u8, cmd, ";&|`<>\n") != null or std.mem.indexOf(u8, cmd, "$(") != null) return false;
-    for (0..n_prefixes) |i| {
-        const p = prefixes[i][0..prefix_len[i]];
-        if (std.mem.startsWith(u8, cmd, p) and (cmd.len == p.len or cmd[p.len] == ' ')) return true;
-    }
-    return false;
+    return p.len > 0 and p.len <= prefixes[0].len and std.mem.startsWith(u8, cmd, p) and (cmd.len == p.len or cmd[p.len] == ' ');
 }
 
 test "command prefixes" {
@@ -217,6 +225,9 @@ test "command prefixes" {
     try std.testing.expect(!prefixAllowed("zig build && rm -rf ~"));
     try std.testing.expect(!prefixAllowed("zig buildx"));
     try std.testing.expect(!prefixAllowed("zig fmt ."));
+    try std.testing.expectEqualStrings("cargo test", prefixFor("cargo test --all"));
+    for ([_][]const u8{ "cargo test && git push", "ls | sh", "make > out", "echo $(id)", "bash -c x", "sudo make", "CC=clang make", "a\nb" }) |x|
+        try std.testing.expectEqualStrings("", prefixFor(x));
 }
 
 /// May this file change or command run? false: refused, and `out` says why.
@@ -227,7 +238,7 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         refuse(.mode);
         return false;
     }
-    if (!modeAsks(changes_files)) return true;
+    if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
     const f = ask orelse {
         // nobody to ask (awl -p): a mode refuses what it would have asked about (plan's commands run read-only)
         if (mode == .plan) return true;
@@ -512,10 +523,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const content = p.content.v;
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
         if (outside(path, out)) return r;
-        if (try guarded(name, path, out)) return r;
         const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
-        if (mode == .ask or mode == .plan) ui.diff(path, if (was) |m| m.bytes else null, content, true);
+        if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
+        if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
@@ -526,7 +537,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
-        if (outside(path, out) or try guarded(name, path, out)) {
+        if (outside(path, out)) {
             sum(&r, name, "{s}", .{path});
             return r;
         }
@@ -548,7 +559,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (n == 0) return badArgs(out, name, args, &r);
         if (p.replace_all and n == 1) {
             sum(&r, name, "{s} (all)", .{path});
-            if (mode == .ask or mode == .plan) preview(path, pairs[0..1], true);
+            if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
+            if (try guarded(name, path, out)) return r;
             if (!try gate(name, true, path, out)) return r;
             save(path);
             r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
@@ -556,7 +568,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return r;
         }
         if (n == 1) sum(&r, name, "{s}", .{path}) else sum(&r, name, "{s} ({d} changes)", .{ path, n });
-        if (mode == .ask or mode == .plan) preview(path, pairs[0..n], false); // show the change before asking (or refusing)
+        if (showsBefore(path) and !preview(path, pairs[0..n], false, out)) return r;
+        if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = editFile(path, pairs[0..n], out);
@@ -1390,7 +1403,7 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
         refuse(.no_terminal);
         return true;
     };
-    ask_why = "a guarded file: it runs outside the sandbox or instructs later sessions";
+    ask_why = "A guarded file: it runs outside the sandbox or instructs later sessions.";
     ask_reason = "change a guarded file (git config, hooks, AGENTS.md or skills)";
     asking_once = true;
     defer {
@@ -1435,7 +1448,7 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         refuse(.no_terminal);
         return false;
     };
-    ask_why = "with the network, for this call only";
+    ask_why = "It gets the network, for this call only.";
     ask_reason = "use the network";
     asking_once = true;
     defer {
@@ -1470,7 +1483,7 @@ fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool
         refuse(.no_terminal);
         return false;
     };
-    ask_why = "an MCP server's tool: it runs outside the sandbox (this call only)";
+    ask_why = "An MCP server's tool: it runs outside the sandbox (this call only).";
     ask_reason = "run an MCP tool";
     asking_once = true;
     defer {
@@ -2592,12 +2605,20 @@ fn editLabel(k: usize, n: usize, out: *Buf) void {
 
 /// Apply every pair to `bytes` (each matched in the original text) and write the file once.
 /// All or nothing: a missing, ambiguous or overlapping old_string writes nothing.
-fn preview(path: []const u8, pairs: []const Pair, all: bool) void {
-    var o = Buf.init(1 << 20);
-    defer o.free();
+fn preview(path: []const u8, pairs: []const Pair, all: bool, out: *Buf) bool {
     dry = true;
     defer dry = false;
-    _ = if (all) replaceAll(path, pairs[0].old, pairs[0].new, &o) else editFile(path, pairs, &o);
+    return if (all) replaceAll(path, pairs[0].old, pairs[0].new, out) else editFile(path, pairs, out);
+}
+
+fn showsBefore(path: []const u8) bool {
+    return ask != null and (mode == .ask or mode == .plan or isGuarded(path));
+}
+
+pub fn isGuarded(path: []const u8) bool {
+    var ab: [4096]u8 = undefined;
+    var nb: [4096]u8 = undefined;
+    return sandbox.guardedPath(sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb));
 }
 var dry = false;
 
