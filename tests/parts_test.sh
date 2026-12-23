@@ -78,10 +78,13 @@ def ci():
     allowed = {4: {"strategy", "runs-on", "timeout-minutes", "steps"}, 6: {"fail-fast", "matrix"}, 8: {"os"}}
     for name in ("lint", "suite", "test", "sandbox", "ubuntu"):
         for line in job.get(name, "").split("\n"):
-            m = re.match(r"( {4}| {6}| {8})(- )?([\w-]+):(.*)$", line)
-            if not m or line[6:8] == "- ":
-                m = re.match(r"( {6})(- )([\w-]+):(.*)$", line)
+            if not line.strip() or line.lstrip().startswith("#") or line.startswith(" " * 10):
+                if re.search(r"\|\||\bset \+|\bexit 0\b|[;&] *(true|:) *$", line) and not line.lstrip().startswith("#"):
+                    bad.append("ci.yml: %s: a failure is let through: %s" % (name, line.strip()))
+                continue
+            m = re.match(r"( {4}| {8})()([\w-]+):( .*|)$", line) or re.match(r"( {6})(- |)([\w-]+):( .*|)$", line)
             if not m:
+                bad.append("ci.yml: %s: not written as this check reads it: %s" % (name, line.strip()))
                 continue
             key, value = m.group(3), re.sub(r"\s+#.*", "", m.group(4)).strip()
             step = m.group(2) or (len(m.group(1)) == 8 and key not in ("os", "part", "exclude", "include"))
@@ -92,6 +95,8 @@ def ci():
                 ok = ok or (name, key) in (("suite", "part"), ("test", "needs")) or (name, key, value) == ("test", "if", "always()")
             if key in ("fail-fast", "timeout-minutes"):
                 ok = ok and value != "true"
+            if key == "run" and re.search(r"\|\||[;&]", value):
+                ok = "needs.suite.result" in value
             if not ok:
                 bad.append("ci.yml: %s: `%s: %s` may turn a check off (tests/parts_test.sh lists what may be written here)" % (name, key, value))
     for step in re.split(r"^      - ", suite, flags=re.M)[1:]:
@@ -100,6 +105,15 @@ def ci():
             bad.append("ci.yml: the step that runs the parts has a condition: " + cond.group(1))
         if cond and "ubuntu-22.04" in cond.group(1) and not step.startswith("uses: actions/setup-python@"):
             bad.append("ci.yml: a check that runs on one system alone: " + cond.group(1))
+    for name, command in (("lint", "zig build lint"), ("sandbox", "zig build sandbox"), ("suite", "zig build test")):
+        if "        run: %s\n" % command not in job.get(name, ""):
+            bad.append("ci.yml: %s does not run `%s`" % (name, command))
+    head = re.sub(r"\s+#.*", "", text[:text.index("\njobs:") + 1])
+    known = {"name", "on", "permissions", "concurrency", "defaults"}
+    if set(re.findall(r"^(\S.*?):", head, re.M)) != known or "\ndefaults:\n  run:\n    shell: bash\n" not in head + "\n" or not re.search(r"^  pull_request:\n(?!    )", head, re.M):
+        bad.append("ci.yml: above the jobs: only %s, the shell bash, and every pull request" % ", ".join(sorted(known)))
+    if "AWL_LINT_TEST" in text:
+        bad.append("ci.yml: AWL_LINT_TEST leaves tests out")
     def oses(j):
         m = re.search(r"^        os: (.*)$", j, re.M)
         return m and m.group(1)
@@ -164,6 +178,15 @@ rejects "continue-on-error on a step" $ci 's/^        run: zig build lint/      
 rejects "continue-on-error on the suite" $ci 's/^  suite:$/&\n    continue-on-error: true/' "$off"
 rejects "an if on a job" $ci "s/^  sandbox:$/&\n    if: github.event_name == 'push'/" "$off"
 rejects "an exclude in the matrix" $ci 's/^        part: .*/&\n        exclude:\n          - part: tui1/' "$off"
+head="above the jobs"
+rejects "an environment for every job" $ci 's/^permissions:$/env:\n  AWL_LINT_TEST: rules\n&/' "$head"
+rejects "another shell for every job" $ci 's/^    shell: bash .*/    shell: bash {0}/' "$head"
+rejects "pull requests left out by path" $ci 's/^  pull_request:$/&\n    paths: [src]/' "$head"
+rejects "a quoted key" $ci 's/^        run: zig build lint/        "continue-on-error": true\n&/' "not written as this check reads it"
+rejects "a step on one line" $ci 's/^      - name: End-to-end/      - {run: "true"}\n&/' "not written as this check reads it"
+rejects "a lint that may fail" $ci 's/^        run: zig build lint/& || true/' "does not run"
+rejects "a sandbox suite that may fail" $ci 's/^        run: zig build sandbox/& || true/' "does not run"
+rejects "a Docker suite that may fail" $ci 's/^          bash tests.docker.sh .*/& || true/' "a failure is let through"
 rejects "another shell" $ci 's/^        run: zig build lint/        shell: bash {0}\n&/' "$off"
 rejects "a test job that is skipped when a part fails" .github/workflows/ci.yml '/^    if: always()/d' "does not fail when a part failed"
 rejects "a release that does not wait for a part" .github/workflows/release.yml 's/ "suite (ubuntu-24.04-arm, tui2)"//' "passes without 'suite (ubuntu-24.04-arm, tui2)'"

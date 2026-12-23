@@ -40,6 +40,7 @@ git config user.email "$(sed -n "s/^OWN='AstralDrift <\(.*\)>'$/\1/p" tests/attr
 git add -A && git -c core.hooksPath=/dev/null commit -qm "tree" && tests/attribution.sh --install >/dev/null || exit 2
 git update-ref refs/remotes/origin/main HEAD
 base=$(git rev-parse HEAD)
+: >.git/lint-test-copy
 # AWL_LINT_TEST=rules: every rule, and not the lint's other self-tests, which the first run below makes
 lint() { PATH=$B:$PATH AWL_LINT_TEST=${1:-rules} sh tests/lint.sh "$ZIG" 2>&1; }
 # fires NAME TEXT: after a mistake was planted, lint fails and one LINT FAIL line says TEXT (TEXT
@@ -88,6 +89,9 @@ fires_newcode "one more ignored error, in an else"
 git update-ref refs/remotes/origin/main "$(git commit-tree -m other "HEAD^{tree}")"
 export CI=true
 fires "nothing to compare with, on CI" "no commit shared with main"
+rm .git/lint-test-copy
+fires "tests left out on CI" "AWL_LINT_TEST is set on CI"
+: >.git/lint-test-copy
 unset CI
 git update-ref refs/remotes/origin/main "$base"
 
@@ -195,7 +199,7 @@ import re, sys
 fired = open(sys.argv[2], encoding="utf-8").read().splitlines()
 bad = 0
 for msg in re.findall(r'(?:^|[ ;{])fail "((?:[^"\\]|\\.)*)"', open(sys.argv[1], encoding="utf-8").read(), re.M):
-    if re.match(r"\$1 not installed|git ls-files found no scripts|tests/\w+_test\.sh", msg):
+    if re.match(r"\$1 not installed|\$1 does not pass|git ls-files found no scripts|tests/\w+_test\.sh", msg):
         continue
     parts = re.split(r"\$\([^)]*\)[^ ]*|\$\(.*|\$\{[^}]*\}|\$\w+|\\`[^`]*`", msg.replace("\\$", "$"))
     pat = ".*".join(re.escape(x) for x in parts)

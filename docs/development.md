@@ -28,15 +28,17 @@ merge needs.
 
 The tip may be someone else's code, so its checks run in bubblewrap, in a throwaway clone and not in
 your working tree: no network, your home folder hidden, nothing to write but that clone and a cache
-in `.git/awl-push`. The tools are the ones the install found: after a change to `mise.toml`, run
+in `.git/awl-push/cache`, 140 to 300 MB, emptied when it passes 2 GB; you can delete that folder at
+any time. The tools are the ones the install found: after a change to `mise.toml`, run
 `mise install` and the install line above again. Where bubblewrap is missing or cannot start, the
 hook says so, checks the format alone and leaves the rest to CI.
 
 The install never replaces a hook it did not write; it stops and prints the line that adds awl's
 check to yours. `tests/push_check.sh --uninstall` takes the hooks and the cache out again.
 `tests/attribution.sh --install` is the same installer. The hooks serve every worktree of the
-clone. Its older branches keep passing lint, but do not run their own older
-`tests/attribution.sh --install`: it would put the older hooks back.
+clone and check older branches too. On a branch from before this installer, `zig build lint` passes in
+a clone that had the older hooks, and in a new clone says they are missing: merge main into the
+branch. Do not run its own `tests/attribution.sh --install`, which would put the older hooks back.
 
 | Command | What it covers | Time here | Needs |
 |---|---|---|---|

@@ -9,8 +9,18 @@ ZIG=${1:-zig}
 rc=0
 fail() { echo "LINT FAIL: $*"; rc=1; }
 ok() { echo "ok  $*"; }
-# selftest SCRIPT: the test of a check below. Not in the cases of tests/lint_test.sh: none of them is about it.
-selftest() { [ "${AWL_LINT_TEST:-}" = rules ] || bash "$1" >/dev/null 2>&1; }
+# AWL_LINT_TEST leaves tests out (1: tests/lint_test.sh; rules: the other self-tests too). On CI that is for
+# lint_test.sh alone, which marks the .git of its scratch copy.
+if [ "${CI:-}" = true ] && [ -n "${AWL_LINT_TEST:-}" ] && [ ! -e "$(git rev-parse --git-dir)/lint-test-copy" ]; then
+  fail "AWL_LINT_TEST is set on CI: it leaves tests out"
+  AWL_LINT_TEST=
+fi
+# selftest SCRIPT WHAT: the test of a check below
+selftest() {
+  if [ "${AWL_LINT_TEST:-}" = rules ]; then echo "skip $1 (AWL_LINT_TEST=rules)"
+  elif bash "$1" >/dev/null 2>&1; then ok "$2"
+  else fail "$1 does not pass: run it"; fi
+}
 have() {
   command -v "$1" >/dev/null && return 0
   [ "${CI:-}" = true ] && fail "$1 not installed (mise.toml pins it)" || echo "skip $1 (not installed; mise install)"
@@ -115,11 +125,11 @@ then ok "skills: names, descriptions and links"; else fail "skills/ (see above)"
 # The text that tells agents and maintainers what to do still matches the tree, and AGENTS.md
 # stays under its byte cap (tests/textlint.py; its own test feeds it each thing it must reject).
 if python3 tests/textlint.py; then ok "text: AGENTS.md under its cap; paths, settings and build steps in the docs exist"; else fail "stale or oversized text (tests/textlint.py)"; fi
-if selftest tests/textlint_test.sh; then ok "text check rejects what it should"; else fail "tests/textlint_test.sh"; fi
+selftest tests/textlint_test.sh "text check rejects what it should"
 
 # CI runs the end-to-end suite as parts, in jobs of their own: every check is in one, and every part is a
 # job that the merge and the release wait for.
-if selftest tests/parts_test.sh; then ok "every end-to-end check is in a CI part"; else fail "tests/parts_test.sh (run it: a check is in no part, or a part in no job)"; fi
+selftest tests/parts_test.sh "every end-to-end check is in a CI part, every part in a job"
 
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 if python3 - <<'PY'
@@ -217,7 +227,7 @@ fi
 # contributors list is built from them, and only a history rewrite takes a name back out). The same
 # script is the commit-msg and pre-push hook; its own test feeds it each thing it must reject.
 if bash tests/attribution.sh; then ok "attribution"; else fail "attribution (tests/attribution.sh)"; fi
-if selftest tests/attribution_test.sh; then ok "attribution check rejects what it should"; else fail "tests/attribution_test.sh"; fi
+selftest tests/attribution_test.sh "attribution check rejects what it should"
 
 if [ "${CI:-}" != true ] && ! cmp -s tests/push_check.sh "$(git rev-parse --git-common-dir)/hooks/awl/push_check.sh"; then
   echo "skip lint and unit tests before a push (not installed, or out of date, in this clone; tests/attribution.sh --install)"
@@ -318,7 +328,7 @@ fi
 # Each rule above fires on the mistake it names: tests/lint_test.sh plants one per rule in a
 # scratch copy. It takes about a minute, so it runs in CI and when the lint itself has changed.
 if [ -n "${AWL_LINT_TEST:-}" ]; then
-  :
+  echo "skip lint self-test (AWL_LINT_TEST=$AWL_LINT_TEST)"
 elif [ "${CI:-}" = true ] || [ -z "$cbase" ] || ! git diff --quiet "$cbase" -- tests/lint.sh tests/lint_test.sh; then
   if bash tests/lint_test.sh "$ZIG" >/dev/null 2>&1; then ok "every lint rule fires on its mistake"; else fail "tests/lint_test.sh (run it to see which rule no longer fires)"; fi
 else

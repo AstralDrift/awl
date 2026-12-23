@@ -10,7 +10,7 @@ import os
 import sys
 import time
 
-SECOND = "approvals"  # tui2 starts with this section; move it when the times drift apart
+SECOND = "pastes"  # tui2 starts with this section; move it when the times drift apart
 
 TUI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tui.py")
 
