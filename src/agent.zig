@@ -1104,6 +1104,7 @@ fn cutResult(o: *Buf, calls: usize) void {
         i += 1;
     } else return;
     while (i > 0 and o.items()[i] & 0xC0 == 0x80) i -= 1;
+    if (i > 0 and o.items()[i - 1] == '\n') i -= 1; // the note brings its own line end
     o.truncate(i);
     o.add("\n[awl: the rest of this result is left out: the run's token budget (AWL_BUDGET_TOKENS) has room only for the final report.]");
 }
@@ -1825,6 +1826,15 @@ test "token budget: caps leave the final report's request, a result is cut to fi
     // what is left of it (escaped: two bytes each) and the report's note fit beside 1024 tokens of report
     const kept = std.mem.count(u8, o.items(), "\"");
     try std.testing.expect(promptEst(reportBytes() + kept * 2 + 400) + report_out <= budgetLeft() + 2 and kept > 10_000);
+    // wherever the cut lands, also just after a line: no blank line before the note
+    for (0..4) |n| {
+        o.reset();
+        for (0..n) |_| o.byte('x');
+        for (0..60000) |_| o.add("ab\n");
+        cutResult(&o, 1);
+        const at = std.mem.indexOf(u8, o.items(), "\n[awl: the rest").?;
+        try std.testing.expect(o.items()[at - 1] != '\n');
+    }
     seen_tokens = 0;
 
     token_use = .{ .input = 10_000 };
