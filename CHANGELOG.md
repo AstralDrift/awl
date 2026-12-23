@@ -21,6 +21,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
+  Its long lines are shown to their end, `v` shows the lines that did not fit, and a background agent's question about a
+  file shows the change too, not only the path.
 - Ubuntu 24.04: awl's sandbox is tested with Ubuntu's protection left on. It needs one set-up step, in the new
   [docs/ubuntu.md](docs/ubuntu.md). The docs no longer say to turn the protection off for the whole machine. If
   you did, load that page's profile, then turn the protection on again: remove `/etc/sysctl.d/60-awl-userns.conf`

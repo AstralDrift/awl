@@ -218,10 +218,9 @@
   `--full` a view scrolled up comes down to the question, and the question is asked again when the window
   changes size. The agents view shows a background agent's question the same way; when it does not fit, `y`
   opens it instead of allowing it (a `y` within half a second of that is no answer either), and PgUp/PgDn
-  move through it. What a
-  file change writes is not always shown whole: a change of a file, or a new one, shows up to half a screen of its diff and says how many rows
-  are not shown, a background agent's question only the path
-  (`awl log 1 --full` in another terminal shows the newest session's calls). Right-to-left letters are shown as they are; a
+  move through it. A question
+  about a file shows the change, long lines to their end. One with more lines than half a screen says how many more there
+  are, and `v` shows them. A background agent's question has all of the change under the path. Right-to-left letters are shown as they are; a
   terminal that reorders them can show a command's words out of order.
 - **Background agents** each run in a sandbox of their own. One gets the settings and the current mode
   (`auto` after `a`) of the awl that starts or continues it, but no allowed prefix and no network yes; no

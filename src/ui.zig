@@ -2230,6 +2230,7 @@ pub fn tool(name: []const u8, text: []const u8) void {
     @import("agents.zig").activity(name, summary);
     closeMessage();
     settleSaid(.remark);
+    asked_change.truncate(0);
     if (oneshot) {
         const w = @as(usize, sys.termCols()) -| (name.len + 4);
         print("{s}▸ {s}{s} ", .{ accent(), name, reset() });
@@ -2278,7 +2279,15 @@ fn callRow(b: []u8) ledger.Row {
 const Change = struct { facts: difft.Facts, new: bool, no: usize = 0, for_approval: bool = false };
 const difft = @import("diff.zig");
 var change: ?Change = null;
-var change_rows = Buf.init(8 << 20);
+var change_rows = Buf.init(64 << 20);
+pub var asked_change = Buf.init(64 << 20);
+
+pub fn askWhole() bool {
+    if (change == null or change.?.facts.hidden == 0) return false;
+    std.mem.swap(Buf, &change_rows, &asked_change);
+    change.?.facts.hidden = 0;
+    return true;
+}
 
 fn maxDiff(new: bool, asked: bool) usize {
     if (inFull()) return wide;
@@ -2287,7 +2296,7 @@ fn maxDiff(new: bool, asked: bool) usize {
 }
 
 pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) void {
-    if (oneshot) return;
+    if (oneshot and !asked) return;
     const was = old orelse "";
     const full = 1 << 20;
     var from: usize = 0;
@@ -2317,15 +2326,27 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         .context = if (inFull()) 3 else 1,
         .rows = maxDiff(old == null, asked),
         .cols = width(),
-        .whole = inFull(),
+        .whole = inFull() or for_approval,
         .fill = screen.on or capture != null or asked,
         .first = std.mem.count(u8, was[0..from], "\n") + 1,
         .color = color,
         .masked_file = if (for_approval) masked_file.items() else null,
     };
+    if (oneshot) {
+        o.rows = wide;
+        o.cols = wide;
+        o.color = false;
+        asked_change.truncate(0);
+        _ = difft.draw(&asked_change, a.items(), b.items(), o);
+        return;
+    }
     change_rows.truncate(0);
     var c = Change{ .facts = difft.draw(&change_rows, a.items(), b.items(), o), .new = old == null, .for_approval = for_approval };
-    if (c.facts.hidden > 0 and view != .compact and !for_approval) {
+    if (c.facts.hidden > 0 and for_approval) {
+        o.rows = wide;
+        asked_change.truncate(0);
+        _ = difft.draw(&asked_change, a.items(), b.items(), o);
+    } else if (c.facts.hidden > 0 and view != .compact) {
         o.rows = wide;
         var whole = Buf.init(16 << 20);
         defer whole.free();
@@ -3026,7 +3047,13 @@ fn askMake(q: *Question, w: usize) void {
     if (change) |c| if (change_rows.len > 0) {
         var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, change_rows.items(), "\n"), '\n');
         while (it.next()) |l| b.print("{s}▌{s}{s}\n", .{ sty(.you), reset(), if (std.mem.startsWith(u8, l, " ")) l[1..] else l });
-        if (c.facts.hidden > 0) b.print("{s}▌{s}    … {d} more row{s} not shown here{s}\n", .{ sty(.you), sty(.quiet), c.facts.hidden, if (c.facts.hidden == 1) "" else "s", reset() });
+        if (c.facts.hidden > 0) {
+            var y = Buf.init(4096);
+            defer y.free();
+            y.print("  … {d} more line{s}   ", .{ c.facts.hidden, if (c.facts.hidden == 1) "" else "s" });
+            addKey(&y, .{ "v", if (c.facts.hidden == 1) "show it" else "show them" }, .text);
+            askRow(b, y.items(), .you, .ask, w);
+        }
     };
     const h: usize = sys.termRows();
     const n = std.mem.count(u8, b.items(), "\n");

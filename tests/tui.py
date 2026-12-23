@@ -5245,7 +5245,19 @@ def approvals():
 
         big = "\n".join("new %d" % i for i in range(40))
         t = Term([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old", "new_string": big}}]}], args, (40, 100), {"g.txt": "old\n"})
-        check(tag + "a cut diff says how much is missing before the question", t.ask() and any("21 more rows not shown" in l for l in t.screen()), t.screen()[-8:])
+        check(tag + "a cut diff says how much is missing, and which key shows it", t.ask() and any(re.search("21 more lines +v +show them", l) for l in t.screen()), t.screen()[-8:])
+        t.send(b"v", 0.6)
+        seen = "\n".join(t.screen())
+        if t.full:
+            t.send(b"\x1b[5~", 0.3)
+            seen += "\n".join(t.screen())
+        check(tag + "v shows the whole change and answers nothing", all(re.search(r"\+ new %d\b" % i, seen) for i in range(40)) and "more lines" not in seen and open(os.path.join(t.d, "g.txt")).read() == "old\n", seen[-600:])
+        t.send(b"y", 0.6)
+        check(tag + "after v, y allows it", open(os.path.join(t.d, "g.txt")).read() == big + "\n", t.screen()[-8:])
+        t.close()
+
+        t = Term([{"tool_calls": [{"name": "edit", "arguments": {"path": "g.txt", "old_string": "old", "new_string": "new " + "z" * 150 + " hidden-tail"}}]}], args, (40, 60), {"g.txt": "old\n"})
+        check(tag + "a long line of a change is shown to its end", t.ask() and "hidden-tail" in "".join(re.sub("^\u258c +", "", l).strip() for l in t.screen()), t.screen()[-12:])
         t.close()
 
         edit = {"tool_calls": [{"name": "edit", "arguments": {"path": "AGENTS.md", "old_string": "a", "new_string": "b"}}]}
@@ -5347,6 +5359,16 @@ def approvals():
                 time.sleep(0.05)
             return what in live().get("ask", "")
         return t, p, live, asks
+
+    t = Term([{"tool_calls": [{"name": "write", "arguments": {"path": "n.txt", "content": "first\n" + "w" * 90 + " last-word\n"}}]}, {"content": "over"}], (), (40, 120))
+    p = subprocess.Popen([AWL, "--bg", "-p", "bg task"], cwd=t.d, env=t.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.2)
+    t.send(b"\x1b[D", 1.0)
+    got = t.shown()
+    check("approve a background agent: a question about a file shows what it writes", re.search(r"change a file: write \S*n\.txt\n +1 +first\n +2 +w{90} last-word", got) is not None, got)
+    t.close()
+    p.kill()
+    p.wait()
 
     ran = lambda t, n: os.path.exists(os.path.join(t.d, n))
     for args in ((), ("--full",)):

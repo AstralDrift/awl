@@ -582,7 +582,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const content = p.content.v;
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
         if (outside(path, out)) return r;
-        const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
+        const was: ?Map = if (ui.oneshot and !showsBefore(path)) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
         if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
         if (try guarded(name, path, out)) return r;

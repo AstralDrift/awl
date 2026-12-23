@@ -296,6 +296,8 @@ pub fn bgAsk() tools.Answer {
     _ = putSidecar(session.path, ".answer", ""); // a second y to the last question is no answer to this one
     ask_mem.reset();
     ask_mem.print("{s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text });
+    const shown_change = std.mem.trimEnd(u8, @import("ui.zig").asked_change.items(), "\n");
+    if (shown_change.len > 0) ask_mem.print("\n{s}", .{shown_change});
     now_ask = ask_mem.items();
     set(.waiting);
     var lb: [300]u8 = undefined;

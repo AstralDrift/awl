@@ -923,6 +923,9 @@ fn askUser() tools.Answer {
             'n', 'N' => {
                 return .no;
             },
+            'v', 'V' => if (ui.askWhole()) {
+                size = null;
+            },
             'p', 'P' => if (pre.len > 0) {
                 tools.allowPrefix(pre);
                 ui.answered();
