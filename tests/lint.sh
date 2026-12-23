@@ -90,7 +90,7 @@ NAMES = {
 ANY = {  # after any name: nothing else is called this
     "connect": r"\bhttp\.Client\b",
     "run": r"\bprocess\.(?:spawn\w*|replace\w*|run)\b",
-    "write": r"\.\s*(?:%s)\b" % (r"renameAbsolute renamePreserve createFile\w* createDir\w* deleteFile\w* deleteDir\w* deleteTree\w* writeFile copyFile\w* symLink\w* hardLink".replace(" ", "|"))
+    "write": r"\.\s*(?:%s)\b" % (r"renameAbsolute renamePreserve createFile\w* createDir\w* deleteFile\w* deleteDir\w* deleteTree\w* writeFile copyFile\w* symLink\w* hardLink updateFile setLength".replace(" ", "|"))
     + r"|\.ACCMODE\s*=(?!=)\s*(?!\s|\.RDONLY\b)|\.(?:CREAT|TRUNC|APPEND|TMPFILE)\s*=(?!=)|\.(?:write_only|read_write)\b",
 }
 RAW = {"connect": "", "run": "", "write": "|open|openat|truncate"}  # by number, the flags are not readable
@@ -106,10 +106,10 @@ for f in sorted(glob.glob("src/**/*.zig", recursive=True)):
     t = re.sub(r'^( *)test(?: ""| \w+)? \{\n.*?^\1\}', lambda m: "\n" * m[0].count("\n"), t, flags=re.S | re.M)
     for kind, files in LISTS.items():
         names = NAMES[kind].replace(" ", "|")
-        hits = list(re.finditer(r"\b(?:%s|http|tls|posix|net|fs)(?:\n *)?\.\s*(?:%s)\b|\bsyscall\d\(\s*\.(?:%s%s)\b|%s" % (low, names, names, RAW[kind], ANY[kind]), t))
+        hits = list(re.finditer(r"\b(?:%s|http|tls|posix|net|fs)(?:\n *)?\.\s*(?:%s)\b|\bsyscall\d\(\s*(?:[\w.]*\bSYS)?\.(?:%s%s)\b|\.\s*(?:%s)\((?:%s,)?\s*(?:\w+\.)?io\b|%s" % (low, names, names, RAW[kind], names, nested, ANY[kind]), t))
         if kind == "write":
             hits += re.finditer(r"\b(?:%s)\.(?:create\(|open(?:at)?\b(?!\())" % low, t)
-            for m in re.finditer(r"\b(?:%s)\.open(?:at)?\(%s,\s*(?!\.\{)(@?[\w.]+(?:\(%s\))?),\s*(?:\w+|@\w+\(%s\)),?\s*\)" % (low, nested, nested, nested), t):
+            for m in re.finditer(r"\b(?:%s)\.open(?:at)?\(%s,\s*(?!\.\{)(@?[\w.]+(?:\(%s\))?),\s*(?:@?[\w.]+(?:\(%s\))?),?\s*\)" % (low, nested, nested, nested), t):
                 if not re.search(r"\b(?:const|var) %s\b[^;]*\{[^;]*;" % re.escape(m[1]), t):
                     hits.append(m)
         if name in files.split():

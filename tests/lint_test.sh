@@ -125,6 +125,10 @@ fires_effect "flags that lint cannot read" 'sys.open("x", @bitCast(p.*), 0) catc
 fires_effect "flags from a function" 'sys.open("x", flags(p), @intCast(p[0])) catch 0' "writes, creates, renames or deletes a file"
 fires_effect "the standard library's web client" 'std.http.Client{ .allocator = undefined }' "opens a network connection"
 fires_effect "the standard library's program start" 'std.process.spawnPath(p)' "starts a program"
+fires_effect "a connection by a method of the standard library" 'p.connect(io, .{ .mode = .stream })' "opens a network connection"
+fires_effect "a rename by a method of the standard library" 'p.rename("a", p, "b", io)' "writes, creates, renames or deletes a file"
+fires_effect "a mode from a function" 'sys.open("x", @bitCast(p.*), mode(p)) catch 0' "writes, creates, renames or deletes a file"
+fires_effect "a system call by its full name" 'linux.syscall3(linux.SYS.connect, 0, 0, 0)' "opens a network connection"
 fires_effect "a call by its number" 'linux.syscall1(.creat, 0)' "writes, creates, renames or deletes a file"
 
 sed -i 's/^    "run": "/&jint /' tests/lint.sh
