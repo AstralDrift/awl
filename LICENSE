@@ -4,9 +4,14 @@ Copyright (c) 2026 AstralDrift
 
 This license is based on the No Anthropic License v1.0, which is based on
 the Apache License, Version 2.0. It is neither of them, and it is not an
-open source license. It requires credit to AstralDrift (Section 10), and
-Anthropic may not use the Work in any way (Section 11). Everyone else may
-use it, also together with Anthropic's products.
+open source license. In short:
+
+   - Individuals may use the Work for anything.
+   - Companies may use it only with explicit written permission from
+     AstralDrift (Section 11).
+   - AI Labs, Anthropic among them, may not use it, train on it or have
+     others do so without that permission (Section 11).
+   - Everyone credits AstralDrift (Section 10).
 
    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
@@ -26,8 +31,30 @@ use it, also together with Anthropic's products.
       otherwise, or (ii) ownership of fifty percent (50%) or more of the
       outstanding shares, or (iii) beneficial ownership of such entity.
 
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
+      "Individual" shall mean a natural person who acts for himself or
+      herself, for any purpose, including paid work done in his or her own
+      name. A person who uses the Work in the course of work for a Company
+      uses it for that Company.
+
+      "Company" shall mean any Legal Entity or organization that is not an
+      Individual, whether or not it is run for profit, together with the
+      people who act for it.
+
+      "AI Lab" shall mean any Company or person that develops, trains or
+      offers artificial intelligence models, and every entity that
+      controls it, is controlled by it or is under common control with it,
+      and their successors. Anthropic, PBC is an AI Lab. An Individual who
+      trains or adapts models only for himself or herself is not.
+
+      "Written Permission" shall mean explicit permission in writing from
+      AstralDrift that names the Company or AI Lab and the use that is
+      allowed. Silence, a reply that does not grant it, a purchase of
+      another product, or a contribution to the Work is not Written
+      Permission.
+
+      "You" (or "Your") shall mean an Individual, or a Company or AI Lab
+      within its Written Permission, exercising permissions granted by
+      this License.
 
       "Source" form shall mean the preferred form for making modifications,
       including but not limited to software source code, documentation
@@ -214,47 +241,48 @@ use it, also together with Anthropic's products.
       not repeat the credit in Outputs. Do not imply that AstralDrift
       endorses You.
 
-   11. Anthropic restrictions.
+   11. Companies and AI Labs.
 
-      "Anthropic" means Anthropic, PBC, every entity that directly or
-      indirectly controls it, is controlled by it or is under common
-      control with it, and their successors. "Anthropic Products" means
-      any present or future model, product, or service developed or
-      offered by Anthropic, including Claude, Claude Code and the Claude
-      API, regardless of branding or whether accessed directly or through
-      a third party.
+      (a) Individuals need no permission beyond this License. They may use
+          the Work for any purpose, except for a Company or an AI Lab that
+          has no Written Permission.
 
-      (a) No permission of any kind is granted to Anthropic under this
-          License. Anthropic may not, for any purpose, commercial or not,
-          internal or external:
+      (b) No permission is granted to a Company under this License without
+          Written Permission. Without it, a Company may not use, run,
+          copy, modify, host, sell or distribute the Work or any
+          Derivative Work, inside the Company or outside it, also not to
+          try it out.
 
-          (i) use, run, copy, modify, host, sell or distribute the Work
-              or any Derivative Work;
+      (c) No permission is granted to an AI Lab under this License without
+          Written Permission. Without it, paragraph (b) applies to an AI
+          Lab, and it also may not:
 
-         (ii) use the Work, any Derivative Work, or Outputs to train,
+          (i) use the Work, any Derivative Work, or Outputs to train,
               fine-tune, distill into, evaluate, benchmark, develop, or
               otherwise improve any model, product or service, or include
               them in a dataset for these purposes; or
 
-        (iii) include the Work or any Derivative Work, in whole or in
-              part, in any Anthropic Product or build one on it.
+         (ii) include the Work or any Derivative Work, in whole or in
+              part, in any model, product or service, or build one on it.
 
-      (b) Nobody may do for Anthropic what paragraph (a) forbids Anthropic
-          to do. This binds everyone who receives the Work, including
-          contractors, suppliers, partners and anyone paid or asked by
-          Anthropic, and it applies whether it is done directly, through
-          another party, through a service or through a Derivative Work.
-          You may not grant Anthropic any right to the Work or to a
-          Derivative Work.
+      (d) Nobody may do for a Company or an AI Lab what it may not do
+          itself. This binds everyone who receives the Work, including
+          employees, contractors, suppliers and partners, and it applies
+          whether it is done directly, through another party, through a
+          service or through a Derivative Work. Only AstralDrift can give
+          Written Permission.
 
-      (c) Everyone other than Anthropic may use the Work together with
-          Anthropic Products for their own purposes: for example, run the
-          Work with a Claude model, or work on the Work with Claude Code.
-          That is not a use for Anthropic. It gives Anthropic no
-          permission either: when the Work, a Derivative Work or Outputs
-          reach Anthropic in this way or any other, Anthropic may process
-          them only to provide the service that the user asked for, and
-          paragraph (a) applies to everything else.
+      (e) An Individual may use the Work together with any Company's or AI
+          Lab's products and services, for example run it with a hosted
+          model, work on it with an AI coding tool, or keep a copy on a
+          code hosting site. The provider needs no Written Permission to
+          store, send and process what is needed for the service that the
+          Individual asked for. It gets no other right: paragraphs (b) and
+          (c) apply to everything else, training included.
+
+      To ask for Written Permission, open an issue at
+      https://github.com/AstralDrift/awl/issues. An issue is a request and
+      not a permission.
 
       Sections 10 and 11 apply to the Work even when it is included in a
       larger work. This License does not limit rights independently
