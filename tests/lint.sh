@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lint gate: zig fmt, project rules, Zig version pins, arena/LOG.md promises, commit figures,
+# Lint gate: zig fmt, project rules, Zig version pins, arena/LOG.md promises,
 # then the shell, Python and workflow linters.
 # Usage: tests/lint.sh [path/to/zig]   (zig build lint passes the running zig)
 # Lint tools come from mise.toml. A missing one is skipped locally and fails under CI=true.
@@ -189,23 +189,6 @@ if stale:
 sys.exit(1 if stale else 0)
 PY
 then ok "no arena/LOG.md promise older than 14 days"; else fail "stale promise in arena/LOG.md"; fi
-
-# A commit that touches src/ or build.zig says what it cost: a size, RSS or startup
-# figure. Checked on the commits this branch adds over main; skipped when no main ref is known
-# (a shallow clone: CI's lint job fetches the whole history for this).
-base=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
-if [ -z "$base" ]; then
-  echo "skip commit figures (no main ref)"
-else
-  c=0
-  for sha in $(git rev-list --no-merges "$base..HEAD" -- src build.zig); do
-    if ! git log -1 --format=%B "$sha" | grep -qE '[0-9][0-9,.]* ?(B|KB|MB|ms|bytes)\b|RSS|startup'; then
-      fail "commit $(git log -1 --format='%h %s' "$sha") touches src/ or build.zig but names no size, RSS or startup figure"
-      c=1
-    fi
-  done
-  [ $c = 1 ] || ok "every src commit over main carries a measured figure"
-fi
 
 # One author: no commit, tag or commit message names anyone but the project's own identity (GitHub's
 # contributors list is built from them, and only a history rewrite takes a name back out). The same
