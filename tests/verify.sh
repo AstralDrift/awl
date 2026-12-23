@@ -1,6 +1,6 @@
 #!/bin/bash
 # The proof for a change: runs the suites the changed files call for, one at a time, and prints
-# one result line per suite plus the size / startup / RSS figures a src commit message needs.
+# one result line per suite plus the size / startup / RSS figures.
 # Usage: tests/verify.sh          the suites for what this branch changed over main (uncommitted too)
 #        tests/verify.sh --all    every suite, the lint self-test too (not CI's arena/test_night.sh)
 # One at a time on purpose: the end-to-end and TUI checks time Ctrl-C and startup, and two suites
