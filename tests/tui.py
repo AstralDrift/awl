@@ -2382,6 +2382,9 @@ def think_levels():
             os.write(f, b"/think\r")
             pump(b"Ctrl-O cycles", 5)
             check("/think: names the current view", "thinking off" in strip(got[0]), strip(got[0])[-200:])
+            end = time.time() + 5  # the status line is drawn after the command's answer
+            while "view normal · thinking off" not in strip(got[0]) and time.time() < end:
+                pump(b"never", 0.05)
             check("AWL_THINK_VIEW: the status line names a thinking view that is not the view's own", "view normal · thinking off" in strip(got[0]), strip(got[0])[-300:])
         else:
             check("think Ctrl-O: peek turns to full mid-thought, and the whole thought is printed", set(first.split()) <= shown, sorted(set(first.split()) - shown)[:8])
