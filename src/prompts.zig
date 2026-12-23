@@ -33,7 +33,7 @@ fn dirs(root: []const u8, b1: []u8, b2: []u8) [2][]const u8 {
     // A repository's prompt files are text a stranger wrote, and one can replace /review: they
     // load only in a trusted folder, as its skills do (main.zig decides).
     const p = if (skills.project_trusted) (std.fmt.bufPrint(b1, "{s}/.agents/prompts", .{root}) catch "") else "";
-    const u = if (sys.getenv("XDG_CONFIG_HOME")) |x| (std.fmt.bufPrint(b2, "{s}/awl/prompts", .{x}) catch "") else if (sys.getenv("HOME")) |h| (std.fmt.bufPrint(b2, "{s}/.config/awl/prompts", .{h}) catch "") else "";
+    const u = sys.configPath(b2, "awl/prompts");
     return .{ p, u };
 }
 

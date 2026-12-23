@@ -303,8 +303,7 @@ fn setup(state: []const u8) void {
     // the user's global ignore file, which core.excludesFile replaces
     var gb: [65536]u8 = undefined;
     var ib: [600]u8 = undefined;
-    const xdg = sys.getenv("XDG_CONFIG_HOME");
-    const ign = if (xdg) |x| std.fmt.bufPrint(&ib, "{s}/git/ignore", .{x}) catch "" else std.fmt.bufPrint(&ib, "{s}/.config/git/ignore", .{sys.getenv("HOME") orelse "/nonexistent"}) catch "";
+    const ign = sys.configPath(&ib, "git/ignore");
     const user_ign = sys.readFile(ign, &gb) catch gb[0..0];
     if (!writeFile(own(&qb, "exclude"), user_ign, false)) return;
     // AWL_SANDBOX_HIDE: never read into the shadow repository (an empty file or folder in the sandbox)

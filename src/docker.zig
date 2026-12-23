@@ -1194,7 +1194,8 @@ test "docker: prepare refuses the other architecture's image that `docker image 
     sandbox.enforce = true;
     config = .{ .image = "img:1" };
     prepared = false;
-    const state = try std.fmt.bufPrint(&sb, "/tmp/awl-test-{d}", .{linux.getpid()});
+    const state = try std.fmt.bufPrint(&sb, "/tmp/awl-test-docker-{d}", .{linux.getpid()});
+    defer std.Io.Dir.cwd().deleteTree(t.io, state) catch {}; // it holds a copy of this program
     sys.envp = &.{"DOCKER_HOST=unix:///nowhere.sock"};
     const why = prepare(state) orelse return error.NotRefused;
     if (std.mem.indexOf(u8, why, "the image img:1 is for riscv64 and this machine is ") == null) try t.expectEqualStrings("the image img:1 is for riscv64", why);

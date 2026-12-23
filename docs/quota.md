@@ -88,6 +88,9 @@ A refusal from VPC Service Controls is named as one: the fix is your organizatio
 
     awl quota [doctor] [--window 24h|7d|30d] [--user EMAIL] [--json]
 
+Run it in a folder that does not hold the accounts file: in your home folder, `~/.config/awl/accounts.json` counts
+as part of the project, where commands could write, and is not read ([safety.md](safety.md)).
+
 `--json` prints one JSON object (`{"gcp":{"project":…,"window":…,"tokens":{…},"days":[…],
 "models":[…],"quotas":[…],"throttled":{…},"errors":[…]}}`). Exit status: 0, or 1 when a part could
 not be read, 2 for bad arguments or no account.

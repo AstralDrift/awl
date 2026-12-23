@@ -9,8 +9,8 @@ killed), fetch (a URL as text, saved to a file under /tmp; the same network rule
 Antigravity's agy CLI is installed ([agy.md](agy.md)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
-where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the release build is
-838 KB for x86_64 and 772 KB for aarch64).
+where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the v0.4.3 release is
+1,164 KB for x86_64 and 1,013 KB for aarch64).
 
 When a normal reply ends the run, awl reports how many items remain open on the
 last checklist the model set during that run. A headless run also warns if it
@@ -122,9 +122,10 @@ still make part of a key waits: the last run of letters and digits of an unfinis
 in 48 or more characters of base64, until another line follows them. So a long base64 dump
 does not show live, nor do lines that hold only a hash until another kind of line comes, nor may an unfinished line of tens of KB before it ends.
 
-- On start awl shows the model and its context window, the mode, the folder and git branch, how
-  many AGENTS.md files and skills it loaded, whether commands are sandboxed, and the last
-  conversation held in this folder.
+- On start awl shows its version, the model, and the last conversation held in this folder or two
+  hints. It adds a line when the project's AGENTS.md was loaded or commands are not sandboxed. In a
+  terminal of at least 28 rows an owl comes first; a key press ends its animation (`AWL_WELCOME=off`
+  leaves it out).
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
   the context reset), the mode, the view, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one line: model, time, steps, files changed, context use and awl's own
