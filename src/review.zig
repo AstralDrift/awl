@@ -8,6 +8,8 @@ const plan = @import("plan.zig");
 const linux = std.os.linux;
 const fmtTokens = @import("agent.zig").fmtTokens;
 const eq = std.mem.eql;
+const ran = log.didRun;
+const changes = log.changes;
 
 pub const View = enum { calls, thoughts, files, instructions, review };
 
@@ -23,6 +25,7 @@ pub fn render(o: *Buf, text: []const u8, what: View, opts: log.Opts, json: bool)
     if (!json and what == .thoughts and !out.narrow()) out.head("time         #  tokens  thought");
     while (rd.next()) |e| {
         st.add(&e, w.a);
+        w.torn = rd.torn;
         w.add(&e, &st);
         if (what == .thoughts and e.kind == .reply and e.reasoning.len > 0) {
             w.thoughts += 1;
@@ -114,7 +117,6 @@ const Call = struct {
     over: enum { no, exited, stopped } = .no,
     code: u32 = 0,
     until: usize = 0,
-    behind: bool = false,
     read: Reading = .whole,
     before: []const u8 = "",
     after: []const u8 = "",
@@ -123,7 +125,7 @@ const Call = struct {
     resent: usize = 0,
 };
 var none = Call{};
-const File = struct { path: []const u8, changes: usize = 0, unsure: usize = 0, writes: usize = 0, first: *Call, last: *Call };
+const File = struct { path: []const u8, changes: usize = 0, unsure: usize = 0, writes: usize = 0, first: *Call, last: *Call, after: After = .{} };
 
 const label_width = 16;
 
@@ -135,7 +137,7 @@ fn fate(c: *const Call) Fate {
     const z = c.status;
     if (c.over == .stopped) return .stopped;
     const fine: Fate = if (c.read == .unread) .unknown else .ok;
-    if (c.over == .exited) return if (c.code == 0) fine else .failed;
+    if (c.over == .exited) return if (c.code == 0) fine else if (!c.agent and log.bySignal(c.code)) .stopped else .failed;
     if (eq(u8, z, "timeout")) return .timed_out;
     if (c.job != null or eq(u8, z, "background")) return .no_end;
     if (eq(u8, z, "ok")) return fine;
@@ -157,17 +159,18 @@ const Tally = struct {
     n: usize = 0,
     of: std.enums.EnumArray(Fate, usize) = .initFill(0),
     ok_part: usize = 0,
-    behind: usize = 0,
 
     fn add(t: *Tally, c: *const Call) void {
         const f = fate(c);
         t.n += 1;
         t.of.getPtr(f).* += 1;
         if (f == .ok and c.read == .part) t.ok_part += 1;
-        if (f == .no_result and c.behind) t.behind += 1;
     }
     fn clean(t: *const Tally) bool {
         return t.of.get(.ok) == t.n and t.ok_part == 0;
+    }
+    fn known(t: *const Tally) usize {
+        return t.n - t.of.get(.no_result);
     }
 };
 
@@ -272,7 +275,8 @@ const Work = struct {
     cmds: std.ArrayList(*Call) = .empty,
     files: std.ArrayList(File) = .empty,
     file_at: std.StringHashMapUnmanaged(usize) = .empty,
-    failing: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty,
+    failing: usize = 0,
+    fail: *Call = &none,
     others: Tally = .{},
     other: *Call = &none,
     opened: std.ArrayList(*Call) = .empty,
@@ -304,12 +308,15 @@ const Work = struct {
     outsider: *Call = &none,
     steps_of: []const u8 = "",
     torn: usize = 0,
+    torn_at_end: usize = 0,
+    bare: usize = 0,
+    uncounted: bool = false,
+    unlogged: bool = false,
     rewound: bool = false,
     broken: bool = false,
     typed: usize = 0,
     undone: usize = 0,
     undone_at: usize = 0,
-    terminal: bool = false,
     outcome: []const u8 = "",
     outcome_error: []const u8 = "",
     dropped: usize = 0,
@@ -317,11 +324,10 @@ const Work = struct {
     fn add(w: *Work, e: *const log.Event, st: *const log.Stats) void {
         switch (e.kind) {
             .session => w.cwd = e.rec.str("cwd"),
-            .prompt => if (w.old() and !eq(u8, e.rec.str("by"), "awl")) {
-                w.typed += std.mem.count(u8, e.text, "[The user ran `");
-                const n = std.mem.count(u8, e.text, "[The user ran /undo.");
-                if (n > 0) w.tookBack(n);
-            },
+            .prompt => if (w.starts.items.len == 0) {
+                w.unlogged = true;
+                w.fromText(e.text);
+            } else if (w.old() and !eq(u8, e.rec.str("by"), "awl")) w.fromText(e.text),
             .job => if (!w.jobs.ended(w.a, e.rec, w.n)) {
                 w.dropped += 1;
             },
@@ -335,10 +341,10 @@ const Work = struct {
                 w.jobs = .{};
                 w.broken = w.broken or st.was_open;
                 w.rewound = w.rewound or eq(u8, e.rec.str("how"), "rewind");
-                w.terminal = eq(u8, e.rec.str("ui"), "tui");
                 const raw = e.rec.raw;
                 const key = ",\"instructions\":[";
                 const at = std.mem.indexOf(u8, raw, key);
+                w.unlogged = w.unlogged or (at == null and eq(u8, e.rec.str("ui"), "tui"));
                 w.starts.append(w.a, .{ .t = e.t, .stamp = e.rec.str("t"), .given = if (at) |i| raw[i + key.len ..] else null }) catch {
                     w.dropped += 1;
                 };
@@ -353,6 +359,8 @@ const Work = struct {
             },
             .reply, .request => {
                 if (e.kind == .reply) w.replies += 1;
+                w.bare += @intFromBool(e.rec.raw.len == 0);
+                w.uncounted = w.uncounted or e.rec.num("in") == null;
                 const x = if (e.rec.opt("error")) |err| (if (eq(u8, err, "Cancel")) return else &w.requests) else if (eq(u8, e.rec.str("purpose"), "summary")) &w.summaries else return;
                 x.n += 1;
                 x.ms += e.rec.num("ms") orelse 0;
@@ -361,6 +369,7 @@ const Work = struct {
             .tool => w.tool(e),
             .end => {
                 w.broken = false;
+                w.torn_at_end = w.torn;
                 w.outcome = e.rec.str("outcome");
                 w.outcome_error = e.rec.str("error");
             },
@@ -371,6 +380,12 @@ const Work = struct {
     fn old(w: *const Work) bool {
         const all = w.starts.items;
         return all.len == 0 or all[all.len - 1].given == null;
+    }
+
+    fn fromText(w: *Work, text: []const u8) void {
+        w.typed += std.mem.count(u8, text, "[The user ran `");
+        const n = std.mem.count(u8, text, "[The user ran /undo.");
+        if (n > 0) w.tookBack(n);
     }
 
     fn tookBack(w: *Work, n: usize) void {
@@ -389,10 +404,19 @@ const Work = struct {
             w.all.add(c);
             const f = fate(c);
             w.lasts.set(f, c);
-            const key = std.hash.Wyhash.hash(0, std.mem.trim(u8, c.what, " \r\n\t"));
-            if (f == .failed or f == .timed_out) w.failing.put(w.a, key, c) catch {
+        }
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var i = w.cmds.items.len;
+        while (i > 0) {
+            i -= 1;
+            const c = w.cmds.items[i];
+            const first = seen.getOrPut(w.a, std.mem.trim(u8, c.what, " \r\n\t")) catch {
                 w.dropped += 1;
-            } else if (f == .ok and c.read == .whole) _ = w.failing.swapRemove(key);
+                continue;
+            };
+            if (first.found_existing or (fate(c) != .failed and fate(c) != .timed_out)) continue;
+            if (w.failing == 0) w.fail = c;
+            w.failing += 1;
         }
         for (w.list.items) |c| if (eq(u8, c.tool, "agent") and ran(c.status)) if (c.agent or !std.mem.startsWith(u8, c.what, "{")) {
             w.agents.add(c);
@@ -404,6 +428,10 @@ const Work = struct {
             w.others.add(c);
             if (fate(c) == .failed) w.other = c;
         };
+    }
+
+    fn byCommands(w: *const Work) File {
+        return .{ .path = "", .changes = w.changers, .first = w.changer1, .last = w.changer, .after = after(w, @max(w.changer.n, w.undone_at)) };
     }
 
     fn letGo(w: *Work) void {
@@ -429,7 +457,6 @@ const Work = struct {
         w.held.append(w.a, c) catch {
             w.dropped += 1;
         };
-        c.behind = eq(u8, c.status, "unfinished") and eq(u8, w.last.status, "unfinished") and w.last.from == c.from;
         w.n += 1;
         w.asked = 0;
         w.last = c;
@@ -510,10 +537,6 @@ const Work = struct {
         r.sig = sig;
     }
 };
-
-fn changes(tool: []const u8) bool {
-    return eq(u8, tool, "write") or eq(u8, tool, "edit");
-}
 
 fn known(tool: []const u8) bool {
     for ([_][]const u8{ "read", "write", "edit", "bash", "fetch", "todo", "agent", "advisor", "quota", "grep", "find", "" }) |t| if (eq(u8, tool, t)) return true;
@@ -782,10 +805,6 @@ fn expands(x: []const u8) bool {
     return false;
 }
 
-fn ran(z: []const u8) bool {
-    return !oneOf(z, "refused declined invalid unknown skipped cut");
-}
-
 fn result(t: []const u8) []const u8 {
     const i = std.mem.lastIndexOfScalar(u8, t, '\n') orelse return t;
     return if (std.mem.startsWith(u8, t[i + 1 ..], "[time ")) t[0..i] else t;
@@ -862,6 +881,19 @@ const Given = struct {
     }
 };
 
+const Line = enum { ended, failed_last, files_changed, ran_after, not_proof, failed, not_shown, work, tokens };
+const line_names = std.enums.EnumArray(Line, []const u8).init(.{
+    .ended = "Ended",
+    .failed_last = "Failed last",
+    .files_changed = "Files changed",
+    .ran_after = "Ran after that",
+    .not_proof = "",
+    .failed = "Failed",
+    .not_shown = "Not shown",
+    .work = "Work",
+    .tokens = "Tokens",
+});
+
 const Sent = enum { sent, out, unknown };
 fn wasSent(g: log.Rec) Sent {
     const z = g.str("state");
@@ -870,15 +902,123 @@ fn wasSent(g: log.Rec) Sent {
 
 const After = struct { t: Tally = .{}, last: ?*const Call = null, named: ?*const Call = null };
 
-fn after(w: *const Work, n: usize, path: []const u8) After {
-    var r = After{};
-    for (w.cmds.items) |c| {
-        if (c.n <= n) continue;
-        r.t.add(c);
-        r.last = c;
-        if (mentions(c.what, path)) r.named = c;
+const Sweep = struct {
+    left: []const *Call,
+    r: After = .{},
+
+    fn back(s: *Sweep, n: usize) After {
+        while (s.left.len > 0 and s.left[s.left.len - 1].n > n) : (s.left.len -= 1) {
+            const c = s.left[s.left.len - 1];
+            if (s.r.last == null) s.r.last = c;
+            s.r.t.add(c);
+        }
+        return s.r;
     }
-    return r;
+};
+
+fn after(w: *const Work, n: usize) After {
+    var s = Sweep{ .left = w.cmds.items };
+    return s.back(n);
+}
+
+fn afterEach(w: *Work) void {
+    var s = Sweep{ .left = w.cmds.items };
+    var naming = Naming{ .a = w.a };
+    for (w.files.items) |*f| naming.want(f.path);
+    var i = w.cmds.items.len;
+    while (i > 0 and naming.open > 0) {
+        i -= 1;
+        naming.in(w.cmds.items[i]);
+    }
+    w.dropped += naming.lost;
+    for (w.files.items) |*f| {
+        const n = since(w, f);
+        f.after = s.back(n);
+        if (naming.last(f.path)) |c| if (c.n > n) {
+            f.after.named = c;
+        };
+    }
+}
+
+const Naming = struct {
+    a: std.mem.Allocator,
+    names: std.StringHashMapUnmanaged(?*const Call) = .empty,
+    parts: std.StringHashMapUnmanaged(Part) = .empty,
+    open: usize = 0,
+    lost: usize = 0,
+
+    const Part = struct { names: std.ArrayList([]const u8) = .empty, seen: ?*const Call = null };
+
+    fn wordAt(t: []const u8, from: usize) ?[2]usize {
+        var i = from;
+        while (i < t.len and !wordByte(t[i])) i += 1;
+        const start = i;
+        while (i < t.len and wordByte(t[i])) i += 1;
+        return if (i > start) .{ start, i } else null;
+    }
+
+    fn part(name: []const u8) []const u8 {
+        var best: []const u8 = "";
+        var i: usize = 0;
+        while (wordAt(name, i)) |x| : (i = x[1]) {
+            if (x[1] - x[0] > best.len) best = name[x[0]..x[1]];
+        }
+        return best;
+    }
+
+    fn want(k: *Naming, path: []const u8) void {
+        const name = std.fs.path.basename(path);
+        const key = part(name);
+        if (key.len == 0 or name.len > 255) return;
+        const e = k.names.getOrPut(k.a, name) catch {
+            k.lost += 1;
+            return;
+        };
+        if (e.found_existing) return;
+        e.value_ptr.* = null;
+        const p = k.parts.getOrPutValue(k.a, key, .{}) catch {
+            k.lost += 1;
+            return;
+        };
+        p.value_ptr.names.append(k.a, name) catch {
+            k.lost += 1;
+            return;
+        };
+        k.open += 1;
+    }
+
+    fn in(k: *Naming, c: *const Call) void {
+        var i: usize = 0;
+        while (wordAt(c.what, i)) |x| : (i = x[1]) {
+            const word = c.what[x[0]..x[1]];
+            k.look(word, c);
+            if (word[word.len - 1] == '.') k.look(word[0 .. word.len - 1], c);
+        }
+    }
+
+    fn look(k: *Naming, word: []const u8, c: *const Call) void {
+        const p = k.parts.getPtr(word) orelse return;
+        if (p.seen == c) return;
+        p.seen = c;
+        var j: usize = 0;
+        while (j < p.names.items.len) {
+            if (!mentions(c.what, p.names.items[j])) {
+                j += 1;
+                continue;
+            }
+            k.names.getPtr(p.names.swapRemove(j)).?.* = c;
+            k.open -= 1;
+        }
+        if (p.names.items.len == 0) _ = k.parts.remove(word);
+    }
+
+    fn last(k: *const Naming, path: []const u8) ?*const Call {
+        return k.names.get(std.fs.path.basename(path)) orelse null;
+    }
+};
+
+fn since(w: *const Work, f: *const File) usize {
+    return @max(f.last.n, w.undone_at);
 }
 
 fn filesThen(w: *const Work, c: *const Call) []const u8 {
@@ -1010,15 +1150,11 @@ const Out = struct {
         return if (last_part.len == 1) cat(room(), h, last_part) else cat(room(), last_part, h);
     }
 
-    fn stars(p: *Out, w: *const Work) void {
+    fn footnotes(p: *Out, mark: []const u8) void {
         if (p.json) return;
-        if (p.starred) p.o.add("* the exit code may be only a part's (a pipe, several commands, a nested one)\n");
-        p.unsaid(w);
-    }
-
-    fn unsaid(p: *Out, w: *const Work) void {
+        if (p.starred) put(p.o, &.{ mark, " the exit code may be only a part's (a pipe, several commands, a nested one)\n" });
         if (p.unread) p.o.add("exit 0?: awl cannot read this command (eval, source, a variable, text given to a program), so it may hide a failure\n");
-        if (p.lost) put(p.o, &.{ "no result: the call was started", if (w.terminal) " (or waited for your answer)" else "", " and nothing says how it ended; it may have had effects. One right after another such call may not have started\n" });
+        if (p.lost) p.o.add("no result: nothing says whether the call ran or how it ended; it may have had effects\n");
         if (p.adrift) p.o.add("no end: it ran in the background, and how it ended is not recorded\n");
     }
 
@@ -1077,6 +1213,9 @@ const Out = struct {
     }
     fn callFields(p: *Out, c: *const Call) void {
         p.num("n", c.n);
+        p.afterNumber(c);
+    }
+    fn afterNumber(p: *Out, c: *const Call) void {
         p.stamp("t", c.stamp);
         p.num("ms", c.ms);
         if (c.asked > 0) p.num("asked_ms", c.asked);
@@ -1097,7 +1236,6 @@ const Out = struct {
                 },
             }
         }
-        if (c.behind) p.o.add(",\"may_not_have_started\":true");
         p.str("what", c.what);
     }
     fn jcall(p: *Out, kind: []const u8, c: *const Call) void {
@@ -1112,7 +1250,7 @@ const Out = struct {
             if (!p.narrow()) p.head("time         #   took tool   result    what");
         }
         for (w.list.items) |c| p.call(c);
-        p.stars(w);
+        p.footnotes("*");
     }
 
     fn call(p: *Out, c: *const Call) void {
@@ -1215,17 +1353,17 @@ const Out = struct {
         if (unsure) o.add("?: how a write or edit ended is not recorded, so the file may have changed\n");
         if (w.undone > 0) put(o, &.{ "you took changes back with /undo, ", digits(w.undone), "x: which of these is not said\n" });
         if (w.typed > 0) put(o, &.{ "what ", count(w.typed, "command"), " you ran yourself changed is not recorded\n" });
-        p.byCommands(w);
+        p.compared(w, "");
         if (w.outside > 0) put(o, &.{ "what ", count(w.outside, "call"), " of other tools (", w.outsider.tool, ") changed is not recorded\n" });
     }
 
-    fn byCommands(p: *Out, w: *const Work) void {
+    fn compared(p: *Out, w: *const Work, lead: []const u8) void {
         const n = w.cmds.items.len;
         if (n == 0) return;
         if (w.trees == 0) return put(p.o, &.{ count(n, "command"), " ran: which files a command changed is not recorded\n" });
-        put(p.o, &.{ digits(w.changers), " of ", count(w.trees, "command"), " changed files (git-ignored ones aside)" });
-        if (n > w.trees) put(p.o, &.{ "; not known for ", digits(n - w.trees), " more" });
-        p.o.byte('\n');
+        put(p.o, &.{ lead, "git trees taken before and after ", count(w.trees, "command"), if (n > w.trees) cat(room(), " of ", digits(n)) else "" });
+        if (w.changers > 0) put(p.o, &.{ " differ for ", digits(w.changers), ": files changed while it ran, by it or by something else\n" }) else p.o.add(": no difference\n");
+        put(p.o, &.{ lead, "compared: files in the folder awl ran in. Changes to others are not known: ignored by git, in a nested repository, over 16 MB, outside the folder\n" });
     }
 
     fn given(p: *Out, g: log.Rec, now: bool) void {
@@ -1305,7 +1443,7 @@ const Out = struct {
             if (w.opened.items.len == 0) o.add("no read or command of the model names such a file\n") else p.head("reads and commands of the model that name such a file");
         }
         for (w.opened.items) |c| if (p.json) p.jcall("opened", c) else p.call(c);
-        p.stars(w);
+        p.footnotes("*");
     }
 
     fn repeated(p: *Out, kind: []const u8, text: []const u8, x: Again, ms: ?u64, most: ?*const Row) void {
@@ -1352,6 +1490,7 @@ const Out = struct {
                 return f.last.n > g.last.n;
             }
         }.later);
+        afterEach(w);
         var given_last: ?*const Start = null;
         var sets: usize = 0;
         for (w.starts.items) |*q| if (q.given) |g| {
@@ -1377,18 +1516,10 @@ const Out = struct {
         return n;
     }
 
-    fn lastFailing(w: *const Work) *const Call {
-        var c: *const Call = &none;
-        for (w.failing.values()) |x| if (x.n > c.n) {
-            c = x;
-        };
-        return c;
-    }
-
     fn reviewJson(p: *Out, w: *Work, st: *const log.Stats, given_last: ?*const Start) void {
         const o = p.o;
         const last = lastChange(w);
-        const r = after(w, last, "");
+        const r = after(w, last);
         p.begin("summary");
         const cut_off = st.run_open or w.broken;
         p.stamp("outcome", if (cut_off) "" else w.outcome);
@@ -1396,7 +1527,7 @@ const Out = struct {
         p.num("runs_with_no_end", st.no_end);
         p.num("unreadable_lines", w.torn);
         p.num("prompts", st.prompts);
-        p.num("requests", st.requests);
+        p.num("requests", if (st.start == null) null else st.requests);
         p.num("calls", w.n);
         p.num("commands", w.cmds.items.len);
         p.num("commands_ok", w.all.of.get(.ok));
@@ -1408,16 +1539,19 @@ const Out = struct {
         p.num("calls_of_other_tools", w.outside);
         p.num("files", w.files.items.len);
         p.num("other_calls_failed", w.others.of.get(.failed));
-        p.num("failed_not_passed_since", w.failing.count());
+        p.num("failed_in_last_run", w.failing);
+        p.num("commands_compared", w.trees);
+        p.num("changed_while_a_command_ran", w.changers);
+        p.o.add(if (w.unlogged) ",\"yours_all_recorded\":false" else ",\"yours_all_recorded\":true");
         p.num("undone", w.undone);
         p.num("commands_of_yours", w.typed);
         p.num("last_change", if (last > 0) last else null);
         p.num("calls_maybe_later", laterMaybe(w, last));
         if (last > 0) p.counts(&r) else p.num("commands_after", null);
         o.add("}\n");
-        if (w.failing.count() > 0) p.jcall("not_passed_since", lastFailing(w));
+        if (w.failing > 0) p.jcall("failed_last", w.fail);
         for (w.files.items) |*f| p.evidenceJson(w, f);
-        if (w.changers > 0) p.evidenceJson(w, &.{ .path = "", .changes = w.changers, .first = w.changer1, .last = w.changer });
+        if (w.changers > 0) p.evidenceJson(w, &w.byCommands());
         if (given_last) |q| p.start(w, q, 0);
         for (w.opened.items) |c| p.jcall("opened", c);
         p.repeats(w, st);
@@ -1455,7 +1589,8 @@ const Out = struct {
         for (t.len..label_width) |_| p.o.byte(' ');
     }
 
-    fn line(p: *Out, name: []const u8, look: bool, b: *Buf) void {
+    fn line(p: *Out, what: Line, look: bool, b: *Buf) void {
+        const name = line_names.get(what);
         p.label(name, look);
         const at = if (p.narrow()) name.len + 2 else label_width;
         var l = Buf.init(1 << 20);
@@ -1485,73 +1620,96 @@ const Out = struct {
         if (n > 4) put(l, &.{ ", ", digits(n - 4), " more" });
     }
 
+    fn unknownChanges(w: *const Work, l: *Buf) void {
+        const Part = struct { n: usize, word: []const u8, more: []const u8 = "" };
+        var sep: []const u8 = "; what ";
+        for ([_]Part{
+            .{ .n = w.cmds.items.len, .word = "command" },
+            .{ .n = w.agents.n, .word = "subagent" },
+            .{ .n = w.outside, .word = "call", .more = " of other tools" },
+            .{ .n = w.typed, .word = "command", .more = " you ran yourself" },
+        }) |x| if (x.n > 0) {
+            put(l, &.{ sep, count(x.n, x.word), x.more });
+            sep = ", ";
+        };
+        if (sep[0] == ',') l.add(" changed is not known");
+    }
+
     fn changed(p: *Out, w: *const Work, l: *Buf) void {
         var sure: usize = 0;
         for (w.files.items) |*f| sure += @intFromBool(f.changes > 0);
         const unsure = w.files.items.len - sure;
-        if (sure == 0) l.add(if (unsure > 0) "none known with write or edit" else "none with write or edit") else {
-            put(l, &.{ digits(sure), " with write or edit: " });
+        if (sure == 0) l.add(if (unsure + w.torn > 0) "none known with write or edit" else "none with write or edit") else {
+            put(l, &.{ if (w.torn > 0) "at least " else "", digits(sure), " with write or edit: " });
             p.named(l, w, true);
         }
         if (unsure > 0) {
             put(l, &.{ "; ", digits(unsure), " may have changed, no result recorded: " });
             p.named(l, w, false);
         }
-        if (w.changers > 0) put(l, &.{ "; more by ", count(w.changers, "command") });
-        const unknown = w.cmds.items.len - w.trees;
-        if (unknown > 0) put(l, &.{ "; by ", count(unknown, "command"), ": not known" });
+        if (w.changers > 0) put(l, &.{ "; files changed while ", count(w.changers, "command"), " ran" });
+        unknownChanges(w, l);
         if (w.undone > 0) put(l, &.{ "; then you took changes back with /undo, ", digits(w.undone), "x" });
+    }
+
+    fn ending(w: *const Work, st: *const log.Stats, l: *Buf) bool {
+        if (w.torn > w.torn_at_end) {
+            l.add("not known: a line after the last recorded end is damaged or cut off");
+            return false;
+        }
+        if (st.run_open or w.broken) {
+            l.add(if (st.run_open) "no end recorded: awl was stopped, or is still running" else "no end recorded: awl was stopped");
+            return false;
+        }
+        if (w.outcome.len == 0) {
+            l.add("not recorded");
+            return false;
+        }
+        put(l, &.{ endWords(w.outcome), ", after ", if (st.no_end + w.torn + w.bare > 0) "at least " else "", duration(st.worked_ms), " of work" });
+        if (w.outcome_error.len > 0) put(l, &.{ ": ", w.outcome_error[0..log.cutAt(w.outcome_error, 300)] });
+        return eq(u8, w.outcome, "done");
     }
 
     fn summary(p: *Out, w: *const Work, st: *const log.Stats) void {
         var l = Buf.init(1 << 20);
         defer l.free();
-        const cut_off = st.run_open or w.broken;
-        if (cut_off) l.add(if (st.run_open) "no end recorded: awl was stopped, or is still running" else "no end recorded: awl was stopped") else if (w.outcome.len == 0) l.add("not recorded") else {
-            put(&l, &.{ endWords(w.outcome), ", after ", duration(st.worked_ms), " of work" });
-            if (w.outcome_error.len > 0) put(&l, &.{ ": ", w.outcome_error[0..log.cutAt(w.outcome_error, 300)] });
-        }
-        p.line("Ended", cut_off or !eq(u8, w.outcome, "done"), &l);
+        const well = ending(w, st, &l);
+        p.line(.ended, !well, &l);
 
-        if (w.failing.count() > 0) {
-            const c = lastFailing(w);
-            const n = w.failing.count();
-            put(&l, &.{ count(n, "failed command"), " ", if (n == 1) "was" else "were", " not run again with success", if (n == 1) ": #" else ", the last #", digits(c.n), " ", how(c), ", ", c.what[0..log.cutAt(c.what, 100)] });
-            p.line("Still open", true, &l);
+        if (w.failing > 0) {
+            const c = w.fail;
+            put(&l, &.{ count(w.failing, "command"), ", in ", if (w.failing == 1) "its" else "their", " last recorded run: #", digits(c.n), " ", how(c), ", ", c.what[0..log.cutAt(c.what, 100)] });
+            if (w.failing > 1) put(&l, &.{ "; ", digits(w.failing - 1), " more before it" });
+            p.line(.failed_last, true, &l);
         }
 
         p.changed(w, &l);
-        p.line("Files changed", w.undone > 0, &l);
+        p.line(.files_changed, w.undone > 0, &l);
 
         const last = lastChange(w);
         const maybe = laterMaybe(w, last);
-        if (last == 0 and w.files.items.len > 0) {
-            put(&l, &.{"not known: no change has a recorded end"});
-            p.line("Ran after that", true, &l);
-        }
-        if (last > 0) {
-            const r = after(w, last, "");
-            if (r.t.n == 0) l.add("no command") else {
-                put(&l, &.{ count(r.t.n, "command"), ": " });
-                p.results(&l, &r.t);
-            }
+        if (w.files.items.len + w.changers > 0) if (last == 0 or w.torn > 0) {
+            l.add(if (last == 0) "not known: no change has a recorded end" else "not known: a damaged line may hold a later change");
+            p.line(.ran_after, true, &l);
+        } else {
+            const r = after(w, last);
+            p.results(&l, &r.t);
             if (w.last_agent > last) l.add(", and a subagent");
             if (maybe > 0) put(&l, &.{ "; ", count(maybe, "unfinished or background call"), " may have changed files since" });
-            p.line("Ran after that", r.t.n == 0 or maybe > 0 or !r.t.clean(), &l);
-            if (r.t.n > 0) {
+            p.line(.ran_after, r.t.n == 0 or maybe > 0 or !r.t.clean(), &l);
+            if (r.t.known() > 0) {
                 l.add("not proof of a check: awl does not know what they check");
-                p.line("", false, &l);
+                p.line(.not_proof, false, &l);
             }
-        }
+        };
 
         const t = &w.all;
         const failed = t.of.get(.failed);
-        if (t.n == 0) l.add(if (w.torn > 0) "no command in what can be read" else if (w.agents.n > 0) "no command ran but the subagents' own" else "no command ran") else {
-            put(&l, &.{ if (failed > 0) digits(failed) else if (t.clean()) "none" else "none known", " of ", count(t.n, "command") });
+        if (t.n == 0) l.add(if (w.torn > 0) "no command in what can be read" else "the model ran no command here") else {
+            put(&l, &.{ if (failed > 0 and w.torn > 0) "at least " else "", if (failed > 0) digits(failed) else if (t.clean() and w.torn == 0) "none" else "none known", " of ", count(t.n, "command") });
         }
         const lost = t.of.get(.no_result);
-        if (lost > t.behind) put(&l, &.{ "; ", digits(lost - t.behind), " started, no result recorded, may have had effects" });
-        if (t.behind > 0) put(&l, &.{ "; ", digits(t.behind), " after that with no result, may not have started" });
+        if (lost > 0) put(&l, &.{ "; ", digits(lost), " with no result recorded, may or may not have run" });
         for ([_]Fate{ .timed_out, .no_end, .stopped, .unknown }, [_][]const u8{ " timed out", " in the background, no end recorded", " stopped", " not known" }) |f, word| {
             if (t.of.get(f) > 0) put(&l, &.{ "; ", digits(t.of.get(f)), word });
         }
@@ -1565,46 +1723,55 @@ const Out = struct {
         if (w.requests.n > 0) put(&l, &.{ "; ", count(w.requests.n, "model request") });
         p.starred = p.starred or t.ok_part > 0;
         for (w.cmds.items) |c| p.unread = p.unread or doubtful(c);
-        p.line("Failed", !t.clean() or w.requests.n + others > 0, &l);
+        p.line(.failed, !t.clean() or w.requests.n + others > 0, &l);
 
         p.notShown(w, &l);
 
-        put(&l, &.{ count(st.prompts, "prompt"), ", ", count(w.n, "tool call"), ", ", count(st.requests, "model request") });
-        p.line("Work", false, &l);
-        if (st.start == null) return;
-        put(&l, &.{ if (st.estimated) "~" else "", tokens(st.in), " in, ", tokens(st.cached), " of them cached, ", tokens(st.out), " out" });
-        p.line("Tokens", false, &l);
+        const timed = st.start != null;
+        const some = w.torn + w.bare + st.no_end > 0;
+        put(&l, &.{ if (w.torn > 0) "at least " else "", count(st.prompts, "prompt"), ", ", count(w.n, "tool call") });
+        if (timed) put(&l, &.{ ", ", if (some and w.torn == 0) "at least " else "", count(st.requests, "model request") });
+        p.line(.work, false, &l);
+        if (!timed) return;
+        put(&l, &.{ if (some or w.uncounted) "at least " else "", if (st.estimated) "~" else "", tokens(st.in), " in, " });
+        if (st.cached > 0) put(&l, &.{ tokens(st.cached), " of them cached, " });
+        put(&l, &.{ tokens(st.out), " out" });
+        if (w.agents.n > 0) l.add(", without the subagents'");
+        p.line(.tokens, false, &l);
     }
 
     fn notShown(p: *Out, w: *const Work, l: *Buf) void {
         if (w.torn > 0) put(l, &.{ "; ", count(w.torn, "line"), " of the session file, damaged or cut off" });
         const t = &w.agents;
         if (t.n > 0) {
-            put(l, &.{ "; what ", count(t.n, "subagent"), " ran (in sessions of their own)" });
+            put(l, &.{ "; what ", count(t.n, "subagent"), " did (in sessions of their own)" });
             for ([_]Fate{ .failed, .no_end, .no_result, .stopped, .unknown }, [_][]const u8{ " failed", " with no end recorded", " with no result", " stopped", " not known" }) |f, word| {
                 if (t.of.get(f) > 0) put(l, &.{ ", ", digits(t.of.get(f)), word });
             }
         }
         if (w.outside > 0) put(l, &.{ "; what ", count(w.outside, "call"), " of other tools did (", w.outsider.tool, ")" });
         if (w.typed > 0) put(l, &.{ "; ", count(w.typed, "command"), " you ran yourself" });
+        if (w.unlogged) l.add("; an /undo or ! command of yours after the last prompt: the awl of that session did not record them");
         if (w.rewound) l.add("; what was done after the point you rewound to (in the session before)");
         if (l.len == 0) return;
         std.mem.copyForwards(u8, l.items()[0 .. l.len - 2], l.items()[2..]);
         l.truncate(l.len - 2);
-        p.line("Not shown", true, l);
+        p.line(.not_shown, true, l);
     }
 
     fn results(p: *Out, l: *Buf, t: *const Tally) void {
+        const lost = t.of.get(.no_result);
+        if (t.known() > 0) put(l, &.{ count(t.known(), "command"), ": " }) else l.add(if (lost > 0) "no command known to have run" else "no command of the model recorded");
         var sep: []const u8 = "";
-        for ([_]Fate{ .failed, .timed_out, .no_result, .no_end, .stopped, .unknown, .ok }, [_][]const u8{ "failed", "timed out", "no result", "no end", "stopped", "not known", "ok" }) |f, word| if (t.of.get(f) > 0) {
+        for ([_]Fate{ .failed, .timed_out, .no_end, .stopped, .unknown, .ok }, [_][]const u8{ "failed", "timed out", "no end", "stopped", "not known", "ok" }) |f, word| if (t.of.get(f) > 0) {
             put(l, &.{ sep, digits(t.of.get(f)), " ", word });
             sep = ", ";
         };
-        p.lost = p.lost or t.of.get(.no_result) > 0;
+        p.lost = p.lost or lost > 0;
         p.adrift = p.adrift or t.of.get(.no_end) > 0;
-        if (t.ok_part == 0) return;
-        put(l, &.{ " (", digits(t.ok_part), " last part)" });
-        p.starred = true;
+        if (t.ok_part > 0) put(l, &.{ " (", digits(t.ok_part), " last part)" });
+        p.starred = p.starred or t.ok_part > 0;
+        if (lost > 0) put(l, &.{ "; ", digits(lost), " with no result, may or may not have run" });
     }
 
     fn section(p: *Out, t: []const u8) void {
@@ -1622,11 +1789,8 @@ const Out = struct {
             p.section("Files changed");
             for (all[0..@min(all.len, 4)]) |*f| p.evidence(w, f);
             if (all.len > 4) put(o, &.{ "  ", digits(all.len - 4), " more: --files, or --review --json\n" });
-            if (w.changers > 0) p.evidence(w, &.{ .path = "", .changes = w.changers, .first = w.changer1, .last = w.changer });
-            if (w.trees > 0) {
-                o.add("  ");
-                p.byCommands(w);
-            }
+            if (w.changers > 0) p.evidence(w, &w.byCommands());
+            if (w.trees > 0) p.compared(w, "  ");
         }
 
         p.section("Instructions");
@@ -1645,7 +1809,7 @@ const Out = struct {
             const c = for (w.list.items) |c| {
                 if (fate(c) == .no_result) break c;
             } else &none;
-            p.row(&.{ "  ", count(st.unfinished, "call"), " with no result recorded, the first #", digits(c.n), ", may have had effects: ", if (eq(u8, c.tool, "bash")) "" else c.tool, if (eq(u8, c.tool, "bash")) "" else " ", c.what });
+            p.row(&.{ "  ", count(st.unfinished, "call"), " with no result recorded, the first #", digits(c.n), ", may or may not have run: ", if (eq(u8, c.tool, "bash")) "" else c.tool, if (eq(u8, c.tool, "bash")) "" else " ", c.what });
         }
         const earlier = st.no_end - @intFromBool(st.no_end > 0 and (st.run_open or w.broken));
         if (earlier > 0) put(o, &.{ "  ", count(earlier, "earlier run"), " with no end recorded: awl was stopped\n" });
@@ -1653,7 +1817,7 @@ const Out = struct {
         if (o.len == empty) o.truncate(was);
 
         if (timed) p.costs(w, st);
-        p.footnotes(w, given_last != null, timed);
+        p.pageNotes(w, given_last != null, timed);
     }
 
     fn lastOf(p: *Out, n: usize, word: []const u8, c: *const Call) void {
@@ -1693,15 +1857,14 @@ const Out = struct {
         o.byte('\n');
     }
 
-    fn footnotes(p: *Out, w: *const Work, instructions_known: bool, timed: bool) void {
+    fn pageNotes(p: *Out, w: *const Work, instructions_known: bool, timed: bool) void {
         const o = p.o;
         const same_files = w.trees > 0 and w.end.len > 0 and w.files.items.len + w.changers > 0;
         if (p.starred or p.unread or p.lost or p.adrift or same_files or !instructions_known or !timed) o.byte('\n');
-        if (p.starred) o.add("last part: the exit code may be only a part's (pipe, several commands, nested)\n");
-        p.unsaid(w);
-        if (same_files) o.add("same files: the folder was as at the end of the run; older files: it was not (git-ignored aside)\n");
+        p.footnotes("last part:");
+        if (same_files) o.add("same files: the files awl compares were as after the last command; older files: they were not\n");
         if (!instructions_known) {
-            put(o, &.{ "older session, not recorded: instructions", if (timed) "" else ", times, tokens", "\n" });
+            put(o, &.{ "older session, not recorded: instructions, how background jobs ended", if (timed) "" else ", times, tokens", "\n" });
         }
     }
 
@@ -1721,10 +1884,10 @@ const Out = struct {
 
     fn evidenceJson(p: *Out, w: *const Work, f: *const File) void {
         const o = p.o;
-        const r = after(w, since(w, f), f.path);
+        const r = f.after;
         p.begin("changed");
         p.stamp("path", f.path);
-        p.str("by", if (f.path.len > 0) "write_edit" else "commands");
+        p.str("by", if (f.path.len > 0) "write_edit" else "while_commands_ran");
         p.num("changes", f.changes);
         if (f.unsure > 0) p.num("not_known", f.unsure);
         p.num("last_call", f.last.n);
@@ -1737,36 +1900,26 @@ const Out = struct {
         for ([_][]const u8{ "last", "last_naming_it" }, [_]?*const Call{ r.last, r.named }) |key, c0| {
             put(o, &.{ ",\"", key, "\":" });
             if (c0) |c| {
-                o.byte('{');
-                const at = o.len;
-                p.callFields(c);
-                std.mem.copyForwards(u8, o.items()[at .. o.len - 1], o.items()[at + 1 ..]);
-                o.truncate(o.len - 1);
+                put(o, &.{ "{\"n\":", digits(c.n) });
+                p.afterNumber(c);
                 put(o, &.{ ",\"same_files_as_the_end\":", if (filesThen(w, c).len == 0) "null" else if (eq(u8, c.before, w.end)) "true" else "false", "}" });
             } else o.add("null");
         }
         o.add("}\n");
     }
 
-    fn since(w: *const Work, f: *const File) usize {
-        return @max(f.last.n, w.undone_at);
-    }
-
     fn evidence(p: *Out, w: *const Work, f: *const File) void {
         const o = p.o;
-        const r = after(w, since(w, f), f.path);
+        const r = f.after;
         var l = Buf.init(4096);
         defer l.free();
         put(&l, &.{ if (p.narrow()) "\n    " else "  ", if (f.changes > 0 or f.unsure == 0) count(f.changes, "change") else "" });
         if (f.unsure > 0) put(&l, &.{ if (f.changes > 0) ", " else "", digits(f.unsure), " with no result, may have changed it" });
         if (w.undone_at >= f.last.n) l.add(", then your /undo");
         if (f.changes > 0) l.add(", then ") else l.add("; what ran after is not known");
-        if (f.changes == 0) {} else if (r.t.n == 0) l.add("no command") else {
-            put(&l, &.{ count(r.t.n, "command"), ": " });
-            p.results(&l, &r.t);
-        }
+        if (f.changes > 0) p.results(&l, &r.t);
         o.add("  ");
-        p.tail(if (f.path.len > 0) f.path else "files, by commands", if (p.narrow()) p.opts.width - 2 else @max(24, p.opts.width -| 2 -| l.len));
+        p.tail(if (f.path.len > 0) f.path else "files, while commands ran", if (p.narrow()) p.opts.width - 2 else @max(24, p.opts.width -| 2 -| l.len));
         o.add(l.items());
         o.byte('\n');
         if (r.t.n == 0 or f.changes == 0 or (r.named == null and f.path.len > 0)) return;
@@ -2111,9 +2264,9 @@ fn expectView(text: []const u8, what: View, json: bool, want: []const u8) !void 
 test "review: the evidence by the files' trees, what was given, what came again, where tokens and time went" {
     try expectView(fixture, .review, false,
         \\Ended           with the model's answer, after 17.5s of work
-        \\Still open      1 failed command was not run again with success: #4 exit 1,
-        \\                pytest a.py
-        \\Files changed   2 with write or edit: b.txt, a.py
+        \\Failed last     1 command, in its last recorded run: #4 exit 1, pytest a.py
+        \\Files changed   2 with write or edit: b.txt, a.py; what 3 commands changed is
+        \\                not known
         \\Ran after that  1 command: 1 ok (1 last part)
         \\                not proof of a check: awl does not know what they check
         \\Failed          2 of 3 commands; 1 ok only by the last part
@@ -2124,7 +2277,9 @@ test "review: the evidence by the files' trees, what was given, what came again,
         \\  b.txt  1 change, then 1 command: 1 ok (1 last part)
         \\  a.py  2 changes, then 1 command: 1 ok (1 last part)
         \\    last to name it: #8 last part ok, same files: pytest a.py | tail; cat AGENT…
-        \\  0 of 3 commands changed files (git-ignored ones aside)
+        \\  git trees taken before and after 3 commands: no difference
+        \\  compared: files in the folder awl ran in. Changes to others are not known:
+        \\    ignored by git, in a nested repository, over 16 MB, outside the folder
         \\
         \\Instructions
         \\  sent        305  awl's built-in prompt
@@ -2148,9 +2303,10 @@ test "review: the evidence by the files' trees, what was given, what came again,
         \\    #2   pytest a.py                        17 tokens x 1 request = 17
         \\    #4   pytest a.py                        17 tokens x 1 request = 17
         \\
-        \\last part: the exit code may be only a part's (pipe, several commands, nested)
-        \\same files: the folder was as at the end of the run; older files: it was not
-        \\  (git-ignored aside)
+        \\last part: the exit code may be only a part's (a pipe, several commands, a
+        \\  nested one)
+        \\same files: the files awl compares were as after the last command; older files:
+        \\  they were not
         \\
     );
 }
@@ -2179,7 +2335,9 @@ test "the lists: calls, thoughts, files, instructions" {
         \\changes  first     last         #  file
         \\      2  10:00:08  10:00:12     6  a.py
         \\      1  10:00:13  10:00:13     7  b.txt
-        \\0 of 3 commands changed files (git-ignored ones aside)
+        \\git trees taken before and after 3 commands: no difference
+        \\compared: files in the folder awl ran in. Changes to others are not known:
+        \\  ignored by git, in a nested repository, over 16 MB, outside the folder
         \\
     );
     try expectView(fixture, .instructions, false,
@@ -2207,19 +2365,22 @@ test "a session from before the records: what is not known is said" {
     ;
     try expectView(old, .review, false,
         \\Ended           not recorded
-        \\Files changed   2 with write or edit: b, a; by 1 command: not known
-        \\Ran after that  no command
+        \\Files changed   2 with write or edit: b, a; what 1 command changed is not known
+        \\Ran after that  no command of the model recorded
         \\Failed          none known of 1 command; 1 not known
-        \\Work            1 prompt, 3 tool calls, 0 model requests
+        \\Not shown       an /undo or ! command of yours after the last prompt: the awl of
+        \\                that session did not record them
+        \\Work            1 prompt, 3 tool calls
         \\
         \\Files changed
-        \\  b  1 change, then no command
+        \\  b  1 change, then no command of the model recorded
         \\  a  1 change, then 1 command: 1 not known
         \\
         \\Instructions
         \\  not recorded
         \\
-        \\older session, not recorded: instructions, times, tokens
+        \\older session, not recorded: instructions, how background jobs ended, times,
+        \\  tokens
         \\
     );
     try expectView(old, .thoughts, false,
@@ -2306,6 +2467,10 @@ const Seen = struct {
         bufm.str(&s.b, text);
         s.line("}");
     }
+    fn one(s: *Seen, tool: []const u8, what: []const u8, status: []const u8, more: []const u8) void {
+        s.calls(&.{.{ tool, what }});
+        s.result(0, tool, status, more, "x");
+    }
     fn over(s: *Seen, more: []const u8) void {
         put(&s.b, &.{ "{\"awl\":\"job\",\"t\":\"2026-12-12T10:00:03.000Z\"", more, "}\n" });
     }
@@ -2314,7 +2479,7 @@ const Seen = struct {
     }
     fn expectPage(s: *Seen, what: View, json: bool, wants: []const []const u8, nevers: []const []const u8) !void {
         var z = log.Zone{};
-        var o = Buf.init(1 << 20);
+        var o = Buf.init(1 << 28);
         defer o.free();
         render(&o, s.b.items(), what, .{ .zone = &z, .width = 400 }, json);
         errdefer std.debug.print("{s}\n", .{o.items()});
@@ -2330,22 +2495,361 @@ const Seen = struct {
     }
 };
 
-test "a call with no result was started and may have had effects: a command, a write, one of another tool" {
+const Proof = struct { name: []const u8, make: *const fn (*Seen) void, page: []const u8 };
+const proofs = [_]Proof{
+    .{ .name = "everything is recorded", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   1 with write or edit: a.txt; what 1 command changed is not known
+    \\Ran after that  1 command: 1 ok
+    \\                not proof of a check: awl does not know what they check
+    \\Failed          none of 1 command
+    \\Work            1 prompt, 2 tool calls, 2 model requests
+    \\Tokens          20 in, 2 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("write", "a.txt", "ok", "");
+            s.one("bash", "make", "ok", ",\"exit\":0");
+            s.end();
+        }
+    }.f },
+    .{ .name = "nothing ran", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   none with write or edit
+    \\Failed          the model ran no command here
+    \\Work            1 prompt, 1 tool call, 1 model request
+    \\Tokens          10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("write", "a.txt", "refused", "");
+            s.end();
+        }
+    }.f },
+    .{ .name = "a damaged line before the end", .page =
+    \\Ended           with the model's answer, after at least 900ms of work
+    \\Files changed   at least 1 with write or edit: a.txt; what 1 command changed is not known
+    \\Ran after that  not known: a damaged line may hold a later change
+    \\Failed          none known of 1 command
+    \\Not shown       1 line of the session file, damaged or cut off
+    \\Work            at least 1 prompt, 2 tool calls, 2 model requests
+    \\Tokens          at least 20 in, 2 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("write", "a.txt", "ok", "");
+            s.one("bash", "make", "ok", ",\"exit\":0");
+            s.line("{\"awl\":\"tool\",\"t\":\"2026-1");
+            s.end();
+        }
+    }.f },
+    .{ .name = "a damaged line, and no change, call or command that can be read", .page =
+    \\Ended           with the model's answer, after at least 900ms of work
+    \\Files changed   none known with write or edit
+    \\Failed          no command in what can be read
+    \\Not shown       1 line of the session file, damaged or cut off
+    \\Work            at least 1 prompt, 0 tool calls, 0 model requests
+    \\Tokens          at least 0 in, 0 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.line("{\"role\":\"assistant\",\"tool_c");
+            s.end();
+        }
+    }.f },
+    .{ .name = "a line cut off after the end", .page =
+    \\Ended           not known: a line after the last recorded end is damaged or cut off
+    \\Failed last     1 command, in its last recorded run: #1 exit 2, make
+    \\Files changed   none known with write or edit; what 1 command changed is not known
+    \\Failed          at least 1 of 1 command
+    \\Not shown       1 line of the session file, damaged or cut off
+    \\Work            at least 1 prompt, 1 tool call, 1 model request
+    \\Tokens          at least 10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "make", "failed", ",\"exit\":2");
+            s.end();
+            s.b.add("{\"awl\":\"prompt\",\"t\":\"20");
+        }
+    }.f },
+    .{ .name = "killed while a command ran or a question waited", .page =
+    \\Ended           no end recorded: awl was stopped, or is still running
+    \\Files changed   1 with write or edit: a.txt; what 2 commands changed is not known
+    \\Ran after that  no command known to have run; 2 with no result, may or may not have run
+    \\Failed          none known of 2 commands; 2 with no result recorded, may or may not have run
+    \\Work            1 prompt, 3 tool calls, at least 2 model requests
+    \\Tokens          at least 20 in, 2 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("write", "a.txt", "ok", "");
+            s.calls(&.{ .{ "bash", "make" }, .{ "bash", "ls" } });
+        }
+    }.f },
+    .{ .name = "killed while a write ran, then opened again", .page =
+    \\Ended           no end recorded: awl was stopped
+    \\Files changed   none known with write or edit; 1 may have changed, no result recorded: a.txt
+    \\Ran after that  not known: no change has a recorded end
+    \\Failed          the model ran no command here
+    \\Work            1 prompt, 1 tool call, at least 1 model request
+    \\Tokens          at least 10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.calls(&.{.{ "write", "a.txt" }});
+            s.start("resume");
+        }
+    }.f },
+    .{ .name = "an earlier run was killed, a later one ended", .page =
+    \\Ended           with the model's answer, after at least 900ms of work
+    \\Files changed   none with write or edit; what 1 command changed is not known
+    \\Failed          none of 1 command
+    \\Work            2 prompts, 1 tool call, at least 2 model requests
+    \\Tokens          at least 20 in, 2 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "make", "ok", ",\"exit\":0");
+            s.start("resume");
+            s.prompt("more", "user");
+            s.calls(&.{});
+            s.end();
+        }
+    }.f },
+    .{ .name = "a background job with no recorded end", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   1 with write or edit: a.txt; what 2 commands changed is not known
+    \\Ran after that  1 command: 1 ok; 1 unfinished or background call may have changed files since
+    \\                not proof of a check: awl does not know what they check
+    \\Failed          none known of 2 commands; 1 in the background, no end recorded
+    \\Work            1 prompt, 3 tool calls, 3 model requests
+    \\Tokens          30 in, 3 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "npm start", "background", ",\"job\":1");
+            s.one("edit", "a.txt", "ok", "");
+            s.one("bash", "ls", "ok", ",\"exit\":0");
+            s.end();
+        }
+    }.f },
+    .{ .name = "a background job that a signal ended, and one that failed", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Failed last     1 command, in its last recorded run: #2 job exit 2, make watch
+    \\Files changed   none with write or edit; what 2 commands changed is not known
+    \\Failed          1 of 2 commands; 1 stopped
+    \\Work            1 prompt, 2 tool calls, 2 model requests
+    \\Tokens          20 in, 2 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "npm start", "background", ",\"job\":1");
+            s.one("bash", "make watch", "background", ",\"job\":2");
+            s.over(",\"job\":1,\"end\":\"exited\",\"exit\":143");
+            s.over(",\"job\":2,\"end\":\"exited\",\"exit\":2");
+            s.end();
+        }
+    }.f },
+    .{ .name = "a command that failed, then ended with 0", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   none with write or edit; what 2 commands changed is not known
+    \\Failed          1 of 2 commands; 1 ok only by the last part
+    \\Work            1 prompt, 2 tool calls, 2 model requests
+    \\Tokens          20 in, 2 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "cd . ; test -e ok", "failed", ",\"exit\":1");
+            s.one("bash", "cd . ; test -e ok", "ok", ",\"exit\":0");
+            s.end();
+        }
+    }.f },
+    .{ .name = "a command that failed, then ran again with no recorded end", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   none with write or edit; what 2 commands changed is not known
+    \\Failed          1 of 2 commands; 1 in the background, no end recorded
+    \\Work            1 prompt, 2 tool calls, 2 model requests
+    \\Tokens          20 in, 2 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "pytest", "failed", ",\"exit\":1");
+            s.one("bash", "pytest", "background", ",\"job\":1");
+            s.end();
+        }
+    }.f },
+    .{ .name = "two commands failed the last time, one of them after an earlier success", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Failed last     2 commands, in their last recorded run: #3 exit 2, make; 1 more before it
+    \\Files changed   none with write or edit; what 3 commands changed is not known
+    \\Failed          1 of 3 commands; 1 timed out
+    \\Work            1 prompt, 3 tool calls, 3 model requests
+    \\Tokens          30 in, 3 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "make", "ok", ",\"exit\":0");
+            s.one("bash", "pytest", "timeout", "");
+            s.one("bash", "make", "failed", ",\"exit\":2");
+            s.end();
+        }
+    }.f },
+    .{ .name = "an exit code that is a part's, one awl cannot read, a status it does not know", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   none with write or edit; what 3 commands changed is not known
+    \\Failed          none known of 3 commands; 2 not known; 1 ok only by the last part
+    \\Work            1 prompt, 3 tool calls, 3 model requests
+    \\Tokens          30 in, 3 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "pytest | tail", "ok", ",\"exit\":0");
+            s.one("bash", "eval x", "ok", ",\"exit\":0");
+            s.one("bash", "ls", "later", "");
+            s.end();
+        }
+    }.f },
+    .{ .name = "git trees are the same around a command", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   none with write or edit; what 1 command changed is not known
+    \\Failed          none of 1 command
+    \\Work            1 prompt, 1 tool call, 1 model request
+    \\Tokens          10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "echo 2 > sub/f", "ok", ",\"exit\":0,\"tree_before\":\"aa\",\"tree_after\":\"aa\"");
+            s.end();
+        }
+    }.f },
+    .{ .name = "git trees differ around a command", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   none with write or edit; files changed while 1 command ran; what 1 command changed is not known
+    \\Ran after that  no command of the model recorded
+    \\Failed          none of 1 command
+    \\Work            1 prompt, 1 tool call, 1 model request
+    \\Tokens          10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.one("bash", "sleep 9", "ok", ",\"exit\":0,\"tree_before\":\"aa\",\"tree_after\":\"bb\"");
+            s.end();
+        }
+    }.f },
+    .{ .name = "subagents, other tools, the user's own commands and /undo, a rewind", .page =
+    \\Ended           with the model's answer, after at least 900ms of work
+    \\Files changed   1 with write or edit: a.txt; what 1 subagent, 1 call of other tools, 1 command you ran yourself changed is not known; then you took changes back with /undo, 1x
+    \\Ran after that  no command of the model recorded
+    \\Failed          the model ran no command here; 1 other call failed (mcp_db_run)
+    \\Not shown       what 1 subagent did (in sessions of their own); what 1 call of other tools did (mcp_db_run); 1 command you ran yourself; what was done after the point you rewound to (in the session before)
+    \\Work            1 prompt, 3 tool calls, at least 3 model requests
+    \\Tokens          at least 30 in, 3 out, without the subagents'
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.start("rewind");
+            s.one("write", "a.txt", "ok", "");
+            s.one("agent", "look", "ok", "");
+            s.one("mcp_db_run", "{}", "failed", "");
+            s.end();
+            s.line("{\"awl\":\"shell\",\"t\":\"2026-12-12T10:00:10.000Z\",\"ms\":5,\"ok\":true}");
+            s.line("{\"awl\":\"undo\",\"t\":\"2026-12-12T10:00:11.000Z\",\"files\":1}");
+        }
+    }.f },
+    .{ .name = "a server that sends no token counts, a request that failed", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   none with write or edit
+    \\Failed          the model ran no command here; 1 model request
+    \\Work            1 prompt, 0 tool calls, 2 model requests
+    \\Tokens          at least 10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.line("{\"awl\":\"request\",\"t\":\"2026-12-12T10:00:01.000Z\",\"ms\":10,\"error\":\"Http\",\"http\":500}");
+            s.calls(&.{});
+            s.end();
+        }
+    }.f },
+    .{ .name = "main's full-screen session: an /undo or ! after the last prompt has no record", .page =
+    \\Ended           with the model's answer, after 900ms of work
+    \\Files changed   1 with write or edit: a.txt
+    \\Ran after that  no command of the model recorded
+    \\Failed          the model ran no command here
+    \\Not shown       an /undo or ! command of yours after the last prompt: the awl of that session did not record them
+    \\Work            1 prompt, 1 tool call, 1 model request
+    \\Tokens          10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.b.reset();
+            s.line("{\"awl\":\"0.5.1\",\"model\":\"m\",\"cwd\":\"/p\"}");
+            s.line("{\"awl\":\"start\",\"t\":\"2026-12-12T10:00:00.000Z\",\"how\":\"new\",\"ui\":\"tui\"}");
+            s.prompt("go", "user");
+            s.one("write", "a.txt", "ok", "");
+            s.end();
+        }
+    }.f },
+    .{ .name = "a session from before all records", .page =
+    \\Ended           not recorded
+    \\Files changed   none with write or edit; what 1 command changed is not known
+    \\Failed          none known of 1 command; 1 not known
+    \\Not shown       an /undo or ! command of yours after the last prompt: the awl of that session did not record them
+    \\Work            1 prompt, 1 tool call
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.b.reset();
+            s.line("{\"awl\":\"0.1.0\",\"model\":\"m\",\"cwd\":\"/p\"}");
+            s.line("{\"role\":\"user\",\"content\":\"go\"}");
+            s.line("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"a\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"make\\\"}\"}}]}");
+            s.line("{\"role\":\"tool\",\"tool_call_id\":\"a\",\"content\":\"fine\"}");
+        }
+    }.f },
+    .{ .name = "a session from before all records, opened again by this awl", .page =
+    \\Ended           with the model's answer, after at least 900ms of work
+    \\Files changed   none with write or edit
+    \\Failed          the model ran no command here
+    \\Not shown       an /undo or ! command of yours after the last prompt: the awl of that session did not record them
+    \\Work            2 prompts, 0 tool calls, at least 1 model request
+    \\Tokens          at least 10 in, 1 out
+    , .make = struct {
+        fn f(s: *Seen) void {
+            s.b.reset();
+            s.line("{\"awl\":\"0.1.0\",\"model\":\"m\",\"cwd\":\"/p\"}");
+            s.line("{\"role\":\"user\",\"content\":\"go\"}");
+            s.line("{\"role\":\"assistant\",\"content\":\"fine\"}");
+            s.start("resume");
+            s.prompt("more", "user");
+            s.calls(&.{});
+            s.end();
+        }
+    }.f },
+};
+
+test "the first screen: a line for each record, and what it says when that record is missing" {
+    var s = Seen{};
+    defer s.b.free();
+    var printed = std.EnumSet(Line).empty;
+    var z = log.Zone{};
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var wrong: usize = 0;
+    for (&proofs) |*x| {
+        s.b.reset();
+        s.begin();
+        x.make(&s);
+        o.reset();
+        render(&o, s.b.items(), .review, .{ .zone = &z, .width = 400 }, false);
+        const page = o.items()[0 .. std.mem.indexOf(u8, o.items(), "\n\n") orelse o.len];
+        var it = std.mem.splitScalar(u8, page, '\n');
+        while (it.next()) |l| for (std.enums.values(Line)) |n| {
+            if (std.mem.startsWith(u8, l, line_names.get(n)) and l[line_names.get(n).len] == ' ') printed.insert(n);
+        };
+        if (eq(u8, page, x.page)) continue;
+        std.debug.print("{s}: want\n{s}\ngot\n{s}\n", .{ x.name, x.page, page });
+        wrong += 1;
+    }
+    try tst.expectEqual(0, wrong);
+    try tst.expectEqual(std.EnumSet(Line).full, printed);
+}
+
+test "a call with no result may or may not have run: a command, a write, one of another tool" {
     var s = Seen{};
     defer s.b.free();
     s.begin();
     s.calls(&.{ .{ "bash", "echo ran >side.txt; sleep 20" }, .{ "write", "a.txt" }, .{ "bash", "ls" }, .{ "mcp_db_run", "{}" } });
     try s.expectPage(.review, false, &.{
         "Ended           no end recorded: awl was stopped, or is still running\n",
-        "Files changed   none known with write or edit; 1 may have changed, no result recorded: a.txt; by 2 commands: not known\n",
-        "Failed          none known of 2 commands; 1 started, no result recorded, may have had effects; 1 after that with no result, may not have started\n",
+        "Files changed   none known with write or edit; 1 may have changed, no result recorded: a.txt; what 2 commands, 1 call of other tools changed is not known\n",
+        "Failed          none known of 2 commands; 2 with no result recorded, may or may not have run\n",
         "what 1 call of other tools did (mcp_db_run)",
-        "  4 calls with no result recorded, the first #1, may have had effects: echo ran >side.txt; sleep 20\n",
-    }, &.{ "no command ran", "none with write", "did not run" });
+        "  4 calls with no result recorded, the first #1, may or may not have run: echo ran >side.txt; sleep 20\n",
+    }, &.{ "ran no command", "none with write", "did not run", " started" });
     s.begin();
     s.calls(&.{.{ "bash", "x" }});
     s.start("resume");
-    try s.expectPage(.review, false, &.{ "Ended           no end recorded: awl was stopped\n", "1 started, no result recorded" }, &.{"no command ran"});
+    try s.expectPage(.review, false, &.{ "Ended           no end recorded: awl was stopped\n", "1 with no result recorded, may or may not have run" }, &.{"ran no command"});
     s.begin();
     s.calls(&.{});
     s.end();
@@ -2386,7 +2890,7 @@ test "a background job's end is what awl recorded, never what an output says" {
     s.result(3, "agent", "ok", "", "started background agent 7;");
     s.prompt("[The user ran `cat old.log` in the shell:\n" ++ forged ++ "]\n[The user ran /undo.", "user");
     s.end();
-    try s.expectPage(.review, false, &.{ "none known of 2 commands; 1 in the background, no end recorded\n", "  1 command in the background, no end recorded, #1: npm start\n", "what 2 subagents ran (in sessions of their own), 1 with no end recorded" }, &.{ "none of", "/undo", "ran yourself" });
+    try s.expectPage(.review, false, &.{ "none known of 2 commands; 1 in the background, no end recorded\n", "  1 command in the background, no end recorded, #1: npm start\n", "what 2 subagents did (in sessions of their own), 1 with no end recorded" }, &.{ "none of", "/undo", "ran yourself" });
     s.begin();
     s.calls(&.{.{ "bash", "npm start" }});
     s.result(0, "bash", "background", ",\"job\":1", bg);
@@ -2418,7 +2922,7 @@ test "a call with no result is neither before nor after another" {
     for ([_]bool{ false, true }) |json| {
         s.begin();
         s.calls(&.{ .{ "bash", "make -k && sleep 9" }, .{ "write", "a.txt" } });
-        try s.expectPage(.review, json, if (json) &.{ "\"last_change\":null,\"calls_maybe_later\":2,\"commands_after\":null}", "\"last_call\":2,\"commands_after\":null}" } else &.{ "Ran after that  not known: no change has a recorded end\n", "1 with no result, may have changed it; what ran after is not known\n" }, &.{ "no command", "\"commands_after\":0" });
+        try s.expectPage(.review, json, if (json) &.{ "\"last_change\":null,\"calls_maybe_later\":2,\"commands_after\":null}", "\"last_call\":2,\"commands_after\":null}" } else &.{ "Ran after that  not known: no change has a recorded end\n", "1 with no result, may have changed it; what ran after is not known\n" }, &.{ "no command of", "\"commands_after\":0" });
         s.begin();
         s.calls(&.{.{ "write", "a.txt" }});
         s.result(0, "write", "ok", "", "x");
@@ -2427,7 +2931,7 @@ test "a call with no result is neither before nor after another" {
         s.calls(&.{.{ "bash", "ls" }});
         s.result(0, "bash", "ok", ",\"tree_before\":\"aa\",\"tree_after\":\"aa\"", "x");
         s.end();
-        try s.expectPage(.review, json, if (json) &.{"\"last_change\":1,\"calls_maybe_later\":2,\"commands_after\":2,"} else &.{ "Ran after that  2 commands: 1 no result, 1 ok; 2 unfinished or background calls may have changed files since\n", "  a.txt  1 change, 1 with no result, may have changed it, then 2 commands" }, &.{ "same files:", "\"commands_after\":0" });
+        try s.expectPage(.review, json, if (json) &.{"\"last_change\":1,\"calls_maybe_later\":2,\"commands_after\":2,"} else &.{ "Ran after that  1 command: 1 ok; 1 with no result, may or may not have run; 2 unfinished or background calls may have changed files since\n", "  a.txt  1 change, 1 with no result, may have changed it, then 1 command: 1 ok; 1 with no result, may or may not have run" }, &.{ "same files:", "\"commands_after\":0" });
         s.begin();
         s.calls(&.{ .{ "bash", "watch" }, .{ "bash", "fix" }, .{ "write", "a.txt" } });
         s.result(0, "bash", "background", ",\"job\":1", "x");
@@ -2435,7 +2939,7 @@ test "a call with no result is neither before nor after another" {
         s.result(2, "write", "ok", "", "x");
         s.over(",\"job\":2,\"end\":\"exited\",\"exit\":0");
         s.end();
-        try s.expectPage(.review, json, if (json) &.{"\"calls_maybe_later\":2,\"commands_after\":0,"} else &.{"Ran after that  no command; 2 unfinished or background calls may have changed files since\n"}, &.{});
+        try s.expectPage(.review, json, if (json) &.{"\"calls_maybe_later\":2,\"commands_after\":0,"} else &.{"Ran after that  no command of the model recorded; 2 unfinished or background calls may have changed files since\n"}, &.{});
     }
 }
 
@@ -2449,8 +2953,8 @@ test "/undo and the user's own commands are said, with no later prompt too" {
         s.result(1, "bash", "ok", "", "x");
         s.end();
         s.line("{\"awl\":\"undo\",\"t\":\"2026-12-12T10:00:10.000Z\",\"files\":1}");
-        s.line("{\"awl\":\"shell\",\"t\":\"2026-12-12T10:00:11.000Z\",\"ms\":5,\"ok\":true,\"command\":\"ls\"}");
-        try s.expectPage(.review, json, if (json) &.{ "\"undone\":1,\"commands_of_yours\":1,\"last_change\":2,", "\"undone_since\":1,\"commands_after\":0," } else &.{ "; then you took changes back with /undo, 1x\n", "Ran after that  no command\n", "Not shown       1 command you ran yourself\n", "  a.txt  1 change, then your /undo, then no command\n" }, &.{});
+        s.line("{\"awl\":\"shell\",\"t\":\"2026-12-12T10:00:11.000Z\",\"ms\":5,\"ok\":true}");
+        try s.expectPage(.review, json, if (json) &.{ "\"undone\":1,\"commands_of_yours\":1,\"last_change\":2,", "\"undone_since\":1,\"commands_after\":0," } else &.{ "; then you took changes back with /undo, 1x\n", "Ran after that  no command of the model recorded\n", "Not shown       1 command you ran yourself\n", "  a.txt  1 change, then your /undo, then no command of the model recorded\n" }, &.{});
     }
     s.begin();
     s.calls(&.{.{ "write", "a.txt" }});
@@ -2472,19 +2976,18 @@ test "failed calls that are not commands are in Failed and in Trouble" {
     try s.expectPage(.review, false, &.{ "Failed          none of 1 command; 3 other calls failed (mcp_db_run)\n", "  3 other calls failed, the last #3: mcp_db_run {}\n" }, &.{});
 }
 
-test "a command that failed stays open until the same one ends well, whatever is edited later" {
+test "a command failed last when its last recorded run failed, whatever is edited later" {
     var s = Seen{};
     defer s.b.free();
-    for ([_][]const u8{ "none", "ok", "failed", "part" }) |later| {
+    for ([_][]const u8{ "none", "ok", "failed", "later" }) |later| {
         s.begin();
-        const last = if (later[0] == 'n') "git status" else "pytest";
-        s.calls(&.{ .{ "bash", "pytest" }, .{ "edit", "README.md" }, .{ "bash", last } });
-        s.result(0, "bash", "failed", ",\"exit\":1", "x");
-        s.result(1, "edit", "ok", "", "x");
-        s.result(2, "bash", if (later[0] == 'f') "failed" else if (later[0] == 'p') "background" else "ok", if (later[0] == 'p') ",\"job\":1" else ",\"exit\":1", "x");
+        s.one("bash", "pytest | tail", "failed", ",\"exit\":1");
+        s.one("edit", "README.md", "ok", "");
+        s.one("bash", if (later[0] == 'n') "git status" else "pytest | tail", if (later[0] == 'n') "ok" else later, "");
         s.end();
-        const want = if (later[0] == 'f') "Still open      1 failed command was not run again with success: #3 exit 1, pytest\n" else "Still open      1 failed command was not run again with success: #1 exit 1, pytest\n";
-        try s.expectPage(.review, false, if (later[0] == 'o') &.{} else &.{want}, if (later[0] == 'o') &.{"Still open"} else &.{"none names it"});
+        const want = if (later[0] == 'f') "Failed last     1 command, in its last recorded run: #3 " else "Failed last     1 command, in its last recorded run: #1 ";
+        const known_failed = later[0] == 'f' or later[0] == 'n';
+        try s.expectPage(.review, false, if (known_failed) &.{want} else &.{}, if (known_failed) &.{} else &.{"Failed last"});
     }
 }
 
@@ -2509,6 +3012,45 @@ test "a long path, a long output, many files: read in time" {
     try tst.expect(sys.nowNs() - from < 5 * std.time.ns_per_s);
 }
 
+test "the last command that names a file is found in one pass, as a search of each command finds it" {
+    var arena = std.heap.ArenaAllocator.init(tst.allocator);
+    defer arena.deinit();
+    const names = [_][]const u8{ "a.py", "[id].tsx", "x y.txt", "a.py.bak", "é.c", "Makefile", "a (1).txt", "a (2).txt", ".env", "gone", "a+b.c", "@x" };
+    const cmds = [_][]const u8{ "cat a.py.", "vi 'app/[id].tsx'", "cat ba.py a.py.bak", "wc 'x y.txt'", "a (1).txt", "make -f Makefile.", "cc é.c", "[id].tsx.", "cat .env; id", "x@x a a a+b.c", "a (3).txt", "./a.py" };
+    var naming = Naming{ .a = arena.allocator() };
+    for (names) |n| naming.want(n);
+    var calls: [cmds.len]Call = undefined;
+    for (cmds, &calls, 1..) |c, *x, n| x.* = .{ .n = n, .what = c };
+    var i: usize = cmds.len;
+    while (i > 0) {
+        i -= 1;
+        naming.in(&calls[i]);
+    }
+    for (names) |n| {
+        var want: usize = 0;
+        for (&calls) |*c| if (mentions(c.what, n)) {
+            want = c.n;
+        };
+        errdefer std.debug.print("{s}\n", .{n});
+        try tst.expectEqual(want, if (naming.last(n)) |c| c.n else 0);
+    }
+    try tst.expectEqual(0, naming.lost);
+}
+
+test "a session of 40,000 calls: --review --json in linear time" {
+    var s = Seen{ .b = Buf.init(1 << 28) };
+    defer s.b.free();
+    s.begin();
+    for (0..20_000) |i| {
+        s.one("write", cat(room(), digits(i), ".zig"), "ok", "");
+        s.one("bash", cat(room(), "zig test src/", cat(room(), digits(i / 2), ".zig")), "ok", ",\"exit\":0");
+    }
+    s.end();
+    const from = sys.nowNs();
+    try s.expectPage(.review, true, &.{ "\"path\":\"9999.zig\",\"by\":\"write_edit\",\"changes\":1,\"last_call\":19999,\"commands_after\":10001,", "\"what\":\"zig test src/9999.zig\"" }, &.{});
+    try tst.expect(sys.nowNs() - from < 15 * std.time.ns_per_s);
+}
+
 test "what the page cannot show is said: subagents, other tools, a cut file, the user's own commands, a rewind" {
     var s = Seen{};
     defer s.b.free();
@@ -2526,13 +3068,13 @@ test "what the page cannot show is said: subagents, other tools, a cut file, the
     try s.expectPage(.review, false, &.{
         "Failed          no command in what can be read; 1 other call failed (agent)\n",
         "; then you took changes back with /undo, 1x\n",
-        "Not shown       1 line of the session file, damaged or cut off; what 3 subagents ran (in sessions of their own), 1 failed, 1 with no end recorded; what 1 call of other tools did (mcp_db_run); 1 command you ran yourself; what was done after the point you rewound to (in the session before)\n",
-    }, &.{"no command ran\n"});
+        "Not shown       1 line of the session file, damaged or cut off; what 3 subagents did (in sessions of their own), 1 failed, 1 with no end recorded; what 1 call of other tools did (mcp_db_run); 1 command you ran yourself; what was done after the point you rewound to (in the session before)\n",
+    }, &.{"ran no command"});
     s.begin();
     s.calls(&.{.{ "write", "a" }});
     s.result(0, "write", "refused", ",\"by\":\"sandbox\"", "not written: outside");
     s.end();
-    try s.expectPage(.review, false, &.{ "Files changed   none with write or edit\n", "Failed          no command ran\n", "1x a call did not run" }, &.{ "Not shown", "may have" });
+    try s.expectPage(.review, false, &.{ "Files changed   none with write or edit\n", "Failed          the model ran no command here\n", "1x a call did not run" }, &.{ "Not shown", "may have" });
 }
 
 test "a result whose line is lost is not given to the wrong call; a step of a plan is judged by its own command" {
@@ -2543,7 +3085,7 @@ test "a result whose line is lost is not given to the wrong call; a step of a pl
     s.record("bash", "failed", ",\"exit\":1");
     s.result(2, "bash", "ok", "", "fine");
     s.end();
-    try s.expectPage(.review, false, &.{ "Failed          1 of 3 commands; 1 started, no result recorded, may have had effects\n", "#1, exit 1: one\n", "the first #2, may have had effects: two\n" }, &.{});
+    try s.expectPage(.review, false, &.{ "Failed          1 of 3 commands; 1 with no result recorded, may or may not have run\n", "#1, exit 1: one\n", "the first #2, may or may not have run: two\n" }, &.{});
     s.begin();
     s.calls(&.{.{ "bash", "{\"command\":\"make\",\"then\":[{\"command\":\"pytest | tail\"},{\"command\":\"ls\"}]}" }});
     s.result(0, "bash", "ok", "", "a\n[then 1: pytest | tail]\nb");
@@ -2592,7 +3134,7 @@ test "trees: a command that goes on in the background is not one that changed no
     s.result(0, "bash", "timeout", ",\"job\":1,\"tree_before\":\"aa\",\"tree_after\":\"aa\"", "x");
     s.result(1, "bash", "ok", ",\"tree_before\":\"aa\",\"tree_after\":\"aa\"", "x");
     s.end();
-    try s.expectPage(.review, false, &.{ "none with write or edit; by 1 command: not known\n", "  0 of 1 command changed files (git-ignored ones aside); not known for 1 more\n" }, &.{});
+    try s.expectPage(.review, false, &.{ "none with write or edit; what 2 commands changed is not known\n", "  git trees taken before and after 1 command of 2: no difference\n" }, &.{});
 }
 
 test "instructions: a damaged record is damaged, not sent, and --json stays JSON" {
@@ -2647,7 +3189,7 @@ test "every list and the page fit from 30 columns on, and lose no warning" {
         plain.reset();
         var words = std.mem.tokenizeAny(u8, o.items(), " \n");
         while (words.next()) |x| put(&plain, &.{ x, " " });
-        try tst.expect(std.mem.indexOf(u8, plain.items(), "1 started, no result recorded, may have had effects") != null);
+        try tst.expect(std.mem.indexOf(u8, plain.items(), "1 with no result recorded, may or may not have run") != null);
     };
     var mem: [2 << 20]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&mem);

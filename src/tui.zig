@@ -1280,8 +1280,7 @@ fn shell(cmd: []const u8) void {
     const t = sys.wallMs();
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
     if (session.event("shell", t)) |w| {
-        w.print(",\"ms\":{d},\"ok\":{},\"command\":", .{ @max(0, sys.wallMs() - t), ok });
-        @import("buf.zig").str(w, agents.cutUtf8(c, 1000));
+        w.print(",\"ms\":{d},\"ok\":{}", .{ @max(0, sys.wallMs() - t), ok });
         session.eventEnd();
     }
     agent.withhold(&o);

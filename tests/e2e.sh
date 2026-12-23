@@ -3723,20 +3723,24 @@ HH:MM:SS     8 TOOK write  ok        last.txt
 [ "$got" = "$want" ] && ok "awl log SESSION --calls: a row a call; a pipe's exit code is marked" || bad "awl log --calls" "$(diff <(echo "$want") <(echo "$got"))"
 got=$(rv 1 --review | sed -E 's/after [0-9.]+m?s of/after TOOK of/' | sed -n '3,/^Instructions/p')
 want="Ended           with the model's answer, after TOOK of work
-Still open      1 failed command was not run again with success: #6 exit 127,
-                echo x >made.txt; nosuchtool-e2e
-Files changed   2 with write or edit: last.txt, a.sh; more by 1 command
-Ran after that  no command
+Failed last     1 command, in its last recorded run: #6 exit 127, echo x
+                >made.txt; nosuchtool-e2e
+Files changed   2 with write or edit: last.txt, a.sh; files changed while 1
+                command ran; what 5 commands changed is not known
+Ran after that  no command of the model recorded
 Failed          3 of 5 commands; 1 ok only by the last part
 Work            1 prompt, 8 tool calls, 3 model requests
 Tokens
 Files changed
-  last.txt  1 change, then no command
+  last.txt  1 change, then no command of the model recorded
   a.sh  2 changes, then 3 commands: 1 failed, 2 ok (1 last part)
     last to name it: #7 ok: bash a.sh
-  files, by commands  1 change, then 1 command: 1 ok
+  files, while commands ran  1 change, then 1 command: 1 ok
     the last: #7 ok: bash a.sh
-  1 of 5 commands changed files (git-ignored ones aside)
+  git trees taken before and after 5 commands differ for 1: files changed while
+    it ran, by it or by something else
+  compared: files in the folder awl ran in. Changes to others are not known:
+    ignored by git, in a nested repository, over 16 MB, outside the folder
 
 Instructions"
 got=$(sed '/^Tokens/{s/ .*//;n;d;}' <<<"$got")
@@ -3755,7 +3759,7 @@ for x in r: by.setdefault(x["type"], []).append(x)
 c = by["changed"]
 s = by["summary"][0]
 assert (s["outcome"], s["files"], s["last_change"], s["commands_after"], s["commands_failed"]) == ("done", 2, 8, 0, 3), s
-assert [(x["path"], x["by"], x["commands_after"]) for x in c] == [("last.txt", "write_edit", 0), ("a.sh", "write_edit", 3), (None, "commands", 1)], c
+assert [(x["path"], x["by"], x["commands_after"]) for x in c] == [("last.txt", "write_edit", 0), ("a.sh", "write_edit", 3), (None, "while_commands_ran", 1)], c
 assert c[0]["last"] is None and c[1]["last_naming_it"]["what"] == "bash a.sh" and c[1]["last_naming_it"]["same_files_as_the_end"] is None, c
 assert [x["kind"] for x in by["repeated"]] == ["same_failure"] and len(by["instruction"]) == 3 and len(by["tokens"]) == len(by["time"]) == 1, r
 EOF
@@ -3769,8 +3773,8 @@ serve "$W/rv.json"
 rm -f "$W"/rv/proj/api/*.txt "$W/rv/proj/api/a.sh"
 rvrun off state2
 stop
-grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | grep '^Files changed  ')
-[ "$got" = "Files changed   2 with write or edit: last.txt, a.sh; by 5 commands: not known" ] && ok "awl -p takes no trees by itself; the review says what it does not know" || bad "review without trees" "$got"
+grep -q '"tree_' "$W"/rv/state2/awl/sessions/*.jsonl || got=$(COLUMNS=200 XDG_STATE_HOME=$W/rv/state2 "$AWL" log 1 --review | grep '^Files changed  ')
+[ "$got" = "Files changed   2 with write or edit: last.txt, a.sh; what 5 commands changed is not known" ] && ok "awl -p takes no trees by itself; the review says what it does not know" || bad "review without trees" "$got"
 got=$(for a in "--review" "1 --calls --files" "1 --calls --repeats" "--approvals --repeats" "--repeats /nonexistent"; do
   # shellcheck disable=SC2086
   rv $a
@@ -3801,7 +3805,7 @@ pkill -f "^sleep 3$$.5\$"
 stop
 rk() { XDG_STATE_HOME=$W/rk/$1 COLUMNS=${3:-200} TZ=UTC NO_COLOR=1 timeout 5 "$AWL" log 1 "$2" 2>&1; }
 got=$(rk state --review)
-[ "$(cat "$W/rk/proj/side.txt")" = ran ] && grep -qx 'Failed          none known of 1 command; 1 started, no result recorded, may have had effects' <<<"$got" && ! grep -q 'no command ran' <<<"$got" && grep -q '^Ended           no end recorded: awl was stopped, or is still running$' <<<"$got" && ok "awl log --review: a command running when awl was killed is started, with no result recorded" || bad "review after kill -9" "$got"
+[ "$(cat "$W/rk/proj/side.txt")" = ran ] && grep -qx 'Failed          none known of 1 command; 1 with no result recorded, may or may not have run' <<<"$got" && ! grep -q 'no command' <<<"$got" && grep -q '^Ended           no end recorded: awl was stopped, or is still running$' <<<"$got" && ok "awl log --review: a command running when awl was killed has no result recorded, and may or may not have run" || bad "review after kill -9" "$got"
 echo '[{"content":"","tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3; exit 3","background":true}},{"name":"bash","arguments":{"command":"set -e; false | cat"}},{"name":"bash","arguments":{"command":"(cd / && false | cat)"}}]},{"content":"wait"},{"content":"done"}]' >"$W/rk.json"
 serve "$W/rk.json"
 (cd "$W/rk/proj" && XDG_STATE_HOME=$W/rk/job AWL_SANDBOX=off "$AWL" -p go >/dev/null 2>&1)
@@ -3826,7 +3830,7 @@ serve "$W/rk.json"
 stop
 got=$(rk said --review)
 grep -qx 'Failed          1 of 4 commands; 1 in the background, no end recorded; 1 not known; 2 other calls failed (edit)' <<<"$got" && grep -q '^  2 other calls failed, the last #4: edit nofile$' <<<"$got" && ok "awl log --review: a printed notice ends no job, a failed read and edit are said, a command awl cannot read is not ok" || bad "review: what is not known" "$got"
-[ "$(sed -n 4p <<<"$got")" = 'Still open      1 failed command was not run again with success: #5 exit 1, python3 -c "import nosuchmodule"' ] && ! grep -q 'none names it' <<<"$got" && ok "awl log --review: a failed command stays open near the top, whatever was edited after it" || bad "review: still open" "$got"
+[ "$(sed -n 4p <<<"$got")" = 'Failed last     1 command, in its last recorded run: #5 exit 1, python3 -c "import nosuchmodule"' ] && ok "awl log --review: a command whose last run failed is said near the top, whatever was edited after it" || bad "review: failed last" "$got"
 got=$(for w in 30 44 60; do for v in --review --calls --files --instructions; do rk job $v $w | awk -v w=$w -v v=$v '{ gsub(/…/, "."); if (length($0) > w) print w, v, $0 }'; done; done)
 [ -z "$got" ] && [ "$(rk job --review 30 | wc -l)" -gt 30 ] && ok "awl log: the review and the lists fit 30, 44 and 60 columns" || bad "review width" "$got"
 mkdir -p "$W/rk/fifo/awl/sessions"

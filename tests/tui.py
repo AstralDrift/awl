@@ -3340,49 +3340,146 @@ def bg_answer_latency():
 bg_answer_latency()
 
 
-def undo_then_quit():
-    """/undo and a ! command with no later prompt are in the session file, and the review says them."""
-    d = tempfile.mkdtemp()
-    sp = os.path.join(d, "s.json")
-    json.dump([{"tool_calls": [{"name": "write", "arguments": {"path": "gone.txt", "content": "x"}}]}, {"content": "written"}], open(sp, "w"))
-    log = os.path.join(d, "req.jsonl")
-    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
-    port = srv.stdout.readline().decode().strip()
-    e = dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(d, "state"))
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.chdir(d)
-        os.execve(AWL, [AWL], e)
-    out = [b""]
+class Drive:
+    """awl's TUI in a folder of its own, against a fake model that answers with `turns`."""
 
-    def until(pat, t=5.0):
+    def __init__(self, turns, setup="", **more):
+        self.d = os.path.join(tempfile.mkdtemp(), "proj")
+        os.mkdir(self.d)
+        subprocess.run(["bash", "-c", setup], cwd=self.d, check=True, capture_output=True)
+        sp = self.d + ".json"
+        json.dump(turns, open(sp, "w"))
+        self.log = self.d + ".req"
+        self.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", self.log], stdout=subprocess.PIPE)
+        self.env = dict(env, AWL_URL=f"http://127.0.0.1:{self.srv.stdout.readline().decode().strip()}", XDG_STATE_HOME=self.d + ".state", **more)
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(self.d)
+            os.execve(AWL, [AWL], self.env)
+        self.out = b""
+        self.until("\u203a ")
+
+    def until(self, pat, t=8.0):
         end = time.time() + t
-        while pat.encode() not in out[0] and time.time() < end:
-            if select.select([fd], [], [], 0.05)[0]:
+        while pat.encode() not in self.out and time.time() < end:
+            if select.select([self.fd], [], [], 0.05)[0]:
                 try:
-                    out[0] += os.read(fd, 65536)
+                    self.out += os.read(self.fd, 65536)
                 except OSError:
                     break
-        return pat.encode() in out[0]
-    until("\u203a ")
-    os.write(fd, b"go\r")
-    until("written")
-    time.sleep(0.3)
-    os.write(fd, b"/undo\r")
-    undone = until("removed gone.txt")
-    os.write(fd, b"!echo mine-$((40+2))\r")
-    ran = until("mine-42")
-    os.write(fd, b"/quit\r")
-    end = time.time() + 5
-    while time.time() < end and os.waitpid(pid, os.WNOHANG)[0] == 0:
-        until("\0", 0.1)
-    srv.kill()
-    page = subprocess.run([AWL, "log", "1", "--review"], env=dict(e, COLUMNS="200", NO_COLOR="1"), capture_output=True, text=True).stdout
-    check("review: /undo and a ! command are said, with no later prompt", undone and ran and not os.path.exists(os.path.join(d, "gone.txt"))
-          and "gone.txt; then you took changes back with /undo, 1x\n" in page and "Not shown       1 command you ran yourself\n" in page and len(log_lines(log)) == 2, page or out[0][-300:])
+        return pat.encode() in self.out
+
+    def say(self, text, pat):
+        """Type `text` and Enter, in pieces a terminal takes; whether `pat` came."""
+        self.out = b""
+        for i in range(0, len(text), 200):
+            os.write(self.fd, text[i:i + 200].encode())
+            self.until("\0", 0.05)
+        os.write(self.fd, b"\r")
+        return self.until(pat)
+
+    def end(self, how="/quit"):
+        """Quit (or SIGKILL); the session file's text."""
+        if how == "/quit":
+            self.until("\0", 0.3)
+            os.write(self.fd, b"/quit\r")
+            end = time.time() + 5
+            while time.time() < end and os.waitpid(self.pid, os.WNOHANG)[0] == 0:
+                self.until("\0", 0.1)
+        else:
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+        os.close(self.fd)
+        self.srv.kill()
+        self.srv.stdout.close()
+        return open(glob.glob(self.d + ".state/awl/sessions/*.jsonl")[0]).read()
+
+    def page(self, *args):
+        return subprocess.run([AWL, "log", "1", *(args or ["--review"])], env=dict(self.env, COLUMNS="400", NO_COLOR="1"), capture_output=True, text=True).stdout
+
+
+def bash_calls(*commands):
+    return {"tool_calls": [{"name": "bash", "arguments": c if isinstance(c, dict) else {"command": c}} for c in commands]}
+
+
+def undo_then_quit():
+    """/undo and a ! command with no later prompt are in the session file, and the review says them."""
+    s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "gone.txt", "content": "x"}}]}, {"content": "written"}])
+    s.say("go", "written")
+    s.until("\0", 0.3)
+    undone = s.say("/undo", "removed gone.txt")
+    ran = s.say("!echo mine-$((40+2))", "mine-42")
+    s.end()
+    page = s.page()
+    check("review: /undo and a ! command are said, with no later prompt", undone and ran and not os.path.exists(os.path.join(s.d, "gone.txt"))
+          and "; then you took changes back with /undo, 1x" in page and "Not shown       1 command you ran yourself\n" in page and len(log_lines(s.log)) == 2, page or s.out[-300:])
 
 
 undo_then_quit()
+
+
+def own_commands_on_disk():
+    """What the user runs with ! and no later prompt leaves nothing of its text on disk: no key, no part of one, no value."""
+    key = "ghp" + "_" + "k3Y9" * 9
+    for name, cmd, secret in (("a key past the first 1,000 bytes", "!true " + "y" * 955 + " " + key, key[:12]),
+                              ("the value of an assignment", "!export DB_PASSWORD=hunter-2-hunter", "hunter-2")):
+        s = Drive([{"content": "hello"}])
+        s.say("hi", "hello")
+        s.until("\0", 0.3)
+        s.say(cmd, "\u203a ")
+        saved = s.end()
+        shown = s.page("--json") + s.page() + s.page("--full")
+        kind = [json.loads(line) for line in saved.splitlines() if '"awl":"shell"' in line]
+        check(f"a ! command with no later prompt: {name} is not saved", len(kind) == 1 and kind[0]["ok"] and secret not in saved + shown and "1 command you ran yourself" in shown, saved[-1500:])
+
+
+own_commands_on_disk()
+
+
+def review_claims():
+    """awl log --review of real sessions says nothing the records cannot prove."""
+    first = "echo a >a; git init -q .; git init -q sub; echo sub/ >>.git/info/exclude; "
+    cases = (("a nested repository", "echo 2 > sub/f"), ("a 17 MB file", "head -c 17000000 /dev/zero >big"), ("a folder above", "echo x > ../o; true"))
+    for name, cmd in cases:
+        s = Drive([bash_calls(cmd), {"content": "finished"}], first, AWL_SANDBOX="off")
+        s.say("go", "finished")
+        s.end()
+        page = s.page()
+        check(f"review: a change in {name} is not \"no change\"", " of 1 command changed" not in page and "\nFiles changed   none with write or edit; what 1 command changed is not known\n" in page
+              and "not known" in page.split("\nFiles changed\n")[1].split("\nInstructions\n")[0], page)
+
+    s = Drive([bash_calls("sleep 1.5; echo model-slept"), {"content": "finished"}], first)
+    s.say("go", "sleep 1.5")
+    s.until("\0", 0.7)
+    open(os.path.join(s.d, "mine.txt"), "w").write("the user's")
+    s.until("finished")
+    s.end()
+    page = s.page()
+    check("review: a file the user saves while a command runs is not that command's change", "; files changed while 1 command ran" in page and "by commands" not in page and "command changed files" not in page, page)
+
+    s = Drive([bash_calls("cd . ; test -e ok"), {"tool_calls": [{"name": "write", "arguments": {"path": "ok", "content": "x"}}]}, bash_calls("cd . ; test -e ok"), {"content": "finished"}])
+    s.say("go", "finished")
+    s.end()
+    page = s.page()
+    check("review: a command that failed and then ended with 0 is not open", "#1, " in page and "Still open" not in page and "Failed last" not in page, page)
+
+    s = Drive([bash_calls({"command": "sleep 300", "background": True}), bash_calls("kill -TERM $(pgrep -f '^sleep 300'); sleep 0.5; echo stopped-it"), bash_calls("echo next"), {"content": "finished"}])
+    s.say("go", "finished")
+    saved = s.end()
+    page = s.page()
+    check("review: a job the model stops with kill is stopped, not failed and not open", '"exit":143' in saved and "Still open" not in page and "Failed last" not in page and "; 1 stopped" in page and "Failed          none known of 3" in page
+          and "[1 failed]" not in subprocess.run([AWL, "log"], env=s.env, capture_output=True, text=True).stdout, page)
+
+    s = Drive([bash_calls("touch started"), {"content": "never"}], AWL_MODE="ask")
+    asked = s.say("go", "allow?")
+    s.until("\0", 0.3)
+    s.end("kill")
+    page = s.page()
+    check("review: a command waiting for the user's yes when awl was killed is not said to have started", asked and not os.path.exists(os.path.join(s.d, "started"))
+          and "started" not in page.replace("touch started", "") and "may or may not have run" in page, page)
+
+
+review_claims()
 
 
 def shell_undo():

@@ -350,7 +350,6 @@ pub const Stats = struct {
     net_yes: usize = 0,
     resets: usize = 0,
     undone: usize = 0,
-    typed: usize = 0,
     files: *[512][]const u8 = &files_b, // paths write/edit changed, each once
     n_files: usize = 0,
     more_files: usize = 0,
@@ -422,17 +421,16 @@ pub const Stats = struct {
                 st.tools += 1;
                 st.tool_ms += e.rec.num("ms") orelse 0;
                 const z = e.status;
-                const not_run = eq(u8, z, "refused") or eq(u8, z, "declined") or eq(u8, z, "invalid") or eq(u8, z, "cut") or eq(u8, z, "skipped") or eq(u8, z, "unknown") or eq(u8, z, "unfinished");
                 if (eq(u8, z, "unfinished")) st.unfinished += 1;
                 if (eq(u8, z, "refused")) st.refused += 1;
                 if (eq(u8, z, "declined")) st.declined += 1;
-                if (eq(u8, e.name, "bash") and !not_run) {
+                if (eq(u8, e.name, "bash") and didRun(z) and !eq(u8, z, "unfinished")) {
                     st.commands += 1;
                     if (eq(u8, z, "failed")) st.failed += 1;
                     if (eq(u8, z, "timeout")) st.timed_out += 1;
                     if (eq(u8, z, "interrupted")) st.interrupted += 1;
                 }
-                if ((eq(u8, e.name, "write") or eq(u8, e.name, "edit")) and eq(u8, z, "ok")) {
+                if (changes(e.name) and eq(u8, z, "ok")) {
                     const p = arg(e.args, "path", a) orelse return;
                     for (st.files[0..st.n_files]) |f| if (eq(u8, f, p)) return;
                     if (st.n_files < st.files.len) {
@@ -457,17 +455,33 @@ pub const Stats = struct {
                 st.run_open = false;
             },
             .job => if (!e.rec.flag("agent")) {
-                if (e.rec.num("exit") orelse 0 != 0) st.failed += 1;
+                const code = e.rec.num("exit") orelse 0;
+                if (code != 0 and !bySignal(code)) st.failed += 1;
             },
             .undo => st.undone += 1,
-            .shell => st.typed += 1,
-            .mode, .network => {},
+            .shell, .mode, .network => {},
             .model => {
                 if (e.rec.opt("to")) |m| st.model = m;
             },
         }
     }
 };
+
+pub fn didRun(status: []const u8) bool {
+    for ([_][]const u8{ "refused", "declined", "invalid", "unknown", "skipped", "cut" }) |z| if (std.mem.eql(u8, z, status)) return false;
+    return true;
+}
+
+pub fn changes(tool: []const u8) bool {
+    return std.mem.eql(u8, tool, "write") or std.mem.eql(u8, tool, "edit");
+}
+
+pub fn bySignal(exit: u64) bool {
+    return switch (exit) {
+        128 + 1, 128 + 2, 128 + 9, 128 + 15 => true,
+        else => false,
+    };
+}
 
 /// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
 pub fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
@@ -1013,7 +1027,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             clock(o, opts, e.t, day);
             const x = r.num("exit");
             o.print("background {s} {d} ", .{ if (r.flag("agent")) "agent" else "job", r.num("job") orelse 0 });
-            if (x == null) o.add("was stopped") else if (x.? == 0) o.add("ended ok") else {
+            if (x == null) o.add("was stopped") else if (x.? == 0) o.add("ended ok") else if (bySignal(x.?)) o.print("was stopped by signal {d}", .{x.? - 128}) else {
                 paint(o, opts, red, "FAILED");
                 if (!r.flag("agent")) o.print(" exit {d}", .{x.?});
             }
@@ -1026,9 +1040,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         },
         .shell => {
             clock(o, opts, e.t, day);
-            o.add("you ran ");
-            oneLine(o, r.str("command"), 200);
-            o.print(" · {s}\n", .{if (r.flag("ok")) "ok" else "failed"});
+            o.print("you ran a command with ! · {s}\n", .{if (r.flag("ok")) "ok" else "failed"});
         },
         .context => {
             clock(o, opts, e.t, day);
@@ -1911,7 +1923,7 @@ fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: b
     return 0;
 }
 
-pub fn padTo(o: *Buf, text: []const u8, w: usize) void {
+fn padTo(o: *Buf, text: []const u8, w: usize) void {
     var cols: usize = 0;
     var i: usize = 0;
     while (i < text.len and cols < w) : (cols += 1) i += std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
