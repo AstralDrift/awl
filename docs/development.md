@@ -120,7 +120,7 @@ word takes what the words of the last request took, 0.8 to 3 tokens. Before, eve
 text that was too sparse for it brought a new weight. No weight fits: o200k takes 1.3 bytes a token in base64 and 11 in
 deeply indented JSON, 3 for `ABC` in a table and 1 in a key, and what separates them is where the words end.
 
-Measured with o200k and Tekken (Mistral) on 15 kinds of text, the rate taken from code: 0.8 to 1.3 times the tokens for
+Measured with o200k and Tekken (Mistral) on 15 kinds of text, the rate taken from code: 0.7 to 1.3 times the tokens for
 code, prose, JSON (compact, indented, deep), logs, padded logs, `sqlite3` tables, Chinese and words in capitals; 0.65 to
 0.9 for hexdumps and base64, where a burst can pass the window: the server refuses that one request and awl
 makes room, as it does for any refusal. For columns of numbers it is 0.95 with Tekken, which gives each digit a token,

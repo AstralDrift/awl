@@ -2488,13 +2488,13 @@ done
 # 8b4. AWL_RESET_AT moves the reset: at 80% of the window 80 resets, the default (85) waits for 90%
 python3 - "$W/rat.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (2500, 5000, 7500, 10000, 12050, 13500)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (25000, 50000, 75000, 100000, 120500, 135000)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 for at in "" 80; do
   want=6; [ "$at" = 80 ] && want=5
-  serve "$W/rat.json" --ctx 15000
+  serve "$W/rat.json" --ctx 150000
   (cd "$W" && env AWL_ELIDE=off ${at:+AWL_RESET_AT=$at} "$AWL" -p go >/dev/null 2>"$W/o")
   got=$(python3 -c "
 import json, sys
@@ -3129,7 +3129,7 @@ serve "$W/rlong.json" --ctx 100000 --window 100000 --bpt 4
 stop
 echo '[{"content":"second ok"}]' >"$W/rsec.json"
 serve "$W/rsec.json" --ctx 3000
-big_prompt="second task: $(printf 'y%.0s' $(seq 8000))"
+big_prompt="second task: yyyy $(seq 1500 | tr -d '\n')"
 out=$(cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -c -p "$big_prompt" 2>"$W/o")
 python3 - "$LOG" "$out" <<'EOF' && ok "resume over the window resets at step 0; newest prompt kept" || bad "resume reset" "$out $(tail -3 "$W/o")"
 import json, sys
