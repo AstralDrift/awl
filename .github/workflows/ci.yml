@@ -138,6 +138,41 @@ jobs:
           docker pull -q ubuntu:24.04
           bash tests/docker.sh zig-out/bin/awl
 
+  # Ubuntu as people have it, its user namespace protection left on, with the profile
+  # docs/ubuntu.md has them load.
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: zig
+      - name: Tools the tests use
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update -q
+          sudo apt-get -o Acquire::Retries=5 install -yq bubblewrap ripgrep fd-find cargo
+          sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
+          sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
+          [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
+      - name: Build
+        run: zig build -Doptimize=ReleaseSmall
+      - name: Blocked, awl says so and names docs/ubuntu.md; then the steps of that page
+        run: |
+          if bwrap --ro-bind / / true; then echo 'bubblewrap is not blocked here'; exit 1; fi
+          bash tests/nosandbox.sh zig-out/bin/awl blocked
+          # the page's own commands, so that they cannot go stale
+          grep -E '^    (cd |sudo (install -m 644|apparmor_parser -r) )' docs/ubuntu.md | tee /dev/stderr | bash -e
+      - name: awl's sandbox suites, the protection still on
+        run: |
+          bash tests/sandbox.sh zig-out/bin/awl
+          bash tests/nosandbox.sh zig-out/bin/awl
+          [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
+      - name: The page's steps to undo it
+        run: |
+          grep -E '^    sudo (apparmor_parser -R|rm) /' docs/ubuntu.md | tee /dev/stderr | bash -e
+          if bwrap --ro-bind / / true; then echo 'the profile is still loaded'; exit 1; fi
+
   # The bytes a release ships (baseline CPU, zig build release). On a pull request this job
   # builds those bytes and runs check.sh (static, startup, RSS, .debug). The same suites as
   # the test and sandbox jobs run here on main, nightly, and by hand.

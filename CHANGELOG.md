@@ -14,26 +14,18 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - While the model works, the prompt stays where it is and never jumps. Over it a state line says WORKING, NEEDS YOU or
   RETRYING, with the step and the time, and over that stands what runs now. A question is a block with a yellow edge: the whole
   command, broken at words and between its parts, then `y` `n` `Esc` in one row and each wider permission on its own,
-  the same at every width; Enter no longer allows, and `p` is offered only where it covers the whole command. Answered, it leaves the call's own row. A failed request says why, which try comes and when. The mark `●` is for the
-  answer alone, not for text before a call. The status line keeps the model, mode, branch and context (`AWL_STATUS` has the rest).
+  the same at every width; Enter no longer allows. Answered, it leaves the call's own row. A failed request says why,
+  which try comes and when. The mark `●` is for the answer alone, not for text before a call. The status line keeps the model, mode, branch and context (`AWL_STATUS` has the rest).
 - A background command leaves a row when it starts and one when it ends, a subagent one row with its answer
   behind `/expand`; the sentences meant for the model no longer show.
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
-- Every context reset keeps the user's newest message and the checklist. From the second reset
-  on both were lost, so a resumed or interactive session went on with only its first prompt.
-  A message that starts with `[Context reset:` is kept too, notes awl writes itself no longer
-  take the user's message's place, and `AWL_CTX_MODE=compact` carries the message as well.
-- A context reset keeps the user's earlier messages too, not only the first and the newest: after a
-  short follow-up ("yes") the request it followed was gone. The newest one the reset would drop is
-  kept whole; the others share 16 KB, less in a small window, a long one by its start and end. A run with one prompt sends what it sent before.
-- A call to any tool whose arguments are stuck repeating is stopped as it streams, once 256 KB in a row are one
-  block of at most 8 KB repeated exactly; until now only a `bash` command too long to start was. No call of that reply runs, the
-  model is told, and a third stopped reply in a row fails the run. `AWL_REPEAT=off` turns it off (#202).
-- With no sandbox (`AWL_SANDBOX=off`, a benchmark container), a model's `pkill -f NAME` no longer ends awl when the
-  prompt names NAME: awl blanks the prompt on its command line (`-p`, `--bg`) once it has read it, and the Harbor
-  adapter passes the task in a file, not on the command line of the shell that starts awl.
+- Ubuntu 24.04: awl's sandbox is tested with Ubuntu's protection left on. It needs one set-up step, in the new
+  [docs/ubuntu.md](docs/ubuntu.md). The docs no longer say to turn the protection off for the whole machine. If
+  you did, load that page's profile, then turn the protection on again: remove `/etc/sysctl.d/60-awl-userns.conf`
+  and restart. Where
+  Ubuntu blocks the sandbox, awl's message names the page.
 - Tell the model that background jobs end when awl exits, in the bash tool's `background` description
   and in the result that starts a job, and what to do when a process must keep running: detach it, or,
   in a sandbox, where nothing outlives awl, report how to start it. Cleanup is unchanged (#206).
@@ -42,9 +34,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   to use. `AWL_DOCKER_PLATFORM_OK=1` runs it anyway (#120).
 - Your own system prompt in files: `~/.config/awl/SYSTEM.md` replaces the built-in prompt and
   `APPEND_SYSTEM.md` adds to it, when `AWL_SYSTEM` and `AWL_PROFILE` are unset. With neither, the
-  request is unchanged. They are not used where the model's commands could write them, and where the project
-  holds `~/.config/awl` commands can no longer change them or its `AGENTS.md`: a `git checkout` there that
-  changes one stops with a note (#213).
+  request is unchanged. They are not used where the model's commands could write them, and they
+  and the `AGENTS.md` beside them are locked as awl's own settings are: a `git checkout` in a project that holds
+  them and changes one stops with a note (#213).
 - `AWL_SYSTEM` naming a file that cannot be read or is over 16 KB now stops awl with exit 2 before any
   request; it ran with the built-in prompt, or with the first 16 KB. An `AWL_PROFILE` file over 16 KB is
   left out with a note; it was cut (#213).
@@ -125,6 +117,77 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   retry names the server; a server that is slow to answer at start is named after a second; `/diff` outside a git
   repository is one line, not git's help. `awl -h` starts with what awl is.
 - Full screen: a tab is as wide as a tab. A subagent's result ends with what it used, not with a note to the model.
+
+## v0.4.5 (2026-12-23)
+
+- Security: a command of the model's could reach the control socket of tmux or Herdr, and so run programs in your
+  terminals, outside the sandbox. Every earlier version is affected when tmux was first started after awl's first
+  command (with no tmux used since the last boot); when Herdr ran and awl's project was your home folder, `~/.config`
+  or a dotfiles repository that `~/.config/herdr` links into, or `AWL_SANDBOX_WRITE` named `~/.config`; or when
+  such a socket was in the project or more than two folders deep in `/tmp`. awl started inside tmux or
+  Herdr in an ordinary project was not. What to do: update, and start awl again. If you ran awl in one of these ways
+  with a repository or a model you do not trust, look at what your terminals ran and at your shell's startup files.
+  Now these sockets are hidden, and when tmux or Herdr makes a new one that commands could reach, awl stops the sandbox
+  (the running command and background jobs) and the next command has it hidden too. With your home folder or
+  `~/.config` as the project, every other program's sockets there are hidden as well; `AWL_SANDBOX_SOCKETS` keeps
+  the ones you name. What stays open is in [docs/safety.md](docs/safety.md).
+- Security: `p` at a command's question allowed more than it said. It went on after `/new` and `/resume`, and it
+  covered commands that run something else than they show: `p` for `find` let `find . -delete` run without a
+  question, `p` for `echo`, `printf` or `test` a command hidden in a string. Now `p` ends with the conversation, is
+  offered only for a list of everyday commands and build and test tools, and a command with `${…}` always asks.
+  `python3`, `node`, `find`, `sort`, `sed`, `rm`, `git push` and others not on the list ask each time.
+- A socket of another program that went away while awl started its sandbox (a display that closed) refused the
+  command: `the sandbox did not start: bwrap: Can't create file ...`. awl now lists the sockets again and tries once more.
+- Credentials are withheld in four more places: a background agent's answer and other notices awl adds to a
+  message, the agents view's preview of a session written with `AWL_REDACT=off` or before redaction, session titles
+  (the agents view, `/resume`, desktop notices), and the error of an MCP server that does not start.
+- A guarded path that is a link (`AGENTS.md`, `.agents`, hooks) and that you replaced or removed while a background job ran stays
+  as you left it. Until now awl moved yours to `<name>.awl-refused`, or put the link you removed back. Commands can no longer replace
+  such a link at all; with `AWL_SANDBOX=docker` awl keeps what is there and tells you.
+
+## v0.4.4 (2026-12-23)
+
+- Security: `.git/config`, `.git/hooks`, `AGENTS.md`, skills, mise configs and the other files awl keeps read-only to
+  the model's commands lost that when something outside the sandbox replaced them during a session: `git config`,
+  `git push -u` or `git branch` with `-D` or `--set-upstream-to` in another terminal, an editor that saves by renaming, a write you
+  approved. Until awl was started again, a later command could change the file, and git, mise and later sessions act on what these
+  files say. Every earlier version is affected, with bubblewrap and with Docker. If you ran awl that way, look at
+  `.git/config` and `.git/hooks` (also with `git config --local --list`), and at `AGENTS.md`, `.agents` and mise configs in
+  `git diff`, for anything you did not write. Now awl ends the sandbox when such a file is replaced, with
+  the command and background jobs running in it, and the next command has the new file read-only. **This does not
+  close it whole:** a process already running and waiting for that can still write to the file once, sometimes more,
+  before awl ends it. What it wrote stays, and git runs the programs `.git/config` and hooks name. awl then names the
+  file: look at it before you use git there again. More in [docs/safety.md](docs/safety.md).
+- A guarded file of yours (`AGENTS.md`, `.agents`, git's and mise's configs) that is away for a while during a session (another
+  branch, a stash, a rebase), or that you make while no command runs, stays where it is and is read-only
+  to the next command (not yet a link you change while a background job runs). Until now awl moved one that was not there when it started to `<name>.awl-refused` and said a command
+  had made it.
+- When other programs use up the system's inotify instances or watches, commands run all the same: awl then looks 20
+  times a second whether a file it keeps read-only was replaced, and says once which setting to raise.
+- Security: the model's commands could change awl's own `mcp.json`, `accounts.json` or `trusted` in a session run in
+  `~/.config` or `~/.config/awl`, in a dotfiles repository that links from there lead into, or with `XDG_CONFIG_HOME`,
+  `AWL_MCP` or `AWL_ACCOUNTS` naming a place in the project, or in any project when the way to them led through `/tmp`
+  or `~/.cache`. A later awl in any project used them: they name programs
+  it starts outside the sandbox and folders it trusts. If you ran awl that way, look at the three files in
+  `~/.config/awl` (and where those variables point) for anything you did not write. Now they are read-only to commands,
+  `write` and `edit` there, and the rest of the project stays writable. Where that cannot be made certain (awl started
+  in the home folder with `~/.config` a link, a link in the project on the way to them, a missing or hard-linked file), commands
+  do not run and awl says which path and what to do; `awl -p` exits 2. Other projects see no change. `awl quota`
+  no longer reads an accounts file that a session in the same folder would not (in your home folder, say). A relative
+  `XDG_CONFIG_HOME` is ignored. What is not covered is in [docs/safety.md](docs/safety.md).
+- Every context reset keeps the user's newest message and the checklist. From the second reset
+  on both were lost, so a resumed or interactive session went on with only its first prompt.
+  A message that starts with `[Context reset:` is kept too, notes awl writes itself no longer
+  take the user's message's place, and `AWL_CTX_MODE=compact` carries the message as well.
+- A context reset keeps the user's earlier messages too, not only the first and the newest: after a
+  short follow-up ("yes") the request it followed was gone. The newest one the reset would drop is
+  kept whole; the others share 16 KB, less in a small window, a long one by its start and end. A run with one prompt sends what it sent before.
+- A call to any tool whose arguments are stuck repeating is stopped as it streams, once 256 KB in a row are one
+  block of at most 8 KB repeated exactly; until now only a `bash` command too long to start was. No call of that reply runs, the
+  model is told, and a third stopped reply in a row fails the run. `AWL_REPEAT=off` turns it off (#202).
+- With no sandbox (`AWL_SANDBOX=off`, a benchmark container), a model's `pkill -f NAME` no longer ends awl when the
+  prompt names NAME: awl blanks the prompt on its command line (`-p`, `--bg`) once it has read it, and the Harbor
+  adapter passes the task in a file, not on the command line of the shell that starts awl.
 
 ## v0.4.3 (2026-12-22)
 

@@ -111,8 +111,13 @@ for mode in "$@"; do
       [ "$(grep -c 'the model.s commands are refused' "$W/out")" = 1 ] && ok "sandbox cannot start, AWL_SANDBOX=on: the person is told once, on stderr" || bad "sandbox cannot start: note" "$(cat "$W/out")"
     elif [ -x /usr/bin/bwrap ] && ! /usr/bin/bwrap --ro-bind / / true 2>/dev/null; then
       stopped "sandbox cannot start (this host)" 'which cannot start here' # bubblewrap is already blocked on this host: the real thing
+      if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+        grep -q 'docs/ubuntu.md' "$W/err" && ok "blocked by Ubuntu's AppArmor: awl names the set-up page" || bad "Ubuntu hint" "$(cat "$W/err")"
+      fi
       got=$(tool_run AWL_SANDBOX=on)
       refused "sandbox cannot start (this host), AWL_SANDBOX=on" 'not run: the sandbox did not start'
+    elif [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+      echo "n/a  blocked: Ubuntu's profile lets bubblewrap start and refuses unshare -Ur; other CI jobs run this"
     else
       skip "blocked: cannot forbid nested user namespaces here (unshare -Ur)"
     fi
