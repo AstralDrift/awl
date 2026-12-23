@@ -1485,7 +1485,7 @@ grep -q 'AWL_SANDBOX_HIDE: git tracks .*secret.txt' "$W/ag.err" && grep -q 'neve
 mkdir -p "$W/termproj" "$W/termhome" "$W/termtmp"
 P=$W/termproj
 git -C "$P" init -q
-if command -v tmux >/dev/null && bwrap --dev-bind / / --bind "$W/termtmp" /tmp true 2>/dev/null; then
+if [ $nest = 1 ] && command -v tmux >/dev/null && bwrap --dev-bind / / --bind "$W/termtmp" /tmp true 2>/dev/null; then
   cat >"$W/tmuxhost" <<'EOF'
 #!/bin/bash
 # tmuxhost PROJECT COMMAND...: runs awl, and tmux as the user would: started when PROJECT/started is
@@ -1513,8 +1513,10 @@ EOF
   tmux_probe "tmux started while awl runs, and again after its folder was removed: out of reach" /tmp
   mkdir -p "$W/termtmp2"
   tmux_probe "tmux with TMUX_TMPDIR in a folder commands see: out of reach" "$W/termtmp2" TMUX_TMPDIR="$W/termtmp2" AWL_SANDBOX_WRITE="$W/termtmp2"
+elif [ $nest = 0 ]; then
+  unnested "tmux started while awl runs"
 else
-  skip "tmux started while awl runs: no tmux, or bubblewrap cannot start inside bubblewrap here"
+  skip "tmux started while awl runs: no tmux, or no /tmp of this check's own"
 fi
 
 # Herdr's sockets are in ~/.config/herdr, among the user's files: a stand-in for its server.
