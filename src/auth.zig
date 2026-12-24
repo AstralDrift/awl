@@ -74,10 +74,11 @@ fn fetch() bool {
 fn fromCmd(cmd: []const u8) bool {
     var err_out: [400]u8 = undefined;
     var err_n: usize = 0;
-    const n = run(cmd, &tok_b, &err_out, &err_n) orelse return fail("`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
-    const line = std.mem.trim(u8, tok_b[0 .. std.mem.indexOfScalar(u8, tok_b[0..n], '\n') orelse n], " \r\t");
+    var b: [tok_b.len]u8 = undefined;
+    const n = run(cmd, &b, &err_out, &err_n) orelse return fail("`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    const line = std.mem.trim(u8, b[0 .. std.mem.indexOfScalar(u8, b[0..n], '\n') orelse n], " \r\t");
     if (line.len == 0) return fail("`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
-    std.mem.copyForwards(u8, &tok_b, line);
+    @memcpy(tok_b[0..line.len], line);
     tok_n = line.len;
     expires = sys.wallSec() + 30 * 60;
     return true;
@@ -218,4 +219,18 @@ test "AWL_KEY_CMD: the first line, fetched again on force" {
     try std.testing.expect(!fresh(&key, true));
     try std.testing.expect(std.mem.indexOf(u8, detail, "oops") != null);
     source = .fixed;
+}
+
+test "AWL_KEY_CMD: a refetch that prints and then fails leaves the key in use as it was" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    defer source = .fixed;
+    var key: ?[]const u8 = null;
+    sys.envp = &.{ "AWL_KEY_CMD=echo first-token", "PATH=/usr/bin:/bin" };
+    try std.testing.expect(init(try http.parseUrl("http://127.0.0.1:9"), &key, null));
+    for ([_][*:0]const u8{ "AWL_KEY_CMD=echo damaged; exit 1", "AWL_KEY_CMD=echo; echo damaged" }) |c| {
+        sys.envp = &.{ c, "PATH=/usr/bin:/bin" };
+        try std.testing.expect(!fresh(&key, true));
+        try std.testing.expectEqualStrings("first-token", key.?);
+    }
 }
