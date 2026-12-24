@@ -2408,7 +2408,7 @@ pub fn tool(name: []const u8, text: []const u8) void {
     settleSaid(.remark);
     if (oneshot) {
         const w = @as(usize, sys.termCols()) -| (name.len + 4);
-        print("{s}▸ {s}{s} ", .{ accent(), name, reset() });
+        print("{s}▸ {s}{s} ", .{ accent(), fit.row(name, tool_name.len), reset() });
         const sm = cut(summary, w);
         putSafe(sm); // the summary is the model's command or path
         put(if (sm.len < summary.len) "…" else "");
@@ -2932,13 +2932,14 @@ test "NO_COLOR drops hues but keeps resets" {
 }
 
 pub fn err(comptime f: []const u8, a: anytype) void {
-    @import("summary.zig").noteError(f, a);
+    const shown = shownArgs(f, a);
+    @import("summary.zig").noteError(f, shown);
     begin();
     retryOver(false);
     sep(.open);
     if (oneshot) put(red());
     print_buf.truncate(0);
-    print_buf.print(f, a);
+    print_buf.print(f, shown);
     putLines(print_buf.items(), .bad, "✗");
     put(reset());
     put("\n");
@@ -3425,6 +3426,60 @@ pub fn raw(s: []const u8) void {
     flush();
 }
 
+const Own = struct { s: []const u8 };
+pub fn asIs(s: []const u8) Own {
+    return .{ .s = s };
+}
+const Lines = struct { s: []const u8 };
+pub fn eachLine(s: []const u8) Lines {
+    return .{ .s = s };
+}
+
+var arg_buf = Buf.init(4 << 20);
+
+fn shownArg(s: []const u8, keep_lines: bool) []const u8 {
+    const at = arg_buf.len;
+    var rest = s;
+    while (keep_lines) {
+        const e = std.mem.indexOfScalar(u8, rest, '\n') orelse break;
+        _ = fit.addRow(&arg_buf, rest[0..e], wide);
+        arg_buf.byte('\n');
+        rest = rest[e + 1 ..];
+    }
+    _ = fit.addRow(&arg_buf, rest, wide);
+    return arg_buf.items()[at..];
+}
+
+fn isText(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .pointer => |p| (p.size == .slice and p.child == u8) or (p.size == .one and @typeInfo(p.child) == .array and @typeInfo(p.child).array.child == u8),
+        else => T == Own or T == Lines,
+    };
+}
+
+fn Shown(comptime A: type) type {
+    const fields = @typeInfo(A).@"struct".fields;
+    var types: [fields.len]type = undefined;
+    for (fields, &types) |x, *T| T.* = if (isText(x.type)) []const u8 else if (x.type == comptime_int) (if (x.defaultValue().? < 0) i64 else u64) else x.type;
+    return @Tuple(&types);
+}
+
+fn shownArgs(comptime f: []const u8, a: anytype) Shown(@TypeOf(a)) {
+    arg_buf.truncate(0);
+    var out: Shown(@TypeOf(a)) = undefined;
+    inline for (a, 0..) |x, i| {
+        const T = @TypeOf(x);
+        if (T == Own) {
+            out[i] = x.s;
+        } else if (T == Lines) {
+            out[i] = shownArg(x.s, true);
+        } else if (comptime isText(T)) {
+            out[i] = shownArg(x, comptime std.mem.eql(u8, f, "{s}"));
+        } else out[i] = x;
+    }
+    return out;
+}
+
 pub fn note(comptime f: []const u8, a: anytype) void {
     noteAs(true, f, a);
 }
@@ -3434,7 +3489,7 @@ pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
     begin();
     if (!oneshot) sep(.row) else put(muted());
     print_buf.truncate(0);
-    print_buf.print(f, a);
+    print_buf.print(f, shownArgs(f, a));
     var sb = Buf.init(print_buf.len + 16);
     defer sb.free();
     putLines(if (short) shorten(print_buf.items(), sb.extend(print_buf.len)) else print_buf.items(), .quiet, null);
@@ -3449,7 +3504,7 @@ pub fn warn(comptime f: []const u8, a: anytype) void {
     retryOver(false);
     sep(.row);
     print_buf.truncate(0);
-    print_buf.print(f, a);
+    print_buf.print(f, shownArgs(f, a));
     putLines(print_buf.items(), .you, "!");
     put(reset());
     put("\n");
@@ -3703,6 +3758,28 @@ test "a question's rows: nothing hidden, wrapped at words and between commands, 
     try T.is(80, "\xff", "  \\x{ff}\n");
     try T.is(11, "漢漢漢漢漢", "  漢漢漢漢\n↳ 漢\n");
     try T.is(80, "echo\n↳ rm x", "  echo\n  ↳ rm x\n");
+}
+
+const hostile = "a\x1b[31;7331mb\x1b]52;c;aGk=\x07c\x08\rd\u{9b}2Je\x7ff\xffg\nh";
+
+test "what a note, a warning or an error names prints as text on its own row; awl's colors and line ends stay" {
+    const was = oneshot;
+    defer oneshot = was;
+    for ([_]bool{ false, true }) |x| {
+        oneshot = x;
+        above = .blank;
+        defer above = .blank;
+        const want = "a [31;7331mb ]52;c;aGk= c  d 2Je f?g h is too large\n";
+        try tt.expectEqualStrings(want, try render(note, .{ "{s} is too large", .{hostile} }));
+        above = .blank;
+        try tt.expectEqualStrings(want, try render(warn, .{ "{s} is too large", .{hostile} }));
+        above = .blank;
+        try tt.expectEqualStrings(want, try render(err, .{ "{s} is too large", .{hostile} }));
+        above = .blank;
+        try tt.expectEqualStrings("\x1b[31mx 1\n2 y\x1b[0m\n", try render(note, .{ "{s}x {s}{s} y{s}", .{ asIs("\x1b[31m"), eachLine("1\n"), "2", asIs("\x1b[0m") } }));
+        above = .blank;
+        try tt.expectEqualStrings("one\ntwo 5   7\n", try render(note, .{ "{s}{d:>4}", .{ eachLine("one\ntwo 5"), 7 } }));
+    }
 }
 
 test "long notes are printed whole" {

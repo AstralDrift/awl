@@ -444,7 +444,7 @@ fn welcome() void {
     if (sandbox.missing) {
         ui.note("{s}", .{if (sandbox.backend == .docker) "no docker CLI: the model's commands are refused (install Docker, or AWL_SANDBOX=off)" else "no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)"});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
-    if (sandbox.unlockable()) |why| ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{why});
+    if (sandbox.unlockable()) |why| ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{ui.eachLine(why)});
     const hp = sandbox.hiddenPaths();
     if (hp.len == 0) return;
     // each as resolved: started in a subfolder, `.env` is the project's (git root's) .env
@@ -828,7 +828,7 @@ fn askUser() tools.Answer {
     if (took_over) {
         closeBusyDash();
         quiet_until = sys.nowNs() + quiet_ns;
-        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
+        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.asIs(ui.yellow()), ui.asIs(ui.plain()) });
     }
     const first = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else "";
@@ -1277,7 +1277,7 @@ fn showDiff() void {
     }
     b.truncate(b.len - 1);
     ui.raw(b.items());
-    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.sty(.ok), added, ui.muted(), ui.sty(.bad), removed, ui.muted() });
+    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.asIs(ui.sty(.ok)), added, ui.asIs(ui.muted()), ui.asIs(ui.sty(.bad)), removed, ui.asIs(ui.muted()) });
 }
 
 const DiffKind = enum { file, meta, hunk, add, del, context };
@@ -1561,7 +1561,7 @@ fn command(text: []const u8) ?bool {
         const n = tools.undoLast(&o);
         const list = std.mem.trimEnd(u8, o.items(), "\n");
         if (n == 0) {
-            ui.note("nothing to undo{s}{s}", .{ if (list.len > 0) "\n" else "", list });
+            ui.note("nothing to undo{s}{s}", .{ ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
         } else {
             ui.note("{s}", .{list});
             putBack(n);
@@ -1851,12 +1851,12 @@ fn pollAgentsAs(quiet: bool) bool {
         var sb: [16384]u8 = undefined;
         const t = fit.row(agents.titleOf(p, &tb, &sb), 50);
         switch (e.state) {
-            .waiting => ui.note("{s}? agent “{s}” needs your approval · ← to answer{s}", .{ ui.yellow(), t, ui.plain() }),
-            .done => ui.note("{s}✓ agent “{s}” finished · ← to see it{s}", .{ ui.green(), t, ui.plain() }),
+            .waiting => ui.note("{s}? agent “{s}” needs your approval · ← to answer{s}", .{ ui.asIs(ui.yellow()), t, ui.asIs(ui.plain()) }),
+            .done => ui.note("{s}✓ agent “{s}” finished · ← to see it{s}", .{ ui.asIs(ui.green()), t, ui.asIs(ui.plain()) }),
             .failed, .timed_out => {
                 const fin = agents.finalOf(p, true);
                 const what = if (fin.state == .timed_out) "timed out" else if (fin.why_n > 0) "failed" else "ended unexpectedly";
-                ui.note("{s}✗ agent “{s}” {s}{s}{s} · ← to see it{s}", .{ ui.red(), t, what, if (fin.why_n > 0) ": " else "", fit.row(fin.why(), 100), ui.plain() });
+                ui.note("{s}✗ agent “{s}” {s}{s}{s} · ← to see it{s}", .{ ui.asIs(ui.red()), t, what, if (fin.why_n > 0) ": " else "", fit.row(fin.why(), 100), ui.asIs(ui.plain()) });
             },
             .stopped => ui.note("■ agent “{s}” stopped", .{t}),
             else => {},
@@ -2846,7 +2846,7 @@ const Editor = struct {
             defer o.free();
             const n = tools.undoFrom(turn, &o);
             if (n > 0) putBack(n);
-            ui.note("{s}put back {d} file{s}", .{ o.items(), n, if (n == 1) "" else "s" });
+            ui.note("{s}put back {d} file{s}", .{ ui.eachLine(o.items()), n, if (n == 1) "" else "s" });
         } else if (turn > 0) {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
         }
