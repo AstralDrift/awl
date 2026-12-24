@@ -45,6 +45,10 @@ pub fn isSlash(c: u8) bool {
     return c == '/' or c == slash;
 }
 
+pub fn sourceOf(mark: u8) Source {
+    return if (isPastedMark(mark)) .pasted else .typed;
+}
+
 pub fn isPastedSlash(c: u8) bool {
     return c == slash;
 }

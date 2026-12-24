@@ -3544,8 +3544,8 @@ const Editor = struct {
         self.insertFrom(.typed, s);
     }
 
-    fn insertPath(self: *Editor, path: []const u8) void {
-        self.insertFrom(if (std.mem.indexOfAny(u8, path, " \t\r\n") != null) .pasted else .typed, path);
+    fn insertPath(self: *Editor, path: []const u8, source: marked.Source) void {
+        self.insertFrom(if (std.mem.indexOfAny(u8, path, " \t\r\n") != null) .pasted else source, path);
     }
 
     fn insertFrom(self: *Editor, source: marked.Source, s: []const u8) void {
@@ -3648,10 +3648,10 @@ const Editor = struct {
             return;
         }
         if (count == 1) {
-            self.insertPath(names[base.len..nn]);
+            self.insertPath(names[base.len..nn], marked.sourceOf(self.text[s]));
             return;
         }
-        if (common.len > base.len) return self.insert(common[base.len..]);
+        if (common.len > base.len) return self.insertFrom(marked.sourceOf(self.text[s]), common[base.len..]);
         // several choices and nothing to add: pick from the project's files
         if (self.filePicker(s, p)) return;
         if (self.row > 0) out(std.fmt.bufPrint(&b, "\x1b[{d}A", .{self.row}) catch "");
@@ -3700,9 +3700,10 @@ const Editor = struct {
         self.aside();
         const choice = pick("attach a file", al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
         const path = al[choice];
+        const source = marked.sourceOf(self.text[s]);
         self.cut(s, self.cur);
-        self.insert("@");
-        self.insertPath(path);
+        self.insertFrom(source, "@");
+        self.insertPath(path, source);
         self.insert(" ");
         return true;
     }
@@ -3753,8 +3754,9 @@ const Editor = struct {
             const k = pick("commands", labels[0..n], q[0..qn], .{ .match = names[0..n] }) orelse return;
             break :blk names[k];
         };
+        const source = marked.sourceOf(self.text[0]);
         self.cut(0, self.cur);
-        self.insert(choice);
+        self.insertFrom(source, choice);
         const takes_arg = for (commands) |c| {
             if (std.mem.eql(u8, c.name, choice)) break c.arg.len > 0;
         } else true; // prompt commands take arguments
@@ -3788,9 +3790,11 @@ const Editor = struct {
         var found: [skills.capacity]u16 = undefined;
         const list = self.offerList(&found);
         if (list.len == 0) return false;
-        self.cut(prompts.wordStart(self.text[0..self.cur]), self.cur);
-        self.insert("/");
-        self.insert(skills.all()[list[@min(self.offer_at, list.len - 1)]].name);
+        const start = prompts.wordStart(self.text[0..self.cur]);
+        const source = marked.sourceOf(self.text[start]);
+        self.cut(start, self.cur);
+        self.insertFrom(source, "/");
+        self.insertFrom(source, skills.all()[list[@min(self.offer_at, list.len - 1)]].name);
         if (self.cur == self.len) self.insert(" ");
         self.offering = false;
         return true;

@@ -14,7 +14,7 @@ answers with the keys that paste text. awl asks for
   dropped; an escape sequence in the text loses its Esc and stays as characters. Only Enter, pressed after
   the paste, sends.
 - A pasted `/name`, `!command` or `@file` is text: it never runs, loads or attaches, also when you cut the
-  paste down to it, change it in the editor or bring it back with ↑ or Esc Esc, after a restart too ([safety.md](safety.md)). Type the `/`, `!` or
+  paste down to it, complete it with Tab, change it in the editor or bring it back with ↑ or Esc Esc, after a restart too ([safety.md](safety.md)). Type the `/`, `!` or
   `@` yourself to use it.
 - A long paste is [one item](#a-long-paste-is-one-item), and a dropped file [is attached](#a-dropped-file).
 - The same holds while the model or a `!command` works (the text goes to the draft under the output, or to the next

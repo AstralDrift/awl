@@ -12,10 +12,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Ctrl-F keeps a long paste as a file that the model reads in parts. The line under the prompt offers it when the paste
   would take a quarter of the context or more.
 - A pasted `/name`, `!command` or `@file` is only text. A pasted `/diff` or `!ls` alone on the line ran when you pressed Enter, and
-  a pasted `@file` was attached; now you type the `/`, `!` or `@` yourself. This holds after a restart too: ↑ knows what was pasted.
+  a pasted `@file` was attached; now you type the `/`, `!` or `@` yourself. Tab completes a pasted word and it stays text. This holds after a restart too: ↑ knows what was pasted.
 - Esc Esc and `/rewind` bring a prompt back as it was: what you typed counts as typed, what you pasted stays text, and a long
   paste is an item again. A pasted `!command` or `/quit` ran after a rewind once the text before it was deleted. The session file
-  keeps this beside each prompt; a prompt from an older session comes back as pasted text ([docs/safety.md](docs/safety.md)).
+  keeps this in a record after each prompt (`typed`), so a conversation that starts with a long prompt is found and
+  named as before; a prompt from an older session comes back as pasted text ([docs/safety.md](docs/safety.md)).
 - A large paste in front of another large text takes no time that you notice; 128 KB before 128 KB took 6 to 11 seconds.
 - A file dropped on the terminal is attached as `@file` and Ctrl-V do: an image as `[image N]`, a small text file with its
   content, a larger one as its path; awl's own config and session files stay a path. `@"a name with spaces"` works, and an `@file` in a message typed while awl works is

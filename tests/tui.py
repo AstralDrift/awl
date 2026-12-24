@@ -7668,6 +7668,72 @@ def pasted_names():
 pasted_names()
 
 
+def pasted_completed():
+    """Whatever an editor key does to a pasted word, it stays pasted: completed, picked from a list, searched for, cut."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    folder = at("dir")
+    os.makedirs(folder)
+    open(os.path.join(folder, "one.txt"), "w").write("ONE\n")
+    one = os.path.join(folder, "one.txt")
+    cases = (
+        ("/quit, Tab", (pasted("/quit"), "\t"), "/quit"),
+        ("/qui, Tab", (pasted("/qui"), "\t"), "/quit"),
+        ("/qui, one letter deleted, Tab", (pasted("/quix"), BACK, "\t"), "/quit"),
+        ("/re, picked from the list", (pasted("/re"), "\t", "sume", ENTER), "/resume"),
+        ("/, picked from the list", (pasted("/"), "\t", "quit", ENTER), "/quit"),
+        ("a skill, Tab", ("see ", pasted("/td"), "\t"), "see /tdd"),
+        ("a skill as /skill:, Tab", (pasted("/skill:td"), "\t"), None),
+        ("@file, Tab", (pasted("@" + one[:-3]), "\t"), "@" + one),
+        ("@folder, Tab, Tab", (pasted("@" + folder[:-1]), "\t", "\t"), "@" + one),
+        ("@file, picked from the list", (pasted("@s"), "\t", ENTER), None),
+        ("@folder, Tab, cut down to its last / and typed on", (pasted("@" + folder), "\t", HOME, DEL * len("@" + folder), END, "quit"), "/quit"),
+        ("/quit, keys that change words in other editors", (pasted("/quit"), "\x19", "\x1bt", "\x1bu", "\x1bl", "\x1bc", "\x1by", "\x1f"), "/quit"),
+        ("/qui, the text before it deleted, Tab", ("x ", pasted("/qui"), HOME, DEL, DEL, END, "\t"), "/quit"),
+    )
+
+    def run(case):
+        name, keys, want = case
+        t = Prompt()
+        t.type(*keys, wait=0.25)
+        s = t.line()
+        u = t.enter()
+        good = u == want if want else isinstance(u, str) and "requests" not in u and "<skill" not in u and "<file" not in u
+        t.close()
+        return name, good, (s, u)
+
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        for name, good, why in pool.map(run, cases):
+            check("pasted " + name + ": stays text", good, why)
+    t = Prompt()
+    t.type(pasted("/quit"))
+    t.enter()
+    t.type("qui", "\x12", "\t", wait=0.25)
+    u = t.enter()
+    check("a pasted /quit found with Ctrl-R, then Tab: stays text", u == "/quit", u)
+    t.type("@" + one[:-3], "\t", wait=0.25)
+    u = t.enter()
+    check("a typed @file still completes and attaches", u.endswith("ONE\n</file>"), u)
+    t.type("see /td", "\t", wait=0.25)
+    u = t.enter()
+    check("a typed skill still completes and loads", "tdd body" in u and u.endswith("see /tdd"), u)
+    t.type("/di", "\t", wait=0.25)
+    check("a typed command still completes", t.line() == " \u203a /diff", t.line())
+    t.close()
+    t = Prompt([{"delay": 1.2, "content": "SLOW"}, {"content": "NEXT"}])
+    t.type("go", ENTER, wait=0.2)
+    t.type(pasted("/qui"), "\t")
+    t.until("SLOW")
+    time.sleep(0.5)
+    s = t.line()
+    u = t.enter()
+    check("a pasted /qui with Tab while awl works: stays text", s == " \u203a /quit" and u == "/quit", (s, u))
+    t.close()
+    close()
+
+
+pasted_completed()
+
+
 def kept_apart():
     """What was typed and what was pasted stay told apart after a rewind and in a resumed session."""
     Prompt, pasted, edits, at, kit, close = prompt_kit()
