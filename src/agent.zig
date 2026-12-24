@@ -3572,15 +3572,7 @@ const HeadTest = struct {
 
     fn put(h: HeadTest, name: []const u8, text: []const u8) !void {
         var b: [128]u8 = undefined;
-        const path = try std.fmt.bufPrintZ(&b, "{s}{s}", .{ h.dir, name });
-        for (path[1..], 1..) |c, i| if (c == '/') {
-            path[i] = 0;
-            _ = std.os.linux.mkdir(path[0..i :0], 0o700);
-            path[i] = '/';
-        };
-        const fd = try sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
-        defer sys.close(fd);
-        try sys.writeAll(fd, text);
+        try undo.fileTest(try std.fmt.bufPrint(&b, "{s}{s}", .{ h.dir, name }), text);
     }
 
     fn fresh(h: HeadTest, model: []const u8, mcp: []const u8) void {
@@ -3615,14 +3607,7 @@ const HeadTest = struct {
         skills.project_trusted = false;
         cfg.model = h.model;
         var b: [80]u8 = undefined;
-        const av = [_:null]?[*:0]const u8{ "/bin/rm", "-rf", std.fmt.bufPrintZ(&b, "{s}", .{h.dir}) catch unreachable };
-        const pid = std.os.linux.fork();
-        if (pid == 0) {
-            _ = std.os.linux.execve("/bin/rm", &av, @ptrCast(h.env.ptr));
-            std.os.linux.exit(1);
-        }
-        var st: u32 = 0;
-        _ = std.os.linux.wait4(@intCast(pid), &st, 0, null);
+        undo.shTest(std.fmt.bufPrintZ(&b, "rm -rf {s}", .{h.dir}) catch unreachable);
         sys.envp = h.env;
     }
 };
