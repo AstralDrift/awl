@@ -33,6 +33,7 @@ model calls and leave the answer and exit status unchanged.
 | Ctrl-P | switch model |
 | Ctrl-O | next [view](#views): compact, normal, detailed, behind the scenes; at the prompt or while the model works. The status line names it for 3 seconds |
 | Ctrl-T | show or hide the task checklist |
+| Ctrl-F | beside a [long paste](paste.md#a-long-paste-is-one-item): keep it as a file the model reads in parts |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
 | Ctrl-V | attach the image on the clipboard (a screenshot) as `[image N]`; needs `wl-paste` (Wayland) or `xclip` (X11) |

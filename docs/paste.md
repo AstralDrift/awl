@@ -45,6 +45,9 @@ answers with the keys that paste text. awl asks for
 - Tab beside it opens it: its text is in the prompt, to read or change. It stays pasted text.
 - Ctrl-G opens the prompt with the whole text in it. An item you leave as it is there is an item again.
 - ↑ and Ctrl-R bring it back as an item. `/rewind` and Esc Esc bring its text back opened.
+- Ctrl-F beside it writes the text to a file in `/tmp` that only you can read, and the prompt names that file: the model
+  reads the parts it needs. When a paste would take a quarter of the context or more, the line under the prompt offers
+  this. The file stays until the system clears `/tmp`.
 - The agents view has a line of its own, and there a paste of any length is plain text.
 
 ## A dropped file

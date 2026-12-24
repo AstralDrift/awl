@@ -190,12 +190,16 @@ fn addCount(out: *Buf, n: usize, what: []const u8) void {
 }
 
 fn addLabel(text: []const u8, number: usize, out: *Buf) void {
-    const size = sizeOf(text);
     out.print("[pasted text {d} · ", .{number});
+    addSize(text, out);
+    out.byte(']');
+}
+
+pub fn addSize(text: []const u8, out: *Buf) void {
+    const size = sizeOf(text);
     addCount(out, size.lines, "line");
     out.add(" · ");
     addCount(out, size.characters, "character");
-    out.byte(']');
 }
 
 pub fn before(text: []const u8, i: usize) usize {

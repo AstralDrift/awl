@@ -656,7 +656,9 @@ fn footer(b: *Buf, w: usize) void {
         return;
     }
     if (!ui.busy) if (editor) |ed| if (ed.input().itemBeside()) |at| {
-        b.print("{s}{s}{s}", .{ ui.sty(.live), cutCols(if (at[1] == ed.cur) "Tab opens the pasted text · Backspace removes it" else "Tab opens the pasted text", w -| indent.len), ui.plain() });
+        const large = agent.ctx_limit > 0 and at[1] - at[0] > agent.ctx_limit;
+        const hint = if (large) "Ctrl-F keeps it as a file, read in parts · Tab opens it" else if (at[1] == ed.cur) "Tab opens the pasted text · Backspace removes it" else "Tab opens the pasted text";
+        b.print("{s}{s}{s}", .{ ui.sty(.live), cutCols(hint, w -| indent.len), ui.plain() });
         return;
     };
     var it = std.mem.tokenizeScalar(u8, status_items, ',');
@@ -1313,6 +1315,7 @@ fn key(c: u8) void {
             draft_n = 0;
             ui.draft_changed = true;
         },
+        6 => keepAsFile(draftLine()),
         20 => _ = ui.togglePlan(), // Ctrl-T
         15 => ui.cycleView(), // Ctrl-O: how much of the work shows
         22 => { // Ctrl-V: an image on the clipboard goes with the queued message
@@ -1872,6 +1875,23 @@ fn attachDropped(line: marked.Line) bool {
     if (quote.len > 0 and std.mem.indexOfScalar(u8, path, '"') != null) return false;
     line.cut(start, line.cur.*);
     return line.put("@", .typed) and line.put(quote, .typed) and line.put(path, if (blank) .pasted else .typed) and line.put(quote, .typed) and line.put(" ", .typed);
+}
+
+fn keepAsFile(line: marked.Line) void {
+    const at = line.itemBeside() orelse return;
+    var whole = Buf.init(at[1] - at[0]);
+    defer whole.free();
+    (marked.Text{ .bytes = line.text[at[0]..at[1]] }).addPlain(&whole);
+    var pb: [64]u8 = undefined;
+    const path = tools.keepText(whole.items(), &pb) orelse return ui.note("cannot write a file in /tmp; the text stays in the prompt", .{});
+    var name = Buf.init(4096);
+    defer name.free();
+    name.add("[pasted text · ");
+    marked.addSize(whole.items(), &name);
+    name.print(" · in the file {s}, read it in parts]", .{path});
+    line.cut(at[0], at[1]);
+    _ = line.put(name.items(), .typed);
+    ui.draft_changed = true;
 }
 
 fn isFile(path: []const u8) bool {
@@ -3183,6 +3203,7 @@ const Editor = struct {
                     self.cut(if (word == s) self.prev(s) else word, self.cur);
                 },
                 18 => self.search(), // Ctrl-R
+                6 => keepAsFile(self.input()),
                 7 => self.externalEditor(), // Ctrl-G
                 20 => { // Ctrl-T: show or hide the model's checklist
                     self.aside();

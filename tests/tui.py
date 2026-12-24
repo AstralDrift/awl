@@ -7129,6 +7129,30 @@ def paste_items():
     check("... text changed in the editor is sent as it is there", u == "SEE " + log.replace("line 40", "LINE 40") + " end more", u[:80])
     t.close()
 
+    big = "".join("row %05d of a very large paste\n" % i for i in range(1200))
+    told = r"\[pasted text \u00b7 1,200 lines \u00b7 38,400 characters \u00b7 in the file (/tmp/awl-\d+-\d+\.txt), read it in parts\]"
+    t = Prompt(AWL_CTX="20000")
+    t.type(pasted(log))
+    s = t.rows_()[0]
+    t.type("\x15", "sum up ", pasted(big))
+    s2 = t.rows_()[0]
+    check("a paste of a quarter of the context or more: the line under it offers a file", s[1].startswith("   Tab opens") and s2[1] == "   Ctrl-F keeps it as a file, read in parts \u00b7 Tab opens it", (s, s2))
+    t.type("\x06", " please")
+    u = t.enter()
+    m = re.fullmatch("sum up " + told + " please", u)
+    check("... Ctrl-F writes it to a file only you can read, and the prompt names that", m and open(m[1]).read() == big and os.stat(m[1]).st_mode & 0o777 == 0o600, u[:300])
+    t.close()
+    t = Prompt([{"delay": 1.2, "content": "SLOW"}, {"content": "NEXT"}])
+    t.type("go", ENTER, wait=0.2)
+    t.type(pasted(big), "\x06", ENTER, wait=0.1)
+    t.until("NEXT")
+    m = re.fullmatch(told, t.users()[-1])
+    check("... while awl works too", m and open(m[1]).read() == big, t.users()[-1][:300])
+    for x in glob.glob("/tmp/awl-*-*.txt"):
+        if open(x, "rb").read() == big.encode():
+            os.unlink(x)
+    t.close()
+
     for size in ((12, 44), (12, 24), (30, 90)):
         t = Prompt(rows=size[0], cols=size[1], args=("--full",) if size[1] == 90 else ())
         t.type("fix ", pasted(log), " now")
