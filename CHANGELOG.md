@@ -65,6 +65,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   record how many lines of the message are awl's own note (`note_lines`) (#237).
 - `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
+- A DNS reply counts only when it comes from the server that was asked and answers the question.
 
 ## v0.6.0 (2026-12-23)
 
