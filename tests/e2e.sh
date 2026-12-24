@@ -612,6 +612,19 @@ assert sys.argv[2] == "fine", sys.argv[2]
 EOF2
 stop
 
+# What awl puts right in a request itself (a refreshed token, a smaller reply limit, an image left out) spends none of
+# the retries: the wait after it is the first one
+echo '[{"status":401,"content":"expired"},{"status":503,"content":"busy"},{"content":"fine"}]' >"$W/kr1.json"
+echo '[{"status":400,"content":"maximum context length of 49152 tokens. You requested a total of 50186 tokens: 1034 tokens from the input messages and 49152 tokens for the completion."},{"status":503,"content":"busy"},{"content":"fine"}]' >"$W/kr2.json"
+got=
+for k in 1 2; do
+  serve "$W/kr$k.json"
+  out=$(cd "$W" && AWL_CTX=49152 AWL_MAX_TOKENS=49152 AWL_KEY_CMD="echo t" "$AWL" -p hi 2>"$W/rerr")
+  got="$got$out $(wc -l <"$LOG") $(grep -o 'retry [0-9]/5 in [0-9.]* s' "$W/rerr"); "
+  stop
+done
+[ "$got" = "fine 3 retry 1/5 in 1.0 s; fine 3 retry 1/5 in 1.0 s; " ] && ok "a fresh token or a smaller reply limit spends no retry" || bad "a repaired request's retries" "$got"
+
 # 2c5. the agy tool: Antigravity's CLI run headless (a fake agy here), its JSON result back to the
 # model, a follow-up by conversation on another model the user listed, a flag-like model refused, plan
 # mode for agy in awl's plan mode; never offered to a subagent

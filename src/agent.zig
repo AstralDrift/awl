@@ -2728,7 +2728,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     var reauth = false;
     fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
-    while (true) : (attempt += 1) {
+    while (true) {
         if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
             const room = budgetRoom(sent) orelse return error.Budget;
             if (room < cap_now) setCap(room);
@@ -2753,14 +2753,12 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
                 reauth = true; // refused: the token expired early or was revoked; one fresh one
                 if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
-                attempt -|= 1;
                 continue;
             }
             // the Qwen4 template in llama.cpp raises on enable_thinking=false with an effort (HTTP 500): once without it
             if (e == error.Status and llm.template_err and no_think and with_effort and aboutThinking()) {
                 no_think_effort = true;
                 ui.note("the server's template refused reasoning_effort without thinking: left out", .{});
-                attempt -|= 1;
                 continue;
             }
             const transient = switch (e) {
@@ -2779,19 +2777,16 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // llama.cpp without --mmproj answers 500 ("image input is not supported"), others 400 or 404
             if (e == error.Status and with_msgs and dropImages(&img)) {
                 img.failed = false; // the request changed: its next failure is judged afresh
-                attempt -|= 1;
                 continue;
             }
             img.failed = e == error.Status and with_msgs and img_n > 0 and imageStatus(llm.last_status);
             if (e == error.Status and llm.last_status == 400 and with_effort and dropReasoning()) {
                 img.failed = false; // that was the trouble, not the images
-                attempt -|= 1;
                 continue;
             }
             if (e == error.Status and llm.last_status == 400 and !shrunk and shrinkCap()) {
                 img.failed = false;
                 shrunk = true;
-                attempt -|= 1;
                 continue;
             }
             if (!transient or attempt >= max_retries) return e;
@@ -2824,6 +2819,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             } else ui.retrying(failure(e), attempt + 2, max_retries + 1, ms);
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
+            attempt += 1;
             continue;
         };
         ui.retryOver(true);
