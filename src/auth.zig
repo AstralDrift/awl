@@ -23,14 +23,16 @@ pub var default_cmd: ?[]const u8 = null;
 pub var detail: []const u8 = "";
 var detail_b: [600]u8 = undefined;
 
-fn fail(cut: bool, comptime f: []const u8, a: anytype) bool {
+fn fail(cut: bool, printed: []const u8, comptime f: []const u8, a: anytype) bool {
     var said = Buf.init(16 << 10);
     defer said.free();
     said.print(f, a);
     var shown = Buf.init(32 << 10);
     defer shown.free();
-    redact.addWithheld(&shown, said.items(), tok_b[0..tok_n], cut);
-    const whole = redact.wholeMarkers(shown.items(), detail_b.len);
+    redact.addWithheld(&shown, said.items(), tok_b[0..tok_n], false);
+    said.reset();
+    redact.addWithheld(&said, shown.items(), printed, cut);
+    const whole = redact.wholeMarkers(said.items(), detail_b.len);
     @memcpy(detail_b[0..whole.len], whole);
     detail = detail_b[0..whole.len];
     return false;
@@ -79,15 +81,24 @@ fn fetch() bool {
     };
 }
 
+fn firstText(b: []const u8) []const u8 {
+    var it = std.mem.tokenizeAny(u8, std.mem.sliceTo(b, 0), "\r\n");
+    while (it.next()) |l| {
+        const line = std.mem.trim(u8, l, " \t");
+        if (line.len > 0) return line;
+    }
+    return "";
+}
+
 /// A token printed by a command: its first line. Taken to last 30 minutes (a 401 sooner fetches it
 /// again).
 fn fromCmd(cmd: []const u8) bool {
     var err_out: [400]u8 = undefined;
     var err_n: usize = 0;
-    var b: [tok_b.len]u8 = undefined;
-    const n = run(cmd, &b, &err_out, &err_n) orelse return fail(err_n == err_out.len, "`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    var b: [tok_b.len]u8 = @splat(0);
+    const n = run(cmd, &b, &err_out, &err_n) orelse return fail(err_n == err_out.len, firstText(&b), "`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
     const line = std.mem.trim(u8, b[0 .. std.mem.indexOfScalar(u8, b[0..n], '\n') orelse n], " \r\t");
-    if (line.len == 0) return fail(err_n == err_out.len, "`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    if (line.len == 0) return fail(err_n == err_out.len, firstText(&b), "`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
     @memcpy(tok_b[0..line.len], line);
     tok_n = line.len;
     expires = sys.wallSec() + 30 * 60;
@@ -292,6 +303,10 @@ test "run: Ctrl-C ends a command that closed its output and goes on" {
     const t0 = sys.nowNs();
     try std.testing.expectEqual(null, run(cmd, &o, &e, &en));
     try std.testing.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
+    const saved_detail = detail;
+    defer detail = saved_detail;
+    try std.testing.expect(!fromCmd(try std.fmt.bufPrint(&cb, "echo nw52/plain-token | tee /dev/stderr; sleep 0.2; kill -INT {d}; sleep 3", .{linux.getpid()})));
+    try std.testing.expect(std.mem.endsWith(u8, detail, "failed: [REDACTED]"));
 }
 
 test "what a key command writes to stderr is shown without the key in use or any other key" {
@@ -306,6 +321,20 @@ test "what a key command writes to stderr is shown without the key in use or any
     tok_n = key.len;
     try std.testing.expect(!fromCmd("echo permission denied >&2; exit 1"));
     try std.testing.expectEqualStrings("`echo permission denied >&2; exit 1` failed: permission denied", detail);
+    const new = "nw52/plain-token-just-made-31";
+    for ([_][]const u8{
+        "echo '" ++ new ++ "' | tee /dev/stderr; false",
+        "printf '\\n" ++ new ++ "\\n'; echo '" ++ new ++ "' >&2",
+        "echo '" ++ new ++ "'; printf '%0380d" ++ new ++ new ++ "' 0 >&2; exit 1",
+        "echo '" ++ new ++ "'; echo 'bad nw52\\/plain-token-just-made-31' >&2; kill -9 $$",
+    }) |cmd| {
+        try std.testing.expect(!fromCmd(cmd));
+        const said = detail[std.mem.lastIndexOf(u8, detail, "` ").?..];
+        std.testing.expect(std.mem.indexOf(u8, said, "nw52") == null and std.mem.indexOf(u8, said, "[RED") != null) catch |e| {
+            std.debug.print("{s}\n", .{detail});
+            return e;
+        };
+    }
     const gh = "gh" ++ "p_" ++ "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
     for ([_][]const u8{ "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2; exit 1", "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2", "printf '%0380d" ++ key ++ key ++ "' 0 >&2; exit 1" }) |cmd| {
         try std.testing.expect(!fromCmd(cmd));
