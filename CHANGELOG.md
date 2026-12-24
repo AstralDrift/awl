@@ -18,7 +18,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   keeps this in a record after each prompt (`typed`), so a conversation that starts with a long prompt is found and
   named as before; a prompt from an older session comes back as pasted text ([docs/safety.md](docs/safety.md)).
 - A large paste in front of another large text takes no time that you notice; 128 KB before 128 KB took 6 to 11 seconds.
-  A key beside 4 MB of opened text takes about 15 ms; it took 120.
+  A key beside 4 MB of opened plain ASCII text takes about 15 ms; it took about 80. Text with accents (about 130 ms) or in
+  Chinese (200 to 250 ms) is as slow as it was.
 - A file dropped on the terminal is attached as `@file` and Ctrl-V do: an image as `[image N]`, a small text file with its
   content, a larger one as its path; awl's own config and session files stay a path, with `AWL_SANDBOX=off` too. `@"a name with spaces"` works, and an `@file` in a message typed while awl works is
   attached too.
