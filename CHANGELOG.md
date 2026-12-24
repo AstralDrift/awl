@@ -66,6 +66,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 - A DNS reply counts only when it comes from the server that was asked and answers the question.
+- A CA file whose certificates have all expired is said to be no CA bundle.
 
 ## v0.6.0 (2026-12-23)
 
