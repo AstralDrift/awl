@@ -13,6 +13,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   would take a quarter of the context or more.
 - A pasted `/name`, `!command` or `@file` is only text. A pasted `/diff` or `!ls` alone on the line ran when you pressed Enter, and
   a pasted `@file` was attached; now you type the `/`, `!` or `@` yourself. This holds after a restart too: ↑ knows what was pasted.
+- A large paste in front of another large text takes no time that you notice; 128 KB before 128 KB took 6 to 11 seconds.
 - A file dropped on the terminal is attached as `@file` and Ctrl-V do: an image as `[image N]`, a small text file with its
   content, a larger one as its path. `@"a name with spaces"` works, and an `@file` in a message typed while awl works is
   attached too.

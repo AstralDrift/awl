@@ -7664,6 +7664,29 @@ def pasted_names():
 pasted_names()
 
 
+def two_large_pastes():
+    """A paste in front of another costs what its own size costs, not the product of both."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    text = "a line of thirty-two characters\n" * 4096
+    t = Prompt()
+    cpu = lambda: sum(int(x) for x in open("/proc/%d/stat" % t.pid).read().rsplit(")", 1)[1].split()[11:13]) / os.sysconf("SC_CLK_TCK")
+    t.type(pasted(text), HOME)
+    before = cpu()
+    t.type(pasted(text), "z")
+    whole = " \u203a [pasted text 1 \u00b7 4,096 lines \u00b7 131,072 characters]z[pasted text 2 \u00b7 4,096 lines \u00b7 131,072 characters]"
+    end = time.time() + 20
+    while t.line() != whole and time.time() < end:
+        time.sleep(0.1)
+    took = cpu() - before
+    check("128 KB pasted in front of 128 KB: both are there, in well under a second", t.line() == whole and took < 0.5, (took, t.line()))
+    u = t.enter()
+    check("... and both are sent whole", u == text + "z" + text, len(u))
+    t.close()
+
+
+two_large_pastes()
+
+
 def dropped_files():
     """A file dropped on the terminal arrives as a paste of its path: attached as @file and Ctrl-V do."""
     Prompt, pasted, edits, at, kit, close = prompt_kit()

@@ -3141,9 +3141,8 @@ const Editor = struct {
                 continue;
             }
             if (self.pasting) {
-                if (paste.feed(c)) |t| {
-                    self.insertFrom(.pasted, t);
-                } else self.pasteEnd();
+                self.in_i -= 1;
+                self.takePaste();
                 if (self.in_i == self.in_n and !terminal.wait(0)) self.render();
                 continue;
             }
@@ -3521,6 +3520,19 @@ const Editor = struct {
         noteDropped(&self.dropped);
     }
 
+    fn takePaste(self: *Editor) void {
+        var got = Buf.init(2 * self.in.len);
+        defer got.free();
+        while (self.in_i < self.in_n) {
+            self.in_i += 1;
+            got.add(paste.feed(self.in[self.in_i - 1]) orelse {
+                self.insertFrom(.pasted, got.items());
+                return self.pasteEnd();
+            });
+        }
+        self.insertFrom(.pasted, got.items());
+    }
+
     fn insert(self: *Editor, s: []const u8) void {
         self.insertFrom(.typed, s);
     }
@@ -3530,7 +3542,9 @@ const Editor = struct {
     }
 
     fn insertFrom(self: *Editor, source: marked.Source, s: []const u8) void {
-        if (!self.input().put(s, source)) self.dropped += s.len;
+        const fits = @min(s.len, self.text.len - self.len);
+        _ = self.input().put(s[0..fits], source);
+        self.dropped += s.len - fits;
     }
 
     fn input(self: *Editor) marked.Line {
