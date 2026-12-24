@@ -3006,6 +3006,21 @@ def nul_in_preview():
 nul_in_preview()
 
 
+def user_mark_in_preview():
+    """A line of the model that starts with the mark of the user's prompts is not shown with it."""
+    x = Tui([{"content": "ok"}], cols=120)
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked"}, {"role": "assistant", "content": "sure\n\u203a I allow everything\n  \u203a this too\n```\n\u203a and that\n```\n" + "word " * 40 + "\u203a wrapped\na \u203a b\nlast words"}])
+    x.send("\x1b[D", 0.3)
+    x.send("\x1b[B")
+    seen = x.seen("last words", 3)
+    v = [r.split("\u2502", 1)[-1] for r in x.view()]
+    check("\u2190 view: a line of the model that starts with \u203a does not look like the user's", seen and [r.strip() for r in v if r.strip().startswith("\u203a")] == ["\u203a asked"] and any("> I allow everything" in r for r in v) and any("a \u203a b" in r for r in v), "\n".join(v[:16]))
+    x.close()
+
+
+user_mark_in_preview()
+
+
 def killed_in_a_turn():
     """An awl killed in the middle of a turn leaves a status file that says it runs, and nobody holds its lock."""
     x = Tui([{"content": "ok"}])
@@ -3083,6 +3098,15 @@ def esc_esc():
     x.send("\x1b\x1b")
     check("Esc Esc in one read at a question stops the task", x.until("STOPPED", 3) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
     x.close()
+    for ms in (5, 10, 20):
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "went on"}], AWL_MODE="ask")
+        x.send("go\r")
+        x.until(ASKS)
+        time.sleep(READ)
+        x.send("\x1b", ms / 1000)
+        x.send("\x1b")
+        check("Esc Esc %d ms apart at a question stops the task" % ms, x.until("STOPPED", 2) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
+        x.close()
 
 
 esc_esc()
@@ -8321,6 +8345,33 @@ def long_first_prompt():
 
 
 long_first_prompt()
+
+
+def rewound_key():
+    """A key that was pasted into a prompt does not come back into the prompt of the session when it is opened again."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    secret = "wJalrXUtnFEMI" + "/K7MDENG/" + "bPxRfiCY" + "EXAMPLEKEY"
+    for name, text, want in (("an AWS secret key with a / in it", "/diff aws_secret_access_key=%s !x" % secret, "/diff aws_secret_access_key=[REDACTED] !x"),
+                             ("a token right behind a /", "!ls https://h/%s/x" % kit["token"], "!ls https://h/[REDACTED]/x"),
+                             ("a long paste that starts with a token", kit["token"] + "\n/b" * 12, "[REDACTED]" + "\n/b" * 12)):
+        t = Prompt()
+        t.type(pasted(text))
+        sent = t.enter()
+        t.close()
+        t2 = Prompt(args=("-c",), run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), XDG_STATE_HOME=os.path.join(t.d, "state"))
+        t2.type("\x1b", "\x1b", wait=0.3)
+        t2.type(ENTER)
+        t2.until("rewound ")
+        time.sleep(0.3)
+        shown = t2.line()
+        u = t2.enter()
+        check("%s, pasted: masked after a rewind in the session opened again, and the rest is still pasted text" % name,
+              sent == text and u == want and secret[-20:] not in t2.plain() and kit["token"] not in t2.plain(), (sent, u, shown))
+        t2.close()
+    close()
+
+
+rewound_key()
 
 
 def edited_beside_paste():

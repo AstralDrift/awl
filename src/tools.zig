@@ -3114,10 +3114,10 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         }
     };
     const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .log = lfd, .inner_pid = pp[1] });
-    if (linux.errno(pid_rc) != .SUCCESS) {
+    _ = sys.check(pid_rc) catch |e| {
         for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
-        return errMsg(out, "background", "fork", error.Sys);
-    }
+        return errMsg(out, "background", "fork", e);
+    };
     const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(lfd);
     // Inside the sandbox the job has its own pid; the model needs that one to stop it.
@@ -3705,10 +3705,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
         if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
         const pid_rc = sandbox.forkCommand(host_net, &Command{ .argv = argv, .out = p[1], .inner_pid = pp[1], .kind = kind, .model = model, .own_sandbox = own_sandbox, .host_net = host_net });
-        if (linux.errno(pid_rc) != .SUCCESS) {
+        _ = sys.check(pid_rc) catch |e| {
             for ([_]i32{ p[0], p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
-            return errMsg(out, "spawn", "fork", error.Sys);
-        }
+            return errMsg(out, "spawn", "fork", e);
+        };
         break :blk @intCast(pid_rc);
     };
     if (sub) |x| p[0] = x.fd;
@@ -5193,9 +5193,14 @@ test "fork fails: a command and a background job leave no pipe open" {
     const seq = job_seq;
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "true" };
     const before = try openFds();
+    sys.last_errno = .NOENT;
     try t.expect(!try spawn(&a, 5000, &out, .bash, true, null));
+    try t.expectEqualStrings("spawn fork: AGAIN", out.items());
     try t.expectEqual(before, try openFds());
+    out.reset();
+    sys.last_errno = .NOENT;
     try t.expect(!startJob("true", &out));
+    try t.expectEqualStrings("background fork: AGAIN", out.items());
     var pb: [64]u8 = undefined;
     _ = linux.unlink(try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), seq + 1 }));
     try t.expectEqual(before, try openFds());

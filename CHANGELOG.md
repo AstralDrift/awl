@@ -25,6 +25,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   paste is an item again. A pasted `!command` or `/quit` ran after a rewind once the text before it was deleted. The session file
   keeps this in a record after each prompt (`typed`), so a conversation that starts with a long prompt is found and
   named as before; a prompt from an older session comes back as pasted text ([docs/safety.md](docs/safety.md)).
+- A key that you pasted into a prompt is masked too when Esc Esc or `/rewind` brings that prompt back in a session you opened
+  again, and in the preview of the agents view. An AWS secret key or a private key with a `/` in it came back whole, and so did
+  any key pasted right behind a `/`, `@` or `!`, or at the start of a long paste.
 - A large paste in front of another large text takes no time that you notice; 128 KB before 128 KB took 6 to 11 seconds.
   A key beside 4 MB of opened plain ASCII text takes about 15 ms; it took about 80. Text with accents (about 130 ms) or in
   Chinese (200 to 250 ms) is as slow as it was.
@@ -35,6 +38,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
   It went on with whatever was in memory.
 - A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
+- A command with the network that awl reported as not started (`spawn fork: IO`) no longer runs all the same, and no sandbox of
+  it stays behind when awl ends.
+- When a command cannot be started because the system has no process or memory left, the message names that reason (`spawn fork:
+  AGAIN`). It named whatever had failed last, often `NOENT`.
+- Esc pressed twice quickly at a question stops the task, as one Esc does. When the second came 5 to 20 ms after the first, the
+  question stayed and the next key was lost (#275).
+- In the preview of the agents view a line of the model that starts with `›` shows `>` there: `›` is the mark of what you wrote (#275).
 - A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
   a long one was cut without a word. Notices too long for one message are cut with a note.
 - The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.

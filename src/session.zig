@@ -137,6 +137,7 @@ pub fn keepPrompt(text: marked.Text) []const u8 {
 }
 
 const typed_key = ",\"typed\":";
+const typed_line = "{\"awl\":\"typed\",";
 
 pub fn typedRecord(text: marked.Text) void {
     if (text.bytes.len == 0 or event("typed", sys.wallMs()) == null) return;
@@ -155,7 +156,7 @@ fn addTyped(text: marked.Text) void {
 }
 
 fn promptIn(line: []const u8) []const u8 {
-    if (!std.mem.startsWith(u8, line, "{\"awl\":\"typed\",") or !endsWhole(line)) return "";
+    if (!std.mem.startsWith(u8, line, typed_line) or !endsWhole(line)) return "";
     const at = std.mem.indexOf(u8, line, typed_key ++ "\"") orelse return "";
     const text = line[at + typed_key.len + 1 ..];
     var b = Buf.init(text.len);
@@ -190,13 +191,30 @@ pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
     return &rec;
 }
 
+pub fn masked(b: []u8) usize {
+    if (!redact.on) return b.len;
+    var w: usize = 0;
+    var from: usize = 0;
+    while (from < b.len) {
+        const typed = std.mem.startsWith(u8, b[from..], typed_line);
+        const next = if (typed) std.mem.indexOfScalarPos(u8, b, from, '\n') else std.mem.indexOfPos(u8, b, from, "\n" ++ typed_line);
+        const end = if (next) |i| i + @intFromBool(!typed) else b.len;
+        const part = b[from..end];
+        const n = if (typed) redact.scanMarked(part) else redact.scan(part).len;
+        std.mem.copyForwards(u8, b[w..][0..n], part[0..n]);
+        w += n;
+        from = end;
+    }
+    return w;
+}
+
 /// Close the record begun by `event` and append it: one write, like a message. Credentials in it
 /// (an error text from the server) are replaced as in tool results. A record that does not fit
 /// the buffer (a model name of many kilobytes) is left out: a line cut short is not JSON.
 pub fn eventEnd() void {
     rec.byte('}');
     if (rec.len >= rec_most) return;
-    if (redact.on) rec.truncate(redact.scan(rec.items()).len);
+    rec.truncate(masked(rec.items()));
     append(rec.items());
 }
 
@@ -861,6 +879,65 @@ test "a prompt's record gives back what was typed and what was pasted" {
     for (0..rec.len) |cut_at| try t.expectEqualStrings("", promptIn(rec.items()[0..cut_at]));
 }
 
+test "a prompt's record is masked as its message is, wherever the key was pasted, and what was typed or pasted around it stays" {
+    const t = std.testing;
+    const was = redact.on;
+    redact.on = true;
+    defer redact.on = was;
+    defer forgetPrompts();
+    const secret = "wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY";
+    const token = "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A";
+    const line = "q7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7dq7Bz/9f+aB3dE5fG";
+    const pem = "-----BEGIN RSA " ++ "PRIVATE KEY-----\n" ++ line ++ "\n" ++ line ++ "\nab/cd=\n-----END RSA " ++ "PRIVATE KEY-----";
+    const Case = struct { typed: []const u8 = "", pasted: []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .typed = "/a !b ", .pasted = "/c @d aws_secret_access_key=\"" ++ secret ++ "\" !e", .want = "/a !b \xffc \xfdd aws_secret_access_key=\"[REDACTED]\" \xfee" },
+        .{ .pasted = "AK" ++ "IA" ++ "Z3QX7M2LPNW4RTY6," ++ secret ++ "\n/x", .want = "[REDACTED],[REDACTED]\n\xffx" },
+        .{ .typed = "is ", .pasted = "\xfc" ++ pem ++ "\xfc @x", .want = "is \xfc[REDACTED]\xfc \xfdx" },
+        .{ .typed = "see ", .pasted = "https://h/" ++ token ++ "/x", .want = "see https:\xff\xffh\xff[REDACTED]\xffx" },
+        .{ .pasted = "@" ++ token ++ " !" ++ token, .want = "\xfd[REDACTED] \xfe[REDACTED]" },
+        .{ .typed = "a ", .pasted = "\xfc" ++ token ++ "\xfc,\xfc" ++ token ++ " /b\xfc", .want = "a \xfc[REDACTED]\xfc,\xfc[REDACTED] \xffb\xfc" },
+        .{ .typed = token[0..9], .pasted = "\xfc" ++ token[9..] ++ "\n/b\xfc", .want = "\xfc[REDACTED]\n\xffb\xfc" },
+        .{ .typed = token[0..9], .pasted = "\xfc" ++ token[9..30] ++ "\xfc" ++ token[30..] ++ " /b", .want = "[REDACTED] \xffb" },
+        .{ .pasted = "a \\u001f/ \\\\" ++ token, .want = "a \\u001f\xff \\\\[REDACTED]" },
+        .{ .pasted = "/" ++ "Ab1" ** 12, .want = "\xff" ++ "Ab1" ** 12 },
+        .{ .pasted = "[REDACTED]/ " ++ token, .want = "[REDACTED]\xff [REDACTED]" },
+    }) |c| {
+        var b = Buf.init(8192);
+        defer b.free();
+        b.add(c.typed);
+        for (c.pasted) |x| if (x == 0xfc) b.byte(x) else {
+            var one = [1]u8{x};
+            b.add(marked.enter(&one, .pasted).bytes);
+        };
+        var plain = Buf.init(8192);
+        defer plain.free();
+        (marked.Text{ .bytes = b.items() }).addPlain(&plain);
+        var file = Buf.init(16384);
+        defer file.free();
+        file.add("{\"role\":\"user\",\"content\":");
+        bufm.str(&file, plain.items());
+        rec.reset();
+        rec.add("{\"awl\":\"typed\",\"t\":\"\"");
+        addTyped(.{ .bytes = b.items() });
+        rec.byte('}');
+        file.print("}}\n{s}\n{{\"role\":\"tool\",\"content\":\"{s}\"}}", .{ rec.items(), token });
+        file.truncate(masked(file.items()));
+        var it = std.mem.splitScalar(u8, file.items(), '\n');
+        const message = it.next().?;
+        const kept = promptIn(it.next().?);
+        try t.expectEqualStrings(c.want, kept);
+        try t.expectEqualStrings("{\"role\":\"tool\",\"content\":\"[REDACTED]\"}", it.next().?);
+        plain.reset();
+        (marked.Text{ .bytes = kept }).addPlain(&plain);
+        b.reset();
+        b.add("{\"role\":\"user\",\"content\":");
+        bufm.str(&b, plain.items());
+        b.byte('}');
+        try t.expectEqualStrings(b.items(), message);
+    }
+}
+
 test "slurp: a file that fits is read whole; one that does not is reported cut" {
     var p: [2]i32 = undefined;
     try std.testing.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) == .SUCCESS);
@@ -900,7 +977,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     defer sys.close(f);
     cut = !try slurp(f, &mb);
     // a session written before redaction, or with AWL_REDACT=off: its keys stay on disk, not in the request
-    if (redact.on) mb.truncate(redact.scan(mb.items()).len);
+    mb.truncate(masked(mb.items()));
     viewReset();
     var parser = Parser.init();
     defer parser.deinit();
