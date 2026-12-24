@@ -68,6 +68,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When `AWL_KEY_CMD` fails to renew the key, the key in use stays as it was.
 - A sandbox that had to be started again, as a file changed meanwhile, leaves no process and no open file behind.
 - Credentials are withheld in the short command or prompt that a notice about a background job or agent quotes.
+- An MCP server's error messages, and the names and addresses in its results, have a size limit too, not only its text.
 
 ## v0.6.0 (2026-12-23)
 
