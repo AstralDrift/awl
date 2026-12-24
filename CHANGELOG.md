@@ -14,6 +14,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.
 - A refreshed token, a dropped image or a smaller reply limit no longer uses up one of the five retries.
 - When a request is too long and the summary request fails too, the error shown is the first one.
+- `AWL_SWITCH_REASONING=drop`: a resumed session with a large image no longer sends the old model's reasoning.
 
 ## v0.7.0 (2026-12-24)
 

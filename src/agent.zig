@@ -4106,7 +4106,7 @@ fn dropReasoningOnFirstAssistants(n: usize) void {
 fn dropReasoningBeforeLastSwitch(path: []const u8) void {
     const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch return;
     defer sys.close(fd);
-    var buf = Buf.init(1 << 20);
+    var buf = Buf.init(1 << 30);
     defer buf.free();
     var asst: usize = 0;
     var before: ?usize = null;

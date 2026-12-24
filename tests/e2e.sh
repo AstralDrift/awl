@@ -3141,6 +3141,24 @@ serve "$W/keep3.json"
 out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; a=[m for m in r[3]['messages'] if m['role']=='assistant']; assert [m.get('reasoning_content') for m in a]==['first thought','second \"quoted\" thought\\\\','third thought'], a" "$LOG" && ok "default keeps every turn's reasoning" || bad "keep reasoning default" "$out"
 stop
+# a session line of over 1 MB (an image) before the switch: the old model's reasoning stays out after a resume
+mkdir -p "$W/swbig"
+python3 - "$W/swbig/s.jsonl" <<'EOF'
+import json, sys
+rows = [{"awl": "0.6.0", "model": "old", "cwd": "/"},
+        {"role": "user", "content": "a" * 1500000},
+        {"role": "assistant", "content": "one", "reasoning_content": "OLD PLAN"},
+        {"awl": "model", "t": "2026-12-12T10:00:01.000Z", "from": "old", "to": "new", "step": 1},
+        {"role": "user", "content": "b"},
+        {"role": "assistant", "content": "two", "reasoning_content": "NEW PLAN"}]
+open(sys.argv[1], "w").write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+EOF
+echo '[{"content":"ok"}]' >"$W/swbig.json"
+serve "$W/swbig.json"
+(cd "$W/swbig" && AWL_SWITCH_REASONING=drop AWL_CTX=9000000 "$AWL" -r s.jsonl -p next >/dev/null 2>"$W/sw.err")
+grep -q "NEW PLAN" "$LOG" && ! grep -q "OLD PLAN" "$LOG" && ok "AWL_SWITCH_REASONING=drop: a resume finds the switch behind a line of 1.5 MB" || bad "a switch behind a long line" "$(grep -o '... PLAN' "$LOG") $(tail -3 "$W/sw.err")"
+stop
+
 # AWL_SWITCH_REASONING: keep is the default; a value that is neither keep nor drop is exit 2
 AWL_SWITCH_REASONING=nope "$AWL" -p hi >/dev/null 2>"$W/sw.err"; rc=$?
 [ $rc -eq 2 ] && grep -q 'AWL_SWITCH_REASONING must be keep or drop' "$W/sw.err" && ok "AWL_SWITCH_REASONING other than keep or drop is exit 2" || bad "switch reasoning bad value" "rc=$rc $(cat "$W/sw.err")"
