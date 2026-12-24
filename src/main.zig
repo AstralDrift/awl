@@ -607,7 +607,10 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
     });
     if (agent.budget_tokens > 0) w.print(",\"budget\":{{\"limit_tokens\":{d},\"used_tokens\":{d}}}", .{ agent.budget_tokens, agent.budgetUsed() });
     w.add("}\n");
-    sys.writeAll(sys.stdout, w.items()) catch {};
+    var plain = bufm.Buf.init(w.len * 6 + 1);
+    defer plain.free();
+    @import("fit.zig").addJson(&plain, w.items());
+    sys.writeAll(sys.stdout, plain.items()) catch {};
 }
 
 /// awl -p, AWL_SANDBOX unset, in a mode that runs commands: where the sandbox cannot run them, stop

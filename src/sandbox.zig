@@ -590,7 +590,11 @@ fn mount(path: []const u8, how: enum { ro, rw, named }) void {
 fn ignored(name: []const u8, e: []const u8, why: []const u8) void {
     if (@import("builtin").is_test) return; // (the test runner fails a test that writes to stderr)
     var wb: [4400]u8 = undefined;
-    sys.writeAll(sys.stderr, std.fmt.bufPrint(&wb, "awl: {s}: {s} {s}; ignored\n", .{ name, e, why }) catch return) catch {};
+    tell(std.fmt.bufPrint(&wb, "{s}: {s} {s}; ignored", .{ name, e, why }) catch return);
+}
+
+noinline fn tell(why: []const u8) void {
+    for ([_][]const u8{ "awl: ", @import("fit.zig").row(why, std.math.maxInt(usize)), "\n" }) |s| sys.show(sys.stderr, s);
 }
 
 /// AWL_SANDBOX_HIDE=path:path: paths in the project, kept as named (the links on the way signed and
@@ -1232,9 +1236,7 @@ fn wslMasked(p: []const u8) bool {
 noinline fn hideStart() void {
     var wb: [4400]u8 = undefined;
     if (findHidden(&wb)) |why| { // the tools refuse these with or without the sandbox
-        sys.writeAll(sys.stderr, "awl: ") catch {};
-        sys.writeAll(sys.stderr, why) catch {};
-        sys.writeAll(sys.stderr, "\n") catch {};
+        tell(why);
         linux.exit_group(2);
     }
 }
@@ -1243,13 +1245,10 @@ noinline fn hideStart() void {
 noinline fn hideNotes(repo: bool) void {
     hide_git = if (repo) gitKnows() else "";
     for ([_][]const u8{ hideLinks(), hide_git }) |m| if (m.len > 0) {
-        var gb: [4400]u8 = undefined;
-        sys.writeAll(sys.stderr, std.fmt.bufPrint(&gb, "awl: {s}\n", .{m}) catch "") catch {};
+        tell(m);
     };
     if (on) if (hideProblem()) |why| {
-        sys.writeAll(sys.stderr, "awl: ") catch {};
-        sys.writeAll(sys.stderr, why) catch {};
-        sys.writeAll(sys.stderr, "\n") catch {};
+        tell(why);
     };
 }
 
@@ -1317,9 +1316,7 @@ pub fn setup(project_root: []const u8) void {
 /// inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
 noinline fn dockerSetup() void {
     if (docker.setup()) |why| {
-        sys.writeAll(sys.stderr, "awl: ") catch {};
-        sys.writeAll(sys.stderr, why) catch {};
-        sys.writeAll(sys.stderr, "\n") catch {};
+        tell(why);
         linux.exit_group(2);
     }
 }

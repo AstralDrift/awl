@@ -1432,7 +1432,8 @@ fn flush(o: *Buf, force: bool) void {
 
 fn fail(comptime f: []const u8, a: anytype) u8 {
     var b: [1024]u8 = undefined;
-    sys.writeAll(sys.stderr, std.fmt.bufPrint(&b, "awl log: " ++ f ++ "\n", a) catch "awl log: error\n") catch {};
+    const said = std.fmt.bufPrint(&b, "awl log: " ++ f, a) catch "awl log: error";
+    for ([_][]const u8{ @import("fit.zig").row(said, b.len), "\n" }) |s| sys.show(sys.stderr, s);
     return 2;
 }
 

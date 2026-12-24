@@ -5971,6 +5971,21 @@ kill "$GPID" 2>/dev/null
 rm -rf "${D:?}/quota-cfg"
 stop
 
+# 8zy. what awl prints before it exits: a path, a session's name and a reply in JSON hold no control characters or false rows
+odd=$'no\e]52;c;aGk=\a\u009b31m\x7f\nforged'
+printf '%s' '[{"content":"a \u009b31m\u007f b"}]' >"$W/c1.json"
+serve "$W/c1.json"
+mkdir -p "$W/oddp"
+printed=$(cd "$W/oddp" && { AWL_SANDBOX_HIDE=$odd "$AWL" -p x; "$AWL" log "$odd"; "$AWL" -p x --output-format json; } 2>&1)
+python3 - "$printed" <<'EOF2' && ok "messages before awl exits, and a reply in JSON, are text on their own row" || bad "control bytes before the exit" "$(cat -v <<<"$printed")"
+import json, re, sys
+rows = sys.argv[1].split("\n")
+assert not re.search("[\x00-\x1f\x7f-\x9f]", "".join(rows)), rows
+assert len(rows) == 3 and all("]52;c;aGk=" in r for r in rows[:2]), rows
+assert json.loads(rows[2])["response"] == "a \u009b31m\x7f b", rows[2]
+EOF2
+stop
+
 # 8zz. a burst of tool results never overfills the context (windows of 32K, 128K and 512K, counted by the server)
 python3 "$HERE/context.py" "$AWL" >"$W/context.out" 2>&1 && ok "context ($(grep -c '^ok' "$W/context.out") checks)" || bad "context" "$(grep FAIL "$W/context.out" || tail -n 15 "$W/context.out")"
 fi # core
