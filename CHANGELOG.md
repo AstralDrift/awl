@@ -11,6 +11,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
 - A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
   a long one was cut without a word. Notices too long for one message are cut with a note.
+- The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.
 
 ## v0.7.0 (2026-12-24)
 
