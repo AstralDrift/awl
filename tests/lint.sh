@@ -87,6 +87,67 @@ if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|l
   fail "a dependency or libc (awl is std lib only, static, no libc)"
 else ok "std lib only, no libc"; fi
 
+# Only the files named here connect, start programs or write (create, rename and delete too): a new one is a decision
+# for review. Tests and /dev/null do not count. Its limits are in docs/development.md. On `write`, `reads` is there only
+# for a helper of its tests and `sys` for its open(): a real write added to them needs a reader's eye.
+effects=$(python3 - <<'PY'
+import glob, re
+LISTS = {
+    "connect": "dns http llm quota tools",
+    "run": "agents auth docker image mcp sandbox selcopy tools tui undo",
+    "write": "agents docker main mcp reads sandbox session summary sys tools tui undo",
+}
+WHAT = {"connect": "opens a network connection", "run": "starts a program", "write": "writes, creates, renames or deletes a file"}
+NAMES = {
+    "connect": "socket connect bind listen accept accept4 sendto sendmsg sendmmsg io_uring_setup",
+    "run": "fork vfork clone clone2 clone3 clone5 execve execveat posix_spawn posix_spawnp",
+    "write": "creat openat2 rename renameat renameat2 unlink unlinkat rmdir mkdir mkdirat link linkat symlink symlinkat mknod mknodat",
+}
+ANY = {  # after any name: nothing else is called this
+    "connect": r"\bhttp\.Client\b",
+    "run": r"\bprocess\.(?:spawn\w*|replace\w*|run)\b",
+    "write": r"\.\s*(?:%s)\b" % (r"renameAbsolute renamePreserve createFile\w* createDir\w* deleteFile\w* deleteDir\w* deleteTree\w* writeFile copyFile\w* symLink\w* hardLink updateFile setLength".replace(" ", "|"))
+    + r"|\.ACCMODE\s*=(?!=)\s*(?!\s|\.RDONLY\b)|\.(?:CREAT|TRUNC|APPEND|TMPFILE)\s*=(?!=)|\.(?:write_only|read_write)\b",
+}
+RAW = {"connect": "", "run": "", "write": "|open|openat|truncate"}  # by number, the flags are not readable
+nested = r"[^()]*"
+for _ in range(5):
+    nested = r"(?:[^()]|\(%s\))*" % nested
+for f in sorted(glob.glob("src/**/*.zig", recursive=True)):
+    name = f[4:-4]
+    t = open(f, encoding="utf-8").read()
+    low = "|".join({"linux", "sys"} | set(re.findall(r'\bconst (\w+) = (?:@import\("(?:\w+/|\.\./)*sys\.zig"\)|std\.os\.linux|std\.posix);', t)))
+    t = re.sub(r'open\("/dev/null", [^\n]*?, 0\)', "null", t)
+    t = re.sub(r"""\\\\[^\n]*|//[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'""", '""', t)
+    t = re.sub(r'^( *)test(?: ""| \w+)? \{\n.*?^\1\}', lambda m: "\n" * m[0].count("\n"), t, flags=re.S | re.M)
+    for kind, files in LISTS.items():
+        names = NAMES[kind].replace(" ", "|")
+        hits = list(re.finditer(r"\b(?:%s|http|tls|posix|net|fs)(?:\n *)?\.\s*(?:%s)\b|\bsyscall\d\(\s*(?:[\w.]*\bSYS)?\.(?:%s%s)\b|\.\s*(?:%s)\((?:%s,)?\s*(?:\w+\.)?io\b|%s" % (low, names, names, RAW[kind], names, nested, ANY[kind]), t))
+        if kind == "write":
+            hits += re.finditer(r"\b(?:%s)\.(?:create\(|open(?:at)?\b(?!\())" % low, t)
+            for m in re.finditer(r"\b(?:%s)\.open(?:at)?\(%s,\s*(?!\.\{)(@?[\w.]+(?:\(%s\))?),\s*(?:@?[\w.]+(?:\(%s\))?),?\s*\)" % (low, nested, nested, nested), t):
+                if not re.search(r"\b(?:const|var) %s\b[^;]*\{[^;]*;" % re.escape(m[1]), t):
+                    hits.append(m)
+        if name in files.split():
+            if not hits:
+                print("src/%s.zig no longer %s: take it off the `%s` list in tests/lint.sh" % (name, WHAT[kind], kind))
+            continue
+        for line, m in {t.count("\n", 0, m.end()) + 1: m for m in hits}.items():
+            print("%s:%d %s (%s): do it in a file on the `%s` list in tests/lint.sh, or add this file there and say why in the pull request"
+                  % (f, line, WHAT[kind], " ".join(m[0].split())[:60], kind))
+for kind, files in LISTS.items():
+    for name in files.split():
+        if not glob.glob("src/%s.zig" % name):
+            print("src/%s.zig is gone: take it off the `%s` list in tests/lint.sh" % (name, kind))
+PY
+)
+if [ -z "$effects" ]; then ok "only the listed files connect, start programs or write"
+else
+  while IFS= read -r line; do fail "effects: $line"; done <<EOF
+$effects
+EOF
+fi
+
 # Never in the repository: gateway keys, sessions, raw arena transcripts (.gitignore names them
 # and keeps them out of `git add .`; this catches `git add -f`), or anything shaped like a live
 # credential.
