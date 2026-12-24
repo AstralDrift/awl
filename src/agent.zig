@@ -2445,7 +2445,7 @@ const repeat_think_note = "[awl: your thinking kept repeating the same passage, 
 const repeat_think_gone_note = "[awl: your thinking kept repeating the same passage, so it was stopped. Act now with the next tool call, or give your answer.]";
 const repeat_note = "[awl: your last reply kept repeating the same text, so it was stopped after the first copy. Do not repeat it: go on with the next step, or give your final answer.]";
 const repeat_args_note = "[awl: the arguments of a tool call in your last reply kept repeating the same text, so the reply was stopped. No calls from that reply ran. Make the call again without the repetition; to fill a file with repeated data, use a short command.]";
-const cut_note = "[Your last reply hit the output token limit before it finished. Think more briefly: make the next tool call now, or give your answer.]";
+const cut_note = "[Your last reply hit the output token limit before it finished. Make the next tool call now, or give your answer.]";
 
 const text_call_note = "[awl: your last reply ended with a tool call written as text, so it did not run and nothing changed. If you meant to call a tool, make the call through the tools interface. If that text was only an example and your work is done, give your final answer again and end it with a line of prose, not with the example.]";
 

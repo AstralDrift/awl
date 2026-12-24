@@ -1457,6 +1457,7 @@ pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
     var n_back: usize = 0;
     if (sandbox.watchUnsaid()) hideStopped(null); // a process an earlier command left could still write then
     if (sandbox.blindBy()) |k| ui.note("no more file watches for awl: other programs use up {s} (sudo sysctl {s}=N raises it). Commands run, and awl looks 20 times a second whether a file it keeps read-only was replaced", .{ k, k });
+    if (sandbox.abstractReachableUnsaid()) ui.note("awl cannot close the host's abstract Unix sockets to commands here (that takes Linux 6.12 with Landlock): a command that runs with the network can connect to them, an X server's for example", .{});
     var busy = agentsRunning() > 0;
     for (jobs) |j| busy = busy or j.pid != 0;
     const n_moved = sandbox.sweepGuarded(&moved, &stuck, &n_stuck, &back, &n_back, busy);
@@ -3093,26 +3094,31 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     sandbox.begin();
     var pp: [2]i32 = .{ -1, -1 };
     if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
-    const pid_rc = linux.fork();
+    const JobCommand = struct {
+        cmd: [*:0]const u8,
+        log: i32,
+        inner_pid: i32,
+        pub fn run(c: *const @This()) noreturn {
+            _ = linux.setsid(); // own session and process group: no terminal signals, one kill stops it all
+            const devnull = linux.open("/dev/null", .{}, 0);
+            _ = linux.dup2(@intCast(devnull), 0);
+            _ = linux.dup2(c.log, 1);
+            _ = linux.dup2(c.log, 2);
+            sys.unblockAll();
+            var env: [1024]?[*:0]const u8 = undefined;
+            const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
+            const e = sandbox.envp(sys.envp, &env);
+            if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid, true);
+            _ = linux.execve(av[0].?, &av, e);
+            linux.exit_group(127);
+        }
+    };
+    const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .log = lfd, .inner_pid = pp[1] });
     if (linux.errno(pid_rc) != .SUCCESS) {
         for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
         return errMsg(out, "background", "fork", error.Sys);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
-    if (pid == 0) {
-        _ = linux.setsid(); // own session and process group: no terminal signals, one kill stops it all
-        const devnull = linux.open("/dev/null", .{}, 0);
-        _ = linux.dup2(@intCast(devnull), 0);
-        _ = linux.dup2(lfd, 1);
-        _ = linux.dup2(lfd, 2);
-        sys.unblockAll();
-        var env: [1024]?[*:0]const u8 = undefined;
-        const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
-        const e = sandbox.envp(sys.envp, &env);
-        if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), pp[1], true);
-        _ = linux.execve(av[0].?, &av, e);
-        linux.exit_group(127);
-    }
     sys.close(lfd);
     // Inside the sandbox the job has its own pid; the model needs that one to stop it.
     var shown: linux.pid_t = pid;
@@ -3666,13 +3672,39 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     defer sub_now = null;
     const own_sandbox = model and sandbox.on and (net_once or ro_once);
     if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
+    const host_net = model and (net_once or (sandbox.net and !(ro_once and net_by_user)));
+    const Command = struct {
+        argv: [*:null]const ?[*:0]const u8,
+        out: i32,
+        inner_pid: i32,
+        kind: Kind,
+        model: bool,
+        own_sandbox: bool,
+        host_net: bool,
+        pub fn run(c: *const @This()) noreturn {
+            _ = linux.setsid(); // own session and process group: no terminal, one kill stops it all
+            const devnull = linux.open("/dev/null", .{}, 0);
+            _ = linux.dup2(@intCast(devnull), 0);
+            _ = linux.dup2(c.out, 1);
+            _ = linux.dup2(if (c.kind == .agy and agy_err_fd >= 0) agy_err_fd else c.out, 2); // agy: stdout is its JSON result
+            sys.unblockAll();
+            var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
+            if (c.model) {
+                const e = sandbox.envp(sys.envp, &env);
+                if (c.own_sandbox) sandbox.execOnce(c.argv, e, @ptrCast(workdir().ptr), c.host_net, ro_once);
+                if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid, false);
+                _ = linux.execve(c.argv[0].?, c.argv, e);
+            } else _ = linux.execve(c.argv[0].?, c.argv, sys.childEnvp(sys.envp, &env));
+            linux.exit_group(127);
+        }
+    };
     sandbox.foreground(model);
     defer sandbox.foreground(false);
     // A subagent was forked by startSub; here awl only reads its answer and waits.
     const pid: linux.pid_t = if (sub) |x| x.pid else blk: {
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
         if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
-        const pid_rc = linux.fork();
+        const pid_rc = sandbox.forkCommand(host_net, &Command{ .argv = argv, .out = p[1], .inner_pid = pp[1], .kind = kind, .model = model, .own_sandbox = own_sandbox, .host_net = host_net });
         if (linux.errno(pid_rc) != .SUCCESS) {
             for ([_]i32{ p[0], p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
             return errMsg(out, "spawn", "fork", error.Sys);
@@ -3680,22 +3712,6 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         break :blk @intCast(pid_rc);
     };
     if (sub) |x| p[0] = x.fd;
-    if (pid == 0) {
-        _ = linux.setsid(); // own session and process group: no terminal, one kill stops it all
-        const devnull = linux.open("/dev/null", .{}, 0);
-        _ = linux.dup2(@intCast(devnull), 0);
-        _ = linux.dup2(p[1], 1);
-        _ = linux.dup2(if (kind == .agy and agy_err_fd >= 0) agy_err_fd else p[1], 2); // agy: stdout is its JSON result
-        sys.unblockAll();
-        var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
-        if (model) {
-            const e = sandbox.envp(sys.envp, &env);
-            if (own_sandbox) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
-            if (sandbox.on) sandbox.execIn(argv, e, @ptrCast(workdir().ptr), pp[1], false);
-            _ = linux.execve(argv[0].?, argv, e);
-        } else _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
-        linux.exit_group(127);
-    }
     if (p[1] >= 0) sys.close(p[1]);
     defer sys.close(p[0]);
     if (pp[1] >= 0) sys.close(pp[1]);

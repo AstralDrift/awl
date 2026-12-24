@@ -156,6 +156,10 @@ fn takeArg(arg: [*:0]const u8) []const u8 {
 }
 
 pub fn main(init: std.process.Init.Minimal) u8 {
+    sys.exit(run(init));
+}
+
+fn run(init: std.process.Init.Minimal) u8 {
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
     const argv = init.args.vector;
