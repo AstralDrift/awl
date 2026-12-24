@@ -1756,7 +1756,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         if (n == 0) {
             ui.note("nothing to undo{s}{s}", .{ ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
         } else {
-            ui.note("{s}", .{list});
+            ui.note("{s}", .{ui.eachLine(list)});
             filesBack(n);
             agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nThe files are back to how they were before that turn.]", .{list});
         }
@@ -1783,7 +1783,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         var o = Buf.init(16 << 10);
         defer o.free();
         tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/compact")) {
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
@@ -1791,7 +1791,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         defer o.free();
         agent.usagePanel(&o, sys.termCols());
         bgUsage(&o);
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/context")) {
         var o = Buf.init(64 << 10);
         defer o.free();
@@ -1809,7 +1809,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
             o.add("\nread: ");
             for (0..tools.files_read.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_read.buf[i][0..tools.files_read.len[i]], 512) });
         }
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/diff")) {
         showDiff();
     } else if (eq(u8, text, "/rewind")) {
@@ -1828,7 +1828,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         } else if (eq(u8, arg, "model") or std.mem.startsWith(u8, arg, "model ") or std.mem.startsWith(u8, arg, "model\t")) {
             tools.agyModel(std.mem.trim(u8, arg[5..], " \t"), &o);
         } else o.print("unknown: /agy {s} (/agy, or /agy model [NAME])", .{arg});
-        ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
+        ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
     } else if (eq(u8, text, "/quota") or std.mem.startsWith(u8, text, "/quota ")) {
         const quota = @import("quota.zig");
         const arg = std.mem.trim(u8, text[6..], " \t");
@@ -1839,14 +1839,14 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         } else if (std.meta.stringToEnum(quota.Window, if (arg.len == 0) "7d" else arg)) |w| {
             _ = quota.panel(w, &o) catch o.add("[interrupted]");
         } else o.print("unknown: /quota {s} (/quota [24h|7d|30d], or /quota doctor)", .{arg});
-        ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
+        ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
     } else if (eq(u8, text, "/mcp")) {
         const mcp = @import("mcp.zig");
         mcp.ready();
         var o = Buf.init(64 << 10);
         defer o.free();
         mcp.info(&o);
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/agents")) {
         if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
     } else if (eq(u8, text, "/bg") or std.mem.startsWith(u8, text, "/bg ")) {
@@ -1940,7 +1940,7 @@ fn modeList() void {
     defer o.free();
     o.add("modes (/mode NAME; Shift-Tab cycles all but Full access):");
     for (std.enums.values(tools.Mode)) |md| o.print("\n  {s} ({s}): {s}", .{ tools.modeName(md), @tagName(md), tools.modeDesc(md) });
-    ui.note("{s}", .{o.items()});
+    ui.note("{s}", .{ui.eachLine(o.items())});
 }
 
 /// /network [on|off] (and /online, /offline): the host network for the session's commands. The user
@@ -3367,7 +3367,7 @@ const Editor = struct {
                 break;
             }
             const e = names[from..end];
-            list.add(if (e[e.len - 1] == '/') e else e[0 .. e.len - 1]); // keep '/' on directories
+            list.add(fit.row(if (e[e.len - 1] == '/') e else e[0 .. e.len - 1], 512)); // keep '/' on directories
             list.add("  ");
             from = end;
         }

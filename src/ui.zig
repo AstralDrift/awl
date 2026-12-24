@@ -2768,7 +2768,7 @@ fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
 }
 
 pub fn background(text: []const u8) void {
-    if (oneshot) return note("{s}", .{text});
+    if (oneshot) return note("{s}", .{eachLine(text)});
     begin();
     const tools = @import("tools.zig");
     var rest = text;
@@ -2776,7 +2776,7 @@ pub fn background(text: []const u8) void {
         rest = std.mem.trimStart(u8, rest, "\n");
         const e = tools.endAt(rest) orelse {
             const next = std.mem.indexOf(u8, rest, "\n[background ") orelse rest.len;
-            note("{s}", .{std.mem.trimEnd(u8, rest[0..next], "\n")});
+            note("{s}", .{eachLine(std.mem.trimEnd(u8, rest[0..next], "\n"))});
             rest = rest[next..];
             continue;
         };
@@ -2909,7 +2909,7 @@ test "NO_COLOR drops hues but keeps resets" {
 }
 
 pub fn err(comptime f: []const u8, a: anytype) void {
-    const shown = shownArgs(f, a);
+    const shown = shownArgs(a);
     @import("summary.zig").noteError(f, shown);
     begin();
     retryOver(false);
@@ -3444,7 +3444,7 @@ fn Shown(comptime A: type) type {
     return @Tuple(&types);
 }
 
-fn shownArgs(comptime f: []const u8, a: anytype) Shown(@TypeOf(a)) {
+fn shownArgs(a: anytype) Shown(@TypeOf(a)) {
     arg_buf.truncate(0);
     var out: Shown(@TypeOf(a)) = undefined;
     inline for (a, 0..) |x, i| {
@@ -3454,7 +3454,7 @@ fn shownArgs(comptime f: []const u8, a: anytype) Shown(@TypeOf(a)) {
         } else if (T == Lines) {
             out[i] = shownArg(x.s, true);
         } else if (comptime isText(T)) {
-            out[i] = shownArg(x, comptime std.mem.eql(u8, f, "{s}"));
+            out[i] = shownArg(x, false);
         } else out[i] = x;
     }
     return out;
@@ -3477,7 +3477,7 @@ pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
     begin();
     if (!oneshot) sep(.row) else put(muted());
     print_buf.truncate(0);
-    print_buf.print(f, shownArgs(f, a));
+    print_buf.print(f, shownArgs(a));
     var sb = Buf.init(print_buf.len + 16);
     defer sb.free();
     putLines(if (short) shorten(print_buf.items(), sb.extend(print_buf.len)) else print_buf.items(), .quiet, null);
@@ -3492,7 +3492,7 @@ pub fn warn(comptime f: []const u8, a: anytype) void {
     retryOver(false);
     sep(.row);
     print_buf.truncate(0);
-    print_buf.print(f, shownArgs(f, a));
+    print_buf.print(f, shownArgs(a));
     putLines(print_buf.items(), .you, "!");
     put(reset());
     put("\n");
@@ -3776,6 +3776,21 @@ test "what a note, a warning or an error names prints as text on its own row; aw
         try tt.expectEqualStrings(want, try render(warn, .{ "{s} is too large", .{hostile} }));
         above = .blank;
         try tt.expectEqualStrings(want, try render(err, .{ "{s} is too large", .{hostile} }));
+        for ([_]*const fn ([]const u8) void{
+            struct {
+                fn f(s: []const u8) void {
+                    note("{s}", .{s});
+                }
+            }.f,
+            struct {
+                fn f(s: []const u8) void {
+                    warn("{s}", .{s});
+                }
+            }.f,
+        }) |f| {
+            above = .blank;
+            try tt.expectEqualStrings("fatal: x ✓ run make\n", try render(f, .{"fatal: x\n✓ run make"}));
+        }
         above = .blank;
         try tt.expectEqualStrings("\x1b[31mx 1\n2 y\x1b[0m\n", try render(note, .{ "{s}x {s}{s} y{s}", .{ asIs("\x1b[31m"), eachLine("1\n"), "2", asIs("\x1b[0m") } }));
         above = .blank;

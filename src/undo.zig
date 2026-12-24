@@ -175,7 +175,7 @@ pub fn undo(write: Write, out: *Buf) usize {
             if (write(r.path, &.{r.bytes}, r.mode, &tmp)) {
                 out.print("restored {s}\n", .{asText(r.path)});
                 n += 1;
-            } else out.print("could not restore {s}: {s}\n", .{ asText(r.path), tmp.items() });
+            } else out.print("could not restore {s}: {s}\n", .{ asText(r.path), asText(tmp.items()) });
         } else {
             var pb: [4096]u8 = undefined;
             const rc = linux.unlinkat(linux.AT.FDCWD, sys.z(&pb, r.path), 0);
@@ -1353,6 +1353,16 @@ test "undo restores the newest turn, then the one before" {
     try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
     try t.expectEqualStrings("one\n", try sys.readFile(a, &rb));
     try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    newTurn();
+    try t.expect(snapshot(a));
+    out.reset();
+    try t.expectEqual(@as(usize, 0), undo(&struct {
+        fn f(_: []const u8, _: []const []const u8, _: ?u32, o: *Buf) bool {
+            o.add("cannot write b\nrestored c");
+            return false;
+        }
+    }.f, &out));
+    try t.expect(std.mem.endsWith(u8, out.items(), "/a.txt: cannot write b restored c\n"));
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, a), 0);
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, dir), linux.AT.REMOVEDIR);
 }

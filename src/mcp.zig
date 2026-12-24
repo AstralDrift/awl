@@ -812,7 +812,7 @@ pub fn ready() void {
     }
     if (notes.len > notes_shown) {
         const ui = @import("ui.zig");
-        ui.note("{s}", .{std.mem.trimEnd(u8, notes.items()[notes_shown..], "\n")});
+        ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, notes.items()[notes_shown..], "\n"))});
         notes_shown = notes.len;
     }
 }
@@ -1234,7 +1234,7 @@ pub fn info(out: *Buf) void {
                 .ready => out.print("{d} tools", .{s.n_tools}),
                 .starting => out.add("starting"),
                 .off => out.add("not started"),
-                .failed => out.print("failed: {s}", .{s.why}),
+                .failed => out.print("failed: {s}", .{@import("fit.zig").row(s.why, 4096)}),
             }
             if (s.left > 0) out.print(", {d} left out (the {d} KB schema cap)", .{ s.left, schema_cap / 1024 });
         }
@@ -1252,6 +1252,17 @@ fn forget() void {
     notes.reset();
     notes_shown = 0;
     config_path = "";
+}
+
+test "/mcp: why a server failed takes its own row only" {
+    forget();
+    defer forget();
+    n_servers = 1;
+    servers[0] = .{ .name = "s", .state = .failed, .why = "exit 1: no\n  other: 9 tools" };
+    var o = Buf.init(4096);
+    defer o.free();
+    info(&o);
+    try tst.expect(std.mem.endsWith(u8, o.items(), "\n  s: failed: exit 1: no   other: 9 tools"));
 }
 
 test "config: servers run in the folder of the file a linked config resolves to" {
