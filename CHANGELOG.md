@@ -30,6 +30,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
   It went on with whatever was in memory.
 - A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
+- A command with the network that awl reported as not started (`spawn fork: IO`) no longer runs all the same, and no sandbox of
+  it stays behind when awl ends.
 - A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
   a long one was cut without a word. Notices too long for one message are cut with a note.
 - The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.

@@ -3500,8 +3500,18 @@ const Forker = struct {
                 made_this_process = true;
                 r.run(r.child);
             }
-            sys.writeAll(fd, std.mem.asBytes(&pid_rc)) catch return 1;
+            sys.writeAll(fd, std.mem.asBytes(&pid_rc)) catch {
+                if (linux.errno(pid_rc) == .SUCCESS) endLost(@intCast(pid_rc));
+                return 1;
+            };
         }
+    }
+
+    fn endLost(pid: linux.pid_t) void {
+        _ = linux.kill(pid, .KILL);
+        _ = linux.kill(-pid, .KILL);
+        var status: u32 = 0;
+        _ = linux.wait4(pid, &status, 0, null);
     }
 
     fn fork(r: Request) usize {
