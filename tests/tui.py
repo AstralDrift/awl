@@ -7726,6 +7726,20 @@ def kept_apart():
         t.close()
         return [("a message typed while awl worked, after a rewind", said(u) == asked[0][3], u)]
 
+    def both():
+        t = Prompt([{"delay": 1.2, "content": "SLOW"}, {"content": "NEXT"}])
+        t.type("go", ENTER, wait=0.2)
+        t.type("one", ENTER, pasted("!touch " + ran), ENTER, wait=0.1)
+        t.until("NEXT")
+        time.sleep(0.3)
+        rewind(t)
+        s = t.rows_()[0]
+        u = t.enter()
+        t.type(UP)
+        again = t.enter()
+        t.close()
+        return [("two messages sent together, after a rewind", s[0] == " \u203a one" and s[2].strip() == "!touch " + ran and said(u) == again == "one\n\n!touch " + ran, (s, u, again))]
+
     def older():
         t = Prompt()
         t.type("see @%s now" % typed)
@@ -7742,7 +7756,7 @@ def kept_apart():
         return [("a session that does not say what was typed: its @file is text after a rewind", kept != lines and said(u) == "see @%s now" % typed, u)]
 
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
-        for got in [*[pool.submit(one, c) for c in asked], pool.submit(queued), pool.submit(older)]:
+        for got in [*[pool.submit(one, c) for c in asked], pool.submit(queued), pool.submit(both), pool.submit(older)]:
             for name, good, why in got.result():
                 check(name, good, why)
     check("no pasted ! command ran after a rewind", not os.path.exists(ran))

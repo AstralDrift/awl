@@ -1363,10 +1363,11 @@ fn addTyped(text: []const u8, by: []const u8, prompt: marked.Text) void {
         m.byte(']');
     }
     m.byte('}');
-    promptRecord(by, note_lines, prompt);
+    const kept = session.keepPrompt(prompt);
+    promptRecord(by, note_lines, .{ .bytes = kept });
     var r = session.record(m.items(), .{ .role = "user", .text = said.items() });
     r.awl = std.mem.eql(u8, by, "awl");
-    r.prompt = session.keepPrompt(prompt);
+    r.prompt = kept;
     add(m.items(), r);
     pending_note.reset();
 }

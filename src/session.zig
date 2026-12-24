@@ -123,7 +123,12 @@ pub fn forgetPrompts() void {
 
 pub fn keepPrompt(text: marked.Text) []const u8 {
     const from = prompts.len;
-    prompts.add(text.bytes);
+    var messages = text.messages();
+    prompts.add(messages.first());
+    while (messages.next()) |message| {
+        prompts.add("\n\n");
+        prompts.add(message);
+    }
     if (!prompts.full()) return prompts.items()[from..];
     prompts.truncate(from);
     return "";
