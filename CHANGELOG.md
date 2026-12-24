@@ -4,6 +4,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- The system prompt no longer says "Be concise: keep your reasoning short and act.": how much a model thinks is set by
+  its effort alone. In 12 pairs of runs with Muse Glimmer 1.5 at `xhigh`, both prompts solved every task. Without the
+  sentence 11 of the 12 cost more, 1.8 times as much by the geometric mean, while the average cost was the same, because
+  one long task cost much less ([#230](https://github.com/AstralDrift/awl/issues/230)).
+
 ## v0.7.0 (2026-12-24)
 
 - A new owl, drawn as a picture in terminals that say they can show one (Ghostty, Kitty), above a prompt that is ready
