@@ -57,6 +57,7 @@ pub fn undoFrom(from: u32, write: *const fn ([]const u8, []const []const u8, *Bu
     return n;
 }
 
+const hdr_len = 11;
 const Rec = struct { turn: u32, existed: bool, shell: bool, path: []const u8, bytes: []const u8, end: usize };
 
 fn at(off: usize) Rec {
@@ -65,7 +66,7 @@ fn at(off: usize) Rec {
     const existed = b[off + 4] == 1;
     const pl = std.mem.readInt(u16, b[off + 5 ..][0..2], .little);
     const n = std.mem.readInt(u32, b[off + 7 ..][0..4], .little);
-    const p = off + 11;
+    const p = off + hdr_len;
     return .{ .turn = tn, .existed = existed, .shell = b[off + 4] == 2, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
 }
 
@@ -84,7 +85,8 @@ pub fn snapshot(path: []const u8) bool {
         off = r.end;
     }
     const start = log.len;
-    var hdr: [11]u8 = undefined;
+    var hdr: [hdr_len]u8 = undefined;
+    if (log.cap - log.len < hdr.len + path.len) return false;
     std.mem.writeInt(u32, hdr[0..4], turn, .little);
     std.mem.writeInt(u16, hdr[5..7], @intCast(path.len), .little);
     // NONBLOCK: a FIFO at this path must not hang the snapshot waiting for a writer
@@ -700,7 +702,7 @@ pub fn shellBefore() void {
     var lb: [700]u8 = undefined;
     if (!writeFile(leftFile(&lb, .{ .turn = turn, .existed = false, .shell = true, .path = "", .bytes = &bytes, .end = 0 }), lo.items(), false)) return stopShell("could not write to the shadow repository");
     const start = log.len;
-    var hdr: [11]u8 = undefined;
+    var hdr: [hdr_len]u8 = undefined;
     std.mem.writeInt(u32, hdr[0..4], turn, .little);
     hdr[4] = 2;
     std.mem.writeInt(u16, hdr[5..7], 0, .little);
@@ -718,7 +720,7 @@ pub fn shellAfter() void {
         return;
     };
     var tb: [40]u8 = undefined;
-    if (tree(&tb)) @memcpy(log.items()[o + 11 + 40 ..][0..40], &tb);
+    if (tree(&tb)) @memcpy(log.items()[o + hdr_len + 40 ..][0..40], &tb);
 }
 
 /// Snapshot the working directory for a change note, without recording an /undo tree.
@@ -1179,7 +1181,7 @@ fn giveUp(first: usize, tn: u32, out: *Buf) ?usize {
     var o = first;
     while (o < log.len) {
         const r = at(o);
-        if (r.turn == tn and r.shell) @memcpy(log.items()[o + 11 + 40 ..][0..40], log.items()[o + 11 ..][0..40]);
+        if (r.turn == tn and r.shell) @memcpy(log.items()[o + hdr_len + 40 ..][0..40], log.items()[o + hdr_len ..][0..40]);
         o = r.end;
     }
     return null;
@@ -1690,7 +1692,37 @@ test "what a first tree leaves out is kept in the shadow repository, not in the 
     f.sh("echo 'ign*/' >.gitignore; i=0; while [ $i -lt 300 ]; do mkdir ign$i; echo x >ign$i/f; i=$((i+1)); done");
     newTurn();
     shellBefore();
-    try t.expectEqual(@as(usize, 11 + 84), log.len);
+    try t.expectEqual(@as(usize, hdr_len + 84), log.len);
+}
+
+test "with the undo log full a file is not saved, and no record is cut short" {
+    const kept = log;
+    defer log = kept;
+    var f = Fix{};
+    try f.init("full");
+    defer f.deinit();
+    f.sh("echo one >a.txt");
+    var pb: [200]u8 = undefined;
+    for ([_][]const u8{ "a.txt", "none.txt" }) |n| {
+        const p = f.path(n, &pb);
+        for ([_]usize{ 1, 5, hdr_len, hdr_len + 1, hdr_len + p.len - 1, hdr_len + p.len }) |room| {
+            log = Buf.init(4096);
+            defer log.free();
+            newTurn();
+            const before = log.cap - room;
+            var hdr: [hdr_len]u8 = @splat(0);
+            std.mem.writeInt(u32, hdr[0..4], turn, .little);
+            hdr[4] = 1;
+            std.mem.writeInt(u32, hdr[7..11], @intCast(before - hdr_len), .little);
+            log.add(&hdr);
+            _ = log.extend(before - hdr_len);
+            newTurn();
+            const fits = room == hdr_len + p.len and std.mem.eql(u8, n, "none.txt");
+            try t.expectEqual(fits, snapshot(p));
+            try t.expectEqual(if (fits) log.cap else before, log.len);
+            try t.expectEqual(if (fits) turn else turn - 1, newest());
+        }
+    }
 }
 
 test "a session hands its index to the next one, and leftovers of a session that is gone are removed" {
