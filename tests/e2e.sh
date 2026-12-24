@@ -3231,6 +3231,14 @@ assert len(json.dumps(ask["messages"])) < len(json.dumps(too_long["messages"])),
 EOF
 stop
 
+# the summary request that a "too long" refusal leads to fails as well: the error shown is the refusal's
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"seq 1 40"}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"seq 2 40"}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"seq 3 40"}}]},{"status":400,"content":"Input is too long for the model"},{"status":403,"content":"no summaries here"}]' >"$W/c400b.json"
+serve "$W/c400b.json"
+(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 5 ] && grep -q "summary request failed" "$W/o" && grep -q "model error: HTTP 400: Input is too long for the model" "$W/o" && ok "too long, and no summary either: the error is the refusal's" || bad "error after a failed summary" "rc=$rc requests=$(wc -l <"$LOG") $(tail -4 "$W/o")"
+stop
+
 # 8e. retrieval (AWL_CTX_MODE=fresh): over 80% after elision -> no model request; the history becomes the
 # first user message + one note naming the session view + checklist + files, then the newest messages
 python3 - "$W/rr.json" <<'EOF'

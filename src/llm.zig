@@ -148,6 +148,13 @@ pub var last_status: u16 = 0;
 pub var detail_len: usize = 0;
 /// The wait the last non-200 reply asked for (Retry-After, retry-after-ms), in ms; null when it named none.
 pub var retry_ms: ?u64 = null;
+const Refusal = struct { status: u16, event: bool, len: usize, text: [detail.len]u8 };
+pub fn refusal() Refusal {
+    return .{ .status = last_status, .event = err_event, .len = detail_len, .text = detail };
+}
+pub fn restore(r: Refusal) void {
+    last_status, err_event, detail_len, detail = .{ r.status, r.event, r.len, r.text };
+}
 /// The last failure's error code says the plan's quota or credit is spent: no retry can succeed.
 pub var spent = false;
 /// The last failure was the server's chat template raising (llama.cpp: HTTP 500 "Jinja Exception"): the same

@@ -13,6 +13,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   a long one was cut without a word. Notices too long for one message are cut with a note.
 - The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.
 - A refreshed token, a dropped image or a smaller reply limit no longer uses up one of the five retries.
+- When a request is too long and the summary request fails too, the error shown is the first one.
 
 ## v0.7.0 (2026-12-24)
 

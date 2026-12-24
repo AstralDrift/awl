@@ -3870,6 +3870,8 @@ fn compact(most: u64) bool {
 
         const was_quiet = ui.quiet;
         ui.quiet = true;
+        const refusal = llm.refusal();
+        defer llm.restore(refusal);
         req_purpose = "summary";
         defer req_purpose = "";
         streamRetrying(false, req.items()) catch |e| {
