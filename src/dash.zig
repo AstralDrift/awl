@@ -1477,8 +1477,9 @@ fn loadPreview(r: *Row) void {
                 }
                 var eb: [700]u8 = undefined;
                 var rel: [600]u8 = undefined; // paths under the session's folder read as relative
-                const n_rel = std.mem.replace(u8, s[0..@min(s.len, 300)], r.cwd(), ".", &rel);
-                const shown = rel[0 .. @min(s.len, 300) - n_rel * r.cwd().len + n_rel];
+                const whole = s[0..@min(s.len, 300)];
+                const n_rel = if (r.cwd_n > 0) std.mem.replace(u8, whole, r.cwd(), ".", &rel) else 0;
+                const shown = if (n_rel > 0) rel[0 .. whole.len - n_rel * r.cwd_n + n_rel] else whole;
                 const tidy = if (std.mem.startsWith(u8, shown, "./")) shown[2..] else shown;
                 toolEntry(std.fmt.bufPrint(&eb, "{s} {s}", .{ name, tidy }) catch name);
             }

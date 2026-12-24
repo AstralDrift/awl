@@ -4,6 +4,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- The agents view no longer crashes on a session that names no folder and has a tool call with a path or a command.
+
 ## v0.7.0 (2026-12-24)
 
 - A new owl, drawn as a picture in terminals that say they can show one (Ghostty, Kitty), above a prompt that is ready

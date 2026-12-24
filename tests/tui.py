@@ -2886,6 +2886,31 @@ def job_view():
 job_view()
 
 
+def saved_session(x, name, lines, meta=None, **sidecars):
+    """A session file `x` did not write, with what stands beside it (live=..., title=...)."""
+    os.makedirs(x.sess, exist_ok=True)
+    with open(os.path.join(x.sess, name + ".jsonl"), "w") as f:
+        f.write("\n".join(json.dumps(m, separators=(",", ":")) for m in [meta or {"awl": "0.6.0", "model": "m", "cwd": os.path.realpath(x.d)}, *lines]) + "\n")
+    for ext, text in sidecars.items():
+        open(os.path.join(x.sess, name + "." + ext), "w").write(text)
+
+
+def no_folder_preview():
+    """The preview of a session whose first line names no folder, with a tool call that has a path."""
+    x = Tui([{"content": "ok"}])
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "from elsewhere"}, {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "src/there.zig"})}}]}], meta={"awl": "0.6.0", "model": "m"})
+    x.send("\x1b[D", 0.3)
+    x.send("\t", 0.3)  # all folders
+    x.send("\x1b[B")
+    check("\u2190 view: a session with no folder is previewed, its tool call too", x.seen(r"\u25b8 read src/there\.zig", 3), "\n".join(x.view()[:8]))
+    x.send("\x1b")
+    check("\u2190 view: awl still runs after it", x.until("\x1b[?1049l", 2) and os.waitpid(x.pid, os.WNOHANG) == (0, 0), x.out[-200:])
+    x.close()
+
+
+no_folder_preview()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):
