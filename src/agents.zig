@@ -713,6 +713,27 @@ pub fn titleOf(jsonl: []const u8, out: []u8, scratch: []u8) []const u8 {
     return firstPrompt(text, out);
 }
 
+pub fn forkNote(meta: []const u8, shown: []const u8, out: []u8) []const u8 {
+    const from = session.origin(meta) orelse return out[0..0];
+    var db: [400]u8 = undefined;
+    var pb: [600]u8 = undefined;
+    var tb: [120]u8 = undefined;
+    var sb: [16384]u8 = undefined;
+    const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ session.dirPath(&db) orelse "", from.file }) catch "";
+    const title = titleOf(p, &tb, &sb);
+    if (title.len == 0) return std.fmt.bufPrint(out, "fork of a deleted conversation", .{}) catch out[0..0];
+    if (std.mem.cutSuffix(u8, shown, fork_mark)) |name| if (std.mem.startsWith(u8, title, name[0..@min(name.len, title.len)])) return out[0..0];
+    if (shown.len > 0 and std.mem.startsWith(u8, title, shown[0..@min(shown.len, title.len)])) return std.fmt.bufPrint(out, "fork", .{}) catch out[0..0];
+    return std.fmt.bufPrint(out, "fork of “{s}”", .{title}) catch out[0..0];
+}
+pub const fork_mark = " (fork)";
+
+pub fn forkOf(jsonl: []const u8, shown: []const u8, out: []u8) []const u8 {
+    var fb: [16384]u8 = undefined;
+    const text = sys.readFile(jsonl, &fb) catch return out[0..0];
+    return forkNote(text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0], shown, out);
+}
+
 /// The name in a session's title file, or "".
 fn titleFile(jsonl: []const u8, out: []u8) []const u8 {
     var pb: [600]u8 = undefined;
@@ -802,6 +823,9 @@ pub const Row = struct {
     model_n: usize = 0,
     parent_b: [72]u8 = undefined, // a subagent's: its parent session's file name
     parent_n: usize = 0,
+    fork_b: [160]u8 = undefined,
+    fork_n: usize = 0,
+    fork_said: bool = false,
     mtime: i64 = 0,
     size: u64 = 0,
     has_live: bool = false,
@@ -821,6 +845,9 @@ pub const Row = struct {
     }
     pub fn parent(r: *const Row) []const u8 {
         return r.parent_b[0..r.parent_n];
+    }
+    pub fn fork(r: *const Row) []const u8 {
+        return r.fork_b[0..r.fork_n];
     }
     pub fn path(r: *const Row, buf: []u8) []const u8 {
         var db: [400]u8 = undefined;
@@ -1023,6 +1050,8 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         const named = titleFile(p, &r.title_b);
         r.title_n = if (named.len > 0) named.len else firstPrompt(text, &r.title_b).len;
         if (r.title_n == 0 and !(r.has_live and r.live.alive)) continue;
+        r.fork_said = forkNote(meta, r.title(), &r.fork_b).len == 0;
+        r.fork_n = forkNote(meta, "", &r.fork_b).len;
         n += 1;
     }
     return out[0..n];

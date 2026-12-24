@@ -19,7 +19,7 @@ const Buf = @import("buf.zig").Buf;
 const Row = agents.Row;
 
 pub const Key = union(enum) { none, eof, char: u8, ctrl: u8, up, down, left, right, enter, esc, back, del, tab, pgup, pgdn, home, end, paste_start, paste_end };
-pub const Action = union(enum) { close, open: []const u8 };
+pub const Action = union(enum) { close, open: []const u8, forked: []const u8, forked_here: []const u8 };
 /// Reads the next key, or .none after `ms` with no input.
 pub const Next = *const fn (ms: i32) Key;
 
@@ -506,11 +506,16 @@ fn key(k: Key) ?Action {
                     flash(true, "this session is still working: fork when its turn ends", .{});
                     return null;
                 }
-                const p = fork(x.path(&pb), x.title()) orelse {
-                    flash(true, "could not fork", .{});
+                const src = x.path(&pb);
+                if (!isThis(x) and (if (x.has_live and x.live.alive) x.live.state == .running or x.live.state == .waiting else session.locked(src))) {
+                    flash(true, "that session is still working: fork when its turn ends", .{});
+                    return null;
+                }
+                const p = fork(if (isThis(x)) session.path else src, &open_b) catch |e| {
+                    flash(true, "{s}", .{session.whyNoFork(e)});
                     return null;
                 };
-                return .{ .open = p };
+                return if (isThis(x)) .{ .forked_here = p } else .{ .forked = p };
             },
             'x' => if (r) |x| {
                 if (watchable(x) and x.live.pid > 0) {
@@ -671,23 +676,14 @@ fn submit() ?Action {
 }
 
 /// Copy a session to a new file (named for now) with the title "… (fork)". Returns its path.
-fn fork(src: []const u8, title: []const u8) ?[]const u8 {
-    var body = Buf.init(256 << 20);
-    defer body.free();
-    const f = sys.open(src, .{ .CLOEXEC = true }, 0) catch return null;
-    while (true) {
-        const dst = body.extend(1 << 16);
-        const got = sys.read(f, dst) catch 0;
-        body.truncate(body.len - (dst.len - got));
-        if (got == 0) break;
-    }
-    sys.close(f);
-    var p: []const u8 = "";
-    const nf = session.newFile(&open_b, &p) orelse return null;
-    defer sys.close(nf);
-    sys.writeAll(nf, body.items()) catch return null;
+pub fn fork(src: []const u8, buf: []u8) session.NoFork![]const u8 {
+    const p = try session.fork(src, buf);
+    var ob: [160]u8 = undefined;
+    var sb: [16384]u8 = undefined;
     var tb: [200]u8 = undefined;
-    _ = agents.putSidecar(p, ".title", std.fmt.bufPrint(&tb, "{s} (fork)", .{cutCols(title, 150)}) catch title);
+    const title = agents.titleOf(src, &ob, &sb);
+    const name = std.mem.cutSuffix(u8, title, agents.fork_mark) orelse title;
+    _ = agents.putSidecar(p, ".title", std.fmt.bufPrint(&tb, "{s}" ++ agents.fork_mark, .{cutCols(name, 150)}) catch title);
     return p;
 }
 
@@ -962,7 +958,8 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
         return;
     }
     const r = &rows[l.row];
-    const lk = look(r, &lb);
+    var lk = look(r, &lb);
+    if (lk.detail.len == 0 and !r.fork_said) lk.detail = r.fork();
     o.sgr(ui.accent());
     o.text(if (is_sel) " ▌" else "  ", 2);
     if (l.child) {
@@ -1002,7 +999,11 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
     if (is_sel) o.sgr(bold());
     const start = o.col;
     if (l.child) o.text(child_mark, title_w);
-    o.text(shownTitle(r), title_w -| (2 + o.col - start));
+    const room = title_w -| (2 + o.col - start);
+    const title = shownTitle(r);
+    const mark = if (cols(title) > room and room > 2 * agents.fork_mark.len and std.mem.endsWith(u8, title, agents.fork_mark)) agents.fork_mark else "";
+    o.text(title[0 .. title.len - mark.len], room - mark.len);
+    o.text(mark, mark.len);
     o.sgr(ui.plain());
     o.pad(start + title_w);
     if (detail_w > 0) {
@@ -1609,6 +1610,7 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
     var mb: [1200]u8 = undefined;
     const meta = std.fmt.bufPrint(&mb, "{s} {s} · {s} · {s} · {s}", .{ lk.icon, lk.word, if (r.model().len > 0) r.model() else "?", tailPath(homeShort(r.cwd(), &hb), 36, &tb), if (watchable(r)) dur(r.live.elapsed(), &ab) else ago(sys.wallSec() - r.mtime, &ab) }) catch "";
     wrap(&rb, 'S', meta, w, "", "  ");
+    if (r.fork_n > 0) wrap(&rb, 'S', r.fork(), w, "  ", "  ");
     if (r.has_live and r.live.alive and r.live.state == .waiting) {
         var pb: [600]u8 = undefined;
         const q = agents.readQuestion(r.path(&pb), &q_mem);

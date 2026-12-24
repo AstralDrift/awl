@@ -2783,7 +2783,7 @@ class Tui:
         spx = os.path.join(self.d, "s.json")
         json.dump(turns, open(spx, "w"))
         self.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx, "--log", self.log], stdout=subprocess.PIPE)
-        url = "http://127.0.0.1:" + self.srv.stdout.readline().decode().strip()
+        self.url = url = "http://127.0.0.1:" + self.srv.stdout.readline().decode().strip()
         self.sess = os.path.join(self.d, "state", "awl", "sessions")
         self.pid, self.f = pty.fork()
         if self.pid == 0:
@@ -3391,7 +3391,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 28 of 28 \u00b7 18 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 29 of 29 \u00b7 19 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -5253,6 +5253,322 @@ def rewind_and_editor():
 
 
 rewind_and_editor()
+
+
+class Forks(Tui):
+    """awl in a folder of its own, for the tests of /fork and of f in the agents view."""
+
+    def files(self):
+        return sorted(glob.glob(os.path.join(self.sess, "*.jsonl")))
+
+    def fork(self, keys="/fork\r"):
+        """The new file, or None."""
+        time.sleep(0.3)
+        was = self.files()
+        self.out = b""
+        self.send(keys)
+        self.until("forked \u00b7 ")
+        time.sleep(0.3)
+        new = [f for f in self.files() if f not in was]
+        return new[0] if len(new) == 1 else None
+
+    def say(self, text, pat):
+        time.sleep(0.2)
+        self.out = b""
+        self.send(text + "\r")
+        got = self.until(pat)
+        time.sleep(0.2)
+        return got
+
+    def back(self, f):
+        """Open the session `f` again, by /resume."""
+        rows = [x for x in reversed(self.files()) if '"role":"user"' in open(x).read()]
+        return f in rows and self.say("/resume %d" % (rows.index(f) + 1), "resumed ")
+
+    def text(self, name):
+        p = os.path.join(self.d, name)
+        return open(p).read() if os.path.exists(p) else None
+
+
+def write_call(path, text):
+    return {"tool_calls": [{"name": "write", "arguments": {"path": path, "content": text}}]}
+
+
+def fork_copy():
+    """/fork goes on in a copy: what it says, what the copy holds, and how the lists show where it is from."""
+    said = "forked \u00b7 /resume has the original \u00b7 both use the same project files"
+    t = Forks([{"content": "first answer"}, {"content": "in the fork"}, {"content": "in the original"}, {"content": "again"}], cols=80)
+    check("/fork with no message yet: said, and nothing is made", t.say("/fork", "nothing to fork yet") and len(t.files()) == 1, t.plain()[-300:])
+    t.say("fix the parser", "first answer")
+    old = t.files()[0]
+    t.say("/fork again please", "/fork takes no words")
+    check("/fork WORDS: nothing is made, and the words stay in the prompt", len(t.files()) == 1 and "\u203a /fork again please" in t.plain().split("takes no words")[1], t.plain()[-300:])
+    t.send("\x15")
+    before = open(old, "rb").read()
+    new = t.fork()
+    plain = t.plain()
+    check("/fork: one line says what happened", said in plain and "resumed" not in plain and "first answer" not in plain, plain)
+    check("/fork: the original's file is as it was, and free", new and open(old, "rb").read() == before and not os.path.exists(old[:-6] + ".live") and os.path.exists(new[:-6] + ".live"), new)
+    copy = open(new, "rb").read() if new else b"{}\n"
+    meta = json.loads(copy.split(b"\n")[0])
+    n = before.count(b"\n")
+    check("/fork: the copy has the same lines after the first, which names where they are from",
+          copy.split(b"\n")[1:n] == before.split(b"\n")[1:n] and meta.get("fork") == os.path.basename(old) and meta.get("fork_lines") == n and list(meta)[-1] == "cwd", meta)
+    t.say("go on", "in the fork")
+    sent = [m["content"] for m in t.reqs()[-1]["messages"][1:]]
+    check("/fork: the next prompt goes on from there, in the fork alone", sent == ["fix the parser", "first answer", "go on"] and open(old, "rb").read() == before, sent)
+    t.out = b""
+    t.send("/resume\r")
+    t.until("Enter")
+    time.sleep(0.3)
+    rows = [r for r in t.plain().splitlines() if "fix the parser" in r]
+    check("/resume says which is the fork", len(rows) == 2 and re.search(r"fix the parser  \(fork\)  \(this one\)$", rows[0]) and rows[1].rstrip().endswith("fix the parser"), rows)
+    t.send("\x1b", 0.3)
+    t.send("\x1b[D")
+    check("the agents view: the fork by its title, and where it is from in the preview", t.seen(r"fix the parser \(fork\)") and t.seen(r"^ *fork of \u201cfix the parser\u201d"), "\n".join(t.view()))
+    t.send("r\x15another way\r", 0.3)
+    t.seen(r"another way +at your prompt")
+    t.send("\x1b", 0.4)
+    check("the original goes on by itself", t.back(old) and t.say("and here", "in the original"), t.plain()[-300:])
+    sent = [m["content"] for m in t.reqs()[-1]["messages"][1:]]
+    check("... without what the fork said", sent == ["fix the parser", "first answer", "and here"], sent)
+    t.send("\x1b[D")
+    check("the agents view: a renamed fork says so in its row", t.seen(r"another way +fork of \u201cfix the parser\u201d"), "\n".join(t.view()))
+    t.close()
+    env_ = dict(env, XDG_STATE_HOME=os.path.join(t.d, "state"), NO_COLOR="1", COLUMNS="200")
+    listed = subprocess.run([AWL, "log", "--json"], env=env_, capture_output=True, text=True).stdout.splitlines()
+    rows = {r["session"]: r for r in map(json.loads, listed)}
+    of = lambda f: rows.get(os.path.basename(f)[:-6], {})
+    check("awl log: what the fork copied is counted once, in the original", new and (of(old).get("requests"), of(new).get("requests"), of(old).get("prompts"), of(new).get("prompts")) == (2, 1, 2, 1)
+          and of(new).get("first_prompt") == "fix the parser" and of(new).get("fork") == os.path.basename(old)[:-6], listed)
+    page = subprocess.run([AWL, "log"], env=env_, capture_output=True, text=True).stdout
+    check("awl log: the list marks the fork", len(re.findall(r"\[fork\] fix the parser", page)) == 1, page)
+    page = subprocess.run([AWL, "log", os.path.basename(new or "none")[:-6]], env=env_, capture_output=True, text=True).stdout
+    check("awl log FORK: says where it is from and that the totals are its own", re.search(r"^fork of +%s \(%d lines copied from it, not in the totals\)$" % (os.path.basename(old)[:-6], n), page, re.M) and "first answer" in page, page)
+
+    # awl -c, awl -r and a deleted original
+    def again(*args):
+        x = Forks([{"content": "ok"}], cols=80, run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), args=args, XDG_STATE_HOME=os.path.join(t.d, "state"))
+        time.sleep(0.3)
+        x.close()
+        return x.plain()
+
+    got = again("-c")
+    check("awl -c opens the fork, the newest conversation, and says what it is", "another way \u00b7 fork of \u201cfix the parser\u201d" in got, got[-400:])
+    for f in glob.glob(old[:-6] + ".*"):
+        os.unlink(f)
+    got = again("-r", new or "none")
+    check("awl -r on a fork whose original is deleted", "another way \u00b7 fork of a deleted conversation" in got, got[-400:])
+
+
+fork_copy()
+
+
+def fork_long_name():
+    """A fork of a conversation with a long name: its row still ends in (fork), in the agents view and in /resume."""
+    t = Forks([{"content": "ok"}, {"content": "ok"}], cols=80)
+    t.say("why does the parser drop the last field of a line that ends in a comma, and since when does it", "ok")
+    t.fork()
+    t.send("\x1b[D")
+    check("the agents view at 80 columns: a long name is cut before (fork)", t.seen(r"why does the parser .*\u2026 \(fork\) +at your prompt"), "\n".join(t.view()))
+    t.send("\x1b", 0.4)
+    t.out = b""
+    t.send("/resume\r")
+    t.until("Enter")
+    time.sleep(0.3)
+    rows = [r for r in t.plain().splitlines() if "why does the parser" in r]
+    check("/resume at 80 columns: the same, and which one is open", len(rows) == 2 and re.search(r"\u2026  \(fork\)  \(this one\)$", rows[0]) and all(len(r) < 80 for r in rows), rows)
+    t.close()
+
+
+fork_long_name()
+
+
+def fork_undo():
+    """/undo in a fork, then in the original, then in the fork: each conversation undoes its own turns, a write's and a command's."""
+    for how, keys in (("/fork", "/fork\r"), ("f", "\x1b[Df")):
+        t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, {"tool_calls": write_call("a.txt", "two\n")["tool_calls"] + write_call("c.txt", "c\n")["tool_calls"]}, {"content": "r2"},
+                 {"tool_calls": write_call("a.txt", "three\n")["tool_calls"] + write_call("b.txt", "b\n")["tool_calls"]}, {"content": "r3"}, write_call("a.txt", "four\n"), {"content": "r4"}], AWL_SANDBOX="off")
+        t.say("p1", "r1")
+        t.say("p2", "r2")
+        old = t.files()[0]
+        new = t.fork(keys)
+        said_ = t.say("/undo", "nothing to undo")
+        check("%s, then /undo: the original's turns are not the fork's to undo" % how, new and said_ and (t.text("a.txt"), t.text("c.txt")) == ("two\n", "c\n"), t.plain()[-300:])
+        t.say("p3", "r3")
+        t.say("/undo", "removed b.txt")
+        check("%s: /undo in the fork puts back the fork's turn" % how, (t.text("a.txt"), t.text("b.txt"), t.text("c.txt")) == ("two\n", None, "c\n"), t.plain()[-300:])
+        t.say("p4", "r4")
+        t.back(old)
+        t.say("/undo", "removed c.txt")
+        check("%s, then /undo in the original: its own last turn, and what the fork changed since stays" % how,
+              (t.text("a.txt"), t.text("c.txt")) == ("four\n", None) and "left alone (changed since in another conversation): a.txt" in t.plain(), t.plain()[-400:])
+        if new:
+            t.back(new)
+        t.say("/undo", "restored a.txt")
+        check("%s: and the fork's turn can still be undone after it" % how, t.text("a.txt") == "two\n", t.plain()[-300:])
+        t.close()
+
+    # the same for what commands changed
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls("echo one >a.txt; echo c >c.txt"), {"content": "r1"}, bash_calls("echo two >a.txt; echo b >b.txt"), {"content": "r2"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.sess = os.path.join(state, "awl", "sessions")
+    t.say("p1", "r1")
+    old = t.files()[0]
+    new = t.fork()
+    none = t.say("/undo", "nothing to undo") and t.text("a.txt") == "one\n"
+    t.say("p2", "r2")
+    t.back(old)
+    t.say("/undo", "removed c.txt")
+    check("/fork, commands' changes: the original undoes its own, and leaves what the fork changed since", none and (t.text("a.txt"), t.text("b.txt"), t.text("c.txt")) == ("two\n", "b\n", None), t.plain()[-300:])
+    if new:
+        t.back(new)
+    t.say("/undo", "removed b.txt")
+    check("/fork, commands' changes: then the fork its own", (t.text("a.txt"), t.text("b.txt")) == ("one\n", None), t.plain()[-300:])
+    t.close()
+
+
+fork_undo()
+
+
+def fork_rewind():
+    """Rewind in a fork, to its own turn and to before the fork, and then in the original."""
+    t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, write_call("a.txt", "two\n"), {"content": "r2"}, write_call("b.txt", "b\n"), {"content": "r3"}], AWL_SANDBOX="off")
+    t.say("first", "r1")
+    time.sleep(0.2)
+    t.out = b""
+    t.send("\x1b[200~!pasted second\x1b[201~\r")
+    t.until("r2")
+    old = t.files()[0]
+    t.fork()
+    t.say("third", "r3")
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files")
+    t.send("\r")
+    check("/fork: a rewind of the fork's own turn puts its files back", offered and t.until("put back 1 file") and t.text("b.txt") is None and t.text("a.txt") == "two\n", t.plain()[-300:])
+    t.send("\x15")
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    t.until("rewound \u00b7 ")
+    time.sleep(0.3)
+    check("/fork: a rewind to before the fork changes the conversation and no file", "conversation and files" not in t.plain() and t.text("a.txt") == "two\n", t.plain()[-300:])
+    t.out = b""
+    t.send("\r")
+    t.until("r3")
+    time.sleep(0.2)
+    u = [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"]
+    check("/fork: what was pasted before it comes back as pasted text", u and u[-1].endswith("!pasted second"), u)
+    meta = json.loads(open(t.files()[-1]).readline())
+    check("a rewound fork is still a fork", meta.get("fork") == os.path.basename(old) and "from" in meta, meta)
+    t.back(old)
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files")
+    t.send("\r")
+    check("/fork: a rewind in the original afterwards puts its own files back", offered and t.until("put back 1 file") and t.text("a.txt") == "one\n", t.plain()[-300:])
+    t.close()
+
+
+fork_rewind()
+
+
+def fork_takes_along():
+    """What goes along into a fork: a background job of this awl, images, a turn that still runs; not what p allowed."""
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
+    t = Forks([bash_calls({"command": "sleep 2.5; exit 3", "background": True}), {"content": "r1"}, {"content": "told"}, {"content": "r3"}], AWL_SANDBOX="off")
+    open(os.path.join(t.d, "p.png"), "wb").write(png)
+    t.say("look @p.png", "r1")
+    old = t.files()[0]
+    new = t.fork()
+    lines = open(old).read()
+    ended = t.until("told", 8)
+    last = t.reqs()[-1]["messages"]
+    check("/fork: a background job goes on, and its end is told where you are", ended and "exited with code 3" in str(last[-1]["content"]) and open(old).read() == lines, (last[-1], t.plain()[-300:]))
+    check("/fork: the images go with it", any(isinstance(m["content"], list) and any("base64," in str(p) for p in m["content"]) for m in last if m["role"] == "user"), [str(m)[:80] for m in last])
+    t.close()
+
+    t = Forks([bash_calls("make -v"), {"content": "r1"}, bash_calls("make -v"), {"content": "r2"}], AWL_SANDBOX="off", AWL_MODE="ask")
+    t.send("go\r")
+    t.until(ASKS)
+    time.sleep(READ)
+    t.send("p")
+    t.until("r1")
+    t.fork()
+    t.out = b""
+    t.send("go\r")
+    check("/fork: what p allowed asks again in the fork", t.until(ASKS), t.plain()[-300:])
+    t.close()
+
+    # typed during a turn, /fork waits for its end
+    t = Forks([{"delay": 1.5, "content": "slow answer"}, {"content": "x"}])
+    t.send("go\r", 0.5)
+    t.send("/fork\r")
+    waited = t.until("forked \u00b7 ", 8)
+    time.sleep(0.3)
+    new = t.files()[-1]
+    check("/fork typed while a turn runs waits for its end, and has the answer", waited and len(t.files()) == 2 and "slow answer" in open(new).read(), t.plain()[-300:])
+    t.close()
+
+
+fork_takes_along()
+
+
+def fork_refused():
+    """What is not forked, by /fork and by f in the agents view: awl says why, and leaves no file."""
+    import resource
+
+    t = Forks([{"content": "ok"}, {"delay": 20, "content": "never"}])
+    t.send("\x1b[D")
+    t.seen("this session")
+    t.send("f")
+    check("f on a session with no message yet: said, and nothing is made", t.seen("nothing to fork yet") and len(t.files()) == 1, "\n".join(t.view()))
+    t.send("\x1b", 0.3)
+    t.say("hello", "ok")
+    bg = subprocess.Popen([AWL, "--bg", "-p", "work on"], cwd=t.d, env=dict(env, AWL_URL=t.url, XDG_STATE_HOME=os.path.join(t.d, "state")), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    t.send("\x1b[D")
+    t.seen("work on")
+    t.send("/work on\r", 0.3)
+    t.send("f")
+    check("f on a session that works: said, and nothing is made", t.seen("still working: fork when its turn ends") and len(t.files()) == 2, "\n".join(t.view()))
+    bg.kill()
+    bg.wait()
+    t.close()
+
+    x = Forks([{"content": "ok"}])
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked by a parent"}], meta={"awl": "0.6.0", "model": "m", "parent": "/s/20260101-000000-0.jsonl", "cwd": os.path.realpath(x.d)})
+    x.close()
+    t = Forks([{"content": "ok"}], args=("-r", os.path.join(x.sess, "20260101-000000-1.jsonl")))
+    check("/fork in a subagent's session: said, and nothing is made", t.say("/fork", "not forked: a subagent is continued by its parent only") and not t.files(), t.plain()[-300:])
+    t.close()
+
+    # what cannot be copied whole is not copied: over the size limit, a full disk
+    t = Forks([{"content": "r1"}, {"content": "still here"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL))
+    t.say("hello", "r1")
+    saved_session(t, "20260101-000000-1", [{"role": "user", "content": "a big one"}])
+    with open(os.path.join(t.sess, "20260101-000000-1.jsonl"), "r+b") as f:
+        f.truncate((1 << 30) + 4096)
+    t.send("\x1b[D")
+    t.seen("a big one")
+    t.send("/a big one\r", 0.3)
+    n = len(t.files())
+    t.send("f")
+    check("f on a session file over 1 GB: said, and no part of it is kept", t.seen("not forked: the session file is over 1 GB", 20) and len(t.files()) == n, "\n".join(t.view()))
+    t.send("\x1b", 0.2)
+    t.send("\x1b", 0.4)
+    old = t.files()[-1]
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(old) - 100, resource.RLIM_INFINITY))
+    t.out = b""
+    t.send("/fork\r")
+    full = t.until("not forked: the copy could not be written")
+    time.sleep(0.2)
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    check("/fork on a full disk: said, and no part of a copy is left", full and len(t.files()) == n, t.plain()[-300:])
+    check("... and the conversation goes on where it was", t.say("next", "still here") and "still here" in open(old).read(), t.plain()[-300:])
+    t.close()
+
+
+fork_refused()
 
 
 def prompt_commands():

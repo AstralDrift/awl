@@ -6,9 +6,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
+  files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
+  `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).
 - `/undo` and `/rewind` put back only what the conversation you are in changed, and leave alone a file that another one
   changed since. After `f` in the agents view, `/undo` in the fork took back the original's last turn, and `/undo` in the original
   then took back the fork's or a turn too many; after `/new` or `/resume` it took back a turn of the conversation before.
+- `f` in the agents view no longer cuts a session of more than 256 MB, leaves no part of a copy on a full disk, and refuses
+  a session that is still working in another awl or has no message yet.
 - A long paste (over 10 lines or 1,000 characters) is one item in the prompt, `[pasted text 1 · 84 lines · 3,251 characters]`.
   The model gets the text byte for byte. The cursor steps over the item, one Backspace removes it, Tab opens it. The
   prompt stays as quick with a paste of 1 MB in it as without ([docs/paste.md](docs/paste.md), #239).

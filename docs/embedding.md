@@ -177,6 +177,7 @@ when the same process starts two in one second: `/new`, a rewind). The newest na
 
 1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`. Before `"cwd"`, a subagent's has `"parent"` (its
    parent's session path) and a rewound copy's `"from"` (the file names it was copied from, oldest first).
+   A fork's has `"fork"` (the file name it was copied from) and `"fork_lines"` (lines 1 to that number are the copy).
 2. OpenAI chat messages, in order, as sent to the model:
    - `{"role":"user","content":"…"}`
    - `{"role":"assistant","content":"…","tool_calls":[{"id":"…","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}`.
