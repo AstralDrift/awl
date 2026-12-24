@@ -2926,6 +2926,23 @@ def nul_in_preview():
 nul_in_preview()
 
 
+def killed_in_a_turn():
+    """An awl killed in the middle of a turn leaves a status file that says it runs, and nobody holds its lock."""
+    x = Tui([{"content": "ok"}])
+    live = {"pid": 1, "kind": "tui", "state": "running", "step": 2, "since": 1, "at": 1, "secs": 3, "changed": 0, "tin": 0, "tout": 0, "focused": 0, "doing": "bash make", "ask": ""}
+    turn = [{"role": "user", "content": "build it all"}]
+    saved_session(x, "20260101-000000-1", turn, live=json.dumps(live) + "\n")
+    turn[0]["content"] = "left at its prompt"
+    saved_session(x, "20260101-000000-2", turn, live=json.dumps({**live, "state": "idle", "doing": ""}) + "\n")
+    x.send("\x1b[D", 0.3)
+    check("\u2190 view: an awl killed in the middle of a turn ended unexpectedly, it does not run", x.seen(r"\u2717 build it all +ended unexpectedly", 3), "\n".join(x.view()[:8]))
+    check("\u2190 view: one killed at its prompt is a saved session", x.seen(r"\u25cb left at its prompt", 3), "\n".join(x.view()[:8]))
+    x.close()
+
+
+killed_in_a_turn()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):
