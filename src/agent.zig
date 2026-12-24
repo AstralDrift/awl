@@ -1192,6 +1192,7 @@ fn elide() void {
 
 /// Said to the model with the next user message (e.g. what /undo restored).
 pub var pending_note = Buf.init((64 << 10) + tools.out_cap); // room for a background agent's answer
+const notices_cut = "\n[awl: there was more; these notices are cut here]";
 pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 
 /// Wait for background jobs and agents when the model's reply ends (no user will come back: -p, --bg, --sub).
@@ -1203,7 +1204,7 @@ const job_wait_ms = 30 * std.time.ms_per_s;
 
 pub fn user(text: []const u8) void {
     // what finished since the last run (the TUI does not wait) goes with the prompt
-    var nb = Buf.init(tools.out_cap + 4096);
+    var nb = Buf.init(pending_note.cap);
     defer nb.free();
     tools.reapJobs(&nb, true);
     if (nb.len > 0) pending_note.add(nb.items());
@@ -1327,32 +1328,25 @@ pub fn rewind(i: usize) void {
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
 fn addUser(text: []const u8, by: []const u8) void {
+    const cut = pending_note.full();
     withhold(&pending_note); // notices of what ended, from more than one place
-    var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64 + image.partsLen());
+    var said = Buf.init(mode_note.len + pending_note.len + notices_cut.len + text.len + 3);
+    defer said.free();
+    said.add(mode_note);
+    if (mode_note.len > 0 and pending_note.len > 0) said.byte('\n');
+    said.add(pending_note.items());
+    if (cut) said.add(notices_cut);
+    mode_note = "";
+    if (said.len > 0) said.add("\n\n");
+    const note_lines = std.mem.count(u8, said.items(), "\n");
+    said.add(text);
+    var m = Buf.init(said.len * 6 + 64 + image.partsLen());
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
     // only what the user typed carries the held images: awl's own notes leave them for that message
     const with_images = image.count() > 0 and !std.mem.eql(u8, by, "awl") and (!image.waiting or image.named(text));
     if (with_images) m.add("[{\"type\":\"text\",\"text\":");
-    if (mode_note.len > 0) {
-        var keep = Buf.init(64 << 10);
-        defer keep.free();
-        keep.add(pending_note.items());
-        pending_note.reset();
-        pending_note.add(mode_note);
-        if (keep.len > 0) pending_note.add("\n");
-        pending_note.add(keep.items());
-        mode_note = "";
-    }
-    var shown = text;
-    var note_lines: usize = 0;
-    if (pending_note.len > 0) {
-        pending_note.add("\n\n");
-        note_lines = std.mem.count(u8, pending_note.items(), "\n");
-        pending_note.add(text);
-        bufm.str(&m, pending_note.items());
-        shown = pending_note.items();
-    } else bufm.str(&m, text);
+    bufm.str(&m, said.items());
     if (with_images) {
         m.byte('}');
         _ = image.writeParts(text, &m);
@@ -1360,7 +1354,7 @@ fn addUser(text: []const u8, by: []const u8) void {
     }
     m.byte('}');
     promptRecord(by, note_lines);
-    var r = session.record(m.items(), .{ .role = "user", .text = shown });
+    var r = session.record(m.items(), .{ .role = "user", .text = said.items() });
     r.awl = std.mem.eql(u8, by, "awl");
     add(m.items(), r);
     pending_note.reset();
@@ -4164,6 +4158,24 @@ test "unsay: a call's then leaves its own arguments only, the messages after it 
     try t.expectEqualStrings("{\"role\":\"user\",\"content\":\"go\"}", message(0));
     Thens.unsay(1, 0, "{\"other\":1}"); // arguments that are not the call's: nothing changes
     try t.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", message(2));
+}
+
+test "a prompt is whole whatever waits before it: notices are cut, and say so" {
+    const t = std.testing;
+    clear();
+    defer clear();
+    defer pending_note.reset();
+    const prompt = "p" ** (100 << 10) ++ "END";
+    pending_note.add("first" ++ "n" ** (90 << 10) ++ "last");
+    mode_note = "[mode]";
+    addUser(prompt, "user");
+    try t.expect(std.mem.startsWith(u8, message(0), "{\"role\":\"user\",\"content\":\"[mode]\\nfirstn"));
+    try t.expect(std.mem.indexOf(u8, message(0), "nlast\\n\\npp") != null);
+    try t.expect(std.mem.endsWith(u8, message(0), prompt[prompt.len - 1000 ..] ++ "\"}"));
+    pending_note.add("n" ** (300 << 10));
+    addUser(prompt, "user");
+    try t.expect(std.mem.indexOf(u8, message(1), "nn\\n[awl: there was more; these notices are cut here]\\n\\npp") != null);
+    try t.expect(std.mem.endsWith(u8, message(1), prompt[prompt.len - 1000 ..] ++ "\"}"));
 }
 
 test "withholdAt: one scan (a key id in a job notice covers the secret after it); own moves with the notices" {
