@@ -14,6 +14,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
+const redact = @import("redact.zig");
 const sandbox = @import("sandbox.zig");
 const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
@@ -242,7 +243,10 @@ pub fn report(r: ?Result, model: []const u8, stdout: []const u8, stderr: []const
         } else if (code == 127) {
             out.add("agy could not be started");
         } else out.add("agy gave no result");
-        if (said.len > 0) out.print("\nagy said: {s}", .{said[0..@min(said.len, 2000)]});
+        if (said.len > 0) {
+            out.add("\nagy said: ");
+            redact.addWithheld(out, said[0..@min(said.len, 2000)], "", said.len > 2000);
+        }
         if (code != 0 and code != timed_out) out.print("\n[exit {d}]", .{code});
         return false;
     };
@@ -506,4 +510,14 @@ test "find: an agy the model's commands can write (under /tmp, the project) is s
     find();
     try t.expectEqualStrings(file, path);
     path = "";
+}
+
+test "a long error of agy's is cut without leaving a part of a key" {
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    const gh = "gh" ++ "p_" ++ "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    const said = "x" ** 1980 ++ " " ++ gh ++ " " ++ "y" ** 200;
+    try std.testing.expect(!report(null, "", "", said, 1, &o));
+    try std.testing.expect(std.mem.indexOf(u8, o.items(), gh[0..8]) == null);
+    try std.testing.expect(std.mem.endsWith(u8, o.items(), "\n[exit 1]"));
 }

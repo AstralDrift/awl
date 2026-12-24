@@ -7,6 +7,8 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 const http = @import("http.zig");
+const redact = @import("redact.zig");
+const Buf = @import("buf.zig").Buf;
 
 /// The server is Google's (any *.googleapis.com): Gemini thought signatures are checked.
 pub var google = false;
@@ -21,8 +23,16 @@ pub var default_cmd: ?[]const u8 = null;
 pub var detail: []const u8 = "";
 var detail_b: [600]u8 = undefined;
 
-fn fail(comptime f: []const u8, a: anytype) bool {
-    detail = std.fmt.bufPrint(&detail_b, f, a) catch "could not get a token";
+fn fail(cut: bool, comptime f: []const u8, a: anytype) bool {
+    var said = Buf.init(16 << 10);
+    defer said.free();
+    said.print(f, a);
+    var shown = Buf.init(32 << 10);
+    defer shown.free();
+    redact.addWithheld(&shown, said.items(), tok_b[0..tok_n], cut);
+    const whole = redact.wholeMarkers(shown.items(), detail_b.len);
+    @memcpy(detail_b[0..whole.len], whole);
+    detail = detail_b[0..whole.len];
     return false;
 }
 
@@ -75,9 +85,9 @@ fn fromCmd(cmd: []const u8) bool {
     var err_out: [400]u8 = undefined;
     var err_n: usize = 0;
     var b: [tok_b.len]u8 = undefined;
-    const n = run(cmd, &b, &err_out, &err_n) orelse return fail("`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    const n = run(cmd, &b, &err_out, &err_n) orelse return fail(err_n == err_out.len, "`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
     const line = std.mem.trim(u8, b[0 .. std.mem.indexOfScalar(u8, b[0..n], '\n') orelse n], " \r\t");
-    if (line.len == 0) return fail("`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    if (line.len == 0) return fail(err_n == err_out.len, "`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
     @memcpy(tok_b[0..line.len], line);
     tok_n = line.len;
     expires = sys.wallSec() + 30 * 60;
@@ -282,4 +292,23 @@ test "run: Ctrl-C ends a command that closed its output and goes on" {
     const t0 = sys.nowNs();
     try std.testing.expectEqual(null, run(cmd, &o, &e, &en));
     try std.testing.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
+}
+
+test "what a key command writes to stderr is shown without the key in use or any other key" {
+    const saved = .{ tok_n, expires, detail };
+    defer {
+        tok_n = saved[0];
+        expires = saved[1];
+        detail = saved[2];
+    }
+    const key = "zq81-plain-token-in-use-77";
+    @memcpy(tok_b[0..key.len], key);
+    tok_n = key.len;
+    try std.testing.expect(!fromCmd("echo permission denied >&2; exit 1"));
+    try std.testing.expectEqualStrings("`echo permission denied >&2; exit 1` failed: permission denied", detail);
+    const gh = "gh" ++ "p_" ++ "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    for ([_][]const u8{ "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2; exit 1", "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2", "printf '%0380d" ++ key ++ key ++ "' 0 >&2; exit 1" }) |cmd| {
+        try std.testing.expect(!fromCmd(cmd));
+        try std.testing.expect(std.mem.indexOf(u8, detail, key[0..8]) == null and std.mem.indexOf(u8, detail, gh[0..12]) == null);
+    }
 }
