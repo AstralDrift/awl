@@ -1618,11 +1618,11 @@ fn command(text: []const u8) ?bool {
         agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
-            for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", tools.files_changed.buf[i][0..tools.files_changed.len[i]] });
+            for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_changed.buf[i][0..tools.files_changed.len[i]], 512) });
         }
         if (tools.files_read.n > 0) {
             o.add("\nread: ");
-            for (0..tools.files_read.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", tools.files_read.buf[i][0..tools.files_read.len[i]] });
+            for (0..tools.files_read.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_read.buf[i][0..tools.files_read.len[i]], 512) });
         }
         ui.note("{s}", .{o.items()});
     } else if (eq(u8, text, "/diff")) {
