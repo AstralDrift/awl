@@ -72,6 +72,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A clipboard or PDF tool that closes its output and goes on is stopped at its time limit.
 - Ctrl-C ends the command of `AWL_KEY_CMD` also when it comes as that command starts.
 - `AWL_KEY_CMD`: the limit of a minute and Ctrl-C hold until the command has ended, also when it closed its output.
+- A table of mounts too large to read no longer holds awl up: the sandbox is refused.
 
 ## v0.6.0 (2026-12-23)
 

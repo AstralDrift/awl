@@ -2832,6 +2832,7 @@ fn readTable(b: *@import("buf.zig").Buf) void {
         const n = linux.pread(table, &rb, rb.len, @intCast(b.len));
         if (linux.errno(n) != .SUCCESS or n == 0) return;
         b.add(rb[0..n]);
+        if (b.full()) return b.reset();
     }
 }
 
@@ -4454,4 +4455,29 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
         if (twice) return;
     }
     return error.NeverReplacedInTime;
+}
+
+test "sandbox: a table of mounts larger than awl reads counts as unknown" {
+    const saved = .{ table, table_sum };
+    defer table, table_sum = saved;
+    table = @intCast(linux.memfd_create("mounts", linux.MFD.CLOEXEC));
+    defer sys.close(table);
+    _ = linux.ftruncate(table, 17 << 20);
+    table_sum = 1;
+    const pid = linux.fork();
+    if (pid == 0) {
+        var b: @import("buf.zig").Buf = .init(16 << 20);
+        readTable(&b);
+        linux.exit_group(if (b.len == 0 and lost()) 0 else 1);
+    }
+    var st: u32 = 0;
+    for (0..1000) |_| {
+        if (linux.wait4(@intCast(pid), &st, linux.W.NOHANG, null) == pid) break;
+        sys.nap(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms });
+    } else {
+        _ = linux.kill(@intCast(pid), .KILL);
+        _ = linux.wait4(@intCast(pid), &st, 0, null);
+        return error.StillReading;
+    }
+    try t.expectEqual(@as(u32, 0), st);
 }
