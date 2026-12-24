@@ -409,7 +409,8 @@
   works, and after a restart or in a resumed session. awl does not work it out from the text: it marks each such character as
   it arrives, and keeps the marks in the history file and in the session file beside the message. Where it has no marks (a session
   of awl 0.7.0 or older, a prompt of `awl -p`), a rewind brings the whole prompt back as pasted text. Not covered: a paste that the
-  terminal sends without paste marks, which awl cannot tell from typing ([paste.md](paste.md)); what follows a `/`, `!` or `@` that
+  terminal sends without paste marks, which awl cannot tell from typing ([paste.md](paste.md)); what you paste inside the editor that Ctrl-G opens, when nothing in the
+  prompt was pasted before; what follows a `/`, `!` or `@` that
   you typed yourself; and prompts that awl 0.7.0 or older wrote to the history file, which count as typed.
 - **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) instructs every later run, so it is
   locked with awl's own settings (above), in this run's config folder and in `~/.config/awl`: read-only to
