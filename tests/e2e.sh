@@ -56,6 +56,10 @@ if command -v openssl >/dev/null; then
   out=$(cd "$W" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=/nonexistent "$AWL" -p hi 2>&1)
   rc=$?
   case "$out" in *TLS*|*CA*) [ $rc -ne 0 ] && ok "https refused without a CA bundle (exit $rc)" || bad "https no bundle: exit 0" "$out" ;; *) bad "https no bundle" "$out" ;; esac
+  # a kernel without getrandom (tests/kernel.py): no handshake from whatever was in memory
+  out=$(cd "$W" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem python3 "$HERE/kernel.py" norandom "$AWL" -p hi 2>&1)
+  rc=$?
+  case "$out" in *"TLS to localhost:$PORT failed: the kernel gave no random bytes"*) [ $rc -eq 2 ] && ok "https: no random bytes from the kernel ends the connection" || bad "https without getrandom: exit $rc" "$out" ;; *) bad "https without getrandom: exit $rc" "$out" ;; esac
   # the real check: the system bundle is loaded and must not trust the self-signed server
   if [ -r /etc/ssl/certs/ca-certificates.crt ] || [ -r /etc/pki/tls/certs/ca-bundle.crt ]; then
     out=$(cd "$W" && AWL_URL=https://localhost:$PORT "$AWL" -p hi 2>&1)
@@ -607,6 +611,19 @@ assert rows[0]["_path"] == "/v1beta/openai/chat/completions", rows[0]["_path"]
 assert sys.argv[2] == "fine", sys.argv[2]
 EOF2
 stop
+
+# What awl puts right in a request itself (a refreshed token, a smaller reply limit, an image left out) spends none of
+# the retries: the wait after it is the first one
+echo '[{"status":401,"content":"expired"},{"status":503,"content":"busy"},{"content":"fine"}]' >"$W/kr1.json"
+echo '[{"status":400,"content":"maximum context length of 49152 tokens. You requested a total of 50186 tokens: 1034 tokens from the input messages and 49152 tokens for the completion."},{"status":503,"content":"busy"},{"content":"fine"}]' >"$W/kr2.json"
+got=
+for k in 1 2; do
+  serve "$W/kr$k.json"
+  out=$(cd "$W" && AWL_CTX=49152 AWL_MAX_TOKENS=49152 AWL_KEY_CMD="echo t" "$AWL" -p hi 2>"$W/rerr")
+  got="$got$out $(wc -l <"$LOG") $(grep -o 'retry [0-9]/5 in [0-9.]* s' "$W/rerr"); "
+  stop
+done
+[ "$got" = "fine 3 retry 1/5 in 1.0 s; fine 3 retry 1/5 in 1.0 s; " ] && ok "a fresh token or a smaller reply limit spends no retry" || bad "a repaired request's retries" "$got"
 
 # 2c5. the agy tool: Antigravity's CLI run headless (a fake agy here), its JSON result back to the
 # model, a follow-up by conversation on another model the user listed, a flag-like model refused, plan
@@ -1619,6 +1636,16 @@ subs=$(pgrep -fc -- "--sub -r $XDG_STATE_HOME/")
 [ "$started" = 1 ] && [ "$after" = 0 ] && [ "$subs" = 0 ] && ok "agent tool: SIGKILL of the parent stops the subagent and its command" || bad "agent tool sigkill" "sleep before=$started after=$after subagent processes after=$subs"
 pkill -f "^sleep $stag2\$" 2>/dev/null
 stop
+# The parent killed between the fork and the child's request to be killed with it (tests/kernel.py holds the child
+# there): the child sees that awl is gone and ends. The sandbox's watcher is such a child too.
+echo '[{"tool_calls":[{"name":"agent","arguments":{"prompt":"wait"}}]},{"content":"x","delay":9}]' >"$W/orphan-agent.json"
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 7"}}]},{"content":"x"}]' >"$W/orphan-watcher.json"
+for w in agent watcher; do
+  serve "$W/orphan-$w.json"
+  out=$(cd "$W/sub" && python3 "$HERE/kernel.py" orphan $w "$AWL" -p go 2>"$W/err")
+  [ "$out" = gone ] && ok "awl killed while it starts its $w: the $w ends too" || bad "awl killed while it starts its $w" "$out $(tail -3 "$W/err")"
+  stop
+done
 # A subagent's session is linked to its parent: -c continues the parent, awl log marks it [sub]; its tokens
 # count in --output-format json; a follow-up by session continues it; its error comes back, not a generic line.
 mkdir -p "$W/subc"
@@ -3114,6 +3141,24 @@ serve "$W/keep3.json"
 out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
 python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; a=[m for m in r[3]['messages'] if m['role']=='assistant']; assert [m.get('reasoning_content') for m in a]==['first thought','second \"quoted\" thought\\\\','third thought'], a" "$LOG" && ok "default keeps every turn's reasoning" || bad "keep reasoning default" "$out"
 stop
+# a session line of over 1 MB (an image) before the switch: the old model's reasoning stays out after a resume
+mkdir -p "$W/swbig"
+python3 - "$W/swbig/s.jsonl" <<'EOF'
+import json, sys
+rows = [{"awl": "0.6.0", "model": "old", "cwd": "/"},
+        {"role": "user", "content": "a" * 1500000},
+        {"role": "assistant", "content": "one", "reasoning_content": "OLD PLAN"},
+        {"awl": "model", "t": "2026-12-12T10:00:01.000Z", "from": "old", "to": "new", "step": 1},
+        {"role": "user", "content": "b"},
+        {"role": "assistant", "content": "two", "reasoning_content": "NEW PLAN"}]
+open(sys.argv[1], "w").write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+EOF
+echo '[{"content":"ok"}]' >"$W/swbig.json"
+serve "$W/swbig.json"
+(cd "$W/swbig" && AWL_SWITCH_REASONING=drop AWL_CTX=9000000 "$AWL" -r s.jsonl -p next >/dev/null 2>"$W/sw.err")
+grep -q "NEW PLAN" "$LOG" && ! grep -q "OLD PLAN" "$LOG" && ok "AWL_SWITCH_REASONING=drop: a resume finds the switch behind a line of 1.5 MB" || bad "a switch behind a long line" "$(grep -o '... PLAN' "$LOG") $(tail -3 "$W/sw.err")"
+stop
+
 # AWL_SWITCH_REASONING: keep is the default; a value that is neither keep nor drop is exit 2
 AWL_SWITCH_REASONING=nope "$AWL" -p hi >/dev/null 2>"$W/sw.err"; rc=$?
 [ $rc -eq 2 ] && grep -q 'AWL_SWITCH_REASONING must be keep or drop' "$W/sw.err" && ok "AWL_SWITCH_REASONING other than keep or drop is exit 2" || bad "switch reasoning bad value" "rc=$rc $(cat "$W/sw.err")"
@@ -3202,6 +3247,14 @@ reqs = [json.loads(l) for l in open(sys.argv[1])]
 too_long, ask = reqs[3], reqs[4]
 assert len(json.dumps(ask["messages"])) < len(json.dumps(too_long["messages"])), (len(json.dumps(ask["messages"])), len(json.dumps(too_long["messages"])))
 EOF
+stop
+
+# the summary request that a "too long" refusal leads to fails as well: the error shown is the refusal's
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"seq 1 40"}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"seq 2 40"}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"seq 3 40"}}]},{"status":400,"content":"Input is too long for the model"},{"status":403,"content":"no summaries here"}]' >"$W/c400b.json"
+serve "$W/c400b.json"
+(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
+rc=$?
+[ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 5 ] && grep -q "summary request failed" "$W/o" && grep -q "model error: HTTP 400: Input is too long for the model" "$W/o" && ok "too long, and no summary either: the error is the refusal's" || bad "error after a failed summary" "rc=$rc requests=$(wc -l <"$LOG") $(tail -4 "$W/o")"
 stop
 
 # 8e. retrieval (AWL_CTX_MODE=fresh): over 80% after elision -> no model request; the history becomes the
@@ -4624,6 +4677,78 @@ assert json.loads(sent.splitlines()[0])["messages"][3]["content"].startswith("AW
 EOF
 stop
 
+# What a refused or failed write says, and that it leaves no folder behind. As any user: the links' targets are in
+# folders that are not there.
+mkdir -p "$W/wr/dir"
+printf 'a\nb\n' >"$W/wr/f"
+(cd "$W/wr" && ln -s gone/x dead && ln -s loop loop)
+python3 - "$W/wr.json" <<'EOF'
+import json, sys
+call = lambda name, **a: {"tool_calls": [{"name": name, "arguments": a}]}
+json.dump([call("write", path="f/x", content="1"), call("write", path="dir", content="1"),
+           call("write", path="new/" + "n" * 300 + "/x", content="1"), call("write", path="n" * 300, content="1"),
+           call("write", path="m" * 255, content="1"),
+           call("write", path="dead", content="1"), call("write", path="loop", content="1"),
+           call("edit", path="dead", old_string="a", new_string="b"), {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+for sb in on off; do
+  serve "$W/wr.json"
+  (cd "$W/wr" && AWL_SANDBOX=$sb "$AWL" -p go >/dev/null 2>"$W/wr.err")
+  python3 - "$LOG" <<'EOF' && [ "$(cd "$W/wr" && echo [!m]*)" = "dead dir f loop" ] && ok "a write that fails says why and leaves no folder (sandbox $sb)" || bad "failed writes (sandbox $sb)" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"].split("\n")[0] for x in m if x["role"] == "tool"]
+long, link = "a name in it is over 255 bytes; use a shorter one", "write to the path it should lead to, or remove the link first"
+want = ["write f/x: NOTDIR", "write dir: is a directory", "not written: new/" + "n" * 300 + "/x: " + long, "not written: " + "n" * 300 + ": " + long,
+        "wrote 1 bytes to " + "m" * 255,
+        "not written: dead is a link to a file that does not exist; " + link, "not written: loop is a link that cannot be followed (LOOP); " + link,
+        "not written: dead is a link to a file that does not exist; " + link]
+assert got == want, [g for g, w in zip(got, want) if g != w]
+EOF
+  stop
+done
+echo '[{"tool_calls":[{"name":"write","arguments":{"path":"new/x","content":"1"}}]},{"content":"ok"}]' >"$W/wr2.json"
+serve "$W/wr2.json"
+(cd "$W/wr" && AWL_SANDBOX=off python3 "$HERE/kernel.py" norandom "$AWL" -p go >/dev/null 2>"$W/wr.err")
+grep -q "not written: new/x: the kernel gave no random bytes" "$LOG" && [ ! -e "$W/wr/new" ] && ok "no random bytes for a temporary name: nothing is written, no folder is left" || bad "a write without getrandom" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
+stop
+
+# a call without its required field is told which one; read with limit 0 says what it did
+echo '[{"tool_calls":[{"name":"fetch","arguments":{"uri":"x"}}]},{"tool_calls":[{"name":"advisor","arguments":{}}]},{"tool_calls":[{"name":"agy","arguments":{"model":"m"}}]},{"tool_calls":[{"name":"read","arguments":{"path":"f","limit":0}}]},{"content":"ok"}]' >"$W/args.json"
+serve "$W/args.json"
+(cd "$W/wr" && AWL_SANDBOX=off AWL_ADVISOR=m AWL_AGY=$W/agybin/agy "$AWL" -p go >/dev/null 2>"$W/wr.err")
+python3 - "$LOG" <<'EOF' && ok "a missing field of fetch, advisor or agy is named; read with limit 0 names no range" || bad "missing fields, limit 0" "$(tail -3 "$W/wr.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"].split("\n")[0] for x in m if x["role"] == "tool"]
+assert got[0].startswith("invalid arguments for fetch: missing url. fetch takes url (required); this call also had uri"), got
+assert got[1].startswith("invalid arguments for advisor: missing question. "), got
+assert got[2].startswith("invalid arguments for agy: missing prompt. "), got
+assert got[3] == "[no lines shown: limit is 0; the file has 2 lines. Leave limit out, or give 1 or more]", got
+EOF
+stop
+
+# A plan-mode command has a sandbox of its own, and what it left running ends with it. That can take the kernel a
+# moment (here 900 mappings to take down), in which the output is still open: no background job is told of
+python3 - "$W/ownsb.json" <<'EOF'
+import json, sys
+slow = """import mmap,os,time
+f=os.open("/tmp/m",66); os.ftruncate(f,64<<20)
+m=[mmap.mmap(f,64<<20,flags=mmap.MAP_SHARED|mmap.MAP_POPULATE) for _ in range(900)]
+os.unlink("/tmp/m"); open("/tmp/held","w"); time.sleep(20)"""
+cmd = "python3 -c '%s' & until [ -e /tmp/held ]; do sleep 0.05; done; rm /tmp/held; echo done" % slow
+json.dump([{"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]}, {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+serve "$W/ownsb.json"
+(cd "$W/wr" && AWL_MODE=plan "$AWL" -p go >/dev/null 2>"$W/wr.err")
+python3 - "$LOG" <<'EOF' && ok "a plan-mode command leaves no background job behind, and none is told of" || bad "a plan-mode command's leftovers" "$(tail -3 "$W/wr.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"] for x in m if x["role"] == "tool"][0]
+assert got.startswith("done\n") and "background" not in got, got
+EOF
+stop
+
 # 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
 # AWL_NETWORK=off refuses it before any connection
 mkdir -p "$W/web"
@@ -4638,6 +4763,9 @@ class H(http.server.SimpleHTTPRequestHandler):
         if self.path == "/away":
             port = self.server.server_port
             self.send_response(301); self.send_header("Location", "http://awl-e2e.invalid:%d/spec.html" % port); self.send_header("Content-Length", "0"); self.end_headers(); return
+        to = {"/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
+        if to:
+            self.send_response(301); self.send_header("Location", to); self.send_header("Content-Length", "0"); self.end_headers(); return
         open("hits", "a").write(self.path + "\n")
         super().do_GET()
     def log_message(self, *a): pass
@@ -4671,6 +4799,28 @@ m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 out = [x["content"] for x in m if x["role"] == "tool"][0]
 assert out.startswith("not fetched: http://127.0.0.1:") and "/away redirects (HTTP 301) to another site: http://awl-e2e.invalid:" in out, out
 EOF
+# the scheme of a redirect: in capitals it is the same one; another one is refused, by its own name, also where the
+# network runs without asking. In capitals the rule on another site holds as well.
+rm -f "$W/web/hits"
+python3 - "$(cat "$W/web.port")" "$W/fetchscheme.json" <<'EOF'
+import json, sys
+site = "http://127.0.0.1:%s/" % sys.argv[1]
+json.dump([{"tool_calls": [{"name": "fetch", "arguments": {"url": site + p}}]} for p in ("capitals", "ftp", "mailto", "AWAY")] + [{"content": "ok"}], open(sys.argv[2], "w"))
+EOF
+for mode in full plan; do
+  serve "$W/fetchscheme.json"
+  (cd "$W" && AWL_SANDBOX=off AWL_MODE=$mode "$AWL" -p "read the spec" >/dev/null 2>"$W/fetch.err")
+  python3 - "$LOG" $mode <<'EOF' && ok "fetch: a redirect to HTTP:// is followed, one to ftp: or mailto: is refused (AWL_MODE=$mode)" || bad "fetch redirect schemes ($mode)" "$(cat "$W/web/hits") $(tail -3 "$W/fetch.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"] for x in m if x["role"] == "tool"]
+assert got[0].startswith("[HTTP 200 from HTTP://127.0.0.1:"), got
+assert "/ftp redirects (HTTP 301) to ftp://127.0.0.1/x, which is not an http:// or https:// URL" in got[1], got
+assert "/mailto redirects (HTTP 301) to mailto:a@b, which is not an http:// or https:// URL" in got[2], got
+assert sys.argv[2] == "full" or "to another site: HTTP://awl-e2e.invalid/" in got[3], got
+EOF
+done
+stop
 # an image fetched goes to the model as read shows an image file (the saved file is read)
 printf 'GIF89a\001\000\001\000\000\000\000;' >"$W/web/dot.gif"
 printf '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://127.0.0.1:%s/dot.gif"}}]},{"content":"ok"}]' "$(cat "$W/web.port")" >"$W/fetchimg.json"

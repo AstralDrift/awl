@@ -5,7 +5,7 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 
 /// The IPv4 address of `name`, or null when nothing answers.
-pub fn resolve(name: []const u8) ?[4]u8 {
+pub fn resolve(name: []const u8) error{NoRandom}!?[4]u8 {
     if (name.len == 0 or name.len > 253) return null;
     var fb: [64 * 1024]u8 = undefined;
     if (sys.readFile("/etc/hosts", &fb)) |hosts| {
@@ -18,7 +18,7 @@ pub fn resolve(name: []const u8) ?[4]u8 {
         if (!std.mem.startsWith(u8, line, "nameserver")) continue;
         const ns = parseIp(std.mem.trim(u8, line["nameserver".len..], " \t\r")) orelse continue;
         tried += 1;
-        if (query(ns, name)) |ip| return ip;
+        if (try query(ns, name)) |ip| return ip;
         if (tried == 3) break;
     }
     return null;
@@ -44,10 +44,10 @@ fn fromHosts(text: []const u8, name: []const u8) ?[4]u8 {
     return null;
 }
 
-fn query(ns: [4]u8, name: []const u8) ?[4]u8 {
+fn query(ns: [4]u8, name: []const u8) error{NoRandom}!?[4]u8 {
     var pkt: [512]u8 = undefined;
     var id: [2]u8 = undefined;
-    _ = linux.getrandom(&id, 2, 0);
+    try sys.random(&id);
     const q = pkt[0 .. buildQuery(&pkt, id, name) orelse return null];
     const fd = ask(ns, 53, q) catch return null;
     defer sys.close(fd);
@@ -227,6 +227,15 @@ test "dns: a reply to another question, for another name or with a name that loo
     const at: u8 = @intCast(q.len);
     try t.expect(parseAnswer(reply_to(&r, q, 1, &[_]u8{ 0xc0, at } ++ a), q) == null);
     try t.expect(parseAnswer(reply_to(&r, q, 1, &[_]u8{ 3, 'a', 'p', 'i', 0xc0, at } ++ a), q) == null);
+}
+
+test "dns: no query goes out without a random id" {
+    const f = struct {
+        fn f() bool {
+            return if (query(.{ 127, 0, 0, 1 }, "api.example.com")) |_| false else |e| e == error.NoRandom;
+        }
+    }.f;
+    try std.testing.expect(try @import("sandbox.zig").withoutRandom(f));
 }
 
 test "dns: replies from elsewhere and to another query are passed over until the right one or the time limit" {

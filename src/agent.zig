@@ -5,6 +5,7 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const llm = @import("llm.zig");
 const http = @import("http.zig");
+const fitm = @import("fit.zig");
 const tools = @import("tools.zig");
 const sandbox = @import("sandbox.zig");
 const ui = @import("ui.zig");
@@ -1192,6 +1193,7 @@ fn elide() void {
 
 /// Said to the model with the next user message (e.g. what /undo restored).
 pub var pending_note = Buf.init((64 << 10) + tools.out_cap); // room for a background agent's answer
+const notices_cut = "\n[awl: there was more; these notices are cut here]";
 pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 
 /// Wait for background jobs and agents when the model's reply ends (no user will come back: -p, --bg, --sub).
@@ -1203,7 +1205,7 @@ const job_wait_ms = 30 * std.time.ms_per_s;
 
 pub fn user(text: []const u8) void {
     // what finished since the last run (the TUI does not wait) goes with the prompt
-    var nb = Buf.init(tools.out_cap + 4096);
+    var nb = Buf.init(pending_note.cap);
     defer nb.free();
     tools.reapJobs(&nb, true);
     if (nb.len > 0) pending_note.add(nb.items());
@@ -1327,32 +1329,25 @@ pub fn rewind(i: usize) void {
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
 fn addUser(text: []const u8, by: []const u8) void {
+    const cut = pending_note.full();
     withhold(&pending_note); // notices of what ended, from more than one place
-    var m = Buf.init(text.len * 6 + pending_note.len * 6 + 64 + image.partsLen());
+    var said = Buf.init(mode_note.len + pending_note.len + notices_cut.len + text.len + 3);
+    defer said.free();
+    said.add(mode_note);
+    if (mode_note.len > 0 and pending_note.len > 0) said.byte('\n');
+    said.add(pending_note.items());
+    if (cut) said.add(notices_cut);
+    mode_note = "";
+    if (said.len > 0) said.add("\n\n");
+    const note_lines = std.mem.count(u8, said.items(), "\n");
+    said.add(text);
+    var m = Buf.init(said.len * 6 + 64 + image.partsLen());
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
     // only what the user typed carries the held images: awl's own notes leave them for that message
     const with_images = image.count() > 0 and !std.mem.eql(u8, by, "awl") and (!image.waiting or image.named(text));
     if (with_images) m.add("[{\"type\":\"text\",\"text\":");
-    if (mode_note.len > 0) {
-        var keep = Buf.init(64 << 10);
-        defer keep.free();
-        keep.add(pending_note.items());
-        pending_note.reset();
-        pending_note.add(mode_note);
-        if (keep.len > 0) pending_note.add("\n");
-        pending_note.add(keep.items());
-        mode_note = "";
-    }
-    var shown = text;
-    var note_lines: usize = 0;
-    if (pending_note.len > 0) {
-        pending_note.add("\n\n");
-        note_lines = std.mem.count(u8, pending_note.items(), "\n");
-        pending_note.add(text);
-        bufm.str(&m, pending_note.items());
-        shown = pending_note.items();
-    } else bufm.str(&m, text);
+    bufm.str(&m, said.items());
     if (with_images) {
         m.byte('}');
         _ = image.writeParts(text, &m);
@@ -1360,7 +1355,7 @@ fn addUser(text: []const u8, by: []const u8) void {
     }
     m.byte('}');
     promptRecord(by, note_lines);
-    var r = session.record(m.items(), .{ .role = "user", .text = shown });
+    var r = session.record(m.items(), .{ .role = "user", .text = said.items() });
     r.awl = std.mem.eql(u8, by, "awl");
     add(m.items(), r);
     pending_note.reset();
@@ -2734,7 +2729,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     var reauth = false;
     fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
-    while (true) : (attempt += 1) {
+    while (true) {
         if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
             const room = budgetRoom(sent) orelse return error.Budget;
             if (room < cap_now) setCap(room);
@@ -2759,14 +2754,12 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
                 reauth = true; // refused: the token expired early or was revoked; one fresh one
                 if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
-                attempt -|= 1;
                 continue;
             }
             // the Qwen4 template in llama.cpp raises on enable_thinking=false with an effort (HTTP 500): once without it
             if (e == error.Status and llm.template_err and no_think and with_effort and aboutThinking()) {
                 no_think_effort = true;
                 ui.note("the server's template refused reasoning_effort without thinking: left out", .{});
-                attempt -|= 1;
                 continue;
             }
             const transient = switch (e) {
@@ -2785,19 +2778,16 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // llama.cpp without --mmproj answers 500 ("image input is not supported"), others 400 or 404
             if (e == error.Status and with_msgs and dropImages(&img)) {
                 img.failed = false; // the request changed: its next failure is judged afresh
-                attempt -|= 1;
                 continue;
             }
             img.failed = e == error.Status and with_msgs and img_n > 0 and imageStatus(llm.last_status);
             if (e == error.Status and llm.last_status == 400 and with_effort and dropReasoning()) {
                 img.failed = false; // that was the trouble, not the images
-                attempt -|= 1;
                 continue;
             }
             if (e == error.Status and llm.last_status == 400 and !shrunk and shrinkCap()) {
                 img.failed = false;
                 shrunk = true;
-                attempt -|= 1;
                 continue;
             }
             if (!transient or attempt >= max_retries) return e;
@@ -2830,6 +2820,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             } else ui.retrying(failure(e), attempt + 2, max_retries + 1, ms);
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
+            attempt += 1;
             continue;
         };
         ui.retryOver(true);
@@ -3002,12 +2993,10 @@ pub fn usagePanel(o: *Buf, cols: usize) void {
         const u = t.use;
         o.print("\n  {d: >3}  ", .{i + 1});
         const label = if (t.label_n == 0) "(before the first prompt)" else t.label_b[0..t.label_n];
-        const lw = 26;
-        const cut = cutCols(label, lw);
-        o.add(cut);
-        const used_cols = std.unicode.utf8CountCodepoints(cut) catch cut.len;
-        if (cut.len < label.len) o.add("…") else o.byte(' ');
-        for (used_cols..lw) |_| o.byte(' ');
+        const lw = 27;
+        const shown_label = fitm.row(label, lw);
+        o.add(shown_label);
+        for (fitm.cols(shown_label)..lw) |_| o.byte(' ');
         o.print(" {d: >3}  ", .{u.requests});
         padded(o, fmtTokens(u.input, &b), 6);
         o.add("  ");
@@ -3015,14 +3004,6 @@ pub fn usagePanel(o: *Buf, cols: usize) void {
         if (u.input > 0) o.print("  {d: >5}%  ", .{u.cached * 100 / u.input}) else o.add("          ");
         bar(o, u.input, u.cached, top, 16);
     }
-}
-
-/// `s` cut to at most `w` code points (each taken as one column).
-fn cutCols(s: []const u8, w: usize) []const u8 {
-    var cols: usize = 0;
-    var i: usize = 0;
-    while (i < s.len and cols < w) : (cols += 1) i += std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-    return s[0..@min(i, s.len)];
 }
 
 fn padded(o: *Buf, s: []const u8, w: usize) void {
@@ -3082,6 +3063,28 @@ test "/usage panel: totals, a chart of input per request, a table by turn" {
         "\n    1  fix the parser                2    2.4k      50     33%  " ++ "▒" ** 5 ++ "█" ** 11 ++
         "\n    2  ünïcode label that is far …   1     400      10      0%  ██▋";
     try std.testing.expectEqualStrings(want, o.items());
+}
+
+test "/usage panel: a prompt that is not UTF-8, or wide, keeps the table's columns" {
+    const saved = .{ token_use, n_reqs, n_turns };
+    defer {
+        token_use, n_reqs, n_turns = saved;
+    }
+    token_use, n_reqs, n_turns = .{ .{}, 0, 0 };
+    for ([_][]const u8{ "\xff" ++ "\u{e9}" ** 23, "\u{6f22}" ** 16 }) |label| {
+        startTurnUse(label);
+        turn.reset();
+        turn.prompt_tokens = 400;
+        _ = countUsage(0);
+    }
+    turn.reset();
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    usagePanel(&o, 80);
+    const at = std.mem.indexOf(u8, o.items(), "\n    1  ").? + 1;
+    var rows = std.mem.splitScalar(u8, o.items()[at..], '\n');
+    const one, const two = .{ rows.next().?, rows.next().? };
+    for ([_][]const u8{ one, two }) |r| try std.testing.expectEqual(@as(usize, 34), fitm.cols(r[0..std.mem.indexOf(u8, r, "   1     400").?]));
 }
 
 test "a subagent's tokens count where the parent's do: status line, /usage, json usage" {
@@ -3880,6 +3883,8 @@ fn compact(most: u64) bool {
 
         const was_quiet = ui.quiet;
         ui.quiet = true;
+        const refusal = llm.refusal();
+        defer llm.restore(refusal);
         req_purpose = "summary";
         defer req_purpose = "";
         streamRetrying(false, req.items()) catch |e| {
@@ -4114,7 +4119,7 @@ fn dropReasoningOnFirstAssistants(n: usize) void {
 fn dropReasoningBeforeLastSwitch(path: []const u8) void {
     const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch return;
     defer sys.close(fd);
-    var buf = Buf.init(1 << 20);
+    var buf = Buf.init(1 << 30);
     defer buf.free();
     var asst: usize = 0;
     var before: ?usize = null;
@@ -4164,6 +4169,24 @@ test "unsay: a call's then leaves its own arguments only, the messages after it 
     try t.expectEqualStrings("{\"role\":\"user\",\"content\":\"go\"}", message(0));
     Thens.unsay(1, 0, "{\"other\":1}"); // arguments that are not the call's: nothing changes
     try t.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c0\",\"content\":\"r0\"}", message(2));
+}
+
+test "a prompt is whole whatever waits before it: notices are cut, and say so" {
+    const t = std.testing;
+    clear();
+    defer clear();
+    defer pending_note.reset();
+    const prompt = "p" ** (100 << 10) ++ "END";
+    pending_note.add("first" ++ "n" ** (90 << 10) ++ "last");
+    mode_note = "[mode]";
+    addUser(prompt, "user");
+    try t.expect(std.mem.startsWith(u8, message(0), "{\"role\":\"user\",\"content\":\"[mode]\\nfirstn"));
+    try t.expect(std.mem.indexOf(u8, message(0), "nlast\\n\\npp") != null);
+    try t.expect(std.mem.endsWith(u8, message(0), prompt[prompt.len - 1000 ..] ++ "\"}"));
+    pending_note.add("n" ** (300 << 10));
+    addUser(prompt, "user");
+    try t.expect(std.mem.indexOf(u8, message(1), "nn\\n[awl: there was more; these notices are cut here]\\n\\npp") != null);
+    try t.expect(std.mem.endsWith(u8, message(1), prompt[prompt.len - 1000 ..] ++ "\"}"));
 }
 
 test "withholdAt: one scan (a key id in a job notice covers the secret after it); own moves with the notices" {

@@ -1706,7 +1706,7 @@ fn shell(cmd: []const u8) void {
     agent.withhold(&o);
     ui.toolOutput(o.items(), ok, (sys.nowNs() - t0) / std.time.ns_per_ms);
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
-    agent.pending_note.print("[The user ran `{s}` in the shell:\n{s}\n]", .{ c, std.mem.trimEnd(u8, o.items()[0..@min(o.len, 16 << 10)], "\n") });
+    agent.pending_note.print("[The user ran `{s}` in the shell:\n{s}\n]", .{ c, std.mem.trimEnd(u8, o.items(), "\n") });
 }
 
 /// Ctrl-V: the clipboard's image, held for the next message; its `[image N]` marker (in `mb`), or

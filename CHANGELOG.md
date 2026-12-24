@@ -4,6 +4,26 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
+  It went on with whatever was in memory.
+- A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
+- A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
+  a long one was cut without a word. Notices too long for one message are cut with a note.
+- The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.
+- A refreshed token, a dropped image or a smaller reply limit no longer uses up one of the five retries.
+- When a request is too long and the summary request fails too, the error shown is the first one.
+- `AWL_SWITCH_REASONING=drop`: a resumed session with a large image no longer sends the old model's reasoning.
+- `/usage` no longer hangs on a prompt that is not UTF-8, and wide characters keep its columns.
+- A file with a name of more than 242 bytes can be written. A write refused for a longer name than 255, or for want of
+  random bytes, leaves no new folder behind.
+- Writing through a link that leads nowhere is refused by name. With the sandbox off awl said it worked and made the file
+  `/nonexistent`; with it on the message named that path.
+- A plan-mode or `network: true` command no longer ends with a note about a background process it did not leave.
+- `fetch` follows a redirect to `HTTP://…` in capitals, by the same rules, and refuses one to another scheme (`ftp:`,
+  `mailto:`) by its name; it was asked for as a path on the first site.
+
 ## v0.7.0 (2026-12-24)
 
 - A new owl, drawn as a picture in terminals that say they can show one (Ghostty, Kitty), above a prompt that is ready

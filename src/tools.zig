@@ -1183,6 +1183,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     sys.writeAll(m, prompt) catch {};
     _ = linux.lseek(m, 0, linux.SEEK.SET);
     if (cmd == null) s.share = @import("agent.zig").subShare(k); // a command's tokens are not known
+    const parent = linux.getpid();
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
@@ -1200,6 +1201,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         _ = linux.dup2(if (s.err >= 0) s.err else @intCast(devnull), 2);
         // A subagent whose parent awl dies (even by SIGKILL) gets SIGINT: it stops its command and exits.
         _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.INT), 0, 0, 0);
+        if (linux.getppid() != parent) linux.exit_group(0);
         sys.unblockAll();
         if (cmd != null) {
             // The user's own command (AWL_ADVISOR_CMD), run as they would run it: their environment
@@ -1404,11 +1406,28 @@ fn workdir() []const u8 {
     return if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&S.b, 0) else ".";
 }
 
+fn deadLink(path: []const u8, out: *Buf) bool {
+    var ab: [4096]u8 = undefined;
+    var zb: [4097]u8 = undefined;
+    var to: [1]u8 = undefined;
+    const p = sys.z(&zb, sandbox.absolute(path, workdir(), &ab));
+    if (linux.errno(linux.readlink(p, &to, to.len)) != .SUCCESS) return false;
+    const fd = sys.open(p, .{ .PATH = true, .CLOEXEC = true }, 0) catch |why| {
+        out.print("not written: {s} is a link ", .{path});
+        if (why == error.NotFound) out.add("to a file that does not exist") else out.print("that cannot be followed ({s})", .{@tagName(sys.last_errno)});
+        out.add("; write to the path it should lead to, or remove the link first");
+        return true;
+    };
+    sys.close(fd);
+    return false;
+}
+
 /// write/edit outside what the sandbox allows: refuse, and say what is writable.
 fn outside(path: []const u8, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
     const abs = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb);
+    if (deadLink(path, out)) return true;
     if (sandbox.userHidden(abs)) {
         var wb: [4400]u8 = undefined;
         out.print("not written: {s} {s}", .{ path, sandbox.whyHidden(abs, &wb) });
@@ -1639,7 +1658,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
         var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
         u.base = if (slash < u_s.len) u_s[slash..] else "/";
-        http.resolve(&u) catch return fetchErr(out, url, "cannot resolve the host name");
+        http.resolve(&u) catch |e| return fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
@@ -1650,9 +1669,14 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         if (status >= 300 and status < 400 and loc.len > 0) {
             if (hops == 5) return fetchErr(out, url, "more than 5 redirects");
             const nb = &ub[hops % 2]; // url may live in the other one
+            const web = std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://");
+            if (!web and hasScheme(loc)) {
+                out.print("not fetched: {s} redirects (HTTP {d}) to {s}, which is not an http:// or https:// URL", .{ url, status, loc });
+                return false;
+            }
             // absolute only by its scheme (a query such as /login?next=https://x stays relative);
             // "//host/path" keeps the scheme and goes to that host
-            const dest = if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://"))
+            const dest = if (web)
                 std.fmt.bufPrint(nb, "{s}", .{loc}) catch return fetchErr(out, url, "redirect URL too long")
             else if (std.mem.startsWith(u8, loc, "//"))
                 std.fmt.bufPrint(nb, "{s}:{s}", .{ u_s[0 .. host_at - 3], loc }) catch return fetchErr(out, url, "redirect URL too long")
@@ -1692,6 +1716,12 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}]\n", .{ status, url, text.len, if (html) " as text" else "", path });
     _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
+}
+
+fn hasScheme(s: []const u8) bool {
+    if (s.len == 0 or !std.ascii.isAlphabetic(s[0])) return false;
+    for (s) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return c == ':';
+    return false;
 }
 
 /// "scheme://host[:port]" of an absolute URL, or "" when it has none.
@@ -1883,7 +1913,7 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
         out.print("invalid arguments for {s}: not valid JSON (was the call cut off?)", .{name});
         return r.*;
     }
-    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else &.{};
+    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else if (eql(u8, name, "fetch")) &.{"url"} else if (eql(u8, name, "advisor")) &.{"question"} else if (eql(u8, name, "agy")) &.{"prompt"} else &.{};
     var mb: [96]u8 = undefined;
     var m = std.ArrayListUnmanaged(u8).initBuffer(&mb);
     for (need) |k| {
@@ -2303,7 +2333,9 @@ fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         out.print("offset {d} is past the end ({d} lines)", .{ start, ln });
         return false;
     }
-    if (last < ln and limit == null) {
+    if (max == 0) {
+        tell(out, "[no lines shown: limit is 0; the file has {d} lines. Leave limit out, or give 1 or more]", .{ln});
+    } else if (last < ln and limit == null) {
         tell(out, "[lines {d}-{d} of {d} ({d} bytes); grep for what you need, or read on with offset={d} limit=2000]", .{ start, last, ln, b.len, last + 1 });
     } else if (last < ln) tell(out, "[lines {d}-{d} of {d}; use offset={d} to continue]", .{ start, last, ln, last + 1 });
     return true;
@@ -2502,10 +2534,21 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     const real = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &rb);
     const slash = std.mem.lastIndexOfScalar(u8, real, '/') orelse return errMsg(out, "write", path, error.Sys);
     const leaf = real[slash + 1 ..];
-    if (leaf.len == 0 or leaf.len > 255) return errMsg(out, "write", path, error.Sys);
+    if (leaf.len == 0) return errMsg(out, "write", path, error.IsDir);
+    var names = std.mem.tokenizeScalar(u8, real, '/');
+    while (names.next()) |name| if (name.len > 255) {
+        out.print("not written: {s}: a name in it is over 255 bytes; use a shorter one", .{path});
+        return false;
+    };
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
+    if (deadLink(path, out)) return false;
     if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
+    var rnd: [4]u8 = undefined;
+    sys.random(&rnd) catch {
+        out.print("not written: {s}: " ++ sys.no_random, .{path});
+        return false;
+    };
     mkdirs(real, if (was) |w| w.folders | 0o700 else 0o755);
     const dir = if (slash == 0) "/" else real[0..slash];
     const dfd = sys.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch |e| return errMsg(out, "write", path, e);
@@ -2523,10 +2566,8 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         refuse(.sandbox);
         return false;
     }
-    var rnd: [4]u8 = undefined;
-    _ = linux.getrandom(&rnd, rnd.len, 0);
     var tb: [300]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf, std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
+    const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf[0..@min(leaf.len, 200)], std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
     var fmode: linux.mode_t = if (was) |w| w.file else 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
@@ -2534,16 +2575,15 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
-    var ok = true;
-    for (parts) |p| sys.writeAll(fd, p) catch {
-        ok = false;
-    };
+    const filled = for (parts) |p| {
+        sys.writeAll(fd, p) catch |e| break e;
+    } else {};
     sys.close(fd);
-    if (ok) ok = linux.errno(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) == .SUCCESS;
-    if (!ok) {
+    const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
+    _ = done catch |e| {
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
-        return errMsg(out, "write", path, error.Sys);
-    }
+        return errMsg(out, "write", path, if (sys.last_errno == .ISDIR) error.IsDir else e);
+    };
     reads.wrote(freal, parts);
     return true;
 }
@@ -3609,6 +3649,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     spawn_t0 = sys.nowNs();
     sub_now = sub;
     defer sub_now = null;
+    const own_sandbox = model and sandbox.on and (net_once or ro_once);
     if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
     sandbox.foreground(model);
     defer sandbox.foreground(false);
@@ -3634,7 +3675,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
         if (model) {
             const e = sandbox.envp(sys.envp, &env);
-            if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
+            if (own_sandbox) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
             if (sandbox.on) sandbox.execIn(argv, e, @ptrCast(workdir().ptr), pp[1], false);
             _ = linux.execve(argv[0].?, argv, e);
         } else _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
@@ -3695,7 +3736,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
         if (exited and kind == .bash and now - exit_t > std.time.ns_per_s) { // still writing a second after the exit
-            held = true;
+            held = !own_sandbox;
             break;
         }
         var fds = [5]linux.pollfd{
@@ -3716,7 +3757,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
         if (n_ready == 0) {
             if (exited) { // quiet for 100 ms with no end of file: a writer is left
-                held = kind == .bash;
+                held = kind == .bash and !own_sandbox;
                 break;
             }
             sys.maybeTick();

@@ -203,8 +203,8 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
         return 0;
     };
     u.base = target;
-    http.resolve(&u) catch {
-        body.print("cannot resolve {s}", .{u.name});
+    http.resolve(&u) catch |e| {
+        body.print("cannot resolve {s} ({s})", .{ u.name, http.unresolved(e) });
         return 0;
     };
     const keep_idle = http.idle_ms;

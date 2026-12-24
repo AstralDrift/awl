@@ -1171,11 +1171,18 @@ def inputs():
     time.sleep(0.3)
     n_before = len(reqs())
     out[0] = b""
+    os.write(f4, b"!seq 1 6000\r")
+    until(f4, "5999")
+    time.sleep(0.3)
+    out[0] = b""
     os.write(f4, b"slow one\r")
     time.sleep(0.4)
     os.write(f4, b"/context\r")
     check("held /command shown while waiting", until(f4, "then /context"), out[0][-200:])
     check("held /command runs after the turn", until(f4, "slow-seen") and until(f4, "context: ") and len(reqs()) == n_before + 1, out[0][-200:])
+    c = reqs()[-1]["messages"][-1]["content"]
+    check("a long !cmd output reaches the model with its end, and says what was left out",
+          c.endswith("\n6000\n]\n\nslow one") and "omitted" in c, c[-120:])
     check("/context shows token use: in and out as bars", until(f4, "since awl started") and until(f4, "↓ out") and b"\xe2\x86\x91 in" in out[0], out[0][-400:])
     out[0] = b""
     os.write(f4, b"/usage\r")
