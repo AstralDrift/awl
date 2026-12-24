@@ -1478,7 +1478,7 @@ pub fn begin() void {
 fn idle() bool {
     if (holder == 0) return true;
     var pf = [1]linux.pollfd{.{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 }};
-    if (pidfd >= 0 and linux.poll(&pf, 1, 0) == 1) return true; // ended
+    if (pidfd >= 0 and sys.poll(&pf, 1, 0) == 1) return true; // ended
     const now = firstKids() orelse return false;
     return table >= 0 and now == kids;
 }
@@ -1814,7 +1814,7 @@ fn probe() ?[]const u8 {
     var waited_ms: u32 = 0;
     while (waited_ms < 20_000) {
         var pf = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
-        if ((sys.check(linux.poll(&pf, 1, 50)) catch 0) == 0) {
+        if ((sys.check(sys.poll(&pf, 1, 50)) catch 0) == 0) {
             waited_ms += 50;
             continue;
         }
@@ -2670,7 +2670,7 @@ fn build() ?[]const u8 {
     var gone = false;
     while (n < b.len and waited_ms < 20_000) {
         var pf = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
-        if ((sys.check(linux.poll(&pf, 1, if (gone) 0 else 50)) catch 0) == 0) {
+        if ((sys.check(sys.poll(&pf, 1, if (gone) 0 else 50)) catch 0) == 0) {
             if (gone) break; // dead, and nothing more it wrote is waiting
             waited_ms += 50;
             var st: u32 = 0;
@@ -2769,7 +2769,7 @@ fn dockerStart(a: *Args, sum: u64, files: u64) ?[]const u8 {
     var waited_ms: u32 = 0;
     while (n < b.len and waited_ms < 60_000) {
         var pf = [1]linux.pollfd{.{ .fd = holder_out, .events = linux.POLL.IN, .revents = 0 }};
-        if ((sys.check(linux.poll(&pf, 1, 100)) catch 0) == 0) {
+        if ((sys.check(sys.poll(&pf, 1, 100)) catch 0) == 0) {
             waited_ms += 100;
             continue;
         }
@@ -3046,9 +3046,9 @@ fn watchHidden(sum: u64) bool {
         const due = seen + std.math.clamp(10 * (seen - last), 2 * ms, 5 * ms);
         if (now < due) {
             const ts: linux.timespec = .{ .sec = 0, .nsec = @intCast(due - now) };
-            _ = linux.nanosleep(&ts, null);
+            sys.nap(&ts);
         }
-        _ = linux.poll(&pf, 2, if (blind or no_watch or term_blind) 50 else -1);
+        _ = sys.poll(&pf, 2, if (blind or no_watch or term_blind) 50 else -1);
         // read before the look: what happens after it wakes the next one
         const got = if (pf[0].revents == 0) 0 else sys.read(ino, &b) catch watchKill(3);
         if (got == 0 and pf[0].revents != 0) watchKill(3);
@@ -3180,11 +3180,35 @@ pub fn watchStopped(note: *bool) u8 {
         watchReap(1); // WNOHANG
         if (watch_pid == 0) break;
         const ts: linux.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
     }
     note.* = watch_fired != 0 and !watch_noted;
     if (watch_fired != 0) watch_noted = true;
     return watch_fired;
+}
+
+test "watchStopped: keys that arrive while it waits for the watcher do not shorten the wait" {
+    var before: linux.Sigaction = undefined;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.sigaction(.IO, &sys.no_op, &before)));
+    defer _ = linux.sigaction(.IO, &before, null);
+    const parent = linux.getpid();
+    const pid = linux.fork();
+    if (pid == 0) {
+        const until = sys.nowNs() + 60 * std.time.ns_per_ms;
+        while (sys.nowNs() < until) {
+            _ = linux.kill(parent, .IO);
+            sys.nap(&.{ .sec = 0, .nsec = 100 * std.time.ns_per_us });
+        }
+        linux.exit(3);
+    }
+    watch_pid = @intCast(try sys.check(pid));
+    defer {
+        watch_fired = 0;
+        watch_noted = false;
+    }
+    var note = false;
+    try std.testing.expectEqual(@as(u8, 3), watchStopped(&note));
+    try std.testing.expect(note and watch_pid == 0);
 }
 
 /// bubblewrap mounts on what a link leads to. This puts each guarded link on itself, so that no command can replace
@@ -3242,7 +3266,7 @@ pub fn stop() void {
         // its first process is gone only when every other one is: nothing in it writes after this
         _ = linux.pidfd_send_signal(pidfd, .KILL, null, 0);
         var pf = [1]linux.pollfd{.{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 }};
-        _ = linux.poll(&pf, 1, 2000);
+        _ = sys.poll(&pf, 1, 2000);
         sys.close(pidfd);
     }
     pidfd = -1;
@@ -4288,7 +4312,7 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
         var si = std.mem.zeroes(linux.siginfo_t);
         _ = linux.waitid(.PID, second, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
         if (si.signo == .CHLD) break;
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
     } else return error.GitSandboxStillThere;
     try t.expect(gitReady(shadow_dir) == null and git_holder != second and git_holder != 0);
     testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "echo again >{s}/git", .{shadow_dir}) }, true);

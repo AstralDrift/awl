@@ -765,6 +765,39 @@ err=$(cd "$W/skp/sub" && "$AWL" --trust -p "/skill:nope x" 2>&1 >/dev/null | tai
 [ "$out" = "rc=2" ] && [ "$err" = "/skill:nope: no such skill" ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p /skill:nope: exit 2, says so, no request" || bad "-p unknown skill" "$out $err"
 out=$(cd "$W/skp/sub" && "$AWL" -p "/skill:demo x" 2>/dev/null; echo "rc=$?")
 [ "$out" = "rc=2" ] && [ "$(wc -l <"$LOG")" = "$n" ] && ok "-p /skill:demo in an untrusted folder: no such skill, no request" || bad "untrusted /skill:demo" "$out"
+# a skill named anywhere in the prompt: -p and --bg -p; paths, code and an untrusted folder's skills stay text
+n=$(wc -l <"$LOG")
+named=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /noname, then see /etc/hosts" 2>&1 >/dev/null)
+(cd "$W/skp/sub" && "$AWL" --trust --bg -p "look at this /skill:noname" >/dev/null 2>&1 </dev/null)
+for _ in $(seq 100); do [ "$(wc -l <"$LOG")" -ge $((n + 2)) ] && break; sleep 0.05; done
+(cd "$W/skp/sub" && "$AWL" --trust -p "read /etc/noname, src/noname, /noname/x and \`/noname\`" >/dev/null 2>&1)
+(cd "$W/skp/sub" && "$AWL" -p "fix it /noname" >/dev/null 2>&1)
+python3 - "$LOG" "$n" "$W" "$named" <<'PY' && ok "a skill in the middle of -p and --bg -p: its block, then the prompt as written; paths, code and an untrusted folder's skill stay text" || bad "skill anywhere" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]):]
+u = [[m for m in x["messages"] if m["role"] == "user"][0]["content"] for x in r]
+p = f"{sys.argv[3]}/skp/.agents/skills/noname"
+block = f'<skill name="noname" location="{p}/SKILL.md">\nReferences are relative to {p}.\n\nNONAME-BODY\n</skill>\n\n'
+assert u == [block + "fix it /noname, then see /etc/hosts", block + "look at this /skill:noname", "read /etc/noname, src/noname, /noname/x and `/noname`", "fix it /noname"], u
+assert "skills used: /noname" in sys.argv[4].splitlines(), sys.argv[4]
+PY
+n=$(wc -l <"$LOG")
+err=$(cd "$W/skp/sub" && "$AWL" --trust -p "fix it /skill:nope, please" 2>&1 >/dev/null | grep -c "no such skill"; echo "rc=${PIPESTATUS[0]}")
+[ "$err" = $'0\nrc=0' ] && [ "$(tail -1 "$LOG" | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["messages"][-1]["content"])')" = "fix it /skill:nope, please" ] && ok "-p with an unknown /skill:NAME in the middle: text, as before" || bad "unknown skill in the middle" "$err"
+n=$((n + 1))
+# a byte 0xFF in -p is itself, U+FFFD in the request: it is no mark of a pasted slash there, with a skill, a saved prompt or neither
+n=$(wc -l <"$LOG")
+for p in $'a\xfftmp \xff/x' $'fix \xffnoname /noname' $'/skill:noname b\xffc' $'/review b\xffc'; do (cd "$W/skp/sub" && "$AWL" --trust -p "$p" >/dev/null 2>&1); done
+(cd "$W/skp/sub" && "$AWL" --trust --bg -p $'bg \xffnoname' >/dev/null 2>&1 </dev/null)
+for _ in $(seq 100); do [ "$(wc -l <"$LOG")" -ge $((n + 5)) ] && break; sleep 0.05; done
+python3 - "$LOG" "$n" <<'PY' && ok "a byte 0xFF in -p and --bg -p is U+FFFD in the request, never a slash" || bad "0xFF in -p" "see above"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]):]
+u = [[m for m in x["messages"] if m["role"] == "user"][0]["content"] for x in r]
+want = ["a\ufffdtmp \ufffd/x", "fix \ufffdnoname /noname", "b\ufffdc", "b\ufffdc", "bg \ufffdnoname"]
+assert len(u) == 5 and all(g.endswith(w) for g, w in zip(u, want)) and u[0] == want[0] and u[4] == want[4], [ascii(x[-80:]) for x in u]
+PY
+n=$((n + 5))
 # the repository's /review: not in an untrusted folder (-p, --bg), the built-in runs; with --trust, the file
 (cd "$W/skp/sub" && "$AWL" -p "/review the last commit" >/dev/null 2>&1)
 (cd "$W/skp/sub" && "$AWL" --bg -p "/review in the background" >/dev/null 2>&1 </dev/null)

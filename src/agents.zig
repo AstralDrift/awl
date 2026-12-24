@@ -13,6 +13,7 @@ const redact = @import("redact.zig");
 const session = @import("session.zig");
 const tools = @import("tools.zig");
 const Buf = @import("buf.zig").Buf;
+const marked = @import("marked.zig");
 const bufm = @import("buf.zig");
 
 const LOCK_SH = 1;
@@ -52,7 +53,7 @@ fn lockOwn(f: sys.fd_t) bool {
         _ = linux.flock(f, LOCK_UN);
         if (!only_readers or sys.nowNs() - t0 > std.time.ns_per_s) return false;
         const ts: linux.timespec = .{ .sec = 0, .nsec = std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
     }
     return true;
 }
@@ -217,20 +218,22 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
 
 /// Start a detached background agent in this folder on `prompt`; it continues the session
 /// at `resume_path` when given. It uses the current model and mode.
-pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mode: []const u8) bool {
-    var pb = Buf.init(prompt.len + 1);
-    defer pb.free();
-    pb.add(prompt);
-    pb.byte(0);
+pub fn spawn(prompt: marked.Text, resume_path: ?[]const u8, model: []const u8, mode: []const u8) bool {
+    const memfd = linux.memfd_create("prompt", linux.MFD.CLOEXEC);
+    if (linux.errno(memfd) != .SUCCESS) return false;
+    const pf: sys.fd_t = @intCast(memfd);
+    defer sys.close(pf);
+    sys.writeAll(pf, prompt.bytes) catch return false;
+    _ = linux.lseek(pf, 0, linux.SEEK.SET);
     var rb: [600]u8 = undefined;
     var ce: ChildEnv = .{};
     const env = childEnv(&ce, model, mode, false) orelse return false;
-    var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "-p", @ptrCast(pb.items().ptr), null, null, null, null };
-    var an: usize = 4;
+    var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "--typed", null, null, null, null, null };
+    var an: usize = 3;
     if (resume_path) |r| {
-        argv[4] = "-r";
-        argv[5] = (std.fmt.bufPrintZ(&rb, "{s}", .{r}) catch return false).ptr;
-        an = 6;
+        argv[3] = "-r";
+        argv[4] = (std.fmt.bufPrintZ(&rb, "{s}", .{r}) catch return false).ptr;
+        an = 5;
     }
     if (@import("skills.zig").project_trusted) argv[an] = "--trust"; // the agent sees the skills this awl does
     const pid = linux.fork();
@@ -243,7 +246,7 @@ pub fn spawn(prompt: []const u8, resume_path: ?[]const u8, model: []const u8, mo
     _ = linux.setsid(); // no terminal: closing this one leaves the agent running
     if (linux.fork() != 0) linux.exit(0);
     const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-    _ = linux.dup2(@intCast(devnull), 0);
+    _ = linux.dup2(pf, 0);
     _ = linux.dup2(@intCast(devnull), 1);
     _ = linux.dup2(@intCast(devnull), 2);
     sys.unblockAll();
@@ -325,7 +328,7 @@ pub fn bgAsk() tools.Answer {
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 },
         };
-        _ = linux.poll(&p, 2, if (ino >= 0) -1 else 5000);
+        _ = sys.poll(&p, 2, if (ino >= 0) -1 else 5000);
         if (p[0].revents != 0) {
             sys.drainSignals();
             set(.running);
@@ -336,10 +339,10 @@ pub fn bgAsk() tools.Answer {
     }
 }
 
-var inbox_mem = Buf.init(4 << 20);
+var inbox_mem = Buf.init(64 << 20);
 
 /// --bg: messages sent from the dashboard, taken before the next step.
-pub fn bgSteer() ?[]const u8 {
+pub fn bgSteer() ?marked.Text {
     var ib: [600]u8 = undefined;
     var tb: [600]u8 = undefined;
     const ip = sidecar(session.path, ".inbox", &ib);
@@ -364,8 +367,9 @@ pub fn bgSteer() ?[]const u8 {
         if (got == 0) break;
     }
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tp), 0);
-    const t = std.mem.trim(u8, inbox_mem.items(), " \n");
-    return if (t.len > 0) t else null;
+    const t = marked.enter(inbox_mem.items(), .typed);
+    const sent = std.mem.trim(u8, t.bytes, " \n");
+    return if (sent.len > 0) .{ .bytes = sent } else null;
 }
 
 // ---- desktop notifications ----
@@ -730,8 +734,14 @@ pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
         if (std.mem.startsWith(u8, body, "[")) { // a note from /undo, /mode or !cmd comes first
             if (std.mem.indexOf(u8, body, "]\\n\\n")) |k| body = body[k + 5 ..];
         }
+        var message = Buf.init(body.len);
+        defer message.free();
+        var named: [80]u8 = undefined;
+        const typed = @import("prompts.zig").withoutBlocks(unquote(body, message.extend(body.len)), &named);
         var whole: [1024]u8 = undefined; // more than a title holds: a key that the title's end cuts is seen too
-        const s0 = withheld(&whole, unquote(body, &whole));
+        const head = cutUtf8(typed, whole.len);
+        @memcpy(whole[0..head.len], head);
+        const s0 = withheld(&whole, whole[0..head.len]);
         const s = out[0..cutUtf8(s0, out.len).len];
         @memcpy(s, s0[0..s.len]);
         for (s) |*c| if (c.* == '\n' or c.* == '\t' or c.* == '\r') {
@@ -760,6 +770,11 @@ test "a title withholds a key, whole or cut by the title's end" {
     var small: [20]u8 = undefined;
     try t.expectEqualStrings("why does [REDACTED]", firstPrompt(head ++ "why does " ++ key ++ " fail\"}\n", &small));
     try t.expectEqualStrings("a b", firstPrompt(head ++ "a\\nb\"}\n", &out));
+    const skill = "<skill name=\\\"tdd\\\" location=\\\"/s/SKILL.md\\\">\\nBODY";
+    try t.expectEqualStrings("fix it /tdd now", firstPrompt(head ++ skill ++ "\\n</skill>\\n\\nfix it /tdd now\"}\n", &out));
+    try t.expectEqualStrings("/tdd", firstPrompt(head ++ skill ++ "\\n</skill>\"}\n", &out));
+    try t.expectEqualStrings("both", firstPrompt(head ++ skill ++ "\\n</skill>\\n\\n" ++ skill ++ "\\n</skill>\\n\\nboth\"}\n", &out));
+    try t.expectEqualStrings("/tdd", firstPrompt(head ++ skill ++ " cut", &out));
 }
 
 /// One saved session, for the dashboard.
@@ -1123,7 +1138,7 @@ fn inboxLock(f: sys.fd_t) bool {
             else => return true,
         }
         const ts = linux.timespec{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
     }
     return false;
 }
@@ -1161,7 +1176,7 @@ test "inbox: a message sent while the agent takes its inbox is not lost" {
     // sender first, agent after, and two messages before one take
     try t.expect(sendInbox(jsonl, "one"));
     try t.expect(sendInbox(jsonl, "two"));
-    try t.expectEqualStrings("one\n\ntwo", bgSteer().?);
+    try t.expectEqualStrings("one\n\ntwo", bgSteer().?.bytes);
     try t.expect(bgSteer() == null);
     try t.expect(!sys.exists(inbox));
 }
@@ -1183,8 +1198,8 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
     try sys.writeAll(o, "old\n\n");
     sys.close(o);
     try t.expect(sendInbox(jsonl, "new"));
-    try t.expectEqualStrings("old", bgSteer().?);
-    try t.expectEqualStrings("new", bgSteer().?);
+    try t.expectEqualStrings("old", bgSteer().?.bytes);
+    try t.expectEqualStrings("new", bgSteer().?.bytes);
     try t.expect(bgSteer() == null);
     // a stopped process holds the lock: the sender says it could not send and the agent goes on
     // with its step, both within a second; the message is taken once the lock is let go
@@ -1196,7 +1211,7 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
     try t.expect(bgSteer() == null);
     try t.expect(sys.nowNs() - t0 < std.time.ns_per_s);
     sys.close(h);
-    try t.expectEqualStrings("held", bgSteer().?);
+    try t.expectEqualStrings("held", bgSteer().?.bytes);
     try t.expect(bgSteer() == null);
     try t.expect(!sys.exists(inbox) and !sys.exists(taking));
 }
@@ -1349,7 +1364,7 @@ test "a reader's look at a new status file does not keep its owner from it" {
     const pid = linux.fork();
     if (pid == 0) {
         const ts: linux.timespec = .{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        sys.nap(&ts);
         linux.exit_group(0);
     }
     sys.close(f);
