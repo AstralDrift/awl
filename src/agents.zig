@@ -741,13 +741,13 @@ pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
         var whole: [1024]u8 = undefined; // more than a title holds: a key that the title's end cuts is seen too
         const head = cutUtf8(typed, whole.len);
         @memcpy(whole[0..head.len], head);
-        const s0 = withheld(&whole, whole[0..head.len]);
+        const s0 = std.mem.trim(u8, withheld(&whole, whole[0..head.len]), " \n\t\r");
         const s = out[0..cutUtf8(s0, out.len).len];
         @memcpy(s, s0[0..s.len]);
         for (s) |*c| if (c.* == '\n' or c.* == '\t' or c.* == '\r') {
             c.* = ' ';
         };
-        return std.mem.trim(u8, s, " ");
+        return std.mem.trimEnd(u8, s, " ");
     }
     return out[0..0];
 }
@@ -1425,4 +1425,14 @@ test "a subagent's session: listed with its parent's name, live only while it ru
     try t.expect(readRowLive(child, &info));
     sys.close(l); // it ended (killed: the file stays) and nothing says running
     try t.expect(!readRowLive(child, &info));
+}
+
+test "a title loses the spaces before it, not its end" {
+    const t = std.testing;
+    var out: [160]u8 = undefined;
+    const got = firstPrompt("{\"role\":\"user\",\"content\":\"   \\n fix the parser\"}\n", &out);
+    try t.expectEqualStrings("fix the parser", got);
+    try t.expectEqualStrings("fix the parser", out[0..got.len]);
+    var small: [8]u8 = undefined;
+    try t.expectEqualStrings("fix the", firstPrompt("{\"role\":\"user\",\"content\":\"   fix the parser\"}\n", &small));
 }
