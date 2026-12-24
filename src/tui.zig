@@ -3272,7 +3272,11 @@ const Editor = struct {
         out("\x1b[?1004h");
         if (screen.on) out("\x1b[?1049h" ++ mouse_on); // the editor may have left the alternate screen
         const code = (st >> 8) & 0xff;
-        if (linux.errno(pid) != .SUCCESS or code != 0) {
+        if (linux.errno(pid) != .SUCCESS) {
+            ui.note("the editor could not be started; the prompt is unchanged", .{});
+        } else if (st & 0x7f != 0) {
+            ui.note("the editor was ended by signal {d}; the prompt is unchanged", .{st & 0x7f});
+        } else if (code != 0) {
             ui.note("the editor exited with {d}; the prompt is unchanged", .{code});
         } else {
             const g = sys.open(path, .{ .CLOEXEC = true }, 0) catch return;

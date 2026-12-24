@@ -3071,6 +3071,36 @@ def stray_first_byte():
 stray_first_byte()
 
 
+def editor_ends_badly():
+    """Ctrl-G: an editor that a signal ended, or that could not be started, leaves the prompt as it was, and awl says which."""
+    import resource
+    d = tempfile.mkdtemp()
+    ed = os.path.join(d, "ed.sh")
+    open(ed, "w").write('#!/bin/sh\necho half written >"$1"\nkill -KILL $$\n')
+    os.chmod(ed, 0o755)
+    x = Tui([{"content": "ok"}, {"content": "ok2"}], EDITOR=ed, VISUAL="")
+    x.send("my words", 0.2)
+    x.send("\x07")
+    check("Ctrl-G: an editor ended by a signal is no success", x.until("the editor was ended by signal 9; the prompt is unchanged", 3), x.plain()[-300:])
+    x.send("\r")
+    x.until("ok", 3)
+    got = [m["content"] for r in x.reqs()[-1:] for m in r["messages"] if m["role"] == "user"]
+    check("\u2026and the prompt is as it was", got == ["my words"], got)
+    if os.getuid() == 0:
+        print("skip Ctrl-G when awl cannot start a process (root has no limit)")
+    else:
+        had = resource.prlimit(x.pid, resource.RLIMIT_NPROC, (0, resource.getrlimit(resource.RLIMIT_NPROC)[1]))
+        x.send("more", 0.2)
+        x.send("\x07")
+        check("Ctrl-G: an editor that could not be started did not exit with 0", x.until("the editor could not be started; the prompt is unchanged", 3) and "exited with 0" not in x.plain(), x.plain()[-300:])
+        resource.prlimit(x.pid, resource.RLIMIT_NPROC, had)
+    x.close()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+editor_ends_badly()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):

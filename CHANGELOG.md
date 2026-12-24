@@ -19,6 +19,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Arrow and other keys pressed while awl works are all kept for the prompt; past 256 bytes they were lost, and the last
   one could be cut in the middle.
 - A stray first byte of a character at the prompt no longer takes the next Ctrl keys, Enter or Backspace as text.
+- An editor (Ctrl-G) that a signal ended leaves the prompt as it was, and awl says so when it could not start one.
 
 ## v0.7.0 (2026-12-24)
 
