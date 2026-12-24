@@ -67,6 +67,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 - A DNS reply counts only when it comes from the server that was asked and answers the question.
 - A CA file whose certificates have all expired is said to be no CA bundle.
+- A model listing with a broken list in it is refused as broken JSON.
 
 ## v0.6.0 (2026-12-23)
 
