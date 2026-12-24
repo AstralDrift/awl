@@ -1780,7 +1780,7 @@ def welcome_vector():
         g = Glass(d, url, args=("--full",))
         g.until(g.PIC)
         g.wait(0.3)
-        png = lambda: base64.b64decode(re.findall(rb"\x1b_Ga=T[^;]*;([^\x1b]*)", g.out)[-1])
+        png = lambda: base64.b64decode(re.findall(rb"\x1b_Ga=T[^;]*;([^\x1b]*)\x1b\\", g.out)[-1])
         latte = png()[41:71]
         at = re.findall(rb"\x1b\[(\d+);(\d+)H\x1b_Ga=T", g.out)
         check("corner: full screen shows one still owl, bottom right, in the terminal's light colors", g.pics() == 1 and at == [(b"37", b"91")] and latte[3:6] == b"\x4c\x4f\x69" and latte[18:21] == b"\x10\x15\x1f", (at, latte))
