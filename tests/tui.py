@@ -7664,6 +7664,40 @@ def pasted_names():
 pasted_names()
 
 
+def edited_beside_paste():
+    """Ctrl-G on a prompt that holds pasted text: the text is what the editor left, and what was pasted stays text."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    ran = at("ran")
+    log = "".join("log line %02d of the build, /tdd\n" % i for i in range(84))
+    t = Prompt()
+    t.type("fix ", pasted("x the log\n" * 12 + "end"))
+    edits("s/^fix x the/fix the/")
+    t.type(EDIT, wait=0.5)
+    u = t.enter()
+    check("Ctrl-G: a letter deleted beside an item leaves the rest as it is in the editor", u == "fix the log\n" + "x the log\n" * 11 + "end", u)
+    t.type("see ", pasted(log))
+    edits("s/^see/SEE/")
+    t.type(EDIT, wait=0.5)
+    s = t.line()
+    u = t.enter()
+    check("Ctrl-G: an item that ends in a line end stays one, and keeps it", s == " \u203a SEE [pasted text 1 \u00b7 84 lines \u00b7 2,604 characters]" and u == "SEE " + log, (s, u[-80:]))
+    t.type("see @%s " % at("plain.txt"), pasted("@" + at("end).txt.")))
+    edits("s/^see/SEE/")
+    t.type(EDIT, wait=0.5)
+    u = t.enter()
+    check("Ctrl-G: a pasted @file does not attach, whatever is typed before it", u == "SEE @%s @%s" % (at("plain.txt"), at("end).txt.")), u)
+    t.type("!!touch ", pasted("!touch " + ran))
+    edits("s/^!!touch //")
+    t.type(EDIT, wait=0.5)
+    u = t.enter()
+    check("Ctrl-G: a pasted !cmd left alone in the editor stays text", u == "!touch " + ran and not os.path.exists(ran), u)
+    t.close()
+    close()
+
+
+edited_beside_paste()
+
+
 def two_large_pastes():
     """A paste in front of another costs what its own size costs, not the product of both."""
     Prompt, pasted, edits, at, kit, close = prompt_kit()

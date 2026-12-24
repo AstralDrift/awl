@@ -80,8 +80,9 @@ pub const Text = struct {
     }
 
     pub fn addEdited(self: Text, new: []const u8, out: *Buf) void {
+        if (!self.hasPasted()) return addEntered(new, .typed, out);
         const old = self.bytes;
-        const source: Source = if (self.hasPasted()) .pasted else .typed;
+        const start_of_new = out.len;
         var held = Buf.init(old.len);
         defer held.free();
         var from: usize = 0;
@@ -90,17 +91,19 @@ pub const Text = struct {
             at = after(old, start);
             held.reset();
             (Text{ .bytes = old[start..at] }).addPlain(&held);
-            const again = std.mem.indexOfPos(u8, new, from, held.items()) orelse continue;
-            addEntered(new[from..again], source, out);
+            const again = std.mem.indexOfPos(u8, new, from, held.items()) orelse
+                if (isBlank(old[at..])) endWithout(new[from..], held.items(), from) orelse continue else continue;
+            addEntered(new[from..again], .pasted, out);
             out.byte(item);
             addEntered(held.items(), .pasted, out);
             out.byte(item);
-            from = again + held.len;
+            from = @min(again + held.len, new.len);
         }
-        addEntered(new[from..], source, out);
-        const word = std.mem.indexOfAny(u8, old, blanks) orelse old.len;
-        const same = word > 0 and std.mem.startsWith(u8, new, old[0..word]) and (new.len == word or std.mem.indexOfScalar(u8, blanks, new[word]) != null);
-        if (same) @memcpy(out.items()[0..word], old[0..word]);
+        addEntered(new[from..], .pasted, out);
+        const word = old[0 .. std.mem.indexOfAny(u8, old, blanks) orelse old.len];
+        if (word.len == 0 or isPastedMark(word[0]) or !sameWord(word, new) or holdsPasted(old, word)) return;
+        const first = &out.items()[start_of_new];
+        if (first.* != item) first.* = word[0];
     }
 
     pub fn hasItem(self: Text) bool {
@@ -144,6 +147,30 @@ pub const Text = struct {
 pub fn addMessage(joined: *Buf, message: Text) void {
     if (joined.len > 0) joined.byte(message_end);
     joined.add(message.bytes);
+}
+
+fn isPastedMark(c: u8) bool {
+    return c >= at_sign;
+}
+
+fn sameWord(word: []const u8, text: []const u8) bool {
+    if (word.len > text.len) return false;
+    for (word, text[0..word.len]) |x, y| if (!std.mem.eql(u8, shown(x) orelse &.{x}, shown(y) orelse &.{y})) return false;
+    return word.len == text.len or std.mem.indexOfScalar(u8, blanks, text[word.len]) != null;
+}
+
+fn holdsPasted(text: []const u8, word: []const u8) bool {
+    for (text, 0..) |c, i| if (isPastedMark(c) and sameWord(word, text[i..])) return true;
+    return false;
+}
+
+fn isBlank(text: []const u8) bool {
+    return std.mem.indexOfNone(u8, text, " \n") == null;
+}
+
+fn endWithout(new: []const u8, held: []const u8, from: usize) ?usize {
+    const left = std.mem.trimEnd(u8, held, " \n");
+    return if (left.len > 0 and std.mem.endsWith(u8, new, left)) from + new.len - left.len else null;
 }
 
 fn addEntered(text: []const u8, source: Source, out: *Buf) void {
@@ -411,6 +438,28 @@ test "sizeOf: lines and characters, long texts as short ones" {
     const t = std.testing;
     try t.expectEqual(Size{ .lines = 84, .characters = 84 * 6 }, sizeOf("caf\u{e9}s\n" ** 84));
     try t.expectEqual(Size{ .lines = 1, .characters = 3 }, sizeOf("a\u{1f600}b"));
+}
+
+test "a text back from the editor: a pasted copy of the first word does not count as typed, and an item keeps its line end" {
+    const t = std.testing;
+    const log = "x the log\n" ** 11;
+    const Case = struct { typed: []const u8, pasted: []const u8, new: []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .typed = "fix ", .pasted = log ++ "z", .new = "fix the log\n" ++ log[10..] ++ "z", .want = "fi\xfc" ++ log ++ "z\xfc" },
+        .{ .typed = "see ", .pasted = log, .new = "SEE " ++ log[0 .. log.len - 1], .want = "SEE \xfc" ++ log ++ "\xfc" },
+        .{ .typed = "see ", .pasted = log, .new = "other", .want = "other" },
+        .{ .typed = "!ls ", .pasted = "!ls x", .new = "!ls x", .want = "\xfels x" },
+        .{ .typed = "!!ls ", .pasted = "!ls x", .new = "!ls x", .want = "\xfels x" },
+        .{ .typed = "!ls ", .pasted = "a!b", .new = "!ls a!", .want = "!ls a\xfe" },
+    }) |c| {
+        var a: TestLine = .{};
+        try t.expect(a.line().put(c.typed, .typed));
+        try a.paste(c.pasted);
+        var out = Buf.init(4096);
+        defer out.free();
+        (Text{ .bytes = a.line().all() }).addEdited(c.new, &out);
+        try t.expectEqualStrings(c.want, out.items());
+    }
 }
 
 test "a text back from the editor: an item that is still whole stays one, the first word stays typed, the rest is pasted" {
