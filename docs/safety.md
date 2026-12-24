@@ -21,6 +21,9 @@
   (`mise.toml`, `.mise.toml`, their `.local` twins, `.mise/`, `.config/mise/`, `.config/mise.toml`) are read-only to them,
   since git runs hooks and fsmonitor outside the sandbox, the next session reads those instructions, and mise
   runs a trusted config's hooks and `[env]` in your shell at every prompt.
+  So are the files in which other tools name programs to start: Claude Code's `.claude/settings.json` and `.claude/settings.local.json`
+  (hooks), `.mcp.json`, VS Code's `.vscode/tasks.json`, direnv's `.envrc`, and Cursor's `.cursor/mcp.json` and `.cursor/hooks.json`; what
+  lies beside them, and the scripts they name, is not guarded.
   `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
 - **Your home folder** is empty to the model, commands and `read` alike, except for the project and what
   is listed under [Your home folder](#your-home-folder). `AWL_SANDBOX_HOME=path:path` shows more.
@@ -130,7 +133,7 @@
   This holds for every `AWL_URL` (a localhost URL can be a proxy to a cloud model) and for a resumed
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
-  `AGENTS.md`, `GEMINI.md` or `.agents/`; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
+  `AGENTS.md`, `GEMINI.md`, `.agents/` or another of the files listed above; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
   are refused (install bubblewrap), and `awl -p` stops before it starts
   ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
@@ -181,7 +184,7 @@
 
   "Outside the project" means outside what commands may write (the project, `/tmp`, build caches,
   `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In every mode a write or edit to a
-  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/`) asks, and `AWL_NETWORK=off` refuses the
+  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/` and the others listed at the top) asks, and `AWL_NETWORK=off` refuses the
   network. **Full access gives the network away without a question.** `fetch` runs in awl itself, outside
   the sandbox, so it reaches anything the host can: services on the host's localhost, the LAN, the cloud
   metadata address 169.254.169.254. A command with `network: true` runs with the host network, the host's
