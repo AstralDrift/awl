@@ -9,7 +9,7 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 
 const max_skills = 32;
-const max_desc = 160;
+pub const max_desc = 160;
 
 pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 
@@ -19,12 +19,17 @@ pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8, id: [2]u64 };
 pub const capacity = 512;
 var table: [capacity]Skill = undefined; // 32 KB of .bss: untouched pages cost no memory
+var in_prompt: [capacity]bool = undefined;
 var known: usize = 0;
 var store: [1 << 20]u8 = undefined; // the table's strings
 var stored: usize = 0;
 
 pub fn all() []const Skill {
     return table[0..known];
+}
+
+pub fn inPrompt(i: usize) bool {
+    return in_prompt[i];
 }
 
 pub fn find(name: []const u8) ?Skill {
@@ -280,6 +285,7 @@ fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
             continue;
         }
         table[known] = .{ .name = keep(m.name).?, .desc = keep(m.desc).?, .path = keep(path).?, .id = id };
+        in_prompt[known] = false;
         known += 1;
         const h = head orelse continue;
         const l = listed.?;
@@ -299,6 +305,7 @@ fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
         var fb2: [300]u8 = undefined;
         const named = if (std.mem.eql(u8, folder, m.name)) "" else std.fmt.bufPrint(&fb2, " (folder {s})", .{folder}) catch "";
         bufm.escape(h, std.fmt.bufPrint(&lb, "\n- {s}{s}: {s}{s}", .{ m.name, named, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
+        in_prompt[known - 1] = true;
         l[0] += 1;
     }
 }

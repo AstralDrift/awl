@@ -1900,7 +1900,12 @@ test "probe: an error on the way other than gone (here: no descriptor left) is u
     try t.expectEqual(.unreadable, r);
 }
 
-fn shTest(cmd: [*:0]const u8) void {
+pub fn fileTest(path: []const u8, text: []const u8) !void {
+    session.mkdirs(std.fs.path.dirname(path).?);
+    try std.testing.expect(writeFile(path, text, false));
+}
+
+pub fn shTest(cmd: [*:0]const u8) void {
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd };
     const pid = linux.fork();
     if (pid == 0) {

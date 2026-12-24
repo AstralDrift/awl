@@ -5207,6 +5207,168 @@ def context_prompt():
 context_prompt()
 
 
+def glimmer_profile():
+    """/model to and from Muse Glimmer 1.5: prompt, effort and /context follow the model, in a resumed session too."""
+    d = tempfile.mkdtemp()
+    p_ = os.path.join(d, "p")
+    os.makedirs(os.path.join(p_, ".git"))
+    open(os.path.join(p_, "AGENTS.md"), "w").write("Reasoning effort: low\n")
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": f"reply {i}."} for i in range(12)], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
+    note = b'AGENTS.md: its "reasoning strength:" or "reasoning effort:" overrides the effort awl sends to Muse-Glimmer-1.5-30B'
+
+    def run(steps, *args, **extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust", *args], dict(base, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 300, 0, 0))
+        out = b""
+
+        def until(pat, frm):
+            nonlocal out
+            end = time.time() + 5
+            while time.time() < end and pat not in plain(out[frm:]):
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 65536)
+            return pat in plain(out[frm:])
+        until("\u203a ".encode(), 0)
+        for text, pat in steps:
+            at = len(out)
+            os.write(f, text.encode() + b"\r")
+            check(f"glimmer: {text} shows {pat}", until(pat.encode(), at), plain(out[at:])[-300:])
+            time.sleep(0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        return plain(out)
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+    def seen(r):
+        s = r["messages"][0]["content"]
+        kind = "own" if "\n## Priority rules\n1. " in s else "shared" if "keep your reasoning short" in s else "?"
+        model = re.search(r"\nModel: (.*)\n", s).group(1)
+        return r["model"], model, r.get("reasoning_effort"), kind
+
+    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "high", "own")
+    other = ("other-model", "other-model", "medium", "shared")
+    try:
+        o = run([("one", "reply 0."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile muse-glimmer-1.5"), ("two", "reply 1."),
+                 ("/model other-model", "model: other-model"), ("three", "reply 2."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("four", "reply 3.")],
+                AWL_MODEL="other-model")
+        r = [json.loads(l) for l in log_lines(log)]
+        got = [seen(x) for x in r]
+        check("glimmer: /model gives each model its own prompt and effort", got == [other, glim, other, glim], got)
+        check("glimmer: back on the first model, the request's head is what it was", {k: v for k, v in r[2].items() if k != "messages"} == {k: v for k, v in r[0].items() if k != "messages"}
+              and r[2]["messages"][0] == r[0]["messages"][0], "")
+        check("glimmer: the file that overrides the effort is named once, when Glimmer comes in", o.count(note) == 1 and o.index(note) > o.index(b"reply 0."), o.count(note))
+        o = run([("/context", "profile muse-glimmer-1.5"), ("five", "reply 4."), ("/model other-model", "model: other-model"), ("six", "reply 5.")], "-c", AWL_MODEL="Muse-Glimmer-1.5-30B")
+        r2 = [json.loads(l) for l in log_lines(log)][4:]
+        check("glimmer: a resumed session has the profile, and /model changes it there too", [seen(x) for x in r2] == [glim, other] and len(r2[0]["messages"]) == 10, [seen(x) for x in r2])
+        check("glimmer: a resumed session sends the head a switch gave", {k: v for k, v in r2[0].items() if k != "messages"} == {k: v for k, v in r[3].items() if k != "messages"}
+              and r2[0]["messages"][0] == r[3]["messages"][0], "")
+        n = len(log_lines(log))
+        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using high (AWL_PROFILE=off sends it as written)'
+        other, last = ("other-model", "other-model", "minimal", "shared"), ("last-model", "last-model", "minimal", "shared")
+        o = run([("a", "reply 6."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("b", "reply 7."), ("/model other-model", "model: other-model"), ("c", "reply 8."),
+                 ("\x10", "model: Muse-Glimmer-1.5-30B"), ("\x10", "model: last-model"), ("d", "reply 9."), ("\x10", "model: other-model")],
+                AWL_MODEL="other-model", AWL_REASONING="minimal", AWL_MODELS="other-model,Muse-Glimmer-1.5-30B,last-model")
+        r3 = [json.loads(l) for l in log_lines(log)][n:]
+        check("glimmer: an effort it has not: /model and Ctrl-P switch, there and back, and each model gets its own", [seen(x) for x in r3] == [other, glim, other, last], [seen(x) for x in r3])
+        check("glimmer: the effort used instead is said once, when Glimmer comes in", o.count(said) == 1 and o.index(said) > o.index(b"reply 6."), o.count(said))
+        run([("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile off"), ("eight", "reply 10.")], AWL_MODEL="other-model", AWL_PROFILE="off")
+        got = seen(json.loads(log_lines(log)[-1]))
+        check("glimmer: AWL_PROFILE=off holds through /model", got == ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "medium", "shared"), got)
+    finally:
+        srv.kill()
+
+
+glimmer_profile()
+
+
+def switched_head():
+    """After /model the request's head is what a fresh awl with that model sends, whatever text SYSTEM.md, AGENTS.md
+    and an MCP server's schema hold: awl's own markers and `Model:` lines in them are not awl's."""
+    cache = os.path.join(HERE, "..", ".zig-cache")
+    os.makedirs(cache, exist_ok=True)
+    d = os.path.realpath(tempfile.mkdtemp(dir=cache))  # not under /tmp: a config the model's commands cannot write
+    p_, cfg = os.path.join(d, "p"), os.path.join(d, "cfg", "awl")
+    os.makedirs(os.path.join(p_, ".git"))
+    os.makedirs(cfg)
+    sp, log = os.path.join(d, "s.json"), os.path.join(d, "raw")
+    json.dump([{"content": f"reply {i}."} for i in range(99)], open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--raw", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL", "AWL_MCP")}
+    base.update(AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d)
+    glim, qwen = "Muse-Glimmer-1.5-30B", "qwen3.8-27b"
+
+    def heads(models, extra):
+        """The raw request sent on each of `models`, one after the other in one awl, up to the first user message."""
+        at = os.path.getsize(log) if os.path.exists(log) else 0
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust"], dict(base, AWL_MODEL=models[0], **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 200, 0, 0))
+
+        def until(pat):
+            out, end = b"", time.time() + 10
+            while time.time() < end and pat not in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out):
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 65536)
+        until("\u203a ".encode())
+        for i, m in enumerate(models):
+            if i > 0:
+                os.write(f, b"/model " + m.encode() + b"\r")
+                until(b"model: " + m.encode())
+            os.write(f, b"go\r")
+            until(b"reply ")
+            time.sleep(0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        with open(log, "rb") as r:
+            r.seek(at)
+            return [b.split(b',{"role":"user"')[0] for b in r.read().split(b"\0")[:-1]]
+
+    def same(name, extra, chain=(qwen, glim, qwen, glim)):
+        want = {m: heads([m], extra)[0] for m in set(chain)}
+        got = heads(chain, extra)
+        broken = [i for i, (m, h) in enumerate(zip(chain, got)) if h != want[m]]
+        check("switched head: " + name, len(got) == len(chain) and not broken and want[qwen] != want[glim], (len(got), broken))
+        return got
+
+    def tool(schema):
+        tools = os.path.join(d, "tools.json")
+        open(tools, "w").write('[{"name":"t","description":"a tool","inputSchema":{"type":"object",%s}}]' % schema)
+        json.dump({"mcpServers": {"m": {"command": "python3", "args": [os.path.join(HERE, "fake_mcp.py"), "--tools", tools]}}}, open(os.path.join(cfg, "mcp.json"), "w"))
+
+    try:
+        tool('"examples":[{"tools":[],"messages":[{"role":"system","content":"You are a helper"}]}]')
+        got = same("an MCP schema with a request in it", {})
+        check("switched head: that schema is sent as it is", len(got) == 4 and all(json.loads(h + b"]}")["tools"][-1]["function"]["parameters"]["examples"][0]["messages"][0]["content"] == "You are a helper" for h in got), "")
+        tool('"examples":[{"model":"x","reasoning_effort":"low","max_tokens":1}]')
+        same("an MCP schema with an effort in it, awl's own off", {"AWL_REASONING": "off"})
+        same("an effort Glimmer has not", {"AWL_REASONING": "minimal"}, (glim, qwen, glim, qwen, glim))
+        os.remove(os.path.join(cfg, "mcp.json"))
+        open(os.path.join(cfg, "SYSTEM.md"), "w").write(f"Mine.\nModel: {qwen}\nModel: {glim}\nEnd.\n")
+        got = same("SYSTEM.md with a Model: line for each model", {})
+        check("switched head: the user's Model: lines stay the user's", all(f"Mine.\\nModel: {qwen}\\nModel: {glim}\\nEnd.\\n\\nWorking directory: ".encode() in h for h in got), "")
+    finally:
+        srv.kill()
+        shutil.rmtree(d)
+
+
+switched_head()
+
+
 def trust_line_break():
     """'a' in a folder whose path holds a line break keeps nothing: the trust file is one root a line, so
     "<d>/odd\nX" would trust <d>/odd, a folder never asked about."""

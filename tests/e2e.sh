@@ -886,7 +886,7 @@ assert 1024 <= r[3]["max_tokens"] <= 8000 - 256, r[3]["max_tokens"]  # AWL_CTX: 
 EOF2
 stop
 
-# 2e2. AWL_PROFILE: the built-in table is empty, so auto sends exactly what off sends; a file's text
+# 2e2. AWL_PROFILE: this model is not in the built-in table, so auto sends exactly what off sends; a file's text
 # ends the system prompt (before the facts), and a file that cannot be read is said and ignored
 echo '[{"content":"ok"}]' >"$W/pf.json"
 printf 'PROFILE-SUFFIX-LINE\n' >"$W/prof.txt"
@@ -980,6 +980,201 @@ r = [json.loads(l) for l in open(sys.argv[1])]
 u = [[m["content"] for m in x["messages"] if m["role"] == "user"][0] for x in r]
 assert "go" in u and "look" in u and "in the background" in u, u
 assert all(x["messages"][0]["content"].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: ") for x in r)
+EOF2
+stop
+
+# 2e5. the Muse Glimmer 1.5 profile: its own system prompt and effort; every other model, Glimmer 1.0 and
+# AWL_PROFILE=off get the request without a profile, byte for byte
+G=$W/glim
+mkdir -p "$G/p/.git" "$G/home"
+cat >"$G/prompt.txt" <<'EOF2'
+You are awl, a coding agent in a terminal.
+
+## Objective
+Do what the user asks in the working directory: change code, answer a question, or only look at something and report.
+
+## Priority rules
+1. Never report a partial result as a complete one. Say that something was checked only if you ran or read it.
+2. Do what was asked and no more. If the user only wants an explanation or a look, change no files. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+3. When instructions conflict, the user's latest message wins. When two ways both meet the task, take the smaller change.
+
+## Tools
+Use native tool calls. Read a file or run a command when the answer or the next step depends on it. Do not invent results.
+
+## Output
+Return short plain text: the answer, or what changed and how it was checked.
+
+## Completion
+Before you call the task done, run what can be run within the user's limits to check it. Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+EOF2
+gl() { (cd "$G/p" && env HOME="$G/home" "$@" >"$W/o1" 2>"$W/o"); }
+serve "$W/fl.json" --raw "$G/raw"
+for m in Muse-Glimmer-1.5-30B muse-glimmer-1.5 Muse-Glimmer-1.5-30B-Q4_K_M.gguf; do gl AWL_MODEL=$m "$AWL" -p hi; done
+for m in fake-model qwen3.8-27b Muse-Glimmer-1.0-30B; do gl AWL_MODEL=$m "$AWL" -p hi; done
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_SYSTEM="$W/sys.txt" "$AWL" -p hi
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi
+python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: its prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
+import json, sys
+g = sys.argv[1]
+raw = open(g + "/raw", "rb").read().split(b"\0")[:-1]
+assert len(raw) == 9, len(raw)
+own = open(g + "/prompt.txt").read()
+shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your "
+          "reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved "
+          "directly with the original in the same command.")
+def start(model, effort):
+    return ('{"model":"%s","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"%s","max_tokens":     65536,"tools":[{"type":"function",' % (model, effort)).encode()
+keys = ["model", "stream", "stream_options", "reasoning_effort", "max_tokens", "tools", "messages"]  # no stop, no sampling
+reqs = [json.loads(b) for b in raw]
+text = [r["messages"][0]["content"] for r in reqs]
+for b, r, s, m in zip(raw, reqs, text, ("Muse-Glimmer-1.5-30B", "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf")):
+    assert b.startswith(start(m, "high")) and list(r) == keys, (b[:200], list(r))
+    assert s.startswith(own + f"\nWorking directory: {g}/p\nModel: {m}\nDate: "), s[:2500]
+plain = raw[3]
+assert plain.startswith(start("fake-model", "medium")) and list(reqs[3]) == keys, plain[:200]
+assert text[3].startswith(shared + f"\nWorking directory: {g}/p\nModel: fake-model\nDate: "), text[3][:700]
+for b, m in zip(raw[4:7], (b"qwen3.8-27b", b"Muse-Glimmer-1.0-30B", b"Muse-Glimmer-1.5-30B")):
+    assert b == plain.replace(b"fake-model", m), (m, b[:200])
+assert raw[0][raw[0].index(b'"tools":'):raw[0].index(b'"messages":')] == plain[plain.index(b'"tools":'):plain.index(b'"messages":')], "the tools differ"
+assert reqs[7]["reasoning_effort"] == "high" and text[7].startswith("CUSTOM-SYSTEM-PROMPT\n\nWorking directory: "), text[7][:200]
+assert reqs[8]["reasoning_effort"] == "medium" and text[8].startswith(shared + "\nPROFILE-SUFFIX-LINE\nWorking directory: "), text[8][:700]
+EOF2
+stop
+
+# the effort: --effort, then AWL_REASONING (off and empty send none), then the profile, then medium
+serve "$W/fl.json"
+for m in Muse-Glimmer-1.5-30B fake-model; do
+  gl AWL_MODEL=$m AWL_REASONING=xhigh "$AWL" -p hi --effort low
+  gl AWL_MODEL=$m AWL_REASONING=xhigh "$AWL" -p hi
+  gl AWL_MODEL=$m AWL_REASONING=off "$AWL" -p hi
+  gl AWL_MODEL=$m AWL_REASONING= "$AWL" -p hi
+  gl AWL_MODEL=$m AWL_REASONING=xhigh "$AWL" -p hi --effort off
+  gl AWL_MODEL=$m "$AWL" -p hi
+done
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off AWL_REASONING=low "$AWL" -p hi
+got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort', '-') for l in open(sys.argv[1])])" "$LOG")
+[ "$got" = "low xhigh - - - high low xhigh - - - medium low" ] && ok "the effort: --effort, AWL_REASONING, the profile, medium, in that order" || bad "effort order" "$got"
+stop
+
+# an effort Glimmer has not never stops awl: the profile's own goes out and one line says so; a name that only
+# resembles Glimmer's, another model, a profile file and AWL_PROFILE=off send it as written, and nothing is said
+serve "$W/fl.json"
+instead() { echo "$1 does not take the effort \"$2\": using high (AWL_PROFILE=off sends it as written)"; }
+said=
+for e in minimal none High 'a"b'; do
+  gl AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" -p hi --effort "$e"
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok $(instead Muse-Glimmer-1.5-30B "$e")" ] || said="$said$e: $(cat "$W/o") "
+done
+for m in muse-glimmer:1.5 meta/muse_glimmer_1.5; do
+  gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok $(instead $m minimal)" ] || said="$said$m: $(cat "$W/o") "
+done
+for m in muse-glimmer-1.50 muse-glimmer-1.0 fake-model; do
+  gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok " ] || said="$said$m: $(cat "$W/o") "
+done
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi --effort minimal
+[ "$? $(cat "$W/o")" = "0 " ] || said="${said}off: $(cat "$W/o") "
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi --effort minimal
+[ "$? $(cat "$W/o")" = "0 " ] || said="${said}file: $(cat "$W/o") "
+got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort', '-') for l in open(sys.argv[1])])" "$LOG")
+[ -z "$said" ] && [ "$got" = "high high high high high high minimal minimal minimal minimal minimal" ] && ok "Glimmer: an effort it has not is replaced by its own and said once; others get it as written" || bad "Glimmer: an effort it has not" "$got $said"
+stop
+
+# the advisor and a subagent on Glimmer answer with such an effort too
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"right?"}}]},{"content":"ADVICE."},{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},{"content":"FOUND."},{"content":"main done"}]' >"$G/adv.json"
+got=
+for m in qwen3.8-27b Muse-Glimmer-1.5-30B; do
+  serve "$G/adv.json"
+  gl AWL_MODEL=$m AWL_ADVISOR=Muse-Glimmer-1.5-30B AWL_REASONING=minimal "$AWL" -p go
+  got="$got$? $(cat "$W/o1") $(grep -c 'does not take the effort' "$W/o") $(python3 -c "
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+tools = [m['content'].split('\n')[0] for m in r[-1]['messages'] if m['role'] == 'tool']
+print(*[x['model'][0] + ':' + x['reasoning_effort'] for x in r], *tools)" "$LOG") / "
+  stop
+done
+[ "$got" = "0 main done 0 q:minimal M:high q:minimal q:minimal q:minimal ADVICE. FOUND. / 0 main done 1 M:high M:high M:high M:high M:high ADVICE. FOUND. / " ] && ok "Glimmer as the advisor and as a subagent answers whatever AWL_REASONING is" || bad "Glimmer: the advisor's and a subagent's effort" "$got $(cat "$W/o")"
+
+# requests that ask for no thinking, and the summary, use low; the ones after them high again
+python3 -c "import json; print(json.dumps([{'reasoning': 'plan step ' * 40, 'content': 'never shown'}, {'tool_calls': [{'name': 'bash', 'arguments': {'command': 'true'}}]}, {'content': 'acted'}]))" >"$G/tm.json"
+low() { python3 -c "import json,sys; print(*[r.get('reasoning_effort', '-') + ('!' if (r.get('chat_template_kwargs') or {}).get('enable_thinking') is False else '') for r in map(json.loads, open(sys.argv[1]))])" "$LOG"; }
+serve "$G/tm.json" --pair 1
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINK_MAX=10 "$AWL" -p go
+a=$(low)
+serve "$G/tm.json" --pair 1
+gl AWL_MODEL=fake-model AWL_THINK_MAX=10 "$AWL" -p go
+b=$(low)
+serve "$W/fl.json" --pair 1
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off "$AWL" -p go
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=off "$AWL" -p go
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_PROFILE=off "$AWL" -p go
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=minimal "$AWL" -p go
+think_off=$(low)
+[ "$a / $b / $think_off" = "high low! high / medium medium! medium / low! -! medium! low!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $think_off"
+stop
+python3 - "$G/cmp.json" <<'EOF2'
+import json, sys
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"seq {i} 500"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((4000, 7000, 12500))]
+json.dump(t + [{"content": "SUMMARY: three steps."}, {"content": "done"}], open(sys.argv[1], "w"))
+EOF2
+got=
+for m in muse-glimmer-1.5 fake-model; do
+  serve "$G/cmp.json" --ctx 15000
+  gl AWL_MODEL=$m AWL_CTX_MODE=compact AWL_RESET_AT=80 "$AWL" -p go
+  got="$got$(low) $(cat "$W/o1") / "
+  stop
+done
+[ "$got" = "high high high low high done / medium medium medium medium medium done / " ] && ok "Glimmer: the summary request uses effort low" || bad "Glimmer summary effort" "$got $(cat "$W/o")"
+
+# words in the system message that beat the effort: said once, with the file; the text goes as it is
+E=$(realpath "$D")/glimfiles
+mkdir -p "$E/p/.git" "$E/p/.agents/skills/deep" "$E/p/.agents/skills/plain" "$E/cfg/awl"
+printf 'Rules.\nREASONING EFFORT: low\n' >"$E/p/AGENTS.md"
+printf -- '---\nname: deep\ndescription: Hard bugs. Reasoning strength: 512\n---\nx\n' >"$E/p/.agents/skills/deep/SKILL.md"
+printf -- '---\nname: plain\ndescription: Easy.\n---\nReasoning strength: 8 in the body is not in the system message\n' >"$E/p/.agents/skills/plain/SKILL.md"
+echo "reasoning strength: 8" >"$E/cfg/awl/APPEND_SYSTEM.md"
+serve "$W/fl.json"
+ge() { (cd "$E/p" && env HOME="$E" XDG_CONFIG_HOME="$E/cfg" "$@" >/dev/null 2>"$W/o"); }
+ge AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" --trust -p hi
+a=$(cat "$W/o")
+ge AWL_MODEL=fake-model "$AWL" --trust -p hi
+b=$(cat "$W/o")
+want="$E/cfg/awl/APPEND_SYSTEM.md, $E/p/AGENTS.md, $E/p/.agents/skills/deep/SKILL.md: its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to Muse-Glimmer-1.5-30B"
+got=$(python3 -c "
+import json, sys
+for r in map(json.loads, open(sys.argv[1])):
+    s = r['messages'][0]['content']
+    print(r['reasoning_effort'], s.count('\nREASONING EFFORT: low\n'), s.count('Hard bugs. Reasoning strength: 512'), s.count('\nreasoning strength: 8\n'))" "$LOG" | tr '\n' /)
+[ "$a" = "$want" ] && [ -z "$b" ] && [ "$got" = "high 1 1 1/medium 1 1 1/" ] && ok "Glimmer: text that overrides the effort is named once with its files and left as it is; other models: nothing said" || bad "Glimmer effort in the prompt" "$a | $b | $got"
+stop
+
+# a skill folder's name is its author's: its control bytes reach the terminal as `?` in that note too
+E=$(realpath "$D")/glimname
+mkdir -p "$E/p/.git" "$E/p/.agents/skills/"$'a\e]0;T\ab\xc2\x9b2J'
+printf -- '---\nname: deep\ndescription: Reasoning effort: low\n---\nx\n' >"$E/p/.agents/skills/"$'a\e]0;T\ab\xc2\x9b2J'/SKILL.md
+serve "$W/fl.json"
+(cd "$E/p" && env HOME="$E" AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" --trust -p hi >/dev/null 2>"$W/o")
+[ "$(cat "$W/o")" = "$E/p/.agents/skills/a?]0;T?b?2J/SKILL.md: its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to Muse-Glimmer-1.5-30B" ] && ok "Glimmer: control bytes in a skill folder's name do not reach the terminal" || bad "Glimmer: a folder's name in the note" "$(cat -v "$W/o")"
+stop
+
+# earlier reasoning goes back; calls to one tool in one reply are answered in call order; nothing stops on a token
+echo one >"$G/p/1.txt"
+echo two >"$G/p/2.txt"
+echo '[{"reasoning":"Look at both.","tool_calls":[{"name":"read","arguments":{"path":"1.txt"}},{"name":"bash","arguments":{"command":"sleep 0.3; echo mid"}},{"name":"read","arguments":{"path":"2.txt"}},{"name":"bash","arguments":{"command":"echo last"}}]},{"reasoning":"Both seen.","content":"a <|eom|> b"},{"content":"never"}]' >"$G/par.json"
+serve "$G/par.json" --split 3
+gl AWL_MODEL=muse-glimmer-1.5 "$AWL" -p go
+PYTHONPATH=$HERE python3 - "$LOG" "$(cat "$W/o1")" <<'EOF2' 2>"$W/pe" && ok "Glimmer: reasoning_content goes back, each call has its own result in call order, streaming, no stop tokens" || bad "Glimmer turns" "$(tail -1 "$W/pe")"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 2 and sys.argv[2] == "a <|eom|> b", (len(r), sys.argv[2])
+assert all(x["stream"] is True and not {"stop", "stop_token_ids", "temperature", "top_p", "top_k"} & set(x) for x in r), [list(x) for x in r]
+a, *res = r[1]["messages"][2:]
+assert a["role"] == "assistant" and a["reasoning_content"] == "Look at both.", a
+ids = [c["id"] for c in a["tool_calls"]]
+assert len(set(ids)) == 4 and [m["tool_call_id"] for m in res] == ids and {m["role"] for m in res} == {"tool"}, res
+assert [budget.strip(m["content"]).strip() for m in res] == ["1→one", "mid", "1→two", "last"], [m["content"] for m in res]
 EOF2
 stop
 # a user file that cannot be used: as its variable's would be
