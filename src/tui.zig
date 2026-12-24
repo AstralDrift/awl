@@ -4024,6 +4024,17 @@ const Editor = struct {
         return .{ .text = folded.items(), .cur = cur };
     }
 
+    fn wholeWords(text: []const u8, room: usize) usize {
+        var end: usize = 0;
+        for (text[0..@min(text.len, room)], 0..) |c, i| switch (c) {
+            '\n' => return i,
+            ' ' => end = i + 1,
+            '!'...'~' => {},
+            else => if (marked.sourceOf(c) == .typed) return end,
+        };
+        return if (text.len <= room) text.len else end;
+    }
+
     fn layoutOf(text: []const u8, cur: usize, w: usize, lo: usize, hi: usize, b: ?*Buf) Layout {
         var row: usize = 0;
         var col: usize = indent.len;
@@ -4058,6 +4069,14 @@ const Editor = struct {
                 i += 1;
                 continue;
             }
+            if ((b == null or !show(row, lo, hi)) and (i == 0 or text[i - 1] == ' ' or text[i - 1] == '\n')) {
+                const n = wholeWords(text[i..], w -| (col + 1));
+                if (n > 0 and (cur <= i or cur >= i + n)) {
+                    i += n;
+                    col += n;
+                    continue;
+                }
+            }
             const p = fit.typed(text, i);
             const n = p.len;
             const cw = p.cols;
@@ -4084,3 +4103,24 @@ const Editor = struct {
         return res;
     }
 };
+
+test "layout: rows that are only counted come out as rows that are drawn" {
+    var random = std.Random.DefaultPrng.init(239);
+    const r = random.random();
+    const parts = [_][]const u8{ "a", "word", "/path/to", " ", " ", "  ", "\n", "\t", "é", "漢字", "\xff\xfe\xfd", "\x1b", "=" ** 30 };
+    var text = Buf.init(4096);
+    defer text.free();
+    var drawn = Buf.init(1 << 16);
+    defer drawn.free();
+    for (0..4000) |_| {
+        text.reset();
+        for (0..r.uintLessThan(usize, 40)) |_| text.add(parts[r.uintLessThan(usize, parts.len)]);
+        const cur = r.uintAtMost(usize, text.len);
+        const w = r.intRangeAtMost(usize, 5, 60);
+        drawn.reset();
+        const all = Editor.layoutOf(text.items(), cur, w, 0, std.math.maxInt(usize), &drawn);
+        try std.testing.expectEqual(all, Editor.layoutOf(text.items(), cur, w, 0, 0, null));
+        drawn.reset();
+        try std.testing.expectEqual(all, Editor.layoutOf(text.items(), cur, w, all.cur_row, all.cur_row + 1, &drawn));
+    }
+}

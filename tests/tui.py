@@ -7984,6 +7984,13 @@ def two_large_pastes():
     u = t.enter()
     check("... and both are sent whole", u == text + "z" + text, len(u))
     t.close()
+    t = Prompt()
+    t.type(pasted(text * 31), "\t", wait=1)
+    before = cpu()
+    t.type(*"0123456789", wait=0.15)
+    took = (cpu() - before) / 10
+    check("a paste of almost 4 MB, opened with Tab: a key takes under 60 ms of processor time", t.rows_()[0][-2].endswith("0123456789") and took < 0.06, (took, t.rows_()[0][-3:]))
+    t.close()
 
 
 two_large_pastes()
