@@ -237,17 +237,32 @@ fn cursorAnswer(s: []const u8) ?usize {
     return if (s.len > 2) null else 0;
 }
 
-var cut_after_esc = false;
+pub var lone_esc = false;
+
+fn awaited() bool {
+    return waiting or graphics_waits > 0 or cursor_asks > 0;
+}
+
+pub fn escHeld() bool {
+    return part_n == 1;
+}
+
+pub fn escFree(b: []u8) usize {
+    if (!escHeld()) return 0;
+    part_n = 0;
+    lone_esc = true;
+    b[0] = 0x1b;
+    return 1;
+}
 
 pub fn take(b: []u8, n0: usize) usize {
     if (!asked and cursor_asks == 0) return n0;
-    if (cut_after_esc and graphics_waits > 0 and part_n == 0 and std.mem.startsWith(u8, b[0..n0], "_G")) {
+    if (lone_esc and awaited() and (std.mem.startsWith(u8, b[0..n0], "_G") or std.mem.startsWith(u8, b[0..n0], "]1") or std.mem.startsWith(u8, b[0..n0], "]4;"))) {
         part[0] = 0x1b;
         part_n = 1;
     }
-    const n = strip(b, n0);
-    cut_after_esc = n > 0 and b[n - 1] == 0x1b;
-    return n;
+    lone_esc = false;
+    return strip(b, n0);
 }
 
 fn strip(b: []u8, n0: usize) usize {
@@ -280,7 +295,7 @@ fn strip(b: []u8, n0: usize) usize {
 }
 
 fn answer(s: []const u8) ?usize {
-    if (s.len < 2) return 0;
+    if (s.len < 2) return if (awaited()) null else 0;
     if (s[1] == '[') {
         if (cursor_asks > 0 and s.len > 2 and s[2] != '?') return cursorAnswer(s);
         if (!waiting) return 0;
@@ -390,11 +405,19 @@ test "a picture's answer is taken out of the keys wherever it is cut, and only w
             @memcpy(got[n .. n + k], b[0..k]);
             n += k;
         }
-        try t.expectEqualStrings(if (cut == 1) "a\x1bb" else "ab", got[0..n]);
+        try t.expectEqualStrings("ab", got[0..n]);
         try t.expect(graphics and graphics_waits == 0);
     }
     @memcpy(b[0..reply.len], reply);
     try t.expectEqual(reply.len, take(&b, reply.len));
+    b[0] = 0x1b;
+    try t.expectEqual(@as(usize, 1), take(&b, 1));
+    graphics_waits = 1;
+    try t.expectEqual(@as(usize, 0), take(&b, 1));
+    try t.expect(escHeld() and escFree(&b) == 1 and b[0] == 0x1b and !escHeld());
+    @memcpy(b[0 .. reply.len - 1], reply[1..]);
+    try t.expectEqual(@as(usize, 0), take(&b, reply.len - 1));
+    try t.expect(graphics_waits == 0 and !lone_esc);
     graphics_waits = 1;
     const no = "x\x1b_Gi=6387564;ENOTSUPPORTED:no\x1b\\y";
     @memcpy(b[0..no.len], no);

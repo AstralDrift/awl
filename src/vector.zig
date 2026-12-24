@@ -12,6 +12,10 @@ pub const rows = 7;
 pub const answer_ns = 250 * std.time.ns_per_ms;
 const id = 6387564;
 
+fn number() u32 {
+    return 0x61000000 + @as(u32, @intCast(linux.getpid())) * 2;
+}
+
 pub const question = std.fmt.comptimePrint("\x1b_Gi={d},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\", .{id});
 
 pub const Mode = enum { auto, vector, ascii, text, off };
@@ -92,11 +96,11 @@ fn png(b: *Buf, index: usize, colors: Palette) void {
     chunk(b, "IEND", "");
 }
 
-fn send(b: *Buf, index: usize, colors: Palette, number: u32, quiet: u8, high: usize) void {
+fn send(b: *Buf, index: usize, colors: Palette, name: u32, quiet: u8, high: usize) void {
     var p = Buf.init(4096);
     defer p.free();
     png(&p, index, colors);
-    b.print("\x1b_Ga=T,f=100,q={d},i={d},p=1,C=1,c={d},r={d};", .{ quiet, number, width(high), high });
+    b.print("\x1b_Ga=T,f=100,q={d},i={d},p=1,C=1,c={d},r={d};", .{ quiet, name, width(high), high });
     const n = std.base64.standard.Encoder.calcSize(p.len);
     _ = std.base64.standard.Encoder.encode(b.extend(n), p.items());
     b.add("\x1b\\");
@@ -111,7 +115,7 @@ fn width(high: usize) usize {
 
 pub fn paint(b: *Buf, t: usize, up: usize) void {
     b.print("\x1b[?2026h\x1b7\x1b[{d}A\r", .{up});
-    send(b, t - 1, palette(), id, 0, rows);
+    send(b, t - 1, palette(), number(), 0, rows);
     b.add("\x1b8\x1b[?2026l");
 }
 
@@ -127,13 +131,16 @@ pub fn corner(b: *Buf, h: usize, w: usize, used: [corner_rows]usize) void {
     if (place) |p| if (std.meta.eql(p, next)) return;
     place = next;
     b.print("\x1b[{d};{d}H", .{ next.row, next.col });
-    send(b, mark, next.colors, id + 1, 2, corner_rows);
+    send(b, mark, next.colors, number() + 1, 2, corner_rows);
 }
 
 pub fn hide() []const u8 {
     if (place == null) return "";
     place = null;
-    return std.fmt.comptimePrint("\x1b_Ga=d,d=I,q=2,i={d}\x1b\\", .{id + 1});
+    const S = struct {
+        var b: [48]u8 = undefined;
+    };
+    return std.fmt.bufPrint(&S.b, "\x1b_Ga=d,d=I,q=2,i={d}\x1b\\", .{number() + 1}) catch unreachable;
 }
 
 test "every picture is a whole PNG in one small packet, with dark pupils on any ground" {
@@ -177,7 +184,8 @@ test "the corner owl is drawn once, taken away when text needs the room, and dra
     corner(&b, 40, 100, .{ 0, 40, 60 });
     try t.expectEqual(@as(usize, 0), b.len);
     corner(&b, 40, 100, .{ 0, 95, 60 });
-    try t.expectEqualStrings("\x1b_Ga=d,d=I,q=2,i=6387565\x1b\\", b.items());
+    var name: [48]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&name, "\x1b_Ga=d,d=I,q=2,i={d}\x1b\\", .{number() + 1}), b.items());
     b.truncate(0);
     corner(&b, 40, 100, .{ 0, 95, 60 });
     try t.expectEqual(@as(usize, 0), b.len);

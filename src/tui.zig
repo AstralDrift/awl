@@ -28,7 +28,15 @@ var have_orig = false;
 /// editor unmangled. `signals` turns ISIG on while the agent runs: Ctrl-C then
 /// arrives as SIGINT on the signalfd and cancels the turn. Ctrl-\ quits nothing.
 fn setMode(signals: bool) void {
+    ui.sceneEnd();
+    setModes(signals, look.graphics_waits == 0);
+}
+
+var stop_off: u64 = 0;
+
+fn setModes(signals: bool, stops: bool) void {
     if (!have_orig) return;
+    stop_off = if (signals and !stops) sys.nowNs() else 0;
     var t = orig;
     t.lflag.ECHO = false;
     t.lflag.ICANON = false;
@@ -38,6 +46,7 @@ fn setMode(signals: bool) void {
     t.iflag.ICRNL = false;
     t.cc[@intFromEnum(linux.V.MIN)] = 1;
     t.cc[@intFromEnum(linux.V.TIME)] = 0;
+    if (!stops) t.cc[@intFromEnum(linux.V.SUSP)] = 0;
     t.cc[@intFromEnum(linux.V.QUIT)] = 0; // _POSIX_VDISABLE: no SIGQUIT (and core dump) mid-turn
     _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&t));
     out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
@@ -50,8 +59,8 @@ pub fn restore() void {
     leaveFull();
     selcopy.stop();
     ui.sceneEnd();
-    var kb: [256]u8 = undefined;
-    while ((look.waiting or look.graphics_waits > 0) and (http.wait(sys.stdin, 100) catch false)) if ((readKeys(&kb) catch 0) == 0) break;
+    var kb: [4096]u8 = undefined;
+    _ = settle(&kb);
     sys.event = null;
     _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
     out("\x1b[?2004l\x1b[?1004l\x1b[?25h\x1b[0m");
@@ -61,13 +70,34 @@ pub fn restore() void {
 const look = @import("look.zig");
 const vector = @import("vector.zig");
 
+const esc_ms = 50;
+
 fn readKeys(b: []u8) !usize {
-    const n = try sys.read(sys.stdin, b);
+    var n = try sys.read(sys.stdin, b);
     if (n == 0) return 0;
-    const k = look.take(b, n);
-    if (k > 0) return k;
+    n = look.take(b, n);
+    while (look.escHeld() and n + 1 < b.len and keyWaits(esc_ms)) {
+        const more = sys.read(sys.stdin, b[n .. b.len - 1]) catch 0;
+        if (more == 0) break;
+        n += look.take(b[n..], more);
+    }
+    n += look.escFree(b[n..]);
+    if (n > 0) return n;
     b[0] = 0;
     return 1;
+}
+
+fn settle(b: []u8) usize {
+    const end = sys.nowNs() + 300 * std.time.ns_per_ms;
+    var n: usize = 0;
+    while ((look.waiting or look.graphics_waits > 0) and n < b.len) {
+        const left = (end -| sys.nowNs()) / std.time.ns_per_ms;
+        if (!keyWaits(@intCast(if (look.graphics) left else @min(left, 100)))) break;
+        const k = readKeys(b[n..]) catch 0;
+        if (k == 0) break;
+        if (k > 1 or b[n] != 0) n += k;
+    }
+    return n;
 }
 
 var title_on = false; // AWL_TITLE=off keeps the terminal's title
@@ -1052,6 +1082,7 @@ fn takeQueued() ?[]const u8 {
 fn pump() void {
     pollKids();
     if (dash_busy) return busyDash();
+    if (stop_off != 0 and (look.graphics_waits == 0 or sys.nowNs() -| stop_off > std.time.ns_per_s)) setModes(true, true);
     var b: [1024]u8 = undefined;
     var got_any = false;
     while (true) {
@@ -2677,7 +2708,7 @@ const Editor = struct {
     /// Next byte if one is already buffered or arrives within 30 ms (to split ESC from Alt-x).
     fn peekSoon(self: *Editor) ?u8 {
         while (self.in_i == self.in_n) {
-            if (!(http.wait(sys.stdin, 30) catch false) or !self.fill()) return null;
+            if (look.lone_esc or !(http.wait(sys.stdin, 30) catch false) or !self.fill()) return null;
         }
         return self.byte();
     }
@@ -2946,6 +2977,10 @@ const Editor = struct {
             out(vector.hide());
             out(mouse_off);
         }
+        const left = self.in_n - self.in_i;
+        std.mem.copyForwards(u8, self.in[0..left], self.in[self.in_i..self.in_n]);
+        self.in_i = 0;
+        self.in_n = left + settle(self.in[left..]);
         _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
         var st: u32 = 0;
         const pid = linux.fork();

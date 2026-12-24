@@ -1510,7 +1510,8 @@ class Glass:
     COLORS = b"\x1b]10;rgb:a9a9/b1b1/d6d6\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x1b\\"
     PIC = b"\x1b_Ga=T"
 
-    def __init__(self, d, url, rows=40, cols=100, args=(), pictures=True, answers=True, cut=0, pic=0, held=None, late=0.0, early=b"", **extra):
+    def __init__(self, d, url, rows=40, cols=100, args=(), pictures=True, answers=True, cut=0, pic=0, held=None, late=0.0, early=b"", most=None, gap=0.005, colors_cut=0, run=(), **extra):
+        self.most, self.gap, self.colors_cut = most, gap, colors_cut  # most: pictures it answers, the rest never
         self.out, self.pictures, self.answers, self.late = b"", pictures, answers, late
         self.pic, self.held, self.seen, self.closed, self.cut = pic, held, 0, False, cut
         self.size = (rows, cols)
@@ -1521,7 +1522,7 @@ class Glass:
             e = dict(env, HOME=os.path.join(d, "home"), XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, TERM="xterm-ghostty", COLORTERM="truecolor")
             for k in ("TMUX", "STY", "SSH_CONNECTION", "NO_COLOR"):
                 e.pop(k, None)
-            os.execve(AWL, [AWL, *args], dict(e, **extra))
+            os.execvpe((run or (AWL,))[0], run or [AWL, *args], dict(e, **extra))
         if early:
             time.sleep(0.5)
             os.write(self.f, early)
@@ -1555,15 +1556,19 @@ class Glass:
                 a = self.COLORS + b"\x1b[?62c"
             elif self.pictures and k.get(b"a") in (b"q", b"T") and k.get(b"q", b"0") == b"0":
                 a = b"\x1b_Gi=%s;OK\x1b\\" % k[b"i"]
+                if k[b"a"] == b"T" and self.most is not None:
+                    self.most -= 1
+                    a = a if self.most >= 0 else b""
             else:
                 a = b""
             end = self.seen + m.end()
             if self.answers and a:
                 time.sleep(self.late)
-                if self.cut and a[1:2] == b"_":  # an answer cut in two on its way
-                    os.write(self.f, a[:self.cut])
-                    time.sleep(0.005)
-                    a = a[self.cut:]
+                cut = self.cut if a[1:2] == b"_" else self.colors_cut
+                if cut:  # an answer cut in two on its way
+                    os.write(self.f, a[:cut])
+                    time.sleep(self.gap)
+                    a = a[cut:]
                 os.write(self.f, a)
         self.seen = end
 
@@ -1728,6 +1733,94 @@ def welcome_vector():
             rows, cur = g.rows()
             check("vector: answers cut after %d bytes: none of it is typed, nor a NUL" % cut, rows[cur[0]] == P + " a cut b" and g.pics() >= 8, (g.pics(), rows))
             g.close()
+
+        # the cut is right after the Esc, and a key comes within the time an Alt-key would
+        for name, kw in (("a picture's answer", dict(cut=1)), ("a picture's answer, slowly", dict(cut=1, gap=0.02)), ("a color's answer", dict(colors_cut=1, gap=0.02))):
+            g = Glass(d, url, **kw)
+            step, keys = g.step, list("abcdefgh")
+
+            def typing(t):
+                n = g.seen
+                step(t)
+                if g.seen > n and keys and (g.pics() or "color" in name):
+                    g.keys(keys.pop(0).encode())
+            g.step = typing
+            g.wait(1.5)
+            g.step = step
+            typed = "abcdefgh"[:8 - len(keys)]
+            g.keys(b"\r")
+            ok = g.until(b"owl reply")
+            check("vector: " + name + " cut after its Esc: the next key is itself, Enter sends", len(typed) >= (1 if "color" in name else 5) and ok and sent() == typed, (typed, sent(), g.rows()))
+            g.close()
+        g = Glass(d, url, cut=1)
+        g.until(lambda: g.pics() >= 2)
+        g.keys(b"now")
+        n = g.pics()
+        g.until(lambda: g.pics() > n)
+        g.keys(b"\r")
+        check("vector: Enter right behind such an answer sends", g.until(b"owl reply") and sent() == "now", sent())
+        g.close()
+
+        g = Glass(d, url, most=3)
+        g.wait(1.3)
+        n = g.pics()
+        g.keys(b"on\r")
+        check("vector: one picture on its way at a time: no answer to the fourth, no fifth", n == 4 and g.until(b"owl reply") and sent() == "on", (n, sent()))
+        g.close()
+
+        ed = os.path.join(d, "ed.py")
+        open(ed, "w").write("""import os, select, sys, termios, time, tty
+old = termios.tcgetattr(0)
+tty.setraw(0, termios.TCSANOW)
+end, got = time.time() + 0.5, b""
+while time.time() < end:
+    if select.select([0], [], [], 0.05)[0]:
+        got += os.read(0, 999)
+termios.tcsetattr(0, termios.TCSANOW, old)
+open(sys.argv[1], "a").write(" edited" + repr(got))
+""")
+        for name, kw in (("inline", dict()), ("answers cut", dict(cut=1))):
+            g = Glass(d, url, late=0.1, EDITOR=sys.executable + " " + ed, VISUAL="", **kw)
+            g.until(lambda: g.pics() >= 2)
+            g.keys(name.encode() + b"\x07")
+            time.sleep(0.03)
+            g.keys(b"!")
+            g.until(name.encode() + b" edited")
+            g.wait(0.3)
+            g.keys(b"\r")
+            ok = g.until(b"owl reply")
+            check("vector: Ctrl-G while a picture is on its way, " + name + ": the editor gets no answer, a key typed meanwhile is kept", ok and sent() == name + " editedb''!", (sent(), g.rows()))
+            g.close()
+
+        slow = os.path.join(d, "slow.json")
+        json.dump([{"content": "slow reply", "delay": 2}], open(slow, "w"))
+        srv_z = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), slow], stdout=subprocess.PIPE)
+        for name, keys in (("exit", b"\x04"), ("Ctrl-Z in the turn", b"go\r")):
+            g = Glass(d, "http://127.0.0.1:" + srv_z.stdout.readline().decode().strip() if name != "exit" else url, late=0.1, run=("bash", "--norc", "--noprofile", "-i"), PS1="SHELL> ", AWL=AWL)
+            g.until(b"SHELL> ")
+            g.keys(b'"$AWL"\r')
+            g.until(lambda: g.pics() >= 3)
+            g.keys(keys)
+            if name != "exit":
+                time.sleep(0.03)
+                g.keys(b"\x1a")
+                g.wait(0.6)
+                g.keys(b"\x1a")
+            back = g.until(lambda: g.out.count(b"SHELL> ") == 2, 3)
+            g.wait(0.4)
+            tail = g.out[g.out.rfind(b"SHELL> "):]
+            check("vector: " + name + " while a picture is on its way: the shell gets no answer", back and b"OK" not in tail and b"_G" not in tail and b"i=" not in tail, (back, g.out[-300:]))
+            g.close()
+        srv_z.kill()
+
+        ids = []
+        for _ in range(2):
+            g = Glass(d, url)
+            g.until(g.PIC)
+            g.wait(0.1)
+            ids += re.findall(rb"\x1b_Ga=T[^;]*,i=(\d+)", g.out)[:1]
+            g.close()
+        check("vector: each awl has a picture of its own, so a second one leaves the first owl", len(set(ids)) == 2, ids)
 
         g = Glass(d, url)
         g.until(lambda: g.pics() >= 5)
