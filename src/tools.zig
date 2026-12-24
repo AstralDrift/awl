@@ -2544,16 +2544,15 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
-    var ok = true;
-    for (parts) |p| sys.writeAll(fd, p) catch {
-        ok = false;
-    };
+    const filled = for (parts) |p| {
+        sys.writeAll(fd, p) catch |e| break e;
+    } else {};
     sys.close(fd);
-    if (ok) ok = linux.errno(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) == .SUCCESS;
-    if (!ok) {
+    const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
+    _ = done catch |e| {
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
-        return errMsg(out, "write", path, error.Sys);
-    }
+        return errMsg(out, "write", path, if (sys.last_errno == .ISDIR) error.IsDir else e);
+    };
     reads.wrote(freal, parts);
     return true;
 }

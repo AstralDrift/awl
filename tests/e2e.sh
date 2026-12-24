@@ -4683,7 +4683,8 @@ printf 'a\nb\n' >"$W/wr/f"
 python3 - "$W/wr.json" <<'EOF'
 import json, sys
 call = lambda name, **a: {"tool_calls": [{"name": name, "arguments": a}]}
-json.dump([call("write", path="f/x", content="1"), call("write", path="new/" + "n" * 300 + "/x", content="1"), call("write", path="n" * 300, content="1"),
+json.dump([call("write", path="f/x", content="1"), call("write", path="dir", content="1"),
+           call("write", path="new/" + "n" * 300 + "/x", content="1"), call("write", path="n" * 300, content="1"),
            call("write", path="m" * 255, content="1"),
            {"content": "ok"}], open(sys.argv[1], "w"))
 EOF
@@ -4695,7 +4696,7 @@ import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 got = [x["content"].split("\n")[0] for x in m if x["role"] == "tool"]
 long = "a name in it is over 255 bytes; use a shorter one"
-want = ["write f/x: NOTDIR", "not written: new/" + "n" * 300 + "/x: " + long, "not written: " + "n" * 300 + ": " + long,
+want = ["write f/x: NOTDIR", "write dir: is a directory", "not written: new/" + "n" * 300 + "/x: " + long, "not written: " + "n" * 300 + ": " + long,
         "wrote 1 bytes to " + "m" * 255]
 assert got == want, [g for g, w in zip(got, want) if g != w]
 EOF
