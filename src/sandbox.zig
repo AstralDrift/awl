@@ -847,7 +847,8 @@ pub fn userHidden(abs: []const u8) bool {
 
 pub fn heldBack(abs: []const u8) bool {
     var rb: [4096]u8 = undefined;
-    return userHidden(abs) or (enforce and ownRule(resolve(abs, &rb)));
+    const p = resolve(abs, &rb);
+    return userHidden(abs) or ownFile(p) or (enforce and ownRule(p));
 }
 
 fn inHide(p: []const u8) bool {
@@ -3743,7 +3744,10 @@ fn ruleHidden(p: []const u8) bool {
 }
 
 fn ownRule(p: []const u8) bool {
-    if (under(p, "/proc") or under(p, "/run/user") or wslMasked(p)) return true;
+    return under(p, "/proc") or under(p, "/run/user") or wslMasked(p) or ownFile(p);
+}
+
+fn ownFile(p: []const u8) bool {
     var vb: [4096]u8 = undefined;
     if (inSessions(p) and (session.view_path.len == 0 or !std.mem.eql(u8, p, resolve(session.view_path, &vb)))) return true;
     if (under(p, wholeDir())) return true; // (backup and swap files of the config too)

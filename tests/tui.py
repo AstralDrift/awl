@@ -8051,19 +8051,33 @@ def dropped_files():
     for x in [*taken, *([m[1]] if m else [])]:
         os.unlink(x)
     t.close()
+    os.makedirs(at("cfg", "awl"), exist_ok=True)
+    for name in ("config", "mcp.json"):
+        open(at("cfg", "awl", name), "w").write("AWL_KEY=k\n" if name == "config" else "{}\n")
+    os.symlink(at("cfg", "awl", "config"), at("link.txt"))
+
+    def own_files(t, how):
+        t.type("one")
+        t.enter()
+        session = glob.glob(os.path.join(t.sess, "*.jsonl"))[0]
+        for name, p in (("awl's config", at("cfg", "awl", "config")), ("awl's MCP config", at("cfg", "awl", "mcp.json")), ("a link to it", at("link.txt")), ("a session file", session)):
+            n = t.plain().count("hidden from the model; not attached")
+            t.type(drop(p), " now")
+            u = t.enter()
+            check("dropped: %s stays a path%s" % (name, how), u == p + " now" and t.plain().count("hidden from the model; not attached") == n + 1, str(u)[:300])
+
+    t = Prompt()
+    own_files(t, ", AWL_SANDBOX=off")
+    t.type(drop(at("plain.txt")), "now")
+    u = t.enter()
+    check("dropped: another file attaches, AWL_SANDBOX=off", u == "@%s now" % at("plain.txt") + block("plain.txt", "alpha\n"), u)
+    t.close()
     if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
         t = Prompt(AWL_SANDBOX="on")
         t.type(drop(at(".ssh", "id_x")), " now")
         u = t.enter()
         check("dropped: a key in ~/.ssh stays a path", u == at(".ssh", "id_x") + " now", u)
-        os.makedirs(at("cfg", "awl"), exist_ok=True)
-        open(at("cfg", "awl", "config"), "w").write("AWL_KEY=k\n")
-        os.symlink(at("cfg", "awl", "config"), at("link.txt"))
-        session = glob.glob(os.path.join(t.sess, "*.jsonl"))[0]
-        for name, p in (("awl's config", at("cfg", "awl", "config")), ("a link to it", at("link.txt")), ("a session file", session)):
-            t.type(drop(p), " now")
-            u = t.enter()
-            check("dropped: %s stays a path" % name, u == p + " now", str(u)[:300])
+        own_files(t, "")
         t.type(drop(at("plain.txt")), "now")
         u = t.enter()
         check("dropped: a file of the home folder attaches with the sandbox on", u == "@%s now" % at("plain.txt") + block("plain.txt", "alpha\n"), u)
