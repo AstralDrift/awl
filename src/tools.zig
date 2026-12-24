@@ -2470,7 +2470,7 @@ fn scanned(raw: []const u8, pages: usize) bool {
 /// The folders above `path` (resolved: no link in it), made one inside the other and never
 /// through a link: a command that swaps a folder for a link while write runs gets no folder
 /// made where its link points.
-fn mkdirs(path: []const u8) void {
+fn mkdirs(path: []const u8, perm: u32) void {
     var fd = sys.open("/", .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
     defer sys.close(fd);
     const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return;
@@ -2479,7 +2479,7 @@ fn mkdirs(path: []const u8) void {
         var nb: [256]u8 = undefined;
         if (name.len >= nb.len) return;
         const nz = sys.z(&nb, name);
-        _ = linux.mkdirat(fd, nz, 0o755);
+        _ = linux.mkdirat(fd, nz, perm);
         const next = linux.openat(fd, nz, .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
         if (linux.errno(next) != .SUCCESS) return;
         sys.close(fd);
@@ -2496,7 +2496,7 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     return writeAs(path, parts, null, out);
 }
 
-fn writeAs(path: []const u8, parts: []const []const u8, was: ?u32, out: *Buf) bool {
+fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var rb: [4096]u8 = undefined;
     const real = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &rb);
@@ -2506,7 +2506,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?u32, out: *Buf) bo
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
-    mkdirs(real);
+    mkdirs(real, if (was) |w| w.folders | 0o700 else 0o755);
     const dir = if (slash == 0) "/" else real[0..slash];
     const dfd = sys.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch |e| return errMsg(out, "write", path, e);
     defer sys.close(dfd);
@@ -2527,10 +2527,10 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?u32, out: *Buf) bo
     _ = linux.getrandom(&rnd, rnd.len, 0);
     var tb: [300]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf, std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
-    var fmode: linux.mode_t = was orelse 0o644;
+    var fmode: linux.mode_t = if (was) |w| w.file else 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true }, &st)) == .SUCCESS) fmode = st.mode & 0o7777 & (was orelse 0o7777);
+    if (linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true }, &st)) == .SUCCESS) fmode = st.mode & if (was) |w| w.file else 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
@@ -4284,6 +4284,36 @@ test "missing paths get a did-you-mean: dropped folders, repeated folders, close
     out.reset();
     _ = try run("bash", try std.fmt.bufPrint(&cb, "{{\"command\":\"cat {s}/ph/bench/run-1/bb/x.js\"}}", .{d}), &out);
     try t.expect(std.mem.endsWith(u8, out.items(), try std.fmt.bufPrint(&eb, "[{s}/ph/bench/run-1/bb/x.js does not exist. Did you mean {s}/ph/bench/2026-10-19/runs/run-1/bb/x.js?]", .{ d, d })));
+}
+
+test "undo's writes: a missing file and its folders get the permissions they had, one that is there none it had not" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    for ([_]struct { name: []const u8, there: ?linux.mode_t = null, was: ?undo.Was, mode: u32, folder: u32 }{
+        .{ .name = "w1", .was = .{ .file = 0o600, .folders = 0o700 }, .mode = 0o600, .folder = 0o700 },
+        .{ .name = "w2", .was = .{ .file = 0o400, .folders = 0o500 }, .mode = 0o400, .folder = 0o700 },
+        .{ .name = "w3", .was = null, .mode = 0o644, .folder = 0o755 },
+        .{ .name = "w4", .there = 0o644, .was = .{ .file = 0o600, .folders = 0o700 }, .mode = 0o600, .folder = 0o755 },
+        .{ .name = "w5", .there = 0o600, .was = .{ .file = 0o644, .folders = 0o755 }, .mode = 0o600, .folder = 0o755 },
+    }) |c| {
+        var pb: [200]u8 = undefined;
+        var zb: [200]u8 = undefined;
+        const f = try std.fmt.bufPrint(&pb, "{s}/{s}/in/key", .{ d, c.name });
+        if (c.there) |m| {
+            try t.expect(write(f, &.{"other"}, &out));
+            try t.expectEqual(.SUCCESS, linux.errno(linux.chmod(sys.z(&zb, f), m)));
+        }
+        try t.expect(writeAs(f, &.{"secret"}, c.was, &out));
+        var rb: [16]u8 = undefined;
+        try t.expectEqualStrings("secret", try sys.readFile(f, &rb));
+        for ([_][]const u8{ f, f[0 .. f.len - 4], f[0 .. f.len - 7] }, [_]u32{ c.mode, c.folder, c.folder }) |p, want| {
+            var st: linux.Statx = undefined;
+            try t.expectEqual(.SUCCESS, linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), 0, .{ .MODE = true }, &st)));
+            try t.expectEqual(want, st.mode & 0o7777);
+        }
+    }
 }
 
 test "edit and read on a CRLF file" {
