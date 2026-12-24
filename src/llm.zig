@@ -664,10 +664,14 @@ const Says = struct {
         _ = try src.next();
         var r: ?bool = false;
         while (try src.peekNextTokenType() != .array_end) {
-            if (try src.peekNextTokenType() != .string) {
-                try src.skipValue();
-                r = null;
-                continue;
+            switch (try src.peekNextTokenType()) {
+                .string => {},
+                .object_end, .end_of_document => return error.SyntaxError,
+                else => {
+                    try src.skipValue();
+                    r = null;
+                    continue;
+                },
             }
             const x = (try Str.jsonParse(a, src, o)).v;
             for ([_][]const u8{ "image", "multimodal", "vision" }) |y| {
@@ -1081,6 +1085,9 @@ test "parseModels: whether a model takes images, when the listing says" {
     try std.testing.expectEqual(@as(?bool, null), l[0].vision);
     l = try parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[1,2]}],\"data\":[{\"id\":\"q\"}]}", &ids, &out);
     try std.testing.expectEqual(@as(?bool, null), l[0].vision);
+    try std.testing.expectError(error.Server, parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[\"a\"}],\"data\":[{\"id\":\"q\"}]}", &ids, &out));
+    try std.testing.expectError(error.Server, parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[}],\"data\":[{\"id\":\"q\"}]}", &ids, &out));
+    try std.testing.expectError(error.Server, parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[\"a\"", &ids, &out));
 }
 
 /// The plan's quota, credit or usage limit is spent, read from the error's code or type as a JSON string

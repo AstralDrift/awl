@@ -48,17 +48,36 @@ fn query(ns: [4]u8, name: []const u8) ?[4]u8 {
     var pkt: [512]u8 = undefined;
     var id: [2]u8 = undefined;
     _ = linux.getrandom(&id, 2, 0);
-    const n = buildQuery(&pkt, id, name) orelse return null;
-    const fd: i32 = @intCast(sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0)) catch return null);
+    const q = pkt[0 .. buildQuery(&pkt, id, name) orelse return null];
+    const fd = ask(ns, 53, q) catch return null;
     defer sys.close(fd);
-    var addr = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, 53), .addr = @bitCast(ns) };
-    _ = sys.check(linux.sendto(fd, &pkt, n, 0, @ptrCast(&addr), @sizeOf(linux.sockaddr.in))) catch return null;
-    var p = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-    const ready = sys.check(sys.poll(&p, 1, 2000)) catch return null;
-    if (ready == 0) return null;
+    return reply(fd, q, 2000);
+}
+
+fn ask(ns: [4]u8, port: u16, q: []const u8) sys.Error!sys.fd_t {
+    const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0)));
+    errdefer sys.close(fd);
+    var addr = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, port), .addr = @bitCast(ns) };
+    _ = try sys.check(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.in)));
+    _ = try sys.check(linux.sendto(fd, q.ptr, q.len, 0, null, 0));
+    return fd;
+}
+
+fn reply(fd: sys.fd_t, q: []const u8, ms: u64) ?[4]u8 {
+    const end = sys.nowNs() + ms * std.time.ns_per_ms;
     var rb: [1024]u8 = undefined;
-    const got = sys.check(linux.recvfrom(fd, &rb, rb.len, 0, null, null)) catch return null;
-    return parseAnswer(rb[0..got], id);
+    while (true) {
+        const left = std.math.divCeil(u64, end -| sys.nowNs(), std.time.ns_per_ms) catch unreachable;
+        if (left == 0) return null;
+        var p = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        const ready = sys.check(sys.poll(&p, 1, @intCast(left))) catch return null;
+        if (ready == 0) return null;
+        const got = sys.check(linux.recvfrom(fd, &rb, rb.len, 0, null, null)) catch |e| {
+            if (e == error.Interrupted or sys.last_errno == .AGAIN) continue;
+            return null;
+        };
+        if (answers(rb[0..got], q)) return parseAnswer(rb[0..got], q);
+    }
 }
 
 /// A standard recursive A query for `name`; its length in `pkt`, or null for a bad name.
@@ -76,22 +95,61 @@ pub fn buildQuery(pkt: *[512]u8, id: [2]u8, name: []const u8) ?usize {
     return n + 5;
 }
 
-/// The first A record in a reply to the query `id`, or null (wrong id, error code, no A record).
-pub fn parseAnswer(r: []const u8, id: [2]u8) ?[4]u8 {
-    if (r.len < 12 or r[0] != id[0] or r[1] != id[1] or (r[3] & 0x0f) != 0) return null;
-    const qd = std.mem.readInt(u16, r[4..6], .big);
-    const an = std.mem.readInt(u16, r[6..8], .big);
-    var i: usize = 12;
-    for (0..qd) |_| i = (skipName(r, i) orelse return null) + 4;
-    for (0..an) |_| {
-        i = skipName(r, i) orelse return null;
-        if (i + 10 > r.len) return null;
-        const typ = std.mem.readInt(u16, r[i..][0..2], .big);
-        const len = std.mem.readInt(u16, r[i + 8 ..][0..2], .big);
-        i += 10;
-        if (i + len > r.len) return null;
-        if (typ == 1 and len == 4) return r[i..][0..4].*;
-        i += len;
+fn answers(r: []const u8, q: []const u8) bool {
+    return r.len >= q.len and r[0] == q[0] and r[1] == q[1] and r[2] & 0xf8 == 0x80 and
+        std.mem.eql(u8, r[4..6], q[4..6]) and std.ascii.eqlIgnoreCase(r[12..q.len], q[12..]);
+}
+
+pub fn parseAnswer(r: []const u8, q: []const u8) ?[4]u8 {
+    if (!answers(r, q) or (r[3] & 0x0f) != 0) return null;
+    var want: usize = 12;
+    for (0..9) |_| {
+        var next: ?usize = null;
+        var i = q.len;
+        for (0..std.mem.readInt(u16, r[6..8], .big)) |_| {
+            const owner = i;
+            i = skipName(r, i) orelse return null;
+            if (i + 10 > r.len) return null;
+            const typ = std.mem.readInt(u16, r[i..][0..2], .big);
+            const class = std.mem.readInt(u16, r[i + 2 ..][0..2], .big);
+            const len = std.mem.readInt(u16, r[i + 8 ..][0..2], .big);
+            i += 10;
+            if (i + len > r.len) return null;
+            if (class == 1 and sameName(r, owner, want)) {
+                if (typ == 1 and len == 4) return r[i..][0..4].*;
+                if (typ == 5 and next == null) next = i;
+            }
+            i += len;
+        }
+        want = next orelse return null;
+    }
+    return null;
+}
+
+fn sameName(r: []const u8, a0: usize, b0: usize) bool {
+    var a = a0;
+    var b = b0;
+    for (0..128) |_| {
+        const x = label(r, &a) orelse return false;
+        const y = label(r, &b) orelse return false;
+        if (!std.ascii.eqlIgnoreCase(x, y)) return false;
+        if (x.len == 0) return true;
+    }
+    return false;
+}
+
+fn label(r: []const u8, at: *usize) ?[]const u8 {
+    while (at.* < r.len) {
+        const i = at.*;
+        const c = r[i];
+        if (c < 64) {
+            if (i + 1 + c > r.len) return null;
+            at.* = i + 1 + c;
+            return r[i + 1 ..][0..c];
+        }
+        if (c < 0xc0 or i + 2 > r.len) return null;
+        at.* = std.mem.readInt(u16, r[i..][0..2], .big) & 0x3fff;
+        if (at.* >= i) return null;
     }
     return null;
 }
@@ -128,11 +186,89 @@ test "dns: query layout and answer parsing with a compressed name and a CNAME fi
     i += 14;
     r[i..][0..2].* = .{ 2, 3 };
     i += 2;
-    try std.testing.expectEqualSlices(u8, &.{ 10, 1, 2, 3 }, &parseAnswer(r[0..i], .{ 0xab, 0xcd }).?);
-    try std.testing.expect(parseAnswer(r[0..i], .{ 0xab, 0xce }) == null); // wrong id
+    try std.testing.expectEqualSlices(u8, &.{ 10, 1, 2, 3 }, &parseAnswer(r[0..i], pkt[0..n]).?);
+    pkt[1] = 0xce;
+    try std.testing.expect(parseAnswer(r[0..i], pkt[0..n]) == null); // wrong id
+    pkt[1] = 0xcd;
     r[3] = 0x83; // NXDOMAIN
-    try std.testing.expect(parseAnswer(r[0..i], .{ 0xab, 0xcd }) == null);
+    try std.testing.expect(parseAnswer(r[0..i], pkt[0..n]) == null);
     try std.testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, &fromHosts("# c\n127.0.0.1 localhost Awl-Host # x\n::1 ip6\n", "awl-host").?);
     try std.testing.expect(fromHosts("127.0.0.1 localhost\n", "other") == null);
     try std.testing.expect(parseIp("1.2.3") == null and parseIp("1.2.3.4").?[3] == 4);
+}
+
+test "dns: a reply to another question, for another name or with a name that loops is refused" {
+    const t = std.testing;
+    var pkt: [512]u8 = undefined;
+    const q = pkt[0..buildQuery(&pkt, .{ 7, 8 }, "api.example.com").?];
+    var r: [256]u8 = undefined;
+    const reply_to = struct {
+        fn f(out: *[256]u8, question: []const u8, n: u8, rest: []const u8) []u8 {
+            @memcpy(out[0..question.len], question);
+            out[2..12].* = .{ 0x81, 0x80, 0, 1, 0, n, 0, 0, 0, 0 };
+            @memcpy(out[question.len..][0..rest.len], rest);
+            return out[0 .. question.len + rest.len];
+        }
+    }.f;
+    const a = [_]u8{ 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 0, 1 };
+    const good = reply_to(&r, q, 1, "\xc0\x0c" ++ a);
+    try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &parseAnswer(good, q).?);
+    r[13] = 'A';
+    try t.expect(parseAnswer(good, q) != null);
+    r[2] = 0x01;
+    try t.expect(parseAnswer(good, q) == null);
+    for (0..good.len) |n| try t.expect(parseAnswer(good[0..n], q) == null);
+    var other: [512]u8 = undefined;
+    const q2 = other[0..buildQuery(&other, .{ 7, 8 }, "api.example.net").?];
+    try t.expect(parseAnswer(reply_to(&r, q2, 1, "\xc0\x0c" ++ a), q) == null);
+    try t.expect(parseAnswer(reply_to(&r, q, 1, "\x04evil\x00" ++ a), q) == null);
+    try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &parseAnswer(reply_to(&r, q, 2, "\xc0\x0c" ++ "\x00\x05\x00\x01\x00\x00\x00\x3c\x00\x04\x01x\xc0\x10" ++ "\x01x\x07example\x03com\x00" ++ a), q).?);
+    try t.expect(parseAnswer(reply_to(&r, q, 1, "\xc0\x0c" ++ "\x00\x05\x00\x01\x00\x00\x00\x3c\x00\x02\xc0\x0c"), q) == null);
+    const at: u8 = @intCast(q.len);
+    try t.expect(parseAnswer(reply_to(&r, q, 1, &[_]u8{ 0xc0, at } ++ a), q) == null);
+    try t.expect(parseAnswer(reply_to(&r, q, 1, &[_]u8{ 3, 'a', 'p', 'i', 0xc0, at } ++ a), q) == null);
+}
+
+test "dns: replies from elsewhere and to another query are passed over until the right one or the time limit" {
+    const t = std.testing;
+    const sock = struct {
+        fn f(at: *linux.sockaddr.in) !sys.fd_t {
+            const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0)));
+            at.* = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+            var len: u32 = @sizeOf(linux.sockaddr.in);
+            _ = try sys.check(linux.bind(fd, @ptrCast(at), len));
+            _ = try sys.check(linux.getsockname(fd, @ptrCast(at), &len));
+            return fd;
+        }
+    }.f;
+    var server_at: linux.sockaddr.in = undefined;
+    var other_at: linux.sockaddr.in = undefined;
+    const server = try sock(&server_at);
+    defer sys.close(server);
+    const other = try sock(&other_at);
+    defer sys.close(other);
+    var pkt: [512]u8 = undefined;
+    const q = pkt[0..buildQuery(&pkt, .{ 7, 8 }, "api.example.com").?];
+    const fd = try ask(.{ 127, 0, 0, 1 }, std.mem.bigToNative(u16, server_at.port), q);
+    defer sys.close(fd);
+    var got: [512]u8 = undefined;
+    var to: linux.sockaddr.in = undefined;
+    var to_len: u32 = @sizeOf(linux.sockaddr.in);
+    try t.expectEqual(q.len, try sys.check(linux.recvfrom(server, &got, got.len, 0, @ptrCast(&to), &to_len)));
+    var r: [256]u8 = undefined;
+    @memcpy(r[0..q.len], q);
+    r[2..12].* = .{ 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0 };
+    r[q.len..][0..16].* = .{ 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 6, 6, 6 };
+    const n = q.len + 16;
+    _ = try sys.check(linux.sendto(other, &r, n, 0, @ptrCast(&to), to_len));
+    r[1] = 9;
+    _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
+    r[1] = 8;
+    r[13] = 'x';
+    _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
+    r[13] = 'a';
+    try t.expect(reply(fd, q, 50) == null);
+    r[n - 1] = 1;
+    _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
+    try t.expectEqualSlices(u8, &.{ 10, 6, 6, 1 }, &reply(fd, q, 2000).?);
 }

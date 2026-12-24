@@ -106,6 +106,16 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A malformed list in an MCP server's answer no longer ends awl.
 - A subagent that could not start leaves no empty session file.
 - An MCP server stopped as it starts gets SIGTERM like any other, not SIGKILL a second later.
+- A DNS reply counts only when it comes from the server that was asked and answers the question.
+- A CA file whose certificates have all expired is said to be no CA bundle.
+- A model listing with a broken list in it is refused as broken JSON.
+- A session's first line stays readable JSON for a very long model name or folder.
+- The session view a resume writes is the same as the one written live.
+- A title made from a prompt that starts with spaces keeps its end.
+- What an agent is doing, and a title, never end in half a character.
+- Sessions of a folder with a path over 300 bytes are listed for it.
+- A message for a background agent whose inbox is full is refused, not cut; one that finished is told once, past 256 too.
+- Token counts and windows too large to be real no longer wrap a limit or a budget.
 
 ## v0.6.0 (2026-12-23)
 

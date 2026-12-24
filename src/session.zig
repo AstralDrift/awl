@@ -33,20 +33,24 @@ pub fn mkdirs(p: []const u8) void {
 
 pub var cwd_b: [4096]u8 = undefined;
 pub var start_cwd: []const u8 = ".";
-pub var meta_b: [8192]u8 = undefined;
+pub var meta_b: [32768]u8 = undefined;
 pub var start_meta: []const u8 = "";
 
 /// The meta line (line 1) of the session files this process starts: awl's version, the model, the
 /// working directory. `cwd` stays last: `describe` matches the line's end. Set at startup and again
 /// when /model switches, so a later /new names the model in use.
 pub fn setMeta(model: []const u8, cwd: []const u8) void {
-    var w = Buf.init(8192);
+    var w = Buf.init((model.len + cwd.len) * 6 + 128);
     defer w.free();
-    w.add("{\"awl\":\"" ++ @import("build_options").version ++ "\",\"model\":");
-    bufm.str(&w, model);
-    w.add(",\"cwd\":");
-    bufm.str(&w, cwd);
-    w.byte('}');
+    for ([_][]const u8{ model, "" }) |name| {
+        w.reset();
+        w.add("{\"awl\":\"" ++ @import("build_options").version ++ "\",\"model\":");
+        bufm.str(&w, name);
+        w.add(",\"cwd\":");
+        bufm.str(&w, cwd);
+        w.byte('}');
+        if (w.len <= meta_b.len) break;
+    }
     const k = @min(w.len, meta_b.len);
     @memcpy(meta_b[0..k], w.items()[0..k]);
     start_meta = meta_b[0..k];
@@ -181,10 +185,10 @@ pub fn newFile(buf: []u8, out: *[]const u8) ?sys.fd_t {
 
 /// A new subagent session file whose meta line names `parent`; its path in `buf`.
 pub fn newChild(buf: []u8, parent: []const u8) ?[]const u8 {
+    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse return null;
     var p: []const u8 = "";
     const f = newFile(buf, &p) orelse return null;
     defer sys.close(f);
-    const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse return null;
     var w = Buf.init(start_meta.len + parent.len * 6 + 32);
     defer w.free();
     w.add(start_meta[0..k]);
@@ -276,7 +280,8 @@ fn field(line: []const u8, key: []const u8) u64 {
     const k = std.mem.indexOf(u8, line, key) orelse return 0;
     var e = k + key.len;
     while (e < line.len and std.ascii.isDigit(line[e])) e += 1;
-    return std.fmt.parseInt(u64, line[k + key.len .. e], 10) catch 0;
+    const n = std.fmt.parseInt(u64, line[k + key.len .. e], 10) catch |x| if (x == error.Overflow) @as(u64, std.math.maxInt(u32)) else 0;
+    return @min(n, std.math.maxInt(u32));
 }
 
 /// Lines in the session file: the next record is line `lines + 1`. A line's number never
@@ -441,7 +446,7 @@ fn totalArgs(calls: []const Call) usize {
 /// "name args" on one line, cut to fit `out` on a UTF-8 boundary.
 fn callLine(c: Call, out: []u8) []const u8 {
     var n: usize = 0;
-    for ([_][]const u8{ c.name, " ", c.args }) |part| for (part) |ch| {
+    for ([_][]const u8{ c.name, if (c.args.len > 0) " " else "", c.args }) |part| for (part) |ch| {
         if (n == out.len) break;
         out[n] = if (ch == '\n' or ch == '\r') ' ' else ch;
         n += 1;
@@ -1196,4 +1201,71 @@ test "isChild: a subagent of this conversation, named by any path to it, or afte
     keep(&made[n], &made_n[n], path);
     n += 1;
     try std.testing.expect(!isChild(child, path));
+}
+
+test "the first line stays whole JSON for any folder and any model name" {
+    const saved = .{ start_cwd, start_meta };
+    defer {
+        start_meta = saved[1];
+        start_cwd = saved[0];
+    }
+    const cwd = "/" ++ "\x01" ** 4000;
+    for ([_][]const u8{ "m", "m" ** 40_000 }) |model| {
+        setMeta(model, cwd);
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const M = struct { model: Str, cwd: Str };
+        const m = try std.json.parseFromSliceLeaky(M, arena.allocator(), start_meta, .{ .ignore_unknown_fields = true });
+        try std.testing.expectEqualStrings(cwd, m.cwd.v);
+        try std.testing.expectEqualStrings(if (model.len == 1) "m" else "", m.model.v);
+    }
+}
+
+test "newChild: without a first line to copy no file is made" {
+    const saved = .{ sys.envp, start_meta };
+    defer {
+        sys.envp = saved[0];
+        start_meta = saved[1];
+    }
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-nochild-{d}", .{linux.getpid()});
+    defer {
+        var zb: [128]u8 = undefined;
+        var pb: [128]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    start_meta = "{\"awl\":\"0.6.0\"}";
+    var cb: [512]u8 = undefined;
+    try std.testing.expect(newChild(&cb, "/p.jsonl") == null);
+    var lb: [512]u8 = undefined;
+    try std.testing.expect(latest(&lb) == null);
+}
+
+test "view: a call whose arguments are in its name, or that has none, ends without a space" {
+    var b: [320]u8 = undefined;
+    try std.testing.expectEqualStrings("todo {}", callLine(.{ .name = "todo {}", .args = "" }, &b));
+    var p = Parser.init();
+    defer p.deinit();
+    _ = p.msg("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"todo\",\"arguments\":\"{}\"}}]}").?;
+    const m = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"x\"}").?;
+    try std.testing.expectEqualStrings(callLine(.{ .name = "todo", .args = "{}" }, &b), "todo {}");
+    try std.testing.expectEqualStrings("todo {}", callLine(m.of.?, &b));
+}
+
+test "usageSince: a count too large for any model adds up to more, never to less" {
+    var pb: [64]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "/tmp/awl-usage-{d}.jsonl", .{linux.getpid()});
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o600);
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    try sys.writeAll(f, "{\"awl\":\"request\",\"in\":18446744073709551615,\"out\":99999999999999999999999}\n" ++
+        "{\"awl\":\"request\",\"in\":5,\"out\":7}\n");
+    sys.close(f);
+    const u = usageSince(p, 0);
+    const most = std.math.maxInt(u32);
+    try std.testing.expectEqual(@as(u64, most + 5), u.in);
+    try std.testing.expectEqual(@as(u64, most + 7), u.out);
 }
