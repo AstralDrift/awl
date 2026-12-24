@@ -1166,10 +1166,10 @@ fn frameNow() void {
         var i: usize = 0;
         while (it.next()) |r| : (i += 1) {
             if (i < skip) continue;
-            o.add(if (rows > 0) "\r\n" else "");
+            const old = if (same) was.next() else null;
+            if (rows > 0) o.add(if (old != null) "\r\x1b[B" else "\r\n");
             const ends = std.mem.endsWith(u8, r, "0m");
             const own = ends or std.mem.indexOfScalar(u8, r, 0x1b) == null;
-            const old = if (same) was.next() else null;
             if (!closed or !own or old == null or it.peek() == null or !std.mem.eql(u8, r, old.?)) {
                 o.add("\x1b[K");
                 o.add(r);
