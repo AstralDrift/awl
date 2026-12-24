@@ -74,6 +74,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `AWL_KEY_CMD`: the limit of a minute and Ctrl-C hold until the command has ended, also when it closed its output.
 - A table of mounts too large to read no longer holds awl up: the sandbox is refused.
 - A malformed list in an MCP server's answer no longer ends awl.
+- A subagent that could not start leaves no empty session file.
 
 ## v0.6.0 (2026-12-23)
 

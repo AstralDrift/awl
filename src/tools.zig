@@ -1138,6 +1138,11 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         return null;
     }).len;
     const file = s.file_b[0..s.file_n];
+    var started = false;
+    defer if (!started and cmd == null and sess == null) {
+        var ub: [513]u8 = undefined;
+        _ = linux.unlink(sys.z(&ub, file));
+    };
     var cb: [4200]u8 = undefined;
     const cmd_z: [:0]const u8 = if (cmd) |c| std.fmt.bufPrintZ(&cb, "{s}", .{c}) catch {
         out.add("not run: AWL_ADVISOR_CMD is too long");
@@ -1219,6 +1224,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     s.pid = @intCast(pid_rc);
     s.fd = p[0];
     @import("agent.zig").granted += s.share;
+    started = true;
     return s;
 }
 
@@ -5087,6 +5093,33 @@ test "fork fails: a command and a background job leave no pipe open" {
     var pb: [64]u8 = undefined;
     _ = linux.unlink(try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), seq + 1 }));
     try t.expectEqual(before, try openFds());
+}
+test "fork fails: a subagent that did not start leaves no session file" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var eb: [96]u8 = undefined;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    sys.envp = &.{(try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}/state", .{d})).ptr};
+    const meta = session.start_meta;
+    defer session.start_meta = meta;
+    session.start_meta = "{\"v\":1,\"cwd\":\"/\"}";
+    var fb: [4096]u8 = undefined;
+    const made = session.newChild(&fb, "x") orelse return error.TestUnexpectedResult;
+    var pb: [600]u8 = undefined;
+    const old = try noForks();
+    defer _ = linux.setrlimit(.NPROC, &old);
+    try t.expect(startSub("{}", "a task", made, &out, false, 1) == null);
+    try t.expect(sys.exists(made));
+    _ = linux.unlink(sys.z(&pb, made));
+    const dir = std.fs.path.dirname(made).?;
+    _ = linux.rmdir(sys.z(&pb, dir));
+    try t.expect(!sys.exists(dir));
+    try t.expect(startSub("{}", "a task", null, &out, false, 1) == null);
+    try t.expect(std.mem.endsWith(u8, out.items(), "not run: fork failed"));
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.rmdir(sys.z(&pb, dir))));
 }
 test "spawn: a drainer does not keep awl's own output open after awl dies" {
     var pp: [2]i32 = undefined;
