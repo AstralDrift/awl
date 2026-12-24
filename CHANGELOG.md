@@ -67,6 +67,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 - When `AWL_KEY_CMD` fails to renew the key, the key in use stays as it was.
 - A sandbox that had to be started again, as a file changed meanwhile, leaves no process and no open file behind.
+- Credentials are withheld in the short command or prompt that a notice about a background job or agent quotes.
 
 ## v0.6.0 (2026-12-23)
 
