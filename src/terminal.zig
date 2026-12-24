@@ -152,14 +152,14 @@ pub fn read(dst: []u8) usize {
         if (held.len == 0) break;
         look.lone_esc = false;
         kept -= 1;
-        held_at -= 1;
+        putBack("\x1b");
     }
     if (kept > 0) return kept;
     dst[0] = 0;
     return 1;
 }
 
-const esc_ms = 50;
+const esc_ms = 30;
 
 fn part(dst: []u8) usize {
     const n = @min(dst.len - look.part_max, held.len - held_at);
@@ -309,4 +309,36 @@ test "terminal: keys put back come first, and Ctrl-C drops what was typed before
         dropTyped();
         try t.expectEqualStrings(c[1], held.items());
     }
+}
+
+test "terminal: an ESC held at the end of a full read is given with what comes next" {
+    const t = std.testing;
+    const was = .{ tty, ours, look.cursor_asks, sorter, look.graphics_waits };
+    var p: [2]i32 = undefined;
+    _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true, .NONBLOCK = true }));
+    defer {
+        for (p) |f| sys.close(f);
+        tty = was[0];
+        ours = was[1];
+        look.cursor_asks = was[2];
+        sorter = was[3];
+        look.graphics_waits = was[4];
+        look.lone_esc = false;
+        empty();
+    }
+    tty = p[0];
+    ours = true;
+    sorter = .{};
+    log = struct {
+        fn f(_: []const u8) void {}
+    }.f;
+    _ = look.cursorQuestion();
+    look.pictureSent();
+    var b: [look.part_max + 8]u8 = undefined;
+    held.add("\x1b_");
+    try t.expectEqualStrings("\x00", b[0..read(&b)]);
+    held.add("ccccccc\x1b");
+    try sys.writeAll(p[1], "[Cz");
+    try t.expectEqualStrings("\x1b_ccccccc", b[0..read(&b)]);
+    try t.expectEqualStrings("\x1b[Cz", b[0..read(&b)]);
 }
