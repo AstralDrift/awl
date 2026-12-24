@@ -955,6 +955,10 @@ fn inTmux() bool {
     return std.mem.eql(u8, sys.getenv("TERM_PROGRAM") orelse "", "tmux") or std.mem.startsWith(u8, sys.getenv("TERM") orelse "", "tmux");
 }
 
+fn cutsFrames() bool {
+    return inTmux() or sys.getenv("XTERM_VERSION") != null or std.mem.startsWith(u8, sys.getenv("TERM") orelse "", "screen");
+}
+
 fn liveTop(b: *Buf, up: usize, cols: usize) void {
     if (up == 0 or live_size[1] == cols or !inTmux()) return upBy(b, up);
     b.byte('\r');
@@ -1006,6 +1010,8 @@ pub fn clearUp(b: *Buf, up: usize) void {
 
 pub fn takeDownIn(b: *Buf) void {
     if (!live) return;
+    const mine = sys.holdSize();
+    defer sys.letSize(mine);
     const cols: usize = sys.termCols();
     const up = liveUp(cols);
     liveTop(b, up, cols);
@@ -1065,6 +1071,13 @@ fn later() void {
     sys.settle_at = @max(last_frame + frame_ms * std.time.ns_per_ms, sys.nowNs() + 1);
 }
 
+pub fn redrawAll() void {
+    if (!live or !zoned()) return;
+    zone_size = .{ 0, 0 };
+    zone_was.truncate(0);
+    later();
+}
+
 const resize_ns = 300 * std.time.ns_per_ms;
 var window = [2]usize{ 0, 0 };
 var window_at: u64 = 0;
@@ -1083,6 +1096,8 @@ pub fn cursorDue() bool {
 }
 
 fn frame() void {
+    const mine = sys.holdSize();
+    defer sys.letSize(mine);
     const now = sys.nowNs();
     const size = [2]usize{ sys.termRows(), sys.termCols() };
     if (window[1] > 0 and !std.meta.eql(size, window)) {
@@ -1103,6 +1118,8 @@ fn frame() void {
 }
 
 fn frameNow() void {
+    const mine = sys.holdSize();
+    defer sys.letSize(mine);
     stash(sys.stdout);
     if (sys.settle == &frame) sys.settle_at = 0;
     draft_changed = false;
@@ -1144,6 +1161,14 @@ fn frameNow() void {
         zone_was.add(zone.items());
     }
     const up = if (live) liveUp(w + 1) else 0;
+    const skip = if (busy) (std.mem.count(u8, zone.items(), "\n") + 1) -| @max(h -| 1, 1) else 0;
+    const same = busy and done == 0 and up > 0 and skip == 0 and std.meta.eql(zone_size, .{ h, w });
+    const whole = same and !cutsFrames();
+    const below = if (whole) std.mem.count(u8, zone_was.items(), "\n") -| live_cur else 0;
+    if (below > 0) {
+        for (0..below) |_| o.byte('\n');
+        o.print("\x1b[{d}A", .{below});
+    }
     if (done > 0 or !busy) {
         liveTop(o, up, w + 1);
         if (live) clearDown(o, up);
@@ -1158,18 +1183,16 @@ fn frameNow() void {
         o.add("\x1b[0m\x1b[?7l");
         var rows: usize = 0;
         it = std.mem.splitScalar(u8, zone.items(), '\n');
-        const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| @max(h -| 1, 1);
-        const same = done == 0 and up > 0 and skip == 0 and std.meta.eql(zone_size, .{ h, w });
         var was = std.mem.splitScalar(u8, zone_was.items(), '\n');
         zone_size = if (skip == 0) .{ h, w } else .{ 0, 0 };
         var closed = true;
         var i: usize = 0;
         while (it.next()) |r| : (i += 1) {
             if (i < skip) continue;
-            o.add(if (rows > 0) "\r\n" else "");
+            const old = if (same) was.next() else null;
+            if (rows > 0) o.add(if (whole and old != null) "\r\x1b[B" else "\r\n");
             const ends = std.mem.endsWith(u8, r, "0m");
             const own = ends or std.mem.indexOfScalar(u8, r, 0x1b) == null;
-            const old = if (same) was.next() else null;
             if (!closed or !own or old == null or it.peek() == null or !std.mem.eql(u8, r, old.?)) {
                 o.add("\x1b[K");
                 o.add(r);

@@ -71,7 +71,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   in changes too, and a change of line endings shows as one.
 - A change that swaps one key for another is counted and said, the key still masked; so is one of only spaces and tabs or line ends.
 - What awl says of a call and of a background job comes from what awl knows, never from text in an output.
-- A window that changes size while awl works loses nothing that was printed; in tmux at most one old copy of a question or of the live rows can stay above the new one.
+- A window that changes size while awl works keeps what was printed; in tmux at most one old copy of a question or of the live rows can stay above the new one.
+  Two cases are left, both when the size changes just as awl draws: the last printed lines can go when the window gets
+  narrower, or so short that the live rows do not fit; and an old state line can stay in the scrollback then.
 - A question's title says "this command line" or "this script of N lines", and counts no commands. A result shows the output's
   last line as it is (`-5`, not `5`), and awl's own notes are not counted as output. `&` marks a command that ran into its time limit and goes on.
 - A background command leaves a row when it starts and one when it ends, a subagent one row with its answer
@@ -79,7 +81,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
-- Muse Glimmer 1.5 gets a profile after Meta's documented advice: its own system prompt and effort `high`, `low`
+- Muse Glimmer 1.5 gets a profile after Meta's documented advice: effort `high`, `low`
   where awl asks for no thinking. An effort it does not know (`minimal`, `none`) becomes `high`, said in one line;
   awl never stops for one. `AWL_PROFILE=off` turns the profile off; other models get what they had
   ([using.md](docs/using.md#muse-glimmer-15), #259).

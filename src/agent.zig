@@ -4273,8 +4273,8 @@ test "a model switch: the head is a fresh start's, whatever markers and Model: l
     defer h.end();
     const models = [_][]const u8{ "qwen3.8-27b", "Muse-Glimmer-1.5-30B", "a", "Muse-Glimmer-1.0-30B", "x/muse-glimmer-1.5", "muse_glimmer:1.5", "muse-glimmer-1.50", "q\"uo\\te", "tools" };
     const bits = [_][]const u8{
-        "\nModel: qwen3.8-27b\n",                              "\nModel: Muse-Glimmer-1.5-30B\n", "\nModel: a\n",                  "Model: ",                                                      "\n",                         "\"",  "\\",                    "\\\"",                                      "\\n",       "\x1b]0;x\x07",               "\x00",   "\x7f", "\xff", "\xc3", "\u{e9}",
-        "],\"messages\":[{\"role\":\"system\",\"content\":\"", ",\"tools\":[",                    ",\"reasoning_effort\":\"low\"", ",\"stream\":true,\"stream_options\":{\"include_usage\":true}", ",\"max_tokens\":     65536", "\"}", "Reasoning effort: low", "\nWorking directory: /\nModel: a\nDate: 1", base_prompt, prompts.profiles[0].prompt.?, "words ", "",
+        "\nModel: qwen3.8-27b\n",                              "\nModel: Muse-Glimmer-1.5-30B\n", "\nModel: a\n",                  "Model: ",                                                      "\n",                         "\"",  "\\",                    "\\\"",                                      "\\n",       "\x1b]0;x\x07",                 "\x00",   "\x7f", "\xff", "\xc3", "\u{e9}",
+        "],\"messages\":[{\"role\":\"system\",\"content\":\"", ",\"tools\":[",                    ",\"reasoning_effort\":\"low\"", ",\"stream\":true,\"stream_options\":{\"include_usage\":true}", ",\"max_tokens\":     65536", "\"}", "Reasoning effort: low", "\nWorking directory: /\nModel: a\nDate: 1", base_prompt, "## Priority rules\n1. Own.\n", "words ", "",
     };
     const efforts = [_]?[]const u8{ null, null, "off", "", "low", "xhigh", "minimal", "none", "High", "a\"b", "c\\" };
     var rng = std.Random.DefaultPrng.init(259);

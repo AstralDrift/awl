@@ -516,13 +516,11 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
 A model whose id contains `muse-glimmer-1.5` (case ignored, `_` or `:` as good as `-`; not `1.50`) gets a profile that
 follows Meta's advice in its [prompting guide](https://dev.meta.ai/docs/muse-glimmer/prompting) and [recommended
 settings](https://dev.meta.ai/docs/muse-glimmer/settings). Muse Glimmer 1.0 does not: it has another chat format and
-other effort names. How the profile does on real tasks has not been measured yet.
+other effort names.
 
-- **System prompt.** Meta advises a role, an objective, priority rules, the output format and when to stop, with the
-  rules that must always hold first. awl's prompt for Glimmer has that outline. It tells the model to run what can be
-  run before it calls the task done, to stop when each requirement has been checked once, to stay within the limits
-  you set, and to name a requirement that cannot be met or checked within them. It does not ask for short reasoning,
-  as the shared prompt does, because the effort decides that. A `SYSTEM.md` or `AWL_SYSTEM` of yours replaces it.
+- **System prompt: the shared one.** Meta advises an outline: a role, an objective, priority rules, the output format and
+  when to stop. On 7 coding tasks run twice each, a prompt of awl's with that outline solved as many as the shared prompt
+  (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one.
 - **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
   then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
   (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as
@@ -536,7 +534,7 @@ other effort names. How the profile does on real tasks has not been measured yet
 - **Sampling is left to the server.** Meta's temperature 1.0, top_p 0.95 and top_k 64 come with the checkpoints and
   GGUF files, so a server uses them when a request names none, and awl names none.
 
-`AWL_PROFILE=off` sends what a model without a profile gets: the shared prompt, effort `medium`, any effort you name.
+`AWL_PROFILE=off` sends what a model without a profile gets: effort `medium`, any effort you name.
 Together with `AWL_REASONING`, which changes the effort alone, that is enough to compare the two. A file in
 `AWL_PROFILE` takes the profile's place, so the effort is `medium` again, and one you name goes out as written.
 
