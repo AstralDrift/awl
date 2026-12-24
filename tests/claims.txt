@@ -28,6 +28,15 @@ tests/sandbox_abi.py | ESCAPED-abi | the keyring calls, io_uring, socket(AF_VSOC
 tests/sandbox_abi.py | BROKEN-abi | other 32-bit calls still work in the sandbox (a 32-bit getpid and socket(AF_UNIX))
 tests/sandbox.sh | ESCAPED-holder | the sandbox's own long-lived processes (its init and the holder) carry the filter too
 tests/sandbox.sh | ESCAPED-uring | io_uring fails with EPERM in commands
+tests/sandbox.sh | ESCAPED-abstract, AWL_SANDBOX_NET=on | with AWL_SANDBOX_NET=on commands can neither connect nor send to the host's abstract Unix sockets, on a kernel with the Landlock scope
+tests/sandbox.sh | ESCAPED-abstract, network: true | nor can one command with network: true
+tests/sandbox.sh | ESCAPED-abstract, plan mode | nor a plan-mode command with AWL_SANDBOX_NET=on
+tests/sandbox.sh | INSIDE-abstract | commands and background jobs of one sandbox reach each other's abstract sockets
+tests/sandbox.sh | a kernel without the scope: commands run as before | without the Landlock scope commands run, the host's abstract sockets stay reachable with the network on, and awl says so once
+tests/sandbox.sh | with the network off the network namespace alone hides them | with no network no abstract socket of the host is reachable, whatever the kernel
+tests/sandbox.sh | still reaches them (AWL_ADVISOR_CMD) | what awl starts outside the sandbox is not under the scope: AWL_ADVISOR_CMD
+tests/tui.py | def abstract_sockets | nor are an MCP server, the clipboard's tool and a !command
+tests/docker.sh | the host's abstract Unix sockets are not in the container's network | with AWL_SANDBOX=docker and the network on no abstract socket of the host is reachable
 tests/sandbox.sh | ESCAPED-vsock | commands cannot make an AF_VSOCK socket, so an offline command cannot reach host vsock listeners
 tests/sandbox.sh | INSIDE-noprivs | commands hold no capability and cannot gain one (no_new_privs), as root too (CI platforms job, nightly)
 tests/sandbox.sh | ESCAPED-env | only allowlisted environment variables reach commands

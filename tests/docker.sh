@@ -77,6 +77,15 @@ rm -f /tmp/awl-test-marker-$$
 grep -qx 65536 <<<"$got" && grep -qx 64 <<<"$got" && grep -qx 536870912 <<<"$got" && grep -Eqx '50000( 100000)?' <<<"$got" && ok "AWL_SANDBOX_MEMORY, _PIDS, _FILE_SIZE, _CPUS" || bad "settings" "$got"
 grep -qx 0 <<<"$got" && grep -qx 65536 <<<"$got" && ok "AWL_SANDBOX_TMP: a private /tmp of that size" || bad "tmp" "$got"
 [ "$(grep -v "^\[time" <<<"$got" | tail -1)" = 1 ] && ok "AWL_SANDBOX_NET=on: a network (Docker's bridge)" || bad "net" "$got"
+# whose namespace has none of the host's abstract Unix sockets
+AB=awl-docker-$$
+python3 "$HERE/abstract.py" listen "$AB" &
+ABP=$!
+for _ in $(seq 100); do grep -q "@$AB-d$" /proc/net/unix && break; sleep 0.05; done
+CALLS=$(bash_call 'perl -MSocket -e '"'"'socket(S, AF_UNIX, SOCK_STREAM, 0); print connect(S, pack("Sa*", AF_UNIX, "\0'"$AB"'")) ? "abstract open\n" : "abstract: $!\n"'"'")
+got=$(tool_run AWL_SANDBOX_NET=on)
+[ "$(python3 "$HERE/abstract.py" try host "$AB")" = "host open open" ] && grep -qx 'abstract: Connection refused' <<<"$got" && ! grep -q 'abstract Unix sockets' "$W/out" && ok "AWL_SANDBOX_NET=on: the host's abstract Unix sockets are not in the container's network, and no note" || bad "abstract sockets" "$got $(cat "$W/out")"
+kill $ABP; wait $ABP 2>/dev/null
 
 # 3. The host's /tmp by default (as the bubblewrap sandbox): a job's log is there for both.
 CALLS=$(bash_call 'echo shared >/tmp/awl-docker-test-'$$'; echo done')

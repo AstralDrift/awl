@@ -434,6 +434,52 @@ grep -q INSIDE-ran <<<"$got" && ! grep -q 'ESCAPED-metaconnect\|ESCAPED-ipv6' <<
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hostsock <<<"$got" && ok "host service sockets are hidden ($n_socks of the named ones present on this host; $n_run under /run that this user can connect to)" || bad "host service sockets" "$got"
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED-hardlink <<<"$got" && [ "$(cat "$H2/.bashrc_probe")" = keep ] && [ "$(cat "$P6/userlink")" = replaced ] && ok "no hard link out of the project; write replaces a linked name, not the file behind it" || bad "hard links" "$(cat "$H2/.bashrc_probe"); $got"
 
+# The host's abstract Unix sockets (an X server's @/tmp/.X11-unix/X0, a D-Bus): no files, so no mask hides them, and
+# a command with the network is in their namespace. Landlock's scope refuses them (EPERM) and leaves what the
+# session's own commands made; a kernel without the scope runs the commands and says it once.
+PA=$W/abstract
+mkdir -p "$PA"
+git -C "$PA" init -q
+cp "$HERE/abstract.py" "$PA/a.py"
+AB=awl-abstract-$$
+python3 "$HERE/abstract.py" listen "$AB-host" &
+ABP=$!
+for _ in $(seq 100); do grep -q "@$AB-host-d$" /proc/net/unix && break; sleep 0.05; done
+[ "$(python3 "$HERE/abstract.py" try here "$AB-host")" = "here open open" ] || bad "the host's abstract sockets" "not there: the checks below prove nothing"
+ab_run() { tool_run "$PA" "$@" HOME="$H2" XDG_STATE_HOME="$W/state2"; }
+ab_note="awl cannot close the host's abstract Unix sockets"
+up() { echo "for _ in \$(seq 100); do grep -q '@$1-d\$' /proc/net/unix && break; sleep 0.05; done"; }
+try="python3 a.py try host $AB-host"
+job='{"name":"bash","arguments":{"command":"python3 a.py listen '$AB'-job","background":true}}'
+own="$(up "$AB-job"); python3 a.py try job $AB-job; python3 a.py listen $AB-same & $(up "$AB-same"); python3 a.py try same $AB-same; kill %1; (setsid python3 a.py listen $AB-left >/dev/null 2>&1 &); $(up "$AB-left")"
+if python3 "$HERE/abstract.py" kernel; then
+  got=$(ab_run "$(bash_call "$try"),$job,$(bash_call "$own"),$(bash_call "python3 a.py try left $AB-left; $try; kill -- -\$(ps -eo pgid=,args= | awk '/listen $AB-job/{print \$1; exit}')")" AWL_SANDBOX_NET=on)
+  [ "$(grep -c '^host refused refused$' <<<"$got")" = 2 ] && ok "with the network on, commands cannot reach the host's abstract sockets" || bad "ESCAPED-abstract, AWL_SANDBOX_NET=on" "$got"
+  grep -qx 'job open open' <<<"$got" && grep -qx 'same open open' <<<"$got" && grep -qx 'left open open' <<<"$got" && ok "INSIDE-abstract: a command reaches the abstract sockets of its own, of a background job and of an earlier command" || bad "abstract sockets of the session" "$got"
+  ! grep -q "$ab_note" "$W/terr" && ok "a kernel with the scope: no note about abstract sockets" || bad "note about abstract sockets" "$(cat "$W/terr")"
+  got=$(ab_run "{\"name\":\"bash\",\"arguments\":{\"command\":\"$try; python3 a.py listen $AB-once & sleep 1; python3 a.py try once $AB-once; kill %1; curl -s --max-time 3 -o /dev/null http://127.0.0.1:\$(cat '$W/tport')/v1/models && echo INSIDE-oncenet\",\"network\":true}}" AWL_MODE=full)
+  grep -qx 'host refused refused' <<<"$got" && grep -qx 'once open open' <<<"$got" && grep -q INSIDE-oncenet <<<"$got" && ok "one command with network: true cannot reach the host's abstract sockets, and has the network" || bad "ESCAPED-abstract, network: true" "$got"
+  got=$(ab_run "$(bash_call "$try")" AWL_MODE=plan AWL_SANDBOX_NET=on)
+  grep -qx 'host refused refused' <<<"$got" && ok "nor a plan-mode command with AWL_SANDBOX_NET=on" || bad "ESCAPED-abstract, plan mode" "$got"
+  got=$(ab_run "$(bash_call "$try"),{\"name\":\"advisor\",\"arguments\":{\"question\":\"q\"}}" AWL_SANDBOX_NET=on AWL_ADVISOR_CMD="python3 '$HERE/abstract.py' try advisor $AB-host")
+  grep -qx 'host refused refused' <<<"$got" && grep -q 'advisor open open' <<<"$got" && ok "a program awl starts outside the sandbox after such a command still reaches them (AWL_ADVISOR_CMD)" || bad "abstract sockets outside the sandbox" "$got"
+  if [ $nest = 1 ]; then
+    printf '#!/bin/sh\nexec bwrap --dev-bind / / --unshare-user %s "$@"\n' "$AWL" >"$W/nested-awl"
+    chmod +x "$W/nested-awl"
+    got=$(AWL=$W/nested-awl ab_run "$(bash_call "$try")" AWL_SANDBOX_NET=on)
+    grep -qx 'host refused refused' <<<"$got" && ok "nor from an awl inside another bubblewrap" || bad "ESCAPED-abstract, nested" "$got"
+  else unnested "abstract sockets from an awl inside another bubblewrap"; fi
+else
+  echo "n/a  the Landlock scope for abstract sockets: this kernel ($(uname -r)) has none (Linux 6.12 with Landlock has)"
+fi
+printf '#!/bin/sh\nexec python3 %s without %s "$@"\n' "$HERE/abstract.py" "$AWL" >"$W/old-awl"
+chmod +x "$W/old-awl"
+got=$(AWL=$W/old-awl ab_run "$(bash_call "$try"),$(bash_call "$try")" AWL_SANDBOX_NET=on)
+[ "$(grep -c '^host open open$' <<<"$got")" = 2 ] && [ "$(grep -c "$ab_note" "$W/terr")" = 1 ] && ok "a kernel without the scope: commands run as before, and one note says that abstract sockets stay reachable" || bad "no scope" "$got; $(cat "$W/terr")"
+got=$(AWL=$W/old-awl ab_run "$(bash_call "$try")")
+grep -qx 'host absent absent' <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "with the network off the network namespace alone hides them, with no note" || bad "abstract sockets, network off" "$got; $(cat "$W/terr")"
+kill $ABP; wait $ABP 2>/dev/null
+
 # The /run rules on a /run of this test's own, so they are checked without root and whatever
 # this host runs: awl inside an outer bubblewrap whose /run is an empty tmpfs, with a socket at
 # /run/NAME, three and four folders deep, in a folder that can be entered but not listed, one

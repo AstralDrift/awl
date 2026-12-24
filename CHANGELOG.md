@@ -42,6 +42,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   sentence 11 of the 12 cost more, 1.8 times as much by the geometric mean, while the average cost was the same, because
   one long task cost much less ([#230](https://github.com/AstralDrift/awl/issues/230)).
 - The note after a reply that hit the output token limit no longer asks the model to think more briefly.
+- A command that runs with the network can no longer connect to the host's abstract Unix sockets (an X server's, a D-Bus
+  on an abstract address), which are not files and so were not hidden. It takes Linux 6.12 with Landlock; on an older
+  kernel they stay reachable, and awl says so once ([docs/safety.md](docs/safety.md)).
 
 ## v0.7.0 (2026-12-24)
 

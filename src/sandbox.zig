@@ -2638,32 +2638,37 @@ fn build() ?[]const u8 {
         return "the sandbox did not start: too many paths to hide or pin (sockets, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     }
     a.v[a.n] = null;
-    const pid_rc = linux.fork();
+    const Child = struct {
+        a: *const Args,
+        sfd: i32,
+        info: i32,
+        pub fn run(c: *const @This()) noreturn {
+            // Its own session: Ctrl-C in the terminal signals the whole foreground group, and a
+            // SIGINT landing while bubblewrap sets up killed it and left awl waiting on its pipe.
+            _ = linux.setsid();
+            const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+            _ = linux.dup2(@intCast(devnull), 0);
+            _ = linux.dup2(c.info, 1);
+            _ = linux.dup2(c.info, 2);
+            for ([_]i32{ c.a.git_fd, c.sfd, c.info }) |fd| {
+                if (fd > 2) _ = linux.fcntl(fd, linux.F.SETFD, 0);
+            }
+            // A Ctrl-C between the fork and setsid above is pending here too: taken off, or it
+            // would end bubblewrap the moment signals are unblocked and the command would be told
+            // the sandbox cannot start. awl has the same Ctrl-C and cancels the turn.
+            sys.on_quit = null; // a TERM pending here must not run the TUI's terminal restore in this child
+            sys.drainSignals();
+            sys.unblockAll();
+            const no_env = [_:null]?[*:0]const u8{};
+            _ = linux.execve(bwrap, &c.a.v, &no_env);
+            linux.exit_group(127);
+        }
+    };
+    const pid_rc = forkCommand(net, &Child{ .a = a, .sfd = sfd, .info = info });
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
         sys.close(info);
         return "fork failed";
-    }
-    if (pid_rc == 0) {
-        // Its own session: Ctrl-C in the terminal signals the whole foreground group, and a
-        // SIGINT landing while bubblewrap sets up killed it and left awl waiting on its pipe.
-        _ = linux.setsid();
-        const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-        _ = linux.dup2(@intCast(devnull), 0);
-        _ = linux.dup2(info, 1);
-        _ = linux.dup2(info, 2);
-        for ([_]i32{ a.git_fd, sfd, info }) |fd| {
-            if (fd > 2) _ = linux.fcntl(fd, linux.F.SETFD, 0);
-        }
-        // A Ctrl-C between the fork and setsid above is pending here too: taken off, or it
-        // would end bubblewrap the moment signals are unblocked and the command would be told
-        // the sandbox cannot start. awl has the same Ctrl-C and cancels the turn.
-        sys.on_quit = null; // a TERM pending here must not run the TUI's terminal restore in this child
-        sys.drainSignals();
-        sys.unblockAll();
-        const no_env = [_:null]?[*:0]const u8{};
-        _ = linux.execve(bwrap, &a.v, &no_env);
-        linux.exit_group(127);
     }
     holder = @intCast(pid_rc);
     sys.close(info);
@@ -3397,6 +3402,100 @@ pub fn restrict() bool {
         return false;
     }
     return true;
+}
+
+const LandlockRuleset = extern struct { access_fs: u64 = 0, access_net: u64 = 0, scoped: u64 = 0 };
+const landlock_scope_abstract_unix_socket = 1;
+
+fn closeHostAbstractSockets() bool {
+    const only_scope: LandlockRuleset = .{ .scoped = landlock_scope_abstract_unix_socket };
+    const ruleset = linux.syscall3(.landlock_create_ruleset, @intFromPtr(&only_scope), @sizeOf(LandlockRuleset), 0);
+    if (linux.errno(ruleset) != .SUCCESS) return false;
+    defer sys.close(@intCast(ruleset));
+    if (linux.errno(linux.prctl(@intFromEnum(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) != .SUCCESS) return false;
+    return linux.errno(linux.syscall2(.landlock_restrict_self, ruleset, 0)) == .SUCCESS;
+}
+
+const Forker = struct {
+    const stack_len = 8 << 20;
+    const Request = extern struct { run: *const fn (*const anyopaque) callconv(.c) noreturn, child: *const anyopaque };
+    var owner: linux.pid_t = 0;
+    var channel: i32 = -1;
+    var this_is_its_child = false;
+
+    fn running() bool {
+        if (owner == linux.getpid()) return channel >= 0;
+        owner = linux.getpid();
+        channel = start() orelse -1;
+        return channel >= 0;
+    }
+
+    fn start() ?i32 {
+        var ends: [2]i32 = undefined;
+        if (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &ends)) != .SUCCESS) return null;
+        const stack = linux.mmap(null, stack_len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
+        var started = linux.errno(stack) == .SUCCESS;
+        if (started) {
+            const all = linux.sigfillset();
+            var before: linux.sigset_t = undefined;
+            _ = linux.sigprocmask(linux.SIG.SETMASK, &all, &before);
+            const C = linux.CLONE;
+            started = linux.errno(linux.clone(&serve, stack + stack_len, C.VM | C.FS | C.FILES | C.SIGHAND | C.THREAD | C.SYSVSEM, @intCast(ends[1]), null, 0, null)) == .SUCCESS;
+            _ = linux.sigprocmask(linux.SIG.SETMASK, &before, null);
+        }
+        var scoped: [1]u8 = .{0};
+        if (started) started = (sys.read(ends[0], &scoped) catch 0) == 1 and scoped[0] == 1;
+        if (started) return ends[0];
+        for (ends) |fd| sys.close(fd);
+        return null;
+    }
+
+    fn serve(end: usize) callconv(.c) u8 {
+        const fd: i32 = @intCast(end);
+        const scoped = closeHostAbstractSockets();
+        sys.writeAll(fd, &.{@intFromBool(scoped)}) catch return 1;
+        if (!scoped) return 1;
+        while (true) {
+            var r: Request = undefined;
+            if ((sys.read(fd, std.mem.asBytes(&r)) catch return 1) != @sizeOf(Request)) return 1;
+            const pid_rc = linux.fork();
+            if (pid_rc == 0) {
+                this_is_its_child = true;
+                r.run(r.child);
+            }
+            sys.writeAll(fd, std.mem.asBytes(&pid_rc)) catch return 1;
+        }
+    }
+
+    fn fork(r: Request) usize {
+        const failed: usize = @bitCast(-@as(isize, @intFromEnum(linux.E.AGAIN)));
+        var pid_rc: usize = undefined;
+        sys.writeAll(channel, std.mem.asBytes(&r)) catch return failed;
+        const n = sys.read(channel, std.mem.asBytes(&pid_rc)) catch return failed;
+        return if (n == @sizeOf(usize)) pid_rc else failed;
+    }
+};
+
+var abstract_reachable: enum { no, unsaid, said } = .no;
+pub fn abstractReachableUnsaid() bool {
+    if (abstract_reachable != .unsaid) return false;
+    abstract_reachable = .said;
+    return true;
+}
+
+pub fn forkCommand(host_net: bool, child: anytype) usize {
+    if (host_net and on and backend == .bwrap and !Forker.this_is_its_child) {
+        const Run = struct {
+            fn run(p: *const anyopaque) callconv(.c) noreturn {
+                @as(@TypeOf(child), @ptrCast(@alignCast(p))).run();
+            }
+        };
+        if (Forker.running()) return Forker.fork(.{ .run = &Run.run, .child = child });
+        if (abstract_reachable == .no) abstract_reachable = .unsaid;
+    }
+    const pid_rc = linux.fork();
+    if (pid_rc == 0) child.run();
+    return pid_rc;
 }
 
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
