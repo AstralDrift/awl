@@ -7828,7 +7828,7 @@ def long_first_prompt():
             named = " why a line" in t2.plain()
             rewound(t2)
             u = t2.enter()
-            got.append(("killed %s the second record: awl -c opens it, and a rewind has the whole prompt" % cut, named and str(u if isinstance(u, str) else u[0]["text"]).split("\n\n<file ")[0].endswith("why " + (typed if name.startswith("typed") else pasted_text[name]).rstrip("\n")), (named, len(u), str(u)[-200:])))
+            got.append(("killed %s the second record: awl -c opens it, and a rewind has the whole prompt" % cut, named and str(u if isinstance(u, str) else u[0]["text"]).split("\n\n<file ")[0].endswith("why " + (typed if name.startswith("typed") else pasted_text[name]).rstrip("\n ")), (named, len(u), str(u)[-200:])))
             t2.close()
             for x in glob.glob(os.path.join(t.sess, "*")):
                 if x != newest:
