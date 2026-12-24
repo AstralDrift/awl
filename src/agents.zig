@@ -1097,7 +1097,7 @@ pub fn runStart() i64 {
 
 /// The state to show: a status file says running, but nobody holds its lock → the agent died.
 pub fn shownState(i: *const Info) State {
-    if (!i.alive and (i.state == .running or i.state == .waiting or i.state == .idle) and i.kind == .bg) return .failed;
+    if (!i.alive and (i.state == .running or i.state == .waiting or i.state == .idle and i.kind == .bg)) return .failed;
     return i.state;
 }
 

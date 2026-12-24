@@ -23,6 +23,20 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A plan-mode or `network: true` command no longer ends with a note about a background process it did not leave.
 - `fetch` follows a redirect to `HTTP://…` in capitals, by the same rules, and refuses one to another scheme (`ftp:`,
   `mailto:`) by its name; it was asked for as a path on the first site.
+- The agents view no longer crashes on a session that names no folder and has a tool call with a path or a command.
+- Deleting a session whose title has tabs or many accents no longer writes past the title's room in memory.
+- The agents view opens beside a session file with a name over 72 bytes (`awl -r FILE`) without writing past its room.
+- A zero byte in the model's text no longer shows what follows it as your words in the agents view's preview.
+- An awl that was killed in the middle of a turn shows as ended unexpectedly in the agents view, not as running.
+- A background job whose command starts with hundreds of spaces has a readable title in the agents view.
+- Under `NO_COLOR` the details in the agents view's list are dim again.
+- Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
+- `/diff` shows what is staged in a repository with no commit yet.
+- Escape pressed twice very fast at a question stops the task, as one Escape does.
+- Arrow and other keys pressed while awl works are all kept for the prompt; past 256 bytes they were lost, and the last
+  one could be cut in the middle.
+- A stray first byte of a character at the prompt no longer takes the next Ctrl keys, Enter or Backspace as text.
+- An editor (Ctrl-G) that a signal ended leaves the prompt as it was, and awl says so when it could not start one.
 
 ## v0.7.0 (2026-12-24)
 

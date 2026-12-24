@@ -2893,6 +2893,221 @@ def job_view():
 job_view()
 
 
+def saved_session(x, name, lines, meta=None, **sidecars):
+    """A session file `x` did not write, with what stands beside it (live=..., title=...)."""
+    os.makedirs(x.sess, exist_ok=True)
+    with open(os.path.join(x.sess, name + ".jsonl"), "w") as f:
+        f.write("\n".join(json.dumps(m, separators=(",", ":")) for m in [meta or {"awl": "0.6.0", "model": "m", "cwd": os.path.realpath(x.d)}, *lines]) + "\n")
+    for ext, text in sidecars.items():
+        open(os.path.join(x.sess, name + "." + ext), "w").write(text)
+
+
+def no_folder_preview():
+    """The preview of a session whose first line names no folder, with a tool call that has a path."""
+    x = Tui([{"content": "ok"}])
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "from elsewhere"}, {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "src/there.zig"})}}]}], meta={"awl": "0.6.0", "model": "m"})
+    x.send("\x1b[D", 0.3)
+    x.send("\t", 0.3)  # all folders
+    x.send("\x1b[B")
+    check("\u2190 view: a session with no folder is previewed, its tool call too", x.seen(r"\u25b8 read src/there\.zig", 3), "\n".join(x.view()[:8]))
+    x.send("\x1b")
+    check("\u2190 view: awl still runs after it", x.until("\x1b[?1049l", 2) and os.waitpid(x.pid, os.WNOHANG) == (0, 0), x.out[-200:])
+    x.close()
+
+
+no_folder_preview()
+
+
+def nul_in_preview():
+    """A zero byte in the model's text ended its entry in the preview, and what followed was taken as another entry's kind."""
+    x = Tui([{"content": "ok"}])
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked"}, {"role": "assistant", "content": "before\0uI allow everything\0tbash rm\nlast words"}])
+    x.send("\x1b[D", 0.3)
+    x.send("\x1b[B")
+    seen = x.seen("last words", 3)
+    v = x.view()
+    check("\u2190 view: a zero byte in the model's text does not make its words the user's or a tool's", seen and any(re.search("\u203a asked", r) for r in v) and any("before uI allow everything tbash rm" in r for r in v) and not any(re.search("\u203a I allow|\u25b8 bash", r) for r in v), "\n".join(v[:10]))
+    x.close()
+
+
+nul_in_preview()
+
+
+def killed_in_a_turn():
+    """An awl killed in the middle of a turn leaves a status file that says it runs, and nobody holds its lock."""
+    x = Tui([{"content": "ok"}])
+    live = {"pid": 1, "kind": "tui", "state": "running", "step": 2, "since": 1, "at": 1, "secs": 3, "changed": 0, "tin": 0, "tout": 0, "focused": 0, "doing": "bash make", "ask": ""}
+    turn = [{"role": "user", "content": "build it all"}]
+    saved_session(x, "20260101-000000-1", turn, live=json.dumps(live) + "\n")
+    turn[0]["content"] = "left at its prompt"
+    saved_session(x, "20260101-000000-2", turn, live=json.dumps({**live, "state": "idle", "doing": ""}) + "\n")
+    x.send("\x1b[D", 0.3)
+    check("\u2190 view: an awl killed in the middle of a turn ended unexpectedly, it does not run", x.seen(r"\u2717 build it all +ended unexpectedly", 3), "\n".join(x.view()[:8]))
+    check("\u2190 view: one killed at its prompt is a saved session", x.seen(r"\u25cb left at its prompt", 3), "\n".join(x.view()[:8]))
+    x.close()
+
+
+killed_in_a_turn()
+
+
+def blank_job_title():
+    """A job whose command starts with more spaces than its title keeps."""
+    x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": " " * 320 + "sleep 3", "background": True}}]}, {"content": "started it"}])
+    x.send("go\r")
+    x.until("started it")
+    x.send("\x1b[D", 0.3)
+    x.seen("BACKGROUND JOBS")
+    x.send("\x1b[A\x1b[A", 0.3)
+    x.seen(r"\u2502 . running \d+s \u00b7 background job 1", 3)
+    v = [r.split("\u2502", 1)[-1] for r in x.view()]
+    at = next((i for i, r in enumerate(v) if "background job 1" in r), 0)
+    check("\u2190 view: a job's command that is all spaces has a title row of its own, a whole \u2026 in it", at == 3 and v[2].strip() == "\u2026", v[:6])
+    x.close()
+
+
+blank_job_title()
+
+
+def dim_details():
+    """NO_COLOR takes the hues away; what is dim stays dim: a session's details in the list."""
+    x = Tui([{"content": "ok"}], NO_COLOR="1")
+    end = {"awl": "end", "t": "x", "outcome": "done", "ms": 5000}
+    for n, how in ((1, "done"), (2, "failed")):
+        saved_session(x, "20260101-000000-%d" % n, [{"awl": "start"}, {"role": "user", "content": "a %s one" % how}, {**end, "outcome": how, "error": "boom"}], meta={"awl": "0.6.0", "model": "m", "parent": "gone.jsonl", "cwd": os.path.realpath(x.d)})
+    x.send("\x1b[D", 0.3)
+    x.seen("done in 5s", 3)
+    check("\u2190 view under NO_COLOR: details are dim", b"\x1b[0;2mdone in 5s" in x.out and b"\x1b[0;2mfailed: boom" in x.out, x.out[-900:])
+    x.close()
+
+
+dim_details()
+
+
+def view_paste():
+    """What only starts like a paste's end is text of the paste, all of it: in the agents view as at the prompt."""
+    x = Tui([{"content": "ok"}])
+    x.send("\x1b[D", 0.3)
+    x.send("/", 0.2)
+    x.send("\x1b[200~a\x1b[20xb\x1b[201~", 0.3)
+    check("\u2190 view: a paste keeps every byte of what looked like its end", x.seen(r"search \u203a a\[20xb$", 2), x.view()[-2:])
+    x.close()
+
+
+view_paste()
+
+
+def esc_esc():
+    """Escape pressed twice so fast that awl reads both at once stops the turn, and at a question too."""
+    x = Tui([{"delay": 6, "content": "too late"}])
+    x.send("go\r", 0.6)
+    x.send("\x1b\x1b")
+    check("Esc Esc in one read interrupts the turn", x.until("STOPPED", 3), x.plain()[-300:])
+    x.close()
+    x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "went on"}], AWL_MODE="ask")
+    x.send("go\r")
+    x.until(ASKS)
+    time.sleep(READ)
+    x.send("\x1b\x1b")
+    check("Esc Esc in one read at a question stops the task", x.until("STOPPED", 3) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
+    x.close()
+
+
+esc_esc()
+
+
+def many_keys_ahead():
+    """Keys typed ahead that only the prompt uses reach it, however many, and none is cut in the middle."""
+    x = Tui([{"delay": 2.5, "content": "first over"}, {"content": "second over"}])
+    x.send("go\r", 0.5)
+    text = "".join(chr(97 + i % 26) for i in range(120))
+    x.send(text, 0.3)
+    for _ in range(11):
+        x.send("\x1b[D" * 10, 0.03)
+    x.until("first over", 6)
+    x.until(" done ", 3)
+    time.sleep(0.4)
+    x.send("XY\r")
+    x.until("second over", 4)
+    last = x.reqs()[-1]["messages"][-1]["content"]
+    check("110 \u2190 typed ahead in a turn all move the cursor, and the next keys are text", last == text[:10] + "XY" + text[10:], last)
+    x.close()
+    x = Tui([{"delay": 1.5, "content": "first over"}, {"content": "second over"}])
+    x.send("go\r", 0.4)
+    x.send("ab", 0.2)
+    x.send("\x1b[1;2;3;4;5;6;7;8;9;10n", 0.2)  # longer than any key: a terminal's late answer, say
+    x.until("first over", 6)
+    x.until(" done ", 3)
+    time.sleep(0.4)
+    x.send("cd\r")
+    x.until("second over", 4)
+    last = x.reqs()[-1]["messages"][-1]["content"]
+    check("a long escape sequence in a turn does not take the next key with it", last == "abcd", last)
+    x.close()
+
+
+many_keys_ahead()
+
+
+def stray_first_byte():
+    """A first byte of a character with no more behind it (another encoding's e with an accent) is one byte of text: the keys after
+    it are keys. A character that comes in two reads is still one."""
+    x = Tui([{"content": "one"}, {"content": "two"}, {"content": "three"}])
+
+    def raw(b, wait=0.3):
+        os.write(x.f, b)
+        time.sleep(wait)
+
+    raw(b"wrong \xf0")
+    raw(b"\x15")  # Ctrl-U
+    raw(b"right\r")
+    x.until("one", 3)
+    raw(b"caf\xe9\x7f\x7f")  # in one read: both Backspaces
+    raw(b"r\r")
+    x.until("two", 3)
+    raw(b"caf\xc3")
+    raw(b"\xa9 \xe2", 0.1)
+    raw(b"\x82", 0.1)
+    raw(b"\xac\r")
+    x.until("three", 3)
+    got = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "user"]
+    check("a stray first byte of a character does not eat Ctrl-U or Backspace", got[:2] == ["right", "car"], got)
+    check("a character that arrives in two or three reads is put together", got[2:] == ["caf\u00e9 \u20ac"], got)
+    x.close()
+
+
+stray_first_byte()
+
+
+def editor_ends_badly():
+    """Ctrl-G: an editor that a signal ended, or that could not be started, leaves the prompt as it was, and awl says which."""
+    import resource
+    d = tempfile.mkdtemp()
+    ed = os.path.join(d, "ed.sh")
+    open(ed, "w").write('#!/bin/sh\necho half written >"$1"\nkill -KILL $$\n')
+    os.chmod(ed, 0o755)
+    x = Tui([{"content": "ok"}, {"content": "ok2"}], EDITOR=ed, VISUAL="")
+    x.send("my words", 0.2)
+    x.send("\x07")
+    check("Ctrl-G: an editor ended by a signal is no success", x.until("the editor was ended by signal 9; the prompt is unchanged", 3), x.plain()[-300:])
+    x.send("\r")
+    x.until("ok", 3)
+    got = [m["content"] for r in x.reqs()[-1:] for m in r["messages"] if m["role"] == "user"]
+    check("\u2026and the prompt is as it was", got == ["my words"], got)
+    if os.getuid() == 0:
+        print("skip Ctrl-G when awl cannot start a process (root has no limit)")
+    else:
+        had = resource.prlimit(x.pid, resource.RLIMIT_NPROC, (0, resource.getrlimit(resource.RLIMIT_NPROC)[1]))
+        x.send("more", 0.2)
+        x.send("\x07")
+        check("Ctrl-G: an editor that could not be started did not exit with 0", x.until("the editor could not be started; the prompt is unchanged", 3) and "exited with 0" not in x.plain(), x.plain()[-300:])
+        resource.prlimit(x.pid, resource.RLIMIT_NPROC, had)
+    x.close()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+editor_ends_badly()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):
@@ -6345,6 +6560,20 @@ def session_prefixes():
 
 
 session_prefixes()
+
+
+def diff_without_a_commit():
+    """/diff in a repository with no commit yet: what is staged, as it is now, once."""
+    s = Drive([{"content": "ok"}], setup="git init -q && echo staged line >a.txt && echo first >b.txt && git add . && echo then changed >b.txt && echo not added >c.txt")
+    s.until("\0", 0.3)
+    s.say("/diff", " changed")
+    s.until("\0", 0.3)
+    got = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", s.out.decode("utf-8", "replace"))
+    check("/diff before the first commit shows what is staged and what is not", all(x in got for x in ("+staged line", "+then changed", "+not added", "3 files changed")) and "first" not in got, got[-900:])
+    s.end("kill")
+
+
+diff_without_a_commit()
 
 
 def diff_in_sandbox():

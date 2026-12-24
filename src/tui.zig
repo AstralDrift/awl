@@ -801,7 +801,7 @@ fn runAgent(ed: *Editor) void {
     ed.preset = n;
     dash.busy = false;
     if (dash_busy) { // the agents view is up and reads ed.in: its keys and paste state stay
-        replay_n = 0;
+        replay.reset();
         draft_n = 0;
         esc = .none;
         ta_paste = false;
@@ -810,18 +810,18 @@ fn runAgent(ed: *Editor) void {
     // Keys the type-ahead does not use (arrows, Home, ...) and a half-read escape
     // sequence go to the editor as if typed now.
     if (esc != .none) {
-        replayAdd(&[_]u8{27});
+        replay.byte(27);
         if (esc == .seq) {
-            replayAdd("[");
-            replayAdd(ta_seq[0..@min(seq_n, ta_seq.len)]);
+            replay.add("[");
+            replay.add(ta_seq[0..@min(seq_n, ta_seq.len)]);
         }
     }
     ed.pasting = ta_paste;
-    @memcpy(ed.in[0..replay_n], replay[0..replay_n]);
-    ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
+    ed.in_n = 0;
     ed.in_i = 0;
+    if (!ed.pasting) terminal.putBack(replay.items()); // keys from before the paste would be read as part of it
     if (!ed.pasting) paste = .{};
-    replay_n = 0;
+    replay.reset();
     draft_n = 0;
     esc = .none;
     ta_paste = false;
@@ -834,6 +834,7 @@ const Paste = struct {
     m: u8 = 0, // bytes of the end marker seen so far (it may arrive split across reads)
     cr: bool = false, // the last byte was '\r': "\r\n" is one newline
     b: [8]u8 = undefined,
+    left: []const u8 = "",
 
     /// One pasted byte in; the text to add (often nothing) out, or null when the paste ended.
     fn feed(p: *Paste, c: u8) ?[]const u8 {
@@ -872,13 +873,7 @@ test "pasted bytes are text: only the end marker, whole or in pieces, ends a pas
 
 var paste = Paste{}; // one paste at a time: it carries over when a turn ends in the middle of one
 
-var replay: [256]u8 = undefined;
-var replay_n: usize = 0;
-fn replayAdd(s: []const u8) void {
-    const k = @min(s.len, replay.len - replay_n);
-    @memcpy(replay[replay_n .. replay_n + k], s[0..k]);
-    replay_n += k;
-}
+var replay = Buf.init(64 << 20);
 
 /// A long turn finished while the terminal reported it was not focused: a desktop notification
 /// naming the task, and a bell for the terminal's urgency hint.
@@ -1014,7 +1009,7 @@ fn askUser() tools.Answer {
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
-        if (b[0] == 27 and n == 1 and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
+        if (std.mem.allEqual(u8, b[0..n], 27) and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
             return .cancel;
         }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
@@ -1268,9 +1263,9 @@ fn key(c: u8) void {
                     // scrolled (or a mouse click): not for the editor
                 } else if (std.mem.eql(u8, s, "D") and draft_n == 0 and !asking and editor != null) {
                     want_dash = true; // ← as at an empty prompt
-                } else {
-                    replayAdd("\x1b[");
-                    replayAdd(s);
+                } else if (seq_n <= ta_seq.len) {
+                    replay.add("\x1b[");
+                    replay.add(s);
                 }
             }
             return;
@@ -1288,7 +1283,7 @@ fn key(c: u8) void {
             addDraft("\n");
             paste.cr = true;
         } else queueDraft(),
-        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replayAdd("\t"), // completion runs in the editor
+        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replay.byte('\t'), // completion runs in the editor
         '\n' => if (!after_cr) addDraft("\n"),
         127, 8 => {
             while (draft_n > 0) {
@@ -1462,7 +1457,7 @@ fn showDiff() void {
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const w = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, 0o600) catch return; // not CLOEXEC: the command writes to it
     var cb: [500]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
+    const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all $(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null); git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
     var o = Buf.init(64 << 10);
     defer o.free();
     _ = tools.ownGit(cmd, &o) catch {};
@@ -2201,17 +2196,18 @@ fn dashWait(ms: i32) sys.Error!bool {
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
+    if (paste.left.len > 0) return pastedKey();
     if (ed.in_i == ed.in_n) {
         const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, ms) catch return .eof else dashWait(ms) catch return .eof;
         if (!ready) return .none;
     }
     const c = ed.byte() orelse return .eof;
     if (ed.pasting) {
-        const t = paste.feed(c) orelse {
+        paste.left = paste.feed(c) orelse {
             ed.pasting = false;
             return .paste_end;
         };
-        return if (t.len == 0) .none else if (t[0] == '\n') .enter else .{ .char = t[0] };
+        return if (paste.left.len == 0) .none else pastedKey();
     }
     switch (c) {
         27 => {
@@ -2255,6 +2251,12 @@ fn dashKey(ms: i32) dash.Key {
         127, 8 => return .back,
         else => return if (c < 32) .{ .ctrl = c } else .{ .char = c },
     }
+}
+
+fn pastedKey() dash.Key {
+    const c = paste.left[0];
+    paste.left = paste.left[1..];
+    return if (c == '\n') .enter else .{ .char = c };
 }
 
 // ---- pickers: a filtered list chosen with the arrow keys ----
@@ -3084,8 +3086,8 @@ const Editor = struct {
                     const n = std.unicode.utf8ByteSequenceLength(c) catch 1;
                     var k: usize = 1;
                     while (k < n) : (k += 1) {
-                        const next_byte = self.byte() orelse 0;
-                        if (next_byte == 27) {
+                        const next_byte = self.peekSoon() orelse break;
+                        if (next_byte & 0xC0 != 0x80) {
                             self.in_i -= 1;
                             break;
                         }
@@ -3270,7 +3272,11 @@ const Editor = struct {
         out("\x1b[?1004h");
         if (screen.on) out("\x1b[?1049h" ++ mouse_on); // the editor may have left the alternate screen
         const code = (st >> 8) & 0xff;
-        if (linux.errno(pid) != .SUCCESS or code != 0) {
+        if (linux.errno(pid) != .SUCCESS) {
+            ui.note("the editor could not be started; the prompt is unchanged", .{});
+        } else if (st & 0x7f != 0) {
+            ui.note("the editor was ended by signal {d}; the prompt is unchanged", .{st & 0x7f});
+        } else if (code != 0) {
             ui.note("the editor exited with {d}; the prompt is unchanged", .{code});
         } else {
             const g = sys.open(path, .{ .CLOEXEC = true }, 0) catch return;
