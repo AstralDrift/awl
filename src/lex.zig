@@ -45,7 +45,7 @@ fn word(c: u8) bool {
 
 pub fn next(s: []const u8, lang: Lang, st: *State, kind: *Kind) usize {
     kind.* = .plain;
-    if (!lang.known) return s.len;
+    if (!lang.known or s.len == 0) return s.len;
     const c = s[0];
     if (st.block) {
         kind.* = .comment;
@@ -137,5 +137,8 @@ test "pieces of a line: strings, numbers, keywords, calls, comments; what stays 
     try t.expectEqualStrings("cccccc", S.f("/* two", "a.c", &st, &b));
     try t.expect(st.block);
     try t.expectEqualStrings("ccc  ", S.f(" */ ;", "a.c", &st, &b));
+    st = .{};
+    try t.expectEqualStrings("  cc", S.f("x /*", "a.c", &st, &b));
+    try t.expect(st.block);
     try t.expect(!langOf("notes.txt").known and !langOf("").known and langOf("src/Makefile").hash and langOf("a.tar.py").known);
 }
