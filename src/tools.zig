@@ -1639,7 +1639,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
         var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
         u.base = if (slash < u_s.len) u_s[slash..] else "/";
-        http.resolve(&u) catch return fetchErr(out, url, "cannot resolve the host name");
+        http.resolve(&u) catch |e| return fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
@@ -2524,7 +2524,10 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         return false;
     }
     var rnd: [4]u8 = undefined;
-    _ = linux.getrandom(&rnd, rnd.len, 0);
+    sys.random(&rnd) catch {
+        out.print("not written: {s}: " ++ sys.no_random, .{path});
+        return false;
+    };
     var tb: [300]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf, std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
     var fmode: linux.mode_t = if (was) |w| w.file else 0o644;

@@ -289,7 +289,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     };
     agent.cfg = .{ .url = http.parseUrl(url_s) catch die("AWL_URL must look like http://127.0.0.1:12434 or https://host/prefix", .{}) };
     const want = want_model orelse sys.getenv("AWL_MODEL");
-    http.resolve(&agent.cfg.url) catch die("cannot resolve {s} (checked /etc/hosts and the resolv.conf nameservers)", .{agent.cfg.url.name});
+    http.resolve(&agent.cfg.url) catch |e| die("cannot resolve {s} ({s})", .{ agent.cfg.url.name, http.unresolved(e) });
     var key_b: [512]u8 = undefined;
     if (!auth.init(agent.cfg.url, &agent.cfg.key, gatewayKey(&key_b))) die("no token for {s}: {s}", .{ agent.cfg.url.name, auth.detail });
     // Numeric settings: a value that is not a whole number is a mistake, not a default (exit 2,

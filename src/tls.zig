@@ -86,7 +86,10 @@ pub fn connect(s: i32, host: []const u8) Error!void {
     sock_in = .{ .vtable = &sock_in_vt, .buffer = &in_buf, .seek = 0, .end = 0 };
     sock_out = .{ .vtable = &sock_out_vt, .buffer = &out_buf, .end = 0 };
     var entropy: [Client.Options.entropy_len]u8 = undefined;
-    _ = linux.getrandom(&entropy, entropy.len, 0);
+    sys.random(&entropy) catch {
+        detail = sys.no_random;
+        return error.Tls;
+    };
     client = Client.init(&sock_in, &sock_out, .{
         .host = .{ .explicit = host },
         .ca = .{ .bundle = .{ .gpa = std.heap.page_allocator, .io = no_io, .lock = &bundle_lock, .bundle = &bundle } },

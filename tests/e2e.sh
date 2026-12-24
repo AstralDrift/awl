@@ -56,6 +56,10 @@ if command -v openssl >/dev/null; then
   out=$(cd "$W" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=/nonexistent "$AWL" -p hi 2>&1)
   rc=$?
   case "$out" in *TLS*|*CA*) [ $rc -ne 0 ] && ok "https refused without a CA bundle (exit $rc)" || bad "https no bundle: exit 0" "$out" ;; *) bad "https no bundle" "$out" ;; esac
+  # a kernel without getrandom (tests/kernel.py): no handshake from whatever was in memory
+  out=$(cd "$W" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem python3 "$HERE/kernel.py" norandom "$AWL" -p hi 2>&1)
+  rc=$?
+  case "$out" in *"TLS to localhost:$PORT failed: the kernel gave no random bytes"*) [ $rc -eq 2 ] && ok "https: no random bytes from the kernel ends the connection" || bad "https without getrandom: exit $rc" "$out" ;; *) bad "https without getrandom: exit $rc" "$out" ;; esac
   # the real check: the system bundle is loaded and must not trust the self-signed server
   if [ -r /etc/ssl/certs/ca-certificates.crt ] || [ -r /etc/pki/tls/certs/ca-bundle.crt ]; then
     out=$(cd "$W" && AWL_URL=https://localhost:$PORT "$AWL" -p hi 2>&1)

@@ -469,9 +469,9 @@ pub fn start(argv: [*:null]const ?[*:0]const u8) ?Holder {
 }
 
 /// A container name of this awl's: awl-PID-RANDOM.
-pub fn newName(buf: []u8) []const u8 {
+pub fn newName(buf: []u8) error{NoRandom}![]const u8 {
     var r: [4]u8 = undefined;
-    _ = linux.getrandom(&r, r.len, 0);
+    try sys.random(&r);
     return std.fmt.bufPrint(buf, "awl-{d}-{x}", .{ linux.getpid(), std.mem.readInt(u32, &r, .little) }) catch "awl";
 }
 
@@ -1113,6 +1113,16 @@ test "docker: a folder hidden after its files were pinned is empty, as with bubb
     try t.expectEqual(@as(usize, 3), m.n);
     try t.expect(m.find("/p/.git").?.tmpfs and m.find("/p/.git/config") == null and m.find("/p/.git/hooks") == null);
     try t.expect(m.find("/p/AGENTS.md") != null);
+}
+
+test "docker: no container name without random bytes" {
+    const f = struct {
+        fn f() bool {
+            var b: [48]u8 = undefined;
+            return if (newName(&b)) |_| false else |e| e == error.NoRandom;
+        }
+    }.f;
+    try std.testing.expect(try @import("sandbox.zig").withoutRandom(f));
 }
 
 test "docker: settings" {
