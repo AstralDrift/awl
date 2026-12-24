@@ -61,6 +61,7 @@ fn device(f: sys.fd_t) ?u32 {
 
 pub fn kernelSignals(on: bool) bool {
     sorter.signals = on and async_input;
+    sorter.stop_at = 0;
     return on and !async_input;
 }
 
@@ -139,14 +140,39 @@ pub fn read(dst: []u8) usize {
     defer h.off();
     if (held.len == 0) take();
     if (held.len == 0 and gone) return 0;
+    var kept = part(dst);
+    while (look.escHeld()) {
+        if (held.len == 0 and waiting(tty, esc_ms)) take();
+        const room = dst.len - kept > look.part_max;
+        if (held.len > 0 and room) {
+            kept += part(dst[kept..]);
+            continue;
+        }
+        kept += look.escFree(dst[kept..]);
+        if (held.len == 0) break;
+        look.lone_esc = false;
+        kept -= 1;
+        putBack("\x1b");
+    }
+    if (kept > 0) return kept;
+    dst[0] = 0;
+    return 1;
+}
+
+const esc_ms = 30;
+
+fn part(dst: []u8) usize {
     const n = @min(dst.len - look.part_max, held.len - held_at);
     @memcpy(dst[0..n], held.items()[held_at..][0..n]);
     held_at += n;
     if (held_at == held.len) empty();
-    const kept = if (n > 0) look.take(dst, n) else 0;
-    if (kept > 0) return kept;
-    dst[0] = 0;
-    return 1;
+    return if (n > 0) look.take(dst, n) else 0;
+}
+
+pub fn suspendDue() void {
+    if (sorter.stop_at == 0 or look.graphics_waits > 0 and look.awaited() and sys.nowNs() -| sorter.stop_at < 300 * std.time.ns_per_ms) return;
+    sorter.stop_at = 0;
+    sorter.send(.TSTP);
 }
 
 pub fn putBack(keys: []const u8) void {
@@ -199,6 +225,7 @@ const Sorter = struct {
     leaving: bool = false,
     read_at: u64 = 0,
     stopped: usize = 0,
+    stop_at: u64 = 0,
 
     fn read(self: *Sorter, dst: []u8) ?usize {
         const seen = if (self.open) 0 else self.m;
@@ -240,9 +267,13 @@ const Sorter = struct {
         }
         if (self.open or !self.signals or c == 0) return false;
         const signal: linux.SIG = if (c == self.stop_key) .INT else if (c == self.suspend_key) .TSTP else return false;
+        if (signal == .TSTP and look.graphics_waits > 0 and look.awaited()) self.stop_at = sys.nowNs() else self.send(signal);
+        return true;
+    }
+
+    fn send(self: *Sorter, signal: linux.SIG) void {
         if (self.drops_output) dropOutput();
         _ = linux.kill(0, signal);
-        return true;
     }
 };
 
@@ -261,7 +292,7 @@ test "terminal: a marker cut in pieces is given whole, and what is between the m
 test "terminal: keys put back come first, and Ctrl-C drops what was typed before it but never a paste's end" {
     const t = std.testing;
     defer empty();
-    var b: [200]u8 = undefined;
+    var b: [look.part_max + 104]u8 = undefined;
     held.add("cdef");
     try t.expectEqualStrings("cdef", b[0..read(&b)]);
     held.add("ef");
@@ -278,4 +309,36 @@ test "terminal: keys put back come first, and Ctrl-C drops what was typed before
         dropTyped();
         try t.expectEqualStrings(c[1], held.items());
     }
+}
+
+test "terminal: an ESC held at the end of a full read is given with what comes next" {
+    const t = std.testing;
+    const was = .{ tty, ours, look.cursor_asks, sorter, look.graphics_waits };
+    var p: [2]i32 = undefined;
+    _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true, .NONBLOCK = true }));
+    defer {
+        for (p) |f| sys.close(f);
+        tty = was[0];
+        ours = was[1];
+        look.cursor_asks = was[2];
+        sorter = was[3];
+        look.graphics_waits = was[4];
+        look.lone_esc = false;
+        empty();
+    }
+    tty = p[0];
+    ours = true;
+    sorter = .{};
+    log = struct {
+        fn f(_: []const u8) void {}
+    }.f;
+    _ = look.cursorQuestion();
+    look.pictureSent();
+    var b: [look.part_max + 8]u8 = undefined;
+    held.add("\x1b_");
+    try t.expectEqualStrings("\x00", b[0..read(&b)]);
+    held.add("ccccccc\x1b");
+    try sys.writeAll(p[1], "[Cz");
+    try t.expectEqualStrings("\x1b_ccccccc", b[0..read(&b)]);
+    try t.expectEqualStrings("\x1b[Cz", b[0..read(&b)]);
 }

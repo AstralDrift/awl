@@ -177,6 +177,7 @@ pub fn open() void {
     this_name = std.fs.path.basename(session.path);
     @import("ui.zig").sceneEnd();
     if (!screen.on) out("\x1b[?1049h");
+    out(@import("vector.zig").hide());
     out("\x1b[?25l\x1b[H\x1b[2J");
     mode = .list;
     pasting = false;

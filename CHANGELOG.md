@@ -6,6 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A new owl, drawn as a picture in terminals that say they can show one (Ghostty, Kitty), above a prompt that is ready
+  before it. awl sends the next picture only after the terminal has answered the last, so a slow or stopped terminal
+  gets fewer pictures and never holds up a key. Other terminals get the text alone; `AWL_WELCOME=ascii` keeps the
+  older owl. In full-screen mode a small still one sits above the status line while there is room.
+- What you type while awl is still asking the server for its models counts as typed at the prompt, Enter included (#261).
 - A burst of large tool results no longer overfills the context
   ([#246](https://github.com/AstralDrift/awl/issues/246)). awl counted new results only when the server answered
   the next request, so one reply with many reads could send a request far over the window; the server refused it, and

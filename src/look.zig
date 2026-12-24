@@ -1,5 +1,6 @@
 const std = @import("std");
 const sys = @import("sys.zig");
+const vector = @import("vector.zig");
 
 pub const Role = enum {
     text,
@@ -181,13 +182,17 @@ pub fn tinted(t: Tint) bool {
     return t != .none and depth() == .full;
 }
 
-const ask = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c";
+const ask_colors = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\";
+const ask_end = "\x1b[c";
 pub var waiting = false;
 pub var cursor_row: ?usize = null;
-var cursor_asks: usize = 0;
+pub var cursor_asks: usize = 0;
 var asked = false;
-pub const part_max = 96;
+pub const part_max = 256;
 var part: [part_max]u8 = undefined;
+pub var graphics = false;
+pub var graphics_waits: usize = 0;
+pub var graphics_said = false;
 var part_n: usize = 0;
 
 pub fn question() []const u8 {
@@ -198,14 +203,21 @@ pub fn question() []const u8 {
         if (std.mem.indexOf(u8, term, x) != null) truecolor = true;
     }
     if (mono or !truecolor or std.mem.eql(u8, term, "dumb")) return "";
+    const first = !asked;
     waiting = true;
     asked = true;
-    return ask;
+    asked_at = sys.nowNs();
+    if (first and vector.wanted()) {
+        graphics_waits = 1;
+        return ask_colors ++ vector.question ++ ask_end;
+    }
+    return ask_colors ++ ask_end;
 }
 
 pub fn cursorQuestion() []const u8 {
     cursor_row = null;
     cursor_asks += 1;
+    asked_at = sys.nowNs();
     return "\x1b[6n";
 }
 
@@ -228,8 +240,42 @@ fn cursorAnswer(s: []const u8) ?usize {
     return if (s.len > 2) null else 0;
 }
 
+pub var lone_esc = false;
+
+var asked_at: u64 = 0;
+
+pub fn awaited() bool {
+    return (waiting or graphics_waits > 0 or cursor_asks > 0) and sys.nowNs() -| asked_at < std.time.ns_per_s;
+}
+
+pub fn pictureSent() void {
+    graphics_waits += 1;
+    asked_at = sys.nowNs();
+}
+
+pub fn escHeld() bool {
+    return part_n == 1;
+}
+
+pub fn escFree(b: []u8) usize {
+    if (!escHeld()) return 0;
+    part_n = 0;
+    lone_esc = true;
+    b[0] = 0x1b;
+    return 1;
+}
+
 pub fn take(b: []u8, n0: usize) usize {
     if (!asked and cursor_asks == 0) return n0;
+    if (lone_esc and awaited() and (std.mem.startsWith(u8, b[0..n0], "_G") or std.mem.startsWith(u8, b[0..n0], "]1") or std.mem.startsWith(u8, b[0..n0], "]4;"))) {
+        part[0] = 0x1b;
+        part_n = 1;
+    }
+    lone_esc = false;
+    return strip(b, n0);
+}
+
+fn strip(b: []u8, n0: usize) usize {
     var n = n0;
     if (part_n > 0) {
         const k = @min(b.len - n, part_n);
@@ -259,7 +305,7 @@ pub fn take(b: []u8, n0: usize) usize {
 }
 
 fn answer(s: []const u8) ?usize {
-    if (s.len < 2) return 0;
+    if (s.len < 2) return if (awaited()) null else 0;
     if (s[1] == '[') {
         if (cursor_asks > 0 and s.len > 2 and s[2] != '?') return cursorAnswer(s);
         if (!waiting) return 0;
@@ -268,12 +314,14 @@ fn answer(s: []const u8) ?usize {
         for (s[3..], 3..) |c, i| {
             if (c == 'c') {
                 waiting = false;
+                if (!graphics) graphics_waits = 0;
                 return i + 1;
             }
             if (!std.ascii.isDigit(c) and c != ';') return 0;
         }
         return null;
     }
+    if (s[1] == '_') return graphicsAnswer(s);
     if (s[1] != ']') return 0;
     if (s.len > 2 and s[2] != '1' and s[2] != '4') return 0;
     for (s[2..], 2..) |c, i| {
@@ -285,6 +333,21 @@ fn answer(s: []const u8) ?usize {
         if (c < 0x20 or i > part.len - 2) return 0;
     }
     return null;
+}
+
+fn graphicsAnswer(s: []const u8) ?usize {
+    if (graphics_waits == 0) return 0;
+    if (s.len == 2) return null;
+    if (s[2] != 'G') return 0;
+    const end = std.mem.indexOf(u8, s, "\x1b\\") orelse return if (s.len < part.len) null else 0;
+    graphics_waits -= 1;
+    graphics = std.mem.endsWith(u8, s[0..end], ";OK");
+    graphics_said = true;
+    return end + 2;
+}
+
+pub fn ground() struct { bg: Rgb, fg: Rgb } {
+    return .{ .bg = bg orelse .{ 0x1a, 0x1b, 0x26 }, .fg = if (bg == null) .{ 0xc0, 0xca, 0xf5 } else fg };
 }
 
 fn learn(s: []const u8) void {
@@ -328,6 +391,54 @@ test "the cursor's row: only the answer to the last question counts, and none is
     try t.expectEqualStrings("", S.keys(&b, "\x1b[12"));
     try t.expectEqualStrings("y", S.keys(&b, ";40Ry"));
     try t.expectEqual(@as(?usize, 11), cursor_row);
+}
+
+test "a picture's answer is taken out of the keys wherever it is cut, and only while one is awaited" {
+    const t = std.testing;
+    defer {
+        asked = false;
+        graphics = false;
+        graphics_said = false;
+        graphics_waits = 0;
+    }
+    const reply = "\x1b_Gi=6387564,p=1;OK\x1b\\";
+    var b: [256]u8 = undefined;
+    asked = true;
+    for (0..reply.len + 1) |cut| {
+        graphics_waits = 0;
+        pictureSent();
+        graphics = false;
+        var got: [16]u8 = undefined;
+        var n: usize = 0;
+        for ([_][]const u8{ "a", reply[0..cut], reply[cut..], "b" }) |s| {
+            @memcpy(b[0..s.len], s);
+            const k = take(&b, s.len);
+            @memcpy(got[n .. n + k], b[0..k]);
+            n += k;
+        }
+        try t.expectEqualStrings("ab", got[0..n]);
+        try t.expect(graphics and graphics_waits == 0);
+    }
+    @memcpy(b[0..reply.len], reply);
+    try t.expectEqual(reply.len, take(&b, reply.len));
+    b[0] = 0x1b;
+    try t.expectEqual(@as(usize, 1), take(&b, 1));
+    graphics_waits = 1;
+    try t.expectEqual(@as(usize, 0), take(&b, 1));
+    try t.expect(escHeld() and escFree(&b) == 1 and b[0] == 0x1b and !escHeld());
+    @memcpy(b[0 .. reply.len - 1], reply[1..]);
+    try t.expectEqual(@as(usize, 0), take(&b, reply.len - 1));
+    try t.expect(graphics_waits == 0 and !lone_esc);
+    graphics_waits = 1;
+    asked_at -|= 2 * std.time.ns_per_s;
+    b[0] = 0x1b;
+    try t.expectEqual(@as(usize, 1), take(&b, 1));
+    pictureSent();
+    graphics_waits = 1;
+    const no = "x\x1b_Gi=6387564;ENOTSUPPORTED:no\x1b\\y";
+    @memcpy(b[0..no.len], no);
+    try t.expectEqualStrings("xy", b[0..take(&b, no.len)]);
+    try t.expect(!graphics and graphics_said);
 }
 
 test "answers are taken out of the keys, also in pieces; the last one ends the wait" {
