@@ -371,18 +371,28 @@ pub fn withoutBlocks(message: []const u8, name_b: *[80]u8) []const u8 {
     return std.fmt.bufPrint(name_b, "/{s}", .{name}) catch blocks.rest;
 }
 
-fn wasAttached(whole: []const u8, word: []const u8) bool {
-    const name = std.mem.trimStart(u8, word, "\"");
-    for ([_][]const u8{ "\n\n<file path=\"", "] is " }) |lead| {
-        var at: usize = 0;
-        while (std.mem.indexOfPos(u8, whole, at, lead)) |i| {
-            at = i + lead.len;
-            const path = whole[at .. std.mem.indexOfAnyPos(u8, whole, at, "\"\n") orelse whole.len];
-            if (path.len > 0 and std.mem.startsWith(u8, name, path)) return true;
+const Attached = struct {
+    paths: [32][]const u8 = undefined,
+    n: usize = 0,
+
+    fn find(self: *Attached, whole: []const u8, lead: []const u8, before_path: []const u8) void {
+        var end = whole.len;
+        const most = self.n + self.paths.len / 2;
+        while (self.n < most) {
+            end = std.mem.lastIndexOf(u8, whole[0..end], lead) orelse return;
+            const line = whole[end + lead.len .. std.mem.indexOfAnyPos(u8, whole, end + lead.len, "\"\n") orelse whole.len];
+            const at = std.mem.indexOf(u8, line, before_path) orelse continue;
+            self.paths[self.n] = line[at + before_path.len ..];
+            self.n += 1;
         }
     }
-    return false;
-}
+
+    fn has(self: *const Attached, word: []const u8) bool {
+        const name = std.mem.trimStart(u8, word, "\"");
+        for (self.paths[0..self.n]) |path| if (path.len > 0 and std.mem.startsWith(u8, name, path)) return true;
+        return false;
+    }
+};
 
 pub fn asTyped(message: []const u8, whole: []const u8, out: *Buf) marked.Text {
     var sent = [_]bool{false} ** skills.capacity;
@@ -411,7 +421,10 @@ pub fn asTyped(message: []const u8, whole: []const u8, out: *Buf) marked.Text {
         }
     }
     if (typed.len > 0 and (typed[0] == '!' or (typed[0] == '/' and !starts_with_skill))) _ = marked.enter(typed[0..1], .pasted);
-    for (0..typed.len) |i| if (typed[i] == '@' and !wasAttached(whole, typed[i + 1 ..])) {
+    var attached = Attached{};
+    attached.find(whole, "\n\n<file path=\"", "");
+    attached.find(whole, "\n\n[image ", "] is ");
+    for (0..typed.len) |i| if (typed[i] == '@' and !attached.has(typed[i + 1 ..])) {
         _ = marked.enter(typed[i..][0..1], .pasted);
     };
     return .{ .bytes = if (named) typed else out.items() };
