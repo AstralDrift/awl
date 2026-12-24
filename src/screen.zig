@@ -448,6 +448,14 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
     for (bottom[bottom.len - foot ..], 0..) |row, k| {
         b.print("\x1b[{d};1H\x1b[0m{s}\x1b[0m\x1b[K", .{ view + k + 1, row });
     }
+    var used: [3]usize = @splat(0);
+    if (h > used.len) for (&used, h - 1 - used.len..) |*u, y| {
+        if (y >= view) u.* = @import("ui.zig").cellsOf(bottom[bottom.len - foot + y - view]) else if (view - 1 - y < fill) {
+            const x = rows[view - 1 - y];
+            u.* = before(x).cols + lineCols(line(x.l)[x.r.a..x.r.b]);
+        }
+    };
+    @import("vector.zig").corner(&b, h, w, used);
     if (cursor) |c| {
         const cr_row = c[0] -| (bottom.len - foot);
         b.print("\x1b[{d};{d}H\x1b[?25h", .{ view + cr_row + 1, c[1] + 1 });
