@@ -6427,6 +6427,17 @@ def resized_rows():
             check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
 
 
+def one_row():
+    """A window of one row: every cursor move stays within what a window can be."""
+    t = Tui([{"reasoning": "Look at it first. " * 9, "content": "a b c\n\nd e f\n\n" * 6 + "the end", "pace": 0.005}], rows=1, cols=80)
+    t.send("go\r")
+    t.until("the end")
+    time.sleep(0.3)
+    moves = [int(n) for n in re.findall(rb"\x1b\[(\d+)[A-H]", t.out)]
+    check("a reply in a window of one row moves the cursor by rows that exist", b"the end" in t.out and max(moves, default=0) <= 80, moves[-9:])
+    t.close()
+
+
 def others_text():
     """What a server, an earlier prompt or a command's output says is shown as text: it neither drives the terminal nor
     passes for what awl itself knows."""
@@ -6682,6 +6693,7 @@ def tmux_resizes():
 true_rows()
 tmux_resizes()
 resized_rows()
+one_row()
 others_text()
 plain_words()
 questions()

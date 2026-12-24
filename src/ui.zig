@@ -1101,7 +1101,7 @@ fn frameNow() void {
         o.add("\x1b[0m\x1b[?7l");
         var rows: usize = 0;
         it = std.mem.splitScalar(u8, zone.items(), '\n');
-        const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| (h -| 1);
+        const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| @max(h -| 1, 1);
         const same = done == 0 and up > 0 and skip == 0 and std.meta.eql(zone_size, .{ h, w });
         var was = std.mem.splitScalar(u8, zone_was.items(), '\n');
         zone_size = if (skip == 0) .{ h, w } else .{ 0, 0 };
@@ -3216,7 +3216,7 @@ fn askMake(q: *Question, w: usize) bool {
     const b = &ask_rows;
     b.truncate(0);
     const name = @import("tools.zig").ask_tool;
-    const inside = ledger.measure(w + 1) - 1;
+    const inside = ledger.measure(w + 1) -| 1;
     var x = Buf.init(q.text.len * 24 + 4096);
     defer x.free();
     const text_rows = askRows(&x, q.text, inside);
@@ -3696,6 +3696,10 @@ test "a question shows what the call writes as it is, and a key the file has onl
     var q = Question{ .text = "echo " ++ key ++ "; rm -r build" };
     tools.ask_tool = "bash";
     dropChange();
+    for (0..11) |w| {
+        _ = askMake(&q, w);
+        try tt.expect(q.form == .none and ask_rows.len > 0);
+    }
     _ = askMake(&q, 100);
     try tt.expect(std.mem.indexOf(u8, try stripSgr(ask_rows.items()), "echo " ++ key ++ "; rm -r build") != null);
 }
