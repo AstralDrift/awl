@@ -160,7 +160,10 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
             if (k == 0) fds[1] = -1 else if (room > 0) err_n.* += k;
         }
     }
-    if (!ok) _ = linux.kill(-pid, .KILL);
+    if (!ok) {
+        _ = linux.kill(pid, .KILL);
+        _ = linux.kill(-pid, .KILL);
+    }
     var status: u32 = 0;
     _ = linux.wait4(pid, &status, 0, null);
     if (!ok or status != 0) return null;
@@ -232,5 +235,26 @@ test "AWL_KEY_CMD: a refetch that prints and then fails leaves the key in use as
         sys.envp = &.{ c, "PATH=/usr/bin:/bin" };
         try std.testing.expect(!fresh(&key, true));
         try std.testing.expectEqualStrings("first-token", key.?);
+    }
+}
+
+test "run: Ctrl-C right after the start ends the command" {
+    const saved = sys.sigfd;
+    var old: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.SETMASK, null, &old);
+    sys.setupSignals();
+    defer {
+        sys.close(sys.sigfd);
+        sys.sigfd = saved;
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &old, null);
+    }
+    var o: [64]u8 = undefined;
+    var e: [64]u8 = undefined;
+    var en: usize = 0;
+    for (0..50) |_| {
+        _ = linux.kill(linux.getpid(), .INT);
+        const t0 = sys.nowNs();
+        try std.testing.expectEqual(null, run("sleep 3", &o, &e, &en));
+        try std.testing.expect(sys.nowNs() - t0 < std.time.ns_per_s);
     }
 }
