@@ -1116,12 +1116,12 @@ think_off=$(low)
 stop
 python3 - "$G/cmp.json" <<'EOF2'
 import json, sys
-t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 5000, 7600))]
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"seq {i} 500"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((4000, 7000, 12500))]
 json.dump(t + [{"content": "SUMMARY: three steps."}, {"content": "done"}], open(sys.argv[1], "w"))
 EOF2
 got=
 for m in muse-glimmer-1.5 fake-model; do
-  serve "$G/cmp.json" --ctx 8000
+  serve "$G/cmp.json" --ctx 15000
   gl AWL_MODEL=$m AWL_CTX_MODE=compact AWL_RESET_AT=80 "$AWL" -p go
   got="$got$(low) $(cat "$W/o1") / "
   stop
