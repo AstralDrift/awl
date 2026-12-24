@@ -155,6 +155,31 @@ pub fn row(s: []const u8, w: usize) []const u8 {
     return S.b[S.i].items();
 }
 
+pub fn oneRow(b: *Buf, from: usize) void {
+    const s = row(b.items()[from..], std.math.maxInt(usize));
+    b.truncate(from);
+    b.add(s);
+}
+
+pub fn addJson(b: *Buf, json: []const u8) void {
+    var from: usize = 0;
+    for (json, 0..) |c, i| {
+        const c1 = c >= 0x80 and c < 0xa0 and i > 0 and json[i - 1] == 0xc2;
+        if (!c1 and c != 0x7f) continue;
+        b.add(json[from .. i - @intFromBool(c1)]);
+        b.print("\\u{x:0>4}", .{c});
+        from = i + 1;
+    }
+    b.add(json[from..]);
+}
+
+test "addJson: the same value, with no control character a terminal obeys" {
+    var b = Buf.init(4096);
+    defer b.free();
+    addJson(&b, "{\"a\":\"\u{9b}31m \u{e9}\u{69b}\x7f\u{80}\"}");
+    try t.expectEqualStrings("{\"a\":\"\\u009b31m \u{e9}\u{69b}\\u007f\\u0080\"}", b.items());
+}
+
 fn put(b: *Buf, s: []const u8, w: usize, drop: bool) usize {
     if (w == 0) return 0;
     var c: usize = 0;
