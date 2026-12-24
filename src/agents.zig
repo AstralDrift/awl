@@ -1026,10 +1026,8 @@ pub const Summary = struct { running: usize = 0, waiting: usize = 0 };
 /// Background agents whose state changed since the last poll: finished, or waiting for an answer.
 pub const Event = struct { name_b: [72]u8 = undefined, name_n: usize = 0, state: State = .idle };
 
-var seen_names: [256][72]u8 = undefined;
-var seen_len: [256]usize = undefined;
-var seen_state: [256]State = undefined;
-var seen_n: usize = 0;
+const Seen = struct { name: u64, state: State };
+var seen = Buf.init(16 << 20);
 var baselined = false; // the first poll only records what is there
 
 /// Look at every status file: count what runs, and report background agents whose state
@@ -1068,24 +1066,17 @@ pub fn poll(events_: ?[]Event, each: ?*const fn (jsonl: []const u8, info: *const
             if (each) |f| f(jsonl, &info);
             if (events_ == null) continue;
             const base = nm[0 .. nm.len - 5];
-            var slot: ?usize = null;
-            for (0..seen_n) |i| if (std.mem.eql(u8, seen_names[i][0..seen_len[i]], base)) {
-                slot = i;
-            };
-            const changed = if (slot) |i| seen_state[i] != st else baselined;
+            const name = std.hash.Wyhash.hash(0, base);
+            const slot: ?*Seen = for (std.mem.bytesAsSlice(Seen, @as([]align(@alignOf(Seen)) u8, @alignCast(seen.items())))) |*x| {
+                if (x.name == name) break x;
+            } else null;
+            const changed = if (slot) |x| x.state != st else baselined;
             if (changed and st != .running and st != .idle and ne < events.len) {
                 events[ne] = .{ .state = st, .name_n = base.len };
                 @memcpy(events[ne].name_b[0..base.len], base);
                 ne += 1;
             }
-            const i = slot orelse blk: {
-                if (seen_n == seen_names.len) seen_n = 0; // full: start over (only notes are at stake)
-                seen_n += 1;
-                @memcpy(seen_names[seen_n - 1][0..base.len], base);
-                seen_len[seen_n - 1] = base.len;
-                break :blk seen_n - 1;
-            };
-            seen_state[i] = st;
+            if (slot) |x| x.state = st else if (seen.cap - seen.len >= @sizeOf(Seen)) seen.add(std.mem.asBytes(&Seen{ .name = name, .state = st }));
         }
     }
     return .{ .sum = s, .events = events[0..ne] };
@@ -1112,14 +1103,17 @@ pub fn putSidecar(jsonl: []const u8, ext: []const u8, text: []const u8) bool {
     // empty file as "no", so an O_TRUNC write could turn a y into a decline.
     var tb: [608]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.tmp", .{p}) catch return false;
+    var zt: [616]u8 = undefined;
     const f = sys.open(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600) catch return false;
     sys.writeAll(f, text) catch {
         sys.close(f);
+        _ = linux.unlink(sys.z(&zt, tmp));
         return false;
     };
     sys.close(f);
-    var zt: [616]u8 = undefined;
-    return linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&zt, tmp), linux.AT.FDCWD, sys.z(&zb, p))) == .SUCCESS;
+    if (linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&zt, tmp), linux.AT.FDCWD, sys.z(&zb, p))) == .SUCCESS) return true;
+    _ = linux.unlink(sys.z(&zt, tmp));
+    return false;
 }
 
 /// Queue a message for a background agent (it reads its inbox before each step).
@@ -1160,7 +1154,8 @@ fn inboxOpen(p: []const u8) ?sys.fd_t {
 fn inboxPut(f: sys.fd_t, text: []const u8) ?bool {
     if (!inboxLock(f)) return false;
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .NLINK = true }, &st)) != .SUCCESS or st.nlink == 0) return null;
+    if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .NLINK = true, .SIZE = true }, &st)) != .SUCCESS or st.nlink == 0) return null;
+    if (st.size + text.len + 2 > inbox_mem.cap) return false;
     sys.writeAll(f, text) catch return false;
     sys.writeAll(f, "\n\n") catch return false;
     return true;
@@ -1480,4 +1475,60 @@ test "a session is found by its folder however long the path is" {
     try t.expectEqual(@as(usize, 1), scan(cwd, &rows).len);
     try t.expectEqualStrings(cwd[0..300], rows[0].cwd());
     try t.expectEqual(@as(usize, 0), scan(cwd[0..300], &rows).len);
+}
+
+test "inbox: a message it has no room for is refused, and what it holds is read whole" {
+    const t = std.testing;
+    var jb: [64]u8 = undefined;
+    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-inbox-full-{d}.jsonl", .{linux.getpid()});
+    const saved = session.path;
+    defer session.path = saved;
+    session.path = jsonl;
+    const half = try t.allocator.alloc(u8, inbox_mem.cap / 2);
+    defer t.allocator.free(half);
+    @memset(half, 'x');
+    try t.expect(sendInbox(jsonl, half));
+    try t.expect(!sendInbox(jsonl, half));
+    try t.expect(sendInbox(jsonl, "last"));
+    const got = bgSteer().?.bytes;
+    try t.expectEqual(half.len + 6, got.len);
+    try t.expectEqualStrings("last", got[got.len - 4 ..]);
+    try t.expect(bgSteer() == null);
+}
+
+test "poll: past 256 agents one that finished is told once" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    var db: [400]u8 = undefined;
+    const dir = session.dirPath(&db).?;
+    var pb: [600]u8 = undefined;
+    var zb: [600]u8 = undefined;
+    defer for (0..300) |i| {
+        _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/a{d}.live", .{ dir, i }) catch unreachable));
+    };
+    var evb: [8]Event = undefined;
+    _ = poll(&evb, null);
+    for (0..300) |i| {
+        const f = try sys.open(try std.fmt.bufPrint(&pb, "{s}/a{d}.live", .{ dir, i }), .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600);
+        try sys.writeAll(f, "{\"pid\":1,\"kind\":\"bg\",\"state\":\"done\",\"doing\":\"\"}\n");
+        sys.close(f);
+    }
+    try t.expectEqual(@as(usize, 8), poll(&evb, null).events.len);
+    try t.expectEqual(@as(usize, 0), poll(&evb, null).events.len);
+}
+
+test "putSidecar: a write that fails leaves no other file" {
+    const t = std.testing;
+    var jb: [64]u8 = undefined;
+    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-sidecar-{d}.jsonl", .{linux.getpid()});
+    var pb: [600]u8 = undefined;
+    var zb: [600]u8 = undefined;
+    const p = sidecar(jsonl, ".title", &pb);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.mkdir(sys.z(&zb, p), 0o700)));
+    defer _ = linux.rmdir(sys.z(&zb, p));
+    try t.expect(!putSidecar(jsonl, ".title", "name"));
+    var tb: [600]u8 = undefined;
+    try t.expect(!sys.exists(try std.fmt.bufPrint(&tb, "{s}.tmp", .{p})));
 }
