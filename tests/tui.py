@@ -2954,6 +2954,7 @@ def live_together():
         check(tag + "the command it belongs to stays in the window", any(r.startswith(" \u25ba run ") for r in seen[-rows:]), seen[-rows:])
         x.send("", 0.1)
         check(tag + "the turn ends clean", x.until("all over", 8), x.plain()[-300:])
+        x.send("", 1)  # the reply's text comes first, the rest of the live area is cleared after it
         term = Term(rows, cols)
         term.feed(x.out)
         left = [r for r in term.text().split("\n") if STATE.match(r) or re.match(r"     out line| \u25c6 agent task", r)]
