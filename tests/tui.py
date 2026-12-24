@@ -2961,6 +2961,21 @@ def blank_job_title():
 blank_job_title()
 
 
+def dim_details():
+    """NO_COLOR takes the hues away; what is dim stays dim: a session's details in the list."""
+    x = Tui([{"content": "ok"}], NO_COLOR="1")
+    end = {"awl": "end", "t": "x", "outcome": "done", "ms": 5000}
+    for n, how in ((1, "done"), (2, "failed")):
+        saved_session(x, "20260101-000000-%d" % n, [{"awl": "start"}, {"role": "user", "content": "a %s one" % how}, {**end, "outcome": how, "error": "boom"}], meta={"awl": "0.6.0", "model": "m", "parent": "gone.jsonl", "cwd": os.path.realpath(x.d)})
+    x.send("\x1b[D", 0.3)
+    x.seen("done in 5s", 3)
+    check("\u2190 view under NO_COLOR: details are dim", b"\x1b[0;2mdone in 5s" in x.out and b"\x1b[0;2mfailed: boom" in x.out, x.out[-900:])
+    x.close()
+
+
+dim_details()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):

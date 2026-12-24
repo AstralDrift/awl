@@ -738,7 +738,7 @@ fn dur(secs: u32, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d}h {d}m", .{ secs / 3600, secs / 60 % 60 }) catch "";
 }
 
-const Look = struct { icon: []const u8, color: []const u8, word: []const u8, detail: []const u8 = "" };
+const Look = struct { icon: []const u8, color: []const u8, word: []const u8, detail: []const u8 = "", loud: bool = false };
 
 /// How a session shows: icon, color, a state word and a detail line.
 fn look(r: *const Row, buf: []u8) Look {
@@ -749,7 +749,7 @@ fn look(r: *const Row, buf: []u8) Look {
     const l = &r.live;
     if (l.alive and l.kind == .tui) return .{ .icon = if (l.state == .running) spin else "◉", .color = ui.accent(), .word = "open in another terminal", .detail = if (l.state == .running) l.doing() else "idle" };
     return switch (agents.shownState(l)) {
-        .waiting => .{ .icon = "?", .color = ui.yellow(), .word = "needs you", .detail = std.fmt.bufPrint(buf, "wants to {s}", .{l.question()}) catch "" },
+        .waiting => .{ .icon = "?", .color = ui.yellow(), .word = "needs you", .loud = true, .detail = std.fmt.bufPrint(buf, "wants to {s}", .{l.question()}) catch "" },
         .running => .{ .icon = spin, .color = ui.accent(), .word = "running", .detail = std.fmt.bufPrint(buf, "step {d} · {s}", .{ l.step, l.doing() }) catch "" },
         .done, .failed, .stopped, .timed_out => ended(r, buf),
         .idle => .{ .icon = "○", .color = ui.muted(), .word = "saved" },
@@ -768,7 +768,7 @@ fn ended(r: *const Row, buf: []u8) Look {
         .done => .{ .icon = "✓", .color = ui.green(), .word = "done", .detail = std.fmt.bufPrint(buf, "done in {s}{s}", .{ took, if (changed > 0) (std.fmt.bufPrint(&cb, " · {d} file{s} changed", .{ changed, if (changed == 1) "" else "s" }) catch "") else "" }) catch "" },
         .failed => .{ .icon = "✗", .color = ui.red(), .word = "failed", .detail = if (f.why_n == 0) "ended unexpectedly" else std.fmt.bufPrint(buf, "failed{s}{s}", .{ why[0], why[1] }) catch "failed" },
         .timed_out => .{ .icon = "✗", .color = ui.red(), .word = "timed out", .detail = std.fmt.bufPrint(buf, "timed out after {s}{s}{s}", .{ took, why[0], why[1] }) catch "timed out" },
-        .stopped => .{ .icon = "■", .color = ui.yellow(), .word = "stopped", .detail = std.fmt.bufPrint(buf, "stopped after {s}{s}", .{ took, if (r.parent_n == 0) " · m continues it" else "" }) catch "stopped" },
+        .stopped => .{ .icon = "■", .color = ui.yellow(), .word = "stopped", .loud = true, .detail = std.fmt.bufPrint(buf, "stopped after {s}{s}", .{ took, if (r.parent_n == 0) " · m continues it" else "" }) catch "stopped" },
         else => .{ .icon = "○", .color = ui.muted(), .word = "saved" },
     };
 }
@@ -1006,7 +1006,7 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
     o.sgr(ui.plain());
     o.pad(start + title_w);
     if (detail_w > 0) {
-        o.sgr(if (lk.color.ptr == ui.yellow().ptr) ui.yellow() else ui.muted());
+        o.sgr(if (lk.loud) ui.yellow() else ui.muted());
         o.text(detail, detail_w -| (1 + cols(quiet)));
         if (r.has_live and r.live.quiet() >= 60) o.sgr(ui.yellow());
         o.text(quiet, detail_w -| 1);
