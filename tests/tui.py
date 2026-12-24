@@ -4098,12 +4098,17 @@ def shell_undo():
         open(os.path.join(d, name), "w").write(text)
     os.makedirs(os.path.join(d, "ignored"))
     open(os.path.join(d, "ignored", "cache"), "w").write("old\n")
+    os.makedirs(os.path.join(d, "priv"))
+    open(os.path.join(d, "priv", "key"), "w").write("secret\n")
+    private = {"both.txt": 0o600, "priv/key": 0o600, "priv": 0o700}
+    for name, mode in private.items():
+        os.chmod(os.path.join(d, name), mode)
     git("init", "-q")
     git("add", "-A")
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")
     status = git("status", "--porcelain")  # git status refreshes the index: before the snapshot of .git
     before = dotgit()
-    cmd = "printf 'two\\n' >edit.txt; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
+    cmd = "printf 'two\\n' >edit.txt; rm -r both.txt priv; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
     turns = [
         {"tool_calls": [{"name": "edit", "arguments": {"path": "both.txt", "old_string": "first", "new_string": "edited"}}]},
         {"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]},
@@ -4143,6 +4148,8 @@ def shell_undo():
           (rd("edit.txt"), rd("del.txt"), os.path.exists(os.path.join(d, "n"))) == ("one\n", "keep me\n", False), (rd("edit.txt"), rd("del.txt"), os.listdir(d)))
     check("shell undo: a file the edit tool and then a command changed is put back once, as before both",
           rd("both.txt") == "first\n" and out[0].count(b"restored both.txt") == 1, (rd("both.txt"), out[0][-400:]))
+    modes = {name: os.stat(os.path.join(d, name)).st_mode & 0o777 if os.path.exists(os.path.join(d, name)) else None for name in private}
+    check("shell undo: private files and folders come back private", modes == private and rd("priv/key") == "secret\n", modes)
     check("shell undo: an ignored file is left as the command made it", rd("ignored/cache") == "new\n", rd("ignored/cache"))
     after = dotgit()
     check("shell undo: the project's .git (index, HEAD, every file) is untouched", after == before and git("status", "--porcelain") == status, git("status", "--porcelain"))

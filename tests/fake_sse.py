@@ -5,13 +5,14 @@ Usage: fake_sse.py SCRIPT.json [--port N] [--log FILE] [--split N] [--mode chunk
 SCRIPT is a list of turns, served in order (the last one repeats):
   {"reasoning": "...", "content": "...", "tool_calls": [{"name": "read", "arguments": {...}}],
    "status": 200, "delay": 0.0, "hang": false, "pace": 0.0, "headers": {}, "hold": 0.0, "body": "", "error": {}, "drop": false,
-   "cut": N, "for": "..."}
+   "cut": N, "for": "...", "page": "..."}
 "headers" are added to a non-200 reply (Retry-After); "body" replaces its {"error": {"message": content}}.
 "error": a 200 stream whose only event is {"error": that object}, as gateways report a failure mid-stream.
 "drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
 index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply.
 "hold": the turn is served again to every request that arrives within that many seconds of its first
 serving, like a rate limit window that has not reset.
+"page": a 200 whose body is that text, no event stream.
 "for": the turn is out of the order above: it answers the request whose first user message is that text (a
 subagent's prompt), once. Two awls that run side by side ask in any order.
 "pace" (chunked mode) sends one event per chunk with that many seconds between them, like a live model.
@@ -239,6 +240,10 @@ def handle(conn, cid=0):
             body = turn["body"].encode() if turn.get("body") else json.dumps({"error": {"message": turn.get("content", "boom")}}).encode()
             extra = "".join(f"{h}: {v}\r\n" for h, v in turn.get("headers", {}).items()).encode()
             conn.sendall(b"HTTP/1.1 %d Err\r\n%sContent-Length: %d\r\n\r\n" % (status, extra, len(body)) + body)
+            return
+        if "page" in turn:
+            body = turn["page"].encode()
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             return
         if "cut" in turn:
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")

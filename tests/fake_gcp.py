@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake of the three Google Cloud APIs `awl quota` reads (stdlib only), for tests.
 
-Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny]
+Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny|norows|emptyrows|nullrows|echo] [--token T]
 Prints its port, then serves until killed. Each request is appended to --log as one JSON line:
 {"method","path","query","auth","user_project","body"}.
   POST /bigquery/v2/projects/P/queries            rows by day and model (dryRun: statistics only)
@@ -9,13 +9,16 @@ Prints its port, then serves until killed. Each request is appended to --log as 
   GET  /v1beta1/projects/P/services/aiplatform.googleapis.com/consumerQuotaMetrics  two pages (view=FULL: region buckets)
   GET  /v1/projects/P/services/aiplatform.googleapis.com                            ENABLED
 --mode vpcsc refuses BigQuery with a VPC Service Controls error; deny refuses everything with 403.
+norows, emptyrows and nullrows: a project nobody used, no quota limits and no time series; BigQuery's reply has no
+"rows", an empty list, or a row of nulls.
+echo refuses everything with an error that quotes the token (401), or that a message cut at 400 bytes cuts in two.
 """
 import json
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-opt = {"--log": "", "--mode": "ok"}
+opt = {"--log": "", "--mode": "ok", "--token": "tok-gcp"}
 a = sys.argv[1:]
 for i in range(0, len(a), 2):
     opt[a[i]] = a[i + 1]
@@ -26,6 +29,9 @@ ROWS = [  # day, model, requests, in, out, total (total - in - out = thinking)
     ("2026-12-15", "gemini-3-pro", "60", "90000", "20000", "115000"),
 ]
 
+UNUSED = {"norows": {}, "emptyrows": {"rows": []}, "nullrows": {"rows": [{"f": [{"v": None}] * 6}]}}
+
+PAGE2 = "page+2/&x=#%41"
 QUOTA_PAGES = [
     {
         "metrics": [
@@ -46,7 +52,7 @@ QUOTA_PAGES = [
                 ],
             }
         ],
-        "nextPageToken": "page2",
+        "nextPageToken": PAGE2,
     },
     {
         "metrics": [
@@ -100,8 +106,11 @@ class H(BaseHTTPRequestHandler):
         if opt["--log"]:
             with open(opt["--log"], "a") as f:
                 f.write(json.dumps({"method": method, "path": u.path, "query": q, "auth": self.headers.get("Authorization", ""), "user_project": self.headers.get("X-Goog-User-Project", ""), "body": body.decode("utf-8", "replace")}) + "\n")
-        if self.headers.get("Authorization", "") != "Bearer tok-gcp":
+        if self.headers.get("Authorization", "") != "Bearer " + opt["--token"]:
             return self.reply(401, {"error": {"code": 401, "message": "Request had invalid authentication credentials.", "status": "UNAUTHENTICATED"}})
+        if opt["--mode"] == "echo":
+            whole = "/queries" in u.path
+            return self.reply(401 if whole else 400, {"error": {"code": 400, "message": ("" if whole else "x " * 195) + opt["--token"] + " is refused"}})
         if opt["--mode"] == "deny":
             return self.reply(403, {"error": {"code": 403, "message": "Permission denied on resource project p (or it may not exist).", "status": "PERMISSION_DENIED"}})
         p = u.path
@@ -111,7 +120,11 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(body)
             if req.get("dryRun"):
                 return self.reply(200, {"jobComplete": True, "statistics": {"totalBytesProcessed": "1024"}})
+            if opt["--mode"] in UNUSED:
+                return self.reply(200, {"jobComplete": True, "totalRows": "0", **UNUSED[opt["--mode"]]})
             return self.reply(200, {"jobComplete": True, "totalRows": str(len(ROWS)), "rows": [{"f": [{"v": x} for x in r]} for r in ROWS]})
+        if opt["--mode"] in UNUSED and p.endswith(("/timeSeries", "/consumerQuotaMetrics")):
+            return self.reply(200, {})
         if method == "GET" and p.endswith("/timeSeries"):
             f = q.get("filter", [""])[0]
             period = q.get("aggregation.alignmentPeriod", [""])[0]
@@ -126,7 +139,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(200, {"timeSeries": [series("gemini-3-pro", [5, 38, 2])]})
             return self.reply(200, {})
         if method == "GET" and p.endswith("/consumerQuotaMetrics"):
-            page = 1 if q.get("pageToken", [""])[0] == "page2" else 0
+            page = 1 if q.get("pageToken", [""])[0] == PAGE2 else 0
             if q.get("view", [""])[0] != "FULL":  # BASIC lists only buckets with overrides: no per-region ones
                 return self.reply(200, {"metrics": [dict(m, consumerQuotaLimits=[dict(l, quotaBuckets=[]) for l in m["consumerQuotaLimits"]]) for m in QUOTA_PAGES[page]["metrics"]]})
             return self.reply(200, QUOTA_PAGES[page])

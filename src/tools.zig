@@ -365,14 +365,14 @@ pub fn undoLast(out: *Buf) usize {
     defer guard_ok = false;
     reads.begin(); // what changed before it is still news; what it puts back the model is told anyway
     defer reads.check(null);
-    return undo.undo(&write, out);
+    return undo.undo(&writeAs, out);
 }
 
 /// Rewind: put back every file change from undo turn `from` on.
 pub fn undoFrom(from: u32, out: *Buf) usize {
     guard_ok = true;
     defer guard_ok = false;
-    return undo.undoFrom(from, &write, out);
+    return undo.undoFrom(from, &writeAs, out);
 }
 
 pub const out_cap = 64 * 1024;
@@ -2493,6 +2493,10 @@ fn mkdirs(path: []const u8) void {
 /// cannot move the target. The temp name is random and opened O_EXCL|O_NOFOLLOW, so a planted
 /// link cannot catch it either.
 fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
+    return writeAs(path, parts, null, out);
+}
+
+fn writeAs(path: []const u8, parts: []const []const u8, was: ?u32, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var rb: [4096]u8 = undefined;
     const real = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &rb);
@@ -2523,10 +2527,10 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
     _ = linux.getrandom(&rnd, rnd.len, 0);
     var tb: [300]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf, std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
-    var fmode: linux.mode_t = 0o644;
+    var fmode: linux.mode_t = was orelse 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true }, &st)) == .SUCCESS) fmode = st.mode & 0o7777;
+    if (linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true }, &st)) == .SUCCESS) fmode = st.mode & 0o7777 & (was orelse 0o7777);
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));

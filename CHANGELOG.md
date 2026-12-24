@@ -116,6 +116,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Sessions of a folder with a path over 300 bytes are listed for it.
 - A message for a background agent whose inbox is full is refused, not cut; one that finished is told once, past 256 too.
 - Token counts and windows too large to be real no longer wrap a limit or a budget.
+- `/quota` and `awl quota` show zeros when nothing was used in the period; awl crashed.
+- More error messages withhold your key: those of the model server, and those of `/quota` and `awl quota`.
+- `/undo` and `/rewind` give a file or folder that a command deleted its permissions back. If they are not known, only you can read the file, and `/undo` says so.
+- The first command of a session in a large folder starts sooner: what the last session recorded there for `/undo` is used again (50,000 files: 0.5 s, it was 2.2 s).
 
 ## v0.6.0 (2026-12-23)
 
