@@ -845,6 +845,11 @@ pub fn userHidden(abs: []const u8) bool {
     return inHide(resolve(absolute(abs, if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cb, 0) else "/", &ab), &rb));
 }
 
+pub fn heldBack(abs: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    return userHidden(abs) or (enforce and secret(resolve(abs, &rb)));
+}
+
 fn inHide(p: []const u8) bool {
     for (hide[0..hide_n]) |h| if (under(p, h)) return true;
     // and where a link at a hidden path, or on the way to it, leads (hideProblem stops commands then)

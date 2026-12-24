@@ -6,6 +6,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A long paste (over 10 lines or 1,000 characters) is one item in the prompt, `[pasted text 1 · 84 lines · 3,251 characters]`.
+  The model gets the text byte for byte. The cursor steps over the item, one Backspace removes it, Tab opens it. The
+  prompt stays as quick with a paste of 1 MB in it as without ([docs/paste.md](docs/paste.md), #239).
+- Ctrl-F keeps a long paste as a file that the model reads in parts. The line under the prompt offers it when the paste
+  would take a quarter of the context or more.
+- A pasted `/name`, `!command` or `@file` is only text. A pasted `/diff` or `!ls` alone on the line ran when you pressed Enter, and
+  a pasted `@file` was attached; now you type the `/`, `!` or `@` yourself. This holds after a restart too: ↑ knows what was pasted.
+- A file dropped on the terminal is attached as `@file` and Ctrl-V do: an image as `[image N]`, a small text file with its
+  content, a larger one as its path. `@"a name with spaces"` works, and an `@file` in a message typed while awl works is
+  attached too.
+- A prompt of over 256 KB no longer empties what ↑ finds after a restart; it is left out of the history file.
 - When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
   It went on with whatever was in memory.
 - A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
