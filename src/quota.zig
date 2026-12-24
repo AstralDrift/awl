@@ -427,9 +427,11 @@ fn readQuotas(c: Gcp, r: *Report) error{Cancel}!void {
     var sb = Scratch{};
     defer sb.deinit();
     while (pages < 30) : (pages += 1) {
-        var tb: [1024]u8 = undefined;
-        const target = std.fmt.bufPrint(&tb, "/v1beta1/projects/{s}/services/aiplatform.googleapis.com/consumerQuotaMetrics?view=FULL&pageSize=100{s}{s}", .{ c.project, if (page_tok.len > 0) "&pageToken=" else "", page_tok }) catch return;
-        const st = try api(c, .serviceusage, "GET", target, "", &r.reply);
+        var target = Buf.init(4096);
+        defer target.free();
+        target.print("/v1beta1/projects/{s}/services/aiplatform.googleapis.com/consumerQuotaMetrics?view=FULL&pageSize=100{s}", .{ c.project, if (page_tok.len > 0) "&pageToken=" else "" });
+        pct(&target, page_tok);
+        const st = try api(c, .serviceusage, "GET", target.items(), "", &r.reply);
         if (st != 200) return r.fail("Service Usage (quota limits)", st);
         const al = sb.get();
         const body = r.reply.items();

@@ -5646,7 +5646,7 @@ bq = [json.loads(r["body"]) for r in reqs if r["path"] == "/bigquery/v2/projects
 assert len(bq) == 1 and "`proj-1.ds.usage`" in bq[0]["query"] and not bq[0]["useLegacySql"], bq
 assert {p["name"]: p["parameterValue"]["value"] for p in bq[0]["queryParameters"]}["hours"] == "168", bq
 pages = [r for r in reqs if r["path"].endswith("/consumerQuotaMetrics")]
-assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page2"] and pages[0]["query"]["view"] == ["FULL"], pages
+assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page+2/&x=#%41"] and pages[0]["query"]["view"] == ["FULL"], pages
 EOF2
 out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
 { grep -q "Google Cloud: proj-1, us-east4, last 7d" <<<"$out" && grep -q "throttled (HTTP 429): 3 in 24h, 17 in 7d" <<<"$out" && grep -qE "input tokens per minute +gemini-3-pro +41.0k of 2.00M +2%" <<<"$out"; } && ok "quota: the panel" || bad "quota panel" "$out"

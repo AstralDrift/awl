@@ -31,6 +31,7 @@ ROWS = [  # day, model, requests, in, out, total (total - in - out = thinking)
 
 UNUSED = {"norows": {}, "emptyrows": {"rows": []}, "nullrows": {"rows": [{"f": [{"v": None}] * 6}]}}
 
+PAGE2 = "page+2/&x=#%41"
 QUOTA_PAGES = [
     {
         "metrics": [
@@ -51,7 +52,7 @@ QUOTA_PAGES = [
                 ],
             }
         ],
-        "nextPageToken": "page2",
+        "nextPageToken": PAGE2,
     },
     {
         "metrics": [
@@ -138,7 +139,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(200, {"timeSeries": [series("gemini-3-pro", [5, 38, 2])]})
             return self.reply(200, {})
         if method == "GET" and p.endswith("/consumerQuotaMetrics"):
-            page = 1 if q.get("pageToken", [""])[0] == "page2" else 0
+            page = 1 if q.get("pageToken", [""])[0] == PAGE2 else 0
             if q.get("view", [""])[0] != "FULL":  # BASIC lists only buckets with overrides: no per-region ones
                 return self.reply(200, {"metrics": [dict(m, consumerQuotaLimits=[dict(l, quotaBuckets=[]) for l in m["consumerQuotaLimits"]]) for m in QUOTA_PAGES[page]["metrics"]]})
             return self.reply(200, QUOTA_PAGES[page])
