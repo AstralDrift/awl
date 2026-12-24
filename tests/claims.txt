@@ -215,6 +215,8 @@ tests/e2e.sh | agy tool: a model the user did not set is refused, agy not run | 
 src/agy.zig | test "setModel: /agy model is the session's default until reset | /agy model replaces AWL_AGY_MODEL in that rule too, and /agy model none holds agy's own default
 tests/sandbox.sh | ESCAPED-undorepo | commands can neither read nor change /undo's shadow repository
 tests/tui.py | shell undo: edited, deleted and created file are as before the turn | /undo puts back what the turn's commands changed in the working directory
+tests/tui.py | shell undo: private files and folders come back private | /undo gives a deleted file or folder its permissions back
+src/undo.zig | test "permissions: when they were not recorded | a file whose permissions are not known comes back readable for its owner only, and /undo says so
 tests/tui.py | the project's .git (index, HEAD, every file) is untouched | /undo of commands' changes leaves the project's .git as it is
 src/undo.zig | test "1: git never runs in a nested repository | /undo's snapshots never run git in a nested repository (its fsmonitor or filters would run outside the sandbox)
 src/undo.zig | test "2: undo never removes what was there before | /undo never removes a file that was there before the turn without being in its record (ignored, unreadable, in a nested repository)

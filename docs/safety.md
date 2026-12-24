@@ -154,6 +154,7 @@
   a link is not that: its files come back), a guarded file (`AGENTS.md`, `.agents`,
   the git folder) and its `.awl-refused` copy, and never removes a file that was there before the
   command without being in its record (ignored, unreadable, in a nested repository).
+  A deleted file or folder gets its permissions back; when they are not known, the file is readable for you only, and undo says so.
   Each record is a pair of trees, before and after a command: a change made while a command runs
   (your editor, a background job, another session) counts as the command's, and undo puts it
   back too. A file the turn created that a `.gitignore` the turn changed then ignores never
