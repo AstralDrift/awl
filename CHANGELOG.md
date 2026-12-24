@@ -41,6 +41,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   its effort alone. In 12 pairs of runs with Muse Glimmer 1.5 at `xhigh`, both prompts solved every task. Without the
   sentence 11 of the 12 cost more, 1.8 times as much by the geometric mean, while the average cost was the same, because
   one long task cost much less ([#230](https://github.com/AstralDrift/awl/issues/230)).
+- The note after a reply that hit the output token limit no longer asks the model to think more briefly.
 
 ## v0.7.0 (2026-12-24)
 
