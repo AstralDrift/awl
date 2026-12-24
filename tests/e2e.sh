@@ -1623,6 +1623,16 @@ subs=$(pgrep -fc -- "--sub -r $XDG_STATE_HOME/")
 [ "$started" = 1 ] && [ "$after" = 0 ] && [ "$subs" = 0 ] && ok "agent tool: SIGKILL of the parent stops the subagent and its command" || bad "agent tool sigkill" "sleep before=$started after=$after subagent processes after=$subs"
 pkill -f "^sleep $stag2\$" 2>/dev/null
 stop
+# The parent killed between the fork and the child's request to be killed with it (tests/kernel.py holds the child
+# there): the child sees that awl is gone and ends. The sandbox's watcher is such a child too.
+echo '[{"tool_calls":[{"name":"agent","arguments":{"prompt":"wait"}}]},{"content":"x","delay":9}]' >"$W/orphan-agent.json"
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 7"}}]},{"content":"x"}]' >"$W/orphan-watcher.json"
+for w in agent watcher; do
+  serve "$W/orphan-$w.json"
+  out=$(cd "$W/sub" && python3 "$HERE/kernel.py" orphan $w "$AWL" -p go 2>"$W/err")
+  [ "$out" = gone ] && ok "awl killed while it starts its $w: the $w ends too" || bad "awl killed while it starts its $w" "$out $(tail -3 "$W/err")"
+  stop
+done
 # A subagent's session is linked to its parent: -c continues the parent, awl log marks it [sub]; its tokens
 # count in --output-format json; a follow-up by session continues it; its error comes back, not a generic line.
 mkdir -p "$W/subc"

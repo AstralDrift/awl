@@ -2990,6 +2990,7 @@ fn watchHidden(sum: u64) bool {
     watch_noted = false;
     if (hide_n == 0 and table < 0) return true;
     if (pidfd < 0) return false;
+    const parent = linux.getpid();
     const rc = linux.fork();
     if (linux.errno(rc) != .SUCCESS) return false;
     if (rc != 0) {
@@ -2997,6 +2998,7 @@ fn watchHidden(sum: u64) bool {
         return true;
     }
     _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+    if (linux.getppid() != parent) linux.exit_group(0);
     _ = linux.setsid(); // out of the terminal's foreground group: Ctrl-C is awl's
     const own = table;
     const pfd = linux.fcntl(pidfd, linux.F.DUPFD, 5);

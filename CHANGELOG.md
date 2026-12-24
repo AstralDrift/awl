@@ -8,6 +8,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 - When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
   It went on with whatever was in memory.
+- A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
 
 ## v0.7.0 (2026-12-24)
 

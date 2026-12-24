@@ -1183,6 +1183,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     sys.writeAll(m, prompt) catch {};
     _ = linux.lseek(m, 0, linux.SEEK.SET);
     if (cmd == null) s.share = @import("agent.zig").subShare(k); // a command's tokens are not known
+    const parent = linux.getpid();
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
@@ -1200,6 +1201,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         _ = linux.dup2(if (s.err >= 0) s.err else @intCast(devnull), 2);
         // A subagent whose parent awl dies (even by SIGKILL) gets SIGINT: it stops its command and exits.
         _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.INT), 0, 0, 0);
+        if (linux.getppid() != parent) linux.exit_group(0);
         sys.unblockAll();
         if (cmd != null) {
             // The user's own command (AWL_ADVISOR_CMD), run as they would run it: their environment
