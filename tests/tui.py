@@ -2771,6 +2771,14 @@ def think_levels():
 think_levels()
 
 
+def end_tmux(tmux):
+    """Stop the server of `tmux -L NAME ...` and remove its socket: tmux leaves it, and awl's sandbox hides each one."""
+    subprocess.run(tmux + ["kill-server"], capture_output=True)
+    path = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-%d" % os.getuid(), tmux[2])
+    if os.path.exists(path):
+        os.unlink(path)
+
+
 class Term:
     """A terminal grid that wraps and scrolls: rows x cols, a deferred wrap at the last column (lost by a
     cursor move, as tmux loses it), ESC 7/8 saving the row on the screen, not in the text. Each row keeps
@@ -6157,7 +6165,7 @@ def pastes():
             time.sleep(0.3)
             check("paste through tmux: paste-buffer %s" % (" ".join(flags) or "(no flags)"), early == 0 and sent()[k:] == ["first line\n/new\n\tthird 世界\nlast"], "sent before Enter: %d, all: %r" % (early, sent()[k:]))
     finally:
-        subprocess.run(tmux + ["kill-server"], capture_output=True)
+        end_tmux(tmux)
         srv.kill()
         srv.stdout.close()
 
@@ -6462,7 +6470,7 @@ def paste_bytes():
             n, u = len(s.users()), s.enter()
             check("paste bytes: during a turn, through tmux: the turn goes on, and it is one text", ended and n == 1 and u == ["go", text], (ended, n, u))
         finally:
-            subprocess.run(tmux + ["kill-server"], capture_output=True)
+            end_tmux(tmux)
             s.close()
 
     with concurrent.futures.ThreadPoolExecutor(4) as side_by_side:
@@ -8077,7 +8085,7 @@ def tmux_resizes():
                 time.sleep(0.5)
                 tail = text()
             ends[id(turns)] = tail
-            subprocess.run(tm + ["kill-server"], capture_output=True)
+            end_tmux(tm)
             srv_t.kill()
 
     ends = {}
