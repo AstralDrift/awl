@@ -3086,8 +3086,8 @@ const Editor = struct {
                     const n = std.unicode.utf8ByteSequenceLength(c) catch 1;
                     var k: usize = 1;
                     while (k < n) : (k += 1) {
-                        const next_byte = self.byte() orelse 0;
-                        if (next_byte == 27) {
+                        const next_byte = self.peekSoon() orelse break;
+                        if (next_byte & 0xC0 != 0x80) {
                             self.in_i -= 1;
                             break;
                         }

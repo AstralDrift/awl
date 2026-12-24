@@ -18,6 +18,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Escape pressed twice very fast at a question stops the task, as one Escape does.
 - Arrow and other keys pressed while awl works are all kept for the prompt; past 256 bytes they were lost, and the last
   one could be cut in the middle.
+- A stray first byte of a character at the prompt no longer takes the next Ctrl keys, Enter or Backspace as text.
 
 ## v0.7.0 (2026-12-24)
 

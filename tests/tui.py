@@ -3041,6 +3041,36 @@ def many_keys_ahead():
 many_keys_ahead()
 
 
+def stray_first_byte():
+    """A first byte of a character with no more behind it (another encoding's e with an accent) is one byte of text: the keys after
+    it are keys. A character that comes in two reads is still one."""
+    x = Tui([{"content": "one"}, {"content": "two"}, {"content": "three"}])
+
+    def raw(b, wait=0.3):
+        os.write(x.f, b)
+        time.sleep(wait)
+
+    raw(b"wrong \xf0")
+    raw(b"\x15")  # Ctrl-U
+    raw(b"right\r")
+    x.until("one", 3)
+    raw(b"caf\xe9\x7f\x7f")  # in one read: both Backspaces
+    raw(b"r\r")
+    x.until("two", 3)
+    raw(b"caf\xc3")
+    raw(b"\xa9 \xe2", 0.1)
+    raw(b"\x82", 0.1)
+    raw(b"\xac\r")
+    x.until("three", 3)
+    got = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "user"]
+    check("a stray first byte of a character does not eat Ctrl-U or Backspace", got[:2] == ["right", "car"], got)
+    check("a character that arrives in two or three reads is put together", got[2:] == ["caf\u00e9 \u20ac"], got)
+    x.close()
+
+
+stray_first_byte()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):
