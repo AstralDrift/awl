@@ -946,13 +946,70 @@ test "liveUp: a row wider than the window now takes several; what the terminal s
     try tt.expectEqual(@as(usize, 2), liveUp(39));
 }
 
+fn upBy(b: *Buf, up: usize) void {
+    if (up > 0) b.print("\x1b[{d}A", .{up});
+    b.byte('\r');
+}
+
+fn inTmux() bool {
+    return std.mem.eql(u8, sys.getenv("TERM_PROGRAM") orelse "", "tmux") or std.mem.startsWith(u8, sys.getenv("TERM") orelse "", "tmux");
+}
+
+fn liveTop(b: *Buf, up: usize, cols: usize) void {
+    if (up == 0 or live_size[1] == cols or !inTmux()) return upBy(b, up);
+    b.byte('\r');
+    for (0..live_col / @max(cols, 1)) |_| b.add("\x08\r");
+    var it = std.mem.splitBackwardsScalar(u8, live_over.items(), '\n');
+    _ = it.next();
+    while (it.next()) |l| {
+        b.add("\x1b[A");
+        for (1..rowsOf(l, cols)) |_| b.add("\x08\r");
+    }
+}
+
+test "liveTop: in tmux a step over a row's second half is one that tmux takes only when it wrapped that row" {
+    const was = sys.envp;
+    defer {
+        sys.envp = was;
+        live_col = 0;
+        live_size = .{ 0, 0 };
+        live_over.truncate(0);
+        rewraps = null;
+    }
+    rewraps = true;
+    live_size = .{ 24, 100 };
+    live_col = 70;
+    live_over.truncate(0);
+    live_over.add("x" ** 99 ++ "\nshort\n");
+    var b = Buf.init(256);
+    defer b.free();
+    sys.envp = &.{"TERM=tmux-256color"};
+    liveTop(&b, 5, 60);
+    try tt.expectEqualStrings("\r\x08\r\x1b[A\x1b[A\x08\r", b.items());
+    b.truncate(0);
+    liveTop(&b, 2, 100);
+    try tt.expectEqualStrings("\x1b[2A\r", b.items());
+    b.truncate(0);
+    sys.envp = &.{"TERM=xterm-256color"};
+    liveTop(&b, 5, 60);
+    try tt.expectEqualStrings("\x1b[5A\r", b.items());
+}
+
+fn clearDown(b: *Buf, up: usize) void {
+    b.add(if (up > 0) "\x1b[K\r\n\x1b[J\x1b[A" else "\x1b[J");
+}
+
 pub fn clearUp(b: *Buf, up: usize) void {
-    if (up > 0) b.print("\x1b[{d}A\r\x1b[K\r\n\x1b[J\x1b[A", .{up}) else b.add("\r\x1b[J");
+    upBy(b, up);
+    clearDown(b, up);
 }
 
 pub fn takeDownIn(b: *Buf) void {
     if (!live) return;
-    clearUp(b, liveUp(sys.termCols()));
+    const cols: usize = sys.termCols();
+    const up = liveUp(cols);
+    liveTop(b, up, cols);
+    clearDown(b, up);
     live = false;
 }
 pub fn takeDown() void {
@@ -1088,12 +1145,10 @@ fn frameNow() void {
     }
     const up = if (live) liveUp(w + 1) else 0;
     if (done > 0 or !busy) {
-        if (live) clearUp(o, up) else o.byte('\r');
+        liveTop(o, up, w + 1);
+        if (live) clearDown(o, up);
         o.add(p[0..done]);
-    } else {
-        if (up > 0) o.print("\x1b[{d}A", .{up});
-        o.byte('\r');
-    }
+    } else liveTop(o, up, w + 1);
     if (live and done == 0) keepScrolledOff(h, w + 1) else {
         scrolled_off = 0;
         live_over.truncate(0);

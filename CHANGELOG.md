@@ -128,6 +128,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Full screen: a click or drag just after lines were cut away selects nothing.
 - Diffs: "only spaces and tabs differ" is no longer said of a line in another change.
 - `awl log --approvals`: approvals of calls that name nothing are one row.
+- In tmux, a window that changes width at the moment awl draws no longer costs the last printed line
+  ([#272](https://github.com/AstralDrift/awl/issues/272)). tmux can read a frame at another width than the one it was
+  drawn for; awl then moved up too far. It now moves over a wrapped row only where tmux did wrap it. An old copy of the
+  live rows may stay.
 
 ## v0.6.0 (2026-12-23)
 

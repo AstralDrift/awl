@@ -8045,7 +8045,7 @@ def tmux_resizes():
     think = " ".join("Sentence %d checks field %d of the header against the whole spec, and then notes it." % (i, i) for i in range(400))
     ask = bash("\n".join("echo part %d of the script && make target-%d" % (i, i) for i in range(9)))
 
-    def run(turns, cols, rows, sizes, prompts, gap, tint=False, **extra):
+    def run(turns, cols, rows, sizes, prompts, gap, tint=False, late=(), **extra):
         d = tempfile.mkdtemp()
         sp = os.path.join(d, "s.json")
         json.dump(turns, open(sp, "w"))
@@ -8067,7 +8067,7 @@ def tmux_resizes():
                 time.sleep(0.05)
             return False
 
-        subprocess.run(tm + ["-u", "new-session", "-d", "-x", str(cols), "-y", str(rows), "-c", d, AWL], env=tenv, check=True)
+        subprocess.run(tm + ["-u", "new-session", "-d", "-x", str(cols), "-y", str(rows), "-c", d, *late, AWL], env=tenv, check=True)
         try:
             ok = until("\u203a")
             for keys, pat in prompts:
@@ -8091,12 +8091,14 @@ def tmux_resizes():
     ends = {}
 
     def reply(at):
-        kind, cols, rows, sizes = at
+        kind, cols, rows, sizes, *held = at
+        late = [sys.executable, os.path.join(HERE, "late_size.py"), "w095", ",".join(c if type(c) is str else "%dx%d" % (c, rows) for c in sizes), str(held[0])] if held else ()
         turns = [{"content": "EARLIER one\n\nEARLIER two"}, {"content": (para if kind == "words" else zh) + " the end", "pace": 0.003}]
-        ok = run(turns, cols, rows, [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6)[0]
+        ok = run(turns, cols, rows, [] if held else [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6, late=late)[0]
         seen = re.sub(r"\s", "", ends[id(turns)])
         lost = [w for w in ["PROMPT-A", "PROMPT-B", "EARLIERone", "EARLIERtwo"] + (words if kind == "words" else wide) if w not in seen]
-        twice = [w for w in words if seen.count(w) > 1]
+        most = 2 if held else 1  # drawn for a width the terminal no longer had: awl cannot know, one old copy may stay
+        twice = [w for w in words if seen.count(w) > most]
         return at, ok and not lost and not twice and "WORKING" not in seen, (lost[:9], twice[:9])
 
     def live(at):
@@ -8117,7 +8119,11 @@ def tmux_resizes():
                ("words", 100, 24, (50, 120, 60, 100)), ("wide characters", 100, 24, (50,)), ("wide characters", 100, 24, (71, 49)), ("wide characters", 80, 24, (120, 60))]
     lives = [("question", 100, 24, drag, 2), ("question", 100, 24, drag + drag, 2), ("first question", 100, 24, drag + drag, 2), ("thinking", 100, 24, drag + drag, 2),
              ("question", 80, 24, [(12, 4), (80, 24)], 1), ("thinking", 80, 24, [(12, 4), (80, 24)], 1)]
+    lates = [("words", 100, 40, (90,)), ("words", 80, 24, (60,)), ("words", 100, 40, (90, 120)), ("words", 80, 24, (120, 60)), ("words", 80, 12, ("60x12", "120x40"))]
+    lates = [x + (part,) for x in lates for part in (0, 0.5)]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for (kind, cols, rows, sizes, part), good, why in pool.map(reply, lates):
+            check("tmux from %dx%d to %s columns before it reads %s frame drawn for the old width: all of the reply, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), "half a" if part else "a"), good, why)
         for (kind, cols, rows, sizes), good, why in pool.map(reply, replies):
             check("tmux from %dx%d to %s columns while a reply of %s streams: all of it, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), kind), good, why)
         for (kind, cols, rows, sizes, most), good, why in pool.map(live, lives):
