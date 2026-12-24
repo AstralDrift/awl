@@ -438,12 +438,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
     if (bg) {
         prompts.writer = .sent;
-        return background(sent);
+        return background(sent, if (typed) text else agent.no_prompt);
     }
     if (prompt != null) {
         defer agents.end(); // a subagent's status file goes when it does
         const t0 = sys.nowNs();
-        agent.user(sent);
+        agent.user(sent, agent.no_prompt);
         const o = agent.run();
         tools.stopBgAll(); // a run at its limit does not wait for them; what they used is in its count
         if (json) jsonResult(o, t0);
@@ -559,10 +559,10 @@ fn askTrust(root: []const u8, n: usize, np: usize, na: usize, trust_path: []cons
 
 /// --bg: a background agent. Messages sent to it meanwhile (its inbox) run as follow-ups;
 /// questions wait for an answer from the dashboard; SIGINT stops it.
-fn background(prompt: []const u8) u8 {
+fn background(sent: []const u8, prompt: @import("marked.zig").Text) u8 {
     tools.ask = &agents.bgAsk;
     agent.steer = &agents.bgSteer;
-    agent.user(prompt);
+    agent.user(sent, prompt);
     var o = agent.run();
     while (o == .done) {
         const more = agents.bgSteer() orelse break;

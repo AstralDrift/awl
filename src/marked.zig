@@ -75,6 +75,7 @@ pub const Text = struct {
         for (self.bytes) |c| switch (c) {
             item - in_file...slash - in_file => out.byte('?'),
             first_reserved...slash => out.byte(c - in_file),
+            message_end => out.add("\n\n"),
             else => out.byte(c),
         };
     }

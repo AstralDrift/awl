@@ -360,7 +360,8 @@ pub fn repl() u8 {
             runAgent(&ed);
             continue;
         }
-        var text = std.mem.trim(u8, line, " \t\r\n");
+        const given = marked.Text{ .bytes = std.mem.trim(u8, line, " \t\r\n") };
+        var text = given.bytes;
         if (text.len == 0) continue;
         var typed = Buf.init(text.len);
         defer typed.free();
@@ -405,7 +406,7 @@ pub fn repl() u8 {
         defer msg.free();
         msg.add(sent);
         if (!from_file) attach(.{ .bytes = text }, &msg);
-        agent.user(msg.items());
+        agent.user(msg.items(), given);
         agent.noteSkills();
         runAgent(&ed);
     }
@@ -1846,8 +1847,8 @@ fn holdImageFile(path: []const u8, mb: *[16]u8) ?[]const u8 {
 
 fn attachDropped(line: marked.Line) bool {
     const start = line.pasteAt();
-    const pasted = line.text[start + 1 .. line.cur.*];
     if (start == line.cur.*) return false;
+    const pasted = line.text[start + 1 .. line.cur.*];
     if (pasted.len > 3 * 4096 or line.text[0] == '!' or (start > 0 and commandWins(line.text[0..start]))) return false;
     if (start > 0 and std.mem.indexOfScalar(u8, marked.blanks, line.text[start - 1]) == null) return false;
     var whole = Buf.init(pasted.len);
@@ -2239,6 +2240,13 @@ fn promptText(t0: []const u8) []const u8 {
     };
     if (std.mem.indexOf(u8, t, "\n\n<file path=\"")) |k| t = t[0..k];
     return t;
+}
+
+fn promptAt(i: usize, room: []u8, into: *Buf) marked.Text {
+    const prompt_ = agent.promptOf(i);
+    if (prompt_.bytes.len == 0) return prompts.asPasted(promptText(agents.userText(agent.message(i), room)), into);
+    into.add(prompt_.bytes);
+    return .{ .bytes = into.items() };
 }
 
 /// Continue the session at `p` here (the current one stays saved). Refused while another
@@ -2937,7 +2945,7 @@ fn plain() u8 {
             if (text.len > 0) {
                 if (text[0] == '/' and command(text, .{ .bytes = text }) == true) return 0;
                 if (text[0] != '/') {
-                    agent.user(text);
+                    agent.user(text, agent.no_prompt);
                     _ = agent.run();
                 }
             }
@@ -3341,12 +3349,11 @@ const Editor = struct {
         defer body.free();
         const bb = body.extend(4 << 20);
         for (0..um.len) |k| {
-            const m = agent.message(um[um.len - 1 - k]);
             var typed = Buf.init(4 << 20);
             defer typed.free();
             var shown = Buf.init(4 << 20);
             defer shown.free();
-            prompts.asTyped(promptText(agents.userText(m, bb)), "", &typed).addPlain(&shown);
+            promptAt(um[um.len - 1 - k], bb, &typed).addPlain(&shown);
             const t = shown.items();
             const line = std.mem.trim(u8, t[0 .. std.mem.indexOfScalar(u8, t, '\n') orelse t.len], " ");
             text.print("{s}{s}", .{ fit.row(line, @as(usize, sys.termCols()) -| 20), if (k == 0) "  (last)" else "" });
@@ -3368,8 +3375,7 @@ const Editor = struct {
         }
         var typed = Buf.init(4 << 20);
         defer typed.free();
-        const message = agents.userText(agent.message(i), bb);
-        const prompt_text = prompts.asTyped(promptText(message), message, &typed).bytes;
+        const prompt_text = promptAt(i, bb, &typed).bytes;
         // the conversation as it was stays, as its own session
         var ob: [600]u8 = undefined;
         const old = ob[0..session.path.len];
@@ -3514,13 +3520,6 @@ const Editor = struct {
         if (screen.on) fullDraw();
     }
 
-    fn pasteEnd(self: *Editor) void {
-        self.pasting = false;
-        self.offering = false;
-        endPaste(self.input());
-        noteDropped(&self.dropped);
-    }
-
     fn takePaste(self: *Editor) void {
         var got = Buf.init(2 * self.in.len);
         defer got.free();
@@ -3532,6 +3531,13 @@ const Editor = struct {
             });
         }
         self.insertFrom(.pasted, got.items());
+    }
+
+    fn pasteEnd(self: *Editor) void {
+        self.pasting = false;
+        self.offering = false;
+        endPaste(self.input());
+        noteDropped(&self.dropped);
     }
 
     fn insert(self: *Editor, s: []const u8) void {

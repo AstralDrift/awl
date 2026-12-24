@@ -14,7 +14,7 @@ answers with the keys that paste text. awl asks for
   dropped; an escape sequence in the text loses its Esc and stays as characters. Only Enter, pressed after
   the paste, sends.
 - A pasted `/name`, `!command` or `@file` is text: it never runs, loads or attaches, also when you cut the
-  paste down to it, change it in the editor or bring it back with ↑, after a restart too. Type the `/`, `!` or
+  paste down to it, change it in the editor or bring it back with ↑ or Esc Esc, after a restart too ([safety.md](safety.md)). Type the `/`, `!` or
   `@` yourself to use it.
 - A long paste is [one item](#a-long-paste-is-one-item), and a dropped file [is attached](#a-dropped-file).
 - The same holds while the model or a `!command` works (the text goes to the draft under the output, or to the next
@@ -45,7 +45,7 @@ answers with the keys that paste text. awl asks for
 - Tab beside it opens it: its text is in the prompt, to read or change. It stays pasted text.
 - Ctrl-G opens the prompt with the whole text in it. An item you leave as it is there is an item again. When the prompt holds pasted text, only its first word
   still counts as typed after a change in the editor.
-- ↑ and Ctrl-R bring it back as an item. `/rewind` and Esc Esc bring its text back opened.
+- ↑ and Ctrl-R bring it back as an item. So do `/rewind` and Esc Esc.
 - Ctrl-F beside it writes the text to a file in `/tmp` that only you can read, and the prompt names that file: the model
   reads the parts it needs. When a paste would take a quarter of the context or more, the line under the prompt offers
   this. The file stays until the system clears `/tmp`.

@@ -1079,6 +1079,7 @@ fn add(json: []const u8, rec: session.Rec) void {
 }
 
 pub fn clear() void {
+    session.forgetPrompts();
     msgs.reset();
     n_msgs = 0;
     recountImages();
@@ -1203,13 +1204,15 @@ pub var wait_jobs = false;
 const agent_wait_ms = 10 * std.time.ms_per_min;
 const job_wait_ms = 30 * std.time.ms_per_s;
 
-pub fn user(text: []const u8) void {
+pub const no_prompt = marked.Text{ .bytes = "" };
+
+pub fn user(text: []const u8, prompt: marked.Text) void {
     // what finished since the last run (the TUI does not wait) goes with the prompt
     var nb = Buf.init(pending_note.cap);
     defer nb.free();
     tools.reapJobs(&nb, true);
     if (nb.len > 0) pending_note.add(nb.items());
-    begin(text, "user");
+    begin(text, "user", prompt);
 }
 
 pub fn noteSkills() void {
@@ -1237,17 +1240,17 @@ pub fn say(text: marked.Text, by: []const u8) void {
     defer msg.free();
     msg.add(sent);
     if (attach) |f| f(text, &msg);
-    if (std.mem.eql(u8, by, "steer")) addUser(msg.items(), by) else user(msg.items());
+    if (std.mem.eql(u8, by, "steer")) addTyped(msg.items(), by, text) else user(msg.items(), text);
     noteSkills();
 }
 
 /// A background job or agent finished while the TUI sat at an empty prompt: its notice (reapJobs's
 /// text) starts a turn of its own, as awl's message, and the model goes on.
 pub fn wake(note: []const u8) void {
-    begin(note, "awl");
+    begin(note, "awl", no_prompt);
 }
 
-fn begin(text: []const u8, by: []const u8) void {
+fn begin(text: []const u8, by: []const u8, prompt: marked.Text) void {
     named.trial = named.window > 0 and !named.sure;
     startTurnUse(text);
     undo.newTurn();
@@ -1255,7 +1258,7 @@ fn begin(text: []const u8, by: []const u8) void {
         starts[n_starts] = .{ .msg = n_msgs, .turn = undo.current() };
         n_starts += 1;
     }
-    addUser(text, by);
+    addTyped(text, by, prompt);
 }
 
 /// Where each turn of this run started: its first message and its /undo group (for rewind).
@@ -1334,7 +1337,7 @@ pub fn rewind(i: usize) void {
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
-fn addUser(text: []const u8, by: []const u8) void {
+fn addTyped(text: []const u8, by: []const u8, prompt: marked.Text) void {
     const cut = pending_note.full();
     withhold(&pending_note); // notices of what ended, from more than one place
     var said = Buf.init(mode_note.len + pending_note.len + notices_cut.len + text.len + 3);
@@ -1360,16 +1363,26 @@ fn addUser(text: []const u8, by: []const u8) void {
         m.byte(']');
     }
     m.byte('}');
-    promptRecord(by, note_lines);
+    promptRecord(by, note_lines, prompt);
     var r = session.record(m.items(), .{ .role = "user", .text = said.items() });
     r.awl = std.mem.eql(u8, by, "awl");
+    r.prompt = session.keepPrompt(prompt);
     add(m.items(), r);
     pending_note.reset();
 }
 
-fn promptRecord(by: []const u8, note_lines: usize) void {
+fn addUser(text: []const u8, by: []const u8) void {
+    addTyped(text, by, no_prompt);
+}
+
+pub fn promptOf(i: usize) marked.Text {
+    return if (i < n_msgs and i < max_index) .{ .bytes = recs[i].prompt } else no_prompt;
+}
+
+fn promptRecord(by: []const u8, note_lines: usize, prompt: marked.Text) void {
     const w = session.event("prompt", sys.wallMs()) orelse return;
     w.print(",\"note_lines\":{d},\"by\":\"{s}\"", .{ note_lines, by });
+    session.eventPrompt(prompt);
     session.eventEnd();
 }
 
@@ -3995,7 +4008,7 @@ fn compact(most: u64) bool {
     _ = image.strip(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len], image_gone, &nb); // the first message's images: markers
     offs[noffs] = nb.len;
     // the reset note is derived from the session file, so it is not added to it; a summary is
-    if (!retrieve) promptRecord("awl", 0);
+    if (!retrieve) promptRecord("awl", 0, no_prompt);
     recs[noffs] = if (retrieve) .{} else session.recordJson(sm.items());
     recs[noffs].awl = true;
     noffs += 1;
@@ -4615,7 +4628,7 @@ fn pushSeen() void {
     defer v.free();
     image.seenText(&v);
     image.takeSeen(&m);
-    promptRecord("awl", 0);
+    promptRecord("awl", 0, no_prompt);
     push(&m, .{ .role = "user", .text = v.items() });
 }
 

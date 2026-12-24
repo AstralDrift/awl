@@ -114,7 +114,42 @@ fn open_(meta: []const u8) bool {
 /// that opens no session writes nothing. `how`: new, resume or rewind.
 pub var on_start: ?*const fn (how: []const u8) void = null;
 
-var rec = Buf.init(1 << 16);
+var rec = Buf.init(32 << 20);
+var prompts = Buf.init(1 << 30);
+
+pub fn forgetPrompts() void {
+    prompts.reset();
+}
+
+pub fn keepPrompt(text: marked.Text) []const u8 {
+    const from = prompts.len;
+    prompts.add(text.bytes);
+    if (!prompts.full()) return prompts.items()[from..];
+    prompts.truncate(from);
+    return "";
+}
+
+const typed_key = ",\"typed\":";
+
+pub fn eventPrompt(text: marked.Text) void {
+    if (text.bytes.len == 0) return;
+    var b = Buf.init(2 * text.bytes.len);
+    defer b.free();
+    text.addForFile(&b);
+    rec.add(typed_key);
+    bufm.str(&rec, b.items());
+}
+
+fn promptIn(line: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",")) return "";
+    const at = std.mem.indexOf(u8, line, typed_key ++ "\"") orelse return "";
+    const text = line[at + typed_key.len + 1 ..];
+    var b = Buf.init(text.len);
+    defer b.free();
+    const typed = @import("agents.zig").unquote(text, b.extend(text.len));
+    marked.fromFile(@constCast(typed));
+    return keepPrompt(.{ .bytes = typed });
+}
 
 /// "2026-12-12T18:03:11.482Z" for `ms` (milliseconds since 1970, UTC).
 pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
@@ -312,7 +347,7 @@ pub fn append(json: []const u8) void {
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
 /// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
 /// `awl`: a user message awl wrote itself (a cut-off reply, a reset's note), known from its `prompt` record.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{} };
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{}, prompt: []const u8 = "" };
 pub const Cut = struct { at: usize = 0, note: usize = 0, gone: usize = 0 };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
@@ -720,6 +755,25 @@ fn slurp(f: sys.fd_t, mb: *Buf) !bool {
     }
 }
 
+test "a prompt's record gives back what was typed and what was pasted" {
+    const t = std.testing;
+    defer forgetPrompts();
+    var typed = "/a \"é\" !b".*;
+    var pasted = "\n@c /d \\".*;
+    var whole = Buf.init(4096);
+    defer whole.free();
+    marked.addMessage(&whole, marked.enter(&typed, .typed));
+    whole.add(marked.enter(&pasted, .pasted).bytes);
+    rec.reset();
+    rec.add("{\"awl\":\"prompt\",\"by\":\"user\"");
+    eventPrompt(.{ .bytes = whole.items() });
+    rec.byte('}');
+    try t.expect(std.mem.indexOfAny(u8, rec.items(), "\xfc\xfd\xfe\xff\n") == null);
+    try t.expectEqualStrings(whole.items(), promptIn(rec.items()));
+    try t.expectEqualStrings("", promptIn("{\"role\":\"user\",\"content\":\",\\\"typed\\\":\"}"));
+    try t.expectEqualStrings("", promptIn("{\"awl\":\"prompt\",\"by\":\"awl\"}"));
+}
+
 test "slurp: a file that fits is read whole; one that does not is reported cut" {
     var p: [2]i32 = undefined;
     try std.testing.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) == .SUCCESS);
@@ -771,10 +825,13 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     var rewritten = false;
     var request: []const u8 = "";
     var by_awl = false; // the line before is the `prompt` record of a message awl wrote
+    var before: []const u8 = "";
     while (it.next()) |line| {
         if (text.len == 0) break;
         lines += 1;
         const awl = by_awl;
+        const record_line = before;
+        before = line;
         if (std.mem.startsWith(u8, line, "{\"awl\":\"context\",")) rewritten = true;
         if (std.mem.startsWith(u8, line, "{\"awl\":\"request\",")) request = if (rewritten) "" else line;
         by_awl = std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",") and std.mem.endsWith(u8, line, ",\"by\":\"awl\"}");
@@ -792,6 +849,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         r.n = lines;
         r.todo = isTodo(m);
         r.awl = awl;
+        r.prompt = promptIn(record_line);
         if (std.mem.eql(u8, m.role, "assistant") and counted(request)) {
             r.in = field(request, ",\"in\":");
             r.out = field(request, ",\"out\":");

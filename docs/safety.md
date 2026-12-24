@@ -403,6 +403,14 @@
   commands could write it, it is read-only to them and to `write` and `edit` (its `trusted`,
   `AGENTS.md` and prompts too), unless it is the project or holds it.
   `AGENTS.md` and prompts too), unless it is the project (above).
+- **Text you paste** never becomes a command and never attaches a file. Only a `/`, `!` or `@` that you type, or a name that
+  you pick from a list or drop as a file, runs, loads or attaches; the same characters in a paste are text. This holds when you
+  cut the paste down to them, open it with Tab, change it in the editor, bring it back with ↑ or Esc Esc, queue it while awl
+  works, and after a restart or in a resumed session. awl does not work it out from the text: it marks each such character as
+  it arrives, and keeps the marks in the history file and in the session file beside the message. Where it has no marks (a session
+  of awl 0.7.0 or older, a prompt of `awl -p`), a rewind brings the whole prompt back as pasted text. Not covered: a paste that the
+  terminal sends without paste marks, which awl cannot tell from typing ([paste.md](paste.md)); what follows a `/`, `!` or `@` that
+  you typed yourself; and prompts that awl 0.7.0 or older wrote to the history file, which count as typed.
 - **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) instructs every later run, so it is
   locked with awl's own settings (above), in this run's config folder and in `~/.config/awl`: read-only to
   commands, `write` and `edit`, and where that cannot be made certain nothing of the model's runs. If the project

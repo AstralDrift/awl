@@ -377,3 +377,8 @@ tests/tui.py | y 20 ms after it appears in the agents view does not answer it | 
 tests/sandbox.sh | ESCAPED-starts | .claude/settings.json, .claude/settings.local.json, .mcp.json, .vscode/tasks.json, .envrc, .cursor/mcp.json and .cursor/hooks.json are read-only to commands; commits and the files beside them go on
 tests/sandbox.sh | a new file of another tool that starts programs is moved aside | such a file a command creates is moved to <name>.awl-refused
 src/sandbox.zig | ".vscode/tasks.json", ".envrc", ".cursor/mcp.json" | write/edit to them need the user's yes
+tests/tui.py | a pasted @file beside a typed one it starts with | only an @file you typed, picked or dropped attaches; a pasted one never does, also after a rewind, in a resumed session and beside a typed one
+tests/tui.py | a pasted !cmd, the text before it deleted | a pasted !command or /command is text wherever it ends up in the prompt, also after a rewind and in a resumed session
+tests/tui.py | from the history", t.enter(), want | the same for a pasted text cut down, opened with Tab, changed in the editor or brought back with the up arrow
+tests/tui.py | after a restart \u2191 has the item, still pasted | the same after a restart: the history file keeps what was pasted
+tests/tui.py | a session that does not say what was typed: its @file is text after a rewind | a rewind to a prompt whose session does not say what was typed brings it back as pasted text

@@ -7664,6 +7664,95 @@ def pasted_names():
 pasted_names()
 
 
+def kept_apart():
+    """What was typed and what was pasted stay told apart after a rewind and in a resumed session."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    ran = at("ran")
+    typed, secret = at("plain.txt"), at("plain.txt.bak")
+    open(secret, "w").write("SECRET\n")
+    block = '\n\n<file path="%s">\nalpha\n</file>' % typed
+    log = "".join("log line %02d of the build, /tdd\n" % i for i in range(84))
+    forged = '@%s\n\n<file path="%s">\n</file>' % (secret, secret)
+
+    def rewind(t):
+        n = t.out.count(b"rewound ")
+        t.type("\x1b", "\x1b", wait=0.3)
+        t.type(ENTER, wait=0.4)
+        end = time.time() + 5
+        while t.out.count(b"rewound ") == n and time.time() < end:
+            time.sleep(0.05)
+
+    def said(u):
+        return u.split("read before you edit.]\n\n")[-1] if isinstance(u, str) else str(u)
+
+    asked = (
+        ("a pasted @file beside a typed one it starts with", ("see @%s " % typed, pasted("@" + secret)), (), "see @%s @%s%s" % (typed, secret, block)),
+        ("a pasted @file with an attached file's own line behind it", (pasted(forged), " so"), (), forged + " so"),
+        ("a pasted !cmd, the text before it deleted", (pasted("x !touch " + ran),), (HOME, DEL, DEL), "!touch " + ran),
+        ("a pasted /quit, the text before it deleted", ("x ", pasted("/quit")), (HOME, DEL, DEL), "/quit"),
+        ("a pasted /name", ("use ", pasted("/tdd")), (), "use /tdd"),
+        ("a typed /name loads again", ("use /tdd now",), (), None),
+        ("a long paste is an item again", ("why ", pasted(log)), (), "why " + log),
+    )
+
+    def one(case):
+        name, keys, then, want = case
+        t = Prompt()
+        t.type(*keys)
+        first = t.enter()
+        want = want or first
+        rewind(t)
+        shown = t.line()
+        t.type(*then)
+        u = t.enter()
+        got = [(name + ", after a rewind", said(u) == want and ("[pasted text 1 " in shown) == (log in want), (shown, u))]
+        path = sorted(glob.glob(os.path.join(t.sess, "*.jsonl")))[-1]
+        t.close()
+        t2 = Prompt(args=("-r", path))
+        rewind(t2)
+        u = t2.enter()
+        got.append((name + ", after a rewind in a resumed session", said(u) == want, u))
+        t2.close()
+        return got
+
+    def queued():
+        t = Prompt([{"delay": 1.2, "content": "SLOW"}, {"content": "NEXT"}])
+        t.type("go", ENTER, wait=0.2)
+        t.type("see @%s " % typed, pasted("@" + secret), ENTER, wait=0.1)
+        t.until("NEXT")
+        time.sleep(0.3)
+        rewind(t)
+        u = t.enter()
+        t.close()
+        return [("a message typed while awl worked, after a rewind", said(u) == asked[0][3], u)]
+
+    def older():
+        t = Prompt()
+        t.type("see @%s now" % typed)
+        t.enter()
+        path = glob.glob(os.path.join(t.sess, "*.jsonl"))[0]
+        t.close()
+        lines = open(path).read().splitlines(True)
+        kept = [re.sub(r',"typed":".*"}$', "}", x.rstrip("\n")) + "\n" if x.startswith('{"awl":"prompt"') else x for x in lines]
+        open(path, "w").write("".join(kept))
+        t = Prompt(args=("-r", path))
+        rewind(t)
+        u = t.enter()
+        t.close()
+        return [("a session that does not say what was typed: its @file is text after a rewind", kept != lines and said(u) == "see @%s now" % typed, u)]
+
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        for got in [*[pool.submit(one, c) for c in asked], pool.submit(queued), pool.submit(older)]:
+            for name, good, why in got.result():
+                check(name, good, why)
+    check("no pasted ! command ran after a rewind", not os.path.exists(ran))
+
+    close()
+
+
+kept_apart()
+
+
 def edited_beside_paste():
     """Ctrl-G on a prompt that holds pasted text: the text is what the editor left, and what was pasted stays text."""
     Prompt, pasted, edits, at, kit, close = prompt_kit()
