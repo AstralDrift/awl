@@ -75,6 +75,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A table of mounts too large to read no longer holds awl up: the sandbox is refused.
 - A malformed list in an MCP server's answer no longer ends awl.
 - A subagent that could not start leaves no empty session file.
+- An MCP server stopped as it starts gets SIGTERM like any other, not SIGKILL a second later.
 
 ## v0.6.0 (2026-12-23)
 

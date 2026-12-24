@@ -1129,6 +1129,10 @@ fn image(a: std.mem.Allocator, name: []const u8, data: []const u8, out: *Buf) vo
     out.add("[image attached below]");
 }
 
+fn terminate(s: *const Server) void {
+    if (linux.errno(linux.kill(-s.pid, .TERM)) == .SRCH) _ = linux.kill(s.pid, .TERM);
+}
+
 /// Stop `s`: its stdin and stdout closed, its process group sent SIGTERM, SIGKILL after a second.
 /// Its exit status.
 fn stopOne(s: *Server) ?u32 {
@@ -1137,7 +1141,7 @@ fn stopOne(s: *Server) ?u32 {
         sys.close(f.*);
         f.* = -1;
     };
-    _ = linux.kill(-s.pid, .TERM);
+    terminate(s);
     var st: u32 = 0;
     const end = sys.nowNs() + 1000 * std.time.ns_per_ms;
     var done = false;
@@ -1160,7 +1164,7 @@ pub fn stop() void {
     for (servers[0..n_servers]) |*s| if (s.pid != 0) {
         sys.close(s.to);
         s.to = -1;
-        _ = linux.kill(-s.pid, .TERM);
+        terminate(s);
     };
     for (servers[0..n_servers]) |*s| _ = stopOne(s);
     var db: [4096]u8 = undefined;
@@ -1718,4 +1722,16 @@ test "J: a list closed by the wrong bracket, or not at all, ends there" {
     var o = Buf.init(4096);
     defer o.free();
     try tst.expect(render(fb.allocator(), "s__t", "{\"content\":[{\"type\":\"text\",\"text\":\"one\"}}", &o));
+}
+
+test "stop: a server that has only just been started gets SIGTERM" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    sys.envp = &.{"PATH=/usr/bin:/bin"};
+    const argv = [_:null]?[*:0]const u8{ "sleep", "5" };
+    for (0..50) |_| {
+        var s = Server{ .name = "just", .path = "/usr/bin/sleep", .argv = &argv };
+        try tst.expect(spawn(&s));
+        try tst.expectEqual(@as(?u32, 128 + 15), stopOne(&s));
+    }
 }
